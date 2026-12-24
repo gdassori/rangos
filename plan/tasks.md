@@ -195,9 +195,9 @@ Add `nls_ascii` to `recipe/modules.list` (X15, F10). Detail and decisions: `plan
 
 ### T03.12 core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness (F14, QC4 b) [M1]
 core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness. Detail and decisions: `plan/design/03-base-system.md` (D03.2, X20 QC4 b).
-- Status: [ ]
+- Status: [~] Worker launched 2026-12-24 on branch task/T03.12.
 - Depends: T10.2
-- Done-check: `NET=1 test/run.sh 'ip -4 addr show eth0; wget -qO- https://dl-cdn.alpinelinux.org/alpine/ >/dev/null && echo NET-OK'` prints an address and `NET-OK`; without `NET=1` the guest has no NIC and still reaches `OS-READY`; the T05.9 checks pass in QEMU with `NET=1` (`ao --app jq`, `os-app jq --version`, second boot without reinstall).
+- Done-check: `NET=1 test/run.sh 'ip -4 addr show eth0; wget -qO- https://dl-cdn.alpinelinux.org/alpine/ >/dev/null && echo NET-OK'` prints an address and `NET-OK`; without `NET=1` the guest has no NIC and still reaches `OS-READY`; `NET=1 test/vm start` gives the persistent VM the same network. (Narrowed 2026-12-24 after ruling 1.30: the T05.9 in-VM checks moved to T05.9's own re-done Done-check, `ao --sandbox`, which needs a code change first.)
 - Out of scope: NetworkManager and iwd (T03.9), Wi-Fi (T03.1).
 
 ### T03.11 Collision check of the `rang` command (01a-name.md) [M1]
