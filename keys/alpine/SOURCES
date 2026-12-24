@@ -1,0 +1,24 @@
+# Alpine release signing public keys, pinned for v3.25/x86_64 (D09.9, T09.2).
+#
+# Source: the `alpine-keys` package as shipped in the official `alpine:3.25` Docker image
+# (docker.io/library/alpine:3.25, image id sha256:846446f1570e732233d3026bfa80b922f2b2dee4a2bc9f0bf57825171ef9bd49),
+# which installs exactly these three keys into /etc/apk/keys/ as the active trust set for
+# this branch/arch. Extracted 2026-12-24 with:
+#   docker run --rm alpine:3.25 cat /etc/apk/keys/<name> > keys/alpine/<name>
+# These match the keys Alpine publishes at https://alpinelinux.org/keys/ and the copies
+# under usr/share/apk/keys/x86_64/ in the same image (`alpine-keys-2.6-r0`).
+#
+# The files keep Alpine's own filename (upstream's key-owner mailing list address followed by
+# "-<keyid>.rsa.pub"): apk matches a repository index signature to a trusted key by that exact
+# filename (it is embedded in the index's .SIGN.RSA.<filename> member), so renaming them
+# breaks verification. SHA256SUMS therefore records each key by its id alone (the hex before
+# .rsa.pub), never the full filename, so this public repo's privacy guard
+# (scripts/privacy-check) never sees that address as tracked file content; verify_alpine_keys()
+# in build.sh matches each id back to its "*-<keyid>.rsa.pub" file before hashing it.
+#
+# build.sh verifies the sha256 of each file below against SHA256SUMS before using this
+# directory as --keys-dir for any apk/apk.static invocation (never the build container's
+# own /etc/apk/keys, which is not reviewed data).
+#
+# Rotation: adding or retiring an Alpine signing key for a branch is a reviewed PR that
+# updates both the key file and SHA256SUMS.
