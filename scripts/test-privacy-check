@@ -1,0 +1,155 @@
+#!/bin/sh
+# Usage: scripts/test-privacy-check
+# Exercises scripts/privacy-check in a throwaway git repository under
+# /tmp, planting one sample per class, plus a clean file and an
+# allow-marked line. Never run against this repo's own history.
+#
+# This file is excluded by path (scripts/test-privacy-check) from every
+# privacy-check scan, since it deliberately contains fake, obviously-fake
+# secrets as literal strings for the samples below.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+PRIVACY_CHECK="$HERE/privacy-check"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/privacy-check-test.XXXXXX")
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT INT TERM
+
+pass=0
+fail=0
+
+check() {
+	desc=$1
+	expected_rc=$2
+	expected_class=$3
+	shift 3
+	out=$("$@" 2>&1)
+	rc=$?
+	ok=1
+	if [ "$rc" != "$expected_rc" ]; then
+		ok=0
+		echo "FAIL $desc: rc=$rc, expected $expected_rc" >&2
+	fi
+	if [ -n "$expected_class" ] && ! printf '%s\n' "$out" | grep -q ": $expected_class\$"; then
+		ok=0
+		echo "FAIL $desc: output missing class '$expected_class':" >&2
+		echo "$out" >&2
+	fi
+	if [ "$ok" = 1 ]; then
+		pass=$((pass + 1))
+	else
+		fail=$((fail + 1))
+	fi
+}
+
+mkrepo() {
+	rm -rf "$WORK/repo"
+	mkdir -p "$WORK/repo"
+	(cd "$WORK/repo" && git init -q && git config user.email test@example.com && git config user.name test)
+}
+
+# --- one sample per class, scanned via the tracked-tree mode ---
+
+mkrepo
+printf 'contact: someone@gmail.com\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "email" 1 "email" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+mkrepo
+printf 'path: /home/jsmith/notes.txt\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "home-path" 1 "home-path" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+mkrepo
+printf 'token: ghp_1234567890abcdef1234567890abcdef1234\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "github token" 1 "token" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+mkrepo
+printf 'key: sk-abcdefghijklmnopqrstuvwxyz0123456789\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "sk- token" 1 "token" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+mkrepo
+printf 'aws: AKIAABCDEFGHIJKLMNOP\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "aws key" 1 "token" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+mkrepo
+printf -- '-----BEGIN RSA PRIVATE KEY-----\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "private key block" 1 "token" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+mkrepo
+printf 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "bearer token" 1 "bearer" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+mkrepo
+printf 'host: fileserver.corp\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "internal host name" 1 "host" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+mkrepo
+printf 'build server: http://192.168.1.50/api\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "private LAN IP in a URL" 1 "host" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+# --- allowlisted cases must stay clean ---
+
+mkrepo
+printf 'contact: user@example.com\nnoreply@github.com\nqemu net: http://10.0.2.15/\nplaceholder: /home/user/notes\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "allowlisted samples (example.com, noreply, 10.0.2.x, /home/user)" 0 "" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+# --- a clean file exits 0 ---
+
+mkrepo
+printf 'Rang OS is a small Linux distribution.\nNothing sensitive here.\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "clean file" 0 "" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+# --- an allow-marked line is skipped ---
+
+mkrepo
+printf 'contact: someone@gmail.com  // privacy-check: allow: test fixture\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "allow-marked line" 0 "" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
+# --- local denylist, via --staged, never echoes the matched string ---
+
+mkrepo
+printf 'the word is CodenameSecretSquirrel in this line\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+printf 'CodenameSecretSquirrel\n' >"$WORK/repo/.git/privacy-denylist"
+out=$(cd "$WORK/repo" && "$PRIVACY_CHECK" --staged 2>&1)
+rc=$?
+ok=1
+case "$out" in
+*"CodenameSecretSquirrel"*)
+	ok=0
+	echo "FAIL denylist: matched string was echoed" >&2
+	;;
+esac
+case "$out" in
+*": denylist"*) ;;
+*)
+	ok=0
+	echo "FAIL denylist: missing 'denylist' class in output:" >&2
+	echo "$out" >&2
+	;;
+esac
+[ "$rc" = 1 ] || { ok=0; echo "FAIL denylist: rc=$rc, expected 1" >&2; }
+if [ "$ok" = 1 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
+
+# --- --staged only sees staged content, not unstaged edits ---
+
+mkrepo
+printf 'Rang OS is a small Linux distribution.\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+printf 'now with a leak: someone@gmail.com\n' >"$WORK/repo/sample.txt"
+check "--staged ignores unstaged edits" 0 "" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK' --staged"
+
+echo "privacy-check tests: $pass passed, $fail failed"
+[ "$fail" = 0 ]

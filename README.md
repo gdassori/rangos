@@ -31,6 +31,14 @@ The design and the task list live in [`plan/`](plan/): start with
 [`plan/proposal.md`](plan/proposal.md), [`plan/design/00-index.md`](plan/design/00-index.md) and
 [`plan/tasks.md`](plan/tasks.md).
 
+## Privacy guard
+
+This is a public repository. `scripts/privacy-check` scans tracked files for e-mail addresses,
+personal home paths, tokens/secrets and internal host names, and fails on a hit; run
+`scripts/install-hooks` once to wire it into `pre-commit` and `commit-msg`. See the header of
+`scripts/privacy-check` for the classes, the allowlists and how to add a narrow, documented
+exception (`privacy-check: allow` on the line) or a local-only denylist entry.
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE).

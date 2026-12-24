@@ -1,0 +1,45 @@
+#!/bin/sh
+# Usage: scripts/install-hooks
+# Installs the privacy guard (T11.12) as git hooks:
+#   pre-commit  - runs `scripts/privacy-check --staged`, blocking a commit
+#                 that stages a personal path, e-mail, token or host name.
+#   commit-msg  - runs `scripts/privacy-check --file <msg-file>` on the
+#                 commit message text itself.
+# Idempotent: running it again does not duplicate the hook. If a hook already
+# exists and was not installed by this script, it is left alone and the
+# script refuses, so no existing hook is silently discarded.
+set -eu
+
+MARKER="# installed-by: scripts/install-hooks (T11.12 privacy guard)"
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repository" >&2; exit 2; }
+HOOKS_DIR=$(cd "$ROOT" && git rev-parse --git-path hooks)
+case "$HOOKS_DIR" in
+/*) ;;
+*) HOOKS_DIR="$ROOT/$HOOKS_DIR" ;;
+esac
+mkdir -p "$HOOKS_DIR"
+
+install_hook() {
+	name=$1
+	body=$2
+	hook="$HOOKS_DIR/$name"
+	if [ -e "$hook" ]; then
+		if grep -qF "$MARKER" "$hook" 2>/dev/null; then
+			echo "$name: already installed, skipping"
+			return 0
+		fi
+		echo "$name: an existing hook is already present at $hook" >&2
+		echo "refusing to overwrite it; chain scripts/privacy-check into it by hand" >&2
+		return 1
+	fi
+	printf '#!/bin/sh\n%s\n%s\n' "$MARKER" "$body" >"$hook"
+	chmod +x "$hook"
+	echo "$name: installed"
+}
+
+status=0
+install_hook pre-commit '"$(git rev-parse --show-toplevel)"/scripts/privacy-check --staged' || status=1
+install_hook commit-msg '"$(git rev-parse --show-toplevel)"/scripts/privacy-check --file "$1"' || status=1
+
+exit $status

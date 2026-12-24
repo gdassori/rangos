@@ -1,0 +1,187 @@
+#!/bin/sh
+# Usage: scripts/privacy-check [--staged | --file <path>]
+# Privacy guard for this PUBLIC repository (T11.12, from old plan R.2).
+#
+# Default: scans every tracked file (`git ls-files`) as it is on disk.
+# --staged: scans only the staged content of files about to be committed
+#   (`git diff --cached` / `git show :path`), for the pre-commit hook.
+# --file <path>: scans one arbitrary file (not a tracked path), used by the
+#   commit-msg hook to scan the commit message text.
+#
+# Reports one line per finding as "path:line: class" and never prints the
+# matched text itself, so a hit never repeats the leak it flags. Classes:
+#   email       - e-mail address, outside the allowlist
+#   home-path   - /home/<name>/ or /Users/<name>/, outside the placeholder names
+#   token       - GitHub/Anthropic/OpenAI/AWS token, or a private-key block
+#   bearer      - "Authorization: Bearer <token>"
+#   host        - *.local/.lan/.internal/.corp, or a private-LAN IP in a URL
+#   denylist    - a literal string from the local denylist file (never shown)
+#
+# A line containing the text "privacy-check: allow" is skipped entirely; use
+# it sparingly, only for a deliberate, reviewed exception.
+#
+# Exit status: 0 clean, 1 findings (listed on stdout), 2 usage/environment error.
+#
+# Binary files are skipped (detected with `grep -I`, which both GNU and
+# busybox grep support). Must run with plain POSIX sh + grep/awk, on the
+# host and inside Alpine/busybox.
+#
+# The local denylist (literal strings, one per line; personal names, the old
+# project codename, employer names) is read from $PRIVACY_DENYLIST, or by
+# default from .git/privacy-denylist, which is untracked by construction
+# (anything under .git/ is never committed). Its content is never printed,
+# and neither is a matched denylist string: only "path:line: denylist".
+#
+# scripts/test-privacy-check plants fake samples of every class on purpose,
+# so it is excluded by path from every scan mode below.
+set -eu
+
+SELF_EXCLUDE="scripts/test-privacy-check"
+
+usage() {
+	echo "usage: $0 [--staged | --file <path>]" >&2
+	exit 2
+}
+
+mode=tree
+file_arg=""
+case "${1:-}" in
+"") ;;
+--staged)
+	mode=staged
+	shift
+	;;
+--file)
+	mode=file
+	file_arg=${2:-}
+	[ -n "$file_arg" ] || usage
+	shift 2
+	;;
+-h | --help) usage ;;
+*) usage ;;
+esac
+[ $# -eq 0 ] || usage
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repository" >&2; exit 2; }
+cd "$ROOT"
+
+DENYLIST_FILE=${PRIVACY_DENYLIST:-.git/privacy-denylist}
+[ -f "$DENYLIST_FILE" ] || DENYLIST_FILE=""
+
+# The classifier: reads lines on stdin, PATHLABEL names the finding's path.
+# One awk program shared by every mode; never embeds denylist content, only
+# reads it at runtime into an array.
+scan() {
+	label=$1
+	awk -v PATHLABEL="$label" -v DENYLIST="$DENYLIST_FILE" '
+	function is_allowed_email(e,    dom) {
+		dom = e
+		sub(/^[^@]+@/, "", dom)
+		dom = tolower(dom)
+		if (dom == "example.com" || dom == "example.org" || dom == "example.net") return 1
+		if (dom == "noreply.github.com") return 1
+		if (e ~ /^[Nn]oreply@/) return 1
+		return 0
+	}
+	BEGIN {
+		ndeny = 0
+		if (DENYLIST != "") {
+			while ((getline dline < DENYLIST) > 0) {
+				if (dline != "") { ndeny++; deny[ndeny] = dline }
+			}
+			close(DENYLIST)
+		}
+	}
+	{
+		line = $0
+		if (index(line, "privacy-check: allow") > 0) next
+
+		for (i = 1; i <= ndeny; i++) {
+			if (deny[i] != "" && index(line, deny[i]) > 0) {
+				printf "%s:%d: denylist\n", PATHLABEL, NR
+			}
+		}
+
+		if (match(line, /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+/)) {
+			em = substr(line, RSTART, RLENGTH)
+			if (!is_allowed_email(em)) printf "%s:%d: email\n", PATHLABEL, NR
+		}
+
+		if (match(line, /\/(home|Users)\/[A-Za-z0-9_.-]+\//)) {
+			seg = substr(line, RSTART, RLENGTH)
+			name = seg
+			sub(/^\/(home|Users)\//, "", name)
+			sub(/\/$/, "", name)
+			if (name != "user") printf "%s:%d: home-path\n", PATHLABEL, NR
+		}
+
+		if (match(line, /-----BEGIN [A-Za-z0-9 ]*PRIVATE KEY-----/)) {
+			printf "%s:%d: token\n", PATHLABEL, NR
+		}
+
+		if (match(line, /gh[po]_[A-Za-z0-9_]+/)) {
+			if (RLENGTH >= 40) printf "%s:%d: token\n", PATHLABEL, NR
+		} else if (match(line, /github_pat_[A-Za-z0-9_]+/)) {
+			if (RLENGTH >= 50) printf "%s:%d: token\n", PATHLABEL, NR
+		}
+
+		if (match(line, /sk-[A-Za-z0-9_-]+/)) {
+			if (RLENGTH >= 20) printf "%s:%d: token\n", PATHLABEL, NR
+		}
+
+		if (match(line, /AKIA[A-Z0-9]+/)) {
+			if (RLENGTH >= 20) printf "%s:%d: token\n", PATHLABEL, NR
+		}
+
+		if (match(line, /[Aa]uthorization:[ \t]*Bearer[ \t]+[A-Za-z0-9._-]+/)) {
+			if (RLENGTH >= 30) printf "%s:%d: bearer\n", PATHLABEL, NR
+		}
+
+		if (match(line, /[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.(local|lan|internal|corp)([^A-Za-z0-9]|$)/)) {
+			printf "%s:%d: host\n", PATHLABEL, NR
+		}
+
+		if (match(line, /:\/\/(10\.[0-9]+\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+)/)) {
+			ip = substr(line, RSTART, RLENGTH)
+			if (ip !~ /:\/\/10\.0\.2\./) printf "%s:%d: host\n", PATHLABEL, NR
+		}
+	}
+	'
+}
+
+status=0
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
+case "$mode" in
+file)
+	[ -f "$file_arg" ] || { echo "no such file: $file_arg" >&2; exit 2; }
+	if grep -Iq '' -- "$file_arg" 2>/dev/null; then
+		scan "$file_arg" <"$file_arg" >>"$tmp"
+	fi
+	;;
+staged)
+	git diff --cached --name-only --diff-filter=ACM | while IFS= read -r f; do
+		[ "$f" = "$SELF_EXCLUDE" ] && continue
+		if git show ":$f" 2>/dev/null | grep -Iq '' 2>/dev/null; then
+			git show ":$f" | scan "$f"
+		fi
+	done >"$tmp"
+	;;
+tree)
+	git ls-files | while IFS= read -r f; do
+		[ "$f" = "$SELF_EXCLUDE" ] && continue
+		[ -f "$f" ] || continue
+		if grep -Iq '' -- "$f" 2>/dev/null; then
+			scan "$f" <"$f"
+		fi
+	done >"$tmp"
+	;;
+esac
+
+if [ -s "$tmp" ]; then
+	cat "$tmp"
+	status=1
+fi
+
+exit $status
