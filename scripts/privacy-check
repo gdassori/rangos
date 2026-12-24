@@ -26,7 +26,7 @@
 # busybox grep support). Must run with plain POSIX sh + grep/awk, on the
 # host and inside Alpine/busybox.
 #
-# The local denylist (literal strings, one per line; personal names, the old
+# The local denylist (literal strings, one per line, case-insensitive; personal names, the old
 # project codename, employer names) is read from $PRIVACY_DENYLIST, or by
 # default from .git/privacy-denylist, which is untracked by construction
 # (anything under .git/ is never committed). Its content is never printed,
@@ -87,7 +87,7 @@ scan() {
 		ndeny = 0
 		if (DENYLIST != "") {
 			while ((getline dline < DENYLIST) > 0) {
-				if (dline != "") { ndeny++; deny[ndeny] = dline }
+				if (dline != "") { ndeny++; deny[ndeny] = tolower(dline) }
 			}
 			close(DENYLIST)
 		}
@@ -97,7 +97,7 @@ scan() {
 		if (index(line, "privacy-check: allow") > 0) next
 
 		for (i = 1; i <= ndeny; i++) {
-			if (deny[i] != "" && index(line, deny[i]) > 0) {
+			if (deny[i] != "" && index(tolower(line), deny[i]) > 0) {
 				printf "%s:%d: denylist\n", PATHLABEL, NR
 			}
 		}

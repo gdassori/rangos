@@ -195,7 +195,7 @@ Add `nls_ascii` to `recipe/modules.list` (X15, F10). Detail and decisions: `plan
 
 ### T03.12 core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness (F14, QC4 b) [M1]
 core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness. Detail and decisions: `plan/design/03-base-system.md` (D03.2, X20 QC4 b).
-- Status: [x] Done 2026-12-24, merge 8c964d9 (commit 8c964d9). Orchestrator re-ran on the merged tree: build all=0; `NET=1 test/run.sh` -> `inet 10.0.2.15/24 scope global eth0` + `NET-OK` (https to the Alpine CDN); without NET the guest has only `lo` and boots normally; `NET=1 test/vm start` + `run` -> NET-OK-VM with the address, `stop` clean. Wall time of a DIRECT=1 run: 1.7 s without NET, 5.2 s with NET (DHCP blocks the boot runlevel, F17). Packages +ifupdown-ng +ca-certificates-bundle; `networking` in the boot runlevel.
+- Status: [x] Done 2026-12-24, commit 8c964d9 (on main by fast-forward, see F18). Orchestrator re-ran on the merged tree: build all=0; `NET=1 test/run.sh` -> `inet 10.0.2.15/24 scope global eth0` + `NET-OK` (https to the Alpine CDN); without NET the guest has only `lo` and boots normally; `NET=1 test/vm start` + `run` -> NET-OK-VM with the address, `stop` clean. Wall time of a DIRECT=1 run: 1.7 s without NET, 5.2 s with NET (DHCP blocks the boot runlevel, F17). Packages +ifupdown-ng +ca-certificates-bundle; `networking` in the boot runlevel.
 - Depends: T10.2
 - Done-check: `NET=1 test/run.sh 'ip -4 addr show eth0; wget -qO- https://dl-cdn.alpinelinux.org/alpine/ >/dev/null && echo NET-OK'` prints an address and `NET-OK`; without `NET=1` the guest has no NIC and still reaches `OS-READY`; `NET=1 test/vm start` gives the persistent VM the same network. (Narrowed 2026-12-24 after ruling 1.30: the T05.9 in-VM checks moved to T05.9's own re-done Done-check, `ao --sandbox`, which needs a code change first.)
 - Out of scope: NetworkManager and iwd (T03.9), Wi-Fi (T03.1).
@@ -345,7 +345,7 @@ Independent review at each milestone exit (from old plan 5.1): a fresh reader ch
 
 ### T11.12 Privacy guard (from old plan R.2): a check and pre-commit hook failing on personal paths, e-mail addresses, tokens or host names in tracked files [M1]
 Privacy guard (from old plan R.2): a check and pre-commit hook failing on personal paths, e-mail addresses, tokens or host names in tracked files. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] Worker launched 2026-12-24 on branch task/T11.12.
+- Status: [x] Done 2026-12-24, commit ec4b0fb (on main by fast-forward). Orchestrator re-ran: `scripts/privacy-check` rc=0 on the tree; `scripts/test-privacy-check` 14 passed, 0 failed; hooks pre-commit and commit-msg installed by `scripts/install-hooks`. Classes: email, home-path, token, bearer, host, denylist (local, untracked `.git/privacy-denylist`, matches never printed). One inline allow marker, for a tmux dotfile name in 08-session-ui.md.
 - Depends: none
 - Done-check: `scripts/privacy-check` exits 0 on the tree and exit 1 on a planted sample for each class.
 - Out of scope: history rewriting.
@@ -1107,6 +1107,7 @@ Open findings:
 - F15 (critical, build.sh, B): `cp -a overlay/.` kept the host uid 1000 on overlay files; since T08.8 uid 1000 is DEFAULT_USER, which then owned `/etc`, `/etc/init.d`, `/usr/bin`, `/init` (a trivial root escalation for the user and the agent). Found by the orchestrator 2026-12-24 while verifying T05.9. CLOSED the same day: build.sh chowns every overlay path to 0:0; in the VM `find / -xdev -user 1000` outside /home = 0, `touch /etc/init.d/x` as user -> Permission denied, OS-READY 1.8 s. Lesson for 10-quality: an ownership audit (no non-root file outside /home and /data) belongs in the image tests.
 - F16 (minor, build.sh, B, open): `hwdrivers` is enabled in sysinit for every image, while 03 D03.2/D03.7 keep it (and `mdev`) to core-vm only; the variant split (T01.3/T03.9) must fix it. Found by the T03.12 worker 2026-12-24.
 - F17 (minor, core-vm boot, B, open): with a NIC, `networking` waits for the DHCP lease in the boot runlevel (+3.5 s to OS-READY). Fine for tests; the installed system uses NetworkManager (T03.9), which must not block the login. Re-check in T10.7 budgets.
+- F18 (major, orchestrator process, B, CLOSED 2026-12-24): the T03.12 worker left the checkout on its task branch; my `git merge task/T03.12` then ran on that branch (a no-op), the next heartbeats were committed there and `push main` pushed the stale local main, so the remote stayed at 056fb5e for two heartbeats. Fixed by fast-forwarding main to the task tip (linear, nothing lost) and pushing. Lesson: before a merge check `git branch --show-current` is main; worker briefs now say "end on main"; verify every push with `git ls-remote`.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
