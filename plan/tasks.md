@@ -919,6 +919,20 @@ Ownership audit as a release gate (Diary F15, carried forward unchanged by rulin
 - Done-check: on a freshly installed qcow2, `test/run.sh 'find / -xdev \! -uid 0 \! -path "/home/*"'` (`-xdev` now also needs to stay within the single root+`/home` filesystem of X21.2, not cross into `/proc`/`/sys`) prints nothing; a planted file owned by the login user outside `/home` makes the check fail (negative control), proving the assertion is live, not vacuous.
 - Out of scope: boxes/sandboxes' own internal ownership (area 5's convenience boundary, not this gate's concern).
 
+### T10.13 Graphical boot smoke test: installed disk -> sway -> Chromium on https://github.com, with screenshots [M2]
+Graphical boot smoke test: installed disk -> sway -> Chromium on https://github.com, with screenshots. Detail: `plan/design/10-quality.md` (requested by the user 2026-12-25).
+- Status: [ ]
+- Depends: T02.15, T03.12
+- Done-check: `test/smoke-desktop.sh` builds an installed disk (the T02.15 helper plus `sway`, `seatd`, `foot`, `grim`, `chromium`, fonts), boots it in QEMU with `virtio-gpu` and a NIC, unlocks LUKS, starts sway as the user, opens Chromium on `https://github.com` and passes when (a) Chromium's DevTools endpoint (`--remote-debugging-port`, `/json`) lists a page whose URL is on `github.com` and whose title contains `GitHub`, and (b) `grim` screenshots are written at three moments (sway desktop, browser opened, page loaded), each a PNG of the expected size whose pixels are not all one colour; it writes `out/report/run.json` (commit, timings boot->LUKS prompt->root->sway->page loaded, sizes, pass/fail per step) next to the PNGs; a run with the network off fails at step (a) with a clear message (negative control).
+- Out of scope: the full `rangos-desktop` meta package (T08.3/M5), real GPUs, X11 sessions (sway is the session, Phase 0 questionnaire; X clients would go through Xwayland), the CI wiring (T10.14).
+
+### T10.14 CI pipeline with the VM tests and the graphical smoke test, results and screenshots published on GitHub Pages [M2]
+CI pipeline with the VM tests and the graphical smoke test, results and screenshots published on GitHub Pages. Detail: `plan/design/10-quality.md` (requested by the user 2026-12-25, same publication pattern as the owner's other public projects: run reports on `gh-pages`).
+- Status: [ ]
+- Depends: T10.13
+- Done-check: `.github/workflows/vm.yml` (actions pinned by commit SHA, least-privilege `permissions`) runs on push and pull request: KVM probe (folds in T10.1: a runner without `/dev/kvm` is reported, not silently slow), `./build.sh check` and `all`, the boot tests and `test/smoke-desktop.sh`; it uploads `out/report/` as an artifact; a `publish` job adds the run (run.json + screenshots) to the `gh-pages` branch with a generator kept in the repo (`site/`: index = latest run with its screenshots and timings, history page of the runs, one page per run), checks the generated site (links, images present), and pushes only on `main` (dry run elsewhere); after a push it requests a Pages build (a push with `GITHUB_TOKEN` does not start one) and polls until the live site shows the new run id. Done when a run on `main` is visible at the repository's GitHub Pages URL with its screenshots, and a pull-request run publishes nothing.
+- Out of scope: release artifacts and signing (T11.5), the website and docs (M6), self-hosted runners.
+
 ### T11.17 `rang update check|apply|status` as an `apk` wrapper [M4]
 `rang update check|apply|status` as an `apk` wrapper against the two repositories (new, replaces T11.6) (D11.4, 09 D09.13/D09.14). Detail and decisions: `plan/design/11-distribution.md`.
 - Status: [ ]

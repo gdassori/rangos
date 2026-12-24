@@ -118,6 +118,12 @@ updates this file.
   M1-M7, review R16-R19 fixed, is approved; execution resumes with T03.12). Q11.4: "No cache" (the
   installer needs the network; no offline package cache on the ISO for v1.0). QX1: "Auto local hint"
   (bash's `command_not_found_handle` prints the local `ao which` suggestion; no network, never an agent).
+- 2026-12-25, 1.31 graphical smoke test in CI: "nella pipeline crea un bel test di partenza della macchina
+  con X e apertura browser verso github.com", "e screenshots", "su github pages", "solita cosa, tipo altri
+  progetti tipo https://github.com/gdassori/bro" (in the pipeline, a good machine start-up test with a
+  graphical session that opens a browser on github.com, with screenshots, published on GitHub Pages like
+  the owner's other projects). Tasks T10.13 and T10.14 (M2). The session is sway (Phase 0 questionnaire, graphics "sway + foot + grim"); "X" is
+  read as the graphical session, X clients would run through Xwayland.
 
 ## Decisions
 
