@@ -9,7 +9,7 @@ Naming: the product is Rang OS (codename Betta); in code the name comes from `re
 CLIs: `rang` (system), `ao` (packages), `vw` (views), `smith` (light agent). Task ids below are the
 area ids (T02.3 = task 3 of `plan/design/02-boot-image.md`); the area file holds the detail, this
 file the summary, Depends, Done-check and Out of scope. `python3 plan/check-plan.py` validates them.
-Heartbeat: every step updates this file and is committed (pushed once 1.5 allows it).
+Heartbeat: every step updates this file and is committed and pushed. Public repository since 2026-12-24: https://github.com/gdassori/rangos (history squashed into one root commit at publication; the earlier local history is kept in the local branch `archive/pre-public`, never pushed). Push with HTTPS: this host rewrites https to ssh and its ssh config is broken (see below).
 Repository for every task: `~/src/personal/oldname`, base `main`, one branch per task
 `task/N.M-<slug>`.
 
