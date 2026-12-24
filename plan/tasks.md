@@ -1,4 +1,5 @@
-> **PHASE 0 complete: design approved 2026-12-24 (ruling 1.23). Execution: milestone M1.** Index:
+> **PHASE 0 REOPENED 2026-12-24 (rulings 1.24 classic Alpine, 1.25 Korn login shell): execution is
+> paused; areas 2-6, 8-11 and the roadmap are being re-designed.** Earlier approval: ruling 1.23. Index:
 > `plan/design/00-index.md`; roadmap: `plan/design/12-roadmap.md`; open questions (all decided):
 > `plan/design/13-questions.md`; conflicts: `plan/design/00-conflicts.md`.
 

@@ -1,21 +1,19 @@
 # Rang OS
 
 Rang OS (codename **Betta**) is a small, agent-first Linux distribution built on Alpine Linux.
-The design (see `plan/`):
+The design (see `plan/`; being revised, see `plan/tasks.md`):
 
-- The whole system is one UKI that runs from RAM (signed, with A/B updates, from milestone M3);
-  your data lives on `/data` (LUKS2-encrypted on installed systems).
-- The OS rebuilds itself from a recipe (`recipe.conf`): change the recipe, rebuild, reboot.
-- The login shell is an agent session: Claude Code with your own subscription login, or `smith`,
-  a small built-in agent for local models and other providers.
+- A classic Alpine install on an encrypted disk, installed from a live ISO with networking.
+- A Korn shell login; agents (Claude Code with your own subscription login, or `smith`, a small
+  built-in agent for local models and other providers) are programs you start, not the shell.
 - `ao` installs software: Alpine packages, big apps in an apps sysroot on `/data`, `.deb` packages
   in Debian boxes, and developer tools through mise.
 - `vw` renders small views (TUI or Wayland) on top of command-line tools, so the agent can build a
   UI for a task with very few tokens.
 
-Status: early development (milestone M1). Today it builds a ~21 MB UKI that boots in QEMU in
-about 2 s, with `rang`, `ao`, `vw`, a tmux agent session and an optional `/data` disk. No installer,
-no network in the VM image and no agent installed yet.
+Status: early development. Today `build.sh` produces a ~21 MB live image (UKI + ISO) that boots
+in QEMU in about 2 s, with `rang`, `ao` and `vw`. No installer, no network in the VM image and no
+agent installed yet. The system architecture is being re-designed (classic Alpine on disk).
 
 ## Build and run
 

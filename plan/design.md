@@ -87,6 +87,19 @@ updates this file.
   recommended (00-cross-area X20); the design (Phase 0, milestone M0) is approved and execution
   resumes with the roadmap's first tasks.
 
+- 2026-12-24, 1.24 system architecture (asked explicitly for the first time; the RAM-root UKI
+  had been chosen by the orchestrator under ruling 1.1 and never ruled on by the user: "questa
+  non l'abbiamo mai stabilita davvero ... rivediamola" [we never really decided this ... let's
+  review it]). Options: RAM core + read-only images; read-only A/B on disk; classic Alpine.
+  Answer: "3. Classic Alpine" -> a mutable root installed on an encrypted disk, apk upgrades in
+  place. Supersedes the RAM-root UKI, packs, A/B slots and image-based self-rebuild (X2, X6,
+  parts of areas 2, 4, 5, 9, 11). Phase 0 reopens for the affected areas.
+- 2026-12-24, 1.25 login shell: "anche questo, nonsense, la login shell e' una korn shell"
+  [this too is nonsense, the login shell is a Korn shell] -> the user's login shell is a Korn
+  shell; the agent is not the login shell (supersedes ruling 1.3 "Agente come shell" as the
+  login mechanism; the agent stays a first-class program). The user pasted a chat that
+  recommends Bash as the command executor for agents; that is input, not a ruling.
+
 ## Decisions
 
 ### D1. Base: Alpine userland, packed as a single UKI, root in RAM
