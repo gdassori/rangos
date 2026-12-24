@@ -3,9 +3,14 @@
 Re-designed 2026-12-24 after rulings 1.24-1.29.
 
 ## Scope
-Everything from power-on to a running RAM root: firmware, boot loader, UKI contents, the packs, A/B slots on the ESP, rollback, reproducible builds, the
-recipe format, image variants, versioning and release channels. Not here: services and the initrd's later stages (03), the LUKS layout and ESP size (04), keys, signatures and Secure Boot enrolment
-(09), the installer and USB writer UIs and update hosting (11), CI (10).
+Everything from power-on to a running system, on two different media now (ruling 1.24, X21.1/X21.2):
+the **live/installer medium**'s boot chain to a running RAM root (firmware, boot loader, UKI contents,
+packs, A/B slots on the ESP, rollback, reproducible builds, the recipe format, image variants,
+versioning and release channels — all unaffected by 1.24-1.29, X21.1), and the **installed system**'s
+own boot chain (D02.9: one signed UKI rebuilt and re-signed in place by `secureboot-hook` on every
+kernel upgrade, no packs, no A/B, no recipe). Not here: services and the initrd's later stages (03), the
+LUKS layout and ESP size (04), keys, signatures and Secure Boot enrolment (09), the installer and USB
+writer UIs and update hosting (11), CI (10).
 
 ## Binding inputs
 - Rulings: x86_64 laptops; installer to disk; "Updates: Signed images + local rebuild", always with A/B rollback; "Secure Boot: Own keys, optional"; "Track Alpine stable and bump it each release"; NetworkManager + iwd and

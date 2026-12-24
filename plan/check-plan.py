@@ -15,14 +15,17 @@ for b in blocks:
     if not m:
         errors.append('bad heading: ' + b.splitlines()[0]); continue
     tid, ms = m.groups()
+    retired = re.search(r'^- Status: \[-\]', b, re.M) is not None
     f = {k: re.search(r'^- %s: (.+)$' % k, b, re.M) for k in ('Depends', 'Done-check', 'Out of scope')}
     for k, v in f.items():
         if not v or not v.group(1).strip():
             errors.append('%s missing %s' % (tid, k))
     deps = re.findall(r'T\d\d\.\d+', f['Depends'].group(1)) if f['Depends'] else []
-    tasks[tid] = (int(ms[1]), deps)
-for t, (ms, deps) in tasks.items():
+    tasks[tid] = (int(ms[1]), deps, retired)
+for t, (ms, deps, retired) in tasks.items():
     if t not in area: errors.append('%s not in an area file' % t)
+    if retired:
+        continue  # [-] Retired: exempt from the dependency/milestone rules; must still exist in both places (checked above).
     for d in deps:
         if d not in tasks: errors.append('%s depends on unknown %s' % (t, d))
         elif tasks[d][0] > ms: errors.append('%s (M%d) depends on later milestone %s (M%d)' % (t, ms, d, tasks[d][0]))

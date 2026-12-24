@@ -1,5 +1,9 @@
 # 7. Views
 
+Not re-designed for rulings 1.24-1.29 (no worker owned this file in that pass); mechanically updated
+2026-12-24 during consolidation to drop its `/data` assumption (D07.8: there is no separate `/data`
+partition on the installed system, X21.2). Everything else in this file is unexamined by the re-design.
+
 ## Scope
 Everything around the views language except the language itself (done: `plan/views-spec.md`,
 crate `views/`): the shared runtime, the TUI and Wayland renderers, the F6 fix, the CLI
@@ -139,7 +143,7 @@ Problem: a substituted value that begins with `-` can be read as an option by th
 
 ### D07.5 CLI catalogue format
 - Purpose. Let the agent (or local model) find the right command and its machine-readable
-  mode in a few tokens. Stored on `/data/catalog/` (user and learned) with a read-only seed in
+  mode in a few tokens. Stored on `~/.local/share/PRODUCT_ID/views/catalog/` (user and learned) with a read-only seed in
   `/usr/share/PRODUCT_ID/catalog/` (built from the same tldr descriptions as D8's commands). Lookup
   is local text search, no model.
 - Format `*.cat`, same lexer as views, one entry per command, 2-8 lines (target average <= 80
@@ -179,16 +183,16 @@ skills live; this file defines the content). Steps, each cheap and deterministic
    matches, it offers it and stops.
 2. **Find commands.** `vw catalog find` with 2-4 keywords from the request (<= 5 entries, ~400 tokens).
 3. **Generate.** Prompt = grammar card (339 tokens) + the matched catalogue entries + the
-   2 nearest shipped examples. The agent writes one `.view` file to `/data/views/.scratch/<slug>.view`.
+   2 nearest shipped examples. The agent writes one `.view` file to `~/.local/share/PRODUCT_ID/views/.scratch/<slug>.view`.
 4. **Check.** `vw check` returns only the lines with errors; up to 3 repair rounds, each sending
    only those lines and the line numbers. A fourth failure: tell the user, show the last error.
 5. **Preview.** `vw preview <file>` runs each source once (no actions) and prints the snapshot;
    a source that exits non-zero or yields zero rows is reported to the agent for one repair round.
 6. **Show.** `vw run <file>` in a tmux window (or `vw-gui` in a desktop session). The user tries it.
-7. **Save.** On "keep it": `vw save <name>` (validates, moves to `/data/views/<name>.view`,
+7. **Save.** On "keep it": `vw save <name>` (validates, moves to `~/.local/share/PRODUCT_ID/views/<name>.view`,
    commits). On no answer within the session the scratch file stays 30 days and is then deleted.
 8. **Asked twice -> offer to save.** The skill appends one line per generation to
-   `/data/views/.requests.tsv`: time, the *signature* (sorted set of source command names, e.g.
+   `~/.local/share/PRODUCT_ID/views/.requests.tsv`: time, the *signature* (sorted set of source command names, e.g.
    `df|lsblk`) and the scratch slug. When a new generation has a signature already present
    (an equal set, or Jaccard >= 0.67) within 30 days and the earlier one was not saved, the skill
    says once: "You asked for something like this on <date>: save it as <suggested name>?"
@@ -201,7 +205,7 @@ skills live; this file defines the content). Steps, each cheap and deterministic
 - Output budget (estimate; T07.5 measures): a typical view is 5-12 lines, 60-200 output tokens.
 
 ### D07.7 Launcher and evolution
-- Data. `/data/views/.usage.tsv` (append-only, local, never sent by telemetry beyond counters
+- Data. `~/.local/share/PRODUCT_ID/views/.usage.tsv` (append-only, local, never sent by telemetry beyond counters
   in D01.9): `timestamp<TAB>name<TAB>event` with `event` in `open|action|save`. Not committed
   (`.gitignore`).
 - Ranking. `score = sum over events of w(event) * 0.5^(age_days/10)`, `w(open)=1, w(action)=2,
@@ -209,22 +213,27 @@ skills live; this file defines the content). Steps, each cheap and deterministic
   prints name, title, score; area 8's launcher (fuzzy menu in tmux or sway) calls it and
   binds the first 9 to number keys. Shipped and user views appear together, tagged.
 - Archive. A view not opened for 30 days that is not pinned and not shipped is moved by
-  `vw archive --auto` (run weekly by a cron job, `crond` of area 3) to `/data/views/archive/`
+  `vw archive --auto` (run weekly by a cron job, `crond` of area 3) to `~/.local/share/PRODUCT_ID/views/archive/`
   with a git commit; the launcher shows one line "3 archived (vw restore)". Nothing is deleted.
-  Shipped views are never archived. Threshold configurable in `/data/views/config`.
+  Shipped views are never archived. Threshold configurable in `~/.local/share/PRODUCT_ID/views/config`.
 - Promotion. A view opened >= 5 times in 14 days that has no pin gets a launcher pin
   suggestion once.
 - Growth stays readable: files are small, named after their title, with the title as the
   first statement; `vw list` prints one line per view.
 
 ### D07.8 Storage and versioning on /data
+
+**Superseded by ruling 1.24 (re-design 2026-12-24, mechanical fix): there is no separate `/data` partition on
+the installed system any more (X21.2); the whole root, including the user's home, is the one LUKS2+ext4
+partition.** Every path below that read `/data/...` moves under the user's home, the same mapping 03/05/06
+already use for their own `/data/*` paths:
 ```
-/usr/share/PRODUCT_ID/views/          shipped views (read-only, in the image)
-/data/views/                    git repository (area 4 places it)
-  <name>.view                   user views; same name overrides a shipped view
+/usr/share/PRODUCT_ID/views/                  shipped views (read-only, in the image)
+~/.local/share/PRODUCT_ID/views/               git repository (area 4 places it, on the encrypted root)
+  <name>.view                                  user views; same name overrides a shipped view
   archive/<name>.view
-  config                        key=value (archive days, pins)
-  .scratch/  .requests.tsv  .usage.tsv     untracked
+  config                                       key=value (archive days, pins)
+  .scratch/  .requests.tsv  .usage.tsv          untracked
 ```
 - Format version: first lines may be `#! vw 1` (a comment for the lexer, read by tooling);
   `check` refuses a major newer than the binary and warns on none. Absent means 1. Views 1.1
@@ -232,7 +241,8 @@ skills live; this file defines the content). Steps, each cheap and deterministic
   the version they need.
 - Each save, edit, archive, restore is one commit (`view: add disk`, `view: edit disk`);
   author is the OS user, no personal data added. `vw history <name>` (git log), `vw revert <name> [rev]`.
-- `/data` is LUKS2 (area 4), so views and usage logs are encrypted at rest. Names `[a-z0-9-]+`, checked.
+- The whole root (so the user's home with it) is LUKS2 (area 4, D04.12), so views and usage logs are
+  encrypted at rest the same as before; only the path changed, not the guarantee. Names `[a-z0-9-]+`, checked.
 - Rejected: a database (not readable, not diffable); one file for all usage and views.
 
 ### D07.9 Security
@@ -259,7 +269,7 @@ skills live; this file defines the content). Steps, each cheap and deterministic
 
 ### D07.10 Shipped views and the CI policy lint
 - Shipped with the image: `wifi`, `disk`, `processes`, `services`, `syslog` (existing), plus
-  `net` (links, routes, addresses: `ip -j`), `updates` (slots, channel, pending), `telemetry`,
+  `net` (links, routes, addresses: `ip -j`), `updates` (channel, pending; no slots, ruling 1.24), `telemetry`,
   `power` (battery), `audio` and `bluetooth` (desktop). The installer views live in the installer
   package (D11.1), not in the launcher.
 - `vw lint --policy` (CI and gallery): fails on `sh|bash -c`, `curl|wget` in actions, any literal
@@ -288,7 +298,7 @@ skills live; this file defines the content). Steps, each cheap and deterministic
   (D07.9); the agent decides nothing about checks, they are mechanical.
 - Area 8: the launcher UI (calls `vw list --ranked`), sway rules for `app_id`, grim in tests.
 - Area 9: signing of the gallery pack; threat-model entries for D07.9.
-- Area 4: `/data/views` placement and git ownership.
+- Area 4: `~/.local/share/PRODUCT_ID/views` placement and git ownership.
 - Area 10: `TestBackend` tests, tmux e2e, fuzzing (D10.5), `vw lint` in CI.
 - Area 11: installer built from views (D11.1); `vw` must run in the live image.
 - Area 1: telemetry counters (views opened/generated).
