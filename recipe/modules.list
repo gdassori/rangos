@@ -52,6 +52,15 @@ zstd*               # zram/squashfs compressor backends
 lz4*                # zram compressor backends
 lzo*                # zram compressor backends
 
+# dm-crypt / LUKS2 (task 4.12: os-data-init, D04.3)
+dm_mod              # device-mapper core
+dm_crypt            # LUKS2 volume activation
+aes*                # aes-xts-plain64 cipher (software fallback)
+aesni_intel         # aes-xts-plain64, hardware-accelerated
+xts                 # aes-xts-plain64 block mode
+gf128mul            # xts dependency
+sha256*             # LUKS2 header integrity
+
 # networking
 af_packet           # DHCP clients, tcpdump
 tun                 # tunnels, rootless podman networking (pasta/slirp)
