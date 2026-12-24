@@ -1,5 +1,5 @@
-> **PHASE 0 re-design (rulings 1.24-1.29) consolidated and reviewed (R16-R19, all B, fixed:
-> `plan/design/14-review.md`); awaiting the user's approval and answers to Q11.4 and QX1.** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
+> **PHASE 0 re-design (rulings 1.24-1.29) consolidated, reviewed (R16-R19, all B, fixed:
+> `plan/design/14-review.md`) and approved 2026-12-24 (ruling 1.30). Execution resumed: T03.12 next.** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
 > `plan/design/12-roadmap.md`; open questions: `plan/design/13-questions.md`; conflicts:
 > `plan/design/00-conflicts.md`.
 
@@ -44,6 +44,7 @@ Repository for every task: `~/src/personal/oldname`, base `main`, one branch per
   2026-12-24: `14-review.md` (R1-R15); orchestrator ruling applied to the area files, this file
   and `12-roadmap.md` (00-cross-area X19); 13 B findings closed, R9/R15 (A) are QV9/QV15.
 - [x] 0.7 Publish the design as a readable page; user rules on the open questions. Published at hive-site /sites/rangos-design/; ruling 1.23: all 29 questions decided 2026-12-24 as the orchestrator recommended.
+- [x] 0.9 Re-design for the classic Alpine install (rulings 1.24-1.29). Done 2026-12-24: X21 (ad75a83), areas re-designed (fdc7fe8, c48a1d1), consolidation (9ab3cd1), review R16-R19 fixed (7026aa7), approved by ruling 1.30 together with Q11.4 (no cache) and QX1 (automatic local hint).
 
 ## Phase 1 - user decisions
 

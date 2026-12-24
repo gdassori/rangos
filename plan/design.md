@@ -114,6 +114,10 @@ updates this file.
   `rang backup` of the user's data).
 - 2026-12-24, 1.29 recipe: "Builds the ISO; /etc in git" (the recipe and `./build.sh` build only the
   live/installer ISO; on the installed system `ao` keeps `/etc/apk/world` and `/etc` under git).
+- 2026-12-24, 1.30 re-design approval: "Approve, resume" (the classic-Alpine re-design, 133 tasks,
+  M1-M7, review R16-R19 fixed, is approved; execution resumes with T03.12). Q11.4: "No cache" (the
+  installer needs the network; no offline package cache on the ISO for v1.0). QX1: "Auto local hint"
+  (bash's `command_not_found_handle` prints the local `ao which` suggestion; no network, never an agent).
 
 ## Decisions
 
