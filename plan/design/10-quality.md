@@ -1,5 +1,7 @@
 # 10. Quality
 
+Re-designed 2026-12-24 after rulings 1.24-1.29.
+
 ## Scope
 How we know the OS works: the test harness and its evolution, the matrix, CI, build caching,
 reproducibility checks, release gating, fuzzing, the hardware lab, and performance budgets
@@ -10,10 +12,23 @@ reproducibility mechanics (2), signing (9), installer (11), telemetry (1, 11).
 - D3: QEMU + OVMF in an `alpine:3.25` container with `--device /dev/kvm`; `test/boot.sh`,
   `test/run.sh "<cmd>"`; boot marker `OS-READY`.
 - Measured today: boot to `OS-READY` 1.4-1.6 s (efi and iso), 123 MB used, efi 20.6 MB,
-  iso 25 MB (design.md D1/D3). `test/run.sh` boots a fresh VM per call (design.md D3).
+  iso 25 MB (design.md D1/D3). `test/run.sh` boots a fresh VM per call (design.md D3). These
+  numbers describe the **live medium** (X21.1), unchanged by ruling 1.24; they are not the
+  installed system's boot time (new budget below, D10.8).
 - Variants (D01.5): `core-hw`, `desktop`, `core-vm`; media: efi, iso, installed.
 - "x86_64 laptops" (ruling): real hardware must be tested, not only VMs.
 - Diary F9: killing the `vm` client leaves QEMU running (6 h incident).
+- 1.24 (X21.2): the installed system is a classic Alpine disk install (ESP + LUKS2 ext4
+  root, `/home` on it). Testing it now means booting the **installer's own output** from a
+  virtual disk, not booting a copy of the RAM-root UKI: `test/qemu.py` as it stands today
+  boots an `.efi` file as a FAT-formatted ESP or an `.iso`, with no mode for a disk image
+  holding an installed, LUKS2-encrypted root (`grep -n drive test/qemu.py`, 2026-12-24: no
+  `qcow2`/raw-disk boot path exists yet). This file's D10.1/D10.2/D10.8 add that mode.
+- Diary F15 (ownership audit lesson, carried forward unchanged by ruling 1.24): no file
+  outside `/home` is owned by a non-root user. This still matters on a classic install —
+  arguably more, since `/etc`, `/var` and the apk database are now permanently on disk
+  instead of being rebuilt from a trusted recipe every boot — so the audit stays a release
+  gate (D10.6) and a smoke-suite check (D10.2), not just a one-off fix.
 
 ## Evidence base
 - Harness size 2026-12-24: `wc -l test/*` = 10 + 21 + 2 + 139 + 8 lines (`boot.sh`, `common.sh`,
@@ -38,6 +53,15 @@ each independent:
    `-kernel`/`-initrd` direct boot for non-boot tests instead of OVMF + UKI (skips firmware,
    estimate -0.6 s; T10.2 measures), (c) `-snapshot` with a prebuilt qcow2 for installed
    tests, (d) `-nodefaults -display none`, 1 vCPU unless the test needs more.
+   **New, ruling 1.24/X21.2 (this item was a forward-looking placeholder before; it is now
+   load-bearing):** `test/qemu.py` gains a third boot mode, `qemu.py boot --disk <img.qcow2>`
+   (today's code boots only an `.efi`-as-FAT-ESP or an `.iso`, per the Evidence base check
+   above), which attaches the image as a virtio-blk disk with an OVMF ESP, boots via
+   systemd-boot (X21.2) rather than a UKI, and types the test LUKS2 passphrase (a fixed,
+   documented test-only value) at the `cryptsetup` prompt that `mkinitfs`'s initramfs raises
+   on the serial console before `switch_root`. The qcow2 is produced once per test run by a
+   full installer pass (D11.1, area 11) and reused with `-snapshot` for every later boot in
+   that run, so repeated "boot the installed system" tests do not re-run the installer.
 3. **Interactive capture for TUI tests.** Serial is a bad TUI channel. Two modes:
    (i) inside the guest run the TUI under `tmux` and drive it with `tmux send-keys` and
    `tmux capture-pane -p` through the serial shell: text assertions, no pixels; this is the
@@ -59,12 +83,24 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
 | core-hw | every PR (linux-lts) | nightly | nightly (install -> reboot -> tests) | each release candidate | each release candidate | per report |
 | desktop | nightly (boot + sway up) | nightly | weekly | each release candidate | each release candidate | per report |
 - "Every PR" cells must finish in 10 minutes total (budget, D10.3). Installed means the full
-  installer run (D11.1) against a blank qcow2 with OVMF, then reboot and the same smoke tests,
-  with and without LUKS and with and without Secure Boot (OVMF keys enrolled by the test).
-- Smoke suite (all cells): reaches `OS-READY`; network up from the live image (Ethernet via
-  QEMU user net; Wi-Fi via `mac80211_hwsim` in the guest and `hostapd` in a second container;
-  estimate, T10.5); `ip addr`, `ip route` work; tmux session exists; `rang status`; update
-  dry-run; A/B rollback after a deliberately broken UKI; `vw check` on shipped views.
+  installer run (D11.1) against a blank qcow2 with OVMF (D10.1's new `--disk` boot mode), then
+  reboot and the same smoke tests, with and without LUKS2 and with and without Secure Boot
+  (OVMF keys enrolled by the test). "Reboot" on the installed cells now means a real
+  `switch_root` boot from the LUKS2-unlocked ext4 root (X21.2), not a fresh RAM-root boot of
+  the same UKI (ruling 1.24 removed that distinction: there is only one boot path once
+  installed).
+- Smoke suite (all cells, superseded items marked): reaches `OS-READY`; network up from the
+  live image (Ethernet via QEMU user net; Wi-Fi via `mac80211_hwsim` in the guest and
+  `hostapd` in a second container; estimate, T10.5); `ip addr`, `ip route` work; `rang
+  session` starts the tmux layout on demand (superseded: "tmux session exists" assumed a
+  boot-time session, area 8 X21.8/X21.9); `rang status`; update dry-run (`apk upgrade
+  --simulate` on the installed cells, superseded: was an A/B rollback dry-run); on the
+  **installed** cells only, `ao htop` then `apk del htop` as a smoke check that package
+  changes persist across the reboot in the same cell (replacing the retired "A/B rollback
+  after a deliberately broken UKI" check, which has no equivalent now, ruling 1.24/1.28: a
+  broken `apk upgrade` is recovered from the live USB plus `rang backup`, tested by T10.11
+  below, not by a rollback smoke check); `vw check` on shipped views; on the installed cells,
+  the ownership audit of Diary F15 (`find / -xdev ! -uid 0 ! -path '/home/*'`, empty result).
 - Matrix changes need a PR to this file's table (the table is also `test/matrix.toml`).
 - Rejected: full cross product on every PR (cost); testing only `core-vm`.
 
@@ -141,8 +177,14 @@ on the `release/*` branch):
    Alpine's security DB reviewed (list attached to the release notes; high severity blocks);
 6. licence gate (D01.7) and SPDX check pass;
 7. signed manifest builds and verifies with the public key (area 9, D11.5);
-8. upgrade test: N-1 stable installed in a VM updates to the candidate and the rollback test
-   (break the new slot, reboot into the old one) passes;
+8. upgrade test, superseded check (ruling 1.24/1.28: there is no A/B slot to roll back):
+   an N-1 stable system installed in a VM runs `apk upgrade` against the candidate's project
+   repo and boots cleanly afterward (`apk audit` clean, smoke suite green); a **recovery**
+   test (new, T10.11) replaces the old rollback test: boot the live USB against the same
+   disk, run `rang backup` against a deliberately corrupted `/etc/apk/world` entry, and
+   confirm the documented recovery path (live USB + `rang backup` of user data, ruling 1.28)
+   gets a usable system back — there is no guarantee of returning to the exact previous
+   package set, only of not losing `/home`;
 9. for a minor release: >= 3 hardware reports "works" for the candidate (D10.7); beta soak >= 14 days (D01.8);
 10. human sign-off by a maintainer in the release PR.
 - Rejected: automatic release on green (no human for rollback decisions).
@@ -169,15 +211,17 @@ Budgets are checked by `test/perf.sh` (also nightly trend). Each is an assertion
 tolerance; a regression above tolerance fails CI; limits are in `test/budgets.toml` and change by PR.
 | Metric | Budget (v1.0) | Today (measured) | How measured |
 |---|---|---|---|
-| `core-vm` UKI size | <= 22 MB | 20.6 MB | `stat -c %s out/<id>.efi` |
-| `core-hw` UKI size (without packs) | <= 30 MB (estimate; area 2 confirms) | not built | same |
-| pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | budgets set from T02.9 (X2; was one 180 MB hardware pack, estimate) | not built | `stat` |
+| `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 22 MB | 20.6 MB | `stat -c %s out/<id>.efi` |
+| `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | not built | same |
+| pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | not built | `stat` |
 | live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 25 MB / n/a | `stat` |
-| boot to `OS-READY`, KVM, core-vm | <= 2.0 s median of 5 (TCG: separate budget) | 1.4-1.6 s | `test/boot.sh` timing |
-| boot to `OS-READY`, core-hw and desktop, KVM | estimate; 3.1 s measured with NM + eudev (03 spike S2); not a gate until T03.2 sets the budget (X8) | 3.1 s | same |
-| RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate) | 123 MB | `test/run.sh 'free -m'` |
+| boot to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s median of 5 (TCG: separate budget) | 1.4-1.6 s | `test/boot.sh` timing |
+| boot to `OS-READY`, core-hw and desktop, KVM (live medium) | estimate; 3.1 s measured with NM + eudev (03 spike S2); not a gate until T03.2 sets the budget (X8) | 3.1 s | same |
+| boot to `OS-READY`, **installed system**, KVM, disk + LUKS2 unlock (new, ruling 1.24/X21.2; D10.1's `--disk` boot mode) | estimate, no gate until first measured; expect slower than the live medium (`mkinitfs` cryptsetup prompt, `fsck`, real `switch_root` vs. tmpfs) | not measured | T10.2's `--disk` mode timing |
+| RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate; live medium only, budget tied to the RAM root, X21.1) | 123 MB | `test/run.sh 'free -m'` |
+| disk used after install, before any `ao add` (new, ruling 1.24) | estimate, no gate until first measured | not measured | `test/run.sh 'df -h /'` on the installed image |
 | `vw run --once` shipped view | <= 100 ms | not measured | `time` |
-| command-not-found lookup | <= 5 ms (D8) | n/a | T05.5 |
+| `ao which` lookup (renamed from "command-not-found lookup", ruling 1.27) | <= 5 ms (area 5 D05.6) | n/a | T05.5 |
 | agent-less view `check` | <= 20 ms/file | not measured | `time` |
 - Median of 5 boots; the first boot after image change is discarded; the number and the commit are
   appended to `perf/history.tsv` (a graph in the docs site, D11.6). Tolerance: +5% on sizes,
@@ -185,7 +229,9 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 - Why. The size and speed claims are the product's difference (D01.1); they are enforced like features.
 
 ## Interfaces
-- Area 2: reproducibility fixes; the `build.sh lock` and a deterministic-cpio switch; sizes of the hardware pack.
+- Area 2: reproducibility fixes; the `build.sh lock` and a deterministic-cpio switch; sizes of
+  the live medium's own pack mechanism, if any (superseded: "sizes of the hardware pack" as a
+  property of the installed system, which has none, ruling 1.24/X21.4).
 - Area 3: services listed by the smoke suite; Wi-Fi emulation need (`mac80211_hwsim`) in the test kernel.
 - Area 4/9: Secure Boot/LUKS test fixtures (OVMF keys, test passphrase).
 - Area 6: tests for agent behaviour mock the agent with a scripted stub (no cloud calls in CI);
@@ -201,6 +247,17 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 - R10.4 Flaky VM tests erode trust. Likelihood medium, impact medium. Mitigation: sentinel-framed commands, bounded waits with logs, retry once and report flakiness counts.
 - R10.5 One maintainer owns the reference laptop. Likelihood high, impact medium. Mitigation: community reports and a simple `hw/run.sh`.
 - R10.6 Nightly fuzz needs nightly Rust. Likelihood low, impact low. Mitigation: CI-only job.
+- R10.7 (new, ruling 1.24/X21.2) Automating the LUKS2 passphrase prompt on the serial console
+  (D10.1's `--disk` boot mode) is brittle: a prompt-detection regex that misses a banner
+  change silently hangs the boot. Likelihood medium, impact medium (blocks every installed-cell
+  test, not just one). Mitigation: bounded wait with the same sentinel-framing discipline as
+  R10.4, a fixed test-only passphrase documented once, and a negative-control test that a
+  wrong passphrase is detected as a failure, not a hang.
+- R10.8 (new, ruling 1.24/1.28) The recovery test (T10.11) is the only test standing in for
+  the retired A/B rollback guarantee; a gap in it ships a release with no verified way back
+  for a broken `apk upgrade`. Likelihood medium, impact high. Mitigation: T10.11 is a release
+  gate (D10.6 item 8), not just a nightly check; its Done-check is specific about what must
+  survive (`/home`), not vague.
 
 ## Open questions
 - Q10.1 Decided 2026-12-24 (ruling 1.23): the maintainer's current laptop.
@@ -208,7 +265,7 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 
 ## Tasks
 - T10.1 CI KVM probe. Depends: GitHub org exists. Done-check: workflow output shows `crw-rw-rw- ... /dev/kvm` after the udev step and `qemu-system-x86_64 -accel kvm` booting `out/<id>.efi` to `OS-READY`; if absent, record it here and the TCG boot time. Out of scope: the full matrix.
-- T10.2 `test/vm` persistent session, F9 trap, direct-boot mode, `test/tui.py`. Depends: -. Done-check: 20 sequential `test/vm run 'echo $i'` complete in < 10 s total; after `kill -9` of the client no container named `PRODUCT_ID-test-*` remains within 5 s (`docker ps`); `test/tui.py` drives a `vw` view in the VM and asserts one refresh. Out of scope: QMP pixels.
+- T10.2 `test/vm` persistent session, F9 trap, direct-boot mode, `--disk` installed-system boot mode (new, D10.1, ruling 1.24/X21.2), `test/tui.py`. Depends: -. Done-check: 20 sequential `test/vm run 'echo $i'` complete in < 10 s total; after `kill -9` of the client no container named `PRODUCT_ID-test-*` remains within 5 s (`docker ps`); `test/tui.py` drives a `vw` view in the VM and asserts one refresh; `qemu.py boot --disk out/installed.qcow2` types the test LUKS2 passphrase at the `cryptsetup` prompt and reaches `OS-READY` from a real `switch_root`. Out of scope: QMP pixels.
 - T10.3 Reproducibility job. Depends: area 2 build. Done-check: two builds in fresh containers, `sha256sum out/<id>.efi` equal, or a diffoscope artifact attached and causes listed in the area-2 file. Out of scope: signed manifests.
 - T10.4 Matrix runner and `test/matrix.toml`, smoke suite. Depends: T10.1, T10.2, T11.1 (installer, for the installed cells). Done-check: `test/matrix run --pr` runs the "every PR" cells and prints a table; failing one cell exits 1.
 - T10.5 Wi-Fi emulation test (`mac80211_hwsim` + `hostapd`) and Ethernet. Depends: T10.2, area 3 stack. Done-check: in the live VM `nmcli dev wifi connect` to the hostapd SSID succeeds and `ip -br addr` shows an address; or a recorded reason it cannot run in CI.
@@ -217,3 +274,5 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 - T10.8 Release gate job (D10.6) and `docs/release.md`. Depends: T10.3-T10.7, T11.5. Done-check: a dry-run on a release branch lists all 10 conditions with pass/fail; a planted failure in any one blocks.
 - T10.9 Hardware report tooling: issue form, `rang hardware report`, `docs/hardware.md` generator. Depends: T11.8, T03.10 (dispatcher skeleton). Done-check: the command prints a markdown block with DMI model, kernel, firmware errors and no MAC addresses or serials (`grep -E '([0-9a-f]{2}:){5}'` empty); the generator turns two sample issues into a table.
 - T10.10 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary. Depends: none (scheduled at each milestone exit). Done-check: the review file is committed and every B finding is closed or carried with an owner. Out of scope: fixing A findings.
+- T10.11 Recovery test (new, ruling 1.24/1.28; replaces the retired A/B rollback test, D10.6 item 8). Depends: T10.2's `--disk` boot mode, area 11 installer test. Done-check: on an installed qcow2, corrupt `/etc/apk/world` (plant a reference to a package that is not installed) so `apk audit`/`apk upgrade` fails; boot the live USB image against the same disk, run the documented recovery steps (mount, fix `/etc/apk/world` by hand or via `git -C /etc checkout`, `rang backup` verifies `/home` is still intact throughout); reboot the disk and confirm `apk audit` is clean and `/home` content (a planted test file) is unchanged. Out of scope: automatic/unattended recovery.
+- T10.12 Ownership audit as a release gate (Diary F15, carried forward unchanged by ruling 1.24, now checked on the installed system instead of only the live image). Depends: T10.2's `--disk` boot mode. Done-check: on a freshly installed qcow2, `test/run.sh 'find / -xdev \! -uid 0 \! -path "/home/*"'` (superseded scope note: `-xdev` now also needs to stay within the single root+`/home` filesystem of X21.2, not cross into `/proc`/`/sys`) prints nothing; a planted file owned by the login user outside `/home` makes the check fail (negative control), proving the assertion is live, not vacuous. Out of scope: boxes/sandboxes' own internal ownership (area 5's convenience boundary, not this gate's concern).

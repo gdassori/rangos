@@ -1,5 +1,7 @@
 # 3. Base system
 
+Re-designed 2026-12-24 after rulings 1.24-1.29.
+
 ## Scope
 
 Services and runlevels, device manager, seat management, users and privilege, networking, time,
@@ -18,15 +20,35 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Questionnaire: "NetworkManager + iwd"; "sway + foot + grim" (desktop variant); "Both, desktop
   variant" (audio, Bluetooth); "User + ask for root"; "LUKS2 by default"; "x86_64 laptops";
   "Installer to disk"; "English UI, i18n-ready"; "Stable, bump each release".
-- D1: busybox init + OpenRC, root in RAM (no switch_root): `/etc`, `/var` are tmpfs, only `/data`
-  persists. This drives D03.9 (state) and D03.8 (logs).
-- Orchestrator proposal: packs (modules + firmware, mounted at boot), generalised into packs by X2. Evaluated in D03.12.
+- Superseded by ruling 1.24 (D1 is history, see 00-cross-area X11): "root in RAM, `/etc`/`/var`
+  tmpfs, only `/data` persists" described the old RAM-root UKI. New binding input below.
+- Orchestrator proposal: packs (modules + firmware, mounted at boot), generalised into packs by
+  X2 — superseded by ruling 1.24/X21.4, see D03.12.
+- 1.24: classic Alpine install, mutable root on an encrypted disk, `apk upgrade` in place;
+  supersedes the RAM-root UKI as the installed system (X21.2: ext4 on one LUKS2 partition,
+  `/home` on it, zram swap, `linux-lts` + mkinitfs with cryptsetup; the live medium keeps
+  running root in RAM as the installer/rescue system only, X21.1).
+- 1.25/1.26: bash is the login shell and the agents' command executor; busybox `sh` stays
+  `/bin/sh` for system scripts. The agent is not the login shell.
+- 1.27: missing commands are resolved by an explicit lookup (area 5); bash's
+  `command_not_found_handle` calls it, never an agent (X4).
+- 1.28: root filesystem is ext4 on LUKS2, no snapshots; recovery is the live USB plus
+  `rang backup` of user data, not an A/B slot.
+- 1.29/X21.4/X21.7: `ao` keeps `/etc/apk/world` and `/etc` under git on the installed system
+  (area 5); root approval stays `rang priv`/`os-privd`, the agent never gets `doas` (unchanged).
+- Because the whole root (not just `/data`) is now persistent and encrypted, every `/data/...`
+  path this file used under the old design (state, logs) moves to the ordinary persistent
+  tree (`/etc`, `/var`, `/home`); see D03.9 (superseded) for the mapping. `/data` as a
+  separate encrypted partition is retired (area 4's redesign); this file assumes a single
+  root+`/home` volume per X21.2 and flags the remaining cross-area conflict in Risks.
 
 ## Decisions
 
 ### D03.1 Runlevels and service set per variant
 - Decision: keep Alpine's OpenRC runlevels (`sysinit`, `boot`, `default`, `shutdown`), add none.
-  `PRODUCT_ID`-specific services are prefixed `os-` and live in the overlay.
+  `PRODUCT_ID`-specific services are prefixed `os-` and live in the overlay. This table
+  describes the **live/installer medium** (X21.1), which still runs root in RAM; it is
+  unaffected by ruling 1.24.
 
 | Runlevel | core-vm | core-hw | desktop |
 |---|---|---|---|
@@ -35,6 +57,15 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 | default | udhcpc on eth0, chronyd, syslog, `os-netstate`, os-ready (QC4 b) | dbus, networkmanager, chronyd, syslog, elogind, greetd, `os-netstate`, os-ready | as core-hw + bluetooth, tz/regdom applied by `os-locale` |
 | user session (not OpenRC) | tmux | tmux | sway, pipewire, wireplumber, pipewire-pulse, mako, dbus session |
 
+- **Installed system (new, X21.2).** Boot order changes because root is no longer tmpfs: the
+  initramfs built by `mkinitfs` (carries `cryptsetup` and the keymap, X21.2) prompts for the
+  LUKS2 passphrase, unlocks the root partition, `fsck`s and mounts it, then `switch_root`s
+  into it — a real switch_root, unlike the live medium. From there Alpine's ordinary
+  `sysinit`/`boot`/`default` runlevels apply unchanged (`udev`, `udev-trigger`,
+  `networkmanager`, `chronyd`, `syslog`, `elogind`, `greetd`, `os-netstate`, `os-ready`); there
+  is no `os-data`/`os-state` step (D03.9, superseded) because `/etc` and `/var` are already
+  the persistent root, not a RAM overlay needing bind mounts from `/data`. `zram` swap is
+  started in `boot` (`zram-init`, X21.2); no hibernation, no resume cmdline.
 - `hwdrivers`, `udev-settle` and `acpid` are not enabled (D03.2, D03.7); `mdev` runs on core-vm only.
 - iwd is started by its own init script (`iwd` in `default`); on core-vm it exits because linux-virt
   has no cfg80211 (measured, spike S2: `iwd [stopped]`, harmless, disabled on core-vm).
@@ -75,8 +106,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Verified: elogind starts and provides sessions is NOT yet verified here; T03.4.
 
 ### D03.4 Users and privilege: doas
-- Decision: `DEFAULT_USER` (recipe) is created by the installer: uid 1000, shell `/bin/sh`
-  (login shell chosen by area 8), password required, groups `wheel audio video render netdev`.
+- Decision: `DEFAULT_USER` (recipe) is created by the installer: uid 1000, shell `/bin/bash`
+  (ruling 1.26, superseding the earlier "chosen by area 8" placeholder and any Korn-shell
+  option raised and rejected in rulings 1.25/1.26: bash is both the human's login shell and
+  the agents' command executor, `bash --noprofile --norc -o pipefail -c`; see 08-session-ui.md
+  D08.1/D08.2 for the session built on it), password required, groups `wheel audio video render netdev`.
   No `input` group (logind ACLs give sway its devices; `input` would let the agent read every
   keystroke). Root has no password (locked); no direct root login.
 - `doas` (34 KiB) with `/etc/doas.conf`: `permit persist :wheel`. `doas-sudo-shim` (3.7 KiB) provides a
@@ -107,18 +141,25 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Wi-Fi in the live image: `nmcli device wifi connect`, `nmtui`, and the installer's first screen
   (area 11) which drives `nmcli`. A view (area 7) can wrap the same commands. iwd keeps its
   state in `/var/lib/iwd`; NM in `/etc/NetworkManager/system-connections`. Both are RAM-only in
-  live; the installer copies them to the target's `/data/state` so the user types the passphrase once.
-- Regulatory domain: `wireless-regdb` (15 KiB) is always in the pack. The country code is **not**
-  on the kernel cmdline (R1: per-machine values cannot be baked into a signed PE without
-  invalidating the signature, and the installer never re-signs a release UKI). Instead it is a
-  value in `machine.conf` on the ESP (D04.5, T04.11), validated against ISO 3166 alpha-2 and
-  applied at runtime by `iw reg set <CC>` (or a generated `/etc/modprobe.d/cfg80211.conf` option,
-  whichever `rang hw` picks) once userspace is up; live media use the shipped default (or the
-  installer's live-session choice, held in RAM, never written back to a signed image).
+  live; on the installed system they are simply files under `/etc` and `/var/lib/iwd`
+  (superseded path, was `/data/state`, D03.9) so the user types the passphrase once.
+- Regulatory domain: `wireless-regdb` (15 KiB) is an ordinary apk package on the installed
+  system (superseded: "always in the pack", D03.12). The country code is **not** on the
+  kernel cmdline, now for a different reason than before (superseded: the old reason was
+  "cannot be baked into a signed PE"; X21.3 instead generates the cmdline locally on every
+  kernel upgrade via the Secure Boot trigger, so a per-machine value on the cmdline is
+  possible but still not chosen, to keep one code path with Secure-Boot-off machines).
+  Instead it is a value in `machine.conf`, which X21.3 turns into **ordinary `/etc` config**
+  on the installed system (no longer an ESP file read before the kernel; was D04.5/T04.11),
+  validated against ISO 3166 alpha-2 and applied at runtime by `iw reg set <CC>` (or a
+  generated `/etc/modprobe.d/cfg80211.conf` option, whichever `rang hw` picks) once userspace
+  is up; the live medium (X21.1) still reads it from the ESP as before, since it has no
+  persistent `/etc`.
 - DNS and `/etc/resolv.conf`: owned by NetworkManager (`dns=default`, it writes the file; spike S2
   shows `# Generated by NetworkManager`). No local resolver in v1. VPN split DNS is out of scope.
 - Hostname: static. Live: `HOSTNAME` from the recipe. Installed: asked by the installer
-  (default `PRODUCT_ID`), kept in `/data/state/hostname`, `hostname-mode=none` so DHCP never renames.
+  (default `PRODUCT_ID`), kept in `/etc/hostname` (superseded path, was `/data/state/hostname`,
+  D03.9), `hostname-mode=none` so DHCP never renames.
 - Captive portals: NM connectivity check (`[connectivity] uri=...`). State `portal` is shown in
   the status line (area 8). `rang net login` opens the portal page: Chromium on desktop, `links`
   (1.4 MiB, text mode) on TTY. Whether the periodic probe is on by default is Q03.1.
@@ -135,8 +176,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   Hardware clock is UTC. `hwclock` runs at boot and shutdown.
 - Floor: if the RTC is older than the image build time (`BUILD_DATE` in os-release, area 2), the clock
   is set to the build time first, so TLS and `apk` work on a machine with a dead RTC battery.
-- Timezone: asked by the installer, stored as `/data/state/localtime` (symlink target into `tzdata`,
-  441 KiB). Live default UTC.
+- Timezone: asked by the installer, stored as `/etc/localtime` (symlink target into `tzdata`,
+  441 KiB; superseded path, was `/data/state/localtime` under the RAM-root design, D03.9).
+  Live default UTC.
 - Why chrony over busybox ntpd: steps and slews, tracks RTC drift, NTS available later
   (`chrony-nts`, +33 KiB). Busybox ntpd has no `makestep` equivalent in a daemon and no RTC support.
 - Rejected: systemd-timesyncd (n/a); ntpd busybox (above).
@@ -165,29 +207,46 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Rejected: tlp, power-profiles-daemon (dependencies above); `s2idle` forced off (no evidence).
 
 ### D03.8 Logs
-- Decision: busybox `syslogd` + `klogd` (Alpine `syslog` service). Live: circular buffer in RAM
-  (`syslogd -C256`, read with `logread`). Installed: `/var/log` is a bind mount of `/data/logs`
-  (after `os-state`), `syslogd -s 2048 -b 8` (2 MiB x 8 rotations, 18 MiB cap), plus
-  `dmesg` saved at boot to `/data/logs/boot/<n>.dmesg`, keep 10. OpenRC `rc_logger=YES` writes `/var/log/rc.log`.
-- No persistent log before `/data` is unlocked: the early boot log stays in the ring buffer and
-  is flushed into `/data/logs` right after `os-data`.
+- Decision: busybox `syslogd` + `klogd` (Alpine `syslog` service). Live medium (X21.1):
+  circular buffer in RAM (`syslogd -C256`, read with `logread`), unchanged. **Installed
+  system, superseded by ruling 1.24/1.28 (D03.9)**: `/var/log` is simply the persistent root's
+  own `/var/log`, no bind mount from `/data/logs` — `syslogd -s 2048 -b 8` (2 MiB x 8
+  rotations, 18 MiB cap) writes there directly, `dmesg` saved at boot to
+  `/var/log/boot/<n>.dmesg`, keep 10. OpenRC `rc_logger=YES` writes `/var/log/rc.log`.
+- No persistent log before the LUKS2 root is unlocked: the early boot log stays in the ring
+  buffer and is flushed into `/var/log` right after `switch_root` (D03.1), once `syslog`
+  starts in the `default` runlevel on the real root.
 - pstore is not used: `CONFIG_EFI_PSTORE` is unset and `PSTORE_RAM=m` needs reserved memory
   (linux-lts config, spike S4).
 - Rejected: rsyslog/syslog-ng (size, no need), journald (n/a), logging directly to the ESP.
-- `rang logs` (area 7 can wrap it) = `logread` live, `cat /data/logs/messages*` installed.
+- `rang logs` (area 7 can wrap it) = `logread` live, `cat /var/log/messages*` installed
+  (superseded path, was `/data/logs/messages*`, D03.9).
 
-### D03.9 Persistent system state on a RAM root
-- Decision: a declarative list `/usr/share/PRODUCT_ID/state.list` of paths, bind-mounted by `os-state`
-  from `/data/state/<path>` over the RAM root, before NetworkManager starts. v1 list:
-  `/etc/NetworkManager/system-connections`, `/var/lib/NetworkManager`, `/var/lib/iwd`,
-  `/var/lib/bluetooth`, `/etc/machine-id`, `/etc/hostname`, `/etc/localtime`, `/etc/ssh` (host keys, if installed),
-  `/etc/doas.conf` overrides in `/etc/doas.d`, `/var/lib/chrony`, `/var/log`.
-- Live (no `/data`): nothing is bound; the installer copies the same list to the target.
-- Interface to 4: `/data/state` is owned by this area's list; 4 decides the dataset/permissions and
-  the LUKS ordering (`os-data` before `os-state`).
-- Why: a RAM root with a few bind mounts is simpler and safer than an overlay of /etc; the agent
-  changes system config by editing the recipe (D5), not by editing the live /etc.
-- Rejected: overlayfs on `/etc` (hidden drift vs the recipe); persisting all of `/etc`.
+### D03.9 Persistent system state: retired on the installed system (ruling 1.24/1.28, X21.2)
+- Superseded. The whole decision (bind-mounting a `state.list` of paths from `/data/state`
+  over a RAM root) described the old UKI design and no longer applies to the **installed
+  system**: once `/etc` and `/var` are the persistent, encrypted root (X21.2) there is nothing
+  to bind-mount — a file written to `/etc/NetworkManager/system-connections` or
+  `/var/lib/iwd` simply survives a reboot like on any classic Alpine install. `os-state` and
+  `os-data` (area 4) are dropped from the boot sequence (D03.1).
+- New decision: the **live/installer medium** (X21.1) keeps exactly this mechanism — it still
+  boots root in RAM and needs to recover Wi-Fi/Bluetooth state and the installer's own
+  progress across a reboot during the install; `state.list` and `os-state` stay, scoped to
+  that medium only, and are owned by area 2 (boot/image) rather than renamed here.
+- Path mapping for anything in this file or its Interfaces that used to read `/data/state/*`
+  or `/data/logs/*` on an installed system: `/data` as a separate encrypted partition is
+  retired (area 4's redesign, flagged as a cross-area conflict in Risks below, since area 4 is
+  not owned by this file). This file assumes the X21.2 layout (one LUKS2 root with `/home` on
+  it) and reads its old `/data/state/<x>` paths as `/etc/<x>` or `/var/lib/<x>` (whichever
+  Alpine uses upstream) and `/data/logs` as `/var/log`, i.e. exactly where they already are
+  on a classic Alpine install. `~/.claude`, `/data/recipe`, `/data/models`, `/data/apps` (areas
+  5/6) are that area's business, not restated here.
+- Why: a mutable, persistent root is simpler and more standard than a RAM root with
+  bind-mount plumbing; it is also what every other classic Linux distro does, so there is
+  nothing bespoke left to document or test here beyond the usual `/etc` permissions.
+- Rejected: keeping the bind-mount scheme for the installed system out of inertia (adds
+  complexity ruling 1.24 explicitly removed); an overlayfs on `/etc` (was already rejected,
+  doubly so now that `/etc` is simply writable).
 
 ### D03.10 Audio and Bluetooth (desktop variant)
 - Decision: `bluetoothd` as an OpenRC service (`bluetooth`, bluez 2.7 MiB; D-Bus policy allows any
@@ -206,14 +265,52 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   sway + foot + grim + slurp + wl-clipboard + mako + swaylock + swayidle = +74.8 MB xz (raw 293 MB).
   The weight is Mesa: `mesa-dri-gallium + mesa-egl + mesa-gbm` alone is +59.1 MB xz (raw 246 MB); `du` of that root: `usr/lib/libLLVM.so.23.1` 185 MB, `libgallium-26.3.2.so` 44 MB.
   greetd + tuigreet +1.2 MB xz; elogind + greetd + doas + chrony + tzdata set +2.7 MB xz.
-- Consequence (decided by X2): the desktop userland (sway, mesa, pipewire, bluez, fonts) lives in the `desktop` pack, a dm-verity squashfs on the ESP read from disk, not in the RAM root. Core-hw stays near the core-vm
-  size plus NM (about 17 MB xz initrd).
+- Consequence, superseded by ruling 1.24 (X21.4): the old decision put the desktop userland
+  in a dm-verity `desktop` pack on the ESP to keep it out of the RAM root (X2). On the
+  **installed system** this reasoning is gone: the desktop userland (sway, mesa, pipewire,
+  bluez, fonts) is the `${PRODUCT_ID}-desktop` meta package, installed with plain `apk add`
+  into the root like any other package (X21.4), sized by disk space, not by a RAM/pack
+  budget. The **live medium** (X21.1) still boots root in RAM and may keep the pack
+  mechanism for its own `desktop` variant image; that is area 2's call, unaffected here.
 - Not measured: mesa size with only the Intel drivers; Alpine ships one mesa-dri-gallium. T03.6 measures
-  whether `mesa-dri-gallium` without llvmpipe/radeon can be split by the recipe (package set is a recipe knob).
+  whether `mesa-dri-gallium` without llvmpipe/radeon can be split by the package set (recipe knob for
+  the live medium; for the installed system it is simply which packages the installer selects).
 
-### D03.12 Hardware packs: contents and firmware selection
-- Decision: the `mod` and `fw-*` packs are read-only squashfs images mounted on `/lib/modules/<kver>` and
-  `/lib/firmware` before `sysinit` (mount owned by area 2). Content:
+### D03.12 Hardware: modules and firmware selection (superseded mechanism, same facts)
+- Superseded by ruling 1.24 (X21.4): the `mod`/`fw-*` dm-verity squashfs packs (old X2) are
+  retired for the installed system — there is no A/B slot to pin pack hashes into, and a
+  mutable root can simply hold the files it needs like any classic Alpine install. The
+  **live/installer medium** (X21.1) still boots a RAM root and may keep a pack-like mechanism
+  for the full firmware set it carries (area 2's call); this file's decision below is about
+  the installed system only. All size measurements below stay valid evidence; only the
+  mechanism changes.
+- New decision. On the installed system, kernel modules for `linux-lts` and the firmware
+  this machine uses are ordinary files under `/lib/modules/<kver>` and `/lib/firmware`,
+  owned by the `linux-lts` apk package and by `linux-firmware-<vendor>` apk packages (X21.4)
+  that the installer selects and `apk add`s into the root, exactly like Alpine's own
+  installer. `linux-firmware-none` is still installed first so `linux-lts` does not pull
+  every firmware subpackage (same reasoning as the old decision). `mkinitfs` (X21.2) builds
+  the installed system's initramfs (with `cryptsetup` and the keymap) from the modules that
+  are actually present on disk, not from a separate pack.
+- Selection algorithm, unchanged in spirit, simplified in mechanism: the installer still runs
+  `os-hwfw`'s probe (opened-firmware trace plus modalias match, same two methods and the same
+  open point about inotify-on-squashfs, now moot since firmware lives on ext4) to decide
+  *which* `linux-firmware-<vendor>` packages and files to keep; what changed is that the
+  result is `apk add linux-firmware-intel` (etc., or a package built to carry only the
+  selected files, T03.6-equivalent work for area 2/11) rather than a pack root-hash pinned in
+  a signed UKI. Later hardware: `rang hw add-firmware` still works, now as a plain `apk add`
+  of the missing vendor package (or `rang hw add-firmware <module|device>` downloading a
+  single file as before, if the installer chose a trimmed custom package over the whole
+  vendor one — that trade-off is T03.6's to re-measure).
+- Why. The pack/dm-verity machinery existed to let a signed, read-only RAM root carry a small
+  firmware subset without rebuilding; on a mutable installed system that reason is gone, and
+  `apk` already does deterministic, signed (Alpine's own keys), reproducible package
+  management for exactly this.
+- Rejected: keeping the pack mechanism just for firmware pinning on an otherwise mutable
+  root (two trust/update mechanisms for one concern); shipping all firmware unconditionally
+  (still rejected, same evidence below).
+- Content measured below is retained as evidence for sizing, now read as "apk package sizes"
+  rather than "pack sizes":
   - **Live media**: all `linux-lts` modules (3728 modules; the pruned set kept by the current
     `modules.list` is 158 modules / 29 MB), plus firmware for the supported families (D03.13), plus
     `wireless-regdb`. Alpine firmware files are already `.zst` (kernel `FW_LOADER_COMPRESS_ZSTD=y`), so
@@ -239,7 +336,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - The probe step of the installer powers on Wi-Fi, Bluetooth and the GPU, plays a short audio
   stream to the DSP, and then freezes the list, shown to the user for approval (`rang hw report`).
 - Later hardware (new dongle, eGPU): `rang hw add-firmware <module|device>` downloads from the
-  Alpine firmware apk and stores under `/data/state/firmware`, mounted at `/lib/firmware/updates`,
+  Alpine firmware apk and stores under `/var/lib/PRODUCT_ID/firmware` (superseded path, was
+  `/data/state/firmware`), mounted at `/lib/firmware/updates`,
   which the kernel searches first. Needs network, which is why the Ethernet/tether support below exists.
 - Rejected: shipping all firmware on the installed system (several hundred MB, no value);
   `linux-firmware` as a hard dependency of `linux-lts`: measured, installing `linux-lts` without a
@@ -251,15 +349,18 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `SND_HDA_INTEL`, `I2C_HID_ACPI`, `HID_MULTITOUCH`, `RTW89`, `MT7925E`, `ATH12K`, `ATH11K_PCI`, `BRCMFMAC`,
   `IGC`, `E1000E`, `R8169`, `USB_RTL8152`, `USB_NET_CDCETHER`, `USB_NET_RNDIS_HOST`, `CRYPTO_USER_API_HASH=y`,
   `CRYPTO_USER_API_SKCIPHER=m`, `KEY_DH_OPERATIONS=y`, `INOTIFY_USER=y`.
-  Present as modules but needed before the pack: `SQUASHFS=m`, `BLK_DEV_LOOP=m`, `EXT4_FS=m`, `VFAT_FS=m`,
-  `DM_CRYPT=m`, `BLK_DEV_DM=m`, storage and USB host drivers: area 2 must carry them in the UKI
+  Present as modules, needed in the **installed system's** `mkinitfs` image to unlock and
+  mount the root (X21.2; superseded reason, was "before the pack"): `EXT4_FS=m`, `VFAT_FS=m`,
+  `DM_CRYPT=m`, `BLK_DEV_DM=m`, storage and USB host drivers. `SQUASHFS=m` and
+  `BLK_DEV_LOOP=m` stay needed only by the live medium (X21.1), which may still mount a
+  squashfs-based image; area 2 must carry the installed system's subset in the UKI
   initrd (list in Interfaces). Minimum kernel for Arrow Lake: the linux-lts line, 7.3.x, satisfies it.
 
 ### D03.13 Hardware support policy
 | Tier | Meaning | Families |
 |---|---|---|
 | 1 reference | tested on real hardware each release | Intel Arrow Lake laptop, Intel Wi-Fi 7 (iwlwifi `bz`/`gl`, `iwlmld`), Intel Bluetooth (`btintel`, `btintel_pcie`), Xe graphics, SOF audio (`sof-firmware` is 54 MiB; installed set is the DSP file for this machine) |
-| 2 supported | module and firmware present in the live pack, CI checks the files exist; fixed on report | Intel AX200/AX210/AX211 and BE200, Realtek rtw88/rtw89, MediaTek mt7921/mt7922/mt7925, Qualcomm ath10k/ath11k/ath12k; Ethernet e1000e, igc, r8169, r8152 USB, cdc_ether/rndis/ipheth/cdc_ncm (USB tethering); NVMe/AHCI/USB storage; AMD and Intel GPUs (mesa) |
+| 2 supported | module present in `linux-lts` and firmware in an installed `linux-firmware-<vendor>` package (superseded: was "the live pack"), CI checks the files exist; fixed on report | Intel AX200/AX210/AX211 and BE200, Realtek rtw88/rtw89, MediaTek mt7921/mt7922/mt7925, Qualcomm ath10k/ath11k/ath12k; Ethernet e1000e, igc, r8169, r8152 USB, cdc_ether/rndis/ipheth/cdc_ncm (USB tethering); NVMe/AHCI/USB storage; AMD and Intel GPUs (mesa) |
 | 3 best effort | works if the module and firmware exist, no promise | Broadcom `brcmfmac`, `rtl8xxxu` USB, NVIDIA through nouveau/nova |
 | not supported | | Broadcom `wl`/`b43`, out-of-tree Wi-Fi drivers, NVIDIA proprietary |
 - The exact Wi-Fi chip of the reference laptop is not known here (Arrow Lake ships BE200, BE201 or
@@ -295,21 +396,32 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 
 ## Interfaces
 
-- To 2 (boot/image): pack mount point and ordering (D03.12); UKI initrd must carry: squashfs, loop,
-  ext4, vfat, dm_crypt/dm_mod and their crypto, nvme, ahci, xhci/usb-storage, i8042/atkbd/hid keyboards;
-  `linux-firmware-none` before the kernel package (D03.12); kernel cmdline carries
-  `os.test=1` (enables serial autologin, F4); `BUILD_DATE` in os-release (D03.6). The regulatory domain and
-  keymap are **not** on the cmdline (R1): they come from `machine.conf` on the ESP, read by init before
-  the LUKS prompt (D04.5, T04.11) and applied at runtime by this area (D03.5).
-- To 4 (storage): `/data/state` and `/data/logs` trees; order `os-data` then `os-state` (D03.9).
+- To 2 (boot/image): for the installed system (superseded: "pack mount point and ordering",
+  D03.12), `mkinitfs`'s module list must carry ext4, vfat, dm_crypt/dm_mod and their crypto,
+  nvme, ahci, xhci/usb-storage, i8042/atkbd/hid keyboards (X21.2); the live medium's UKI
+  initrd keeps squashfs and loop on top of that same list; `linux-firmware-none` before the
+  kernel package either way (D03.12); kernel cmdline carries `os.test=1` on the live/test
+  medium (enables serial autologin, F4); `BUILD_DATE` in os-release (D03.6). The regulatory
+  domain and keymap are ordinary `/etc` config on the installed system, read by `os-locale`
+  after boot (superseded: "come from `machine.conf` on the ESP... before the LUKS prompt",
+  X21.3); the live medium still reads `machine.conf` off the ESP as before, applied at
+  runtime by this area (D03.5). Area 2 also owns the Secure Boot trigger that rebuilds a
+  signed UKI on every kernel upgrade (X21.3) and the systemd-boot ESP entries.
+- To 4 (storage): on the installed system there is no `/data/state`/`/data/logs` split to
+  hand off (superseded, D03.9): state and logs are simply `/etc` and `/var/log` on the one
+  encrypted root; area 4 instead owns `/home` layout, backup and LUKS2 passphrase/recovery
+  key handling on that same root (X21.2, ruling 1.28). The live medium keeps its own
+  `/data`-on-RAM test-persistence scheme (X21.9, T04.10), unrelated to the installed system.
 - To 5 (software/boxes): boxed GUI apps need `XDG_RUNTIME_DIR` (elogind, D03.3), a session bus at
   `$XDG_RUNTIME_DIR/bus` (area 8, D08.3), PipeWire plus `pipewire-pulse` (D03.10),
   `/dev/dri` access through groups `video` and `render` (D03.4), portals (D08.6).
 - To 6 (agent): `doas` and `/usr/libexec/os/priv-run` (D03.4); the agent sandbox gets none of
   `SWAYSOCK`, `WAYLAND_DISPLAY`, the session bus or `/dev/dri` unless granted (D08.5).
 - To 8 (session): `os-netstate` writes `/run/os/net.state`; battery sysfs; greetd and PAM with elogind.
-- To 9 (security): firmware in the pack is covered by the pack hash; user-added firmware under
-  `/data/state/firmware` is not signed (documented risk R03.4).
+- To 9 (security): firmware is covered by Alpine's own apk package signatures on the installed
+  system (superseded: "covered by the pack hash", D03.12); user-added firmware under
+  `/var/lib/PRODUCT_ID/firmware` (superseded path, was `/data/state/firmware`) is still not
+  Alpine-signed by construction and stays documented risk R03.4.
 - To 10 (quality): T03.1 Wi-Fi test with `mac80211_hwsim`; boot-time budget; `ss -lntu` empty.
 - To 11 (distribution): installer steps: network, hostname, timezone, keymap, user, hardware probe (D03.12).
 
@@ -324,7 +436,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - R03.4: user-added firmware is unsigned (low, medium). Mitigation: path is root-only, `rang hw add-firmware`
   verifies the Alpine package signature and logs hashes.
 - R03.5: kernel-opens do not raise inotify events (medium, medium). Mitigation: modalias fallback, T03.7.
-- R03.6: desktop pack is 75+ MB xz (certain, medium): size, update time. Mitigation: D03.11, T03.6.
+- R03.6: the desktop meta package is 75+ MB (certain, medium): disk space, download/update
+  time on `apk upgrade` (superseded framing: was "desktop pack is 75+ MB xz" under the pack
+  mechanism; same weight, now paid as a normal package install). Mitigation: D03.11, T03.6.
 - R03.7: `auth-polkit=false` lets any local user change networking (low, low). Single-user device.
 
 ## Open questions
@@ -371,9 +485,11 @@ Out of scope: suspend on real hardware.
 Depends: T03.9. Done-check: with RTC set to 2000-01-01, boot gives a date at or after `BUILD_DATE`;
 `chronyc tracking` shows a source when online.
 
-### T03.6 Desktop pack size
-Depends: T02.4 (the pack container is decided, X2). Done-check: `du` and xz size of the desktop set, with and without
-llvmpipe/radeonsi; record the table in this file.
+### T03.6 Desktop package set size (was "Desktop pack size", superseded mechanism, D03.11/D03.12)
+Depends: T01.3 (the live-medium variant switch; the pack container itself, X2, is retired for the
+installed system). Done-check: `apk add --simulate` and `apk info -s` of the `${PRODUCT_ID}-desktop`
+meta package's closure, with and without llvmpipe/radeonsi; installed-size delta recorded in this file
+(D03.11) as disk space, not xz pack size.
 
 ### T03.7 Firmware trace spike
 Depends: T03.9. Done-check: on the lts image with a real iwlwifi device (or a driver that calls

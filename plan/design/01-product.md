@@ -1,5 +1,7 @@
 # 1. Product
 
+Re-designed 2026-12-24 after rulings 1.24-1.29.
+
 ## Scope
 Why the OS exists, for whom, its principles and non-goals, its variants, how it compares with
 existing systems, its license and trademark policy, release channels, and the telemetry policy.
@@ -21,20 +23,26 @@ test and release gating (10), installer, hosting, website, contributing, telemet
 ## Decisions
 
 ### D01.1 Vision
-- Decision. `Rang OS` is a small Linux for developers' laptops in which an AI agent is the shell.
-  The whole system is one signed file booted into RAM; everything the user keeps lives on one
-  encrypted data partition; the OS can rewrite itself on request and always has a way back.
-  A developer installs it from a USB stick, logs the agent in once, and asks for what they
-  want: a tool, a service, a small UI, a system change. The OS grows with its user: every
-  request that repeats becomes a readable file (a view, a command line, a recipe line).
+- Superseded by ruling 1.24 (X21.1/X21.2): the "whole system is one signed file booted into
+  RAM" claim and the "an AI agent is the shell" framing are retired. The live RAM-root UKI
+  stays, but only as the installer/rescue medium (X21.1); it is not the product.
+- Decision. `Rang OS` is a small Alpine Linux for developers' laptops, installed to an
+  encrypted disk like a normal distro (classic `setup-disk -m sys` layout, X21.2), with an
+  AI agent available as a program the user starts, not as the login shell (ruling 1.25). A
+  developer installs it from a USB stick (the live/installer medium, X21.1), gets a mutable
+  root that takes `apk upgrade` in place (ruling 1.24), and can start Claude Code or `smith`
+  to get chores done: a tool, a service, a small UI, a system change. The OS grows with its
+  user: every request that repeats becomes a readable file (a view, a command line, a recipe
+  line that `ao` applies with `apk add` and commits to git, ruling 1.29).
   The uniqueness claim below (D01.6) carries an explicit evidence caveat; it is not repeated
   here as a bare fact.
-- Why. Alpine + UKI + RAM root gives a 20.6 MB image that boots in about 1.5 s with 123 MB
-  used (measured, design.md D1/D3). That budget leaves room for the agent, which is the
-  product's difference. The target user already works in a terminal and a browser, so a
-  TTY-first system loses them nothing.
+- Why. Classic Alpine removes a whole class of self-inflicted complexity (A/B slots, packs,
+  image rebuilds, RAM budget fights) for a one-maintainer project, while keeping what actually
+  differentiates the product: small, fast, agent-aware, boring Alpine underneath. The target
+  user already works in a terminal and a browser, so a TTY-first system loses them nothing.
 - Rejected: a general desktop OS with an agent bolted on (the market is full, no edge);
-  a server/cluster OS (Talos owns it).
+  a server/cluster OS (Talos owns it); keeping the RAM-root image as the installed system
+  (ruling 1.24 explicitly reopened and rejected this).
 
 ### D01.2 Persona
 - Decision. One persona for v1.0: **the developer who lives in a terminal**, owns an x86_64
@@ -53,19 +61,27 @@ Ordered; when two collide the earlier wins.
    hidden network calls, the agent's cloud use is the user's own subscription and visible.
 2. **CLIs are the truth.** Every capability is a command first; UIs (views, D7) are thin
    files over commands; there is no state outside files and commands.
-3. **One file is the OS.** The system is a signed UKI plus dm-verity packs (X2); the recipe
-   rebuilds it; the previous one always boots (A/B rollback).
-4. **Root lives in RAM, state lives on `/data`.** A reboot returns to a known good system;
-   the user's life is on one encrypted partition.
-5. **The agent runs as the user and asks before root** (ruling "User + ask for root").
+3. Superseded by ruling 1.24/1.28 (X21.2): "One file is the OS" (a signed UKI plus dm-verity
+   packs with A/B rollback) is retired for the installed system. New: **The disk is the OS,
+   `/etc` is in git.** Root is ext4 on LUKS2, mutable, upgraded in place with `apk upgrade`;
+   there is no A/B slot and no rollback index (ruling 1.28). `ao` keeps `/etc/apk/world` and
+   `/etc` under git (ruling 1.29) so every change is readable and revertible by `git revert`,
+   and recovery is the live USB plus `rang backup` of user data (ruling 1.28), not a second
+   image slot.
+4. Superseded by ruling 1.24 (X21.2): "Root lives in RAM, state lives on `/data`" is retired.
+   New: **Root and `/home` live on one encrypted disk.** The live medium (X21.1) still runs
+   root in RAM, but only as the installer/rescue system; the installed product boots an
+   ordinary ext4-on-LUKS2 root with `/home` on the same volume.
+5. **The agent runs as the user and asks before root** (ruling "User + ask for root", X21.7:
+   the agent never gets `doas`; root goes only through `rang priv` / `os-privd`).
 6. **It grows with its user.** Repeated requests are promoted to saved, readable, versioned
    files; unused ones are archived, never deleted silently.
 7. **Local-first for cheap work.** Lookups, command-not-found, view checks and similar run
    without a model (D8, D7), then with the local model, then with the cloud agent.
 8. **Small is a feature.** Size and boot time are budgets enforced as tests (area 10),
-   not goals.
+   not goals; on the installed system this is mostly `apk`'s own frugality, not a RAM budget.
 9. **Boring where it counts.** Alpine packages, standard tools (`ip`, NetworkManager,
-   OpenRC), upstream Claude Code; we write glue, not forks.
+   OpenRC, bash, ext4), upstream Claude Code; we write glue, not forks.
 - Evidence: each principle maps to a decision in another area (see Interfaces); the numbers
   in 8 are the measurements quoted in D01.1.
 
@@ -85,36 +101,51 @@ Ordered; when two collide the earlier wins.
 | LTS promises beyond two releases | project size |
 
 ### D01.5 Variants
-Three images, one recipe with a `VARIANT` switch, all signed alike. Variant names are
-`core-vm`, `core-hw`, `desktop` everywhere (00-conflicts C1; these replace the earlier
-`virt`/`core` names used in drafts of this file).
+Partly superseded by ruling 1.24 (X21.1/X21.2): "installed system" is no longer a copy of the
+RAM-root UKI; it is a classic Alpine disk install. The three variant names and their meaning
+for the **live/installer medium** are unchanged (`core-vm`, `core-hw`, `desktop`,
+00-conflicts C1); what changes is what happens after install.
 | Variant | For | Kernel | Contents beyond `core-hw` |
 |---|---|---|---|
-| `core-hw` | laptops, no graphics session | `linux-lts` + packs (area 2/3) | tmux, agent, `ip`, NetworkManager + iwd, views TUI |
+| `core-hw` | laptops, no graphics session | `linux-lts` + firmware (area 2/3) | tmux, agent, `ip`, NetworkManager + iwd, views TUI |
 | `desktop` | laptops with a Wayland session | same | sway, foot, grim/slurp, greetd, PipeWire, Bluetooth, Chromium, `vw` GUI renderer |
-| `core-vm` | VMs, CI, demos | `linux-virt` | the `core-hw` userland, no packs; the current 20.6 MB artifact |
-- Media: each variant ships as a UKI (`.efi`), a hybrid live ISO, and an installed system.
-  The live ISO can be tried without installing and carries the full hardware pack.
+| `core-vm` | VMs, CI, demos | `linux-virt` | the `core-hw` userland; the current ~20.6 MB artifact |
+- Media (X21.1, X21.2): each variant still ships as a UKI (`.efi`) and a hybrid live ISO,
+  bootable into a RAM root, for installing or rescuing a machine; `./build.sh` builds only
+  this live/installer ISO (ruling 1.29). The **installed system** is no longer a UKI copy:
+  it is an Alpine "sys" install (`setup-disk -m sys`-like) with an ESP (systemd-boot) and one
+  LUKS2 partition holding the ext4 root and `/home` (X21.2); `desktop` there means the
+  `${PRODUCT_ID}-desktop` meta package installed with `apk`, not a mounted pack (X21.4). The
+  "hardware pack"/dm-verity mechanism (old X2) is retired with it; firmware is selected by the
+  installer from `linux-firmware-<vendor>` packages (X21.4).
 - Add-ons, not variants: the hive toolkit (ruling), a local model, boxes, mise.
-- Why. `desktop` is a superset of `core-hw`, so the test matrix (area 10) is 3 variants, not 6.
-  Rejected: one image with everything (breaks the size budget); per-vendor images (maintenance).
+- Why. `desktop` stays a superset of `core-hw` so the test matrix (area 10) is 3 live variants
+  plus one installed-system axis, not a cross product of images. Rejected: one image with
+  everything (still true, now for size and clarity rather than a RAM budget); per-vendor
+  images (maintenance); keeping the installed system as a RAM-root UKI (ruling 1.24).
 
 ### D01.6 Competitive landscape
 Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we do otherwise.
 | Project | Take | Differ | Source |
 |---|---|---|---|
-| Alpine Linux | the userland, `apk`, musl, OpenRC, size and security stance; we track its stable branch | we pack it as a RAM-root UKI with A/B rollback and an agent; Alpine's own installer is an `apk`-on-disk model | https://alpinelinux.org/about/ |
+| Alpine Linux | the userland, `apk`, musl, OpenRC, size and security stance; we track its stable branch; installed as a classic `apk`-on-disk system much like Alpine's own installer (ruling 1.24) | an agent layer (`ao`/`rang`/views) on top, `/etc` kept under git (ruling 1.29), and a RAM-root UKI live/rescue medium (X21.1) | https://alpinelinux.org/about/ |
 | NixOS | the whole system is a declarative recipe, rollbacks | no new language: the recipe is a shell-sourceable config plus a package list the agent edits; no store, so no weight | https://nixos.org/ |
-| Fedora Silverblue / Bluefin | image-based, atomic, rollback, containers for apps (Bluefin targets developers) | A/B whole-image in RAM, not ostree; boxes via distrobox on `/data` like their toolbox model | https://docs.fedoraproject.org/en-US/fedora-silverblue/ , https://projectbluefin.io/ |
+| Fedora Silverblue / Bluefin | image-based, atomic, rollback, containers for apps (Bluefin targets developers) | superseded by ruling 1.24: we are a classic mutable Alpine install, no atomic rollback; boxes via distrobox on /home like their toolbox model | https://docs.fedoraproject.org/en-US/fedora-silverblue/ , https://projectbluefin.io/ |
 | ChromeOS + Crostini | locked-down core plus a Linux container for developers | the container is optional (boxes), the core is already a developer system, no vendor account | https://chromeos.dev/en/linux |
 | Qubes OS | clear threat model, honest isolation language | no VM-per-app; we say boxes are not a boundary (D6); smaller hardware needs | https://www.qubes-os.org/intro/ |
 | Omarchy | opinionated Linux for developers, shipped agent CLIs, fast "install and go" | Alpine/small instead of Arch/Hyprland; agent is the shell, with permission and offline stories | https://omarchy.org/ |
 | Talos Linux | immutable, API-managed, no shell, minimal; image + A/B upgrades | a shell and agent are the point; single machine, not Kubernetes | https://www.talos.dev/ |
 | Red Hat "agentic OS" prototype (fedora-bootc) | proves the idea: hardened image as foundation for agents | a research prototype for running agents on servers; ours is a product for a developer's own laptop | https://www.redhat.com/en/blog/building-hardened-image-based-foundation-ai-agents |
 | Rivet agentOS | agent sandbox as a first-class runtime, Apache-2.0 | an npm library/sandbox, not a bootable OS | https://github.com/rivet-dev/agentos |
-- Conclusion. No active project combines a RAM-root signed single-file OS, an agent as the
-  login shell and an on-device generated UI layer. Not verified: that no such project exists
-  beyond what the searches returned (2 queries; see the spike log).
+- Superseded by ruling 1.24/1.25 (X21.1/X21.2): the original uniqueness claim ("a RAM-root
+  signed single-file OS, an agent as the login shell") no longer describes the product; the
+  installed system is a classic mutable Alpine disk install (D01.1), the agent is a program
+  (D01.1, ruling 1.25), and the RAM-root UKI survives only as the installer/rescue medium.
+- Decision. Updated conclusion: no active project combines a small, agent-aware Alpine
+  install with an on-device generated UI layer (views, D7) and a disposable live/rescue
+  medium built from the same recipe. Not verified: that no such project exists beyond what
+  the searches returned (2 queries; see the spike log) — this was already true of the old
+  claim and remains true of the new one.
 - This uniqueness label is not verified (2 queries only, above) and R01.1 recommends leading
   with measurable facts instead. Carry this caveat wherever the claim is reused externally
   (marketing copy, the website D11.6): never state D01.1's uniqueness sentence without it.
@@ -147,10 +178,16 @@ Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we d
 | `stable` | tagged `vX.Y.Z`, passed the full gate (D10.9) and soaked in beta >= 14 days | minor every ~3 months (estimate), patches as needed | everyone, default |
 | `beta` | tagged `vX.Y.0-beta.N`, same gate except the soak and the hardware reports | on demand, roughly every 2-4 weeks before a minor | volunteers |
 - Nightly builds exist as CI artifacts (area 10) and are not a channel: no update manifest points at them.
-- Versioning (X6): SemVer for the OS image; a separate monotonic build serial is the rollback index (02 D02.8). A minor may bump the Alpine branch (within 4 weeks of an
-  Alpine stable release, "bump each release"); a patch never does: it ships only package fixes
-  from the same branch. Alpine publishes a new branch about every 6 months (estimate from
-  https://alpinelinux.org/releases/; T01.4 re-checks).
+- Versioning (X6), partly superseded by ruling 1.24/1.28 (X21.5): SemVer still applies to
+  the project's own apk packages (`rang`/`ao`/`vw`/`smith`/`os-*`, X21.4) and to the
+  live/installer ISO (ruling 1.29). The monotonic build serial as a **rollback index** (old
+  02 D02.8) is retired: there is no A/B slot to index. Updates are `apk upgrade` against
+  Alpine's pinned stable branch plus the project's own signed repo (X21.5); channels
+  `stable`/`beta` are branches of the project repo, not image tags; downgrade is `apk`'s own,
+  best effort, no guaranteed rollback. A minor may still bump the pinned Alpine branch
+  (within 4 weeks of an Alpine stable release, "bump each release"); a patch never does: it
+  ships only package fixes from the same branch. Alpine publishes a new branch about every
+  6 months (estimate from https://alpinelinux.org/releases/; T01.4 re-checks).
 - Channel switch: `rang channel stable|beta` rewrites the config and the next update check
   reads that manifest (D11.5). A switch from beta to stable never downgrades below the running
   version; it waits.
@@ -170,7 +207,7 @@ Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we d
   | Class | Fields |
   |---|---|
   | always with any switch | schema version, `Rang OS` version, channel, variant, install id (random, rotated every 30 days), week number |
-  | `crash` | crash kind (kernel panic, init failure, A/B rollback, service crash), service name, exit code, sanitized backtrace for our Rust binaries (no paths outside `/usr`), boot slot |
+  | `crash` | crash kind (kernel panic, init failure, service crash; "A/B rollback" and "boot slot" are retired, ruling 1.24/1.28: there is no slot to roll back), service name, exit code, sanitized backtrace for our Rust binaries (no paths outside `/usr`) |
   | `usage` | counters only: boots, update outcomes, rebuilds, `add`/`try` counts, views opened, views generated, agent provider kind (`claude`, `local`, `other`), boot-time bucket, RAM bucket |
   | machine class (optional with `usage`) | CPU vendor + family, RAM bucket, GPU vendor, firmware vendor class, Secure Boot on/off; coarse buckets only, 09 D09.12's table, no model strings; **not collected at all during the `beta` soak** (D01.8), and on `stable` a published aggregate shows a machine-class cohort only once it has >= 20 installs, smaller cohorts fold into "other" (D09.12, enforced by T09.10's Done-check) |
 - Never collected: commands, arguments, file names or paths, agent prompts or answers, URLs,
@@ -187,7 +224,7 @@ Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we d
   the next payload; `status`, `on`, `off`, `forget` exist; payloads are sent weekly (usage)
   or on next boot (crash) over HTTPS, at most 8 KB each.
 - Why. Developers distrust telemetry; the only credible form is opt-in, enumerable, inspectable.
-  The crash and A/B-rollback signal is the one most needed to run a distro with a small team.
+  The crash signal is the one most needed to run a distro with a small team.
 - Rejected: opt-out (breaks principle 1); third-party analytics SDKs (leaks, supply chain).
 - Backend: D11.9.
 

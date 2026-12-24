@@ -1,5 +1,7 @@
 # 5. Software
 
+Re-designed 2026-12-24 after rulings 1.24-1.29.
+
 Worker W3, 2026-12-23. Spike logs: scratch `w3/` (commands and results are quoted inline below).
 
 ## Scope
@@ -26,83 +28,158 @@ design (9, 6); views (7).
 - "User + ask for root": nothing privileged happens without the user's approval (area 6, D06.8).
 - D8 (design.md): commands DSL, lookup order, nothing installed without confirmation.
 - F8 (tasks.md Diary): apk database after the mkinitfs trick (spike S3 below).
+- 1.24 (X21.2/X21.4/X21.5): classic Alpine install, mutable root, `apk upgrade` in place.
+  Supersedes the RAM-root UKI as the installed system and, with it, the "pending replay at
+  boot" machinery of D05.1 (an `apk add` on a mutable persistent root is simply installed,
+  nothing to replay) and the `core`/`app` route split of D05.1/D05.2 (X21.6: the apps sysroot
+  and the `agent` pack are obsolete; Claude Code and Chromium install into the root with apk).
+- 1.26/1.27: bash is the login shell and the agents' executor; missing commands use an
+  explicit lookup (`ao which <cmd>`, plus the agent on request); bash's
+  `command_not_found_handle` calls the same local lookup (X4: never an agent automatically).
+- 1.29 (X21.4): `./build.sh` builds only the live/installer ISO; on the installed system `ao`
+  keeps `/etc/apk/world` and `/etc` under git — this replaces the old `/data/recipe` user
+  layer (`user.conf`, a three-way merge at distro upgrades) with the real `/etc` itself.
 
 ## Decisions
 
-### D05.1 One front door, five routes
+### D05.1 One front door, four routes, no rebuild (superseded mechanism, ruling 1.24/X21.4/X21.6)
 
-- Decision. `ao <name>`, `ao try <name>`, `ao rm <name>` is the only user-facing installer. A **route** is
-  picked per name, in this order, and the choice is printed before anything happens:
+- Superseded. The whole "five routes + recipe user layer + pending-replay-at-boot +
+  rebuild-to-fold-in" design existed because the running root was RAM and only a rebuilt
+  image was ever persistent. Ruling 1.24 removes that premise: the installed root is a
+  mutable ext4-on-LUKS2 filesystem that survives a reboot on its own. `core` installs no
+  longer need a replay step, a "rebuild pending" state, or a separate recipe user layer;
+  `apk add` on the real root **is** the persistent action. The `app` route (apps sysroot on
+  `/data`, D05.2) is separately retired by X21.6 below. `ao try`'s old meaning ("no recipe
+  edit, no commit, no replay entry, gone at reboot") also stops making sense as written,
+  since a plain `apk add` now survives reboot by default; it is redefined below.
 
-  | Route | Lands in | Persistent | Needs rebuild | Typical |
-  |---|---|---|---|---|
-  | `core` | live root (RAM) via `apk add` | after replay at boot, folded in by rebuild | yes (lazy) | htop, ripgrep, git, <40 MiB |
-  | `app` | apps sysroot on /data (D05.2) | yes, immediately | no | chromium, big GUI apps |
-  | `deb` | default Debian box (D05.3) | yes | no | code, vendor .debs |
-  | `mise` | `~/.local/share/mise` on /data (D05.4) | yes | no | node, python, go |
-  | `note` | nothing | - | - | explains the right command |
+- New decision. `ao <name>`, `ao try <name>`, `ao rm <name>` stays the only user-facing
+  installer. A **route** is picked per name, in this order, printed before anything happens:
 
-  Route choice: the commands DB entry if there is one (D05.6); otherwise exact apk package
-  name -> `core` when installed size plus dependencies is under `CORE_ADD_MAX` (64 MiB,
-  recipe-tunable) and free RAM allows, `app` otherwise. Flags force a route:
-  `--core --app --deb --mise`.
-- `add <name>` (persistent):
-  1. Resolve name and route, `apk add --simulate` (or the route's dry run). Show size, RAM cost
-     and route. A non-interactive caller must pass `--yes`; an agent caller is gated by the
+  | Route | Lands in | Typical |
+  |---|---|---|
+  | `core` | the real root, `apk add` | htop, ripgrep, git, Claude Code, Chromium (X21.6: no size ceiling needed, this is now every native Alpine package) |
+  | `deb` | default Debian box (D05.3, unchanged) | code, vendor `.deb`s |
+  | `mise` | `~/.local/share/mise` (D05.4, path now under `/home`, unchanged otherwise) | node, python, go |
+  | `note` | nothing | explains the right command |
+
+  Route choice: the commands DB entry if there is one (D05.6); otherwise an exact apk
+  package name is `core`. `CORE_ADD_MAX` and the `app` flag are retired: there is no RAM
+  budget forcing big packages onto a second root (X21.6); Chromium (322 MiB installed) and
+  Claude Code (296 MiB) are plain `core` installs like any other, paid for in disk space, not
+  RAM. Flags force a route: `--core --deb --mise`; `--app` is kept only as a **deprecated
+  alias for `--core`** for one release (prints a one-line notice), then removed, so any
+  script or doc written against the old X16/D05.1 flag set does not break silently.
+- `add <name>` (persistent, no longer a two-step "install then fold in at rebuild"):
+  1. Resolve name and route, `apk add --simulate` (or the route's dry run). Show size and
+     route. A non-interactive caller must pass `--yes`; an agent caller is gated by the
      broker (D06.8), never by `--yes` alone.
-  2. `core`: write the line into the **user layer** of the recipe (below), commit, then install
-     live with `apk add` (root, through `rang priv`, D06.8), then add the package to the
-     **pending replay list** and show "N pending, rebuild to fold in" on the status line. The
-     broker (06 T06.2) is an M2 task; T05.2 (M1) ships before it, so M1 uses a test-mode stub for
-     root (`os.test=1` grants the call directly, no VT prompt) and T05.2 is re-run against the
-     real broker once T06.2 lands (00-conflicts C15).
-  3. `app|deb|mise`: install, write the manifest line (`/data/recipe/user.conf`
-     `APP += chromium`), commit. No root needed except the first-time sysroot bootstrap.
-  4. On any failure after the recipe edit, `git revert` the commit: the recipe never lists
+  2. `core`: `apk add` (root, through `rang priv`, D06.8), then commit `/etc/apk/world` and
+     `/etc` in the git repo described in D05.1a (ruling 1.29), message `add: htop`.
+  3. `deb|mise`: install, write the manifest line (`~/.config/PRODUCT_ID/software.conf`
+     `DEB += code`, superseded path, was `/data/recipe/user.conf`), commit to the same `/etc`
+     git repo (the manifest file lives under `/etc` too, so one repo covers both).
+  4. On any failure, `apk del`/uninstall and `git revert` the commit: the record never lists
      something that is not installed.
-- `try <name>`: same install, no recipe edit, no commit, no replay entry. Recorded in
-  `/run/PRODUCT_ID/try.list` and gone at reboot (for `app|deb|mise` routes the files stay on /data;
-  `rang gc` removes unreferenced ones, and `try --promote` turns a try into an add).
-- `remove <name>`: reverse. `core`: delete from the user layer, or when the package is in the
-  base recipe, add it to `PACKAGES_DEL` (guarded by a **protected list**: busybox, openrc,
-  apk-tools, the agent, the boot tools; removal refused with a reason). Then `apk del`,
-  commit, mark rebuild pending. `app|deb|mise`: delete from the sysroot/box/mise and the
-  manifest, commit.
-- Recipe user layer. `/data/recipe/` is the git repo of area 2 (D02.7: `recipe.conf`,
-  `recipe.lock`, `overlay/`). `ao` and `ao rm` never edit `recipe.conf` (it is seeded from the image
-  and replaced by a three-way merge at distro upgrades); they edit one extra file in the same repo,
-  `/data/recipe/user.conf`, same `KEY="a b c"` syntax, which `build.sh` sources **after**
-  `recipe.conf`. Request to area 2: add `user.conf` to the closed key set, with the keys
-  `PACKAGES_ADD`, `PACKAGES_DEL`, `APPS`, `DEBS`, `MISE`, `REPOS`; `build.sh lock` refreshes
-  `recipe.lock` at rebuild. User commands are not in the recipe: they live in `/data/commands`
-  (area 4, own git repo). Rebuild (area 2) = `recipe.conf` + `user.conf` + `overlay/`. One commit
-  per action, message `add: htop`, `remove: nano`, `try --promote: jq`; author is the local user.
-- **Replay at boot.** The root is in RAM, so a live `apk add` is lost at reboot. Until the
-  user rebuilds, an OpenRC service `pkg-replay` (after `/data` is mounted, before login) runs
-  `apk add --no-network` of the pending list from the apk cache on /data. Typical cost: a few
-  seconds, no network. After a rebuild the new image already contains the packages, the
-  pending list is cleared, and the replay is a no-op. A package missing from the cache is
-  reported, not fetched silently.
-- Rebuild trigger. `ao` and `ao rm` for the core route never rebuilds by itself (a rebuild takes minutes and
-  writes the ESP, a privileged action). It marks "rebuild pending" and the launcher/status
-  line shows it. `rang rebuild` is explicit, or offered at shutdown ("N changes pending, rebuild
-  now?"). Estimate: the unattended-rebuild policy is Q05.1.
-- apk cache. `/data/cache/apk/` is the apk cache for both the live root (`/etc/apk/cache`
-  symlink) and rebuilds, and the sysroot of D05.2. Rules: `apk cache sync` after each core
-  add keeps exactly the world of the pending set; `rang gc` prunes versions not referenced by the
-  running slot, the pending set or the previous slot; size cap `APK_CACHE_MAX` (default 2 GiB).
-- Live-install guard. The RAM root is the budget: refuse a `core` add that leaves less than
-  25 % of RAM free, and print the `app` route as the alternative.
-- Why. One verb for the user and the agent (the agent uses the same CLI, D06.5), recipe stays
-  the single source of truth (D1, D5), reboot never silently loses an install.
-- Rejected: auto-rebuild on every add (minutes of CPU, ESP write without consent); live install
-  only, no recipe (loses the self-describing system); separate install commands per backend
-  (the user should not need to know).
-- Evidence: Alpine's package model supports `--root`, `--no-network` and explicit cache dirs
-  (spike S3: `apk --root R add|fix|upgrade` ran against a trimmed database). Replay timing is an
-  estimate: T05.2 measures it.
+- `try <name>` (ruling: redefined, not retired — reason below). Same install as `add`
+  (`apk add`/box/mise), but recorded in `/run/PRODUCT_ID/try.list` instead of committed to
+  git. At the next `logout` (the session's own exit hook, area 8) or reboot, `os-try-gc`
+  reads that list and removes anything still on it that was never promoted: `apk del` for
+  `core`, the box/mise equivalent otherwise. `try --promote <name>` (or using the package
+  before logout and answering "keep it?" on the status line) moves it into `add`'s commit
+  path instead. Why redefine rather than retire: the old "try" earned its keep by letting the
+  user sample a tool without consequence; on a RAM root that was nearly free (nothing
+  persisted anyway), but on a persistent root an uncommitted `apk add` would otherwise be a
+  silent, permanent change the next `apk upgrade` carries forward forever. A logout-scoped
+  removal keeps the same "no consequence" promise with less code than the old replay list,
+  since there is no second, lazy "fold in" state to reconcile.
+- `remove <name>`: reverse. `core`: `apk del`, guarded by the same **protected list** as
+  before (busybox, openrc, apk-tools, the agent, the boot tools; refused with a reason), then
+  commit. `deb|mise`: delete from the box/mise and the manifest, commit. No rebuild step: the
+  change is already live and already persistent.
+- apk cache: `/var/cache/apk/` (superseded path, was `/data/cache/apk/`), Alpine's own
+  default location on a classic install; `rang gc` still prunes versions not referenced by
+  the installed world or the pending `try` set; size cap `APK_CACHE_MAX` (default 2 GiB)
+  stays as a policy, enforced by a cron/OpenRC job rather than at rebuild time (there is no
+  rebuild event to hook it to any more).
+- Why. One verb for the user and the agent (the agent uses the same CLI, D06.5) still holds;
+  what disappears is the two-phase "install now, make it real at rebuild" dance, which was
+  only needed to work around a RAM root. `/etc` under git (D05.1a) is now the single source
+  of truth, not a separate recipe layer.
+- Rejected: keeping the replay/rebuild machinery for consistency with the old live-medium
+  code path (the live medium keeps its own build-time recipe, D05.1a, unaffected, but the
+  installed system has no reason to carry parallel machinery for something that already
+  works with a direct `apk add`); auto-committing without `git`-tracking removals (loses the
+  audit trail ruling 1.29 asks for).
+- Evidence: Alpine's package model behaviour (`apk add`, `--simulate`, cache dirs) is
+  unchanged from spike S3 below. `os-try-gc` and the logout hook are new, unverified code:
+  T05.2 covers them.
 
-### D05.2 Big native apps: an apps sysroot on /data, run in a mount namespace
+### D05.1a `/etc` under git: the recipe's replacement on the installed system (ruling 1.29)
+- Decision. On the installed system, `/etc` itself is a git repository (`git init` by the
+  installer at first boot, `.gitignore` for volatile files: `/etc/machine-id`,
+  `/etc/mtab`, `/etc/resolv.conf`, `/etc/hostname` is tracked, log and cache directories
+  under `/etc` if any are excluded). `/etc/apk/world` (Alpine's own list of explicitly
+  installed packages) is tracked like any other file: a `core` add/remove is "apk changed
+  `/etc/apk/world`, `ao` committed it." `ao`, `ao rm` and `rang priv`'s package verbs are the
+  only things that commit; a stray manual edit is visible as an uncommitted diff
+  (`rang doctor` flags it) rather than silently lost, which is softer than the old
+  recipe's "recipe never lists something not installed" invariant but matches how every
+  other classic Alpine admin already treats `/etc`.
+- This replaces, for the installed system only, D02.7's `recipe.conf`/`recipe.lock`/
+  `overlay/` and the `/data/recipe` user layer of the old D05.1: **the recipe and
+  `./build.sh` now build only the live/installer ISO** (ruling 1.29); they do not describe
+  the running installed system at all. `recipe.conf` still exists as the thing that builds
+  the live medium and seeds the installer's package choices (area 2/11's business); it is
+  no longer three-way-merged against a running system because there is no running system
+  built from it after install.
+- Why. Git-tracked `/etc` is the smallest mechanism that gives the same two things the old
+  recipe gave: a diffable history of every system change, and a path back (`git revert`,
+  `git log -- /etc/apk/world`) without inventing a parallel file format or a merge step.
+- Rejected: keeping a separate `/data/recipe` manifest alongside the real `/etc` (two sources
+  of truth that can drift); a NixOS-style declarative store (ruled out at D01.6, no new
+  language).
+
+### D05.2 Apps sysroot: retired as the big-app route, repurposed as an optional sandbox (X21.6, X21.9 T05.9)
+
+- Superseded by ruling 1.24/X21.6: "the apps sysroot and the `agent` pack are obsolete.
+  Claude Code installs into the root with apk from Anthropic's apk repo; Chromium comes from
+  Alpine's repo into the root." The reason the sysroot existed — big native apps must not
+  burn RAM or outlive a RAM-root core update — is gone on a persistent root: Chromium and
+  Claude Code are `core` route installs (D05.1), updated by the same `apk upgrade` as
+  everything else, on the same Alpine branch, with no second apk database to keep in sync
+  (R05.3, closed by this change rather than mitigated).
+- Decision on T05.9/T05.1 (X21.9, my call, with reason): **repurpose**, do not delete, the
+  bwrap-wrapper half of this work (`os-app`, the mount-namespace launcher) as an **opt-in
+  sandbox for untrusted or experimental software**, not the default path for any named app.
+  `ao --sandbox <pkg>` bootstraps a disposable second apk root under
+  `~/.local/share/PRODUCT_ID/sandboxes/<name>` (superseded path, was `/data/apps/sysroot`)
+  on first use and runs the program through the same `bwrap` wrapper as before (binds,
+  namespace, GPU access unchanged from the old D05.2 evidence). Reason to keep it: the bwrap
+  mechanism is real, tested-enough infrastructure (see the Chromium/headless evidence below)
+  that is independently useful for running something the user does not want in the shared
+  root's package database at all (a one-off binary, a build of unknown provenance) — deleting
+  it would throw away working isolation code for no size or RAM benefit, since the old
+  reason to use it (RAM budget) is gone but the isolation benefit (packaging/filesystem
+  boundary, not a security one, same honest limit as before) is not.
+  `direct` launch mode (D05.2's `direct` vs `ns` distinction) is retired with the sysroot:
+  there is no second root to launch "directly" out of any more; a `core` install already
+  runs in the real root's own namespace by definition.
+- Original evidence (unchanged facts, now read as "general bwrap feasibility" rather than
+  "the Chromium route"): `apk add -s chromium` 228 packages / 883 MiB; a sysroot with
+  `alpine-baselayout busybox chromium font-dejavu` 239 packages / 894 MiB; `bwrap --bind ...
+  /usr/bin/chromium --version` ran unmodified in the namespace; headless `--dump-dom` crashed
+  identically with and without `--no-sandbox`, in bwrap and in a plain chroot (not a bwrap
+  bug; still undiagnosed, carried to T05.9's new Done-check below since the sandbox route
+  still needs it if anyone uses `--sandbox chromium`).
+- Rejected: deleting the sandbox mechanism outright (loses isolation for a case the project
+  will plausibly need: `ao --deb` already proves users want to try unvetted software; a
+  native-binary equivalent of that is a reasonable ask); keeping it as the only route for
+  "big" apps by package-size heuristic (X21.6 explicitly closes that: size is no longer the
+  deciding factor, trust/provenance is, and only the user can judge that per package).
+
+### D05.2a (history) Big native apps: an apps sysroot on /data, run in a mount namespace
 
 - Decision. Big native apps (Chromium first; later anything with a large dependency closure)
   are installed by `apk --root /data/apps/sysroot` into a **second apk root with its own database and
@@ -161,15 +238,24 @@ design (9, 6); views (7).
 - Rejected: Flatpak for Chromium (decided in D05.5), the `core` route for anything over
   `CORE_ADD_MAX`.
 
-### D05.3 Boxes for .deb software: podman in the `boxes` pack, rootless, storage on /data
+### D05.3 Boxes for .deb software: podman, rootless, storage under `/home` (path superseded, X21.2)
 
-- Decision. distrobox + podman are in the **`boxes` pack** (X2: a dm-verity squashfs on the ESP, mounted read-only from disk, not copied into RAM; profile `dev`, on by
-  default; omitted in the `min` profile), not in the RAM root and not on /data. Containers, images and volumes live on
-  /data (`/data/boxes`, owner user, inside the LUKS volume). The default box is
-  `debian:trixie` named `deb`, created on first `ao --deb`.
-  Why a verified pack and not /data: rootless podman needs `newuidmap`/`newgidmap` (setuid helpers), user
-  namespaces with a subuid range, and cgroup access; none of this works from inside a bwrap
-  sysroot (one-line id map). The cost is small enough:
+- Path note (superseded, ruling 1.24/X21.2): every `/data/boxes/...` path below moves to
+  `~/.local/share/PRODUCT_ID/boxes/...` (or wherever area 4 lands the per-user data tree on
+  the single LUKS2 root, since `/data` as a separate partition is retired) — same layout,
+  same reasoning, different mount point, because storage is now simply part of `/home`. This
+  file keeps the old `/data/boxes` spelling below for the parts unchanged since 2026-12-23;
+  do not read it as a surviving `/data` partition.
+- Decision. distrobox + podman stay **core** route packages (X21.6 retires the old `boxes`
+  dm-verity pack: on a mutable installed root they are plain `apk add` into the root, not a
+  mounted pack; profile `dev`, on by default, omitted in the `min` profile remains a recipe
+  concept for what the installer offers, not a pack boundary). Containers, images and
+  volumes live on `/data/boxes` (owner user, inside the LUKS2 volume; path superseded as
+  noted above). The default box is `debian:trixie` named `deb`, created on first `ao --deb`.
+  Why a core install and not a sandboxed sysroot: rootless podman needs
+  `newuidmap`/`newgidmap` (setuid helpers), user namespaces with a subuid range, and cgroup
+  access; none of this works from inside a bwrap sysroot (one-line id map, D05.2). The cost
+  is small enough to simply be part of the root:
   `apk add -s podman distrobox` = **58 packages**; podman itself is **54 MiB** installed
   (distrobox 390 KiB, crun 568 KiB, netavark 5.1 MiB, aardvark-dns 1.3 MiB, passt 697 KiB).
   Total increment on a busybox base: **+94 MiB** (spike S5), roughly 30 MiB xz-compressed
@@ -206,12 +292,13 @@ design (9, 6); views (7).
   user layer, so a reinstall rebuilds them.
 - Limits (carried over from D6): no kernel modules or drivers from `.deb`; systemd units inside
   do not start; boxes share the kernel, a convenience boundary, not a security one.
-- Rejected: podman on /data (breaks setuid helpers, see Why); Docker (root daemon);
-  fuse-overlayfs by default (slower, an extra moving part); LXC/systemd-nspawn (no systemd).
+- Rejected: podman inside a bwrap sandbox route instead of core (breaks setuid helpers, see
+  Why); Docker (root daemon); fuse-overlayfs by default (slower, an extra moving part);
+  LXC/systemd-nspawn (no systemd).
 - Evidence: package sizes and counts from `apk info -s` and `apk add -s` in alpine:3.25 (above).
   Not verified: a real rootless `podman run` (needs the QEMU image, T05.3).
 
-### D05.4 mise: a binary and its data on /data, a small runtime in the core
+### D05.4 mise: a binary and its data on `/home`, a small runtime in the core (path superseded)
 
 - Decision. mise is the supported way to get language toolchains (node, python, go, rust,
   java...). Layout:
@@ -266,7 +353,7 @@ NAME ROUTE TARGET... ["description"]            # a command
 ```
 | Route | Target | Meaning when `NAME` is missing |
 |---|---|---|
-| `apk` | package, optional `@box` | `ao <pkg>` (route per D05.1; `@box` = `--app`) |
+| `apk` | package, optional `@box` | `ao <pkg>` (route per D05.1; `@box` = `--sandbox`, superseded meaning, was `--app`, D05.2) |
 | `deb` | package, optional `@REPO` | `ao --deb <pkg>`; `@REPO` must be declared |
 | `mise` | `tool[@version]` | `ao mise <tool>` |
 | `alias` | existing command | "did you mean `fd`?" and run it if the user agrees |
@@ -277,36 +364,47 @@ and prints one line per error (`file:line: message`). The checker is part of the
 (`vw check` sibling, subcommand `cmd check`, area 7 owns the crate; we add the grammar).
 Descriptions are one line, at most 80 characters.
 
-**Layers** (later overrides earlier):
+**Layers** (later overrides earlier; paths superseded, ruling 1.24/X21.2: `/data/commands` was
+a separate git repo on the `/data` partition, now simply `/etc/PRODUCT_ID/commands` under the
+same `/etc` git repo as everything else, D05.1a):
 1. `/usr/share/PRODUCT_ID/commands/*.cmd`: generated, in the image, ~1000 lines (~80 KB, estimate).
-2. `/data/commands/*.cmd`: user entries, under git.
-3. `/data/commands/learned.cmd`: appended when the user accepts a long-tail answer.
+2. `/etc/PRODUCT_ID/commands/*.cmd`: user entries, under the `/etc` git repo (D05.1a).
+3. `/etc/PRODUCT_ID/commands/learned.cmd`: appended when the user accepts a long-tail answer.
 Plus two non-DSL data files in the image: `alpine.idx` (`cmd<TAB>package` for the whole Alpine
 `main` + `community` `cmd:` index, ~9 000 lines, ~250 KB, estimate) and `typo.idx` (names for the
 distance match = PATH + all DSL names).
 
-**Lookup at a miss** (the shell hook calls `rang cnf <name>`; budget is per step, total target
-under 50 ms for everything before the agent):
-1. Already installed in another route? (`/data/apps/export/bin`, box exports, mise shims,
-   `try.list`): print "installed, not on PATH here" and stop.
+**Lookup at a miss, named `ao which` per ruling 1.27** (renamed from the earlier working name
+`rang cnf`; `rang cnf` stays as a deprecated alias for one release since it was already used
+elsewhere in this plan). The bash hook (below) calls `ao which <name>`; budget is per step,
+total target under 50 ms for everything before the agent:
+1. Already installed in another route? (box exports, mise shims, `try.list`): print
+   "installed, not on PATH here" and stop. (`/data/apps/export/bin` is retired with the apps
+   sysroot, D05.2.)
 2. Exact name in the DSL layers (3 -> 2 -> 1). Hit: show the line's route, description,
    `Install with: ao <name>`, ask `[y/N]`.
 3. Exact name in `alpine.idx` (offline) or `apk search -e cmd:<name>` when an index is cached:
    hit -> route `apk`.
 4. Typo match, Damerau-Levenshtein <= 2 against `typo.idx`: "did you mean `htop`?".
-5. Answer cache `/data/cache/cnf.tsv` (name -> accepted line or "none", with a date).
+5. Answer cache `/etc/PRODUCT_ID/cnf-cache.tsv` (superseded path, was `/data/cache/cnf.tsv`;
+   excluded from the `/etc` git repo's tracked set since it is a cache, not configuration)
+   (name -> accepted line or "none", with a date).
 6. The local model, if installed (`routing.cnf=local`, the default, X4): one question, about 100 tokens in and one line out. The answer is
    accepted only if it **parses as one DSL line with an allowed route**, the package exists
    (`apk search`, Debian Contents, mise registry), and the user confirms. Accepted -> appended
    to `learned.cmd`; so the next miss of the same name costs 0 tokens.
-7. Then it stops and offers "ask the agent" as an explicit action (`rang agent ask`). cnf **never** calls Claude automatically (X4: a Claude call costs ~12k tokens).
+7. Then it stops and offers "ask the agent" as an explicit action (`rang agent ask`). `ao which` **never** calls Claude automatically (X4: a Claude call costs ~12k tokens; ruling 1.27 restates this explicitly for the Korn-shell/bash follow-up).
 Nothing installs without a keypress; the agent never acts on a miss by itself. Proposals offer `[t] ao try` or `[a] ao` (X16).
 
-**Shell hook.** Claude Code requires `bash` or `zsh` for its Bash tool (docs, setup page,
-"Alpine Linux and musl-based distributions"); busybox ash has no
-`command_not_found_handle`. Decision: **bash is in the core and is the interactive login shell**
-(area 8 sets the login shell; interface below). `/etc/bash/bashrc.d/cnf.sh` defines
-`command_not_found_handle() { rang cnf "$@"; return 127; }`. busybox `sh` stays `/bin/sh`.
+**Shell hook (ruling 1.26/1.27).** Claude Code requires `bash` or `zsh` for its Bash tool
+(docs, setup page, "Alpine Linux and musl-based distributions"); busybox ash and the Korn
+shells considered and rejected at ruling 1.25/1.26 have no `command_not_found_handle`.
+Decision, confirmed rather than superseded by the rulings: **bash is in the core and is the
+interactive login shell** (ruling 1.26, area 8 D08.1/D08.2 build the session on it).
+`/etc/bash/bashrc.d/cnf.sh` defines
+`command_not_found_handle() { ao which "$@"; return 127; }` (ruling 1.27: "bash's
+`command_not_found_handle` calls the same local lookup and prints the suggestion, never an
+agent"). busybox `sh` stays `/bin/sh` for system scripts.
 The handler prints and prompts only when stdin is a TTY; otherwise it prints one line to stderr
 (so scripts and the agent get a clean, parseable message: `Rang OS: command not found: x (try:
 ao x)`).
@@ -420,31 +518,36 @@ the table below from `w3/s5.log`.
 
 ## Interfaces
 
-- Area 2: user layer is read by rebuild (`user.conf`, `overlay/`, `commands/`); stub package for
-  F8; `pkg-replay` service ordering after the /data mount; `CORE_ADD_MAX`; cmdline
-  `cgroup_no_v1=all`. Area 2 decides the base recipe format; this area only adds the user layer.
-- Area 3: subuid/subgid range at user creation, `cgroups` OpenRC service, bash in the core,
-  `libstdc++`/`libgcc`, `bwrap`, podman package set per profile.
-- Area 4 (D04.7 tree; this area adds `apps/sysroot`, `apps/export` under `apps/`, and
-  `recipe/keys/`): paths `/data/recipe/`, `/data/cache/apk`, `/data/apps`, `/data/apps/export`,
-  `/data/boxes`, `~/.local/share/mise`, `~/.local/bin`, `/data/logs/software.log`; quotas; backup includes
-  the recipe repo and excludes caches.
-- Area 6: the agent calls `ao`, `ao try`, `ao rm`, `rang repo` (never `apk` directly); privileged steps go
-  through `rang priv` (D06.8); the cnf micro-prompt uses the agent plug-in `ask` verb (D06.4).
+- Area 2 (superseded by ruling 1.29): area 2's recipe/`build.sh` now builds only the
+  live/installer ISO (X21.4); it no longer reads a "user layer" from a running installed
+  system, since there is none to fold back in. Still shared: the stub package for F8
+  (D05.1a's install path is unaffected by it), and cmdline `cgroup_no_v1=all` which area 2
+  carries on the installer-built system's own cmdline generation (X21.3). `CORE_ADD_MAX` and
+  `pkg-replay` are retired with D05.1.
+- Area 3: subuid/subgid range at user creation, `cgroups` OpenRC service, bash in the core as
+  the login shell (ruling 1.26), `libstdc++`/`libgcc`, `bwrap`, podman package set per profile.
+- Area 4 (superseded paths; this area no longer adds `apps/sysroot`/`apps/export` under a
+  separate `/data`, D05.2): paths now under the single root/`/home` volume (X21.2) —
+  `/etc/PRODUCT_ID/commands`, `/etc/apk/cache` (-> `/var/cache/apk`), `~/.local/share/PRODUCT_ID/sandboxes`
+  (optional, D05.2), `~/.local/share/PRODUCT_ID/boxes`, `~/.local/share/mise`, `~/.local/bin`,
+  `/var/log/software.log`; quotas; backup includes `/etc` (the git repo, D05.1a) and excludes caches.
+- Area 6: the agent calls `ao`, `ao try`, `ao rm`, `ao which`, `rang repo` (never `apk` directly); privileged steps go
+  through `rang priv` (D06.8); the `ao which` long-tail step uses the agent plug-in `ask` verb (D06.4).
 - Area 7: `cmd check` subcommand shares the lexer crate; descriptions seed the CLI catalogue.
-- Area 8: login shell bash; launcher lists `/data/apps/export/*.desktop` and box exports; notifications.
-- Area 9: signing of the image that carries T1 fingerprints; log format; the broker.
-- Area 10: tests in Tasks.
+- Area 8: login shell bash (ruling 1.26); launcher lists box exports and sandbox app exports; notifications.
+- Area 9: signing of Anthropic's and the project's own apk repos that carry T0/T1 fingerprints; log format; the broker.
+- Area 10: tests in Tasks; the installed-system QEMU test (10 D10.2) now exercises `ao`/`ao which` on a disk image, not a RAM root.
 
 ## Risks
 
-- R05.1 apk install of an 880 MiB closure on /data is slow on small SSDs or first run on Wi-Fi. Likelihood high, impact medium. Mitigation: progress output, resumable cache in `/data/cache/apk`, size shown before confirming.
-- R05.2 Chromium's sandbox or GPU path fails inside bwrap (spike did not reach a page load). Likelihood medium, impact high. Mitigation: T05.1 first; fallbacks in order: extra bwrap binds, `--disable-setuid-sandbox`, last resort a documented `--no-sandbox` for the desktop variant only with a visible note.
-- R05.3 The sysroot and the core drift (two musl versions). Likelihood low, impact low (isolated by design). Mitigation: one branch pin in the recipe, bumped together; `rang doctor` prints both.
-- R05.4 Replay at boot fails offline because the cache was pruned. Likelihood low, impact medium. Mitigation: `gc` never prunes the pending set; failure is reported on the status line, not fatal.
-- R05.5 F8 resurfaces on kernel upgrade (mkinitfs returns). Likelihood high if left as is, impact medium (bloat, trigger errors). Mitigation: the stub package (S3 conclusion), T05.4.
+- R05.1 apk install of an 880 MiB closure (Chromium + Claude Code, now both `core` route) is slow on small SSDs or first run on Wi-Fi. Likelihood high, impact medium. Mitigation: progress output, resumable cache in `/var/cache/apk`, size shown before confirming.
+- R05.2 Chromium's sandbox or GPU path fails inside bwrap, relevant only to the optional `--sandbox` route now (D05.2; spike did not reach a page load for that case). Likelihood medium, impact medium (lower than before: Chromium itself is a direct `core` install, not sandboxed by default). Mitigation: T05.9 (renumbered from T05.1) first; same fallback order as before for anyone using `--sandbox chromium`.
+- R05.3 Superseded/closed by ruling 1.24/X21.6: the old risk was two musl versions (core vs sysroot) drifting; with Chromium and Claude Code both as `core` installs there is one apk database and one musl, so this risk is retired. The optional `--sandbox` route (D05.2) can still drift from the core by design (that is its point), tracked as the honest limit already stated there, not a risk to mitigate.
+- R05.4 Superseded/closed by ruling 1.24: "replay at boot fails offline" cannot happen any more, there is no replay step (D05.1). The equivalent new risk is R05.4a below.
+- R05.4a (new) `ao try`'s logout-time removal (`os-try-gc`, D05.1) fails to run (crash, power loss) and a tried package silently becomes permanent. Likelihood low, impact low (same outcome as the user running `ao add` by mistake; discoverable via `rang doctor` diffing `/etc/apk/world` against the git history). Mitigation: `os-try-gc` also runs at next boot for anything still in `try.list`, not only at logout.
+- R05.5 F8 resurfaces on kernel upgrade (mkinitfs returns) — now specifically about the **live/installer medium's** mkinitfs trick (X21.9 note: the installed system's own `mkinitfs` is a normal, intended dependency per X21.2, so F8 does not apply there at all). Likelihood high if left as is on the live medium, impact medium (bloat, trigger errors). Mitigation: the stub package (S3 conclusion), T05.4, scoped to the live/installer build.
 - R05.6 A bad generated DSL entry installs the wrong thing. Likelihood low, impact medium. Mitigation: confirmation always, `cmd check`, coverage floor, review of every generator diff.
-- R05.7 Debian boxes contain unvetted software with network access and `/home` access. Likelihood medium, impact medium. Mitigation: documented as convenience boundary; box home is `/data/boxes/<name>-home`, not the real home, unless `--share-home`.
+- R05.7 Debian boxes contain unvetted software with network access and `/home` access. Likelihood medium, impact medium. Mitigation: documented as convenience boundary; box home is `~/.local/share/PRODUCT_ID/boxes/<name>-home` (superseded path, was `/data/boxes/<name>-home`), not the real home, unless `--share-home`.
 - R05.8 tldr CC BY 4.0 attribution forgotten. Likelihood low, impact low (legal). Mitigation: ATTRIBUTION file is a CI check.
 
 ## Open questions
@@ -455,21 +558,19 @@ the table below from `w3/s5.log`.
 
 ## Tasks
 
-- T05.1 Chromium launcher on the apps sysroot.
-  Depends: T05.9, T08.3 (desktop boots with sway), bwrap in the core, T03.10 (dispatcher skeleton).
-  Done-check: in QEMU, `ao chromium` bootstraps `/data/apps/sysroot`, `chromium --version` prints, and
-  `os-app chromium --headless=new --dump-dom 'data:text/html,<p>ok</p>'` prints `<p>ok</p>` as a
-  normal user with the Chromium sandbox enabled; `du -sm /data/apps/sysroot` is recorded; rebooting and
-  swapping to the other slot keeps Chromium working (`rang rollback` then run again).
-  Out of scope: GPU acceleration tuning, other apps, the launcher UI (8).
-- T05.2 `ao`, `ao try`, `ao rm` + user layer + replay.
-  Depends: T05.1 not needed; area 2 recipe loader, area 4 /data mount, T03.10 (dispatcher skeleton).
-  Done-check: in QEMU with /data: `ao htop` -> `git -C /data/recipe log --oneline | head -1`
-  shows `add: htop`; `htop --version` works; reboot; `htop --version` still works (replay) and
-  `time` of the replay service is recorded (target under 10 s); `ao try jq` leaves no commit and
-  jq is gone after reboot; `ao rm htop` commits and `htop` is gone; `ao --core <pkg over 64 MiB>`
-  refuses with the `app` suggestion.
-  Out of scope: rebuild itself (2), the agent paths.
+- T05.1 Retired (ruling 1.24/X21.6): "Chromium launcher on the apps sysroot". Chromium is now
+  a plain `core` install (D05.1); its launcher work is folded into T05.2's done-check below
+  and T06.1 (Claude Code, area 6), neither of which needs the apps sysroot any more.
+  Depends: none. Done-check: n/a. Out of scope: n/a.
+- T05.2 `ao`, `ao try`, `ao rm`, `ao which` on the installed root (rewritten for ruling 1.24/1.27: no user layer, no replay, `/etc` is the git repo).
+  Depends: area 3 user/doas setup, D05.1a's `/etc` git init, T03.10 (dispatcher skeleton).
+  Done-check: in QEMU on an installed disk image: `ao htop` -> `apk info -e htop` succeeds and
+  `git -C /etc log --oneline -- apk/world | head -1` shows `add: htop`; reboot; `htop --version`
+  still works with no replay step; `ao try jq` leaves no `/etc` commit, and after a simulated
+  logout (`rc-service os-try-gc start` or the session's own hook) `apk info -e jq` fails; `ao rm
+  htop` commits and `htop` is gone; `ao chromium` installs the 322 MiB package directly with no
+  sysroot bootstrap step and `chromium --version` prints.
+  Out of scope: the optional `--sandbox` route (D05.2, T05.9), the agent paths.
 - T05.3 Boxes: podman rootless, distrobox, `ao --deb`.
   Depends: area 3 subuid/cgroups, kernel modules overlay/tun, T03.10 (dispatcher skeleton).
   Done-check: in QEMU as the normal user: `podman run --rm docker.io/library/alpine echo ok` prints ok
@@ -490,24 +591,33 @@ the table below from `w3/s5.log`.
   code @microsoft`, `node` -> `mise node@lts` in the output; `SOURCES.lock` has five sha256 lines;
   `commands/ATTRIBUTION` exists; the run is reproducible on the same inputs (two runs, identical `sha256sum`).
   Out of scope: the agent micro-prompt.
-- T05.6 `rang cnf` and the bash hook.
+- T05.6 `ao which` and the bash hook (renamed from "`rang cnf` and the bash hook", ruling 1.26/1.27).
   Depends: T05.5, D06.4 `ask` verb (can be stubbed), T03.10 (dispatcher skeleton).
   Done-check: in QEMU, typing `htop` in an image without it prints the install line and prompts;
   `fdfind` suggests `fd`; a typo `htpo` suggests `htop`; `xyzzy` with no agent prints one stderr
-  line; time of steps 1-5 under 50 ms (`time rang cnf htop`); `learned.cmd` gains a line after an
-  accepted agent answer.
+  line; time of steps 1-5 under 50 ms (`time ao which htop`); `learned.cmd` gains a line after an
+  accepted agent answer; `command_not_found_handle` in bash calls `ao which` (not an agent).
   Out of scope: UI.
-- T05.7 mise on /data.
+- T05.7 mise on the installed root.
   Depends: T05.2, bash profile, `libstdc++`, T03.10 (dispatcher skeleton).
   Done-check: `ao mise`, then `mise use -g node@22` and `node --version` print versions with
-  `MISE_ALL_COMPILE=false`; `mise data is under `/data/apps` (the `~/.local/share/mise` bind); nothing larger than 3 MiB was added to
-  the core.
+  `MISE_ALL_COMPILE=false`; mise data is under `~/.local/share/mise` on the installed root
+  (superseded: was a bind to `/data/apps`); nothing larger than 3 MiB was added to the core.
   Out of scope: other languages.
 - T05.8 External repository management.
   Depends: T05.3, T03.10 (dispatcher skeleton).
   Done-check: `rang repo add vscode ... --key key.asc` shows the fingerprint and needs confirmation; the
   repo works inside box `deb` only; a changed key makes `apt update` in the box fail until re-approved;
-  `/data/logs/software.log` has one line per action.
+  `/var/log/software.log` has one line per action.
   Out of scope: apk third-party repositories.
-- T05.9 Apps sysroot bootstrap and `direct` launch mode without Chromium (split from T05.1 so that Claude Code, T06.1, does not wait for sway). Depends: T04.10. Done-check: in QEMU `ao --app jq` bootstraps `/data/apps/sysroot` (`apk --root /data/apps/sysroot info -e jq` succeeds), `os-app jq --version` prints a version in `ns` mode and a `direct` export of a test binary runs in the core namespace; `du -sm` of the bootstrap recorded. Out of scope: Chromium and GPU (T05.1), the launcher UI (8).
+- T05.9 Optional `--sandbox` bwrap route (rewritten for ruling 1.24/X21.6/X21.9: repurposed
+  from "Apps sysroot bootstrap and `direct` launch mode without Chromium", which existed to
+  let Claude Code, T06.1, install without waiting for sway; that dependency no longer exists
+  since Claude Code is now a plain `core` install, D05.1/D05.2).
+  Depends: none (bwrap is a core package).
+  Done-check: in QEMU, `ao --sandbox jq` bootstraps `~/.local/share/PRODUCT_ID/sandboxes/jq`
+  (`apk --root ... info -e jq` succeeds) and runs it through `bwrap`; `du -sm` of the
+  bootstrap recorded. Out of scope: Chromium and GPU inside the sandbox (that case is
+  optional and unverified, R05.2), the launcher UI (8), any default app routing (nothing
+  defaults to `--sandbox`, D05.1).
 - T05.10 Collision check of the `ao` command (X16). Depends: none. Done-check: `apk search -e cmd:ao` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/ao[[:space:]]' Contents-amd64.gz` for Debian trixie prints nothing, or the match is recorded in 01a-name.md with the resolution. Out of scope: trademark.
