@@ -40,6 +40,15 @@ if [ "$before" = "$after" ]; then ok "changes nothing without --yes (first MiB u
 out2=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p; /usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/vdb; echo RC=\$?")
 if has "$out2" "boot medium" && ! has "$out2" "RC=0"; then ok "refuses the boot device"; else bad "refuses the boot device"; fi
 
+# 2b. A disk carrying ANOTHER OS's ESP (a foreign \EFI\BOOT\BOOTX64.EFI) is not the boot
+# medium: the installer must be able to overwrite it.
+out2b=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p
+sgdisk -Z /dev/vda >/dev/null 2>&1; sgdisk -n 1:0:+64M -t 1:ef00 /dev/vda >/dev/null
+mkfs.vfat /dev/vda1 >/dev/null; mkdir -p /tmp/e; mount -t vfat /dev/vda1 /tmp/e
+mkdir -p /tmp/e/EFI/BOOT; echo 'ID=otheros' > /tmp/e/EFI/BOOT/BOOTX64.EFI; umount /tmp/e
+/usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/vda; echo RC=\$?")
+if has "$out2b" "RC=0"; then ok "accepts a disk with a foreign EFI loader"; else bad "accepts a disk with a foreign EFI loader"; fi
+
 # 3. The real run: GPT + LUKS2 (D04.3) + ext4 + D04.14's top-level tree, left mounted at
 # /mnt via --target.
 out3=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p

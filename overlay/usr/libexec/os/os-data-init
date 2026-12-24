@@ -59,26 +59,67 @@ DISK=$1
 
 modprobe vfat >/dev/null 2>&1 || true
 
-# is_boot_medium <disk>: true if <disk>, or any of its existing partitions, carries a FAT
-# filesystem with a /EFI/BOOT/BOOT*.EFI file - the standard UEFI removable-media boot path,
-# and exactly what this project's own live ESP/ISO always has (build.sh's `efi`/`iso` targets
-# write BOOTX64.EFI there; see T10.2's test harness, which boots the image from a synthetic
-# FAT device the same way). Content-based, not device-name-based (D04.1): the live medium can
-# land on any device name depending on how it is attached.
-is_boot_medium() {
+# in_use <disk>: true if <disk> or one of its partitions is mounted or held by device-mapper.
+in_use() {
 	d=$1
 	for part in "$d" "$d"[0-9]* "$d"p[0-9]*; do
 		[ -b "$part" ] || continue
-		# blkid's own -s/-o filtering is unreliable on busybox; match the full line instead
-		# (same style as the existing find_data_disk in /etc/init.d/os-data).
-		case "$(blkid "$part" 2>/dev/null)" in *'TYPE="vfat"'*) ;; *) continue ;; esac
+		grep -q "^$part " /proc/mounts && return 0
+		n=${part##*/}
+		[ -n "$(ls "/sys/class/block/$n/holders" 2>/dev/null)" ] && return 0
+	done
+	return 1
+}
+
+# loader_partuuid: the PARTUUID of the partition the firmware loaded us from, as systemd-stub
+# (or systemd-boot) records it in the EFI variable LoaderDevicePartUUID; empty if unknown
+# (no efivarfs, or a -kernel direct boot in the test harness).
+loader_partuuid() {
+	ev=/sys/firmware/efi/efivars
+	[ -d "$ev" ] && [ -z "$(ls -A "$ev" 2>/dev/null)" ] && mount -t efivarfs efivarfs "$ev" 2>/dev/null
+	f=$ev/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+	[ -r "$f" ] || return 0
+	# 4 attribute bytes, then a UTF-16LE string; keep the ASCII characters, lower-case them.
+	tail -c +5 "$f" | tr -d '\000' | tr 'A-F' 'a-f'
+}
+
+# is_boot_medium <disk>: true if <disk> holds the partition we booted from. Preferred: the
+# loader's PARTUUID (exact, and lets the installer overwrite a disk that carries another OS's
+# \EFI\BOOT\BOOTX64.EFI). Fallback when that variable is unavailable: a FAT partition with
+# /EFI/BOOT/BOOT*.EFI counts as a possible boot medium (conservative; the message says why).
+is_boot_medium() {
+	d=$1
+	lp=$(loader_partuuid)
+	if [ -n "$lp" ]; then
+		# busybox blkid prints no PARTUUID; sgdisk reports each GPT partition's unique GUID.
+		sgdisk -p "$d" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1}' | while read -r n; do
+			g=$(sgdisk -i "$n" "$d" 2>/dev/null | sed -n 's/^Partition unique GUID: //p' | tr 'A-F' 'a-f')
+			[ "$g" = "$lp" ] && echo hit
+		done | grep -q hit && return 0
+		return 1
+	fi
+	for part in "$d" "$d"[0-9]* "$d"p[0-9]*; do
+		[ -b "$part" ] || continue
+		info=$(blkid "$part" 2>/dev/null)
+		case "$info" in *'TYPE="iso9660"'*)
+			echo "os-data-init: $part holds an ISO 9660 filesystem (a live medium)" >&2; return 0 ;;
+		esac
+		# blkid's own -s/-o filtering is unreliable on busybox; match the full line instead.
+		case "$info" in *'TYPE="vfat"'*) ;; *) continue ;; esac
 		probe=$(mktemp -d)
 		if mount -t vfat -o ro,noatime "$part" "$probe" 2>/dev/null; then
 			hit=
-			for f in "$probe"/EFI/BOOT/BOOT*.EFI; do [ -e "$f" ] && hit=1 && break; done
+			# Only our own UKI counts: its .osrel section carries ID=<PRODUCT_ID>. Another
+			# OS's fallback loader (a disk the user wants to install over) does not.
+			for f in "$probe"/EFI/BOOT/BOOT*.EFI; do
+				[ -e "$f" ] && grep -aq "^ID=$PRODUCT_ID\$" "$f" && hit=1 && break
+			done
 			umount "$probe"
 			rmdir "$probe"
-			[ -n "$hit" ] && return 0
+			if [ -n "$hit" ]; then
+				echo "os-data-init: no LoaderDevicePartUUID; $part carries this product's own boot loader" >&2
+				return 0
+			fi
 		else
 			rmdir "$probe"
 		fi
@@ -86,6 +127,7 @@ is_boot_medium() {
 	return 1
 }
 
+in_use "$DISK" && die "refusing: $DISK (or a partition of it) is mounted or in use"
 is_boot_medium "$DISK" && die "refusing: $DISK looks like the boot medium"
 
 case "$DISK" in
