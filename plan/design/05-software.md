@@ -563,7 +563,7 @@ the table below from `w3/s5.log`.
   and T06.1 (Claude Code, area 6), neither of which needs the apps sysroot any more.
   Depends: none. Done-check: n/a. Out of scope: n/a.
 - T05.2 `ao`, `ao try`, `ao rm`, `ao which` on the installed root (rewritten for ruling 1.24/1.27: no user layer, no replay, `/etc` is the git repo).
-  Depends: area 3 user/doas setup, D05.1a's `/etc` git init, T03.10 (dispatcher skeleton).
+  Depends: T04.13 (`/etc` git seeded at install), T03.10 (dispatcher skeleton) (plan change P1, 2026-12-24).
   Done-check: in QEMU on an installed disk image: `ao htop` -> `apk info -e htop` succeeds and
   `git -C /etc log --oneline -- apk/world | head -1` shows `add: htop`; reboot; `htop --version`
   still works with no replay step; `ao try jq` leaves no `/etc` commit, and after a simulated

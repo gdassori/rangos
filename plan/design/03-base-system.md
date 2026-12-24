@@ -457,8 +457,7 @@ and the result recorded in 01a-name.md with its resolution. Out of scope: tradem
 
 ### T03.12 core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness (F14, QC4 b)
 Depends: T10.2. Done-check: `NET=1 test/run.sh 'ip -4 addr show eth0; wget -qO- https://dl-cdn.alpinelinux.org/alpine/ >/dev/null && echo NET-OK'` prints an address and `NET-OK`;
-without `NET=1` the guest has no NIC and still reaches `OS-READY` (unchanged); the T05.9 checks run in QEMU with `NET=1`
-(`ao --app jq`, `os-app jq --version`, a second boot without reinstall); boot time recorded. Out of scope: NetworkManager and iwd (core-hw, T03.9), Wi-Fi (T03.1).
+without `NET=1` the guest has no NIC and still reaches `OS-READY` (unchanged); `NET=1 test/vm start` gives the persistent VM the same network; boot time recorded (narrowed 2026-12-24: the T05.9 checks follow T05.9's own Done-check; done, see tasks.md). Out of scope: NetworkManager and iwd (core-hw, T03.9), Wi-Fi (T03.1).
 
 ### T03.1 Wi-Fi test with mac80211_hwsim
 Depends: kernel flavour lts in the recipe (area 2), T03.9. Done-check: `test/run.sh` boots core-hw

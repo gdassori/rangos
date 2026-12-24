@@ -5,20 +5,15 @@ re-design). Owner: consolidation. Source of truth for tasks: `plan/tasks.md` (su
 Done-check, Out of scope) and the area files (detail). Open questions: `13-questions.md`.
 Conflicts: `00-conflicts.md`.
 
-**Milestone numbering note.** `plan/tasks.md`'s own task headings still carry their original
-`[M1]`-`[M6]` tags (plus `[M7]` for the v1.1 backlog); those tags exist only so
-`plan/check-plan.py` can validate that a task never depends on a later one, and were left
-unchanged by the re-design to avoid re-touching ~130 task headings for a cosmetic renumbering.
-**This roadmap's M1-M7 are a different, current cut**, reflecting the classic-Alpine architecture;
-the mapping table below says which tasks.md tasks fall in which of *this* document's milestones.
-Retired tasks (`[-]` in tasks.md) are excluded from every milestone's task list and count below:
-they are not scheduled work any more.
+**Milestone tags.** Since plan change P1 (2026-12-24) the `[M1]`-`[M7]` tags in `plan/tasks.md`
+are this roadmap's milestones (`[M8]` is the v1.1 backlog); `plan/check-plan.py` checks that no task
+depends on a task of a later milestone. Retired tasks (`[-]`) keep their last tag and are not scheduled.
 
 ## Milestones (this re-design's cut)
 
 | M | Name | Goal |
 |---|---|---|
-| M1 | The live ISO with network, plus the first real `ao`/`rang` verbs | Boots to a shell with Ethernet/Wi-Fi from the live medium (X21.1); `ao`/`rang` dispatch and the first few verbs (add, try, remove, command lookup) work against a throwaway root in the test harness |
+| M1 | The live ISO with network, plus the first real `ao`/`rang` verbs | Boots to a shell with Ethernet/Wi-Fi from the live medium (X21.1); `ao`/`rang` dispatch and the command lookup work on the live medium; the persistent `ao` verbs (add, try, remove) need an installed disk and moved to M2 (plan change P1) |
 | M2 | The installer producing a classic install in QEMU on a virtual disk | `installer run` partitions a qcow2, creates LUKS2+ext4 (D04.12), `apk add --root`s the base set, installs systemd-boot + `secureboot-hook`, seeds `/etc` as git (D04.14); the next boot reaches a login prompt from the disk |
 | M3 | The reference laptop (core-hw, Wi-Fi, firmware selection) | `core-hw` boots on real hardware with Wi-Fi/Ethernet, picks `linux-firmware-<vendor>` packages by hardware detection (R02.7/X21.4), and the hardware matrix has real entries |
 | M4 | The project apk repo, signing, updates, optional Secure Boot hook | The project's own signed apk repository (T09.12) publishes `stable`/`beta` branches (T11.18); `rang update` is an `apk` wrapper against it (T11.17); `secureboot-hook` re-signs the UKI on every kernel upgrade, end to end, with optional Secure Boot enrolment |
@@ -34,22 +29,18 @@ M3 and M4 do not depend on each other and could run in parallel once M2 is done.
 
 ## Milestone task mapping and counts
 
-Counts exclude retired (`[-]`) tasks and are best-effort (this mapping redistributes the old
-M2/M3 task lists across the new M2/M3/M4 cut by content; a few single-task placements may move
-after the independent review). "New" marks the 13 tasks added by this re-design
-(`T02.14-16, T04.12-14, T08.10, T09.12-13, T10.11-12, T11.17-18`); "narrowed" marks the 2 tasks
-kept with a reduced scope (`T04.11`, `T09.9`).
+Generated from the `plan/tasks.md` tags (plan change P1, 2026-12-24); retired tasks excluded.
 
-| New M | Count | Tasks |
+| M | Count | Tasks |
 |---|---|---|
-| M1 | 32 | T01.1, T01.2, T01.6, T03.10, T02.1, T02.12, T04.10, T05.10, T05.2, T05.4, T05.9, T06.12, T03.11, T07.1, T05.5, T05.6, T07.2, T07.4, T10.2, T03.12, T06.1, T06.6, T06.8, T07.3, T07.5, T10.1, T10.10, T11.12, T11.13, T11.8, T01.3, T01.4 |
-| M2 | 20 | T04.12 (new), T04.13 (new), T04.14 (new), T02.15 (new), T02.7, T08.1, T08.10 (new), T11.1, T11.3, T11.4, T11.15, T11.7, T04.5, T04.6, T10.4, T10.11 (new), T10.12 (new), T04.7, T04.11 (narrowed), T04.4 |
-| M3 | 30 | T05.7, T06.3, T06.10, T06.11, T06.4, T06.7, T02.3, T02.8, T03.9, T03.1, T03.2, T03.3, T03.4, T03.5, T03.7, T03.8, T02.16 (new), T05.3, T05.8, T06.2, T06.5, T06.13, T08.2, T08.9, T10.3, T10.5, T10.6, T10.7, T11.2, T02.2 |
-| M4 | 15 | T09.1, T09.2, T09.3, T09.4, T09.5, T09.6, T09.7, T09.9 (narrowed), T09.11, T11.5, T02.14 (new), T09.12 (new), T09.13 (new), T11.17 (new), T11.18 (new) |
-| M5 | 8 (+1 retired) | T03.6, T07.6, T08.3, T05.1 \*, T07.7, T08.4, T08.5, T08.6, T08.7 |
-| M6 | 8 | T01.5, T07.8, T07.9, T09.10, T10.8, T11.16, T11.11, T11.9 |
+| M1 | 28 | T01.1, T01.2, T01.3, T01.4, T01.6 (done), T02.1 (done), T02.12 (done), T03.10 (done), T03.11, T03.12 (done), T04.10 (done), T05.4 (done), T05.5, T05.9, T05.10, T06.12, T07.1 (done), T07.2, T07.3, T07.4, T08.8 (done), T09.2 (done), T10.1, T10.2 (done), T10.10, T11.8, T11.12 (done), T11.13 |
+| M2 | 18 | T02.15, T04.5, T04.6, T04.12, T04.13, T05.2, T05.6, T06.1, T06.6, T06.8, T07.5, T10.4, T10.11, T10.12, T11.1, T11.3, T11.4, T11.15 |
+| M3 | 33 | T02.2, T02.3, T02.8, T02.16, T03.1, T03.2, T03.3, T03.4, T03.5, T03.7, T03.8, T03.9, T04.4, T05.3, T05.7, T05.8, T06.2, T06.3, T06.4, T06.5, T06.7, T06.10, T06.11, T06.13, T08.1, T08.2, T08.9, T08.10, T10.3, T10.5, T10.6, T10.7, T11.2 |
+| M4 | 19 | T02.7, T02.14, T04.7, T04.11, T04.14, T09.1, T09.3, T09.4, T09.5, T09.6, T09.7, T09.9, T09.11, T09.12, T09.13, T11.5, T11.7, T11.17, T11.18 |
+| M5 | 8 | T03.6, T07.6, T07.7, T08.3, T08.4, T08.5, T08.6, T08.7 |
+| M6 | 8 | T01.5, T07.8, T07.9, T09.10, T10.8, T11.9, T11.11, T11.16 |
 | M7 | 2 | T02.10, T10.9 |
-| backlog v1.1 | 3 | T04.9, T09.8, T11.10 |
+| backlog v1.1 (`[M8]`) | 3 | T04.9, T09.8, T11.10 |
 
 \* T05.1 (Chromium launcher on the apps sysroot) is retired (X21.6); the M5 slot it held is now
 simply "Chromium ships as a plain Alpine package", which needs no dedicated task of its own —
@@ -61,25 +52,26 @@ T04.8, T05.1, T06.9, T11.6, T11.14. Kept as historical evidence in `tasks.md`/ar
 
 ## The first 10 tasks after approval
 
-Already done and kept (evidence in `plan/tasks.md`): T01.6, T02.1, T02.12, T03.10, T04.10, T05.4,
-T07.1, T08.8 (superseded by T08.10), T10.2; T05.9 is merged with its in-VM check pending on T03.12.
-The ten below are the next ones whose dependencies are all done (computed from `plan/tasks.md`).
+Done since approval (ruling 1.30): T03.12, T11.12, T09.2. Done before it and kept: T01.6, T02.1,
+T02.12, T03.10, T04.10, T05.4, T07.1, T08.8 (superseded by T08.10); T05.9 is merged, its new
+`--sandbox` Done-check is open. The critical path to M2 is
+**T04.12 -> T02.15 -> T11.1 -> T04.13 -> T05.2 -> T06.1** (plan change P1: the persistent `ao` verbs
+and Claude Code need an installed disk; Secure Boot is optional and off that path).
+The ten below have all their dependencies done (computed from `plan/tasks.md`, 2026-12-24).
 
 | # | Task | Why now |
 |---|---|---|
-| 1 | T03.12 core-vm network (udhcpc on eth0, user-mode NIC in the harness) | F14: gates every in-VM check that needs the network, and closes T05.9's pending check |
-| 2 | T11.12 Privacy guard (check and pre-commit hook) | The repository is public: catch personal data before the next push |
-| 3 | T09.2 Pin Alpine keys and the lockfile in `build.sh` | Supply chain of every later build; F13 groundwork |
-| 4 | T05.2 `ao`, `ao try`, `ao rm` + user layer + replay | The first real package verbs on the live medium |
-| 5 | T05.5 Commands generator and `cmd check` | Feeds `ao which` and the bash command-not-found suggestion (ruling 1.27) |
-| 6 | T07.2 F6 fix in `view-core` | Open finding F6 |
-| 7 | T09.12 The project's own apk repository | Every Rang OS component ships as an apk from it (X21.4) |
-| 8 | T04.12 `os-data-init` for the classic layout | The first step of the installed-system layout (M2) |
-| 9 | T01.3 Variant switch in the recipe | Needed before the installer builds core-hw and desktop |
-| 10 | T10.1 CI KVM probe | Decides whether CI can run the VM tests |
+| 1 | T04.12 `os-data-init` for the classic layout | Head of the M2 critical path (LUKS2 + ext4 root) |
+| 2 | T05.5 Commands generator and `cmd check` | Feeds `ao which` and the bash hint (ruling 1.30, QX1) |
+| 3 | T09.12 The project's own apk repository | Rang components ship as apks from it (X21.4); the installer will need it |
+| 4 | T10.12 Ownership audit as a release gate | F15 regression guard, cheap now |
+| 5 | T07.2 F6 fix in `view-core` | Open finding F6 |
+| 6 | T05.9 rework to `ao --sandbox` | Its new Done-check, now that the VM has a network |
+| 7 | T01.3 Variant switch in the recipe | Also closes F16; see F19 (overlap with T02.8) |
+| 8 | T10.1 CI KVM probe | Decides whether CI can run the VM tests |
+| 9 | T03.11, T05.10, T06.12 Name collision checks | Three lookups, one worker |
+| 10 | T01.1 `LICENSE`, `NOTICE`, `THIRD_PARTY.md`, SPDX check | Public repo hygiene |
 
-Then, pushing straight into M2: T04.12 (`os-data-init` for the classic layout), T02.15 (mkinitfs
-with `cryptsetup`), T02.14 (`secureboot-hook` end to end), T11.1 (installer CLI skeleton).
 
 ## Old roadmap (pre-1.24) mapped
 

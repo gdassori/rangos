@@ -642,7 +642,7 @@ bash +2 MiB, podman set +94 MiB) are in `05-software.md`.
 ## Tasks
 
 - T06.1 Claude Code install route and login (superseded dependency: was the apps sysroot, T05.9; ruling 1.24/X21.6 makes this a plain `core` install so area 5's dispatcher skeleton is all it needs from area 5).
-  Depends: area 5 T03.10 (dispatcher skeleton), T03.12 (core-vm network, F14).
+  Depends: T05.2 (`ao`), T03.12 (core-vm network, F14) (plan change P1, 2026-12-24).
   Done-check: in QEMU on an installed disk image, `rang agent start` runs `ao claude-code`, then
   `claude --version` prints a version; `claude doctor` shows `Package manager: apk`; a real machine
   login by hand (URL + pasted code) succeeds; `ls -l ~/.claude/.credentials.json` shows mode 600 on the installed root's `/home`.

@@ -20,7 +20,7 @@ for b in blocks:
     for k, v in f.items():
         if not v or not v.group(1).strip():
             errors.append('%s missing %s' % (tid, k))
-    deps = re.findall(r'T\d\d\.\d+', f['Depends'].group(1)) if f['Depends'] else []
+    deps = re.findall(r'T\d\d\.\d+', re.sub(r'\([^)]*\)', '', f['Depends'].group(1))) if f['Depends'] else []  # ids inside (...) are notes, not dependencies
     tasks[tid] = (int(ms[1]), deps, retired)
 for t, (ms, deps, retired) in tasks.items():
     if t not in area: errors.append('%s not in an area file' % t)
