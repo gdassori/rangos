@@ -1,0 +1,69 @@
+#!/bin/sh
+# T04.12 end-to-end: os-data-init creates the classic installed-system disk layout (D04.12)
+# on a blank disk. Boots out/$PRODUCT_ID.efi (build it first) with a blank EXTRA_DISK image
+# attached; per common.sh, that disk is /dev/vda and the ESP of the booted image itself
+# becomes /dev/vdb.
+# Each check below is its own test/run.sh call (its own fresh VM boot): nothing persists in
+# the guest between them except the disk image file itself, which is exactly what is under
+# test. A fresh, random passphrase is generated for this run only.
+set -eu
+TESTDIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$TESTDIR")
+. "$ROOT/recipe.conf"
+
+fail=0
+ok() { echo "ok   - $1"; }
+bad() { echo "FAIL - $1"; fail=1; }
+has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
+
+img="$ROOT/out/test/os-data-init-disk.img"
+mkdir -p "$ROOT/out/test"
+rm -f "$img"
+dd if=/dev/zero of="$img" bs=1M count=0 seek=2048 2>/dev/null
+cleanup() { rm -f "$img"; }
+trap cleanup EXIT
+
+export EXTRA_DISK=$img
+PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
+[ -n "$PASS" ] || { echo "could not generate a test passphrase" >&2; exit 1; }
+
+sum_first_mib() { dd if="$img" bs=1M count=1 2>/dev/null | sha256sum | cut -d' ' -f1; }
+
+# 1. Without --yes, nothing changes (compare the disk's first MiB before/after).
+before=$(sum_first_mib)
+out1=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p; /usr/libexec/os/os-data-init --passphrase-file /tmp/p /dev/vda; echo RC=\$?")
+after=$(sum_first_mib)
+if has "$out1" "RC=0"; then bad "refuses to run without --yes"; else ok "refuses to run without --yes"; fi
+if [ "$before" = "$after" ]; then ok "changes nothing without --yes (first MiB unchanged)"; else bad "changes nothing without --yes (first MiB unchanged)"; fi
+
+# 2. Refuses the boot medium (the booted image's own ESP, /dev/vdb here).
+out2=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p; /usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/vdb; echo RC=\$?")
+if has "$out2" "boot medium" && ! has "$out2" "RC=0"; then ok "refuses the boot device"; else bad "refuses the boot device"; fi
+
+# 3. The real run: GPT + LUKS2 (D04.3) + ext4 + D04.14's top-level tree, left mounted at
+# /mnt via --target.
+out3=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p
+/usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p --target /mnt /dev/vda
+echo RC=\$?
+echo ---DUMP---; cryptsetup luksDump /dev/vda2
+echo ---BLKID---; blkid /dev/mapper/root
+echo ---PARTNAME---; sgdisk -i 2 /dev/vda | grep 'Partition name'
+echo ---TREE---; find /mnt -maxdepth 1 | sort")
+echo "$out3"
+
+keyslots=$(printf '%s\n' "$out3" | grep -c '^  [0-9]: luks2')
+
+if has "$out3" "RC=0"; then ok "os-data-init exits 0"; else bad "os-data-init exits 0"; fi
+if has "$out3" "PBKDF:      argon2id"; then ok "luksDump: argon2id"; else bad "luksDump: argon2id"; fi
+[ "$keyslots" -eq 2 ] && ok "luksDump: 2 keyslots" || bad "luksDump: 2 keyslots (got $keyslots)"
+if has "$out3" 'TYPE="ext4"'; then ok "blkid: TYPE=ext4"; else bad "blkid: TYPE=ext4"; fi
+if has "$out3" "LABEL=\"${PRODUCT_ID}-root\""; then ok "blkid: LABEL=${PRODUCT_ID}-root"; else bad "blkid: LABEL=${PRODUCT_ID}-root"; fi
+if has "$out3" "Partition name: '${PRODUCT_ID}-root'"; then ok "GPT PARTNAME ${PRODUCT_ID}-root"; else bad "GPT PARTNAME ${PRODUCT_ID}-root"; fi
+if has "$out3" "/mnt/home" && has "$out3" "/mnt/etc" && has "$out3" "/mnt/var"; then
+	ok "top-level tree has home, etc, var"
+else
+	bad "top-level tree has home, etc, var"
+fi
+
+if [ "$fail" -eq 0 ]; then echo "os-data-init.sh: all checks passed"; else echo "os-data-init.sh: FAILURES above" >&2; fi
+exit "$fail"

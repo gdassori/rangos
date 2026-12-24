@@ -1,0 +1,191 @@
+#!/bin/sh
+# Creates the classic installed-system disk layout (D04.12) on a given disk: GPT with a
+# 512 MiB FAT32 ESP and a LUKS2 (D04.3) root volume formatted ext4, with the top-level tree
+# of D04.14. Destructive: erases only the given disk. Run from the live/installer medium
+# (T04.12); never installs packages (T11.1) or seeds /etc (T04.13).
+#
+# Usage: os-data-init [--yes] [--answers <file>] --passphrase-file <file|->
+#                      [--recovery-key-file <file>] [--target <dir>] <disk>
+#
+#   --yes                    required to actually erase <disk>; without it (and without
+#                            --answers) the erase plan is printed and nothing is touched.
+#   --answers <file>         same effect as --yes, for a scripted/non-interactive install;
+#                            the file's content is not read (its presence is the consent).
+#   --passphrase-file <f>    the LUKS passphrase (D04.3 keyslot 0), read from <f>, or from
+#                            stdin if <f> is "-". Required. Never put a passphrase on the
+#                            command line or let it reach a log.
+#   --recovery-key-file <f>  write the generated recovery key (D04.3 keyslot 1) to <f>
+#                            instead of printing it to stdout. Written once, never stored
+#                            anywhere else.
+#   --target <dir>           leave the root filesystem mounted at <dir> for the installer to
+#                            continue into. Without it, the volume is unmounted and
+#                            luksClose'd cleanly before exiting.
+#
+# PRODUCT_ID always comes from /etc/os-release (X21.2) - never hard-coded.
+
+set -eu
+
+die() { echo "os-data-init: $*" >&2; exit 1; }
+
+. /etc/os-release 2>/dev/null || die "cannot read /etc/os-release"
+[ -n "${ID:-}" ] || die "no ID in /etc/os-release"
+PRODUCT_ID=$ID
+
+YES=
+PASSFILE=
+RECFILE=
+TARGET=
+
+while [ $# -gt 0 ]; do
+	case $1 in
+		--yes) YES=1; shift ;;
+		--answers)
+			[ $# -ge 2 ] || die "--answers needs a file"
+			[ -f "$2" ] || die "no such answers file: $2"
+			YES=1; shift 2 ;;
+		--passphrase-file) [ $# -ge 2 ] || die "--passphrase-file needs a file"; PASSFILE=$2; shift 2 ;;
+		--recovery-key-file) [ $# -ge 2 ] || die "--recovery-key-file needs a file"; RECFILE=$2; shift 2 ;;
+		--target) [ $# -ge 2 ] || die "--target needs a directory"; TARGET=$2; shift 2 ;;
+		--) shift; break ;;
+		-*) die "unknown option: $1" ;;
+		*) break ;;
+	esac
+done
+[ $# -eq 1 ] || die "usage: os-data-init [options] <disk>"
+DISK=$1
+[ -b "$DISK" ] || die "not a block device: $DISK"
+[ -n "$PASSFILE" ] || die "--passphrase-file is required"
+[ "$PASSFILE" = - ] || [ -f "$PASSFILE" ] || die "no such passphrase file: $PASSFILE"
+
+modprobe vfat >/dev/null 2>&1 || true
+
+# is_boot_medium <disk>: true if <disk>, or any of its existing partitions, carries a FAT
+# filesystem with a /EFI/BOOT/BOOT*.EFI file - the standard UEFI removable-media boot path,
+# and exactly what this project's own live ESP/ISO always has (build.sh's `efi`/`iso` targets
+# write BOOTX64.EFI there; see T10.2's test harness, which boots the image from a synthetic
+# FAT device the same way). Content-based, not device-name-based (D04.1): the live medium can
+# land on any device name depending on how it is attached.
+is_boot_medium() {
+	d=$1
+	for part in "$d" "$d"[0-9]* "$d"p[0-9]*; do
+		[ -b "$part" ] || continue
+		# blkid's own -s/-o filtering is unreliable on busybox; match the full line instead
+		# (same style as the existing find_data_disk in /etc/init.d/os-data).
+		case "$(blkid "$part" 2>/dev/null)" in *'TYPE="vfat"'*) ;; *) continue ;; esac
+		probe=$(mktemp -d)
+		if mount -t vfat -o ro,noatime "$part" "$probe" 2>/dev/null; then
+			hit=
+			for f in "$probe"/EFI/BOOT/BOOT*.EFI; do [ -e "$f" ] && hit=1 && break; done
+			umount "$probe"
+			rmdir "$probe"
+			[ -n "$hit" ] && return 0
+		else
+			rmdir "$probe"
+		fi
+	done
+	return 1
+}
+
+is_boot_medium "$DISK" && die "refusing: $DISK looks like the boot medium"
+
+case "$DISK" in
+	*[0-9]) ESP=${DISK}p1; ROOTPART=${DISK}p2 ;;
+	*) ESP=${DISK}1; ROOTPART=${DISK}2 ;;
+esac
+
+echo "os-data-init: about to erase $DISK (ESP $ESP, root $ROOTPART); everything on it is lost"
+if [ -z "$YES" ]; then
+	echo "os-data-init: refusing without --yes/--answers; nothing was changed" >&2
+	exit 1
+fi
+
+# The passphrase, resolved once into a real file (never the command line, never a log): if
+# given on stdin it is drained into a private temp file so it can be reused across the two
+# cryptsetup calls below (luksFormat, then luksAddKey for the recovery key).
+if [ "$PASSFILE" = - ]; then
+	passfile=$(mktemp); chmod 600 "$passfile"
+	cat > "$passfile"
+else
+	passfile=$PASSFILE
+fi
+reckeyfile=$(mktemp); chmod 600 "$reckeyfile"
+cleanup() { rm -f "$reckeyfile"; [ "$PASSFILE" = - ] && rm -f "$passfile"; true; }
+trap cleanup EXIT
+
+# GPT (D04.12): partition 1 the ESP (512 MiB), partition 2 the LUKS2 root (rest of the disk).
+# Partition 2's end is rounded down to a multiple of 8 512-byte sectors (= a multiple of the
+# LUKS2 4096-byte sector size below); "rest of the disk" otherwise leaves a tail of 1-7
+# sectors that cryptsetup refuses ("device size is not aligned to the sector size").
+sgdisk --zap-all "$DISK" >/dev/null
+sgdisk -n 1:0:+512MiB -t 1:ef00 -c "1:${PRODUCT_ID}-esp" "$DISK" >/dev/null
+first2=$(sgdisk -f "$DISK") && last2=$(sgdisk -E "$DISK") || die "sgdisk: could not read free sectors"
+count2=$(((last2 - first2 + 1) / 8 * 8))
+[ "$count2" -gt 0 ] || die "disk too small for a root partition"
+end2=$((first2 + count2 - 1))
+sgdisk -n "2:${first2}:${end2}" -t 2:8309 -c "2:${PRODUCT_ID}-root" "$DISK" >/dev/null
+partprobe "$DISK" >/dev/null 2>&1 || true
+mdev -s >/dev/null 2>&1 || true
+i=0
+while [ ! -b "$ESP" ] || [ ! -b "$ROOTPART" ]; do
+	i=$((i + 1))
+	[ "$i" -ge 50 ] && die "partition device nodes did not appear: $ESP $ROOTPART"
+	sleep 0.1
+done
+
+mkfs.vfat -F32 -n "$(printf %s "$PRODUCT_ID" | tr a-z A-Z | cut -c1-11)" "$ESP" >/dev/null
+
+# LUKS2 (D04.3): argon2id; on low-RAM machines the initrd root already occupies RAM, so the
+# KDF memory cost is capped to a quarter of it instead of cryptsetup's 1 GiB default.
+ram=$(awk '/MemTotal/{print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+memkb=1048576
+if [ "$ram" -gt 0 ] && [ "$ram" -lt 4194304 ]; then
+	memkb=$((ram / 4))
+fi
+
+modprobe dm_mod dm_crypt aes aesni_intel xts gf128mul sha256_generic >/dev/null 2>&1 || true
+mdev -s >/dev/null 2>&1 || true
+
+# Keyslot 0: the user's passphrase.
+cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 \
+	--hash sha256 --pbkdf argon2id --pbkdf-memory "$memkb" --iter-time 2000 \
+	--sector-size 4096 --label "${PRODUCT_ID}-root" --key-file "$passfile" "$ROOTPART"
+
+# Keyslot 1: a generated recovery key, 24 chars from a 32-symbol alphabet (~120 bits,
+# D04.3), shown once (stdout or --recovery-key-file), never stored on disk anywhere else.
+alphabet=ABCDEFGHJKLMNPQRSTUVWXYZ23456789
+reckey=$(tr -dc "$alphabet" < /dev/urandom | head -c 24)
+[ ${#reckey} -eq 24 ] || die "could not generate a recovery key"
+printf '%s' "$reckey" > "$reckeyfile"
+cryptsetup luksAddKey --batch-mode --key-file "$passfile" --pbkdf argon2id \
+	--pbkdf-memory "$memkb" --iter-time 2000 "$ROOTPART" "$reckeyfile"
+
+if [ -n "$RECFILE" ]; then
+	printf '%s\n' "$reckey" > "$RECFILE"
+	chmod 600 "$RECFILE"
+else
+	echo "os-data-init: recovery key (store this safely, shown once): $reckey"
+fi
+unset reckey
+
+cryptsetup luksOpen --key-file "$passfile" "$ROOTPART" root
+mdev -s >/dev/null 2>&1 || true
+mkfs.ext4 -q -m 1 -L "${PRODUCT_ID}-root" /dev/mapper/root
+
+# The top-level tree of D04.14: /home, /etc and /var are the only top-level entries that
+# tree names; everything inside them (the /etc git seed, T04.13; package installs, T11.1) is
+# out of scope here.
+if [ -n "$TARGET" ]; then
+	mkdir -p "$TARGET"
+	mount /dev/mapper/root "$TARGET"
+	mkdir -p "$TARGET/home" "$TARGET/etc" "$TARGET/var"
+	echo "os-data-init: done; root mounted at $TARGET ($ROOTPART via /dev/mapper/root), ESP $ESP formatted and unmounted"
+else
+	mnt=$(mktemp -d)
+	mount /dev/mapper/root "$mnt"
+	mkdir -p "$mnt/home" "$mnt/etc" "$mnt/var"
+	umount "$mnt"
+	rmdir "$mnt"
+	cryptsetup luksClose root
+	echo "os-data-init: done; $ROOTPART closed, ESP $ESP formatted"
+fi
+exit 0
