@@ -290,7 +290,7 @@ when a planted literal string is added to any of those tools outside the catalog
 clean tree. Out of scope: any non-English `.po` file; translation tooling beyond extraction and the lint.
 
 ### T08.10 `rang session` (new, X21.8/X21.9: the on-demand replacement for the retired boot-time tmux session, T08.8)
-Depends: T03.10 (dispatcher skeleton), T03.9 (bash login shell).
+Depends: T03.10 (dispatcher skeleton), T08.1 (bash login shell; C27).
 Done-check: from a fresh `bash -l` login (no tmux running), `rang session` creates the
 2-window layout of D08.2 and attaches to it; running it again while attached/detached
 re-attaches instead of creating a second session (`tmux ls` still shows one session named

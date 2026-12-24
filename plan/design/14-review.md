@@ -42,3 +42,20 @@ each turned into a user question (QV9, QV15 in `13-questions.md`; `00-cross-area
   read, as scoped.
 - Native-speaker / trademark review of "Rang OS" (already flagged as not done in `01a-name.md` itself)
   was not repeated here.
+
+## Review of the classic-Alpine re-design (2026-12-24, tip 9ab3cd1)
+
+A fresh reader checked rulings 1.24-1.29, X21, proposal, index, areas 01-11, roadmap, conflicts C23-C29,
+open questions and a representative set of tasks. Four findings, all triaged B by the orchestrator and fixed
+the same day:
+
+| # | Sev | Location | Problem | Fix (applied) |
+|---|---|---|---|---|
+| R16 | major | 02-boot-image.md D02.4 | Unmarked sentence kept Claude Code in the `/data` apps sysroot and sized the ESP for 2 slots | Replaced: Claude Code installs into the root with apk (X21.6); one signed UKI per installed kernel |
+| R17 | major | 09-security.md D09.1 (A2, T4) | Asset and stolen-laptop mitigation still described a RAM root and `/data` | A2 is `/home`; T4 mitigation is LUKS2 on the one root filesystem, no secrets on the ESP |
+| R18 | major | 06-agent.md T06.1, tasks.md | T06.1 still depended on the superseded T08.8 | Dependency dropped (the Done-check needs no session); C27's area-file text in 08-session-ui.md fixed too (T08.10 depends on T08.1) |
+| R19 | major | gap: tasks.md and 11-distribution.md T11.1 | No task verified the generated `/etc/fstab` (root mapping, ESP at `/boot/efi`) | T11.1 Done-check now checks `findmnt /` and `findmnt /boot/efi` across a reboot |
+
+Clean: X13 broker-only root, `~/.claude` excluded from `/etc` git and backups, Secure Boot and apk key
+custody, F15 ownership audit (T10.12), partition naming, the first-10 table. Not checked: every Done-check
+line by line, the body of 07-views.md beyond its paths (C29 follow-up), kernel-upgrade edge cases.

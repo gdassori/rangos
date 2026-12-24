@@ -1,5 +1,5 @@
-> **PHASE 0 re-design (rulings 1.24-1.29) consolidated; awaiting the independent review and the
-> user's approval.** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
+> **PHASE 0 re-design (rulings 1.24-1.29) consolidated and reviewed (R16-R19, all B, fixed:
+> `plan/design/14-review.md`); awaiting the user's approval and answers to Q11.4 and QX1.** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
 > `plan/design/12-roadmap.md`; open questions: `plan/design/13-questions.md`; conflicts:
 > `plan/design/00-conflicts.md`.
 
@@ -289,7 +289,7 @@ Agent-shell session on core-vm (from old plan 3.1). Detail and decisions: `plan/
 ### T06.1 Claude Code install route and login [M1]
 Claude Code install route and login (superseded dependency: was the apps sysroot, T05.9; ruling 1.24/X21.6 makes this a plain `core` install so area 5's dispatcher skeleton is all it needs from area 5). Detail and decisions: `plan/design/06-agent.md`.
 - Status: [ ]
-- Depends: T08.8, T03.10, T03.12 (dropped T05.9, superseded dependency above)
+- Depends: T03.10, T03.12 (dropped T05.9 and T08.8: superseded, and the Done-check needs no session; R18)
 - Done-check: in QEMU, `rang agent start` runs `ao claude-code` (`apk add` from Anthropic's apk repository into the root, D09.13-style pinning), then `claude --version` prints a version; `claude doctor` shows `Package manager: apk`; a real machine login by hand (URL + pasted code) succeeds; `ls -l ~/.claude/.credentials.json` shows mode 600 under `$HOME` on the root ext4 (no separate `/data`).
 - Out of scope: the other agents.
 
@@ -763,7 +763,7 @@ Independent rebuild verification job. Detail and decisions: `plan/design/09-secu
 Installer CLI skeleton `installer {next,step,plan,run,net-state,help,get,set}` with `--answers`. Detail and decisions: `plan/design/11-distribution.md`.
 - Status: [ ]
 - Depends: T04.12, T02.7 (was T04.2, T02.6, both retired by the re-design; **updated by ruling 1.24**: "installs `core-vm` ... image copy" replaced by the classic apk-based install)
-- Done-check: `installer run --answers test.toml` does a classic install onto a blank qcow2 in the VM (partition, LUKS2+ext4, `apk add --root`, D11.1) and the next boot reaches a login prompt from the disk (`test/vm`); `installer plan --disk X --dry-run` prints the erase list and changes nothing (`lsblk` identical before/after).
+- Done-check: `installer run --answers test.toml` does a classic install onto a blank qcow2 in the VM (partition, LUKS2+ext4, `apk add --root`, D11.1) and the next boot reaches a login prompt from the disk (`test/vm`); `installer plan --disk X --dry-run` prints the erase list and changes nothing (`lsblk` identical before/after). On that boot `findmnt /` shows the `PRODUCT_ID-root` LUKS mapping and `findmnt /boot/efi` the ESP, both from the generated `/etc/fstab` (and `/etc/crypttab` if used); a reboot keeps both (R19).
 - Out of scope: views.
 
 ### T10.4 Matrix runner and `test/matrix.toml`, smoke suite [M3]

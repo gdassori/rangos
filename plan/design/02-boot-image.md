@@ -91,7 +91,7 @@ writer UIs and update hosting (11), CI (10).
   | `boxes` | podman, distrobox, uidmap (05 D05.3) | all hw variants; opt-out in the `min` profile |
   | `agent` | Claude Code, read-only, so the installer can offer guidance (X3, 11 D11.1) | downloaded by the installer, hash-pinned, once the network is up (X20, QC18 b); not on the live ISO |
 
-  Installed systems keep Claude Code in the `/data` apps sysroot (06 D06.1, X3). 04 sizes the ESP for 2 slots x (UKI + packs) + headroom; T02.9 re-checks with real sizes. Decided 2026-12-24 (ruling 1.23, QC18 b): the live ISO does not carry the `agent` pack; the installer downloads it, hash-pinned, once the network is up (00-cross-area X3/X20; 11 D11.1 step 5).
+  Installed systems install Claude Code into the root with apk (X21.6); the ESP holds one signed UKI per installed kernel (04 D04.12). Decided 2026-12-24 (ruling 1.23, QC18 b): the live ISO does not carry the `agent` pack; the installer downloads it, hash-pinned, once the network is up (00-cross-area X3/X20; 11 D11.1 step 5).
 
   | In the UKI initrd (core-hw) | In the pack |
   |---|---|
