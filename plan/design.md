@@ -124,6 +124,10 @@ updates this file.
   graphical session that opens a browser on github.com, with screenshots, published on GitHub Pages like
   the owner's other projects). Tasks T10.13 and T10.14 (M2). The session is sway (Phase 0 questionnaire, graphics "sway + foot + grim"); "X" is
   read as the graphical session, X clients would run through Xwayland.
+- 2026-12-25, 1.32 repeatability: "vogliamo implementare la totale ripetibilita' del sistema, [...] ma
+  moooolto piu' semplice" (we want total repeatability of the system, but much simpler). Answers:
+  source of truth "/etc git repo"; packages "Local cache + snapshots"; scope "System only"; rollback
+  "rang rollback, no boot menu". Design: 00-cross-area.md X22.
 
 ## Decisions
 
@@ -159,7 +163,7 @@ updates this file.
   Chosen: xz (`INITRD_COMPRESS` in recipe.conf), 0.6 MB smaller than zstd; boot time is the same within noise
   (zstd 1.5-1.6 s, xz 1.5-1.7 s on the first measurement set).
 - Rejected: Debian minbase (glibc, ~4x larger, no self-hosted rootless build);
-  Arch (rolling maintenance); NixOS (store weight, nix not installed); Chimera
+  Arch (rolling maintenance); Chimera
   Linux (attractive: musl + LLVM + dinit, but younger and riskier for v0, kept as
   a candidate for v1); from-scratch/LFS (cost without benefit for a personal OS).
 - Risk: Claude Code native binary on musl. Anthropic ships a musl build for Alpine

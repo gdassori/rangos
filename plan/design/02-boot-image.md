@@ -139,7 +139,7 @@ writer UIs and update hosting (11), CI (10).
 - Evidence (spike 5, 2026-12-24, rootfs copy of `out/rootfs`, cpio + xz): without mtime clamping two runs differ (`ff477e55...` vs `548cb518...` after touching one file); with clamping and sorted input `-T0`, `-T4` give the same hash (`1729e8da...`) while `-T1` differs (`7a848fff...`); `ukify build` run three times (twice with `SOURCE_DATE_EPOCH`, once without, with a pause in between) gave the same hash (`eb9335ab...`); `sbsign` twice on the same input is byte-identical (09 spike 3).
   Not verified: the full `build.sh all` twice (rootfs from `apk` includes install-time files such as `/etc/passwd` mtimes, handled by the clamp; scripts in `lib/apk/db/scripts.tar` are removed by the build); T02.6.
 - Why. Reproducibility lets an independent runner prove that the signed image matches the source (threat T8 in 09).
-- Rejected: Nix (store weight, no apk); relying on a mirror snapshot service (does not exist for Alpine; old `.apk` versions disappear from the branch).
+- Rejected: relying on a mirror snapshot service (does not exist for Alpine; old `.apk` versions disappear from the branch).
 
 ### D02.7 Recipe format
 - **Narrowed by ruling 1.29: `recipe.conf`/`./build.sh` build only the live/installer ISO; they no longer describe an installed, running system.** `user.conf`'s `PACKAGES_ADD`/`PACKAGES_DEL`/`APPS`/`DEBS`/`MISE`/`REPOS` (05's keys) were written for the old RAM-root self-rebuild model, where the only way to change the running system was to edit the recipe and rebuild an image; on a classic install those changes are ordinary `apk add`/`apk del`/`ao` actions against the live root, tracked by `ao` keeping `/etc/apk/world` and `/etc` under git (X21.9, D02.11 below), not by a recipe field. `user.conf` is kept as-is for the **installer**'s own first-run package additions (D11, step "install and done": the recipe can still pre-seed `PACKAGES_ADD` for the first install), but it has no further effect once the system is installed.
@@ -149,7 +149,7 @@ writer UIs and update hosting (11), CI (10).
   - `user.conf` (same directory as `recipe.conf`, same `KEY="space separated value"` syntax, sourced by `build.sh` **after** `recipe.conf`), owned by area 5's `ao`/`ao rm` user layer (00-conflicts C13). Its closed key set, also validated by `./build.sh check`: `PACKAGES_ADD`, `PACKAGES_DEL`, `APPS`, `DEBS`, `MISE`, `REPOS`.
   Spec of a recipe line: `KEY=value` or `KEY="space separated value"`; no command substitution except `$PRODUCT_ID`-style variables defined earlier in the same file (checked by the validator); comments `#`; no logic. Conditionals are expressed by variables, not `if`.
 - Why. The agent edits this file and the human reads a git diff; shell syntax is already what `build.sh` sources, zero new parser, and a validator catches the typed-edit mistakes an agent can make. Declarative formats (TOML/YAML) would need a parser in the Alpine image or a Rust tool before the first build.
-- Rejected: TOML/YAML (parser dependency in the shell build path; the views crate is not part of the build); a DSL in the commands/views style (premature); NixOS-like modules.
+- Rejected: TOML/YAML (parser dependency in the shell build path; the views crate is not part of the build); a DSL in the commands/views style (premature).
 - Evidence: `recipe.conf` (19 lines) already works with `build.sh`. The validator is T02.1.
 
 ### D02.8 Versioning and release channels (X5, X6)

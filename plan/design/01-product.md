@@ -129,7 +129,6 @@ Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we d
 | Project | Take | Differ | Source |
 |---|---|---|---|
 | Alpine Linux | the userland, `apk`, musl, OpenRC, size and security stance; we track its stable branch; installed as a classic `apk`-on-disk system much like Alpine's own installer (ruling 1.24) | an agent layer (`ao`/`rang`/views) on top, `/etc` kept under git (ruling 1.29), and a RAM-root UKI live/rescue medium (X21.1) | https://alpinelinux.org/about/ |
-| NixOS | the whole system is a declarative recipe, rollbacks | no new language: the recipe is a shell-sourceable config plus a package list the agent edits; no store, so no weight | https://nixos.org/ |
 | Fedora Silverblue / Bluefin | image-based, atomic, rollback, containers for apps (Bluefin targets developers) | superseded by ruling 1.24: we are a classic mutable Alpine install, no atomic rollback; boxes via distrobox on /home like their toolbox model | https://docs.fedoraproject.org/en-US/fedora-silverblue/ , https://projectbluefin.io/ |
 | ChromeOS + Crostini | locked-down core plus a Linux container for developers | the container is optional (boxes), the core is already a developer system, no vendor account | https://chromeos.dev/en/linux |
 | Qubes OS | clear threat model, honest isolation language | no VM-per-app; we say boxes are not a boundary (D6); smaller hardware needs | https://www.qubes-os.org/intro/ |

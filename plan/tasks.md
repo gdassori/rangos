@@ -933,6 +933,48 @@ CI pipeline with the VM tests and the graphical smoke test, results and screensh
 - Done-check: `.github/workflows/vm.yml` (actions pinned by commit SHA, least-privilege `permissions`) runs on push and pull request: KVM probe (folds in T10.1: a runner without `/dev/kvm` is reported, not silently slow), `./build.sh check` and `all`, the boot tests and `test/smoke-desktop.sh`; it uploads `out/report/` as an artifact; a `publish` job adds the run (run.json + screenshots) to the `gh-pages` branch with a generator kept in the repo (`site/`: index = latest run with its screenshots and timings, history page of the runs, one page per run), checks the generated site (links, images present), and pushes only on `main` (dry run elsewhere); after a push it requests a Pages build (a push with `GITHUB_TOKEN` does not start one) and polls until the live site shows the new run id. Done when a run on `main` is visible at the repository's GitHub Pages URL with its screenshots, and a pull-request run publishes nothing.
 - Out of scope: release artifacts and signing (T11.5), the website and docs (M6), self-hosted runners.
 
+### T10.15 Repeatability test: machine A changed, machine B rebuilt from it, compared [M4]
+Repeatability test: machine A changed, machine B rebuilt from it, compared (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T11.19, T05.12, T05.13
+- Done-check: in CI and locally: install A, apply three `ao` changes, `rang rebuild` B from A's `/etc`; the package file hashes of A and B are equal (`apk audit` clean on both, `apk info -v` equal), `rang diff` clean on B; then `rang rollback` on A to its first generation offline and compare with a fresh install of that generation; the report goes into the T10.14 run pages.
+- Out of scope: hardware differences.
+
+### T11.19 `rang rebuild`: install a new machine from an `/etc` repository [M4]
+`rang rebuild`: install a new machine from an `/etc` repository (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T11.1, T05.11, T09.14
+- Done-check: `installer run --from <bundle or git url>` on a blank qcow2 reproduces a machine installed and changed earlier: the same `world.lock`, the same `/etc` tree except the machine-local files of X22 (hostname asked, new UUIDs, new SSH host keys), `rang diff` clean on first boot; the source repository contains no secret (checked).
+- Out of scope: user data (rang backup), dotfiles.
+
+### T09.14 Dated snapshots of the Alpine packages in the project apk repository [M4]
+Dated snapshots of the Alpine packages in the project apk repository (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T09.12
+- Done-check: a snapshot job copies every package referenced by a test lock into the project repository under `snapshots/<date>/`, signed with the project key; `apk add --repository <snapshot>` installs those exact versions with only the pinned keys; a lock written today still installs after the Alpine mirror has moved on (simulated by a mirror fixture without the old version); retention policy documented and enforced by a test.
+- Out of scope: mirroring all of Alpine.
+
+### T05.13 `rang diff`: drift of the system versus `/etc` and the lock [M2]
+`rang diff`: drift of the system versus `/etc` and the lock (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T05.11
+- Done-check: on an installed disk: a clean system prints nothing and exits 0; each of (a) an uncommitted `/etc` edit, (b) a package added with plain `apk add` bypassing `ao`, (c) a modified file under `/usr` is reported in its own section and the exit code is 1; a secret file (`/etc/shadow`, an SSH host key) staged by mistake is reported as an error; the `/etc/.gitignore` of X22 is in place.
+- Out of scope: fixing drift automatically.
+
+### T05.12 Generations: `rang generations`, `rang rollback <gen>`, package cache of the last N [M2]
+Generations: `rang generations`, `rang rollback <gen>`, package cache of the last N (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T05.11
+- Done-check: on an installed disk: three `ao` changes give three generations in `rang generations` (commit, date, summary of the package delta); `rang rollback <first>` with the NIC off restores the first package set exactly (`apk info -v` equals that generation's lock) and creates a new generation (history is never rewritten); the cache holds the packages of the last N=3 generations and `apk cache` stays within them after a fourth change; a rollback to a generation older than N without network fails with a message naming the missing packages.
+- Out of scope: boot entries per generation (X22: none), user data.
+
+### T05.11 `/etc/apk/world.lock` and `rang apply` [M2]
+`/etc/apk/world.lock` and `rang apply` (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T05.2
+- Done-check: on an installed disk: after `ao htop`, `/etc/apk/world.lock` lists every installed package (`apk info -v` set, dependencies included) as `name=version` with checksums, in the same `/etc` commit as `world`; editing `/etc/apk/world` by hand then `rang apply` installs/removes to match and rewrites the lock; a second `rang apply` changes nothing (no new commit, no apk operation); `rang apply` refuses with exit 1 when `/etc` has uncommitted changes, unless `--commit`.
+- Out of scope: rollback, rebuild, snapshots.
+
 ### T11.17 `rang update check|apply|status` as an `apk` wrapper [M4]
 `rang update check|apply|status` as an `apk` wrapper against the two repositories (new, replaces T11.6) (D11.4, 09 D09.13/D09.14). Detail and decisions: `plan/design/11-distribution.md`.
 - Status: [ ]

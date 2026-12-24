@@ -138,8 +138,7 @@ design (9, 6); views (7).
   recipe gave: a diffable history of every system change, and a path back (`git revert`,
   `git log -- /etc/apk/world`) without inventing a parallel file format or a merge step.
 - Rejected: keeping a separate `/data/recipe` manifest alongside the real `/etc` (two sources
-  of truth that can drift); a NixOS-style declarative store (ruled out at D01.6, no new
-  language).
+  of truth that can drift).
 
 ### D05.2 Apps sysroot: retired as the big-app route, repurposed as an optional sandbox (X21.6, X21.9 T05.9)
 
@@ -621,3 +620,6 @@ the table below from `w3/s5.log`.
   optional and unverified, R05.2), the launcher UI (8), any default app routing (nothing
   defaults to `--sandbox`, D05.1).
 - T05.10 Collision check of the `ao` command (X16). Depends: none. Done-check: `apk search -e cmd:ao` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/ao[[:space:]]' Contents-amd64.gz` for Debian trixie prints nothing, or the match is recorded in 01a-name.md with the resolution. Out of scope: trademark.
+- T05.11 `/etc/apk/world.lock` and `rang apply` (new 2026-12-25, ruling 1.32, X22). Depends: T05.2. Done-check: on an installed disk: after `ao htop`, `/etc/apk/world.lock` lists every installed package (`apk info -v` set, dependencies included) as `name=version` with checksums, in the same `/etc` commit as `world`; editing `/etc/apk/world` by hand then `rang apply` installs/removes to match and rewrites the lock; a second `rang apply` changes nothing (no new commit, no apk operation); `rang apply` refuses with exit 1 when `/etc` has uncommitted changes, unless `--commit`. Out of scope: rollback, rebuild, snapshots.
+- T05.12 Generations: `rang generations`, `rang rollback <gen>`, package cache of the last N (new 2026-12-25, ruling 1.32, X22). Depends: T05.11. Done-check: on an installed disk: three `ao` changes give three generations in `rang generations` (commit, date, summary of the package delta); `rang rollback <first>` with the NIC off restores the first package set exactly (`apk info -v` equals that generation's lock) and creates a new generation (history is never rewritten); the cache holds the packages of the last N=3 generations and `apk cache` stays within them after a fourth change; a rollback to a generation older than N without network fails with a message naming the missing packages. Out of scope: boot entries per generation (X22: none), user data.
+- T05.13 `rang diff`: drift of the system versus `/etc` and the lock (new 2026-12-25, ruling 1.32, X22). Depends: T05.11. Done-check: on an installed disk: a clean system prints nothing and exits 0; each of (a) an uncommitted `/etc` edit, (b) a package added with plain `apk add` bypassing `ao`, (c) a modified file under `/usr` is reported in its own section and the exit code is 1; a secret file (`/etc/shadow`, an SSH host key) staged by mistake is reported as an error; the `/etc/.gitignore` of X22 is in place. Out of scope: fixing drift automatically.
