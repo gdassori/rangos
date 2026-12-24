@@ -10,6 +10,15 @@
                                              request/response per connection) until killed
   qemu.py client <sockpath> <cmd>           send one <cmd> to a running "serve", print its
                                              output, exit with its rc
+  qemu.py diskboot <disk.img>               boot ONLY <disk.img> (a raw, GPT-partitioned
+                                             installed-system disk, its own ESP included) with
+                                             OVMF; no live medium, no EXTRA_DISK. Waits for the
+                                             LUKS passphrase prompt, sends $PASSPHRASE, then
+                                             waits for ROOT-READY and a login prompt (T02.15).
+                                             Exit 0 on success; on a rejected passphrase
+                                             (re-prompt, no ROOT-READY) exits non-zero without
+                                             ever reaching login, which is the expected result
+                                             for that case too.
 
 --direct skips OVMF/UEFI: boots $KERNEL/$INITRD directly with -kernel/-initrd (T10.2, D10.1
 step 2b). Needs out/kernel/vmlinuz and out/initrd.img (built by rootfs()); <image> is ignored
@@ -29,7 +38,7 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False):
+    def __init__(self, image, direct=False, net=False, rawdisk=False):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", "2G", "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
@@ -43,6 +52,11 @@ class Vm:
                 if not os.path.isfile(p):
                     raise SystemExit(f"--direct: missing {p} (run ./build.sh rootfs first)")
             args += ["-kernel", KERNEL, "-initrd", INITRD, "-append", CMDLINE]
+        elif rawdisk:
+            # diskboot (T02.15): <image> is already a whole, GPT-partitioned disk with its own
+            # ESP (systemd-boot at \EFI\BOOT\BOOTX64.EFI) - attach it as-is, no vvfat wrapper,
+            # no live medium, no EXTRA_DISK.
+            args += ["-bios", FW, "-drive", f"file={image},format=raw,if=virtio"]
         elif image.endswith(".iso") and os.environ.get("ISO_AS_DISK"):  # hybrid check: ISO as a raw USB stick
             args += ["-bios", FW, "-device", "qemu-xhci",
                      "-drive", f"file={image},format=raw,if=none,id=usb,readonly=on",
@@ -55,7 +69,7 @@ class Vm:
             shutil.copyfile(image, f"{esp}/EFI/BOOT/BOOTX64.EFI")
             args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=virtio"]
         extra_disk = os.environ.get("EXTRA_DISK")
-        if extra_disk:  # extra virtio-blk disk (/dev/vda in the guest; the ESP shifts to vdb), e.g. a FAT test image
+        if extra_disk and not rawdisk:  # extra virtio-blk disk (/dev/vda in the guest; the ESP shifts to vdb), e.g. a FAT test image
             args += ["-drive", f"file={extra_disk},format=raw,if=none,id=extra",
                      "-device", "virtio-blk-pci,drive=extra"]
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
@@ -141,8 +155,15 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT):
     """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout."""
     b64 = base64.b64encode(cmd.encode()).decode()
     pos = len(vm.text())
-    vm.send(f"echo {b64} | base64 -d > /tmp/cmd.sh; echo @@B$((6*7))@@; "
-            f"sh /tmp/cmd.sh 2>&1; printf '\\n@@E%s@@\\n' $?\n")
+    # A single serial line is capped by the guest tty's canonical line discipline (Linux
+    # N_TTY, ~4096 bytes): a long <cmd> (e.g. T02.15's mkinstalled.sh) must be fed to the
+    # guest in chunks, appended into one file, never sent as one oversized line.
+    vm.send("rm -f /tmp/cmd.b64\n")
+    chunk = 2048
+    for i in range(0, len(b64), chunk):
+        vm.send(f"printf %s '{b64[i:i + chunk]}' >> /tmp/cmd.b64\n")
+    vm.send("base64 -d /tmp/cmd.b64 > /tmp/cmd.sh; rm -f /tmp/cmd.b64; echo @@B$((6*7))@@; "
+            "sh /tmp/cmd.sh 2>&1; printf '\\n@@E%s@@\\n' $?\n")
     m = vm.wait_for(r"@@E(\d+)@@", timeout, pos)
     if not m:
         return None, None
@@ -170,6 +191,35 @@ def boot_vm(image, direct, net=False):
         vm.close()
         return None, rc
     return vm, 0
+
+
+def diskboot(image):
+    """T02.15: boot an installed disk alone, unlock LUKS over the serial console with
+    $PASSPHRASE, then wait for the ROOT-READY test marker and a login prompt. A wrong
+    passphrase is expected to re-prompt (or fail) and never reach ROOT-READY; that is
+    reported as a plain, non-crashing failure (rc 1), not a harness error."""
+    passphrase = os.environ.get("PASSPHRASE", "")
+    vm = Vm(image, rawdisk=True)
+    try:
+        if not vm.wait_for(r"nter passphrase", BOOT_TIMEOUT):
+            return fail(vm, "no LUKS passphrase prompt")
+        t_prompt = time.time()
+        vm.send(passphrase + "\n")
+        m = vm.wait_for(r"ROOT-READY|nter passphrase", BOOT_TIMEOUT, start=len(vm.text()))
+        if not m:
+            return fail(vm, "no ROOT-READY and no re-prompt after the passphrase")
+        if "ROOT-READY" not in m.group(0):
+            sys.stdout.write("DISKBOOT: passphrase rejected, re-prompted\n")
+            return 1
+        if not vm.wait_for(r"[Ll]ogin:", 30):
+            return fail(vm, "ROOT-READY but no login prompt")
+        elapsed = time.time() - vm.t0
+        to_root_ready = time.time() - t_prompt
+        print(f"DISKBOOT: ROOT-READY {to_root_ready:.1f}s after the passphrase, "
+              f"login prompt {elapsed:.1f}s after boot")
+        return 0
+    finally:
+        vm.close()
 
 
 def serve(image, sockpath, direct, net=False):
@@ -277,6 +327,9 @@ def main():
 
     if mode == "serve":
         return serve(image, argv[2], direct, net)
+
+    if mode == "diskboot":
+        return diskboot(image)
 
     vm, rc = boot_vm(image, direct, net)
     if vm is None:
