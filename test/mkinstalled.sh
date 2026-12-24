@@ -36,6 +36,9 @@ PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
 
 export EXTRA_DISK=$out
 export NET=1
+# apk downloads about 120 MB from the Alpine mirror: the default 60 s command timeout is too short
+# on a slower link (F22).
+export CMD_TIMEOUT=${CMD_TIMEOUT:-600}
 
 # Host-side expected key hashes (D09.9): the guest script below checks its own
 # /etc/apk/keys (the live image's alpine-keys package) against these, so a key mismatch
