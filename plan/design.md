@@ -100,6 +100,21 @@ updates this file.
   login mechanism; the agent stays a first-class program). The user pasted a chat that
   recommends Bash as the command executor for agents; that is input, not a ruling.
 
+- 2026-12-24, 1.26 login shell, follow-up to 1.25: asked which Korn shell (mksh/loksh/oksh), the
+  user answered "ti ho passato una chat da cui emerge che forse il meglio sarebbe bash, dimmi tu"
+  [I passed you a chat suggesting bash might be best, you tell me]. Orchestrator's decision: bash is
+  the login shell and the agents' command executor (`bash --noprofile --norc -o pipefail -c`); one
+  shell for people and agents, 1.3 MiB, the dialect models know best, and Claude Code needs bash
+  anyway; busybox ash stays `/bin/sh` for system scripts. mksh stays available through `ao`.
+- 2026-12-24, 1.27 missing commands: "Explicit lookup" (`ao which <cmd>` and the agent query the
+  commands database). With bash (1.26) the shell's `command_not_found_handle` can call the same
+  local lookup and print the suggestion, never an agent (X4); the orchestrator wires it so, to be
+  confirmed by the user.
+- 2026-12-24, 1.28 root filesystem: "ext4, no snapshots" (LUKS2 root, recovery from the live USB plus
+  `rang backup` of the user's data).
+- 2026-12-24, 1.29 recipe: "Builds the ISO; /etc in git" (the recipe and `./build.sh` build only the
+  live/installer ISO; on the installed system `ao` keeps `/etc/apk/world` and `/etc` under git).
+
 ## Decisions
 
 ### D1. Base: Alpine userland, packed as a single UKI, root in RAM
