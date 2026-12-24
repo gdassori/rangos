@@ -1,0 +1,142 @@
+#!/bin/sh
+# Persistent test VM session (T10.2, D10.1 step 1): boot once, run many commands fast.
+# Usage:
+#   test/vm start [image] [--direct]   boot once in a named container, keep it running
+#   test/vm run '<cmd>'                send one command to the running VM, print its output,
+#                                       exit with its exit code
+#   test/vm stop                       kill the container
+#   test/vm status                     "running: <name>" or "stopped" (exit 1)
+# DIRECT=1 (env, as for boot.sh/run.sh) or a trailing --direct to `start` picks -kernel/-initrd
+# direct boot instead of OVMF.
+#
+# F9: the container is named and carries --init; a watchdog inside it polls (every 1s) an
+# flock(1) on a bind-mounted lock file instead of trusting any client-run cleanup code. The
+# client (a tiny long-lived sentinel process `start` forks) holds an exclusive flock on that
+# file for as long as it lives; the moment it is gone -- by any means, including `kill -9`,
+# which cannot run a trap -- the kernel drops the lock, the watchdog's own non-blocking flock
+# attempt succeeds, and it kills QEMU and exits the (--rm) container within ~1s. No
+# --pid=host: the watchdog never needs to see or signal host processes, only the lock file,
+# which it reaches through the same bind mount as the control socket (same kernel, same inode).
+set -u
+TESTDIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$TESTDIR")
+. "$ROOT/recipe.conf"
+QEMU_IMAGE=$PRODUCT_ID-qemu
+STATEDIR="$ROOT/out/test"
+STATE="$STATEDIR/vm.state"
+SOCK="$STATEDIR/vm.sock"
+
+usage() { echo "usage: $0 start [image] [--direct] | run '<cmd>' | stop | status" >&2; exit 2; }
+
+[ $# -ge 1 ] || usage
+cmd=$1; shift
+
+cmd_start() {
+  img="$ROOT/out/$PRODUCT_ID.efi"
+  direct=${DIRECT:-}
+  for a in "$@"; do
+    case $a in
+      --direct) direct=1 ;;
+      *) img=$a ;;
+    esac
+  done
+  flag=""; [ -n "$direct" ] && flag="--direct"
+  if [ -z "$direct" ]; then
+    [ -s "$img" ] || { echo "no such image: $img" >&2; exit 1; }
+  fi
+  # The whole repo (not just the image) is bind-mounted at /work in the container: translate
+  # the host image path to its /work-relative one.
+  img_container=/work/$(realpath --relative-to="$ROOT" "$img" 2>/dev/null || echo "$img")
+  [ -f "$STATE" ] && { echo "vm: already started ($(cat "$STATE" | cut -d' ' -f1)); stop first" >&2; exit 1; }
+
+  docker image inspect "$QEMU_IMAGE" >/dev/null 2>&1 \
+    || docker build -q -t "$QEMU_IMAGE" "$TESTDIR" >/dev/null || exit 1
+  mkdir -p "$STATEDIR"
+  rm -f "$SOCK"
+
+  name="$PRODUCT_ID-test-$$"
+  lock="$STATEDIR/$name.lock"
+  : > "$lock"
+
+  # The sentinel: a standing process representing "the client" that owns this VM session. It
+  # holds an exclusive flock on $lock and otherwise just sleeps; killing it (any signal,
+  # including -9) closes its fd and drops the lock, which is all the watchdog needs to see.
+  ( exec 9>"$lock"; flock -x 9; exec sleep 2147483647 ) </dev/null >/dev/null 2>&1 &
+  client_pid=$!
+  disown "$client_pid" 2>/dev/null || true
+
+  echo "$name $SOCK $client_pid $lock" > "$STATE"
+
+  # Watchdog wrapper: run "$@" (the real qemu.py serve invocation) in the background, then
+  # poll the lock file every 1s; as soon as it can be taken, the client is gone.
+  docker run -d --init --name "$name" --device /dev/kvm \
+    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e CMDLINE="$CMDLINE" \
+    -e LOCKFILE="/sock/$name.lock" \
+    -v "$ROOT":/work -v "$STATEDIR":/sock \
+    "$QEMU_IMAGE" sh -c '
+      "$@" &
+      qpid=$!
+      while ! flock -n "$LOCKFILE" -c true 2>/dev/null; do
+        kill -0 "$qpid" 2>/dev/null || break
+        sleep 1
+      done
+      kill "$qpid" 2>/dev/null
+      wait "$qpid" 2>/dev/null
+    ' sh python3 /work/test/qemu.py serve "$img_container" /sock/vm.sock $flag >/dev/null \
+    || { kill -9 "$client_pid" 2>/dev/null; rm -f "$STATE" "$lock"; exit 1; }
+
+  # Wait for readiness (VM-READY on serve's stdout, visible via docker logs).
+  i=0
+  while [ $i -lt 200 ]; do
+    if docker logs "$name" 2>&1 | grep -q "VM-READY"; then
+      echo "started $name (client pid $client_pid)"
+      exit 0
+    fi
+    docker ps -q -f "name=^${name}\$" | grep -q . || {
+      echo "vm: container exited before becoming ready" >&2
+      docker logs "$name" >&2
+      rm -f "$STATE" "$lock"
+      kill -9 "$client_pid" 2>/dev/null
+      exit 1
+    }
+    i=$((i + 1))
+    sleep 0.1
+  done
+  echo "vm: not ready within 20s" >&2
+  docker logs "$name" >&2
+  exit 1
+}
+
+cmd_run() {
+  [ $# -eq 1 ] || usage
+  [ -f "$STATE" ] || { echo "vm: not started (test/vm start first)" >&2; exit 1; }
+  read -r name sock client_pid lock < "$STATE"
+  docker exec "$name" python3 /work/test/qemu.py client /sock/vm.sock "$1"
+}
+
+cmd_stop() {
+  [ -f "$STATE" ] || exit 0
+  read -r name sock client_pid lock < "$STATE"
+  docker kill "$name" >/dev/null 2>&1 || true
+  kill "$client_pid" 2>/dev/null || true
+  rm -f "$STATE" "$sock" "$lock"
+}
+
+cmd_status() {
+  [ -f "$STATE" ] || { echo "stopped"; exit 1; }
+  read -r name sock client_pid lock < "$STATE"
+  if docker ps -f "name=^${name}\$" --format '{{.Names}}' | grep -q .; then
+    echo "running: $name (client pid $client_pid)"
+  else
+    echo "stopped"
+    exit 1
+  fi
+}
+
+case "$cmd" in
+  start) cmd_start "$@" ;;
+  run) cmd_run "$@" ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  *) usage ;;
+esac

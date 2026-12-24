@@ -1,0 +1,15 @@
+# /etc/inittab
+
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+
+tty1::respawn:/sbin/getty 38400 tty1
+
+# Serial console (D08.1): autologin.sh gates the passwordless root shell behind the
+# os.test=1 cmdline flag so the test harness (test/run.sh) can run commands; production
+# login is greetd on vt1 (T08.1), out of scope here.
+ttyS0::respawn:/usr/libexec/os/autologin
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/sbin/openrc shutdown

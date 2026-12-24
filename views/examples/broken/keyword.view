@@ -1,0 +1,2 @@
+view "X"
+tabel networks <- nmcli -t -f ssid dev wifi

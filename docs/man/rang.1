@@ -1,0 +1,76 @@
+.TH RANG 1 "" "Rang OS" "Rang OS Manual"
+.SH NAME
+rang \- Rang OS command
+.SH SYNOPSIS
+.B rang \fIverb\fR [\-\-json] [args...]
+.SH VERBS
+.TP
+.B status
+one-line system status (channel, disk, agent) (owned by T03.10).
+.TP
+.B doctor
+diagnose common problems and sysroot drift (owned by T03.10).
+.TP
+.B hw
+hardware report (Wi-Fi, Bluetooth, firmware) (owned by T03.8).
+.TP
+.B priv
+run one command with elevated privilege (owned by T06.2).
+.TP
+.B backup
+restic backup init/run/restore (owned by T04.5).
+.TP
+.B usb
+write and verify an installer image to a USB disk (owned by T11.7).
+.TP
+.B agent
+manage and run the coding agent (Claude Code, smith) (owned by T06.1).
+.TP
+.B channel
+switch the update channel (stable/beta) (owned by T11.6).
+.TP
+.B update
+check, apply or roll back a signed update (owned by T11.6).
+.TP
+.B rebuild
+rebuild the OS from /data/recipe into a new slot (owned by T02.13).
+.TP
+.B repo
+add or remove an external apt repository (owned by T05.8).
+.TP
+.B box
+manage podman/distrobox boxes (owned by T05.3).
+.TP
+.B sb
+Secure Boot key and revocation management (owned by T11.14).
+.TP
+.B theme
+switch or inspect the desktop theme and contrast (owned by T08.6).
+.TP
+.B ui
+adjust UI scale (owned by T08.6).
+.TP
+.B power
+power profile and suspend control (owned by T03.4).
+.TP
+.B brightness
+screen brightness control (owned by T03.4).
+.TP
+.B net
+captive-portal network login helper (owned by T08.5).
+.TP
+.B clip
+read or write the clipboard (owned by T08.5).
+.TP
+.B win
+list or act on windows (owned by T08.5).
+.TP
+.B bug
+file a prefilled hardware/bug report issue (owned by T11.16).
+.TP
+.B repair
+repair a broken update or ESP (owned by T04.6).
+.SH JSON
+Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
+.SH EXIT STATUS
+0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.

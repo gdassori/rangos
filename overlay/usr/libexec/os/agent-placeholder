@@ -1,0 +1,15 @@
+#!/bin/sh
+# Window 0 ("agent") of the tmux session (D08.2). No agent is installed yet (T06.1 installs
+# Claude Code, T06.11 installs smith), so this is a placeholder that explains how to start
+# one, then falls back to a plain shell so the window is still useful.
+clear 2>/dev/null
+cat <<'EOF'
+No agent is installed in this window yet.
+
+Rang OS will run Claude Code or smith here once one is installed (see
+`rang agent start`, which is a stub for now). Until then this window is
+a plain shell; switch to the "sh" window with M-s (tmux: M-2).
+EOF
+export HOME=/home/@DEFAULT_USER@
+cd "$HOME" 2>/dev/null || cd /
+exec /bin/sh -l

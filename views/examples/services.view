@@ -1,0 +1,5 @@
+view "OpenRC services"
+table services <- rc-status -s | sep ws | cols name,state  every 5s
+button "Start" -> rc-service {services.name} start
+button "Stop" -> rc-service {services.name} stop  confirm
+button "Restart" -> rc-service {services.name} restart  confirm

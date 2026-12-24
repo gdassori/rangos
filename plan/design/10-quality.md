@@ -1,0 +1,219 @@
+# 10. Quality
+
+## Scope
+How we know the OS works: the test harness and its evolution, the matrix, CI, build caching,
+reproducibility checks, release gating, fuzzing, the hardware lab, and performance budgets
+as tests. Left to others: what is tested inside each area (their Done-checks), image
+reproducibility mechanics (2), signing (9), installer (11), telemetry (1, 11).
+
+## Binding inputs
+- D3: QEMU + OVMF in an `alpine:3.25` container with `--device /dev/kvm`; `test/boot.sh`,
+  `test/run.sh "<cmd>"`; boot marker `OS-READY`.
+- Measured today: boot to `OS-READY` 1.4-1.6 s (efi and iso), 123 MB used, efi 20.6 MB,
+  iso 25 MB (design.md D1/D3). `test/run.sh` boots a fresh VM per call (design.md D3).
+- Variants (D01.5): `core-hw`, `desktop`, `core-vm`; media: efi, iso, installed.
+- "x86_64 laptops" (ruling): real hardware must be tested, not only VMs.
+- Diary F9: killing the `vm` client leaves QEMU running (6 h incident).
+
+## Evidence base
+- Harness size 2026-12-24: `wc -l test/*` = 10 + 21 + 2 + 139 + 8 lines (`boot.sh`, `common.sh`,
+  `Dockerfile`, `qemu.py`, `run.sh`); everything goes through one Python driver (`qemu.py`).
+- Spike 1 (KVM on GitHub runners): see the log in the report; summary in D10.3.
+- Spike 3: `build.sh views` failed on a stale `alpine:3.25` image with `Error relocating
+  librustc_driver...: symbol not found`, and passed after `apk upgrade`: CI must not trust
+  a cached base image (D10.4).
+
+## Decisions
+
+### D10.1 Harness evolution
+Today each `test/run.sh` call boots a VM (about 1.5 s plus container start). Plan in 3 steps,
+each independent:
+1. **Persistent VM session.** `test/vm start <image> [--disk d.qcow2]` boots once and leaves
+   QEMU running under a named container (`PRODUCT_ID-test-<pid>`) with a control socket;
+   `test/vm run "<cmd>"` reuses it over the serial console (framed with a random sentinel:
+   `cmd; echo "SENT-<id>-$?"`), `test/vm stop` kills it. A trap on EXIT/INT/TERM runs
+   `docker kill` and `--init` is passed (closes F9). `test/run.sh` keeps its current meaning
+   (fresh VM) for isolation; `test/vm` is for suites that run 20+ commands.
+2. **Faster run.sh.** (a) Build the harness image once and reuse it (already), (b) pass
+   `-kernel`/`-initrd` direct boot for non-boot tests instead of OVMF + UKI (skips firmware,
+   estimate -0.6 s; T10.2 measures), (c) `-snapshot` with a prebuilt qcow2 for installed
+   tests, (d) `-nodefaults -display none`, 1 vCPU unless the test needs more.
+3. **Interactive capture for TUI tests.** Serial is a bad TUI channel. Two modes:
+   (i) inside the guest run the TUI under `tmux` and drive it with `tmux send-keys` and
+   `tmux capture-pane -p` through the serial shell: text assertions, no pixels; this is the
+   default for views and the installer (D11.1). (ii) For graphical tests (desktop) QEMU's
+   QMP socket: `screendump` for pixels and `send-key`/`input-send-event` for input; the
+   assertion is a golden text from `grim` + OCR-free checks (window exists via `swaymsg -t get_tree`)
+   and an optional image diff with tolerance. A Python helper `test/tui.py` provides
+   `send("Tab Enter")`, `screen()` and `wait_for("regex", timeout)`.
+- Why. Fast, text-first tests are the ones that get written. Rejected: expect-only (brittle
+  on full-screen apps); VNC scraping (slow, heavy).
+- Reproducing: `test/vm` is also the developer's local entry (`./vm` at repo root already exists).
+
+### D10.2 Test matrix
+Axes: variant (core-hw, desktop, core-vm) x target (QEMU, reference laptop, community hardware)
+x medium (efi file, iso, installed). Not every cell is meaningful; the table is the contract.
+| Variant | QEMU efi | QEMU iso (live) | QEMU installed | Reference laptop iso | Reference laptop installed | Community |
+|---|---|---|---|---|---|---|
+| core-vm | every PR | every PR | nightly | n/a | n/a | n/a |
+| core-hw | every PR (linux-lts) | nightly | nightly (install -> reboot -> tests) | each release candidate | each release candidate | per report |
+| desktop | nightly (boot + sway up) | nightly | weekly | each release candidate | each release candidate | per report |
+- "Every PR" cells must finish in 10 minutes total (budget, D10.3). Installed means the full
+  installer run (D11.1) against a blank qcow2 with OVMF, then reboot and the same smoke tests,
+  with and without LUKS and with and without Secure Boot (OVMF keys enrolled by the test).
+- Smoke suite (all cells): reaches `OS-READY`; network up from the live image (Ethernet via
+  QEMU user net; Wi-Fi via `mac80211_hwsim` in the guest and `hostapd` in a second container;
+  estimate, T10.5); `ip addr`, `ip route` work; tmux session exists; `rang status`; update
+  dry-run; A/B rollback after a deliberately broken UKI; `vw check` on shipped views.
+- Matrix changes need a PR to this file's table (the table is also `test/matrix.toml`).
+- Rejected: full cross product on every PR (cost); testing only `core-vm`.
+
+### D10.3 CI on GitHub Actions with KVM
+- Hosting is a GitHub org (ruling), so CI is GitHub Actions.
+- **Does a GitHub-hosted Linux runner expose `/dev/kvm` in 2026?** Evidence found:
+  GitHub's changelog of 2024-04-02 states that "2-vCPU GitHub-hosted Linux runners will be able to
+  make use of hardware acceleration for Android testing" (before: only 4+ vCPU runners) and that
+  users must add the runner user to the KVM group, with a udev step writing `/etc/udev/rules.d/99-kvm4all.rules`
+  (mode 0666), reloading and triggering udev.
+  Source: https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/
+  (read 2026-12-24 via the redirect `blog.github.com`). Runner hardware reference:
+  https://docs.github.com/actions/reference/github-hosted-runners-reference.
+  **Not verified:** that the standard free `ubuntu-latest` image still exposes `/dev/kvm` in
+  December 2026 for public repositories; the changelog does not say, and no search result
+  confirmed it. T10.1 is the first CI task: a one-step workflow that runs `ls -l /dev/kvm` and
+  `qemu-system-x86_64 -accel kvm -version`. Fallbacks, in order: (1) larger runners
+  (paid, KVM documented), (2) a self-hosted runner on the reference laptop or a small server
+  (the host has KVM; only unprivileged Docker with `--device /dev/kvm`), (3) TCG (no KVM)
+  for the `core-vm` PR cells only: boot becomes about 10-20 s (estimate, T10.1 measures) and the
+  60 s boot timeout is raised for TCG.
+- Workflow shape: job `build` (cached, D10.4) uploads `out/*.efi|.iso` as artifacts; matrix job
+  `test` (variant x medium) downloads, enables KVM (udev step), runs `test/vm` suites inside the
+  `PRODUCT_ID-qemu` container (published to `ghcr.io/<org>/` and pinned by digest);
+  a final job aggregates JUnit-style results. Required status checks = the "every PR" cells.
+- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes.
+- Rejected: self-hosted only (security of PR code on a personal machine); running the matrix
+  in Docker without KVM (too slow for installed tests).
+
+### D10.4 Build caching and reproducibility
+- Caches (GitHub `actions/cache`, keyed by hash): (1) the `alpine:3.25` base image and `apk`
+  index/packages (`ALPINE_BRANCH` + `PACKAGES` + date of the index), (2) cargo registry and
+  `target/` per `Cargo.lock`, (3) the kernel+modules selection (`modules.list`). **The base
+  image and the rust toolchain are refreshed with `apk upgrade` inside the build** (spike 3: a
+  stale cached image broke `cargo`), and the cache key includes the apk index date so a mirror
+  update invalidates it.
+- Pinning: `recipe.lock` (exact `name-version-release` of every apk, produced by
+  `build.sh lock`) is committed per release; release builds install exactly those versions
+  from the mirror's archive (fallback: our mirror, D11.5) so a rebuild next year gets the same bytes.
+- Reproducibility check (job `repro`, per release candidate and nightly on `main`): build the image
+  twice in two fresh containers with the same `SOURCE_DATE_EPOCH` (the commit time),
+  `TZ=UTC`, sorted cpio (`LC_ALL=C`, `--reproducible`), fixed mtimes, and compare `sha256`
+  of `out/*.efi`. Pass = identical. Failure prints `diffoscope`'s first 200 lines as an artifact.
+  What can differ and must be pinned (estimate; area 2 owns the fixes): cpio inode numbers and
+  mtimes, xz threading (`-T0` output is deterministic for the same chunking, to verify),
+  `ukify` section timestamps, `depmod` ordering, apk db `installed` timestamps, ISO volume dates.
+- Evidence: not yet measured. T10.3 does the first double build and records the result.
+- Rejected: reproducibility as "best effort" with no check (it rots).
+
+### D10.5 Fuzzing the parsers
+- Tool: `cargo-fuzz` (libFuzzer) in `views/fuzz/`. Run on nightly Rust; this is the one place
+  the build uses nightly, in CI only, not in release builds.
+- Targets: `parse_view` (bytes -> `parse` + `check`; invariant: never panics, errors have a
+  valid `line:col` within the input), `parse_commands` (the `.cmd` lexer/DSL of D8), `parse_catalog`,
+  `expand` (a parsed view and arbitrary value strings: invariant: number of argv elements equals
+  number of words; F6 rule refuses or the element equals the literal prefix + value),
+  `sanitize` (output: no control byte survives), `smith_tool_call` (06 D06.4a/D06.4: bytes ->
+  `smith`'s tool-call parser; invariant: never panics on malformed input from either wire format).
+- Corpus seeds: `views/examples/*.view`, `views/examples/broken/`, the shipped views. Corpus and
+  crashes are kept in a separate repo or the `fuzz/corpus` directory (size cap 20 MB).
+- CI: 60 s per target on every PR touching `views/`, 15 minutes per target nightly. A crash
+  fails the build and the input is added as a regression test under `views/tests/`.
+- Why. These parsers read agent- and user-written text and external data: the highest-risk code we write.
+- Rejected: property tests only (shallower); AFL (more setup).
+
+### D10.6 Release gating
+A release candidate becomes a release only if all hold (job `release-gate`, a required check
+on the `release/*` branch):
+1. All "every PR", nightly and release-candidate cells of D10.2 green on the commit being tagged;
+2. reproducibility job (D10.4) identical;
+3. performance budgets (D10.8) within limits;
+4. fuzz targets ran >= 15 minutes each on this commit with no crash;
+5. `cargo audit` and `cargo deny` clean for our crates; apk package vulnerabilities from
+   Alpine's security DB reviewed (list attached to the release notes; high severity blocks);
+6. licence gate (D01.7) and SPDX check pass;
+7. signed manifest builds and verifies with the public key (area 9, D11.5);
+8. upgrade test: N-1 stable installed in a VM updates to the candidate and the rollback test
+   (break the new slot, reboot into the old one) passes;
+9. for a minor release: >= 3 hardware reports "works" for the candidate (D10.7); beta soak >= 14 days (D01.8);
+10. human sign-off by a maintainer in the release PR.
+- Rejected: automatic release on green (no human for rollback decisions).
+
+### D10.7 Hardware lab
+- **Reference laptop**: one named model (chosen at roadmap time: recommended an Intel-based
+  business laptop with Intel Wi-Fi, because it is the commonest developer machine; Q10.1), bought
+  or already owned by the maintainer, kept on the latest release candidate, running the
+  `core-hw` and `desktop` iso and installed tests by hand-driven script (`test/hw/run.sh` over SSH
+  after install; serial/SSH only, no automation of power cycling in v1.0). Smoke list includes:
+  Wi-Fi join, Ethernet via dock, suspend/resume, battery readout, audio, Bluetooth, brightness
+  keys, external display, LUKS unlock, Secure Boot with enrolled keys.
+- **Community reports**: a GitHub issue form `hardware-report.yml` (D11.8) and a CLI
+  `rang hardware report` that prints a markdown block (DMI model, CPU, GPU, Wi-Fi/audio chips,
+  kernel, `dmesg` firmware errors, a checklist of the smoke list) to paste; it never sends anything
+  by itself (telemetry `hardware` class is separate and opt-in, D01.9).
+- **Supported list**: `docs/hardware.md` generated from reports labelled `verified` by a maintainer:
+  model, variant, version, what works/what does not, link. A model is "supported" when it has >= 2
+  independent working reports on the current minor.
+- Rejected: a CI farm of laptops (cost, upkeep); QEMU PCI passthrough as proof (does not test firmware paths).
+
+### D10.8 Performance budgets as tests
+Budgets are checked by `test/perf.sh` (also nightly trend). Each is an assertion with a
+tolerance; a regression above tolerance fails CI; limits are in `test/budgets.toml` and change by PR.
+| Metric | Budget (v1.0) | Today (measured) | How measured |
+|---|---|---|---|
+| `core-vm` UKI size | <= 22 MB | 20.6 MB | `stat -c %s out/<id>.efi` |
+| `core-hw` UKI size (without packs) | <= 30 MB (estimate; area 2 confirms) | not built | same |
+| pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | budgets set from T02.9 (X2; was one 180 MB hardware pack, estimate) | not built | `stat` |
+| live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 25 MB / n/a | `stat` |
+| boot to `OS-READY`, KVM, core-vm | <= 2.0 s median of 5 (TCG: separate budget) | 1.4-1.6 s | `test/boot.sh` timing |
+| boot to `OS-READY`, core-hw and desktop, KVM | estimate; 3.1 s measured with NM + eudev (03 spike S2); not a gate until T03.2 sets the budget (X8) | 3.1 s | same |
+| RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate) | 123 MB | `test/run.sh 'free -m'` |
+| `vw run --once` shipped view | <= 100 ms | not measured | `time` |
+| command-not-found lookup | <= 5 ms (D8) | n/a | T05.5 |
+| agent-less view `check` | <= 20 ms/file | not measured | `time` |
+- Median of 5 boots; the first boot after image change is discarded; the number and the commit are
+  appended to `perf/history.tsv` (a graph in the docs site, D11.6). Tolerance: +5% on sizes,
+  +15% on timings (noise on shared runners).
+- Why. The size and speed claims are the product's difference (D01.1); they are enforced like features.
+
+## Interfaces
+- Area 2: reproducibility fixes; the `build.sh lock` and a deterministic-cpio switch; sizes of the hardware pack.
+- Area 3: services listed by the smoke suite; Wi-Fi emulation need (`mac80211_hwsim`) in the test kernel.
+- Area 4/9: Secure Boot/LUKS test fixtures (OVMF keys, test passphrase).
+- Area 6: tests for agent behaviour mock the agent with a scripted stub (no cloud calls in CI);
+  live Claude tests are a manual, key-less, optional job (the login is a subscription).
+- Area 7: `TestBackend`, tmux e2e, fuzz targets, `vw lint`.
+- Area 11: installer test (D11.1), manifest verification, hardware-report template, `docs/hardware.md`.
+- Area 1: `perf/history.tsv` feeds the project's public claims.
+
+## Risks
+- R10.1 No KVM on free GitHub runners. Likelihood medium, impact high. Mitigation: T10.1 first; fallbacks listed in D10.3.
+- R10.2 Wi-Fi cannot be tested in CI. Likelihood medium, impact medium. Mitigation: `mac80211_hwsim` + hostapd, else hardware-only with a release-gate checklist.
+- R10.3 Reproducible build is hard (timestamps, xz, ukify). Likelihood high, impact medium. Mitigation: gate is advisory until T10.3 reports; list of causes owned by area 2.
+- R10.4 Flaky VM tests erode trust. Likelihood medium, impact medium. Mitigation: sentinel-framed commands, bounded waits with logs, retry once and report flakiness counts.
+- R10.5 One maintainer owns the reference laptop. Likelihood high, impact medium. Mitigation: community reports and a simple `hw/run.sh`.
+- R10.6 Nightly fuzz needs nightly Rust. Likelihood low, impact low. Mitigation: CI-only job.
+
+## Open questions
+- Q10.1 Decided 2026-12-24 (ruling 1.23): the maintainer's current laptop.
+- Q10.2 Decided 2026-12-24 (ruling 1.23): self-hosted runner on a maintainer machine, restricted to the nightly and release jobs, never PRs from forks.
+
+## Tasks
+- T10.1 CI KVM probe. Depends: GitHub org exists. Done-check: workflow output shows `crw-rw-rw- ... /dev/kvm` after the udev step and `qemu-system-x86_64 -accel kvm` booting `out/<id>.efi` to `OS-READY`; if absent, record it here and the TCG boot time. Out of scope: the full matrix.
+- T10.2 `test/vm` persistent session, F9 trap, direct-boot mode, `test/tui.py`. Depends: -. Done-check: 20 sequential `test/vm run 'echo $i'` complete in < 10 s total; after `kill -9` of the client no container named `PRODUCT_ID-test-*` remains within 5 s (`docker ps`); `test/tui.py` drives a `vw` view in the VM and asserts one refresh. Out of scope: QMP pixels.
+- T10.3 Reproducibility job. Depends: area 2 build. Done-check: two builds in fresh containers, `sha256sum out/<id>.efi` equal, or a diffoscope artifact attached and causes listed in the area-2 file. Out of scope: signed manifests.
+- T10.4 Matrix runner and `test/matrix.toml`, smoke suite. Depends: T10.1, T10.2, T11.1 (installer, for the installed cells). Done-check: `test/matrix run --pr` runs the "every PR" cells and prints a table; failing one cell exits 1.
+- T10.5 Wi-Fi emulation test (`mac80211_hwsim` + `hostapd`) and Ethernet. Depends: T10.2, area 3 stack. Done-check: in the live VM `nmcli dev wifi connect` to the hostapd SSID succeeds and `ip -br addr` shows an address; or a recorded reason it cannot run in CI.
+- T10.6 Fuzz targets (D10.5). Depends: T07.1, T05.5, T06.11. Done-check: `cargo +nightly fuzz run parse_view -- -max_total_time=60` exits 0 with no crash for each of the 6 targets (including `smith_tool_call`); a planted `unwrap()` on bad input is found within 60 s (negative control).
+- T10.7 `test/perf.sh`, `budgets.toml`, history. Depends: T10.2. Done-check: `test/perf.sh` prints the table of D10.8 for `core-vm` and fails with exit 1 when `budgets.toml` is lowered below the measurement.
+- T10.8 Release gate job (D10.6) and `docs/release.md`. Depends: T10.3-T10.7, T11.5. Done-check: a dry-run on a release branch lists all 10 conditions with pass/fail; a planted failure in any one blocks.
+- T10.9 Hardware report tooling: issue form, `rang hardware report`, `docs/hardware.md` generator. Depends: T11.8, T03.10 (dispatcher skeleton). Done-check: the command prints a markdown block with DMI model, kernel, firmware errors and no MAC addresses or serials (`grep -E '([0-9a-f]{2}:){5}'` empty); the generator turns two sample issues into a table.
+- T10.10 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary. Depends: none (scheduled at each milestone exit). Done-check: the review file is committed and every B finding is closed or carried with an owner. Out of scope: fixing A findings.

@@ -1,0 +1,25 @@
+#!/bin/sh
+# tmux status-right source (D08.2): `agent:<id|off>  net:<...|off>  bat:<...|n/a>  HH:MM`.
+# Reads files other services write; never polls NetworkManager or spawns per-interval work.
+# net.state (os-netstate, T08.2) and the battery sysfs are not this task's job: both degrade
+# to a plain "off"/"n/a" field when absent instead of failing the whole status line.
+
+agent=$(cat /run/os/agent.state 2>/dev/null)
+[ -n "$agent" ] || agent=off
+
+net=$(cat /run/os/net.state 2>/dev/null)
+[ -n "$net" ] || net=off
+
+bat=n/a
+for b in /sys/class/power_supply/BAT*; do
+	[ -d "$b" ] || continue
+	cap=$(cat "$b/capacity" 2>/dev/null) || continue
+	st=$(cat "$b/status" 2>/dev/null)
+	case "$st" in
+		Charging) bat="${cap}%+" ;;
+		*) bat="${cap}%-" ;;
+	esac
+	break
+done
+
+printf 'agent:%s  net:%s  bat:%s  %s' "$agent" "$net" "$bat" "$(date +%H:%M)"

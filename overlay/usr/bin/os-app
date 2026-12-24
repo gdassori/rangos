@@ -1,0 +1,76 @@
+#!/bin/sh
+# os-app [--direct] <cmd> [args...]: run a binary from the /data apps sysroot (D05.2, T05.9).
+#
+# ns mode (default): the sysroot becomes / inside a private bwrap mount namespace; host
+# pieces are bound back in so the program still sees devices, the network, the user's own
+# home, /data (for downloads) and a fresh /tmp. /etc/ssl is left alone on purpose: the
+# program uses the sysroot's own copy, not the host's.
+#
+# direct mode (--direct): no bwrap at all. The sysroot binary is exec'd straight into the
+# core's own mount namespace, for self-contained executables that need the real core and
+# home (D05.2), e.g. Claude Code (T06.1). `os-app export` below wires up a
+# /usr/local/bin/<cmd> stub that calls this.
+#
+# os-app export [--direct] <cmd>: writes a /usr/local/bin/<cmd> stub that execs
+# "os-app [--direct] <cmd> \"$@\"", so the app is reachable from the normal PATH.
+set -eu
+
+usage() { echo "usage: os-app [--direct] <cmd> [args...]" >&2; echo "       os-app export [--direct] <cmd>" >&2; exit 2; }
+
+sysroot=${RANG_APPS_SYSROOT:-/data/apps/sysroot}
+
+find_bin() {
+	# $1: command name. Prints its path inside the sysroot, or nothing (not found).
+	for p in "/usr/bin/$1" "/bin/$1" "/usr/local/bin/$1"; do
+		[ -x "$sysroot$p" ] && { echo "$p"; return 0; }
+	done
+	return 1
+}
+
+[ $# -ge 1 ] || usage
+
+if [ "$1" = "export" ]; then
+	shift
+	direct=0
+	if [ "${1:-}" = "--direct" ]; then direct=1; shift; fi
+	[ $# -eq 1 ] || usage
+	name=$1
+	mkdir -p /usr/local/bin
+	stub=/usr/local/bin/$name
+	{
+		echo "#!/bin/sh"
+		if [ "$direct" = 1 ]; then
+			echo "exec os-app --direct $name \"\$@\""
+		else
+			echo "exec os-app $name \"\$@\""
+		fi
+	} > "$stub"
+	chmod 755 "$stub"
+	echo "os-app: exported $stub"
+	exit 0
+fi
+
+direct=0
+if [ "$1" = "--direct" ]; then direct=1; shift; fi
+[ $# -ge 1 ] || usage
+cmd=$1; shift
+
+[ -d "$sysroot" ] || { echo "os-app: no sysroot at $sysroot (run: ao --app <pkg>)" >&2; exit 1; }
+bin=$(find_bin "$cmd") || { echo "os-app: $cmd not found in $sysroot" >&2; exit 1; }
+
+if [ "$direct" = 1 ]; then
+	# No namespace change at all: same mount/pid/net namespace as the caller (D05.2).
+	exec "$sysroot$bin" "$@"
+fi
+
+home=/home/$(id -un)
+rund=/run/user/$(id -u)
+
+bwrap_args="--bind $sysroot / --dev /dev --bind /proc /proc --ro-bind /sys /sys --tmpfs /tmp --bind /data /data"
+[ -d "$home" ] && bwrap_args="$bwrap_args --bind $home $home"
+[ -d "$rund" ] && bwrap_args="$bwrap_args --bind $rund $rund"
+[ -f /etc/resolv.conf ] && bwrap_args="$bwrap_args --ro-bind /etc/resolv.conf /etc/resolv.conf"
+[ -f /etc/localtime ] && bwrap_args="$bwrap_args --ro-bind /etc/localtime /etc/localtime"
+
+# Word-splitting $bwrap_args is intentional: every path above is a fixed, space-free name.
+exec bwrap $bwrap_args "$bin" "$@"

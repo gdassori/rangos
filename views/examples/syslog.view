@@ -1,0 +1,4 @@
+view "System log"
+log messages <- tail -n 100 -f /var/log/messages
+form note "Add a note" -> logger -t view {msg}
+  field msg "Message"

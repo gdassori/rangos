@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wi-Fi</title>
+<style>
+  body { font-family: sans-serif; margin: 1rem; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: .3rem .6rem; text-align: left; }
+  tr.sel { background: #cde; }
+  button { margin: .5rem .5rem 0 0; }
+</style>
+</head>
+<body>
+<h1>Wi-Fi</h1>
+<table id="networks">
+  <thead><tr><th>Signal</th><th>SSID</th></tr></thead>
+  <tbody></tbody>
+</table>
+<button id="connect">Connect</button>
+<button id="off">Turn off</button>
+<script>
+let selected = null;
+
+async function refresh() {
+  const res = await fetch("http://127.0.0.1:8080/wifi/list");
+  const rows = await res.json();
+  const body = document.querySelector("#networks tbody");
+  body.innerHTML = "";
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = "<td>" + r.signal + "</td><td>" + r.ssid + "</td>";
+    if (r.ssid === selected) tr.className = "sel";
+    tr.onclick = () => { selected = r.ssid; refresh(); };
+    body.appendChild(tr);
+  }
+}
+
+async function run(action, params) {
+  await fetch("http://127.0.0.1:8080/wifi/" + action, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params || {}),
+  });
+}
+
+document.getElementById("connect").onclick = () => {
+  if (selected) run("connect", { ssid: selected });
+};
+document.getElementById("off").onclick = () => {
+  if (confirm("Turn Wi-Fi off?")) run("radio-off");
+};
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

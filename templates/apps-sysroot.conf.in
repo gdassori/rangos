@@ -1,0 +1,4 @@
+# Rendered from recipe.conf by build.sh (T05.9). Tells `ao --app` which mirror/branch to
+# bootstrap the /data/apps/sysroot from: same mirror and branch as the core (D05.2).
+ALPINE_MIRROR=@ALPINE_MIRROR@
+ALPINE_BRANCH=@ALPINE_BRANCH@

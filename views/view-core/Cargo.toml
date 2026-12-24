@@ -1,0 +1,10 @@
+[package]
+name = "view-core"
+version = "0.1.0"
+edition = "2021"
+description = "Views: parser, checker, placeholder expansion and (later) the shared runtime"
+license = "MIT"
+
+[lib]
+name = "view_core"
+path = "src/lib.rs"

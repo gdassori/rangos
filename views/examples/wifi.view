@@ -1,0 +1,4 @@
+view "Wi-Fi"
+table networks <- nmcli -t -f signal,ssid dev wifi | sep : | cols signal,ssid  every 5s
+button "Connect" -> nmcli dev wifi connect {networks.ssid}
+button "Turn off" -> nmcli radio wifi off  confirm

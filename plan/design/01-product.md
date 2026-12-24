@@ -1,0 +1,220 @@
+# 1. Product
+
+## Scope
+Why the OS exists, for whom, its principles and non-goals, its variants, how it compares with
+existing systems, its license and trademark policy, release channels, and the telemetry policy.
+The product name is Rang OS (X1, rulings 1.17 and 1.19; study in `01a-name.md`); code reads it from `recipe.conf` (`PRODUCT_NAME`, `PRODUCT_ID=rangos`, `PRODUCT_CODENAME=betta`). CLIs: `rang` (system), `ao` (packages, X16), `vw`/`vw-gui` (views).
+Left to other areas: image layout and versioning mechanics (2), services and networking (3),
+storage (4), software (5), agent layer (6), session and UI (8), signing and threat model (9),
+test and release gating (10), installer, hosting, website, contributing, telemetry backend (11).
+
+## Binding inputs
+- Audience "Developers"; hardware "x86_64 laptops"; install "Installer to disk"; license
+  "Apache-2.0"; updates "Signed images + local rebuild"; telemetry "Opt-in crash/usage";
+  hosting "GitHub org"; Alpine "Stable, bump each release"; UI "English UI, i18n-ready"
+  (design.md, Phase 0 questionnaire, 2026-12-23/24).
+- 2026-12-22 1.16: "tutto in inglese bro ... questo OS lo distribuiremo" [everything in English,
+  we will distribute this OS]. Everything public is English.
+- D1 (Alpine, one UKI, root in RAM), D4 (agent as shell), D5 (persistence on `/data`, rebuild),
+  D7 (views are a core feature), D8 (commands DSL).
+
+## Decisions
+
+### D01.1 Vision
+- Decision. `Rang OS` is a small Linux for developers' laptops in which an AI agent is the shell.
+  The whole system is one signed file booted into RAM; everything the user keeps lives on one
+  encrypted data partition; the OS can rewrite itself on request and always has a way back.
+  A developer installs it from a USB stick, logs the agent in once, and asks for what they
+  want: a tool, a service, a small UI, a system change. The OS grows with its user: every
+  request that repeats becomes a readable file (a view, a command line, a recipe line).
+  The uniqueness claim below (D01.6) carries an explicit evidence caveat; it is not repeated
+  here as a bare fact.
+- Why. Alpine + UKI + RAM root gives a 20.6 MB image that boots in about 1.5 s with 123 MB
+  used (measured, design.md D1/D3). That budget leaves room for the agent, which is the
+  product's difference. The target user already works in a terminal and a browser, so a
+  TTY-first system loses them nothing.
+- Rejected: a general desktop OS with an agent bolted on (the market is full, no edge);
+  a server/cluster OS (Talos owns it).
+
+### D01.2 Persona
+- Decision. One persona for v1.0: **the developer who lives in a terminal**, owns an x86_64
+  laptop with UEFI, already pays for or can use Claude Code, and is comfortable reading a
+  config file. Typical day: git, an editor, containers, language toolchains (via mise), a
+  browser for docs and web apps, and an agent that does chores. They want fast boot, no
+  bloat, reproducibility, and that nothing leaves the laptop unless they say so.
+- Anti-personas (not designed for in v1.0): a non-technical user, an administrator of fleets,
+  a gamer, a user who needs a vendor GUI suite.
+- Why. The ruling is "Developers"; narrowing every trade-off to one person is what keeps the
+  image small.
+
+### D01.3 Principles
+Ordered; when two collide the earlier wins.
+1. **Nothing leaves the machine unless the user opts in.** Telemetry off by default, no
+   hidden network calls, the agent's cloud use is the user's own subscription and visible.
+2. **CLIs are the truth.** Every capability is a command first; UIs (views, D7) are thin
+   files over commands; there is no state outside files and commands.
+3. **One file is the OS.** The system is a signed UKI plus dm-verity packs (X2); the recipe
+   rebuilds it; the previous one always boots (A/B rollback).
+4. **Root lives in RAM, state lives on `/data`.** A reboot returns to a known good system;
+   the user's life is on one encrypted partition.
+5. **The agent runs as the user and asks before root** (ruling "User + ask for root").
+6. **It grows with its user.** Repeated requests are promoted to saved, readable, versioned
+   files; unused ones are archived, never deleted silently.
+7. **Local-first for cheap work.** Lookups, command-not-found, view checks and similar run
+   without a model (D8, D7), then with the local model, then with the cloud agent.
+8. **Small is a feature.** Size and boot time are budgets enforced as tests (area 10),
+   not goals.
+9. **Boring where it counts.** Alpine packages, standard tools (`ip`, NetworkManager,
+   OpenRC), upstream Claude Code; we write glue, not forks.
+- Evidence: each principle maps to a decision in another area (see Interfaces); the numbers
+  in 8 are the measurements quoted in D01.1.
+
+### D01.4 Non-goals for v1.0
+| Not in v1.0 | Reason |
+|---|---|
+| ARM/Apple Silicon, RISC-V | ruling: x86_64 laptops; test cost |
+| Legacy BIOS boot | UKI + UEFI is the premise |
+| Multi-user, fleets, remote management | one developer, one laptop |
+| A distro-scale package repository or a custom kernel | reuse Alpine; ship only a few own `apk`s from our repo if unavoidable (area 5) |
+| GUI applications other than the browser, terminal, and views | principle 2; Flatpak/boxes exist but are not curated |
+| Resizing or managing other operating systems' partitions | installer uses a whole disk or free space (area 4) |
+| UI languages other than English | ruling: English UI, i18n-ready (all strings through one catalogue so a translation can be added) |
+| Hosting models or a cloud agent service | the user brings their own subscription; the local model is a download |
+| Strong isolation between boxes | boxes are a convenience, not a security boundary (D6) |
+| Mobile, tablets, touch-first UI | persona |
+| LTS promises beyond two releases | project size |
+
+### D01.5 Variants
+Three images, one recipe with a `VARIANT` switch, all signed alike. Variant names are
+`core-vm`, `core-hw`, `desktop` everywhere (00-conflicts C1; these replace the earlier
+`virt`/`core` names used in drafts of this file).
+| Variant | For | Kernel | Contents beyond `core-hw` |
+|---|---|---|---|
+| `core-hw` | laptops, no graphics session | `linux-lts` + packs (area 2/3) | tmux, agent, `ip`, NetworkManager + iwd, views TUI |
+| `desktop` | laptops with a Wayland session | same | sway, foot, grim/slurp, greetd, PipeWire, Bluetooth, Chromium, `vw` GUI renderer |
+| `core-vm` | VMs, CI, demos | `linux-virt` | the `core-hw` userland, no packs; the current 20.6 MB artifact |
+- Media: each variant ships as a UKI (`.efi`), a hybrid live ISO, and an installed system.
+  The live ISO can be tried without installing and carries the full hardware pack.
+- Add-ons, not variants: the hive toolkit (ruling), a local model, boxes, mise.
+- Why. `desktop` is a superset of `core-hw`, so the test matrix (area 10) is 3 variants, not 6.
+  Rejected: one image with everything (breaks the size budget); per-vendor images (maintenance).
+
+### D01.6 Competitive landscape
+Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we do otherwise.
+| Project | Take | Differ | Source |
+|---|---|---|---|
+| Alpine Linux | the userland, `apk`, musl, OpenRC, size and security stance; we track its stable branch | we pack it as a RAM-root UKI with A/B rollback and an agent; Alpine's own installer is an `apk`-on-disk model | https://alpinelinux.org/about/ |
+| NixOS | the whole system is a declarative recipe, rollbacks | no new language: the recipe is a shell-sourceable config plus a package list the agent edits; no store, so no weight | https://nixos.org/ |
+| Fedora Silverblue / Bluefin | image-based, atomic, rollback, containers for apps (Bluefin targets developers) | A/B whole-image in RAM, not ostree; boxes via distrobox on `/data` like their toolbox model | https://docs.fedoraproject.org/en-US/fedora-silverblue/ , https://projectbluefin.io/ |
+| ChromeOS + Crostini | locked-down core plus a Linux container for developers | the container is optional (boxes), the core is already a developer system, no vendor account | https://chromeos.dev/en/linux |
+| Qubes OS | clear threat model, honest isolation language | no VM-per-app; we say boxes are not a boundary (D6); smaller hardware needs | https://www.qubes-os.org/intro/ |
+| Omarchy | opinionated Linux for developers, shipped agent CLIs, fast "install and go" | Alpine/small instead of Arch/Hyprland; agent is the shell, with permission and offline stories | https://omarchy.org/ |
+| Talos Linux | immutable, API-managed, no shell, minimal; image + A/B upgrades | a shell and agent are the point; single machine, not Kubernetes | https://www.talos.dev/ |
+| Red Hat "agentic OS" prototype (fedora-bootc) | proves the idea: hardened image as foundation for agents | a research prototype for running agents on servers; ours is a product for a developer's own laptop | https://www.redhat.com/en/blog/building-hardened-image-based-foundation-ai-agents |
+| Rivet agentOS | agent sandbox as a first-class runtime, Apache-2.0 | an npm library/sandbox, not a bootable OS | https://github.com/rivet-dev/agentos |
+- Conclusion. No active project combines a RAM-root signed single-file OS, an agent as the
+  login shell and an on-device generated UI layer. Not verified: that no such project exists
+  beyond what the searches returned (2 queries; see the spike log).
+- This uniqueness label is not verified (2 queries only, above) and R01.1 recommends leading
+  with measurable facts instead. Carry this caveat wherever the claim is reused externally
+  (marketing copy, the website D11.6): never state D01.1's uniqueness sentence without it.
+
+### D01.7 License, NOTICE and trademark
+- Code: Apache-2.0 (ruling). Repository root has `LICENSE`, `NOTICE` and `THIRD_PARTY.md`.
+- `NOTICE` lists our copyright line and required attributions: tldr-pages data (CC BY 4.0,
+  D8), Alpine packages are redistributed under their own licenses and listed in the image
+  `/usr/share/PRODUCT_ID/licenses/` (generated from the apk database at build time; a build gate
+  fails if a package has no license field).
+- Source offer: the image contains GPL software (Linux, busybox). Each release publishes the
+  exact source: recipe, `apk` package versions and a `sources.txt` pointing to Alpine's
+  aports commit; no written offer needed because it is downloadable beside the binary.
+- Every source file starts with an SPDX line (`SPDX-License-Identifier: Apache-2.0`); a CI
+  check (area 10) fails a file without it. Contributions: DCO (D11.8).
+- Trademark: the name and logo are not covered by Apache-2.0 section 6. A `TRADEMARK.md`
+  allows factual use ("runs on Rang OS", "Rang OS-compatible"), forbids implying endorsement and
+  forbids shipping modified images under the name without saying so. The name is registered
+  only after the 5 checks in 01a pass; until then no claim is made. Claude Code, Chromium and
+  other third-party names are the property of their owners and are named only to describe
+  interoperability.
+- Rejected: AGPL/GPL for our code (hurts plug-in authors and enterprises, ruling picked
+  Apache-2.0); a CLA (see D11.8).
+- Evidence: Apache-2.0 text, https://www.apache.org/licenses/LICENSE-2.0 (section 4d
+  NOTICE, section 6 trademarks).
+
+### D01.8 Release channels
+| Channel | Content | Cadence | Who |
+|---|---|---|---|
+| `stable` | tagged `vX.Y.Z`, passed the full gate (D10.9) and soaked in beta >= 14 days | minor every ~3 months (estimate), patches as needed | everyone, default |
+| `beta` | tagged `vX.Y.0-beta.N`, same gate except the soak and the hardware reports | on demand, roughly every 2-4 weeks before a minor | volunteers |
+- Nightly builds exist as CI artifacts (area 10) and are not a channel: no update manifest points at them.
+- Versioning (X6): SemVer for the OS image; a separate monotonic build serial is the rollback index (02 D02.8). A minor may bump the Alpine branch (within 4 weeks of an
+  Alpine stable release, "bump each release"); a patch never does: it ships only package fixes
+  from the same branch. Alpine publishes a new branch about every 6 months (estimate from
+  https://alpinelinux.org/releases/; T01.4 re-checks).
+- Channel switch: `rang channel stable|beta` rewrites the config and the next update check
+  reads that manifest (D11.5). A switch from beta to stable never downgrades below the running
+  version; it waits.
+- Support window: current and previous minor get security patches (estimate, revisit at v1.0).
+- Rejected: rolling (no gate possible); LTS (unaffordable).
+
+### D01.9 Opt-in telemetry policy
+- Decision. Telemetry is **off** until the user turns it on at first run (D11.3) or later with
+  `rang telemetry on`. Two independent switches: `crash` and `usage`. There is no third, `hardware`,
+  telemetry switch (00-conflicts C10): a machine's hardware never travels as telemetry, only as the
+  coarse, bucketed "Machine class" fields below, and only together with `usage`. Anyone who wants to
+  share actual model/vendor strings does it explicitly with `rang hw report` (T03.8), a one-shot
+  command the user runs and reviews before sending; that report is never telemetry and is not gated
+  by these switches.
+- Collected, exhaustively (the schema file `telemetry/schema.json`, owned by area 9 (X12, D09.12), is the contract; the client
+  refuses to send a field not in it, the backend rejects unknown fields):
+  | Class | Fields |
+  |---|---|
+  | always with any switch | schema version, `Rang OS` version, channel, variant, install id (random, rotated every 30 days), week number |
+  | `crash` | crash kind (kernel panic, init failure, A/B rollback, service crash), service name, exit code, sanitized backtrace for our Rust binaries (no paths outside `/usr`), boot slot |
+  | `usage` | counters only: boots, update outcomes, rebuilds, `add`/`try` counts, views opened, views generated, agent provider kind (`claude`, `local`, `other`), boot-time bucket, RAM bucket |
+  | machine class (optional with `usage`) | CPU vendor + family, RAM bucket, GPU vendor, firmware vendor class, Secure Boot on/off; coarse buckets only, 09 D09.12's table, no model strings; **not collected at all during the `beta` soak** (D01.8), and on `stable` a published aggregate shows a machine-class cohort only once it has >= 20 installs, smaller cohorts fold into "other" (D09.12, enforced by T09.10's Done-check) |
+- Never collected: commands, arguments, file names or paths, agent prompts or answers, URLs,
+  network names, IP addresses (the backend drops the source IP and does not log it), MACs,
+  serial numbers, user names, package names outside our own recipe, DMI model/vendor strings or any
+  other hardware identifier precise enough to single out a machine (that is `rang hw report`'s job,
+  run explicitly, never telemetry).
+- Retention: 90 days for raw events (crash and usage alike, matching 09 D09.12), then only aggregates
+  (counts per version/variant/week). Deletion on request by install id: `rang telemetry forget` sends a
+  delete request and rotates the id.
+- Opt-in UX: first run shows a short screen with the field list and a preview of a real
+  payload; the default key is "No"; there is no nag and no re-prompt, except once when a
+  release adds new fields (the new fields stay off until agreed). `rang telemetry show` prints
+  the next payload; `status`, `on`, `off`, `forget` exist; payloads are sent weekly (usage)
+  or on next boot (crash) over HTTPS, at most 8 KB each.
+- Why. Developers distrust telemetry; the only credible form is opt-in, enumerable, inspectable.
+  The crash and A/B-rollback signal is the one most needed to run a distro with a small team.
+- Rejected: opt-out (breaks principle 1); third-party analytics SDKs (leaks, supply chain).
+- Backend: D11.9.
+
+## Interfaces
+- Area 2: variants and channels define recipe switches `VARIANT`, `CHANNEL`; version scheme feeds the image name.
+- Area 3/8: `desktop` content (graphics, audio, Bluetooth) is their list; this file only names it.
+- Area 6: agent privacy statements must agree with D01.9 (no prompts in telemetry); provider kind is a counter.
+- Area 9: signing keys, channel manifest signature (D11.5), telemetry transport trust.
+- Area 10: channel gating (D10.9), SPDX check, license-field gate.
+- Area 11: first-run telemetry screen (D11.3), backend (D11.9), CoC and DCO (D11.8).
+- 01a-name: the name, the trademark checks, the `view` binary rename (F7).
+
+## Risks
+- R01.1 The market narrative ("agent OS") is crowded in 2026. Likelihood medium, impact medium. Mitigation: lead with measurable facts (size, boot, rollback, offline), not the label.
+- R01.2 Claude Code is closed-source and its terms or login flow may change. Likelihood medium, impact high. Mitigation: plug-in API (area 6), local model fallback, no hard dependency in boot.
+- R01.3 A single maintainer cannot support hardware breadth. Likelihood high, impact high. Mitigation: reference laptop, community hardware reports (D10.7), explicit supported-list.
+- R01.4 Trademark conflict found late. Likelihood medium, impact medium. Mitigation: 01a checks before the first public tag; the name lives only in `recipe.conf`.
+- R01.5 Telemetry backlash even if opt-in. Likelihood low, impact medium. Mitigation: schema in repo, `telemetry show`, self-hostable backend.
+
+## Open questions
+- Q01.1 Decided 2026-12-24 (ruling 1.23): current + previous minor.
+- Q01.2 Decided 2026-12-24 (ruling 1.23): a minor every 3 months.
+
+## Tasks
+- T01.1 `LICENSE`, `NOTICE`, `THIRD_PARTY.md`, SPDX header check. Depends: R.1. Done-check: `scripts/spdx-check` exits 0 on the tree and exit 1 on a planted file without header; `NOTICE` mentions tldr-pages CC BY 4.0. Out of scope: trademark filing.
+- T01.2 `TRADEMARK.md` and brand-use policy. Depends: 01a decision. Done-check: file exists, README links it, no product claim before the checks of 01a pass. Out of scope: legal registration.
+- T01.3 Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`). Depends: area 2 recipe format. Done-check: `VARIANT=core-vm ./build.sh efi` gives the current artifact within 5% of 20.6 MB; the other two build. Out of scope: desktop contents.
+- T01.4 Channel and version scheme in `recipe.conf` and docs. Depends: T01.3. Done-check: `./build.sh efi` embeds `VERSION` and `CHANNEL` in os-release; doc lists Alpine release dates fetched from alpinelinux.org. Out of scope: manifest signing.
+- T01.5 Telemetry policy page (`docs/telemetry.md`) stating D01.9 and pointing at the schema file (X12: the schema itself is written by T09.10). Depends: T01.4. Done-check: `docs/telemetry.md` lists every field class of D01.9 and `grep -c 'telemetry/schema.json' docs/telemetry.md` is >= 1. Out of scope: schema, client and backend (T09.10, T11.10).
+- T01.6 Apply the product name in `recipe.conf` (X1): `PRODUCT_NAME="Rang OS"`, `PRODUCT_ID=rangos`, `PRODUCT_CODENAME=betta`, CLIs `rang`, `ao`, `vw`; render `VERSION_CODENAME` in os-release. Depends: R.1 (done). Done-check: `./build.sh all` exits 0; `test/run.sh 'grep -E "^(NAME|ID|VERSION_CODENAME)=" /etc/os-release'` prints `NAME="Rang OS"`, `ID=rangos`, `VERSION_CODENAME=betta`; the old codename returns no hit outside `plan/` (`git grep -ni` for it). Out of scope: logo, domain, trademark filing.

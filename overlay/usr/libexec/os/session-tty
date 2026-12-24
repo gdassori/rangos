@@ -1,0 +1,8 @@
+#!/bin/sh
+# The TTY session entry point (D08.2). Attaches to the PRODUCT_ID tmux session, creating it
+# if it does not exist yet (the os-session OpenRC service normally creates it at boot, with
+# its windows and options already set, so this almost always just attaches).
+# Not wired into any login path yet: greetd's initial_session (T08.1) will exec this as
+# DEFAULT_USER. Until then nothing calls it; it is provided so T08.1 only has to point to it.
+. /etc/os-release
+exec tmux new-session -A -s "$ID"

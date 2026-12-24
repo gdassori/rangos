@@ -1,0 +1,318 @@
+# 7. Views
+
+## Scope
+Everything around the views language except the language itself (done: `plan/views-spec.md`,
+crate `views/`): the shared runtime, the TUI and Wayland renderers, the F6 fix, the CLI
+catalogue, the agent skill, launcher and evolution, storage, security, sharing. Left to
+others: the commands DSL (5), the approval broker (6), the session and the launcher
+surface in sway/tmux (8), `/data` layout (4), signing (9), the installer (11, which uses views).
+The binaries are `vw` and `vw-gui` (X1; closes F7: `view` collides with vim's `/usr/bin/view`).
+
+## Binding inputs
+- D7: "CLIs are the only source of truth ... a UI is a view: no logic, no own state";
+  "Two renderers, one language"; Rust, one crate, static musl; ratatui for the TUI, egui for Wayland.
+- Ruling 2026-12-22 1.13: "procedi con questo progetto" [go ahead with this project].
+- views-spec: no shell, one argv element per word, `confirm`, closed vocabulary, `vw check`.
+- Questionnaire: "sway + foot + grim" (graphics), "User + ask for root" (agent power).
+- Diary F6 (leading-dash values), F7 (binary name).
+
+## Evidence base (measured 2026-12-24)
+- Spike 3 (see log): `vw check` over the 5 shipped examples exit 0; `rm {t.a}` and
+  `rm -- {t.a}` produce the same single warning ("looks destructive"): the checker today has
+  no notion of `--` or of leading dashes (F6 reproduced).
+- Wi-Fi view 63 tokens vs 451 for HTML+JS (D7, task 8.1).
+
+## Decisions
+
+### D07.1 Crate layout: one runtime, thin renderers
+- Decision. Workspace `views/`: `view-core` (parser, checker, placeholder expansion, **runtime**),
+  `vw` (CLI, TUI renderer, depends on ratatui + crossterm), `vw-gui` (egui renderer, built only
+  for `desktop`). The runtime owns: source scheduling, process execution, output
+  sanitising, argv expansion with the F6 rule, confirm policy, privilege routing, usage log.
+  Renderers only draw a `Model` and send `Event`s. Subcommands:
+  `vw check`, `run <file|name>`, `preview <file>` (one pass of every source, rendered as
+  text, no actions: used by the agent skill and CI), `save`, `list`, `history`, `revert`,
+  `archive`, `restore`, `install`, `catalog ...`.
+- Why. Security-relevant code (F6, sanitising, privilege routing) exists once; both renderers
+  inherit it. Rejected: a runtime per renderer (drift between two copies of the safety rules).
+
+### D07.2 TUI renderer (ratatui)
+- **Layout model.** Widgets stack vertically in file order inside a scroll region; no manual
+  coordinates. Consecutive `button`s share one row. `table`/`list`/`log`/`chart` are flexible:
+  they split the remaining height equally (minimum 3 rows); `text`, `field`, `toggle`, `slider`
+  take 1 row. `form` draws its fields as a block. Title bar on top (view title, time since last
+  refresh of the focused widget), status bar at the bottom (last action result, key hints).
+  Below 40x10 the view shows "terminal too small" and keeps running.
+- **Focus and keys.** Tab / Shift-Tab and `Ctrl-n`/`Ctrl-p` cycle focusable widgets
+  (table, list, field, toggle, slider, button, log). In a table/list: Up/Down or `j`/`k`, PgUp/PgDn,
+  `g`/`G`, `/` filters rows (substring, esc clears). Enter activates a button or submits a form;
+  Space flips a toggle; Left/Right (or `h`/`l`) moves a slider by 1, with Shift by 10.
+  Global: `r` refresh now, `?` help overlay, `q` or Esc (outside a text field) quit,
+  `Ctrl-c` quit anywhere. Mouse (click, wheel) works when the terminal reports it; never required.
+  A form field receives text; `Ctrl-u` clears it. No key opens a shell.
+- **Refresh and streaming.** Each source is a worker thread (std threads, mpsc channel to the UI;
+  no async runtime in the binary). It runs the argv, captures stdout (cap 1 MiB, stderr first 4 KiB),
+  waits at most `min(max(every, 2s), 30s)` (a source without `every` runs once at start),
+  applies the stages, and posts the rows. Overlap is skipped: a slow source delays its next
+  tick, never doubles. While a refresh is running the widget keeps its old rows and its selection
+  is kept by row key (first column value), not index. A failed refresh keeps the old rows,
+  dims them, and shows `stale (exit 3, 12s ago)` in the widget header. `log` streams
+  line-by-line into a 2000-line ring buffer, follows the tail until the user scrolls up, and the
+  process is killed (SIGTERM, then SIGKILL after 2 s) when the view exits. `chart` keeps the
+  last 60 values. Timers stop while the process is suspended (SIGTSTP); focus loss inside tmux is not detected (kept simple).
+- **Actions.** Pressing Enter on a button builds argv through the runtime (D07.3). The action
+  runs in a worker thread with a 60 s default timeout (an action may not set its own; `log`-like
+  long actions belong in a `log` widget). Its result is shown in the status bar for 10 s:
+  `ok`, `exit N`, `killed by SIGn`, `not found`, `timeout`, `not run: <reason>`. Pressing `o` on
+  the status bar opens the captured output (stdout+stderr, 64 KiB cap) in an overlay.
+  After success every source of the view refreshes once.
+- **Confirm.** A `confirm` action opens a modal that prints the exact expanded argv, each element
+  quoted for display (`'x; touch /tmp/pwn'` is visibly one argument), default focus on "No".
+  `y` runs, `n`/Esc cancels. Imported views (D07.11) get confirm on every action.
+- **Errors.** Parse or check errors at launch print the `vw check` lines and exit 1 without
+  opening the TUI. A runtime problem never closes the view: it appears in the widget header
+  (source) or the status bar (action). Panics restore the terminal first (panic hook).
+- **Output sanitising.** Everything that comes from a command is untrusted. Before drawing,
+  control characters (C0 except `\t` and `\n`, C1, ESC sequences, bidi overrides U+202A-202E,
+  U+2066-2069) are replaced by `^X` or the replacement glyph, so a Wi-Fi SSID cannot move the
+  cursor or change the title. Tabs expand to 4 spaces. Invalid UTF-8 is decoded lossily.
+- **Exit codes of `vw run`.** 0 normal quit; 1 the file failed `check` (errors printed);
+  2 bad usage or file not found; 3 terminal error (not a TTY, no terminfo); 4 view
+  archived or unknown name; 130 interrupted by `Ctrl-c`. Action exit codes are shown, never
+  returned: the view is not a script. `vw run --once <file>` (no TTY) prints the snapshot and
+  exits 0, or 5 if any source failed: used by tests.
+- **Testing.** ratatui's `TestBackend` for unit tests (buffer assertions); a tmux
+  `send-keys` + `capture-pane` end-to-end in the VM (D10.1).
+- Rejected: Python/Textual (+40 MB); curses via a C library (unsafe, harder to test);
+  async runtime (binary size for no gain); free positioning (agents get layouts wrong).
+
+### D07.3 The F6 fix: leading-dash values
+Views 1.1 (X9, approved): `{x!}`, the `root` modifier, the `#! vw 1` header and `vw run --until`. The checker change and the F6 renderer rule go into T07.2.
+Problem: a substituted value that begins with `-` can be read as an option by the target
+(`rm {file}` with `-rf`). Today nothing detects it (spike 3).
+- **Runtime rule (renderer, the real defence).** After expansion, for every argv element whose
+  *first* template part is a placeholder (word `{x}`, `{x}.txt`, `{x.f}`), if the result starts with `-`
+  the action is **not run**: status `not run: value of {x.f} starts with '-'`. Elements with a
+  literal prefix (`--name={x}`, `/dev/{x}`, `-o{x}`) are not affected: their first byte is ours.
+  Exemptions by construction: a `slider` (numbers; negative allowed) and a `toggle` (`on|off`)
+  value. The empty string passes (it is not an option). The element `--` before a placeholder does
+  not exempt it: the runtime cannot know that the target honours `--`.
+- **Opt-in.** A placeholder written `{x!}` / `{x.f!}` (a "raw" placeholder) skips the runtime rule.
+  The checker accepts it only when the argv contains a literal `--` word before it; otherwise
+  error. This makes the safe pattern `cmd -- {x!}` explicit and greppable. The syntax is a
+  grammar change (views 1.1): `!` before `}`; old files remain valid (the `!` form did not exist).
+- **Checker rule (lint, before runtime).** For each action or source argv, for each word that
+  starts with a placeholder and is not a raw placeholder: warning
+  `F6: {x.f} may start with '-' and be read as an option; the renderer will refuse such
+  values; use a literal prefix (--name={x.f}) or '-- {x.f!}'`. No warning for slider/toggle ids.
+  A destructive command (the existing list) with a non-raw leading placeholder is an **error**,
+  not a warning: it must be `rm -- {f!}` or `rm {f}` with a literal prefix such as `rm /data/x/{f}`.
+- **Also rejected at runtime** (all placeholders): values containing NUL (cannot be an argv
+  element). Newlines are allowed (they are data), but displayed escaped in the confirm modal.
+- Values from a `form` field are user-typed and go through the same rule: typing `-v` into a
+  field used as `{name}` first-word is refused with a clear message.
+- Tests (T07.2): table-driven unit tests in `view-core` for each cell of
+  {literal prefix, leading placeholder, raw placeholder, slider, toggle, empty, NUL, newline}
+  x {value `-rf`, `--`, `-`, `a b`, `x; touch /tmp/pwn`}; the injection test of 8.1 stays.
+- Rejected: auto-inserting `--` (many commands do not take it, or take it with another
+  meaning, `sh -c`, `nmcli`); stripping the dash (changes the data silently); escaping with
+  `./` (only valid for paths).
+
+### D07.4 Wayland renderer (egui)
+- Decision. `vw-gui <file|name>` renders the same files from the same `Model`, using egui through
+  `eframe` on Wayland (winit), one top-level window per view, sway app_id `PRODUCT_ID.view.<name>`
+  so sway rules can float or tile it. Layout identical to D07.2 (vertical stack; buttons in one
+  row). Widget map: table -> `egui_extras::TableBuilder` (click selects), list -> selectable
+  labels, chart -> `egui_plot`, log -> scroll area following the tail, image -> texture
+  loaded from the path, toggle/slider/field native widgets, confirm -> modal with the same argv text.
+  Keyboard: same keys where meaningful (Tab, Enter, Space, `r`, `q`, `/`).
+- Build. Linking egui needs EGL/GL and Wayland libraries, so the binary cannot be the
+  fully static musl `vw`. It is dynamic against Alpine's musl and `mesa`, packaged separately
+  in `desktop` only. Fallback if GL is unavailable (VMs): egui's software path (e.g. the
+  `softbuffer`-based backend) selected at runtime. Sizes and the working backend
+  are **estimates** until T07.7 builds a hello window in Alpine and runs it under sway in QEMU
+  (target: <= 15 MB binary, <= 80 MB RSS for a table view).
+- Screenshots: `grim` of the window in tests (area 8, 10).
+- Rejected: webview/browser (token cost, weight, D7); GTK/Qt (heavy); Slint (extra DSL); a foot-
+  hosted TUI only (valid for v1.0 fallback: if T07.7 fails, `desktop` ships the TUI inside foot,
+  the language is unchanged, see Q07.1).
+
+### D07.5 CLI catalogue format
+- Purpose. Let the agent (or local model) find the right command and its machine-readable
+  mode in a few tokens. Stored on `/data/catalog/` (user and learned) with a read-only seed in
+  `/usr/share/PRODUCT_ID/catalog/` (built from the same tldr descriptions as D8's commands). Lookup
+  is local text search, no model.
+- Format `*.cat`, same lexer as views, one entry per command, 2-8 lines (target average <= 80
+  tokens, measured in T07.4):
+  ```
+  ip        "show and change interfaces, addresses, routes"  v6.12
+    json    -j                      # machine output flag
+    sub     link addr route neigh   # main subcommands
+    try     ip -br addr             # a safe sample call
+  nmcli     "NetworkManager client"  root=no
+    tsv     -t -f <fields>
+    sub     dev wifi con radio
+    destructive  radio con delete
+  ```
+  Fields: first line `name "summary" [vVER] [root=yes|no]`; optional indented lines
+  `json|tsv|lines <flag>`, `sub <words>`, `try <argv>`, `destructive <words>`, `see <name>`.
+  Summary <= 12 words. A header comment `#! catalog 1`.
+- Generation (`vw catalog build`): for each executable on PATH owned by an apk package or
+  our overlay: summary from the tldr/commands seed, else the package description from the
+  apk db, else the first line of `--help`; machine flags and subcommands from `--help` output
+  scanning for `--json`, `-j`, `--output`, `-o`, `-t`, `--terse`, `--parseable`, `-0`; `--help` is run only for
+  apk-owned binaries, in a sandbox (no network, new user namespace, read-only FS, 2 s timeout,
+  stdout capped 64 KiB), never without `--help`. Incremental: an entry stores the binary's
+  mtime+size hash; unchanged entries are skipped.
+- Query. `vw catalog find <words...>` returns <= 5 entries (ranking: exact name > summary
+  words > subcommand words); `vw catalog show <cmd>`. The skill (D07.6) calls only `find`.
+- Coverage target 90% of PATH commands (task 8.3); entries for `ip`, `nmcli`, `lsblk`,
+  `rc-service`, `apk` hand-reviewed (they are what the shipped views use).
+- Rejected: indexing man pages whole (tokens); embedding vectors (a model per lookup,
+  weight); JSON (tokens).
+
+### D07.6 Agent skill flow
+The skill is a text file in the OS agent context (area 6 provides the mechanism and where
+skills live; this file defines the content). Steps, each cheap and deterministic where possible:
+1. **Intake.** The user asks for a UI or a repeated chore ("show me disk usage and let me
+   free space"). The skill first runs `vw list --match <words>`: if a saved or shipped view
+   matches, it offers it and stops.
+2. **Find commands.** `vw catalog find` with 2-4 keywords from the request (<= 5 entries, ~400 tokens).
+3. **Generate.** Prompt = grammar card (339 tokens) + the matched catalogue entries + the
+   2 nearest shipped examples. The agent writes one `.view` file to `/data/views/.scratch/<slug>.view`.
+4. **Check.** `vw check` returns only the lines with errors; up to 3 repair rounds, each sending
+   only those lines and the line numbers. A fourth failure: tell the user, show the last error.
+5. **Preview.** `vw preview <file>` runs each source once (no actions) and prints the snapshot;
+   a source that exits non-zero or yields zero rows is reported to the agent for one repair round.
+6. **Show.** `vw run <file>` in a tmux window (or `vw-gui` in a desktop session). The user tries it.
+7. **Save.** On "keep it": `vw save <name>` (validates, moves to `/data/views/<name>.view`,
+   commits). On no answer within the session the scratch file stays 30 days and is then deleted.
+8. **Asked twice -> offer to save.** The skill appends one line per generation to
+   `/data/views/.requests.tsv`: time, the *signature* (sorted set of source command names, e.g.
+   `df|lsblk`) and the scratch slug. When a new generation has a signature already present
+   (an equal set, or Jaccard >= 0.67) within 30 days and the earlier one was not saved, the skill
+   says once: "You asked for something like this on <date>: save it as <suggested name>?"
+   and reuses the earlier file as the starting point. A declined offer is remembered for that
+   signature (no nagging). The signature test is a script, so the local model needs no judgement.
+- Edits to an existing view are 2-3 line diffs applied by `vw edit <name>` from a unified diff
+  on stdin; the result is checked before it is written; a failed check changes nothing.
+- Works with the local model: steps 2, 4, 5, 7, 8 are mechanical; only step 3 needs a model
+  (task 8.4 measures that the local model passes `check` on the shipped prompts).
+- Output budget (estimate; T07.5 measures): a typical view is 5-12 lines, 60-200 output tokens.
+
+### D07.7 Launcher and evolution
+- Data. `/data/views/.usage.tsv` (append-only, local, never sent by telemetry beyond counters
+  in D01.9): `timestamp<TAB>name<TAB>event` with `event` in `open|action|save`. Not committed
+  (`.gitignore`).
+- Ranking. `score = sum over events of w(event) * 0.5^(age_days/10)`, `w(open)=1, w(action)=2,
+  w(save)=3`; pinned views first, then by score, ties by recent open then name. `vw list --ranked`
+  prints name, title, score; area 8's launcher (fuzzy menu in tmux or sway) calls it and
+  binds the first 9 to number keys. Shipped and user views appear together, tagged.
+- Archive. A view not opened for 30 days that is not pinned and not shipped is moved by
+  `vw archive --auto` (run weekly by a cron job, `crond` of area 3) to `/data/views/archive/`
+  with a git commit; the launcher shows one line "3 archived (vw restore)". Nothing is deleted.
+  Shipped views are never archived. Threshold configurable in `/data/views/config`.
+- Promotion. A view opened >= 5 times in 14 days that has no pin gets a launcher pin
+  suggestion once.
+- Growth stays readable: files are small, named after their title, with the title as the
+  first statement; `vw list` prints one line per view.
+
+### D07.8 Storage and versioning on /data
+```
+/usr/share/PRODUCT_ID/views/          shipped views (read-only, in the image)
+/data/views/                    git repository (area 4 places it)
+  <name>.view                   user views; same name overrides a shipped view
+  archive/<name>.view
+  config                        key=value (archive days, pins)
+  .scratch/  .requests.tsv  .usage.tsv     untracked
+```
+- Format version: first lines may be `#! vw 1` (a comment for the lexer, read by tooling);
+  `check` refuses a major newer than the binary and warns on none. Absent means 1. Views 1.1
+  adds `{x!}` (D07.3); an old binary reading it reports a normal error. Shipped views declare
+  the version they need.
+- Each save, edit, archive, restore is one commit (`view: add disk`, `view: edit disk`);
+  author is the OS user, no personal data added. `vw history <name>` (git log), `vw revert <name> [rev]`.
+- `/data` is LUKS2 (area 4), so views and usage logs are encrypted at rest. Names `[a-z0-9-]+`, checked.
+- Rejected: a database (not readable, not diffable); one file for all usage and views.
+
+### D07.9 Security
+- Actions run as the **user**. A view cannot contain `sudo` or `doas` as a literal first word of
+  an action: the checker errors (`privileged actions are declared with 'root'`). Views 1.1 adds the
+  modifier `root` (last on the line, with `confirm` implied): the runtime then does not exec
+  the argv itself but submits it to the **area-6 approval broker**, which shows its own
+  prompt (argv, source "view <name>", hash of the view file), applies the policy, and runs it.
+  Interface needed from area 6: a client call taking an argv and a context string, returning the
+  exit status and output. Until it exists, `root` actions are refused (`not run: no broker`).
+- No shell anywhere: the runtime uses `execvp`; `sh -c` stays a warning in `check`; the shipped
+  views and gallery policy forbid it (CI lint, D07.10).
+- Environment of children: cleaned (`PATH`, `HOME`, `LANG`, `TERM` only, plus the tty-less
+  `NO_COLOR=1`); working directory the user's home.
+  Resource limits: 1 MiB stdout, timeouts of D07.2, no stdin (`/dev/null`).
+- Sanitising of output (D07.2) and the F6 rule (D07.3) are in `view-core`, shared.
+- Sources run unattended on a timer. A hostile view could poll a command forever, so: minimum
+  `every 1s`, at most 8 sources per view refresh concurrently, a view not focused (desktop) pauses.
+- A view that was not authored on this machine is **untrusted** (D07.11).
+- Threat covered: injection through data (SSID, file names, process names); terminal escape
+  injection; leading-dash option injection; a malicious shared view. Not covered: a malicious
+  *command* the user chooses to bind to a button (the view shows the argv; responsibility stays
+  with the reader).
+
+### D07.10 Shipped views and the CI policy lint
+- Shipped with the image: `wifi`, `disk`, `processes`, `services`, `syslog` (existing), plus
+  `net` (links, routes, addresses: `ip -j`), `updates` (slots, channel, pending), `telemetry`,
+  `power` (battery), `audio` and `bluetooth` (desktop). The installer views live in the installer
+  package (D11.1), not in the launcher.
+- `vw lint --policy` (CI and gallery): fails on `sh|bash -c`, `curl|wget` in actions, any literal
+  `sudo|doas`, a `root` action without `confirm`, a source with `every` < 2s, a file over 80
+  lines, a missing `#! vw` for views using 1.1 syntax.
+
+### D07.11 Sharing (optional, v1.0 minimal)
+- A **gallery** is a public git repository in the project's GitHub org (`views-gallery`): plain
+  `.view` files, a `README` row per view, PR review, CI runs `vw check` + `vw lint --policy`.
+- `vw install <gallery-name | https URL | file>` fetches the file, prints it in full (it is
+  short), runs `check`, and asks. The file is stored with a provenance header
+  `#! from <url> sha256=<hex>`. A view with a `from` header is **untrusted**: every action is
+  forced to `confirm`, `root` actions are refused unless the user removes the header after
+  reading (`vw trust <name>`).
+- **Signatures: not required in v1.0.** A view is data, shown before use, not code that
+  runs unseen; the user reads every action in the confirm modal. Gallery integrity relies on
+  git history and GitHub account security; releases of the gallery pack are signed with the
+  project key from area 9 as a `verified` set (estimate: v1.1).
+- Not in v1.0: ratings, auto-update of installed views, a web UI beyond the GitHub README.
+- Rejected: an app store (principle 2); auto-running views from URLs; unreviewed pushes.
+
+## Interfaces
+- Area 5: the catalogue seeds from the commands DSL descriptions (D8); `command-not-found` may
+  offer a view; `vw` and catalogue builder are packaged by area 5 as part of core.
+- Area 6: skill placement and context loading; the approval broker call for `root` actions
+  (D07.9); the agent decides nothing about checks, they are mechanical.
+- Area 8: the launcher UI (calls `vw list --ranked`), sway rules for `app_id`, grim in tests.
+- Area 9: signing of the gallery pack; threat-model entries for D07.9.
+- Area 4: `/data/views` placement and git ownership.
+- Area 10: `TestBackend` tests, tmux e2e, fuzzing (D10.5), `vw lint` in CI.
+- Area 11: installer built from views (D11.1); `vw` must run in the live image.
+- Area 1: telemetry counters (views opened/generated).
+
+## Risks
+- R07.1 egui on Wayland needs GL: dynamic linking, VM software path, size may exceed budget. Likelihood medium, impact medium. Mitigation: T07.7 early; fallback is the TUI in foot.
+- R07.2 The F6 rule refuses legitimate values (a file named `-x`). Likelihood low, impact low. Mitigation: raw placeholder with `--`.
+- R07.3 The grammar grows (1.1: `!`, `root`) and the agent prompt grows past 339 tokens. Likelihood medium, impact low. Mitigation: measure in T07.5; budget 400 tokens.
+- R07.4 `--help` scanning of the catalogue is wrong for many tools. Likelihood high, impact low. Mitigation: it is a hint; hand-reviewed core entries; failures only cost a repair round.
+- R07.5 Output sanitising hides legitimate Unicode. Likelihood low, impact low. Mitigation: only controls and bidi overrides are replaced.
+- R07.6 A shared view social-engineers a confirm. Likelihood medium, impact medium. Mitigation: the modal prints the argv; untrusted forces confirm; lint in the gallery.
+
+## Open questions
+- Q07.1 Decided 2026-12-24 (ruling 1.23): ship the TUI inside foot for v1.0.
+- Q07.2 CLOSED by X1: the binaries are `vw` and `vw-gui`.
+- Q07.3 Decided 2026-12-24 (ruling 1.23): no signatures required.
+
+## Tasks
+- T07.1 Split the crate into `view-core` / `vw` and rename the binary. Depends: none (name decided, X1). Done-check: `./build.sh views` exit 0, `cargo test` all pass, `out/bin/vw check views/examples/*.view` exit 0, `git grep -n 'bin/view'` empty in build.sh and tests. Out of scope: renderers. Note: `build.sh views` failed here on a stale Alpine image (rust `librustc_driver` symbol errors) and passed after `apk upgrade`; fix by adding `apk upgrade` or a pinned toolchain (spike 3).
+- T07.2 F6 fix in `view-core` (runtime rule, `{x!}`, checker rule, `--` interplay). Depends: T07.1. Done-check: the table-driven test of D07.3 passes; `vw check` on `rm {t.a}` exits 1 with an `F6` message; on `rm -- {t.a!}` exits 0; the 8.1 injection test still passes. Out of scope: TUI.
+- T07.3 TUI renderer `vw run` (D07.2) incl. sanitising and exit codes. Depends: T07.2, T08.8. Done-check: `TestBackend` tests pass; in the VM `tmux send-keys` drives Tab/Enter/y and `capture-pane` shows the refreshed table and the exact argv in the modal; `printf '\033]0;x\007'` in a source does not change the title; `vw run broken.view; echo $?` prints 1; `vw run --until <path> file` exits 0 when the path appears (X9). Out of scope: Wayland.
+- T07.4 Catalogue builder and `find` (D07.5). Depends: T04.10, T05.5. Done-check: >= 90% of PATH commands have an entry; mean entry <= 80 tokens (tiktoken cl100k, script included); second build skips unchanged entries (time < 20% of first); `vw catalog find wifi list` returns `nmcli` in the top 3.
+- T07.5 Agent skill (D07.6) and `vw preview`, `vw save`, `vw edit`. Depends: T07.3, T07.4, T06.1. Done-check: `claude -p "make me a view for disk usage"` yields a file that passes `check`, `preview` exits 0 with rows; grammar card with 1.1 additions measured <= 400 tokens; the same prompt with the local model passes `check` in >= 4 of 5 runs.
+- T07.6 Launcher data, ranking, archive (D07.7, D07.8). Depends: T07.5. Done-check: with a scripted usage log over 14 simulated days `vw list --ranked` order equals the scores; a view unused for 31 simulated days is in `archive/` with a commit; `vw restore` brings it back.
+- T07.7 Wayland renderer spike then build (D07.4). Depends: T07.3, area 8 graphics image. Done-check: hello window of egui built in Alpine runs under sway in QEMU; size and RSS recorded here; then the 5 shipped views render and `grim` screenshots are committed. Out of scope: GPU performance.
+- T07.8 Gallery repo, `vw install`, provenance and untrusted mode (D07.11), `vw lint --policy`. Depends: T07.2. Done-check: installing a gallery view stores `#! from`; its actions all prompt; `vw lint --policy` fails on a sample with `sh -c`.
+- T07.9 `root` modifier and broker client (D07.9). Depends: T06.2 (broker), T07.2. Done-check: a `root` action reaches the broker with the argv and a view hash; without the broker it prints `not run: no broker`; `sudo` as a literal first word is a check error.

@@ -1,0 +1,24 @@
+[package]
+name = "rang-cli"
+version = "0.1.0"
+edition = "2021"
+description = "rang/ao dispatcher skeleton (T03.10)"
+license = "MIT"
+
+[lib]
+name = "rangcli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rang"
+path = "src/bin/rang.rs"
+
+[[bin]]
+name = "ao"
+path = "src/bin/ao.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

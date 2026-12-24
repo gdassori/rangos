@@ -1,0 +1,391 @@
+#!/bin/sh
+# OS builder. Usage: ./build.sh {check|lock|rootfs|efi|iso|all|views|cli}
+# Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
+set -eu
+cd "$(dirname "$0")"
+. ./recipe.conf
+OUT=out
+CMD=${1:-}
+
+die() { echo "build.sh: $*" >&2; exit "${2:-1}"; }
+
+in_alpine() { [ -f /etc/alpine-release ]; }
+
+# D02.7 closed key sets. RECIPE_OPTIONAL lists keys 02-boot-image.md reserves but build.sh
+# does not read yet; PACKAGES_<VARIANT> is a dynamic key in recipe.conf.
+RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH KERNEL_FLAVOR HOSTNAME PACKAGES CMDLINE MODULES_LIST INITRD_COMPRESS"
+RECIPE_OPTIONAL="VARIANT FIRMWARE_GROUPS BOOT_TRIES CHANNEL IMAGE_SERIAL LOCK_FILE"
+RECIPE_DYNPFX="PACKAGES_"
+USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
+
+# enable <runlevel> <service>: symlink in the rootfs if the init script exists.
+enable() {
+  [ -e "$OUT/rootfs/etc/init.d/$2" ] || { echo "build.sh: warning: no service $2" >&2; return 0; }
+  mkdir -p "$OUT/rootfs/etc/runlevels/$1"
+  ln -sf "/etc/init.d/$2" "$OUT/rootfs/etc/runlevels/$1/$2"
+}
+
+# render_os_release: fill templates/os-release.in from the recipe into out/os-release.
+render_os_release() {
+  mkdir -p "$OUT"
+  # Capitalized codename for PRETTY_NAME, e.g. betta -> Betta.
+  codename_cap=$(printf %s "$PRODUCT_CODENAME" | cut -c1 | tr a-z A-Z)$(printf %s "$PRODUCT_CODENAME" | cut -c2-)
+  sed -e "s|@PRODUCT_NAME@|$PRODUCT_NAME|g" -e "s|@PRODUCT_ID@|$PRODUCT_ID|g" \
+    -e "s|@PRODUCT_VERSION@|$PRODUCT_VERSION|g" -e "s|@PRODUCT_CODENAME@|$PRODUCT_CODENAME|g" \
+    -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" templates/os-release.in > "$OUT/os-release"
+}
+
+# check_file <path> <required-keys> <optional-keys> <dynamic-prefix>: parse <path> as plain
+# KEY=value lines (comments, quotes; never sourced as shell, never executed) and enforce the
+# D02.7 closed key set. Exits 2 naming the offending key/line on an unknown key, a missing
+# required key, an unterminated quote, a reference to an undefined $VAR, or a bad value.
+check_file() {
+  f=$1 req=$2 opt=$3 dynpfx=$4
+  awk -v fname="$f" -v reqk="$req" -v optk="$opt" -v dynpfx="$dynpfx" '
+    BEGIN {
+      n = split(reqk, a, " "); for (i = 1; i <= n; i++) { allowed[a[i]] = 1; required[a[i]] = 1 }
+      n = split(optk, a, " "); for (i = 1; i <= n; i++) allowed[a[i]] = 1
+    }
+    function fail(msg) { printf "build.sh: check: %s\n", msg > "/dev/stderr"; close("/dev/stderr"); exit 2 }
+    {
+      t = $0
+      sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
+      if (t == "" || t ~ /^#/) next
+      if (t !~ /^[A-Za-z_][A-Za-z0-9_]*=/) fail(fname ":" NR ": malformed line")
+      eq = index(t, "=")
+      key = substr(t, 1, eq - 1)
+      val = substr(t, eq + 1)
+      ok = (key in allowed)
+      if (!ok && dynpfx != "" && index(key, dynpfx) == 1) ok = 1
+      if (!ok) fail("unknown key " key " in " fname ":" NR)
+      if (val ~ /^"/) {
+        if (length(val) < 2 || substr(val, length(val)) != "\"") fail(fname ":" NR ": unterminated quote for " key)
+        val = substr(val, 2, length(val) - 2)
+      }
+      rest = val
+      while (match(rest, /\$[A-Za-z_][A-Za-z0-9_]*/)) {
+        vn = substr(rest, RSTART + 1, RLENGTH - 1)
+        if (!(vn in seen)) fail(fname ":" NR ": undefined variable $" vn " referenced by " key)
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      if (key == "PRODUCT_ID" && val !~ /^[a-z][a-z0-9_-]*$/) fail(fname ":" NR ": bad value for PRODUCT_ID")
+      if (key == "ALPINE_BRANCH" && val !~ /^v[0-9]+\.[0-9]+$/) fail(fname ":" NR ": bad value for ALPINE_BRANCH")
+      if ((key == "BOOT_TRIES" || key == "IMAGE_SERIAL") && val !~ /^[0-9]+$/) fail(fname ":" NR ": bad value for " key)
+      if (key in required && val == "") fail(fname ":" NR ": empty value for " key)
+      seen[key] = val
+      have[key] = 1
+    }
+    END {
+      n = split(reqk, a, " ")
+      for (i = 1; i <= n; i++) if (!(a[i] in have)) fail("missing key " a[i] " in " fname)
+    }
+  ' "$f"
+}
+
+# check: validate recipe.conf (required) and, if present, user.conf (D02.7) against their
+# closed key sets. Pure POSIX awk, no docker/apk needed; neither file is ever sourced here.
+# RECIPE_CONF/USER_CONF env overrides let the done-check point at temporary copies.
+check() {
+  rc_conf=${RECIPE_CONF:-recipe.conf}
+  us_conf=${USER_CONF:-user.conf}
+  [ -f "$rc_conf" ] || die "no such file: $rc_conf" 2
+  check_file "$rc_conf" "$RECIPE_REQUIRED" "$RECIPE_OPTIONAL" "$RECIPE_DYNPFX"
+  if [ -f "$us_conf" ]; then
+    check_file "$us_conf" "" "$USER_KEYS" ""
+  fi
+  echo "check: ok"
+}
+
+# lock: resolve the full package set $PACKAGES + the initramfs stub + the kernel would pull
+# in, against the pinned branch/mirror, and write it to recipe.lock (D02.6): sorted, one
+# "name version sha256" line per package, header with the branch/mirror, no timestamp so two
+# runs are byte-identical. Needs the alpine:$ALPINE_BRANCH container (apk --simulate).
+lock() {
+  mkdir -p "$OUT"
+  apk add --no-cache xz >/dev/null || return 1
+  tools=$OUT/.locktools; rm -rf "$tools"; mkdir -p "$tools"
+  repo="$ALPINE_MIRROR/$ALPINE_BRANCH/main"
+  comm_repo="$ALPINE_MIRROR/$ALPINE_BRANCH/community"
+  apk fetch --no-cache --repository "$repo" -o "$tools" apk-tools-static >/dev/null
+  tar -xzf "$tools"/apk-tools-static-*.apk -C "$tools" 2>/dev/null || true
+  APK=$tools/sbin/apk.static
+  [ -x "$APK" ] || die "apk.static not found"
+
+  stubd=$PWD/$OUT/.lockstub
+  build_stub_repo "$stubd"
+
+  simroot=$OUT/.locksim; rm -rf "$simroot"; mkdir -p "$simroot"
+  "$APK" --root "$simroot" --keys-dir "$stubd/keys" --no-cache \
+    --repository "$stubd/repo/pkg" --repository "$repo" --arch "$ARCH" --initdb add >/dev/null
+  sim=$OUT/.lock.sim
+  "$APK" --root "$simroot" --keys-dir "$stubd/keys" --no-cache \
+    --repository "$stubd/repo/pkg" --repository "$repo" --repository "$comm_repo" \
+    --arch "$ARCH" --simulate add $PACKAGES "$PRODUCT_ID-initramfs-stub" "linux-$KERNEL_FLAVOR" \
+    > "$sim" 2>&1 || { cat "$sim" >&2; die "apk --simulate failed"; }
+
+  # "( N/M) Installing name (version)" -> "name version", excluding the local stub package
+  # (it has no upstream .apk to pin or hash, and carries no version that matters).
+  fetchlist=$OUT/.lock.fetch
+  awk -v stub="$PRODUCT_ID-initramfs-stub" '
+    /Installing/ {
+      sub(/^\([^)]*\) Installing /, "")
+      name = $1; ver = $2; gsub(/[()]/, "", ver)
+      if (name != stub) print name "=" ver
+    }
+  ' "$sim" | sort > "$fetchlist"
+
+  fetchd=$OUT/.lock.apks; rm -rf "$fetchd"; mkdir -p "$fetchd"
+  "$APK" --keys-dir "$stubd/keys" --no-cache --repository "$repo" --repository "$comm_repo" \
+    --arch "$ARCH" fetch -o "$fetchd" $(cat "$fetchlist") >/dev/null
+
+  {
+    echo "# recipe.lock: generated by ./build.sh lock. Do not edit by hand."
+    echo "# branch=$ALPINE_BRANCH mirror=$ALPINE_MIRROR arch=$ARCH"
+    while IFS='=' read -r name ver; do
+      apk=$(ls "$fetchd/$name-$ver".apk 2>/dev/null) || die "fetched apk missing for $name-$ver"
+      sum=$(sha256sum "$apk" | cut -d' ' -f1)
+      echo "$name $ver $sum"
+    done < "$fetchlist" | LC_ALL=C sort
+  } > "${LOCK_FILE:-recipe.lock}"
+  rm -rf "$stubd" "$simroot" "$sim" "$fetchlist" "$fetchd" "$tools"
+  echo "wrote ${LOCK_FILE:-recipe.lock} ($(($(wc -l < "${LOCK_FILE:-recipe.lock}") - 2)) packages)"
+}
+
+efi() {
+  [ -f "$OUT/initrd.img" ] && [ -f "$OUT/kernel/vmlinuz" ] || rootfs
+  apk add --no-cache ukify systemd-efistub >/dev/null || return 1
+  rm -f "$OUT/$PRODUCT_ID.efi"
+  render_os_release
+  ukify build --linux "$OUT/kernel/vmlinuz" --initrd "$OUT/initrd.img" \
+    --cmdline "$CMDLINE" --os-release "@$OUT/os-release" \
+    --output "$OUT/$PRODUCT_ID.efi"
+  echo "built $OUT/$PRODUCT_ID.efi"
+}
+
+iso() {
+  [ -f "$OUT/$PRODUCT_ID.efi" ] || { rootfs && efi; }
+  apk add --no-cache xorriso mtools dosfstools >/dev/null || return 1
+  esp=$OUT/.esp.img
+  # Volume label: uppercased PRODUCT_ID, truncated to the 11 chars FAT allows.
+  label=$(printf %s "$PRODUCT_ID" | tr a-z A-Z | cut -c1-11)
+  # FAT ESP sized to fit the UKI (+ 4 MiB for FAT metadata, rounded up to MiB).
+  kb=$(( ($(stat -c %s "$OUT/$PRODUCT_ID.efi") / 1024 / 1024 + 5) * 1024 ))
+  rm -f "$esp" "$OUT/$PRODUCT_ID.iso"
+  mkfs.vfat -C -n "$label" "$esp" "$kb" >/dev/null
+  mmd -i "$esp" ::EFI ::EFI/BOOT
+  mcopy -i "$esp" "$OUT/$PRODUCT_ID.efi" ::EFI/BOOT/BOOTX64.EFI
+  # UEFI only: El Torito EFI entry + the same ESP as a GPT partition (hybrid, dd-able).
+  tree=$OUT/.isotree; rm -rf "$tree"; mkdir -p "$tree"
+  mkdir -p "$tree/EFI"; cp "$esp" "$tree/EFI/esp.img"
+  xorriso -as mkisofs -V "$label" -o "$OUT/$PRODUCT_ID.iso" \
+    -eltorito-platform efi -e EFI/esp.img -no-emul-boot -isohybrid-gpt-basdat \
+    "$tree" >/dev/null 2>&1 || die "xorriso failed"
+  rm -rf "$esp" "$tree"
+  echo "built $OUT/$PRODUCT_ID.iso"
+}
+
+# views: run the unit tests, then build the static musl vw into out/bin/.
+views() {
+  apk add --no-cache rust cargo >/dev/null || return 1
+  export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static"
+  (cd views && cargo test --release && cargo build --release -p vw) || return 1
+  mkdir -p "$OUT/bin"
+  install -m 755 "$CARGO_TARGET_DIR/release/vw" "$OUT/bin/vw"
+  echo "built $OUT/bin/vw"
+}
+
+# cli: run the unit tests, then build the static musl rang/ao binaries into out/bin/.
+cli() {
+  apk add --no-cache rust cargo >/dev/null || return 1
+  export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static"
+  (cd cli && cargo test --release && cargo build --release) || return 1
+  mkdir -p "$OUT/bin"
+  install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang"
+  install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao"
+  echo "built $OUT/bin/rang $OUT/bin/ao"
+}
+
+# prune_modules <rootfs> <kver>: keep only the modules matching $MODULES_LIST (plus their
+# modules.dep dependencies), store them decompressed, regenerate the module indexes.
+prune_modules() {
+  md=$1/lib/modules/$2; keepf=$PWD/$OUT/.mod.keep
+  command -v depmod >/dev/null || apk add --no-cache kmod >/dev/null
+  # Globs -> awk regexes over the module name ('-' and '_' equivalent).
+  sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' "$MODULES_LIST" \
+    | tr - _ | sed -e 's/[.]/[.]/g' -e 's/[*]/.*/g' -e 's/?/./g' -e 's/^/^(/' -e 's/$/)$/' > "$OUT/.mod.pat"
+  total=$(wc -l < "$md/modules.dep")
+  awk -v patf="$OUT/.mod.pat" '
+    BEGIN { while ((getline l < patf) > 0) pat[++np] = l }
+    { sub(/:$/, "", $1); f = $1; n = f; sub(/.*\//, "", n); sub(/[.]ko.*/, "", n); gsub(/-/, "_", n)
+      file[NR] = f; nm[NR] = n; $1 = ""; deps[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++)
+        for (j = 1; j <= np; j++) if (nm[i] ~ pat[j]) { keep[file[i]] = 1; break }
+      do { ch = 0
+        for (i = 1; i <= NR; i++) if (file[i] in keep) { m = split(deps[i], d, " ")
+          for (k = 1; k <= m; k++) if (!(d[k] in keep)) { keep[d[k]] = 1; ch = 1 } }
+      } while (ch)
+      for (f in keep) print f
+    }' "$md/modules.dep" | sort > "$keepf"
+  (cd "$md" && find kernel -type f -name '*.ko*' | sort | comm -23 - "$keepf" | xargs rm -f)
+  (cd "$md" && for f in $(cat "$keepf"); do
+     case $f in *.gz) gzip -dc "$f" > "${f%.gz}" && rm -f "$f" ;; esac; done)
+  find "$md/kernel" -type d -empty -delete
+  rm -f "$md"/modules.*.bin "$md"/modules.dep "$md"/modules.alias "$md"/modules.symbols "$md"/modules.devname
+  depmod -b "$1" "$2"
+  echo "modules: kept $(wc -l < "$keepf") of $total ($(du -sm "$md" | cut -f1) MB)"
+  rm -f "$OUT/.mod.pat" "$keepf"
+}
+
+# build_stub_repo <dir>: build a tiny, locally-signed apk package, empty except for
+# provides="initramfs-generator", and leave it signed in <dir>/repo (an apk --repository
+# directory) with its trust key in <dir>/keys. linux-* hard-depends on the virtual
+# "initramfs-generator" (mkinitfs); the initramfs is built by this script, so mkinitfs is
+# dead weight. Installing this stub ahead of linux-* satisfies that dependency without it,
+# and keeps the apk database fully consistent (no hand-edited D: lines, F8).
+build_stub_repo() {
+  sd=$1; stub=$PRODUCT_ID-initramfs-stub
+  [ -d /etc/apk/keys ] || die "no /etc/apk/keys"
+  rm -rf "$sd"; mkdir -p "$sd/key" "$sd/pkg/$stub"
+  apk add --no-cache abuild >/dev/null || return 1
+  # Build-time-only signing key (not the image's, not committed): generated fresh per
+  # build under $OUT and discarded by the caller once the rootfs is done.
+  home=$HOME; export HOME=$sd/key BOOTSTRAP=nobuildbase
+  abuild-keygen -a -n >/dev/null 2>&1
+  pub=$(ls "$HOME"/.config/abuild/*.rsa.pub 2>/dev/null || ls "$HOME"/.abuild/*.rsa.pub)
+  # abuild signs the local index with this key; apk must already trust it to build the
+  # index at all, so install it system-wide for the duration of the build, then drop it.
+  cp "$pub" /etc/apk/keys/
+  cat > "$sd/pkg/$stub/APKBUILD" <<EOF
+pkgname=$stub
+pkgver=1
+pkgrel=0
+pkgdesc="Empty local provider of initramfs-generator (this image's initramfs is built by build.sh, mkinitfs is not wanted)"
+url="https://localhost/$PRODUCT_ID"
+arch="noarch"
+license="MIT"
+depends=""
+makedepends=""
+provides="initramfs-generator"
+options="!check !fhs !spdx"
+package() {
+	mkdir -p "\$pkgdir"
+}
+EOF
+  ( cd "$sd/pkg/$stub" && REPODEST="$sd/repo" abuild -F checksum \
+    && REPODEST="$sd/repo" abuild -F -r >/dev/null )
+  export HOME=$home
+  mkdir -p "$sd/keys"; cp /etc/apk/keys/* "$sd/keys/" 2>/dev/null || true
+  rm -f "/etc/apk/keys/$(basename "$pub")"
+}
+
+rootfs() {
+  mkdir -p "$OUT"
+  apk add --no-cache zstd xz cpio tar >/dev/null || return 1
+  tools=$OUT/.tools; rm -rf "$tools"; mkdir -p "$tools"
+  repo="$ALPINE_MIRROR/$ALPINE_BRANCH/main"
+  # apk-tools-static of the pinned branch (same trust: Alpine's own signed index).
+  apk fetch --no-cache --repository "$repo" -o "$tools" apk-tools-static >/dev/null
+  tar -xzf "$tools"/apk-tools-static-*.apk -C "$tools" 2>/dev/null || true
+  APK=$tools/sbin/apk.static
+  [ -x "$APK" ] || die "apk.static not found"
+
+  stubd=$PWD/$OUT/.stub
+  build_stub_repo "$stubd"
+
+  rm -rf "$OUT/rootfs"; mkdir -p "$OUT/rootfs"
+  apkr() { "$APK" --root "$OUT/rootfs" --keys-dir "$stubd/keys" --no-cache \
+    --repository "$stubd/repo/pkg" \
+    --repository "$repo" --repository "$ALPINE_MIRROR/$ALPINE_BRANCH/community" \
+    --arch "$ARCH" "$@"; }
+  apkr --initdb add $PACKAGES "$PRODUCT_ID-initramfs-stub" "linux-$KERNEL_FLAVOR"
+  rm -rf "$stubd"
+
+  # Kernel: keep modules in the rootfs, move vmlinuz out (it goes into the UKI, not the cpio).
+  r=$OUT/rootfs
+  kver=$(ls "$r/lib/modules" | head -n1)
+  [ -n "$kver" ] || die "no kernel modules installed"
+  mkdir -p "$OUT/kernel"; rm -f "$OUT"/kernel/vmlinuz
+  mv "$r"/boot/vmlinuz-* "$OUT/kernel/vmlinuz"
+  echo "$kver" > "$OUT/kernel/version"
+  rm -rf "$r/boot"
+  prune_modules "$r" "$kver"
+
+  cp -a overlay/. "$OUT/rootfs/"
+  # Overlay files keep the host uid with cp -a; in the image that uid can be DEFAULT_USER
+  # (1000), which would own /etc, /usr/bin and /init (F15). Everything from the overlay is root's.
+  (cd overlay && find . -print) | while IFS= read -r p; do chown -h 0:0 "$OUT/rootfs/$p" || return 1; done
+  # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
+  sed -i "s|@DEFAULT_USER@|$DEFAULT_USER|g" "$OUT/rootfs/etc/init.d/os-data" \
+    "$OUT/rootfs/etc/init.d/os-session" \
+    "$OUT/rootfs/usr/libexec/os/shell" "$OUT/rootfs/usr/libexec/os/agent-placeholder"
+
+  # DEFAULT_USER account (D03.4, T08.8): uid 1000, shell /bin/sh, home /home/$DEFAULT_USER,
+  # groups wheel/audio/video/render/netdev (no "input": D03.4). No installer exists yet to
+  # create this at install time, so it is baked in at build time instead. Password: locked
+  # (no valid hash) - there is no UI yet to set one, and the only logins before T08.1 are the
+  # os.test=1-gated debug consoles, which never go through password auth.
+  for g in wheel render netdev; do
+    chroot "$OUT/rootfs" /bin/busybox addgroup -S "$g" >/dev/null 2>&1 || true
+  done
+  chroot "$OUT/rootfs" /bin/busybox adduser -D -H -h "/home/$DEFAULT_USER" -s /bin/sh -u 1000 "$DEFAULT_USER"
+  for g in wheel audio video render netdev; do
+    chroot "$OUT/rootfs" /bin/busybox addgroup "$DEFAULT_USER" "$g" >/dev/null 2>&1 || true
+  done
+  sed -i "s/^$DEFAULT_USER:[^:]*:/$DEFAULT_USER:!:/" "$OUT/rootfs/etc/shadow"
+
+  cli || { echo "build.sh: cli build failed" >&2; return 1; }
+  install -m 755 "$OUT/bin/rang" "$OUT/rootfs/usr/bin/rang" || return 1
+  install -m 755 "$OUT/bin/ao" "$OUT/rootfs/usr/bin/ao" || return 1
+  # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
+  # /data/apps/sysroot from, same as the core's recipe.conf.
+  mkdir -p "$OUT/rootfs/etc/os"
+  sed -e "s|@ALPINE_MIRROR@|$ALPINE_MIRROR|g" -e "s|@ALPINE_BRANCH@|$ALPINE_BRANCH|g" \
+    templates/apps-sysroot.conf.in > "$OUT/rootfs/etc/os/apps-sysroot.conf"
+  views || { echo "build.sh: views build failed" >&2; return 1; }
+  install -m 755 "$OUT/bin/vw" "$OUT/rootfs/usr/bin/vw" || return 1
+  render_os_release
+  printf '%s\n' "$HOSTNAME" > "$OUT/rootfs/etc/hostname"
+  cp "$OUT/os-release" "$OUT/rootfs/etc/os-release"
+  ln -sf /bin/busybox "$OUT/rootfs/sbin/init" 2>/dev/null || true
+  chmod 755 "$OUT/rootfs/init"
+  # OpenRC: device nodes, module autoload via mdev coldplug, hostname, bootmisc.
+  for sv in devfs dmesg mdev hwdrivers; do enable sysinit "$sv"; done
+  for sv in modules hostname bootmisc os-data os-agent-state os-session; do enable boot "$sv"; done
+  enable default os-ready
+  rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
+  rm -rf "$OUT/rootfs/var/cache/apk"/* "$OUT/rootfs/lib/apk/db/scripts.tar" 2>/dev/null || true
+
+  (cd "$OUT/rootfs" && find . -mindepth 1 | sed 's|^\./||' | sort | cpio -o -H newc --quiet) \
+    | $INITRD_COMPRESS > "$OUT/initrd.img"
+  rm -rf "$tools"
+  echo "built $OUT/initrd.img"
+}
+
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|all|views|cli}" 2; fi
+case "$CMD" in
+  check|lock|rootfs|efi|iso|all|views|cli) ;;
+  *) die "unknown subcommand: $CMD" 2 ;;
+esac
+
+# check is pure POSIX awk/sh over the recipe files: no apk, no alpine image needed.
+if [ "$CMD" = check ]; then check; exit $?; fi
+
+if ! in_alpine; then
+  command -v docker >/dev/null || die "docker not found"
+  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
+fi
+
+rc=0
+case "$CMD" in
+  rootfs) rootfs || rc=$? ;;
+  efi) efi || rc=$? ;;
+  iso) iso || rc=$? ;;
+  views) views || rc=$? ;;
+  cli) cli || rc=$? ;;
+  lock) lock || rc=$? ;;
+  all) { check && rootfs && efi && iso; } || rc=$? ;;
+esac
+if [ -n "${HOST_UID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" "$OUT" 2>/dev/null || true; fi
+exit $rc

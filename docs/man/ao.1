@@ -1,0 +1,39 @@
+.TH AO 1 "" "Rang OS" "Rang OS Manual"
+.SH NAME
+ao \- Rang OS command
+.SH SYNOPSIS
+.B ao \fIverb\fR [\-\-json] [args...]
+.SH VERBS
+.TP
+.B add
+add a package: recipe plus live install (bare-word default) (owned by T05.2).
+.TP
+.B try
+install a package in RAM only, not persisted (owned by T05.2).
+.TP
+.B rm
+remove a package (owned by T05.2).
+.TP
+.B --deb
+install a .deb into the Debian box (owned by T05.3).
+.TP
+.B --app
+install into the /data apps sysroot (owned by T05.9).
+.TP
+.B mise
+install a language runtime via mise (owned by T05.7).
+.TP
+.B search
+search available packages (owned by T05.2).
+.TP
+.B list
+list installed packages (owned by T05.2).
+.TP
+.B info
+show package information (owned by T05.2).
+.SH PACKAGE SHORTHAND
+A bare word that matches no verb and is not a flag is a package name for \fBao add\fR: \(lqao htop\(rq is short for \(lqao add htop\(rq. Only an unrecognized leading flag is a usage error.
+.SH JSON
+Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
+.SH EXIT STATUS
+0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.

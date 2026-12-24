@@ -1,0 +1,114 @@
+# Kernel module allowlist. One shell glob per line, matched against the module name
+# (file name without .ko[.gz]; '-' and '_' are equivalent). Dependencies are added
+# automatically from modules.dep. Everything not matched or required is removed from the
+# rootfs at build time. Format: <glob>  # reason
+
+# virtio (VM target)
+virtio_net          # network (VM target)
+virtio_input        # keyboard/tablet (later GUI views)
+virtio_balloon      # memory ballooning
+virtio_dma_buf      # dma-buf sharing
+vsock               # host<->guest channel
+virtio_blk          # root-independent data disk (task 4.1)
+virtio_scsi         # SCSI over virtio, common in cloud/VM setups
+virtio_gpu          # DRM for later graphical views
+drm*                # DRM core + helpers pulled by virtio_gpu / simpledrm
+simpledrm           # UEFI framebuffer console
+hw_random*          # entropy
+rng_core            # entropy core
+virtio_rng          # entropy from the host
+scsi_mod            # SCSI core (sd_mod, usb-storage)
+sd_mod              # SCSI/SATA/USB disk nodes
+sr_mod              # optical drive (ISO as CD-ROM)
+cdrom               # dependency of sr_mod
+nvme                # NVMe disks, real hardware later
+nvme_core           # NVMe core
+ahci                # SATA, real hardware later
+libahci             # dependency of ahci
+libata              # dependency of ahci
+ata_piix            # SATA/IDE in older VMs
+e1000               # emulated Intel NIC (QEMU e1000)
+
+# filesystems
+ext4                # /data (task 4.1)
+jbd2                # ext4 journal
+mbcache             # ext4 xattr cache
+crc16               # ext4 dependency
+crc32c*             # checksums for ext4/btrfs
+vfat                # ESP access for self-rebuild (task 4.2)
+fat                 # vfat core
+nls_cp437           # vfat default codepage
+nls_iso8859_1       # vfat iocharset
+nls_ascii           # vfat default iocharset when none is given (F10)
+nls_utf8            # vfat/iso9660 utf8
+efivarfs            # EFI variables (boot entry management)
+overlay             # podman/overlayfs storage (phase 6)
+fuse                # fuse-overlayfs, user-space filesystems (phase 6)
+loop                # loop devices (mount images)
+squashfs            # compressed read-only images
+isofs               # mount the install ISO
+zram                # compressed RAM swap
+zstd*               # zram/squashfs compressor backends
+lz4*                # zram compressor backends
+lzo*                # zram compressor backends
+
+# networking
+af_packet           # DHCP clients, tcpdump
+tun                 # tunnels, rootless podman networking (pasta/slirp)
+veth                # container networking
+bridge              # container networking
+stp                 # bridge dependency
+llc                 # bridge dependency
+br_netfilter        # bridge filtering for containers
+macvlan             # container networking
+dummy               # test interfaces
+nf_tables           # firewall (nftables)
+nft_ct              # nftables conntrack expression
+nft_chain_nat       # nftables NAT chains
+nft_masq            # masquerade for containers
+nft_nat             # NAT expressions
+nft_reject_inet     # reject expressions
+nft_compat          # iptables-nft translation (xt_* targets via nftables)
+nft_fib_inet        # reverse path filter
+nf_conntrack        # connection tracking
+nf_conntrack_netlink # conntrack tooling
+nf_nat              # NAT for containers
+iptable_nat         # iptables NAT table (podman)
+iptable_filter      # iptables filter table
+ip6table_nat        # IPv6 NAT table
+ip6table_filter     # IPv6 filter table
+xt_conntrack        # iptables/nft compat matches used by podman and netavark
+xt_MASQUERADE       # container egress NAT
+xt_addrtype         # podman rules
+xt_comment          # podman rules
+xt_mark             # podman rules
+xt_nat              # podman rules
+xt_tcpudp           # basic port matches
+xt_multiport        # basic port matches
+xt_REDIRECT         # port redirects
+xt_owner            # rootless networking
+xt_state            # legacy state match
+ip_tables           # iptables-compat backend used by podman
+ip6_tables
+x_tables
+libcrc32c           # dependency of conntrack/ext4
+tcp_bbr             # congestion control
+sch_fq*             # qdisc
+
+# USB (VM keyboards/disks, real hardware later)
+xhci_*              # xHCI controller (qemu-xhci)
+ehci_*              # EHCI controller
+usbcore             # USB core (builtin on some kernels)
+usb_storage         # USB disks
+uas                 # USB attached SCSI
+usbhid              # USB HID transport
+hid                 # HID core
+hid_generic         # generic keyboards/mice
+evdev               # input event nodes
+atkbd               # PS/2 keyboard
+i8042               # PS/2 controller
+
+# misc
+binfmt_misc         # foreign-arch containers
+efi_pstore          # crash logs
+pstore*             # crash logs

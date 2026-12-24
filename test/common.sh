@@ -1,0 +1,36 @@
+# Shared by boot.sh and run.sh: run qemu.py in the <PRODUCT_ID>-qemu container.
+# Usage: qemu_py <image> <mode> [args...]. Needs docker and /dev/kvm; nothing is installed on the host.
+# EXTRA_DISK=<path to raw image> (env var, optional): attaches that file as an extra virtio
+# disk (/dev/vda in the guest; the ESP becomes /dev/vdb), e.g. to test mounting a filesystem other than the rootfs/ESP.
+# DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
+# needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
+TESTDIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$TESTDIR")
+. "$ROOT/recipe.conf"
+QEMU_IMAGE=$PRODUCT_ID-qemu
+
+qemu_py() {
+  img=$1; mode=$2; shift 2
+  [ -e "$img" ] || { echo "no such image: $img" >&2; return 1; }
+  docker image inspect $QEMU_IMAGE >/dev/null 2>&1 || docker build -q -t $QEMU_IMAGE "$TESTDIR" >/dev/null || return 1
+  mkdir -p "$ROOT/out/test"
+  name=$QEMU_IMAGE-$$
+  trap 'docker kill "$name" >/dev/null 2>&1' EXIT INT TERM
+  extra_disk_mount=""
+  extra_disk_env=""
+  if [ -n "${EXTRA_DISK:-}" ]; then
+    [ -e "$EXTRA_DISK" ] || { echo "no such file: $EXTRA_DISK" >&2; return 1; }
+    extra_disk_mount="-v $(realpath "$EXTRA_DISK"):/image/extra-disk.img"
+    extra_disk_env="-e EXTRA_DISK=/image/extra-disk.img"
+  fi
+  direct_flag=""
+  [ -n "${DIRECT:-}" ] && direct_flag="--direct"
+  # No --init needed: qemu.py kills QEMU in a finally block; the trap kills the container itself.
+  docker run --rm --name "$name" --device /dev/kvm \
+    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
+    -e CMDLINE="$CMDLINE" \
+    $extra_disk_env \
+    -v "$ROOT":/work -v "$(realpath "$img")":/image/"$(basename "$img")":ro $extra_disk_mount \
+    $QEMU_IMAGE python3 /work/test/qemu.py "$mode" /image/"$(basename "$img")" "$@" $direct_flag
+}

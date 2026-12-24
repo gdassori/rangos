@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+# Boot-complete marker for the test harness (test/boot.sh waits for it on serial).
+description="Print OS-READY once the default runlevel is up"
+
+depend() {
+	after *
+}
+
+start() {
+	echo OS-READY > /dev/console
+	echo OS-READY > /dev/ttyS0
+	return 0
+}

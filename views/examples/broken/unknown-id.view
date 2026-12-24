@@ -1,0 +1,3 @@
+view "X"
+table networks <- nmcli -t -f signal,ssid dev wifi | sep : | cols signal,ssid
+button "Connect" -> nmcli dev wifi connect {network.ssid}

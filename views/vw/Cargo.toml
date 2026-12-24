@@ -1,0 +1,13 @@
+[package]
+name = "vw"
+version = "0.1.0"
+edition = "2021"
+description = "Views CLI (checker today; TUI renderer and the rest of the vw subcommands later)"
+license = "MIT"
+
+[[bin]]
+name = "vw"
+path = "src/main.rs"
+
+[dependencies]
+view-core = { path = "../view-core" }

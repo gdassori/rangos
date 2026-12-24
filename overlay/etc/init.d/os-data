@@ -1,0 +1,59 @@
+#!/sbin/openrc-run
+# Finds the /data disk by filesystem label and mounts it; binds /home/<user> onto it
+# (D04.7). No matching disk means an ephemeral boot: /home/<user> stays on the
+# initramfs root (gone at reboot) and OS-READY is still reached (T04.10).
+# LUKS (D04.3-D04.5) is out of scope here: /data is a plain ext4 filesystem.
+description="Mount the labelled /data disk and bind /home/<user> onto it"
+
+depend() {
+	after modules
+	before os-ready
+}
+
+# find_data_disk <label>: print the first block device whose filesystem LABEL matches, or
+# nothing. Matched by content (blkid), never by device name (D04.1).
+find_data_disk() {
+	label=$1
+	for dev in /dev/vd? /dev/sd? /dev/nvme?n? /dev/vd?[0-9]* /dev/sd?[0-9]* /dev/nvme?n?p[0-9]*; do
+		[ -b "$dev" ] || continue
+		info=$(blkid "$dev" 2>/dev/null) || continue
+		case "$info" in
+			*"LABEL=\"$label\""*) echo "$dev"; return 0 ;;
+		esac
+	done
+	return 1
+}
+
+start() {
+	. /etc/os-release
+	label="${ID}-data"
+	home=/home/@DEFAULT_USER@
+	mkdir -p /data "$home"
+	modprobe ext4 >/dev/null 2>&1
+
+	dev=$(find_data_disk "$label") || dev=""
+	if [ -z "$dev" ]; then
+		einfo "no disk labelled $label found, continuing with an ephemeral $home"
+		return 0
+	fi
+
+	if ! mount -t ext4 "$dev" /data; then
+		ewarn "found $dev labelled $label but the mount failed, continuing with an ephemeral $home"
+		return 0
+	fi
+
+	# /data/recipe: the recipe clone lives here (05); seeding it is out of scope for T04.10.
+	mkdir -p "/data/home/@DEFAULT_USER@" /data/recipe
+	# @DEFAULT_USER@ is created at build time (T08.8); own the bind-mounted home by name so
+	# a uid change in /etc/passwd keeps working.
+	chown @DEFAULT_USER@:@DEFAULT_USER@ "/data/home/@DEFAULT_USER@" 2>/dev/null || chown 1000:1000 "/data/home/@DEFAULT_USER@"
+	chmod 0700 "/data/home/@DEFAULT_USER@"
+	mount --bind "/data/home/@DEFAULT_USER@" "$home"
+	einfo "/data mounted from $dev ($label), $home bound to /data/home/@DEFAULT_USER@"
+}
+
+stop() {
+	umount /home/@DEFAULT_USER@ 2>/dev/null
+	umount /data 2>/dev/null
+	return 0
+}

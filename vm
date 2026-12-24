@@ -1,0 +1,41 @@
+#!/bin/sh
+# Boot the OS interactively in QEMU (inside the <PRODUCT_ID>-qemu container).
+# Usage: ./vm [out/<id>.efi | out/<id>.iso]   Exit QEMU: Ctrl-A then X.
+#
+# F9: the container is named and carries --init; EXIT/INT/TERM here `docker kill` it (the
+# graceful path). For `kill -9` of this script (no trap can run then): the script holds an
+# exclusive flock on a bind-mounted lock file; a watchdog inside the container polls it
+# (non-blocking flock, every 1s) and, the moment it can take the lock, kills QEMU and exits.
+set -eu
+cd "$(dirname "$0")"
+. ./recipe.conf
+qemu_image=$PRODUCT_ID-qemu
+img=${1:-out/$PRODUCT_ID.efi}
+[ -s "$img" ] || { echo "vm: $img missing, run ./build.sh all" >&2; exit 1; }
+docker image inspect "$qemu_image" >/dev/null 2>&1 || docker build -q -t "$qemu_image" test/ >/dev/null
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"; docker kill "$name" >/dev/null 2>&1 || true; true' EXIT INT TERM
+case $img in
+  *.iso) cp "$img" "$tmp/os.iso"; boot="-cdrom /vm/os.iso" ;;
+  *)     mkdir -p "$tmp/esp/EFI/BOOT"; cp "$img" "$tmp/esp/EFI/BOOT/BOOTX64.EFI"
+         boot="-drive file=fat:rw:/vm/esp,format=raw,if=virtio" ;;
+esac
+tty=; [ -t 0 ] && tty=-it
+name=$PRODUCT_ID-vm-$$
+# The lock is held by this script itself (fd 9), so it drops the moment the script dies,
+# `kill -9` included; `docker run` gets fd 9 closed (9>&-) so it cannot keep the lock alive.
+exec 9>"$tmp/vm.lock"
+flock -x 9
+# shellcheck disable=SC2086
+docker run --rm $tty --init --name "$name" --device /dev/kvm \
+  -e LOCKFILE=/vm/vm.lock -v "$tmp":/vm "$qemu_image" sh -c '
+    "$@" &
+    qpid=$!
+    while ! flock -n "$LOCKFILE" -c true 2>/dev/null; do
+      kill -0 "$qpid" 2>/dev/null || break
+      sleep 1
+    done
+    kill "$qpid" 2>/dev/null
+    wait "$qpid" 2>/dev/null
+  ' sh qemu-system-x86_64 -machine q35 -m "${VM_MEM:-2G}" -enable-kvm -cpu host -smp 2 \
+  -bios /usr/share/OVMF/OVMF.fd -nographic $boot 9>&-

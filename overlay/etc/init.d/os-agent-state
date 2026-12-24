@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+# Writes /run/os/agent.state at boot (area 6 interface, D08.2/D06.4). Today it is always
+# "off": no agent is installed, there is no network and there are no credentials (T06.1,
+# T06.11 are not done yet). Once an agent exists, `rang agent use` (area 6) rewrites this
+# file; this service only supplies the correct value at boot, before anything has run.
+description="Write the initial agent.state (off: no agent installed)"
+
+depend() {
+	before os-session os-ready
+}
+
+start() {
+	mkdir -p /run/os
+	echo off > /run/os/agent.state
+}
