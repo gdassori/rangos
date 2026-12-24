@@ -351,7 +351,7 @@ rootfs() {
   chmod 755 "$OUT/rootfs/init"
   # OpenRC: device nodes, module autoload via mdev coldplug, hostname, bootmisc.
   for sv in devfs dmesg mdev hwdrivers; do enable sysinit "$sv"; done
-  for sv in modules hostname bootmisc os-data os-agent-state os-session; do enable boot "$sv"; done
+  for sv in modules hostname bootmisc networking os-data os-agent-state os-session; do enable boot "$sv"; done
   enable default os-ready
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
   rm -rf "$OUT/rootfs/var/cache/apk"/* "$OUT/rootfs/lib/apk/db/scripts.tar" 2>/dev/null || true

@@ -8,6 +8,7 @@
 #   test/vm status                     "running: <name>" or "stopped" (exit 1)
 # DIRECT=1 (env, as for boot.sh/run.sh) or a trailing --direct to `start` picks -kernel/-initrd
 # direct boot instead of OVMF.
+# NET=1 (env, as for boot.sh/run.sh, T03.12) gives the persistent VM a user-mode (slirp) NIC.
 #
 # F9: the container is named and carries --init; a watchdog inside it polls (every 1s) an
 # flock(1) on a bind-mounted lock file instead of trusting any client-run cleanup code. The
@@ -41,6 +42,7 @@ cmd_start() {
     esac
   done
   flag=""; [ -n "$direct" ] && flag="--direct"
+  [ -n "${NET:-}" ] && flag="$flag --net"
   if [ -z "$direct" ]; then
     [ -s "$img" ] || { echo "no such image: $img" >&2; exit 1; }
   fi

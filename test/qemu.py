@@ -14,6 +14,8 @@
 --direct skips OVMF/UEFI: boots $KERNEL/$INITRD directly with -kernel/-initrd (T10.2, D10.1
 step 2b). Needs out/kernel/vmlinuz and out/initrd.img (built by rootfs()); <image> is ignored
 in that mode but still required on the command line for a uniform argv shape.
+
+--net (T03.12) gives the guest a user-mode (slirp) virtio-net NIC instead of no NIC at all.
 """
 import base64, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
 
@@ -27,11 +29,15 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False):
+    def __init__(self, image, direct=False, net=False):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", "2G", "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
-                "-device", "virtio-rng-pci", "-nic", "none"]
+                "-device", "virtio-rng-pci"]
+        # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
+        # through the test container; without it the guest has no NIC at all (boots faster,
+        # and exercises the no-network path).
+        args += ["-nic", "user,model=virtio-net-pci"] if net else ["-nic", "none"]
         if direct:
             for p in (KERNEL, INITRD):
                 if not os.path.isfile(p):
@@ -157,8 +163,8 @@ def run(vm, cmd):
     return rc
 
 
-def boot_vm(image, direct):
-    vm = Vm(image, direct=direct)
+def boot_vm(image, direct, net=False):
+    vm = Vm(image, direct=direct, net=net)
     if not vm.wait_for(r"(?m)^OS-READY", BOOT_TIMEOUT):
         rc = fail(vm, f"no OS-READY within {BOOT_TIMEOUT}s")
         vm.close()
@@ -166,8 +172,8 @@ def boot_vm(image, direct):
     return vm, 0
 
 
-def serve(image, sockpath, direct):
-    vm, rc = boot_vm(image, direct)
+def serve(image, sockpath, direct, net=False):
+    vm, rc = boot_vm(image, direct, net)
     if vm is None:
         return rc
     try:
@@ -257,8 +263,8 @@ def client(sockpath, cmd):
 def main():
     argv = sys.argv[1:]
     direct = "--direct" in argv
-    if direct:
-        argv = [a for a in argv if a != "--direct"]
+    net = "--net" in argv
+    argv = [a for a in argv if a not in ("--direct", "--net")]
     mode = argv[0]
 
     if mode == "client":
@@ -270,9 +276,9 @@ def main():
         return 1
 
     if mode == "serve":
-        return serve(image, argv[2], direct)
+        return serve(image, argv[2], direct, net)
 
-    vm, rc = boot_vm(image, direct)
+    vm, rc = boot_vm(image, direct, net)
     if vm is None:
         return rc
     try:

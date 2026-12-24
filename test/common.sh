@@ -4,6 +4,7 @@
 # disk (/dev/vda in the guest; the ESP becomes /dev/vdb), e.g. to test mounting a filesystem other than the rootfs/ESP.
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
 # needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
+# NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
@@ -25,12 +26,16 @@ qemu_py() {
   fi
   direct_flag=""
   [ -n "${DIRECT:-}" ] && direct_flag="--direct"
+  net_flag=""
+  [ -n "${NET:-}" ] && net_flag="--net"
   # No --init needed: qemu.py kills QEMU in a finally block; the trap kills the container itself.
+  # No --network flag here: the container keeps Docker's default bridge network, which is what
+  # lets QEMU's slirp NIC (NET=1) reach the host's network / the internet.
   docker run --rm --name "$name" --device /dev/kvm \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
     -e CMDLINE="$CMDLINE" \
     $extra_disk_env \
     -v "$ROOT":/work -v "$(realpath "$img")":/image/"$(basename "$img")":ro $extra_disk_mount \
-    $QEMU_IMAGE python3 /work/test/qemu.py "$mode" /image/"$(basename "$img")" "$@" $direct_flag
+    $QEMU_IMAGE python3 /work/test/qemu.py "$mode" /image/"$(basename "$img")" "$@" $direct_flag $net_flag
 }

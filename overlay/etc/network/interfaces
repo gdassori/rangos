@@ -1,0 +1,8 @@
+# core-vm network (T03.12, D03.2): bring up eth0 with DHCP if a NIC is present. With no NIC
+# (the default test/qemu.py invocation) ifupdown-ng just finds nothing to start; boot does not
+# wait or hang on it.
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
