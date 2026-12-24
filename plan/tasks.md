@@ -345,7 +345,7 @@ Independent review at each milestone exit (from old plan 5.1): a fresh reader ch
 
 ### T11.12 Privacy guard (from old plan R.2): a check and pre-commit hook failing on personal paths, e-mail addresses, tokens or host names in tracked files [M1]
 Privacy guard (from old plan R.2): a check and pre-commit hook failing on personal paths, e-mail addresses, tokens or host names in tracked files. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] Worker launched 2026-12-24 on branch task/T11.12.
 - Depends: none
 - Done-check: `scripts/privacy-check` exits 0 on the tree and exit 1 on a planted sample for each class.
 - Out of scope: history rewriting.
