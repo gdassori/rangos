@@ -1,5 +1,5 @@
 > **PHASE 0 re-design (rulings 1.24-1.29) consolidated, reviewed (R16-R19, all B, fixed:
-> `plan/design/14-review.md`) and approved 2026-12-24 (ruling 1.30). Execution resumed: T03.12, T11.12, T09.2 done; plan change P1 applied; T04.12 done; next T02.15 (LUKS boot from the disk).** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
+> `plan/design/14-review.md`) and approved 2026-12-24 (ruling 1.30). Execution resumed: T03.12, T11.12, T09.2 done; plan change P1 applied; T04.12, T02.15 done; next T10.13 (graphical smoke test, user request) then T11.1.** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
 > `plan/design/12-roadmap.md`; open questions: `plan/design/13-questions.md`; conflicts:
 > `plan/design/00-conflicts.md`.
 
@@ -856,7 +856,7 @@ Live-USB writer layout and persistence creation (shared code with T04.2). Detail
 
 ### T02.15 mkinitfs with the `cryptsetup` feature boots a LUKS root [M2]
 mkinitfs with the `cryptsetup` feature boots a LUKS root (D02.10). Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [ ]
+- Status: [x] Done 2026-12-25, merge f0716d2 (commit 09beacc). Orchestrator re-ran on the merged tree: build all=0; `test/mkinstalled.sh` 101 s (after F22): pinned keys match (3), `features=` with cryptsetup count 1, no overlay file content on the installed root (14 checked), ESP 51.3M, root 225.2M; `test/boot-disk.sh` -> `ROOT-READY 3.0s after the passphrase, login prompt 5.4s after boot`, serial shows `cryptroot=UUID=... cryptdm=root root=/dev/mapper/root`; a wrong passphrase -> "passphrase rejected, re-prompted", never boots. Boot entry: an unsigned UKI from `efi-mkuki` at `/boot/efi/Alpine/linux-lts.efi`, the path `secureboot-hook` writes, so T02.14 only adds signing. Test helpers: `test/mkinstalled.sh` (not the installer), `test/boot-disk.sh`, qemu.py `diskboot` mode. Not verified: real UEFI hardware, a kernel upgrade on the installed system (T02.14).
 - Depends: T04.12
 - Note: Plan change P1 (2026-12-24): dropped T02.14 from Depends; Secure Boot is optional (ruling 1.23), so the basic LUKS boot uses an unsigned UKI through systemd-boot and T02.14 adds the signing.
 - Done-check: `grep -c '^features=.*cryptsetup' /etc/mkinitfs/mkinitfs.conf` on the installed image is 1; a QEMU boot of the installed disk prompts for the LUKS passphrase on the console and reaches a shell with the ext4 root mounted at `/`, with no init script of ours in the path (verified by `grep -L` over our overlay files).
@@ -1131,6 +1131,8 @@ Open findings:
 - F19 (minor, plan, B, open): T01.3 "Variant switch in the recipe" and T02.8 "Variants in the recipe (`VARIANT`)" describe the same work; merge them when T01.3 is briefed.
 - F20 (major, plan consolidation, B, CLOSED 2026-12-24 by P1): the regenerated tasks.md kept the pre-re-design Done-check of T05.2, T06.1 and T11.5 while the area files had new ones, and check-plan read task ids inside explanatory notes as dependencies (a false T04.13 <-> T05.2 cycle). Found by the orchestrator comparing every open task's Done-check with its area file (only these three differed). Lesson: the consolidation done-check needs a text diff of Depends/Done-check against the area files, not only id reciprocity.
 - F21 (major, T04.12, B, CLOSED 2026-12-25): `os-data-init` treated any FAT partition with `\EFI\BOOT\BOOT*.EFI` as the boot medium, which is also true of a Windows or other-Linux disk: the installer could never install over another OS. Found by the orchestrator in review; fixed in e738df1 (see T04.12) with a test case for a foreign ESP. Also added: refuse a disk with a mounted or device-mapper-held partition.
+- F22 (minor, test/mkinstalled.sh, B, CLOSED 2026-12-25): the helper inherited the 60 s command timeout while `apk add` into the target downloads about 120 MB; it failed on the orchestrator re-run. Fixed: `CMD_TIMEOUT` default 600 s in the helper.
+- F23 (major, test/qemu.py, B, CLOSED 2026-12-25 in 09beacc): `run_capture` sent a command as one serial line; past the guest tty's 4096-byte canonical limit it was silently truncated. Found by the T02.15 worker; now sent in chunks of at most 2048 bytes.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
