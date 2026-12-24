@@ -25,6 +25,12 @@ test/boot.sh out/rangos.efi
 ./vm                  # interactive boot, exit with Ctrl-A X
 ```
 
+Alpine packages are installed only with the signing keys pinned in `keys/alpine/` (never the
+build container's own `/etc/apk/keys`), checked against `keys/alpine/SHA256SUMS` before anything
+is fetched. The exact package set is pinned in `recipe.lock`; `./build.sh rootfs` fails if the
+resolved set drifts from it (name, version or sha256). `./build.sh lock` is the only normal way to
+update the lockfile; `LOCK_UPDATE=1 ./build.sh rootfs` regenerates it in place instead of failing.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with
