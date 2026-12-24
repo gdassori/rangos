@@ -1,5 +1,7 @@
 # 4. Storage
 
+Re-designed 2026-12-24 after rulings 1.24-1.29.
+
 ## Scope
 What lives on disk and how it is protected: installer disk layout, the ESP budget, LUKS2 `/data`,
 early unlock, the `/data` tree, live-USB persistence, first-run creation, backup/restore, disk-full
@@ -21,6 +23,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 ## Decisions
 
 ### D04.1 Installer disk layout (whole disk, GPT, two partitions)
+- **Narrowed by ruling 1.24/1.28 (X21.2): partition 2 is now the system's real, persistent root, not a side `/data` volume next to a RAM root.** The two-partition shape (ESP + one LUKS2 volume) survives almost unchanged — D04.12 below only renames what partition 2 holds and shrinks the ESP (D04.2 is superseded; there is no 2-slot/pack budget any more). Everything else in this decision (whole-disk vs free-space modes, ext4 inside LUKS, rejecting a reused foreign ESP) stands.
 - Decision. The installer creates a GPT with exactly two partitions and no swap partition:
 
   | # | Name (GPT PARTNAME) | Type GUID | Size | Content |
@@ -42,6 +45,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   `mkfs.vfat`, booted by OVMF; see 02 Spikes). Sizes in D04.2.
 
 ### D04.2 ESP size: 2 GiB
+- **Superseded by ruling 1.24 (X21.2): no A/B, no packs on the installed system, so none of the budget line items below apply any more.** The ESP now only has to hold the boot loader and **one** UKI (rebuilt in place by `secureboot-hook`, 02 D02.9) plus Secure Boot enrolment files and a transient `.bak` UKI the hook itself writes. See D04.12 for the new size.
 - Decision. ESP = 2 GiB FAT32. It holds the boot loader, two version slots each of (UKI + packs, X2; packs are shared between slots by hash), the staging
   area for one incoming update, keys for Secure Boot enrolment (09) and a few KB of state.
 - Budget (see 02 for the numbers behind it):
@@ -65,6 +69,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   desktop slots with no headroom for a larger pack); 4 GiB (wasteful on 128 GB machines).
 
 ### D04.3 LUKS2 parameters
+- **Unchanged by ruling 1.24/1.28, applied to the root now instead of a side `/data` volume (D04.12).** `ext4, no snapshots` (ruling 1.28) is exactly this LUKS2-then-ext4 stack; no new parameters are needed.
 - Decision. `cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --hash sha256 --pbkdf argon2id
   --pbkdf-memory 1048576 --iter-time 2000 --sector-size 4096 --label PRODUCT_ID-data`. On machines with less than
   4 GiB of RAM the installer lowers `--pbkdf-memory` to RAM/4 (the initrd root already occupies RAM).
@@ -80,6 +85,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   is a T04.2 done-check.
 
 ### D04.4 What is and is not encrypted
+- **Rewritten by ruling 1.24: there is no RAM root any more, so "n/a, lives in RAM" is gone.** The whole mutable system — `/`, `/home`, `/etc`, `/var`, everything — is now the one encrypted ext4 volume (D04.12); only the ESP (loader + UKI) stays unencrypted, same as before. See the updated table in D04.13.
 - Decision.
 
   | Piece | Encrypted? | Protection |
@@ -101,6 +107,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   a root partition (there is none).
 
 ### D04.5 Early unlock in the initrd
+- **Superseded by ruling 1.24/X21.2: there is no hand-written init script on the installed system any more.** mkinitfs's own generic initrd (the same one every `setup-disk -m sys` LUKS install uses) does steps 1-4 below with its stock `cryptsetup` feature (02 D02.10); we write no early-boot code for the installed system. Step 5 (`machine.conf`, keymap/regdom off the signed cmdline) is also superseded for the installed system: 02 D02.9 explains why the constraint that justified it (a per-machine value baked into one UKI shipped to every machine) no longer holds once the cmdline is generated and signed locally by `secureboot.conf`; keymap/regdom become ordinary, un-whitelisted `/etc` config (03's job) read at the LUKS prompt by mkinitfs's own keymap feature, already in Alpine's default `mkinitfs.conf` feature set. Everything below describes the **live/installer medium**, which still has no `/data` to unlock (its own text already says so) and is otherwise unaffected.
 - Decision. The UKI's init script (02 D02.4) does this before OpenRC starts:
   1. `dm_crypt`, `nvme`, keyboard and display (`efifb`/`simpledrm`) modules are already loadable: they are
      part of 02's signed **early module set**, built into the initrd, not the pack (00-conflicts C5). The
@@ -151,7 +158,8 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   (leaks plaintext pages if the volume is unlocked while hibernated; mixes with LUKS state).
 
 ### D04.7 The `/data` tree
-- Decision. Layout (all paths under the mounted `/data`). Persistent paths are bind-mounted into the RAM root. This
+- **Superseded by ruling 1.24 (X21.2): there is no bind-mount indirection any more.** The RAM root this table was bridging into is gone; every path below now lives directly on the one persistent ext4 root (D04.12), at its ordinary Linux location, with no `/data/...` prefix and no bind mount. D04.14 below is the replacement table. `recipe/` is retired outright (ruling 1.29: no recipe on the installed system); what replaces it is `ao` keeping `/etc/apk/world` and `/etc` under git (D04.14, D02.11).
+- Decision (history; describes the old RAM-root model). Layout (all paths under the mounted `/data`). Persistent paths are bind-mounted into the RAM root. This
   table is the one place that names every `/data` path (00-conflicts C6); every other area file cites a row here
   instead of inventing its own path or top-level name.
 
@@ -180,7 +188,8 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   broker-gated place, 09/D09.8).
 
 ### D04.8 Layout versioning and rollback compatibility
-- Decision. `state/layout-version` is an integer. The booting OS runs `os-data-migrate` before services start. Rule:
+- **Narrowed by ruling 1.24: "an A/B rollback never needs a data downgrade" is moot, there is no A/B.** A booting-older-UKI scenario can still happen (the live USB's rescue system, or a user who keeps an old release's ISO around for repair), so the expand-then-contract discipline for `/etc`/`/var/lib/PRODUCT_ID` schema changes is kept as a lesser rule: an `apk upgrade` that changes an on-disk format runs its own migration (ordinary Alpine package `.post-upgrade` scripts, or our own for Rang-specific state under D04.14's `state/`), and nothing here assumes a second, parallel install to fall back to. `os-data-migrate` as a distinct always-run-before-services step is downgraded from "protects A/B" to "keeps `state/` readable by an older rescue boot", a much smaller job.
+- Decision (history). `state/layout-version` is an integer. The booting OS runs `os-data-migrate` before services start. Rule:
   a layout change must be backward compatible by one release (expand, then contract): release N+1 may add
   directories/fields and may stop writing a field, but release N keeps working on N+1's data, so an A/B rollback never
   needs a data downgrade. A migration that cannot obey this must set `min-os-for-data` and the boot of an older UKI then
@@ -189,9 +198,10 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 - Rejected: snapshotting `/data` before each update (costly on large model/box trees; restic covers the small valuable set).
 
 ### D04.9 First-run creation, and live-USB persistence
+- **Updated by ruling 1.29: no `recipe/` git seed on the installed system.** `installer run` now initialises `/etc` as a git repository (and records `/etc/apk/world`) instead of cloning the recipe (D04.14, D02.11); everything else below (whole-disk creation, `dd`-only USB for v1.0) is unaffected.
 - Decision.
-  - Installer path (D04.1) creates everything: partitions, LUKS, ext4, the tree of D04.7, `recipe/` as a git repository seeded
-    from the shipped recipe template, machine id, SSH host keys and the local Secure Boot keys (09), and records
+  - Installer path (D04.1/D04.12) creates everything: partitions, LUKS, ext4 root, the tree of D04.14, `/etc` as a git repository
+    (seeded with the installed package set), machine id, SSH host keys and the local Secure Boot keys (09), and records
     `layout-version`.
   - Live USB. Decided 2026-12-24 (ruling 1.23, QC7 a; 00-conflicts C7): the USB writer (11) `dd`s the ISO for v1.0, no custom
     layout and no persistence; the hybrid ISO stays for VMs and optical media. The "write the same layout as an install
@@ -210,22 +220,23 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   verified.
 
 ### D04.10 Disk-full behaviour
+- **Updated by ruling 1.24: "`/data`" below now means the one root filesystem (D04.12), and the two ESP/slot rows are superseded** (`secureboot-hook` writes one UKI plus one `.bak`, no slot deletion heuristic needed; if the ESP is somehow full the hook fails loudly and the previous `linux-lts.efi` is simply left in place, since the hook writes to a temp dir first and only the final `sbsign --output` step touches the real file). "RAM root full" is also superseded (no RAM root to fill on the installed system; kept for the live medium).
 - Decision.
 
   | Condition | Behaviour |
   |---|---|
-  | `/data` used >= 90 % | `rang status` warns; a banner on login; `os-diskwatch` (busybox cron, every 5 min) writes a notice. |
-  | `/data` >= 95 % | frees `cache/` (apk, mise) automatically; asks before `podman system prune`; blocks new model downloads and box creation. |
-  | `/data` >= 98 % | read-only to non-root writers is not forced; instead the agent is told (status line + notification) and `logs/` rotation drops to a 20 MB cap; 1 % reserved blocks (`mke2fs -m 1`) keep root services (logrotate, update, backup) alive. |
-  | ENOSPC during an update | the ESP stage fails before the commit rename; the old slots are untouched (02). |
-  | ESP free < size(new UKI + pack) + 5 % | the update tool deletes the oldest **non-current, non-last-good** pair first; if it still does not fit it aborts with a message; it never deletes the running slot. |
-  | `/data` fails to mount (corruption) | boot continues in locked/ephemeral mode with a banner; `e2fsck` is offered by `rang repair`; backups restore. |
-  | RAM root full | tmpfs limits and OOM policy are area 03; the pack and UKI are never in RAM twice. |
+  | root fs used >= 90 % | `rang status` warns; a banner on login; `os-diskwatch` (busybox cron, every 5 min) writes a notice. |
+  | root fs >= 95 % | frees `cache/` (apk, mise) automatically; asks before `podman system prune`; blocks new model downloads and box creation. |
+  | root fs >= 98 % | read-only to non-root writers is not forced; instead the agent is told (status line + notification) and `logs/` rotation drops to a 20 MB cap; 1 % reserved blocks (`mke2fs -m 1`) keep root services (logrotate, apk, backup) alive. |
+  | ENOSPC during a `secureboot-hook` UKI rebuild | the hook builds in a temp dir and only renames/signs into place at the end (D02.9); a full ESP fails the hook with a logged error and the previous `linux-lts.efi` is untouched; `apk del` a kernel to free ESP space is the documented recovery. |
+  | Root fs fails to mount (corruption) | boot continues from the live USB rescue path (ruling 1.28) with a banner; `e2fsck` is offered by `rang repair`; backups restore. |
+  | RAM root full (live medium only) | tmpfs limits and OOM policy are area 03; not applicable to the installed system (no RAM root, D04.13). |
 
 - Why. Developers fill disks with caches and models; the first thing to protect is the ability to boot, update and back up.
 - Rejected: a hard quota per directory (ext4 project quotas add setup and surprising failures); auto-deleting boxes or models.
 
 ### D04.11 Backup and restore: restic
+- **Unaffected in mechanism by ruling 1.24/1.28; "fresh machine" now means a fresh classic install, not a fresh RAM-root boot with an empty `/data`.** `rang backup restore` into the new tree happens into the real persistent root's `/home/<user>` etc. (D04.14) after `installer run` finishes, not before a first RAM-root login; same classes, same exclusions.
 - Decision. `rang backup` wraps **restic** (static Go binary, Alpine `restic` 0.20.0, 53 MiB installed). Commands: `rang backup init`,
   `run`, `list`, `restore <snapshot> [path]`, `check`. Backup classes follow the table of D04.7. Targets, in v1.0: a local path (USB disk,
   a mounted share), SFTP, and S3-compatible storage (restic native backends); `rclone` as a documented pass-through, not bundled
@@ -243,38 +254,116 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   versioning).
 - Evidence: `apk info -s restic borgbackup rclone` in alpine:3.25 (2026-12-24). restic runtime and restore time is T04.5.
 
+### D04.12 Installed disk layout (classic Alpine, ruling 1.24/1.28)
+- Decision. GPT, two partitions, as D04.1, but partition 2 is now the **system root**, not a side volume:
+
+  | # | Name (GPT PARTNAME) | Type GUID | Size | Content |
+  |---|---|---|---|---|
+  | 1 | `PRODUCT_ID-esp` | EFI System | 512 MiB | FAT32, label = uppercased id; systemd-boot + **one** UKI + its `.bak` + Secure Boot enrolment files (02 D04.9) |
+  | 2 | `PRODUCT_ID-root` | Linux LUKS | rest of disk | LUKS2 (D04.3, unchanged) -> ext4 label `PRODUCT_ID-root`, no snapshots (ruling 1.28): `/`, `/home`, everything (D04.14) |
+
+  ESP size: 512 MiB, down from the old 2 GiB budget (D04.2 superseded). Evidence: the ESP now holds systemd-boot (0.14 MB), one UKI
+  (measured class 20-70 MB depending on kernel/initrd content, 02 D02.9/D02.10; no desktop pack to add), its `.bak` (same size again,
+  worst case ~140 MB for the pair), Secure Boot enrolment files (`<KB`), with the rest as headroom for a future second kernel flavour
+  or a manual rescue copy; 512 MiB is comfortably >= 2x the worst-case UKI pair with headroom, and FAT32's 32 GiB ceiling is nowhere
+  close. GPT PARTNAME is renamed from `PRODUCT_ID-data` to `PRODUCT_ID-root` because the partition is no longer a side "data" volume
+  next to a RAM root; it *is* the system. (Any already-written tooling that greps for `PRODUCT_ID-data` must be updated; flagged for
+  05/11 as a global rename, not re-litigated per area.)
+  Two install modes (D04.1 whole-disk / free-space) and ext4-inside-LUKS (D04.3) are otherwise unchanged.
+- Why. Ruling 1.24's "classic Alpine install on an encrypted disk" is, mechanically, almost the same partition table this area had
+  already designed for `/data` — only the semantics of partition 2 change (it is now `/`, not a side volume) and the ESP shrinks
+  because there is no 2-slot/pack budget (02 D02.9) to protect. Reusing the shape was cheaper than inventing a new one.
+- Rejected: a separate, small unencrypted `/boot` partition outside LUKS (classic grub-era pattern): unnecessary here because the
+  kernel and initrd are the signed UKI on the ESP, not files inside the encrypted root that something must read before unlocking it.
+- Evidence: UKI size class and `secureboot-hook`/`sbsigntool` sizes from 02 D02.9/D02.2's spikes; ESP mount and GPT mechanics
+  unchanged from the original spikes 1/sdb (02).
+
+### D04.13 What is and is not encrypted (rewrite of D04.4)
+- Decision.
+
+  | Piece | Encrypted? | Protection |
+  |---|---|---|
+  | ESP (boot loader, one UKI + `.bak`) | No | signed (Secure Boot, optional, 02 D02.9) + the hook's own `sbverify`-checked signature; contains no secret, no per-user data |
+  | Root filesystem (`/`, `/home`, `/etc`, everything) | **Yes, LUKS2** | the whole mutable, persistent system; D04.3 parameters, unchanged |
+  | Swap | n/a | zram only (D04.6, unaffected) |
+  | Hibernation | Unsupported in v1.0 | D04.6, unaffected (the reason text about "the root would have to be restored" is now moot — there is a real root to resume into — but hibernation is still not asked for and still not built; revisit post-1.0 if wanted) |
+  | fscrypt | Rejected | unchanged reasoning (D04.4 history) |
+
+- Why. Ruling 1.24 removes the RAM root, so there is exactly one thing left to protect at rest (the real root) and exactly one
+  thing that must stay plaintext for the firmware to read (the ESP) — a simpler statement than the old three-way split.
+- Rejected: see D04.4 history (fscrypt, encrypting the ESP, "full-disk encryption of a root partition" — which is now exactly
+  what D04.12 does, so that old rejection line no longer applies and is superseded by this decision).
+
+### D04.14 The real root tree (replaces the `/data` bind-mount model of D04.7)
+- Decision. Every path below is an ordinary path on the one persistent ext4 root (D04.12); there is no `/data` prefix and no bind
+  mount. This table is still the one place that names every Rang-specific path (00-conflicts C6's rule carries over); `PRODUCT_ID`
+  is substituted at install/build time as before.
+
+  | Path | Owner / mode | Content | Backup class |
+  |---|---|---|---|
+  | `/home/<user>/` | user 0700 | dotfiles, `~/.claude`, projects, `Pictures/Screenshots/` (08) | include |
+  | `/etc` (whole tree) | root, git repo (09's rule, D02.11/D02.7) | `ao` keeps `/etc/apk/world` and `/etc` under git (ruling 1.29): every `ao`/`apk` change is a commit, so the running config has the same reviewable history the old `recipe/` git clone gave the RAM-root design. **Retired**: `recipe/` as a separate clone — there is no recipe on the installed system. | include |
+  | `~/.local/share/containers`, distrobox homes | user | podman storage, box images, `deb-home`, `<name>-home` (05) | exclude (re-creatable) |
+  | `/var/lib/PRODUCT_ID/models` (was `models/`) | user | GGUF files, `<file>.gguf`, in-progress `<file>.part` (06) | exclude (re-downloadable) |
+  | `/etc/PRODUCT_ID/secrets` | root 0700 | local SB keys, NM connection files, SSH host keys, backup repo key, machine id | include (restic encrypted) |
+  | `/var/cache/apk`, `~/.cache/mise`, `~/.cache/PRODUCT_ID/cnf.tsv` | mixed | package cache, downloads, cnf cache | exclude |
+  | `~/.local/share/PRODUCT_ID/views` | user | saved views (git, 07) | include |
+  | `~/.local/share/PRODUCT_ID/catalog` | user | CLI catalogue entries (07 D07.5) | include |
+  | `~/.local/share/PRODUCT_ID/commands` | user | learned `*.cmd` (git, 05) | include |
+  | `/var/log` | root | service logs, `agent-usage.jsonl`, `priv.log` (06), `telemetry/` preview log (09) | exclude |
+  | `~/.local/share/mise`, `~/.local/share/flatpak`, the apps sysroot (05's call whether it stays or becomes the bwrap sandbox, X21.9/T05.9), `export/` | user | mise/Flatpak installs, exported wrappers | exclude |
+  | `/var/lib/PRODUCT_ID` | root | `hostname`, `localtime`, `firmware` (03), `local-model` (06), `priv-allow.list` (06), backup config, telemetry consent; `layout-version` kept at reduced scope (D04.8) | include |
+  | `/var/lib/PRODUCT_ID/.first-run` | root | marker consumed by `rang first-run` (11) | exclude |
+
+  Dropped entirely (ruling 1.24/1.29): `recipe/` (no recipe on the installed system), `rollback-floor`/`trust-epoch` under `state/`
+  (no A/B anti-rollback on the installed system, D02.11).
+  `core-vm`'s own `/data` disk (T04.10) is **untouched by this decision**: it remains a separate, *live/test-only* persistence
+  mechanism (X21.9) for the RAM-root test image, not a model for the installed system, which has no RAM root at all.
+- Why. One real filesystem is a simpler encryption and backup boundary than one real filesystem (`/data`) bind-mounted into a second,
+  ephemeral one (the RAM root); the bind-mount indirection existed only to serve the RAM-root design, which ruling 1.24 removed.
+- Rejected: keeping a `/data`-style second mount point purely for naming continuity (adds an unnecessary mount and fstab entry with
+  no longer any ephemeral root on the other side of it to bridge into).
+
 ## Interfaces
-- 02: ESP name/size contract (D04.1/D04.2), initrd steps (D04.5 provides the unlock block, 02 defines the init order); the
-  signed UKI's early module set already carries `dm_crypt`, `nvme`, keyboard and efifb/simpledrm modules (00-conflicts
-  C5), not the pack; the slot deletion rule (D04.10) uses 02's slot API.
-- 03: services expecting the bind mounts of D04.7, zram-init, suspend, tmpfs limits, keymap, NetworkManager state in `secrets/`.
-- 05: `boxes/`, `apps/`, `commands/`; apk cache in `cache/apk/`.
-- 06: `models/` quota and model sizing; credentials in `home/<user>/.claude`.
-- 07: `views/` is a git repo here.
-- 09: LUKS key policy, SB local key in `secrets/`, rollback-floor in `state/` (D09.6), secret handling rules (D09.8), telemetry consent in `state/`.
-- 11: installer UI and USB writer implement D04.1/D04.9; they call the shared `os-data-init`.
+- 02 (redesigned): ESP name/size contract (D04.12, down from 2 GiB), the LUKS-unlock path is mkinitfs's generic one, driven by
+  02 D02.10's feature list, not a hand-written init block; `secureboot-hook` (02 D02.9) is the only thing that writes to the ESP
+  on the installed system, so D04.10's old "slot deletion rule" is gone.
+- 03: services expecting the real paths of D04.14 (no more bind mounts), zram-init, suspend, tmpfs limits (live medium only),
+  keymap/regdom now ordinary `/etc` config (02 D02.9 note) instead of NetworkManager state read from a `secrets/` bind mount.
+- 05: `boxes/`, apps sysroot/bwrap sandbox (T05.9, 05's call), `commands/`; apk cache; and now also `/etc` git history (D02.11,
+  D04.14) since `ao` is what commits it.
+- 06: model quota and sizing against `/var/lib/PRODUCT_ID/models`; credentials in `~/.claude`, unaffected.
+- 07: `views/` is still a git repo here, unaffected.
+- 09: LUKS key policy (unaffected), SB local key in `secrets/` (unaffected: it was always a *local* key, D02.9 note), no more
+  rollback-floor/trust-epoch (D02.11); secret handling rules (D09.8) and telemetry consent, unaffected paths-wise.
+- 11: installer implements D04.12/D04.14 and writes `/etc/kernel-hooks.d/secureboot.conf` (02 D04.9's pointer) as part of the
+  same first-run creation step that used to seed `recipe/`.
 
 ## Risks
-- R04.1: LUKS passphrase lost. Likelihood medium, impact high (data loss). Mitigation: recovery key slot, header backup, restic backup.
-- R04.2: 1 GiB argon2id on a 4 GiB machine with a RAM root fails or swaps. Likelihood medium, impact medium. Mitigation: installer lowers pbkdf memory (D04.3).
-- R04.3: ESP corruption on FAT after power loss during an update. Likelihood low, impact high. Mitigation: write pack first, UKI rename last, `fsck.vfat` at boot in 02, live USB repair; the other slot is untouched.
-- R04.4: `--allow-discards` leaks free-space pattern. Likelihood certain, impact low. Mitigation: documented; option to disable.
-- R04.5: keyboard not working at the passphrase prompt (USB hubs, new laptops). Likelihood medium, impact high. Mitigation: keyboard modules in the early set (02 D02.4), serial fallback, recovery doc.
-- R04.6: ESP size estimates wrong for the desktop variant. Likelihood medium, impact medium. Mitigation: T04.1 measures before the installer freezes the layout.
+- R04.1: LUKS passphrase lost. Likelihood medium, impact high (data loss). Mitigation: recovery key slot, header backup, restic backup. Unaffected; the stakes are higher now (the LUKS volume is the whole system, not just `/data`), noted for emphasis.
+- R04.2: 1 GiB argon2id on a 4 GiB machine fails or swaps. Likelihood medium, impact medium. Mitigation: installer lowers pbkdf memory (D04.3). "With a RAM root" dropped (no RAM root competes for memory at unlock time any more; if anything this risk is slightly lower now).
+- R04.3: Superseded by ruling 1.24 for the installed system: there is no "pack first, UKI rename last" sequence to interrupt (D02.9's hook writes to a temp dir and renames once); ESP corruption on power loss is now bounded by having only the loader + one UKI + its `.bak` to lose, with the previous good UKI the recovery path (plus the live USB, ruling 1.28). `fsck.vfat` at boot and live USB repair are unaffected.
+- R04.4: `--allow-discards` leaks free-space pattern. Likelihood certain, impact low. Mitigation: documented; option to disable. Unaffected.
+- R04.5: keyboard not working at the passphrase prompt. Likelihood medium, impact high. Mitigation: mkinitfs's stock early module set (not our own D02.4 list any more, 02 D02.10), serial fallback, recovery doc.
+- R04.6: Superseded by ruling 1.24 (no desktop-pack ESP budget to get wrong, D04.12's 512 MiB headroom is generous against a single UKI pair).
+- R04.7 (new, ruling 1.24): the GPT PARTNAME rename (`PRODUCT_ID-data` -> `PRODUCT_ID-root`, D04.12) can silently break any script or `fstab`-style tooling already written against the old name. Likelihood medium (nothing is built on it yet, so mostly a documentation risk going forward), impact low. Mitigation: grep the repo for `PRODUCT_ID-data` before T04.12's done-check is accepted.
 
 ## Open questions
-- Q04.1: Decided 2026-12-24 (ruling 1.23): both, whole-disk and whole-disk + free-space (the free-space mode only appends two partitions, little code, big adoption for developers with an existing OS).
-- Q04.2: Decided 2026-12-24 (ruling 1.23): mandatory, retyped once, because LUKS lock-out is the dominant data-loss risk.
+- Q04.1: Decided 2026-12-24 (ruling 1.23): both, whole-disk and whole-disk + free-space. Unaffected by 1.24-1.29 (still applies to partition 2 = root, D04.12).
+- Q04.2: Decided 2026-12-24 (ruling 1.23): mandatory, retyped once. Unaffected, and more important now that the LUKS volume is the whole system.
 
 ## Tasks
-- T04.1 Measure ESP budget on real builds. Depends: 02 T02.5, T02.9. Done-check: `os-esp-budget` prints sizes of core-hw and desktop UKI + pack; both slots fit into 2 GiB with >= 500 MB free. Out of scope: the installer UI.
-- T04.2 `os-data-init`: partition, LUKS2 (D04.3), mkfs, tree, recipe git seed. Depends: T04.1. Done-check: in a QEMU disk, `os-data-init /dev/vdb` exits 0, `cryptsetup luksDump` shows `argon2id` and 2 keyslots, `find /data -maxdepth 1` matches the D04.7 table, `git -C /data/recipe log` has one commit. Out of scope: UI, TPM2.
-- T04.3 Initrd unlock block (D04.5), locked-mode fallback, keymap. Depends: 02 T02.4, T04.2, T03.10 (dispatcher skeleton). Done-check: a scripted QEMU boot with a LUKS data disk and a passphrase on the serial console reaches `OS-READY` with `/data` mounted; with a wrong passphrase 3 times it reaches `OS-READY` with the marker `LOCKED`; `rang unlock` then succeeds. Out of scope: TPM2.
-- T04.4 zram-init and no swap. Depends: 03. Done-check: `cat /proc/swaps` lists only `/dev/zram0`; `grep -c resume /proc/cmdline` is 0.
-- T04.5 `rang backup` on restic: init/run/restore, classes, retention. Depends: T04.2, 05 (add), T03.10 (dispatcher skeleton). Done-check: back up a seeded `/data` to a local repo, delete `home/<user>`, restore, `diff -r` is empty; excluded classes are absent from `restic ls`; `restic ls` of the snapshot has no path ending in `.claude/.credentials.json`. Out of scope: schedule UI.
-- T04.6 Disk-full watcher, update-time ESP checks, and `rang repair` (D04.10). Depends: T04.2, 02 T02.6. Done-check: filling the loop-mounted `/data` to 96 % triggers a banner and cache purge; an update with a too-small ESP aborts with the running slot intact (`sbverify`/boot check); `apk info -e e2fsprogs` in the `core-hw` image succeeds, and `rang repair` on a `/data` marked dirty runs `fsck.ext4` and returns it to a clean, mountable state. Out of scope: quotas.
-- T04.7 Live-USB writer layout and persistence creation (shared code with T04.2). Deferred past v1.0 (decided 2026-12-24, ruling 1.23, QC7 a): the v1.0 writer plain-`dd`s the ISO (11 T11.7); this task picks up the persistence design later. Depends: T04.2, 11. Done-check: write a stick image to a raw file, boot it under QEMU, create persistence, reboot, the file written before the reboot is present. Out of scope: raw-ISO persistence.
-- T04.8 Layout versioning and `os-data-migrate`. Depends: T04.2. Done-check: a test migration N->N+1 leaves N bootable on the migrated data; the `min-os-for-data` case mounts read-only.
-- T04.9 TPM2 keyslot design (v1.1). Depends: 09 T09.8. Done-check: written design note with PCR policy and the A/B update procedure, reviewed. Out of scope: implementation.
-- T04.10 `/data` on core-vm (from old plan 4.1): a second disk labelled by the recipe, ext4, mounted at boot, `/home/<user>` and the recipe repository on it; no disk means an ephemeral boot. Depends: none. Done-check: `test/run.sh 'echo x > ~/p'`, reboot with the same disk, `test/run.sh 'cat ~/p'` prints `x`; without the disk the boot still reaches `OS-READY`. Out of scope: LUKS (T04.2, T04.3), the full tree of D04.7.
-- T04.11 `machine.conf` on the ESP: the `keymap`/`regdom` whitelist, read before the LUKS prompt (D04.5, R1), and the installer step that writes it (11 D11.1 step 7). Depends: T04.3, T11.1. Done-check: a malformed or absent `machine.conf` boots to `OS-READY` with the built-in default keymap and regdom (no failure, no code run from the file); a valid `machine.conf` with a whitelisted `keymap=it` and `regdom=IT` results in `loadkeys it` having run before the passphrase prompt and, once userspace is up, `iw reg get` reporting `IT`; a `keymap`/`regdom` value outside the whitelist is ignored and logged. Out of scope: TPM2; any other machine.conf key.
+- T04.1 Retired (ruling 1.24): ESP pack-size budget measurement. Superseded by T04.12 (fixed 512 MiB ESP, D04.12; no pack to measure).
+- T04.2 Retired, split by ruling 1.24/1.29: `os-data-init`'s LUKS2/mkfs half becomes T04.12; its "recipe git seed" half is retired (1.29: no recipe on the installed system) and replaced by the `/etc` git-seed half of T04.13.
+- T04.3 Retired (ruling 1.24): the hand-written initrd unlock block. Superseded by mkinitfs's generic LUKS path (02 D02.10, T02.15); `rang unlock`/locked-mode fallback is replaced by the live-USB rescue path (ruling 1.28, T04.14 below) since there is no separate `/data` to run ephemeral-without.
+- T04.4 zram-init and no swap. Depends: 03. Done-check: `cat /proc/swaps` lists only `/dev/zram0`; `grep -c resume /proc/cmdline` is 0. Unaffected by 1.24-1.29.
+- T04.5 `rang backup` on restic: init/run/restore, classes, retention. Depends: T04.12, 05 (add), T03.10 (dispatcher skeleton). Done-check: back up a seeded root to a local repo, delete `/home/<user>`, restore, `diff -r` is empty; excluded classes are absent from `restic ls`; `restic ls` of the snapshot has no path ending in `.claude/.credentials.json`. Out of scope: schedule UI. (Paths updated to D04.14; mechanism unaffected.)
+- T04.6 Disk-full watcher and `rang repair` (D04.10). Depends: T04.12. Done-check: filling the root filesystem to 96 % triggers a banner and cache purge; `apk info -e e2fsprogs` on the installed image succeeds, and `rang repair` on a root marked dirty runs `fsck.ext4` and returns it to a clean, mountable state. Out of scope: quotas; the old "update-time ESP check" (retired, no slot-deletion heuristic any more, D04.10 note).
+- T04.7 Live-USB writer layout and persistence creation. Deferred past v1.0 (ruling 1.23, QC7 a), unaffected by 1.24-1.29: the v1.0 writer plain-`dd`s the ISO (11 T11.7).
+- T04.8 Retired, narrowed by ruling 1.24: `os-data-migrate` for A/B compatibility. Replaced by T04.13's lesser "keep `/var/lib/PRODUCT_ID` readable by an older rescue boot" job (D04.8 note); no A/B migration test needed.
+- T04.9 TPM2 keyslot design (v1.1). Depends: 09 T09.8. Done-check: written design note with PCR policy and the update procedure (no longer "A/B update procedure": a kernel-upgrade-driven UKI rebuild, D02.9), reviewed. Out of scope: implementation.
+- T04.10 `/data` on core-vm (from old plan 4.1). Unaffected by 1.24-1.29 (X21.9): this is the **live/test image's own persistence**, unrelated to the installed system's real LUKS root; kept exactly as written. Depends: none. Done-check: `test/run.sh 'echo x > ~/p'`, reboot with the same disk, `test/run.sh 'cat ~/p'` prints `x`; without the disk the boot still reaches `OS-READY`. Out of scope: LUKS, the installed-system tree of D04.14.
+- T04.11 Retired (ruling 1.24): `machine.conf` whitelist read before the LUKS prompt, for the installed system. Superseded: keymap/regdom are ordinary `/etc` config on the installed system (02 D02.9 note), no whitelist file needed there. **Kept, unmodified, for the live/installer medium**, which still boots one centrally-built UKI and still needs it; re-numbered nowhere, same done-check, scope narrowed to "the live medium" in its text.
+- T04.12 `os-data-init` for the classic layout (D04.12): GPT, LUKS2 (D04.3), `mkfs.ext4` on the LUKS volume, the real tree of D04.14. Depends: none. Done-check: in a QEMU disk, `os-data-init /dev/vdb` exits 0, `cryptsetup luksDump` shows `argon2id` and 2 keyslots, `blkid /dev/mapper/root` reports `TYPE="ext4"` and `LABEL="PRODUCT_ID-root"`, `find / -maxdepth 1` (mounted) matches the top-level entries implied by D04.14. Out of scope: UI, TPM2, `/etc` git seed (T04.13).
+- T04.13 `/etc` as a git repository, seeded at install and kept current by `ao` (D02.11/D04.14). Depends: T04.12, 05 (`ao`). Done-check: after `installer run`, `git -C /etc log` has one commit listing the installed package set; after one `ao <pkg>` install, `git -C /etc log -1` shows a new commit touching `/etc/apk/world`; `git -C /etc status` is clean between `ao` runs (no untracked drift left behind). Out of scope: `ao`'s own command surface (05).
+- T04.14 Live-USB rescue path for a locked/corrupt installed root (ruling 1.28: "recovery is from the live USB plus `rang backup`"). Depends: T04.12, 11 (USB writer). Done-check: booting the live/installer ISO on a disk with an existing classic install offers "unlock and repair" (runs `cryptsetup open` + `fsck.ext4` against the found `PRODUCT_ID-root` partition) without touching the installer's own erase path; `rang backup restore` run from the live session against the mounted root succeeds. Out of scope: an in-OS equivalent (there is none by design; the live USB *is* the recovery mechanism, ruling 1.28).

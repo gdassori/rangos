@@ -1,5 +1,7 @@
 # 11. Distribution
 
+Re-designed 2026-12-24 after rulings 1.24-1.29.
+
 ## Scope
 How the OS reaches a developer and stays up to date: the installer, writing the USB stick,
 first run, update hosting and mirrors, the website and docs, contributing rules, and the
@@ -30,7 +32,8 @@ local-model catalogue (6), networking stack (3).
 ## Decisions
 
 ### D11.1 Installer UX: a TUI built from views
-- Decision. The installer is the `vw` TUI (07-views) running a fixed sequence of `.view`
+- **Updated by ruling 1.24/X21.2/X21.4/X21.6: step 7's CLI behaviour, and step 5's "agent pack", change; the view-driven TUI shape does not.** Step 7 ("install and done") now does a classic Alpine `setup-disk -m sys`-style install instead of copying a RAM-root image: partition the disk (D04.12 in 04, redesigned), format LUKS2 + ext4 for the one root partition, `apk add --root <target>` the base package set (`alpine-base`, `linux-lts`, `mkinitfs`, `cryptsetup`, `e2fsprogs`, `systemd-boot`, `secureboot-hook`, plus `${PRODUCT_ID}-base` and, if chosen, `${PRODUCT_ID}-desktop`, X21.4) with `linux-firmware-<vendor>` packages picked by hardware detection (02 R02.7/X21.4) rather than the `linux-firmware` meta-package, install and configure the boot loader (02 D02.9: write `/etc/kernel-hooks.d/secureboot.conf`, enrol Secure Boot keys if asked), and seed `/etc` as a git repository (04 D04.14, D02.11). Step 5's "agent" is no longer a hash-pinned read-only pack mounted from the ESP: X21.6 retires the apps-sysroot/agent-pack design entirely — Claude Code is installed with `apk` from Anthropic's own apk repository straight into the target root, the same way any other package is (`apk add` a repo pointed at Anthropic's packages, pinned the same way D09.9 pins Alpine's keys); the device-flow login (`claude`/`/login`) is unaffected. Everything else in this decision (the `vw`-driven steps, the wrapper, the view language) is unaffected by 1.24-1.29.
+- Decision (history, read with the update above for steps 5 and 7). The installer is the `vw` TUI (07-views) running a fixed sequence of `.view`
   files, plus a small CLI `installer` that does the real work. The views hold no logic (D7);
   the CLI holds the logic and is scriptable, so the same install works unattended
   (`installer run --answers answers.toml`, used by the tests, D10.2). The live image
@@ -43,9 +46,9 @@ local-model catalogue (6), networking stack (3).
   | 2 | disk | disks from `lsblk -J`, size/model/transport | `installer plan --disk D` prints the plan (what is erased, the layout of area 4) | a disk holding the live media is not listed; typing the disk name is required to continue (below) |
   | 3 | LUKS | passphrase x2, strength note, recovery key shown once | `installer plan --luks` | default on; "off" needs a second confirmation; passphrase never passes on an argv (read from a pipe by the CLI: the form's action is `installer luks-set` which prompts on the TTY itself; area 9 confirms) |
   | 4 | user | user name, hostname, (optional) SSH public key import | `installer user` | one user (non-goal: multi-user); account password always required (03 D03.4, 08 D08.1 both assume it) |
-  | 5 | agent login | Claude Code device-flow URL and code, status | `claude` `/login` via `installer agent-login` | optional ("later"); credentials land in the new `/data` (area 6); decided 2026-12-24 (ruling 1.23, QC18 b): this step (and the agent pane below) downloads the hash-pinned `agent` pack once the network is up, rather than using a live-media copy (00-cross-area X3/X20, T02.9) |
+  | 5 | agent login | Claude Code device-flow URL and code, status | `claude` `/login` via `installer agent-login` | optional ("later"); credentials land in the new install's `~/.claude` (area 6). **Rewritten by ruling 1.24/X21.6**: `installer agent-login` first `apk add`s Claude Code from Anthropic's apk repository (pinned key, same mechanism as 09 D09.9/D09.13) into the target root if the network is up — there is no `agent` pack any more (X3/X20's pack-based design is retired with the rest of 02 D02.4); without network the step is skipped and Claude Code can be installed later with `ao` |
   | 6 | model offer | RAM detected, recommended model name and download size, free `/data` space | `installer model-plan` (catalogue from area 6) | default "later"; no download without a yes; requires step 1 |
-  | 7 | install and done | progress `log` widget, final summary, "remove the stick and reboot" | `installer run` | copies UKI(s) and the needed firmware, creates ESP, `/data`, EFI entries, optional Secure Boot enrolment (area 4/9) |
+  | 7 | install and done | progress `log` widget, final summary, "remove the stick and reboot" | `installer run` | **Rewritten by ruling 1.24**: partitions the disk, formats LUKS2+ext4 (area 4 D04.12), `apk add --root` the base/variant/desktop package set plus the hardware-picked `linux-firmware-<vendor>` packages (02 R02.7, X21.4), installs and configures systemd-boot + `secureboot-hook` (area 9 D09.15, `/etc/kernel-hooks.d/secureboot.conf`), creates the UEFI entry, optional Secure Boot enrolment (area 4/9), seeds `/etc` as a git repo (area 4 D04.14) |
 - Erase confirmation. The disk view's install button has `confirm` and a typed-name form:
   `installer run --disk /dev/{disks.name} --confirm-name {typed}` which refuses unless `typed`
   equals the disk name. The modal shows the exact argv (07-views D07.2).
@@ -78,9 +81,16 @@ local-model catalogue (6), networking stack (3).
   the final views use a `toggle luks <- installer get luks -> installer set luks {luks}`. A
   password in `nmcli ... password {pass}` shows on the argv (visible in `ps`): `installer
   wifi-join` replaces it and reads the secret from stdin; the example is for the grammar only.
-- Agent pack (X3): live media carry an `agent` pack with Claude Code, mounted read-only, for the guidance pane; without network or login the installer works without the agent.
-- Offline install: the media carries the UKI and all packs, so steps 2-4 and 7 need
-  no network; only steps 5-6 and later updates do.
+- Agent pack: **retired (ruling 1.24/X21.6)**. The live medium's own guidance pane (used during steps 1-7, before the target
+  system exists) still needs an agent to run *from the live image*, not from the not-yet-installed target: that copy is whatever
+  the live/installer ISO itself carries (X21.1, unaffected — `smith` in the core as before, per the original X3/X20 text, since the
+  live medium is still a RAM-root UKI and the pack mechanism it used was never implemented anyway, 02 D02.4 note); what is retired
+  is only the idea of a downloadable, hash-pinned **pack** destined for the *installed* system, because the installed system has
+  no pack mechanism at all and gets Claude Code the same way as any other apk package (step 5, X21.6).
+- Offline install: the media carries the live-image agent and the recipe's package set, but **the classic install itself needs
+  network** for anything beyond what fits on the ISO (ruling 1.24 changes this from the old RAM-root design): steps 2-4 and 7's
+  partitioning/LUKS/base-package install work offline only if the base packages are cached on the ISO (an offline-install package
+  cache is **not** designed here, Q11.4 below); steps 5-6 (agent, model) and later `apk upgrade` always need network, unchanged.
 - Accessibility: keyboard-only; high-contrast theme (no colour-only signals); screen reader out of scope for v1.0.
 - Rejected: a graphical installer (no GUI in `core-hw`); an ncurses installer written from scratch
   (not dogfooding views); Calamares (Qt, size, no agent); Alpine's `setup-alpine` (interactive
@@ -125,15 +135,44 @@ never asks for root.
 - Rejected: a long tour; a forced login (offline use must work); a mandatory account of any kind.
 
 ### D11.4 Update flow (client side; hosting in D11.5)
-- `rang update check|apply|status|rollback`; a timer (cron, area 3) runs `check` daily with
-  jitter and only notifies (a one-line status in tmux and `rang status`); `apply` is always an
-  explicit user action; the new UKI goes to the inactive slot, with boot counting and
-  mark-good logic (area 2, D02.3). "Local rebuild" (D5) is separate and offline.
-- The client verifies, in this order: manifest signature, manifest freshness (`expires`), version
-  is higher than the running one (no downgrade except `rollback`), file `sha256` and size.
-  Details of keys and revocation are area 9; this file defines the manifest.
+- **Rewritten by ruling 1.24/X21.5: `rang update` is now a thin wrapper over `apk`, not a manifest-driven A/B updater.**
+  `rang update check|apply|status` (no `rollback`: there is no slot to roll back to, apk's own downgrade is best-effort, 09 R09.10)
+  maps to `apk update` + `apk upgrade --simulate` (check) and `apk upgrade` (apply) against the two repositories in
+  `/etc/apk/repositories`: Alpine's pinned branch and the project's own repo on whichever channel branch is selected (09 D09.13,
+  02 D02.11). A timer (cron, area 3) still runs `check` daily with jitter and only notifies (`rang status`); `apply` is still an
+  explicit user action. A kernel package upgrade triggers `secureboot-hook` automatically (area 2 D02.9) as a side effect of
+  `apk upgrade`, not as a separate step this flow drives. "Local rebuild" (old D5/D02.7's `rang rebuild`) is **retired**
+  (ruling 1.29: no recipe on the installed system); there is nothing left to rebuild locally — a package change is already live
+  the moment `apk` finishes.
+- The client verifies, in order: the apk index signature (09 D09.13/D09.14, the same check `apk` always does for any configured
+  repository — no bespoke verification code of ours), then installs. There is no separate manifest, `expires` field, or
+  `rollback_index` for the installed system any more; `rang update status` reports what `apk policy` would, formatted.
 
-### D11.5 Update hosting: GitHub Releases + signed manifest
+### D11.5 Update hosting: two hosting stories now, ISO releases and the apk repository (rewrite, X21.5)
+- **Rewritten by ruling 1.24/X21.5: there are now two separate hosted things, where there used to be one.** Neither replaces the
+  other; they serve different consumers.
+  1. **ISO release artifacts** (unchanged in kind from the history below, scope narrowed): `<id>-<variant>-<version>.iso`,
+     `SHA256SUMS`, `SHA256SUMS.minisig`, `sbom.json`, `sources.txt`, the reproducibility report — uploaded by the release workflow
+     to GitHub Releases, same size/CDN/mirror reasoning as the history text. There is no `.efi`/pack asset list any more (02 D02.4
+     note: packs were never built; a release's `.efi` is just inside the ISO, there is no separate slot artifact to publish since
+     there is no A/B). This is what the installer and the USB writer consume (D11.2).
+  2. **The project apk repository** (new, X21.4/X21.5/09 D09.13): a signed apk repo (`index.apk`/packages, `apk index --sign`,
+     the key of 09 D09.13) published for `$ARCH`, with `stable` and `beta` as **branches** (X21.5) — two parallel trees under the
+     repo root (`/stable/<arch>/...`, `/beta/<arch>/...`) rather than two differently-named manifests. This is what an **installed**
+     machine's `apk upgrade` consumes continuously (D11.4); it is unrelated to the ISO's release cadence (new packages land here
+     far more often than a new ISO is cut). Hosting: static files, so GitHub Pages or the same object store as the ISO works;
+     CI publishes to it on every merge to the packaging tree, signed in the same protected environment as 09 D09.13's key.
+  The old single signed `manifest/<channel>.json` (history below) is **retired for the installed system** (09 D09.14): there is
+  no `rollback_index`/`min_rollback_index`/`trust_epoch` to publish any more. It may still exist in a reduced form purely to
+  describe *the ISO* (a release's version, its sha256, its `minisig`) if 09/10 want one for the release workflow's own bookkeeping,
+  but it is no longer consumed by a per-machine updater.
+- Why. `apk`'s own repository format and signature check already solve "serve signed packages, verify them on the client" for the
+  installed system (09 D09.13/D09.14); building a second bespoke manifest format on top, as the old design did, duplicated work
+  that only made sense when there was an A/B floor to publish.
+- Rejected: keeping the old manifest for the installed system "just in case" (09 D09.14 already rejects this); hosting the apk
+  repo anywhere other than plain static files (no need for a dynamic server; Alpine's own mirrors are static too).
+
+### History (superseded by the rewrite above for the installed system; still describes the ISO's own release hosting)
 - Release artifacts per version, uploaded by the release workflow:
   `<id>-<variant>-<version>.efi`, `.iso`, pack images `<pack>-<id8>.sqfs` (area 2, X2), `SHA256SUMS`,
   `SHA256SUMS.minisig`, `sbom.json`, `sources.txt`, and the reproducibility report (D10.4).
@@ -244,44 +283,62 @@ never asks for root.
   a contact alias; reviewed before the first public release.
 
 ## Interfaces
-- Area 1: telemetry fields and retention (D01.9), channels (D01.8), license files (D01.7).
-- Area 2: media layout (ESP, UKI, hwpack), A/B slot write used by `installer run` and `update apply`.
-- Area 3: networking CLI the network step drives (`nmcli`, `ip`), firmware selection for the install.
-- Area 4: disk plan, LUKS creation, `/data` first-run creation; `installer plan` output is theirs.
-- Area 6: Claude login flow, installer-guide agent profile, model catalogue and RAM sizing.
-- Area 7: `vw run --until`, toggle/form widgets, TUI behaviour; installer views are shipped files.
-- Area 8: tty1 autologin into `installer` on the live image; tmux integration.
-- Area 9: minisign (or chosen tool) keys, manifest verification, Secure Boot enrolment in the installer.
-- Area 10: unattended install in tests, release gate consumes manifest build, hardware report template.
+- Area 1: telemetry fields and retention (D01.9), channels (D01.8), license files (D01.7). Unaffected.
+- Area 2 (redesigned): media layout (ESP, one UKI, D02.9), no hwpack and no A/B slot write; `installer run` now drives a classic
+  apk-based install (D11.1 step 7) and `update apply` is `apk upgrade` (D11.4), not a slot write.
+- Area 3: networking CLI the network step drives (`nmcli`, `ip`), firmware selection for the install (now per-vendor apk packages,
+  02 R02.7/X21.4, not a pack group).
+- Area 4 (redesigned): disk plan, LUKS2 + ext4 **root** creation (D04.12), `/etc` git seed (D04.14) instead of `/data` first-run
+  creation with a recipe clone; `installer plan` output is theirs.
+- Area 6: Claude login flow unaffected; installer-guide agent profile runs from the live medium (unaffected, X21.1); model
+  catalogue and RAM sizing unaffected. Claude Code itself is now `apk`-installed into the target (D11.1 step 5, X21.6), not a pack.
+- Area 7: `vw run --until`, toggle/form widgets, TUI behaviour; installer views are shipped files. Unaffected.
+- Area 8: tty1 autologin into `installer` on the live image; tmux integration. Unaffected.
+- Area 9 (redesigned): minisign keys for the ISO only now (D11.5); the apk repository key (09 D09.13) for ongoing updates;
+  Secure Boot enrolment in the installer plus writing `secureboot.conf` (09 D09.15, T09.13) are both the installer's job.
+- Area 10: unattended install in tests (now exercising the classic-install path, not an image copy); release gate consumes the
+  ISO's reproducibility/SBOM build, not a per-machine manifest; hardware report template unaffected.
 
 ## Risks
-- R11.1 Installer erases the wrong disk. Likelihood low, impact very high. Mitigation: hide the live media, typed disk name, argv shown, tests with decoy disks (T11.3).
-- R11.2 Hybrid ISO fails on real firmware. Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode.
-- R11.3 Wi-Fi fails at install on some chipsets (firmware missing in the live pack). Likelihood medium, impact high. Mitigation: live media carries the full firmware pack (area 3); tethering via USB Ethernet documented.
-- R11.4 GitHub limits or outage block updates. Likelihood low, impact medium. Mitigation: mirror in manifest, no hard dependency to boot.
-- R11.5 Manifest signing key loss or leak. Likelihood low, impact very high. Mitigation: area 9 (two keys, rotation, revocation list).
-- R11.6 Contributors expect a CLA/foundation. Likelihood low, impact low. Mitigation: ADR explaining DCO.
-- R11.7 A password lands on an argv (`ps`). Likelihood medium, impact medium. Mitigation: helper CLIs read secrets from stdin; lint rule in `vw lint --policy` for known secret-taking commands.
+- R11.1 Installer erases the wrong disk. Likelihood low, impact very high. Mitigation: hide the live media, typed disk name, argv shown, tests with decoy disks (T11.3). Unaffected (arguably higher stakes now: the target disk also becomes the running system immediately via apk, not a reviewable image copy).
+- R11.2 Hybrid ISO fails on real firmware. Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
+- R11.3 Wi-Fi fails at install on some chipsets (firmware missing in the live pack). Likelihood medium, impact high. Mitigation: live media carries the full firmware set (area 3; "live pack" wording kept loosely since the live medium was never actually split into packs, 02 D02.4 note); tethering via USB Ethernet documented. Unaffected otherwise.
+- R11.4 Superseded in part by ruling 1.24: "block updates" no longer means "no new signed manifest" (there is none to fetch, D11.4) but "no `apk update`/`apk upgrade` against our repo or Alpine's mirror"; likelihood and mitigation (a mirror, no hard dependency to boot) are otherwise unchanged. The ISO half (GitHub Releases rate limits for downloading the installer) is unaffected.
+- R11.5 Narrowed by ruling 1.24: now about the **ISO's** minisign key (D11.5) and the **apk repo** key (09 D09.13) separately — two keys where there used to be one manifest key doing this job; loss/leak of either is still low-likelihood/very-high-impact, mitigated by 09's rotation/revocation (D09.3 extended to D09.13).
+- R11.6 Contributors expect a CLA/foundation. Likelihood low, impact low. Mitigation: ADR explaining DCO. Unaffected.
+- R11.7 A password lands on an argv (`ps`). Likelihood medium, impact medium. Mitigation: helper CLIs read secrets from stdin; lint rule in `vw lint --policy` for known secret-taking commands. Unaffected.
+- R11.8 (new, ruling 1.24) The classic install's `apk add --root` step partially fails partway through (network drop, disk full) with the target root already partition-formatted and partly populated. Likelihood medium, impact high (a half-installed, unbootable disk). Mitigation: T11.15's existing partial-install detection (unaffected by this redesign, still applicable) now also covers "partitions exist, `/etc` git has no commit yet" as a partial-install signature; `installer run` retries `apk add --root` idempotently (apk itself tolerates a resumed root install).
 
 ## Open questions
-- Q11.1 Decided 2026-12-24 (ruling 1.23): DCO.
-- Q11.2 Decided 2026-12-24 (ruling 1.23): allow skipping the network step, with a warning.
+- Q11.1 Decided 2026-12-24 (ruling 1.23): DCO. Unaffected.
+- Q11.2 Decided 2026-12-24 (ruling 1.23): allow skipping the network step, with a warning. Unaffected.
+- Q11.4 (new, ruling 1.24): should the installer ISO carry a cached copy of the base `apk` package set (alpine-base, linux-lts,
+  mkinitfs, cryptsetup, e2fsprogs, systemd-boot, secureboot-hook, `${PRODUCT_ID}-base`), so steps 2-4/7 work fully offline, or
+  require network for the classic install the same way it already does for steps 5-6? Options: (a) no cache, network required for
+  install (simplest, matches "network at install time" ruling 1.18's spirit, but blocks a fully offline install the old RAM-root
+  image copy allowed); (b) cache the base set (measured 2026-12-24: ~1.0-1.2 GiB uncompressed before firmware trimming, 02 R02.7/
+  T02.16 narrows this) on the ISO as a local apk repository the installer points at first, falling back to network for anything
+  not cached. Recommendation: (a) for v1.0 (ruling 1.18 already commits to requiring network at install time; a local repo cache
+  adds real ISO size, T02.16's firmware trim work should land first so the cached-set size is known before deciding); revisit once
+  T02.16 has a number.
 - Q11.3 Decided 2026-12-24 (ruling 1.23): project-owned VPS; moot until v1.1 since QV15 (b) defers `telemetryd` (D11.9).
 
 ## Tasks
-- T11.1 Installer CLI skeleton `installer {next,step,plan,run,net-state,help,get,set}` with `--answers`. Depends: area 4 disk plan, area 2 image copy. Done-check: `installer run --answers test.toml` installs `core-vm` onto a blank qcow2 in the VM and the next boot reaches `OS-READY` from the disk (`test/vm`); `installer plan --disk X --dry-run` prints the erase list and changes nothing (`lsblk` identical before/after). Out of scope: views.
-- T11.2 Real-hardware ISO boot (USB). Depends: a `core-hw` ISO. Done-check: photo/log of `OS-READY` from a USB stick on the reference laptop and two other models; results in `docs/hardware.md`.
-- T11.3 Installer views (7 steps) and wrapper, with `vw run --until`. Depends: T07.3, T11.1. Done-check: `vw check /usr/share/PRODUCT_ID/installer/*.view` exits 0; tmux-driven test goes through all 7 steps with an answers file; a decoy disk is untouched; typing a wrong disk name refuses.
-- T11.4 Agent guidance profile in the installer (F1 pane). Depends: T11.3, area 6. Done-check: with a stub agent the pane runs `lsblk` but `installer run` is refused by the profile.
-- T11.5 Release workflow: artifacts, `SHA256SUMS`, minisign signatures, manifest per channel, Pages publish, 2 GiB limit check. Depends: area 9 key, T10.1. Done-check: a dry-run on a tag in a test org publishes manifests; `minisign -V` verifies; tampering one byte fails `rang update check` in the VM.
-- T11.6 `rang update check|apply|status|rollback` client. Depends: T11.5, area 2 slots, T03.10 (dispatcher skeleton). Done-check: update from N-1 to N in the VM, rollback restores N-1, expired and downgraded manifests are refused (3 negative tests).
-- T11.7 `usb.sh` / `rang usb write` with verification. Depends: a signed ISO, T03.10 (dispatcher skeleton). Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
+- T11.1 Installer CLI skeleton `installer {next,step,plan,run,net-state,help,get,set}` with `--answers`. Depends: area 4 disk plan, area 2 UKI build. Done-check: `installer run --answers test.toml` does a classic install onto a blank qcow2 in the VM (partition, LUKS2+ext4, `apk add --root`, D11.1) and the next boot reaches a login prompt from the disk (`test/vm`); `installer plan --disk X --dry-run` prints the erase list and changes nothing (`lsblk` identical before/after). Out of scope: views. **Updated by ruling 1.24**: "installs `core-vm` ... image copy" replaced by the classic apk-based install; no more "`OS-READY` from the disk" marker assumption carried over unexamined (03/08 own what the installed system's own readiness marker is, if any).
+- T11.2 Real-hardware ISO boot (USB). Depends: a `core-hw` ISO. Done-check: photo/log of `OS-READY` from a USB stick on the reference laptop and two other models; results in `docs/hardware.md`. Unaffected (the live/installer medium itself, X21.1).
+- T11.3 Installer views (7 steps) and wrapper, with `vw run --until`. Depends: T07.3, T11.1. Done-check: `vw check /usr/share/PRODUCT_ID/installer/*.view` exits 0; tmux-driven test goes through all 7 steps with an answers file; a decoy disk is untouched; typing a wrong disk name refuses. Unaffected in shape; step 7's view now drives the classic-install CLI (D11.1).
+- T11.4 Agent guidance profile in the installer (F1 pane). Depends: T11.3, area 6. Done-check: with a stub agent the pane runs `lsblk` but `installer run` is refused by the profile. Unaffected (runs from the live medium, X21.1).
+- T11.5 Release workflow for the **ISO**: artifacts, `SHA256SUMS`, minisign signatures, Pages publish, 2 GiB limit check. Depends: area 9 key, T10.1. Done-check: a dry-run on a tag in a test org publishes the ISO release artifacts; `minisign -V` verifies `SHA256SUMS.minisig`; tampering one byte fails verification. **Narrowed by ruling 1.24/X21.5**: "manifest per channel" and "`rang update check`" dropped from the done-check (D11.5 rewrite; that check moves to T11.17).
+- T11.6 Retired (ruling 1.24/X21.5): `rang update check|apply|status|rollback` against a signed manifest and A/B slots. Superseded by T11.17 (`apk`-based update) and 09 D09.14 (no `rollback` command: no slot to roll back to).
+- T11.7 `usb.sh` / `rang usb write` with verification. Depends: a signed ISO, T03.10 (dispatcher skeleton). Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean. Unaffected (the ISO is still `dd`-able the same way, X21.1).
 - T11.8 Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINERS. Depends: org exists. Done-check: a test PR without sign-off fails the `dco` check; issue forms render in the repo.
 - T11.9 First-run view and `rang first-run`. Depends: T01.5, T06.1, T07.3, T03.10 (dispatcher skeleton). Done-check: scripted run reaches the end in <= 8 screens; telemetry stays off when Enter is pressed at each screen (`rang telemetry status` prints `off`).
 - T11.10 `telemetryd` and client. Moved to the v1.1 backlog (decided 2026-12-24, ruling 1.23, QV15 b; see D11.9); not in the v1.0 milestone set. Depends: T09.10 (schema file, X12). Done-check: in docker, a valid payload is stored; a payload with an extra field gets 422; `forget` removes rows; the stored DB contains no IP (grep of the SQLite dump for the test client's address returns nothing); `--dry-run` prints exactly what a real send transmits (captured and diffed).
 - T11.11 Site and docs: mdBook, landing, man page generation. Depends: T11.5. Done-check: `mdbook build` exit 0 in CI; Pages publishes; `man -l` renders pages for `vw` and `Rang OS`; docs in the image < 1 MB (`du -sk`).
 - T11.12 Privacy guard (from old plan R.2): a check and pre-commit hook failing on personal paths, e-mail addresses, tokens or host names in tracked files. Depends: none (R.1 done). Done-check: `scripts/privacy-check` exits 0 on the tree and exit 1 on a planted sample for each class. Out of scope: history rewriting.
-- T11.13 Release procedure for a milestone tag (from old plan 5.3): README with build and boot instructions, tag, fresh-clone build. Depends: T10.10, T01.1, T01.6. Done-check: `git tag` shows the tag; a fresh clone builds with `./build.sh all` and passes `test/boot.sh`. Out of scope: signed manifests (T11.5).
-- T11.14 `rang update check`/`apply` detects revoked hashes and queues `rang sb revoke` for every hash in a manifest's `revoked_pe_hashes` (09 D09.4/D09.6, R9). Decided 2026-12-24 (ruling 1.23, QV9 a): prompt mode, with the broker `key-use` approval not pre-granted. Depends: T11.6, 09 T09.6. Done-check: a manifest fetched with a non-empty `revoked_pe_hashes` results in `rang update check` queuing a `dbx` append for each hash, gated by the same broker `key-use` approval as any other signing action (09 D06.8-equivalent), presented to the user for a confirm (not pre-granted); denying the approval leaves `dbx` unchanged and the check logs it. Out of scope: the broker itself (06 T06.2); UEFI `dbx` mechanics (09 D09.4).
-- T11.15 Partial-install detection in `installer plan` (R12). Depends: T11.1. Done-check: a QEMU disk left with only `PRODUCT_ID-esp` (no `PRODUCT_ID-data`) from an interrupted `installer run` is detected by the next `installer plan --disk D`, which reports "partial install found" and offers wipe-and-restart explicitly, refusing to continue in the half-finished state without that confirmation; a clean disk is unaffected. Out of scope: data recovery from the partial state.
-- T11.16 `rang bug`: a prefilled GitHub issue with `rang hw report` output after user review. Added 2026-12-24 (ruling 1.23, QV15 b; see D11.9) as the v1.0 stand-in for the v1.1 `telemetryd`/T11.10. Milestone M5. Depends: T03.10 (dispatcher skeleton), T03.8 (reference-laptop report). Done-check: `rang bug` builds a GitHub issue body from the current `rang hw report` output, shows it to the user for review and edit before anything is sent, and only opens the issue (browser or `gh issue create`) after an explicit confirm; declining leaves no network call made. Out of scope: any telemetry backend (T11.10).
+- T11.13 Release procedure for a milestone tag (from old plan 5.3): README with build and boot instructions, tag, fresh-clone build. Depends: T10.10, T01.1, T01.6. Done-check: `git tag` shows the tag; a fresh clone builds with `./build.sh all` and passes `test/boot.sh`. Out of scope: signed manifests (T11.5). Unaffected (still the live/installer ISO build, 1.29).
+- T11.14 Retired (ruling 1.24/X21.5): revoked-hash queueing from a per-machine update manifest. There is no such manifest for the installed system any more (09 D09.14). `rang sb revoke <hash>` itself (09 D09.4) is unaffected and still exists as a manual/triggered command; only the "detect it from `rang update check`'s manifest" automation is retired.
+- T11.15 Partial-install detection in `installer plan` (R11.8, renumbered from R12). Depends: T11.1. Done-check: a QEMU disk left with only `PRODUCT_ID-esp` (no `PRODUCT_ID-root`, renamed per 04 D04.12, or with `/etc` git having no commit) from an interrupted `installer run` is detected by the next `installer plan --disk D`, which reports "partial install found" and offers wipe-and-restart explicitly, refusing to continue in the half-finished state without that confirmation; a clean disk is unaffected. Out of scope: data recovery from the partial state. **Updated partition name and detection signature per R11.8/04 D04.12/D04.14.**
+- T11.16 `rang bug`: a prefilled GitHub issue with `rang hw report` output after user review. Added 2026-12-24 (ruling 1.23, QV15 b; see D11.9) as the v1.0 stand-in for the v1.1 `telemetryd`/T11.10. Milestone M5. Depends: T03.10 (dispatcher skeleton), T03.8 (reference-laptop report). Done-check: `rang bug` builds a GitHub issue body from the current `rang hw report` output, shows it to the user for review and edit before anything is sent, and only opens the issue (browser or `gh issue create`) after an explicit confirm; declining leaves no network call made. Out of scope: any telemetry backend (T11.10). Unaffected by 1.24-1.29.
+- T11.17 (new, replaces T11.6) `rang update check|apply|status` as an `apk` wrapper against the two repositories (D11.4, 09 D09.13/D09.14). Depends: T11.5 (ISO unaffected), 09 T09.12 (project repo), T03.10 (dispatcher skeleton). Done-check: on an installed VM, `rang update check` reports a package available in a seeded project-repo branch without installing it (matches `apk upgrade --simulate`); `rang update apply` installs it and `apk info -e` confirms; pointing `/etc/apk/repositories` at a repo with a tampered index makes both commands fail with a signature error, not a silent install. Out of scope: `rollback` (retired, 09 R09.10).
+- T11.18 (new) Project apk repository publishing workflow (D11.5 #2): builds and signs the repo (09 T09.12's key) for `stable` and `beta` branches on every merge to the packaging tree, publishes as static files. Depends: 09 T09.12. Done-check: CI publishes a test package to a test `beta` branch; a VM with `/etc/apk/repositories` pointed at it installs the package via `apk add`; the same VM pointed at `stable` does not see it.

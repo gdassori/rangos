@@ -1,5 +1,7 @@
 # 9. Security
 
+Re-designed 2026-12-24 after rulings 1.24-1.29.
+
 ## Scope
 Threat model, the keys and signatures that make an image trustworthy, Secure Boot with own keys, update verification and anti-rollback, secrets
 at rest, supply chain, vulnerability tracking, the telemetry privacy boundary. Not here: the agent permission broker and the agent sandbox (06,
@@ -21,13 +23,13 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
 
   | # | Adversary / vector | Targets | Mitigations (decision) | Residual risk |
   |---|---|---|---|---|
-  | T1 | Malicious apk package or compromised mirror | A1-A3 | Alpine index signatures + keys pinned in-repo (D09.9); runtime `apk add` lives only in RAM, gone at reboot; persistent changes go through the recipe + `rang rebuild --diff` review (D09.7 local path); lockfile + SBOM (D09.9, D09.10) | a package in the *recipe* is trusted once approved |
+  | T1 | Malicious apk package or compromised mirror | A1-A3 | **Rewritten by ruling 1.24: "runtime `apk add` lives only in RAM, gone at reboot" no longer holds — there is no RAM root, so every `ao`/`apk` change is persistent immediately (D09.13).** Mitigations now: Alpine index signatures + keys pinned in-repo (D09.9) for Alpine packages; the project's own signed apk repo key (D09.13) for Rang packages; `/etc` under git (D02.11/04 D04.14) gives an audit trail *after the fact*, not a pre-approval gate (there is no recipe diff to review before a package lands, 1.29); lockfile + SBOM (D09.9, D09.10) still cover the **ISO build**. The agent's own packages installs still go through the broker for anything privileged (06) | a package install is trusted at `apk`'s signature check, not reviewed by a human first; `git log /etc` is forensics, not prevention (residual risk, see R09.9) |
   | T2 | Malicious `.deb` / external repo (box) | A1, A2 | per-`@repo` key fingerprint pinned and shown at add time (D09.9); runs in a rootless box, not in the core; no systemd units, no kernel modules (D6); the box shares the kernel and the user's `$HOME`, so it is **not** a boundary for user data | a box can read `$HOME`; documented; keys in `~/.claude` are the main exposure, see T3 |
   | T3 | Prompt injection reaching the agent (web page, file, repo, tool output) | A1, A2, A3 | root actions always ask (06 broker; the agent cannot reach `secrets/`, mode 0700 root); credentials only for the one agent that needs them; no secrets in env or cmdline; egress and file-scope policy is 06's job; persistence locations (autostart, `~/.profile`, cron, mise shims, systemd-less hooks) are broker-gated writes; the OS-level guarantee is that **root and the boot chain cannot be altered without a broker approval** | the agent *can* read and exfiltrate what the user can read (`~/.claude`, `~/.ssh`) unless 06's sandbox restricts it; this is the largest open risk and is owned jointly (R09.1) |
   | T4 | Stolen or lost laptop (powered off) | A1, A2 | LUKS2 argon2id with a strong-passphrase gate (04 D04.3); zram-only swap, no hibernation (04 D04.6); RAM root, nothing at rest on the ESP; secrets inside `/data` | cold-boot and DMA attacks on a running or suspended machine are out of scope; weak passphrase |
-  | T5 | Evil maid (physical access, returns the laptop) | A1 (passphrase capture), A3 | Secure Boot with own keys + signed boot loader and UKI (D09.4); the UKI embeds the pack dm-verity root hash (02) | with Secure Boot **off** an attacker can replace the UKI and capture the unlock passphrase; the OS warns, see D09.5 |
-  | T6 | Network attacker (Wi-Fi, LAN, hostile network) | A1-A3 | no inbound listening services by default (03); TLS to the update host plus **independent** signature on the manifest (D09.6); NetworkManager + iwd defaults (WPA3 where offered); `ssh` server off by default | captive-portal / DNS attacks on the *first* download of the ISO: users verify the signature (D09.6) |
-  | T7 | Compromised update server / CDN / mirror | A3 | signed manifest, signed artifacts, version and expiry binding (D09.6); servers hold no signing keys | a denial-of-update (freeze) is bounded by `valid_until` |
+  | T5 | Evil maid (physical access, returns the laptop) | A1 (passphrase capture), A3 | Secure Boot with own keys + signed boot loader and UKI (D09.4), now a *single* UKI rebuilt and re-signed by `secureboot-hook` (02 D02.9) instead of an A/B pair with a pack hash; no pack, so no pack dm-verity hash to embed (ruling 1.24) | with Secure Boot **off** an attacker can replace the UKI and capture the unlock passphrase; the OS warns, see D09.5 |
+  | T6 | Network attacker (Wi-Fi, LAN, hostile network) | A1-A3 | no inbound listening services by default (03); for the installed system, TLS plus `apk`'s own index/package signatures (D09.13/D09.14) replace the manifest-signature check for day-to-day updates (X21.5); TLS + an **independent** manifest signature stays only for the ISO release (D09.6, narrowed); NetworkManager + iwd defaults (WPA3 where offered); `ssh` server off by default | captive-portal / DNS attacks on the *first* download of the ISO: users verify the signature (D09.6); on the installed system, `apk`'s own anti-rollback is whatever Alpine's index provides (best effort, X21.5), weaker than the old signed-manifest floor |
+  | T7 | Compromised update server / CDN / mirror | A3 | For Alpine packages: Alpine's own key/index infrastructure (out of our control, trusted per D09.9). For the project's own repo (D09.13): the repo key signs the index; for the **ISO**: signed manifest, signed artifacts, version and expiry binding (D09.6, narrowed to the ISO, X21.5); servers hold no signing keys | a denial-of-update (freeze) on the project repo is bounded only by how often `apk update` runs (no `valid_until` field in a plain apk index, R09.10); the ISO manifest's `valid_until` is unaffected |
   | T8 | Compromised CI or GitHub account | A3 (all users) | CI holds only a short-lived signing subkey (D09.3); the root key is offline; reproducible rebuild by an independent second runner (02 D02.6); protected branches, signed tags, two maintainers per release | a CI-key compromise within the subkey validity window can ship a malicious *signed* image; bounded by revocation (D09.3) |
   | T9 | Compromise of the project's telemetry endpoint / insider | A1, A2 | the client never sends anything covered by A1/A2 (D09.12); schema whitelist enforced in the client | metadata about installs (coarse hardware class) |
   | T10 | Another local user / service | A1-A3 | single-user OS; root-only `secrets/`; services run unprivileged (03) | no multi-user hardening in v1.0 |
@@ -55,7 +57,7 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
   | **Trust bundle** `trust.json` + `.minisig` | published with every release; the root public key is also compiled into the UKI and the installer | each bundle valid ~1 year, has `epoch` (monotonic) | lists the active CI subkeys (public keys, `not_after`), the revoked key IDs, `epoch` |
   | **CI release subkey** (ed25519) | GitHub Actions secret on a protected environment, required-reviewer release job | 90 days | signs each `manifest.json` |
   | **SB release cert** (RSA-3072, X.509) | CI protected environment | 1 year (firmware ignores expiry; it is a rotation marker) | signs systemd-boot and UKIs of official images |
-  | **SB machine keys** (PK, KEK, db) | generated on the machine at install, private halves in `/data/secrets/` (root 0600) | life of the install | the user's own authority, re-signs local rebuilds (D09.4, D09.7) |
+  | **SB machine keys** (PK, KEK, db) | generated on the machine at install, private halves in `/etc/PRODUCT_ID/secrets/` (root 0600, path renamed from `/data/secrets/` by 04's D04.14); `secureboot-hook`'s own default path (`/etc/uefi-keys/db.{crt,key}`) is pointed at them by `signing_cert`/`signing_key` in `/etc/kernel-hooks.d/secureboot.conf` (02 D02.9) rather than moved | life of the install | the user's own authority; **re-signs the installed system's one UKI automatically on every kernel upgrade, via `secureboot-hook`** (D09.4, D02.9), superseding D09.7's hand-rolled "local rebuild" path below |
 
   Rotation: the root key signs a new `trust.json` every 90 days listing the new CI subkey (new `epoch`); the old subkey stays valid until its `not_after`. Revocation: a new bundle with the
   key ID in `revoked` and a higher `epoch`; clients keep the highest `epoch` they have seen (`/data/state/trust-epoch`) and refuse lower ones. Root rotation: a new root public key is announced in a
@@ -90,6 +92,10 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
 - Rejected: refusing to install without Secure Boot; nagging at every boot.
 
 ### D09.6 Update verification and anti-rollback
+- **Narrowed by ruling 1.24/X21.5 to the ISO release only.** There is no installed-system manifest any more (D09.14): day-to-day
+  updates are `apk upgrade` against Alpine's signed index plus the project's own signed repo (D09.13), with no custom anti-rollback
+  floor beyond what `apk` itself provides. Everything below describes the ISO's own release manifest (still useful: it is what the
+  installer and the USB writer verify before writing media, 11 D11.5), not a per-machine update check.
 - Decision. 09 owns the one manifest format (00-conflicts C8); 11 hosts it and 02's on-ESP copy cites it, neither
   invents its own fields or file names. File name, settled here: one file per channel, `<channel>.json` (`stable.json`,
   `beta.json`, X5), served by 11 under `manifest/`; the same JSON, detached-signed (`.minisig`), is staged on the ESP
@@ -113,6 +119,13 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
 - Evidence: signature mechanics in spike 3; boot-slot mechanics in 02 spikes 1 and sdb. The manifest parser and floor logic are T09.1/T09.2.
 
 ### D09.7 Local rebuild trust path
+- **Superseded by ruling 1.24/1.29: there is no `rang rebuild` and no recipe on the installed system.** The UKI is instead rebuilt
+  and signed automatically, with no human-reviewed diff, by `secureboot-hook` on every kernel apk upgrade (D09.3 row above,
+  02 D02.9). This removes the "agent edits a text file, the human approves an image" review gate this decision relied on for the
+  signing step specifically; what is reviewed instead is the *package* (apk's own signature, D09.13/D09.14) and, after the fact,
+  the `/etc` git log (04 D04.14) — a weaker, after-the-fact guarantee, carried as R09.9 below.
+  Kept as history: it accurately describes the **live/installer ISO's** own "self-build" path if one is ever added (it is not
+  today, 1.29: the recipe only builds the live ISO, there is nothing on the live medium to rebuild at runtime).
 - Decision. `rang rebuild` builds as the user from `/data/recipe`; the diff to the last accepted recipe (`git diff`) and the package delta are shown; the **root helper** (broker-gated, 06) signs the UKI with the machine
   db key in `secrets/`, stages and commits it as a slot. The local build is never offered to other machines. The agent cannot sign without the broker's confirmation of that exact UKI hash.
 - Why. Self-rebuild is a headline feature; the recipe diff is the reviewable surface (the agent edits a text file, the human approves an image).
@@ -127,6 +140,7 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
 - Rejected: per-secret encryption with a second passphrase (users disable it); a TPM-bound store in v1.0.
 
 ### D09.9 Supply chain
+- **Extended by ruling 1.24/X21.4: there is now a second, ongoing supply chain (the installed system's apk upgrades), not just the ISO build's.** Everything below still describes the ISO build correctly. D09.13 adds the project's own apk repository key, which is the installed system's equivalent of "Alpine keys pinned" for packages we publish ourselves (`rang`, `ao`, `vw`, `smith`, `os-*`, configs, the `${PRODUCT_ID}-base`/`${PRODUCT_ID}-desktop` meta-packages, X21.4).
 - Decision.
   - **Alpine keys pinned.** The repo carries `recipe/keys/alpine/*.rsa.pub` with the SHA-256 of each in a lockfile; `build.sh` passes `--keys-dir` to **that** directory instead of the build container's `/etc/apk/keys` (today it trusts whatever `alpine:3.25` ships, an unpinned input). Key rotation per Alpine branch is a reviewed PR.
   - **Lockfile.** `recipe.lock` lists, per package, the exact version and the `.apk` SHA-256 (02 D02.6); CI archives the used `.apk` files with each release so a rebuild never depends on the mirror still having them.
@@ -149,6 +163,7 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
 - Evidence: the secdb format was fetched 2026-12-24 (`curl -sL https://secdb.alpinelinux.org/v3.25/main.json | head -c 700`): keys `apkurl`, `archs`, `reponame`, `distroversion`, `packages[].pkg.{name,secfixes{"<fixed-version>":[CVE...]}}`, HTTP 200 for `community.json`.
 
 ### D09.11 Hardening defaults
+- **Unaffected in content by ruling 1.24; delivery mechanism changes.** This cmdline is now the `cmdline=` value the installer writes into `/etc/kernel-hooks.d/secureboot.conf` (02 D02.9), not a value baked into a recipe-built image; `secureboot-hook` embeds it in every rebuilt UKI the same way. No parameter listed below needs to change.
 - Decision. Kernel cmdline in the signed UKI: `lockdown=integrity` (if supported, T09.5), `init_on_alloc=1`, `slab_nomerge`, `page_alloc.shuffle=1`, `vsyscall=none`, `randomize_kstack_offset=on`; `/data` mounted `nosuid,nodev` except `apps/` and `boxes/` as needed for exec; sysctls: `kernel.kptr_restrict=2`, `kernel.dmesg_restrict=1`, `kernel.unprivileged_bpf_disabled=1`, `fs.protected_{symlinks,hardlinks,fifos,regular}=1`; no root login over serial (the test-harness autologin of task 2.3 is removed before 1.0, finding F4). Unprivileged user namespaces stay **on** (rootless podman and Chromium need them) and are listed as an accepted risk.
 - Why. Cheap, standard defaults with no developer-workflow cost.
 - Rejected: a hardened kernel (not in Alpine); SELinux/AppArmor (no policy to maintain in v1.0).
@@ -175,14 +190,66 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
 - Why. Opt-in with a visible payload is the trust condition for a distribution aimed at developers and security-aware users.
 - Rejected: opt-out telemetry (ruling is opt-in); unique hardware IDs; sending free-text error messages (may contain paths and secrets).
 
+### D09.13 The project's own apk repository key (ruling 1.24/X21.4, X21.5)
+- Decision. A third key family, separate from the manifest keys (D09.2 #1) and the Secure Boot keys (D09.2 #2): an **apk repository
+  signing key** (RSA, `abuild-keygen` format — the same mechanism Alpine itself uses for its own repos), used to sign the index of
+  the project's own apk repository that carries `rang`, `ao`, `vw`, `smith`, `os-*` scripts and configs, and the `${PRODUCT_ID}-base`
+  / `${PRODUCT_ID}-desktop` meta-packages (X21.4). The public half ships in the image (and the ISO) as `/etc/apk/keys/<keyname>.rsa.pub`,
+  the same pinning mechanism D09.9 already uses for Alpine's own keys. `stable`/`beta` channels (X21.5, 02 D02.11) are branches of
+  this one repository, not two separately keyed repositories; a channel switch is `/etc/apk/repositories` pointing at the other
+  branch's URL, still verified by the same key. Key custody follows the same offline-root-plus-rotation shape as D09.3's manifest
+  key (an apk repo key that signs every package, a lot like the manifest key's role, not like the once-a-release SB cert): generated
+  and stored like the root manifest key (two encrypted USB sticks, never on a networked machine is **not** practical here because
+  CI must sign every package build; instead it follows the **CI release subkey** model of D09.3 — a repo-signing key held in a
+  protected CI environment, rotated periodically, with the public half's rotation announced the same way Alpine rotates its own
+  keys (a new key shipped pinned in a release, the old one kept valid for a grace period)).
+- Why. `apk`'s own index-signature mechanism is exactly the "update chain" ruling 1.24/X21.5 asks for once there is no A/B/manifest
+  update path on the installed system; reusing Alpine's own tooling (`abuild-keygen`, the index-signing convention) instead of a
+  bespoke format costs nothing new to verify (the client already trusts apk index signatures for Alpine's own repo) and nothing new
+  to build (`abuild`/`apk index --sign` are already in the Alpine toolchain).
+- Rejected: minisign for the ongoing package stream (X21.5 keeps minisign for the ISO release files only, not a fit for apk's own
+  index format); one key per channel (unnecessary key-management overhead; a channel is a branch, not a trust boundary — the same
+  people publish both).
+- Evidence (spike, alpine:3.25, 2026-12-24): `abuild-keygen -n` (as the Alpine `abuild` package provides) produced a working RSA
+  key pair unattended: private key 3272 B, public key 800 B, written to `~/.config/abuild/*.rsa[.pub]`, with the tool's own
+  instructions to install the `.pub` half into `/etc/apk/keys` — the exact mechanism D09.9 already documents for Alpine's keys.
+
+### D09.14 Update chain is apk signatures; minisign stays for the ISO only (X21.5, rewrite of D09.6's scope)
+- Decision. Two different things, two different signatures, kept deliberately separate:
+  - **Ongoing updates to an installed machine**: `apk upgrade` against Alpine's repo (signed by Alpine's keys, D09.9) and the
+    project's repo (signed by the key of D09.13). No manifest, no `rollback_index`, no `trust_epoch`; anti-rollback is whatever
+    `apk`'s own version comparison gives (best effort, X21.5) — a real but smaller guarantee than D09.6's old design, accepted as
+    the cost of dropping A/B (R09.10 records the gap).
+  - **ISO release artifacts** (the live/installer image, 11 D11.5): unchanged from D09.6/D09.2 — minisign-signed `SHA256SUMS`,
+    published alongside the ISO. A user downloading the ISO still gets the old guarantee in full; what changed is only what
+    happens *after* install.
+- Why. ruling 1.24/X21.5's own words: "The package signatures are the update chain (apk keys); minisign stays for ISO release
+  files." This decision is that sentence, spelled out with the mechanism (D09.13) that makes it concrete.
+- Rejected: keeping a signed update manifest for the installed system anyway, "just in case" (duplicate verification machinery
+  for a slot-based rollback floor that no longer has a slot to protect).
+
+### D09.15 Secure Boot with own keys, delivered by `secureboot-hook` (rewrite of the mechanism in D09.4, same policy)
+- Decision. D09.4's policy — own keys, machine-held PK, Microsoft UEFI CA kept by default, `--no-microsoft` opt-out, `dbx`
+  revocation — is **unchanged**. What changes is who signs and when: instead of our own staging/commit code calling `sbsign` as
+  part of an A/B "stage, verify, commit" sequence (D09.6's old flow), Alpine's `secureboot-hook` calls `sbsign` directly, with the
+  machine's own db key (D09.3's updated row), every time `linux-lts` is installed, upgraded or its initrd is rebuilt — automatically,
+  with no `rang`-side trigger. The installer's job (11) narrows to: generate the machine's PK/KEK/db keypairs as before (D09.4),
+  enrol them as before, and additionally write `/etc/kernel-hooks.d/secureboot.conf` pointing `signing_cert`/`signing_key` at them
+  and setting `cmdline=` to the hardened cmdline of D09.11. `rang sb revoke <hash>` (D09.4) is unaffected: `dbx` still works the
+  same way regardless of what signed the image originally.
+- Why. One less piece of bespoke code to maintain and audit; the Secure Boot *policy* the user asked for ("own keys, optional")
+  needed no change at all, only the *build/sign trigger*, which ruling 1.24 changes for an unrelated reason (no A/B to stage into).
+- Rejected: writing our own kernel-upgrade hook that duplicates `secureboot-hook` (02 D02.9 already rejects this for the same
+  reason: it is in the Alpine repo, tested upstream, and exactly the size needed).
+
 ## Interfaces
-- 06 (W3, agent): provides the permission broker (every root action, the signing helper of D09.7, `secrets/` reads) and the agent sandbox/egress policy that mitigate T3. This area only states the requirement: no root path for the agent without a broker confirmation naming the exact action.
-- 02: UKI contents (`.cmdline`, root hash, SBAT-free PE), systemd-boot signing, slot commit and mark-good (D09.6 relies on D02.3), manifest consumed by the updater, reproducible build and lockfile (D02.6), pack dm-verity (D02.4).
-- 04: LUKS policy (D04.3), `secrets/`, `state/` (rollback-floor, trust-epoch, telemetry consent), backup (D04.11).
-- 05: owns the `@REPO ... key=sha256:` syntax and the key store under `recipe/keys/` (D05.7, cited by D09.9); `ao` confirmation text.
-- 07: views `confirm` and argv-only actions are the app-level counterpart of the broker.
-- 03: no listening services, services as unprivileged users, sysctls of D09.11.
-- 10: CI jobs for secdb scan, reproducibility check, SBOM presence, signature verification tests. 11: the USB writer verifies the manifest before writing; update hosting serves `trust.json`, `manifest.json`, `.minisig`.
+- 06 (W3, agent): provides the permission broker (every root action, `secrets/` reads) and the agent sandbox/egress policy that mitigate T3 and R09.9. The old "signing helper of D09.7" line is superseded: there is no agent-triggered signing step any more (D09.15), only package installs the broker still gates.
+- 02 (redesigned): UKI contents (`.cmdline`), systemd-boot signing (unchanged mechanism); `secureboot-hook` as the signing trigger (D02.9/D09.15) replaces slot commit/mark-good and the manifest-driven updater for the installed system; reproducible build and lockfile (D02.6) scoped to the ISO.
+- 04 (redesigned): LUKS policy (D04.3, unchanged) now protects the whole root, not a side `/data` (D04.13); secrets live at `/etc/PRODUCT_ID/secrets` (renamed); no more rollback-floor/trust-epoch in `state/` (D02.11/D09.14); backup (D04.11) unaffected.
+- 05: owns the `@REPO ... key=sha256:` syntax and the key store under `recipe/keys/` (D05.7, cited by D09.9, still used by the installer/recipe for the ISO's own package set); `ao`'s confirmation text now also covers ordinary installed-system `apk`/`ao` actions, which D09.13/R09.9 make persistent immediately.
+- 07: views `confirm` and argv-only actions are the app-level counterpart of the broker, unaffected.
+- 03: no listening services, services as unprivileged users, sysctls of D09.11, unaffected.
+- 10: CI jobs for secdb scan, reproducibility check (ISO-scoped), SBOM presence (ISO-scoped), signature verification tests (now also the project apk repo key, D09.13/T09.12). 11: the USB writer verifies the ISO manifest before writing (unaffected); update hosting (11 D11.5) now serves the apk repo (D09.13/D09.14), not a per-machine update manifest.
 
 ## Risks
 - R09.1: Prompt-injected agent exfiltrates credentials the user can read. Likelihood medium-high, impact high. Mitigation: sandbox and egress policy (06), credentials only in `~/.claude`, broker for everything privileged; residual risk documented in the threat model.
@@ -190,26 +257,30 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
 - R09.3: CI subkey stolen. Likelihood low-medium, impact high. Mitigation: 90-day life, protected environment, revocation by `trust.json` epoch, reproducibility cross-check (T09.9).
 - R09.4: Firmware ignores or mis-handles our keys, or boots anything (Secure Boot is optional and firmware bugs exist). Likelihood medium, impact medium. Mitigation: status honesty (D09.5), userspace verification before staging.
 - R09.5: Enrolling Microsoft keys by default widens what can boot. Likelihood certain, impact low-medium. Mitigation: documented, `--no-microsoft` option (Q09.1).
-- R09.6: Downgrade to an older signed UKI when Secure Boot is off or the old image is not in `dbx`. Likelihood low, impact medium. Mitigation: `dbx` revocation, floor in `/data/state`; TPM counter later.
-- R09.7: Local machine db key in `secrets/` lets a root compromise sign persistent malicious UKIs. Likelihood low, impact high. Mitigation: the key is usable only by the root helper; Secure Boot does not defend against root in the running OS (by design); the broker requires a hash-bound approval.
-- R09.8: Machine-class telemetry (D09.12), though individually coarse, can re-identify one of a handful of beta testers when combined (R4 of the independent review). Likelihood medium during the beta soak, low after; impact medium (re-identification, not content exposure). Mitigation: no machine-class field while on the `beta` channel; on `stable`, a weekly cohort is published only at >= 20 installs, smaller ones fold into "other" (T09.10 enforces the floor).
+- R09.6: Narrowed by ruling 1.24: "floor in `/data/state`" (the manifest anti-rollback floor) no longer exists for the installed system (D09.14); downgrade protection there is only `dbx` revocation plus whatever version floor `apk` itself enforces (R09.10 below is the honest restatement). Unaffected for the ISO.
+- R09.7: Local machine db key in `/etc/PRODUCT_ID/secrets/` (renamed path, 04 D04.14) lets a root compromise sign persistent malicious UKIs. Likelihood low, impact high. Mitigation: the key is usable only by root (`secureboot-hook` runs as root at package-upgrade time, same privilege boundary as any apk trigger); Secure Boot does not defend against root in the running OS (by design). **Weakened by ruling 1.24**: the old "the broker requires a hash-bound approval" mitigation assumed a human-reviewed `rang rebuild` step (D09.7, now superseded); there is no such approval gate left on the signing step itself (only on *installing* the package that triggers it, via the broker for anything privileged, 06) — recorded honestly as part of R09.9.
+- R09.8: Machine-class telemetry (D09.12), though individually coarse, can re-identify one of a handful of beta testers when combined (R4 of the independent review). Likelihood medium during the beta soak, low after; impact medium (re-identification, not content exposure). Mitigation: no machine-class field while on the `beta` channel; on `stable`, a weekly cohort is published only at >= 20 installs, smaller ones fold into "other" (T09.10 enforces the floor). Unaffected by 1.24-1.29.
+- R09.9 (new, ruling 1.24): removing the recipe-diff review gate (D09.7) means a malicious or buggy package reaching the project's own apk repo (D09.13), or a malicious `ao`/`apk` action the agent is allowed to take, is persistent immediately, with no human approval step between "package installed" and "system changed" — only `apk`'s own signature check and, after the fact, an `/etc` git commit to notice in review (D04.14). Likelihood medium (CI compromise is already R09.3; this widens its blast radius from "one signed image" to "every install on every machine immediately"), impact high. Mitigation: the project repo key is CI-protected and rotatable like the manifest subkey (D09.13); `rang audit`/secdb (D09.10) catches known-vulnerable versions after the fact; the broker (06) still gates anything the agent does that needs root, which covers most of what a compromised package could otherwise do unprompted; no stronger pre-install gate is planned for v1.0 (documented residual risk, matching the honesty of T1 in D09.1).
+- R09.10 (new, ruling 1.24/X21.5): `apk`'s own anti-downgrade is weaker than the old signed-manifest `rollback_index`/`min_rollback_index` floor (D09.6, now ISO-only): a local attacker (or a confused user) with root can `apk add <old-package-version>.apk` from a cached file, and nothing but `dbx` (which only covers *UKI/PE* binaries, not arbitrary packages) stops it. Likelihood low (needs local root already, which is most of the way to "already compromised"), impact medium. Mitigation: documented; revisit if Alpine ships its own apk-level downgrade floor; out of scope for v1.0.
 
 ## Open questions
-- Q09.1: Decided 2026-12-24 (ruling 1.23): keep the Microsoft UEFI CA in `db` by default, `--no-microsoft` flag to drop.
-- Q09.2: Decided 2026-12-24 (ruling 1.23): one owner with two sticks in v1.0; a second maintainer and a hardware token before 1.0 ships publicly.
+- Q09.1: Decided 2026-12-24 (ruling 1.23): keep the Microsoft UEFI CA in `db` by default, `--no-microsoft` flag to drop. Unaffected by 1.24-1.29.
+- Q09.2: Decided 2026-12-24 (ruling 1.23): one owner with two sticks in v1.0; a second maintainer and a hardware token before 1.0 ships publicly. Unaffected; now covers the project apk repo key (D09.13) too, not only the manifest/SB keys.
 
 ## Tasks
-- T09.1 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`). Depends: 02 T02.1. Done-check: `os-verify manifest.txt manifest.minisig` exits 0 for a good file and non-zero (with the failing reason) for each of: wrong key, edited file, expired `valid_until`, lower `rollback_index`, lower `trust_epoch`, hash mismatch; 6 unit tests. Out of scope: the downloader.
-- T09.2 Pin Alpine keys and the lockfile in `build.sh`. Depends: 02 T02.1 (was T02.2, a cycle: see 00-conflicts C2). Done-check: `./build.sh rootfs` fails when a key file is replaced; passes with the pinned keys; `recipe.lock` regenerated by `./build.sh lock` is byte-identical twice. Out of scope: the apk archive in CI.
-- T09.3 SBOM generator (CycloneDX 1.5). Depends: T09.2. Done-check: `./build.sh sbom` writes `out/<id>.cdx.json`, validates against the CycloneDX schema, lists every installed package of `apk info -v` with a SHA-256. Out of scope: kernel module level SBOM.
-- T09.4 Secure Boot enrolment in OVMF. Depends: 02 T02.3. Done-check: boot QEMU with an OVMF VARS file in Setup Mode, the ESP carrying `loader/keys/PRODUCT_ID/*.auth` and `secure-boot-enroll force`; after one reboot `efibootmgr`/`mokutil --sb-state` equivalent shows Secure Boot enabled and a UKI signed with the release cert boots, an unsigned copy is rejected. Out of scope: real hardware.
-- T09.5 Verify lockdown + hardening cmdline on `linux-lts`. Depends: 02 T02.7. Done-check: in QEMU with Secure Boot on, `cat /sys/kernel/security/lockdown` shows `[integrity]` (or the task records that Alpine lts cannot, with the alternative); `sysctl` list of D09.11 matches.
-- T09.6 `rang audit` and the CI secdb scan. Depends: T09.3, T03.10 (dispatcher skeleton). Done-check: against a fixture db with a package below a `secfixes` version, `rang audit` prints the CVE and the fix version and exits 1; on the clean fixture exits 0; CI job fails on the fixture.
-- T09.7 Root key ceremony + rotation runbook, with a drill. Depends: T09.1. Done-check: a document and a scripted drill that creates a root, issues a bundle with a subkey, rotates it, revokes the first and shows an old-client rejection of the revoked key (`os-verify` exit codes).
-- T09.8 TPM2 sealing and NV counter design (v1.1). Depends: 04 T04.9 (T04.9 now depends on T04.3, see 00-conflicts C2). Done-check: design note reviewed. Out of scope: implementation.
-- T09.9 Independent rebuild verification job. Depends: 02 T02.2 (cited as T02.6 in the first draft; reproducible builds are D02.6 / T02.2). Done-check: a second CI runner rebuilds the tagged release and fails the job on a hash mismatch against the published manifest; run once green on a test tag.
-- T09.10 `telemetry/schema.json` (X12) and the telemetry client with the allowlist and preview. Depends: T01.5, T04.10, T03.10 (dispatcher skeleton). Done-check: with telemetry off a network capture of a 10-minute session shows zero packets to the endpoint; with usage on, `rang telemetry show` output equals the bytes captured, and a payload with an extra field is dropped by the client test; on the `beta` channel the machine-class fields are absent from every payload (schema test); a simulated `stable` cohort below 20 installs is reported as "other", not its own row (R09.8).
-- T09.11 Remove the serial root autologin from release images (finding F4). Depends: 03. Done-check: `test/run.sh` with a release image gets a login prompt, not a shell; the test image keeps the autologin only through a build flag.
+- T09.1 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`). Depends: 02 T02.1. Done-check: `os-verify manifest.txt manifest.minisig` exits 0 for a good file and non-zero (with the failing reason) for each of: wrong key, edited file, expired `valid_until`, lower `rollback_index`, lower `trust_epoch`, hash mismatch; 6 unit tests. Out of scope: the downloader. **Scope narrowed to the ISO release manifest (D09.6/D09.14); unaffected otherwise.**
+- T09.2 Pin Alpine keys and the lockfile in `build.sh`. Depends: 02 T02.1 (was T02.2, a cycle: see 00-conflicts C2). Done-check: `./build.sh rootfs` fails when a key file is replaced; passes with the pinned keys; `recipe.lock` regenerated by `./build.sh lock` is byte-identical twice. Out of scope: the apk archive in CI. Unaffected; still builds the ISO (1.29).
+- T09.3 SBOM generator (CycloneDX 1.5). Depends: T09.2. Done-check: `./build.sh sbom` writes `out/<id>.cdx.json`, validates against the CycloneDX schema, lists every installed package of `apk info -v` with a SHA-256. Out of scope: kernel module level SBOM. Unaffected (covers the ISO's installed package set).
+- T09.4 Secure Boot enrolment in OVMF. Depends: 02 T02.3. Done-check: boot QEMU with an OVMF VARS file in Setup Mode, the ESP carrying `loader/keys/PRODUCT_ID/*.auth` and `secure-boot-enroll force`; after one reboot `efibootmgr`/`mokutil --sb-state` equivalent shows Secure Boot enabled and a UKI signed with the release cert boots, an unsigned copy is rejected. Out of scope: real hardware. Unaffected: key enrolment is identical, only the later re-signing trigger changes (T09.12).
+- T09.5 Verify lockdown + hardening cmdline on `linux-lts`. Depends: 02 T02.7. Done-check: in QEMU with Secure Boot on, `cat /sys/kernel/security/lockdown` shows `[integrity]` (or the task records that Alpine lts cannot, with the alternative); `sysctl` list of D09.11 matches. Unaffected.
+- T09.6 `rang audit` and the CI secdb scan. Depends: T09.3, T03.10 (dispatcher skeleton). Done-check: against a fixture db with a package below a `secfixes` version, `rang audit` prints the CVE and the fix version and exits 1; on the clean fixture exits 0; CI job fails on the fixture. Unaffected; now also the main pre-R09.9 mitigation since there is no pre-install review any more.
+- T09.7 Root key ceremony + rotation runbook, with a drill. Depends: T09.1. Done-check: a document and a scripted drill that creates a root, issues a bundle with a subkey, rotates it, revokes the first and shows an old-client rejection of the revoked key (`os-verify` exit codes). **Extend to cover the project apk repo key of D09.13**, not only the manifest key: same drill, one more key family.
+- T09.8 TPM2 sealing and NV counter design (v1.1). Depends: 04 T04.9 (T04.9 now depends on T04.3, see 00-conflicts C2). Done-check: design note reviewed. Out of scope: implementation. Note: 04's T04.3 it depended on is retired (04's redesign); depend on 04 T04.12 instead.
+- T09.9 Retired (ruling 1.24/1.29): independent rebuild verification of the *installed system*. There is no installed-system image to rebuild and compare any more. **Kept, scope narrowed, for the ISO release** (unaffected: 02 D02.6 already narrows this the same way).
+- T09.10 `telemetry/schema.json` (X12) and the telemetry client with the allowlist and preview. Depends: T01.5, 04 T04.10, T03.10 (dispatcher skeleton). Done-check: with telemetry off a network capture of a 10-minute session shows zero packets to the endpoint; with usage on, `rang telemetry show` output equals the bytes captured, and a payload with an extra field is dropped by the client test; on the `beta` channel the machine-class fields are absent from every payload (schema test); a simulated `stable` cohort below 20 installs is reported as "other", not its own row (R09.8). Unaffected by 1.24-1.29 (already deferred to v1.1 by X20).
+- T09.11 Remove the serial root autologin from release images (finding F4). Depends: 03. Done-check: `test/run.sh` with a release image gets a login prompt, not a shell; the test image keeps the autologin only through a build flag. Unaffected.
+- T09.12 (new) The project's own apk repository: `abuild-keygen`-style key generation, CI signing of every package build, `apk index --sign`, and the installed image's `/etc/apk/keys/<keyname>.rsa.pub` pinning (D09.13). Depends: none. Done-check: a test repo built and signed in CI, `apk add --repository <test-repo>` against a root with only the pinned public key installed succeeds; the same `apk add` against a root with an unrelated key, or a repo with one byte of the index flipped, fails with a signature error.
+- T09.13 (new) `secureboot-hook` configured end-to-end by the installer (D09.15): write `secureboot.conf` (`cmdline=` with D09.11's hardening parameters, `signing_cert`/`signing_key` pointing at `/etc/PRODUCT_ID/secrets/`). Depends: T09.4, 04 T04.12. Done-check: after `installer run`, `cat /etc/kernel-hooks.d/secureboot.conf` shows a non-empty `cmdline` and the two key paths resolving to existing files; a kernel apk operation afterwards produces a `sbverify`-clean UKI (02 T02.14 is the boot-side half of this check).
 
 ## Spikes (run 2026-12-24)
 - Spike 3, `sbsign`/`sbverify` of a copy of `out/<id>.efi` (20,637,696 B) in an alpine:3.25 container with a throwaway RSA-3072 key:
