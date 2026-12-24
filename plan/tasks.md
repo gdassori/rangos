@@ -1,5 +1,5 @@
 > **PHASE 0 re-design (rulings 1.24-1.29) consolidated, reviewed (R16-R19, all B, fixed:
-> `plan/design/14-review.md`) and approved 2026-12-24 (ruling 1.30). Execution resumed: T03.12 next.** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
+> `plan/design/14-review.md`) and approved 2026-12-24 (ruling 1.30). Execution resumed: T03.12 done; next T11.12, T09.2, T05.2.** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
 > `plan/design/12-roadmap.md`; open questions: `plan/design/13-questions.md`; conflicts:
 > `plan/design/00-conflicts.md`.
 
@@ -195,7 +195,7 @@ Add `nls_ascii` to `recipe/modules.list` (X15, F10). Detail and decisions: `plan
 
 ### T03.12 core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness (F14, QC4 b) [M1]
 core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness. Detail and decisions: `plan/design/03-base-system.md` (D03.2, X20 QC4 b).
-- Status: [~] Worker launched 2026-12-24 on branch task/T03.12.
+- Status: [x] Done 2026-12-24, merge 8c964d9 (commit 8c964d9). Orchestrator re-ran on the merged tree: build all=0; `NET=1 test/run.sh` -> `inet 10.0.2.15/24 scope global eth0` + `NET-OK` (https to the Alpine CDN); without NET the guest has only `lo` and boots normally; `NET=1 test/vm start` + `run` -> NET-OK-VM with the address, `stop` clean. Wall time of a DIRECT=1 run: 1.7 s without NET, 5.2 s with NET (DHCP blocks the boot runlevel, F17). Packages +ifupdown-ng +ca-certificates-bundle; `networking` in the boot runlevel.
 - Depends: T10.2
 - Done-check: `NET=1 test/run.sh 'ip -4 addr show eth0; wget -qO- https://dl-cdn.alpinelinux.org/alpine/ >/dev/null && echo NET-OK'` prints an address and `NET-OK`; without `NET=1` the guest has no NIC and still reaches `OS-READY`; `NET=1 test/vm start` gives the persistent VM the same network. (Narrowed 2026-12-24 after ruling 1.30: the T05.9 in-VM checks moved to T05.9's own re-done Done-check, `ao --sandbox`, which needs a code change first.)
 - Out of scope: NetworkManager and iwd (T03.9), Wi-Fi (T03.1).
@@ -1103,8 +1103,10 @@ Open findings:
 - F11 (minor, build.sh, B): the final `chown -R` of `out/` to the host user makes `apk --root out/rootfs audit` refuse ("audit does not support usermode") unless run as root on a root-owned copy; done-checks that audit a finished build must chown back in a throwaway container. Found by T05.4, 2026-12-24.
 - F12 (major, build.sh, B): a failed `cli` build (e.g. a DNS error during `apk add rust cargo`) was ignored by `rootfs()`, so `build.sh all` exited 0 with an image lacking `rang`/`ao`. Found by T02.1. CLOSED 2026-12-24 by the orchestrator: `cli || return 1`, every `apk add --no-cache` in build.sh returns on failure; a DNS failure now makes `all` exit 1 (seen), and a clean retry gives rc 0, `rang --help` in the VM, OS-READY 2.0 s.
 - F13 (minor, build, B): the Alpine CDN lookups from the build container fail transiently (2 of 3 `build.sh all` runs on 2026-12-24 hit `DNS: transient error`). Fix with a retry wrapper around apk fetches, and in the long run the local repository of locked packages (D02.6, T02.2).
-- F14 (major, plan gap, B): no M1 task gave core-vm a network: the harness boots with `-nic none` and core-vm has no DHCP client service, so T05.9's in-VM checks and T06.1 (Claude Code install) cannot run. Found by T05.9, 2026-12-24. Fix: new task T03.12 (M1); T06.1 depends on it.
+- F14 (major, plan gap, B, CLOSED by T03.12 2026-12-24): no M1 task gave core-vm a network: the harness boots with `-nic none` and core-vm has no DHCP client service, so T05.9's in-VM checks and T06.1 (Claude Code install) cannot run. Found by T05.9, 2026-12-24. Fix: new task T03.12 (M1); T06.1 depends on it.
 - F15 (critical, build.sh, B): `cp -a overlay/.` kept the host uid 1000 on overlay files; since T08.8 uid 1000 is DEFAULT_USER, which then owned `/etc`, `/etc/init.d`, `/usr/bin`, `/init` (a trivial root escalation for the user and the agent). Found by the orchestrator 2026-12-24 while verifying T05.9. CLOSED the same day: build.sh chowns every overlay path to 0:0; in the VM `find / -xdev -user 1000` outside /home = 0, `touch /etc/init.d/x` as user -> Permission denied, OS-READY 1.8 s. Lesson for 10-quality: an ownership audit (no non-root file outside /home and /data) belongs in the image tests.
+- F16 (minor, build.sh, B, open): `hwdrivers` is enabled in sysinit for every image, while 03 D03.2/D03.7 keep it (and `mdev`) to core-vm only; the variant split (T01.3/T03.9) must fix it. Found by the T03.12 worker 2026-12-24.
+- F17 (minor, core-vm boot, B, open): with a NIC, `networking` waits for the DHCP lease in the boot runlevel (+3.5 s to OS-READY). Fine for tests; the installed system uses NetworkManager (T03.9), which must not block the login. Re-check in T10.7 budgets.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
