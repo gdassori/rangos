@@ -5,7 +5,7 @@
 disk = "/dev/vda"
 confirm_name = "vda"
 passphrase_file = "/tmp/installer-pass"
-hostname = "rangos-test"
+hostname = "installer-test"
 user = "user"
 user_password_file = "/tmp/installer-user-pass"
 # timezone = "Europe/Rome"

@@ -22,7 +22,8 @@
 #   installer help [step]       usage, or static help text for one wizard step.
 #
 # Answers file (a flat TOML subset: `key = "value"` lines, `#` comments, no tables, no
-# arrays - parseable by a POSIX shell). Keys:
+# arrays, no escapes inside a value - parseable by a POSIX shell). A `#` inside a quoted
+# value is part of the value; a key given twice takes its last value. Keys:
 #   disk                 the block device to erase and install onto, e.g. "/dev/sda"
 #   confirm_name         must equal the disk's own name (`sda`, not the path) - the D11.1
 #                        typed erase confirmation; refuses before touching the disk otherwise
@@ -46,8 +47,15 @@ log() { echo "installer: $*"; }
 [ -n "${ID:-}" ] || die "no ID in /etc/os-release"
 PRODUCT_ID=$ID
 
-STATE_DIR=/run/installer
+# INSTALLER_STATE_DIR: an override for tests of the wrapper contract; the default is the one
+# the views use. Only `step`, `set` and `next` ever create it (state_set below).
+STATE_DIR=${INSTALLER_STATE_DIR:-/run/installer}
 STATE_FILE=$STATE_DIR/state
+# The device-mapper name the installed system gives its unlocked root (kernel command line,
+# so /dev/mapper/$BOOT_MAP is what `findmnt /` shows there). INSTALL_MAP is the name
+# os-data-init (T04.12) opens the same volume under on the live medium, during the install.
+BOOT_MAP=${PRODUCT_ID}-root
+INSTALL_MAP=root
 STEPS="network disk luks user agent model install done"
 
 # ---------------------------------------------------------------------------
@@ -58,21 +66,36 @@ STEPS="network disk luks user agent model install done"
 toml_get() {
 	key=$1 file=$2
 	[ -f "$file" ] || die "no such answers file: $file"
-	awk -F= -v k="$key" '
+	awk -v k="$key" '
 		{
 			line = $0
-			sub(/#.*/, "", line)
-			if (line !~ /^[ \t]*[A-Za-z0-9_]+[ \t]*=/) next
-			split(line, parts, "=")
-			name = parts[1]
-			gsub(/^[ \t]+|[ \t]+$/, "", name)
-			if (name != k) next
-			val = substr(line, index(line, "=") + 1)
-			gsub(/^[ \t]+|[ \t]+$/, "", val)
-			if (val ~ /^".*"$/) val = substr(val, 2, length(val) - 2)
-			print val
+			sub(/^[ \t]+/, "", line)
+			if (line == "" || substr(line, 1, 1) == "#") next
+			eq = index(line, "=")
+			if (!eq) next
+			name = substr(line, 1, eq - 1)
+			sub(/[ \t]+$/, "", name)
+			if (name !~ /^[A-Za-z0-9_]+$/ || name != k) next
+			val = substr(line, eq + 1)
+			sub(/^[ \t]+/, "", val)
+			if (substr(val, 1, 1) == "\"") {
+				# quoted: everything up to the closing quote, "#" included
+				val = substr(val, 2)
+				q = index(val, "\"")
+				if (!q) {
+					printf "installer: %s: line %d: no closing quote for %s\n", FILENAME, NR, k > "/dev/stderr"
+					exit 1
+				}
+				val = substr(val, 1, q - 1)
+			} else {
+				# bare: a trailing comment is not part of the value
+				sub(/[ \t]*#.*/, "", val)
+				sub(/[ \t]+$/, "", val)
+			}
+			out = val
 			found = 1
 		}
+		END { if (found) print out }
 	' "$file"
 }
 
@@ -109,7 +132,7 @@ cmd_plan() {
 	while [ $# -gt 0 ]; do
 		case $1 in
 			--disk) [ $# -ge 2 ] || die "--disk needs a device"; disk=$2; shift 2 ;;
-			--dry-run) shift ;; # plan never touches the disk, with or without this flag
+			--dry-run) shift ;; # plan never changes anything, with or without this flag
 			*) die "plan: unknown argument: $1" ;;
 		esac
 	done
@@ -131,6 +154,36 @@ cmd_plan() {
 # ---------------------------------------------------------------------------
 # run
 # ---------------------------------------------------------------------------
+
+# uuid_of <device>: its filesystem (or LUKS) UUID. Anchored on the blank before the tag, so
+# that a PARTUUID= or UUID_SUB= on the same blkid line can never be taken for it.
+uuid_of() { blkid "$1" | sed -n 's/^.*[[:space:]]UUID="\([^"]*\)".*$/\1/p' | head -n1; }
+
+# release_target [quiet]: unmounts everything `run` mounted under $target, innermost first,
+# and closes the $INSTALL_MAP mapping. Used at the end of a successful run (any failure is
+# then an error) and, with "quiet", from the EXIT trap of a failed one (best effort: a busy
+# mount is detached lazily, and the exit status of the failure itself is kept).
+release_target() {
+	quiet=${1:-}
+	rt_rc=0
+	for m in "$target/sys" "$target/proc" "$target/dev" "$target/boot/efi" "$target"; do
+		mountpoint -q "$m" 2>/dev/null || continue
+		if [ -n "$quiet" ]; then
+			umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || rt_rc=1
+		else
+			umount "$m" || rt_rc=1
+		fi
+	done
+	if [ -e "/dev/mapper/$INSTALL_MAP" ]; then
+		if [ -n "$quiet" ]; then
+			cryptsetup luksClose "$INSTALL_MAP" 2>/dev/null || rt_rc=1
+		else
+			cryptsetup luksClose "$INSTALL_MAP" || rt_rc=1
+		fi
+	fi
+	[ -z "$quiet" ] || [ "$rt_rc" -eq 0 ] || echo "installer: could not fully release $target / $INSTALL_MAP after the failure" >&2
+	return "$rt_rc"
+}
 
 BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub"
 
@@ -183,8 +236,22 @@ cmd_run() {
 	[ -n "$userpassfile" ] || die "run: no user_password_file given"
 	[ -f "$userpassfile" ] || die "run: no such user_password_file: $userpassfile"
 
-	mirror_branch
+	# os-data-init opens the new LUKS volume as $INSTALL_MAP and mounts it at $target. Both
+	# must be free now: found busy only later, the disk would already be erased.
 	target=/mnt
+	[ ! -e "/dev/mapper/$INSTALL_MAP" ] || die "run: /dev/mapper/$INSTALL_MAP already exists (an earlier install left open?); refusing before touching the disk"
+	if mountpoint -q "$target" 2>/dev/null; then
+		die "run: $target is already a mount point; refusing before touching the disk"
+	fi
+
+	mirror_branch
+
+	# From here on this run owns the mounts under $target and the $INSTALL_MAP mapping: if
+	# anything below fails, give both back, so that the machine is not left with a busy disk
+	# and a second run is not refused. The trap is dropped again once the install is complete.
+	trap 'release_target quiet || true' EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
 
 	log "laying out $disk (os-data-init, D04.12)"
 	# os-data-init does its own refusals (in use, boot medium): that is this run's "targeting
@@ -217,16 +284,17 @@ cmd_run() {
 	log "initramfs + UKI"
 	sed -i 's/^features="/features="cryptsetup /' "$target/etc/mkinitfs/mkinitfs.conf"
 
-	uuid_of() { blkid "$1" | sed -n 's/.*UUID="\([^"]*\)".*/\1/p'; }
-	rootuuid=$(uuid_of /dev/mapper/root)
+	rootuuid=$(uuid_of "/dev/mapper/$INSTALL_MAP")
 	espuuid=$(uuid_of "$esp")
+	[ -n "$rootuuid" ] || die "no filesystem UUID for /dev/mapper/$INSTALL_MAP"
+	[ -n "$espuuid" ] || die "no filesystem UUID for $esp"
 	cat > "$target/etc/fstab" <<FSTAB
 UUID=$rootuuid	/		ext4	rw,relatime		0 1
 UUID=$espuuid	/boot/efi	vfat	rw,relatime		0 2
 FSTAB
-	# No /etc/crypttab: the LUKS root is unlocked from the kernel cmdline baked into the UKI
-	# below (cryptroot=/cryptdm=, the same mechanism os-data-init's own disk already uses),
-	# not from a crypttab entry (D11.1: "if the boot path uses it" - this one does not).
+	# No /etc/crypttab: the LUKS root is unlocked by the initramfs from the kernel command
+	# line baked into the UKI below (cryptroot=/cryptdm=), not from a crypttab entry (D11.1:
+	# "if the boot path uses it" - this one does not).
 
 	mount --bind /dev "$target/dev"
 	mount -t proc proc "$target/proc"
@@ -234,7 +302,8 @@ FSTAB
 	chroot "$target" /sbin/mkinitfs -q "$kver"
 
 	luksuuid=$(uuid_of "$root")
-	cmdline="console=ttyS0 cryptroot=UUID=$luksuuid cryptdm=root root=/dev/mapper/root rw"
+	[ -n "$luksuuid" ] || die "no LUKS UUID for $root"
+	cmdline="console=ttyS0 cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
 	mkdir -p "$target/boot/efi/Alpine"
 	chroot "$target" /usr/bin/efi-mkuki -c "$cmdline" -k "$kver" \
 		-S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi \
@@ -285,10 +354,8 @@ ENTRY
 	printf '%s:%s\n' "$user_val" "$userpass" | chroot "$target" chpasswd
 	unset userpass
 
-	umount "$target/sys" "$target/proc" "$target/dev"
-	umount "$target/boot/efi"
-	umount "$target"
-	cryptsetup luksClose root
+	trap - EXIT INT TERM
+	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
 	log "done; $disk is ready to boot"
 	exit 0
 }
@@ -297,15 +364,26 @@ ENTRY
 # wrapper contract (skeleton, T11.3 fills in the real sequencing): next/step/get/set
 # ---------------------------------------------------------------------------
 
-mkdir -p "$STATE_DIR" 2>/dev/null || true
+# Keys are plain words: they are used in a sed/grep pattern below.
+state_key_ok() { case $1 in '' | *[!A-Za-z0-9_]*) return 1 ;; *) return 0 ;; esac; }
 
-state_get() { [ -f "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -n1; }
+# state_get <key>: prints the recorded value; nothing, and still status 0, when the key or
+# the whole state file does not exist yet (a fresh system: `next` and `get` must work there).
+state_get() {
+	[ -f "$STATE_FILE" ] || return 0
+	sed -n "s/^$1=//p" "$STATE_FILE" | tail -n1
+}
+# state_set <key> <value>: the only place that creates $STATE_DIR.
 state_set() {
 	k=$1 v=$2
-	touch "$STATE_FILE"
-	grep -v "^$k=" "$STATE_FILE" > "$STATE_FILE.tmp" 2>/dev/null || true
+	mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
+	if [ -f "$STATE_FILE" ]; then
+		grep -v "^$k=" "$STATE_FILE" > "$STATE_FILE.tmp" || true
+	else
+		: > "$STATE_FILE.tmp"
+	fi
+	printf '%s=%s\n' "$k" "$v" >> "$STATE_FILE.tmp"
 	mv "$STATE_FILE.tmp" "$STATE_FILE"
-	echo "$k=$v" >> "$STATE_FILE"
 }
 
 cmd_next() {
@@ -330,12 +408,16 @@ cmd_step() {
 
 cmd_get() {
 	[ $# -eq 1 ] || die "get: usage: installer get <key>"
+	state_key_ok "$1" || die "get: not a valid key (letters, digits, _): $1"
 	state_get "$1"
 	exit 0
 }
 
 cmd_set() {
 	[ $# -eq 2 ] || die "set: usage: installer set <key> <value>"
+	state_key_ok "$1" || die "set: not a valid key (letters, digits, _): $1"
+	case $2 in *'
+'*) die "set: a value cannot span lines" ;; esac
 	state_set "$1" "$2"
 	exit 0
 }
@@ -362,7 +444,8 @@ cmd_net_state() {
 
 cmd_help() {
 	if [ $# -eq 0 ]; then
-		sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+		# the header comment of this file, up to its first non-comment line
+		sed -n -e '1d' -e '/^#/!q' -e 's/^# \{0,1\}//p' "$0"
 		exit 0
 	fi
 	case $1 in
