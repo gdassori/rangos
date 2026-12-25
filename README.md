@@ -4,6 +4,10 @@ Rang OS (codename **Betta**) is a small, agent-first Linux distribution built on
 The design (see `plan/`; being revised, see `plan/tasks.md`):
 
 - A classic Alpine install on an encrypted disk, installed from a live ISO with networking.
+  The installed system has no second copy of itself to fall back to: a damaged package list
+  is repaired from the same live medium, step by step in
+  [`docs/recovery.md`](docs/recovery.md) (`test/recovery.sh` runs that page on an installed
+  disk).
 - A Korn shell login; agents (Claude Code with your own subscription login, or `smith`, a small
   built-in agent for local models and other providers) are programs you start, not the shell.
 - `ao` installs software: Alpine packages, big apps in an apps sysroot on `/data`, `.deb` packages
@@ -113,6 +117,23 @@ rang launcher bench             # index and keystroke times on 15 000 made-up ro
 
 `rang launcher` starts `/usr/libexec/os/os-launcher`, built with `vw` by `./build.sh views`.
 `bench` exits 1 over a budget: 30 ms to read the rows warm, 16 ms from a line to its rows.
+
+## CLI catalogue
+
+`vw catalog find <words>` prints the entries of at most five commands that fit the words: a
+one-line summary, the flag for machine-readable output, the main subcommands, a safe sample
+call. It is what an agent reads before it writes a view. The image carries one entry per
+command on its PATH in `/usr/share/<PRODUCT_ID>/catalog/built.cat`, written by
+`vw catalog build` when the image is built, from the hand-reviewed entries of
+[`views/catalog/core.cat`](views/catalog/core.cat), the descriptions of the commands database
+and the descriptions of the installed packages. On a running system `vw catalog build` adds
+the commands installed since to `~/.local/share/<PRODUCT_ID>/catalog/`; there it also reads
+what a command prints for `--help`, run inside a sandbox (no network, its own user namespace,
+every mount read-only, two seconds), and only for commands a package owns. A second build
+skips every command whose file is unchanged and whose entry would be made from the same
+sources (the stamp rule is at the top of `views/vw/src/catalog.rs`).
+`tools/catalog-tokens.py` counts what the entries cost in tokens. Credits: the same tldr-pages descriptions as the commands database;
+the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
 
 ## Documentation
 
