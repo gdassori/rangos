@@ -1,4 +1,6 @@
+mod catalog;
 mod run;
+mod sandbox;
 mod tui;
 
 use std::path::{Path, PathBuf};
@@ -6,8 +8,9 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: vw check <file.view>...\n       {}\n       vw cmd check <file.cmd|directory>...",
-        &run::USAGE["usage: ".len()..]
+        "usage: vw check <file.view>...\n       {}\n       vw cmd check <file.cmd|directory>...\n       {}",
+        &run::USAGE["usage: ".len()..],
+        &catalog::USAGE["usage: ".len()..]
     );
     ExitCode::from(2)
 }
@@ -19,6 +22,10 @@ fn main() -> ExitCode {
         Some("cmd") if args.len() > 2 && args[1] == "check" => cmd_check(&args[2..]),
         Some("run") => match run::parse_args(&args[1..]) {
             Some(o) => ExitCode::from(run::run(&o)),
+            None => usage(),
+        },
+        Some("catalog") => match catalog::main(&args[1..]) {
+            Some(code) => ExitCode::from(code),
             None => usage(),
         },
         _ => usage(),

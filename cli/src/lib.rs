@@ -6,8 +6,8 @@
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
-//! own repository) and `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
-//! is defined by).
+//! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
+//! is defined by) and `rang apply` (T05.11, `pkg`).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -17,11 +17,13 @@ pub mod apkver;
 pub mod app;
 pub mod audit;
 pub mod backup;
+pub mod etcown;
 pub mod json;
 pub mod pkg;
 mod sha256;
 mod sub;
 pub mod vendor;
+pub mod worldlock;
 
 /// One row of a dispatch table.
 pub struct Verb {
@@ -50,6 +52,7 @@ pub const RANG: Table = Table {
         Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
         Verb { name: "update", summary: "check, apply or roll back a signed update", task: "T11.6" },
         Verb { name: "rebuild", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
+        Verb { name: "apply", summary: "make the installed packages match /etc/apk/world", task: "T05.11" },
         Verb { name: "repo", summary: "add or remove an external apt repository", task: "T05.8" },
         Verb { name: "box", summary: "manage podman/distrobox boxes", task: "T05.3" },
         Verb { name: "sb", summary: "Secure Boot key and revocation management", task: "T11.14" },
@@ -132,6 +135,10 @@ fn dispatch(
                 "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
                 _ => {}
             }
+        }
+        // T05.11 (X22): `rang apply`.
+        if table.bin == "rang" && v.name == "apply" {
+            return pkg::run_apply_user(rest, out, err);
         }
         // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included.
         if table.bin == "rang" && v.name == "backup" {
@@ -257,6 +264,8 @@ pub fn man_page(table: &Table) -> String {
         s += ".SH PACKAGES\n";
         s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR take one or more package names and the flags \\-\\-yes (do not ask; required where there is no terminal) and \\-\\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \\fBadd\\fR and \\fBrm\\fR record the change as one commit in the /etc git repository (\\(lqadd: htop\\(rq, \\(lqrm: htop\\(rq). \\fBtry\\fR makes no commit: the package is removed when the session that tried it ends (that session's tries only), by the service os\\-try\\-gc at the next boot, or by \\(lqrc\\-service os\\-try\\-gc start\\(rq (everything still being tried); \\(lqao try \\-\\-promote htop\\(rq or \\(lqao htop\\(rq keeps it instead. A package recorded in /etc is never removed by that cleanup, which removes nothing at all when the record cannot be read.\n";
         s += ".PP\n";
+        s += "Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded (a file that cannot be put back is named); a package that is only being tried is never in it (see \\fBrang\\fR(1), APPLY). A lock file that is there and cannot be read as one stops \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR with exit status 1 before anything is changed.\n";
+        s += ".PP\n";
         s += "Requests are carried out one at a time, under one lock held from the first look at /etc to the commit or the undoing of the change. A request made while another one is running says so and waits for it, 120 seconds at most; then it gives up with exit status 1 and has changed nothing. The lock is gone when the process that holds it ends, however it ends.\n";
     }
     if table.bin == "ao" {
@@ -267,6 +276,12 @@ pub fn man_page(table: &Table) -> String {
         s += &agent::man();
     }
     if table.bin == "rang" {
+        s += ".SH APPLY\n";
+        s += "\\fBapply\\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\\(lqapply: +tree \\-htop\\(rq, or \\(lqapply: 1 installed\\(rq when the world file itself was already committed). It takes \\-\\-commit and \\-\\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \\fBao\\fR package operation holds.\n";
+        s += ".PP\n";
+        s += "/etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\\(lq# world: \\(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \\fBao add\\fR and \\fBao rm\\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \\fBapply\\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).\n";
+        s += ".PP\n";
+        s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd, /etc/group or /etc/shadow that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the files a package script is known to write, the certificate bundle and the machine id. Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \\(lqleft uncommitted, cannot tell whose change\\(rq, names the paths (never a line of a file), \\-\\-json lists them as \\(lquncommitted\\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \\fBapply\\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \\(lqleft uncommitted, staged by somebody while this ran and left staged\\(rq names the path, and \\-\\-json lists it. While the commit is entered, \\fBapply\\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \\fBapply\\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
         s += ".SH BACKUP\n";
         s += "\\fBrang backup\\fR \\fIcommand\\fR [\\-\\-root \\fIdir\\fR] [\\-\\-json], run as root, with the restic package installed. Commands: \\fBinit\\fR \\fIrepository\\fR [\\-\\-key\\-file \\fIfile\\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \\fBrun\\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \\fBlist\\fR lists the snapshots. \\fBrestore\\fR \\fIsnapshot\\fR [\\fIpath\\fR...] writes a snapshot (\\(lqlatest\\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \\fBlocal\\fR rules: fstab, crypttab, machine\\-id, SSH host keys) is left as it is unless it is named itself \\- naming a directory above it does not restore it \\- and the command lists what it left. \\fBcheck\\fR verifies the repository. \\fBrules\\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \\fBrang backup \\-\\-help\\fR prints the same in short.\n";
     }
@@ -382,6 +397,33 @@ mod tests {
         let (code, _, err) = run_captured(&AO, &["rm", "--promote", "jq"], true);
         assert_eq!(code, 2);
         assert_eq!(err, "ao rm: unknown flag: --promote\n");
+    }
+
+    // `rang apply` stops at its own argument check (exit 2) before it looks at the system.
+    #[test]
+    fn rang_apply_checks_its_arguments() {
+        let (code, out, err) = run_captured(&RANG, &["apply", "--bogus"], false);
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert_eq!(err, "rang apply: unknown flag: --bogus\n");
+        let (code, _, err) = run_captured(&RANG, &["apply", "htop"], false);
+        assert_eq!(code, 2);
+        assert_eq!(err, "rang apply: unexpected argument: htop (the packages are the ones /etc/apk/world names)\n");
+        let (code, _, err) = run_captured(&RANG, &["apply", "--commit", "--", "x;id"], false);
+        assert_eq!(code, 2);
+        assert_eq!(err, "rang apply: unknown flag: --\n");
+        // ao has no apply: there the word is a package name, for `add`
+        let (code, _, err) = run_captured(&AO, &["apply", "--commit"], true);
+        assert_eq!(code, 2);
+        assert_eq!(err, "ao add: unknown flag: --commit\n");
+    }
+
+    #[test]
+    fn help_and_man_page_name_apply() {
+        assert!(help_text(&RANG).contains("\n  apply      make the installed packages match /etc/apk/world\n"));
+        let man = man_page(&RANG);
+        assert!(man.contains(".B apply\n") && man.contains(".SH APPLY\n") && man.contains("\\-\\-commit"));
+        assert!(man_page(&AO).contains("/etc/apk/world.lock"));
     }
 
     #[test]

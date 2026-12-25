@@ -9,6 +9,13 @@ one whose job died early, simply lacks some - every reader here returns None for
 value and the pages show a dash):
   commit, date, pass, reason, workflow_run_url      who/when/what happened
   steps, timings_s, guest_uptime_s, images          the desktop smoke test (qemu.py desktopboot)
+  images: {<name>.png: {bytes,                      its screenshots (null: not taken)
+           caption    what the picture shows
+           view}}     the view file, when the picture is a view that `vw run` draws in a
+                      terminal window in sway
+  smoke_format        2 from the day the smoke test shows views in sway and says so; a run
+                      without it is an older run
+  view_window         the size of that terminal window, in characters ("98x25")
   ci: {branch, event, job_seconds, boot_s,          recorded by test/ci-collect.py
        sizes: {uki, iso, initrd}, steps_s: [[name, s]..],
        tests: [{cmd, result, seconds, ok, fail}]}
@@ -75,6 +82,10 @@ td.nowrap { white-space: nowrap; }
   margin: 0.75rem 0; }
 .shots img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 4px;
   display: block; }
+.shots figure { margin: 0; }
+.shots figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+.shots.views { grid-template-columns: 1fr; gap: 1.25rem; }
+.shots.views figcaption { font-size: 0.92rem; color: var(--fg); margin: 0 0 0.35rem; }
 code { background: var(--soft); padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
 figure.cap { margin: 1rem 0 1.5rem; }
@@ -331,17 +342,61 @@ def build_section(run):
     return body
 
 
+def shot_info(value):
+    """What run.json says of one screenshot: a dict (older runs: only its size)."""
+    return value if isinstance(value, dict) else {}
+
+
+def view_shots(run):
+    """The screenshots of a run that are views drawn in sway: [(name, info)], in order."""
+    images = run.get("images") if isinstance(run.get("images"), dict) else {}
+    return [(name, images[name]) for name in sorted(images) if images[name] and shot_info(images[name]).get("view")]
+
+
+def shot_id(name):
+    """The id of a screenshot's figure on a page."""
+    return "shot-" + re.sub(r"\.png$", "", str(name))
+
+
+def shot_figure(name, info, rel, caption_first=False):
+    caption = str(shot_info(info).get("caption") or "")
+    alt = caption or f"screenshot {name}"
+    img = (
+        f'<a href="{rel}{esc(name)}"><img src="{rel}{esc(name)}" alt="{esc(alt)}" '
+        'width="1280" height="720" loading="lazy"></a>'
+    )
+    cap = f"<figcaption>{esc(caption)}</figcaption>" if caption else ""
+    inner = cap + img if caption_first else img + cap
+    return f'<figure id="{esc(shot_id(name))}">{inner}</figure>'
+
+
 def desktop_section(run, rel=""):
+    """The screenshots of the graphical smoke test, small and side by side; then the views
+    `vw run` drew in a terminal window in sway, one to a row at the width of the page, so
+    that their text can be read without opening the picture; then the steps."""
     body = '<h3 id="desktop">Desktop smoke test</h3>'
     images = run.get("images") if isinstance(run.get("images"), dict) else {}
+    views = view_shots(run)
+    view_names = {name for name, _ in views}
     shots = "".join(
-        f'<a href="{rel}{esc(name)}"><img src="{rel}{esc(name)}" alt="screenshot {esc(name)}" '
-        'width="1280" height="720" loading="lazy"></a>'
+        shot_figure(name, images[name], rel)
         for name in sorted(images)
-        if images[name]
+        if images[name] and name not in view_names
     )
     if shots:
         body += f'<div class="shots">{shots}</div>'
+    if views:
+        window = str(run.get("view_window") or "")
+        body += (
+            '<p id="views-in-sway">Views in sway: <code>vw run</code> in a terminal window'
+            + (f" of {esc(window)} characters" if re.fullmatch(r"\d+x\d+", window) else "")
+            + " in the graphical session of this run. Each picture was taken once the data of "
+            "the view was on the screen of that terminal.</p>"
+        )
+        body += '<div class="shots views">' + "".join(
+            shot_figure(name, info, rel, caption_first=True) for name, info in views
+        ) + "</div>"
+        shots = True
     steps = run.get("steps") if isinstance(run.get("steps"), dict) else {}
     rows = [[esc(k), status_span(v == "ok"), DASH] for k, v in sorted(steps.items())]
     for key, label in (("timings_s", "since power-on, host clock"), ("guest_uptime_s", "guest uptime")):

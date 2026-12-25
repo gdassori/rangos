@@ -364,6 +364,13 @@ awk '$1 !~ /^#/ && $2=="/boot/efi" {print "FSTAB-ESP:", ($1 ~ /^UUID=./ ? "by-uu
 echo "HOSTNAME: $(hostname)"
 echo "CMDLINE: $(cat /proc/cmdline)"
 echo "ID: $(id)"
+# F66: the installer copies `vw` from the medium, as it does `ao` and `rang`: the views
+# runtime is there, owned by root, and draws a view for the user (once, to stdout).
+echo "VW-BINARY: $(stat -c '%a %U:%G' /usr/bin/vw 2>&1)"
+printf 'view "Installed system"\ntext host "Hostname" <- hostname\n' > /tmp/vw-check.view
+vw run --once /tmp/vw-check.view > /tmp/vw-check.out 2>&1
+echo "VW-RUN: rc=$? $(grep -cxF "  $(hostname)" /tmp/vw-check.out)"
+sed 's/^/VW-OUT: /' /tmp/vw-check.out
 # T04.13: what the root-run boot script recorded about /etc/.git (see 5c above).
 R=/run/etc-git
 echo "GIT-COMMITS: $(wc -l < $R/commits) rc=$(cat $R/commits.rc)"
@@ -433,6 +440,9 @@ while [ "$n" -le 2 ]; do
 	else
 		bad "boot $n: $TESTUSER is a member of wheel"
 	fi
+	# --- F66: the views runtime is on the installed system ---
+	check "boot $n: /usr/bin/vw is on the installed system, 755 root:root" line "$out" "VW-BINARY: 755 root:root"
+	check "boot $n: vw run --once draws a view there, with the data of its source" line "$out" "VW-RUN: rc=0 1"
 	# --- T04.13: /etc is a git repository, seeded by installer run ---
 	check "boot $n: git -C /etc log has exactly one commit" line "$out" "GIT-COMMITS: 1 rc=0"
 	if printf '%s\n' "$out" | grep -qx "GIT-SUBJECT: install: $PRODUCT_ID $PRODUCT_VERSION"; then

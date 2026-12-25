@@ -513,9 +513,10 @@ sbom() {
 }
 
 # views: run the unit tests, then build the static musl vw into out/bin/.
+# PRODUCT_ID goes to the compiler: `vw catalog` names its directories after it (T07.4).
 views() {
   install_tools || return 1
-  export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static"
+  export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
   # Without it the procedural macros of the TUI dependencies would be built static too,
   # which the compiler refuses ("cannot produce proc-macro").
@@ -823,6 +824,14 @@ rootfs() {
   rm -rf "$OUT/rootfs/var/cache/apk"/* "$OUT/rootfs/lib/apk/db/scripts.tar" \
     "$OUT/rootfs/var/log/apk.log" "$OUT/rootfs/etc/machine-id" 2>/dev/null || true
 
+  # CLI catalogue (T07.4, D07.5), its fixed part: the reviewed entries, a source of
+  # `vw catalog build` on the running system, and the attribution of the tldr-pages text
+  # (CC BY 4.0) that the summaries of the seed below are taken from.
+  cat_dir=$r/usr/share/$PRODUCT_ID/catalog
+  mkdir -p "$cat_dir/reviewed" || die "cannot create $cat_dir"
+  install -m 644 views/catalog/*.cat "$cat_dir/reviewed/" || die "cannot install the reviewed catalogue entries"
+  cat views/catalog/ATTRIBUTION.head commands/ATTRIBUTION > "$cat_dir/ATTRIBUTION" || die "cannot write $cat_dir/ATTRIBUTION"
+
   # Deterministic packing (D02.6). Times: nothing in the image is newer than the epoch. A
   # file that came out of a package keeps the time the package gave it (the same in every
   # build, and what a compiled Python file is checked against); everything the build made
@@ -832,6 +841,15 @@ rootfs() {
   # INITRD_COMPRESS, which names a fixed number of threads.
   touch -d "@$EPOCH" "$OUT/.epoch" || die "cannot create $OUT/.epoch"
   find "$r" -newer "$OUT/.epoch" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $r"
+  # The catalogue seed: one short entry per command on the image's PATH, which
+  # `vw catalog find` reads. The vw built above writes it from the reviewed entries, the
+  # descriptions of the commands database and the package descriptions of this root's apk
+  # database; no program of the image is run. It is written here, between the times and
+  # the archive, because it records the size and time of every command's file: on the
+  # booted image a command is unchanged when they are what the seed says.
+  "$OUT/bin/vw" catalog build --root "$r" --image --commands commands/generated \
+    --reviewed views/catalog --out "$cat_dir" || die "the catalogue build failed"
+  touch -h -d "@$EPOCH" "$cat_dir" "$cat_dir/built.cat" "$cat_dir/built.stamps" || die "cannot set the times of $cat_dir"
   rm -f "$OUT/.epoch" "$OUT/initrd.img"
   (cd "$r" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort \
     | cpio -o -H newc --quiet --reproducible > "../.initrd.cpio") || die "cpio failed"

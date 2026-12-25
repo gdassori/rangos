@@ -1,0 +1,2 @@
+# The CLI catalogue: its seed in every built variant, then vw catalog in the booted image (T07.4).
+test/vw-catalog.sh

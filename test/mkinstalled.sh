@@ -59,7 +59,9 @@ size_mib=${SIZE_MIB:-1280}
 desktop_pkgs=""
 if [ -n "${DESKTOP:-}" ]; then
 	size_mib=${SIZE_MIB:-3072}
-	desktop_pkgs=" sway swaybg grim chromium seatd seatd-openrc font-dejavu foot"
+	# tmux (F66): the driver runs `vw run` in tmux inside a foot window, to read from outside
+	# what the window shows before it takes the picture (test/smoke-views-guest.sh).
+	desktop_pkgs=" sway swaybg grim chromium seatd seatd-openrc font-dejavu foot tmux"
 fi
 dd if=/dev/zero of="$out" bs=1M count=0 seek=$size_mib 2>/dev/null
 doas_pkgs=""
@@ -172,6 +174,11 @@ else
 	grim "$OUT/03-github.png" 2>"$OUT/grim3.err" || true
 	mark page fail
 fi
+
+# F66: views in a terminal window in sway. The line below is replaced, when this disk is
+# built, by test/view-wait.sh and test/smoke-views-guest.sh.
+@SMOKE_VIEWS@
+
 { echo "url=$url"; echo "title=$title"; } > "$OUT/result.txt"
 chmod -R a+r "$OUT"
 echo SMOKE-DONE > /dev/console
@@ -196,6 +203,25 @@ DESKTOPSETUP
 	# "smoketest" above is a placeholder: the graphical smoke test runs as the installer's own
 	# $DEFAULT_USER account (recipe.conf), never a separate user (uid 1000 collision).
 	desktop_setup=$(printf '%s' "$desktop_setup" | sed "s/smoketest/$DEFAULT_USER/g")
+	# F66: the view steps of the driver (the two files, in place of their placeholder line),
+	# and the views they show. The installer puts `vw` on the disk; the live image ships no
+	# view files, so the smoke test brings its own: two of views/examples and the processes
+	# view of the showcase (the example one asks `ps` for a column the base `ps` lacks).
+	desktop_setup=$(printf '%s\n' "$desktop_setup" | awk -v a="$TESTDIR/view-wait.sh" -v b="$TESTDIR/smoke-views-guest.sh" '
+		$0 == "@SMOKE_VIEWS@" { while ((getline l < a) > 0) print l; while ((getline l < b) > 0) print l; n++; next }
+		{ print }
+		END { exit n != 1 }') || { echo "mkinstalled: could not put the view steps into the smoke driver" >&2; exit 1; }
+	view_files="mkdir -p /mnt/usr/local/share/smoke-views"
+	for v in "$ROOT/views/examples/services.view" "$ROOT/views/examples/disk.view" \
+		"$TESTDIR/fixtures/showcase/processes.view"; do
+		[ -s "$v" ] || { echo "mkinstalled: no $v" >&2; exit 1; }
+		view_files="$view_files
+cat > /mnt/usr/local/share/smoke-views/$(basename "$v") <<'SMOKEVIEW'
+$(cat "$v")
+SMOKEVIEW"
+	done
+	desktop_setup="$desktop_setup
+$view_files"
 	desktop_report_extra=$(cat <<'DESKTOPREPORT'
 if [ -x /usr/local/bin/smoke-driver.sh ]; then
 	# No networking service is set up on this otherwise-offline T02.15 disk: bring the NIC

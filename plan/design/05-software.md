@@ -127,6 +127,79 @@ design (9, 6); views (7).
   (`rang doctor` flags it) rather than silently lost, which is softer than the old
   recipe's "recipe never lists something not installed" invariant but matches how every
   other classic Alpine admin already treats `/etc`.
+- What the commit of a package change holds, and what it leaves and reports (decided
+  2026-12-25 by the orchestrator, from the review of pull request 28; T05.11, implemented
+  for `rang apply` in `cli/src/etcown.rs`). The commit holds `/etc/apk/world`,
+  `/etc/apk/world.lock` and the paths of `/etc` that became dirty while apk ran and that
+  something other than "it changed meanwhile" establishes as the change of the packages
+  the transaction installed, removed or replaced:
+  - by apk's file list: a file one of those packages owns under `/etc` (and the
+    `.apk-new` apk writes next to one);
+  - by content, compared with the last commit, for the files package scripts edit:
+    `shells` when only whole lines were added or removed and each is the path of a file
+    of those packages; `passwd`, `group` and `shadow` when only whole lines were added or
+    removed and the account or group of each is a word of the scripts of those packages
+    (never root's user id, never a line with a usable password); in `group`, a line that
+    stays may gain or lose members that are such words (`adduser greetd video` does that:
+    "never a line that stays" would leave `group` uncommitted after every install of
+    greetd); the backups the account tools leave (`passwd-`, `group-`, `shadow-`) go with
+    their file, when they hold a state the same rule accounts for;
+  - a symbolic link, in a directory of such a package that has a script, that leads,
+    through at most three more links, to a file of those packages (the certificate
+    store); a link a removal script deleted is judged by its target in the last commit;
+  - a table in the code of files a package script is known to write, each counted only
+    when its package is in the transaction: the certificate bundle (ca-certificates) and
+    `/etc/machine-id` (dbus).
+
+  Everything else that changed is not established. It is not committed, it stays exactly
+  as it is on disk and in the index, and one line names it (`left uncommitted, cannot
+  tell whose change: ...`; paths only, never a line of an account file; `uncommitted` in
+  `--json`). The package change itself is recorded and the exit status is 0: there is no
+  status for "done, with something left". The next `rang apply` refuses, names the paths
+  and says how root settles them (commit, or take back). Every path of the commit is read
+  once; what was read is what the rules judge and what the commit holds (handed to git as
+  content, never read by git from `/etc`). A file changed after that read keeps the
+  change: the path then differs from the commit, not staged, and is named in the same
+  line. `ao add` and `ao rm` commit through the same mechanism.
+
+  The branch and the repository's index move to the commit in one critical section that
+  git itself respects. The program takes the repository's index lock the way git does
+  (`index.lock` in the git directory, created exclusively); while it holds it, every git
+  command that stages or commits stops with git's own message about that file, and
+  commands that only read (`git status`) go on. A lock somebody else holds is waited for,
+  one second; if it stays, nothing is recorded, the line names the lock file, and the
+  packages are put back. Inside the lock, in this order: the index is copied (with its
+  modification time, by which git tells what it must compare by content); on the copy,
+  every path of the commit whose entry is still the last commit's takes the new commit's
+  entry, or loses it; an entry that is neither was staged by somebody since the
+  transaction looked: it is left exactly as it is and the path is remembered; the
+  prepared copy is written into the lock file; `git update-ref HEAD <new> <old>` moves
+  the branch, only if its last commit is still the one the new commit was built on; the
+  lock file is renamed over the index, which updates the index and releases the lock at
+  once. If the branch does not move (somebody else committed meanwhile), the lock file is
+  removed and the index was never touched: nothing is recorded, nothing is put on top of
+  their commit, and the packages are put back. A path left staged is named (`left
+  uncommitted, staged by somebody while this ran and left staged: ...`, and in
+  `uncommitted`): what they staged is still the index entry, their file is not touched,
+  and the commit holds the path as it was read. A staged entry that stands where the
+  commit has a file and a directory of one name stops the record (git would drop the
+  entry to make room). Nothing slow runs inside the lock: three git commands, on the
+  index copy and the branch. A process killed inside leaves `index.lock` behind; if it
+  dies in the one rename between the branch and the index, the branch is also one commit
+  ahead of the index, which `git -C /etc reset` settles. With the file left behind,
+  `git status` still answers, a git command that stages or commits stops with git's
+  message about the file, and the next `ao` or `rang apply` names the file and how root
+  removes it before it changes anything. The copy is read and written
+  by git itself, so the format of the index is git's business: a split index, index
+  version 4 and the untracked cache are covered by a test, and the installer turns none
+  of them on.
+
+  Known limits: a file of a package of the transaction that somebody edits while apk
+  writes it is committed with it (the file
+  list establishes it, its content is not checked), and so is a hand-made account whose
+  name is a word of one of those scripts. `ao add`, `ao rm` and `ao try` still commit or
+  record every path that became dirty, as before T05.11; routing them through the same
+  rule is a follow-up.
 - This replaces, for the installed system only, D02.7's `recipe.conf`/`recipe.lock`/
   `overlay/` and the `/data/recipe` user layer of the old D05.1: **the recipe and
   `./build.sh` now build only the live/installer ISO** (ruling 1.29); they do not describe
