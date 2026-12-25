@@ -128,6 +128,32 @@ if [ -s "$tmp/u/full/built.cat" ]; then
 	grep -v '^#' "$tmp/u/full/built.cat" > "$tmp/full.entries"
 	diff -U 1 "$tmp/seed.entries" "$tmp/full.entries" | grep -v -e '^---' -e '^+++' -e '^@@' | head -n 40 | sed 's/^/  | /'
 fi
+# An entry is only as current as what it was made from (the stamp rule of
+# views/vw/src/catalog.rs). The reviewed entry of apk changes and its file does not: the
+# next ordinary build makes that entry again, and no other.
+cp -r "$SEED/reviewed" "$tmp/u/reviewed" && chown -R "$user" "$tmp/u/reviewed"
+sed -i 's/^apk "[^"]*"/apk "A changed summary of the package manager"/' "$tmp/u/reviewed"/*.cat
+out=$(as_user "vw catalog build --reviewed $tmp/u/reviewed --out $tmp/u/full" 2>&1); rc=$?
+shown=$(vw catalog show --dir "$tmp/u/full" apk 2>&1 | head -n 1)
+if [ $rc -eq 0 ] && echo "$out" | grep -q "; 1 built, $((built - 1)) unchanged\$" && echo "$shown" | grep -q '^apk "A changed summary of the package manager"'; then
+	ok "a reviewed entry changes, the file of its command does not: $(echo "$out" | sed -n 's/^catalog: .*; //p'), and show prints: $shown"
+else
+	bad "after a change to the reviewed entry of apk (exit $rc): $(echo "$out" | head -n 2 | tr '\n' ' '); show: $shown"
+fi
+# built.cat is removed and built.stamps is left: the stamps vouch for a file that is not
+# there, so nothing of that directory is kept. What the seed holds is not built again (it
+# lives there); the changed apk is. Every command counted as covered is there to show.
+rm -f "$tmp/u/full/built.cat"
+out=$(as_user "vw catalog build --reviewed $tmp/u/reviewed --out $tmp/u/full" 2>&1); rc=$?
+shown=$(vw catalog show --dir "$tmp/u/full" --dir "$SEED" apk 2>&1 | head -n 1; vw catalog show --dir "$tmp/u/full" --dir "$SEED" ls 2>&1 | head -n 1)
+if [ $rc -eq 0 ] && echo "$out" | head -n 1 | grep -q 'does not match its stamps: nothing of it is kept$' \
+	&& echo "$out" | grep -q "; 1 built, $((built - 1)) unchanged\$" && [ "$(heads "$tmp/u/full/built.cat")" = apk ] \
+	&& echo "$shown" | grep -q '^apk "A changed summary' && echo "$shown" | grep -q '^ls "'; then
+	ok "built.cat removed, built.stamps left: the build says so ($(echo "$out" | sed -n 's/^catalog: .*; //p')) and show prints: $(echo "$shown" | tr '\n' ' ')"
+	coverage "after built.cat was removed, the output and the seed" "$tmp/u/full/built.cat" "$SEED/built.cat"
+else
+	bad "after built.cat was removed (exit $rc): $(echo "$out" | head -n 3 | tr '\n' ' '); show: $shown"
+fi
 # The same as root: the programs then run as nobody.
 t0=$(now_ms)
 out=$(vw catalog build --full --out "$tmp/root-full" 2>&1); rc=$?

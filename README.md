@@ -100,8 +100,9 @@ and the descriptions of the installed packages. On a running system `vw catalog 
 the commands installed since to `~/.local/share/<PRODUCT_ID>/catalog/`; there it also reads
 what a command prints for `--help`, run inside a sandbox (no network, its own user namespace,
 every mount read-only, two seconds), and only for commands a package owns. A second build
-skips every command whose file is unchanged. `tools/catalog-tokens.py` counts what the
-entries cost in tokens. Credits: the same tldr-pages descriptions as the commands database;
+skips every command whose file is unchanged and whose entry would be made from the same
+sources (the stamp rule is at the top of `views/vw/src/catalog.rs`).
+`tools/catalog-tokens.py` counts what the entries cost in tokens. Credits: the same tldr-pages descriptions as the commands database;
 the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
 
 ## Documentation

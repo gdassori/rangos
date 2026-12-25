@@ -84,6 +84,20 @@ impl Fixture {
         std::fs::read_to_string(self.dir.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
     }
 
+    /// What `vw catalog show` prints for a command, reading that directory only.
+    fn show(&self, dir: &str, name: &str) -> String {
+        let o = vw(&["catalog", "show", "--dir", &self.path(dir), name], None);
+        assert_eq!((o.status.code(), text(&o.stderr)), (Some(0), String::new()), "show {name} in {dir}");
+        text(&o.stdout)
+    }
+
+    /// Every one of these commands has an entry that `show` prints.
+    fn shows(&self, dir: &str, names: &[&str]) {
+        for name in names {
+            assert!(self.show(dir, name).starts_with(&format!("{name} \"")), "{name} in {dir}");
+        }
+    }
+
     /// The entries of a built file, without the header comment.
     fn entries(&self, rel: &str) -> String {
         self.read(rel).lines().filter(|l| !l.starts_with('#')).map(|l| format!("{l}\n")).collect()
@@ -94,6 +108,11 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The digest of the first line of built.stamps (FNV-1a, 64 bits), to make stamps here.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 fn vw(args: &[&str], path: Option<&str>) -> Output {
@@ -128,15 +147,20 @@ fn build_takes_each_entry_from_the_most_trusted_source() {
     assert_eq!(lines[1], "without an entry: b@d (name-not-usable), mine (not-owned), mystery (no-description)");
     assert_eq!(lines[2], "help: no program was run: the programs of another root are not run");
     assert!(lines[3].starts_with(&format!("wrote {} (", f.path("out/built.cat"))), "{out}");
-    // One stamp line per command that can carry an entry, with the reason where there is none.
+    // The stamps: a first line that names the built.cat they were written with, then one
+    // line per command that can carry an entry, with the reason where there is none.
     let stamps = f.read("out/built.stamps");
-    let names: Vec<&str> = stamps.lines().map(|l| l.split('\t').next().unwrap()).collect();
+    let (head, lines) = stamps.split_once('\n').unwrap();
+    assert!(head.starts_with("#! stamps 2 ") && head.len() == 28, "{head}");
+    let names: Vec<&str> = lines.lines().map(|l| l.split('\t').next().unwrap()).collect();
     assert_eq!(names, ["busybox", "htop", "ip", "ls", "mine", "mystery", "nmcli", "tool", "udhcpc"]);
     assert!(stamps.contains("\tnot-owned\n") && stamps.contains("\tno-description\n"), "{stamps}");
-    // The applets are one file: one stamp. Another file: another stamp.
-    let stamp = |name: &str| stamps.lines().find(|l| l.starts_with(&format!("{name}\t"))).unwrap().split('\t').nth(1).unwrap().to_string();
-    assert_eq!((stamp("ls"), stamp("ls").len()), (stamp("udhcpc"), 8));
-    assert_ne!(stamp("ls"), stamp("htop"));
+    // The applets are one file: one file hash. Another file: another hash. What they are
+    // made from differs: another inputs hash.
+    let field = |name: &str, n: usize| lines.lines().find(|l| l.starts_with(&format!("{name}\t"))).unwrap().split('\t').nth(n).unwrap().to_string();
+    assert_eq!((field("ls", 1), field("ls", 1).len(), field("ls", 2).len()), (field("udhcpc", 1), 8, 8));
+    assert_ne!(field("ls", 1), field("htop", 1));
+    assert_ne!(field("ls", 2), field("udhcpc", 2));
     // What it wrote is a catalogue this vw reads back without a diagnostic.
     let (entries, diags) = view_core::catalog::parse(&f.read("out/built.cat"));
     assert!(diags.is_empty() && entries.len() == 7, "{diags:?}");
@@ -163,11 +187,8 @@ fn a_second_build_skips_what_is_unchanged() {
     assert!(out.starts_with("catalog: 10 commands on the PATH, 7 with an entry (70.0%), 3 without; 0 built, 9 unchanged\nwithout an entry: b@d (name-not-usable), mine (not-owned), mystery (no-description)\nnothing to write, "), "{out}");
     assert_eq!(written(&f), first);
     assert_eq!(f.entries("out/built.cat"), BUILT);
-    // Unchanged entries are not made again: with the sources gone they are still there.
-    std::fs::remove_file(f.dir.join("commands/apk.cmd")).unwrap();
-    std::fs::remove_file(f.dir.join("reviewed/core.cat")).unwrap();
-    // busybox is replaced (another size): it and its three applets are built again, from what
-    // is left (the package description); a new command is built; a removed one goes.
+    // busybox is replaced (another size): it and its three applets are built again; a new
+    // command is built; a removed one goes. The others are not made again.
     f.exe("root/bin/busybox", "a newer busybox");
     f.exe("root/usr/bin/fresh", "fresh");
     std::fs::write(f.dir.join("root/lib/apk/db/installed"), format!("{APK_DB}P:fresh\nV:0.1-r0\nT:A fresh command\nF:usr/bin\nR:fresh\n\n")).unwrap();
@@ -175,18 +196,150 @@ fn a_second_build_skips_what_is_unchanged() {
     let (code, out) = f.build("out", &[]);
     assert_eq!(code, Some(0));
     assert!(out.starts_with("catalog: 10 commands on the PATH, 7 with an entry (70.0%), 3 without; 5 built, 4 unchanged\n"), "{out}");
-    let toolbox = "\"Size optimized toolbox of many common UNIX utilities\" v1.37.0\n";
-    assert_eq!(
-        f.entries("out/built.cat"),
-        format!(
-            "busybox {toolbox}fresh \"A fresh command\" v0.1\nhtop \"Display dynamic real-time information about running processes\" v3.4.1\nip {toolbox}ls {toolbox}{}udhcpc {toolbox}",
-            &BUILT[BUILT.find("nmcli ").unwrap()..BUILT.find("tool ").unwrap()]
-        )
-    );
+    let (htop, tool) = (BUILT.find("htop ").unwrap(), BUILT.find("tool ").unwrap());
+    let after = format!("{}fresh \"A fresh command\" v0.1\n{}{}", &BUILT[..htop], &BUILT[htop..tool], &BUILT[BUILT.find("udhcpc ").unwrap()..]);
+    assert_eq!(f.entries("out/built.cat"), after);
+    f.shows("out", &["busybox", "fresh", "htop", "ip", "ls", "nmcli", "udhcpc"]);
+    let second = written(&f);
+    assert!(f.build("out", &[]).1.contains("; 0 built, 9 unchanged\nwithout an entry: b@d (name-not-usable), mine (not-owned), mystery (no-description)\nnothing to write, "));
+    assert_eq!(written(&f), second);
     // --full builds every entry again, whatever the stamps say.
     let (_, out) = f.build("out", &["--full"]);
     assert!(out.contains("; 9 built, 0 unchanged\n"), "{out}");
-    assert!(!f.entries("out/built.cat").contains("NetworkManager client:"), "nmcli is rebuilt without its reviewed entry");
+    assert_eq!(f.entries("out/built.cat"), after);
+}
+
+/// An entry is only as current as what it was made from: a source changes, the file of
+/// the command does not, and the next ordinary build makes that entry again and no other.
+#[test]
+fn a_changed_source_rebuilds_the_entries_made_from_it() {
+    let f = Fixture::new("sources-change");
+    assert_eq!(f.build("out", &[]).0, Some(0));
+    let one = "catalog: 10 commands on the PATH, 7 with an entry (70.0%), 3 without; 1 built, 8 unchanged\n";
+    // The reviewed entry of nmcli says something else now.
+    std::fs::write(f.dir.join("reviewed/core.cat"), REVIEWED.replace("NetworkManager client: devices", "Network client: devices")).unwrap();
+    let (code, out) = f.build("out", &[]);
+    assert!(code == Some(0) && out.starts_with(one), "{out}");
+    assert!(f.show("out", "nmcli").starts_with("nmcli \"Network client: devices, Wi-Fi networks, connections\" v1.54.0 root=no\n  tsv "));
+    assert_eq!(f.entries("out/built.cat"), BUILT.replace("NetworkManager client: devices", "Network client: devices"));
+    // A reviewed entry for another package's ip is not the one this ip is made from.
+    std::fs::write(f.dir.join("reviewed/more.cat"), "ip@iproute2-minimal \"Not this ip\"\n").unwrap();
+    assert!(f.build("out", &[]).1.contains("; 0 built, 9 unchanged\n"));
+    // The commands database says something else of htop.
+    std::fs::write(f.dir.join("commands/apk.cmd"), COMMANDS.replace("Display dynamic", "Show dynamic")).unwrap();
+    let (code, out) = f.build("out", &[]);
+    assert!(code == Some(0) && out.starts_with(one), "{out}");
+    assert_eq!(f.show("out", "htop"), "htop \"Show dynamic real-time information about running processes\" v3.4.1\n");
+    // It gains a description of ip, which is not used: the reviewed entry says what ip is.
+    std::fs::write(f.dir.join("commands/more.cmd"), "ip apk iproute2 \"Show and manipulate routing\"\n").unwrap();
+    assert!(f.build("out", &[]).1.contains("; 0 built, 9 unchanged\n"));
+    // The package of tool is upgraded and its file happens to be the same.
+    std::fs::write(f.dir.join("root/lib/apk/db/installed"), APK_DB.replace("V:2.0_rc1-r3", "V:2.0-r0")).unwrap();
+    let (code, out) = f.build("out", &[]);
+    assert!(code == Some(0) && out.starts_with(one), "{out}");
+    assert!(f.show("out", "tool").ends_with(" v2.0\n"));
+    // A command that had no description gets a reviewed entry: it is covered now.
+    std::fs::write(f.dir.join("reviewed/more.cat"), "mystery \"No longer a mystery\"\n").unwrap();
+    let (_, out) = f.build("out", &[]);
+    assert!(out.starts_with("catalog: 10 commands on the PATH, 8 with an entry (80.0%), 2 without; 1 built, 8 unchanged\nwithout an entry: b@d (name-not-usable), mine (not-owned)\n"), "{out}");
+    assert_eq!(f.show("out", "mystery"), "mystery \"No longer a mystery\" v1\n");
+    // The reviewed entries go away: what was made from them is made again from what is
+    // left (nmcli and ip from their packages; mystery from nothing), the rest stays.
+    std::fs::remove_file(f.dir.join("reviewed/core.cat")).unwrap();
+    std::fs::remove_file(f.dir.join("reviewed/more.cat")).unwrap();
+    let (_, out) = f.build("out", &[]);
+    assert!(out.starts_with("catalog: 10 commands on the PATH, 7 with an entry (70.0%), 3 without; 3 built, 6 unchanged\n"), "{out}");
+    assert_eq!(f.show("out", "nmcli"), "nmcli \"NetworkManager command-line client\" v1.54.0\n");
+    f.shows("out", &["busybox", "htop", "ip", "ls", "nmcli", "tool", "udhcpc"]);
+}
+
+/// The stamps are worth what the built.cat next to them is: the reviewer's case (the
+/// file removed, the stamps left) and its relatives. Every time nothing of the output is
+/// kept (here, with no seed, every entry is built again), the build says so, and what it
+/// counts as covered is what `show` prints.
+#[test]
+fn stamps_without_the_file_they_were_written_with_are_not_trusted() {
+    let f = Fixture::new("vouch");
+    let covered = ["busybox", "htop", "ip", "ls", "nmcli", "tool", "udhcpc"];
+    let again = format!(
+        "catalog: {} does not match its stamps: nothing of it is kept\ncatalog: 10 commands on the PATH, 7 with an entry (70.0%), 3 without; 9 built, 0 unchanged\n",
+        f.path("out/built.cat")
+    );
+    assert_eq!(f.build("out", &[]).0, Some(0));
+    let (cat, stamps) = (f.read("out/built.cat"), f.read("out/built.stamps"));
+    let damage: [(&str, &dyn Fn()); 6] = [
+        ("built.cat removed, built.stamps left", &|| std::fs::remove_file(f.dir.join("out/built.cat")).unwrap()),
+        ("built.cat cut short: some entries are missing", &|| std::fs::write(f.dir.join("out/built.cat"), &cat[..cat.find("ls ").unwrap()]).unwrap()),
+        ("built.cat empty", &|| std::fs::write(f.dir.join("out/built.cat"), "").unwrap()),
+        ("an entry of built.cat edited", &|| std::fs::write(f.dir.join("out/built.cat"), cat.replace("List directory", "Lost directory")).unwrap()),
+        ("built.stamps removed, built.cat left", &|| std::fs::remove_file(f.dir.join("out/built.stamps")).unwrap()),
+        ("stamps of the first format: no first line, no inputs", &|| {
+            let old: String = stamps.lines().skip(1).map(|l| l.splitn(3, '\t').take(2).collect::<Vec<_>>().join("\t") + "\n").collect();
+            std::fs::write(f.dir.join("out/built.stamps"), old).unwrap()
+        }),
+    ];
+    for (what, breaks) in damage {
+        breaks();
+        let (code, out) = f.build("out", &[]);
+        assert!(code == Some(0) && out.starts_with(&again), "{what}: {out}");
+        assert_eq!((f.read("out/built.cat"), f.read("out/built.stamps")), (cat.clone(), stamps.clone()), "{what}");
+        f.shows("out", &covered);
+        assert!(f.build("out", &[]).1.contains("; 0 built, 9 unchanged\n"), "{what}");
+    }
+    // A stamp line whose entry is not in the file (the first line made to fit): the same.
+    let cut = &cat[..cat.find("udhcpc ").unwrap()];
+    std::fs::write(f.dir.join("out/built.cat"), cut).unwrap();
+    std::fs::write(f.dir.join("out/built.stamps"), format!("#! stamps 2 {:016x}\n{}", fnv(cut.as_bytes()), stamps.split_once('\n').unwrap().1)).unwrap();
+    let (_, out) = f.build("out", &[]);
+    assert!(out.starts_with(&again), "{out}");
+    f.shows("out", &covered);
+}
+
+/// The seed is used whole or not at all.
+#[test]
+fn a_seed_that_does_not_match_its_stamps_is_not_used() {
+    let f = Fixture::new("seed-vouch");
+    assert_eq!(f.build("seed", &["--image"]).0, Some(0));
+    let (seed, root, reviewed) = (f.path("seed"), f.path("root"), f.path("reviewed"));
+    let (cat, stamps) = (f.read("seed/built.cat"), f.read("seed/built.stamps"));
+    // As the running system builds: the reviewed entries, no commands database (its
+    // words are in the seed). The seed holds: nothing to do, nothing written.
+    let build = |out: &str| {
+        let out = f.path(out);
+        let o = vw(&["catalog", "build", "--root", &root, "--reviewed", &reviewed, "--seed", &seed, "--out", &out], None);
+        assert_eq!((o.status.code(), text(&o.stderr)), (Some(0), String::new()));
+        text(&o.stdout)
+    };
+    let out = build("u0");
+    assert!(out.starts_with("catalog: 10 commands on the PATH, 8 with an entry (80.0%), 2 without; 0 built, 9 unchanged\n") && out.contains("nothing to write"), "{out}");
+    assert!(!f.dir.join("u0").exists());
+    // Stamps and no entries; entries missing; no stamps. Nothing of the seed is used: every
+    // command is built into the output, from what the system itself says (`mine`, which
+    // only the seed could vouch for, is nobody's), and all of it is there for `show`.
+    let unused = format!(
+        "catalog: the seed {} does not match its stamps: nothing of it is used\ncatalog: 10 commands on the PATH, 7 with an entry (70.0%), 3 without; 9 built, 0 unchanged\nwithout an entry: b@d (name-not-usable), mine (not-owned), mystery (no-description)\n",
+        f.path("seed/built.cat")
+    );
+    let damage: [(&str, &dyn Fn()); 3] = [
+        ("u1", &|| std::fs::remove_file(f.dir.join("seed/built.cat")).unwrap()),
+        ("u2", &|| std::fs::write(f.dir.join("seed/built.cat"), &cat[..cat.find("ls ").unwrap()]).unwrap()),
+        ("u3", &|| std::fs::remove_file(f.dir.join("seed/built.stamps")).unwrap()),
+    ];
+    for (dir, breaks) in damage {
+        breaks();
+        let out = build(dir);
+        assert!(out.starts_with(&unused), "{dir}: {out}");
+        f.shows(dir, &["busybox", "htop", "ip", "ls", "nmcli", "tool", "udhcpc"]);
+        assert_eq!(f.show(dir, "ls"), "ls \"Size optimized toolbox of many common UNIX utilities\" v1.37.0\n", "{dir}");
+        std::fs::write(f.dir.join("seed/built.cat"), &cat).unwrap();
+        std::fs::write(f.dir.join("seed/built.stamps"), &stamps).unwrap();
+    }
+    // A source of the seed's entries changes on the running system: that entry moves to
+    // the output, the others stay in the seed.
+    std::fs::write(f.dir.join("reviewed/core.cat"), REVIEWED.replace("NetworkManager client: devices", "Network client: devices")).unwrap();
+    let out = build("u4");
+    assert!(out.starts_with("catalog: 10 commands on the PATH, 8 with an entry (80.0%), 2 without; 1 built, 8 unchanged\n"), "{out}");
+    assert_eq!(f.entries("u4/built.cat").lines().next(), Some("nmcli \"Network client: devices, Wi-Fi networks, connections\" v1.54.0 root=no"));
 }
 
 #[test]

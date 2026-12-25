@@ -20,9 +20,25 @@
 //! run for apk-owned commands only, on the running system only, inside the sandbox of
 //! sandbox.rs, and adds the machine-readable flags and the subcommands.
 //!
-//! Incremental: `built.stamps` records, per command, a hash of the path, size and
-//! modification time of the file behind it. A command whose hash is unchanged is skipped:
-//! nothing is read or run for it, and when no command changed nothing is written.
+//! Incremental. `built.stamps` is written with `built.cat` and vouches for it:
+//!
+//! ```text
+//! #! stamps 2 <digest of the bytes of built.cat>
+//! name<TAB>file<TAB>inputs[<TAB>why it has no entry]
+//! ```
+//!
+//! `file` is a hash of the path, size and modification time of the file behind the
+//! command. `inputs` is a hash of what its entry is made from apart from `--help`: the
+//! version of this builder, the owning package and its version, the reviewed entry, the
+//! description. An entry is unchanged, and nothing is run for it, when all three hold: the
+//! file has the recorded hash, the inputs read today have the recorded hash, and the
+//! entry is in the `built.cat` whose digest the first line gives. A directory whose
+//! `built.cat` is not the one its stamps were written for (removed, cut short, edited, or
+//! stamps of an older format) is not used at all: nothing of the output is kept, every
+//! command the seed does not hold is built again, and of a seed nothing is taken; one
+//! line says so. What `--help` printed depends on the file
+//! alone, so the file hash covers it; a command that got no help-derived lines because no
+//! program could be run then (the seed, always) gets them from `--full` only.
 use crate::sandbox;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -245,13 +261,20 @@ fn resolve(root: &Path, start: &str) -> Option<String> {
     Some(format!("/{}", done.join("/")))
 }
 
-/// FNV-1a, 64 bits folded to 32: a change detector, not a checksum of the content.
-fn stamp(real: &str, size: u64, mtime: i64) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in format!("{}\n{real}\n{size}\n{mtime}", catalog::FORMAT).bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
-    }
+/// FNV-1a, 64 bits: a change detector, not a checksum against tampering.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// The hash of one line of `built.stamps`: 64 bits folded to 32.
+fn short(text: &str) -> String {
+    let h = fnv(text.as_bytes());
     format!("{:08x}", (h >> 32) as u32 ^ h as u32)
+}
+
+/// The `file` field: the file behind a command, by path, size and modification time.
+fn stamp(real: &str, size: u64, mtime: i64) -> String {
+    short(&format!("{}\n{real}\n{size}\n{mtime}", catalog::FORMAT))
 }
 
 /// The commands of the PATH inside `root`, by name, the first directory winning as in a
@@ -301,28 +324,82 @@ fn path_commands(root: &Path, path: &str) -> (Vec<Cmd>, Vec<String>) {
     (cmds.into_values().collect(), unusable)
 }
 
-/// One line of `built.stamps`: `name<TAB>stamp`, and for a command without an entry a
-/// third field with the reason (`not-owned`, `no-description`).
+/// The version of the rules by which an entry is made: part of every `inputs` hash, so a
+/// builder that makes entries differently rebuilds them all once.
+const BUILDER: u32 = 2;
+/// The first line of `built.stamps`, before the digest of `built.cat`.
+const STAMPS_HEAD: &str = "#! stamps 2 ";
+
+/// One line of `built.stamps`: `name<TAB>file<TAB>inputs`, and for a command without an
+/// entry a fourth field with the reason (`not-owned`, `no-description`).
 #[derive(Clone, PartialEq)]
 struct Stamp {
-    stamp: String,
+    file: String,
+    inputs: String,
     without: Option<String>,
 }
 
-fn read_stamps(dir: &Path) -> HashMap<String, Stamp> {
-    let text = std::fs::read_to_string(dir.join(STAMPS)).unwrap_or_default();
-    text.lines()
-        .filter_map(|l| {
-            let mut f = l.split('\t');
-            let (name, stamp) = (f.next()?, f.next()?);
-            Some((name.to_string(), Stamp { stamp: stamp.to_string(), without: f.next().map(str::to_string) }))
-        })
-        .collect()
+impl Stamp {
+    fn line(&self, name: &str) -> String {
+        match &self.without {
+            Some(why) => format!("{name}\t{}\t{}\t{why}\n", self.file, self.inputs),
+            None => format!("{name}\t{}\t{}\n", self.file, self.inputs),
+        }
+    }
 }
 
-fn read_entries(dir: &Path) -> HashMap<String, Entry> {
-    let text = std::fs::read_to_string(dir.join(BUILT)).unwrap_or_default();
-    catalog::parse(&text).0.into_iter().map(|e| (e.name.clone(), e)).collect()
+/// `built.stamps` in full, for the `built.cat` with this text.
+fn stamps_text(cat: &str, lines: &str) -> String {
+    format!("{STAMPS_HEAD}{:016x}\n{lines}", fnv(cat.as_bytes()))
+}
+
+/// A directory with a `built.cat` and its `built.stamps`: the output, or the seed.
+#[derive(Default)]
+struct Layer {
+    stamps: HashMap<String, Stamp>,
+    entries: HashMap<String, Entry>,
+    /// The files are there and do not belong together: nothing of them is used.
+    broken: bool,
+}
+
+impl Layer {
+    /// Read both files and check them against each other. Stamps are used only with the
+    /// `built.cat` they were written for, and only if every entry they vouch for is in it.
+    fn read(dir: &Path) -> Layer {
+        let (cat, stamps) = (std::fs::read(dir.join(BUILT)).ok(), std::fs::read_to_string(dir.join(STAMPS)).ok());
+        if cat.is_none() && stamps.is_none() {
+            return Layer::default();
+        }
+        Layer::parse(&cat.unwrap_or_default(), &stamps.unwrap_or_default()).unwrap_or(Layer { broken: true, ..Layer::default() })
+    }
+
+    fn parse(cat: &[u8], stamps: &str) -> Option<Layer> {
+        let (head, lines) = stamps.split_once('\n')?;
+        if head.strip_prefix(STAMPS_HEAD)? != format!("{:016x}", fnv(cat)) {
+            return None;
+        }
+        let (entries, diags) = catalog::parse(std::str::from_utf8(cat).ok()?);
+        if !diags.is_empty() {
+            return None;
+        }
+        let entries: HashMap<String, Entry> = entries.into_iter().map(|e| (e.name.clone(), e)).collect();
+        let mut map = HashMap::new();
+        for l in lines.lines() {
+            let mut f = l.split('\t');
+            let (name, file, inputs) = (f.next()?, f.next()?, f.next()?);
+            let s = Stamp { file: file.to_string(), inputs: inputs.to_string(), without: f.next().map(str::to_string) };
+            if s.without.is_none() != entries.contains_key(name) {
+                return None;
+            }
+            map.insert(name.to_string(), s);
+        }
+        (entries.keys().all(|name| map.contains_key(name))).then_some(Layer { stamps: map, entries, broken: false })
+    }
+
+    /// The record of a command if it still holds: the same file, the same inputs.
+    fn holds(&self, c: &Cmd, inputs: &str) -> Option<&Stamp> {
+        self.stamps.get(&c.name).filter(|s| s.file == c.stamp && s.inputs == inputs)
+    }
 }
 
 /// The `*.cat` (or `*.cmd`) files of a directory in name order, or the file itself.
@@ -342,9 +419,9 @@ struct Sources<'a> {
     b: &'a Build,
     reviewed_dir: Option<PathBuf>,
     commands_dirs: Vec<PathBuf>,
-    seed_dir: Option<PathBuf>,
-    /// The summaries of the seed, by command: the descriptions the image was built with.
-    seed_summaries: Option<HashMap<String, String>>,
+    /// The seed, when its files belong together: its summaries are the descriptions the
+    /// image was built with.
+    seed: &'a Layer,
     reviewed: Option<HashMap<(String, Option<String>), Entry>>,
     descriptions: Option<HashMap<String, String>>,
     apk: Option<ApkDb>,
@@ -398,12 +475,34 @@ impl Sources<'_> {
     /// What the seed says the command is. The image is built with the commands database
     /// at hand and does not carry it: on the running system the seed is where its
     /// descriptions are, and they hold for a command whose file has changed since.
-    fn seed_summary(&mut self, name: &str) -> Option<String> {
-        if self.seed_summaries.is_none() {
-            let entries = self.seed_dir.as_deref().map(read_entries).unwrap_or_default();
-            self.seed_summaries = Some(entries.into_iter().map(|(name, e)| (name, e.summary)).collect());
+    fn seed_summary(&self, name: &str) -> Option<String> {
+        self.seed.entries.get(name).map(|e| e.summary.clone())
+    }
+
+    /// What the entry of a command is made from, apart from `--help`. `ours`: it came
+    /// with the image. Nothing is run for this.
+    fn inputs(&mut self, c: &Cmd, ours: bool) -> Inputs {
+        let apk = self.apk();
+        let owner = apk.owner(&c.path).or_else(|| apk.owner(&c.real)).cloned();
+        if owner.is_none() && !ours {
+            // Nobody's: it gets no entry whatever the sources say of its name.
+            return Inputs { owner, ours, reviewed: None, described: String::new() };
         }
-        self.seed_summaries.as_ref().expect("just set").get(name).cloned()
+        let reviewed = self.reviewed();
+        let package = owner.as_ref().map(|p| p.name.clone());
+        let reviewed = package.and_then(|p| reviewed.get(&(c.name.clone(), Some(p)))).or_else(|| reviewed.get(&(c.name.clone(), None))).cloned();
+        // The description counts where the summary is taken from it.
+        let mut described = String::new();
+        if !reviewed.as_ref().is_some_and(|e| !e.summary.is_empty()) {
+            described = self.description(&c.name).map(|d| catalog::clip_summary(&d)).unwrap_or_default();
+            if described.is_empty() {
+                described = self.seed_summary(&c.name).unwrap_or_default();
+            }
+            if described.is_empty() {
+                described = owner.as_ref().map(|p| catalog::clip_summary(&p.description)).unwrap_or_default();
+            }
+        }
+        Inputs { owner, ours, reviewed, described }
     }
 
     fn apk(&mut self) -> &ApkDb {
@@ -460,27 +559,17 @@ impl Sources<'_> {
         }
     }
 
-    /// The entry of one command, or why it has none. `ours`: it came with the image.
-    fn entry(&mut self, c: &Cmd, ours: bool) -> Result<Entry, &'static str> {
-        let apk = self.apk();
-        let owner = apk.owner(&c.path).or_else(|| apk.owner(&c.real)).cloned();
+    /// The entry of one command, or why it has none.
+    fn entry(&mut self, c: &Cmd, inputs: Inputs) -> Result<Entry, &'static str> {
+        let Inputs { owner, ours, reviewed, described } = inputs;
         if owner.is_none() && !ours {
             return Err("not-owned");
         }
-        let package = owner.as_ref().map(|p| p.name.clone());
-        let reviewed = self.reviewed();
-        let found = package.clone().and_then(|p| reviewed.get(&(c.name.clone(), Some(p)))).or_else(|| reviewed.get(&(c.name.clone(), None))).cloned();
-        let is_reviewed = found.is_some();
-        let mut e = found.unwrap_or_else(|| Entry { name: c.name.clone(), ..Entry::default() });
+        let is_reviewed = reviewed.is_some();
+        let mut e = reviewed.unwrap_or_else(|| Entry { name: c.name.clone(), ..Entry::default() });
         e.package = None;
         if e.summary.is_empty() {
-            e.summary = self.description(&c.name).map(|d| catalog::clip_summary(&d)).unwrap_or_default();
-        }
-        if e.summary.is_empty() {
-            e.summary = self.seed_summary(&c.name).unwrap_or_default();
-        }
-        if e.summary.is_empty() {
-            e.summary = owner.as_ref().map(|p| catalog::clip_summary(&p.description)).unwrap_or_default();
+            e.summary = described;
         }
         if let Some(p) = &owner {
             if e.version.is_none() {
@@ -502,6 +591,33 @@ impl Sources<'_> {
             return Err("no-description");
         }
         Ok(e)
+    }
+}
+
+/// What an entry is made from, apart from what `--help` prints (which the hash of the
+/// command's file covers).
+struct Inputs {
+    owner: Option<catalog::Package>,
+    /// It came with the image: it gets an entry though no package owns it.
+    ours: bool,
+    reviewed: Option<Entry>,
+    /// The summary where the reviewed entry gives none: of the commands database, else of
+    /// the seed, else of the package.
+    described: String,
+}
+
+impl Inputs {
+    /// The `inputs` field of `built.stamps`.
+    fn digest(&self) -> String {
+        let owner = match &self.owner {
+            Some(p) => format!("{} {}", p.name, p.upstream_version()),
+            None => format!("- {}", self.ours),
+        };
+        let reviewed = match &self.reviewed {
+            Some(e) => format!("{}\n{}", e.package.as_deref().unwrap_or(""), e.render()),
+            None => String::new(),
+        };
+        short(&format!("{BUILDER}\n{owner}\n{}\n{reviewed}", self.described))
     }
 }
 
@@ -543,22 +659,21 @@ fn build(b: Build) -> u8 {
     });
 
     let (cmds, unusable) = path_commands(&b.root, &path);
-    let old = if b.full { HashMap::new() } else { read_stamps(&out) };
-    let seed_stamps = seed.as_deref().map(read_stamps).unwrap_or_default();
-
-    // What is unchanged: recorded with the same stamp in the output, else in the seed.
-    let kept = |c: &Cmd| old.get(&c.name).filter(|s| s.stamp == c.stamp);
-    let in_seed = |c: &Cmd| if b.full { None } else { seed_stamps.get(&c.name).filter(|s| s.stamp == c.stamp) };
-    let todo: Vec<&Cmd> = cmds.iter().filter(|c| kept(c).is_none() && in_seed(c).is_none()).collect();
-    let kept_count = cmds.iter().filter(|c| kept(c).is_some()).count();
-    let stale = old.len() - kept_count;
+    // The output as it is, and the seed: each used only if its files belong together.
+    let old = if b.full { Layer::default() } else { Layer::read(&out) };
+    let seed_layer = seed.as_deref().map(Layer::read).unwrap_or_default();
+    if old.broken {
+        println!("catalog: {} does not match its stamps: nothing of it is kept", out.join(BUILT).display());
+    }
+    if let (true, Some(dir)) = (seed_layer.broken, &seed) {
+        println!("catalog: the seed {} does not match its stamps: nothing of it is used", dir.join(BUILT).display());
+    }
 
     let mut src = Sources {
         b: &b,
         reviewed_dir,
         commands_dirs,
-        seed_dir: seed.clone(),
-        seed_summaries: None,
+        seed: &seed_layer,
         reviewed: None,
         descriptions: None,
         apk: None,
@@ -569,48 +684,48 @@ fn build(b: Build) -> u8 {
         problems: vec![],
     };
     let mut without: Vec<(String, String)> = unusable.iter().map(|n| (n.clone(), "name-not-usable".to_string())).collect();
-    let mut failed = false;
-    let mut wrote = None;
-    if todo.is_empty() && stale == 0 {
-        without.extend(cmds.iter().filter_map(|c| Some((c.name.clone(), kept(c).or_else(|| in_seed(c))?.without.clone()?))));
-    } else {
-        let mut old_entries = read_entries(&out);
-        let (mut text, mut stamps) = (String::from(HEADER), String::new());
-        for c in &cmds {
-            let unchanged = kept(c);
-            if unchanged.is_none() {
-                if let Some(s) = in_seed(c) {
-                    // It lives in the seed: nothing of it in the output.
-                    without.extend(s.without.clone().map(|w| (c.name.clone(), w)));
-                    continue;
-                }
+    let (mut text, mut stamps) = (String::from(HEADER), String::new());
+    // What is in the output now and still holds, and what is made in this build.
+    let (mut kept, mut built) = (0, 0);
+    for c in &cmds {
+        // It came with the image if the image says so, or the seed knows this very file.
+        let ours = b.image || seed_layer.stamps.get(&c.name).is_some_and(|s| s.file == c.stamp);
+        let inputs = src.inputs(c, ours);
+        let digest = inputs.digest();
+        // Unchanged: recorded with the same file and the same inputs, and (Layer::read)
+        // its entry is in the file the record vouches for. In the output, else in the seed.
+        let result = if let Some(s) = old.holds(c, &digest) {
+            kept += 1;
+            match &s.without {
+                Some(why) => Err(why.clone()),
+                None => Ok(old.entries[&c.name].clone()),
             }
-            let result = match unchanged {
-                Some(s) => match (&s.without, old_entries.remove(&c.name)) {
-                    (Some(why), _) => Err(why.clone()),
-                    (None, Some(e)) => Ok(e),
-                    // Recorded, but its entry is gone from the file: build it again.
-                    (None, None) => src.entry(c, b.image).map_err(str::to_string),
-                },
-                None => {
-                    let ours = b.image || seed_stamps.get(&c.name).is_some_and(|s| s.stamp == c.stamp && s.without.is_none());
-                    src.entry(c, ours).map_err(str::to_string)
-                }
-            };
-            match result {
-                Ok(e) => {
-                    text.push_str(&e.render());
-                    stamps.push_str(&format!("{}\t{}\n", c.name, c.stamp));
-                }
-                Err(why) => {
-                    stamps.push_str(&format!("{}\t{}\t{why}\n", c.name, c.stamp));
-                    without.push((c.name.clone(), why));
-                }
+        } else if let Some(s) = seed_layer.holds(c, &digest).filter(|_| !b.full) {
+            // It lives in the seed: nothing of it in the output.
+            without.extend(s.without.clone().map(|why| (c.name.clone(), why)));
+            continue;
+        } else {
+            built += 1;
+            src.entry(c, inputs).map_err(str::to_string)
+        };
+        let mut s = Stamp { file: c.stamp.clone(), inputs: digest, without: None };
+        match result {
+            Ok(e) => text.push_str(&e.render()),
+            Err(why) => {
+                s.without = Some(why.clone());
+                without.push((c.name.clone(), why));
             }
         }
+        stamps.push_str(&s.line(&c.name));
+    }
+    // Written when something was made, or when what is there no longer stands (a record
+    // of a command that is gone or has moved to the seed, files that do not match).
+    let mut failed = false;
+    let mut wrote = None;
+    if built > 0 || kept != old.stamps.len() || old.broken {
         let done = std::fs::create_dir_all(&out)
-            .and_then(|_| write_atomic(&out.join(BUILT), &text))
-            .and_then(|_| write_atomic(&out.join(STAMPS), &stamps));
+            .and_then(|_| write_atomic(&out.join(STAMPS), &stamps_text(&text, &stamps)))
+            .and_then(|_| write_atomic(&out.join(BUILT), &text));
         match done {
             Ok(()) => wrote = Some(text.len()),
             Err(e) => {
@@ -627,15 +742,15 @@ fn build(b: Build) -> u8 {
     println!(
         "catalog: {total} commands on the PATH, {with} with an entry ({percent:.1}%), {} without; {} built, {} unchanged",
         without.len(),
-        todo.len(),
-        cmds.len() - todo.len()
+        built,
+        cmds.len() - built
     );
     if !without.is_empty() {
         println!("without an entry: {}", without.iter().map(|(n, why)| format!("{n} ({why})")).collect::<Vec<_>>().join(", "));
     }
     match (src.help_run, src.sandbox.as_ref().and_then(|s| s.as_ref().err())) {
         (_, Some(why)) => println!("help: no program was run: {why}"),
-        (0, None) if todo.is_empty() => {}
+        (0, None) if built == 0 => {}
         (0, None) => println!("help: no program was run: {}", src.help_never().unwrap_or("no command needed it")),
         (n, None) => println!("help: {n} programs run with --help in the sandbox, {} printed nothing, {} timed out", src.help_silent, src.help_timeout),
     }
@@ -663,6 +778,43 @@ mod tests {
         assert_ne!(s, stamp("/bin/busybox", 800_001, 1_700_000_000));
         assert_ne!(s, stamp("/bin/busybox", 800_000, 1_700_000_001));
         assert_ne!(s, stamp("/usr/bin/busybox", 800_000, 1_700_000_000));
+    }
+
+    #[test]
+    fn stamps_are_read_only_with_the_file_they_name() {
+        let cat = "#! catalog 1\nls \"List directory contents\"\n";
+        let lines = "ls\t00000001\t00000002\nmystery\t00000003\t00000004\tno-description\n";
+        let l = Layer::parse(cat.as_bytes(), &stamps_text(cat, lines)).expect("they belong together");
+        assert_eq!((l.stamps.len(), l.entries.len(), l.stamps["mystery"].without.as_deref()), (2, 1, Some("no-description")));
+        assert_eq!(l.stamps["ls"].line("ls") + &l.stamps["mystery"].line("mystery"), lines);
+        // Another built.cat, however little it differs; no first line; an older format.
+        assert!(Layer::parse(b"#! catalog 1\nls \"List directory content\"\n", &stamps_text(cat, lines)).is_none());
+        assert!(Layer::parse(cat.as_bytes(), lines).is_none());
+        assert!(Layer::parse(cat.as_bytes(), &stamps_text(cat, lines).replace("stamps 2", "stamps 1")).is_none());
+        // The first line fits, the lines do not: an entry nobody vouches for, a line
+        // whose entry is not there, a line with a reason next to an entry, a short line.
+        for lines in ["", "ls\t1\t2\nrm\t1\t2\n", "ls\t1\t2\twhy\n", "ls\t1\n"] {
+            assert!(Layer::parse(cat.as_bytes(), &stamps_text(cat, lines)).is_none(), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn the_inputs_hash_follows_what_the_entry_is_made_from() {
+        let pkg = |v: &str| Some(catalog::Package { name: "tool".into(), version: v.into(), description: "A tool".into() });
+        let base = || Inputs { owner: pkg("1.2-r0"), ours: false, reviewed: None, described: "A tool".into() };
+        let d = base().digest();
+        assert_eq!((d.len(), &d), (8, &base().digest()));
+        // The package release is not in the entry; its version, the description and the
+        // reviewed entry are.
+        assert_eq!(d, Inputs { owner: pkg("1.2-r7"), ..base() }.digest());
+        assert_ne!(d, Inputs { owner: pkg("1.3-r0"), ..base() }.digest());
+        assert_ne!(d, Inputs { described: "The tool".into(), ..base() }.digest());
+        let reviewed = |summary: &str| Some(Entry { name: "tool".into(), summary: summary.into(), ..Entry::default() });
+        assert_ne!(d, Inputs { reviewed: reviewed("A tool"), ..base() }.digest());
+        assert_ne!(Inputs { reviewed: reviewed("A tool"), ..base() }.digest(), Inputs { reviewed: reviewed("The tool"), ..base() }.digest());
+        // Nobody's, or the image's own.
+        let nobody = |ours| Inputs { owner: None, ours, reviewed: None, described: String::new() }.digest();
+        assert_ne!(nobody(false), nobody(true));
     }
 
     #[test]
