@@ -64,6 +64,14 @@ the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release
 [`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
 the pinned Alpine branch.
 
+## Documentation
+
+- [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.
+- [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
+  by default, and the page lists every field it may carry and what is never collected. Nothing
+  is collected or sent today: the client, the schema and the backend are not written.
+- [`docs/man/`](docs/man/): the man pages of `rang` and `ao`.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with
