@@ -84,10 +84,13 @@ https://gdassori.github.io/rangos/
 
 The site has the latest run, one page per run and the build history. A run shows its
 result, the table of `test/ci.list` (pass/fail, duration and the number of `ok`/`FAIL`
-checks of each test), a showcase captured in the booted image by `test/showcase.sh` (`vw`
-on the example views as terminal screens, the help of `rang`, `ao` and `installer`, and an
-installer plan for a blank disk), the desktop screenshots, the timings and the sizes of
-the built artifacts. The history lists every published run, newest first, with the trend
+checks of each test), a showcase captured in the booted image by `test/showcase.sh` (what
+`vw run` draws in a terminal for a handful of views, each with the data of that machine
+and the keys that were pressed: a table and its selection, a filter, a chart, a stream and
+a form, the confirmation of an action; then an installer plan for a blank disk and the help
+of `rang`, `ao` and `installer`), the desktop screenshots, the timings and the sizes of
+the built artifacts. A view is captured only once its data is on the screen: one that
+stays empty fails the test, and `site/check.py` refuses a site that shows an empty frame. The history lists every published run, newest first, with the trend
 of the timings and sizes across runs.
 
 The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
