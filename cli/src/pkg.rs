@@ -1731,8 +1731,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         drop(first);
         assert!(waiter.join().unwrap());
-        // ... and it is free again once that one is done.
-        assert!(Lock::take(&path, Duration::ZERO, &mut || notices += 1).is_ok());
+        // ... and it is free again once that one is done. Not asked with a zero wait: the
+        // tests are threads of one process, and a child that another test is starting holds
+        // a copy of every open file, this lock's included, from its fork to its exec (the
+        // file is close-on-exec, so it is closed only there). For that instant the lock is
+        // still held although nobody here has it, and a zero-wait request would be refused.
+        // A short bounded wait, with a notice of its own that is not counted.
+        assert!(Lock::take(&path, Duration::from_secs(5), &mut || ()).is_ok());
         assert_eq!(notices, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

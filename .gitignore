@@ -1,5 +1,6 @@
 out/
 views/target/
+cli/target/
 verify/target/
 .claude/*
 !.claude/settings.json
