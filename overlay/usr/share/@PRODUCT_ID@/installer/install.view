@@ -2,7 +2,7 @@
 # button asks first and shows the exact command, with the disk and the name typed for it
 # in the disk step. `installer run` checks that name against the disk once more.
 view "Install 7/7: install"
-text "Nothing has been changed so far. This step erases the disk below."
+text "The button below erases the disk named here. Nothing is changed before that."
 table answers "Install onto" <- installer summary | cols disk,typed,size,user,hostname  every 3s
 button "Erase the disk and install" -> installer run --disk /dev/{answers.disk} --confirm-name={answers.typed} --background  confirm
 log progress "Progress" <- installer log

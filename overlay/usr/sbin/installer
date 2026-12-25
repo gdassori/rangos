@@ -701,7 +701,8 @@ step_number() {
 # started.
 install_status() {
 	[ -f "$STATE_DIR/install.status" ] || return 0
-	sed -n '1s/ .*//p' "$STATE_DIR/install.status"
+	# The first word of the first line ("failed 1" is "failed").
+	sed -n -e '1s/ .*//' -e 1p "$STATE_DIR/install.status"
 }
 
 # net_online: a default route, and the package mirror's name resolves.
