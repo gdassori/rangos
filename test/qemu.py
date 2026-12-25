@@ -284,19 +284,21 @@ def desktopboot(image, outdir, net=False):
 
         if not prime(vm):
             return fail(vm, "no shell on the serial console")
-        t_shell = time.time()
 
         steps = {}
+        # Host-side, seconds since QEMU started (includes the firmware and the typed passphrase).
         timings = {
             "luks_prompt": t_prompt - vm.t0,
             "root_ready": t_root - vm.t0,
-            "shell": t_shell - vm.t0,
         }
+        # Guest-side, the uptime each SMOKE-STEP line carries: the host only reads those lines
+        # after its serial shell is primed, so host clocks here would all read the same value.
+        uptime = {}
         for name, label in (("desktop", "sway"), ("browser", "chromium"), ("page", "page")):
             # No start= offset: each SMOKE-STEP <name> line is unique per run and the driver
             # (running independently inside the guest) can outrun these host-side waits, so
             # len(vm.text()) taken "now" can already be past it - search the whole buffer.
-            m = vm.wait_for(rf"SMOKE-STEP {name} (ok|fail)", SMOKE_TIMEOUT)
+            m = vm.wait_for(rf"SMOKE-STEP {name} (ok|fail) ([0-9.]+)", SMOKE_TIMEOUT)
             if not m:
                 diag, _ = run_capture(vm, "echo ---net-debug---; cat /tmp/smoke-net-debug.txt 2>&1; "
                                        "echo ---sway.log---; cat /tmp/sway.log 2>&1; "
@@ -305,14 +307,13 @@ def desktopboot(image, outdir, net=False):
                 sys.stderr.write(f"--- diagnostics ---\n{diag or '(no shell response)'}\n")
                 return fail(vm, f"no SMOKE-STEP {name} within {SMOKE_TIMEOUT}s")
             steps[name] = m.group(1)
-            timings[label] = time.time() - vm.t0
+            uptime[label] = float(m.group(2))
 
         # No start= offset here: SMOKE-DONE can arrive in the same read as the last
         # SMOKE-STEP line (both written back-to-back by the driver), so len(vm.text()) right
         # after that match can already be past it - search the whole buffer instead.
         if not vm.wait_for(r"SMOKE-DONE", 30):
             return fail(vm, "no SMOKE-DONE after the smoke steps")
-        timings["done"] = time.time() - vm.t0
 
         images = {}
         for png in ("01-desktop.png", "02-browser.png", "03-github.png"):
@@ -344,6 +345,7 @@ def desktopboot(image, outdir, net=False):
             "commit": os.environ.get("COMMIT_SHA", ""),
             "date": os.environ.get("RUN_DATE", ""),
             "timings_s": {k: round(v, 1) for k, v in timings.items()},
+            "guest_uptime_s": {k: round(v, 1) for k, v in uptime.items()},
             "steps": steps,
             "images": images,
             "url": url,

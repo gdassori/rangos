@@ -24,7 +24,9 @@ qemu_py() {
   docker image inspect $QEMU_IMAGE >/dev/null 2>&1 || docker build -q -t $QEMU_IMAGE "$TESTDIR" >/dev/null || return 1
   mkdir -p "$ROOT/out/test"
   name=$PRODUCT_ID-qemu-$$
-  trap 'docker kill "$name" >/dev/null 2>&1' EXIT INT TERM
+  # '|| true': under set -e a failing trap command (the container has already gone) would
+  # replace the script's exit status with its own.
+  trap 'docker kill "$name" >/dev/null 2>&1 || true' EXIT INT TERM
   extra_disk_mount=""
   extra_disk_env=""
   if [ -n "${EXTRA_DISK:-}" ]; then

@@ -89,7 +89,7 @@ xwayland disable
 # colour, which test/check-png.py (and the T10.13 Done-check) rejects as "looks blank";
 # swaynag (ships with the sway package) draws a bar with text/buttons, and the driver opens
 # a foot terminal too, so the capture has real content even before chromium opens.
-exec_always swaynag -m 'Rang OS - T10.13 graphical smoke test' -b 'ok' true
+exec_always swaynag -m 'Rang OS - graphical smoke test' -b 'ok' true
 exec /usr/local/bin/smoke-driver.sh
 SWAYCFG
 chroot /mnt chown smoketest:smoketest /home/user/.sway-test
@@ -101,7 +101,9 @@ cat > /mnt/usr/local/bin/smoke-driver.sh <<'DRIVERSH'
 # serial console (/dev/console). Never part of Rang OS or the installer.
 set -u
 OUT=/tmp/smoke
-mark() { echo "SMOKE-STEP $1 $2 $(awk "{print int(\$1)}" /proc/uptime)" > /dev/console; }
+# The third field is the guest's uptime in seconds: run.json's step timings come from it,
+# because the host reads these lines only once its serial shell is up (later).
+mark() { echo "SMOKE-STEP $1 $2 $(cut -d' ' -f1 /proc/uptime)" > /dev/console; }
 mkdir -p "$OUT"
 sleep 3
 # foot (T10.13 Done-check): a terminal window open before the first screenshot, so it shows
@@ -110,10 +112,14 @@ foot >"$OUT/foot.log" 2>&1 &
 sleep 2
 if grim "$OUT/01-desktop.png" 2>"$OUT/grim1.err"; then mark desktop ok; else mark desktop fail; fi
 
-chromium --ozone-platform=wayland --no-first-run --no-sandbox --disable-gpu \
+# A fresh profile on every boot: /tmp is on the disk, and a profile left by the previous run
+# makes Chromium open a "Restore pages?" bubble over the page. --test-type hides the
+# "unsupported command-line flag" bar that --no-sandbox would otherwise show.
+rm -rf /tmp/chrome-profile
+chromium --ozone-platform=wayland --no-first-run --no-sandbox --test-type --disable-gpu \
 	--disable-dev-shm-usage --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-profile \
 	https://github.com >"$OUT/chromium.log" 2>&1 &
-sleep 5
+sleep 3
 if grim "$OUT/02-browser.png" 2>"$OUT/grim2.err"; then mark browser ok; else mark browser fail; fi
 
 url=""; title=""
