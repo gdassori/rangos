@@ -5,9 +5,11 @@
 #
 #   1. test/mkinstalled.sh builds the plain (non-desktop) disk through `installer run`;
 #   2. the disk boots alone, the user logs in, becomes root and runs
-#          find / -xdev ! -uid 0 ! -path "/home/*"
+#          find / -xdev ! -user 0 ! -path "/home/*"
 #      which must print nothing but the entries of the allow-list below. -xdev keeps the
-#      audit on the one filesystem that holds / and /home (not /proc, /sys, /dev, /run);
+#      audit on the one filesystem that holds / and /home (not /proc, /sys, /dev, /run).
+#      `-user 0` is the plan's `-uid 0`: the installed system's find (busybox) has no -uid
+#      and takes a numeric id with -user;
 #   3. negative control, same boot: the login user creates a file under /var/tmp, the
 #      audit runs again, and the gate must fail on exactly that file; the file is removed
 #      and a third audit must be clean again.
@@ -121,7 +123,7 @@ awk -F: '$1=="root" {print "INFO root password field: " ($2=="" ? "empty" : ($2 
 # audit <TAG>: one "<TAG>: <entry>" line per entry (find's own errors included: they fail
 # the gate too), then "<TAG>_RC=<find's status>".
 audit() {
-	found=$(find / -xdev ! -uid 0 ! -path "/home/*" 2>&1); rc=$?
+	found=$(find / -xdev ! -user 0 ! -path "/home/*" 2>&1); rc=$?
 	[ -z "$found" ] || printf '%s\n' "$found" | sed "s|^|$1: |"
 	echo "$1_RC=$rc"
 }
