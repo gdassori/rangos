@@ -24,8 +24,11 @@
 # before anything of it is printed: on a hit the output is withheld and the test fails
 # there. The keys `rang backup init` generates inside the guest never leave a root-only
 # directory there; the root half checks that they are in no output.
-# Not covered here (F40): `installer run` prints the LUKS recovery key it generates, which
-# this test cannot know and so cannot scan for.
+# The LUKS recovery key `installer run` generates and prints once stays in the guest too
+# (F40): the installer runs under private_install (test/private-install.sh), which takes
+# the key line out of the transcript before any of it reaches the serial console. This test
+# cannot know that key, so it looks for its shape instead: a word of 24 symbols of the
+# recovery-key alphabet, in a captured output or a serial log, is treated as a secret.
 #
 # Every fact is a line of its own, matched as a whole line (F29).
 set -eu
@@ -60,9 +63,10 @@ userpassf="$ROOT/out/test/backup.userpass"
 keyf="$ROOT/out/test/backup.key"
 answersf="$ROOT/out/test/backup.answers.toml"
 patterns="$ROOT/out/test/backup.patterns"
+selflog="$ROOT/out/test/backup.selfcheck.log"
 mkdir -p "$ROOT/out/test"
 rm -f "$img"
-cleanup() { rm -f "$img" "$passf" "$userpassf" "$keyf" "$answersf" "$patterns"; }
+cleanup() { rm -f "$img" "$passf" "$userpassf" "$keyf" "$answersf" "$patterns" "$selflog"; }
 trap cleanup EXIT
 # ESP 512 MiB + root: the base set (about 190 MiB), restic (54 MiB), the repositories.
 dd if=/dev/zero of="$img" bs=1M count=0 seek=1536 2>/dev/null
@@ -94,32 +98,46 @@ guest_key=/tmp/backup-test-key
 	done > "$patterns"
 )
 serial="$ROOT/out/test/serial.log"
-# holds_secret <text>: true if <text> holds a generated secret.
-holds_secret() { printf '%s\n' "$1" | grep -qF -f "$patterns"; }
+# A recovery key (os-data-init, D04.3) as a word of its own: 24 symbols, no I, O, 0, 1.
+keyword='(^|[^A-Za-z0-9])[A-HJ-NP-Z2-9]{24}([^A-Za-z0-9]|$)'
+# holds_secret <text>: true if <text> holds a generated secret or a recovery-key-shaped word.
+holds_secret() {
+	printf '%s\n' "$1" | grep -qF -f "$patterns" && return 0
+	printf '%s\n' "$1" | grep -qE -- "$keyword"
+}
 # show <captured output>: called after every VM run, while $serial is still that run's log
 # (each run overwrites it). Prints the output - unless it or the serial log holds a
-# generated secret: then nothing of either is printed or kept (the serial log is published
-# with the CI report), and the test stops as failed.
+# generated secret or a word shaped like a recovery key: then nothing of either is printed
+# or kept (the serial log is published with the CI report), and the test stops as failed.
 show() {
 	sh_hit=0
 	if holds_secret "$1"; then sh_hit=1; fi
-	if [ -f "$serial" ] && grep -qaF -f "$patterns" "$serial"; then
+	if [ -f "$serial" ] && { grep -qaF -f "$patterns" "$serial" || grep -qaE -- "$keyword" "$serial"; }; then
 		sh_hit=1
-		echo "withheld by test/backup.sh: this log held a generated secret" > "$serial"
+		echo "withheld by test/backup.sh: this log held a generated secret or a recovery key" > "$serial"
 	fi
 	if [ "$sh_hit" -ne 0 ]; then
-		echo "FAIL - a generated secret is in the captured output or the serial log: both withheld" >&2
+		echo "FAIL - a generated secret or a recovery key is in the captured output or the serial log: both withheld" >&2
 		exit 1
 	fi
 	printf '%s\n' "$1"
 }
 # The withholding itself, before any VM: a text that holds the key does not come out of
-# show, and ends the (sub)shell with status 1; a text without one comes out as it is.
+# show, and ends the (sub)shell with status 1; a text without one comes out as it is. The
+# serial log of these four is a file of this self-check, never the log another test left.
+madeup="os-data-init: recovery key (store this safely, shown once): ABCDEFGHJKLMNPQRSTUVWXYZ"
+rm -f "$selflog"
 set +e
-probe=$( (show "INSTALL_RC=0 $(cat "$keyf") SCAFFOLD_RC=0") 2>&1 )
+probe=$( (serial=$selflog; show "INSTALL_RC=0 $(cat "$keyf") SCAFFOLD_RC=0") 2>&1 )
 probe_rc=$?
-clean=$( (show "INSTALL_RC=0") 2>&1 )
+clean=$( (serial=$selflog; show "INSTALL_RC=0") 2>&1 )
 clean_rc=$?
+# the installer's own line, with a made-up key of the right shape: in the output, then in the log
+reckey=$( (serial=$selflog; show "$madeup") 2>&1 )
+reckey_rc=$?
+printf 'boot\n%s\nlogin:\n' "$madeup" > "$selflog"
+logkey=$( (serial=$selflog; show "INSTALL_RC=0") 2>&1 )
+logkey_rc=$?
 set -e
 if [ "$probe_rc" -eq 1 ] && ! holds_secret "$probe" && has "$probe" "both withheld" && ! has "$probe" "INSTALL_RC"; then
 	ok "an output that holds a generated secret is withheld, and the test fails"
@@ -127,6 +145,18 @@ else
 	bad "an output that holds a generated secret is withheld, and the test fails"
 fi
 check "an output without one is printed as it is" [ "$clean_rc:$clean" = "0:INSTALL_RC=0" ]
+if [ "$reckey_rc" -eq 1 ] && has "$reckey" "both withheld" && ! has "$reckey" "ABCDEFGH"; then
+	ok "an output with a recovery key line (24 symbols) is withheld too"
+else
+	bad "an output with a recovery key line (24 symbols) is withheld too"
+fi
+if [ "$logkey_rc" -eq 1 ] && has "$logkey" "both withheld" && ! has "$logkey" "INSTALL_RC" &&
+	[ -s "$selflog" ] && ! grep -qaE -- "$keyword" "$selflog" && ! grep -q "login:" "$selflog"; then
+	ok "a serial log with a recovery key line is emptied, and the output withheld"
+else
+	bad "a serial log with a recovery key line is emptied, and the output withheld"
+fi
+rm -f "$selflog"
 unset probe
 
 # --- boot 1: install, then put the scaffolding on the installed disk. All in one boot: once
@@ -134,9 +164,11 @@ unset probe
 # OVMF picking the installed disk's own boot loader (two valid ESPs). "btest" is only this
 # live session's name for the opened volume. ---
 scenario=$(cat "$TESTDIR/backup-root.sh")
+private=$(cat "$TESTDIR/private-install.sh")
 case "$scenario" in *SCENARIO_EOF*) echo "test/backup-root.sh must not contain SCENARIO_EOF" >&2; exit 1 ;; esac
 script1=$(cat <<GUEST
-/usr/sbin/installer run --answers /tmp/answers.toml; echo "INSTALL_RC=\$?"
+$private
+private_install /usr/sbin/installer run --answers /tmp/answers.toml; echo "INSTALL_RC=\$?"
 (
 	set -e
 	cryptsetup luksOpen --key-file "$guest_pass" /dev/vda2 btest
@@ -181,6 +213,15 @@ out1=$(
 ) || true
 show "$out1"
 check "installer run --answers installs, restic as an extra package" lines "$out1" "INSTALL_RC=0" "RESTIC=installed"
+# show has already refused a transcript or a serial log with a key-shaped word in it; said
+# again here, with the line that tells where the key went.
+if line "$out1" "private_install: recovery key captured in guest" &&
+	! printf '%s\n' "$out1" | grep -qE -- "$keyword" && ! has "$out1" "os-data-init: recovery key" &&
+	! grep -qaE -- "$keyword" "$serial"; then
+	ok "the recovery key stays in the guest: no 24-symbol key in the install transcript or its serial log"
+else
+	bad "the recovery key stays in the guest: no 24-symbol key in the install transcript or its serial log"
+fi
 check "test scaffolding (root script, key file, rang) is on the installed disk" line "$out1" "SCAFFOLD_RC=0"
 if line "$out1" "RANG=copied"; then
 	echo "note - the installer does not install rang yet: the test copied it from the live image"
@@ -194,6 +235,7 @@ R=/run/backup-test
 echo "WHO=$(id -un)"
 rang backup list > /tmp/user-list.out 2>&1; echo "USER-LIST rc=$?"
 cat /tmp/user-list.out
+rm -f /tmp/user-list.out
 rang backup rules > /dev/null 2>&1; echo "USER-RULES rc=$?"
 if [ -r "/etc/$P/secrets/backup.key" ]; then echo USER-KEY=readable; else echo USER-KEY=unreadable; fi
 if ls "/etc/$P/secrets" > /dev/null 2>&1; then echo USER-SECRETS=listable; else echo USER-SECRETS=closed; fi
