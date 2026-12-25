@@ -35,6 +35,10 @@ pub struct Vendor {
     pin_file: &'static str,
     /// Run after the install, without privileges: the installed program must start.
     pub check: &'static [&'static str],
+    /// Packages of the system's own repositories that are installed with it, in the same
+    /// transaction and the same commit: what the program needs to do its work and its
+    /// package does not name as a dependency.
+    pub with: &'static [&'static str],
 }
 
 pub const VENDORS: &[Vendor] = &[Vendor {
@@ -44,6 +48,8 @@ pub const VENDORS: &[Vendor] = &[Vendor {
     key_url: "https://downloads.claude.ai/keys/claude-code.rsa.pub",
     pin_file: include_str!("../../keys/claude-code/SHA256SUMS"),
     check: &["/usr/bin/claude", "--version"],
+    // D06.1 (F54): the agent runs commands with bash, and starts without it.
+    with: &["bash"],
 }];
 
 /// The vendor repository `name` comes from, if it comes from one.
@@ -54,6 +60,20 @@ pub fn of_package(name: &str) -> Option<&'static Vendor> {
 /// The vendor repositories a list of package names needs, each once.
 pub fn of_packages(names: &[String]) -> Vec<&'static Vendor> {
     VENDORS.iter().filter(|v| names.iter().any(|n| n == v.package)).collect()
+}
+
+/// `names` as an install takes them: after them, the packages their vendors say they are
+/// installed with (`with`), each once. A name that is no vendor's package adds nothing.
+pub fn with_companions(names: &[String]) -> Vec<String> {
+    let mut all = names.to_vec();
+    for v in of_packages(names) {
+        for w in v.with {
+            if !all.iter().any(|n| n == w) {
+                all.push(w.to_string());
+            }
+        }
+    }
+    all
 }
 
 /// The SHA-256 of `name` in the text of a SHA256SUMS file, if it is listed there with a
@@ -187,6 +207,7 @@ mod tests {
             let pin = v.key_sha256();
             assert_eq!(pin.len(), 64, "{}: no pin for {} in its SHA256SUMS", v.package, v.key_name);
             assert!(crate::pkg::valid_name(v.package));
+            assert!(v.with.iter().all(|w| crate::pkg::valid_name(w) && of_package(w).is_none()));
             assert!(v.repository.starts_with("https://") && v.key_url.starts_with("https://"));
             assert!(!v.repository.contains(char::is_whitespace) && !v.repository.contains('#'));
             assert!(!v.key_name.contains('/') && v.key_name.ends_with(".rsa.pub"));
@@ -220,6 +241,7 @@ mod tests {
             key_url: "https://repo.example/keys/demo.rsa.pub",
             pin_file: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  demo.rsa.pub\n",
             check: &["/usr/bin/demo", "--version"],
+            with: &[],
         };
         assert!(v.verify(b"abc", "the key").is_ok());
         for wrong in [&b"abd"[..], b"", b"abc\n", b" abc"] {
@@ -267,5 +289,15 @@ mod tests {
         assert_eq!(of_packages(&names).len(), 1);
         assert_eq!(of_packages(&names[..1]).len(), 0);
         assert!(of_package("claude-code").is_some() && of_package("claude").is_none());
+    }
+
+    #[test]
+    fn a_vendor_package_brings_what_it_is_installed_with_once() {
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        assert_eq!(with_companions(&names(&["claude-code"])), names(&["claude-code", "bash"]));
+        assert_eq!(with_companions(&names(&["bash", "claude-code"])), names(&["bash", "claude-code"]));
+        assert_eq!(with_companions(&names(&["htop", "claude-code", "jq"])), names(&["htop", "claude-code", "jq", "bash"]));
+        assert_eq!(with_companions(&names(&["htop", "bash"])), names(&["htop", "bash"]));
+        assert_eq!(with_companions(&names(&["claude-code", "bash"])), with_companions(&with_companions(&names(&["claude-code"]))));
     }
 }

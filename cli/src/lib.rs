@@ -196,13 +196,13 @@ pub fn man_page(table: &Table) -> String {
     }
     if table.bin == "ao" {
         s += ".SH VENDOR REPOSITORIES\n";
-        s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. The line and the key are part of the \\(lqadd: claude\\-code\\(rq commit; if the install fails, both are taken out again. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
+        s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. bash is installed with it, in the same transaction: the agent runs commands with it, and its package does not depend on it. The line, the key and both names in /etc/apk/world are one commit, \\(lqadd: claude\\-code bash\\(rq; if the install fails, all of it is taken out again. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
     }
     if table.bin == "rang" {
         s += ".SH AGENT\n";
         s += "\\fBagent\\fR installs, checks, signs in to and starts the coding agent, Claude Code.\n";
         s += ".TP\n.B rang agent start \\fR[\\-\\-yes] [\\-\\- \\fIarguments\\fR...]\n";
-        s += "Starts the agent. When it is not installed yet, \\(lqao claude\\-code\\(rq is run first: it shows the plan and asks (\\-\\-yes: do not ask; required where there is no terminal). What follows \\-\\- is handed to the agent: \\(lqrang agent start \\-\\- \\-\\-version\\(rq.\n";
+        s += "Starts the agent. When it is not installed yet, \\(lqao claude\\-code\\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\\-\\-yes: do not ask; required where there is no terminal). What follows \\-\\- is handed to the agent: \\(lqrang agent start \\-\\- \\-\\-version\\(rq.\n";
         s += ".TP\n.B rang agent check \\fR[\\-\\-json]\n";
         s += "Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \\(lqrang agent\\(rq is the same.\n";
         s += ".TP\n.B rang agent login\n";

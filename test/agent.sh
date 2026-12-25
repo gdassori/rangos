@@ -10,7 +10,8 @@
 #      wrong key at the key's path, a try, no terminal and no --yes), then
 #      `rang agent start --yes -- --version`, which runs `ao claude-code` and then the agent;
 #      `claude --version`, `claude doctor`, the commit in /etc, `rang agent check`; a key
-#      tampered with afterwards is refused too;
+#      tampered with afterwards is refused too. bash comes with the agent (F54: the agent
+#      runs commands with it): the same install, the same commit, and no refusal leaves it;
 #   4. boot 3, the same disk again with no network interface (the reboot of the Done-check):
 #      `claude --version` still prints and nothing ran to make it so.
 #
@@ -134,12 +135,13 @@ else
 	echo "$t-KEY: absent"
 fi
 echo "$t-REPO-LINES: $(grep -cxF '@URL@' /etc/apk/repositories) of $(grep -c . /etc/apk/repositories)"
-echo "$t-WORLD: $(grep -cxF claude-code /etc/apk/world)"
+echo "$t-WORLD: claude-code $(grep -cxF claude-code /etc/apk/world), bash $(grep -cxF bash /etc/apk/world)"
 ROOTSH
 	echo "$1-STATE-RC=$?"
 }
 agent() {
 	a_out=$(apk info -e claude-code 2>/dev/null); echo "$1-PACKAGE: [$a_out] rc=$?"
+	a_out=$(apk info -e bash 2>/dev/null); echo "$1-BASH: [$a_out] rc=$?"
 	if [ -e /usr/bin/claude ]; then echo "$1-PROGRAM=present"; else echo "$1-PROGRAM=absent"; fi
 	if [ -e "$HOME/.claude/.credentials.json" ]; then echo "$1-CREDENTIALS=present"; else echo "$1-CREDENTIALS=absent"; fi
 }
@@ -197,10 +199,10 @@ else
 	bad "the installed system has rang, and rang --help describes the agent verb as it is"
 fi
 if all "$out" "SCAFFOLD-RC=0" "BASE-STATE-RC=0" "BASE-COMMITS: 2" "BASE-STATUS-LINES: 0" "BASE-KEY: absent" \
-	"BASE-REPO-LINES: 0 of 2" "BASE-WORLD: 0" "BASE-PACKAGE: [] rc=1" "BASE-PROGRAM=absent" "BASE-CREDENTIALS=absent"; then
-	ok "baseline: /etc clean, no agent, no vendor repository line, no vendor key, no credentials"
+	"BASE-REPO-LINES: 0 of 2" "BASE-WORLD: claude-code 0, bash 0" "BASE-PACKAGE: [] rc=1" "BASE-BASH: [] rc=1" "BASE-PROGRAM=absent" "BASE-CREDENTIALS=absent"; then
+	ok "baseline: /etc clean, no agent, no bash, no vendor repository line, no vendor key, no credentials"
 else
-	bad "baseline: /etc clean, no agent, no vendor repository line, no vendor key, no credentials"
+	bad "baseline: /etc clean, no agent, no bash, no vendor repository line, no vendor key, no credentials"
 fi
 if all "$out" "claude: not installed (install and start it with: rang agent start)" "CHECK0-RC=1" \
 	'{"agent":"claude","installed":false,"version":null,"logged_in":false}' "CHECK0-JSON-RC=1"; then
@@ -215,10 +217,10 @@ else
 	bad "offline: rang agent start and ao claude-code each say so in one line and exit 1"
 fi
 if all "$out" "OFFLINE-STATE-RC=0" "OFFLINE-COMMITS: 2" "OFFLINE-STATUS-LINES: 0" "OFFLINE-KEY: absent" \
-	"OFFLINE-REPO-LINES: 0 of 2" "OFFLINE-WORLD: 0" "OFFLINE-PACKAGE: [] rc=1" "OFFLINE-PROGRAM=absent"; then
-	ok "offline: nothing installed, no commit, /etc clean, no key and no repository line added"
+	"OFFLINE-REPO-LINES: 0 of 2" "OFFLINE-WORLD: claude-code 0, bash 0" "OFFLINE-PACKAGE: [] rc=1" "OFFLINE-BASH: [] rc=1" "OFFLINE-PROGRAM=absent"; then
+	ok "offline: nothing installed (no agent, no bash), no commit, /etc clean, no key and no repository line added"
 else
-	bad "offline: nothing installed, no commit, /etc clean, no key and no repository line added"
+	bad "offline: nothing installed (no agent, no bash), no commit, /etc clean, no key and no repository line added"
 fi
 
 # --- 3. boot 2, with a network interface: the refusals, then the install. ---
@@ -256,6 +258,8 @@ rang agent start --yes -- --version; echo "START-RC=$?"
 agent INSTALL
 state INSTALL
 echo "VERSION: [$(claude --version 2>/dev/null | head -n1)]"
+# F54: the agent runs commands with bash; this is the form it starts one in.
+b_out=$(bash --noprofile --norc -o pipefail -c 'echo ok' 2>&1); echo "BASH-RUN: [$b_out] rc=$?"
 echo "CLAUDE-BIN: $(stat -L -c '%a %U:%G' /usr/bin/claude 2>/dev/null) $(($(stat -L -c %s /usr/bin/claude 2>/dev/null || echo 0) / 1048576)) MiB"
 echo "OWNER: [$(apk info -W /usr/bin/claude 2>/dev/null | head -n1)]"
 
@@ -278,7 +282,8 @@ git -C /etc show --name-only --format= HEAD | sed 's/^/COMMIT-FILE: /'
 echo "INFO the commit of the install changes $(git -C /etc show --name-only --format= HEAD | grep -c .) files"
 echo "COMMIT-REPO-LINE: $(git -C /etc show HEAD:apk/repositories | grep -cxF '@URL@')"
 echo "COMMIT-KEY: $(git -C /etc show 'HEAD:apk/keys/@KEY@' | sha256sum | cut -d' ' -f1)"
-echo "COMMIT-WORLD: $(git -C /etc show HEAD:apk/world | grep -cxF claude-code)"
+echo "COMMIT-WORLD: claude-code $(git -C /etc show HEAD:apk/world | grep -cxF claude-code), bash $(git -C /etc show HEAD:apk/world | grep -cxF bash)"
+git -C /etc show --format= HEAD -- apk/world | sed -n 's/^\([+-][^+-].*\)$/COMMIT-WORLD-DIFF: \1/p'
 ROOTSH
 
 rang agent check; echo "CHECK-RC=$?"
@@ -322,36 +327,37 @@ refusal() {
 }
 wrong=$(printf '%s\n' "$out" | sed -n 's/^WRONGKEY-SHA256: \([0-9a-f]\{64\}\)$/\1/p' | head -n1)
 if [ -n "$wrong" ] && [ "$wrong" != "$KEY_PIN" ] &&
-	all "$out" "WRONGKEY-PLACED=0" "WRONGKEY-RC=1" "WRONGKEY-ROOT-RC=1" "WRONGKEY-PACKAGE: [] rc=1" "WRONGKEY-PROGRAM=absent" &&
+	all "$out" "WRONGKEY-PLACED=0" "WRONGKEY-RC=1" "WRONGKEY-ROOT-RC=1" "WRONGKEY-PACKAGE: [] rc=1" "WRONGKEY-BASH: [] rc=1" "WRONGKEY-PROGRAM=absent" &&
 	[ "$(count "$out" "$(refusal "$wrong")")" -eq 2 ]; then
-	ok "a wrong key at the key's path: refused by ao and by its root half, each in one line naming the pin; nothing installed"
+	ok "a wrong key at the key's path: refused by ao and by its root half, each in one line naming the pin; nothing installed (no agent, no bash)"
 else
-	bad "a wrong key at the key's path: refused by ao and by its root half, each in one line naming the pin; nothing installed"
+	bad "a wrong key at the key's path: refused by ao and by its root half, each in one line naming the pin; nothing installed (no agent, no bash)"
 fi
 if all "$out" "WRONGKEY-REMOVED=0" "WRONGKEY-STATE-RC=0" "WRONGKEY-COMMITS: 2" "WRONGKEY-STATUS-LINES: 0" \
-	"WRONGKEY-REPO-LINES: 0 of 2" "WRONGKEY-WORLD: 0"; then
+	"WRONGKEY-REPO-LINES: 0 of 2" "WRONGKEY-WORLD: claude-code 0, bash 0"; then
 	ok "the refusal changed nothing: no commit, no repository line, /etc clean once the wrong key is taken away"
 else
 	bad "the refusal changed nothing: no commit, no repository line, /etc clean once the wrong key is taken away"
 fi
-if all "$out" "TRY-RC=1" "NOYES-RC=2" "LOGIN-NOTTY-RC=2" "REFUSED-PACKAGE: [] rc=1" "REFUSED-STATE-RC=0" "REFUSED-COMMITS: 2" \
-	"REFUSED-STATUS-LINES: 0" "REFUSED-KEY: absent" "REFUSED-REPO-LINES: 0 of 2" "REFUSED-CREDENTIALS=absent" &&
+if all "$out" "TRY-RC=1" "NOYES-RC=2" "LOGIN-NOTTY-RC=2" "REFUSED-PACKAGE: [] rc=1" "REFUSED-BASH: [] rc=1" "REFUSED-STATE-RC=0" "REFUSED-COMMITS: 2" \
+	"REFUSED-STATUS-LINES: 0" "REFUSED-KEY: absent" "REFUSED-REPO-LINES: 0 of 2" "REFUSED-WORLD: claude-code 0, bash 0" "REFUSED-CREDENTIALS=absent" &&
 	has "$out" "ao try: claude-code comes from its vendor's repository" &&
 	has "$out" "ao: not confirmed: pass --yes where there is no terminal to ask on; nothing was changed" &&
 	has "$out" "rang agent login: needs a terminal"; then
-	ok "ao try claude-code (1), rang agent start with nobody to ask (2) and rang agent login without a terminal (2) are refused and change nothing"
+	ok "ao try claude-code (1), rang agent start with nobody to ask (2) and rang agent login without a terminal (2) are refused and change nothing (no agent, no bash)"
 else
-	bad "ao try claude-code (1), rang agent start with nobody to ask (2) and rang agent login without a terminal (2) are refused and change nothing"
+	bad "ao try claude-code (1), rang agent start with nobody to ask (2) and rang agent login without a terminal (2) are refused and change nothing (no agent, no bash)"
 fi
 
-if all "$out" "START-RC=0" "rang agent: Claude Code is not installed; installing it with: ao claude-code" "ao: route core: claude-code" \
-	"INSTALL-PACKAGE: [claude-code] rc=0" "INSTALL-PROGRAM=present" &&
-	rline "$out" 'ao: installed claude-code; recorded in /etc as [0-9a-f]{7,40} add: claude-code' &&
+if all "$out" "START-RC=0" "rang agent: Claude Code is not installed; installing it with: ao claude-code" "ao: route core: claude-code bash" \
+	"ao: claude-code is installed together with bash: it needs it to do its work, and its package does not say so" \
+	"INSTALL-PACKAGE: [claude-code] rc=0" "INSTALL-BASH: [bash] rc=0" "INSTALL-PROGRAM=present" &&
+	rline "$out" 'ao: installed claude-code bash; recorded in /etc as [0-9a-f]{7,40} add: claude-code bash' &&
 	rline "$out" 'ao: plan: install [0-9]+ packages? \(afterwards: .+\)' &&
 	has "$out" "ao: claude-code is published in its vendor's own repository; installing it adds to /etc/apk the repository $REPO_URL and its signing key $KEY_NAME (sha256 $KEY_PIN)"; then
-	ok "Done-check 1: rang agent start runs ao claude-code (route, repository, key pin and plan shown; installed and recorded)"
+	ok "Done-check 1: rang agent start runs ao claude-code (route, bash with it, repository, key pin and plan shown; installed and recorded)"
 else
-	bad "Done-check 1: rang agent start runs ao claude-code (route, repository, key pin and plan shown; installed and recorded)"
+	bad "Done-check 1: rang agent start runs ao claude-code (route, bash with it, repository, key pin and plan shown; installed and recorded)"
 fi
 # The agent's own line, printed by `rang agent start --yes -- --version` after the install
 # and again by the second start, and the same line from `claude --version`.
@@ -367,13 +373,16 @@ if rline "$out" 'DOCTOR-RC=[0-9]+' && rline "$out" 'DOCTOR: Package manager: apk
 else
 	bad "Done-check 3: claude doctor shows Package manager: apk"
 fi
+check "F54: on the installed system bash --noprofile --norc -o pipefail -c 'echo ok' prints ok" line "$out" "BASH-RUN: [ok] rc=0"
 if all "$out" "COMMIT-FILE: apk/keys/$KEY_NAME" "COMMIT-FILE: apk/repositories" "COMMIT-FILE: apk/world" \
-	"COMMIT-REPO-LINE: 1" "COMMIT-KEY: $KEY_PIN" "COMMIT-WORLD: 1" "INSTALL-SUBJECT: add: claude-code" "INSTALL-COMMITS: 3"; then
-	ok "the install is one commit (add: claude-code) holding the repository line, the key (the pinned SHA-256) and the world line"
+	"COMMIT-REPO-LINE: 1" "COMMIT-KEY: $KEY_PIN" "COMMIT-WORLD: claude-code 1, bash 1" "COMMIT-WORLD-DIFF: +claude-code" "COMMIT-WORLD-DIFF: +bash" \
+	"INSTALL-SUBJECT: add: claude-code bash" "INSTALL-COMMITS: 3" &&
+	[ "$(printf '%s\n' "$out" | grep -c '^COMMIT-WORLD-DIFF: ')" -eq 2 ]; then
+	ok "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256) and the two world lines, claude-code and bash"
 else
-	bad "the install is one commit (add: claude-code) holding the repository line, the key (the pinned SHA-256) and the world line"
+	bad "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256) and the two world lines, claude-code and bash"
 fi
-if all "$out" "INSTALL-STATE-RC=0" "INSTALL-STATUS-LINES: 0" "INSTALL-KEY: $KEY_PIN 644 root:root" "INSTALL-REPO-LINES: 1 of 3" "INSTALL-WORLD: 1"; then
+if all "$out" "INSTALL-STATE-RC=0" "INSTALL-STATUS-LINES: 0" "INSTALL-KEY: $KEY_PIN 644 root:root" "INSTALL-REPO-LINES: 1 of 3" "INSTALL-WORLD: claude-code 1, bash 1"; then
 	ok "git -C /etc status is clean after the install; the key on disk is the pinned one, root-owned, mode 644"
 else
 	bad "git -C /etc status is clean after the install; the key on disk is the pinned one, root-owned, mode 644"
@@ -389,10 +398,10 @@ if all "$out" "CHECK-RC=0" "CHECK-JSON-RC=0" "claude: $version; not logged in (l
 else
 	bad "rang agent check: installed, that version, not logged in (one line, and as JSON)"
 fi
-if all "$out" "AGAIN-RC=0" "ao: claude-code: already installed and recorded; nothing to do" "AGAIN-STATE-RC=0" "AGAIN-COMMITS: 3" "AGAIN-STATUS-LINES: 0"; then
-	ok "ao claude-code again: nothing to do, no commit, /etc clean"
+if all "$out" "AGAIN-RC=0" "ao: route core: claude-code bash" "ao: claude-code bash: already installed and recorded; nothing to do" "AGAIN-WORLD: claude-code 1, bash 1" "AGAIN-STATE-RC=0" "AGAIN-COMMITS: 3" "AGAIN-STATUS-LINES: 0"; then
+	ok "ao claude-code again: nothing to do (the agent and bash are installed and recorded), no commit, /etc clean"
 else
-	bad "ao claude-code again: nothing to do, no commit, /etc clean"
+	bad "ao claude-code again: nothing to do (the agent and bash are installed and recorded), no commit, /etc clean"
 fi
 tampered=$(printf '%s\n' "$out" | sed -n 's/^TAMPERED-KEY: \([0-9a-f]\{64\}\) .*$/\1/p' | head -n1)
 if [ -n "$tampered" ] && [ "$tampered" != "$KEY_PIN" ] &&
@@ -415,6 +424,7 @@ echo "NET-ADDR: [$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}')]
 echo "VERSION: [$(claude --version 2>/dev/null | head -n1)]"
 rang agent start -- --version; echo "START-RC=$?"
 rang agent check; echo "CHECK-RC=$?"
+b_out=$(bash --noprofile --norc -o pipefail -c 'echo ok' 2>&1); echo "BASH-RUN: [$b_out] rc=$?"
 agent REBOOT
 state REBOOT
 GUEST
@@ -427,14 +437,15 @@ if [ "$rc" -eq 0 ] && all "$out" "NET-ADDR: []" "SYNCED=0"; then
 else
 	bad "boot 3: the installed disk boots again, with no network interface"
 fi
-if [ -n "$version" ] && all "$out" "VERSION: [$version]" "START-RC=0" "CHECK-RC=0" "REBOOT-PACKAGE: [claude-code] rc=0" &&
+if [ -n "$version" ] && all "$out" "VERSION: [$version]" "START-RC=0" "CHECK-RC=0" "REBOOT-PACKAGE: [claude-code] rc=0" \
+	"REBOOT-BASH: [bash] rc=0" "BASH-RUN: [ok] rc=0" &&
 	[ "$(count "$out" "$version")" -ge 1 ] && ! has "$out" "ao: "; then
-	ok "Done-check 4: after the reboot claude --version still prints ($version); rang agent start starts it without installing anything"
+	ok "Done-check 4: after the reboot claude --version still prints ($version); rang agent start starts it without installing anything; bash still runs"
 else
-	bad "Done-check 4: after the reboot claude --version still prints (${version:-none}); rang agent start starts it without installing anything"
+	bad "Done-check 4: after the reboot claude --version still prints (${version:-none}); rang agent start starts it without installing anything; bash still runs"
 fi
-if all "$out" "REBOOT-STATE-RC=0" "REBOOT-COMMITS: 3" "REBOOT-SUBJECT: add: claude-code" "REBOOT-STATUS-LINES: 0" \
-	"REBOOT-REPO-LINES: 1 of 3" && rline "$out" "REBOOT-KEY: $KEY_PIN [0-7]+ root:root"; then
+if all "$out" "REBOOT-STATE-RC=0" "REBOOT-COMMITS: 3" "REBOOT-SUBJECT: add: claude-code bash" "REBOOT-STATUS-LINES: 0" \
+	"REBOOT-REPO-LINES: 1 of 3" "REBOOT-WORLD: claude-code 1, bash 1" && rline "$out" "REBOOT-KEY: $KEY_PIN [0-7]+ root:root"; then
 	ok "after the reboot: no new commit, /etc clean, the repository line and the pinned key still there"
 else
 	bad "after the reboot: no new commit, /etc clean, the repository line and the pinned key still there"

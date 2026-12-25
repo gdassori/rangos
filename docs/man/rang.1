@@ -74,7 +74,7 @@ repair a broken update or ESP (owned by T04.6).
 \fBagent\fR installs, checks, signs in to and starts the coding agent, Claude Code.
 .TP
 .B rang agent start \fR[\-\-yes] [\-\- \fIarguments\fR...]
-Starts the agent. When it is not installed yet, \(lqao claude\-code\(rq is run first: it shows the plan and asks (\-\-yes: do not ask; required where there is no terminal). What follows \-\- is handed to the agent: \(lqrang agent start \-\- \-\-version\(rq.
+Starts the agent. When it is not installed yet, \(lqao claude\-code\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\-\-yes: do not ask; required where there is no terminal). What follows \-\- is handed to the agent: \(lqrang agent start \-\- \-\-version\(rq.
 .TP
 .B rang agent check \fR[\-\-json]
 Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \(lqrang agent\(rq is the same.

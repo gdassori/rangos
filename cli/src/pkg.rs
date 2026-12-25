@@ -27,7 +27,9 @@
 //! the same `core` route with one step before it: the root half adds the repository line
 //! and the vendor's signing key, checked against its pinned hash, and both become part of
 //! the `add:` commit. If the install fails they are taken out again. Such a package is
-//! installed, never tried: a signing key is not something to sample.
+//! installed, never tried: a signing key is not something to sample. What the vendor's
+//! program needs and its package does not depend on (bash, for Claude Code) is added to
+//! the names of the request: the same transaction, the same commit, the same rollback.
 //!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
@@ -306,7 +308,7 @@ impl Io<'_> {
 /// `ao add|try|rm ...` as typed by the user (or by root). Exit codes: D03.14.
 pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let req = match parse(verb, args) {
-        Ok(r) => r,
+        Ok(r) => with_companions(r),
         Err(e) => {
             let _ = writeln!(err, "ao {}: {e}", verb.word());
             return 2;
@@ -326,6 +328,17 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     }
     // D05.1: the route is printed before anything happens. Every native package is `core`.
     io.say(&format!("ao: route core: {}", req.names.join(" ")));
+    // What is installed with a vendor's package without having been named is said, once:
+    // it is in the route line above and in the commit, and the reason is not obvious.
+    if verb == Verb::Add {
+        let world = read(WORLD);
+        for v in &vendors {
+            let new: Vec<&str> = v.with.iter().copied().filter(|w| !names_in(&world).contains(w)).collect();
+            if !new.is_empty() {
+                io.say(&format!("ao: {} is installed together with {}: it needs it to do its work, and its package does not say so", v.package, new.join(" ")));
+            }
+        }
+    }
     // D05.7: what a vendor repository adds to the system's trust is shown before the question.
     for v in vendors.iter().filter(|v| !vendor_ready(v)) {
         io.say(&format!(
@@ -391,6 +404,16 @@ fn preflight(req: &Request) -> Result<String, String> {
         return Err(apk_failure(&text, &format!("resolving {}", req.names.join(" "))));
     }
     Ok(plan_summary(req.verb, &text))
+}
+
+/// An install of a vendor's package is an install of what that package is installed with
+/// as well (`Vendor::with`): one transaction, one commit, one rollback. Both halves do this
+/// to the request they parsed, so the names are the same wherever they are shown or used.
+fn with_companions(mut req: Request) -> Request {
+    if req.verb == Verb::Add {
+        req.names = vendor::with_companions(&req.names);
+    }
+    req
 }
 
 /// A request that names a vendor's package is refused when it is a try: the repository's
@@ -531,7 +554,8 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         };
     };
     let req = match parse(verb, &args[1..]) {
-        Ok(r) => r,
+        // Here too: the root half can be called without the caller's half.
+        Ok(r) => with_companions(r),
         Err(e) => {
             let _ = writeln!(err, "ao-priv {}: {e}", verb.word());
             return 2;
