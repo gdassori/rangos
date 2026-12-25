@@ -1,0 +1,6 @@
+installer: plan for /dev/vda (nothing is changed)
+  erase: the entire disk /dev/vda (all existing partitions and data)
+  size:  67108864 bytes
+  new layout (GPT, D04.12):
+    1  /dev/vda1   512 MiB  EFI System Partition (vfat, label rangos-esp)
+    2  /dev/vda2  rest     LUKS2, ext4 inside (label rangos-root)
