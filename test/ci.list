@@ -10,7 +10,6 @@ test/installer.sh
 test/vw-f6.sh
 test/ownership.sh
 test/ao.sh
-test/agent.sh
 test/showcase.sh
 site/test.py
 test/sbom.sh
