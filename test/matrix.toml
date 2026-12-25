@@ -14,8 +14,8 @@
 #            "cannot run: <why>"), anything else is a failure.
 #   pending  instead of run: the cell is not implemented yet; the text names the task that
 #            owns what is missing. `test/matrix run` never runs such a cell.
-#   timeout  optional, seconds (default 900): a cell still running after that is killed
-#            and fails.
+#   timeout  optional, whole seconds from 1 to 86400 (default 900): a cell still running
+#            after that is killed and fails.
 # The name of a cell is <variant>-<target>-<medium>. A combination with no cell here is
 # "n/a" in the table of D10.2.
 #

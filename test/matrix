@@ -57,6 +57,7 @@ TIER_TEXT = {
 KEYS = {"variant", "target", "medium", "tier", "run", "pending", "timeout"}
 CANNOT_RUN = 77
 DEFAULT_TIMEOUT = 900
+MAX_TIMEOUT = 86400
 OK_RE = re.compile(rb"^ok\s")
 FAIL_RE = re.compile(rb"^FAIL\b")
 SKIP_RE = re.compile(rb"^skip\s")
@@ -65,6 +66,12 @@ CANNOT_RE = re.compile(rb"^cannot run: (.*)")
 
 class MatrixError(Exception):
     pass
+
+
+def shown(value):
+    """A value of the matrix file for an error message: one line, not a page."""
+    text = repr(value)
+    return text if len(text) <= 60 else text[:57] + "..."
 
 
 def recipe_variants():
@@ -85,20 +92,24 @@ def load(path):
             doc = tomllib.load(f)
     except OSError as e:
         raise MatrixError(f"{path}: {e.strerror}") from e
-    except tomllib.TOMLDecodeError as e:
-        raise MatrixError(f"{path}: {e}") from e
+    except RecursionError as e:
+        raise MatrixError(f"{path}: nested too deeply to be a matrix") from e
+    except ValueError as e:  # not TOML (tomllib.TOMLDecodeError), or not UTF-8
+        raise MatrixError(f"{path}: {' '.join(str(e).split())}") from e
     if set(doc) != {"cell"} or not isinstance(doc["cell"], list) or not doc["cell"]:
         raise MatrixError(f"{path}: expected [[cell]] tables and nothing else")
     variants = recipe_variants()
     cells, seen = [], set()
     for n, raw in enumerate(doc["cell"], 1):
         where = f"{path}: cell {n}"
+        if not isinstance(raw, dict):
+            raise MatrixError(f"{where}: not a table (a cell is written as [[cell]] and its keys)")
         unknown = sorted(set(raw) - KEYS)
         if unknown:
-            raise MatrixError(f"{where}: unknown key {unknown[0]}")
+            raise MatrixError(f"{where}: unknown key {shown(unknown[0])}")
         for key, valid in (("variant", variants), ("target", TARGETS), ("medium", MEDIA), ("tier", TIERS)):
-            if raw.get(key) not in valid:
-                raise MatrixError(f"{where}: {key} = {raw.get(key)!r}, expected one of: {' '.join(valid)}")
+            if not isinstance(raw.get(key), str) or raw[key] not in valid:
+                raise MatrixError(f"{where}: {key} = {shown(raw.get(key))}, expected one of: {' '.join(valid)}")
         name = f"{raw['variant']}-{raw['target']}-{raw['medium']}"
         where = f"{path}: cell {name}"
         if (raw["medium"] == "any") != (raw["target"] == "community"):
@@ -112,8 +123,8 @@ def load(path):
         if not isinstance(text, str) or not text.strip() or "\n" in text:
             raise MatrixError(f"{where}: run or pending must be one line of text")
         timeout = raw.get("timeout", DEFAULT_TIMEOUT)
-        if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
-            raise MatrixError(f"{where}: timeout must be a positive number of seconds")
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 0 < timeout <= MAX_TIMEOUT:
+            raise MatrixError(f"{where}: timeout must be a whole number of seconds, 1 to {MAX_TIMEOUT}")
         cells.append({
             "name": name, "tier": raw["tier"], "run": raw.get("run"),
             "pending": raw.get("pending"), "timeout": timeout,

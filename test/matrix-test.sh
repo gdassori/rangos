@@ -6,7 +6,8 @@
 #      cell makes `run` exit 1 after every cell has run, with a table that names it; a cell
 #      that cannot run (exit 77) and a cell killed at its timeout are failures; a cell that
 #      is not implemented is never run and never counted as passed; a matrix file with a
-#      mistake is refused with exit 2. Then the real file: it loads, and its cells and
+#      mistake (not TOML, TOML of another shape, a value of the wrong type) is refused
+#      with exit 2 and one line, never a traceback. Then the real file: it loads, and its cells and
 #      tiers are those of the table of D10.2 in plan/design/10-quality.md. The fixture
 #      runs' own output is kept out of this test's output (it holds planted FAIL lines)
 #      and shown only when a check on it fails.
@@ -92,12 +93,14 @@ expect "run without a selection: usage, exit 2" 2 has "Usage:"
 run test/matrix run --pr --matrix "$tmp/missing.toml"
 expect "a matrix file that does not exist: exit 2" 2 has "missing.toml"
 
-# refused <description> <text of the message> <matrix file content>: exit 2, nothing run.
+# refused <description> <text of the message> <matrix file content>: exit 2 with that
+# message as the one line of output (no traceback), nothing run.
+one_line() { [ "$(printf '%s\n' "$out" | wc -l)" -eq 1 ] && case $out in "matrix: "*) ;; *) return 1 ;; esac; }
 refused() {
   msg=$2
   printf '%s\n' "$3" > "$tmp/bad.toml"
   run test/matrix run --pr --matrix "$tmp/bad.toml"
-  expect "refused: $1" 2 eval 'has "$msg" && ! has "== cell"'
+  expect "refused: $1" 2 eval 'has "$msg" && one_line && ! has "== cell"'
 }
 cell='[[cell]]
 variant = "core-vm"
@@ -112,7 +115,7 @@ refused "the same cell twice" "cell core-vm-qemu-efi: defined twice" "$cell
 run = \"true\"
 $cell
 run = \"true\""
-refused "an unknown key" "unknown key image" "$cell
+refused "an unknown key" "unknown key 'image'" "$cell
 run = \"true\"
 image = \"x\""
 refused "a variant the recipe does not have" "variant = 'nosuch'" "[[cell]]
@@ -129,6 +132,56 @@ tier = \"hourly\"
 run = \"true\""
 refused "a file that is not TOML" "bad.toml" "[[cell]
 variant ="
+# Valid TOML of the wrong shape: every one a refusal, none a traceback.
+not_table="not a table (a cell is written as [[cell]] and its keys)"
+refused "a cell that is a number (cell=[1])" "cell 1: $not_table" 'cell=[1]'
+refused "a cell that is a string" "cell 1: $not_table" 'cell=["x"]'
+refused "a cell that is an array (nested arrays)" "cell 1: $not_table" 'cell=[[1]]'
+refused "a number after a table in the cell array" "cell 2: $not_table" \
+  'cell = [{variant = "core-vm", target = "qemu", medium = "efi", tier = "pr", run = "true"}, 2]'
+no_cells="expected [[cell]] tables and nothing else"
+refused "cell is a number, not an array" "$no_cells" 'cell = 1'
+refused "cell is one table, not an array of tables" "$no_cells" '[cell]
+variant = "core-vm"'
+refused "an empty array of cells" "$no_cells" 'cell = []'
+refused "an empty file" "$no_cells" ''
+refused "a top-level key beside the cells" "$no_cells" "limit = 1
+$cell
+run = \"true\""
+# with <key> <TOML value> [<line to add>]: the cell above with that key's value replaced.
+with() { printf '%s\n' "$cell" | sed "s|^$1 = .*|$1 = $2|"; [ $# -lt 3 ] || printf '%s\n' "$3"; }
+refused "a number where the variant is expected" "cell 1: variant = 1, expected one of:" "$(with variant 1 'run = "true"')"
+refused "a list where the target is expected" "cell 1: target = ['qemu'], expected one of:" "$(with target '["qemu"]' 'run = "true"')"
+refused "a table where the medium is expected" "cell 1: medium = {'a': 1}, expected one of:" "$(with medium '{a = 1}' 'run = "true"')"
+refused "a boolean where the tier is expected" "cell 1: tier = True, expected one of:" "$(with tier true 'run = "true"')"
+refused "a variant of two lines" "cell 1: variant = 'a\\nb', expected one of:" "$(with variant '"a\\nb"' 'run = "true"')"
+one_text="cell core-vm-qemu-efi: run or pending must be one line of text"
+refused "a number where the command is expected" "$one_text" "$cell
+run = 5"
+refused "a list where the command is expected" "$one_text" "$cell
+run = [\"true\"]"
+refused "an empty command" "$one_text" "$cell
+run = \"\""
+refused "a command of two lines" "$one_text" "$cell
+run = \"a\\nb\""
+refused "a table where the pending note is expected" "$one_text" "$cell
+pending = {task = \"T99.9\"}"
+seconds="cell core-vm-qemu-efi: timeout must be a whole number of seconds, 1 to 86400"
+for value in '"5"' '[5]' 1.5 true 0 -3 99999999999999999999 nan; do
+  refused "timeout = $value" "$seconds" "$cell
+run = \"true\"
+timeout = $value"
+done
+printf '[[cell]]\nvariant = "\377\376"\n' > "$tmp/bad.toml"
+run test/matrix run --pr --matrix "$tmp/bad.toml"
+expect "refused: a file that is not UTF-8" 2 eval 'has "bad.toml" && one_line'
+python3 -c 'print("cell = " + "[" * 100000 + "]" * 100000)' > "$tmp/bad.toml"
+run test/matrix run --pr --matrix "$tmp/bad.toml"
+expect "refused: arrays nested 100000 deep" 2 eval 'has "nested too deeply" && one_line'
+run test/matrix run --pr --matrix "$tmp"
+expect "refused: a directory given as the matrix file" 2 one_line
+run test/matrix list --matrix "$tmp/bad.toml"
+expect "list refuses a bad matrix file the same way" 2 one_line
 
 echo "== the real matrix (test/matrix.toml)"
 run test/matrix list
