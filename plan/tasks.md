@@ -764,7 +764,7 @@ Independent rebuild verification job. Detail and decisions: `plan/design/09-secu
 
 ### T11.1 Installer CLI skeleton `installer {next,step,plan,run,net-state,help,get,set}` with `--answers` [M2]
 Installer CLI skeleton `installer {next,step,plan,run,net-state,help,get,set}` with `--answers`. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker on task/T11.1. Orchestrator choices in the brief: POSIX sh at /usr/sbin/installer reusing os-data-init; answers file is a flat TOML subset (key = "value"); test/mkinstalled.sh refactored to call `installer run --answers` so there is one install path; raw sparse disk images in the harness stand in for qcow2.
 - Depends: T04.12, T02.15
 - Note: Plan change P1 (2026-12-24): dropped T02.7 (the optional signed Secure Boot path) from Depends; T04.12 and T02.7 had replaced the retired T04.2/T02.6.
 - Done-check: `installer run --answers test.toml` does a classic install onto a blank qcow2 in the VM (partition, LUKS2+ext4, `apk add --root`, D11.1) and the next boot reaches a login prompt from the disk (`test/vm`); `installer plan --disk X --dry-run` prints the erase list and changes nothing (`lsblk` identical before/after). On that boot `findmnt /` shows the `PRODUCT_ID-root` LUKS mapping and `findmnt /boot/efi` the ESP, both from the generated `/etc/fstab` (and `/etc/crypttab` if used); a reboot keeps both (R19).
