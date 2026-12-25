@@ -487,6 +487,42 @@ fn a_path_being_typed() {
     assert!(names(&index, "/no/such/dir/x").is_empty());
 }
 
+/// A system with programs and nothing else (an installed disk today: no applications
+/// directory, no views, no commands database, no package index, no history, no settings):
+/// the rows are the programs and the system actions, and a query is not an error.
+#[test]
+fn sources_that_are_not_there_are_empty_not_errors() {
+    let fx = Fx::new("bare");
+    fx.programs(&["git", "git-shell"]);
+    let gone = fx.dir.join("no-such-directory");
+    let sources = Sources {
+        path: vec![fx.dir.join("usr/bin"), gone.join("bin")],
+        home: Some(gone.join("home")),
+        applications: vec![gone.join("applications")],
+        views: vec![gone.join("views")],
+        commands: vec![gone.join("commands")],
+        alpine_idx: Some(gone.join("commands/alpine.idx")),
+        graphical: false,
+        desktops: vec![],
+        cache: Some(gone.join("cache/index")),
+    };
+    let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
+    let index = setup.index();
+    assert_eq!(index.rows.iter().filter(|r| r.kind == Kind::Program).count(), 2);
+    assert!(index.rows.iter().all(|r| matches!(r.kind, Kind::Program | Kind::System)));
+    let (mut out, mut err) = (vec![], vec![]);
+    assert_eq!(cli::run(&["query".into(), "--json".into(), "gi".into()], &setup, &mut out, &mut err), 0);
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.starts_with(&format!("[{{\"kind\":\"program\",\"name\":\"git\",\"argv\":[\"{}\"]", fx.path("usr/bin/git"))), "{out}");
+    assert!(err.is_empty());
+    let mut out = vec![];
+    assert_eq!(cli::run(&["query".into(), "--json".into(), "".into()], &setup, &mut out, &mut err), 0);
+    assert_eq!(String::from_utf8(out).unwrap(), "[]\n");
+    // The cache is written where it was asked for, and nothing else was made.
+    assert!(gone.join("cache/index").is_file());
+    assert_eq!(std::fs::read_dir(&gone).unwrap().count(), 1);
+}
+
 #[test]
 fn the_standard_sources_of_a_product() {
     let s = Sources::standard("prod", Some(PathBuf::from("/home/user")), true, vec!["sway".into()]);

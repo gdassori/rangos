@@ -1,0 +1,18 @@
+Attribution for the CLI catalogue (this directory)
+
+built.cat is written by `vw catalog build` when the image is built: one entry per command
+on the image's PATH. The one-line summary of an entry comes from the first of these that
+has one:
+
+  reviewed/*.cat          written for this project.
+  the commands database   the descriptions of commands/generated/ in the source tree. They
+                          are tldr-pages text, under the terms given below.
+                          Changes made here, on top of those listed below: a description
+                          is cut to at most 12 words and 80 characters, and a final full
+                          stop is dropped.
+  the apk database        the description of the Alpine Linux package that ships the
+                          command, as the package states it (it is in /lib/apk/db/installed
+                          of this image too), cut the same way.
+
+The attribution of the commands database follows, as its generator wrote it.
+

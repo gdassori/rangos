@@ -309,6 +309,8 @@ INTERFACES
 # - `ao`, and its root half under its second name, copied from this medium (they are part of
 #   the image, not of an apk package yet: X21.4); `rang` with them (T06.1): `rang agent start`
 #   is how the agent is installed (through `ao`) and started on the installed system;
+#   and the launcher's helper, /usr/libexec/os/os-launcher (T08.13), which `rang launcher`
+#   starts by that path;
 # - /etc/apk/repositories: the branch this medium was built from; without it `apk` on the
 #   installed system knows no repository at all;
 # - the one doas rule of the system (D03.4: doas is for the person at the terminal, who types
@@ -320,14 +322,21 @@ INTERFACES
 install_ao() {
 	[ -x /usr/bin/ao ] || die "no /usr/bin/ao on this medium (it is part of the image)"
 	[ -x /usr/bin/rang ] || die "no /usr/bin/rang on this medium (it is part of the image)"
+	# `vw` too (F66, F63): views run on the installed system as they do on this medium.
+	[ -x /usr/bin/vw ] || die "no /usr/bin/vw on this medium (it is part of the image)"
+	# The launcher's helper (T08.13, D08.10): `rang launcher` starts it by this path.
+	[ -x /usr/libexec/os/os-launcher ] || die "no /usr/libexec/os/os-launcher on this medium (it is part of the image)"
 	[ -x "$target/usr/bin/doas" ] || die "no doas in $target (it is part of the base package set)"
-	for b in ao rang; do
+	for b in ao rang vw; do
 		cp "/usr/bin/$b" "$target/usr/bin/$b"
 		chown 0:0 "$target/usr/bin/$b"
 		chmod 755 "$target/usr/bin/$b"
 	done
 	mkdir -p "$target/usr/libexec/os"
 	ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv"
+	cp /usr/libexec/os/os-launcher "$target/usr/libexec/os/os-launcher"
+	chown 0:0 "$target/usr/libexec/os/os-launcher"
+	chmod 755 "$target/usr/libexec/os/os-launcher"
 
 	printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$target/etc/apk/repositories"
 

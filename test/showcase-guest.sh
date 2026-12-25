@@ -24,56 +24,17 @@ text() {
 
 # The terminal: a detached 100x28 tmux terminal of its own (its own server, -L showcase:
 # nothing to do with the user's session). Its screen is the terminal emulator's own state,
-# so a full-screen program is captured as drawn.
+# so a full-screen program is captured as drawn. How its screen is read and waited for
+# (`look`, `holds`, `await`, `steps`) is test/view-wait.sh, which test/showcase.sh puts in
+# front of this file: the graphical smoke test waits for its views the same way.
 T="tmux -u -L showcase"
-WAIT=30 # seconds a condition gets, at least (each look at the screen takes a little more)
-esc=$(printf '\033')
-
-# look: the screen now, with its colours and attributes in $shot, as plain text in $plain.
-look() {
-	shot=$($T capture-pane -e -p -t showcase)
-	plain=$(printf '%s\n' "$shot" | sed "s/$esc\[[0-9;]*m//g")
-}
-
-# holds <condition>: is it true of $plain? A condition is "<n> <extended regex>" (at least
-# n lines of the screen match) or "awk <program>" (the program, fed the screen, exits 0).
-# No condition holds while the view says that a source has not delivered yet: `loading` in
-# the heading of a widget or after a line of text, `no data yet` in the title bar.
-holds() {
-	if printf '%s\n' "$plain" | grep -Eq 'no data yet|^(==|--) .* loading [=-]*$|\[loading\]'; then
-		return 1
-	fi
-	case $1 in
-	awk\ *) printf '%s\n' "$plain" | awk "${1#awk }" ;;
-	*) [ "$(printf '%s\n' "$plain" | grep -Ec -- "${1#* }")" -ge "${1%% *}" ] ;;
-	esac
-}
-
-# await <condition>: looks four times a second, for $WAIT seconds, until the condition
-# holds on two screens 0.3 s apart: a frame that is only half drawn, or on its way to the
-# next one, is never the capture. The second of the two screens is left in $shot.
-await() {
-	n=$((WAIT * 4))
-	while [ "$n" -gt 0 ]; do
-		look
-		if holds "$1"; then
-			sleep 0.3
-			look
-			holds "$1" && return 0
-		fi
-		sleep 0.25
-		n=$((n - 1))
-	done
-	return 1
-}
+PANE=showcase
 
 # screen <id> <command line> <step>...: types the command line into the shell of a new
-# terminal, then takes the steps in order:
-#   wait:<condition>   until the condition holds (see `holds`, `await`)
-#   keys:<key>...      tmux key names, pressed one at a time
-#   type:<text>        the text, typed as it is
-# The capture is the screen on which the last `wait` was met. A step that is not met ends
-# the steps: the capture is then the screen as it was, and <status> is the step's number.
+# terminal, then takes the steps in order (`steps`, test/view-wait.sh): wait:<condition>,
+# keys:<key>..., type:<text>. The capture is the screen on which the last `wait` was met.
+# A step that is not met ends the steps: the capture is then the screen as it was, and
+# <status> is the step's number.
 screen() {
 	id=$1
 	line=$2
@@ -88,24 +49,7 @@ screen() {
 	done
 	$T send-keys -t showcase -l "$line"
 	$T send-keys -t showcase Enter
-	failed=0
-	step=0
-	for s in "$@"; do
-		step=$((step + 1))
-		case $s in
-		wait:*) await "${s#wait:}" || { failed=$step; break; } ;;
-		keys:*)
-			for k in ${s#keys:}; do
-				$T send-keys -t showcase "$k"
-				sleep 0.2
-			done
-			;;
-		type:*)
-			$T send-keys -t showcase -l "${s#type:}"
-			sleep 0.2
-			;;
-		esac
-	done
+	steps "$@"
 	echo "@@CAP $id $failed@@"
 	printf '%s\n' "$shot" | base64
 	echo "@@END@@"

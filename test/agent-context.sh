@@ -15,10 +15,9 @@
 #      mode of every file; the unprivileged account reads a skill through its link;
 #   3. a disk installed through the installer, booted, the user logged in: the same check
 #      as that user, plus every other command the context names (`command -v`: git, doas,
-#      apk, rc-service, ...). vw is not on an installed system (the installer copies ao and
-#      rang only), which the check is told and verifies: the skill that names vw says what
-#      to do when it is not found, and the day vw is there this test fails until its
-#      command lines are checked there too.
+#      apk, rc-service, ...). vw is on an installed system too (F66: the installer copies
+#      it with ao and rang), so its command lines and the view block are checked there as
+#      in the live image.
 #
 # The check itself (scripts/agent-context) is handed to the guest inside the command: it
 # needs nothing but sh and awk. Lines "ok   - ..." and "FAIL - ..." of a check that ran on
@@ -289,7 +288,7 @@ echo "SKILL-READ=$(sed -n 's/^name: //p' /etc/claude-code/.claude/skills/os-priv
 GUEST
 )
 set +e
-out=$(qemu_py "$img" diskboot "$(guest "--owner --all-commands --absent vw" "$disk_extra")")
+out=$(qemu_py "$img" diskboot "$(guest "--owner --all-commands" "$disk_extra")")
 rc=$?
 set -e
 scan "$out"
@@ -300,12 +299,11 @@ if [ "$rc" -eq 0 ] && line "$out" "WHOAMI=$DEFAULT_USER" && line "$out" "CHECK_R
 else
 	bad "the installed disk boots, $DEFAULT_USER logs in, and the check passes as that user against the system's own tools (exit $rc)"
 fi
-# The 17 of the live image, the absent tool and the other commands, less the view block
-# (no vw to check it with).
+# The 17 of the live image and the other commands.
 check "installed system: the check ran whole: 18 checks" [ "$(count_ok "$out")" -eq 18 ]
 files_ok "installed system" "$out"
 check "installed system: $DEFAULT_USER reads a skill through its link" line "$out" "SKILL-READ=os-priv"
-check "installed system: vw is not there (the installer copies ao and rang only), as the check was told" line "$out" "VW=[]"
+check "installed system: vw is there (the installer copies it with ao and rang), so its command lines were checked" line "$out" "VW=[/usr/bin/vw]"
 check "no generated secret in any captured output or serial log" [ "$leaked" -eq 0 ]
 
 if [ "$fail" -eq 0 ]; then echo "agent-context.sh: all checks passed"; else echo "agent-context.sh: FAILURES above" >&2; fi

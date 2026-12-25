@@ -3,8 +3,12 @@
 IDAT, verifies the exact width/height, and counts distinct colours in a stride-sampled
 subset of pixels, so an all-one-colour (blank) capture fails even though the file itself
 decodes fine.
-Usage: check-png.py <file.png> <expected_w> <expected_h> [min_colors]
+Usage: check-png.py <file.png> <expected_w> <expected_h> [min_colors] [--differs-from <other.png>]
 Only 8-bit RGB/RGBA PNGs are supported (what grim produces); anything else is a FAIL.
+--differs-from (F66): the capture must also not be the picture <other.png> shows, e.g. a
+window that was meant to open over the bare desktop and did not: at least 1 pixel in 100
+of both, compared one to one (alpha ignored), must differ. A missing or undecodable
+<other.png>, or one of another size, is a FAIL.
 """
 import struct
 import sys
@@ -77,13 +81,39 @@ def read_png(path):
     return width, height, bpp, bytes(out)
 
 
+# --differs-from: the least share of pixels that must differ. A blinking cursor or a clock
+# changes a few hundred pixels of 921600; a terminal full of text changes several in 100.
+MIN_DIFFERENT = 0.01
+
+
+def different_share(a, bpp_a, b, bpp_b, npixels):
+    """The share of pixels whose red, green or blue differs between two decoded pictures."""
+    if bpp_a == bpp_b:
+        if a == b:
+            return 0.0
+        rows = range(0, npixels * bpp_a, bpp_a)
+        n = sum(1 for off in rows if a[off:off + 3] != b[off:off + 3])
+    else:
+        n = sum(1 for i in range(npixels) if a[i * bpp_a:i * bpp_a + 3] != b[i * bpp_b:i * bpp_b + 3])
+    return n / npixels
+
+
 def main():
-    if len(sys.argv) < 4:
-        print("usage: check-png.py <file.png> <expected_w> <expected_h> [min_colors]",
-              file=sys.stderr)
+    args = sys.argv[1:]
+    other = None
+    if "--differs-from" in args:
+        at = args.index("--differs-from")
+        if at + 1 >= len(args):
+            args = []
+        else:
+            other = args[at + 1]
+            del args[at:at + 2]
+    if len(args) < 3 or len(args) > 4:
+        print("usage: check-png.py <file.png> <expected_w> <expected_h> [min_colors] "
+              "[--differs-from <other.png>]", file=sys.stderr)
         return 2
-    path, ew, eh = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    min_colors = int(sys.argv[4]) if len(sys.argv) > 4 else 2
+    path, ew, eh = args[0], int(args[1]), int(args[2])
+    min_colors = int(args[3]) if len(args) > 3 else 2
     try:
         w, h, bpp, pixels = read_png(path)
     except Exception as e:
@@ -104,8 +134,25 @@ def main():
         print(f"FAIL: {path}: only {len(colors)} distinct colour(s) sampled, looks blank",
               file=sys.stderr)
         return 1
-    print(f"OK: {path}: {w}x{h}, >= {len(colors)} distinct colours sampled")
+    differs = ""
+    if other is not None:
+        try:
+            ow, oh, obpp, opixels = read_png(other)
+        except Exception as e:
+            print(f"FAIL: {path}: cannot compare with {other}: {e}", file=sys.stderr)
+            return 1
+        if (ow, oh) != (w, h):
+            print(f"FAIL: {path}: cannot compare with {other}: it is {ow}x{oh}", file=sys.stderr)
+            return 1
+        share = different_share(pixels, bpp, opixels, obpp, npixels)
+        if share < MIN_DIFFERENT:
+            print(f"FAIL: {path}: the same picture as {other} ({share:.2%} of the pixels differ, "
+                  f"fewer than {MIN_DIFFERENT:.0%})", file=sys.stderr)
+            return 1
+        differs = f", {share:.1%} of the pixels differ from {other}"
+    print(f"OK: {path}: {w}x{h}, >= {len(colors)} distinct colours sampled{differs}")
     return 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

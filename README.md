@@ -4,6 +4,10 @@ Rang OS (codename **Betta**) is a small, agent-first Linux distribution built on
 The design (see `plan/`; being revised, see `plan/tasks.md`):
 
 - A classic Alpine install on an encrypted disk, installed from a live ISO with networking.
+  The installed system has no second copy of itself to fall back to: a damaged package list
+  is repaired from the same live medium, step by step in
+  [`docs/recovery.md`](docs/recovery.md) (`test/recovery.sh` runs that page on an installed
+  disk).
 - A Korn shell login; agents (Claude Code with your own subscription login, or `smith`, a small
   built-in agent for local models and other providers) are programs you start, not the shell.
 - `ao` installs software: Alpine packages, big apps in an apps sysroot on `/data`, `.deb` packages
@@ -114,6 +118,23 @@ rang launcher bench             # index and keystroke times on 15 000 made-up ro
 `rang launcher` starts `/usr/libexec/os/os-launcher`, built with `vw` by `./build.sh views`.
 `bench` exits 1 over a budget: 30 ms to read the rows warm, 16 ms from a line to its rows.
 
+## CLI catalogue
+
+`vw catalog find <words>` prints the entries of at most five commands that fit the words: a
+one-line summary, the flag for machine-readable output, the main subcommands, a safe sample
+call. It is what an agent reads before it writes a view. The image carries one entry per
+command on its PATH in `/usr/share/<PRODUCT_ID>/catalog/built.cat`, written by
+`vw catalog build` when the image is built, from the hand-reviewed entries of
+[`views/catalog/core.cat`](views/catalog/core.cat), the descriptions of the commands database
+and the descriptions of the installed packages. On a running system `vw catalog build` adds
+the commands installed since to `~/.local/share/<PRODUCT_ID>/catalog/`; there it also reads
+what a command prints for `--help`, run inside a sandbox (no network, its own user namespace,
+every mount read-only, two seconds), and only for commands a package owns. A second build
+skips every command whose file is unchanged and whose entry would be made from the same
+sources (the stamp rule is at the top of `views/vw/src/catalog.rs`).
+`tools/catalog-tokens.py` counts what the entries cost in tokens. Credits: the same tldr-pages descriptions as the commands database;
+the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
+
 ## Documentation
 
 - [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.
@@ -132,8 +153,9 @@ The design and the task list live in [`plan/`](plan/): start with
 
 Every push and pull request runs `.github/workflows/vm.yml`: it builds the image, boots it
 under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
-(`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
-screenshots), and every test listed in `test/ci.list` and its drop-ins `test/ci.d/*.list`
+(`test/smoke-desktop.sh`: sway, a browser against `https://github.com`, then three views
+that `vw run` draws in a terminal window, a screenshot of each), and every test listed in
+`test/ci.list` and its drop-ins `test/ci.d/*.list`
 (a new test adds a file there, one per task). One of them, `test/matrix-test.sh`, runs the
 pull-request tier of the test matrix. Runs on `main` publish their report to
 GitHub Pages:
@@ -146,7 +168,8 @@ checks of each test), a showcase captured in the booted image by `test/showcase.
 `vw run` draws in a terminal for a handful of views, each with the data of that machine
 and the keys that were pressed: a table and its selection, a filter, a chart, a stream and
 a form, the confirmation of an action; then an installer plan for a blank disk and the help
-of `rang`, `ao` and `installer`), the desktop screenshots, the timings and the sizes of
+of `rang`, `ao` and `installer`), the desktop screenshots (the last ones are views in a
+terminal window in sway, each with a caption), the timings and the sizes of
 the built artifacts. A view is captured only once its data is on the screen: one that
 stays empty fails the test, and `site/check.py` refuses a site that shows an empty frame. The history lists every published run, newest first, with the trend
 of the timings and sizes across runs.
