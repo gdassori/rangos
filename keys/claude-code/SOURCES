@@ -1,0 +1,22 @@
+# Pin of the signing key of the Claude Code apk repository (D06.1, D05.7, T06.1).
+#
+# SHA256SUMS holds the SHA-256 of the vendor's public key file `claude-code.rsa.pub`, and
+# nothing else: the key file itself is not kept in this repository. The value is the one the
+# vendor documents for its apk repository,
+#   https://code.claude.com/docs/en/setup#install-with-linux-package-managers
+# and the one the key served at https://downloads.claude.ai/keys/claude-code.rsa.pub hashed
+# to in spike S1 (plan/design/06-agent.md, 2026-12-23).
+#
+# How it is used. The line of SHA256SUMS is compiled into `ao` (cli/src/vendor.rs reads this
+# file at build time). When `ao claude-code` runs on an installed system, the key is
+# downloaded from the vendor - by a process without privileges, and never straight into
+# /etc/apk/keys - and its SHA-256 is compared with this pin. Only bytes that hash to the pin
+# are written to /etc/apk/keys/claude-code.rsa.pub; anything else is refused and nothing is
+# changed. A file already at that path that does not hash to the pin is refused the same
+# way. apk then checks the repository index and the package against that key, as it does
+# for every repository.
+#
+# The file name is the vendor's own: apk finds the key for a signature by that exact name.
+#
+# Rotation: a new key of the vendor is a reviewed change of SHA256SUMS, checked against the
+# vendor's documentation, and reaches an installed system with the next `ao` binary.

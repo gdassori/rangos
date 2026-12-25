@@ -49,3 +49,15 @@ fn warnings() {
     assert!(m.iter().all(|x| x.1), "{m:?}");
     assert_eq!(d.len(), 5, "{m:?}");
 }
+
+#[test]
+fn own_id_is_for_the_action_not_the_source() {
+    // The grammar card: `toggle id <- STATE -> ACTION ({id} = on|off)`, same for a slider.
+    let src = "view \"t\"\ntoggle w \"Wi-Fi\" <- nmcli radio wifi -> nmcli radio wifi {w}\nslider v 0 100 <- getvol -> setvol {v}\n";
+    let (_, d) = view_core::load(src);
+    assert!(d.is_empty(), "{d:?}");
+    let (_, d) = view_core::load("view \"t\"\ntoggle w <- state {w} -> set {w}\n");
+    let e: Vec<_> = d.iter().filter(|x| !x.warn).collect();
+    assert_eq!(e.len(), 1, "{d:?}");
+    assert!(e[0].msg.contains("refers to itself") && e[0].col == 19, "{d:?}");
+}

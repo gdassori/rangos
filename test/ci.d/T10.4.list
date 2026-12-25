@@ -1,0 +1,2 @@
+# The matrix runner's rules, then the pull-request tier of the matrix (T10.4).
+test/matrix-test.sh

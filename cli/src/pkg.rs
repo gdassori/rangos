@@ -29,8 +29,22 @@
 //! change is recorded or undone, the try records included: two requests never work on the
 //! `/etc` repository at the same time.
 //!
+//! A package published in a vendor's own apk repository (`vendor`: Claude Code, T06.1) is
+//! the same `core` route with one step before it: the root half adds the repository line
+//! and the vendor's signing key, checked against its pinned hash, and both become part of
+//! the `add:` commit. If the install fails they are taken out again. Such a package is
+//! installed, never tried: a signing key is not something to sample. The repositories file
+//! is read and written as bytes and keeps its mode and owner; what cannot be read is an
+//! error, never an empty file; the install is refused while that file or the key's path has
+//! uncommitted changes, so that every such commit holds the line, the key and the world
+//! lines; a rollback restores the exact file (or its absence) and reports its own failure.
+//! What the vendor's program needs and its package does not depend on (bash, for Claude
+//! Code) is added to the names of the request: the same transaction, commit and rollback.
+//!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
+use crate::sub;
+use crate::vendor::{self, KeyState, Vendor};
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
@@ -414,7 +428,7 @@ impl Io<'_> {
 /// `ao add|try|rm ...` as typed by the user (or by root). Exit codes: D03.14.
 pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let req = match parse(verb, args) {
-        Ok(r) => r,
+        Ok(r) => with_companions(r),
         Err(e) => {
             let _ = writeln!(err, "ao {}: {e}", verb.word());
             return 2;
@@ -427,8 +441,41 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
             return 1;
         }
     }
+    let vendors = vendor::of_packages(&req.names);
+    if let Err(msg) = vendors_allowed(verb, &vendors) {
+        io.fail(&msg);
+        return 1;
+    }
     // D05.1: the route is printed before anything happens. Every native package is `core`.
     io.say(&format!("ao: route core: {}", req.names.join(" ")));
+    // What is installed with a vendor's package without having been named is said, once:
+    // it is in the route line above and in the commit, and the reason is not obvious.
+    if verb == Verb::Add {
+        let world = read(WORLD);
+        for v in &vendors {
+            let new: Vec<&str> = v.with.iter().copied().filter(|w| !names_in(&world).contains(w)).collect();
+            if !new.is_empty() {
+                io.say(&format!("ao: {} is installed together with {}: it needs it to do its work, and its package does not say so", v.package, new.join(" ")));
+            }
+        }
+    }
+    // D05.7: what a vendor repository adds to the system's trust is shown before the question.
+    for v in &vendors {
+        match vendor_ready(v) {
+            Ok(true) => {}
+            Ok(false) => io.say(&format!(
+                "ao: {} is published in its vendor's own repository; installing it adds to /etc/apk the repository {} and its signing key {} (sha256 {})",
+                v.package,
+                v.repository,
+                v.key_name,
+                v.key_sha256()
+            )),
+            Err(msg) => {
+                io.fail(&msg);
+                return 1;
+            }
+        }
+    }
     if !req.promote {
         match preflight(&req) {
             Ok(summary) => io.say(&summary),
@@ -463,6 +510,7 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
 /// run as root looks only there.
 fn preflight(req: &Request) -> Result<String, String> {
     let mut c = Command::new("apk");
+    let mut scratch = None;
     if req.verb == Verb::Rm {
         let world = read(WORLD);
         let listed = names_in(&world);
@@ -471,14 +519,105 @@ fn preflight(req: &Request) -> Result<String, String> {
         }
         c.args(["del", "--simulate"]);
     } else {
-        c.args(["--no-cache", "add", "--simulate"]);
+        c.arg("--no-cache");
+        scratch = vendor_preflight(&vendor::of_packages(&req.names), &mut c)?;
+        c.args(["add", "--simulate"]);
     }
-    let o = c.args(&req.names).stdin(Stdio::null()).output().map_err(|e| format!("ao: cannot run apk: {e}"))?;
+    let o = c.args(&req.names).stdin(Stdio::null()).output();
+    drop(scratch);
+    let o = o.map_err(|e| format!("ao: cannot run apk: {e}"))?;
     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     if !o.status.success() {
         return Err(apk_failure(&text, &format!("resolving {}", req.names.join(" "))));
     }
     Ok(plan_summary(req.verb, &text))
+}
+
+/// An install of a vendor's package is an install of what that package is installed with
+/// as well (`Vendor::with`): one transaction, one commit, one rollback. Both halves do this
+/// to the request they parsed, so the names are the same wherever they are shown or used.
+fn with_companions(mut req: Request) -> Request {
+    if req.verb == Verb::Add {
+        req.names = vendor::with_companions(&req.names);
+    }
+    req
+}
+
+/// A request that names a vendor's package is refused when it is a try: the repository's
+/// signing key would join the system's trust for something nobody decided to keep.
+fn vendors_allowed(verb: Verb, vendors: &[&Vendor]) -> Result<(), String> {
+    match (verb, vendors.first()) {
+        (Verb::Try, Some(v)) => Err(format!(
+            "ao try: {0} comes from its vendor's repository, whose signing key becomes part of what the system trusts: install it with `ao {0}`; nothing was changed",
+            v.package
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// True if the repository line and the pinned key of `v` are already on this system. An
+/// error if the repositories file is there and cannot be read: it is not taken for empty.
+fn vendor_ready(v: &Vendor) -> Result<bool, String> {
+    Ok(vendor::has_line(&vendor::repositories()?, v.repository) && v.key_state() == KeyState::Pinned)
+}
+
+/// A directory of this process alone, removed with everything in it when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Scratch, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("ao-{}-{nanos}", std::process::id()));
+        // Created, never reused: an existing path of that name, a link included, is an error.
+        std::fs::DirBuilder::new().mode(0o700).create(&path).map_err(|e| format!("ao: cannot create {}: {e}; nothing was changed", path.display()))?;
+        Ok(Scratch(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Lets a simulation see the vendor repositories the request needs before the root half has
+/// added them: the repository is named on apk's command line, and where the key is not
+/// installed yet apk is given a keys directory of this process - the system's keys plus the
+/// vendor's, downloaded and checked against its pin here as it will be again by the root
+/// half. Nothing on the system is changed.
+fn vendor_preflight(vendors: &[&Vendor], apk: &mut Command) -> Result<Option<Scratch>, String> {
+    let mut fetched = Vec::new();
+    let repositories = vendor::repositories()?;
+    for v in vendors {
+        match v.key_state() {
+            KeyState::Other(msg) => return Err(msg),
+            KeyState::Missing => fetched.push((v.key_name, v.fetch_key(false)?)),
+            KeyState::Pinned => {}
+        }
+        if !vendor::has_line(&repositories, v.repository) {
+            apk.arg("--repository").arg(v.repository);
+        }
+    }
+    if fetched.is_empty() {
+        return Ok(None);
+    }
+    let scratch = Scratch::new()?;
+    let copied = (|| -> std::io::Result<()> {
+        for entry in std::fs::read_dir(vendor::KEYS_DIR)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                std::fs::copy(entry.path(), scratch.0.join(entry.file_name()))?;
+            }
+        }
+        for (name, key) in &fetched {
+            std::fs::write(scratch.0.join(name), key)?;
+        }
+        Ok(())
+    })();
+    copied.map_err(|e| format!("ao: cannot prepare the keys for the simulation in {}: {e}; nothing was changed", scratch.0.display()))?;
+    apk.arg("--keys-dir").arg(&scratch.0);
+    Ok(Some(scratch))
 }
 
 /// Hands the request to the root half through doas, which asks for the account password
@@ -543,7 +682,8 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         };
     };
     let req = match parse(verb, &args[1..]) {
-        Ok(r) => r,
+        // Here too: the root half can be called without the caller's half.
+        Ok(r) => with_companions(r),
         Err(e) => {
             let _ = writeln!(err, "ao-priv {}: {e}", verb.word());
             return 2;
@@ -748,15 +888,231 @@ fn apk(io: &Io, args: &[&str], names: &[String]) -> bool {
 }
 
 /// After a failed `apk add`: removes again whichever of `names` it still put into the
-/// world file, so that nothing half-installed is left behind (D05.1 step 4).
-fn undo_add(io: &Io, before_world: &str, names: &[String]) {
+/// world file, so that nothing half-installed is left behind (D05.1 step 4). False if that
+/// could not be done, or could not be known: the world file unreadable, or apk failing.
+fn undo_add(io: &Io, before_world: &str, names: &[String]) -> bool {
     let was = names_in(before_world);
-    let world = read(WORLD);
+    let Ok(world) = read_world() else { return false };
     let now = names_in(&world);
     let added: Vec<String> = names.iter().filter(|n| !was.contains(&n.as_str()) && now.contains(&n.as_str())).cloned().collect();
-    if !added.is_empty() {
-        let _ = apk(io, &["--quiet", "del"], &added);
+    added.is_empty() || apk(io, &["--quiet", "del"], &added)
+}
+
+/// A file as it was before a change to it: not there, or its exact bytes with its mode and
+/// its owner. What is put back after a failed install is this, not a reading of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kept {
+    Absent,
+    File { bytes: Vec<u8>, mode: u32, uid: u32, gid: u32 },
+}
+
+/// The file at `path` as it is now. An error, never a guess, when something is there that
+/// is not a regular file or cannot be read.
+fn keep(path: &Path) -> Result<Kept, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::Absent),
+        Err(e) => return Err(format!("{} cannot be examined ({e})", path.display())),
+    };
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
     }
+    let bytes = std::fs::read(path).map_err(|e| format!("{} cannot be read ({e})", path.display()))?;
+    Ok(Kept::File { bytes, mode: meta.mode() & 0o7777, uid: meta.uid(), gid: meta.gid() })
+}
+
+/// Makes the file at `path` what `kept` says: gone, or those bytes with that mode and owner.
+fn restore(path: &Path, kept: &Kept) -> Result<(), String> {
+    match kept {
+        Kept::Absent => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("{} could not be removed ({e})", path.display())),
+        },
+        Kept::File { bytes, mode, uid, gid } => write_atomic(path, bytes, *mode, Some((*uid, *gid))),
+    }
+}
+
+/// Writes `content` to `path` through a file beside it and a rename: a reader, apk
+/// included, sees the old file or the new one, never half of one. The new file gets `mode`
+/// and, when given, `owner` (a file that replaces one keeps that one's; a file that was not
+/// there is the writer's own).
+fn write_atomic(path: &Path, content: &[u8], mode: u32, owner: Option<(u32, u32)>) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.ao-tmp"));
+    let written = (|| {
+        // Left by a run that was killed: the lock makes it nobody else's.
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(content)?;
+        if let Some((uid, gid)) = owner {
+            std::os::unix::fs::fchown(&f, Some(uid), Some(gid))?;
+        }
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    written.map_err(|e: std::io::Error| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{} could not be written ({e})", path.display())
+    })
+}
+
+/// What `add_vendors` put on the system, to take out again if the install does not succeed.
+struct AddedVendors {
+    /// Key files it created; none of them was there before.
+    keys: Vec<PathBuf>,
+    /// The repositories file as it was before a line was added to it.
+    repositories: Option<Kept>,
+}
+
+impl AddedVendors {
+    /// Takes it all out again. An error names every file that could not be put back.
+    fn undo(&self) -> Result<(), String> {
+        let mut failed = Vec::new();
+        for k in &self.keys {
+            failed.extend(restore(k, &Kept::Absent).err());
+        }
+        if let Some(old) = &self.repositories {
+            failed.extend(restore(Path::new(vendor::REPOSITORIES), old).err());
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+}
+
+/// The message of a failed operation, once what it had changed has been taken back: `msg`
+/// as it is when that worked; when it did not, `msg` without its claim that nothing was
+/// changed (or that it was removed again), and what was left behind instead.
+fn after_undo(msg: String, left: &[String]) -> String {
+    if left.is_empty() {
+        return msg;
+    }
+    let cut = msg.rfind(';').map_or(msg.as_str(), |i| &msg[..i]);
+    format!("{cut}; undoing it failed, the system was left changed: {}", left.join("; "))
+}
+
+/// `path` as the `/etc` repository names it.
+fn etc_rel(path: &Path) -> String {
+    path.strip_prefix(ETC).unwrap_or(path).to_string_lossy().into_owned()
+}
+
+/// The first of `paths` that has a change the last commit does not have.
+fn first_pending<'a>(dirty: &BTreeSet<Vec<u8>>, paths: &'a [String]) -> Option<&'a str> {
+    paths.iter().map(String::as_str).find(|p| dirty.contains(p.as_bytes()))
+}
+
+/// Refuses an install from a vendor's repository while a file it has to record - the
+/// repositories file, the vendor's key - differs from the last commit, or would be kept
+/// out of a commit by an ignore rule. `ao` leaves out of its commit whatever was changed
+/// before it ran, so such an install would be recorded without its repository line or its
+/// key; and committing the file would record an edit nobody asked `ao` to record.
+fn nothing_pending(b: &Before, vendors: &[&Vendor]) -> Result<(), String> {
+    if !b.repo {
+        return Ok(());
+    }
+    let mut paths = vec![etc_rel(Path::new(vendor::REPOSITORIES))];
+    paths.extend(vendors.iter().map(|v| etc_rel(&v.key_path())));
+    if let Some(p) = first_pending(&b.dirty, &paths) {
+        return Err(format!(
+            "ao: {ETC}/{p} has changes that are not committed (git -C {ETC} status): commit them or take them back first, the install records that file as it is; nothing was changed"
+        ));
+    }
+    // Status 0: at least one of the paths is ignored; 1: none is. Its --quiet takes one path
+    // only, and it does not work with literal pathspecs: these paths are fixed names of
+    // this program, with nothing in them a pattern could be made of.
+    let ignored = git()
+        .env_remove("GIT_LITERAL_PATHSPECS")
+        .args(["check-ignore", "--"])
+        .args(&paths)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .map_err(|e| format!("ao: cannot run git: {e}; nothing was changed"))?;
+    match ignored.code() {
+        Some(1) => Ok(()),
+        Some(0) => Err(format!("ao: an ignore rule of {ETC} keeps {} out of its commits (git -C {ETC} check-ignore -v {}): the install could not be recorded; nothing was changed", paths.join(" or "), paths.join(" "))),
+        _ => Err(format!("ao: {ETC} is not a usable git repository (git -C {ETC} status); nothing was changed")),
+    }
+}
+
+/// Makes the vendor repositories of a request usable by apk (T06.1, D06.1): for each, the
+/// signing key under `/etc/apk/keys` and the line in `/etc/apk/repositories`. The key is
+/// the pinned one or nothing is written: a key already there must hash to the pin, a
+/// missing one is downloaded without privileges and written only if it does. Both files
+/// are in `/etc`, so the commit of the install holds them.
+///
+/// Everything that can refuse comes before the first write: the repositories file is read
+/// as it is (bytes, mode, owner; an unreadable one is an error, not an empty one), the keys
+/// are looked at, pending changes are refused, and the keys are downloaded. The line is
+/// added to the bytes that were read; the file keeps its mode and its owner.
+fn add_vendors(b: &Before, vendors: &[&Vendor]) -> Result<AddedVendors, String> {
+    let mut added = AddedVendors { keys: Vec::new(), repositories: None };
+    if vendors.is_empty() {
+        return Ok(added);
+    }
+    let repositories = Path::new(vendor::REPOSITORIES);
+    let was = keep(repositories).map_err(|e| format!("ao: {e}; nothing was changed"))?;
+    let mut missing = Vec::new();
+    for v in vendors {
+        match v.key_state() {
+            KeyState::Other(msg) => return Err(msg),
+            KeyState::Pinned => {}
+            // Nothing readable is there; neither may be anything else (a link to nowhere).
+            KeyState::Missing => match keep(&v.key_path()) {
+                Ok(Kept::Absent) => missing.push(*v),
+                Ok(Kept::File { .. }) => return Err(format!("ao: {} changed while it was looked at; nothing was changed", v.key_path().display())),
+                Err(e) => return Err(format!("ao: {e}; nothing was changed")),
+            },
+        }
+    }
+    nothing_pending(b, vendors)?;
+    let mut keys = Vec::new();
+    for v in missing {
+        keys.push((v.key_path(), v.fetch_key(true)?));
+    }
+    let (old, mode, owner) = match &was {
+        Kept::File { bytes, mode, uid, gid } => (bytes.as_slice(), *mode, Some((*uid, *gid))),
+        Kept::Absent => (&[][..], 0o644, None),
+    };
+    let mut new = old.to_vec();
+    for v in vendors {
+        if !vendor::has_line(&new, v.repository) {
+            new = vendor::with_line(&new, v.repository);
+        }
+    }
+    let done: Result<(), String> = (|| {
+        for (path, key) in &keys {
+            write_atomic(path, key, 0o644, None)?;
+            added.keys.push(path.clone());
+        }
+        if new != old {
+            write_atomic(repositories, &new, mode, owner)?;
+            added.repositories = Some(was.clone());
+        }
+        Ok(())
+    })();
+    match done {
+        Ok(()) => Ok(added),
+        Err(e) => {
+            let left: Vec<String> = added.undo().err().into_iter().collect();
+            Err(after_undo(format!("ao: {e}; nothing was changed"), &left))
+        }
+    }
+}
+
+/// True if the program a vendor's package installs starts (D06.1: `claude --version` after
+/// the install). It has only just been unpacked: it is run without privileges, with nothing
+/// of root's environment, and not for longer than a minute. What it says on stderr is shown.
+fn starts(v: &Vendor) -> bool {
+    let (uid, gid) = vendor::nobody_in(&read("/etc/passwd")).unwrap_or((65534, 65534));
+    let mut c = Command::new(v.check[0]);
+    c.args(&v.check[1..]).env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin").env("HOME", "/nonexistent").current_dir("/").uid(uid).gid(gid);
+    matches!(sub::capture(&mut c, 4096, Duration::from_secs(60)), Some((true, _)))
 }
 
 /// `ao <names>`: install, then commit `add: <names>`. A name that is being tried is kept
@@ -765,9 +1121,29 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before()?;
     let tried: Vec<String> = try_names().into_iter().filter(|n| names.contains(n)).collect();
     let list = names.join(" ");
-    if !apk(io, &["--no-progress", "add"], names) {
-        undo_add(io, &b.world, names);
-        return Err(format!("ao: installing {list} failed (apk's own messages are above); nothing was changed"));
+    let vendors = vendor::of_packages(names);
+    let added = add_vendors(&b, &vendors)?;
+    // What this install put on the system, taken back; what could not be taken back.
+    let undo = |io: &Io| -> Vec<String> {
+        let mut left = Vec::new();
+        if !undo_add(io, &b.world, names) {
+            left.push(format!("{list} could not be removed again (apk info -e {list})"));
+        }
+        left.extend(added.undo().err());
+        left
+    };
+    let mut installed = apk(io, &["--no-progress", "add"], names);
+    if !installed && !vendors.is_empty() {
+        // D06.1: a download of this size was seen to fail once and succeed when repeated.
+        io.say(&format!("ao: installing {list} failed; trying once more"));
+        installed = apk(io, &["--no-progress", "add"], names);
+    }
+    if !installed {
+        return Err(after_undo(format!("ao: installing {list} failed (apk's own messages are above); nothing was changed"), &undo(io)));
+    }
+    if let Some(v) = vendors.iter().find(|v| !starts(v)) {
+        let msg = format!("ao: {}: `{}` does not run after the install; what this install added was removed again", v.package, v.check.join(" "));
+        return Err(after_undo(msg, &undo(io)));
     }
     if !b.repo {
         io.say(&format!("ao: installed {list} (not recorded: {ETC} is not a git repository on this system)"));
@@ -799,8 +1175,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
             // D05.1 step 4: the record never lists something that is not installed, and the
             // system never keeps something the record could not take.
             let _ = git_out(&["reset", "-q"]);
-            undo_add(io, &b.world, names);
-            Err(format!("ao: could not record the change in {ETC}: {e}; {list} was removed again"))
+            Err(after_undo(format!("ao: could not record the change in {ETC}: {e}; {list} was removed again"), &undo(io)))
         }
     }
 }
@@ -933,6 +1308,7 @@ fn try_publish() {
 /// of the try, is written before apk runs, so that a try interrupted half-way is still
 /// removed later.
 fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
+    vendors_allowed(Verb::Try, &vendor::of_packages(names))?;
     let b = before()?;
     let session = own_session();
     let owner = session.as_ref().and_then(|(pid, start)| owner_of(pid, start));
@@ -945,7 +1321,7 @@ fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let abandon = |io: &Io, new: &[String]| {
-        undo_add(io, &b.world, new);
+        let _ = undo_add(io, &b.world, new);
         for n in new {
             let _ = try_forget(n);
         }
@@ -1370,5 +1746,117 @@ mod tests {
     fn the_product_id_is_a_plain_word() {
         assert!(valid_product_id(&product_id()));
         assert!(!valid_product_id("") && !valid_product_id("Os") && !valid_product_id("a/b") && !valid_product_id("1a"));
+    }
+
+    /// A directory of one test, removed when the value is dropped.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> TestDir {
+            let dir = std::env::temp_dir().join(format!("ao-{name}-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TestDir(dir)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_repositories_file_that_is_not_utf8_gets_the_line_and_keeps_bytes_mode_and_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("bytes");
+        let path = dir.0.join("repositories");
+        let url = "https://repo.example/apk/stable";
+        let old: &[u8] = b"# caf\xe9 \xff\nhttps://mirror.example/v3/main\n";
+        assert!(String::from_utf8(old.to_vec()).is_err());
+        std::fs::write(&path, old).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        // Read as it is: an unreadable or lossy reading would be an error here, not "".
+        let was = keep(&path).unwrap();
+        let Kept::File { bytes, mode, uid, gid } = &was else { panic!("the file is there") };
+        assert_eq!((bytes.as_slice(), *mode), (old, 0o640));
+        // The line is added to those bytes; the file keeps its mode and its owner.
+        write_atomic(&path, &vendor::with_line(bytes, url), *mode, Some((*uid, *gid))).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [old, url.as_bytes(), b"\n"].concat());
+        assert_eq!(mode_of(&path), 0o640);
+        let now = std::fs::metadata(&path).unwrap();
+        assert_eq!((now.uid(), now.gid()), (*uid, *gid));
+        assert!(!dir.0.join(".repositories.ao-tmp").exists());
+        // The rollback puts back exactly what was there.
+        restore(&path, &was).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), old);
+        assert_eq!(mode_of(&path), 0o640);
+        assert_eq!(keep(&path).unwrap(), was);
+    }
+
+    #[test]
+    fn a_repositories_file_that_was_not_there_is_not_there_after_the_rollback() {
+        let dir = TestDir::new("absent");
+        let path = dir.0.join("repositories");
+        let was = keep(&path).unwrap();
+        assert_eq!(was, Kept::Absent);
+        write_atomic(&path, &vendor::with_line(b"", "https://repo.example/apk/stable"), 0o644, None).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"https://repo.example/apk/stable\n");
+        assert_eq!(mode_of(&path), 0o644);
+        restore(&path, &was).unwrap();
+        assert!(!path.exists(), "an absent file comes back absent, not empty");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+        // Taking away what is already gone is not a failure.
+        restore(&path, &Kept::Absent).unwrap();
+    }
+
+    #[test]
+    fn what_is_not_a_readable_regular_file_is_an_error_not_an_empty_file() {
+        let dir = TestDir::new("kinds");
+        let sub = dir.0.join("a-directory");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(keep(&sub).unwrap_err().ends_with("is not a regular file"));
+        let link = dir.0.join("a-link");
+        std::os::unix::fs::symlink("nowhere", &link).unwrap();
+        assert!(keep(&link).unwrap_err().ends_with("is not a regular file"));
+        // A write that cannot be made says so, and leaves nothing beside the target.
+        let err = write_atomic(&dir.0.join("missing").join("file"), b"x", 0o644, None).unwrap_err();
+        assert!(err.contains("could not be written"), "{err}");
+    }
+
+    #[test]
+    fn a_rollback_that_fails_is_reported_and_never_called_nothing_changed() {
+        let dir = TestDir::new("undo");
+        // A key path that cannot be removed as a file, and a repositories file that can be
+        // put back.
+        let key = dir.0.join("vendor.rsa.pub");
+        std::fs::create_dir(&key).unwrap();
+        let added = AddedVendors { keys: vec![key.clone()], repositories: None };
+        let failed = added.undo().unwrap_err();
+        assert!(failed.starts_with(&format!("{} could not be removed (", key.display())), "{failed}");
+        let msg = after_undo("ao: installing demo failed (apk's own messages are above); nothing was changed".to_string(), &[failed.clone()]);
+        assert!(!msg.contains("nothing was changed"), "{msg}");
+        assert_eq!(msg, format!("ao: installing demo failed (apk's own messages are above); undoing it failed, the system was left changed: {failed}"));
+        let msg = after_undo("ao: demo: `/usr/bin/demo --version` does not run after the install; what this install added was removed again".to_string(), &[failed]);
+        assert!(!msg.contains("removed again") && msg.contains("the system was left changed"), "{msg}");
+        // A rollback that worked leaves the message as it is.
+        let ok = AddedVendors { keys: vec![dir.0.join("never-written.rsa.pub")], repositories: None };
+        assert_eq!(ok.undo(), Ok(()));
+        assert_eq!(after_undo("ao: x failed; nothing was changed".to_string(), &[]), "ao: x failed; nothing was changed");
+    }
+
+    #[test]
+    fn a_pending_change_in_a_file_the_vendor_route_records_is_found() {
+        let paths = vec![etc_rel(Path::new(vendor::REPOSITORIES)), etc_rel(&Path::new(vendor::KEYS_DIR).join("demo.rsa.pub"))];
+        assert_eq!(paths, ["apk/repositories", "apk/keys/demo.rsa.pub"]);
+        let dirty = |l: &[&str]| l.iter().map(|p| p.as_bytes().to_vec()).collect::<BTreeSet<Vec<u8>>>();
+        assert_eq!(first_pending(&dirty(&[]), &paths), None);
+        assert_eq!(first_pending(&dirty(&["hostname", "apk/world", "apk/keys/other.rsa.pub"]), &paths), None);
+        assert_eq!(first_pending(&dirty(&["hostname", "apk/repositories"]), &paths), Some("apk/repositories"));
+        assert_eq!(first_pending(&dirty(&["apk/keys/demo.rsa.pub"]), &paths), Some("apk/keys/demo.rsa.pub"));
     }
 }

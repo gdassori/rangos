@@ -67,6 +67,12 @@ recipe before it builds. The image says which variant it is in `VARIANT_ID` of
 `/etc/os-release`. The tests run in `core-vm`; they build `core-hw` and `desktop` and boot each
 once, no more: those two carry no firmware and no hardware module set yet.
 
+The recipe also carries the version and the channel of the release it builds
+(`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
+the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.
+[`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
+the pinned Alpine branch.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with
@@ -79,7 +85,8 @@ Every push and pull request runs `.github/workflows/vm.yml`: it builds the image
 under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
 (`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
 screenshots), and every test listed in `test/ci.list` and its drop-ins `test/ci.d/*.list`
-(a new test adds a file there, one per task). Runs on `main` publish their report to
+(a new test adds a file there, one per task). One of them, `test/matrix-test.sh`, runs the
+pull-request tier of the test matrix. Runs on `main` publish their report to
 GitHub Pages:
 
 https://gdassori.github.io/rangos/
@@ -91,6 +98,12 @@ on the example views as terminal screens, the help of `rang`, `ao` and `installe
 installer plan for a blank disk), the desktop screenshots, the timings and the sizes of
 the built artifacts. The history lists every published run, newest first, with the trend
 of the timings and sizes across runs.
+
+The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
+the tier it runs in (every pull request, nightly, weekly, each release candidate).
+`test/matrix list` shows the cells, `test/matrix run --pr` runs those of the pull-request
+tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) and prints a
+table; a failing cell, or one that cannot run on the machine, makes it exit 1.
 
 A run on any other branch only dry-runs the publish step: it generates and checks the
 pages (`site/check.py`; a broken site fails the job) and keeps them as the `site-preview`
