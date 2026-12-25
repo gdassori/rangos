@@ -29,8 +29,16 @@
 //! change is recorded or undone, the try records included: two requests never work on the
 //! `/etc` repository at the same time.
 //!
+//! T05.11 (ruling 1.32, X22): every such commit also holds `/etc/apk/world.lock`, the exact
+//! installed set (module `worldlock`), written under the same lock and undone with the
+//! change when it cannot be recorded. A try never changes it: what is only being tried is
+//! left out of it. `rang apply` (`run_apply_user`, and `ao-priv apply` in the root half)
+//! makes the installed packages match a world file that was edited by hand or checked out,
+//! rewrites the lock file, and commits both.
+//!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
+use crate::worldlock::{self, Pkg, WorldLock};
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
@@ -46,6 +54,9 @@ const ETC: &str = "/etc";
 const WORLD: &str = "/etc/apk/world";
 /// `WORLD` as the `/etc` repository names it.
 const WORLD_REL: &str = "apk/world";
+/// The exact installed set, committed with `WORLD` (module `worldlock`).
+const LOCK_FILE: &str = "/etc/apk/world.lock";
+const LOCK_REL: &str = "apk/world.lock";
 /// How long a request waits for the one that holds the lock before it gives up.
 const LOCK_WAIT_SECS: u64 = 120;
 
@@ -312,6 +323,106 @@ pub fn uncommitted(names: &[String], installed: &[&str], recorded: &[&str]) -> V
     names.iter().filter(|n| installed.contains(&n.as_str()) && !recorded.contains(&n.as_str())).cloned().collect()
 }
 
+/// What follows `rang apply`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ApplyArgs {
+    /// Commit an edit of the world file that is not committed yet, together with the result.
+    pub commit: bool,
+    pub json: bool,
+}
+
+/// Parses what follows `apply`: `--commit` and `--json`, and nothing else. No word is a
+/// package name here: what to install is what the world file says.
+pub fn parse_apply(args: &[String]) -> Result<ApplyArgs, String> {
+    let mut a = ApplyArgs::default();
+    for arg in args {
+        match arg.as_str() {
+            "--commit" => a.commit = true,
+            "--json" => a.json = true,
+            _ if arg.starts_with('-') => return Err(format!("unknown flag: {}", printable(arg))),
+            _ => return Err(format!("unexpected argument: {} (the packages are the ones {WORLD} names)", printable(arg))),
+        }
+    }
+    Ok(a)
+}
+
+/// The names that are only being tried: in the world file on disk, with a try record, and
+/// not in `committed` (a world file as a commit has or will have it).
+pub fn tried_extras(tried: &[String], disk: &str, committed: &str) -> Vec<String> {
+    let keep = names_in(committed);
+    let mut extras: Vec<String> = names_in(disk).into_iter().filter(|n| tried.iter().any(|t| t == n) && !keep.contains(n)).map(str::to_string).collect();
+    extras.sort_unstable();
+    extras.dedup();
+    extras
+}
+
+/// The lines of a world file, less those of the packages named in `without`.
+pub fn world_without<'a>(world: &'a str, without: &[String]) -> Vec<&'a str> {
+    world_lines(world).into_iter().filter(|l| !without.iter().any(|n| n == world_name(l))).collect()
+}
+
+/// True if two sets of world lines hold the same lines, whatever their order.
+pub fn same_lines(a: &[&str], b: &[&str]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+/// The first protected package that was asked for by name (`was`: the names of the world
+/// file of the last commit, and of the one the system was last resolved from) and that the
+/// world file to apply (`lines`) no longer lists: `rang apply` removes it no more than
+/// `ao rm` does.
+pub fn dropped_protected<'a>(was: &[&'a str], lines: &[&str]) -> Option<&'a str> {
+    let now: Vec<&str> = lines.iter().map(|l| world_name(l)).collect();
+    was.iter().copied().find(|n| PROTECTED.contains(n) && !now.contains(n))
+}
+
+/// The uncommitted paths of `/etc` that stand in the way of an apply: every path that
+/// differs from the last commit (`dirty`), less what the tries in progress changed
+/// (`try_paths`, and the world file when the tried names are all that differs in it).
+pub fn pending_paths(dirty: &BTreeSet<Vec<u8>>, try_paths: &BTreeSet<Vec<u8>>, world_is_tries_only: bool) -> Vec<Vec<u8>> {
+    dirty.iter().filter(|p| !try_paths.contains(*p) && !(world_is_tries_only && p.as_slice() == WORLD_REL.as_bytes())).cloned().collect()
+}
+
+/// At most three of `paths`, made safe to print, and how many more there are.
+pub fn path_list(paths: &[Vec<u8>]) -> String {
+    let mut shown: Vec<String> = paths.iter().take(3).map(|p| printable(&String::from_utf8_lossy(p))).collect();
+    if paths.len() > 3 {
+        shown.push(format!("and {} more", paths.len() - 3));
+    }
+    shown.join(", ")
+}
+
+/// The message of the commit an apply makes: the names the world file gained and lost
+/// against the last commit; when it names the same packages as before, how many packages
+/// were installed, removed and replaced (`delta`); and the lock file when it is all there
+/// is to commit.
+pub fn apply_message(head: &str, world: &str, delta: (usize, usize, usize)) -> String {
+    let (was, now) = (names_in(head), names_in(world));
+    let mut words: Vec<String> = now.iter().filter(|n| !was.contains(n)).map(|n| format!("+{n}")).collect();
+    words.extend(was.iter().filter(|n| !now.contains(n)).map(|n| format!("-{n}")));
+    match words.len() {
+        0 => {
+            let parts: Vec<String> = [(delta.0, "installed"), (delta.1, "removed"), (delta.2, "replaced")]
+                .iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| format!("{n} {what}"))
+                .collect();
+            if parts.is_empty() {
+                "apply: world.lock".to_string()
+            } else {
+                format!("apply: {}", parts.join(", "))
+            }
+        }
+        1..=12 => format!("apply: {}", words.join(" ")),
+        n => format!("apply: {n} changes to the world file"),
+    }
+}
+
+/// A list of names as a JSON array of strings.
+pub fn json_names(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{}\"", n.chars().flat_map(char::escape_default).collect::<String>())).collect();
+    format!("[{}]", quoted.join(","))
+}
+
 /// The one lock of a package transaction and its record in `/etc`: an exclusive flock(2)
 /// on a file only root can open. The kernel drops it when the file is closed, and so on
 /// every way out of the process that holds it, a kill included; no program started by the
@@ -455,7 +566,42 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if is_root() {
         return run_request(&req, &mut io);
     }
-    elevate(&req, &mut io)
+    let mut words = vec![req.verb.word()];
+    if req.json {
+        words.push("--json");
+    }
+    if req.promote {
+        words.push("--promote");
+    }
+    words.push("--");
+    words.extend(req.names.iter().map(String::as_str));
+    elevate("ao", &words, &mut io)
+}
+
+/// `rang apply [--commit] [--json]` as typed by the user (or by root): makes the installed
+/// packages match the world file, in the root half. Nothing is asked: the request is the
+/// world file itself, and the root half refuses, before it changes anything, whatever in
+/// `/etc` is not committed. Exit codes: D03.14.
+pub fn run_apply_user(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let a = match parse_apply(args) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = writeln!(err, "rang apply: {e}");
+            return 2;
+        }
+    };
+    let mut io = Io { out, err, json: a.json };
+    if is_root() {
+        return apply_request(&a, &mut io);
+    }
+    let mut words = vec!["apply"];
+    if a.commit {
+        words.push("--commit");
+    }
+    if a.json {
+        words.push("--json");
+    }
+    elevate("rang apply", &words, &mut io)
 }
 
 /// Resolves the request without changing anything: `apk add --simulate` (`del` for `rm`).
@@ -481,27 +627,21 @@ fn preflight(req: &Request) -> Result<String, String> {
     Ok(plan_summary(req.verb, &text))
 }
 
-/// Hands the request to the root half through doas, which asks for the account password
-/// on the terminal. doas takes this process's place (exec), so the exit status is the root
-/// half's own, and doas sees the caller's shell as its parent: that is what its `persist`
-/// keys on, so a password typed for one `ao` holds for the next one in the same shell.
-fn elevate(req: &Request, io: &mut Io) -> u8 {
+/// Hands the request (`words`, what follows the root half's name) to the root half through
+/// doas, which asks for the account password on the terminal. doas takes this process's
+/// place (exec), so the exit status is the root half's own, and doas sees the caller's shell
+/// as its parent: that is what its `persist` keys on, so a password typed for one `ao` holds
+/// for the next one in the same shell. The root half checks every word again.
+fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
     if !Path::new(HELPER).exists() {
-        io.fail(&format!("ao: cannot become root: {HELPER} is not on this system; nothing was changed"));
+        io.fail(&format!("{who}: cannot become root: {HELPER} is not on this system; nothing was changed"));
         return 3;
     }
     let mut c = Command::new("doas");
-    c.arg(HELPER).arg(req.verb.word());
-    if req.json {
-        c.arg("--json");
-    }
-    if req.promote {
-        c.arg("--promote");
-    }
-    c.arg("--").args(&req.names);
+    c.arg(HELPER).args(words);
     let _ = io.out.flush();
     let e = c.exec();
-    io.fail(&format!("ao: cannot become root: doas: {e}; nothing was changed"));
+    io.fail(&format!("{who}: cannot become root: doas: {e}; nothing was changed"));
     3
 }
 
@@ -509,16 +649,19 @@ fn elevate(req: &Request, io: &mut Io) -> u8 {
 // the root half
 // ---------------------------------------------------------------------------
 
-/// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv gc`, and the
-/// internal `ao-priv watch <pid> <starttime>`. Root only.
+/// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
+/// [--json]`, `ao-priv gc`, and the internal `ao-priv watch <pid> <starttime>` and `ao-priv
+/// world-lock` (prints the lock file for the system as it is, for the installer's first
+/// commit; reads only). Root only. Whatever the caller's half checked is checked again here:
+/// the words come through doas from a program the user runs.
 pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let verb = match args.first().map(String::as_str) {
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("gc") | Some("watch") => None,
+        Some("apply") | Some("gc") | Some("watch") | Some("world-lock") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv gc");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv gc");
             return 2;
         }
     };
@@ -532,8 +675,22 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         return 3;
     }
     let Some(verb) = verb else {
+        if args[0] == "apply" {
+            return match parse_apply(&args[1..]) {
+                Ok(a) => apply_request(&a, &mut Io { out, err, json: a.json }),
+                Err(e) => {
+                    let _ = writeln!(err, "ao-priv apply: {e}");
+                    2
+                }
+            };
+        }
         let mut io = Io { out, err, json: false };
-        return if args[0] == "gc" && args.len() == 1 {
+        return if args[0] == "world-lock" && args.len() == 1 {
+            print_lock(&mut io)
+        } else if args[0] == "world-lock" {
+            io.fail("usage: ao-priv world-lock");
+            2
+        } else if args[0] == "gc" && args.len() == 1 {
             gc(None, &mut io)
         } else if args[0] == "watch" && args.len() == 3 {
             watch(&args[1], &args[2], &mut io)
@@ -681,6 +838,105 @@ fn read_world() -> Result<String, String> {
     std::fs::read_to_string(WORLD).map_err(|e| format!("cannot read {WORLD}: {e}"))
 }
 
+/// The lock file as it is on disk and what it says; `None` when there is none. A lock file
+/// that cannot be read, or that is not what `worldlock::render` writes, is an error.
+fn read_lock() -> Result<Option<(Vec<u8>, WorldLock)>, String> {
+    let bytes = match std::fs::read(LOCK_FILE) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {LOCK_FILE}: {e}")),
+    };
+    let lock = std::str::from_utf8(&bytes).map_err(|_| "it is not text".to_string()).and_then(worldlock::parse).map_err(|e| {
+        format!("{LOCK_FILE} is malformed ({e}): restore it (git -C {ETC} checkout {LOCK_REL}) or delete it, and it is written again")
+    })?;
+    Ok(Some((bytes, lock)))
+}
+
+/// The installed packages, read from apk's own database of them (a file; apk is not run).
+fn installed_pkgs() -> Result<Vec<Pkg>, String> {
+    for path in worldlock::DB_PATHS {
+        match std::fs::read_to_string(path) {
+            Ok(db) => return worldlock::installed(&db).map_err(|e| format!("cannot use apk's database of installed packages, {path}: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read apk's database of installed packages, {path}: {e}")),
+        }
+    }
+    Err(format!("apk's database of installed packages is not there ({})", worldlock::DB_PATHS[0]))
+}
+
+/// The names of the packages that are installed for the tries alone: what `apk del` of the
+/// tried names (`extras`) would remove, asked with `--simulate`, which changes nothing.
+/// Not run at all when nothing is being tried.
+fn try_only(extras: &[String]) -> Result<BTreeSet<String>, String> {
+    if extras.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let o = Command::new("apk")
+        .args(["del", "--simulate"])
+        .args(extras)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run apk: {e}"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    if !o.status.success() {
+        let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Err(format!("cannot tell which packages are only being tried (apk del --simulate: {})", printable(&said)));
+    }
+    Ok(worldlock::purged(&text))
+}
+
+/// The packages the lock file lists: the installed ones, less those that are installed for
+/// the tries alone (`extras`: the tried names).
+fn locked_pkgs(extras: &[String]) -> Result<Vec<Pkg>, String> {
+    let mut pkgs = installed_pkgs()?;
+    let tried = try_only(extras)?;
+    pkgs.retain(|p| !tried.contains(&p.name));
+    Ok(pkgs)
+}
+
+/// The names the world file on disk (`disk`) holds for a try only, given the world file
+/// being committed. An error if the try records cannot be read: a tried package is never
+/// written into the lock file because its record could not be seen.
+fn extras_now(disk: &str, committed: &str) -> Result<Vec<String>, String> {
+    Ok(tried_extras(&records_of(&try_records()?, None), disk, committed))
+}
+
+/// The lock file to commit with the world file `committed`, the world file on disk being
+/// `disk`: the installed set and the world it was resolved from, both without the tries.
+fn lock_text(disk: &str, committed: &str) -> Result<String, String> {
+    let extras = extras_now(disk, committed)?;
+    Ok(worldlock::render(&worldlock::world_entries(disk, &extras, world_name), &locked_pkgs(&extras)?))
+}
+
+/// Writes a file of `/etc/apk` in one step (a new file, renamed over the old one, the way
+/// apk itself replaces the world file), mode 0644 whatever the umask.
+fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let new = format!("{path}.new");
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(&new)?;
+        f.write_all(bytes)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        f.sync_all()?;
+        std::fs::rename(&new, path)
+    })();
+    written.map_err(|e: std::io::Error| {
+        let _ = std::fs::remove_file(&new);
+        format!("cannot write {path}: {e}")
+    })
+}
+
+/// After a change that could not be recorded: nothing stays staged, and the lock file is
+/// again what it was before (or absent, if there was none).
+fn unrecord(b: &Before) {
+    let _ = git_out(&["reset", "-q"]);
+    let _ = match &b.lock {
+        Some((bytes, _)) if std::fs::read(LOCK_FILE).ok().as_ref() != Some(bytes) => write_file(LOCK_FILE, bytes),
+        Some(_) => Ok(()),
+        None => std::fs::remove_file(LOCK_FILE).or(Ok(())),
+    };
+}
+
 /// What `/etc` looked like before an operation, to tell its changes from older ones.
 struct Before {
     repo: bool,
@@ -688,14 +944,19 @@ struct Before {
     world: String,
     /// The world file of the last commit (empty without a repository).
     head: String,
+    /// The lock file as it was on disk, to put back when a change cannot be recorded, and
+    /// what it says; `None` when there was none (and always without a repository).
+    lock: Option<(Vec<u8>, WorldLock)>,
 }
 
 /// Taken before anything is changed. Refuses when somebody has staged changes in the `/etc`
 /// repository without committing them: they would end up in a commit named after a package.
+/// Refuses as well when the lock file is there and cannot be read as one: what it says is
+/// never guessed, and it is never taken for an empty one.
 fn before() -> Result<Before, String> {
     let world = read_world().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     if !has_repo() {
-        return Ok(Before { repo: false, dirty: BTreeSet::new(), world, head: String::new() });
+        return Ok(Before { repo: false, dirty: BTreeSet::new(), world, head: String::new(), lock: None });
     }
     let staged = git().args(["diff", "--cached", "--quiet"]).status().map_err(|e| format!("ao: cannot run git: {e}"))?;
     match staged.code() {
@@ -705,27 +966,41 @@ fn before() -> Result<Before, String> {
     }
     let dirty = dirty_paths().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     let head = head_world().map_err(|e| format!("ao: cannot read the package record of {ETC} ({e}); nothing was changed"))?;
-    Ok(Before { repo: true, dirty, world, head })
+    let lock = read_lock().map_err(|e| format!("ao: {e}; nothing was changed"))?;
+    Ok(Before { repo: true, dirty, world, head, lock })
 }
 
-/// The paths the operation made dirty: dirty now, clean before. The world file is left
-/// out; it is committed by content (world_for_add, world_for_rm).
+/// The paths the operation made dirty: dirty now, clean before. The world file and the lock
+/// file are left out; they are committed by content (world_for_add, world_for_rm, lock_text).
 fn changed_since(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
     let mut now = dirty_paths()?;
-    now.retain(|p| !b.dirty.contains(p) && p.as_slice() != WORLD_REL.as_bytes());
+    now.retain(|p| !b.dirty.contains(p) && p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes());
     Ok(now)
 }
 
-/// Stages `paths` as they are on disk and `world` as given, and commits. `Ok(None)` when
-/// that changes nothing against the last commit.
-fn commit(paths: &BTreeSet<Vec<u8>>, world: &str, message: &str) -> Result<Option<String>, String> {
+/// Stages `paths` as they are on disk and `world` and `lock` as given, and commits: the
+/// world file and the lock file always go into the same commit. The lock file on disk is
+/// written first, so that it is what the commit holds. `Ok(None)` when all that changes
+/// nothing against the last commit.
+fn commit(paths: &BTreeSet<Vec<u8>>, world: &str, lock: &str, message: &str) -> Result<Option<String>, String> {
     if !paths.is_empty() {
         let list: Vec<u8> = paths.iter().flat_map(|p| p.iter().copied().chain(std::iter::once(0))).collect();
         git_io(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], &list)?;
     }
-    let blob = git_io(&["hash-object", "-w", "--stdin"], world.as_bytes())?;
-    let blob = String::from_utf8_lossy(&blob).trim().to_string();
-    git_out(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{WORLD_REL}")])?;
+    if std::fs::read(LOCK_FILE).ok().as_deref() != Some(lock.as_bytes()) {
+        write_file(LOCK_FILE, lock.as_bytes())?;
+    }
+    let blob = |content: &str| git_io(&["hash-object", "-w", "--stdin"], content.as_bytes()).map(|b| String::from_utf8_lossy(&b).trim().to_string());
+    let (world_blob, lock_blob) = (blob(world)?, blob(lock)?);
+    // One step for both files: the index never holds one without the other.
+    git_out(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("100644,{world_blob},{WORLD_REL}"),
+        "--cacheinfo",
+        &format!("100644,{lock_blob},{LOCK_REL}"),
+    ])?;
     let staged = git().args(["diff", "--cached", "--quiet"]).status().map_err(|e| format!("cannot run git: {e}"))?;
     if staged.code() == Some(0) {
         return Ok(None);
@@ -783,7 +1058,9 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
                 paths.extend(try_paths(n).into_iter().filter(|p| now.contains(p)));
             }
         }
-        commit(&paths, &world_for_add(&b.head, &read_world()?, names), &format!("add: {list}"))
+        let after = read_world()?;
+        let world = world_for_add(&b.head, &after, names);
+        commit(&paths, &world, &lock_text(&after, &world)?, &format!("add: {list}"))
     })();
     match recorded {
         Ok(sha) => {
@@ -798,7 +1075,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         Err(e) => {
             // D05.1 step 4: the record never lists something that is not installed, and the
             // system never keeps something the record could not take.
-            let _ = git_out(&["reset", "-q"]);
+            unrecord(&b);
             undo_add(io, &b.world, names);
             Err(format!("ao: could not record the change in {ETC}: {e}; {list} was removed again"))
         }
@@ -826,7 +1103,11 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         io.say(&format!("ao: removed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = changed_since(&b).and_then(|paths| commit(&paths, &world_for_rm(&b.head, &read_world()?, names), &format!("rm: {list}")));
+    let recorded = changed_since(&b).and_then(|paths| {
+        let after = read_world()?;
+        let world = world_for_rm(&b.head, &after, names);
+        commit(&paths, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))
+    });
     match recorded {
         Ok(Some(sha)) => {
             io.say(&format!("ao: removed {list}; recorded in {ETC} as {sha} rm: {list}"));
@@ -837,8 +1118,214 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
             Ok(None)
         }
         Err(e) => {
-            let _ = git_out(&["reset", "-q"]);
+            unrecord(&b);
             Err(format!("ao: {list} was removed, but the change could not be recorded in {ETC}: {e} (git -C {ETC} status shows it)"))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// apply: make the installed packages match the world file (T05.11, X22)
+// ---------------------------------------------------------------------------
+
+/// `ao-priv world-lock`: the lock file for the system as it is, on stdout. It reads and
+/// writes nothing else, and takes no lock: the installer calls it inside the system it has
+/// just built, right before that system's `/etc` becomes a repository.
+fn print_lock(io: &mut Io) -> u8 {
+    let text = read_world().and_then(|world| {
+        let committed = if has_repo() { head_world()? } else { world.clone() };
+        lock_text(&world, &committed)
+    });
+    match text {
+        Ok(text) => {
+            let _ = write!(io.out, "{text}");
+            0
+        }
+        Err(e) => {
+            io.fail(&format!("ao: {e}"));
+            1
+        }
+    }
+}
+
+/// What an apply did.
+#[derive(Default)]
+struct Applied {
+    installed: Vec<String>,
+    removed: Vec<String>,
+    commit: Option<String>,
+}
+
+/// Carries `rang apply` out, as root, and prints the result. The lock is the one of every
+/// package operation, held from here to the end.
+fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
+    let _lock = match lock(io) {
+        Ok(l) => l,
+        Err(msg) => {
+            io.fail(&msg);
+            return 1;
+        }
+    };
+    match do_apply(a.commit, io) {
+        Ok(done) => {
+            if a.json {
+                let commit = done.commit.map_or("null".to_string(), |c| format!("\"{c}\""));
+                let _ = writeln!(
+                    io.out,
+                    "{{\"ok\":true,\"verb\":\"apply\",\"installed\":{},\"removed\":{},\"commit\":{commit}}}",
+                    json_names(&done.installed),
+                    json_names(&done.removed)
+                );
+            }
+            0
+        }
+        Err(msg) => {
+            io.fail(&msg);
+            1
+        }
+    }
+}
+
+/// `n` names, the first ten of them spelled out.
+fn count_and_names(names: &[String]) -> String {
+    let shown = names.iter().take(10).cloned().collect::<Vec<_>>().join(" ");
+    format!("{} ({shown}{})", names.len(), if names.len() > 10 { " ..." } else { "" })
+}
+
+/// After an apply that failed: puts the packages back as they were (`was`). apk is given,
+/// for that, the world file the system was last resolved from (`base`), and then the world
+/// file gets back the bytes the request found, so that `/etc` is as it was. Nothing is run
+/// when apk had not changed anything. True if the installed set is `was` again.
+fn undo_apply(io: &Io, b: &Before, base: &str, was: &[Pkg]) -> bool {
+    let same = || installed_pkgs().is_ok_and(|now| worldlock::same_set(&now, was));
+    if !same() && write_file(WORLD, base.as_bytes()).is_ok() {
+        let _ = apk(io, &["--quiet", "add"], &[]);
+    }
+    if std::fs::read(WORLD).ok().as_deref() != Some(b.world.as_bytes()) {
+        let _ = write_file(WORLD, b.world.as_bytes());
+    }
+    same()
+}
+
+/// The root half of `rang apply`: makes the installed packages match the world file, then
+/// commits the world file and the lock file (and what apk changed in `/etc` doing so).
+///
+/// Nothing to do, found without running anything and without writing anything: nothing
+/// stands uncommitted, and the lock file - which names the world file it was resolved from
+/// and every package that came of it - names this world file and exactly the packages apk's
+/// database lists. A system in that state is as apk left it. (While something is being
+/// tried, one `apk del --simulate` tells its packages apart; it changes nothing either.)
+///
+/// Uncommitted changes in `/etc` are refused, tries apart. With `--commit`, an edit of the
+/// world file (and of its lock file, which is rewritten anyway) is committed with the
+/// result; any other uncommitted path is still refused, because a commit named after
+/// packages must not carry it and leaving it behind is not what `--commit` says.
+///
+/// apk resolves the world file against the repositories as they are: it keeps what is
+/// installed and takes, for a package it has to install, the version on offer now, which
+/// the rewritten lock file then records. Going back to the versions an older lock file
+/// names needs the package cache of T05.12 (X22) and is not done here.
+fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
+    const UNCHANGED: &str = "nothing was changed";
+    if !has_repo() {
+        return Err(format!("rang apply: {ETC} is not a git repository on this system, so there is no record to apply; {UNCHANGED}"));
+    }
+    let b = before().map_err(|e| e.replacen("ao: ", "rang apply: ", 1))?;
+    let unchanged = |e: String| format!("rang apply: {e}; {UNCHANGED}");
+    let records = try_records().map_err(unchanged)?;
+    let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
+    let lines = world_without(&b.world, &extras);
+    let lock0 = b.lock.as_ref().map(|(_, lock)| lock);
+
+    let mut asked: Vec<&str> = names_in(&b.head);
+    asked.extend(lock0.iter().flat_map(|l| l.world.iter().map(|e| world_name(e))));
+    if let Some(p) = dropped_protected(&asked, &lines) {
+        return Err(format!(
+            "rang apply: {WORLD} no longer lists {p}, which is protected (the system needs it to boot, to install or to record changes); {UNCHANGED}"
+        ));
+    }
+
+    let try_paths: BTreeSet<Vec<u8>> = records.iter().flat_map(|(_, r)| r.paths.iter().cloned()).collect();
+    let tries_only = !extras.is_empty() && same_lines(&lines, &world_lines(&b.head));
+    let pending = pending_paths(&b.dirty, &try_paths, tries_only);
+    if !pending.is_empty() {
+        if !commit_pending {
+            return Err(format!(
+                "rang apply: {ETC} has uncommitted changes ({}): commit them (git -C {ETC} commit), or use --commit when {WORLD_REL} and its lock file are the only ones; {UNCHANGED}",
+                path_list(&pending)
+            ));
+        }
+        let others: Vec<Vec<u8>> = pending.iter().filter(|p| p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes()).cloned().collect();
+        if !others.is_empty() {
+            return Err(format!(
+                "rang apply --commit: {ETC} has uncommitted changes besides {WORLD_REL} ({}): --commit records the world file and its lock file only, commit the others yourself first; {UNCHANGED}",
+                path_list(&others)
+            ));
+        }
+    }
+
+    let was = installed_pkgs().map_err(unchanged)?;
+    let tried = try_only(&extras).map_err(unchanged)?;
+    let current: Vec<Pkg> = was.iter().filter(|p| !tried.contains(&p.name)).cloned().collect();
+    let entries = worldlock::world_entries(&b.world, &extras, world_name);
+    let satisfied = lock0.is_some_and(|l| l.world == entries && worldlock::same_set(&l.pkgs, &current));
+    if satisfied && pending.is_empty() {
+        io.say(&format!("rang apply: nothing to do: the installed packages are the ones {WORLD} and {LOCK_FILE} record"));
+        return Ok(Applied::default());
+    }
+
+    // The world file the system was last resolved from, with the tries: what apk is given
+    // to go back to when this fails half-way.
+    let mut base: Vec<&str> = match lock0 {
+        Some(l) => l.world.iter().map(String::as_str).collect(),
+        None => world_lines(&b.head),
+    };
+    base.extend(world_lines(&b.world).into_iter().filter(|l| extras.iter().any(|n| n == world_name(l))));
+    let base: String = base.iter().map(|l| format!("{l}\n")).collect();
+    let back = |ok: bool| {
+        if ok {
+            format!("the packages are as they were and {ETC} is as it was")
+        } else {
+            format!("the packages could not all be put back as they were (rang apply again once the cause is gone); {ETC} is as it was")
+        }
+    };
+
+    if !satisfied {
+        io.say(&format!("rang apply: making the installed packages match {WORLD}"));
+        if !apk(io, &["--no-progress", "add"], &[]) {
+            let ok = undo_apply(io, &b, &base, &was);
+            return Err(format!("rang apply: apk could not make the installed packages match {WORLD} (its own messages are above); {}", back(ok)));
+        }
+    }
+    let recorded = (|| {
+        let paths = changed_since(&b)?;
+        let after = read_world()?;
+        let world = world_content(world_without(&after, &extras), &after);
+        let lock = lock_text(&after, &world)?;
+        let (installed, removed, changed) = worldlock::delta(&was, &installed_pkgs()?);
+        let message = apply_message(&b.head, &world, (installed.len(), removed.len(), changed.len()));
+        let sha = commit(&paths, &world, &lock, &message)?;
+        Ok::<_, String>((sha, message, installed, removed, changed))
+    })();
+    match recorded {
+        Ok((sha, message, installed, removed, changed)) => {
+            let mut did = Vec::new();
+            for (word, names) in [("installed", &installed), ("removed", &removed), ("replaced by another version", &changed)] {
+                if !names.is_empty() {
+                    did.push(format!("{word} {}", count_and_names(names)));
+                }
+            }
+            let did = if did.is_empty() { "no package installed or removed".to_string() } else { did.join(", ") };
+            match &sha {
+                Some(sha) => io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}")),
+                None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
+            }
+            Ok(Applied { installed, removed, commit: sha })
+        }
+        Err(e) => {
+            unrecord(&b);
+            let ok = satisfied || undo_apply(io, &b, &base, &was);
+            Err(format!("rang apply: could not record the change in {ETC}: {e}; {}", back(ok)))
         }
     }
 }
@@ -1332,6 +1819,92 @@ mod tests {
         assert_eq!(uncommitted(&names, &["alpine-base", "jq", "tree"], &["alpine-base", "tree"]), ["jq"]);
         assert!(uncommitted(&names, &["htop", "jq", "tree"], &["htop", "jq", "tree"]).is_empty());
         assert_eq!(uncommitted(&names, &["htop", "jq", "tree"], &[]), ["htop", "jq", "tree"]);
+    }
+
+    #[test]
+    fn apply_takes_two_flags_and_no_other_word() {
+        assert_eq!(parse_apply(&args(&[])).unwrap(), ApplyArgs { commit: false, json: false });
+        assert_eq!(parse_apply(&args(&["--commit"])).unwrap(), ApplyArgs { commit: true, json: false });
+        assert_eq!(parse_apply(&args(&["--json", "--commit", "--json"])).unwrap(), ApplyArgs { commit: true, json: true });
+        for bad in ["--yes", "-y", "--", "--promote", "--root=/x", "--commit=1", "-c"] {
+            assert!(parse_apply(&args(&["--commit", bad])).unwrap_err().starts_with("unknown flag"), "{bad}");
+        }
+        for bad in ["htop", "x;id", "/etc/apk/world", "", "a\nb"] {
+            let e = parse_apply(&args(&[bad])).unwrap_err();
+            assert!(e.starts_with("unexpected argument"), "{bad:?}");
+            assert!(!e.contains('\n'), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_tried_name_is_an_extra_until_a_commit_lists_it() {
+        let tried = args(&["jq", "tree", "gone"]);
+        let disk = "alpine-base\ngit\nhtop\njq\ntree\n";
+        assert_eq!(tried_extras(&tried, disk, "alpine-base\ngit\nhtop\n"), ["jq", "tree"]);
+        // tree is being kept by the commit in the making: only jq stays out
+        assert_eq!(tried_extras(&tried, disk, "alpine-base\ngit\nhtop\ntree\n"), ["jq"]);
+        // a name added by hand is not a try
+        assert!(tried_extras(&args(&[]), disk, "alpine-base\ngit\n").is_empty());
+        assert_eq!(world_without(disk, &args(&["jq", "tree"])), ["alpine-base", "git", "htop"]);
+        assert_eq!(world_without("htop>3\njq@edge\n", &args(&["jq"])), ["htop>3"]);
+    }
+
+    #[test]
+    fn world_lines_compare_as_sets() {
+        assert!(same_lines(&["a", "b"], &["b", "a", "a"]));
+        assert!(!same_lines(&["a", "b"], &["a"]));
+        assert!(!same_lines(&["htop"], &["htop>3"]));
+        assert!(same_lines(&[], &[]));
+    }
+
+    #[test]
+    fn apply_never_drops_a_protected_package() {
+        let was = ["alpine-base", "git", "htop", "doas"];
+        assert_eq!(dropped_protected(&was, &["alpine-base", "htop", "doas"]), Some("git"));
+        assert_eq!(dropped_protected(&was, &["git", "doas>1"]), Some("alpine-base"));
+        assert_eq!(dropped_protected(&was, &["alpine-base", "git", "doas", "tree"]), None);
+        // a protected package nobody asked for by name is not the world file's to drop
+        assert_eq!(dropped_protected(&["htop"], &[]), None);
+    }
+
+    #[test]
+    fn what_a_try_changed_is_not_pending() {
+        let set = |v: &[&str]| v.iter().map(|p| p.as_bytes().to_vec()).collect::<BTreeSet<Vec<u8>>>();
+        let dirty = set(&["apk/world", "chrony/chrony.conf", "hostname"]);
+        let tries = set(&["chrony/chrony.conf"]);
+        assert_eq!(pending_paths(&dirty, &tries, true), [b"hostname".to_vec()]);
+        // the world file differs by more than the tried names: it is pending too
+        assert_eq!(pending_paths(&dirty, &tries, false), [b"apk/world".to_vec(), b"hostname".to_vec()]);
+        assert!(pending_paths(&set(&["apk/world"]), &set(&[]), true).is_empty());
+        assert_eq!(pending_paths(&set(&["apk/world.lock"]), &set(&[]), true), [b"apk/world.lock".to_vec()]);
+        assert!(pending_paths(&set(&[]), &tries, false).is_empty());
+    }
+
+    #[test]
+    fn a_path_list_is_short_and_printable() {
+        let paths: Vec<Vec<u8>> = ["a", "b\n", "c", "d", "e"].iter().map(|p| p.as_bytes().to_vec()).collect();
+        assert_eq!(path_list(&paths), "a, b\\n, c, and 2 more");
+        assert_eq!(path_list(&paths[..1]), "a");
+        assert!(!path_list(&[vec![0xff, b'\n', 0x1b]]).contains(['\n', '\x1b']));
+    }
+
+    #[test]
+    fn the_apply_commit_is_named_after_the_world_change() {
+        assert_eq!(apply_message("alpine-base\nhtop\n", "alpine-base\ntree\njq\n", (3, 4, 0)), "apply: +tree +jq -htop");
+        assert_eq!(apply_message("alpine-base\nhtop\n", "htop\nalpine-base\n", (0, 0, 0)), "apply: world.lock");
+        assert_eq!(apply_message("htop\n", "htop>3\n", (0, 0, 1)), "apply: 1 replaced");
+        // the world file was committed by hand, or checked out: the packages are what changed
+        assert_eq!(apply_message("htop\n", "htop\n", (4, 2, 0)), "apply: 4 installed, 2 removed");
+        assert_eq!(apply_message("htop\n", "htop\n", (1, 0, 0)), "apply: 1 installed");
+        let many: String = (0..13).map(|i| format!("p{i}\n")).collect();
+        assert_eq!(apply_message("", &many, (13, 0, 0)), "apply: 13 changes to the world file");
+    }
+
+    #[test]
+    fn names_become_a_json_array() {
+        assert_eq!(json_names(&args(&[])), "[]");
+        assert_eq!(json_names(&args(&["tree", "gtk+3.0"])), "[\"tree\",\"gtk+3.0\"]");
+        assert_eq!(json_names(&args(&["a\"b"])), "[\"a\\\"b\"]");
     }
 
     #[test]

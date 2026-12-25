@@ -35,6 +35,9 @@ check, apply or roll back a signed update (owned by T11.6).
 .B rebuild
 rebuild the OS from /data/recipe into a new slot (owned by T02.13).
 .TP
+.B apply
+make the installed packages match /etc/apk/world (owned by T05.11).
+.TP
 .B repo
 add or remove an external apt repository (owned by T05.8).
 .TP
@@ -70,6 +73,12 @@ file a prefilled hardware/bug report issue (owned by T11.16).
 .TP
 .B repair
 repair a broken update or ESP (owned by T04.6).
+.SH APPLY
+\fBapply\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\(lqapply: +tree \-htop\(rq, or \(lqapply: 1 installed\(rq when the world file itself was already committed). It takes \-\-commit and \-\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \fBao\fR package operation holds.
+.PP
+/etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\(lq# world: \(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \fBao add\fR and \fBao rm\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \fBapply\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).
+.PP
+\fBapply\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \-\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. When apk fails, the packages are put back as they were and /etc is left as it was. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS

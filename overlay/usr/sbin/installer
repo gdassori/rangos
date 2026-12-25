@@ -236,6 +236,11 @@ GITIGNORE
 # The identity is fixed and comes from PRODUCT_ID only - no person, no host name. It is
 # recorded in the repository's own configuration too, so that a later commit by root never
 # falls back to one derived from the machine's host name.
+# The commit also holds /etc/apk/world.lock (T05.11, X22): the exact installed set, one line
+# per package with its checksum, under a first line naming the world file it came from. It
+# is written by the root half of `ao` inside the target (install_ao has put it there), the
+# program that rewrites it at every later `ao` or `rang apply`: one writer, one format. A
+# fresh install is thereby already what `rang apply` calls "nothing to do".
 seed_etc_git() {
 	[ -x "$target/usr/bin/git" ] || die "no git in $target (it is part of the base package set)"
 	[ ! -e "$target/etc/.git" ] || die "$target/etc/.git already exists"
@@ -247,6 +252,13 @@ seed_etc_git() {
 	# Check apk before sorting: a successful sort can mask partial output from a failed apk.
 	pkgs=$(printf '%s\n' "$pkgs" | LC_ALL=C sort) || die "cannot sort the installed packages of $target"
 	npkgs=$(printf '%s\n' "$pkgs" | wc -l)
+	[ -x "$target/usr/bin/ao" ] || die "no ao in $target (install_ao comes first)"
+	in_target /usr/libexec/os/ao-priv world-lock > "$target/etc/apk/world.lock" ||
+		die "cannot write the package lock of $target (/etc/apk/world.lock)"
+	chown 0:0 "$target/etc/apk/world.lock"
+	chmod 644 "$target/etc/apk/world.lock"
+	[ "$(grep -c '^[^#]' "$target/etc/apk/world.lock")" = "$npkgs" ] ||
+		die "the package lock of $target does not list its $npkgs installed packages"
 	(
 		umask 077
 		etc_git init -q -b main --shared=0600 &&
@@ -295,16 +307,20 @@ INTERFACES
 #   installed system knows no repository at all;
 # - the one doas rule of the system (D03.4: doas is for the person at the terminal, who types
 #   the account password): a member of wheel may run ao's root half as root, and nothing
-#   else - that program only installs, tries and removes packages by name and records the
-#   change in /etc. There is no other way from the user account to root;
+#   else - that program only installs, tries and removes packages by name, makes the
+#   installed packages match /etc/apk/world (`rang apply`, T05.11) and records the change
+#   in /etc. There is no other way from the user account to root;
 # - the service `os-try-gc`: removes what `ao try` installed and nobody kept, at every boot
 #   and when started by hand. It never stays "started", so it can be started again.
 install_ao() {
 	[ -x /usr/bin/ao ] || die "no /usr/bin/ao on this medium (it is part of the image)"
+	[ -x /usr/bin/rang ] || die "no /usr/bin/rang on this medium (it is part of the image)"
 	[ -x "$target/usr/bin/doas" ] || die "no doas in $target (it is part of the base package set)"
-	cp /usr/bin/ao "$target/usr/bin/ao"
-	chown 0:0 "$target/usr/bin/ao"
-	chmod 755 "$target/usr/bin/ao"
+	for b in ao rang; do
+		cp "/usr/bin/$b" "$target/usr/bin/$b"
+		chown 0:0 "$target/usr/bin/$b"
+		chmod 755 "$target/usr/bin/$b"
+	done
 	mkdir -p "$target/usr/libexec/os"
 	ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv"
 
@@ -314,7 +330,8 @@ install_ao() {
 	cat > "$target/etc/doas.d/ao.conf" <<'DOASRULE'
 # Written by the installer. The only thing the user account may run as root, after typing
 # its own password: the root half of `ao`, which installs, tries and removes packages by
-# name and records the change in /etc. Nothing else is permitted.
+# name, makes the installed packages match /etc/apk/world (`rang apply`), and records the
+# change in /etc. Nothing else is permitted.
 permit persist :wheel as root cmd /usr/libexec/os/ao-priv
 DOASRULE
 	chown 0:0 "$target/etc/doas.d/ao.conf"

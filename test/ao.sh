@@ -473,7 +473,7 @@ export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 g() { /usr/bin/git -C /etc "$@"; }
 
 # 1. Two requests at the same time, for packages that need no other package (each commit
-# is then the world file alone). This stand-in for git (first on the PATH the root half
+# is then the world file and its lock file, T05.11, and nothing else). This stand-in for git (first on the PATH the root half
 # gives git) orders their git steps: where nothing serialises the requests, the second one
 # stages its world file between the first one's staging and the first one's commit. A
 # request that is waiting for the other (it says so in its log) cannot stage, and the first
@@ -522,6 +522,7 @@ for p in tree figlet; do
 	echo "RACE-COMMITS-$p: $(g log --format=%s | grep -cx "add: $p")"
 	echo "RACE-WORLD-$p: [$(g show --format= -U0 "${c:-none}" -- apk/world 2>/dev/null | grep '^[+-][^+-]' | tr '\n' ' ')]"
 	echo "RACE-FILES-$p: [$(g show --format= --name-only "${c:-none}" 2>/dev/null | tr '\n' ' ')]"
+	echo "RACE-LOCK-$p: [$(g show --format= -U0 "${c:-none}" -- apk/world.lock 2>/dev/null | grep '^[+-][^+#-]' | sed 's/=.*//' | tr '\n' ' ')]"
 done
 echo "RACE-HEAD-WORLD: [$(g show HEAD:apk/world | grep -x -e tree -e figlet | sort | tr '\n' ' ')]"
 echo "RACE-STATUS-LINES: $(g status --porcelain --untracked-files=all | wc -l)"
@@ -617,12 +618,12 @@ if all "$out" "RACE-SETUP=ok" "RACE-RC: [rc=0 rc=0 ]" "RACE-WAITED: 1" "RACE-INS
 else
 	bad "two requests at once: one says it waits for the other, both succeed, both packages are installed"
 fi
-if all "$out" "RACE-NEW-COMMITS: 2" "RACE-COMMITS-tree: 1" "RACE-WORLD-tree: [+tree ]" "RACE-FILES-tree: [apk/world ]" \
-	"RACE-COMMITS-figlet: 1" "RACE-WORLD-figlet: [+figlet ]" "RACE-FILES-figlet: [apk/world ]" \
-	"RACE-HEAD-WORLD: [figlet tree ]" "RACE-STATUS-LINES: 0"; then
-	ok "two requests at once: two commits, add: tree holds tree and add: figlet holds figlet, nothing else; /etc clean"
+if all "$out" "RACE-NEW-COMMITS: 2" "RACE-COMMITS-tree: 1" "RACE-WORLD-tree: [+tree ]" "RACE-FILES-tree: [apk/world apk/world.lock ]" \
+	"RACE-LOCK-tree: [+tree ]" "RACE-COMMITS-figlet: 1" "RACE-WORLD-figlet: [+figlet ]" "RACE-FILES-figlet: [apk/world apk/world.lock ]" \
+	"RACE-LOCK-figlet: [+figlet ]" "RACE-HEAD-WORLD: [figlet tree ]" "RACE-STATUS-LINES: 0"; then
+	ok "two requests at once: two commits, add: tree holds tree and add: figlet holds figlet (world file and lock file), nothing else; /etc clean"
 else
-	bad "two requests at once: two commits, add: tree holds tree and add: figlet holds figlet, nothing else; /etc clean"
+	bad "two requests at once: two commits, add: tree holds tree and add: figlet holds figlet (world file and lock file), nothing else; /etc clean"
 fi
 if all "$out" "KILL-HOLDER-IN-APK: 1" "KILL-SECOND-WAITS: 1" "KILL-RC=0" "KILL-SECOND-RC=0" "KILL-INSTALLED: [dos2unix ]" \
 	"KILL-SUBJECT: add: dos2unix" "KILL-STATUS-LINES: 0"; then

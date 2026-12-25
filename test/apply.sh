@@ -1,0 +1,539 @@
+#!/bin/sh
+# T05.11 end-to-end: /etc/apk/world.lock and `rang apply` on an installed disk (ruling 1.32,
+# X22 of plan/design/00-cross-area.md).
+#
+#   1. test/mkinstalled.sh builds a disk through `installer run` (DOAS=1: plus a test-only
+#      doas rule, so that the logged-in user can look at what only root can read and edit the
+#      world file "by hand"; the installer's own rule permits one command, ao's root half);
+#   2. one boot, with a network interface. The user types `ao htop` and every `rang apply`
+#      of the Done-check (both reach the root half through doas; qemu.py types the password);
+#      between them root looks at the /etc repository, the lock file and apk's database, and
+#      makes the hand edits. A stand-in for apk, first on the root half's PATH, writes down
+#      every apk the root half starts: "no apk operation" is read from that list.
+#
+# The Done-check of T05.11 is checked clause by clause; those lines start "Done-check".
+#
+# Secrets (F30) are only ever in mode-600 files under out/test; exit codes and values
+# inside the guest are printed as distinct tags, each on its own line, and matched as whole
+# lines (F29), as in test/ao.sh.
+set -eu
+TESTDIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$TESTDIR")
+. "$ROOT/recipe.conf"
+. "$TESTDIR/common.sh"
+
+fail=0
+ok() { echo "ok   - $1"; }
+bad() { echo "FAIL - $1"; fail=1; }
+# check <description> <command...>: ok if the command succeeds, FAIL otherwise.
+check() { desc=$1; shift; if "$@"; then ok "$desc"; else bad "$desc"; fi; }
+# has <text> <substring>; line <text> <whole line>; rline <text> <ERE for a whole line>
+has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
+line() { printf '%s\n' "$1" | grep -qxF -- "$2"; }
+rline() { printf '%s\n' "$1" | grep -qxE -- "$2"; }
+# all <text> <whole line>...: every one of the lines is there.
+all() { a_text=$1; shift; for a_line in "$@"; do line "$a_text" "$a_line" || return 1; done; }
+
+mkdir -p "$ROOT/out/test"
+img="$ROOT/out/test/apply-disk.img"
+passf="$ROOT/out/test/apply.pass"
+userpassf="$ROOT/out/test/apply.userpass"
+patterns="$ROOT/out/test/apply.patterns"
+cleanup() { rm -f "$img" "$passf" "$userpassf" "$patterns"; }
+trap cleanup EXIT
+cleanup
+
+# scan <captured output>: neither it nor the serial log of the run that produced it may
+# contain a generated secret, plain or in base64 (the form qemu.py copies files in).
+leaked=0
+scan() {
+	[ -s "$patterns" ] || return 0
+	if printf '%s\n' "$1" | grep -qF -f "$patterns"; then leaked=1; fi
+	if [ -f "$ROOT/out/test/serial.log" ] && grep -qaF -f "$patterns" "$ROOT/out/test/serial.log"; then
+		leaked=1
+	fi
+}
+
+# --- 1. a fresh install, through the installer (the default size: what this test installs
+# later is a few small packages). ---
+set +e
+build=$(DOAS=1 USERPASS_OUT="$userpassf" "$TESTDIR/mkinstalled.sh" "$img" "$passf" 2>&1)
+build_rc=$?
+set -e
+if [ -s "$passf" ] && [ -s "$userpassf" ]; then
+	(
+		umask 077
+		for f in "$passf" "$userpassf"; do
+			cat "$f"; echo
+			base64 -w0 < "$f"; echo
+		done > "$patterns"
+	)
+fi
+scan "$build"
+echo "$build"
+if [ "$build_rc" -eq 0 ] && line "$build" "mkinstalled: done" && [ -s "$img" ] && [ -s "$patterns" ]; then
+	ok "a fresh disk is installed through the installer"
+else
+	bad "a fresh disk is installed through the installer"
+	echo "apply.sh: no installed disk, nothing to test" >&2
+	exit 1
+fi
+
+export PASSPHRASE_FILE=$passf
+export LOGIN_USER=$DEFAULT_USER
+export LOGIN_PASS_FILE=$userpassf
+
+# --- 2. the one boot. The guest script: what the user types, and between those commands
+# blocks run by root (`doas sh -s`, the test-only rule; the password is typed by qemu.py).
+# The first block writes the helpers the later ones read (lib.sh, in a root-only directory
+# on /run):
+#   st <TAG>            the last commit and git status, one "<TAG>-..." line each;
+#   lockcmp <TAG>       the lock file against `apk info -v`, against apk's database (the
+#                       checksums), against the world file and against the last commit;
+#   snap <name>         writes down what an operation that changes nothing must leave alone
+#                       (the last commit, git status, and the content, size and time of apk's
+#                       database, the world file and the lock file), and empties the list of
+#                       apk calls;
+#   unchanged <TAG> <name>   compares with that, and prints the apk calls made since.
+script=$(cat <<'GUEST'
+echo "WHOAMI: $(id -un) $(id -u)"
+i=0
+until ip -4 addr show eth0 2>/dev/null | grep -q 'inet ' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
+echo "NET-ADDR: [$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}')]"
+echo "RANG: [$(command -v rang)]"
+
+# A. What the installer left; then the test's own files become a commit of their own, and
+# `rang apply` on the fresh system (run by root here).
+doas sh -s <<'ROOTSH'
+mkdir -p /run/apply-test && chmod 700 /run/apply-test
+cat > /run/apply-test/lib.sh <<'LIB'
+export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+T=/run/apply-test
+g() { /usr/bin/git -C /etc "$@"; }
+st() {
+	echo "$1-COMMITS: $(g rev-list --count HEAD)"
+	echo "$1-SUBJECT: $(g log -1 --format=%s)"
+	echo "INFO $1: the last commit holds $(g show --format= --name-only HEAD | wc -l) files: $(g show --format= --name-only HEAD | LC_ALL=C sort | tr '\n' ' ' | cut -c1-160)"
+	echo "$1-HAS-WORLD: $(g show --format= --name-only HEAD | grep -cx 'apk/world')"
+	echo "$1-HAS-LOCK: $(g show --format= --name-only HEAD | grep -cx 'apk/world.lock')"
+	g status --porcelain --untracked-files=all | sed "s/^/$1-STATUS: /"
+	echo "$1-STATUS-LINES: $(g status --porcelain --untracked-files=all | wc -l)"
+}
+lockcmp() {
+	grep -v '^#' /etc/apk/world.lock > $T/lock.lines
+	sed 's/ .*//; s/=/-/' $T/lock.lines | LC_ALL=C sort > $T/lock.set
+	/sbin/apk info -v 2>/dev/null | LC_ALL=C sort > $T/apk.set
+	if [ -s $T/apk.set ] && cmp -s $T/lock.set $T/apk.set; then echo "$1-LOCK-VS-APK: same"; else echo "$1-LOCK-VS-APK: differ"; fi
+	echo "INFO $1: the lock file lists $(wc -l < $T/lock.lines) packages, apk info -v $(wc -l < $T/apk.set)"
+	awk '/^C:/ {c = substr($0, 3)} /^P:/ {p = substr($0, 3)} /^V:/ {print p "=" substr($0, 3) " " c}' /lib/apk/db/installed | LC_ALL=C sort > $T/db.lines
+	if [ -s $T/db.lines ] && cmp -s $T/lock.lines $T/db.lines; then echo "$1-LOCK-CHECKSUMS: same"; else echo "$1-LOCK-CHECKSUMS: differ"; fi
+	echo "$1-LOCK-FORM: bad=$(grep -vcE '^[A-Za-z0-9._+-]+=[A-Za-z0-9._+~-]+ Q[A-Za-z0-9+/=]+$' $T/lock.lines) sorted=$(if LC_ALL=C sort -c $T/lock.lines 2>/dev/null; then echo yes; else echo no; fi)"
+	if [ "$(head -n1 /etc/apk/world.lock)" = "# world: $(LC_ALL=C sort -u /etc/apk/world | tr '\n' ' ' | sed 's/ $//')" ]; then echo "$1-LOCK-WORLD: same"; else echo "$1-LOCK-WORLD: differ"; fi
+	if g show HEAD:apk/world.lock 2>/dev/null | cmp -s - /etc/apk/world.lock; then echo "$1-LOCK-COMMITTED: same"; else echo "$1-LOCK-COMMITTED: differ"; fi
+}
+snapshot() {
+	g rev-parse HEAD
+	g status --porcelain --untracked-files=all
+	sha256sum /lib/apk/db/installed /etc/apk/world /etc/apk/world.lock
+	stat -c '%n %s %Y' /lib/apk/db/installed /etc/apk/world /etc/apk/world.lock
+}
+snap() { snapshot > "$T/snap.$1" 2>&1; : > $T/apk.log; }
+unchanged() {
+	if snapshot 2>&1 | cmp -s - "$T/snap.$2"; then echo "$1-UNCHANGED: yes"; else echo "$1-UNCHANGED: no"; fi
+	echo "$1-APK-CALLS: $(wc -l < $T/apk.log)"
+	sed "s/^/$1-APK-CALL: /" $T/apk.log
+}
+LIB
+. /run/apply-test/lib.sh
+
+# The stand-in for apk: /usr/sbin comes before /sbin on the PATH doas gives the root half.
+if [ -e /usr/sbin/apk ] || [ /usr/sbin -ef /sbin ] || [ ! -x /sbin/apk ]; then
+	echo APKLOG-SETUP=impossible
+	exit 1
+fi
+cat > /usr/sbin/apk <<'WRAP'
+#!/bin/sh
+# Test scaffolding (test/apply.sh): writes down every apk that root starts.
+{ echo "$*" >> /run/apply-test/apk.log; } 2>/dev/null
+exec /sbin/apk "$@"
+WRAP
+chmod 755 /usr/sbin/apk
+: > $T/apk.log
+echo APKLOG-SETUP=ok
+
+first=$(g rev-list --max-parents=0 HEAD)
+echo "BASE-FIRST-COMMIT: [$(g ls-tree -r --name-only "$first" -- apk/world apk/world.lock | tr '\n' ' ')]"
+if g show "$first:apk/world.lock" | cmp -s - /etc/apk/world.lock; then echo "BASE-FIRST-LOCK: as on disk"; else echo "BASE-FIRST-LOCK: differs"; fi
+echo "BASE-LOCK-FILE: $(stat -c '%a %U:%G' /etc/apk/world.lock)"
+echo "BASE-RANG-BINARY: $(stat -c '%a %U:%G' /usr/bin/rang)"
+st BASE
+lockcmp BASE
+head -n 4 /etc/apk/world.lock | cut -c1-150 | sed 's/^/INFO lock file: /'
+
+# No new doas rule: the installer's one rule, for ao's root half, is what `rang apply` uses.
+echo "DOAS-D: [$(ls /etc/doas.d | tr '\n' ' ')]"
+echo "DOAS-PERMITS: $(cat /etc/doas.conf /etc/doas.d/ao.conf | grep -c '^[[:space:]]*permit')"
+sed -n 's/^[[:space:]]*permit/AO-RULE: permit/p' /etc/doas.d/ao.conf
+mv /etc/doas.d/20-wheel.conf /tmp/20-wheel.conf
+echo "ONLY-AO-APPLY: [$(su -s /bin/sh @USER@ -c 'doas -n /usr/libexec/os/ao-priv apply' 2>&1 | tr '\n' ' ')]"
+echo "ONLY-AO-RANG: [$(su -s /bin/sh @USER@ -c 'doas -n /usr/bin/rang apply' 2>&1 | tr '\n' ' ')]"
+mv /tmp/20-wheel.conf /etc/doas.d/20-wheel.conf
+
+g add -A && g commit -q -m 'test: scaffolding'; echo "SCAFFOLD-RC=$?"
+st CLEAN
+snap fresh
+rang apply; echo "FRESH-RC=$?"
+unchanged FRESH fresh
+ROOTSH
+echo "A-RC=$?"
+
+# Done-check: `ao htop`, typed at the terminal: ao asks, doas asks for the password.
+ao htop; echo "ADD-RC=$?"
+
+# B. The commit of `ao htop`; a try (run by root); then the world file is edited by hand:
+# htop out, tree in, not committed.
+doas sh -s <<'ROOTSH'
+. /run/apply-test/lib.sh
+st ADD
+lockcmp ADD
+echo "ADD-WORLD-DIFF: [$(g show --format= -U0 HEAD -- apk/world | grep '^[+-][^+-]' | tr '\n' ' ')]"
+echo "ADD-LOCK-GAINED-HTOP: $(g show --format= -U0 HEAD -- apk/world.lock | grep -c '^+htop=')"
+echo "INFO the lock file gained $(g show --format= -U0 HEAD -- apk/world.lock | grep -c '^+[^+#]') lines in that commit: $(g show --format= -U0 HEAD -- apk/world.lock | sed -n 's/^+\([^+#=]*\)=.*/\1/p' | tr '\n' ' ')"
+echo "ADD-LOCK-BEYOND-WORLD: $(if [ "$(grep -vc '^#' /etc/apk/world.lock)" -gt "$(grep -c . /etc/apk/world)" ]; then echo yes; else echo no; fi)"
+echo "INFO /etc/apk/world names $(grep -c . /etc/apk/world) packages, the lock file lists $(grep -vc '^#' /etc/apk/world.lock)"
+echo "ADD-LOCK-LOST: $(g show --format= -U0 HEAD -- apk/world.lock | grep -c '^-[^-#]')"
+
+lock_sum=$(sha256sum < /etc/apk/world.lock)
+lock_stat=$(stat -c '%i %s %Y' /etc/apk/world.lock)
+ao try --yes jq </dev/null >$T/try.log 2>&1; echo "TRY-RC=$?"
+tail -n 1 $T/try.log
+echo "TRY-INSTALLED: [$(/sbin/apk info -e jq 2>/dev/null)]"
+st TRY
+if [ -n "$lock_sum" ] && [ "$lock_sum" = "$(sha256sum < /etc/apk/world.lock)" ]; then echo "TRY-LOCK-FILE: untouched"; else echo "TRY-LOCK-FILE: changed"; fi
+if [ -n "$lock_stat" ] && [ "$lock_stat" = "$(stat -c '%i %s %Y' /etc/apk/world.lock)" ]; then echo "TRY-LOCK-STAT: same"; else echo "TRY-LOCK-STAT: changed"; fi
+echo "TRY-LOCK-HAS-JQ: $(grep -c '^jq=' /etc/apk/world.lock)"
+snap trying
+rang apply; echo "TRYING-RC=$?"
+unchanged TRYING trying
+rc-service os-try-gc start >/dev/null 2>&1; echo "GC-RC=$?"
+echo "GC-INSTALLED: [$(/sbin/apk info -e jq htop 2>/dev/null | sort | tr '\n' ' ')]"
+st GC
+lockcmp GC
+
+sed -i '/^htop$/d' /etc/apk/world
+echo tree >> /etc/apk/world
+snap dirty
+ROOTSH
+echo "B-RC=$?"
+
+# Done-check: uncommitted changes in /etc - refused with exit 1.
+rang apply; echo "DIRTY-RC=$?"
+
+# C. Nothing changed. Then a second uncommitted file, which --commit does not take.
+doas sh -s <<'ROOTSH'
+. /run/apply-test/lib.sh
+unchanged DIRTY dirty
+st DIRTY
+echo '# a line the test added' >> /etc/motd
+snap other
+ROOTSH
+echo "C-RC=$?"
+rang apply --commit; echo "OTHER-RC=$?"
+
+# D. Nothing changed. The other file is put back: the world file alone is uncommitted.
+doas sh -s <<'ROOTSH'
+. /run/apply-test/lib.sh
+unchanged OTHER other
+st OTHER
+g checkout -q -- motd
+snap precommit
+st PRECOMMIT
+ROOTSH
+echo "D-RC=$?"
+
+# Done-check: ... unless --commit; the hand edit is applied and committed with the lock file.
+rang apply --commit; echo "COMMIT-RC=$?"
+
+# E.
+doas sh -s <<'ROOTSH'
+. /run/apply-test/lib.sh
+st COMMIT
+lockcmp COMMIT
+echo "COMMIT-APK-CALLS: $(wc -l < $T/apk.log)"
+sed 's/^/COMMIT-APK-CALL: /' $T/apk.log
+echo "COMMIT-INSTALLED: [$(/sbin/apk info -e htop tree 2>/dev/null | sort | tr '\n' ' ')]"
+echo "COMMIT-WORLD-DIFF: [$(g show --format= -U0 HEAD -- apk/world | grep '^[+-][^+-]' | tr '\n' ' ')]"
+echo "COMMIT-LOCK-TREE: $(g show --format= -U0 HEAD -- apk/world.lock | grep -c '^+tree=') COMMIT-LOCK-HTOP: $(g show --format= -U0 HEAD -- apk/world.lock | grep -c '^-htop=')"
+snap again
+ROOTSH
+echo "E-RC=$?"
+
+# Done-check: a second `rang apply` changes nothing.
+rang apply; echo "AGAIN-RC=$?"
+rang apply --json 2>/dev/null | sed 's/^/AGAIN-JSON: /'
+
+# F. Nothing changed. Then an apply that must fail: the world file names a package that
+# does not exist.
+doas sh -s <<'ROOTSH'
+. /run/apply-test/lib.sh
+unchanged AGAIN again
+st AGAIN
+echo no-such-package-for-the-apply-test >> /etc/apk/world
+snap nopkg
+ROOTSH
+echo "F-RC=$?"
+rang apply --commit; echo "NOPKG-RC=$?"
+
+# G. Nothing changed, the edited world file included. Then the edit is taken back, and
+# another one is made and committed by hand: figlet in.
+doas sh -s <<'ROOTSH'
+. /run/apply-test/lib.sh
+unchanged NOPKG nopkg
+st NOPKG
+g checkout -q -- apk/world
+st RESTORED
+echo figlet >> /etc/apk/world
+g commit -q -m 'test: figlet into the world file, by hand' -- apk/world; echo "HAND-COMMIT-RC=$?"
+st HANDEDIT
+snap hand
+ROOTSH
+echo "G-RC=$?"
+
+# Done-check: the world file was edited by hand (and committed by hand): `rang apply`
+# installs to match and rewrites the lock file.
+rang apply; echo "HAND-RC=$?"
+
+# H. Then, all run by root: a lock file that cannot be read as one; the root half's own
+# check of its arguments; and an older generation checked out and applied.
+doas sh -s <<'ROOTSH'
+. /run/apply-test/lib.sh
+st HAND
+lockcmp HAND
+echo "HAND-INSTALLED: [$(/sbin/apk info -e figlet tree 2>/dev/null | sort | tr '\n' ' ')]"
+echo "HAND-LOCK-FIGLET: $(g show --format= -U0 HEAD -- apk/world.lock | grep -c '^+figlet=')"
+
+cp /etc/apk/world.lock $T/lock.good
+for kind in malformed empty; do
+	case $kind in
+	malformed) sed -i '3s/=/ /' /etc/apk/world.lock ;;
+	empty) : > /etc/apk/world.lock ;;
+	esac
+	snap "$kind"
+	rang apply >$T/out 2>&1; echo "LOCK-$kind-APPLY-RC=$?"
+	echo "LOCK-$kind-APPLY-LINES: $(wc -l < $T/out)"
+	sed "s/^/LOCK-$kind-APPLY-LOG: /" $T/out
+	rang apply --commit >$T/out 2>&1; echo "LOCK-$kind-COMMIT-RC=$?"
+	ao --yes pv </dev/null >$T/out 2>&1; echo "LOCK-$kind-AO-RC=$?"
+	grep -v '^ao: route\|^ao: plan' $T/out | sed "s/^/LOCK-$kind-AO-LOG: /"
+	echo "LOCK-$kind-PV: [$(/sbin/apk info -e pv 2>/dev/null)]"
+	unchanged "LOCK-$kind" "$kind" | grep -v 'APK-CALL'
+	cp $T/lock.good /etc/apk/world.lock
+done
+st LOCKBACK
+
+/usr/libexec/os/ao-priv apply --bogus >$T/out 2>&1; echo "ARG-FLAG-RC=$?"
+/usr/libexec/os/ao-priv apply htop >$T/out 2>&1; echo "ARG-NAME-RC=$?"
+/usr/libexec/os/ao-priv apply --commit -- 'tree;id' >$T/out 2>&1; echo "ARG-WORDS-RC=$?"
+/usr/libexec/os/ao-priv apply --commit '--root=/tmp' >$T/out 2>&1; echo "ARG-OPTION-RC=$?"
+st ARGS
+
+# Back to the generation of `add: htop`: its world file and its lock file, checked out and
+# committed by hand, then applied.
+c=$(g log --format=%H --fixed-strings --grep='add: htop' | tail -n1)
+g checkout -q "$c" -- apk/world apk/world.lock && g commit -q -m 'test: back to the generation of add: htop'; echo "BACK-COMMIT-RC=$?"
+rang apply; echo "BACK-RC=$?"
+st BACK
+lockcmp BACK
+echo "BACK-INSTALLED: [$(/sbin/apk info -e figlet htop tree 2>/dev/null | sort | tr '\n' ' ')]"
+if g show "$c:apk/world" | cmp -s - /etc/apk/world; then echo "BACK-WORLD: as in that generation"; else echo "BACK-WORLD: differs"; fi
+if g show "$c:apk/world.lock" | cmp -s - /etc/apk/world.lock; then echo "BACK-LOCK: as in that generation"; else echo "BACK-LOCK: differs"; fi
+snap last
+rang apply; echo "LAST-RC=$?"
+unchanged LAST last
+rm -f /usr/sbin/apk
+ROOTSH
+echo "H-RC=$?"
+
+# The user's side: the root half is root's, and `rang apply` takes no other word.
+/usr/libexec/os/ao-priv apply; echo "USER-HELPER-RC=$?"
+rang apply htop; echo "USER-NAME-RC=$?"
+rang apply --yes; echo "USER-FLAG-RC=$?"
+GUEST
+)
+
+guest() {
+	{
+		printf '%s\n' "$1"
+		echo 'sync; echo "SYNCED=$?"'
+	} | sed -e "s|@ID@|$PRODUCT_ID|g" -e "s|@USER@|$DEFAULT_USER|g"
+}
+
+export NET=1
+export CMD_TIMEOUT=900
+export CONFIRM_PROMPT='ao: proceed\? \[y/N\] '
+set +e
+out=$(qemu_py "$img" diskboot "$(guest "$script")")
+rc=$?
+set -e
+scan "$out"
+echo "$out"
+
+NOTHING="rang apply: nothing to do: the installed packages are the ones /etc/apk/world and /etc/apk/world.lock record"
+# lock_ok <TAG>: the lock file is the installed set, well-formed, and what the last commit holds.
+lock_ok() {
+	all "$out" "$1-LOCK-VS-APK: same" "$1-LOCK-CHECKSUMS: same" "$1-LOCK-FORM: bad=0 sorted=yes" "$1-LOCK-WORLD: same" "$1-LOCK-COMMITTED: same"
+}
+
+if [ "$rc" -eq 0 ] && all "$out" "WHOAMI: $DEFAULT_USER 1000" "SYNCED=0" "A-RC=0" "B-RC=0" "C-RC=0" "D-RC=0" "E-RC=0" "F-RC=0" "G-RC=0" "H-RC=0" &&
+	rline "$out" 'NET-ADDR: \[[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+\]'; then
+	ok "the installed disk boots with a network interface, $DEFAULT_USER logs in, every root block ran"
+else
+	bad "the installed disk boots with a network interface, $DEFAULT_USER logs in, every root block ran"
+fi
+check "the stand-in that writes down root's apk calls is in place" line "$out" "APKLOG-SETUP=ok"
+
+# --- the fresh install ---
+if all "$out" "BASE-FIRST-COMMIT: [apk/world apk/world.lock ]" "BASE-FIRST-LOCK: as on disk" "BASE-LOCK-FILE: 644 root:root" \
+	"BASE-COMMITS: 1" "BASE-STATUS-LINES: 2" "BASE-STATUS: ?? doas.d/20-wheel.conf" "BASE-STATUS: ?? local.d/report.start"; then
+	ok "fresh install: the installer's one commit holds apk/world and apk/world.lock; git status reports only the test's own two files"
+else
+	bad "fresh install: the installer's one commit holds apk/world and apk/world.lock; git status reports only the test's own two files"
+fi
+check "fresh install: the lock file is the installed set (apk info -v), name=version and apk's checksum per line, sorted, as committed" lock_ok BASE
+if all "$out" "RANG: [/usr/bin/rang]" "BASE-RANG-BINARY: 755 root:root"; then
+	ok "the installed system has rang (/usr/bin/rang, root's)"
+else
+	bad "the installed system has rang (/usr/bin/rang, root's)"
+fi
+if all "$out" "DOAS-D: [20-wheel.conf ao.conf ]" "DOAS-PERMITS: 1" "AO-RULE: permit persist :wheel as root cmd /usr/libexec/os/ao-priv" \
+	"ONLY-AO-APPLY: [doas: Authentication required ]" "ONLY-AO-RANG: [doas: Operation not permitted ]"; then
+	ok "no new doas rule: with the installer's one rule alone, $DEFAULT_USER reaches ao-priv apply (password required) and nothing else"
+else
+	bad "no new doas rule: with the installer's one rule alone, $DEFAULT_USER reaches ao-priv apply (password required) and nothing else"
+fi
+if all "$out" "SCAFFOLD-RC=0" "CLEAN-COMMITS: 2" "CLEAN-STATUS-LINES: 0" "FRESH-RC=0" "FRESH-UNCHANGED: yes" "FRESH-APK-CALLS: 0" && line "$out" "$NOTHING"; then
+	ok "fresh install: rang apply says nothing to do (no commit, no file touched, apk not run)"
+else
+	bad "fresh install: rang apply says nothing to do (no commit, no file touched, apk not run)"
+fi
+
+# --- Done-check 1 ---
+if all "$out" "ADD-RC=0" "ao: route core: htop" "ADD-SUBJECT: add: htop" "ADD-COMMITS: 3" "ADD-STATUS-LINES: 0" && lock_ok ADD &&
+	all "$out" "ADD-LOCK-GAINED-HTOP: 1" "ADD-LOCK-BEYOND-WORLD: yes" "ADD-LOCK-LOST: 0"; then
+	ok "Done-check 1a: after ao htop, /etc/apk/world.lock lists every installed package (the apk info -v set, dependencies included) as name=version with apk's checksum"
+else
+	bad "Done-check 1a: after ao htop, /etc/apk/world.lock lists every installed package (the apk info -v set, dependencies included) as name=version with apk's checksum"
+fi
+if all "$out" "ADD-HAS-WORLD: 1" "ADD-HAS-LOCK: 1" "ADD-WORLD-DIFF: [+htop ]" "ADD-LOCK-COMMITTED: same"; then
+	ok "Done-check 1b: the lock file is in the same /etc commit as world (add: htop holds apk/world and apk/world.lock)"
+else
+	bad "Done-check 1b: the lock file is in the same /etc commit as world (add: htop holds apk/world and apk/world.lock)"
+fi
+
+# --- a try ---
+if all "$out" "TRY-RC=0" "TRY-INSTALLED: [jq]" "TRY-COMMITS: 3" "TRY-SUBJECT: add: htop" "TRY-STATUS-LINES: 1" "TRY-STATUS:  M apk/world" \
+	"TRY-LOCK-FILE: untouched" "TRY-LOCK-STAT: same" "TRY-LOCK-HAS-JQ: 0"; then
+	ok "ao try jq leaves the lock file untouched (same bytes, same file, same time, no jq in it, no commit; only apk/world differs)"
+else
+	bad "ao try jq leaves the lock file untouched (same bytes, same file, same time, no jq in it, no commit; only apk/world differs)"
+fi
+if all "$out" "TRYING-RC=0" "TRYING-UNCHANGED: yes" "TRYING-APK-CALLS: 1" "TRYING-APK-CALL: del --simulate jq"; then
+	ok "rang apply while jq is being tried: nothing to do, nothing changed (apk run once, to simulate)"
+else
+	bad "rang apply while jq is being tried: nothing to do, nothing changed (apk run once, to simulate)"
+fi
+if all "$out" "GC-RC=0" "GC-INSTALLED: [htop ]" "GC-COMMITS: 3" "GC-STATUS-LINES: 0" && lock_ok GC; then
+	ok "after the try is collected the lock file is again exactly the installed set, /etc clean"
+else
+	bad "after the try is collected the lock file is again exactly the installed set, /etc clean"
+fi
+
+# --- Done-check 4, first half: refused ---
+if all "$out" "DIRTY-RC=1" "DIRTY-UNCHANGED: yes" "DIRTY-APK-CALLS: 0" "DIRTY-COMMITS: 3" "DIRTY-STATUS-LINES: 1" "DIRTY-STATUS:  M apk/world" &&
+	rline "$out" 'rang apply: /etc has uncommitted changes \(apk/world\): .*; nothing was changed'; then
+	ok "Done-check 4a: rang apply with an uncommitted edit of /etc/apk/world refuses with exit 1 and changes nothing (no commit, no apk, files as they were)"
+else
+	bad "Done-check 4a: rang apply with an uncommitted edit of /etc/apk/world refuses with exit 1 and changes nothing (no commit, no apk, files as they were)"
+fi
+if all "$out" "OTHER-RC=1" "OTHER-UNCHANGED: yes" "OTHER-APK-CALLS: 0" "OTHER-COMMITS: 3" "OTHER-STATUS-LINES: 2" "OTHER-STATUS:  M apk/world" "OTHER-STATUS:  M motd" &&
+	rline "$out" 'rang apply --commit: /etc has uncommitted changes besides apk/world \(motd\): .*; nothing was changed'; then
+	ok "rang apply --commit with another uncommitted file (motd) refuses with exit 1 and changes nothing"
+else
+	bad "rang apply --commit with another uncommitted file (motd) refuses with exit 1 and changes nothing"
+fi
+
+# --- Done-check 2 and 4, second half: --commit ---
+if all "$out" "PRECOMMIT-STATUS-LINES: 1" "PRECOMMIT-STATUS:  M apk/world" "COMMIT-RC=0" "COMMIT-INSTALLED: [tree ]" \
+	"COMMIT-APK-CALLS: 1" "COMMIT-APK-CALL: --wait 60 --no-progress add" && lock_ok COMMIT; then
+	ok "Done-check 2a: world edited by hand (htop out, tree in), rang apply --commit removes htop, installs tree and rewrites the lock file to the installed set"
+else
+	bad "Done-check 2a: world edited by hand (htop out, tree in), rang apply --commit removes htop, installs tree and rewrites the lock file to the installed set"
+fi
+if all "$out" "COMMIT-COMMITS: 4" "COMMIT-SUBJECT: apply: +tree -htop" "COMMIT-HAS-WORLD: 1" "COMMIT-HAS-LOCK: 1" "COMMIT-STATUS-LINES: 0" \
+	"COMMIT-WORLD-DIFF: [-htop +tree ]" "COMMIT-LOCK-TREE: 1 COMMIT-LOCK-HTOP: 1"; then
+	ok "Done-check 4b: ... unless --commit: one commit (apply: +tree -htop) holds the edit of apk/world and apk/world.lock, /etc clean"
+else
+	bad "Done-check 4b: ... unless --commit: one commit (apply: +tree -htop) holds the edit of apk/world and apk/world.lock, /etc clean"
+fi
+
+# --- Done-check 3 ---
+if all "$out" "AGAIN-RC=0" "AGAIN-UNCHANGED: yes" "AGAIN-APK-CALLS: 0" "AGAIN-COMMITS: 4" "AGAIN-STATUS-LINES: 0" \
+	'AGAIN-JSON: {"ok":true,"verb":"apply","installed":[],"removed":[],"commit":null}' &&
+	[ "$(printf '%s\n' "$out" | grep -cxF "$NOTHING")" -ge 3 ]; then
+	ok "Done-check 3: a second rang apply changes nothing (no new commit, no apk operation, no file touched)"
+else
+	bad "Done-check 3: a second rang apply changes nothing (no new commit, no apk operation, no file touched)"
+fi
+
+# --- a failing apply ---
+if all "$out" "NOPKG-RC=1" "NOPKG-UNCHANGED: yes" "NOPKG-APK-CALLS: 1" "NOPKG-COMMITS: 4" "NOPKG-STATUS-LINES: 1" "NOPKG-STATUS:  M apk/world" \
+	"rang apply: apk could not make the installed packages match /etc/apk/world (its own messages are above); the packages are as they were and /etc is as it was"; then
+	ok "a failing apply (a package that does not exist) exits 1: no commit, packages and lock file as before, /etc exactly as it was (the edit still uncommitted)"
+else
+	bad "a failing apply (a package that does not exist) exits 1: no commit, packages and lock file as before, /etc exactly as it was (the edit still uncommitted)"
+fi
+
+# --- Done-check 2, the edit committed by hand ---
+if all "$out" "RESTORED-STATUS-LINES: 0" "HAND-COMMIT-RC=0" "HANDEDIT-COMMITS: 5" "HANDEDIT-STATUS-LINES: 0" "HAND-RC=0" \
+	"HAND-INSTALLED: [figlet tree ]" "HAND-COMMITS: 6" "HAND-HAS-LOCK: 1" "HAND-LOCK-FIGLET: 1" "HAND-STATUS-LINES: 0" && lock_ok HAND; then
+	ok "Done-check 2b: world edited and committed by hand (figlet in), plain rang apply installs figlet, rewrites the lock file and commits it"
+else
+	bad "Done-check 2b: world edited and committed by hand (figlet in), plain rang apply installs figlet, rewrites the lock file and commits it"
+fi
+
+# --- a lock file that is not one ---
+lock_refused() {
+	all "$out" "LOCK-$1-APPLY-RC=1" "LOCK-$1-APPLY-LINES: 1" "LOCK-$1-COMMIT-RC=1" "LOCK-$1-AO-RC=1" "LOCK-$1-PV: []" "LOCK-$1-UNCHANGED: yes" &&
+		rline "$out" "LOCK-$1-APPLY-LOG: rang apply: /etc/apk/world\\.lock is malformed \\($2\\): .*; nothing was changed" &&
+		rline "$out" "LOCK-$1-AO-LOG: ao: /etc/apk/world\\.lock is malformed \\($2\\): .*; nothing was changed" &&
+		[ "$(printf '%s\n' "$out" | grep -c "^LOCK-$1-AO-LOG: ")" -eq 1 ]
+}
+check "a malformed lock file: rang apply, rang apply --commit and ao each fail in one line and change nothing" lock_refused malformed 'line 3: not "name=version checksum"'
+check "an empty lock file is not an empty set: rang apply, rang apply --commit and ao each fail in one line and change nothing" lock_refused empty 'it is empty'
+check "the lock file put back: /etc clean again" all "$out" "LOCKBACK-COMMITS: 6" "LOCKBACK-STATUS-LINES: 0"
+
+# --- the root half checks its arguments ---
+if all "$out" "ARG-FLAG-RC=2" "ARG-NAME-RC=2" "ARG-WORDS-RC=2" "ARG-OPTION-RC=2" "ARGS-COMMITS: 6" "ARGS-STATUS-LINES: 0" \
+	"USER-HELPER-RC=3" "USER-NAME-RC=2" "USER-FLAG-RC=2"; then
+	ok "ao-priv apply takes --commit and --json only (anything else: status 2, nothing changed), and is root's (status 3 for $DEFAULT_USER)"
+else
+	bad "ao-priv apply takes --commit and --json only (anything else: status 2, nothing changed), and is root's (status 3 for $DEFAULT_USER)"
+fi
+
+# --- an older generation, checked out ---
+if all "$out" "BACK-COMMIT-RC=0" "BACK-RC=0" "BACK-INSTALLED: [htop ]" "BACK-STATUS-LINES: 0" "BACK-WORLD: as in that generation" && lock_ok BACK &&
+	all "$out" "LAST-RC=0" "LAST-UNCHANGED: yes" "LAST-APK-CALLS: 0"; then
+	ok "the world file and lock file of an older generation (add: htop) checked out: rang apply puts htop back and removes tree and figlet; then nothing to do"
+else
+	bad "the world file and lock file of an older generation (add: htop) checked out: rang apply puts htop back and removes tree and figlet; then nothing to do"
+fi
+if line "$out" "BACK-LOCK: as in that generation"; then
+	echo "INFO the lock file after that apply is byte for byte the one of the older generation"
+else
+	echo "INFO the lock file after that apply differs from the older generation's (the repositories offer another build now)"
+fi
+
+check "no generated secret in any captured output or serial log" [ "$leaked" -eq 0 ]
+
+if [ "$fail" -eq 0 ]; then echo "apply.sh: all checks passed"; else echo "apply.sh: FAILURES above" >&2; fi
+exit "$fail"

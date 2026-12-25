@@ -4,13 +4,14 @@
 //! The dispatcher owns argv parsing, `--help`, the man page and exit codes only.
 //! A verb's real logic belongs to the task named in its `task` field; until that
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
-//! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`) and
-//! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`).
+//! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
+//! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`) and `rang apply` (T05.11, `pkg`).
 use std::io::Write;
 use std::process::ExitCode;
 
 pub mod app;
 pub mod pkg;
+pub mod worldlock;
 
 /// One row of a dispatch table.
 pub struct Verb {
@@ -39,6 +40,7 @@ pub const RANG: Table = Table {
         Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
         Verb { name: "update", summary: "check, apply or roll back a signed update", task: "T11.6" },
         Verb { name: "rebuild", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
+        Verb { name: "apply", summary: "make the installed packages match /etc/apk/world", task: "T05.11" },
         Verb { name: "repo", summary: "add or remove an external apt repository", task: "T05.8" },
         Verb { name: "box", summary: "manage podman/distrobox boxes", task: "T05.3" },
         Verb { name: "sb", summary: "Secure Boot key and revocation management", task: "T11.14" },
@@ -117,6 +119,10 @@ fn dispatch(
                 _ => {}
             }
         }
+        // T05.11 (X22): `rang apply`.
+        if table.bin == "rang" && v.name == "apply" {
+            return pkg::run_apply_user(rest, out, err);
+        }
         return run_stub(table.bin, v, rest, out, err);
     }
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
@@ -185,7 +191,17 @@ pub fn man_page(table: &Table) -> String {
         s += ".SH PACKAGES\n";
         s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR take one or more package names and the flags \\-\\-yes (do not ask; required where there is no terminal) and \\-\\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \\fBadd\\fR and \\fBrm\\fR record the change as one commit in the /etc git repository (\\(lqadd: htop\\(rq, \\(lqrm: htop\\(rq). \\fBtry\\fR makes no commit: the package is removed when the session that tried it ends (that session's tries only), by the service os\\-try\\-gc at the next boot, or by \\(lqrc\\-service os\\-try\\-gc start\\(rq (everything still being tried); \\(lqao try \\-\\-promote htop\\(rq or \\(lqao htop\\(rq keeps it instead. A package recorded in /etc is never removed by that cleanup, which removes nothing at all when the record cannot be read.\n";
         s += ".PP\n";
+        s += "Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded; a package that is only being tried is never in it (see \\fBrang\\fR(1), APPLY). A lock file that is there and cannot be read as one stops \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR with exit status 1 before anything is changed.\n";
+        s += ".PP\n";
         s += "Requests are carried out one at a time, under one lock held from the first look at /etc to the commit or the undoing of the change. A request made while another one is running says so and waits for it, 120 seconds at most; then it gives up with exit status 1 and has changed nothing. The lock is gone when the process that holds it ends, however it ends.\n";
+    }
+    if table.bin == "rang" {
+        s += ".SH APPLY\n";
+        s += "\\fBapply\\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\\(lqapply: +tree \\-htop\\(rq, or \\(lqapply: 1 installed\\(rq when the world file itself was already committed). It takes \\-\\-commit and \\-\\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \\fBao\\fR package operation holds.\n";
+        s += ".PP\n";
+        s += "/etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\\(lq# world: \\(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \\fBao add\\fR and \\fBao rm\\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \\fBapply\\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).\n";
+        s += ".PP\n";
+        s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. When apk fails, the packages are put back as they were and /etc is left as it was. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
@@ -293,6 +309,33 @@ mod tests {
         let (code, _, err) = run_captured(&AO, &["rm", "--promote", "jq"], true);
         assert_eq!(code, 2);
         assert_eq!(err, "ao rm: unknown flag: --promote\n");
+    }
+
+    // `rang apply` stops at its own argument check (exit 2) before it looks at the system.
+    #[test]
+    fn rang_apply_checks_its_arguments() {
+        let (code, out, err) = run_captured(&RANG, &["apply", "--bogus"], false);
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert_eq!(err, "rang apply: unknown flag: --bogus\n");
+        let (code, _, err) = run_captured(&RANG, &["apply", "htop"], false);
+        assert_eq!(code, 2);
+        assert_eq!(err, "rang apply: unexpected argument: htop (the packages are the ones /etc/apk/world names)\n");
+        let (code, _, err) = run_captured(&RANG, &["apply", "--commit", "--", "x;id"], false);
+        assert_eq!(code, 2);
+        assert_eq!(err, "rang apply: unknown flag: --\n");
+        // ao has no apply: there the word is a package name, for `add`
+        let (code, _, err) = run_captured(&AO, &["apply", "--commit"], true);
+        assert_eq!(code, 2);
+        assert_eq!(err, "ao add: unknown flag: --commit\n");
+    }
+
+    #[test]
+    fn help_and_man_page_name_apply() {
+        assert!(help_text(&RANG).contains("\n  apply      make the installed packages match /etc/apk/world\n"));
+        let man = man_page(&RANG);
+        assert!(man.contains(".B apply\n") && man.contains(".SH APPLY\n") && man.contains("\\-\\-commit"));
+        assert!(man_page(&AO).contains("/etc/apk/world.lock"));
     }
 
     #[test]
