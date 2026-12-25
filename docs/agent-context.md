@@ -128,9 +128,9 @@ The files of release 0.1.0, as rendered:
 
 | File | Bytes | Offline bound | Ceiling | At 2.7 characters per token |
 |---|---|---|---|---|
-| `/etc/claude-code/CLAUDE.md` | 2527 | 1264 | 1500 | 936 |
+| `/etc/claude-code/CLAUDE.md` | 2505 | 1253 | 1500 | 928 |
 | `os-software` | 796 | 398 | 400 | 295 |
-| `os-etc-git` | 790 | 395 | 400 | 293 |
+| `os-etc-git` | 780 | 390 | 400 | 289 |
 | `os-views` | 798 | 399 | 400 | 296 |
 | `os-commands` | 563 | 282 | 400 | 209 |
 | `os-network` | 659 | 330 | 400 | 244 |

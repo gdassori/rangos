@@ -1,10 +1,10 @@
 ---
 name: os-etc-git
-description: How this system records changes to /etc in git, and how to undo one. Use before changing anything under /etc, or when asked what changed.
+description: How /etc is recorded in git, and how to undo a change. Use before changing anything under /etc, or when asked what changed.
 ---
 
-- /etc is a git repository on branch main, owned by root. Its history holds secrets (every version of the shadow file), so only root reads it: `git -C /etc log` fails for you. That is intended.
-- `ao <name>` and `ao rm <name>` each make one commit, "add: NAMES" or "rm: NAMES". `ao try <name>` makes none.
+- /etc is a git repository owned by root. Its history holds secrets (old versions of the shadow file), so only root reads it: `git -C /etc log` fails for you, as intended.
+- `ao <name>` and `ao rm <name>` each make one commit. `ao try <name>` makes none.
 - Undo a package change with the opposite `ao` command.
-- A file somebody edited by hand stays uncommitted; `ao` never takes it into a commit of its own.
-- Reading the log or reverting a file needs root, which the user's account does not have on this system yet: see os-priv. Say so; do not work around it.
+- An edit already there when an `ao` command starts stays uncommitted. A file edited while `ao` runs goes into its commit: do not edit /etc during an `ao` command, and ask the person not to.
+- Reading the log or reverting a file needs root, which the user's account does not have yet: see os-priv. Say so.
