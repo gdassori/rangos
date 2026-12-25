@@ -22,7 +22,7 @@ set -u
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
-QEMU_IMAGE=$PRODUCT_ID-qemu
+QEMU_IMAGE=$PRODUCT_ID-qemu:$(sha256sum "$ROOT/test/Dockerfile" | cut -c1-12) # same tag as test/common.sh
 STATEDIR="$ROOT/out/test"
 STATE="$STATEDIR/vm.state"
 SOCK="$STATEDIR/vm.sock"

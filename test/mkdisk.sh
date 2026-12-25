@@ -10,7 +10,7 @@ TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
 label=${3:-$PRODUCT_ID-data}
-QEMU_IMAGE=$PRODUCT_ID-qemu
+QEMU_IMAGE=$PRODUCT_ID-qemu:$(sha256sum "$ROOT/test/Dockerfile" | cut -c1-12) # same tag as test/common.sh
 
 docker image inspect "$QEMU_IMAGE" >/dev/null 2>&1 || docker build -q -t "$QEMU_IMAGE" "$TESTDIR" >/dev/null
 

@@ -42,7 +42,8 @@ PASSPHRASE=$(cat "$passfile")
 export PASSPHRASE
 COMMIT_SHA=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 export COMMIT_SHA
-RUN_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# LC_ALL=C: a locale with a non-Gregorian calendar would change the year.
+RUN_DATE=$(LC_ALL=C date -u +%Y-%m-%dT%H:%M:%SZ)
 export RUN_DATE
 export MEM=${MEM:-3G}
 export SMOKE_TIMEOUT=${SMOKE_TIMEOUT:-120}

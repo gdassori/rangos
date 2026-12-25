@@ -9,7 +9,7 @@
 set -eu
 cd "$(dirname "$0")"
 . ./recipe.conf
-qemu_image=$PRODUCT_ID-qemu
+qemu_image=$PRODUCT_ID-qemu:$(sha256sum test/Dockerfile | cut -c1-12) # same tag as test/common.sh
 img=${1:-out/$PRODUCT_ID.efi}
 [ -s "$img" ] || { echo "vm: $img missing, run ./build.sh all" >&2; exit 1; }
 docker image inspect "$qemu_image" >/dev/null 2>&1 || docker build -q -t "$qemu_image" test/ >/dev/null
