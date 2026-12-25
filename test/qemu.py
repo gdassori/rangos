@@ -23,7 +23,12 @@
                                              as $LOGIN_USER with the password read from the
                                              file $LOGIN_PASS_FILE names, run <cmd> on the
                                              resulting shell, print its output, exit with its
-                                             own rc instead of 0.
+                                             own rc instead of 0. If <cmd> runs `doas`, each
+                                             of its password prompts is answered with that
+                                             same password; if $CONFIRM_PROMPT (a regular
+                                             expression) is set, each match of it in the
+                                             output is answered with "y" (T05.2: `ao` asks
+                                             before it installs). --net as below (T05.2).
   qemu.py desktopboot <disk.img> <outdir>   T10.13: like diskboot, but for a DESKTOP=1 disk
                                              (test/mkinstalled.sh): after ROOT-READY, waits
                                              for sway + chromium's SMOKE-STEP/SMOKE-DONE
@@ -180,8 +185,19 @@ def prime(vm):
     return bool(sync(vm, "QUIET"))
 
 
-def run_capture(vm, cmd, timeout=CMD_TIMEOUT):
-    """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout."""
+# The prompt `doas` writes on the tty when it asks for the caller's password.
+DOAS_PROMPT = r"doas \([^)\n]*\) password: "
+# A <cmd> gets at most this many prompts answered: a loop of prompts must end in a timeout.
+MAX_ANSWERS = 40
+
+
+def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm=""):
+    """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout.
+
+    doas_secret (diskboot only): the logged-in user's password. Whenever <cmd> makes `doas`
+    ask for it, it is typed at that no-echo prompt.
+    confirm (diskboot only): a regular expression; whenever the output of <cmd> matches it
+    (a yes/no question on the tty), "y" is typed."""
     b64 = base64.b64encode(cmd.encode()).decode()
     pos = len(vm.text())
     # A single serial line is capped by the guest tty's canonical line discipline (Linux
@@ -193,13 +209,30 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT):
         vm.send(f"printf %s '{b64[i:i + chunk]}' >> /tmp/cmd.b64\n")
     vm.send("base64 -d /tmp/cmd.b64 > /tmp/cmd.sh; rm -f /tmp/cmd.b64; echo @@B$((6*7))@@; "
             "sh /tmp/cmd.sh 2>&1; printf '\\n@@E%s@@\\n' $?\n")
-    m = vm.wait_for(r"@@E(\d+)@@", timeout, pos)
+    pattern = r"@@E(?P<rc>\d+)@@"
+    if doas_secret:
+        pattern += "|(?P<doas>" + DOAS_PROMPT + ")"
+    if confirm:
+        pattern += "|(?P<confirm>" + confirm + ")"
+    end = time.time() + timeout
+    seen = pos
+    answers = 0
+    while True:
+        m = vm.wait_for(pattern, max(0.0, end - time.time()), seen)
+        if not m or m.group("rc") is not None:
+            break
+        if answers >= MAX_ANSWERS:
+            m = None
+            break
+        answers += 1
+        vm.send((doas_secret if m.group("doas") else "y") + "\n")
+        seen = m.end()
     if not m:
         return None, None
     t = vm.text()
     out = t[t.index("@@B42@@", pos) + len("@@B42@@\n"):m.start() - 1]
     out = out if out.endswith("\n") or not out else out + "\n"
-    return out, int(m.group(1))
+    return out, int(m.group("rc"))
 
 
 def secret_from(var):
@@ -273,7 +306,7 @@ def boot_vm(image, direct, net=False):
     return vm, 0
 
 
-def diskboot(image, cmd=None):
+def diskboot(image, cmd=None, net=False):
     """T02.15: boot an installed disk alone, unlock LUKS over the serial console with
     the passphrase in the file $PASSPHRASE_FILE names, then wait for the ROOT-READY test marker and a login prompt. A wrong
     passphrase is expected to re-prompt (or fail) and never reach ROOT-READY; that is
@@ -285,7 +318,7 @@ def diskboot(image, cmd=None):
     exit code instead of 0 - the installer tests need to check what the created user's own
     login session actually sees (findmnt, id, ...), not just that a login prompt exists."""
     passphrase = secret_from("PASSPHRASE_FILE")
-    vm = Vm(image, rawdisk=True)
+    vm = Vm(image, rawdisk=True, net=net)
     try:
         if not vm.wait_for(r"nter passphrase", BOOT_TIMEOUT):
             return fail(vm, "no LUKS passphrase prompt")
@@ -316,7 +349,7 @@ def diskboot(image, cmd=None):
         vm.send(passwd + "\n")
         if not prime(vm):
             return fail(vm, "no shell after login")
-        out, rc = run_capture(vm, cmd)
+        out, rc = run_capture(vm, cmd, doas_secret=passwd, confirm=os.environ.get("CONFIRM_PROMPT", ""))
         if out is None:
             return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
         sys.stdout.write(out)
@@ -553,7 +586,7 @@ def main():
         return serve(image, argv[2], direct, net)
 
     if mode == "diskboot":
-        return diskboot(image, argv[2] if len(argv) > 2 else None)
+        return diskboot(image, argv[2] if len(argv) > 2 else None, net=net)
 
     if mode == "desktopboot":
         return desktopboot(image, argv[2], net=net)

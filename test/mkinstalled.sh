@@ -23,6 +23,13 @@
 # Neither it nor the user password is ever a string on an argv (F30): both are generated
 # straight into mode-600 files under out/test, which qemu.py copies into the guest
 # (GUEST_FILES, test/common.sh).
+# USERPASS_OUT=<file> (env var, optional, T10.12): also keeps the generated user password, in
+# that file (mode 600), for a test that logs in on the built disk; without it the password
+# is thrown away with this run.
+# DOAS=1 (T10.12, opt-in): also installs `doas` (through the installer's own packages_extra)
+# and a test-only rule letting the wheel group use it with the caller's password, so that a
+# test logged in as the user can run a command as root (the installer installs no `doas`
+# yet: test/ownership.sh).
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
@@ -43,13 +50,18 @@ rm -f "$out"
 # DESKTOP=1 (T10.13, opt-in): also installs sway/chromium/... (below) for the graphical
 # smoke test; those add ~450 MiB installed, so the nominal disk is bigger too. Still sparse
 # (seek, no real write), so the host only pays for the bytes actually used.
-size_mib=1280
+# SIZE_MIB=<n> (env var, optional, T05.2): another size, for a test that installs more onto
+# the built disk later (test/ao.sh). Since T05.2 every install has `doas` and one rule, for
+# the root half of `ao` only: DOAS=1 above now adds just its own, wider, test-only rule.
+size_mib=${SIZE_MIB:-1280}
 desktop_pkgs=""
 if [ -n "${DESKTOP:-}" ]; then
-	size_mib=3072
+	size_mib=${SIZE_MIB:-3072}
 	desktop_pkgs=" sway swaybg grim chromium seatd seatd-openrc font-dejavu foot"
 fi
 dd if=/dev/zero of="$out" bs=1M count=0 seek=$size_mib 2>/dev/null
+doas_pkgs=""
+[ -z "${DOAS:-}" ] || doas_pkgs=" doas"
 
 mkdir -p "$ROOT/out/test"
 passf="$ROOT/out/test/mkinstalled.$$.pass"
@@ -237,6 +249,18 @@ DESKTOPREPORT
 	desktop_report_extra=$(printf '%s' "$desktop_report_extra" | sed "s/smoketest/$DEFAULT_USER/g")
 fi
 
+# --- DOAS=1 only (T10.12): test scaffolding, never written by the real installer. The rule
+# asks for the caller's own password (no nopass, no persist). ---
+doas_setup=""
+if [ -n "${DOAS:-}" ]; then
+	doas_setup=$(cat <<'DOASSETUP'
+mkdir -p /mnt/etc/doas.d
+echo 'permit :wheel' > /mnt/etc/doas.d/20-wheel.conf
+chmod 644 /mnt/etc/doas.d/20-wheel.conf
+DOASSETUP
+)
+fi
+
 script=$(cat <<GUEST
 set -e
 . /etc/os-release
@@ -258,7 +282,7 @@ passphrase_file = "/tmp/pass"
 hostname = "\$ID"
 user = "$DEFAULT_USER"
 user_password_file = "/tmp/userpass"
-packages_extra = "$desktop_pkgs"
+packages_extra = "$desktop_pkgs$doas_pkgs"
 ANSWERS
 /usr/sbin/installer run --answers /tmp/answers.toml
 
@@ -276,6 +300,8 @@ mount -t proc proc /mnt/proc
 mount -t sysfs sysfs /mnt/sys
 
 $desktop_setup
+
+$doas_setup
 
 umount /mnt/sys /mnt/proc /mnt/dev
 
@@ -323,4 +349,8 @@ GUEST
 
 (umask 077 && cat "$passf" > "$passout")
 chmod 600 "$passout"
+if [ -n "${USERPASS_OUT:-}" ]; then
+	(umask 077 && cat "$userpassf" > "$USERPASS_OUT")
+	chmod 600 "$USERPASS_OUT"
+fi
 echo "mkinstalled: built $out, passphrase in $passout"

@@ -280,7 +280,8 @@ fi
 #    also records what only root can read there - the state of the /etc git repository
 #    (T04.13; /etc/.git is mode 0700) - into /run/etc-git, for the logged-in test user to
 #    print (checks 6/7). The installed system has no way for that user to become root (the
-#    root account is locked and nothing like doas is installed), and the test adds none.
+#    root account is locked, and the one doas rule there is permits `ao`'s root half only,
+#    T05.2), and the test adds none.
 #    The script itself is a file in /etc that the install commit cannot contain, so it is
 #    the one path `git status` is allowed, and required, to report.
 # All of it must stay inside this one boot: once installer run leaves a genuinely bootable
@@ -339,7 +340,9 @@ check "test-only ROOT-READY marker added" line "$out5" "MARKER_RC=0"
 # generated /etc/fstab says, / from the ${PRODUCT_ID}-root LUKS mapping; the created user
 # can log in (wheel group too). busybox has no findmnt; /proc/mounts gives the same answer
 # (source, mountpoint, fstype). ---
-unset GUEST_FILES EXTRA_DISK
+# NET too: these two boots are of a machine with no network interface, as before diskboot
+# learned to attach one (T05.2).
+unset GUEST_FILES EXTRA_DISK NET
 export PASSPHRASE_FILE=$passf
 export LOGIN_USER=$TESTUSER
 export LOGIN_PASS_FILE=$userpassf
