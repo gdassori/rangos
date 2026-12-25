@@ -298,14 +298,14 @@ Claude Code install route and login (superseded dependency: was the apps sysroot
 
 ### T06.6 System CLAUDE.md, skills, token counts [M2]
 System CLAUDE.md, skills, token counts. Detail and decisions: `plan/design/06-agent.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T06.6 from main. Started on T06.1's merged code (7fd8364) while T06.1's last Done-check clause, the real login by the owner, is still open: that clause needs a person, not code, and nothing in this task depends on its outcome.
 - Depends: T02.1, T06.1, T05.2
 - Done-check: `/etc/claude-code/CLAUDE.md` exists in the image and is at most 1 500 tokens by `POST /v1/messages/count_tokens`; the 7 skills exist and each is at most 400 tokens; an agent asked "install htop" uses `ao`, not `apk` (test transcript saved).
 - Out of scope: MCP.
 
 ### T06.8 Plug-in API [M2]
 Plug-in API. Detail and decisions: `plan/design/06-agent.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T06.8 from main. Started on T06.1's merged code (7fd8364) while T06.1's last Done-check clause, the real login by the owner, is still open: that clause needs a person, not code, and nothing in this task depends on its outcome.
 - Depends: T06.1, T03.10
 - Done-check: `docs/agents/codex.agent` and `aider.agent` pass `rang agent check` parsing (the lexer rejects an unknown key with `file:line`); a stub agent `echo-agent` with `ask echo {prompt}` is used by `rang cnf` in a test; `rang agent use echo-agent` changes `/run/os/agent.state`.
 - Out of scope: running third-party agents in CI.
