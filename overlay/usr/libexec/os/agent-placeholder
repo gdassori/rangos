@@ -1,14 +1,15 @@
 #!/bin/sh
-# Window 0 ("agent") of the tmux session (D08.2). No agent is installed yet (T06.1 installs
-# Claude Code, T06.11 installs smith), so this is a placeholder that explains how to start
-# one, then falls back to a plain shell so the window is still useful.
+# Window 0 ("agent") of the tmux session (D08.2). The live medium carries no agent (D06.1:
+# Claude Code is installed on the installed system, by `rang agent start`, T06.1; smith is
+# T06.11), so this is a placeholder that says so, then falls back to a plain shell so the
+# window is still useful.
 clear 2>/dev/null
 cat <<'EOF'
-No agent is installed in this window yet.
+No agent runs in this window yet.
 
-Rang OS will run Claude Code or smith here once one is installed (see
-`rang agent start`, which is a stub for now). Until then this window is
-a plain shell; switch to the "sh" window with M-s (tmux: M-2).
+On an installed system `rang agent start` installs Claude Code, after
+asking, and starts it. This live medium does not carry it: this window
+is a plain shell; switch to the "sh" window with M-s (tmux: M-2).
 EOF
 export HOME=/home/@DEFAULT_USER@
 cd "$HOME" 2>/dev/null || cd /

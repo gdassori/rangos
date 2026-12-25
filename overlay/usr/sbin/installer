@@ -302,7 +302,8 @@ INTERFACES
 
 # install_ao (T05.2, D05.1): the package front door of the installed system.
 # - `ao`, and its root half under its second name, copied from this medium (they are part of
-#   the image, not of an apk package yet: X21.4);
+#   the image, not of an apk package yet: X21.4); `rang` with them (T06.1): `rang agent start`
+#   is how the agent is installed (through `ao`) and started on the installed system;
 # - /etc/apk/repositories: the branch this medium was built from; without it `apk` on the
 #   installed system knows no repository at all;
 # - the one doas rule of the system (D03.4: doas is for the person at the terminal, who types

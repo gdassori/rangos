@@ -1,0 +1,138 @@
+# The test matrix (plan/design/10-quality.md, D10.2): one [[cell]] per meaningful combination
+# of variant x target x medium. This file and the table of D10.2 say the same thing; a
+# change to one needs the same change to the other (test/matrix-test.sh compares them).
+# Read by test/matrix (`test/matrix list`, `test/matrix run --pr`).
+#
+# Keys of a cell:
+#   variant  one of VARIANTS in recipe.conf
+#   target   "qemu" | "laptop" (the reference laptop, D10.7) | "community" (hardware reports)
+#   medium   "efi" | "iso" | "installed"; "any" for the community reports
+#   tier     when the cell runs: "pr" (every pull request) | "nightly" | "weekly" |
+#            "release" (each release candidate) | "report" (per hardware report)
+#   run      the cell's command, run by `sh -c` from the repository root. Exit 0 is a pass,
+#            77 means it cannot run here (no KVM, no image: it then prints a line
+#            "cannot run: <why>"), anything else is a failure.
+#   pending  instead of run: the cell is not implemented yet; the text names the task that
+#            owns what is missing. `test/matrix run` never runs such a cell.
+#   timeout  optional, whole seconds from 1 to 86400 (default 900): a cell still running
+#            after that is killed and fails.
+# The name of a cell is <variant>-<target>-<medium>. A combination with no cell here is
+# "n/a" in the table of D10.2.
+#
+# The smoke suite of D10.2 on a live medium is test/smoke.sh <variant> <efi|iso>. Its
+# `--pending net=<task>` declares one item of the suite as not there yet on that image.
+#
+# The hardware variants (linux-lts, eudev) come up with no network interface for QEMU's
+# virtio NIC, seen on core-hw-qemu-efi; their module set is T02.3's. Declared on the two
+# iso cells too, which share that kernel and those services and have not run yet.
+
+# --- core-vm ---
+
+[[cell]]
+variant = "core-vm"
+target = "qemu"
+medium = "efi"
+tier = "pr"
+run = "test/smoke.sh core-vm efi"
+
+[[cell]]
+variant = "core-vm"
+target = "qemu"
+medium = "iso"
+tier = "pr"
+run = "test/smoke.sh core-vm iso"
+
+[[cell]]
+variant = "core-vm"
+target = "qemu"
+medium = "installed"
+tier = "nightly"
+pending = "T09.12 (the installed system has no rang, ao or vw until the project's apk repository exists), T02.14 (Secure Boot on the installed system); the diskboot mode of test/qemu.py has no NIC. Install -> reboot and the ownership audit already run as test/installer.sh and test/ownership.sh"
+
+# --- core-hw ---
+
+[[cell]]
+variant = "core-hw"
+target = "qemu"
+medium = "efi"
+tier = "pr"
+run = "test/smoke.sh core-hw efi --pending net=T02.3"
+
+[[cell]]
+variant = "core-hw"
+target = "qemu"
+medium = "iso"
+tier = "nightly"
+run = "test/smoke.sh core-hw iso --pending net=T02.3"
+
+[[cell]]
+variant = "core-hw"
+target = "qemu"
+medium = "installed"
+tier = "nightly"
+pending = "T09.12, T02.14: as core-vm-qemu-installed"
+
+[[cell]]
+variant = "core-hw"
+target = "laptop"
+medium = "iso"
+tier = "release"
+pending = "T02.3 (hardware module and firmware set of the live medium); run by hand on the reference laptop with test/hw/run.sh (D10.7), which does not exist yet"
+
+[[cell]]
+variant = "core-hw"
+target = "laptop"
+medium = "installed"
+tier = "release"
+pending = "T02.3, T09.12; run by hand on the reference laptop with test/hw/run.sh (D10.7), which does not exist yet"
+
+[[cell]]
+variant = "core-hw"
+target = "community"
+medium = "any"
+tier = "report"
+pending = "T10.9 (hardware report tooling): a report from a user's machine, never run here"
+
+# --- desktop ---
+
+[[cell]]
+variant = "desktop"
+target = "qemu"
+medium = "efi"
+tier = "nightly"
+pending = "T08.3 (the desktop variant boots to sway): the cell is the smoke suite plus 'sway up'"
+
+[[cell]]
+variant = "desktop"
+target = "qemu"
+medium = "iso"
+tier = "nightly"
+run = "test/smoke.sh desktop iso --pending net=T02.3"
+
+[[cell]]
+variant = "desktop"
+target = "qemu"
+medium = "installed"
+tier = "weekly"
+pending = "T09.12, T02.14, T08.3: as core-vm-qemu-installed, with the desktop session"
+
+[[cell]]
+variant = "desktop"
+target = "laptop"
+medium = "iso"
+tier = "release"
+pending = "T08.3; run by hand on the reference laptop with test/hw/run.sh (D10.7), which does not exist yet"
+
+[[cell]]
+variant = "desktop"
+target = "laptop"
+medium = "installed"
+tier = "release"
+pending = "T08.3, T09.12; run by hand on the reference laptop with test/hw/run.sh (D10.7), which does not exist yet"
+
+[[cell]]
+variant = "desktop"
+target = "community"
+medium = "any"
+tier = "report"
+pending = "T10.9 (hardware report tooling): a report from a user's machine, never run here"
