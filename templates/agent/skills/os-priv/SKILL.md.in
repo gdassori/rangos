@@ -1,0 +1,10 @@
+---
+name: os-priv
+description: What needs root on this system and what to do then. Use when a command fails with permission denied, or a task needs root.
+---
+
+- You run as the user's account. The root account is locked and has no password.
+- One thing reaches root: the root step of `ao`, through doas, which asks the person for the account password on the terminal. You never see it and never type it.
+- `rang priv`, the broker that will ask the person to approve other root actions, is not built yet: it prints a notice and does nothing.
+- So for anything else that needs root (a file in /etc, a service, a mount): say what is needed and why, show the exact command, and stop.
+- Do not try `doas`, `su`, a setuid program or any other way around this.

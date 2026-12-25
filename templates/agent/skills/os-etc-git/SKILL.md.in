@@ -1,0 +1,10 @@
+---
+name: os-etc-git
+description: How this system records changes to /etc in git, and how to undo one. Use before changing anything under /etc, or when asked what changed.
+---
+
+- /etc is a git repository on branch main, owned by root. Its history holds secrets (every version of the shadow file), so only root reads it: `git -C /etc log` fails for you. That is intended.
+- `ao <name>` and `ao rm <name>` each make one commit, "add: NAMES" or "rm: NAMES". `ao try <name>` makes none.
+- Undo a package change with the opposite `ao` command.
+- A file somebody edited by hand stays uncommitted; `ao` never takes it into a commit of its own.
+- Reading the log or reverting a file needs root, which the user's account does not have on this system yet: see os-priv. Say so; do not work around it.

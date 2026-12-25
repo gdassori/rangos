@@ -1,0 +1,9 @@
+---
+name: os-commands
+description: Find which package provides a command that is not found on this system. Use when a command is missing or the user asks what to install for it.
+---
+
+- `apk search -e cmd:<command>` prints the package that provides the command. Install it as os-software says.
+- No match: `apk search -d <word>` searches package names and descriptions.
+- Both read the package index and change nothing; offline they find nothing.
+- The commands database of this system, with what it learns, is not built yet: nothing suggests a package by itself.
