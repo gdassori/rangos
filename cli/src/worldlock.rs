@@ -187,30 +187,43 @@ pub fn delta(before: &[Pkg], after: &[Pkg]) -> (Vec<String>, Vec<String>, Vec<St
     (added, removed, changed)
 }
 
-/// The files under `/etc` that the packages `names` own, by apk's database of installed
-/// packages (`db`), each as the `/etc` repository names it (`terminfo/x/xterm`). In that
-/// database an entry lists its directories (`F:etc/terminfo/x`) and, after each, the files
-/// in it (`R:xterm`).
-pub fn etc_files(db: &str, names: &BTreeSet<&str>) -> BTreeSet<String> {
-    let mut files = BTreeSet::new();
+/// What packages own under `/etc`, by apk's database, as the `/etc` repository names it:
+/// files (`terminfo/x/xterm`) and directories (`terminfo/x`; `/etc` itself is not one of
+/// them: every package that has anything there lists it).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Owned {
+    pub files: BTreeSet<String>,
+    pub dirs: BTreeSet<String>,
+}
+
+/// What the packages `names` own under `/etc`, by apk's database of installed packages
+/// (`db`). In that database an entry lists its directories (`F:etc/terminfo/x`) and, after
+/// each, the files in it (`R:xterm`).
+pub fn etc_owned(db: &str, names: &BTreeSet<&str>) -> Owned {
+    let mut owned = Owned::default();
     for entry in db.split("\n\n") {
         let name = entry.lines().find_map(|l| l.strip_prefix("P:")).unwrap_or("");
         if !names.contains(name) {
             continue;
         }
-        let mut dir = None;
+        // The directory the following R: lines are in, when it is /etc or below it.
+        let mut dir: Option<&str> = None;
         for line in entry.lines() {
             if let Some(d) = line.strip_prefix("F:") {
-                dir = d.strip_prefix("etc").and_then(|rest| match rest {
-                    "" => Some(String::new()),
-                    _ => rest.strip_prefix('/').map(|sub| format!("{sub}/")),
-                });
-            } else if let (Some(file), Some(d)) = (line.strip_prefix("R:"), &dir) {
-                files.insert(format!("{d}{file}"));
+                dir = match d.strip_prefix("etc") {
+                    Some("") => Some(""),
+                    Some(rest) => rest.strip_prefix('/'),
+                    None => None,
+                };
+                if let Some(sub) = dir.filter(|sub| !sub.is_empty()) {
+                    owned.dirs.insert(sub.to_string());
+                }
+            } else if let (Some(file), Some(d)) = (line.strip_prefix("R:"), dir) {
+                owned.files.insert(if d.is_empty() { file.to_string() } else { format!("{d}/{file}") });
             }
         }
     }
-    files
+    owned
 }
 
 #[cfg(test)]
@@ -339,16 +352,23 @@ mod tests {
     }
 
     #[test]
-    fn the_files_under_etc_of_named_packages() {
+    fn what_named_packages_own_under_etc() {
         let db = "C:Q1aaaa=\nP:bash\nV:5.3-r0\nF:bin\nR:bash\nF:etc\nF:etc/bash\nR:bashrc\nZ:Q1x=\nF:etc/profile.d\nR:00-bashrc.sh\nF:usr/etcetera\nR:not-etc\nF:etcetera\nR:neither\n\n\
                   C:Q1bbbb=\nP:alpine-baselayout\nV:3.8.0-r0\nF:etc\nR:motd\nR:shells\nF:etc/apk\nM:0:0:755\nR:arch\n\n\
-                  C:Q1cccc=\nP:tree\nV:2.2-r0\nF:usr/bin\nR:tree\n\n";
-        let of = |names: &[&str]| etc_files(db, &names.iter().copied().collect()).into_iter().collect::<Vec<_>>();
-        assert_eq!(of(&["bash"]), ["bash/bashrc", "profile.d/00-bashrc.sh"]);
-        assert_eq!(of(&["alpine-baselayout"]), ["apk/arch", "motd", "shells"]);
-        assert_eq!(of(&["bash", "tree"]), ["bash/bashrc", "profile.d/00-bashrc.sh"]);
-        assert!(of(&["tree"]).is_empty());
-        assert!(of(&["no-such-package"]).is_empty());
-        assert!(of(&[]).is_empty());
+                  C:Q1cccc=\nP:ca-certificates\nV:1-r0\nF:etc\nR:ca-certificates.conf\nF:etc/ssl\nF:etc/ssl/certs\nF:usr/bin\nR:update-ca-certificates\n\n\
+                  C:Q1dddd=\nP:tree\nV:2.2-r0\nF:usr/bin\nR:tree\n\n";
+        let of = |names: &[&str]| etc_owned(db, &names.iter().copied().collect());
+        let list = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
+        assert_eq!(list(&of(&["bash"]).files), ["bash/bashrc", "profile.d/00-bashrc.sh"]);
+        assert_eq!(list(&of(&["bash"]).dirs), ["bash", "profile.d"]);
+        assert_eq!(list(&of(&["alpine-baselayout"]).files), ["apk/arch", "motd", "shells"]);
+        // /etc itself is nobody's directory; a directory with no file of the package is one
+        assert_eq!(list(&of(&["alpine-baselayout"]).dirs), ["apk"]);
+        assert_eq!(list(&of(&["ca-certificates"]).files), ["ca-certificates.conf"]);
+        assert_eq!(list(&of(&["ca-certificates"]).dirs), ["ssl", "ssl/certs"]);
+        assert_eq!(list(&of(&["bash", "tree"]).files), ["bash/bashrc", "profile.d/00-bashrc.sh"]);
+        assert_eq!(of(&["tree"]), Owned::default());
+        assert_eq!(of(&["no-such-package"]), Owned::default());
+        assert_eq!(of(&[]), Owned::default());
     }
 }

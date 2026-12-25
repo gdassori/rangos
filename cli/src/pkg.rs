@@ -48,11 +48,11 @@
 //! makes the installed packages match a world file that was edited by hand or checked out,
 //! rewrites the lock file, and commits both.
 //!
-//! What a commit holds besides those two files is named one by one (`transaction_paths`):
-//! the files under `/etc` of the packages the operation installed, removed or replaced, by
-//! apk's database, the few files their scripts edit, and what this program wrote itself.
-//! It is built in an index of this program's own (`commit`), so an edit made or staged in
-//! `/etc` while apk ran is neither committed nor unstaged.
+//! What the commit of an apply holds besides those two files is named from apk's database
+//! (`transaction_paths`): what the packages it installed, removed or replaced own under
+//! `/etc`, what stands in their directories there, and the few files their scripts edit. Every commit is built in an index of this program's own (`commit`): the
+//! repository's index is touched for the committed paths only. So an edit made or staged in
+//! `/etc` while apk ran for an apply is neither committed nor unstaged.
 //!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
@@ -406,17 +406,25 @@ pub fn pending_paths(dirty: &BTreeSet<Vec<u8>>, try_paths: &BTreeSet<Vec<u8>>, w
 /// scripts of others, with the system's own tools (addgroup, adduser, add-shell).
 pub const SCRIPT_EDITED: [&str; 4] = ["group", "passwd", "shadow", "shells"];
 
-/// Of the paths of `/etc` that changed while a package transaction ran (`changed`), the
-/// ones that are the transaction's own, named one by one and never "whatever changed":
-/// the files the packages it installed, removed or replaced own (`owned`, from apk's
-/// database), the `.apk-new` files apk writes next to them, the files their scripts edit
-/// (`SCRIPT_EDITED`; only when a package was installed, removed or replaced: `scripts`), and
-/// the files this program wrote itself (`also`). Anything else was changed by somebody
-/// else in the meantime and is not this transaction's to commit.
-pub fn transaction_own(changed: &BTreeSet<Vec<u8>>, owned: &BTreeSet<String>, scripts: bool, also: &[String]) -> BTreeSet<Vec<u8>> {
+/// Of the paths of `/etc` that changed while apk made the installed packages match the
+/// world file (`changed`), the ones that are that transaction's own, named from apk's
+/// database and never "whatever changed":
+/// - the files the packages it installed, removed or replaced own (`owned.files`), and the
+///   `.apk-new` files apk writes next to them;
+/// - what stands directly in a directory those packages own (`owned.dirs`; `/etc` itself is
+///   not one): what their scripts write there, such as the links and the bundle of a
+///   certificate store;
+/// - the files package scripts edit (`SCRIPT_EDITED`), when a package was installed,
+///   removed or replaced at all (`scripts`).
+///
+/// Anything else was changed by somebody else in the meantime and is not the
+/// transaction's to commit.
+pub fn transaction_own(changed: &BTreeSet<Vec<u8>>, owned: &worldlock::Owned, scripts: bool) -> BTreeSet<Vec<u8>> {
     let own = |p: &&Vec<u8>| {
         let Ok(path) = std::str::from_utf8(p) else { return false };
-        owned.contains(path.strip_suffix(".apk-new").unwrap_or(path)) || (scripts && SCRIPT_EDITED.contains(&path)) || also.iter().any(|a| a == path)
+        owned.files.contains(path.strip_suffix(".apk-new").unwrap_or(path))
+            || path.rsplit_once('/').is_some_and(|(dir, _)| owned.dirs.contains(dir))
+            || (scripts && SCRIPT_EDITED.contains(&path))
     };
     changed.iter().filter(own).cloned().collect()
 }
@@ -1174,18 +1182,22 @@ fn before() -> Result<Before, String> {
 
 /// The paths the operation made dirty: dirty now, clean before. The world file and the lock
 /// file are left out; they are committed by content (world_for_add, world_for_rm, lock_text).
+/// An edit somebody else makes in `/etc` while apk runs is among these paths. `ao add`,
+/// `ao rm` and the record of `ao try` take them all, as they did before the lock file;
+/// `rang apply` takes its own only (`transaction_paths`).
 fn changed_since(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
     let mut now = dirty_paths()?;
     now.retain(|p| !b.dirty.contains(p) && p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes());
     Ok(now)
 }
 
-/// The paths of `/etc` that the package transaction which began with the database `was_db`
-/// made its own (`transaction_own`): of the paths that became dirty since `b`, the files
-/// under `/etc` of the packages that were installed, removed or replaced, by apk's database
-/// before and after, what their scripts edit, and `also`. A path that changed meanwhile and
-/// is none of these is somebody else's edit: it is not committed and stays as it is.
-fn transaction_paths(b: &Before, was_db: &str, also: &[String]) -> Result<BTreeSet<Vec<u8>>, String> {
+/// The paths of `/etc` that the transaction of an apply, which began with the database
+/// `was_db`, made its own (`transaction_own`): of the paths that became dirty since `b`,
+/// what the packages that were installed, removed or replaced own under `/etc`, by apk's
+/// database before and after, what stands in their directories, and what their scripts
+/// edit. A path that changed meanwhile and is none of these is somebody
+/// else's edit: it is not committed and stays as it is.
+fn transaction_paths(b: &Before, was_db: &str) -> Result<BTreeSet<Vec<u8>>, String> {
     let changed = changed_since(b)?;
     if changed.is_empty() {
         return Ok(changed);
@@ -1194,27 +1206,20 @@ fn transaction_paths(b: &Before, was_db: &str, also: &[String]) -> Result<BTreeS
     let (added, removed, replaced) = worldlock::delta(&pkgs_of(was_db)?, &pkgs_of(&now_db)?);
     let gone: BTreeSet<&str> = removed.iter().chain(&replaced).map(String::as_str).collect();
     let come: BTreeSet<&str> = added.iter().chain(&replaced).map(String::as_str).collect();
-    let mut owned = worldlock::etc_files(was_db, &gone);
-    owned.extend(worldlock::etc_files(&now_db, &come));
-    Ok(transaction_own(&changed, &owned, !gone.is_empty() || !come.is_empty(), also))
-}
-
-/// apk's database of installed packages before a transaction, for `transaction_paths`.
-/// Not read where nothing is recorded (no repository: the live medium).
-fn db_before(b: &Before) -> Result<String, String> {
-    if !b.repo {
-        return Ok(String::new());
-    }
-    installed_db().map_err(|e| format!("ao: {e}; nothing was changed"))
+    let mut owned = worldlock::etc_owned(was_db, &gone);
+    let after = worldlock::etc_owned(&now_db, &come);
+    owned.files.extend(after.files);
+    owned.dirs.extend(after.dirs);
+    Ok(transaction_own(&changed, &owned, !gone.is_empty() || !come.is_empty()))
 }
 
 /// One line, after a commit, when `/etc` holds changes made while the operation ran that
 /// are not the operation's own: they are not in the commit, and they are as they were made.
-fn say_others(who: &str, b: &Before, io: &mut Io) {
+fn say_others(b: &Before, io: &mut Io) {
     if let Ok(others) = changed_since(b) {
         if !others.is_empty() {
             let others: Vec<Vec<u8>> = others.into_iter().collect();
-            io.say(&format!("{who}: {ETC} has other changes, made while this ran, that are not in that commit and stay as they are: {} (git -C {ETC} status)", path_list(&others)));
+            io.say(&format!("rang apply: {ETC} has other changes, made while this ran, that are not in that commit and stay as they are: {} (git -C {ETC} status)", path_list(&others)));
         }
     }
 }
@@ -1376,16 +1381,6 @@ struct AddedVendors {
 }
 
 impl AddedVendors {
-    /// The files it wrote, as the `/etc` repository names them: they belong to the commit
-    /// of the install.
-    fn paths(&self) -> Vec<String> {
-        let mut paths: Vec<String> = self.keys.iter().map(|k| etc_rel(k)).collect();
-        if self.repositories.is_some() {
-            paths.push(etc_rel(Path::new(vendor::REPOSITORIES)));
-        }
-        paths
-    }
-
     /// Takes it all out again. An error names every file that could not be put back.
     fn undo(&self) -> Result<(), String> {
         let mut failed = Vec::new();
@@ -1537,7 +1532,6 @@ fn starts(v: &Vendor) -> bool {
 /// (promoted) by the same commit.
 fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before()?;
-    let was_db = db_before(&b)?;
     let tried: Vec<String> = try_names().into_iter().filter(|n| names.contains(n)).collect();
     let list = names.join(" ");
     let vendors = vendor::of_packages(names);
@@ -1569,7 +1563,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let recorded = (|| -> Result<Option<String>, NotRecorded> {
-        let mut paths = transaction_paths(&b, &was_db, &added.paths())?;
+        let mut paths = changed_since(&b)?;
         if !tried.is_empty() {
             // What the try itself changed in /etc was dirty before this operation; it
             // belongs to the package now being kept.
@@ -1587,10 +1581,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
             forget(&tried, io);
             try_publish();
             match &sha {
-                Some(sha) => {
-                    io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}"));
-                    say_others("ao", &b, io);
-                }
+                Some(sha) => io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}")),
                 None => io.say(&format!("ao: {list}: already installed and recorded; nothing to do")),
             }
             Ok(sha)
@@ -1617,7 +1608,6 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
         return Err(format!("ao rm: {n} is not in {WORLD} (not installed by name); nothing was changed"));
     }
-    let was_db = db_before(&b)?;
     if !apk(io, &["--no-progress", "del"], names) {
         return Err(format!("ao: removing {} failed", names.join(" ")));
     }
@@ -1629,7 +1619,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let recorded = (|| -> Result<Option<String>, NotRecorded> {
-        let paths = transaction_paths(&b, &was_db, &[])?;
+        let paths = changed_since(&b)?;
         let after = read_world()?;
         let world = world_for_rm(&b.head, &after, names);
         commit(&paths, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))
@@ -1637,7 +1627,6 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     match recorded {
         Ok(Some(sha)) => {
             io.say(&format!("ao: removed {list}; recorded in {ETC} as {sha} rm: {list}"));
-            say_others("ao", &b, io);
             Ok(Some(sha))
         }
         Ok(None) => {
@@ -1751,8 +1740,8 @@ fn undo_apply(io: &Io, b: &Before, base: &str, was: &[Pkg]) -> Vec<String> {
 }
 
 /// The root half of `rang apply`: makes the installed packages match the world file, then
-/// commits the world file and the lock file, and with them the files under `/etc` of the
-/// packages apk installed, removed or replaced doing so (`transaction_paths`), nothing else:
+/// commits the world file and the lock file, and with them what the packages apk installed,
+/// removed or replaced doing so own or made under `/etc` (`transaction_paths`), nothing else:
 /// what somebody edited or staged in `/etc` meanwhile stays as it is, uncommitted, and is
 /// named. When the change cannot be made or recorded it is taken back, and whatever could
 /// not be put back is said with its path (`after_undo`), never "as it was".
@@ -1843,7 +1832,7 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     let recorded = (|| -> Result<_, NotRecorded> {
         // Only what this transaction changed: the files of the packages apk installed,
         // removed or replaced. An edit somebody made meanwhile is not this commit's.
-        let paths = transaction_paths(&b, &was_db, &[])?;
+        let paths = transaction_paths(&b, &was_db)?;
         let after = read_world()?;
         let world = world_content(world_without(&after, &extras), &after);
         let lock = lock_text(&after, &world)?;
@@ -1864,7 +1853,7 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
             match &sha {
                 Some(sha) => {
                     io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}"));
-                    say_others("rang apply", &b, io);
+                    say_others(&b, io);
                 }
                 None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
             }
@@ -1973,7 +1962,6 @@ fn try_publish() {
 fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     vendors_allowed(Verb::Try, &vendor::of_packages(names))?;
     let b = before()?;
-    let was_db = db_before(&b)?;
     let session = own_session();
     let owner = session.as_ref().and_then(|(pid, start)| owner_of(pid, start));
     let listed = names_in(&b.world);
@@ -2003,9 +1991,7 @@ fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Err(format!("ao: installing {} failed (apk's own messages are above); nothing was changed", new.join(" ")));
     }
     if b.repo {
-        // What the try changed in /etc: the files of the packages it installed, not whatever
-        // else was edited meanwhile.
-        if let Ok(paths) = transaction_paths(&b, &was_db, &[]) {
+        if let Ok(paths) = changed_since(&b) {
             for n in &new {
                 let _ = try_record(n, owner.as_deref(), &paths);
             }
@@ -2435,26 +2421,43 @@ mod tests {
         assert!(pending_paths(&set(&[]), &tries, false).is_empty());
     }
 
-    // Finding of the review of T05.11: a commit holds what the transaction changed, named
-    // from apk's database, and not whatever else became dirty while it ran.
+    // Finding of the review of T05.11: the commit of an apply holds what the transaction
+    // changed, named from apk's database, and not whatever else became dirty while it ran.
     #[test]
     fn only_the_transactions_own_paths_are_committed() {
         let set = |paths: &[&str]| paths.iter().map(|p| p.as_bytes().to_vec()).collect::<BTreeSet<Vec<u8>>>();
-        let owned: BTreeSet<String> = ["bash/bashrc", "inputrc", "terminfo/x/xterm"].iter().map(|p| p.to_string()).collect();
-        let changed = set(&["bash/bashrc", "inputrc.apk-new", "motd", "shells", "passwd", "apk/keys/vendor.rsa.pub", "terminfo/x/xterm-color", "notes.apk-new"]);
-        // the packages' own files and their .apk-new, what scripts edit, what was named
-        assert_eq!(
-            transaction_own(&changed, &owned, true, &["apk/keys/vendor.rsa.pub".to_string()]),
-            set(&["apk/keys/vendor.rsa.pub", "bash/bashrc", "inputrc.apk-new", "passwd", "shells"])
-        );
-        // an edit made meanwhile (motd), a file next to an owned one, an .apk-new of nothing owned: never
-        let own = transaction_own(&changed, &owned, true, &[]);
-        assert!(!own.contains(b"motd".as_slice()) && !own.contains(b"terminfo/x/xterm-color".as_slice()) && !own.contains(b"notes.apk-new".as_slice()));
+        let names = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<BTreeSet<String>>();
+        let owned = worldlock::Owned { files: names(&["bash/bashrc", "ca-certificates.conf", "inputrc"]), dirs: names(&["bash", "ssl", "ssl/certs"]) };
+        let changed = set(&[
+            "bash/bashrc",
+            "ca-certificates.conf.apk-new",
+            "inputrc",
+            "motd",
+            "notes.apk-new",
+            "passwd",
+            "profile.d/mine.sh",
+            "shells",
+            "ssl/certs/002c0b4f.0",
+            "ssl/certs/ca-certificates.crt",
+            "ssl/certs/deeper/new",
+        ]);
+        // the packages' own files and their .apk-new, what stands in their directories (the
+        // links a script made, the bundle it rewrote), what scripts edit
+        let own = transaction_own(&changed, &owned, true);
+        assert_eq!(own, set(&["bash/bashrc", "ca-certificates.conf.apk-new", "inputrc", "passwd", "shells", "ssl/certs/002c0b4f.0", "ssl/certs/ca-certificates.crt"]));
+        // never: an edit made meanwhile to a file that is none of that (motd, a file in a
+        // directory of other packages), an .apk-new of nothing owned, a file below a
+        // directory of theirs but not in it
+        for other in ["motd", "profile.d/mine.sh", "notes.apk-new", "ssl/certs/deeper/new"] {
+            assert!(!own.contains(other.as_bytes()), "{other}");
+        }
+        // /etc itself is nobody's directory
+        assert!(transaction_own(&set(&["new-in-etc", "hostname"]), &owned, true).is_empty());
         // no package installed, removed or replaced: no script ran, so not even those files
-        assert_eq!(transaction_own(&set(&["motd", "shells", "passwd"]), &BTreeSet::new(), false, &[]), set(&[]));
+        assert!(transaction_own(&set(&["motd", "shells", "passwd"]), &worldlock::Owned::default(), false).is_empty());
         // a path that is not text belongs to no package
-        let odd: BTreeSet<Vec<u8>> = [vec![0xff, b'x']].into_iter().collect();
-        assert!(transaction_own(&odd, &owned, true, &[]).is_empty());
+        let odd: BTreeSet<Vec<u8>> = [vec![0xff, b'/', b'x']].into_iter().collect();
+        assert!(transaction_own(&odd, &owned, true).is_empty());
     }
 
     // What could not be put back is said, with the path, in place of "as it was".
