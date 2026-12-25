@@ -1,0 +1,154 @@
+{
+  "ci": {
+    "boot_s": 2.5,
+    "branch": "main",
+    "event": "push",
+    "job_seconds": 928,
+    "sizes": {
+      "initrd": 9179492,
+      "iso": 27639808,
+      "uki": 22835712
+    },
+    "steps_s": [
+      [
+        "setup",
+        0
+      ],
+      [
+        "build.sh check",
+        0
+      ],
+      [
+        "build.sh all",
+        70
+      ],
+      [
+        "boot test",
+        13
+      ],
+      [
+        "serial smoke command",
+        3
+      ],
+      [
+        "task tests (test/ci.list)",
+        735
+      ],
+      [
+        "desktop smoke test",
+        107
+      ]
+    ],
+    "tests": [
+      {
+        "cmd": "scripts/test-privacy-check",
+        "fail": 0,
+        "ok": 0,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/os-data-init.sh",
+        "fail": 0,
+        "ok": 13,
+        "result": "pass",
+        "seconds": 69
+      },
+      {
+        "cmd": "test/installer.sh",
+        "fail": 0,
+        "ok": 54,
+        "result": "pass",
+        "seconds": 179
+      },
+      {
+        "cmd": "test/vw-f6.sh",
+        "fail": 0,
+        "ok": 5,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/ownership.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 68
+      },
+      {
+        "cmd": "test/ao.sh",
+        "fail": 0,
+        "ok": 48,
+        "result": "pass",
+        "seconds": 160
+      },
+      {
+        "cmd": "test/showcase.sh",
+        "fail": 0,
+        "ok": 44,
+        "result": "pass",
+        "seconds": 4
+      },
+      {
+        "cmd": "site/test.py",
+        "fail": 0,
+        "ok": 18,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/sbom.sh",
+        "fail": 0,
+        "ok": 105,
+        "result": "pass",
+        "seconds": 6
+      },
+      {
+        "cmd": "test/variants.sh",
+        "fail": 0,
+        "ok": 73,
+        "result": "pass",
+        "seconds": 247
+      },
+      {
+        "cmd": "test/ci-list-test.py",
+        "fail": 0,
+        "ok": 82,
+        "result": "pass",
+        "seconds": 1
+      }
+    ]
+  },
+  "commit": "bef58bac4fc5f77dc2ef98e0884a2555810585b6",
+  "date": "2026-12-25T16:11:00Z",
+  "guest_uptime_s": {
+    "chromium": 16.0,
+    "page": 16.0,
+    "sway": 12.9
+  },
+  "id": "51808852037",
+  "images": {
+    "01-desktop.png": {
+      "bytes": 9585
+    },
+    "02-browser.png": {
+      "bytes": 81270
+    },
+    "03-github.png": {
+      "bytes": 81243
+    }
+  },
+  "pass": true,
+  "steps": {
+    "browser": "ok",
+    "desktop": "ok",
+    "page": "ok"
+  },
+  "timings_s": {
+    "luks_prompt": 3.7,
+    "root_ready": 9.4
+  },
+  "title": "GitHub \u00b7 Change is constant. GitHub keeps you ahead. \u00b7 GitHub \u00b7 GitHub",
+  "url": "https://github.com/",
+  "workflow_run_url": "https://github.com/gdassori/rangos/actions/runs/51808852037"
+}
