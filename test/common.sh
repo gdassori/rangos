@@ -5,12 +5,16 @@
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
 # needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
+# LIVE_FIRST=1 (env var, optional, T10.11): the firmware boots the live image whatever
+# EXTRA_DISK holds. Needed as soon as that disk has a boot loader of its own (an installed
+# disk): without it the firmware chooses between the two.
 # Secrets are passed by file, never as a string (F30): an environment variable given to
 # `docker run -e` is on docker's argv and in the container's metadata. The three variables
 # below carry paths only; each file must be inside this repository checkout (in practice
 # out/test, git-ignored), which the container sees as /work.
 # PASSPHRASE_FILE=<file> (env var, optional, T02.15): holds the LUKS passphrase the "diskboot"
-# and "desktopboot" modes of qemu.py type at the serial console's passphrase prompt.
+# and "desktopboot" modes of qemu.py type at the serial console's passphrase prompt. In
+# "run" mode (T10.11) it is typed when the command runs `cryptsetup` and that asks for it.
 # LOGIN_USER=<name>, LOGIN_PASS_FILE=<file> (env vars, optional, T11.1): with diskboot's
 # optional [cmd] argument, the account qemu.py logs in as before running <cmd>.
 # CONFIRM_PROMPT=<regular expression> (env var, optional, T05.2): with diskboot's [cmd], a
@@ -86,6 +90,7 @@ qemu_py() {
   docker run --rm --name "$name" --device /dev/kvm \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
+    -e LIVE_FIRST="${LIVE_FIRST:-}" \
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \

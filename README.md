@@ -4,6 +4,10 @@ Rang OS (codename **Betta**) is a small, agent-first Linux distribution built on
 The design (see `plan/`; being revised, see `plan/tasks.md`):
 
 - A classic Alpine install on an encrypted disk, installed from a live ISO with networking.
+  The installed system has no second copy of itself to fall back to: a damaged package list
+  is repaired from the same live medium, step by step in
+  [`docs/recovery.md`](docs/recovery.md) (`test/recovery.sh` runs that page on an installed
+  disk).
 - A Korn shell login; agents (Claude Code with your own subscription login, or `smith`, a small
   built-in agent for local models and other providers) are programs you start, not the shell.
 - `ao` installs software: Alpine packages, big apps in an apps sysroot on `/data`, `.deb` packages
