@@ -12,7 +12,8 @@ explicit list of files is taken from it, whether the run passed or failed:
                                workflow run
   <name>.png                   the screenshots run.json lists under "images", if the name
                                is a plain lower-case name and the file starts as a PNG
-  showcase/index.json          rewritten here with the known fields only
+  showcase/index.json          rewritten here with the known fields only (site/lib.py
+                               lists them)
   showcase/<id>.txt|.ansi      the captures that manifest lists
 
 Anything else in <report_dir> (logs of any kind, files a later change of a test or of the
@@ -29,7 +30,7 @@ import sys
 PNG_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.png")
 CAPTURE_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi)")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-CAPTURE_FIELDS = ("id", "title", "command", "kind", "file", "exit_status")
+CAPTURE_FIELDS = ("id", "title", "command", "kind", "file", "exit_status", "note", "keys", "shows")
 
 
 def regular_file(path):
@@ -76,6 +77,8 @@ def copy_showcase(src, dest):
     for cap in captures:
         shutil.copyfile(os.path.join(src, cap["file"]), os.path.join(dest, cap["file"]))
     manifest = {k: index[k] for k in ("product", "vw_mode") if isinstance(index.get(k), str)}
+    if isinstance(index.get("format"), int) and not isinstance(index["format"], bool):
+        manifest["format"] = index["format"]
     manifest["captures"] = captures
     with open(os.path.join(dest, "index.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
