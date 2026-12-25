@@ -11,8 +11,9 @@
 #     VERSION_ID, CHANNEL, PRETTY_NAME, each once). Read in three places, because each one
 #     catches something the others do not: the root filesystem the job built
 #     (out/rootfs/etc/os-release) and the os-release section of the UKI, as files, which
-#     needs no /dev/kvm and covers every variant that has been built (test/variants.sh, the
-#     line before this one in test/ci.list, builds the other two into out/<variant>/); and
+#     needs no /dev/kvm and covers every variant that has been built (test/variants.sh, in
+#     test/ci.list, which runs before the drop-in test/ci.d/T01.4.list that lists this
+#     test, builds the other two into out/<variant>/); and
 #     /etc/os-release of the booted image through test/run.sh, which is what a running
 #     system and its scripts read. The boot needs /dev/kvm: CI has it; without it the two
 #     file reads are the verdict and a line says the image was not booted;

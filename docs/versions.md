@@ -4,9 +4,12 @@ How a release of Rang OS is numbered, which channel it belongs to, where an imag
 how the version relates to the Alpine branch the recipe pins. The decisions are in
 `plan/design/01-product.md` (D01.8) and `plan/design/02-boot-image.md` (D02.8, D02.11).
 
-Status: no release has been tagged yet. The recipe on `main` carries the version it is working
-towards. A build from a commit without a tag is not a release and belongs to no channel,
-whatever its `os-release` says.
+Status: no release has been tagged yet, and nothing has passed a release gate.
+`PRODUCT_VERSION=0.1.0` and `CHANNEL=stable` in the recipe on `main` are the values of an
+untagged tree: the version the work is heading for and the default channel. They do not say
+that a build passed the gate of the `stable` channel, or was ever in `beta`. A build from a
+commit without a tag is not a release and belongs to no channel, whatever its `os-release`
+says.
 
 ## The recipe keys
 
@@ -105,21 +108,20 @@ The recipe pins one Alpine stable branch (`ALPINE_BRANCH` in `recipe.conf`, toda
 takes every package from it. A minor release may move to a newer branch, within four weeks of
 that branch's first release; a patch release never does.
 
-Dates of `v3.25`, fetched on 2026-12-25 from the Alpine package mirror. Nothing here is written
-from memory; what could not be fetched says so.
+Dates of `v3.25`, read on 2026-12-25 at alpinelinux.org. Nothing here is written from memory.
 
 | What | Value | Source |
 |---|---|---|
-| Latest release of the branch | 3.25.1, dated 2026-12-15 | the `version:` and `date:` fields of <https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/latest-releases.yaml> |
-| First release of the branch | 3.25.0, files dated 2026-12-03 | the date of `alpine-minirootfs-3.25.0-x86_64.tar.gz` in the listing <https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/>. A file date on the mirror, not a statement of the release date |
-| End of support of the branch | not fetched | published at <https://alpinelinux.org/releases/>, which could not be reached from where this page was written (only the package mirror could). Read it there |
+| First release of the branch | 3.25.0, 2026-12-03 | <https://alpinelinux.org/releases/> and the announcement <https://alpinelinux.org/posts/alpine-3.25.0-released/> |
+| Latest release of the branch | 3.25.1, 2026-12-15 | the 3.25.1 announcement, linked from the 3.25.0 one. The `version:` and `date:` fields of <https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/latest-releases.yaml> say the same |
+| End of support of the branch | 2028-11-01 | <https://alpinelinux.org/releases/>. The `community` repository, which the recipe also takes packages from, has its own, shorter window; the same page lists it |
 
 The recipe pinned `v3.25` on 2026-12-22 (the comment above `ALPINE_BRANCH` in
-`recipe.conf`), 19 days after the date of the 3.25.0 files.
+`recipe.conf`), 19 days after the release of 3.25.0.
 
-How often a new branch appears, from the same kind of listing
-(`https://dl-cdn.alpinelinux.org/alpine/<branch>/releases/x86_64/`, the date of
-`alpine-minirootfs-<X.Y>.0-x86_64.tar.gz`), fetched on 2026-12-25:
+How often a new branch appears, from the release directory of each branch on the package
+mirror (`https://dl-cdn.alpinelinux.org/alpine/<branch>/releases/x86_64/`, the date of the file
+`alpine-minirootfs-<X.Y>.0-x86_64.tar.gz` in its listing), fetched on 2026-12-25:
 
 | Branch | Date of the `.0` files | Days since the branch before |
 |---|---|---|
@@ -132,5 +134,5 @@ How often a new branch appears, from the same kind of listing
 That is one branch about every six months, so about every second minor of Rang OS has a new
 branch to move to.
 
-When `ALPINE_BRANCH` changes, fetch these dates again and update this section;
-`test/version.sh` fails while this page does not name the pinned branch.
+When `ALPINE_BRANCH` changes, read these dates again at the sources above and update this
+section; `test/version.sh` fails while this page does not name the pinned branch.
