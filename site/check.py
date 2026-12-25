@@ -24,6 +24,13 @@ Usage: check.py <site_root>
     "empty" may be a view without data. A manifest older than "format": 2 does not say
     what its views show: its `vw run` captures are counted and named in a note, not
     refused (those runs are already published and stay in the history as they were).
+  - the views in sway (F66): a run whose graphical smoke test says "smoke_format": 2 or
+    more shows the views `vw run` drew in a terminal window. Each picture run.json lists
+    as a view is a PNG file of the run, is not the very file of the bare desktop
+    (01-desktop.png), has a caption, and has its own figure with that caption on the
+    run's page (and on index.html for the latest run); there is one for every view step
+    the run records as ok, and at least two if the run passed. A run with screenshots but
+    without "smoke_format" predates the views: it is named in a note, not refused.
 """
 import glob
 import html
@@ -167,6 +174,61 @@ def check_showcase(site_root, run, pages, problems):
     return len(captures), unchecked
 
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MIN_VIEWS = 2  # of a run that passed
+
+
+def file_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def check_views(site_root, run, pages, problems):
+    """The views in sway of one run (see the module docstring). Returns the number of
+    view pictures, or None for a run that predates them (it has screenshots, and no
+    "smoke_format")."""
+    rid = str(run.get("id"))
+    base = os.path.join(site_root, "runs", rid)
+    images = run.get("images") if isinstance(run.get("images"), dict) else {}
+    fmt = run.get("smoke_format")
+    if not (isinstance(fmt, int) and not isinstance(fmt, bool) and fmt >= 2):
+        return None if any(images.values()) else 0
+    views = lib.view_shots(run)
+    steps = run.get("steps") if isinstance(run.get("steps"), dict) else {}
+    ok_steps = sorted(k for k, v in steps.items() if str(k).startswith("view-") and v == "ok")
+    where = os.path.join(base, "run.json")
+    if len(views) < len(ok_steps):
+        problems.append(
+            f"{where}: run {rid} records {len(ok_steps)} view step(s) as ok "
+            f"({', '.join(ok_steps)}) and lists {len(views)} picture(s) of views in sway"
+        )
+    if run.get("pass") and len(views) < MIN_VIEWS:
+        problems.append(
+            f"{where}: run {rid} passed and shows {len(views)} view(s) in sway, fewer than "
+            f"{MIN_VIEWS} (the pictures of `vw run` in a terminal window did not reach the site)"
+        )
+    desktop = file_bytes(os.path.join(base, "01-desktop.png"))
+    for name, info in views:
+        path = os.path.join(base, os.path.basename(str(name)))
+        data = file_bytes(path)
+        caption = str(lib.shot_info(info).get("caption") or "").strip()
+        if not data.startswith(PNG_SIGNATURE):
+            problems.append(f"{path}: the picture of a view in sway of run {rid} is missing or is not a PNG")
+        elif data == desktop:
+            problems.append(f"{path}: the picture of a view in sway of run {rid} is the very file of the bare desktop")
+        if not caption:
+            problems.append(f"{where}: the view in sway {name} of run {rid} has no caption")
+        for page, content in pages:
+            if f'id="{html.escape(lib.shot_id(name))}"' not in content:
+                problems.append(f"{page}: the view in sway {name} of run {rid} is not shown")
+            elif caption and f"<figcaption>{lib.esc(caption)}</figcaption>" not in content:
+                problems.append(f"{page}: the view in sway {name} of run {rid} is shown without its caption")
+    return len(views)
+
+
 def main():
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} <site_root>", file=sys.stderr)
@@ -210,7 +272,9 @@ def main():
             problems.append(f"{history}: {charts} trend chart(s), expected at least 5")
 
     captures = 0
+    views = 0
     older = []
+    before_views = []
     for i, run in enumerate(runs):
         page = os.path.join(site_root, "runs", str(run.get("id")), "index.html")
         if page not in contents:
@@ -224,11 +288,21 @@ def main():
         captures += count
         if unchecked:
             older.append(f"{run.get('id')} ({unchecked})")
+        count = check_views(site_root, run, pages, problems)
+        if count is None:
+            before_views.append(str(run.get("id")))
+        else:
+            views += count
 
     if older:
         print(
             "check: note: `vw run` captures taken before the captures said what they show "
             f"(not checked for data), by run: {', '.join(older)}"
+        )
+    if before_views:
+        print(
+            "check: note: graphical smoke tests run before they showed views in sway "
+            f"(no such picture expected), by run: {', '.join(before_views)}"
         )
     if problems:
         print(f"check: {len(problems)} problem(s):", file=sys.stderr)
@@ -237,7 +311,8 @@ def main():
         return 1
     print(
         f"check: ok, {len(html_files)} page(s), {links} local link(s)/image(s), "
-        f"{len(runs)} run(s) in the history, {captures} showcase capture(s)"
+        f"{len(runs)} run(s) in the history, {captures} showcase capture(s), "
+        f"{views} view(s) in sway"
     )
     return 0
 
