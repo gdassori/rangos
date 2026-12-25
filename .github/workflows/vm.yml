@@ -4,9 +4,12 @@ name: vm
 # graphical desktop smoke test, T10.13) and publishes the report (run.json + screenshots)
 # to the gh-pages branch. Folds in T10.1 (the KVM probe).
 
+# A commit that only touches the plan does not boot anything: no run.
 on:
   push:
+    paths-ignore: ["plan/**"]
   pull_request:
+    paths-ignore: ["plan/**"]
   workflow_dispatch:
 
 permissions:
