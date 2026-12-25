@@ -1,6 +1,6 @@
 //! `ao which <command>` (T05.6; D05.6 of plan/design/05-software.md): what a command that
 //! was not found is, and how to get it. `rang cnf` is the same code under its first name
-//! (an alias of the dispatcher). The shell calls it for every command it does not find
+//! (a verb of `rang`). The shell calls it for every command it does not find
 //! (`command_not_found_handle`, /etc/profile.d/cnf.sh).
 //!
 //! The lookup, in the order of D05.6, all of it local, with no network and no agent:

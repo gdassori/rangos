@@ -305,11 +305,15 @@ if [ $? -eq 0 ] && [ ! -s "$tmp/err" ] &&
 else
   bad "rang cnf --json htop prints one object"; cat "$tmp/out" "$tmp/err"
 fi
-alias_line="rang cnf: the same as ao which (the name the lookup had first, kept for one release): say what a command that was not found is and how to get it"
-if [ "$(rang cnf --help 2>&1)" = "$alias_line" ] && ao --help | grep -q '^  which  ' && ! rang --help | grep -q '^  cnf '; then
-  ok "ao --help has the row \`which\`; rang cnf is its declared alias, with no row in rang --help, and rang cnf --help says so in one line"
+# Both names are rows of their tables. ao prints one line per verb; rang, with 25 verbs,
+# prints them by group, and `rang cnf --help` starts with the row.
+if ao --help | grep -q '^  which  *say what a command that was not found is and how to get it$' &&
+  rang --help | grep -qE '^  software: (.* )?cnf( |$)' &&
+  [ "$(rang cnf --help 2>&1 | sed -n 1p)" = "rang cnf: the same as ao which: what a command that was not found is" ] &&
+  [ "$(ao which --help 2>&1 | sed -n 2p)" = "usage: ao which [--json] <command>" ]; then
+  ok "ao --help has the row \`which\`, rang --help names cnf in its group software, and rang cnf --help says it is the same as ao which"
 else
-  bad "ao --help has the row \`which\`; rang cnf is its declared alias and rang cnf --help says so in one line"; rang cnf --help; ao --help | grep which
+  bad "ao --help has the row \`which\`, rang --help names cnf in its group software, and rang cnf --help says it is the same as ao which"; rang --help; rang cnf --help; ao --help | grep which
 fi
 # A shell that runs a script: the function is there in a login shell and asks nothing.
 sh -lc 'htop' < /dev/null > "$tmp/out" 2> "$tmp/err"; got=$?
