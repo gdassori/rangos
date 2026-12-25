@@ -20,6 +20,10 @@
 #   5. LUKS is closed.
 # The passphrase is generated fresh for this run, never committed; written to
 # [passphrase-out-file] if given (mode 600), otherwise to <out.img>.pass next to the image.
+# The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
+# hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
+# this script only generates the answers file and keeps the test-only extras around it
+# (the DESKTOP=1 smoke-test setup, the serial-console test report, the overlay-leak check).
 set -eu
 [ $# -ge 1 ] || { echo "usage: $0 <out.img> [passphrase-out-file]" >&2; exit 2; }
 out=$1
@@ -46,6 +50,8 @@ dd if=/dev/zero of="$out" bs=1M count=0 seek=$size_mib 2>/dev/null
 
 PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
 [ -n "$PASS" ] || { echo "could not generate a test passphrase" >&2; exit 1; }
+USERPASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
+[ -n "$USERPASS" ] || { echo "could not generate a test user password" >&2; exit 1; }
 
 export EXTRA_DISK=$out
 export NET=1
@@ -75,7 +81,9 @@ desktop_setup=""
 desktop_report_extra=""
 if [ -n "${DESKTOP:-}" ]; then
 	desktop_setup=$(cat <<'DESKTOPSETUP'
-chroot /mnt adduser -D -u 1000 -h /home/user -s /bin/sh smoketest
+# No adduser here: installer run (T11.1) already created $DEFAULT_USER at uid 1000 with
+# home /home/user; the graphical smoke test runs as that same account (never a separate
+# "smoketest" user - that would collide on uid 1000).
 chroot /mnt chown smoketest:smoketest /home/user
 [ -e /mnt/etc/init.d/seatd ] && ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
 
@@ -155,8 +163,14 @@ cat > /mnt/usr/libexec/os-test-autologin <<'AUTOLOGIN'
 exec /bin/sh -l
 AUTOLOGIN
 chmod +x /mnt/usr/libexec/os-test-autologin
+# installer run (T11.1) already uncommented the plain getty line on ttyS0; replace it with
+# the passwordless test-shell one above - must run after that, not before it.
+sed -i 's#^ttyS0::respawn:/sbin/getty.*#ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-autologin -L ttyS0 115200 vt100#' /mnt/etc/inittab
 DESKTOPSETUP
 )
+	# "smoketest" above is a placeholder: the graphical smoke test runs as the installer's own
+	# $DEFAULT_USER account (recipe.conf), never a separate user (uid 1000 collision).
+	desktop_setup=$(printf '%s' "$desktop_setup" | sed "s/smoketest/$DEFAULT_USER/g")
 	desktop_report_extra=$(cat <<'DESKTOPREPORT'
 if [ -x /usr/local/bin/smoke-driver.sh ]; then
 	# No networking service is set up on this otherwise-offline T02.15 disk: bring the NIC
@@ -211,17 +225,14 @@ if [ -x /usr/local/bin/smoke-driver.sh ]; then
 fi
 DESKTOPREPORT
 )
+	desktop_report_extra=$(printf '%s' "$desktop_report_extra" | sed "s/smoketest/$DEFAULT_USER/g")
 fi
 
 script=$(cat <<GUEST
 set -e
 . /etc/os-release
 printf '%s' '$PASS' > /tmp/pass
-
-# --- step 1/2: disk layout + LUKS2 root (T04.12), ESP mounted too ---
-/usr/libexec/os/os-data-init --yes --passphrase-file /tmp/pass --target /mnt /dev/vda
-mkdir -p /mnt/boot/efi
-mount /dev/vda1 /mnt/boot/efi
+printf '%s' '$USERPASS' > /tmp/userpass
 
 # --- pinned-key check (D09.9): the live image's own keys vs. keys/alpine, by content hash ---
 got=\$(sha256sum /etc/apk/keys/*.rsa.pub 2>/dev/null | awk '{print \$1}' | sort)
@@ -229,86 +240,33 @@ want='$keyhashes'
 [ "\$got" = "\$want" ] || { echo "mkinstalled: live-image apk keys do not match keys/alpine" >&2; exit 1; }
 echo "mkinstalled: apk keys match keys/alpine (\$(echo "\$got" | wc -l) keys)"
 
-# --- step 3: target packages (D02.9 evidence set + efi-mkuki/systemd-efistub for the UKI;
-# linux-firmware-none: no hardware to support inside a VM, R02.7 is the real trim) ---
-i=0
-until apk --root /mnt --initdb --keys-dir /etc/apk/keys --no-cache -X "$ALPINE_MIRROR/$ALPINE_BRANCH/main" -X "$ALPINE_MIRROR/$ALPINE_BRANCH/community" add alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub$desktop_pkgs
-do
-	i=\$((i + 1))
-	[ "\$i" -ge 3 ] && { echo "mkinstalled: apk add into /mnt failed after \$i tries" >&2; exit 1; }
-	echo "mkinstalled: apk add into /mnt failed, retrying (F13: transient Alpine CDN DNS)" >&2
-	sleep 2
-done
+# --- the real install (T11.1): partition, LUKS2+ext4, apk --root, UKI, systemd-boot,
+# fstab, hostname, user - all of it is now installer run's job, not this script's. ---
+cat > /tmp/answers.toml <<ANSWERS
+disk = "/dev/vda"
+confirm_name = "vda"
+passphrase_file = "/tmp/pass"
+hostname = "\$ID"
+user = "$DEFAULT_USER"
+user_password_file = "/tmp/userpass"
+packages_extra = "$desktop_pkgs"
+ANSWERS
+/usr/sbin/installer run --answers /tmp/answers.toml
 
-KVER=\$(ls /mnt/lib/modules)
-[ -n "\$KVER" ] || { echo "mkinstalled: no kernel under /mnt/lib/modules" >&2; exit 1; }
-
-# --- step 4: mkinitfs.conf + fstab, rebuild the initramfs, build the UKI, lay out the loader ---
-sed -i 's/^features="/features="cryptsetup /' /mnt/etc/mkinitfs/mkinitfs.conf
-grep -c '^features=.*cryptsetup' /mnt/etc/mkinitfs/mkinitfs.conf
-
-# busybox blkid takes no -s/-o (util-linux's blkid does; this is the live medium's own,
-# F8-stub-sized busybox): parse its one-line "/dev/x: UUID=\"...\" TYPE=\"...\"" output instead.
-uuid_of() { blkid "\$1" | sed -n 's/.*UUID="\([^"]*\)".*/\1/p'; }
-
-# The root fstab entry wants the ext4 filesystem's own UUID (on /dev/mapper/root, still open
-# and mounted here), not the UUID of the LUKS container around it (/dev/vda2, used below for
-# cryptroot=).
-rootuuid=\$(uuid_of /dev/mapper/root)
-espuuid=\$(uuid_of /dev/vda1)
-cat > /mnt/etc/fstab <<FSTAB
-UUID=\$rootuuid	/		ext4	rw,relatime		0 1
-UUID=\$espuuid	/boot/efi	vfat	rw,relatime		0 2
-FSTAB
-
+# --- test-only extras around the real install: reopen what installer run closed, so this
+# script can add the DESKTOP=1 smoke-test scaffolding, the serial-console boot-report, and
+# check for leaked overlay/ content - none of which the real installer ever does. ---
+cryptsetup luksOpen --key-file /tmp/pass /dev/vda2 root
+mount /dev/mapper/root /mnt
+mkdir -p /mnt/boot/efi
+mount /dev/vda1 /mnt/boot/efi
 mount --bind /dev /mnt/dev
 mount -t proc proc /mnt/proc
 mount -t sysfs sysfs /mnt/sys
-chroot /mnt /sbin/mkinitfs -q "\$KVER"
-
-luksuuid=\$(uuid_of /dev/vda2)
-cmdline="console=ttyS0 cryptroot=UUID=\$luksuuid cryptdm=root root=/dev/mapper/root rw"
-mkdir -p /mnt/boot/efi/Alpine
-chroot /mnt /usr/bin/efi-mkuki -c "\$cmdline" -k "\$KVER" -S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi /boot/vmlinuz-lts /boot/initramfs-lts
-[ -s /mnt/boot/efi/Alpine/linux-lts.efi ] || { echo "mkinstalled: no UKI written" >&2; exit 1; }
 
 $desktop_setup
 
 umount /mnt/sys /mnt/proc /mnt/dev
-
-# systemd-boot (D02.2): fallback path + the one UEFI boot-entry target, same file; one
-# Type #2 loader entry pointing at the UKI secureboot-hook will later sign in place.
-mkdir -p /mnt/boot/efi/EFI/BOOT /mnt/boot/efi/EFI/systemd /mnt/boot/efi/loader/entries
-cp /mnt/usr/lib/systemd/boot/efi/systemd-bootx64.efi /mnt/boot/efi/EFI/BOOT/BOOTX64.EFI
-cp /mnt/usr/lib/systemd/boot/efi/systemd-bootx64.efi /mnt/boot/efi/EFI/systemd/systemd-bootx64.efi
-cat > /mnt/boot/efi/loader/loader.conf <<LOADERCONF
-default \$ID.conf
-timeout 0
-console-mode keep
-editor no
-LOADERCONF
-cat > "/mnt/boot/efi/loader/entries/\$ID.conf" <<ENTRY
-title \$PRETTY_NAME
-efi /Alpine/linux-lts.efi
-ENTRY
-
-# Minimal classic-Alpine runlevels (setup-disk's own choice, done by hand here since
-# setup-disk itself is interactive/installer-shaped and out of scope, T11.1): just enough
-# to reach a console and a login prompt. No file of overlay/ goes onto this root.
-for s in devfs dmesg mdev hwdrivers; do
-	[ -e "/mnt/etc/init.d/\$s" ] && ln -sf "/etc/init.d/\$s" "/mnt/etc/runlevels/sysinit/\$s"
-done
-for s in modules sysctl hostname bootmisc syslog seedrng hwclock; do
-	[ -e "/mnt/etc/init.d/\$s" ] && ln -sf "/etc/init.d/\$s" "/mnt/etc/runlevels/boot/\$s"
-done
-ln -sf /etc/init.d/local /mnt/etc/runlevels/default/local
-for s in killprocs mount-ro savecache; do
-	[ -e "/mnt/etc/init.d/\$s" ] && ln -sf "/etc/init.d/\$s" "/mnt/etc/runlevels/shutdown/\$s"
-done
-sed -i 's/^#ttyS0::/ttyS0::/' /mnt/etc/inittab
-# DESKTOP=1 only (T10.13): replace the plain getty with the passwordless test-shell one
-# (os-test-autologin, written above) - must run after the uncomment above, not before it.
-[ -e /mnt/usr/libexec/os-test-autologin ] && sed -i 's#^ttyS0::respawn:/sbin/getty.*#ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-autologin -L ttyS0 115200 vt100#' /mnt/etc/inittab
 
 # Test-only boot-report (never the product's init path, T02.15 Done-check): proves the root
 # really is ext4 on /dev/mapper/root before the login prompt. The installer (T11.1) must

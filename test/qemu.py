@@ -10,7 +10,7 @@
                                              request/response per connection) until killed
   qemu.py client <sockpath> <cmd>           send one <cmd> to a running "serve", print its
                                              output, exit with its rc
-  qemu.py diskboot <disk.img>               boot ONLY <disk.img> (a raw, GPT-partitioned
+  qemu.py diskboot <disk.img> [cmd]         boot ONLY <disk.img> (a raw, GPT-partitioned
                                              installed-system disk, its own ESP included) with
                                              OVMF; no live medium, no EXTRA_DISK. Waits for the
                                              LUKS passphrase prompt, sends $PASSPHRASE, then
@@ -18,7 +18,10 @@
                                              Exit 0 on success; on a rejected passphrase
                                              (re-prompt, no ROOT-READY) exits non-zero without
                                              ever reaching login, which is the expected result
-                                             for that case too.
+                                             for that case too. [cmd] (T11.1, optional): log in
+                                             as $LOGIN_USER/$LOGIN_PASS, run <cmd> on the
+                                             resulting shell, print its output, exit with its
+                                             own rc instead of 0.
   qemu.py desktopboot <disk.img> <outdir>   T10.13: like diskboot, but for a DESKTOP=1 disk
                                              (test/mkinstalled.sh): after ROOT-READY, waits
                                              for sway + chromium's SMOKE-STEP/SMOKE-DONE
@@ -211,11 +214,17 @@ def boot_vm(image, direct, net=False):
     return vm, 0
 
 
-def diskboot(image):
+def diskboot(image, cmd=None):
     """T02.15: boot an installed disk alone, unlock LUKS over the serial console with
     $PASSPHRASE, then wait for the ROOT-READY test marker and a login prompt. A wrong
     passphrase is expected to re-prompt (or fail) and never reach ROOT-READY; that is
-    reported as a plain, non-crashing failure (rc 1), not a harness error."""
+    reported as a plain, non-crashing failure (rc 1), not a harness error.
+
+    cmd (T11.1, optional, backward compatible: omitted keeps the plain T02.15 behaviour
+    above): once the login prompt appears, log in as $LOGIN_USER/$LOGIN_PASS (both
+    required), prime the resulting shell, run <cmd> on it, print its output, and return its
+    exit code instead of 0 - the installer tests need to check what the created user's own
+    login session actually sees (findmnt, id, ...), not just that a login prompt exists."""
     passphrase = os.environ.get("PASSPHRASE", "")
     vm = Vm(image, rawdisk=True)
     try:
@@ -235,7 +244,24 @@ def diskboot(image):
         to_root_ready = time.time() - t_prompt
         print(f"DISKBOOT: ROOT-READY {to_root_ready:.1f}s after the passphrase, "
               f"login prompt {elapsed:.1f}s after boot")
-        return 0
+        if cmd is None:
+            return 0
+        user = os.environ.get("LOGIN_USER")
+        passwd = os.environ.get("LOGIN_PASS")
+        if not user or not passwd:
+            return fail(vm, "diskboot with a command needs LOGIN_USER and LOGIN_PASS")
+        pos = len(vm.text())
+        vm.send(user + "\n")
+        if not vm.wait_for(r"assword:", 20, pos):
+            return fail(vm, "no password prompt after the login name")
+        vm.send(passwd + "\n")
+        if not prime(vm):
+            return fail(vm, "no shell after login")
+        out, rc = run_capture(vm, cmd)
+        if out is None:
+            return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
+        sys.stdout.write(out)
+        return rc
     finally:
         vm.close()
 
@@ -468,7 +494,7 @@ def main():
         return serve(image, argv[2], direct, net)
 
     if mode == "diskboot":
-        return diskboot(image)
+        return diskboot(image, argv[2] if len(argv) > 2 else None)
 
     if mode == "desktopboot":
         return desktopboot(image, argv[2], net=net)

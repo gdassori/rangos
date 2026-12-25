@@ -1,0 +1,399 @@
+#!/bin/sh
+# Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
+# (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
+# boot loader (UKI + systemd-boot), fstab, hostname, and the one user account (D11.1). Also
+# the small `vw`-wrapper contract (`next`/`step`/`get`/`set`/`help`) and `net-state`, at
+# skeleton level - the views themselves are T11.3.
+#
+# Usage: installer <subcommand> [args...]
+#   installer plan --disk <disk> [--dry-run]
+#                               prints the erase list and the disk layout; never touches
+#                               the disk, with or without --dry-run.
+#   installer run --answers <file>
+#                               scripted install; see the answers-file format below.
+#   installer run --disk <disk> --confirm-name <name> [--passphrase-file <f>] [...]
+#                               the same install, options given individually instead of in
+#                               an answers file (used by the `vw` views, D11.1).
+#   installer next              prints the next wizard step name (skeleton, T11.3 fills it in).
+#   installer step <name>       records <name> as the current wizard step.
+#   installer get <key>         prints a value recorded by `set`.
+#   installer set <key> <value> records a value for later `get`/wizard use.
+#   installer net-state         prints "online" or "offline"; exits 0/1 to match.
+#   installer help [step]       usage, or static help text for one wizard step.
+#
+# Answers file (a flat TOML subset: `key = "value"` lines, `#` comments, no tables, no
+# arrays - parseable by a POSIX shell). Keys:
+#   disk                 the block device to erase and install onto, e.g. "/dev/sda"
+#   confirm_name         must equal the disk's own name (`sda`, not the path) - the D11.1
+#                        typed erase confirmation; refuses before touching the disk otherwise
+#   passphrase_file      path to a file holding the LUKS passphrase; the passphrase itself
+#                        never goes in this answers file or on any argv (D11.1)
+#   hostname             the installed system's hostname
+#   user                 the one user account's login name
+#   user_password_file   path to a file holding that account's password
+#   timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
+#                        if tzdata is not installed
+#   packages_extra       optional; extra apk package names, space-separated
+#
+# Example: test/answers.toml.
+
+set -eu
+
+die() { echo "installer: $*" >&2; exit 1; }
+log() { echo "installer: $*"; }
+
+. /etc/os-release 2>/dev/null || die "cannot read /etc/os-release"
+[ -n "${ID:-}" ] || die "no ID in /etc/os-release"
+PRODUCT_ID=$ID
+
+STATE_DIR=/run/installer
+STATE_FILE=$STATE_DIR/state
+STEPS="network disk luks user agent model install done"
+
+# ---------------------------------------------------------------------------
+# answers-file parsing: `key = "value"` or `key = value`, # comments, blank lines.
+# ---------------------------------------------------------------------------
+
+# toml_get <key> <file>: prints the value for <key>, or nothing if absent.
+toml_get() {
+	key=$1 file=$2
+	[ -f "$file" ] || die "no such answers file: $file"
+	awk -F= -v k="$key" '
+		{
+			line = $0
+			sub(/#.*/, "", line)
+			if (line !~ /^[ \t]*[A-Za-z0-9_]+[ \t]*=/) next
+			split(line, parts, "=")
+			name = parts[1]
+			gsub(/^[ \t]+|[ \t]+$/, "", name)
+			if (name != k) next
+			val = substr(line, index(line, "=") + 1)
+			gsub(/^[ \t]+|[ \t]+$/, "", val)
+			if (val ~ /^".*"$/) val = substr(val, 2, length(val) - 2)
+			print val
+			found = 1
+		}
+	' "$file"
+}
+
+# ---------------------------------------------------------------------------
+# small helpers shared by plan/run
+# ---------------------------------------------------------------------------
+
+# esp_of/root_of <disk>: the same partition-naming rule as os-data-init (T04.12).
+esp_of() { case "$1" in *[0-9]) echo "${1}p1" ;; *) echo "${1}1" ;; esac; }
+root_of() { case "$1" in *[0-9]) echo "${1}p2" ;; *) echo "${1}2" ;; esac; }
+
+# disk_name <disk>: the bare device name (D11.1 typed-confirmation target), e.g.
+# "/dev/sda" -> "sda".
+disk_name() { basename "$1"; }
+
+mirror_branch() {
+	MIRROR=https://dl-cdn.alpinelinux.org/alpine
+	BRANCH=v3.25
+	f=/etc/os/apps-sysroot.conf
+	if [ -r "$f" ]; then
+		m=$(sed -n 's/^ALPINE_MIRROR=//p' "$f" | head -n1)
+		b=$(sed -n 's/^ALPINE_BRANCH=//p' "$f" | head -n1)
+		[ -n "$m" ] && MIRROR=$m
+		[ -n "$b" ] && BRANCH=$b
+	fi
+}
+
+# ---------------------------------------------------------------------------
+# plan
+# ---------------------------------------------------------------------------
+
+cmd_plan() {
+	disk=
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--disk) [ $# -ge 2 ] || die "--disk needs a device"; disk=$2; shift 2 ;;
+			--dry-run) shift ;; # plan never touches the disk, with or without this flag
+			*) die "plan: unknown argument: $1" ;;
+		esac
+	done
+	[ -n "$disk" ] || die "plan: --disk is required"
+	[ -b "$disk" ] || die "plan: not a block device: $disk"
+
+	esp=$(esp_of "$disk")
+	root=$(root_of "$disk")
+	bytes=$(blockdev --getsize64 "$disk" 2>/dev/null || echo 0)
+	echo "installer: plan for $disk (nothing is changed)"
+	echo "  erase: the entire disk $disk (all existing partitions and data)"
+	echo "  size:  $bytes bytes"
+	echo "  new layout (GPT, D04.12):"
+	echo "    1  $esp   512 MiB  EFI System Partition (vfat, label ${PRODUCT_ID}-esp)"
+	echo "    2  $root  rest     LUKS2, ext4 inside (label ${PRODUCT_ID}-root)"
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# run
+# ---------------------------------------------------------------------------
+
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub"
+
+cmd_run() {
+	answers=
+	disk=
+	confirm_name=
+	passfile=
+	hostname_val=
+	user_val=
+	userpassfile=
+	timezone_val=
+	extra_pkgs=
+
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--answers) [ $# -ge 2 ] || die "--answers needs a file"; answers=$2; shift 2 ;;
+			--disk) [ $# -ge 2 ] || die "--disk needs a device"; disk=$2; shift 2 ;;
+			--confirm-name) [ $# -ge 2 ] || die "--confirm-name needs a name"; confirm_name=$2; shift 2 ;;
+			--passphrase-file) [ $# -ge 2 ] || die "--passphrase-file needs a file"; passfile=$2; shift 2 ;;
+			--hostname) [ $# -ge 2 ] || die "--hostname needs a value"; hostname_val=$2; shift 2 ;;
+			--user) [ $# -ge 2 ] || die "--user needs a value"; user_val=$2; shift 2 ;;
+			--user-password-file) [ $# -ge 2 ] || die "--user-password-file needs a file"; userpassfile=$2; shift 2 ;;
+			--timezone) [ $# -ge 2 ] || die "--timezone needs a value"; timezone_val=$2; shift 2 ;;
+			*) die "run: unknown argument: $1" ;;
+		esac
+	done
+
+	if [ -n "$answers" ]; then
+		[ -f "$answers" ] || die "no such answers file: $answers"
+		disk=$(toml_get disk "$answers")
+		confirm_name=$(toml_get confirm_name "$answers")
+		passfile=$(toml_get passphrase_file "$answers")
+		hostname_val=$(toml_get hostname "$answers")
+		user_val=$(toml_get user "$answers")
+		userpassfile=$(toml_get user_password_file "$answers")
+		timezone_val=$(toml_get timezone "$answers")
+		extra_pkgs=$(toml_get packages_extra "$answers")
+	fi
+
+	[ -n "$disk" ] || die "run: no disk given (disk= in the answers file, or --disk)"
+	[ -b "$disk" ] || die "run: not a block device: $disk"
+	[ -n "$confirm_name" ] || die "run: no confirm_name given; refusing before touching the disk"
+	want_name=$(disk_name "$disk")
+	[ "$confirm_name" = "$want_name" ] || die "run: confirm_name '$confirm_name' does not match the disk name '$want_name'; refusing before touching the disk"
+	[ -n "$passfile" ] || die "run: no passphrase_file given; refusing before touching the disk"
+	[ "$passfile" = - ] || [ -f "$passfile" ] || die "run: no such passphrase_file: $passfile; refusing before touching the disk"
+	[ -n "$hostname_val" ] || hostname_val=$PRODUCT_ID
+	[ -n "$user_val" ] || die "run: no user given"
+	[ -n "$userpassfile" ] || die "run: no user_password_file given"
+	[ -f "$userpassfile" ] || die "run: no such user_password_file: $userpassfile"
+
+	mirror_branch
+	target=/mnt
+
+	log "laying out $disk (os-data-init, D04.12)"
+	# os-data-init does its own refusals (in use, boot medium): that is this run's "targeting
+	# the boot medium refuses" behaviour, not duplicated here.
+	/usr/libexec/os/os-data-init --yes --passphrase-file "$passfile" --target "$target" "$disk"
+
+	esp=$(esp_of "$disk")
+	root=$(root_of "$disk")
+	mkdir -p "$target/boot/efi"
+	mount "$esp" "$target/boot/efi"
+
+	log "installing packages into $target (apk --root)"
+	i=0
+	# BASE_PACKAGES/extra_pkgs: deliberately unquoted, one word (package name) per apk
+	# argument - both are space-separated lists, never a single glob-able path.
+	# shellcheck disable=SC2086
+	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
+		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
+		add $BASE_PACKAGES $extra_pkgs
+	do
+		i=$((i + 1))
+		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"
+		log "apk add into $target failed, retrying (F13: transient mirror DNS)"
+		sleep 2
+	done
+
+	kver=$(ls "$target/lib/modules")
+	[ -n "$kver" ] || die "no kernel under $target/lib/modules"
+
+	log "initramfs + UKI"
+	sed -i 's/^features="/features="cryptsetup /' "$target/etc/mkinitfs/mkinitfs.conf"
+
+	uuid_of() { blkid "$1" | sed -n 's/.*UUID="\([^"]*\)".*/\1/p'; }
+	rootuuid=$(uuid_of /dev/mapper/root)
+	espuuid=$(uuid_of "$esp")
+	cat > "$target/etc/fstab" <<FSTAB
+UUID=$rootuuid	/		ext4	rw,relatime		0 1
+UUID=$espuuid	/boot/efi	vfat	rw,relatime		0 2
+FSTAB
+	# No /etc/crypttab: the LUKS root is unlocked from the kernel cmdline baked into the UKI
+	# below (cryptroot=/cryptdm=, the same mechanism os-data-init's own disk already uses),
+	# not from a crypttab entry (D11.1: "if the boot path uses it" - this one does not).
+
+	mount --bind /dev "$target/dev"
+	mount -t proc proc "$target/proc"
+	mount -t sysfs sysfs "$target/sys"
+	chroot "$target" /sbin/mkinitfs -q "$kver"
+
+	luksuuid=$(uuid_of "$root")
+	cmdline="console=ttyS0 cryptroot=UUID=$luksuuid cryptdm=root root=/dev/mapper/root rw"
+	mkdir -p "$target/boot/efi/Alpine"
+	chroot "$target" /usr/bin/efi-mkuki -c "$cmdline" -k "$kver" \
+		-S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi \
+		/boot/vmlinuz-lts /boot/initramfs-lts
+	[ -s "$target/boot/efi/Alpine/linux-lts.efi" ] || die "no UKI written"
+
+	log "boot loader (systemd-boot)"
+	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
+	cp "$target/usr/lib/systemd/boot/efi/systemd-bootx64.efi" "$target/boot/efi/EFI/BOOT/BOOTX64.EFI"
+	cp "$target/usr/lib/systemd/boot/efi/systemd-bootx64.efi" "$target/boot/efi/EFI/systemd/systemd-bootx64.efi"
+	cat > "$target/boot/efi/loader/loader.conf" <<LOADERCONF
+default $PRODUCT_ID.conf
+timeout 0
+console-mode keep
+editor no
+LOADERCONF
+	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID.conf" <<ENTRY
+title $PRETTY_NAME
+efi /Alpine/linux-lts.efi
+ENTRY
+
+	log "hostname, runlevels, console"
+	echo "$hostname_val" > "$target/etc/hostname"
+
+	for s in devfs dmesg mdev hwdrivers; do
+		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/sysinit/$s"
+	done
+	for s in modules sysctl hostname bootmisc syslog seedrng hwclock; do
+		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/boot/$s"
+	done
+	ln -sf /etc/init.d/local "$target/etc/runlevels/default/local"
+	for s in killprocs mount-ro savecache; do
+		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/shutdown/$s"
+	done
+	sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"
+
+	if [ -n "$timezone_val" ] && [ -f "$target/usr/share/zoneinfo/$timezone_val" ]; then
+		ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
+		echo "$timezone_val" > "$target/etc/timezone"
+	elif [ -n "$timezone_val" ]; then
+		log "timezone '$timezone_val' not found under $target/usr/share/zoneinfo, skipping"
+	fi
+
+	log "user account: $user_val"
+	chroot "$target" adduser -D -h "/home/$user_val" -s /bin/sh "$user_val"
+	chroot "$target" addgroup "$user_val" wheel 2>/dev/null || true
+	userpass=$(cat "$userpassfile")
+	printf '%s:%s\n' "$user_val" "$userpass" | chroot "$target" chpasswd
+	unset userpass
+
+	umount "$target/sys" "$target/proc" "$target/dev"
+	umount "$target/boot/efi"
+	umount "$target"
+	cryptsetup luksClose root
+	log "done; $disk is ready to boot"
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# wrapper contract (skeleton, T11.3 fills in the real sequencing): next/step/get/set
+# ---------------------------------------------------------------------------
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+
+state_get() { [ -f "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | tail -n1; }
+state_set() {
+	k=$1 v=$2
+	touch "$STATE_FILE"
+	grep -v "^$k=" "$STATE_FILE" > "$STATE_FILE.tmp" 2>/dev/null || true
+	mv "$STATE_FILE.tmp" "$STATE_FILE"
+	echo "$k=$v" >> "$STATE_FILE"
+}
+
+cmd_next() {
+	cur=$(state_get current_step)
+	nxt=
+	if [ -z "$cur" ]; then
+		nxt=$(echo "$STEPS" | awk '{print $1}')
+	else
+		nxt=$(echo "$STEPS" | tr ' ' '\n' | awk -v c="$cur" 'found{print; exit} $0==c{found=1}')
+	fi
+	[ -n "$nxt" ] || exit 1
+	echo "$nxt"
+	state_set current_step "$nxt"
+	exit 0
+}
+
+cmd_step() {
+	[ $# -eq 1 ] || die "step: usage: installer step <name>"
+	state_set current_step "$1"
+	exit 0
+}
+
+cmd_get() {
+	[ $# -eq 1 ] || die "get: usage: installer get <key>"
+	state_get "$1"
+	exit 0
+}
+
+cmd_set() {
+	[ $# -eq 2 ] || die "set: usage: installer set <key> <value>"
+	state_set "$1" "$2"
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# net-state
+# ---------------------------------------------------------------------------
+
+cmd_net_state() {
+	mirror_branch
+	host=$(echo "$MIRROR" | sed -e 's#^[a-z]*://##' -e 's#/.*##')
+	if ip route show default 2>/dev/null | grep -q default && \
+		(getent hosts "$host" >/dev/null 2>&1 || nslookup "$host" >/dev/null 2>&1); then
+		echo online
+		exit 0
+	fi
+	echo offline
+	exit 1
+}
+
+# ---------------------------------------------------------------------------
+# help
+# ---------------------------------------------------------------------------
+
+cmd_help() {
+	if [ $# -eq 0 ]; then
+		sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+		exit 0
+	fi
+	case $1 in
+		network) echo "network: pick Ethernet (automatic) or Wi-Fi (installer net-state to check); skip is allowed, with no agent/updates until reconnected." ;;
+		disk) echo "disk: pick the disk to erase; type its exact name to confirm (installer plan --disk <disk> to preview, nothing is changed)." ;;
+		luks) echo "luks: a disk-encryption passphrase, asked twice; on by default." ;;
+		user) echo "user: the one account's name and password, plus the hostname." ;;
+		agent) echo "agent: optional device-flow login, needs network; can be done later." ;;
+		model) echo "model: optional local model download, needs network; default is later." ;;
+		install) echo "install: installer run performs the install; nothing is undoable past this point." ;;
+		done) echo "done: remove the installation media and reboot." ;;
+		*) die "help: unknown step: $1" ;;
+	esac
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# dispatch
+# ---------------------------------------------------------------------------
+
+[ $# -ge 1 ] || die "usage: installer {plan,run,next,step,get,set,net-state,help} ..."
+sub=$1
+shift
+case $sub in
+	plan) cmd_plan "$@" ;;
+	run) cmd_run "$@" ;;
+	next) cmd_next "$@" ;;
+	step) cmd_step "$@" ;;
+	get) cmd_get "$@" ;;
+	set) cmd_set "$@" ;;
+	net-state) cmd_net_state "$@" ;;
+	help) cmd_help "$@" ;;
+	*) die "unknown subcommand: $sub" ;;
+esac

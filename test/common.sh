@@ -7,6 +7,8 @@
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
 # PASSPHRASE=<string> (env var, optional, T02.15): the LUKS passphrase boot-disk.sh sends to
 # the "diskboot" mode of qemu.py after the serial console's passphrase prompt.
+# LOGIN_USER=/LOGIN_PASS=<string> (env vars, optional, T11.1): with diskboot's optional [cmd]
+# argument, the account qemu.py logs in as before running <cmd>.
 # BOOT_TIMEOUT=/CMD_TIMEOUT=<seconds> (env vars, optional, default 60 each): qemu.py's own
 # timeouts, raised by mkinstalled.sh for the one long `apk add` into a target disk.
 # MEM=<qemu -m size> (default 2G), SMOKE_TIMEOUT=<seconds> (default 120, per SMOKE-STEP),
@@ -51,6 +53,7 @@ qemu_py() {
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE="${PASSPHRASE:-}" \
+    -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS="${LOGIN_PASS:-}" \
     -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}" -e CMD_TIMEOUT="${CMD_TIMEOUT:-60}" \
     -e MEM="${MEM:-2G}" -e SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}" \
     -e COMMIT_SHA="${COMMIT_SHA:-}" -e RUN_DATE="${RUN_DATE:-}" \
