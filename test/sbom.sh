@@ -9,6 +9,10 @@
 #   - the only timestamp is SOURCE_DATE_EPOCH, when set (also through build.sh);
 #   - the product name, version and id come from the recipe (a changed copy changes them);
 #   - the generator refuses a package with no SHA-256 or another version in the lock files;
+#   - the document is written whole or not at all: a run that cannot write it (the path is
+#     a directory, the copy or the rename fails, the copy is short, the directory cannot be
+#     made) exits non-zero, does not say "wrote", leaves nothing behind and does not touch a
+#     document that was already there;
 #   - the document is valid against the official CycloneDX 1.5 JSON schema, and documents
 #     broken on purpose are not. The schema files are in test/schema/cyclonedx-1.5 (its
 #     README.md names the source and the licence), unchanged from upstream and checked here
@@ -100,6 +104,88 @@ refuse "installed version differs from the locked one" "LOCK_FILE=$work/version.
 { cat "$lock"; echo "no-such-package 1.0-r0 $(printf x | sha256sum | cut -d' ' -f1)"; } > "$work/extra.lock"
 refuse "locked package that is not installed" "LOCK_FILE=$work/extra.lock"
 refuse "no local lock file" "LOCAL_LOCK=$work/absent.lock"
+
+# --- the document is written whole or not at all ------------------------------------------
+# A run that cannot write its output must say so: non-zero exit, no "wrote" line, nothing
+# left behind in the output directory, and a document that was already there untouched.
+# scripts/sbom puts the document in place with cp and mv; a stand-in for one of them, first
+# on PATH, makes that step fail (this works as root too, where file modes stop nothing).
+good=$work/host-1.cdx.json
+wd=$work/write
+# stand_in <name> <tool> <script body>
+stand_in() {
+  mkdir -p "$wd/stand-in/$1"
+  printf '#!/bin/sh\n%s\n' "$3" > "$wd/stand-in/$1/$2"; chmod +x "$wd/stand-in/$1/$2"
+}
+stand_in cp-fails cp 'exit 1'
+stand_in mv-fails mv 'exit 1'
+# A cp that reports success after writing the first 100 bytes only (a full disk, in effect).
+stand_in cp-short cp 'for a; do case $a in -*) ;; *) [ -n "${src:-}" ] || src=$a; dst=$a ;; esac; done
+head -c 100 "$src" > "$dst"'
+# snap <dir>: every path below <dir> and the SHA-256 of every file.
+snap() { (cd "$1" && find . | LC_ALL=C sort && find . -type f | LC_ALL=C sort | xargs sha256sum) 2>&1; }
+# must_not_write <what> <dir to watch> <output path> <stand-in name, or -> [<variable>=<value>]
+must_not_write() {
+  mnw_before=$(snap "$2")
+  mnw_path=$PATH; [ "$4" = - ] || mnw_path=$ROOT/$wd/stand-in/$4:$PATH
+  env PATH="$mnw_path" "${5:-MNW_UNUSED=}" scripts/sbom out/rootfs "$3" > "$wd/run.log" 2>&1; mnw_rc=$?
+  mnw_wrong=
+  [ "$mnw_rc" -ne 0 ] || mnw_wrong="$mnw_wrong exit 0;"
+  ! grep -q '^wrote' "$wd/run.log" || mnw_wrong="$mnw_wrong says \"$(grep '^wrote' "$wd/run.log" | cut -c1-60)\";"
+  [ "$(snap "$2")" = "$mnw_before" ] || mnw_wrong="$mnw_wrong the output directory changed: $(cd "$2" && find . | LC_ALL=C sort | tr '\n' ' ');"
+  if [ -z "$mnw_wrong" ]; then
+    ok "$1: exit $mnw_rc, no \"wrote\", nothing changed ($(tail -n1 "$wd/run.log" | cut -c1-90))"
+  else
+    bad "$1:$mnw_wrong"
+  fi
+}
+mkdir -p "$wd/dir/target.json"
+must_not_write "the output path is an existing directory" "$wd/dir" "$wd/dir/target.json" -
+for s in cp-fails mv-fails cp-short; do
+  mkdir -p "$wd/$s"; cp "$good" "$wd/$s/target.json"
+  must_not_write "write failure ($s first on PATH) over a document already there" "$wd/$s" "$wd/$s/target.json" "$s"
+done
+mkdir -p "$wd/below"; echo "a regular file" > "$wd/below/file"
+must_not_write "the output directory cannot be created (below a regular file)" "$wd/below" "$wd/below/file/target.json" -
+# What file modes stop, for a user they do stop (CI's; not root).
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$wd/mode"; echo old > "$wd/mode/target.json.tmp"; chmod 0400 "$wd/mode/target.json.tmp"
+  if scripts/sbom out/rootfs "$wd/mode/target.json" > "$wd/run.log" 2>&1 && cmp -s "$good" "$wd/mode/target.json" \
+    && [ "$(cat "$wd/mode/target.json.tmp")" = old ]; then
+    ok "a mode-0400 target.json.tmp left in the output directory is not in the way"
+  else
+    bad "with a mode-0400 target.json.tmp in the output directory: $(tail -n1 "$wd/run.log")"
+  fi
+  mkdir -p "$wd/readonly"; cp "$good" "$wd/readonly/target.json"; chmod 555 "$wd/readonly"
+  must_not_write "the output directory is not writable, over a document already there" "$wd/readonly" "$wd/readonly/target.json" -
+  chmod 755 "$wd/readonly"
+  mkdir -p "$wd/ws" "$wd/unread"
+  printf 'version = 4\n\n[[package]]\nname = "unreadable"\nversion = "0.1.0"\n' > "$wd/ws/Cargo.lock"
+  printf '[package]\nname = "unreadable"\nversion = "0.1.0"\nlicense = "MIT"\n' > "$wd/ws/Cargo.toml"
+  chmod 000 "$wd/ws/Cargo.toml"
+  must_not_write "a Cargo.toml that cannot be read" "$wd/unread" "$wd/unread/target.json" - "CARGO_LOCKS=$wd/ws/Cargo.lock"
+  chmod 644 "$wd/ws/Cargo.toml"
+else
+  echo "note - running as root: the three checks that need file modes to stop the user are not run (CI runs them)"
+fi
+# A good run: a leftover <output>.tmp (here a directory) is not in the way, an older
+# document is replaced, and nothing but the document is left.
+mkdir -p "$wd/over/target.json.tmp"; echo stale > "$wd/over/target.json"
+if scripts/sbom out/rootfs "$wd/over/target.json" > "$wd/run.log" 2>&1 && grep -q '^wrote' "$wd/run.log" \
+  && cmp -s "$good" "$wd/over/target.json" \
+  && [ "$(cd "$wd/over" && find . | LC_ALL=C sort | tr '\n' ' ')" = ". ./target.json ./target.json.tmp " ]; then
+  ok "an older document is replaced, a leftover target.json.tmp is not in the way and not touched"
+else
+  bad "replacing a document next to a leftover target.json.tmp: $(tail -n1 "$wd/run.log"); $(cd "$wd/over" && find . | LC_ALL=C sort | tr '\n' ' ')"
+fi
+# A new output directory is created; the document has the mode of any new file there.
+if scripts/sbom out/rootfs "$wd/new/sub/target.json" > "$wd/run.log" 2>&1 && cmp -s "$good" "$wd/new/sub/target.json" \
+  && [ "$(ls -A "$wd/new/sub")" = target.json ] && : > "$wd/new/plain" \
+  && [ "$(stat -c %a "$wd/new/sub/target.json")" = "$(stat -c %a "$wd/new/plain")" ]; then
+  ok "a new output directory is created, with the document alone in it, mode $(stat -c %a "$wd/new/sub/target.json")"
+else
+  bad "writing into a new directory: $(tail -n1 "$wd/run.log"); $(ls -lA "$wd/new/sub" 2>&1 | tr '\n' ' ')"
+fi
 
 # --- a fixture: what the image does not have today ------------------------------------------
 # A package name and a crate version that need percent-encoding in a purl, text that needs
