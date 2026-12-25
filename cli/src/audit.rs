@@ -62,13 +62,16 @@ const UNPRIVILEGED_ID: u32 = 65534;
 
 pub const HELP: &str = "\
 usage: rang audit [--json] [--db <dir|file|https-url>] [--sbom <file>]
+                  [--branch <vX.Y|edge>]
 Lists the installed packages that are below a version with security fixes,
 according to the Alpine security database of the installed branch.
-  --db    the database: a directory with main.json and community.json, one
-          such file, or the https URL of such a directory
-          (default: https://secdb.alpinelinux.org/<branch>)
-  --sbom  check the packages of a CycloneDX SBOM instead of this system's
-  --json  one JSON object on stdout instead of text
+  --db      the database: a directory with main.json and community.json, one
+            such file, or the https URL of such a directory
+            (default: https://secdb.alpinelinux.org/<branch>)
+  --sbom    check the packages of a CycloneDX SBOM instead of this system's
+  --branch  the Alpine branch of the packages, where the system or the SBOM
+            does not say it; without a known branch there is no verdict
+  --json    one JSON object on stdout instead of text
 exit: 0 none affected, 1 affected, 2 usage error,
       4 no verdict (the database or the package list could not be read)
 ";
@@ -120,13 +123,15 @@ pub struct Args {
     pub json: bool,
     pub db: Option<String>,
     pub sbom: Option<String>,
+    /// The branch of the packages as the caller names it (`--branch`).
+    pub branch: Option<String>,
     pub help: bool,
 }
 
-/// Parses the arguments after `audit`. `--db` and `--sbom` take a value, as the next
-/// argument or after `=`. Anything else but `--json` and `--help` is a usage error.
+/// Parses the arguments after `audit`. `--db`, `--sbom` and `--branch` take a value, as the
+/// next argument or after `=`. Anything else but `--json` and `--help` is a usage error.
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { json: false, db: None, sbom: None, help: false };
+    let mut a = Args { json: false, db: None, sbom: None, branch: None, help: false };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -137,7 +142,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--json" | "--help" if inline.is_some() => return Err(format!("{flag} takes no value")),
             "--json" => a.json = true,
             "--help" => a.help = true,
-            "--db" | "--sbom" => {
+            "--db" | "--sbom" | "--branch" => {
                 let v = match inline {
                     Some(v) => v,
                     None => it.next().cloned().ok_or_else(|| format!("{flag} needs a value"))?,
@@ -145,7 +150,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 if v.is_empty() {
                     return Err(format!("{flag} needs a value"));
                 }
-                let slot = if flag == "--db" { &mut a.db } else { &mut a.sbom };
+                if flag == "--branch" && !valid_branch(&v) {
+                    return Err(format!("--branch: not an Alpine branch name (v<number>.<number> or edge): {v}"));
+                }
+                let slot = match flag {
+                    "--db" => &mut a.db,
+                    "--sbom" => &mut a.sbom,
+                    _ => &mut a.branch,
+                };
                 if slot.replace(v).is_some() {
                     return Err(format!("{flag} given twice"));
                 }
@@ -503,8 +515,12 @@ fn stop(child: &mut Child) {
 /// than `limits.bytes` are read (one byte more and the child is killed), stderr is read to
 /// its end but only its first `limits.stderr_bytes` are kept, and a child still running
 /// after `limits.total` is killed. On every way out the child has been waited for.
-/// `what` names the thing in the error messages. (cli/src/sub.rs of another branch has a
-/// capture of the same kind; the two can be joined when both are on main.)
+/// `what` names the thing in the error messages.
+///
+/// Not `sub::capture`, which bounds a run in the same way: that one leaves stderr where the
+/// command says and answers a start that failed, a run over its time and nothing else with
+/// the same `None`. Here the one line of a "no verdict" carries wget's own reason (no such
+/// host, a certificate, a 404), so stderr is kept, bounded, and each failure has its words.
 pub fn fetch_with(cmd: &mut Command, what: &str, limits: &FetchLimits) -> Result<Vec<u8>, String> {
     let mut child = cmd
         .stdin(Stdio::null())
@@ -587,9 +603,10 @@ pub fn fetch_with_wget(url: &str) -> Result<Vec<u8>, String> {
     fetch_with(&mut cmd, url, &LIVE_LIMITS)
 }
 
-/// Reads the database from `source` (`--db`, or None for the published one of `branch`).
-/// Returns it with a description of where it came from.
-fn load_db(source: Option<&str>, branch: Option<&str>, sys: &Sys) -> Result<(SecDb, String), (u8, String)> {
+/// Reads the database from `source` (`--db`, or None for the published one of `branch`),
+/// for packages of `branch`: a database that states another branch is refused. Returns it
+/// with a description of where it came from.
+fn load_db(source: Option<&str>, branch: &str, sys: &Sys) -> Result<(SecDb, String), (u8, String)> {
     let no = |m: String| (EXIT_NO_VERDICT, m);
     let mut db = SecDb::default();
     let url_base = match source {
@@ -598,10 +615,7 @@ fn load_db(source: Option<&str>, branch: Option<&str>, sys: &Sys) -> Result<(Sec
             return Err((EXIT_USAGE, format!("--db: only an https URL, a directory or a file: {s}")))
         }
         Some(_) => None,
-        None => {
-            let b = branch.ok_or_else(|| no("cannot tell the Alpine branch of this system: give --db".to_string()))?;
-            Some(format!("{DEFAULT_DB_URL}/{b}"))
-        }
+        None => Some(format!("{DEFAULT_DB_URL}/{branch}")),
     };
     let described = match (&url_base, source) {
         (Some(base), _) => {
@@ -625,10 +639,14 @@ fn load_db(source: Option<&str>, branch: Option<&str>, sys: &Sys) -> Result<(Sec
         }
         (None, None) => unreachable!("no source means the default URL"),
     };
-    if let (Some(want), Some(have)) = (branch, &db.branch) {
-        if want != have {
-            return Err(no(format!("the database at {described} is for {have}, the packages are of {want}")));
+    // Every file read states its branch (`SecDb::add` refuses one that does not), and the
+    // packages' branch is known here: the two are compared, always.
+    match db.branch.as_deref() {
+        Some(have) if have == branch => {}
+        Some(have) => {
+            return Err(no(format!("the database at {described} is for {have}, the packages are of {branch}")))
         }
+        None => return Err(no(format!("the database at {described} does not say which branch it is for"))),
     }
     // The real one lists hundreds of packages: an empty one is not it, and against it
     // everything would look clean.
@@ -692,7 +710,22 @@ fn audit(a: &Args, sys: &Sys) -> Result<(u8, String, String), (u8, String)> {
             return Err(no(format!("{what}: not an Alpine branch name: {b}")));
         }
     }
-    let (db, source) = load_db(a.db.as_deref(), branch.as_deref(), sys)?;
+    // The branch of the packages has to be known, with --db too: a database of another
+    // branch lists other versions, and against it packages can look clean that are not.
+    // Without it nothing says whether the database applies, and that is no verdict.
+    let branch = match (&a.branch, branch) {
+        (Some(named), Some(found)) if *named != found => {
+            return Err(no(format!("--branch names {named}, {what} says {found}")));
+        }
+        (Some(named), _) => named.clone(),
+        (None, Some(found)) => found,
+        (None, None) => {
+            return Err(no(format!(
+                "cannot tell the Alpine branch of the packages of {what}: name it with --branch <vX.Y|edge>"
+            )));
+        }
+    };
+    let (db, source) = load_db(a.db.as_deref(), &branch, sys)?;
     let report = evaluate(&pkgs, &db);
     let mut warnings = String::new();
     for u in &report.uncomparable {
@@ -704,15 +737,10 @@ fn audit(a: &Args, sys: &Sys) -> Result<(u8, String, String), (u8, String)> {
             ids_text(&u.ids)
         );
     }
-    let db_branch = db.branch.as_deref().or(branch.as_deref());
     let stdout = if a.json {
-        render_json(&report, db_branch, &source)
+        render_json(&report, Some(&branch), &source)
     } else {
-        let db_text = match db_branch {
-            Some(b) => format!("security database of {b}: {source}"),
-            None => format!("security database: {source}"),
-        };
-        render_text(&report, &what, &db_text)
+        render_text(&report, &what, &format!("security database of {branch}: {source}"))
     };
     let code = if report.affected.is_empty() { EXIT_CLEAN } else { EXIT_AFFECTED };
     Ok((code, stdout, warnings))
@@ -852,7 +880,9 @@ V:3.6a-r0
     #[test]
     fn args() {
         let a = parse_args(&strs(&["--json", "--db", "/x", "--sbom=/y"])).unwrap();
-        assert_eq!(a, Args { json: true, db: Some("/x".into()), sbom: Some("/y".into()), help: false });
+        assert_eq!(a, Args { json: true, db: Some("/x".into()), sbom: Some("/y".into()), branch: None, help: false });
+        assert_eq!(parse_args(&strs(&["--branch", "v3.25"])).unwrap().branch.as_deref(), Some("v3.25"));
+        assert_eq!(parse_args(&strs(&["--branch=edge"])).unwrap().branch.as_deref(), Some("edge"));
         assert!(parse_args(&strs(&["--help"])).unwrap().help);
         for bad in [
             &["--db"][..],
@@ -863,6 +893,10 @@ V:3.6a-r0
             &["--json=1"],
             &["-j"],
             &["--sbom"],
+            &["--branch"],
+            &["--branch", "3.25"],
+            &["--branch", "v3.25/../x"],
+            &["--branch", "v3.25", "--branch", "v3.25"],
         ] {
             assert!(parse_args(&strs(bad)).is_err(), "{bad:?}");
         }
@@ -1244,7 +1278,64 @@ V:3.6a-r0
         std::fs::remove_file(s.0.join("repositories")).unwrap();
         let (code, _, err) = run_in(&s, &[], &no_fetch);
         assert_eq!(code, EXIT_NO_VERDICT);
-        assert!(err.contains("give --db"), "{err}");
+        assert!(err.contains("name it with --branch"), "{err}");
+    }
+
+    #[test]
+    fn packages_of_an_unknown_branch_are_no_verdict_with_a_database_given_too() {
+        // Neither a repositories file nor the recipe's file: nothing says which branch the
+        // installed packages are of. The database is a good one, and against it they are
+        // clean; that is not known to mean anything.
+        let s = Scratch::new("nobranch", &[("db.json", &clean_db()), ("hit.json", &vulnerable_db())]);
+        std::fs::remove_file(s.0.join("repositories")).unwrap();
+        let (clean, hit) = (s.path("db.json"), s.path("hit.json"));
+        for db in [&clean, &hit] {
+            for json in [false, true] {
+                let mut args = vec!["--db", db.as_str()];
+                if json {
+                    args.push("--json");
+                }
+                let (code, out, err) = run_in(&s, &args, &no_fetch);
+                assert_eq!(code, EXIT_NO_VERDICT, "{db}: {out}{err}");
+                assert!(out.is_empty(), "{db}: stdout: {out}");
+                assert_eq!(
+                    err,
+                    "rang audit: no verdict: cannot tell the Alpine branch of the packages of this system: \
+                     name it with --branch <vX.Y|edge>\n"
+                );
+            }
+        }
+        // Named, the same two databases give their verdicts ...
+        assert_eq!(run_in(&s, &["--db", &clean, "--branch", "v3.25"], &no_fetch).0, EXIT_CLEAN);
+        let (code, out, _) = run_in(&s, &["--db", &hit, "--branch", "v3.25", "--json"], &no_fetch);
+        assert_eq!(code, EXIT_AFFECTED);
+        assert!(out.starts_with(r#"{"branch":"v3.25","#), "{out}");
+        // ... a database of another branch than the one named is refused ...
+        let (code, out, err) = run_in(&s, &["--db", &clean, "--branch", "v3.24"], &no_fetch);
+        assert_eq!((code, out.as_str()), (EXIT_NO_VERDICT, ""));
+        assert!(err.contains("is for v3.25, the packages are of v3.24") && err.lines().count() == 1, "{err}");
+        // ... and without --db the named branch is the one asked for.
+        let asked = RefCell::new(Vec::new());
+        let fetch = |url: &str| {
+            asked.borrow_mut().push(url.to_string());
+            Ok(clean_db().into_bytes())
+        };
+        assert_eq!(run_in(&s, &["--branch", "v3.25"], &fetch).0, EXIT_CLEAN);
+        assert_eq!(asked.borrow()[0], "https://secdb.alpinelinux.org/v3.25/main.json");
+        // A name that contradicts what the system itself says is no verdict, not a choice.
+        std::fs::write(s.0.join("branch.conf"), "ALPINE_BRANCH=v3.25\n").unwrap();
+        let (code, out, err) = run_in(&s, &["--db", &clean, "--branch", "v3.24"], &no_fetch);
+        assert_eq!((code, out.as_str()), (EXIT_NO_VERDICT, ""));
+        assert!(err.contains("--branch names v3.24, this system says v3.25"), "{err}");
+        assert_eq!(run_in(&s, &["--db", &clean, "--branch", "v3.25"], &no_fetch).0, EXIT_CLEAN);
+        // An SBOM that does not state its branch: the same.
+        let bom = r#"{"bomFormat":"CycloneDX","components":[
+            {"name":"busybox","version":"1.38.0-r14","purl":"pkg:apk/alpine/busybox@1.38.0-r14"}]}"#;
+        std::fs::write(s.0.join("bom.json"), bom).unwrap();
+        let bom = s.path("bom.json");
+        let (code, out, err) = run_in(&s, &["--sbom", &bom, "--db", &clean], &no_fetch);
+        assert_eq!((code, out.as_str()), (EXIT_NO_VERDICT, ""));
+        assert!(err.contains("name it with --branch") && err.lines().count() == 1, "{err}");
     }
 
     /// A stand-in for wget: `sh -c <script>`.

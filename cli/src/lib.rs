@@ -190,7 +190,7 @@ pub fn help_text(table: &Table) -> String {
 const AUDIT_MAN: &str = "\
 .SH AUDIT
 .B rang audit
-[\\-\\-json] [\\-\\-db \\fIdir\\fR|\\fIfile\\fR|\\fIhttps-url\\fR] [\\-\\-sbom \\fIfile\\fR]
+[\\-\\-json] [\\-\\-db \\fIdir\\fR|\\fIfile\\fR|\\fIhttps-url\\fR] [\\-\\-sbom \\fIfile\\fR] [\\-\\-branch \\fIbranch\\fR]
 .PP
 Lists the installed packages that are below a version with security fixes. The packages
 and their versions are read from the apk database of this system; the fixed versions from
@@ -212,6 +212,13 @@ Nothing is kept: with no network, give a copy with \\-\\-db.
 Check the apk packages of a CycloneDX SBOM (the one published with an image) instead of
 this system's.
 .TP
+.B \\-\\-branch \\fIbranch\\fR
+The Alpine branch of the packages (v3.25, edge), for a system or an SBOM that does not say
+it. The system says it in /etc/apk/repositories or in /etc/os/apps-sysroot.conf, the SBOM
+in its metadata. The branch has to be known with \\-\\-db too: every database file states
+the branch it is for, and one for another branch than the packages' is refused. A branch
+named here that is not the one the system or the SBOM states is refused as well.
+.TP
 .B \\-\\-json
 One JSON object: branch, source, packages (how many were checked), listed (how many have
 an entry in the database), affected (package, installed, origin, fixes: version and ids)
@@ -219,7 +226,8 @@ and uncomparable.
 .PP
 Exit status: 0 no package is affected; 1 at least one is; 2 usage error; 4 no verdict:
 the database or the package list could not be read, downloaded or understood, or the
-database is of another branch, or lists no package. A package list with a name or a
+branch of the packages is not known, or the database is of another branch, or lists no
+package. A package list with a name or a
 version that is not one is not understood: nothing can be compared with it. On 4 nothing
 is printed on stdout, and one line on stderr says why. A version listed in the database
 that is not a version cannot be compared either: that one is a warning on stderr and is

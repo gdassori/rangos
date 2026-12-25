@@ -237,6 +237,29 @@ for flag in "" --json; do
     cat "$work/badver.out" "$work/badver.err"
   fi
 done
+# Packages of an unknown branch: the SBOM without the property that states it. The clean
+# fixture is a good database, but nothing says it is the one for these packages: no verdict,
+# and the same list is clean once the branch is named.
+python3 - "$(sbom_of "$VARIANT")" "$work/no-branch.cdx.json" <<'EOF'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    doc = json.load(f)
+props = doc["metadata"]["properties"]
+kept = [p for p in props if not p["name"].endswith(":alpine-branch")]
+assert len(kept) == len(props) - 1, "the SBOM states its branch once"
+doc["metadata"]["properties"] = kept
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(doc, f)
+EOF
+"$RANG" audit --sbom "$work/no-branch.cdx.json" --db "$fx/clean.json" > "$work/nobranch.out" 2> "$work/nobranch.err"; rc=$?
+"$RANG" audit --sbom "$work/no-branch.cdx.json" --db "$fx/clean.json" --branch "$ALPINE_BRANCH" > "$work/named.out" 2> "$work/named.err"; rc2=$?
+if [ "$rc" -eq 4 ] && [ ! -s "$work/nobranch.out" ] && [ "$(wc -l < "$work/nobranch.err")" -eq 1 ] \
+  && grep -q "^rang audit: no verdict: cannot tell the Alpine branch .* --branch" "$work/nobranch.err" && [ "$rc2" -eq 0 ]; then
+  ok "packages of an unknown branch are no verdict against a database given with --db: exit 4, nothing on stdout; with --branch $ALPINE_BRANCH: exit 0"
+else
+  bad "packages of an unknown branch: exit $rc, wanted 4 with nothing on stdout and one line on stderr; with --branch: exit $rc2, wanted 0"
+  cat "$work/nobranch.out" "$work/nobranch.err" "$work/named.err"
+fi
 
 # --- (b) the real database -------------------------------------------------------------------
 echo "== (b) the real database: $SECDB_URL/$ALPINE_BRANCH"
