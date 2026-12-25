@@ -370,7 +370,7 @@ Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINER
 
 ### T01.3 Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`) [M1]
 Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`). Detail and decisions: `plan/design/01-product.md`.
-- Status: [~] in progress 2026-12-25: worker briefed on branch task/T01.3 (attempt 1).
+- Status: [~] in review 2026-12-25: pull request 15 (branch rebased on main). Before the rebase CI run 51778701572 (96842a4) green, log read by the orchestrator: three variants pass check and build (core-vm 22,790,144 B, core-hw 25,536,512 B, desktop 103,830,016 B), `unknown VARIANT "nosuch" ... (valid: core-vm core-hw desktop)` exit 2, F16 service assertions, core-hw and desktop reach OS-READY, no failing check. The plan's 20.6 MB baseline is stale (main builds 22,785,024 B). Not verified: real hardware, the desktop session, a non-default ISO. Waiting for the CI run of the rebased head and the other agent's review. F44.
 - Depends: T02.1
 - Done-check: `VARIANT=core-vm ./build.sh efi` gives the current artifact within 5% of 20.6 MB; the other two build.
 - Out of scope: desktop contents.
@@ -1282,6 +1282,7 @@ Open findings:
 - F41 (minor, the `rang`/`ao` dispatcher help text, B, OPEN 2026-12-25, from T10.17's captures): `rang --help` and `ao --help` in the image still describe the design from before ruling 1.24 (rebuild from /data/recipe into a new slot, `ao try` in RAM only, `--app` into the /data apps sysroot). Fix: `ao` with T05.2; `rang` verbs as each lands, or one pass over the dispatcher table.
 - F42 (minor, build.sh, B, OPEN 2026-12-25, from T09.3): the SBOM differs between two builds of the same tree because the initramfs stub `.apk` is signed with a fresh key each build, so its SHA-256 changes; `systemd-efistub` and `ukify` come unpinned from the build container. Fix: with the reproducible-build task of area 9 (a fixed or no signature for the local stub; pin the two tools).
 - F43 (major, overlay/usr/sbin/installer, B, OPEN 2026-12-25, from T04.5): the installer does not put `rang` (nor, presumably, `ao` and `vw`) on the installed disk: the backup test copies it; it may also not write the product's `os-release` into the target (read from the code, not checked in a VM). Fix: asked of the T05.2 branch if `ao` needs the same; else with T11.15.
+- F44 (minor, build.sh, recipe.conf, B, OPEN 2026-12-25, from T01.3): `die "msg" 2` prints the exit code inside the message; `LOCK_UPDATE=1` never reaches the build container; `efi` reuses an existing rootfs after a recipe change; `udev-settle` starts on the hardware variants though D03.1 says it is not enabled; scripts that source `recipe.conf` reset an environment `VARIANT`; with three lock files a mirror update of any pinned package turns CI red until relocked; `docs/recipe.md` (D02.7) does not exist; T02.8's "core-vm at or below 22 MB" is already exceeded.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
