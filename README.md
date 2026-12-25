@@ -31,6 +31,33 @@ is fetched. The exact package set is pinned in `recipe.lock`; `./build.sh rootfs
 resolved set drifts from it (name, version or sha256). `./build.sh lock` is the only normal way to
 update the lockfile; `LOCK_UPDATE=1 ./build.sh rootfs` regenerates it in place instead of failing.
 
+`./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
+(`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
+package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/` and `views/`.
+The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when it is set.
+It describes the image as built: packages installed on a machine afterwards are not in it.
+
+The recipe builds one of three variants of the live image, chosen by `VARIANT` (`recipe.conf`
+lists them in `VARIANTS` and says what each one changes: kernel, packages, services, lockfile):
+
+| Variant | For | Kernel |
+|---|---|---|
+| `core-vm` (the recipe's default) | VMs and CI | `linux-virt` |
+| `core-hw` | laptops, no graphics session | `linux-lts` |
+| `desktop` | laptops with a Wayland session: `core-hw` plus the session packages | `linux-lts` |
+
+```sh
+VARIANT=core-hw ./build.sh efi    # out/core-hw/rangos.efi
+VARIANT=core-hw ./build.sh lock   # recipe/core-hw.lock
+VARIANT=core-hw ./build.sh sbom   # out/core-hw/rangos.cdx.json
+```
+
+The recipe's own variant builds into `out/`, any other into `out/<variant>/`. `./build.sh check`
+rejects a value that is not in `VARIANTS`, and every build command runs the same checks on the
+recipe before it builds. The image says which variant it is in `VARIANT_ID` of
+`/etc/os-release`. The tests run in `core-vm`; they build `core-hw` and `desktop` and boot each
+once, no more: those two carry no firmware and no hardware module set yet.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with
