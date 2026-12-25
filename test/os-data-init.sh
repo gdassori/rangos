@@ -89,5 +89,62 @@ else
 	bad "top-level tree has home, etc, var"
 fi
 
+# 4. F64: the layout while something keeps opening the disk and its partitions. The kernel
+# refuses to re-read a partition table for as long as a partition of the old one is open or
+# mounted, and the device manager may delete the node of a partition the kernel has just
+# added again; neither may fail the layout. One boot, $rounds layouts one after the other
+# (test/os-data-init-guest.sh says what is wrapped and why), each over an old table that
+# differs from the new one.
+guest=$(cat "$TESTDIR/os-data-init-guest.sh")
+rounds=12
+out4=$(CMD_TIMEOUT=240 "$TESTDIR/run.sh" "$private
+set -- busy $rounds
+$guest") || true
+echo "$out4"
+okrounds=$(printf '%s\n' "$out4" | grep -c '^ROUND [0-9]* ok$') || true
+mounts=$(printf '%s\n' "$out4" | sed -n 's/^OPENER passes=[0-9]* mounts=\([0-9]*\)$/\1/p')
+if [ "$okrounds" -eq "$rounds" ]; then
+	ok "lays the disk out while it is being opened: $okrounds of $rounds rounds"
+else
+	bad "lays the disk out while it is being opened: $okrounds of $rounds rounds"
+fi
+if [ "${mounts:-0}" -gt 0 ]; then
+	ok "partition 1 was mounted $mounts times while the tables were written"
+else
+	bad "partition 1 was never mounted while the tables were written (the rounds prove nothing)"
+fi
+
+# 5. F64: the re-read cannot succeed - partition 1 of the old table is held from the moment
+# the new table is written, first by a mount, then by a process that keeps it open. The
+# layout must stop before it formats anything and name what holds the disk, with the answer
+# the re-read got.
+out5=$(CMD_TIMEOUT=120 "$TESTDIR/run.sh" "$private
+set -- held
+$guest") || true
+echo "$out5"
+between() { printf '%s\n' "$out5" | sed -n "/^HELD-$1-BEGIN\$/,/^HELD-$1-END /p"; }
+for how in mount open; do
+	part5=$(between "$how")
+	case "$how" in
+		mount) cause="/dev/vda1 is mounted on /tmp/f64/held" ;;
+		open) cause="/dev/vda1 is open in process $(printf '%s\n' "$out5" | sed -n 's/^HELD-open-PID //p') " ;;
+	esac
+	if has "$part5" "HELD-$how-END rc=1"; then
+		ok "held by a $how: stops (exit status 1) before formatting"
+	else
+		bad "held by a $how: stops (exit status 1) before formatting"
+	fi
+	if has "$part5" "the kernel did not take the new partition table of /dev/vda" && has "$part5" "busy"; then
+		ok "held by a $how: says the kernel refused the re-read, with the tool's own answer"
+	else
+		bad "held by a $how: says the kernel refused the re-read, with the tool's own answer"
+	fi
+	if has "$part5" "$cause"; then
+		ok "held by a $how: names the cause: $cause"
+	else
+		bad "held by a $how: names the cause: $cause"
+	fi
+done
+
 if [ "$fail" -eq 0 ]; then echo "os-data-init.sh: all checks passed"; else echo "os-data-init.sh: FAILURES above" >&2; fi
 exit "$fail"
