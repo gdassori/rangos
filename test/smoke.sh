@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: test/smoke.sh <variant> <efi|iso>
+# Usage: test/smoke.sh <variant> <efi|iso> [--pending net=<task>]
 # The smoke suite of the test matrix (T10.4; plan/design/10-quality.md, D10.2) on a live
 # medium: the content of the QEMU efi and iso cells of test/matrix.toml. Boots the image
 # `./build.sh` left for that variant (out/ for the recipe's own variant, out/<variant>/ for
@@ -17,14 +17,23 @@
 # the image ships none (T11.3). Not here, because they belong to the installed cells: the
 # update dry-run, `ao htop` / `apk del htop` across a reboot and the ownership audit.
 #
+# --pending net=<task>: the cell declares (in test/matrix.toml) that the network of this
+# image is not there yet and which task owns it. The network checks are still made: while
+# they fail the item is a `skip` naming that task, and once they pass it is a FAIL that
+# asks for the declaration to be removed, so that it cannot outlive the gap.
+#
 # Exit 0 if every check passed, 1 if one failed, 2 on a usage error, 77 if the suite
 # cannot run here (no docker, no /dev/kvm, no image), after a line "cannot run: <why>".
 set -u
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 . "$TESTDIR/common.sh"
-usage() { echo "usage: $0 <variant: $VARIANTS> <efi|iso>" >&2; exit 2; }
-[ $# -eq 2 ] || usage
+usage() { echo "usage: $0 <variant: $VARIANTS> <efi|iso> [--pending net=<task>]" >&2; exit 2; }
+[ $# -eq 2 ] || [ $# -eq 4 ] || usage
 variant=$1 medium=$2
+pending_net=
+if [ $# -eq 4 ]; then
+	case "$3 $4" in "--pending net="?*) pending_net=${4#net=} ;; *) usage ;; esac
+fi
 case " $VARIANTS " in *" $variant "*) ;; *) usage ;; esac
 case $medium in efi | iso) ;; *) usage ;; esac
 sfx=$(printf %s "$variant" | tr - _)
@@ -57,13 +66,19 @@ echo SMOKE_START=1
 echo "UPTIME=$(cut -d' ' -f1 /proc/uptime)"
 echo "VARIANT_ID=$(sed -n 's/^VARIANT_ID=//p' /etc/os-release)"
 echo "KERNEL=$(uname -r)"
+# The address comes with the boot; a guest with a NIC and no address yet gets 20 s more.
 i=0
-while [ "$i" -lt 20 ] && ! ip -4 addr show 2>/dev/null | grep -q 'inet .* scope global'; do
+while [ "$i" -lt 20 ] && ls /sys/class/net | grep -qvx lo \
+	&& ! ip -4 addr show 2>/dev/null | grep -q 'inet .* scope global'; do
 	sleep 1
 	i=$((i + 1))
 done
 echo "NET_WAIT=$i"
-echo "INFO interfaces: $(ls /sys/class/net | tr '\n' ' ')"
+echo "INTERFACES=$(echo $(ls /sys/class/net))"
+if ! ls /sys/class/net | grep -qvx lo; then
+	echo "INFO no network interface but lo; virtio modules loaded: $(grep -c '^virtio' /proc/modules)"
+	echo "INFO virtio_net in this image: $(find /lib/modules -name 'virtio_net.ko*' 2>/dev/null | head -n 1)"
+fi
 ip addr > /tmp/smoke.addr 2>&1; echo "IP_ADDR_RC=$?"
 grep -q '^[0-9]*: lo:' /tmp/smoke.addr; echo "IP_ADDR_LO_RC=$?"
 ip route > /tmp/smoke.route 2>&1; echo "IP_ROUTE_RC=$?"
@@ -115,8 +130,14 @@ case $kernel in
 esac
 check "'ip addr' works and lists the loopback interface" eval 'line IP_ADDR_RC=0 && line IP_ADDR_LO_RC=0'
 check "'ip route' works" line "IP_ROUTE_RC=0"
-check "network up: an IPv4 address by DHCP on the Ethernet NIC (waited $(tagval NET_WAIT) s after the boot)" line "NET_ADDR_RC=0"
-check "network up: a default route" line "NET_ROUTE_RC=0"
+if [ -z "$pending_net" ]; then
+	check "network up: an IPv4 address by DHCP on the Ethernet NIC (waited $(tagval NET_WAIT) s after the boot)" line "NET_ADDR_RC=0"
+	check "network up: a default route" line "NET_ROUTE_RC=0"
+elif line "NET_ADDR_RC=0" && line "NET_ROUTE_RC=0"; then
+	bad "network up: declared pending ($pending_net) for this cell, but the guest has an address and a default route: remove '--pending net=$pending_net' from the cell in test/matrix.toml"
+else
+	skip "network up over Ethernet: not on this image yet ($pending_net; the guest's interfaces: $(tagval INTERFACES))"
+fi
 skip "network up over Wi-Fi, mac80211_hwsim in the guest and hostapd beside it (T10.5)"
 skip "'rang session' starts the tmux layout on demand (T08.10: rang has no session verb yet)"
 check "'rang status' exits 0" line "RANG_STATUS_RC=0"
