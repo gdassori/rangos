@@ -1,0 +1,2 @@
+# T01.5: docs/telemetry.md lists every field class of D01.9 and says only what is true today; needs no VM.
+test/telemetry-doc.sh

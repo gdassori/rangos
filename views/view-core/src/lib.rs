@@ -1,6 +1,7 @@
 //! Views: declarative UIs over CLIs. Spec: plan/views-spec.md.
 pub mod ast;
 pub mod check;
+pub mod commands;
 pub mod exec;
 pub mod expand;
 pub mod model;

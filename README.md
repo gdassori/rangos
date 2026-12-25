@@ -21,20 +21,35 @@ Requirements: Docker and `/dev/kvm`. Nothing is installed on the host.
 
 ```sh
 ./build.sh all        # out/rangos.efi (UKI) and out/rangos.iso
+./build.sh verify     # build a second time and compare: "UKI identical" and its SHA-256
 test/boot.sh out/rangos.efi
 ./vm                  # interactive boot, exit with Ctrl-A X
 ```
 
-Alpine packages are installed only with the signing keys pinned in `keys/alpine/` (never the
-build container's own `/etc/apk/keys`), checked against `keys/alpine/SHA256SUMS` before anything
-is fetched. The exact package set is pinned in `recipe.lock`; `./build.sh rootfs` fails if the
-resolved set drifts from it (name, version or sha256). `./build.sh lock` is the only normal way to
-update the lockfile; `LOCK_UPDATE=1 ./build.sh rootfs` regenerates it in place instead of failing.
+The build installs what its lock files name and nothing else: the packages of the image from
+the variant's lock (`recipe.lock` for the default variant), the build tools (the compiler, the
+EFI stub, `ukify`, `cpio`, `xz`, what they depend on, and the packages the container image came
+with) from `recipe/tools.lock`. A line is a package, its version and the SHA-256 of its `.apk`;
+the last line counts with or without a final newline, and a line that is not such a record
+stops the build. After the install the packages of the build container, and those of the image,
+must be exactly their lock's, name and version. A file is used only if it has that hash and
+a signature of one of the Alpine keys pinned in `keys/alpine/` (never the build container's own
+`/etc/apk/keys`; the key files are checked against `keys/alpine/SHA256SUMS` first). A lock that
+names a version the mirror no longer has, or other bytes, stops the build with the name of the
+package. `./build.sh lock` is the only command that writes the lock files. The downloaded
+packages are kept in `out/.cache/apk`.
+
+The build is reproducible: two builds of the same commit give the same UKI and the same ISO,
+byte for byte. The only time in them is `SOURCE_DATE_EPOCH`, by default the time of the commit.
+`./build.sh verify` checks it: it builds a second time, from scratch, into `out/.verify/`, and
+prints `UKI identical` and the SHA-256, or the first section of the UKI that differs
+(`scripts/uki-diff` compares two UKIs).
 
 `./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
 (`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
 package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/` and `views/`.
-The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when it is set.
+The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when the caller
+sets it.
 It describes the image as built: packages installed on a machine afterwards are not in it.
 
 The recipe builds one of three variants of the live image, chosen by `VARIANT` (`recipe.conf`
@@ -73,6 +88,25 @@ it, after asking, and starts it. Any other command-line agent is added with one 
 do. [`docs/agents.md`](docs/agents.md) describes that file and the verbs; `docs/agents/` has
 example definitions for three other tools, tested for their format only.
 
+## Commands database
+
+`tools/gen-commands/run.sh` generates the commands database into `commands/generated/`: one line
+per command (`htop apk htop "..."`) that says how to get a command that is missing, in the DSL
+checked by `vw cmd check`. It reads five public inputs, pinned by checksum in
+`commands/SOURCES.lock`; hand-written entries live in `tools/gen-commands/overrides.cmd`.
+Credits: the command descriptions come from [tldr-pages](https://github.com/tldr-pages/tldr)
+(CC BY 4.0); `commands/ATTRIBUTION` lists every input and its terms.
+
+## Documentation
+
+- [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.
+- [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
+  by default, and the page lists every field it may carry and what is never collected. Nothing
+  is collected or sent today: the client, the schema and the backend are not written.
+- [`docs/agents.md`](docs/agents.md): the file an agent is defined by, and the verbs of
+  `rang agent`.
+- [`docs/man/`](docs/man/): the man pages of `rang` and `ao`.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with
@@ -85,7 +119,8 @@ Every push and pull request runs `.github/workflows/vm.yml`: it builds the image
 under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
 (`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
 screenshots), and every test listed in `test/ci.list` and its drop-ins `test/ci.d/*.list`
-(a new test adds a file there, one per task). Runs on `main` publish their report to
+(a new test adds a file there, one per task). One of them, `test/matrix-test.sh`, runs the
+pull-request tier of the test matrix. Runs on `main` publish their report to
 GitHub Pages:
 
 https://gdassori.github.io/rangos/
@@ -97,6 +132,12 @@ on the example views as terminal screens, the help of `rang`, `ao` and `installe
 installer plan for a blank disk), the desktop screenshots, the timings and the sizes of
 the built artifacts. The history lists every published run, newest first, with the trend
 of the timings and sizes across runs.
+
+The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
+the tier it runs in (every pull request, nightly, weekly, each release candidate).
+`test/matrix list` shows the cells, `test/matrix run --pr` runs those of the pull-request
+tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) and prints a
+table; a failing cell, or one that cannot run on the machine, makes it exit 1.
 
 A run on any other branch only dry-runs the publish step: it generates and checks the
 pages (`site/check.py`; a broken site fails the job) and keeps them as the `site-preview`
