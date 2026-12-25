@@ -24,6 +24,9 @@ concurrency:
 
 jobs:
   test:
+    # A branch of this repository already gets a run from its push; the pull_request event
+    # would start a second, identical one. It only runs for pull requests from forks (F34).
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ubuntu-latest
     # The desktop smoke test alone downloads about 450 MiB of packages for the installed
     # disk image on a fresh runner (test/smoke-desktop.sh); a generous ceiling here is so a
@@ -153,7 +156,7 @@ jobs:
   # published and checks the result, but writes nothing to gh-pages.
   publish:
     needs: test
-    if: ${{ always() }}
+    if: ${{ always() && needs.test.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Serializes publishes regardless of which ref triggered them, so two runs never race
