@@ -44,6 +44,7 @@ plan/* planning documents and research notes, not part of the product
 .github/* CI workflow configuration, not stamped by T01.1; add the line there and drop this exemption when the workflow is next edited
 keys/* third-party key material with its checksums and provenance record, not our work
 templates/os-release.in rendered into the image's /etc/os-release, where a licence line would read as the licence of the whole system
+docs/man/*.1 output of man_page() in cli/src/lib.rs, which a unit test there compares byte for byte
 views/examples/broken/* deliberately malformed parser inputs, kept byte for byte
 EOF
 }
