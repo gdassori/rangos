@@ -1154,6 +1154,13 @@ is the v1.0 stand-in). Detail and decisions: `plan/design/11-distribution.md` (D
 - Done-check: in docker, a valid payload is stored; a payload with an extra field gets 422; `forget` removes rows; the stored DB contains no IP (grep of the SQLite dump for the test client's address returns nothing); `--dry-run` prints exactly what a real send transmits (captured and diffed).
 - Out of scope: the schema and client allowlist (T09.10, area 9); the policy text (T01.5).
 
+### T10.16 Rang OS task suite: about 1,000 operations run in QEMU and checked automatically [M8]
+Rang OS task suite: about 1,000 operations run in QEMU and checked automatically (ruling 1.33). Detail: `plan/notes/small-local-model.md` and `plan/design/10-quality.md`.
+- Status: [ ]
+- Depends: T10.14, T06.1
+- Done-check: `test/tasks/` holds task files (goal in plain words, setup, a check command whose exit status is the verdict); a runner boots a fresh VM per batch, hands each goal to `smith` with a chosen backend, runs the check and writes a per-task pass/fail table plus totals and tokens used into the T10.14 run pages; a planted always-failing task shows as failed; two runs with the same backend and seed give the same verdicts on deterministic tasks.
+- Out of scope: training any model, engram memory, ternary backbones (research note only).
+
 ## Diary
 
 Open findings:

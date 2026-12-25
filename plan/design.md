@@ -128,6 +128,11 @@ updates this file.
   moooolto piu' semplice" (we want total repeatability of the system, but much simpler). Answers:
   source of truth "/etc git repo"; packages "Local cache + snapshots"; scope "System only"; rollback
   "rang rollback, no boot menu". Design: 00-cross-area.md X22.
+- 2026-12-25, 1.33 small local model research: the user shared a discussion about adding engram
+  memory to an already trained model and running a ternary backbone, asked whether such models work
+  with additions instead of multiplications, and on the recommendation (a QEMU task suite first,
+  research note for the rest) said "adda fra le note del progetto" (add it to the project notes).
+  Note: plan/notes/small-local-model.md; task T10.16 (post-1.0 backlog). No v1.0 scope change.
 
 ## Decisions
 
