@@ -1,13 +1,2 @@
-# End-to-end tests the CI workflow runs after `./build.sh all` and the boot test, one shell
-# command per line (ruling 1.34). A task adds its own test here on its branch; keep each
-# line self-contained (it may build its own disk images under out/).
-scripts/test-privacy-check
-test/os-data-init.sh
-test/installer.sh
-test/vw-f6.sh
-test/ownership.sh
-test/showcase.sh
-site/test.py
-test/sbom.sh
-test/variants.sh
-test/console.sh
+# TEMPORARY scratch branch: the F49 boot-time measurement only.
+test/f49-measure.sh
