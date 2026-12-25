@@ -1,0 +1,72 @@
+# Fixture for test/matrix-test.sh: a matrix whose cells are plain commands, one outcome of
+# the runner (test/matrix) per tier. Not the product's matrix: that is test/matrix.toml.
+
+# pr: every cell passes, one is not implemented. `run --pr` exits 0.
+[[cell]]
+variant = "core-vm"
+target = "qemu"
+medium = "efi"
+tier = "pr"
+run = "echo 'ok   - first check'; echo 'ok   - second check'; echo 'skip - an item of a later task'"
+
+[[cell]]
+variant = "core-vm"
+target = "qemu"
+medium = "iso"
+tier = "pr"
+run = "true"
+
+[[cell]]
+variant = "core-hw"
+target = "qemu"
+medium = "efi"
+tier = "pr"
+pending = "T99.9: a fixture cell with nothing to run"
+
+# nightly: a failing cell between two passing ones. `run --nightly` exits 1 after all three.
+[[cell]]
+variant = "core-vm"
+target = "qemu"
+medium = "installed"
+tier = "nightly"
+run = "echo 'ok   - before the failure'"
+
+[[cell]]
+variant = "core-hw"
+target = "qemu"
+medium = "iso"
+tier = "nightly"
+run = "echo 'ok   - one good check'; echo 'FAIL - the planted failure'; exit 3"
+
+[[cell]]
+variant = "desktop"
+target = "qemu"
+medium = "iso"
+tier = "nightly"
+run = "echo 'ok   - after the failure'"
+
+# weekly: a cell that cannot run here. `run --weekly` exits 1.
+[[cell]]
+variant = "desktop"
+target = "qemu"
+medium = "installed"
+tier = "weekly"
+run = "echo 'cannot run: no fixture device'; exit 77"
+
+# release: a cell that never ends by itself. `run --release` kills it and exits 1.
+[[cell]]
+variant = "core-hw"
+target = "laptop"
+medium = "iso"
+tier = "release"
+timeout = 1
+run = "echo 'ok   - started'; sleep 60"
+
+# report: nothing but a cell that is not implemented. `run --report` exits 0, or 1 with
+# --strict.
+[[cell]]
+variant = "core-hw"
+target = "community"
+medium = "any"
+tier = "report"
+pending = "T99.9: never run here"
