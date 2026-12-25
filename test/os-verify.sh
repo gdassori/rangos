@@ -40,7 +40,9 @@ build_step() {
   mkdir -p "$fx/bin" "$fx/verify" "$fx/out/bin"
   sed -n '/^os_verify() {$/,/^}$/p' "$ROOT/build.sh" > "$fx/fn.sh"
   [ -s "$fx/fn.sh" ] || { bad "build step: no os_verify() found in build.sh"; return; }
-  for c in apk cargo install; do printf '#!/bin/sh\nexit 0\n' > "$fx/bin/$c"; done
+  # install_tools is a function of build.sh (the toolchain of recipe/tools.lock, T02.2):
+  # here it is a command like the others, so that it can fail too.
+  for c in install_tools cargo install; do printf '#!/bin/sh\nexit 0\n' > "$fx/bin/$c"; done
   # The stand-in for install writes its last argument, as the real one does.
   printf '#!/bin/sh\nfor a; do :; done\necho new > "$a"\n' > "$fx/bin/install"
   [ "$1" = none ] || printf '#!/bin/sh\nexit 1\n' > "$fx/bin/$1"
@@ -62,7 +64,7 @@ build_step() {
   fi
 }
 build_step none pass
-for c in apk cargo mkdir install mv; do build_step "$c" fail; done
+for c in install_tools cargo mkdir install mv; do build_step "$c" fail; done
 
 if [ -n "${OS_VERIFY:-}" ]; then
   echo "NOT VERIFIED - the unit tests: OS_VERIFY=$OS_VERIFY was given, ./build.sh os-verify did not run"

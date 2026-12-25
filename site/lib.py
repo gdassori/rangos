@@ -12,7 +12,14 @@ value and the pages show a dash):
   ci: {branch, event, job_seconds, boot_s,          recorded by test/ci-collect.py
        sizes: {uki, iso, initrd}, steps_s: [[name, s]..],
        tests: [{cmd, result, seconds, ok, fail}]}
-and next to it runs/<id>/showcase/index.json, the captures of test/showcase.sh.
+and next to it runs/<id>/showcase/index.json, the captures of test/showcase.sh:
+  format              2 from the day the captures of `vw run` are taken with their data and
+                      say so; a manifest without it is an older run
+  captures: [{id, title, command, kind ("screen" or "text"), file, exit_status,
+              note    a sentence on what is shown
+              keys    the keys pressed after the command, in order (terminal screens)
+              shows   of a drawn view (`vw run`): "data" (its sources have delivered) or
+                      "empty" (it is shown without data on purpose)}]
 """
 import html
 import json
@@ -351,25 +358,83 @@ def showcase_section(captures):
     body = '<h3 id="showcase">Showcase: captured in the booted image</h3>'
     if not captures:
         return body + '<p class="muted">Not recorded by this run.</p>'
+    body += "<p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run"
     if captures[0].get("vw_mode") == "check":
         body += (
-            "<p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run. "
-            "<code>vw</code> can check a view today; drawing it is the work of the views "
-            "runtime, and these captures switch to the drawn views by themselves once "
-            "<code>vw run</code> exists.</p>"
+            ". When this run was taken <code>vw</code> could check a view and not yet draw "
+            "it: its captures here are the check of two example views, not the views "
+            "themselves.</p>"
+        )
+    elif any(cap.get("shows") for cap in captures):
+        body += (
+            ": first the views that <code>vw run</code> draws in a terminal, each with the "
+            "data of that machine and captured once its sources had delivered, then what "
+            "the commands of the system print.</p>"
         )
     else:
-        body += "<p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run.</p>"
+        body += ".</p>"
     for cap in captures:
         kind = "terminal screen" if cap.get("kind") == "screen" else "output"
         text = cap.get("text", "")
         rendered = ansi_to_html(text) if cap.get("kind") == "screen" else esc(strip_ansi(text).rstrip("\n"))
+        caption = f'{esc(cap.get("title", cap["id"]))} <span class="muted">({kind})</span>'
+        if isinstance(cap.get("note"), str) and cap["note"]:
+            caption += f"<br>{esc(cap['note'])}"
+        caption += f'<br><code>$ {esc(cap.get("command", ""))}</code>'
+        keys = cap.get("keys")
+        if isinstance(keys, list) and keys:
+            caption += " then the keys " + " ".join(f"<code>{esc(k)}</code>" for k in keys)
         body += (
-            f'<figure class="cap" id="cap-{esc(cap["id"])}"><figcaption>{esc(cap.get("title", cap["id"]))}'
-            f' <span class="muted">({kind})</span><br><code>$ {esc(cap.get("command", ""))}</code></figcaption>'
+            f'<figure class="cap" id="cap-{esc(cap["id"])}"><figcaption>{caption}</figcaption>'
             f'<pre class="term" tabindex="0">{rendered}</pre></figure>'
         )
     return body
+
+
+# --- a drawn view (`vw run`): is it an empty frame? ----------------------------------------
+
+# The heading of a table, list, chart or log: `== label [what it holds] ====` when the
+# widget has the focus, `-- ... ----` when it does not.
+_VIEW_HEADING_RE = re.compile(r"^(?:==|--) (.*?) ?[=-]*$")
+_VIEW_ROWS_RE = re.compile(r"(?:^| )(\d+)(?:/\d+)? rows(?: |$)")
+_VIEW_BUTTONS_RE = re.compile(r"^(?: *>?\[ [^\]]+ \]<?)+ *$")
+
+
+def view_frame_problems(text):
+    """Why a terminal screen of `vw run` is an empty frame rather than a view with its data;
+    [] when it is not one. text is the capture, with or without its escape sequences. The
+    renderer says itself when a source has not delivered: `no data yet` in the title bar,
+    `loading` at the end of a widget's heading or as `[loading]` after a line of text,
+    `0 rows` in the heading of a table or list. Besides that, a view with data has at least
+    one line between its title bar and its status bar that is neither a heading nor a row
+    of buttons."""
+    lines = [line.rstrip() for line in strip_ansi(text).split("\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    problems = []
+    if any("no data yet" in line for line in lines):
+        problems.append('it says "no data yet"')
+    rows = 0
+    for line in lines[1:-1]:
+        if not line.strip():
+            continue
+        heading = _VIEW_HEADING_RE.match(line)
+        if heading:
+            what = heading.group(1)
+            if what == "loading" or what.endswith(" loading"):
+                problems.append(f'a widget is still loading ("{what}")')
+            count = _VIEW_ROWS_RE.search(what)
+            if count and int(count.group(1)) == 0:
+                problems.append(f'a table or list has no rows ("{what}")')
+            continue
+        if "[loading]" in line:
+            problems.append(f'a line of text is still loading ("{line.strip()}")')
+        if _VIEW_BUTTONS_RE.match(line):
+            continue
+        rows += 1
+    if not rows:
+        problems.append("no line of data between the title bar and the status bar")
+    return problems
 
 
 # --- terminal captures: escape sequences -> HTML ------------------------------------------
