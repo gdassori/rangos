@@ -1,20 +1,37 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|views|cli}
+# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
+SELF=$PWD/$(basename "$0")
 VARIANT_ENV=${VARIANT:-}
 . ./recipe.conf
 OUT=out
 CMD=${1:-}
 
-die() { echo "build.sh: $*" >&2; exit "${2:-1}"; }
+# die <message> [<exit code>]
+die() { echo "build.sh: $1" >&2; exit "${2:-1}"; }
+
+# D02.6: the build is reproducible. Everything it installs, in the image and in the build
+# container, is named in a lock file with the SHA-256 of its .apk:
+#   - the image's packages in the variant's lock (LOCK_FILE, recipe.conf);
+#   - the build tools below, all they depend on and the packages the container image came
+#     with in TOOLS_LOCK, one file for every variant. They decide bytes of the image too: the EFI stub and ukify (the UKI), rust
+#     and cargo (rang, ao, vw), cpio and xz (the initramfs), busybox (its depmod writes
+#     the module indexes, and its sed, awk and find run all through this script).
+# `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
+# the variants; a file there is used only if its SHA-256 is the lock's.
+BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools mtools rust systemd-efistub tar ukify xorriso xz zstd"
+TOOLS_LOCK=recipe/tools.lock
+APK_CACHE=out/.cache/apk
 
 in_alpine() { [ -f /etc/alpine-release ]; }
 
 # D09.9: the only Alpine signing keys the build trusts. Never the build container's own
 # /etc/apk/keys (unreviewed input baked into the alpine:$ALPINE_BRANCH image) - every
-# apk/apk.static invocation below passes --keys-dir "$ALPINE_KEYS_DIR" instead.
+# apk/apk.static invocation below that reads the mirror or an Alpine package passes
+# --keys-dir "$ALPINE_KEYS_DIR" instead. The one other keys-dir is make_repo's, for the
+# index of a local repository of files that were checked against these keys first.
 ALPINE_KEYS_DIR=$PWD/keys/alpine
 
 # verify_alpine_keys: check the pinned key files against keys/alpine/SHA256SUMS before any
@@ -28,7 +45,8 @@ verify_alpine_keys() {
   # mailing-list address - keeping it out of tracked content keeps scripts/privacy-check
   # clean, see keys/alpine/SOURCES); each <keyid> must match exactly one *-<keyid>.rsa.pub.
   nlisted=0
-  while read -r want_sum keyid; do
+  # `|| [ -n ... ]`: the last line counts with or without a final newline.
+  while read -r want_sum keyid || [ -n "$want_sum" ]; do
     [ -n "$keyid" ] || continue
     nlisted=$((nlisted + 1))
     match=$(ls "$ALPINE_KEYS_DIR"/*-"$keyid".rsa.pub 2>/dev/null) || die "no key file for id $keyid listed in $sums"
@@ -178,127 +196,299 @@ check() {
   echo "check: ok"
 }
 
-# fetch_apk_static <dest-dir>: fetch apk-tools-static of the pinned branch and extract
-# apk.static into <dest-dir>/sbin. Verified against our pinned Alpine keys (D09.9), never the
-# build container's own /etc/apk/keys: F13, retry the fetch up to 3 times (transient Alpine
-# CDN DNS failures).
-fetch_apk_static() {
-  dest=$1
-  repo="$ALPINE_MIRROR/$ALPINE_BRANCH/main"
-  n=0
-  while true; do
-    n=$((n + 1))
-    apk fetch --no-cache --keys-dir "$ALPINE_KEYS_DIR" --repository "$repo" -o "$dest" apk-tools-static \
-      >/dev/null 2>"$OUT/.fetch.err" && break
-    [ "$n" -ge 3 ] && { cat "$OUT/.fetch.err" >&2; die "apk fetch apk-tools-static failed after 3 tries (F13)"; }
-    echo "build.sh: apk fetch apk-tools-static failed, retrying ($n/3)" >&2
-  done
-  rm -f "$OUT/.fetch.err"
-  tar -xzf "$dest"/apk-tools-static-*.apk -C "$dest" 2>/dev/null || true
-  [ -x "$dest/sbin/apk.static" ] || die "apk.static not found"
+# need_epoch: the build's one timestamp (D02.6). SOURCE_DATE_EPOCH if the caller gave one,
+# else the time of the commit being built; the side of this script that runs off Alpine
+# works it out (the container has no git) and hands it over in BUILD_EPOCH. Every tool that
+# writes a time into an artifact reads it from SOURCE_DATE_EPOCH, exported here. The SBOM
+# is the exception (T09.3): its timestamp is a SOURCE_DATE_EPOCH the caller gave, or none.
+EPOCH_GIVEN=${SOURCE_DATE_EPOCH:-}
+need_epoch() {
+  EPOCH=${EPOCH_GIVEN:-${BUILD_EPOCH:-}}
+  [ -n "$EPOCH" ] || EPOCH=$(git log -1 --format=%ct 2>/dev/null) || EPOCH=
+  case $EPOCH in
+    '') die "no SOURCE_DATE_EPOCH and no git commit to take the time from: set SOURCE_DATE_EPOCH" ;;
+    *[!0-9]*) die "SOURCE_DATE_EPOCH must be a number of seconds, not \"$EPOCH\"" ;;
+  esac
+  SOURCE_DATE_EPOCH=$EPOCH; export SOURCE_DATE_EPOCH
 }
 
-# resolve_set <APK> <stubd> <out-file>: run apk --simulate against the pinned Alpine repos
-# plus the local stub repo, parse the planned installs, fetch each resolved .apk and sha256
-# it, and write sorted "name version sha256" lines (no header) to <out-file>. Shared by
-# lock (writes recipe.lock) and rootfs (checks recipe.lock has not drifted, D02.6/D09.9).
-resolve_set() {
-  APK=$1 stubd=$2 outfile=$3
-  repo="$ALPINE_MIRROR/$ALPINE_BRANCH/main"
-  comm_repo="$ALPINE_MIRROR/$ALPINE_BRANCH/community"
+# lock_entries <lock file>: its records, one "name version sha256" line each, every line
+# ended by a newline. This is the only reader of a lock file: whatever else needs a lock
+# (the files to fetch, the files to install, the set to compare with what was installed)
+# reads this output, so no two of them can see different records.
+# The rule: a record is a line of three fields, and the last line of the file is a record
+# like any other, with or without a final newline (awk reads it either way; a shell `read`
+# loop over the file itself would drop it). A lock that lost its newline is not refused: it
+# says what it said before, and refusing it would leave nothing safer than reading it all.
+# What is refused, with the file and the line, is a line that is not a record: a wrong
+# number of fields, a name or version that could not be a file name, a checksum that is
+# not 64 hexadecimal digits (a line cut short, a carriage return), a package named twice.
+lock_entries() {
+  awk -v f="$1" '
+    function fail(msg) { printf "build.sh: %s:%d: %s\n", f, NR, msg > "/dev/stderr"; bad = 1; exit 1 }
+    /^[ \t]*(#|$)/ { next }
+    {
+      if (NF != 3) fail("not a lock record (want: name version sha256)")
+      if ($1 !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) fail("bad package name \"" $1 "\"")
+      if ($2 !~ /^[A-Za-z0-9][A-Za-z0-9._+~-]*$/) fail("bad version \"" $2 "\" for package " $1)
+      if (length($3) != 64 || $3 ~ /[^0-9a-f]/) fail("bad sha256 for package " $1 " " $2)
+      if ($1 in seen) fail("package " $1 " is named twice")
+      seen[$1] = 1
+      print $1, $2, $3
+    }
+    END { if (bad) exit 1 }
+  ' "$1"
+}
 
-  simroot=$OUT/.locksim; rm -rf "$simroot"; mkdir -p "$simroot"
-  "$APK" --root "$simroot" --keys-dir "$stubd/keys" --no-cache \
-    --repository "$stubd/repo/pkg" --repository "$repo" --arch "$ARCH" --initdb add >/dev/null
-  sim=$OUT/.lock.sim
-  "$APK" --root "$simroot" --keys-dir "$stubd/keys" --no-cache \
-    --repository "$stubd/repo/pkg" --repository "$repo" --repository "$comm_repo" \
-    --arch "$ARCH" --simulate add $PACKAGES "$PRODUCT_ID-initramfs-stub" "linux-$KERNEL_FLAVOR" \
+# check_lock <lock file>: stop here, before any package operation, if the file is not a
+# lock. Every command that uses a lock calls fetch_locked first, which starts with this.
+check_lock() {
+  [ -f "$1" ] || die "no $1 - run ./build.sh lock first"
+  lock_entries "$1" > /dev/null || die "$1 is not a lock file; ./build.sh lock writes a new one"
+}
+
+# lock_files <lock file>: the path in APK_CACHE of each .apk the lock names.
+lock_files() { lock_entries "$1" | awk -v d="$APK_CACHE" '{ print d "/" $1 "-" $2 ".apk" }'; }
+
+# lock_set <lock file>: its "name version" pairs, sorted.
+lock_set() { lock_entries "$1" | awk '{ print $1, $2 }' | LC_ALL=C sort; }
+
+# installed_set <root>: the "name version" pairs of the root's apk database, sorted.
+installed_set() {
+  awk '/^P:/ { n = substr($0, 3) } /^V:/ { print n, substr($0, 3) }' "$1/lib/apk/db/installed" | LC_ALL=C sort
+}
+
+# fetch_locked <lock file>: bring every .apk the lock names into APK_CACHE, at exactly the
+# version the lock gives, and check its SHA-256 against the lock. Dies naming the package if
+# the mirror has no such version (a stale or edited lock) or the bytes are not the lock's.
+# The mirror's index is checked against the pinned keys (D09.9); F13: a failed fetch is
+# tried again, up to 3 times (transient DNS failures of the mirror).
+fetch_locked() {
+  lf=$1; ents=$OUT/.fetch.lock; needf=$OUT/.fetch.need; errf=$OUT/.fetch.err
+  mkdir -p "$APK_CACHE" "$OUT"
+  check_lock "$lf"
+  lock_entries "$lf" > "$ents" || die "cannot read $lf"
+  [ -s "$ents" ] || die "$lf names no package"
+  : > "$needf"
+  # $ents and $needf are written here, a newline after every record: `read` drops none.
+  while read -r name ver sum; do
+    f=$APK_CACHE/$name-$ver.apk
+    if [ -f "$f" ]; then
+      [ "$(sha256sum < "$f" | cut -d' ' -f1)" != "$sum" ] || continue
+      rm -f "$f"   # a partial download, or not the lock's bytes: fetch it again
+    fi
+    echo "$name $ver $sum" >> "$needf"
+  done < "$ents"
+  if [ -s "$needf" ]; then
+    echo "fetching $(wc -l < "$needf") package(s) of $lf"
+    n=0
+    while :; do
+      n=$((n + 1))
+      apk fetch --no-cache --keys-dir "$ALPINE_KEYS_DIR" --arch "$ARCH" \
+        --repository "$ALPINE_MIRROR/$ALPINE_BRANCH/main" \
+        --repository "$ALPINE_MIRROR/$ALPINE_BRANCH/community" \
+        -o "$APK_CACHE" $(awk '{ print $1 "=" $2 }' "$needf") > "$errf" 2>&1 && break
+      # apk fetches nothing at all if it cannot find one of the versions asked for, and
+      # names each of them (on its standard output): that is not a transient failure.
+      gone=$(sed -n 's/^\(.*\): unable to select package.*/\1/p' "$errf")
+      if [ -n "$gone" ]; then
+        for name in $gone; do
+          ver=$(awk -v n="$name" '$1 == n { print $2 }' "$needf")
+          echo "build.sh: $lf: package $name $ver is not in $ALPINE_MIRROR/$ALPINE_BRANCH" >&2
+        done
+        rm -f "$ents" "$needf" "$errf"
+        die "$lf names a package version the mirror does not have (the lock is stale or was edited); ./build.sh lock writes a new one"
+      fi
+      [ "$n" -lt 3 ] || { cat "$errf" >&2; die "apk fetch failed after 3 tries (F13)"; }
+      echo "build.sh: apk fetch failed, retrying ($n/3)" >&2
+    done
+    while read -r name ver sum; do
+      f=$APK_CACHE/$name-$ver.apk
+      [ -f "$f" ] || die "$lf: package $name $ver was not fetched"
+      got=$(sha256sum < "$f" | cut -d' ' -f1)
+      if [ "$got" != "$sum" ]; then
+        rm -f "$f"
+        die "$lf: package $name $ver has sha256 $got on the mirror, the lock says $sum"
+      fi
+    done < "$needf"
+  fi
+  rm -f "$ents" "$needf" "$errf"
+}
+
+# verify_signatures <lock file>: every .apk the lock names (already in APK_CACHE) must carry
+# a signature of one of the pinned Alpine keys (D09.9) over the bytes it holds. Called
+# after install_tools: the apk that checks is the tools lock's.
+verify_signatures() {
+  logf=$OUT/.verify.log
+  if ! "$APK" verify --keys-dir "$ALPINE_KEYS_DIR" $(lock_files "$1") > "$logf" 2>&1; then
+    grep -v ': OK$' "$logf" >&2
+    rm -f "$logf"
+    die "a package of $1 is not signed by a pinned Alpine key (keys/alpine)"
+  fi
+  rm -f "$logf"
+}
+
+# install_tools: make this container's packages those of TOOLS_LOCK, from the .apk files
+# the lock names and only from them (no repository, no network): `apk add <file>` installs
+# that very file, after checking its signature against the pinned keys.
+# Then the container's package database is compared with the lock, name and version, and
+# the two must be the same set:
+#   - a record of the lock that is not installed, or is installed at another version (the
+#     image's own, which apk kept), stops the build naming the package;
+#   - so does a package of the container the lock does not name: the lock holds the image's
+#     own packages too (see `lock`), so nothing the build runs after this point comes from
+#     a package whose version only the image decided.
+# Before this point the image's own apk and busybox fetch the tools' files, compare their
+# SHA-256 with the lock and install them: that much has to come from somewhere.
+# From here on APK is the locked apk.static.
+install_tools() {
+  [ -z "${TOOLS_READY:-}" ] || return 0
+  mkdir -p "$OUT"
+  verify_alpine_keys
+  fetch_locked "$TOOLS_LOCK"
+  if ! apk add --no-network --no-cache --repositories-file /dev/null --keys-dir "$ALPINE_KEYS_DIR" \
+      $(lock_files "$TOOLS_LOCK") > "$OUT/.tools.log" 2>&1; then
+    cat "$OUT/.tools.log" >&2
+    die "cannot install the build tools from $TOOLS_LOCK; ./build.sh lock writes a new one"
+  fi
+  rm -f "$OUT/.tools.log"
+  lock_set "$TOOLS_LOCK" > "$OUT/.tools.locked" || die "cannot read $TOOLS_LOCK"
+  installed_set "" > "$OUT/.tools.installed" || die "cannot read the container's package database"
+  if ! cmp -s "$OUT/.tools.locked" "$OUT/.tools.installed"; then
+    awk -v lf="$TOOLS_LOCK" '
+      NR == FNR { want[$1] = $2; next }
+      { have[$1] = $2 }
+      END {
+        for (n in want)
+          if (!(n in have)) printf "build.sh: %s: package %s %s is not installed in the build container\n", lf, n, want[n]
+          else if (have[n] != want[n]) printf "build.sh: %s: package %s %s is not the one the build container has (%s)\n", lf, n, want[n], have[n]
+        for (n in have)
+          if (!(n in want)) printf "build.sh: the build container has package %s %s, which %s does not name\n", n, have[n], lf
+      }' "$OUT/.tools.locked" "$OUT/.tools.installed" | LC_ALL=C sort >&2
+    rm -f "$OUT/.tools.locked" "$OUT/.tools.installed"
+    die "the packages of the build container are not those of $TOOLS_LOCK; ./build.sh lock writes a new one"
+  fi
+  echo "tools: $(wc -l < "$OUT/.tools.locked") package(s) in the build container, as $TOOLS_LOCK says"
+  rm -f "$OUT/.tools.locked" "$OUT/.tools.installed"
+  for t in $BUILD_TOOLS; do
+    apk info -e "$t" >/dev/null 2>&1 || die "$TOOLS_LOCK does not install $t; ./build.sh lock writes a new one"
+  done
+  APK=/sbin/apk.static
+  [ -x "$APK" ] || die "no $APK after installing the build tools"
+  TOOLS_READY=1
+}
+
+# resolve <apk> <keys-dir> <out-file> <local repository or ""> <packages...>: what apk would
+# install for <packages> into an empty root from the pinned branch (and the local
+# repository, for the stub). Fetches each resolved .apk into APK_CACHE, checks its signature
+# against the pinned keys and writes sorted "name version sha256" lines to <out-file>. The
+# stub is left out: the build makes it, the mirror has no .apk of it to pin.
+resolve() {
+  rapk=$1 rkeys=$2 outfile=$3 lrepo=$4; shift 4
+  main="$ALPINE_MIRROR/$ALPINE_BRANCH/main"; comm="$ALPINE_MIRROR/$ALPINE_BRANCH/community"
+  simroot=$OUT/.locksim; sim=$OUT/.lock.sim; listf=$OUT/.lock.list
+  rm -rf "$simroot"; mkdir -p "$simroot" "$APK_CACHE"
+  "$rapk" --root "$simroot" --keys-dir "$rkeys" --no-cache --repository "$main" --arch "$ARCH" \
+    --initdb add >/dev/null || die "cannot initialise $simroot"
+  "$rapk" --root "$simroot" --keys-dir "$rkeys" --no-cache ${lrepo:+--repository "$lrepo"} \
+    --repository "$main" --repository "$comm" --arch "$ARCH" --simulate add "$@" \
     > "$sim" 2>&1 || { cat "$sim" >&2; die "apk --simulate failed"; }
-
-  # "( N/M) Installing name (version)" -> "name version", excluding the local stub package
-  # (it has no upstream .apk to pin or hash, and carries no version that matters).
-  fetchlist=$OUT/.lock.fetch
+  # "( N/M) Installing name (version)" -> "name version"
   awk -v stub="$PRODUCT_ID-initramfs-stub" '
     /Installing/ {
       sub(/^\([^)]*\) Installing /, "")
       name = $1; ver = $2; gsub(/[()]/, "", ver)
-      if (name != stub) print name "=" ver
+      if (name != stub) print name, ver
     }
-  ' "$sim" | sort > "$fetchlist"
-
-  fetchd=$OUT/.lock.apks; rm -rf "$fetchd"; mkdir -p "$fetchd"
-  "$APK" --keys-dir "$stubd/keys" --no-cache --repository "$repo" --repository "$comm_repo" \
-    --arch "$ARCH" fetch -o "$fetchd" $(cat "$fetchlist") >/dev/null
-
-  {
-    while IFS='=' read -r name ver; do
-      apk=$(ls "$fetchd/$name-$ver".apk 2>/dev/null) || die "fetched apk missing for $name-$ver"
-      sum=$(sha256sum "$apk" | cut -d' ' -f1)
-      echo "$name $ver $sum"
-    done < "$fetchlist" | LC_ALL=C sort
-  } > "$outfile"
-  rm -rf "$simroot" "$sim" "$fetchlist" "$fetchd"
+  ' "$sim" | LC_ALL=C sort > "$listf"
+  [ -s "$listf" ] || die "apk --simulate resolved no package"
+  "$rapk" --keys-dir "$ALPINE_KEYS_DIR" --no-cache --repository "$main" --repository "$comm" \
+    --arch "$ARCH" fetch -o "$APK_CACHE" $(awk '{ print $1 "=" $2 }' "$listf") >/dev/null \
+    || die "cannot fetch the resolved packages"
+  while read -r name ver; do
+    f=$APK_CACHE/$name-$ver.apk
+    [ -f "$f" ] || die "fetched apk missing for $name-$ver"
+    "$rapk" verify --keys-dir "$ALPINE_KEYS_DIR" "$f" >/dev/null 2>&1 \
+      || die "$name-$ver.apk is not signed by a pinned Alpine key (keys/alpine)"
+    echo "$name $ver $(sha256sum < "$f" | cut -d' ' -f1)"
+  done < "$listf" > "$outfile" || exit 1
+  rm -rf "$simroot" "$sim" "$listf"
 }
 
-# write_lock <set-file>: prepend the recipe.lock header to a resolve_set output and write it.
+# write_lock <set-file> <lock file> <title>: the lock file is the resolved set under a
+# two-line header (no timestamp: two runs against the same mirror state are byte-identical).
 write_lock() {
   {
-    echo "# recipe.lock: generated by ./build.sh lock. Do not edit by hand."
+    echo "# $3: generated by ./build.sh lock. Do not edit by hand."
     echo "# branch=$ALPINE_BRANCH mirror=$ALPINE_MIRROR arch=$ARCH"
     cat "$1"
-  } > "${LOCK_FILE:-recipe.lock}"
+  } > "$2"
+  echo "wrote $2 ($(wc -l < "$1") packages)"
 }
 
-# lock: resolve the full package set $PACKAGES + the initramfs stub + the kernel would pull
-# in, against the pinned branch/mirror, and write it to recipe.lock (D02.6): sorted, one
-# "name version sha256" line per package, header with the branch/mirror, no timestamp so two
-# runs are byte-identical. Needs the alpine:$ALPINE_BRANCH container (apk --simulate). This
-# is the only subcommand allowed to update recipe.lock.
+# lock: write the two lock files of this variant's build (D02.6) from what the pinned
+# branch resolves to today: TOOLS_LOCK for BUILD_TOOLS, and the variant's lock for $PACKAGES
+# + the initramfs stub + the kernel. Sorted, one "name version sha256" line per package.
+# This is the only command that writes a lock file, and the only one that lets the mirror
+# decide a version: every other command installs what the lock files say or stops.
 lock() {
   mkdir -p "$OUT"
   verify_alpine_keys
-  apk add --no-cache xz >/dev/null || return 1
-  tools=$OUT/.locktools; rm -rf "$tools"; mkdir -p "$tools"
-  fetch_apk_static "$tools"
-  APK=$tools/sbin/apk.static
-
-  stubd=$PWD/$OUT/.lockstub
-  build_stub_repo "$stubd"
-
+  # The stub is made here only for the solver to see: any time will do for it.
+  EPOCH=${EPOCH_GIVEN:-${BUILD_EPOCH:-0}}
   setfile=$OUT/.lock.set
-  resolve_set "$APK" "$stubd" "$setfile"
-  write_lock "$setfile"
-  rm -rf "$stubd" "$setfile" "$tools"
-  echo "wrote ${LOCK_FILE:-recipe.lock} ($(($(wc -l < "${LOCK_FILE:-recipe.lock}") - 2)) packages)"
+  # The tools first, resolved with the container's own apk: nothing is installed yet.
+  # With them, every package the container image came with: the tools lock then names all
+  # that the build container holds, and install_tools can ask for exactly that.
+  image_pkgs=$(installed_set "" | awk '{ print $1 }') || die "cannot read the container's package database"
+  resolve apk "$ALPINE_KEYS_DIR" "$setfile" "" $BUILD_TOOLS $image_pkgs
+  write_lock "$setfile" "$TOOLS_LOCK" tools.lock
+  install_tools
+  # The image: linux-* needs the stub, so the solver sees it in a local repository.
+  build_stub "$OUT/.stub"
+  make_repo "$PWD/$OUT/.repo" "$STUB_APK"
+  cp "$ALPINE_KEYS_DIR"/*.rsa.pub "$PWD/$OUT/.repo/keys/" || die "cannot copy the pinned keys"
+  resolve "$APK" "$PWD/$OUT/.repo/keys" "$setfile" "$PWD/$OUT/.repo" \
+    $PACKAGES "$PRODUCT_ID-initramfs-stub" "linux-$KERNEL_FLAVOR"
+  write_lock "$setfile" "${LOCK_FILE:-recipe.lock}" recipe.lock
+  rm -rf "$setfile" "$OUT/.stub" "$OUT/.repo"
 }
 
 efi() {
   [ -f "$OUT/initrd.img" ] && [ -f "$OUT/kernel/vmlinuz" ] || rootfs
-  apk add --no-cache ukify systemd-efistub >/dev/null || return 1
+  need_epoch
+  install_tools
   rm -f "$OUT/$PRODUCT_ID.efi"
   render_os_release
+  # The EFI stub and ukify are the locked ones, the sections go in ukify's own fixed order,
+  # and the only time in the file is SOURCE_DATE_EPOCH (D02.6).
   ukify build --linux "$OUT/kernel/vmlinuz" --initrd "$OUT/initrd.img" \
     --cmdline "$CMDLINE" --os-release "@$OUT/os-release" \
-    --output "$OUT/$PRODUCT_ID.efi"
+    --output "$OUT/$PRODUCT_ID.efi" || die "ukify failed"
   echo "built $OUT/$PRODUCT_ID.efi"
 }
 
 iso() {
   [ -f "$OUT/$PRODUCT_ID.efi" ] || { rootfs && efi; }
-  apk add --no-cache xorriso mtools dosfstools >/dev/null || return 1
+  need_epoch
+  install_tools
   esp=$OUT/.esp.img
   # Volume label: uppercased PRODUCT_ID, truncated to the 11 chars FAT allows.
   label=$(printf %s "$PRODUCT_ID" | tr a-z A-Z | cut -c1-11)
   # FAT ESP sized to fit the UKI (+ 4 MiB for FAT metadata, rounded up to MiB).
   kb=$(( ($(stat -c %s "$OUT/$PRODUCT_ID.efi") / 1024 / 1024 + 5) * 1024 ))
   rm -f "$esp" "$OUT/$PRODUCT_ID.iso"
-  mkfs.vfat -C -n "$label" "$esp" "$kb" >/dev/null
+  # D02.6: the volume id is the epoch, not the clock (--invariant: no other random or time
+  # based value either); mtools dates the entries it makes from SOURCE_DATE_EPOCH.
+  mkfs.vfat --invariant -i "$(printf %08x "$EPOCH")" -C -n "$label" "$esp" "$kb" >/dev/null \
+    || die "mkfs.vfat failed"
   mmd -i "$esp" ::EFI ::EFI/BOOT
   mcopy -i "$esp" "$OUT/$PRODUCT_ID.efi" ::EFI/BOOT/BOOTX64.EFI
   # UEFI only: El Torito EFI entry + the same ESP as a GPT partition (hybrid, dd-able).
   tree=$OUT/.isotree; rm -rf "$tree"; mkdir -p "$tree"
   mkdir -p "$tree/EFI"; cp "$esp" "$tree/EFI/esp.img"
+  # xorriso records the times of the files it is given: the epoch, not when they were made.
+  find "$tree" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $tree"
   xorriso -as mkisofs -V "$label" -o "$OUT/$PRODUCT_ID.iso" \
     -eltorito-platform efi -e EFI/esp.img -no-emul-boot -isohybrid-gpt-basdat \
     "$tree" >/dev/null 2>&1 || die "xorriso failed"
@@ -311,16 +501,20 @@ iso() {
 # is scripts/sbom; it needs the rootfs and out/local.lock of the same build. For another
 # variant than the recipe's own all of this is under out/<variant>/, and the generator is
 # told that variant's lock files and kernel one by one: left to itself it reads recipe.conf
-# and takes the recipe's own.
+# and takes the recipe's own. Its only timestamp is a SOURCE_DATE_EPOCH the caller gave
+# (T09.3): the commit time the build falls back to (need_epoch) is not handed on.
 sbom() {
   { [ -f "$OUT/rootfs/lib/apk/db/installed" ] && [ -f "$OUT/local.lock" ]; } || rootfs || return 1
-  LOCK_FILE=${LOCK_FILE:-recipe.lock} LOCAL_LOCK=$OUT/local.lock KERNEL_FLAVOR=$KERNEL_FLAVOR \
-    sh scripts/sbom "$OUT/rootfs" "$OUT/$PRODUCT_ID.cdx.json"
+  (
+    [ -n "$EPOCH_GIVEN" ] || unset SOURCE_DATE_EPOCH
+    LOCK_FILE=${LOCK_FILE:-recipe.lock} LOCAL_LOCK=$OUT/local.lock KERNEL_FLAVOR=$KERNEL_FLAVOR \
+      sh scripts/sbom "$OUT/rootfs" "$OUT/$PRODUCT_ID.cdx.json"
+  )
 }
 
 # views: run the unit tests, then build the static musl vw into out/bin/.
 views() {
-  apk add --no-cache rust cargo >/dev/null || return 1
+  install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static"
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
   # Without it the procedural macros of the TUI dependencies would be built static too,
@@ -329,8 +523,9 @@ views() {
   [ -n "$views_target" ] || return 1
   (cd views && cargo test --release --target "$views_target" \
     && cargo build --release -p vw --target "$views_target") || return 1
-  mkdir -p "$OUT/bin"
-  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw"
+  # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
+  mkdir -p "$OUT/bin" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   echo "built $OUT/bin/vw"
 }
 
@@ -338,20 +533,46 @@ views() {
 # PRODUCT_ID goes to the compiler: `ao` names its state directories after it, also on the
 # installed system, whose own os-release does not carry it (T05.2).
 cli() {
-  apk add --no-cache rust cargo >/dev/null || return 1
+  install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
-  mkdir -p "$OUT/bin"
-  install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang"
-  install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao"
+  # Checked by hand, as is every step here: called as `cli || ...`, errexit is off.
+  mkdir -p "$OUT/bin" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao" || return 1
   echo "built $OUT/bin/rang $OUT/bin/ao"
+}
+
+# os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
+# binary for every variant, so it always goes to out/bin/os-verify, whatever VARIANT is.
+# os-verify is not in the image yet (its first users are the release tooling and the USB
+# writer), so `all` does not build it and verify/Cargo.lock is not in the SBOM's list.
+# --locked: its one registry crate must be exactly what verify/Cargo.lock pins (version
+# and checksum), or the build stops.
+# Not to be confused with `./build.sh verify`, the reproducible-build check (T02.2).
+# Every step is checked by hand: the function is called as `os_verify || rc=$?`, and in
+# such a list the shell's errexit is off. The binary of an earlier build is removed before
+# anything else, and the new one is put in place by a rename, so whatever fails, a test
+# that runs afterwards finds either this build's os-verify or none.
+os_verify() {
+  rm -f out/bin/os-verify out/bin/os-verify.new || return 1
+  # The compiler of the tools lock, as for rang, ao and vw (D02.6).
+  install_tools || return 1
+  export CARGO_TARGET_DIR=/tmp/os-verify-target RUSTFLAGS="-C target-feature=+crt-static"
+  (cd verify && cargo test --release --locked && cargo build --release --locked) || return 1
+  mkdir -p out/bin || return 1
+  if ! install -m 755 "$CARGO_TARGET_DIR/release/os-verify" out/bin/os-verify.new \
+    || ! mv -f out/bin/os-verify.new out/bin/os-verify; then
+    rm -f out/bin/os-verify.new
+    return 1
+  fi
+  echo "built out/bin/os-verify"
 }
 
 # prune_modules <rootfs> <kver>: keep only the modules matching $MODULES_LIST (plus their
 # modules.dep dependencies), store them decompressed, regenerate the module indexes.
 prune_modules() {
   md=$1/lib/modules/$2; keepf=$PWD/$OUT/.mod.keep
-  command -v depmod >/dev/null || apk add --no-cache kmod >/dev/null
   # Globs -> awk regexes over the module name ('-' and '_' equivalent).
   sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' "$MODULES_LIST" \
     | tr - _ | sed -e 's/[.]/[.]/g' -e 's/[*]/.*/g' -e 's/?/./g' -e 's/^/^(/' -e 's/$/)$/' > "$OUT/.mod.pat"
@@ -374,113 +595,131 @@ prune_modules() {
      case $f in *.gz) gzip -dc "$f" > "${f%.gz}" && rm -f "$f" ;; esac; done)
   find "$md/kernel" -type d -empty -delete
   rm -f "$md"/modules.*.bin "$md"/modules.dep "$md"/modules.alias "$md"/modules.symbols "$md"/modules.devname
-  depmod -b "$1" "$2"
+  # busybox's depmod by name: the module indexes are in its format, and no other depmod a
+  # tool's dependencies bring into the container may take its place.
+  busybox depmod -b "$1" "$2" || die "depmod failed"
+  # depmod writes these three in the order it meets the modules, which is the order the
+  # build's filesystem lists a directory in: another on every machine. A line stands for
+  # itself, so sorted they say the same and are the same bytes everywhere (D02.6).
+  for f in modules.dep modules.alias modules.symbols; do
+    LC_ALL=C sort "$md/$f" > "$md/$f.sorted" && mv "$md/$f.sorted" "$md/$f" || die "cannot sort $md/$f"
+  done
   echo "modules: kept $(wc -l < "$keepf") of $total ($(du -sm "$md" | cut -f1) MB)"
   rm -f "$OUT/.mod.pat" "$keepf"
 }
 
-# build_stub_repo <dir>: build a tiny, locally-signed apk package, empty except for
-# provides="initramfs-generator", and leave it signed in <dir>/repo (an apk --repository
-# directory) with its trust key in <dir>/keys. linux-* hard-depends on the virtual
-# "initramfs-generator" (mkinitfs); the initramfs is built by this script, so mkinitfs is
-# dead weight. Installing this stub ahead of linux-* satisfies that dependency without it,
-# and keeps the apk database fully consistent (no hand-edited D: lines, F8).
-build_stub_repo() {
+# build_stub <dir>: write the initramfs stub, a tiny apk package that is empty except for
+# provides="initramfs-generator", and set STUB_APK to its path. linux-* hard-depends on the
+# virtual "initramfs-generator" (mkinitfs); the initramfs is built by this script, so
+# mkinitfs is dead weight. Installing this stub ahead of linux-* satisfies that dependency
+# without it, and keeps the apk database fully consistent (no hand-edited D: lines, F8).
+# The file is the same bytes in every build of a commit (F42): it is put together here, in
+# the apk package format (a control segment and a data segment, each a gzip'd tar), its
+# only time is the epoch, and it carries no signature. apk takes it from a local repository
+# whose index names its hash (make_repo), as it takes every other package.
+STUB_VER=1-r0
+build_stub() {
   sd=$1; stub=$PRODUCT_ID-initramfs-stub
-  [ -d /etc/apk/keys ] || die "no /etc/apk/keys"
-  rm -rf "$sd"; mkdir -p "$sd/key" "$sd/pkg/$stub"
-  apk add --no-cache abuild >/dev/null || return 1
-  # Build-time-only signing key (not the image's, not committed): generated fresh per
-  # build under $OUT and discarded by the caller once the rootfs is done.
-  home=$HOME; export HOME=$sd/key BOOTSTRAP=nobuildbase
-  abuild-keygen -a -n >/dev/null 2>&1
-  pub=$(ls "$HOME"/.config/abuild/*.rsa.pub 2>/dev/null || ls "$HOME"/.abuild/*.rsa.pub)
-  # abuild signs the local index with this key; apk must already trust it to build the
-  # index at all, so install it system-wide for the duration of the build, then drop it.
-  cp "$pub" /etc/apk/keys/
-  cat > "$sd/pkg/$stub/APKBUILD" <<EOF
-pkgname=$stub
-pkgver=1
-pkgrel=0
-pkgdesc="Empty local provider of initramfs-generator (this image's initramfs is built by build.sh, mkinitfs is not wanted)"
-url="https://localhost/$PRODUCT_ID"
-arch="noarch"
-license="MIT"
-depends=""
-makedepends=""
-provides="initramfs-generator"
-options="!check !fhs !spdx"
-package() {
-	mkdir -p "\$pkgdir"
-}
+  rm -rf "$sd"; mkdir -p "$sd/control" || die "cannot create $sd"
+  stub_tar() { tar --format=ustar --mtime="@$EPOCH" --owner=0 --group=0 --numeric-owner -cf - "$@"; }
+  stub_tar -T /dev/null | gzip -n -9 > "$sd/data.tar.gz"
+  datahash=$(sha256sum < "$sd/data.tar.gz" | cut -d' ' -f1)
+  cat > "$sd/control/.PKGINFO" <<EOF
+pkgname = $stub
+pkgver = $STUB_VER
+pkgdesc = Empty local provider of initramfs-generator (this image's initramfs is built by build.sh, mkinitfs is not wanted)
+url = https://localhost/$PRODUCT_ID
+builddate = $EPOCH
+size = 0
+arch = noarch
+origin = $stub
+license = MIT
+provides = initramfs-generator
+datahash = $datahash
 EOF
-  ( cd "$sd/pkg/$stub" && REPODEST="$sd/repo" abuild -F checksum \
-    && REPODEST="$sd/repo" abuild -F -r >/dev/null )
-  export HOME=$home
-  # The stub repo's keys-dir is our pinned Alpine keys (D09.9) plus the fresh per-build stub
-  # key, never the container's own /etc/apk/keys: this is the --keys-dir every apk.static
-  # call for Alpine packages uses from here on.
-  mkdir -p "$sd/keys"; cp "$ALPINE_KEYS_DIR"/*.rsa.pub "$sd/keys/"; cp "$pub" "$sd/keys/"
-  rm -f "/etc/apk/keys/$(basename "$pub")"
+  # The control segment is a tar without its end-of-archive blocks (abuild-tar --cut).
+  (cd "$sd/control" && stub_tar .PKGINFO) | abuild-tar --cut | gzip -n -9 > "$sd/control.tar.gz"
+  STUB_APK=$sd/$stub-$STUB_VER.apk
+  cat "$sd/control.tar.gz" "$sd/data.tar.gz" > "$STUB_APK" || die "cannot write $STUB_APK"
+  # --allow-untrusted: unsigned by design; this checks that the two segments agree.
+  "$APK" verify --allow-untrusted "$STUB_APK" >/dev/null 2>&1 || die "the stub package $STUB_APK is not a valid apk"
+}
+
+# make_repo <absolute dir> <apk files...>: a local apk repository of exactly those files in
+# <dir>/$ARCH. Its index is signed with a key made here and thrown away with <dir>;
+# <dir>/keys trusts that key and no other. The key signs nothing that ends up in the image:
+# the index only tells apk which files, by hash, the repository holds. The files are not
+# checked here (--allow-untrusted: the stub has no signature): the caller has checked the
+# Alpine ones against the lock and the pinned keys (fetch_locked, verify_signatures).
+# --rewrite-arch: apk looks for every file of the index in <dir>/$ARCH, also a noarch one.
+make_repo() {
+  rd=$1; shift
+  rm -rf "$rd"; mkdir -p "$rd/$ARCH" "$rd/keys" "$rd/home" || die "cannot create $rd"
+  cp "$@" "$rd/$ARCH/" || die "cannot copy the packages into $rd"
+  HOME=$rd/home abuild-keygen -n >/dev/null 2>&1 || die "abuild-keygen failed"
+  priv=$(find "$rd/home" -name '*.rsa')
+  [ -f "$priv" ] || die "abuild-keygen left no key in $rd/home"
+  (cd "$rd/$ARCH" && "$APK" index --allow-untrusted --rewrite-arch "$ARCH" -o APKINDEX.tar.gz ./*.apk >/dev/null 2>&1) \
+    || die "apk index failed in $rd"
+  abuild-sign -k "$priv" "$rd/$ARCH/APKINDEX.tar.gz" >/dev/null 2>&1 || die "abuild-sign failed"
+  cp "$priv.pub" "$rd/keys/" || die "cannot copy the repository key"
+  rm -rf "$rd/home"
 }
 
 rootfs() {
   mkdir -p "$OUT"
+  need_epoch
   verify_alpine_keys
-  apk add --no-cache zstd xz cpio tar >/dev/null || return 1
-  tools=$OUT/.tools; rm -rf "$tools"; mkdir -p "$tools"
-  # apk-tools-static of the pinned branch, verified against our pinned keys (D09.9), not the
-  # build container's own /etc/apk/keys.
-  fetch_apk_static "$tools"
-  APK=$tools/sbin/apk.static
-  repo="$ALPINE_MIRROR/$ALPINE_BRANCH/main"
+  stub=$PRODUCT_ID-initramfs-stub
+  # The initramfs of an earlier build does not outlive the start of this one: if this one
+  # stops, `efi` must not find it and take it for the result.
+  rm -f "$OUT/initrd.img"
 
-  stubd=$PWD/$OUT/.stub
-  build_stub_repo "$stubd"
-
-  # Lockfile enforcement (D09.9/T09.2): resolve the package set the same way `lock` does and
-  # fail if it differs from recipe.lock - name, version or sha256 - before installing
-  # anything. `./build.sh lock` is the only normal way to update the lockfile; LOCK_UPDATE=1
-  # regenerates it here instead of failing (documented in README.md).
-  setfile=$OUT/.rootfs.set
-  resolve_set "$APK" "$stubd" "$setfile"
+  # The lock decides what is installed (D02.6, D09.9): its .apk files, each with the
+  # lock's SHA-256 and a signature of a pinned Alpine key, and nothing else. A version the
+  # mirror no longer has, other bytes or a bad signature stop the build here, naming the
+  # package, before anything is installed.
+  # Both locks are read and their files fetched before anything is installed; then the
+  # tools, and the signatures are checked by the tools lock's apk.
   lock_file=${LOCK_FILE:-recipe.lock}
-  [ -f "$lock_file" ] || die "no $lock_file - run ./build.sh lock first"
-  wantedfile=$OUT/.rootfs.wanted
-  tail -n +3 "$lock_file" > "$wantedfile"
-  if ! cmp -s "$wantedfile" "$setfile"; then
-    if [ "${LOCK_UPDATE:-}" = 1 ]; then
-      echo "build.sh: LOCK_UPDATE=1: regenerating $lock_file from the resolved package set" >&2
-      write_lock "$setfile"
-    else
-      echo "build.sh: recipe.lock drift - resolved package set differs from $lock_file:" >&2
-      diff -u "$wantedfile" "$setfile" >&2 || true
-      rm -f "$setfile" "$wantedfile"
-      die "recipe.lock is stale; run ./build.sh lock to update it (or LOCK_UPDATE=1 to regenerate it here)"
-    fi
-  fi
-  rm -f "$setfile" "$wantedfile"
+  fetch_locked "$lock_file"
+  install_tools
+  verify_signatures "$lock_file"
+
+  # A local repository of the lock's files and the stub: the only one apk sees, with the
+  # network off, so the solver can pick nothing the lock does not name.
+  build_stub "$OUT/.stub"
+  repod=$PWD/$OUT/.repo
+  make_repo "$repod" "$STUB_APK" $(lock_files "$lock_file")
 
   # out/local.lock describes the rootfs it was written with: it goes when the rootfs goes.
-  rm -rf "$OUT/rootfs" "$OUT/local.lock"; mkdir -p "$OUT/rootfs"
-  apkr() { "$APK" --root "$OUT/rootfs" --keys-dir "$stubd/keys" --no-cache \
-    --repository "$stubd/repo/pkg" \
-    --repository "$repo" --repository "$ALPINE_MIRROR/$ALPINE_BRANCH/community" \
-    --arch "$ARCH" "$@"; }
-  apkr --initdb add $PACKAGES "$PRODUCT_ID-initramfs-stub" "linux-$KERNEL_FLAVOR"
+  # A root filesystem that is not the lock's is not left behind for a later command.
+  drop_rootfs() { rm -rf "$OUT/rootfs" "$OUT/local.lock"; }
+  drop_rootfs; mkdir -p "$OUT/rootfs"
+  "$APK" --root "$OUT/rootfs" --keys-dir "$repod/keys" --no-network --no-cache \
+    --repository "$repod" --arch "$ARCH" \
+    --initdb add $PACKAGES "$stub" "linux-$KERNEL_FLAVOR" \
+    || { drop_rootfs; rm -rf "$OUT/.stub" "$repod"; die "$lock_file does not provide what the recipe installs; ./build.sh lock writes a new one"; }
+  # Exactly the lock: a package the lock names and the recipe does not install is an error
+  # too, or the lock would describe another image than this one.
+  installed_set "$OUT/rootfs" > "$OUT/.set.installed" || die "cannot read the package database of $OUT/rootfs"
+  { lock_set "$lock_file"; echo "$stub $STUB_VER"; } | LC_ALL=C sort > "$OUT/.set.locked"
+  if ! cmp -s "$OUT/.set.locked" "$OUT/.set.installed"; then
+    LC_ALL=C comm -23 "$OUT/.set.locked" "$OUT/.set.installed" | sed "s|^|build.sh: $lock_file names a package that is not installed: |" >&2
+    LC_ALL=C comm -13 "$OUT/.set.locked" "$OUT/.set.installed" | sed "s|^|build.sh: installed, but not in $lock_file: |" >&2
+    drop_rootfs; rm -rf "$OUT/.stub" "$repod" "$OUT/.set.locked" "$OUT/.set.installed"
+    die "$lock_file is not the package set of this recipe; ./build.sh lock writes a new one"
+  fi
+  echo "rootfs: $(wc -l < "$OUT/.set.installed") package(s) installed, as $lock_file says (and the stub)"
+  rm -f "$OUT/.set.locked" "$OUT/.set.installed"
   # out/local.lock (T09.3): the stub is installed in the image but was built here, not
-  # fetched, so recipe.lock has no line for it. Same "name version sha256" format, for the
+  # fetched, so the lock has no line for it. Same "name version sha256" format, for the
   # SBOM, which lists every installed package with the SHA-256 of its .apk. Every step is
   # checked: this function runs with errexit off (it is called as `rootfs || rc=$?`).
-  stub=$PRODUCT_ID-initramfs-stub
-  stubapk=$(find "$stubd/repo" -name "$stub-*.apk") || die "cannot search $stubd/repo"
-  [ -f "$stubapk" ] || die "expected exactly one $stub .apk in $stubd/repo"
-  stubver=$(basename "$stubapk" .apk) || die "cannot name $stubapk"
-  stubver=${stubver#"$stub"-}
-  stubsum=$(sha256sum "$stubapk") || die "cannot hash $stubapk"
+  stubsum=$(sha256sum < "$STUB_APK") || die "cannot hash $STUB_APK"
   printf '%s\n' "# local.lock: generated by ./build.sh rootfs. The .apk files this build made itself." \
-    "$stub $stubver ${stubsum%% *}" > "$OUT/local.lock" || die "cannot write $OUT/local.lock"
-  rm -rf "$stubd"
+    "$stub $STUB_VER ${stubsum%% *}" > "$OUT/local.lock" || die "cannot write $OUT/local.lock"
+  rm -rf "$OUT/.stub" "$repod"
 
   # Kernel: keep modules in the rootfs, move vmlinuz out (it goes into the UKI, not the cpio).
   r=$OUT/rootfs
@@ -492,10 +731,28 @@ rootfs() {
   rm -rf "$r/boot"
   prune_modules "$r" "$kver"
 
-  cp -a overlay/. "$OUT/rootfs/"
-  # Overlay files keep the host uid with cp -a; in the image that uid can be DEFAULT_USER
-  # (1000), which would own /etc, /usr/bin and /init (F15). Everything from the overlay is root's.
-  (cd overlay && find . -print) | while IFS= read -r p; do chown -h 0:0 "$OUT/rootfs/$p" || return 1; done
+  # The overlay, with nothing of the checkout but names and content (D02.6, F15): every
+  # file is root's; mode 755 for a file git marks executable and for a directory the
+  # packages did not make, 644 for any other file. A directory the packages made keeps the
+  # owner and mode they gave it. The checkout's uid, umask and times do not reach the image.
+  (cd overlay && find . -mindepth 1 | LC_ALL=C sort) > "$OUT/.overlay.list" || die "cannot list overlay/"
+  while IFS= read -r p; do
+    src=overlay/$p; dst=$OUT/rootfs/$p
+    if [ -d "$src" ] && [ ! -L "$src" ]; then
+      [ -d "$dst" ] && continue
+      mkdir -m 755 "$dst" || die "cannot create $dst"
+    else
+      # Never write through a link the packages left at this path.
+      rm -f "$dst"
+      cp -P "$src" "$dst" || die "cannot copy $src"
+      if [ -L "$src" ]; then :
+      elif [ -x "$src" ]; then chmod 755 "$dst"
+      else chmod 644 "$dst"
+      fi
+    fi
+    chown -h 0:0 "$dst" || die "cannot chown $dst"
+  done < "$OUT/.overlay.list"
+  rm -f "$OUT/.overlay.list"
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
   sed -i "s|@DEFAULT_USER@|$DEFAULT_USER|g" "$OUT/rootfs/etc/init.d/os-data" \
     "$OUT/rootfs/etc/init.d/os-session" \
@@ -514,6 +771,14 @@ rootfs() {
     chroot "$OUT/rootfs" /bin/busybox addgroup "$DEFAULT_USER" "$g" >/dev/null 2>&1 || true
   done
   sed -i "s/^$DEFAULT_USER:[^:]*:/$DEFAULT_USER:!:/" "$OUT/rootfs/etc/shadow"
+  # adduser (here and in the packages' install scripts) writes today's day number as the
+  # date of the last password change: the epoch's day instead (D02.6).
+  for f in shadow shadow-; do
+    [ -f "$r/etc/$f" ] || continue
+    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
+      && cat "$OUT/.shadow" > "$r/etc/$f" || die "cannot rewrite $r/etc/$f"
+  done
+  rm -f "$OUT/.shadow"
 
   cli || { echo "build.sh: cli build failed" >&2; return 1; }
   install -m 755 "$OUT/bin/rang" "$OUT/rootfs/usr/bin/rang" || return 1
@@ -538,17 +803,87 @@ rootfs() {
   for sv in $SERVICES_BOOT; do enable boot "$sv"; done
   for sv in $SERVICES_DEFAULT; do enable default "$sv"; done
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
-  rm -rf "$OUT/rootfs/var/cache/apk"/* "$OUT/rootfs/lib/apk/db/scripts.tar" 2>/dev/null || true
+  # Left by the installation above, and no part of the image (D02.6): apk.log is apk's
+  # record of it (the build's command line, paths and clock); /etc/machine-id is a random
+  # id dbus's install script draws (desktop), which every machine booting this image would
+  # share. The machine-id and dbus services make one at boot when there is none.
+  rm -rf "$OUT/rootfs/var/cache/apk"/* "$OUT/rootfs/lib/apk/db/scripts.tar" \
+    "$OUT/rootfs/var/log/apk.log" "$OUT/rootfs/etc/machine-id" 2>/dev/null || true
 
-  (cd "$OUT/rootfs" && find . -mindepth 1 | sed 's|^\./||' | sort | cpio -o -H newc --quiet) \
-    | $INITRD_COMPRESS > "$OUT/initrd.img"
-  rm -rf "$tools"
+  # Deterministic packing (D02.6). Times: nothing in the image is newer than the epoch. A
+  # file that came out of a package keeps the time the package gave it (the same in every
+  # build, and what a compiled Python file is checked against); everything the build made
+  # or touched gets the epoch. Order: the paths sorted bytewise. Header fields: inodes
+  # renumbered in that order and no device number (--reproducible); owners and modes are
+  # the root filesystem's own, set by the packages and by the lines above. Compression:
+  # INITRD_COMPRESS, which names a fixed number of threads.
+  touch -d "@$EPOCH" "$OUT/.epoch" || die "cannot create $OUT/.epoch"
+  find "$r" -newer "$OUT/.epoch" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $r"
+  rm -f "$OUT/.epoch" "$OUT/initrd.img"
+  (cd "$r" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort \
+    | cpio -o -H newc --quiet --reproducible > "../.initrd.cpio") || die "cpio failed"
+  $INITRD_COMPRESS < "$OUT/.initrd.cpio" > "$OUT/initrd.img" || die "$INITRD_COMPRESS failed"
+  rm -f "$OUT/.initrd.cpio"
   echo "built $OUT/initrd.img"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|views|cli}" 2; fi
+# rootfs_list <dir>: what a root filesystem holds, sorted by path: the mode and time of
+# every entry, the SHA-256 of every file, the target of every link. Not the owner: the
+# off-Alpine side of this script hands out/ to the caller when the container is done.
+rootfs_list() {
+  (cd "$1" && {
+    find . -mindepth 1 -exec stat -c '%n mode %a time %Y' {} +
+    find . -type f -exec sha256sum {} + | sed 's/^\([0-9a-f]*\)  \(.*\)$/\2 sha256 \1/'
+    find . -type l | while IFS= read -r p; do echo "$p -> $(readlink "$p")"; done
+  } | LC_ALL=C sort)
+}
+
+# verify: D02.6's check that the build is reproducible. Two builds of this tree, each in
+# its own container, must give the same UKI, byte for byte: the one in out/ (built here if
+# it is not there; one left by an older tree is rebuilt with `./build.sh all`) and a second
+# one made from scratch in out/.verify/. Prints `UKI identical` and the SHA-256 and exits
+# 0, or names the first section of the UKI that differs, lists what differs in the root
+# filesystems behind it, and exits 1 (scripts/uki-diff). The ISO and the SBOM of the two
+# builds are compared as well and reported, but they are not part of the verdict.
+verify() {
+  uki=$OUT/$PRODUCT_ID.efi; second=$OUT/.verify
+  if [ -f "$uki" ]; then
+    echo "verify: first build: $uki, already there"
+  else
+    echo "verify: first build: ./build.sh all"
+    sh "$SELF" all || die "verify: the first build failed"
+  fi
+  echo "verify: second build, from scratch, into $second"
+  BUILD_VERIFY=1 sh "$SELF" all || die "verify: the second build failed"
+  rc=0
+  sh scripts/uki-diff "$uki" "$second/$PRODUCT_ID.efi" || rc=$?
+  if [ "$rc" -eq 1 ] && [ -d "$OUT/rootfs" ] && [ -d "$second/rootfs" ]; then
+    rootfs_list "$OUT/rootfs" > "$second/.rootfs.first"
+    rootfs_list "$second/rootfs" > "$second/.rootfs.second"
+    if cmp -s "$second/.rootfs.first" "$second/.rootfs.second"; then
+      echo "verify: $OUT/rootfs and $second/rootfs hold the same files, modes and times"
+    else
+      echo "verify: $OUT/rootfs (<) and $second/rootfs (>) differ in, first 20 lines:"
+      diff "$second/.rootfs.first" "$second/.rootfs.second" | grep '^[<>]' | head -n 20
+    fi
+    echo "verify: if $uki was built from an older tree, rebuild it (./build.sh all) and verify again"
+  fi
+  if [ "$rc" -eq 0 ]; then
+    for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json"; do
+      [ -f "$OUT/$f" ] && [ -f "$second/$f" ] || { echo "verify: $f not compared (not in both builds)"; continue; }
+      if cmp -s "$OUT/$f" "$second/$f"; then
+        echo "verify: $f identical too (sha256 $(sha256sum < "$OUT/$f" | cut -d' ' -f1))"
+      else
+        echo "verify: $f differs between the two builds (not part of the verdict)"
+      fi
+    done
+  fi
+  return "$rc"
+}
+
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|views|cli) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -559,14 +894,27 @@ if [ "$CMD" = check ]; then check; exit $?; fi
 # checks first, so a mistyped key or value stops the build here instead of being ignored.
 check_recipe recipe.conf user.conf || exit 2
 select_variant
+# The second build of `verify` goes next to the first, in its own directory.
+[ -z "${BUILD_VERIFY:-}" ] || OUT=$OUT/.verify
+
+# verify runs the builds as commands of their own (a container each, off Alpine).
+if [ "$CMD" = verify ]; then verify; exit $?; fi
 
 if ! in_alpine; then
   command -v docker >/dev/null || die "docker not found"
-  # SOURCE_DATE_EPOCH passes through when it is set (the SBOM's only timestamp, T09.3).
+  # SOURCE_DATE_EPOCH passes through when it is set; BUILD_EPOCH is the commit time the
+  # build falls back to (need_epoch), read here because the container has no git.
+  BUILD_EPOCH=$(git log -1 --format=%ct 2>/dev/null) || BUILD_EPOCH=
   exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" \
-    -e SOURCE_DATE_EPOCH \
+    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_VERIFY="${BUILD_VERIFY:-}" \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
+
+# However the build ends, out/ goes back to the user who started the container.
+if [ -n "${HOST_UID:-}" ]; then trap 'chown -R "$HOST_UID:$HOST_GID" out 2>/dev/null || true' EXIT; fi
+
+# A second build starts from nothing: no file of an earlier one may stand in for its own.
+if [ -n "${BUILD_VERIFY:-}" ]; then rm -rf "$OUT"; fi
 
 rc=0
 case "$CMD" in
@@ -575,9 +923,9 @@ case "$CMD" in
   iso) iso || rc=$? ;;
   views) views || rc=$? ;;
   cli) cli || rc=$? ;;
+  os-verify) os_verify || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;
   all) { check && rootfs && efi && iso && sbom; } || rc=$? ;;
 esac
-if [ -n "${HOST_UID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" out 2>/dev/null || true; fi
 exit $rc

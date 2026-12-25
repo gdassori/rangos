@@ -1,0 +1,4 @@
+aliases = ["rg"]
+backends = ["aqua:BurntSushi/ripgrep"]
+bins = ["rg"]
+description = "A search tool"

@@ -1,5 +1,7 @@
 out/
 views/target/
+cli/target/
+verify/target/
 .claude/*
 !.claude/settings.json
 __pycache__/

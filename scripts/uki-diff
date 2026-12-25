@@ -1,0 +1,115 @@
+#!/bin/sh
+# Usage: scripts/uki-diff <first.efi> <second.efi>
+# Compares two UKIs (D02.6, `./build.sh verify`). A UKI is a PE file: headers, then one
+# section per part of the image (.osrel, .cmdline, .uname, .linux, .initrd and the EFI
+# stub's own .text, .data, ...).
+#
+# The same bytes: prints `UKI identical` and the SHA-256 of the file, exits 0.
+# Otherwise: prints `UKI differs: section <name>` for the first section, in file order,
+# whose data differs, then one line per part with `same`, or the SHA-256 of that part in
+# each file; exits 1. The parts are `headers` (everything before the first section's data),
+# each section by name, and `trailer` (anything after the last section's data). The headers
+# hold the size of every section, so they differ whenever a section's size does: they are
+# named in the first line only if no section differs.
+# Exit 2: usage, a file that cannot be read or is not a PE file.
+#
+# Plain POSIX sh with od, dd, tail, head, awk and sha256sum: runs on the host and inside
+# Alpine/busybox.
+set -eu
+LC_ALL=C; export LC_ALL
+
+die() { echo "uki-diff: $1" >&2; exit 2; }
+
+[ $# -eq 2 ] || die "usage: $0 <first.efi> <second.efi>"
+for f in "$1" "$2"; do [ -f "$f" ] && [ -r "$f" ] || die "cannot read $f"; done
+
+if cmp -s "$1" "$2"; then
+  echo "UKI identical"
+  echo "sha256 $(sha256sum < "$1" | cut -d' ' -f1)"
+  exit 0
+fi
+
+# le <file> <offset> <bytes>: the little-endian unsigned integer there.
+le() {
+  od -An -v -tu1 -j "$2" -N "$3" "$1" \
+    | awk '{ for (i = 1; i <= NF; i++) b[++n] = $i } END { v = 0; for (i = n; i >= 1; i--) v = v * 256 + b[i]; printf "%.0f\n", v }'
+}
+
+# hex <file> <offset> <bytes>: those bytes in hexadecimal.
+hex() { od -An -v -tx1 -j "$2" -N "$3" "$1" | tr -d ' \n'; }
+
+# parts <file>: "<name> <offset> <length>" for the headers, each section, and the trailer.
+parts() {
+  f=$1
+  size=$(wc -c < "$f")
+  [ "$size" -ge 64 ] && [ "$(hex "$f" 0 2)" = 4d5a ] || die "$f is not a PE file (no MZ header)"
+  pe=$(le "$f" 60 4)
+  [ "$((pe + 24))" -le "$size" ] && [ "$(hex "$f" "$pe" 4)" = 50450000 ] || die "$f is not a PE file (no PE signature)"
+  nsec=$(le "$f" "$((pe + 6))" 2)
+  table=$((pe + 24 + $(le "$f" "$((pe + 20))" 2)))
+  [ "$nsec" -ge 1 ] && [ "$((table + 40 * nsec))" -le "$size" ] || die "$f has no section table"
+  i=0; first=$size; last=0; list=
+  while [ "$i" -lt "$nsec" ]; do
+    o=$((table + 40 * i)); i=$((i + 1))
+    name=$(dd if="$f" bs=1 skip="$o" count=8 2>/dev/null | tr -d '\000')
+    len=$(le "$f" "$((o + 16))" 4); off=$(le "$f" "$((o + 20))" 4)
+    [ "$len" -gt 0 ] || continue
+    [ "$((off + len))" -le "$size" ] || die "$f: section $name lies outside the file"
+    [ "$off" -ge "$first" ] || first=$off
+    [ "$((off + len))" -le "$last" ] || last=$((off + len))
+    list="$list$name $off $len
+"
+  done
+  echo "headers 0 $first"
+  printf %s "$list"
+  [ "$last" -ge "$size" ] || echo "trailer $last $((size - last))"
+}
+
+# sum <file> <offset> <length>: the SHA-256 of that range.
+sum() { tail -c "+$(($2 + 1))" "$1" | head -c "$3" | sha256sum | cut -d' ' -f1; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+parts "$1" > "$tmp/a"
+parts "$2" > "$tmp/b"
+
+# One line per part of the first file, then the parts only the second file has.
+: > "$tmp/report"; firstdiff=; otherdiff=
+while read -r name off len; do
+  a=$(sum "$1" "$off" "$len")
+  other=$(awk -v n="$name" '$1 == n { print $2, $3; exit }' "$tmp/b")
+  if [ -z "$other" ]; then
+    b="(not in $2)"
+  else
+    b=$(sum "$2" ${other% *} ${other#* })
+  fi
+  if [ "$a" = "$b" ]; then
+    echo "  $name same" >> "$tmp/report"
+  else
+    case $name in
+      headers | trailer) [ -n "$otherdiff" ] || otherdiff=$name ;;
+      *) [ -n "$firstdiff" ] || firstdiff=$name ;;
+    esac
+    echo "  $name $a != $b" >> "$tmp/report"
+  fi
+done < "$tmp/a"
+while read -r name off len; do
+  awk -v n="$name" '$1 == n { found = 1 } END { exit !found }' "$tmp/a" && continue
+  case $name in
+    headers | trailer) [ -n "$otherdiff" ] || otherdiff=$name ;;
+    *) [ -n "$firstdiff" ] || firstdiff=$name ;;
+  esac
+  echo "  $name (not in $1) != $(sum "$2" "$off" "$len")" >> "$tmp/report"
+done < "$tmp/b"
+
+if [ -n "$firstdiff" ]; then
+  echo "UKI differs: section $firstdiff"
+elif [ -n "$otherdiff" ]; then
+  echo "UKI differs: $otherdiff"
+else
+  echo "UKI differs: outside the headers and the section data (padding between sections)"
+fi
+echo "  first:  $1"
+echo "  second: $2"
+cat "$tmp/report"
+exit 1
