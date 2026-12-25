@@ -16,6 +16,7 @@ pub mod app;
 pub mod audit;
 pub mod backup;
 pub mod json;
+pub mod launcher;
 pub mod pkg;
 mod sha256;
 mod sub;
@@ -53,6 +54,7 @@ pub const RANG: Table = Table {
         Verb { name: "sb", summary: "Secure Boot key and revocation management", task: "T11.14" },
         Verb { name: "theme", summary: "switch or inspect the desktop theme and contrast", task: "T08.6" },
         Verb { name: "ui", summary: "adjust UI scale", task: "T08.6" },
+        Verb { name: "launcher", summary: "what the launcher shows for a typed line; its timings", task: "T08.13" },
         Verb { name: "power", summary: "power profile and suspend control", task: "T03.4" },
         Verb { name: "brightness", summary: "screen brightness control", task: "T03.4" },
         Verb { name: "net", summary: "captive-portal network login helper", task: "T08.5" },
@@ -121,6 +123,10 @@ fn dispatch(
         // verb is still a stub.
         if table.bin == "rang" && v.name == "agent" {
             return agent::run(rest, out, err);
+        }
+        // T08.13: `rang launcher` is a program of its own (D08.10); the words go to it as they are.
+        if table.bin == "rang" && v.name == "launcher" {
+            return launcher::run(rest, err);
         }
         if table.bin == "ao" {
             match v.name {
@@ -272,6 +278,9 @@ pub fn man_page(table: &Table) -> String {
         s += "Runs the agent's own sign\\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \\fBcheck\\fR.\n";
         s += ".PP\n";
         s += "The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.\n";
+    }
+    if table.bin == "rang" {
+        s += launcher::MAN;
     }
     if table.bin == "rang" {
         s += ".SH BACKUP\n";

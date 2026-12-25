@@ -512,7 +512,10 @@ sbom() {
   )
 }
 
-# views: run the unit tests, then build the static musl vw into out/bin/.
+# views: run the unit tests, then build the static musl vw and os-launcher (the helper
+# `rang launcher` starts, D08.10) into out/bin/. The output of the unit tests is kept in
+# out/views-test.log: the end-to-end test of a task reads its crate's result there
+# (test/launcher.sh) instead of running the tests a second time.
 views() {
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static"
@@ -521,12 +524,16 @@ views() {
   # which the compiler refuses ("cannot produce proc-macro").
   views_target=$(rustc -vV | sed -n 's/^host: //p')
   [ -n "$views_target" ] || return 1
-  (cd views && cargo test --release --target "$views_target" \
-    && cargo build --release -p vw --target "$views_target") || return 1
   # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
   mkdir -p "$OUT/bin" || return 1
+  views_log=$PWD/$OUT/views-test.log
+  (cd views && cargo test --release --target "$views_target" > "$views_log" 2>&1) \
+    || { cat "$views_log"; return 1; }
+  cat "$views_log"
+  (cd views && cargo build --release -p vw -p launcher --target "$views_target") || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
-  echo "built $OUT/bin/vw"
+  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/os-launcher" "$OUT/bin/os-launcher" || return 1
+  echo "built $OUT/bin/vw $OUT/bin/os-launcher"
 }
 
 # cli: run the unit tests, then build the static musl rang/ao binaries into out/bin/.
@@ -793,6 +800,8 @@ rootfs() {
     templates/apps-sysroot.conf.in > "$OUT/rootfs/etc/os/apps-sysroot.conf"
   views || { echo "build.sh: views build failed" >&2; return 1; }
   install -m 755 "$OUT/bin/vw" "$OUT/rootfs/usr/bin/vw" || return 1
+  # os-launcher (T08.13, D08.10): what `rang launcher` starts.
+  install -m 755 "$OUT/bin/os-launcher" "$OUT/rootfs/usr/libexec/os/os-launcher" || return 1
   render_os_release
   printf '%s\n' "$HOSTNAME" > "$OUT/rootfs/etc/hostname"
   cp "$OUT/os-release" "$OUT/rootfs/etc/os-release"
