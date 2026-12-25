@@ -140,6 +140,10 @@ updates this file.
   end-to-end test to `test/ci.list`; the CI workflow (which has KVM) runs it on the branch push and
   publishes nothing off main; the orchestrator reads the CI result, re-runs the Done-check locally,
   runs the privacy check over the branch diff (the local denylist is not in the cloud) and merges.
+  Clarified the same day: "no bro, dobbiamo passare totalmente allo sviluppo in cloud" (no, we
+  must move entirely to cloud development): the orchestrator runs in the cloud too and no local
+  machine is used; verification is CI plus a fresh reviewer, not a local re-run. Method and rules:
+  `plan/README.md`.
 
 ## Decisions
 
