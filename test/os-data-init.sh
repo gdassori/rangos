@@ -120,7 +120,15 @@ fi
 # 97: the end of the layout in these cases). mount, open: by a mount, then by a process that
 # keeps it open, for good; the layout must stop before it formats anything and name what
 # holds the disk, with the answer the re-read got.
-out5=$(CMD_TIMEOUT=120 "$TESTDIR/run.sh" "$private
+# Then the device manager and the nodes (test/os-data-init-guest.sh says how each is made).
+# helper: a helper process of the device manager never ends its work on an event of the
+# disk, with both nodes there; the layout must stop at its bound, name the process, and
+# format nothing. other: the same for another device; the layout completes. decoy: the node
+# of partition 2 has another device number from the last table write on; the layout must
+# stop at its bound and say both numbers. late: the node is swapped only while partition 1
+# is formatted; the layout must stop before it formats partition 2.
+# Nothing formatted: the first MiB of each partition of the new table is what it was.
+out5=$(CMD_TIMEOUT=300 "$TESTDIR/run.sh" "$private
 set -- held
 $guest") || true
 echo "$out5"
@@ -161,6 +169,65 @@ for how in mount open; do
 		bad "$by: names the cause: $cause"
 	fi
 done
+
+# tag <name>: what the guest printed after "HELD-<name> ".
+tag() { printf '%s\n' "$out5" | sed -n "s/^HELD-$1 //p"; }
+for how in mount open helper decoy; do
+	if [ "$(tag "$how-AREAS")" = "esp=same root=same" ]; then
+		ok "$how: nothing was formatted (the first MiB of each partition is what it was)"
+	else
+		bad "$how: nothing was formatted (the first MiB of each partition is what it was): $(tag "$how-AREAS")"
+	fi
+done
+
+part5=$(between helper)
+hpid=$(tag helper-HELPER | sed -n 's/^alive pid=\([0-9]*\) DEVPATH=.*$/\1/p')
+hpath=$(tag helper-HELPER | sed -n 's/^alive pid=[0-9]* DEVPATH=//p')
+if has "$part5" "HELD-helper-END rc=1" && ! has "$part5" " is not there" \
+	&& has "$part5" "os-data-init: /dev/vda is not ready to be formatted after 10s of waiting for it"; then
+	ok "a helper at work on the disk, both nodes there: stops at the bound (exit status 1)"
+else
+	bad "a helper at work on the disk, both nodes there: stops at the bound (exit status 1)"
+fi
+cause="the device manager is still at work on /dev/vda: process $hpid (/sbin/mdev, DEVPATH $hpath)"
+if [ -n "$hpid" ] && has "$part5" "os-data-init:   $cause"; then
+	ok "a helper at work on the disk: names it: $cause"
+else
+	bad "a helper at work on the disk: names it: $cause"
+fi
+
+part5=$(between other)
+if has "$part5" "HELD-other-END rc=97" && has "$(tag other-HELPER)" "alive pid="; then
+	ok "a helper at work on another device ($(tag other-HELPER | sed 's/^alive pid=[0-9]* //')): the layout completes"
+else
+	bad "a helper at work on another device: the layout completes: $(tag other-HELPER)"
+fi
+
+for how in decoy late; do
+	part5=$(between "$how")
+	found=$(tag "$how-NODE" | sed -n 's/^found=\([0-9:]*\) wanted=.*$/\1/p')
+	wanted=$(tag "$how-NODE" | sed -n 's/^found=[0-9:]* wanted=//p')
+	cause="/dev/vda2 is device $found; the kernel has vda2 as device $wanted"
+	case "$how" in
+		decoy) what="/dev/vda is not ready to be formatted after 10s of waiting for it"; when="from the last table write on" ;;
+		late) what="not formatting /dev/vda2: it is not, or no longer, the partition the new table of /dev/vda means"; when="while partition 1 is formatted" ;;
+	esac
+	if has "$part5" "HELD-$how-END rc=1" && has "$part5" "os-data-init: $what"; then
+		ok "the node of partition 2 swapped $when: stops (exit status 1): $what"
+	else
+		bad "the node of partition 2 swapped $when: stops (exit status 1): $what"
+	fi
+	if [ -n "$found" ] && [ -n "$wanted" ] && [ "$found" != "$wanted" ] && has "$part5" "os-data-init:   $cause"; then
+		ok "the node of partition 2 swapped $when: says both numbers: $cause"
+	else
+		bad "the node of partition 2 swapped $when: says both numbers: $cause"
+	fi
+done
+if [ "$(tag late-AREAS)" = "esp=changed root=same" ] && has "$(between late)" "only /dev/vda1 is formatted"; then
+	ok "late: partition 2 was not formatted, and the message says only /dev/vda1 is"
+else
+	bad "late: partition 2 was not formatted, and the message says only /dev/vda1 is: $(tag late-AREAS)"
+fi
 
 if [ "$fail" -eq 0 ]; then echo "os-data-init.sh: all checks passed"; else echo "os-data-init.sh: FAILURES above" >&2; fi
 exit "$fail"

@@ -187,15 +187,27 @@ table -n "2:${first2}:${end2}" -t 2:8309 -c "2:${PRODUCT_ID}-root"
 #   prove nothing: they may be those of the old table.
 # - where mdev is the kernel's uevent helper, each event is handled by a process of its own,
 #   in no fixed order, and a `remove` handled late deletes the node of a partition the kernel
-#   has added again since. So the nodes are trusted only once no such handler is left and no
-#   new event has come, and are made again if one was deleted.
-# Bounds: REREAD_TRIES x 0.2 s and SETTLE_TRIES x 0.1 s, ten seconds each. A probe holds a
-# partition for milliseconds and whatever polls a disk comes back every few seconds, so ten
-# seconds span several of its rounds; a real holder (a mount, a device-mapper target, a
-# program) does not go away by itself, and ten seconds is long enough to wait before saying
-# what it is.
+#   has added again since. So the disk counts as ready only when all of this holds, for the
+#   disk itself and nothing else: the kernel has the table; each of the two nodes is a block
+#   device with the device number the kernel gives that partition, and that partition's start
+#   and size are the table's; no helper process is at work on an event of the disk or of one
+#   of its partitions (its DEVPATH, read from /proc/<pid>/environ, lies under the disk's; a
+#   helper whose environment cannot be read counts as the disk's). Events of other devices
+#   do not count. A node that is missing while no such helper is at work is made again.
+#   That must hold CALM times in a row, 0.1 s apart: between an event and the moment its
+#   helper can be seen as a process there are only the kernel's own steps (a work item, a
+#   fork, an exec), milliseconds, and nothing that can be observed; five checks leave it
+#   four tenths of a second, a margin and not a proof. So, whatever was waited for, the
+#   partition's identity is confirmed once more right before each command that formats.
+# Bounds: REREAD_TRIES x 0.2 s and SETTLE_TRIES x 0.1 s, ten seconds each (plus the time
+# the checks take). A probe holds a partition for milliseconds and whatever polls a disk
+# comes back every few seconds, so ten seconds span several of its rounds; a real holder (a
+# mount, a device-mapper target, a program) does not go away by itself, and ten seconds is
+# long enough to wait before saying what it is. At either bound the script stops, before
+# anything is formatted, and says which part did not hold.
 REREAD_TRIES=50
 SETTLE_TRIES=100
+CALM=5
 dname=${DISK##*/}
 # sgdisk counts logical sectors; /sys counts 512-byte units.
 unit=$(($(cat "/sys/class/block/$dname/queue/logical_block_size" 2>/dev/null || echo 512) / 512))
@@ -254,14 +266,18 @@ holders() {
 		done
 }
 # layout_die <what>: the reason the kernel or the tool gave, and what holds the disk.
+# $why: the parts of the readiness condition that did not hold, one a line.
 tries=0
 refused=0
 reread_said=
 reread_rc=0
 mdev_said=
+why=
+formatted="nothing is formatted"
 layout_die() {
 	{
 		echo "$1"
+		[ -n "$why" ] && printf '%s\n' "$why" | sed 's/^/  /'
 		[ "$kept" -gt 0 ] && echo "  sgdisk warned after $kept of its 3 writes that the kernel was still using the old partition table"
 		[ "$tries" -gt 0 ] && echo "  the re-read was asked $tries times in about $((tries / 5))s; $refused refused; the last answer: ${reread_said:-none}; the last exit status: $reread_rc"
 		[ -n "$mdev_said" ] && echo "  mdev -s said: $mdev_said"
@@ -274,7 +290,7 @@ layout_die() {
 		else
 			echo "  nothing is seen holding $DISK now: no mount, no holder, no process with it open"
 		fi
-		echo "the new partition table is written and nothing is formatted; free $DISK and run again"
+		echo "the new partition table is written and $formatted; free $DISK and run again"
 	} | sed 's/^/os-data-init: /' >&2
 	exit 1
 }
@@ -299,34 +315,111 @@ done
 [ "$tries" -eq 0 ] || echo "os-data-init: the kernel kept the old partition table of $DISK after sgdisk's writes; it took the new one at re-read $tries ($refused refused${reread_said:+: $reread_said})"
 
 helper=$(cat /proc/sys/kernel/hotplug 2>/dev/null || true)
-handlers_left() { [ -n "$helper" ] && pgrep -f "^$helper block" >/dev/null 2>&1; }
-events() { cat /sys/kernel/uevent_seqnum 2>/dev/null || echo 0; }
-nodes_there() { [ -b "$ESP" ] && [ -b "$ROOTPART" ]; }
+# The disk's own DEVPATH, as a uevent has it: its /sys path without /sys.
+ddev=$(readlink -f "/sys/class/block/$dname" 2>/dev/null) && ddev=${ddev#/sys} || ddev=
+
+# devno <node>: "<major>:<minor>" of a block device node, as /sys writes it; nothing if
+# <node> is not one.
+devno() {
+	[ -b "$1" ] || return 1
+	dn=$(stat -L -c '%t %T' "$1" 2>/dev/null) || return 1
+	printf '%d:%d\n' "0x${dn% *}" "0x${dn#* }"
+}
+# part_fault <node> <start and size in the table>: sets $fault to what is wrong with the
+# partition <node> stands for, or to nothing: it is the partition the table means (the
+# kernel has it with that start and size) and the node carries that partition's number.
+part_fault() {
+	pn=${1##*/}
+	fault=
+	has=$(in_kernel "$1") || true
+	if [ "$has" != "$2" ]; then
+		fault="the kernel has $pn at (start, size) (${has:-nothing}), the table has it at ($2)"
+		return 0
+	fi
+	want_no=$(cat "/sys/block/$dname/$pn/dev" 2>/dev/null) || true
+	if [ ! -e "$1" ]; then
+		fault="$1 is not there; the kernel has $pn as device ${want_no:-?}"
+	elif ! has_no=$(devno "$1"); then
+		fault="$1 is not a block device; the kernel has $pn as device ${want_no:-?}"
+	elif [ -z "$want_no" ] || [ "$has_no" != "$want_no" ]; then
+		fault="$1 is device $has_no; the kernel has $pn as device ${want_no:-?}"
+	fi
+	return 0
+}
+# target_helpers: the uevent helper processes at work on the disk or one of its partitions,
+# one "process <pid> (<helper>, DEVPATH <path>)" a line. A helper whose environment cannot
+# be read, or names no DEVPATH, counts; one that is gone by the time it is looked at does not.
+target_helpers() {
+	[ -n "$helper" ] || return 0
+	for hp in $(pgrep -f "^$helper block" 2>/dev/null); do
+		if he=$(tr '\0' '\n' 2>/dev/null < "/proc/$hp/environ"); then
+			dp=$(printf '%s\n' "$he" | sed -n 's/^DEVPATH=//p' | head -n 1)
+		else
+			[ -d "/proc/$hp" ] || continue
+			dp=
+		fi
+		case "$dp" in
+			"") echo "process $hp ($helper, DEVPATH unknown)" ;;
+			*)
+				if [ -z "$ddev" ] || [ "$dp" = "$ddev" ] || [ "${dp#"$ddev"/}" != "$dp" ]; then
+					echo "process $hp ($helper, DEVPATH $dp)"
+				fi ;;
+		esac
+	done
+}
+# not_ready: sets $why to the parts of the readiness condition that do not hold, one a line
+# (nothing: the disk is ready), $absent to 1 if a node is missing and $busy to 1 if a helper
+# is at work on the disk.
+not_ready() {
+	why=
+	absent=
+	busy=
+	kernel_has_table || why="the kernel no longer has the new partition table: $(kernel_view)"
+	for pw in "$ESP|$want1" "$ROOTPART|$want2"; do
+		part_fault "${pw%%|*}" "${pw#*|}"
+		[ -n "$fault" ] || continue
+		why="${why:+$why
+}$fault"
+		[ -e "${pw%%|*}" ] || absent=1
+	done
+	at_work=$(target_helpers)
+	if [ -n "$at_work" ]; then
+		busy=1
+		why="${why:+$why
+}the device manager is still at work on $DISK: $(printf '%s' "$at_work" | tr '\n' ';' | sed 's/;/; /g')"
+	fi
+}
+# confirm <node> <start and size in the table>: called right before a command that formats
+# <node>. Whatever the wait above saw, nothing is formatted whose identity was not confirmed
+# just now; a node that goes away afterwards makes the command fail by itself.
+confirm() {
+	part_fault "$1" "$2"
+	[ -z "$fault" ] && return 0
+	why=$fault
+	layout_die "not formatting $1: it is not, or no longer, the partition the new table of $DISK means"
+}
+
 i=0
 calm=0
-seen=$(events)
 while :; do
-	now=$(events)
-	if handlers_left || [ "$now" != "$seen" ]; then
-		calm=0
-	elif nodes_there; then
+	not_ready
+	if [ -z "$why" ]; then
 		calm=$((calm + 1))
-		[ "$calm" -ge 3 ] && break
+		[ "$calm" -ge "$CALM" ] && break
 	else
 		calm=0
+		# A missing node does not come back by itself once no helper is left to make it.
 		# Only where mdev makes the nodes: elsewhere `mdev -s` would reset every node's mode.
-		case "${helper##*/}" in mdev) mdev_said=$(mdev -s 2>&1) || true ;; esac
+		if [ -n "$absent" ] && [ -z "$busy" ]; then
+			case "${helper##*/}" in mdev) mdev_said=$(mdev -s 2>&1) || true ;; esac
+		fi
 	fi
-	seen=$now
 	i=$((i + 1))
-	if [ "$i" -ge "$SETTLE_TRIES" ]; then
-		nodes_there || layout_die "the kernel has the new partition table of $DISK, but /dev has no node for $ESP or $ROOTPART"
-		echo "os-data-init: events for block devices are still being handled after $((SETTLE_TRIES / 10))s; $ESP and $ROOTPART are there, going on" >&2
-		break
-	fi
+	[ "$i" -lt "$SETTLE_TRIES" ] || layout_die "$DISK is not ready to be formatted after $((SETTLE_TRIES / 10))s of waiting for it"
 	sleep 0.1
 done
 
+confirm "$ESP" "$want1"
 mkfs.vfat -F32 -n "$(printf %s "$PRODUCT_ID" | tr a-z A-Z | cut -c1-11)" "$ESP" >/dev/null
 
 # LUKS2 (D04.3): argon2id; on low-RAM machines the initrd root already occupies RAM, so the
@@ -341,6 +434,8 @@ modprobe dm_mod dm_crypt aes aesni_intel xts gf128mul sha256_generic >/dev/null 
 mdev -s >/dev/null 2>&1 || true
 
 # Keyslot 0: the user's passphrase.
+formatted="only $ESP is formatted"
+confirm "$ROOTPART" "$want2"
 cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 \
 	--hash sha256 --pbkdf argon2id --pbkdf-memory "$memkb" --iter-time 2000 \
 	--sector-size 4096 --label "${PRODUCT_ID}-root" --key-file "$passfile" "$ROOTPART"
@@ -364,6 +459,18 @@ unset reckey
 
 cryptsetup luksOpen --key-file "$passfile" "$ROOTPART" root
 mdev -s >/dev/null 2>&1 || true
+# The same confirmation for the mapping about to be formatted: the partition under it, and
+# /dev/mapper/root being the device the kernel has as the mapping "root" held on it.
+formatted="$ESP is formatted and $ROOTPART is a LUKS volume without a filesystem"
+confirm "$ROOTPART" "$want2"
+map_no=
+for h in "/sys/class/block/${ROOTPART##*/}/holders"/*; do
+	if [ "$(cat "$h/dm/name" 2>/dev/null)" = root ]; then map_no=$(cat "$h/dev" 2>/dev/null) || true; fi
+done
+if ! has_no=$(devno /dev/mapper/root) || [ "$has_no" != "$map_no" ]; then
+	why="/dev/mapper/root is ${has_no:+device }${has_no:-not a block device}; the kernel has the mapping root on $ROOTPART as device ${map_no:-?}"
+	layout_die "not formatting /dev/mapper/root: it is not the mapping opened on $ROOTPART"
+fi
 mkfs.ext4 -q -m 1 -L "${PRODUCT_ID}-root" /dev/mapper/root
 
 # The top-level tree of D04.14: /home, /etc and /var are the only top-level entries that

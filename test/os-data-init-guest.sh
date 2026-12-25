@@ -11,25 +11,48 @@
 #                   a re-read is refused in a given round is a matter of timing. Prints one
 #                   `ROUND <n> ok|FAIL` line per round, and under it what os-data-init said
 #                   of a re-read it had to ask for.
-#   held            partition 1 of the old table is held from the moment the new table is
-#                   written, three times over. `released`: by a mount that goes away two
-#                   seconds after the last table write - every re-read until then is refused
-#                   and the layout must still complete; no timing involved. `mount`, `open`:
-#                   by a mount, then by a process that keeps the partition open, neither of
-#                   which goes away - the kernel cannot take the new table, and os-data-init
-#                   has to say why. Prints its output between `HELD-<how>-BEGIN` and
-#                   `HELD-<how>-END rc=<n>`.
+#   held            the layouts that must stop, or go on, for a reason os-data-init has to
+#                   get right, one after the other in one boot. Each prints os-data-init's
+#                   output between `HELD-<how>-BEGIN` and `HELD-<how>-END rc=<n>`, then
+#                   `HELD-<how>-AREAS esp=same|changed root=same|changed`: whether the first
+#                   MiB of each of the two partitions of the new table is what it was before
+#                   (the first MiB of the disk itself holds the new table by then, written
+#                   before anything can be waited for).
+#                   Partition 1 of the old table held from the moment the new table is
+#                   written - `released`: by a mount that goes away two seconds after the
+#                   last table write; every re-read until then is refused and the layout
+#                   must still complete; no timing involved. `mount`, `open`: by a mount,
+#                   then by a process that keeps the partition open, neither of which goes
+#                   away; the kernel cannot take the new table, and os-data-init has to say
+#                   why.
+#                   The device manager and the nodes - `helper`: a helper process of the
+#                   device manager is at work on an event of the disk and never ends; the
+#                   nodes are there, and the layout must still stop at its bound and name
+#                   the process. `other`: the same for another device; the layout must
+#                   complete. `decoy`: after the last table write the node of partition 2 is
+#                   replaced by one with another device number; the layout must stop at its
+#                   bound and say both numbers. `late`: the same replacement, made only when
+#                   partition 1 is being formatted, after the wait is over; the layout must
+#                   stop before it formats partition 2.
 #
 # What is and is not real here. The table writes (sgdisk), the re-read, the wait for the
 # device nodes and mkfs.vfat are the image's own, unchanged. Three commands are wrapped, from
 # a directory put first on os-data-init's PATH only:
 #   sgdisk      opens the "window" (busy) or takes hold of partition 1 (held), runs the real
-#               sgdisk and, after the write of partition 2, starts the release (`released`).
+#               sgdisk and, after the write of partition 2, starts the release (`released`)
+#               or swaps the node (`decoy`).
 #               os-data-init's first sgdisk call comes after its refusal of a disk that is
 #               mounted or in use, which is not what these cases are about.
 #   mkfs.vfat   closes the window and waits for a pass of the loop to end, then runs the real
 #               mkfs.vfat: a mount held while a partition is formatted is a different
-#               failure from the one under test.
+#               failure from the one under test. In `late` it swaps the node first.
+#
+# The helper process of `helper` and `other` is the image's own (/proc/sys/kernel/hotplug),
+# started the way the kernel starts it - "<helper> block", the event in its environment -
+# for a device name that exists nowhere and that only a rule added to /etc/mdev.conf for
+# these cases knows; the rule's command sleeps. No event of a real device is touched.
+# The decoy node has the disk's major number and a minor number no device has: nothing can
+# be written through it, whatever os-data-init does.
 #   cryptsetup  exits 97 at once. A round is over when the layout is: the LUKS and ext4 half
 #               of os-data-init takes ten seconds a time and is case 3's subject. No recovery
 #               key is ever generated in these cases (that happens after luksFormat).
@@ -39,7 +62,7 @@ disk=/dev/vda
 name=${disk##*/}
 w=/tmp/f64
 mkdir -p "$w/bin" "$w/probe" "$w/held"
-rm -f "$w/stop" "$w/hold" "$w/holding" "$w/release" "$w/window"
+rm -f "$w/stop" "$w/hold" "$w/holding" "$w/release" "$w/after" "$w/atmkfs" "$w/keeping" "$w/window"
 
 real_sgdisk=$(command -v sgdisk) && real_mkfs=$(command -v mkfs.vfat) || { echo "FAIL - no sgdisk or mkfs.vfat in the image"; exit 1; }
 cat > "$w/bin/sgdisk" <<EOF
@@ -50,7 +73,9 @@ $real_sgdisk "\$@"
 rc=\$?
 # The release must not keep the caller's stdout open: os-data-init reads sgdisk's to its end.
 case "\$1 \$2" in
-	"-n 2:"*) if [ -e $w/release ]; then (sleep 2; sh $w/release) > /dev/null 2>&1 & fi ;;
+	"-n 2:"*)
+		if [ -e $w/release ]; then (sleep 2; sh $w/release) > /dev/null 2>&1 & fi
+		if [ -e $w/after ]; then sh $w/after > /dev/null 2>&1; fi ;;
 esac
 exit \$rc
 EOF
@@ -58,6 +83,7 @@ cat > "$w/bin/mkfs.vfat" <<EOF
 #!/bin/sh
 rm -f $w/window
 flock $w/lock true
+if [ -e $w/atmkfs ]; then sh $w/atmkfs > /dev/null 2>&1; fi
 exec $real_mkfs "\$@"
 EOF
 printf '#!/bin/sh\nexit 97\n' > "$w/bin/cryptsetup"
@@ -112,6 +138,51 @@ state() {
 	echo "  mounts: $(grep "^$disk" /proc/mounts | tr '\n' ';')"
 	echo "  re-read now: $(partprobe "$disk" 2>&1 && echo accepted)"
 }
+
+# areas: a checksum of the first MiB of each partition of the new table (the ESP starts at
+# 1 MiB, the root at 513 MiB), read from the disk itself after dropping its cache.
+areas() {
+	blockdev --flushbufs "$disk" 2>/dev/null
+	echo "$(dd if="$disk" bs=1M skip=1 count=1 2>/dev/null | sha256sum | cut -d' ' -f1) $(dd if="$disk" bs=1M skip=513 count=1 2>/dev/null | sha256sum | cut -d' ' -f1)"
+}
+same() { if [ "$1" = "$2" ]; then echo same; else echo changed; fi; }
+
+# standin <DEVPATH>: a helper of the device manager at work on an event of <DEVPATH>, for
+# five minutes or until stop_standin.
+standin() {
+	grep -q '^f64standin' /etc/mdev.conf 2>/dev/null || sed -i '1i f64standin.* root:root 0600 @sleep 300' /etc/mdev.conf
+	ACTION=add SUBSYSTEM=block DEVPATH="$1" "$helper" block > /dev/null 2>&1 &
+	standin_pid=$!
+	sleep 0.5
+}
+stop_standin() {
+	for c in $(pgrep -P "$standin_pid" 2>/dev/null); do
+		kill $(pgrep -P "$c" 2>/dev/null) "$c" 2>/dev/null
+	done
+	kill "$standin_pid" 2>/dev/null
+}
+# The disk's DEVPATH as an event has it, and a device number of its major that no device has.
+tdev=$(readlink -f "/sys/class/block/$name")
+tdev=${tdev#/sys}
+major=$(cut -d: -f1 "/sys/class/block/$name/dev")
+decoy_no=$major:200
+[ ! -e "/sys/dev/block/$decoy_no" ] || { echo "FAIL - set-up: $decoy_no is a device"; exit 1; }
+# The swap waits for the device manager first: a helper still at work on the event that
+# added partition 2 would make the right node again in the middle of it.
+cat > "$w/swap" <<EOF
+k=0
+while [ \$k -lt 100 ] && pgrep -f "^$helper block" >/dev/null 2>&1; do k=\$((k + 1)); sleep 0.1; done
+rm -f ${disk}2
+mknod ${disk}2 b $major 200
+EOF
+# The nodes of `helper`: kept there from the last table write on, whatever the device
+# manager deletes, so that the helper is the only thing in the way.
+cat > "$w/keep" <<EOF
+while [ -e $w/keeping ]; do
+	[ -b ${disk}1 ] && [ -b ${disk}2 ] || mdev -s
+	sleep 0.2
+done
+EOF
 
 case "$part" in
 busy)
@@ -170,8 +241,8 @@ busy)
 	echo "OPENER passes=$(wc -c < "$w/passes") mounts=$(wc -c < "$w/mounted")"
 	;;
 held)
-	for how in released mount open; do
-		rm -f "$w/hold" "$w/holding" "$w/release" "$w/window"
+	for how in released mount open helper other decoy late; do
+		rm -f "$w/hold" "$w/holding" "$w/release" "$w/after" "$w/atmkfs" "$w/keeping" "$w/window"
 		old_table || { echo "FAIL - set-up: could not write the old table"; state; exit 1; }
 		case "$how" in
 			released)
@@ -179,16 +250,36 @@ held)
 				echo "umount $w/held" > "$w/release" ;;
 			mount) echo "mount -t vfat -o ro,noatime ${disk}1 $w/held" > "$w/hold" ;;
 			open) echo "sleep 300 < ${disk}1 > /dev/null 2>&1 & echo \$! > $w/holder" > "$w/hold" ;;
+			helper)
+				standin "$tdev/f64standin-target"
+				echo ": > $w/keeping; sh $w/keep &" > "$w/after" ;;
+			other) standin "/devices/virtual/block/f64standin-other" ;;
+			decoy) cp "$w/swap" "$w/after" ;;
+			late) cp "$w/swap" "$w/atmkfs" ;;
 		esac
+		before=$(areas)
 		rc=0
 		PATH="$w/bin:$PATH" private_install /usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p "$disk" > "$w/out" 2>&1 || rc=$?
 		echo "HELD-$how-BEGIN"
 		cat "$w/out"
 		echo "HELD-$how-END rc=$rc"
+		after=$(areas)
+		echo "HELD-$how-AREAS esp=$(same "${before% *}" "${after% *}") root=$(same "${before#* }" "${after#* }")"
 		case "$how" in
 			released) [ "$rc" -eq 97 ] || state ;;
 			mount) umount "$w/held" 2>/dev/null ;;
 			open) echo "HELD-open-PID $(cat "$w/holder" 2>/dev/null)"; kill "$(cat "$w/holder" 2>/dev/null)" 2>/dev/null ;;
+			helper | other)
+				# Still there at the end: it was at work for the whole layout.
+				if kill -0 "$standin_pid" 2>/dev/null; then alive=alive; else alive=gone; fi
+				echo "HELD-$how-HELPER $alive pid=$standin_pid $(tr '\0' '\n' < "/proc/$standin_pid/environ" 2>/dev/null | grep '^DEVPATH=')"
+				[ "$rc" -eq 97 ] || [ "$how" = helper ] || state
+				rm -f "$w/keeping"
+				stop_standin ;;
+			decoy | late)
+				echo "HELD-$how-NODE found=$(printf '%d:%d' "0x$(stat -c %t "${disk}2")" "0x$(stat -c %T "${disk}2")") wanted=$(cat "/sys/class/block/${name}2/dev" 2>/dev/null)"
+				rm -f "${disk}2"
+				mdev -s >/dev/null 2>&1 ;;
 		esac
 	done
 	;;
