@@ -23,7 +23,9 @@
                                              as $LOGIN_USER with the password read from the
                                              file $LOGIN_PASS_FILE names, run <cmd> on the
                                              resulting shell, print its output, exit with its
-                                             own rc instead of 0.
+                                             own rc instead of 0. If <cmd> runs `doas`, its
+                                             password prompt is answered, once, with that
+                                             same password (T10.12).
   qemu.py desktopboot <disk.img> <outdir>   T10.13: like diskboot, but for a DESKTOP=1 disk
                                              (test/mkinstalled.sh): after ROOT-READY, waits
                                              for sway + chromium's SMOKE-STEP/SMOKE-DONE
@@ -180,8 +182,16 @@ def prime(vm):
     return bool(sync(vm, "QUIET"))
 
 
-def run_capture(vm, cmd, timeout=CMD_TIMEOUT):
-    """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout."""
+# The prompt `doas` writes on the tty when it asks for the caller's password.
+DOAS_PROMPT = r"doas \([^)\n]*\) password: "
+
+
+def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret=""):
+    """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout.
+
+    doas_secret (T10.12, diskboot only): the logged-in user's password. If <cmd> makes
+    `doas` ask for it, it is typed at that no-echo prompt, at most once per <cmd> (a second
+    prompt, e.g. after a wrong password, is left unanswered and the command times out)."""
     b64 = base64.b64encode(cmd.encode()).decode()
     pos = len(vm.text())
     # A single serial line is capped by the guest tty's canonical line discipline (Linux
@@ -193,7 +203,11 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT):
         vm.send(f"printf %s '{b64[i:i + chunk]}' >> /tmp/cmd.b64\n")
     vm.send("base64 -d /tmp/cmd.b64 > /tmp/cmd.sh; rm -f /tmp/cmd.b64; echo @@B$((6*7))@@; "
             "sh /tmp/cmd.sh 2>&1; printf '\\n@@E%s@@\\n' $?\n")
-    m = vm.wait_for(r"@@E(\d+)@@", timeout, pos)
+    done = r"@@E(\d+)@@"
+    m = vm.wait_for(done + "|" + DOAS_PROMPT if doas_secret else done, timeout, pos)
+    if m and m.group(1) is None:
+        vm.send(doas_secret + "\n")
+        m = vm.wait_for(done, timeout, m.end())
     if not m:
         return None, None
     t = vm.text()
@@ -316,7 +330,7 @@ def diskboot(image, cmd=None):
         vm.send(passwd + "\n")
         if not prime(vm):
             return fail(vm, "no shell after login")
-        out, rc = run_capture(vm, cmd)
+        out, rc = run_capture(vm, cmd, doas_secret=passwd)
         if out is None:
             return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
         sys.stdout.write(out)
