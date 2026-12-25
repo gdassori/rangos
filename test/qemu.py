@@ -51,11 +51,16 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False):
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
                 "-device", "virtio-rng-pci"]
+        # gpu=True (T10.13 desktopboot): a virtio-gpu-pci device gives the guest a KMS/DRM
+        # node (/dev/dri/cardN) even with -display none on the host side - sway's DRM backend
+        # needs that node to come up at all; it renders into it with pixman (no virgl/3D here).
+        if gpu:
+            args += ["-device", "virtio-gpu-pci"]
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
@@ -263,7 +268,7 @@ def desktopboot(image, outdir, net=False):
     out/report/run.json next to the PNGs. Exit 0 only if every step passed."""
     passphrase = os.environ.get("PASSPHRASE", "")
     os.makedirs(outdir, exist_ok=True)
-    vm = Vm(image, rawdisk=True, net=net)
+    vm = Vm(image, rawdisk=True, net=net, gpu=True)
     try:
         if not vm.wait_for(r"nter passphrase", BOOT_TIMEOUT):
             return fail(vm, "no LUKS passphrase prompt")
@@ -325,6 +330,7 @@ def desktopboot(image, outdir, net=False):
         pull_file(vm, "/tmp/smoke/devtools.json", os.path.join(outdir, "devtools.json"))
         pull_file(vm, "/tmp/smoke/chromium.log", os.path.join(outdir, "chromium.log"))
         pull_file(vm, "/tmp/smoke-net-debug.txt", os.path.join(outdir, "net-debug.txt"))
+        pull_file(vm, "/tmp/sway.log", os.path.join(outdir, "sway.log"))
 
         ok = (
             steps.get("desktop") == "ok"

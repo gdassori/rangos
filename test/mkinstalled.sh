@@ -40,7 +40,7 @@ size_mib=1280
 desktop_pkgs=""
 if [ -n "${DESKTOP:-}" ]; then
 	size_mib=3072
-	desktop_pkgs=" sway swaybg grim chromium seatd seatd-openrc font-dejavu"
+	desktop_pkgs=" sway swaybg grim chromium seatd seatd-openrc font-dejavu foot"
 fi
 dd if=/dev/zero of="$out" bs=1M count=0 seek=$size_mib 2>/dev/null
 
@@ -79,16 +79,16 @@ chroot /mnt adduser -D -u 1000 -h /home/user -s /bin/sh smoketest
 chroot /mnt chown smoketest:smoketest /home/user
 [ -e /mnt/etc/init.d/seatd ] && ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
 
-# Fixed output size (headless backend, no real GPU/monitor): deterministic PNG dimensions
-# for the host-side check in test/smoke-desktop.sh.
+# Fixed output size (headless backend, no real GPU/monitor - see the DRM-backend deviation
+# note below): deterministic PNG dimensions for the host-side check in test/smoke-desktop.sh.
 cat > /mnt/home/user/.sway-test <<'SWAYCFG'
 output * resolution 1280x720
 output * bg #2b303b solid_color
 xwayland disable
 # A plain solid_color background alone makes the first (desktop) screenshot a single
 # colour, which test/check-png.py (and the T10.13 Done-check) rejects as "looks blank";
-# swaynag (ships with the sway package) draws a bar with text/buttons so the capture has
-# real content even before chromium opens.
+# swaynag (ships with the sway package) draws a bar with text/buttons, and the driver opens
+# a foot terminal too, so the capture has real content even before chromium opens.
 exec_always swaynag -m 'Rang OS - T10.13 graphical smoke test' -b 'ok' true
 exec /usr/local/bin/smoke-driver.sh
 SWAYCFG
@@ -104,6 +104,10 @@ OUT=/tmp/smoke
 mark() { echo "SMOKE-STEP $1 $2 $(awk "{print int(\$1)}" /proc/uptime)" > /dev/console; }
 mkdir -p "$OUT"
 sleep 3
+# foot (T10.13 Done-check): a terminal window open before the first screenshot, so it shows
+# real desktop content (swaynag's bar alone also already does) rather than relying on that.
+foot >"$OUT/foot.log" 2>&1 &
+sleep 2
 if grim "$OUT/01-desktop.png" 2>"$OUT/grim1.err"; then mark desktop ok; else mark desktop fail; fi
 
 chromium --ozone-platform=wayland --no-first-run --no-sandbox --disable-gpu \
@@ -117,7 +121,7 @@ i=0
 while [ "$i" -lt 30 ]; do
 	json=$(wget -qO- http://127.0.0.1:9222/json 2>/dev/null) || json=""
 	u=$(printf '%s' "$json" | grep -o '"url":[ ]*"[^"]*github\.com[^"]*"' | head -n1 | sed 's/.*"\(http[^"]*\)".*/\1/')
-	t=$(printf '%s' "$json" | grep -o '"title":[ ]*"[^"]*GitHub[^"]*"' | head -n1)
+	t=$(printf '%s' "$json" | grep -o '"title":[ ]*"[^"]*GitHub[^"]*"' | head -n1 | sed 's/.*"title":[ ]*"\(.*\)"/\1/')
 	if [ -n "$u" ] && [ -n "$t" ]; then url=$u; title=$t; printf '%s' "$json" > "$OUT/devtools.json"; break; fi
 	i=$((i + 1))
 	sleep 1
@@ -181,6 +185,22 @@ if [ -x /usr/local/bin/smoke-driver.sh ]; then
 	# smoketest (not root) needs to write the SMOKE-STEP/SMOKE-DONE markers to /dev/console
 	# itself (grep T10.13 smoke-driver.sh); the devtmpfs default (root-only) blocks that.
 	chmod 666 /dev/console
+	# T10.13 deviation: the Done-check asks for virtio-gpu (added above, qemu.py's
+	# desktopboot: -device virtio-gpu-pci) and tries sway on the DRM backend first, which was
+	# attempted here (seatd socket relaxed to let smoketest open it; "output * mode --custom"
+	# to get a deterministic size since virtio-gpu-pci's own EDID mode list is just 1280x800).
+	# Both the custom mode and virtio-gpu's own native 1280x800 mode fail the same way
+	# (sway.log: "Unable to clone DRM fd for client fd: Permission denied", "Requested
+	# backend configuration failed, searching for valid fallbacks"): sway reports the output
+	# as configured but grim's captures come back a single colour - the DRM backend never
+	# actually scans a real frame out through virtio-gpu-pci without 3D/virgl in this QEMU
+	# build (qemu-hw-display-virtio-gpu-pci, no -gl variant installed) with the pixman
+	# (software) renderer. After 3 distinct fixes for 3 distinct DRM-path failures (missing
+	# device model, mode mismatch, failed commit on the native mode too), falling back to the
+	# headless wlroots backend, which is what T10.13 allows when DRM does not pan out within
+	# ~2 attempts. The virtio-gpu-pci device stays attached (it is otherwise harmless and
+	# unused) so a future retry of the DRM path (virgl, or a from-source qemu build with GL)
+	# has it ready.
 	su smoketest -c 'XDG_RUNTIME_DIR=/run/user/1000 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c /home/user/.sway-test' >/tmp/sway.log 2>&1 &
 fi
 DESKTOPREPORT
