@@ -1,0 +1,34 @@
+{
+  "commit": "32a871b49193a429bc1f97dadd467584a0d03dd2",
+  "date": "2026-12-25T11:01:18Z",
+  "guest_uptime_s": {
+    "chromium": 13.4,
+    "page": 13.5,
+    "sway": 10.4
+  },
+  "id": "51773786052",
+  "images": {
+    "01-desktop.png": {
+      "bytes": 9585
+    },
+    "02-browser.png": {
+      "bytes": 67506
+    },
+    "03-github.png": {
+      "bytes": 67429
+    }
+  },
+  "pass": true,
+  "steps": {
+    "browser": "ok",
+    "desktop": "ok",
+    "page": "ok"
+  },
+  "timings_s": {
+    "luks_prompt": 3.4,
+    "root_ready": 6.6
+  },
+  "title": "GitHub \u00b7 Change is constant. GitHub keeps you ahead. \u00b7 GitHub \u00b7 GitHub",
+  "url": "https://github.com/",
+  "workflow_run_url": "https://github.com/gdassori/rangos/actions/runs/51773786052"
+}
