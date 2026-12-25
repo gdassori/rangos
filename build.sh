@@ -498,7 +498,7 @@ rootfs() {
   (cd overlay && find . -print) | while IFS= read -r p; do chown -h 0:0 "$OUT/rootfs/$p" || return 1; done
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
   sed -i "s|@DEFAULT_USER@|$DEFAULT_USER|g" "$OUT/rootfs/etc/init.d/os-data" \
-    "$OUT/rootfs/etc/init.d/os-session" \
+    "$OUT/rootfs/etc/init.d/os-session" "$OUT/rootfs/etc/init.d/os-agent-state" \
     "$OUT/rootfs/usr/libexec/os/shell" "$OUT/rootfs/usr/libexec/os/agent-placeholder"
 
   # DEFAULT_USER account (D03.4, T08.8): uid 1000, shell /bin/sh, home /home/$DEFAULT_USER,
@@ -521,6 +521,10 @@ rootfs() {
   # ao-priv (T05.2): the root half of `ao add|try|rm` is the same binary under a second
   # name. The installer copies both onto the installed system.
   ln -sf /usr/bin/ao "$OUT/rootfs/usr/libexec/os/ao-priv" || return 1
+  # The shipped agent definitions (T06.8, D06.4): the files `rang agent` is built with,
+  # where it reads them. The installer copies the directory onto the installed system.
+  install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1
+  install -m 644 cli/data/agents.d/*.agent "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d/" || return 1
   # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
   # /data/apps/sysroot from, same as the core's recipe.conf.
   mkdir -p "$OUT/rootfs/etc/os"

@@ -1,0 +1,314 @@
+#!/bin/sh
+# T06.8 end-to-end: the agent plug-in API (D06.4): the `.agent` file, and
+# `rang agent list|use|check|ask` with definitions of the person's own.
+#   test/agent-plugin.sh          boots out/<PRODUCT_ID>.efi and runs the scenario in the guest,
+#                                 as the default user, with the rang of the image (what CI runs)
+#   test/agent-plugin.sh --host   runs the same scenario here, with out/bin/rang (RANG=<path>
+#                                 overrides it); no VM. It needs a /run/os/agent.state the
+#                                 caller can write, and leaves it as it found it.
+# The scenario is the second half of this file: for the VM the whole file is sent to the
+# guest inside one command, with the example definitions of docs/agents next to it.
+#
+# The Done-check of T06.8, clause by clause; those lines start "Done-check":
+#   1. docs/agents/codex.agent and aider.agent pass `rang agent check` (gemini.agent too),
+#      and an unknown key planted in one is rejected as file:line;
+#   2. a stub agent `echo-agent` with `ask echo {prompt}` answers through `rang agent ask`.
+#      The plan's clause says "is used by `rang cnf` in a test": `rang cnf` (T05.6) does not
+#      exist yet, so what is tested is the entry point it will call, with a prompt that has
+#      blanks, quotes, `$(...)`, a newline, and one that starts with `-`;
+#   3. `rang agent use echo-agent` changes /run/os/agent.state.
+# No agent of another vendor is run: the examples are only read.
+set -u
+
+if [ -z "${AGENT_PLUGIN_SCENARIO:-}" ]; then
+  ROOT=$(cd "$(dirname "$0")/.." && pwd)
+  . "$ROOT/recipe.conf"
+  examples="codex aider gemini"
+  if [ "${1:-}" = --host ]; then
+    RANG=${RANG:-$ROOT/out/bin/rang}
+    [ -x "$RANG" ] || { echo "FAIL - $RANG not found: run ./build.sh cli first"; exit 1; }
+    RANG=$RANG EXAMPLES=$ROOT/docs/agents PRODUCT_ID=$PRODUCT_ID AGENT_PLUGIN_SCENARIO=host exec sh "$0"
+  fi
+  [ $# -eq 0 ] || { echo "usage: $0 [--host]" >&2; exit 2; }
+  # In the guest the command is run by root, from a file the harness has already unlinked
+  # (test/qemu.py): the scenario and the examples are written to files of their own from
+  # here-documents, the scenario is run as the default user, and all of it is removed.
+  # The end marks are spelled through a variable, so that neither is a line of this file.
+  eof=AGENT_PLUGIN_EOF
+  files=""
+  for e in $examples; do
+    files="$files
+cat > \"\$s/examples/$e.agent\" <<'EXAMPLE_$eof'
+$(cat "$ROOT/docs/agents/$e.agent")
+EXAMPLE_$eof"
+  done
+  CMD_TIMEOUT=300 exec "$ROOT/test/run.sh" "s=\$(mktemp -d /tmp/agent-plugin.XXXXXX) || exit 1
+mkdir \"\$s/examples\"
+cat > \"\$s/scenario.sh\" <<'SCENARIO_$eof'
+$(cat "$0")
+SCENARIO_$eof
+$files
+chmod -R a+rX \"\$s\"
+env=\"AGENT_PLUGIN_SCENARIO=guest EXAMPLES=\$s/examples PRODUCT_ID=$PRODUCT_ID\"
+if [ \"\$(id -u)\" = 0 ]; then
+  su -s /bin/sh $DEFAULT_USER -c \"\$env sh \$s/scenario.sh\"
+else
+  env \$env sh \"\$s/scenario.sh\"
+fi
+rc=\$?
+rm -rf \"\$s\"
+exit \$rc"
+fi
+
+# ---- the scenario (here with --host, or in the guest) ----
+R=${RANG:-rang}
+command -v "$R" >/dev/null || { echo "FAIL - no rang ($R)"; exit 1; }
+STATE=/run/os/agent.state
+SHIPPED=/usr/share/$PRODUCT_ID/agents.d/claude.agent
+echo "scenario ($AGENT_PLUGIN_SCENARIO) as $(id -un) with $(command -v "$R")"
+
+tmp=$(mktemp -d /tmp/agentplugin.XXXXXX) || exit 1
+state_before=$(cat "$STATE" 2>/dev/null)
+cleanup() {
+  # On a host the state file is somebody's: it gets back what it said.
+  if [ "$AGENT_PLUGIN_SCENARIO" = host ] && [ -w "$STATE" ]; then printf '%s\n' "$state_before" > "$STATE"; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+# A home of this test: the choice and the definitions of the person are read from it.
+export HOME="$tmp/home"
+cfg=$HOME/.config/$PRODUCT_ID
+mkdir -p "$cfg/agents.d" "$tmp/bin" "$tmp/work"
+cd "$tmp/work" || exit 1
+
+fail=0
+ok() { echo "ok   - $1"; }
+bad() { echo "FAIL - $1"; fail=1; }
+# run <command...>: sets $rc, and $out / $err to the files of its two outputs.
+out=$tmp/out; err=$tmp/err
+run() { "$@" > "$out" 2> "$err"; rc=$?; }
+# show: what the last run printed, for the log of a failure.
+show() {
+  echo "  rc=$rc"
+  sed 's/^/  out| /' "$out" | cat -v | cut -c1-300
+  sed 's/^/  err| /' "$err" | cat -v | cut -c1-300
+}
+# expect <description> <rc> <file with the expected stdout> <file with the expected stderr>
+expect() {
+  if [ "$rc" -eq "$2" ] && cmp -s "$out" "$3" && cmp -s "$err" "$4"; then ok "$1"; else bad "$1"; show; fi
+}
+empty=$tmp/empty; : > "$empty"
+want=$tmp/want; wanterr=$tmp/wanterr
+KEYS="agent title route check login start ask askin context env needs caps perm"
+
+# --- T06.1 is as it was: before any choice the active agent is Claude Code. ---
+run "$R" agent list
+if [ -f "$SHIPPED" ]; then from=$SHIPPED; else from="built into rang"; fi
+echo "* claude: Claude Code; caps interactive oneshot tools mcp skills cost model; needs net; perm own; $from" > "$want"
+expect "rang agent list: one agent before anything is added, claude, the active one, read from $from" 0 "$want" "$empty"
+if [ "$AGENT_PLUGIN_SCENARIO" = guest ]; then
+  if [ "$(stat -c '%U:%G %a' "$SHIPPED" 2>/dev/null)" = "root:root 644" ]; then
+    ok "the image carries the shipped definition, $SHIPPED, root's, mode 644"
+  else
+    bad "the image carries the shipped definition, $SHIPPED, root's, mode 644"; ls -l "$(dirname "$SHIPPED")"
+  fi
+  run "$R" agent check "$SHIPPED"
+  echo "$SHIPPED: a definition: claude (Claude Code)" > "$want"
+  expect "rang agent check <the shipped file>: it is a definition" 0 "$want" "$empty"
+fi
+if [ ! -e /usr/bin/claude ]; then
+  run "$R" agent check
+  echo "claude: not installed (install and start it with: rang agent start)" > "$want"
+  expect "plain rang agent check, as before this task: claude is not installed here, one line, exit 1" 1 "$want" "$empty"
+fi
+
+# --- Done-check 1: the examples are definitions; a planted unknown key is file:line. ---
+for e in codex aider gemini; do
+  run "$R" agent check "$EXAMPLES/$e.agent"
+  if [ "$rc" -eq 0 ] && [ ! -s "$err" ] && [ "$(wc -l < "$out")" -eq 1 ] && grep -q "^$EXAMPLES/$e.agent: a definition: $e (.*)\$" "$out"; then
+    ok "Done-check 1: docs/agents/$e.agent passes rang agent check ($(sed 's/^.*: a definition: //' "$out"))"
+  else
+    bad "Done-check 1: docs/agents/$e.agent passes rang agent check"; show
+  fi
+done
+mkdir "$tmp/planted"
+planted=$tmp/planted/codex.agent
+n=$(grep -n '^title ' "$EXAMPLES/codex.agent" | cut -d: -f1)
+{ head -n "$((n - 1))" "$EXAMPLES/codex.agent"; echo 'colour blue'; tail -n "+$n" "$EXAMPLES/codex.agent"; } > "$planted"
+run "$R" agent check "$planted"
+echo "$planted:$n: unknown key \`colour\` (the keys are: $KEYS)" > "$wanterr"
+expect "Done-check 1: an unknown key planted in line $n of codex.agent is rejected as file:line, in one line, exit 1" 1 "$empty" "$wanterr"
+run "$R" agent check "$EXAMPLES/aider.agent" "$planted" "$EXAMPLES/gemini.agent"
+if [ "$rc" -eq 1 ] && cmp -s "$err" "$wanterr" && [ "$(wc -l < "$out")" -eq 2 ]; then
+  ok "several files at once: the two definitions are named, the bad file is named with its line, exit 1"
+else
+  bad "several files at once: the two definitions are named, the bad file is named with its line, exit 1"; show
+fi
+
+# --- The stubs: definitions of the person's own. ---
+cat > "$cfg/agents.d/echo-agent.agent" <<'EOF'
+# The stub of the Done-check.
+agent echo-agent
+title "Echo"
+check echo echo-agent 1
+ask   echo {prompt}
+needs none
+caps  oneshot offline
+perm  os
+EOF
+# Prints how many arguments it got, then each of them between brackets.
+cat > "$tmp/bin/argv" <<'EOF'
+#!/bin/sh
+echo "$#"
+for a in "$@"; do printf '[%s]\n' "$a"; done
+EOF
+chmod 755 "$tmp/bin/argv"
+cat > "$cfg/agents.d/argv-agent.agent" <<EOF
+agent argv-agent
+check echo argv-agent 1
+ask   $tmp/bin/argv -- {prompt}
+needs none
+caps  oneshot
+perm  os
+EOF
+cat > "$cfg/agents.d/cat-agent.agent" <<'EOF'
+agent cat-agent
+check echo cat-agent 1
+ask   cat
+askin stdin
+needs none
+caps  oneshot
+perm  os
+EOF
+cat > "$cfg/agents.d/chat-agent.agent" <<'EOF'
+agent chat-agent
+check echo chat-agent 1
+start sh
+needs none
+caps  interactive
+perm  os
+EOF
+
+run "$R" agent check echo-agent
+echo "echo-agent: echo-agent 1" > "$want"
+expect "rang agent check echo-agent runs the stub's check command: one line, exit 0" 0 "$want" "$empty"
+run "$R" agent list
+if [ "$rc" -eq 0 ] && [ ! -s "$err" ] && [ "$(wc -l < "$out")" -eq 5 ] &&
+  grep -qxF "  echo-agent: Echo; caps oneshot offline; needs none; perm os; $cfg/agents.d/echo-agent.agent" "$out" &&
+  grep -q '^\* claude: ' "$out"; then
+  ok "rang agent list: the four stubs after claude, each with its file; claude is still the active one"
+else
+  bad "rang agent list: the four stubs after claude, each with its file; claude is still the active one"; show
+fi
+
+# --- Done-check 2: echo-agent answers through rang agent ask. ---
+printf 'which package has the command htop\n' > "$tmp/plain"
+run "$R" agent ask echo-agent < "$tmp/plain"
+expect "Done-check 2: echo-agent (ask echo {prompt}) answers a prompt given to rang agent ask on standard input" 0 "$tmp/plain" "$empty"
+
+# A prompt nothing of which may be read as anything but text. The file ends with one
+# newline, which is not part of the prompt; echo adds one: the answer is the file again.
+cat > "$tmp/nasty" <<'EOF'
+it's a "prompt"  with two  blanks, $(touch PWNED1) `touch PWNED2` ; touch PWNED3 > PWNED4 & * ~ $HOME {prompt} {{home}}
+and a second line
+EOF
+run "$R" agent ask echo-agent < "$tmp/nasty"
+expect "Done-check 2: a prompt with blanks, quotes, \$(...), backquotes, ; > & and a newline comes back byte for byte" 0 "$tmp/nasty" "$empty"
+run "$R" agent ask argv-agent < "$tmp/nasty"
+{ echo 2; echo '[--]'; printf '['; printf '%s' "$(cat "$tmp/nasty")"; echo ']'; } > "$want"
+expect "that prompt is ONE argument of the agent's command (2 arguments: -- and the prompt, the newline in it)" 0 "$want" "$empty"
+run "$R" agent ask cat-agent < "$tmp/nasty"
+expect "with askin stdin the agent reads the same bytes on its standard input" 0 "$tmp/nasty" "$empty"
+if [ -z "$(ls "$tmp/work")" ]; then
+  ok "nothing in the prompt was run: no file was created by \$(touch ...), \`touch ...\`, ; touch or >"
+else
+  bad "nothing in the prompt was run: no file was created by \$(touch ...), \`touch ...\`, ; touch or >"; ls -l "$tmp/work"
+fi
+
+# A prompt that starts with `-`: refused where the command has no `--` before {prompt}.
+printf -- '-n is an option of echo\n' > "$tmp/dash"
+run "$R" agent ask echo-agent < "$tmp/dash"
+echo "rang agent ask: the prompt starts with \`-\` and the \`ask\` line of echo-agent has no \`--\` before {prompt}: it would be read as an option; nothing was run" > "$wanterr"
+expect "Done-check 2: a prompt that starts with - is refused for ask echo {prompt} (no -- before it): exit 2, nothing printed" 2 "$empty" "$wanterr"
+run "$R" agent ask argv-agent < "$tmp/dash"
+{ echo 2; echo '[--]'; echo '[-n is an option of echo]'; } > "$want"
+expect "the same prompt after a -- in the ask line is one argument like any other" 0 "$want" "$empty"
+run "$R" agent ask cat-agent < "$tmp/dash"
+expect "the same prompt on standard input (askin stdin) is text" 0 "$tmp/dash" "$empty"
+
+# --- Done-check 3: use changes the state file. ---
+if [ "$AGENT_PLUGIN_SCENARIO" = guest ]; then
+  if [ "$state_before" = off ] && [ "$(stat -c '%U %a' "$STATE")" = "$(id -un) 644" ] && [ "$(stat -c '%U %a' "$(dirname "$STATE")")" = "root 755" ]; then
+    ok "$STATE says off after the boot; it is the session user's, in a directory that is root's"
+  else
+    bad "$STATE says off after the boot; it is the session user's, in a directory that is root's"; ls -ld "$STATE" "$(dirname "$STATE")"; echo "  [$state_before]"
+  fi
+fi
+run "$R" agent use echo-agent
+echo "rang agent: echo-agent is the active agent now; $STATE says echo-agent" > "$want"
+expect "rang agent use echo-agent: one line, exit 0" 0 "$want" "$empty"
+if [ "$(cat "$STATE")" = echo-agent ] && [ "$(wc -l < "$STATE")" -eq 1 ] && [ "$state_before" != echo-agent ]; then
+  ok "Done-check 3: rang agent use echo-agent changes $STATE (it said ${state_before:-nothing}, it says echo-agent)"
+else
+  bad "Done-check 3: rang agent use echo-agent changes $STATE (it said ${state_before:-nothing}, it says $(cat "$STATE"))"
+fi
+if [ "$(cat "$cfg/agent")" = echo-agent ]; then
+  ok "the choice is recorded in ~/.config/<product id>/agent"
+else
+  bad "the choice is recorded in ~/.config/<product id>/agent"; ls -la "$cfg"
+fi
+run "$R" agent ask < "$tmp/plain"
+expect "rang agent ask with no agent named asks the active one, echo-agent" 0 "$tmp/plain" "$empty"
+run "$R" agent list
+if [ "$rc" -eq 0 ] && grep -q '^\* echo-agent: ' "$out" && grep -q '^  claude: ' "$out"; then
+  ok "rang agent list marks echo-agent as the active agent"
+else
+  bad "rang agent list marks echo-agent as the active agent"; show
+fi
+if [ -x /usr/libexec/os/os-status ]; then
+  status=$(/usr/libexec/os/os-status)
+  case "$status" in
+    "agent:echo-agent  "*) ok "the status line shows the id as it is: $status" ;;
+    *) bad "the status line shows the id as it is: $status" ;;
+  esac
+fi
+
+# --- An agent without `oneshot` is not asked. ---
+run "$R" agent ask chat-agent < "$tmp/plain"
+echo "rang agent ask: chat-agent does not answer one prompt (no \`oneshot\` in its caps: interactive); nothing was run" > "$wanterr"
+expect "an agent without oneshot in its caps is refused for ask: exit 2, one line" 2 "$empty" "$wanterr"
+run "$R" agent use chat-agent
+if [ "$rc" -eq 0 ] && [ "$(cat "$STATE")" = chat-agent ]; then
+  ok "rang agent use chat-agent: the state file says chat-agent"
+else
+  bad "rang agent use chat-agent: the state file says chat-agent"; show
+fi
+run "$R" agent ask < "$tmp/plain"
+expect "and as the active agent it is refused for ask as well" 2 "$empty" "$wanterr"
+
+# --- A file of the person's does not take the id of a shipped agent. ---
+sed 's/echo-agent/claude/' "$cfg/agents.d/echo-agent.agent" > "$cfg/agents.d/claude.agent"
+run "$R" agent list
+echo "$cfg/agents.d/claude.agent:1: claude is a shipped agent: a file of yours cannot replace its definition; this file is not used" > "$wanterr"
+if [ "$rc" -eq 1 ] && cmp -s "$err" "$wanterr" && grep -qxF "  claude: Claude Code; caps interactive oneshot tools mcp skills cost model; needs net; perm own; $from" "$out"; then
+  ok "a claude.agent of the person's is named as not used (file:line, exit 1); claude is still the shipped definition"
+else
+  bad "a claude.agent of the person's is named as not used (file:line, exit 1); claude is still the shipped definition"; show
+fi
+rm "$cfg/agents.d/claude.agent"
+
+# --- An agent that is not installed: the choice is recorded, the state says off. ---
+if [ ! -e /usr/bin/claude ]; then
+  run "$R" agent use claude
+  echo "rang agent: claude is the active agent now; $STATE says off (claude is not installed)" > "$want"
+  expect "rang agent use claude, which is not installed here: recorded, one line, exit 0" 0 "$want" "$empty"
+  if [ "$(cat "$STATE")" = off ] && [ "$(cat "$cfg/agent")" = claude ]; then
+    ok "the state file says off again, and the recorded agent is claude"
+  else
+    bad "the state file says off again, and the recorded agent is claude"; cat "$STATE" "$cfg/agent"
+  fi
+fi
+
+if [ "$fail" -eq 0 ]; then echo "agent-plugin.sh: all checks passed"; else echo "agent-plugin.sh: FAILURES above"; fi
+exit "$fail"

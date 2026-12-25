@@ -6,11 +6,13 @@
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
-//! own repository) and `rang agent` (T06.1, `agent`).
+//! own repository) and `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
+//! is defined by).
 use std::io::Write;
 use std::process::ExitCode;
 
 pub mod agent;
+mod agentfile;
 pub mod app;
 pub mod backup;
 pub mod pkg;
@@ -206,16 +208,7 @@ pub fn man_page(table: &Table) -> String {
         s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. bash is installed with it, in the same transaction: the agent runs commands with it, and its package does not depend on it. The line, the key and both names in /etc/apk/world are one commit, \\(lqadd: claude\\-code bash\\(rq; if the install fails, all of it is taken out again: the repositories file gets back its exact bytes, mode and owner, a file that was not there is gone again, and a failure to undo is reported as that. The line is added to the file as it is, byte for byte. The install is refused, before anything is changed, while /etc/apk/repositories or the key's path has changes that are not committed in /etc: the record would otherwise lack them, or take in an edit nobody asked ao to record. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
     }
     if table.bin == "rang" {
-        s += ".SH AGENT\n";
-        s += "\\fBagent\\fR installs, checks, signs in to and starts the coding agent, Claude Code.\n";
-        s += ".TP\n.B rang agent start \\fR[\\-\\-yes] [\\-\\- \\fIarguments\\fR...]\n";
-        s += "Starts the agent. When it is not installed yet, \\(lqao claude\\-code\\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\\-\\-yes: do not ask; required where there is no terminal). What follows \\-\\- is handed to the agent: \\(lqrang agent start \\-\\- \\-\\-version\\(rq.\n";
-        s += ".TP\n.B rang agent check \\fR[\\-\\-json]\n";
-        s += "Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \\(lqrang agent\\(rq is the same.\n";
-        s += ".TP\n.B rang agent login\n";
-        s += "Runs the agent's own sign\\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \\fBcheck\\fR.\n";
-        s += ".PP\n";
-        s += "The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.\n";
+        s += &agent::man();
     }
     if table.bin == "rang" {
         s += ".SH BACKUP\n";

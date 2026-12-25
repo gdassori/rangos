@@ -64,6 +64,15 @@ the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release
 [`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
 the pinned Alpine branch.
 
+## Agents
+
+`rang agent` lists, chooses, checks, signs in to, starts and asks coding agents. The system
+ships the definition of one, Claude Code: on an installed system `rang agent start` installs
+it, after asking, and starts it. Any other command-line agent is added with one small file in
+`~/.config/<product id>/agents.d/`: the commands that check, start and ask it, and what it can
+do. [`docs/agents.md`](docs/agents.md) describes that file and the verbs; `docs/agents/` has
+example definitions for three other tools, tested for their format only.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with

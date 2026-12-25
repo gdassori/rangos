@@ -173,6 +173,9 @@ echo "WHOAMI: $(id -un) $(id -u)"
 echo "NET-ADDR: [$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}')]"
 echo "RANG: $(stat -c '%a %U:%G' /usr/bin/rang 2>/dev/null)"
 rang --help | sed -n 's/^  agent  */RANG-HELP-AGENT: /p'
+# T06.8: the definition of the agent is a file of the installed system, and the one read.
+echo "SHIPPED-AGENT: $(stat -c '%a %U:%G' /usr/share/@ID@/agents.d/claude.agent 2>/dev/null)"
+rang agent list; echo "LIST-RC=$?"
 # From here on the test's own files in /etc are a commit of their own, so that "clean"
 # below means exactly that: git status prints nothing.
 doas sh -s <<'ROOTSH'
@@ -205,6 +208,12 @@ if all "$out" "RANG: 755 root:root" "RANG-HELP-AGENT: install, check, log in to 
 	ok "the installed system has rang, and rang --help describes the agent verb as it is"
 else
 	bad "the installed system has rang, and rang --help describes the agent verb as it is"
+fi
+if all "$out" "SHIPPED-AGENT: 644 root:root" "LIST-RC=0" \
+	"* claude: Claude Code; caps interactive oneshot tools mcp skills cost model; needs net; perm own; /usr/share/$PRODUCT_ID/agents.d/claude.agent"; then
+	ok "T06.8: the installed system has the shipped definition of the agent (root's, mode 644), and rang agent list reads it from there"
+else
+	bad "T06.8: the installed system has the shipped definition of the agent (root's, mode 644), and rang agent list reads it from there"
 fi
 if all "$out" "REPO-FILE-SET=0" "BASE-REPO-FILE: 664 root:root" "SCAFFOLD-RC=0" "BASE-STATE-RC=0" "BASE-COMMITS: 2" "BASE-STATUS-LINES: 0" "BASE-KEY: absent" \
 	"BASE-REPO-LINES: 0 of 3" "BASE-WORLD: claude-code 0, bash 0" "BASE-PACKAGE: [] rc=1" "BASE-BASH: [] rc=1" "BASE-PROGRAM=absent" "BASE-CREDENTIALS=absent"; then

@@ -1,9 +1,10 @@
 #!/sbin/openrc-run
-# Writes /run/os/agent.state at boot (area 6 interface, D08.2/D06.4). Today it is always
-# "off": no agent is installed, there is no network and there are no credentials (T06.1,
-# T06.11 are not done yet). Once an agent exists, `rang agent use` (area 6) rewrites this
-# file; this service only supplies the correct value at boot, before anything has run.
-description="Write the initial agent.state (off: no agent installed)"
+# Writes /run/os/agent.state at boot (area 6 interface, D08.2/D06.4): the id of the live
+# agent, or "off". At boot it is "off": nothing has been started. The file belongs to
+# @DEFAULT_USER@, whose session the status line is part of: `rang agent use` (T06.8) runs
+# as that user and writes the id of the agent it makes active, or "off" when that agent is
+# not installed. The directory stays root's, so the file can be rewritten but not replaced.
+description="Write the initial agent.state (off: no agent started)"
 
 depend() {
 	before os-session os-ready
@@ -12,4 +13,6 @@ depend() {
 start() {
 	mkdir -p /run/os
 	echo off > /run/os/agent.state
+	chown @DEFAULT_USER@ /run/os/agent.state || ewarn "/run/os/agent.state stays root's: rang agent use cannot update it"
+	return 0
 }

@@ -1,7 +1,8 @@
 //! Running another program for its output, with a limit on how much of it is kept and on
 //! how long the whole of it may take (`vendor`: the download of a signing key; `agent`: the
-//! agent's own version and login state; `pkg`: the start check after an install).
-use std::io::Read;
+//! agent's own version and login state, and its answer to one prompt; `pkg`: the start
+//! check after an install).
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,8 +23,23 @@ const DRAIN: Duration = Duration::from_secs(1);
 /// until then (`DRAIN` at most after the end) is returned with the program's own status,
 /// and that process is left to itself. It holds nothing of the caller's but the pipe.
 pub fn capture(c: &mut Command, max: usize, timeout: Duration) -> Option<(bool, Vec<u8>)> {
+    capture_fed(c, None, max, timeout)
+}
+
+/// `capture`, with `input` as the program's stdin: all of it is written, then the pipe is
+/// closed (`rang agent ask` with a prompt that goes to the agent that way). The writing
+/// is never waited for: a program that does not read its input ends as any other, and
+/// the rest of the input goes nowhere.
+pub fn capture_fed(c: &mut Command, input: Option<Vec<u8>>, max: usize, timeout: Duration) -> Option<(bool, Vec<u8>)> {
     let deadline = Instant::now() + timeout;
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    let mut child = c.stdin(stdin).stdout(Stdio::piped()).spawn().ok()?;
+    if let (Some(input), Some(mut to)) = (input, child.stdin.take()) {
+        // Dropping the pipe at the end is what the program reads as the end of its input.
+        std::thread::spawn(move || {
+            let _ = to.write_all(&input);
+        });
+    }
     let mut stdout = child.stdout.take()?;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let (ended, end) = mpsc::channel::<()>();
@@ -83,6 +99,20 @@ mod tests {
         assert_eq!(capture(&mut sh("printf abc"), 16, Duration::from_secs(20)), Some((true, b"abc".to_vec())));
         assert_eq!(capture(&mut sh("printf abc; exit 3"), 16, Duration::from_secs(20)), Some((false, b"abc".to_vec())));
         assert_eq!(capture(&mut sh("cat"), 16, Duration::from_secs(20)), Some((true, Vec::new())));
+    }
+
+    #[test]
+    fn input_is_written_to_the_program_and_then_ended() {
+        let fed = |script: &str, input: &[u8]| capture_fed(&mut sh(script), Some(input.to_vec()), 1 << 20, Duration::from_secs(20));
+        assert_eq!(fed("cat", b"a b\n-c $(d)\n"), Some((true, b"a b\n-c $(d)\n".to_vec())));
+        assert_eq!(fed("cat", b""), Some((true, Vec::new())));
+        // more than a pipe holds, to a program that reads all of it
+        let big = vec![b'x'; 300_000];
+        assert_eq!(fed("wc -c | tr -d ' '", &big), Some((true, b"300000\n".to_vec())));
+        // and to one that reads none of it: it ends, and so does the call
+        let t = Instant::now();
+        assert_eq!(fed("printf done", &big), Some((true, b"done".to_vec())));
+        assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
     }
 
     #[test]
