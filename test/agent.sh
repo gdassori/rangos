@@ -11,7 +11,11 @@
 #      `rang agent start --yes -- --version`, which runs `ao claude-code` and then the agent;
 #      `claude --version`, `claude doctor`, the commit in /etc, `rang agent check`; a key
 #      tampered with afterwards is refused too. bash comes with the agent (F54: the agent
-#      runs commands with it): the same install, the same commit, and no refusal leaves it;
+#      runs commands with it): the same install, the same commit, and no refusal leaves it.
+#      The repositories file is apk's, not text of ours: it has a comment that is not UTF-8
+#      and a mode of its own from boot 1 on, and keeps both; with a change in it that is
+#      not committed the install is refused; an install that fails where there was no
+#      repositories file leaves none;
 #   4. boot 3, the same disk again with no network interface (the reboot of the Done-check):
 #      `claude --version` still prints and nothing ran to make it so.
 #
@@ -135,6 +139,7 @@ else
 	echo "$t-KEY: absent"
 fi
 echo "$t-REPO-LINES: $(grep -cxF '@URL@' /etc/apk/repositories) of $(grep -c . /etc/apk/repositories)"
+echo "$t-REPO-FILE: $(stat -c '%a %U:%G' /etc/apk/repositories)"
 echo "$t-WORLD: claude-code $(grep -cxF claude-code /etc/apk/world), bash $(grep -cxF bash /etc/apk/world)"
 ROOTSH
 	echo "$1-STATE-RC=$?"
@@ -172,6 +177,9 @@ rang --help | sed -n 's/^  agent  */RANG-HELP-AGENT: /p'
 # below means exactly that: git status prints nothing.
 doas sh -s <<'ROOTSH'
 export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+# The repositories file as somebody may well have it: a comment in another encoding (apk
+# reads bytes) and a mode that is not the usual one. Both are there for the whole test.
+printf '# caf\351\n' >> /etc/apk/repositories && chmod 664 /etc/apk/repositories; echo "REPO-FILE-SET=$?"
 git -C /etc add -A && git -C /etc commit -q -m 'test: scaffolding'; echo "SCAFFOLD-RC=$?"
 ROOTSH
 state BASE
@@ -198,8 +206,8 @@ if all "$out" "RANG: 755 root:root" "RANG-HELP-AGENT: install, check, log in to 
 else
 	bad "the installed system has rang, and rang --help describes the agent verb as it is"
 fi
-if all "$out" "SCAFFOLD-RC=0" "BASE-STATE-RC=0" "BASE-COMMITS: 2" "BASE-STATUS-LINES: 0" "BASE-KEY: absent" \
-	"BASE-REPO-LINES: 0 of 2" "BASE-WORLD: claude-code 0, bash 0" "BASE-PACKAGE: [] rc=1" "BASE-BASH: [] rc=1" "BASE-PROGRAM=absent" "BASE-CREDENTIALS=absent"; then
+if all "$out" "REPO-FILE-SET=0" "BASE-REPO-FILE: 664 root:root" "SCAFFOLD-RC=0" "BASE-STATE-RC=0" "BASE-COMMITS: 2" "BASE-STATUS-LINES: 0" "BASE-KEY: absent" \
+	"BASE-REPO-LINES: 0 of 3" "BASE-WORLD: claude-code 0, bash 0" "BASE-PACKAGE: [] rc=1" "BASE-BASH: [] rc=1" "BASE-PROGRAM=absent" "BASE-CREDENTIALS=absent"; then
 	ok "baseline: /etc clean, no agent, no bash, no vendor repository line, no vendor key, no credentials"
 else
 	bad "baseline: /etc clean, no agent, no bash, no vendor repository line, no vendor key, no credentials"
@@ -217,7 +225,7 @@ else
 	bad "offline: rang agent start and ao claude-code each say so in one line and exit 1"
 fi
 if all "$out" "OFFLINE-STATE-RC=0" "OFFLINE-COMMITS: 2" "OFFLINE-STATUS-LINES: 0" "OFFLINE-KEY: absent" \
-	"OFFLINE-REPO-LINES: 0 of 2" "OFFLINE-WORLD: claude-code 0, bash 0" "OFFLINE-PACKAGE: [] rc=1" "OFFLINE-BASH: [] rc=1" "OFFLINE-PROGRAM=absent"; then
+	"OFFLINE-REPO-LINES: 0 of 3" "OFFLINE-WORLD: claude-code 0, bash 0" "OFFLINE-PACKAGE: [] rc=1" "OFFLINE-BASH: [] rc=1" "OFFLINE-PROGRAM=absent"; then
 	ok "offline: nothing installed (no agent, no bash), no commit, /etc clean, no key and no repository line added"
 else
 	bad "offline: nothing installed (no agent, no bash), no commit, /etc clean, no key and no repository line added"
@@ -244,6 +252,31 @@ doas /usr/libexec/os/ao-priv add -- claude-code; echo "WRONGKEY-ROOT-RC=$?"
 agent WRONGKEY
 doas rm '/etc/apk/keys/@KEY@'; echo "WRONGKEY-REMOVED=$?"
 state WRONGKEY
+
+# A change in the repositories file that is not committed. ao commits only what its own
+# run changed, so the install would be recorded without its repository line; committing
+# the file would record an edit nobody asked ao to record. It is refused instead, by the
+# root half, before anything is written.
+doas sh -c 'echo "# a local note" >> /etc/apk/repositories'; echo "PENDING-EDIT=$?"
+ao --yes claude-code; echo "PENDING-RC=$?"
+agent PENDING
+state PENDING
+
+# No repositories file at all, and the record says so; an install that fails (bash is in
+# no repository then). The rollback leaves no file, not an empty one, and no key. Then the
+# file is brought back as it was, with its mode.
+doas sh -s <<'ROOTSH'
+export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+git -C /etc checkout -q -- apk/repositories; echo "PENDING-UNDONE=$?"
+git -C /etc rm -q apk/repositories && git -C /etc commit -q -m 'test: no repositories file'; echo "ABSENT-SETUP=$?"
+/usr/libexec/os/ao-priv add -- claude-code </dev/null; echo "ABSENT-RC=$?"
+if [ -e /etc/apk/repositories ]; then echo "ABSENT-AFTER: there, $(wc -c < /etc/apk/repositories) bytes"; else echo "ABSENT-AFTER: absent"; fi
+if [ -e '/etc/apk/keys/@KEY@' ]; then echo "ABSENT-KEY: there"; else echo "ABSENT-KEY: absent"; fi
+echo "ABSENT-STATUS-LINES: $(git -C /etc status --porcelain --untracked-files=all | wc -l)"
+echo "ABSENT-LEFTOVERS: $(ls -A /etc/apk /etc/apk/keys | grep -c 'ao-tmp')"
+echo "ABSENT-BASH: [$(apk info -e bash 2>/dev/null)]"
+git -C /etc reset -q --hard HEAD~1 && chmod 664 /etc/apk/repositories; echo "ABSENT-UNDONE=$?"
+ROOTSH
 
 # A vendor's package is installed, never tried; and nothing is installed unasked.
 ao try --yes claude-code; echo "TRY-RC=$?"
@@ -284,6 +317,12 @@ echo "COMMIT-REPO-LINE: $(git -C /etc show HEAD:apk/repositories | grep -cxF '@U
 echo "COMMIT-KEY: $(git -C /etc show 'HEAD:apk/keys/@KEY@' | sha256sum | cut -d' ' -f1)"
 echo "COMMIT-WORLD: claude-code $(git -C /etc show HEAD:apk/world | grep -cxF claude-code), bash $(git -C /etc show HEAD:apk/world | grep -cxF bash)"
 git -C /etc show --format= HEAD -- apk/world | sed -n 's/^\([+-][^+-].*\)$/COMMIT-WORLD-DIFF: \1/p'
+# The repositories file: what it was before the install, byte for byte, and the line.
+r_want=$({ git -C /etc show HEAD~1:apk/repositories; echo '@URL@'; } | sha256sum | cut -d' ' -f1)
+r_disk=$(sha256sum < /etc/apk/repositories | cut -d' ' -f1)
+r_head=$(git -C /etc show HEAD:apk/repositories | sha256sum | cut -d' ' -f1)
+if [ "$r_want" = "$r_disk" ] && [ "$r_disk" = "$r_head" ]; then echo "REPO-BYTES: the old bytes and the line, on disk and in the commit"; else echo "REPO-BYTES: differ ($r_want $r_disk $r_head)"; fi
+echo "REPO-COMMENT: $(od -An -tx1 /etc/apk/repositories | tr -d ' \n' | grep -c '2320636166e90a')"
 ROOTSH
 
 rang agent check; echo "CHECK-RC=$?"
@@ -334,13 +373,28 @@ else
 	bad "a wrong key at the key's path: refused by ao and by its root half, each in one line naming the pin; nothing installed (no agent, no bash)"
 fi
 if all "$out" "WRONGKEY-REMOVED=0" "WRONGKEY-STATE-RC=0" "WRONGKEY-COMMITS: 2" "WRONGKEY-STATUS-LINES: 0" \
-	"WRONGKEY-REPO-LINES: 0 of 2" "WRONGKEY-WORLD: claude-code 0, bash 0"; then
+	"WRONGKEY-REPO-LINES: 0 of 3" "WRONGKEY-WORLD: claude-code 0, bash 0"; then
 	ok "the refusal changed nothing: no commit, no repository line, /etc clean once the wrong key is taken away"
 else
 	bad "the refusal changed nothing: no commit, no repository line, /etc clean once the wrong key is taken away"
 fi
+pending_line="ao: /etc/apk/repositories has changes that are not committed (git -C /etc status): commit them or take them back first, the install records that file as it is; nothing was changed"
+if all "$out" "PENDING-EDIT=0" "PENDING-RC=1" "$pending_line" "PENDING-STATE-RC=0" "PENDING-COMMITS: 2" "PENDING-STATUS-LINES: 1" \
+	"PENDING-STATUS:  M apk/repositories" "PENDING-KEY: absent" "PENDING-REPO-LINES: 0 of 4" "PENDING-WORLD: claude-code 0, bash 0" \
+	"PENDING-PACKAGE: [] rc=1" "PENDING-BASH: [] rc=1" "PENDING-UNDONE=0"; then
+	ok "an uncommitted change in /etc/apk/repositories: the install is refused in one line naming the file, before anything is written; the edit is neither committed nor lost"
+else
+	bad "an uncommitted change in /etc/apk/repositories: the install is refused in one line naming the file, before anything is written; the edit is neither committed nor lost"
+fi
+if all "$out" "ABSENT-SETUP=0" "ABSENT-RC=1" "ao: installing claude-code bash failed (apk's own messages are above); nothing was changed" \
+	"ABSENT-AFTER: absent" "ABSENT-KEY: absent" "ABSENT-STATUS-LINES: 0" "ABSENT-LEFTOVERS: 0" "ABSENT-BASH: []" "ABSENT-UNDONE=0" &&
+	[ "$(count "$out" "ao: installing claude-code bash failed; trying once more")" -eq 1 ]; then
+	ok "no repositories file and an install that fails: after the rollback there is no file (not an empty one), no key, nothing uncommitted, and it is true that nothing was changed"
+else
+	bad "no repositories file and an install that fails: after the rollback there is no file (not an empty one), no key, nothing uncommitted, and it is true that nothing was changed"
+fi
 if all "$out" "TRY-RC=1" "NOYES-RC=2" "LOGIN-NOTTY-RC=2" "REFUSED-PACKAGE: [] rc=1" "REFUSED-BASH: [] rc=1" "REFUSED-STATE-RC=0" "REFUSED-COMMITS: 2" \
-	"REFUSED-STATUS-LINES: 0" "REFUSED-KEY: absent" "REFUSED-REPO-LINES: 0 of 2" "REFUSED-WORLD: claude-code 0, bash 0" "REFUSED-CREDENTIALS=absent" &&
+	"REFUSED-STATUS-LINES: 0" "REFUSED-KEY: absent" "REFUSED-REPO-LINES: 0 of 3" "REFUSED-WORLD: claude-code 0, bash 0" "REFUSED-CREDENTIALS=absent" "REFUSED-REPO-FILE: 664 root:root" &&
 	has "$out" "ao try: claude-code comes from its vendor's repository" &&
 	has "$out" "ao: not confirmed: pass --yes where there is no terminal to ask on; nothing was changed" &&
 	has "$out" "rang agent login: needs a terminal"; then
@@ -382,7 +436,12 @@ if all "$out" "COMMIT-FILE: apk/keys/$KEY_NAME" "COMMIT-FILE: apk/repositories" 
 else
 	bad "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256) and the two world lines, claude-code and bash"
 fi
-if all "$out" "INSTALL-STATE-RC=0" "INSTALL-STATUS-LINES: 0" "INSTALL-KEY: $KEY_PIN 644 root:root" "INSTALL-REPO-LINES: 1 of 3" "INSTALL-WORLD: claude-code 1, bash 1"; then
+if all "$out" "REPO-BYTES: the old bytes and the line, on disk and in the commit" "REPO-COMMENT: 1" "INSTALL-REPO-FILE: 664 root:root" "RESTORED-REPO-FILE: 664 root:root"; then
+	ok "the repositories file keeps every byte (a comment that is not UTF-8), its mode (664) and its owner; the line is added after them, on disk and in the commit"
+else
+	bad "the repositories file keeps every byte (a comment that is not UTF-8), its mode (664) and its owner; the line is added after them, on disk and in the commit"
+fi
+if all "$out" "INSTALL-STATE-RC=0" "INSTALL-STATUS-LINES: 0" "INSTALL-KEY: $KEY_PIN 644 root:root" "INSTALL-REPO-LINES: 1 of 4" "INSTALL-WORLD: claude-code 1, bash 1"; then
 	ok "git -C /etc status is clean after the install; the key on disk is the pinned one, root-owned, mode 644"
 else
 	bad "git -C /etc status is clean after the install; the key on disk is the pinned one, root-owned, mode 644"
@@ -445,7 +504,7 @@ else
 	bad "Done-check 4: after the reboot claude --version still prints (${version:-none}); rang agent start starts it without installing anything; bash still runs"
 fi
 if all "$out" "REBOOT-STATE-RC=0" "REBOOT-COMMITS: 3" "REBOOT-SUBJECT: add: claude-code bash" "REBOOT-STATUS-LINES: 0" \
-	"REBOOT-REPO-LINES: 1 of 3" "REBOOT-WORLD: claude-code 1, bash 1" && rline "$out" "REBOOT-KEY: $KEY_PIN [0-7]+ root:root"; then
+	"REBOOT-REPO-LINES: 1 of 4" "REBOOT-REPO-FILE: 664 root:root" "REBOOT-WORLD: claude-code 1, bash 1" && rline "$out" "REBOOT-KEY: $KEY_PIN [0-7]+ root:root"; then
 	ok "after the reboot: no new commit, /etc clean, the repository line and the pinned key still there"
 else
 	bad "after the reboot: no new commit, /etc clean, the repository line and the pinned key still there"
