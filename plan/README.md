@@ -54,7 +54,9 @@ Reviews by a fresh reader at milestone boundaries and before anything is release
 - **Public repository**: no personal names, e-mail addresses, employer names, host paths
   (`/home/<name>/`; only `/home/user` is allowed) or the project's old working name, in files or
   commit messages. `scripts/install-hooks` installs the pre-commit privacy check; run it first in
-  every fresh clone; never commit with `--no-verify`.
+  every fresh clone; never commit with `--no-verify`. In the cloud the check runs without the owner's private
+  denylist (a local-only file, by the owner's choice not stored as a CI secret): reviewers read
+  every diff for personal names and the project's old working name before a merge.
 - **No comparisons**: never name or compare Rang OS with other Linux distributions.
 - **Product id from the recipe**: never hard-code `rangos`; read `PRODUCT_ID` from `recipe.conf` or
   `/etc/os-release`.
