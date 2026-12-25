@@ -120,3 +120,87 @@ Not done: trademark search (USPTO/EUIPO). Final spelling per the user: "Rang OS"
 ## Closed
 
 The user chose Rang OS (ruling 1.17, 2026-12-24; codename Betta, ruling 1.19). The open question above is closed; see the addendum. The package manager is `ao` (ruling 1.20, X16); its collision check is T05.10.
+
+## Command-name collision checks (T03.11, T05.10, T06.12), run 2026-12-25
+
+All lookups ran on 2026-12-25 in one cloud development session. A first run the same day could
+not reach the package-index hosts (the session's network allowlist did not include them); the
+hosts were then allowed and every lookup was repeated. The results below are from the repeat.
+
+Alpine: `docker run --rm --network host alpine:3.25` (image digest
+`sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e`, `/etc/alpine-release`
+3.25.1) with its default `/etc/apk/repositories`, `https://cdn.alpinelinux.org/v3.25/main` and
+`https://cdn.alpinelinux.org/v3.25/community`. `apk update` printed
+`v3.25.1-124-gbda7dadb872 [.../v3.25/main]`, `v3.25.1-128-gc279bda24d8 [.../v3.25/community]`,
+`OK: 28650 distinct packages available`, exit code 0. Positive control in the same container:
+`apk search -e cmd:curl` printed `curl-8.24.0-r0`, exit code 0, so an empty answer means "no
+package provides that command". The edge/testing rows add
+`-X https://dl-cdn.alpinelinux.org/alpine/edge/testing` to the same two repositories and are
+information only; their control `apk search -X ... -e cmd:curl` printed `curl-8.24.0-r0`, exit
+code 0.
+
+Package-contents index of the box image's archive, release trixie, component main:
+`curl -sS -o Contents-amd64.gz https://deb.debian.org/debian/dists/trixie/main/Contents-amd64.gz`,
+HTTP 200, 12,699,567 bytes, exit code 0, sha256
+`3fb7f46705dee87d0721df64b7bc461a862edb4933c358973d55954e1fb0db48`, 1,853,345 lines. Positive
+control: `zgrep -E '(^|/)s?bin/ls[[:space:]]' Contents-amd64.gz` printed three lines
+(`usr/bin/ls utils/coreutils`, `usr/lib/klibc/bin/ls libs/klibc-utils`,
+`usr/lib/plan9/bin/ls utils/9base`), exit code 0. The components contrib, non-free and
+non-free-firmware were not looked at.
+
+### `rang` (T03.11)
+
+| Lookup | Command | Output | Exit code | Verdict |
+|---|---|---|---|---|
+| Alpine 3.25 main + community | `apk search -e cmd:rang` | prints nothing | 1 | no package provides the command |
+| Alpine edge/testing (information) | `apk search -X https://dl-cdn.alpinelinux.org/alpine/edge/testing -e cmd:rang` | prints nothing | 1 | no package provides the command |
+| trixie contents index | `zgrep -E '(^\|/)s?bin/rang[[:space:]]' Contents-amd64.gz` | prints nothing | 1 | no `bin/rang` or `sbin/rang` in any package |
+
+Resolution of the known match (the source package `rang`, a terminal-colour C++ library): its
+only binary package in the index is `librang-dev`.
+`zgrep -E '[[:space:]]([a-z]+/)?(librang-dev|rang)(,|$)' Contents-amd64.gz` printed seven paths,
+exit code 0, all owned by `libs/librang-dev`:
+
+```
+usr/include/rang.hpp
+usr/lib/x86_64-linux-gnu/cmake/rang/rang-config-version.cmake
+usr/lib/x86_64-linux-gnu/cmake/rang/rang-config.cmake
+usr/lib/x86_64-linux-gnu/pkgconfig/rang.pc
+usr/share/doc/librang-dev/changelog.Debian.amd64.gz
+usr/share/doc/librang-dev/changelog.Debian.gz
+usr/share/doc/librang-dev/copyright
+```
+
+It is a header-only development package and ships no `/usr/bin/rang` or any other executable.
+The command name `rang` is therefore unused in both indexes; the question left open in the
+addendum above ("check that it ships no `/usr/bin/rang`") is closed. Installing `librang-dev` in
+a box puts no command on the path.
+
+### `ao` (T05.10)
+
+| Lookup | Command | Output | Exit code | Verdict |
+|---|---|---|---|---|
+| Alpine 3.25 main + community | `apk search -e cmd:ao` | prints nothing | 1 | no package provides the command |
+| Alpine edge/testing (information) | `apk search -X https://dl-cdn.alpinelinux.org/alpine/edge/testing -e cmd:ao` | prints nothing | 1 | no package provides the command |
+| trixie contents index | `zgrep -E '(^\|/)s?bin/ao[[:space:]]' Contents-amd64.gz` | prints nothing | 1 | no `bin/ao` or `sbin/ao` in any package |
+
+No match, nothing to resolve.
+
+### `smith` (T06.12)
+
+| Lookup | Command | Output | Exit code | Verdict |
+|---|---|---|---|---|
+| Alpine 3.25 main + community | `apk search -e cmd:smith` | prints nothing | 1 | no package provides the command |
+| Alpine edge/testing (information) | `apk search -X https://dl-cdn.alpinelinux.org/alpine/edge/testing -e cmd:smith` | prints nothing | 1 | no package provides the command |
+| trixie contents index | `zgrep -E '(^\|/)s?bin/smith[[:space:]]' Contents-amd64.gz` | prints nothing | 1 | no `bin/smith` or `sbin/smith` in any package |
+| crates.io, crate `rangos-smith` | `curl -s -A 'crate-name-check/1.0' -o /dev/null -w '%{http_code}' https://crates.io/api/v1/crates/rangos-smith` | `404` | 0 | free on 2026-12-25 |
+
+No match, nothing to resolve. Notes on the crates.io lookup: the same command with
+`-A 'curl/8'` printed `403` (an empty response from the site's edge), so that user agent gives
+no answer; with the user agent above, the control `.../crates/serde` printed `200`. The sparse
+index agrees: `curl -s -A 'curl/8' -o /dev/null -w '%{http_code}' https://index.crates.io/ra/ng/rangos-smith`
+printed `404` (exit code 0), and the control `https://index.crates.io/se/rd/serde` printed `200`.
+A free name is not a reserved name: it stays free only until someone publishes it.
+
+Also in the same container, as information: `apk search -e rang rangos ao smith` (package names,
+not commands) printed nothing, exit code 4.
