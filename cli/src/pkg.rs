@@ -18,18 +18,26 @@
 //!
 //! `ao try` installs without a commit and writes a record per package under
 //! `/var/lib/PRODUCT_ID/try/` (the names are also published in `/run/PRODUCT_ID/try.list`).
-//! `ao-priv gc` (the OpenRC service `os-try-gc`, run at every boot and on request) removes
-//! what is still recorded there; a watcher started by `ao try` runs the same removal once
-//! the session that tried the package has ended. `ao try --promote`, or a plain `ao <name>`,
-//! keeps the package instead and commits it.
+//! A record names the session that tried the package. `ao-priv gc` (the OpenRC service
+//! `os-try-gc`, run at every boot and on request) removes what is still recorded there,
+//! whoever tried it; a watcher started by `ao try` removes what its own session tried, and
+//! nothing else, once that session has ended. `ao try --promote`, or a plain `ao <name>`,
+//! keeps the package instead and commits it. A package the last commit lists is never
+//! removed by either, and neither removes anything when that commit cannot be read.
+//!
+//! One lock (`Lock`) is held by the root half from before it looks at `/etc` until the
+//! change is recorded or undone, the try records included: two requests never work on the
+//! `/etc` repository at the same time.
 //!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
 use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// The root half: a link to the `ao` binary, and the only command the installed system's
 /// doas rule permits.
@@ -38,6 +46,8 @@ const ETC: &str = "/etc";
 const WORLD: &str = "/etc/apk/world";
 /// `WORLD` as the `/etc` repository names it.
 const WORLD_REL: &str = "apk/world";
+/// How long a request waits for the one that holds the lock before it gives up.
+const LOCK_WAIT_SECS: u64 = 120;
 
 /// Packages `ao rm` refuses to remove (D05.1): without them the system does not boot, cannot
 /// install anything, or cannot record what it installs.
@@ -241,6 +251,113 @@ pub fn stat_field(stat: &str, n: usize) -> Option<&str> {
     rest.split_whitespace().nth(n.checked_sub(3)?)
 }
 
+/// A try record: the session that tried the package, and the `/etc` paths the try changed
+/// (for a later promotion).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TryRecord {
+    /// `<pid of the session leader> <its start time>` (fields 6 and 22 of proc(5) stat): the
+    /// start time makes a later process with the same pid a different owner. `None` when
+    /// the try had no session to belong to; only a collection of everything removes it.
+    pub owner: Option<String>,
+    pub paths: Vec<Vec<u8>>,
+}
+
+/// The owner of a session's tries, as the records name it; `None` unless both are numbers.
+pub fn owner_of(pid: &str, start: &str) -> Option<String> {
+    let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|c| c.is_ascii_digit());
+    (digits(pid) && digits(start)).then(|| format!("{pid} {start}"))
+}
+
+/// A record as it is stored: NUL-terminated fields, the owner (`-` for none) and then the
+/// paths.
+pub fn encode_record(owner: Option<&str>, paths: &BTreeSet<Vec<u8>>) -> Vec<u8> {
+    let mut v = owner.unwrap_or("-").as_bytes().to_vec();
+    v.push(0);
+    for p in paths {
+        v.extend_from_slice(p);
+        v.push(0);
+    }
+    v
+}
+
+/// Reads a stored record. A first field that is neither an owner nor `-` is a path: a
+/// record written without an owner field has none.
+pub fn decode_record(bytes: &[u8]) -> TryRecord {
+    let mut rec = TryRecord::default();
+    for (i, f) in bytes.split(|c| *c == 0).filter(|f| !f.is_empty()).enumerate() {
+        if i == 0 {
+            if f == b"-" {
+                continue;
+            }
+            let owner = std::str::from_utf8(f).ok().and_then(|o| o.split_once(' ')).and_then(|(p, t)| owner_of(p, t));
+            if owner.is_some() {
+                rec.owner = owner;
+                continue;
+            }
+        }
+        rec.paths.push(f.to_vec());
+    }
+    rec
+}
+
+/// The names a collection covers: every recorded one, or with `owner` only those that
+/// session tried.
+pub fn records_of(records: &[(String, TryRecord)], owner: Option<&str>) -> Vec<String> {
+    records.iter().filter(|(_, r)| owner.is_none() || r.owner.as_deref() == owner).map(|(n, _)| n.clone()).collect()
+}
+
+/// Of `names`, those a collection removes: installed by name and not in the last commit.
+/// A name the last commit lists stays, whatever a try record says about it.
+pub fn uncommitted(names: &[String], installed: &[&str], recorded: &[&str]) -> Vec<String> {
+    names.iter().filter(|n| installed.contains(&n.as_str()) && !recorded.contains(&n.as_str())).cloned().collect()
+}
+
+/// The one lock of a package transaction and its record in `/etc`: an exclusive flock(2)
+/// on a file only root can open. The kernel drops it when the file is closed, and so on
+/// every way out of the process that holds it, a kill included; no program started by the
+/// holder inherits the file (it is opened close-on-exec).
+#[derive(Debug)]
+pub struct Lock {
+    _file: std::fs::File,
+}
+
+/// Why `Lock::take` did not return a lock.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LockError {
+    /// Somebody else still held it when the wait was over.
+    Busy,
+    Failed(String),
+}
+
+impl Lock {
+    /// Takes the lock at `path`, creating the file (mode 0600) and its directory if needed.
+    /// If somebody else holds it: calls `notice` once, then waits up to `wait` for it.
+    pub fn take(path: &Path, wait: Duration, notice: &mut dyn FnMut()) -> Result<Lock, LockError> {
+        let failed = |e: std::io::Error| LockError::Failed(format!("{}: {e}", path.display()));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(failed)?;
+        }
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(path).map_err(failed)?;
+        let end = Instant::now() + wait;
+        let mut told = false;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Lock { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
+            }
+            if !told {
+                notice();
+                told = true;
+            }
+            if Instant::now() >= end {
+                return Err(LockError::Busy);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 fn valid_product_id(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty() && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
@@ -417,7 +534,7 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let Some(verb) = verb else {
         let mut io = Io { out, err, json: false };
         return if args[0] == "gc" && args.len() == 1 {
-            gc(&mut io)
+            gc(None, &mut io)
         } else if args[0] == "watch" && args.len() == 3 {
             watch(&args[1], &args[2], &mut io)
         } else {
@@ -436,8 +553,40 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     run_request(&req, &mut io)
 }
 
-/// Carries a checked request out, as root, and prints the result.
+/// The lock file. `/run` is root's, and so is the directory made in it.
+fn lock_path() -> PathBuf {
+    Path::new("/run").join(product_id()).join("ao.lock")
+}
+
+/// Takes the lock for one request, or says in one line why not. A request that finds it
+/// held says so and waits, `LOCK_WAIT_SECS` at most, then gives up without having changed
+/// anything.
+fn lock(io: &mut Io) -> Result<Lock, String> {
+    let path = lock_path();
+    let taken = Lock::take(&path, Duration::from_secs(LOCK_WAIT_SECS), &mut || {
+        io.fail(&format!("ao: another package operation is running; waiting for it (up to {LOCK_WAIT_SECS} s)"));
+    });
+    match taken {
+        Ok(l) => match l._file.metadata() {
+            Ok(m) if m.uid() == 0 && m.is_file() => Ok(l),
+            _ => Err(format!("ao: the package lock {} is not a file of root; nothing was changed", path.display())),
+        },
+        Err(LockError::Busy) => Err(format!("ao: another package operation is still running after {LOCK_WAIT_SECS} s; nothing was changed")),
+        Err(LockError::Failed(e)) => Err(format!("ao: cannot take the package lock: {e}; nothing was changed")),
+    }
+}
+
+/// Carries a checked request out, as root, and prints the result. The lock is held from
+/// here to the end: the snapshot of `/etc`, apk, the commit or the rollback, and the try
+/// records all happen under it.
 fn run_request(req: &Request, io: &mut Io) -> u8 {
+    let _lock = match lock(io) {
+        Ok(l) => l,
+        Err(msg) => {
+            io.fail(&msg);
+            return 1;
+        }
+    };
     let result = match req.verb {
         Verb::Add => do_add(&req.names, io),
         Verb::Try if req.promote => do_promote(&req.names, io),
@@ -497,7 +646,9 @@ fn git_io(args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
     if o.status.success() {
         Ok(o.stdout)
     } else {
-        Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&o.stderr).trim()))
+        // One line, whatever git wrote: the callers put it into one-line messages.
+        let said = String::from_utf8_lossy(&o.stderr);
+        Err(format!("git {}: {}", args[0], said.split_whitespace().collect::<Vec<_>>().join(" ")))
     }
 }
 
@@ -516,9 +667,18 @@ fn dirty_paths() -> Result<BTreeSet<Vec<u8>>, String> {
     git_out(&["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]).map(|o| parse_status(&o))
 }
 
-/// The world file of the last commit; empty if that commit has none.
-fn head_world() -> String {
-    git_out(&["show", &format!("HEAD:{WORLD_REL}")]).map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default()
+/// The world file of the last commit; empty if that commit has none. An error if the
+/// commit cannot be read: "nothing is recorded" must never be concluded from a failure.
+fn head_world() -> Result<String, String> {
+    if git_out(&["ls-tree", "-z", "HEAD", "--", WORLD_REL])?.is_empty() {
+        return Ok(String::new());
+    }
+    git_out(&["show", &format!("HEAD:{WORLD_REL}")]).map(|o| String::from_utf8_lossy(&o).into_owned())
+}
+
+/// The world file as it is on disk; an error if it cannot be read.
+fn read_world() -> Result<String, String> {
+    std::fs::read_to_string(WORLD).map_err(|e| format!("cannot read {WORLD}: {e}"))
 }
 
 /// What `/etc` looked like before an operation, to tell its changes from older ones.
@@ -526,14 +686,16 @@ struct Before {
     repo: bool,
     dirty: BTreeSet<Vec<u8>>,
     world: String,
+    /// The world file of the last commit (empty without a repository).
+    head: String,
 }
 
 /// Taken before anything is changed. Refuses when somebody has staged changes in the `/etc`
 /// repository without committing them: they would end up in a commit named after a package.
 fn before() -> Result<Before, String> {
-    let world = read(WORLD);
+    let world = read_world().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     if !has_repo() {
-        return Ok(Before { repo: false, dirty: BTreeSet::new(), world });
+        return Ok(Before { repo: false, dirty: BTreeSet::new(), world, head: String::new() });
     }
     let staged = git().args(["diff", "--cached", "--quiet"]).status().map_err(|e| format!("ao: cannot run git: {e}"))?;
     match staged.code() {
@@ -542,7 +704,8 @@ fn before() -> Result<Before, String> {
         _ => return Err(format!("ao: {ETC} is not a usable git repository (git -C {ETC} status); nothing was changed")),
     }
     let dirty = dirty_paths().map_err(|e| format!("ao: {e}; nothing was changed"))?;
-    Ok(Before { repo: true, dirty, world })
+    let head = head_world().map_err(|e| format!("ao: cannot read the package record of {ETC} ({e}); nothing was changed"))?;
+    Ok(Before { repo: true, dirty, world, head })
 }
 
 /// The paths the operation made dirty: dirty now, clean before. The world file is left
@@ -620,13 +783,11 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
                 paths.extend(try_paths(n).into_iter().filter(|p| now.contains(p)));
             }
         }
-        commit(&paths, &world_for_add(&head_world(), &read(WORLD), names), &format!("add: {list}"))
+        commit(&paths, &world_for_add(&b.head, &read_world()?, names), &format!("add: {list}"))
     })();
     match recorded {
         Ok(sha) => {
-            for n in &tried {
-                try_forget(n);
-            }
+            forget(&tried, io);
             try_publish();
             match &sha {
                 Some(sha) => io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}")),
@@ -659,15 +820,13 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Err(format!("ao: removing {} failed", names.join(" ")));
     }
     let list = names.join(" ");
-    for n in names {
-        try_forget(n);
-    }
+    forget(names, io);
     try_publish();
     if !b.repo {
         io.say(&format!("ao: removed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = changed_since(&b).and_then(|paths| commit(&paths, &world_for_rm(&head_world(), &read(WORLD), names), &format!("rm: {list}")));
+    let recorded = changed_since(&b).and_then(|paths| commit(&paths, &world_for_rm(&b.head, &read_world()?, names), &format!("rm: {list}")));
     match recorded {
         Ok(Some(sha)) => {
             io.say(&format!("ao: removed {list}; recorded in {ETC} as {sha} rm: {list}"));
@@ -688,9 +847,9 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
 // try: install without a record, remove when the session ends or at the next boot
 // ---------------------------------------------------------------------------
 
-/// One file per package being tried, named after it; its content is the list of `/etc`
-/// paths the try changed (NUL-separated), for a later promotion. On disk, not in /run: a
-/// try must still be found, and removed, at the boot after a crash or a power loss.
+/// One file per package being tried, named after it; its content is a `TryRecord`. On
+/// disk, not in /run: a try must still be found, and removed, at the boot after a crash or
+/// a power loss.
 fn try_dir() -> PathBuf {
     Path::new("/var/lib").join(product_id()).join("try")
 }
@@ -700,29 +859,60 @@ fn try_list() -> PathBuf {
     Path::new("/run").join(product_id()).join("try.list")
 }
 
+/// Every record, sorted by name. No directory means no record; any other failure to read
+/// the directory or one of its records is an error, never "nothing is being tried".
+fn try_records() -> Result<Vec<(String, TryRecord)>, String> {
+    let dir = try_dir();
+    let unreadable = |e: std::io::Error| format!("cannot read the try records in {}: {e}", dir.display());
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unreadable)?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if valid_name(&name) {
+            records.push((name, decode_record(&std::fs::read(entry.path()).map_err(unreadable)?)));
+        }
+    }
+    records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(records)
+}
+
+/// The names being tried, as far as the records can be read.
 fn try_names() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(try_dir())
-        .map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| valid_name(n)).collect())
-        .unwrap_or_default();
-    names.sort_unstable();
-    names
+    try_records().map(|r| records_of(&r, None)).unwrap_or_default()
 }
 
 fn try_paths(name: &str) -> Vec<Vec<u8>> {
-    std::fs::read(try_dir().join(name))
-        .map(|b| b.split(|c| *c == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect())
-        .unwrap_or_default()
+    std::fs::read(try_dir().join(name)).map(|b| decode_record(&b).paths).unwrap_or_default()
 }
 
-fn try_record(name: &str, paths: &BTreeSet<Vec<u8>>) -> Result<(), String> {
+fn try_record(name: &str, owner: Option<&str>, paths: &BTreeSet<Vec<u8>>) -> Result<(), String> {
     let dir = try_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("ao: cannot create {}: {e}", dir.display()))?;
-    let content: Vec<u8> = paths.iter().flat_map(|p| p.iter().copied().chain(std::iter::once(0))).collect();
-    std::fs::write(dir.join(name), content).map_err(|e| format!("ao: cannot write {}: {e}", dir.join(name).display()))
+    std::fs::write(dir.join(name), encode_record(owner, paths)).map_err(|e| format!("ao: cannot write {}: {e}", dir.join(name).display()))
 }
 
-fn try_forget(name: &str) {
-    let _ = std::fs::remove_file(try_dir().join(name));
+/// Deletes the record of `name`. A record that is not there is not an error.
+fn try_forget(name: &str) -> Result<(), String> {
+    match std::fs::remove_file(try_dir().join(name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{name} ({e})")),
+        _ => Ok(()),
+    }
+}
+
+/// Deletes the records of `names` after an add or a remove that has already taken effect.
+/// A record that cannot be deleted is reported and otherwise harmless: a collection leaves
+/// a package the last commit lists alone, and finds nothing to remove for one that is gone.
+fn forget(names: &[String], io: &mut Io) {
+    for n in names {
+        if let Err(e) = try_forget(n) {
+            io.fail(&format!("ao: note: could not delete the try record of {e}"));
+        }
+    }
 }
 
 /// Rewrites `/run/PRODUCT_ID/try.list` from the records; removes it when nothing is tried.
@@ -739,10 +929,13 @@ fn try_publish() {
     let _ = std::fs::write(&list, names.iter().map(|n| format!("{n}\n")).collect::<String>());
 }
 
-/// `ao try <names>`: install, no commit. The record is written before apk runs, so that a
-/// try interrupted half-way is still removed later.
+/// `ao try <names>`: install, no commit. The record, which names this session as the owner
+/// of the try, is written before apk runs, so that a try interrupted half-way is still
+/// removed later.
 fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before()?;
+    let session = own_session();
+    let owner = session.as_ref().and_then(|(pid, start)| owner_of(pid, start));
     let listed = names_in(&b.world);
     let new: Vec<String> = names.iter().filter(|n| !listed.contains(&n.as_str())).cloned().collect();
     for n in names.iter().filter(|n| !new.contains(n)) {
@@ -754,12 +947,12 @@ fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let abandon = |io: &Io, new: &[String]| {
         undo_add(io, &b.world, new);
         for n in new {
-            try_forget(n);
+            let _ = try_forget(n);
         }
         try_publish();
     };
     for n in &new {
-        if let Err(e) = try_record(n, &BTreeSet::new()) {
+        if let Err(e) = try_record(n, owner.as_deref(), &BTreeSet::new()) {
             abandon(io, &new);
             return Err(e);
         }
@@ -772,11 +965,13 @@ fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if b.repo {
         if let Ok(paths) = changed_since(&b) {
             for n in &new {
-                let _ = try_record(n, &paths);
+                let _ = try_record(n, owner.as_deref(), &paths);
             }
         }
     }
-    watch_session();
+    if let (Some((pid, start)), Some(_)) = (&session, &owner) {
+        watch_session(pid, start);
+    }
     let list = new.join(" ");
     io.say(&format!("ao: trying {list}: not recorded; removed when this session ends or at the next boot (keep it with: ao try --promote {list})"));
     Ok(None)
@@ -791,53 +986,80 @@ fn do_promote(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     do_add(names, io)
 }
 
-/// `ao-priv gc` (the service `os-try-gc`): removes every package still being tried. A name
-/// the last commit lists is left installed, whatever the record says: something recorded in
-/// `/etc` is never removed here.
-fn gc(io: &mut Io) -> u8 {
-    let tried = try_names();
-    if tried.is_empty() {
+/// A collection of tried packages, under the lock. With `owner`, what that session tried
+/// (its watcher, when the session has ended); without, everything still being tried
+/// (`ao-priv gc`: the service `os-try-gc`, at boot and on request).
+fn gc(owner: Option<&str>, io: &mut Io) -> u8 {
+    let collected = lock(io).and_then(|_lock| collect(owner, io));
+    match collected {
+        Ok(()) => 0,
+        Err(msg) => {
+            io.fail(&msg);
+            1
+        }
+    }
+}
+
+/// Removes the packages of the covered records that are installed and not in the last
+/// commit, then deletes those records. A name the last commit lists is left installed,
+/// whatever a record says: something recorded in `/etc` is never removed here. When the
+/// records, the world file or the last commit cannot be read, nothing is removed and no
+/// record is deleted.
+fn collect(owner: Option<&str>, io: &mut Io) -> Result<(), String> {
+    const KEPT: &str = "nothing was removed and the try records are kept";
+    let records = try_records().map_err(|e| format!("ao: {e}; {KEPT}"))?;
+    let names = records_of(&records, owner);
+    if names.is_empty() {
         try_publish();
-        return 0;
+        return Ok(());
     }
-    let world = read(WORLD);
-    let installed = names_in(&world);
-    let head = if has_repo() { head_world() } else { String::new() };
-    let recorded = names_in(&head);
-    let del: Vec<String> = tried.iter().filter(|n| installed.contains(&n.as_str()) && !recorded.contains(&n.as_str())).cloned().collect();
+    let world = read_world().map_err(|e| format!("ao: {e}; {KEPT}"))?;
+    let head = if has_repo() {
+        head_world().map_err(|e| format!("ao: cannot read the package record of {ETC} ({e}); {KEPT}"))?
+    } else {
+        String::new()
+    };
+    let del = uncommitted(&names, &names_in(&world), &names_in(&head));
     if !del.is_empty() && !apk(io, &["--no-progress", "del"], &del) {
-        io.fail(&format!("ao: could not remove {} after the try; it stays recorded as tried", del.join(" ")));
-        return 1;
+        return Err(format!("ao: could not remove {} after the try; it stays recorded as tried", del.join(" ")));
     }
-    for n in &tried {
-        try_forget(n);
-    }
+    let left: Vec<String> = names.iter().filter_map(|n| try_forget(n).err()).collect();
     try_publish();
     if !del.is_empty() {
         io.say(&format!("ao: removed after the try: {}", del.join(" ")));
     }
-    0
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("ao: could not delete the try record of {}", left.join(", ")))
+    }
 }
 
-/// Starts the watcher for the session this process belongs to, unless it already has one:
-/// a detached copy of the root half that waits for the session leader (the login shell,
-/// usually) to exit and then runs `gc`. No hook in the user's shell and no way from the
-/// user to root is needed for it. If it cannot be started, the next boot removes the try.
-fn watch_session() {
+/// The session this process belongs to: the pid of its leader (the login shell, usually)
+/// and the leader's start time.
+fn own_session() -> Option<(String, String)> {
+    let own = read("/proc/self/stat");
+    let sid = stat_field(&own, 6)?.to_string();
+    let leader = read(format!("/proc/{sid}/stat"));
+    let start = stat_field(&leader, 22)?.to_string();
+    Some((sid, start))
+}
+
+/// Starts the watcher for a session, unless it already has one: a detached copy of the
+/// root half that waits for the session leader to exit and then collects what that session
+/// tried. No hook in the user's shell and no way from the user to root is needed for it.
+/// If it cannot be started, the next boot removes the try.
+fn watch_session(pid: &str, start: &str) {
     if !Path::new(HELPER).exists() {
         return;
     }
-    let own = read("/proc/self/stat");
-    let Some(sid) = stat_field(&own, 6) else { return };
-    let leader = read(format!("/proc/{sid}/stat"));
-    let Some(start) = stat_field(&leader, 22) else { return };
-    let marker = watch_marker(sid);
+    let marker = watch_marker(pid, start);
     if std::fs::OpenOptions::new().write(true).create_new(true).open(&marker).is_err() {
         return;
     }
     let spawned = Command::new("setsid")
         .arg(HELPER)
-        .args(["watch", sid, start])
+        .args(["watch", pid, start])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -847,26 +1069,27 @@ fn watch_session() {
     }
 }
 
-fn watch_marker(sid: &str) -> PathBuf {
-    Path::new("/run").join(product_id()).join(format!("try.watch.{sid}"))
+fn watch_marker(pid: &str, start: &str) -> PathBuf {
+    Path::new("/run").join(product_id()).join(format!("try.watch.{pid}.{start}"))
 }
 
 /// `ao-priv watch <pid> <starttime>`: waits until process <pid> (a session leader) is gone,
-/// or is no longer the process that started at <starttime>, then runs `gc`. Ends at once
-/// when nothing is being tried any more.
+/// or is no longer the process that started at <starttime>, then collects what that session
+/// tried: only that, another session's tries stay. Ends when the session has no try left.
 fn watch(pid: &str, start: &str, io: &mut Io) -> u8 {
-    let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|c| c.is_ascii_digit());
-    if !digits(pid) || !digits(start) {
+    let Some(owner) = owner_of(pid, start) else {
         io.fail("usage: ao-priv watch <pid> <starttime>");
         return 2;
-    }
-    let second = std::time::Duration::from_secs(1);
+    };
+    let second = Duration::from_secs(1);
+    // A record that cannot be read counts as a try of this session: keep waiting.
+    let has_tries = |owner: &str| try_records().map(|r| !records_of(&r, Some(owner)).is_empty()).unwrap_or(true);
     let mut rc = 0;
-    while !try_names().is_empty() {
+    loop {
         if stat_field(&read(format!("/proc/{pid}/stat")), 22) != Some(start) {
-            // The apk database may be busy for a moment: a few attempts, then the next boot.
+            // The lock or the apk database may be busy: a few attempts, then the next boot.
             for _ in 0..6 {
-                rc = gc(io);
+                rc = gc(Some(&owner), io);
                 if rc == 0 {
                     break;
                 }
@@ -874,9 +1097,19 @@ fn watch(pid: &str, start: &str, io: &mut Io) -> u8 {
             }
             break;
         }
+        if !has_tries(&owner) {
+            // Under the lock: a try of this session that is just being made either has its
+            // record seen here, or finds the marker gone and starts a watcher of its own.
+            if let Ok(_lock) = lock(io) {
+                if !has_tries(&owner) {
+                    let _ = std::fs::remove_file(watch_marker(pid, start));
+                    return 0;
+                }
+            }
+        }
         std::thread::sleep(second);
     }
-    let _ = std::fs::remove_file(watch_marker(pid));
+    let _ = std::fs::remove_file(watch_marker(pid, start));
     rc
 }
 
@@ -1047,6 +1280,85 @@ mod tests {
         assert_eq!(stat_field(stat, 22), Some("987654"));
         assert_eq!(stat_field(stat, 2), None);
         assert_eq!(stat_field("", 6), None);
+    }
+
+    #[test]
+    fn a_try_record_keeps_its_owner_and_its_paths() {
+        let paths: BTreeSet<Vec<u8>> = [b"chrony/chrony.conf".to_vec(), b"passwd".to_vec()].into();
+        let owner = owner_of("1234", "567890").unwrap();
+        assert_eq!(owner, "1234 567890");
+        let rec = decode_record(&encode_record(Some(&owner), &paths));
+        assert_eq!(rec.owner.as_deref(), Some("1234 567890"));
+        assert_eq!(rec.paths, vec![b"chrony/chrony.conf".to_vec(), b"passwd".to_vec()]);
+        let rec = decode_record(&encode_record(None, &paths));
+        assert_eq!(rec.owner, None);
+        assert_eq!(rec.paths.len(), 2);
+        assert_eq!(decode_record(&encode_record(Some(&owner), &BTreeSet::new())), TryRecord { owner: Some(owner), paths: vec![] });
+        assert_eq!(decode_record(b""), TryRecord::default());
+    }
+
+    #[test]
+    fn a_record_without_an_owner_field_has_no_owner() {
+        let rec = decode_record(b"chrony/chrony.conf\0passwd\0");
+        assert_eq!(rec.owner, None);
+        assert_eq!(rec.paths, vec![b"chrony/chrony.conf".to_vec(), b"passwd".to_vec()]);
+        for bad in [("", "1"), ("1", ""), ("1x", "2"), ("-1", "2"), ("1 2", "3"), ("1", "2\n")] {
+            assert_eq!(owner_of(bad.0, bad.1), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_collects_its_own_tries_only() {
+        let rec = |owner: Option<&str>| TryRecord { owner: owner.map(str::to_string), paths: vec![] };
+        let records = vec![
+            ("htop".to_string(), rec(Some("100 5000"))),
+            ("jq".to_string(), rec(Some("200 6000"))),
+            ("less".to_string(), rec(None)),
+            ("tree".to_string(), rec(Some("100 7000"))),
+        ];
+        assert_eq!(records_of(&records, Some("200 6000")), ["jq"]);
+        assert_eq!(records_of(&records, Some("100 5000")), ["htop"]);
+        // The same pid started at another time is another session.
+        assert_eq!(records_of(&records, Some("100 7000")), ["tree"]);
+        assert!(records_of(&records, Some("300 1")).is_empty());
+        // Boot, and the service: everything, the tries without an owner included.
+        assert_eq!(records_of(&records, None), ["htop", "jq", "less", "tree"]);
+    }
+
+    #[test]
+    fn a_collection_never_removes_what_the_last_commit_lists() {
+        let names = args(&["htop", "jq", "tree"]);
+        // tree is committed and has a stale record; htop is not installed any more.
+        assert_eq!(uncommitted(&names, &["alpine-base", "jq", "tree"], &["alpine-base", "tree"]), ["jq"]);
+        assert!(uncommitted(&names, &["htop", "jq", "tree"], &["htop", "jq", "tree"]).is_empty());
+        assert_eq!(uncommitted(&names, &["htop", "jq", "tree"], &[]), ["htop", "jq", "tree"]);
+    }
+
+    #[test]
+    fn the_lock_has_one_holder_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("ao-lock-test-{}", std::process::id()));
+        let path = dir.join("made").join("ao.lock");
+        let mut notices = 0;
+        let first = Lock::take(&path, Duration::ZERO, &mut || notices += 1).expect("a free lock is taken at once");
+        assert_eq!(notices, 0);
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        // A second request is told once, waits, and gives up.
+        let waited = Instant::now();
+        assert_eq!(Lock::take(&path, Duration::from_millis(300), &mut || notices += 1).err(), Some(LockError::Busy));
+        assert_eq!(notices, 1);
+        assert!(waited.elapsed() >= Duration::from_millis(300));
+        // A request that is waiting gets the lock when the holder lets go of it.
+        let waiter = std::thread::spawn({
+            let path = path.clone();
+            move || Lock::take(&path, Duration::from_secs(30), &mut || ()).is_ok()
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        drop(first);
+        assert!(waiter.join().unwrap());
+        // ... and it is free again once that one is done.
+        assert!(Lock::take(&path, Duration::ZERO, &mut || notices += 1).is_ok());
+        assert_eq!(notices, 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
