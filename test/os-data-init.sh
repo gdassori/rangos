@@ -114,15 +114,29 @@ else
 	bad "partition 1 was never mounted while the tables were written (the rounds prove nothing)"
 fi
 
-# 5. F64: the re-read cannot succeed - partition 1 of the old table is held from the moment
-# the new table is written, first by a mount, then by a process that keeps it open. The
-# layout must stop before it formats anything and name what holds the disk, with the answer
-# the re-read got.
+# 5. F64: partition 1 of the old table is held from the moment the new table is written.
+# released: by a mount that goes away two seconds after the last table write; the kernel
+# refuses every re-read until then, and the layout must complete all the same (exit status
+# 97: the end of the layout in these cases). mount, open: by a mount, then by a process that
+# keeps it open, for good; the layout must stop before it formats anything and name what
+# holds the disk, with the answer the re-read got.
 out5=$(CMD_TIMEOUT=120 "$TESTDIR/run.sh" "$private
 set -- held
 $guest") || true
 echo "$out5"
 between() { printf '%s\n' "$out5" | sed -n "/^HELD-$1-BEGIN\$/,/^HELD-$1-END /p"; }
+part5=$(between released)
+took=$(printf '%s\n' "$part5" | sed -n 's/^os-data-init: the kernel kept the old partition table .* at re-read \([0-9]*\) (\([0-9]*\) refused.*$/\1 \2/p')
+if has "$part5" "HELD-released-END rc=97"; then
+	ok "held, then released: the layout completes"
+else
+	bad "held, then released: the layout completes"
+fi
+if [ "${took#* }" -gt 0 ] 2>/dev/null; then
+	ok "held, then released: ${took#* } re-reads were refused, re-read ${took% *} was taken"
+else
+	bad "held, then released: no re-read was refused (the case proves nothing)"
+fi
 for how in mount open; do
 	part5=$(between "$how")
 	case "$how" in

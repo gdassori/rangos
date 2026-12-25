@@ -1,23 +1,31 @@
-# F64: the two cases of test/os-data-init.sh that need more than one line in the guest. Runs
+# F64: the cases of test/os-data-init.sh that need more than one line in the guest. Runs
 # as root in the booted image; test/os-data-init.sh sends this file as the command of one VM
 # run, after test/private-install.sh and prefixed with `set -- <part> [<rounds>]`. The disk
 # under test is /dev/vda and the passphrase file is /tmp/p, as in the other cases.
 #   busy <rounds>   lays the disk out <rounds> times while a background loop keeps opening the
 #                   disk and its partitions the way something watching the disk would
 #                   (`blockdev --getsize64`, `sgdisk -p`, `blkid` on each partition, a
-#                   read-only mount of partition 1 when it is vfat), only without a pause
-#                   between two passes. Prints one `ROUND <n> ok|FAIL` line per round.
-#   held            partition 1 of the old table is mounted, then held open by a process,
-#                   from the moment the new table is written: the kernel cannot take the new
-#                   table, and os-data-init has to say why. Prints its output between
-#                   `HELD-<how>-BEGIN` and `HELD-<how>-END rc=<n>`.
+#                   read-only mount of partition 1 when it is vfat, kept for a tenth of a
+#                   second), only without a pause between two passes. Whether a re-read is
+#                   refused in a given round is a matter of timing. Prints one
+#                   `ROUND <n> ok|FAIL` line per round, and under it what os-data-init said
+#                   of a re-read it had to ask for.
+#   held            partition 1 of the old table is held from the moment the new table is
+#                   written, three times over. `released`: by a mount that goes away two
+#                   seconds after the last table write - every re-read until then is refused
+#                   and the layout must still complete; no timing involved. `mount`, `open`:
+#                   by a mount, then by a process that keeps the partition open, neither of
+#                   which goes away - the kernel cannot take the new table, and os-data-init
+#                   has to say why. Prints its output between `HELD-<how>-BEGIN` and
+#                   `HELD-<how>-END rc=<n>`.
 #
 # What is and is not real here. The table writes (sgdisk), the re-read, the wait for the
 # device nodes and mkfs.vfat are the image's own, unchanged. Three commands are wrapped, from
 # a directory put first on os-data-init's PATH only:
-#   sgdisk      opens the "window" (busy) or takes hold of partition 1 (held) and then runs
-#               the real sgdisk. os-data-init's first sgdisk call comes after its refusal of a
-#               disk that is mounted or in use, which is not what these cases are about.
+#   sgdisk      opens the "window" (busy) or takes hold of partition 1 (held), runs the real
+#               sgdisk and, after the write of partition 2, starts the release (`released`).
+#               os-data-init's first sgdisk call comes after its refusal of a disk that is
+#               mounted or in use, which is not what these cases are about.
 #   mkfs.vfat   closes the window and waits for a pass of the loop to end, then runs the real
 #               mkfs.vfat: a mount held while a partition is formatted is a different
 #               failure from the one under test.
@@ -30,13 +38,20 @@ disk=/dev/vda
 name=${disk##*/}
 w=/tmp/f64
 mkdir -p "$w/bin" "$w/probe" "$w/held"
+rm -f "$w/stop" "$w/hold" "$w/holding" "$w/release" "$w/window"
 
 real_sgdisk=$(command -v sgdisk) && real_mkfs=$(command -v mkfs.vfat) || { echo "FAIL - no sgdisk or mkfs.vfat in the image"; exit 1; }
 cat > "$w/bin/sgdisk" <<EOF
 #!/bin/sh
 [ -e $w/hold ] && [ ! -e $w/holding ] && { : > $w/holding; sh $w/hold; }
 : > $w/window
-exec $real_sgdisk "\$@"
+$real_sgdisk "\$@"
+rc=\$?
+# The release must not keep the caller's stdout open: os-data-init reads sgdisk's to its end.
+case "\$1 \$2" in
+	"-n 2:"*) if [ -e $w/release ]; then (sleep 2; sh $w/release) > /dev/null 2>&1 & fi ;;
+esac
+exit \$rc
 EOF
 cat > "$w/bin/mkfs.vfat" <<EOF
 #!/bin/sh
@@ -47,18 +62,26 @@ EOF
 printf '#!/bin/sh\nexit 97\n' > "$w/bin/cryptsetup"
 chmod +x "$w/bin/sgdisk" "$w/bin/mkfs.vfat" "$w/bin/cryptsetup"
 
-# The device manager of this image runs one process per kernel event ("<helper> block"),
-# in no particular order: a `remove` that is handled late deletes the node of a partition
-# the kernel has already added again. wait_node waits for these to end and for <node> to be
-# there, so that the set-up below never depends on that race itself.
+# The set-up of each layout must not depend on the two races under test, so it goes around
+# them the same way: the re-read is asked again until the kernel has the old table, and the
+# node is waited for until the device manager is done. That manager runs one process per
+# kernel event ("<helper> block"), in no particular order: a `remove` that is handled late
+# deletes the node of a partition the kernel has already added again.
 helper=$(cat /proc/sys/kernel/hotplug 2>/dev/null || true)
 wait_node() {
 	k=0
+	good=0
 	while [ "$k" -lt 100 ]; do
 		k=$((k + 1))
-		if [ -n "$helper" ] && pgrep -f "^$helper block" >/dev/null 2>&1; then sleep 0.1; continue; fi
-		[ -b "$1" ] && return 0
-		mdev -s >/dev/null 2>&1
+		if [ -n "$helper" ] && pgrep -f "^$helper block" >/dev/null 2>&1; then
+			good=0
+		elif [ -b "$1" ]; then
+			good=$((good + 1))
+			[ "$good" -ge 2 ] && return 0
+		else
+			good=0
+			mdev -s >/dev/null 2>&1
+		fi
 		sleep 0.1
 	done
 	return 1
@@ -69,9 +92,14 @@ wait_node() {
 # another size and there is no partition 2.
 old_table() {
 	"$real_sgdisk" -o -n 1:0:+64M -t 1:ef00 "$disk" >/dev/null 2>&1 || return 1
-	partprobe "$disk" >/dev/null 2>&1
+	k=0
+	until [ "$(cat "/sys/class/block/${name}1/size" 2>/dev/null)" = 131072 ] && [ ! -e "/sys/class/block/${name}2" ]; do
+		k=$((k + 1))
+		[ "$k" -le 50 ] || return 1
+		partprobe "$disk" >/dev/null 2>&1
+		sleep 0.1
+	done
 	wait_node "${disk}1" || return 1
-	[ "$(cat "/sys/class/block/${name}1/size")" = 131072 ] || return 1
 	"$real_mkfs" "${disk}1" >/dev/null 2>&1
 }
 
@@ -100,6 +128,7 @@ busy)
 					case "$info" in *'TYPE="vfat"'*) ;; *) continue ;; esac
 					if mount -t vfat -o ro,noatime "$p" "$w/probe" 2>/dev/null; then
 						printf . >> "$w/mounted"
+						sleep 0.1
 						umount "$w/probe"
 					fi
 				done
@@ -124,6 +153,7 @@ busy)
 			&& [ "$(cat "/sys/class/block/${name}1/size" 2>/dev/null)" = 1048576 ] \
 			&& [ -e "/sys/class/block/${name}2/start" ]; then
 			echo "ROUND $n ok"
+			sed -n 's/^os-data-init: \(the kernel kept .*\)$/  note: \1/p' "$w/out"
 		else
 			echo "ROUND $n FAIL (os-data-init exit status $rc; 97 is the end of the layout)"
 			sed 's/^/  | /' "$w/out"
@@ -135,10 +165,13 @@ busy)
 	echo "OPENER passes=$(wc -c < "$w/passes") mounts=$(wc -c < "$w/mounted")"
 	;;
 held)
-	for how in mount open; do
-		rm -f "$w/hold" "$w/holding" "$w/window"
+	for how in released mount open; do
+		rm -f "$w/hold" "$w/holding" "$w/release" "$w/window"
 		old_table || { echo "FAIL - set-up: could not write the old table"; state; exit 1; }
 		case "$how" in
+			released)
+				echo "mount -t vfat -o ro,noatime ${disk}1 $w/held" > "$w/hold"
+				echo "umount $w/held" > "$w/release" ;;
 			mount) echo "mount -t vfat -o ro,noatime ${disk}1 $w/held" > "$w/hold" ;;
 			open) echo "sleep 300 < ${disk}1 > /dev/null 2>&1 & echo \$! > $w/holder" > "$w/hold" ;;
 		esac
@@ -148,6 +181,7 @@ held)
 		cat "$w/out"
 		echo "HELD-$how-END rc=$rc"
 		case "$how" in
+			released) [ "$rc" -eq 97 ] || state ;;
 			mount) umount "$w/held" 2>/dev/null ;;
 			open) echo "HELD-open-PID $(cat "$w/holder" 2>/dev/null)"; kill "$(cat "$w/holder" 2>/dev/null)" 2>/dev/null ;;
 		esac
