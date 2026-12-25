@@ -1028,7 +1028,7 @@ Generations: `rang generations`, `rang rollback <gen>`, package cache of the las
 
 ### T05.11 `/etc/apk/world.lock` and `rang apply` [M2]
 `/etc/apk/world.lock` and `rang apply` (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T05.11 from main at ebaf335 (T05.2 landed).
 - Depends: T05.2
 - Done-check: on an installed disk: after `ao htop`, `/etc/apk/world.lock` lists every installed package (`apk info -v` set, dependencies included) as `name=version` with checksums, in the same `/etc` commit as `world`; editing `/etc/apk/world` by hand then `rang apply` installs/removes to match and rewrites the lock; a second `rang apply` changes nothing (no new commit, no apk operation); `rang apply` refuses with exit 1 when `/etc` has uncommitted changes, unless `--commit`.
 - Out of scope: rollback, rebuild, snapshots.
