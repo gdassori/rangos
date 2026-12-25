@@ -1,0 +1,2 @@
+# T02.2: two builds give the same UKI (./build.sh verify), and the lock files decide what is installed.
+test/reproducible.sh
