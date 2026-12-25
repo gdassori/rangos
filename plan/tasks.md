@@ -377,7 +377,7 @@ Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`). Detail and dec
 
 ### T01.4 Channel and version scheme in `recipe.conf` and docs [M1]
 Channel and version scheme in `recipe.conf` and docs. Detail and decisions: `plan/design/01-product.md`.
-- Status: [~] in progress 2026-12-25: worker launched on branch task/T01.4 (after T01.3 landed).
+- Status: [~] in review 2026-12-25: pull request 24 (455065e, 478cd94). CI run 51799763844 green, log read by the orchestrator: `ci-list: 10 of 10`, version.sh 58 ok; os-release of the built variants carries VERSION, VERSION_ID and CHANNEL from the recipe; malformed versions and unknown channels are refused with exit 2. Deviation: the Alpine dates come from the official mirror, not alpinelinux.org (unreachable from the session); the end-of-support date is not fetched and the page says so. For the owner: the values 0.1.0 and `stable` are the worker's choice for an untagged tree. Waiting for the other agent's review.
 - Depends: T01.3
 - Done-check: `./build.sh efi` embeds `VERSION` and `CHANNEL` in os-release; doc lists Alpine release dates fetched from alpinelinux.org.
 - Out of scope: manifest signing.
