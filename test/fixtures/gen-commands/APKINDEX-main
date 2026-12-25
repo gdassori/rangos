@@ -1,0 +1,58 @@
+C:Q1fixture0=
+P:htop
+V:1.0-r0
+A:x86_64
+T:htop package
+o:htop
+p:cmd:htop=1.0-r0
+
+C:Q1fixture1=
+P:nodejs
+V:1.0-r0
+A:x86_64
+T:nodejs package
+o:nodejs
+k:100
+p:nodejs-lts=1.0 cmd:node=1.0-r0
+
+C:Q1fixture2=
+P:bash-binsh
+V:1.0-r0
+A:x86_64
+T:bash-binsh package
+o:bash
+k:1
+p:/bin/sh cmd:sh=1.0-r0
+
+C:Q1fixture3=
+P:busybox-binsh
+V:1.0-r0
+A:x86_64
+T:busybox-binsh package
+o:busybox
+k:100
+p:/bin/sh cmd:sh=1.0-r0
+
+C:Q1fixture4=
+P:netcat-openbsd
+V:1.0-r0
+A:x86_64
+T:netcat-openbsd package
+o:netcat-openbsd
+p:cmd:nc=1.0-r0
+
+C:Q1fixture5=
+P:musl
+V:1.0-r0
+A:x86_64
+T:musl package
+o:musl
+p:so:libc.musl-x86_64.so.1=1
+
+C:Q1fixture6=
+P:apk-tools
+V:1.0-r0
+A:x86_64
+T:apk-tools package
+o:apk-tools
+p:cmd:apk=1.0-r0

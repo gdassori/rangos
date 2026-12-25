@@ -1,0 +1,27 @@
+# Debian packages that are never a `deb` route (D05.6 step 3), one per line. A `deb` entry
+# installs into a box: a container without an init system, without the host's devices and
+# without rights over the host. The commands of these packages cannot work there, so the
+# generator does not count these packages as providers. A command that only they provide
+# gets no generated line (overrides.cmd may give it a note); a command with another
+# Debian provider is routed to that one. Ordinary tools do not belong here.
+
+# The init system: a box has none, and it does not boot or halt the machine.
+systemd
+systemd-sysv
+sysvinit-core
+runit-init
+
+# The device layer of the host.
+udev
+
+# Daemons that the init system starts, or that drive hardware of the host.
+cron
+bluez
+
+# Clients of a system service of the host, or tools that configure the host itself:
+# kernel security profiles, network interfaces, the system's packages, the GPU choice.
+apparmor
+isc-dhcp-client
+isc-dhcp-client-ddns
+packagekit-tools
+switcheroo-control

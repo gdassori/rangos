@@ -1,0 +1,2 @@
+# T06.1: the Claude Code install route and rang agent, on an installed disk in QEMU.
+test/agent.sh
