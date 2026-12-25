@@ -159,9 +159,12 @@ and Claude Code before any choice.
 | `rang agent ask [--model <name>] [<id>]` | Hands one prompt, read from standard input, to the `ask` command and prints what that prints. Only an agent with `caps oneshot` is asked. | nothing |
 
 `/run/os/agent.state` holds one word, which the status line shows after `agent:`. `rang agent
-use` writes the id there if the agent is installed and its `check` runs, and `off` if not. On
-a system without that file there is nothing to update, and the command says so. The file says
-`off` after every boot, until the next `rang agent use`.
+use` writes the id there if the agent is installed and its `check` runs, and `off` if not. The
+file says `off` after every boot, until the next `rang agent use`: the live system and an
+installed system each have a service, `os-agent-state`, that writes it at boot, as a file of
+the user account in a directory that is root's. `rang agent use` never creates it: where it
+is not there (the service was removed, or `rang` runs somewhere else), there is nothing to
+update, and the command says so.
 
 ### The prompt
 
