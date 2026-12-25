@@ -1,0 +1,126 @@
+{
+  "ci": {
+    "boot_s": 2.4,
+    "branch": "main",
+    "event": "push",
+    "job_seconds": 456,
+    "sizes": {
+      "initrd": 9125336,
+      "iso": 27639808,
+      "uki": 22781440
+    },
+    "steps_s": [
+      [
+        "setup",
+        0
+      ],
+      [
+        "build.sh check",
+        0
+      ],
+      [
+        "build.sh all",
+        70
+      ],
+      [
+        "boot test",
+        12
+      ],
+      [
+        "serial smoke command",
+        3
+      ],
+      [
+        "task tests (test/ci.list)",
+        280
+      ],
+      [
+        "desktop smoke test",
+        91
+      ]
+    ],
+    "tests": [
+      {
+        "cmd": "scripts/test-privacy-check",
+        "fail": 0,
+        "ok": 0,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/os-data-init.sh",
+        "fail": 0,
+        "ok": 13,
+        "result": "pass",
+        "seconds": 82
+      },
+      {
+        "cmd": "test/installer.sh",
+        "fail": 0,
+        "ok": 54,
+        "result": "pass",
+        "seconds": 139
+      },
+      {
+        "cmd": "test/vw-f6.sh",
+        "fail": 0,
+        "ok": 5,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/ownership.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 54
+      },
+      {
+        "cmd": "test/showcase.sh",
+        "fail": 0,
+        "ok": 44,
+        "result": "pass",
+        "seconds": 5
+      },
+      {
+        "cmd": "site/test.py",
+        "fail": 0,
+        "ok": 18,
+        "result": "pass",
+        "seconds": 0
+      }
+    ]
+  },
+  "commit": "c6a771b8b9adad7d5b228c4da5ba49adf1b2105f",
+  "date": "2026-12-25T12:12:02Z",
+  "guest_uptime_s": {
+    "chromium": 13.4,
+    "page": 13.5,
+    "sway": 10.3
+  },
+  "id": "51781524383",
+  "images": {
+    "01-desktop.png": {
+      "bytes": 9585
+    },
+    "02-browser.png": {
+      "bytes": 67268
+    },
+    "03-github.png": {
+      "bytes": 67252
+    }
+  },
+  "pass": true,
+  "steps": {
+    "browser": "ok",
+    "desktop": "ok",
+    "page": "ok"
+  },
+  "timings_s": {
+    "luks_prompt": 3.3,
+    "root_ready": 6.4
+  },
+  "title": "GitHub \u00b7 Change is constant. GitHub keeps you ahead. \u00b7 GitHub \u00b7 GitHub",
+  "url": "https://github.com/",
+  "workflow_run_url": "https://github.com/gdassori/rangos/actions/runs/51781524383"
+}

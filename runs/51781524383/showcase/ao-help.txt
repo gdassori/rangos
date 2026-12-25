@@ -1,0 +1,10 @@
+usage: ao <verb> [--json] [args...]
+  add        add a package: recipe plus live install (bare-word default)
+  try        install a package in RAM only, not persisted
+  rm         remove a package
+  --deb      install a .deb into the Debian box
+  --app      install into the /data apps sysroot
+  mise       install a language runtime via mise
+  search     search available packages
+  list       list installed packages
+  info       show package information
