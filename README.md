@@ -73,6 +73,14 @@ checked by `vw cmd check`. It reads five public inputs, pinned by checksum in
 Credits: the command descriptions come from [tldr-pages](https://github.com/tldr-pages/tldr)
 (CC BY 4.0); `commands/ATTRIBUTION` lists every input and its terms.
 
+## Documentation
+
+- [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.
+- [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
+  by default, and the page lists every field it may carry and what is never collected. Nothing
+  is collected or sent today: the client, the schema and the backend are not written.
+- [`docs/man/`](docs/man/): the man pages of `rang` and `ao`.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with
