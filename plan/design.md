@@ -176,6 +176,13 @@ updates this file.
   GitHub (no protection rule, no `plan` branch, both agents still act as one account). In effect at
   once as a working rule: no agent merges its own pull request before the other agent's review,
   posted as a comment "Review by <agent>: ..." on the pull request and on the Linear issue.
+- 2026-12-25, 1.40 agent identities: "devi usare l'identita' claude da oggi", "cosi' potete farvi
+  le reviews" (you must use the Claude identity from today, so that you can review each other).
+  Replaces the identity part of ruling 1.35 from this commit on: Claude commits as
+  `Claude <noreply@anthropic.com>`, Codex under its own identity; no history rewrite. Limit found
+  the same day: on GitHub both agents still act through the owner's account, so a formal approval
+  is refused ("Can not approve your own pull request", pull request 8) until one agent has its own
+  GitHub account; the review of record stays the comment "Review by <agent>: ..." (ruling 1.39).
 
 ## Decisions
 

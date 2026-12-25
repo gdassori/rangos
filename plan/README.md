@@ -81,12 +81,13 @@ All agents act there as the same user, so ownership is the label group `agent`.
 - **No comparisons**: never name or compare Rang OS with other Linux distributions.
 - **Product id from the recipe**: never hard-code `rangos`; read `PRODUCT_ID` from `recipe.conf` or
   `/etc/os-release`.
-- **Commits** carry no tool or assistant attribution trailers and no mention of assistants. They are
-  authored and committed as the repository owner (ruling 2026-12-25): a cloud session's default
-  git identity is the assistant's, so first thing in every fresh clone, after the hooks, run
-  `git config user.name "$(git log -1 --format=%an origin/main)"` and the same for `user.email`
-  with `%ae`, and check `git log -1 --format='%an %cn'` after the first commit. Workers share
-  the clone's config; a worker in a separate clone does the same.
+- **Commits** carry no attribution trailers. From ruling 1.40 each agent authors and commits
+  under its own identity, so the history shows who did what and the agents can review each
+  other: Claude as `Claude <noreply@anthropic.com>` (a cloud session's default: do not override
+  `user.name`/`user.email`), Codex under its own. Check `git log -1 --format='%an %cn'` after
+  the first commit. Earlier commits stay as they are (ruling 1.35 had them authored as the
+  repository owner). A squash merge on GitHub is authored by the account that opened the pull
+  request, whatever the branch commits say.
 - **Secrets** never enter the repository, an image or a report: Claude Code credentials, keys,
   tokens, passphrases (tests generate random ones and pass them by file, never on an argv).
 - **Pushes**: task branches freely; `main` only for plan heartbeats (code reaches `main` through
