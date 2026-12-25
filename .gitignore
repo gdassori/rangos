@@ -1,4 +1,5 @@
 out/
 views/target/
-.claude/
+.claude/*
+!.claude/settings.json
 __pycache__/
