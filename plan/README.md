@@ -30,14 +30,16 @@ re-runnable done-checks, evidence before ticks, state kept in this repository. S
 1. Pick a ready task from `plan/tasks.md` (all Depends done; see the roadmap's critical path).
 2. Brief a worker on a new branch `task/<id>` from `main`.
 3. The worker writes the code and adds its end-to-end test as one line in `test/ci.list`.
-4. The worker pushes the branch. CI (`vm.yml`) builds, boots under KVM, runs the boot test, every
+4. The worker pushes the branch; the orchestrator opens a pull request `task/<id>` -> `main`
+   (title `<id>: ...`, body: what is in it, Done-check evidence, deviations, not verified). CI (`vm.yml`) builds, boots under KVM, runs the boot test, every
    line of `test/ci.list` and the graphical smoke test. Off `main` it publishes nothing.
 5. The orchestrator verifies independently: reads the CI run of that branch (job summary has the
    `test/ci.list` table; the `report` artifact has run.json, screenshots, serial log), reviews the
    diff against the task's Done-check and Out of scope, and has a fresh reviewer check it when the
    change is large. A Done-check item CI cannot show is written as not verified, never ticked.
-6. Merge into `main` (`--no-ff`, message `merge task/<id>: ...`), tick the task with its evidence
-   (CI run id, what was seen), push.
+6. Squash-merge the pull request (ruling 2026-12-25: "usa PR e squash merge"; one commit per
+   task on `main`, title `<id>: ... (#<n>)`), tick the task with its evidence (pull request, CI run
+   id, what was seen), push. No local `--no-ff` merges any more.
 7. Heartbeat: after every step (worker launched, branch pushed, CI result, merge) commit and push
    `plan/tasks.md`. Commits touching only `plan/` do not start CI.
 8. Retry budget: two failed attempts on a task mean `blocked`; write what was tried, tell the user.
@@ -68,7 +70,8 @@ Reviews by a fresh reader at milestone boundaries and before anything is release
   the clone's config; a worker in a separate clone does the same.
 - **Secrets** never enter the repository, an image or a report: Claude Code credentials, keys,
   tokens, passphrases (tests generate random ones and pass them by file, never on an argv).
-- **Pushes**: task branches freely; `main` only for merges and plan heartbeats.
+- **Pushes**: task branches freely; `main` only for plan heartbeats (code reaches `main` through
+  squash-merged pull requests).
 
 ## Current state
 
