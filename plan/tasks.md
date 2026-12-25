@@ -780,7 +780,7 @@ Matrix runner and `test/matrix.toml`, smoke suite. Detail and decisions: `plan/d
 
 ### T11.3 Installer views (7 steps) and wrapper, with `vw run --until` [M2]
 Installer views (7 steps) and wrapper, with `vw run --until`. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T11.3 from main.
 - Depends: T07.3, T11.1
 - Done-check: `vw check /usr/share/PRODUCT_ID/installer/*.view` exits 0; tmux-driven test goes through all 7 steps with an answers file; a decoy disk is untouched; typing a wrong disk name refuses.
 - Out of scope: the installer CLI skeleton logic (T11.1); the agent guidance pane (T11.4).
@@ -958,7 +958,7 @@ The project's own apk repository (new): `abuild-keygen`-style key generation, CI
 
 ### T10.11 Recovery test [M2]
 Recovery test (new, ruling 1.24/1.28; replaces the retired A/B rollback test, D10.6 item 8). Detail and decisions: `plan/design/10-quality.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T10.11 from main.
 - Depends: T10.2 (`--disk` boot mode), T11.1 (installer test)
 - Done-check: on an installed qcow2, corrupt `/etc/apk/world` (plant a reference to a package that is not installed) so `apk audit`/`apk upgrade` fails; boot the live USB image against the same disk, run the documented recovery steps (mount, fix `/etc/apk/world` by hand or via `git -C /etc checkout`, `rang backup` verifies `/home` is still intact throughout); reboot the disk and confirm `apk audit` is clean and `/home` content (a planted test file) is unchanged.
 - Out of scope: automatic/unattended recovery.
