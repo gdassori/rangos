@@ -3,8 +3,8 @@
 //!
 //! This is our own implementation, not a call to `apk version -t`: the same comparison
 //! also runs in CI on a machine without apk (the scan of the SBOMs). It is checked against
-//! the real thing: the test `matches_apk_version_t` runs `apk version -t` on every ordered
-//! pair of `CASES` and requires the same answer, and it must run wherever the build does
+//! the real thing: the test `matches_apk_version_t` runs `apk version -t` on every pair of
+//! `CASES` and requires the same answer, and it must run wherever the build does
 //! (`./build.sh cli` runs `cargo test` in the Alpine build container). `TABLE` holds answers
 //! recorded from apk-tools 3.0.12, for machines without apk.
 //!
@@ -266,9 +266,11 @@ mod tests {
         ("", "1.0", '!'),
     ];
 
-    /// Versions for the cross-check with apk: every ordered pair of the valid ones is asked,
-    /// and every invalid one against two valid ones, both ways round (an invalid version has
-    /// one answer whatever it is compared with).
+    /// Versions for the cross-check with apk. Every pair of the valid ones is asked, each
+    /// with itself too, one way round: the build runs this, apk is started once per pair, and
+    /// `an_order_and_its_reverse_agree` holds our answers the other way round to the same.
+    /// Every invalid one is asked against two valid ones, both ways round (an invalid version
+    /// has one answer whatever it is compared with).
     const CASES: &[&str] = &[
         "0", "1", "01", "1.0", "1.00", "1.0.0", "1.1", "1.01", "1.010", "1.02", "1.9", "1.10", "1.0a", "1.0z",
         "1.0_alpha", "1.0_alpha_beta", "1.0_beta", "1.0_pre", "1.0_rc", "1.0_rc1", "1.0_rc1_p1", "1.0_rc_p1",
@@ -338,9 +340,9 @@ mod tests {
             return;
         }
         let mut asked: Vec<(&str, &str)> = Vec::new();
-        for a in CASES.iter().filter(|a| !a.is_empty()) {
+        for (i, a) in CASES.iter().enumerate().filter(|(_, a)| !a.is_empty()) {
             if valid(a) {
-                asked.extend(CASES.iter().filter(|b| valid(b)).map(|b| (*a, *b)));
+                asked.extend(CASES[i..].iter().filter(|b| valid(b)).map(|b| (*a, *b)));
             } else {
                 // An empty argument is not something apk can be asked on a command line.
                 asked.extend(PARTNERS.iter().flat_map(|p| [(*a, *p), (*p, *a)]));
