@@ -6,9 +6,9 @@
 #                   disk and its partitions the way something watching the disk would
 #                   (`blockdev --getsize64`, `sgdisk -p`, `blkid` on each partition, a
 #                   read-only mount of partition 1 when it is vfat, kept for a tenth of a
-#                   second), with a tenth of a second between two passes instead of seconds:
-#                   partition 1 is mounted about half of the time. Whether a re-read is
-#                   refused in a given round is a matter of timing. Prints one
+#                   second), with three tenths of a second between two passes instead of
+#                   seconds: a partition is open or mounted for a third of the time. Whether
+#                   a re-read is refused in a given round is a matter of timing. Prints one
 #                   `ROUND <n> ok|FAIL` line per round, and under it what os-data-init said
 #                   of a re-read it had to ask for.
 #   held            partition 1 of the old table is held from the moment the new table is
@@ -81,7 +81,8 @@ wait_node() {
 			[ "$good" -ge 2 ] && return 0
 		else
 			good=0
-			mdev -s >/dev/null 2>&1
+			# Only where mdev makes the nodes (it does in the image under test).
+			case "${helper##*/}" in mdev) mdev -s >/dev/null 2>&1 ;; esac
 		fi
 		sleep 0.1
 	done
@@ -135,10 +136,10 @@ busy)
 				done
 				printf . >> "$w/passes"
 			) 9> "$w/lock"
-			# Half of the time unmounted: a re-read that is asked again gets through. With
-			# next to no pause (0.02 s) the unchanged script failed 9 rounds of 12 and
-			# fifty tries in a row could all be refused now and then.
-			sleep 0.1
+			# The pause decides how often a re-read is refused. Measured under KVM: 0.02 s,
+			# the unchanged script fails 9 rounds of 12; 0.1 s, the fixed one needs 5 to 7
+			# re-reads a round, of the 50 it may ask for. 0.3 s leaves that bound far away.
+			sleep 0.3
 		done
 	}
 	: > "$w/mounted"; : > "$w/passes"
