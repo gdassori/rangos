@@ -117,7 +117,7 @@ the rows (programs of the login `PATH`, `.desktop` applications, views, system a
 the commands that can be installed), their ranking for a typed line, and what a row runs: an
 argv with an absolute program, never a string for a shell (the one exception is the row that
 hands a line with `|`, `>`, `&&`, `;` or `$(` to `bash -lc`, as one argument). It draws nothing
-yet; two commands read it, and `rang(1)` has the details:
+yet; two commands read it (`rang launcher --help` has their usage, `rang(1)` the details):
 
 ```sh
 rang launcher query --json tm   # the rows for a typed line, best first, and their argv

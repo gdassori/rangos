@@ -91,6 +91,10 @@ echo "== user"
 su -s /bin/sh '"$DEFAULT_USER"' -c "export XDG_CACHE_HOME=\$(mktemp -d /tmp/launcher-cache.XXXXXX); rang launcher query tm | head -n 1; rang launcher query tm | head -n 1; stat -c \"cache %a %U\" \$XDG_CACHE_HOME/'"$PRODUCT_ID"'/launcher/index; echo \"unsettled \$(grep -c unsettled \$XDG_CACHE_HOME/'"$PRODUCT_ID"'/launcher/index)\""
 echo "== size"
 stat -c "size %s" /usr/libexec/os/os-launcher
+echo "== help"
+rang launcher --help; echo rc=$?
+echo "== helper"
+/usr/libexec/os/os-launcher --help
 echo "== bench"
 ip link set eth0 down 2>/dev/null; rang launcher bench; echo rc=$?
 echo "== end"
@@ -132,6 +136,18 @@ fi
 
 size=$(part size | awk '$1 == "size" { print $2 }')
 if at_most "$size" 1572864; then ok "os-launcher is $size bytes (budget 1572864)"; else bad "os-launcher is '$size' bytes (budget 1572864)"; fi
+
+# `rang launcher --help`: the line every verb has (the dispatcher's, with the summary), then
+# the usage. rang prints both itself, without starting the helper; the usage is the text
+# the helper prints for its own --help, compared here so that the two cannot drift apart.
+summary=$(part help | sed -n 1p)
+usage=$(part help | sed -e 1d -e '$d')
+if [ "${summary#rang launcher: }" != "$summary" ] && [ -n "$usage" ] && [ "$usage" = "$(part helper)" ] \
+   && [ "$(part help | tail -n 1)" = "rc=0" ]; then
+  ok "rang launcher --help: '$summary', then the usage the helper prints, rc=0"
+else
+  bad "rang launcher --help: '$(part help | tr '\n' '|')' against the helper's '$(part helper | tr '\n' '|')'"
+fi
 
 index_ms=$(value index_ms)
 p95=$(value keystroke_p95_ms)
