@@ -1,0 +1,266 @@
+{
+  "ci": {
+    "boot_s": 2.8,
+    "branch": "main",
+    "event": "push",
+    "job_seconds": 2004,
+    "sizes": {
+      "initrd": 9523944,
+      "iso": 28688384,
+      "uki": 23180288
+    },
+    "steps_s": [
+      [
+        "setup",
+        0
+      ],
+      [
+        "build.sh check",
+        0
+      ],
+      [
+        "build.sh all",
+        160
+      ],
+      [
+        "boot test",
+        16
+      ],
+      [
+        "serial smoke command",
+        3
+      ],
+      [
+        "task tests (test/ci.list)",
+        1718
+      ],
+      [
+        "desktop smoke test",
+        107
+      ]
+    ],
+    "tests": [
+      {
+        "cmd": "scripts/test-privacy-check",
+        "fail": 0,
+        "ok": 0,
+        "result": "pass",
+        "seconds": 1
+      },
+      {
+        "cmd": "test/os-data-init.sh",
+        "fail": 0,
+        "ok": 13,
+        "result": "pass",
+        "seconds": 61
+      },
+      {
+        "cmd": "test/installer.sh",
+        "fail": 0,
+        "ok": 54,
+        "result": "pass",
+        "seconds": 196
+      },
+      {
+        "cmd": "test/vw-f6.sh",
+        "fail": 0,
+        "ok": 5,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/ownership.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 67
+      },
+      {
+        "cmd": "test/ao.sh",
+        "fail": 0,
+        "ok": 48,
+        "result": "pass",
+        "seconds": 168
+      },
+      {
+        "cmd": "test/showcase.sh",
+        "fail": 0,
+        "ok": 89,
+        "result": "pass",
+        "seconds": 42
+      },
+      {
+        "cmd": "site/test.py",
+        "fail": 0,
+        "ok": 35,
+        "result": "pass",
+        "seconds": 1
+      },
+      {
+        "cmd": "test/sbom.sh",
+        "fail": 0,
+        "ok": 105,
+        "result": "pass",
+        "seconds": 8
+      },
+      {
+        "cmd": "test/variants.sh",
+        "fail": 0,
+        "ok": 118,
+        "result": "pass",
+        "seconds": 440
+      },
+      {
+        "cmd": "test/console.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 17
+      },
+      {
+        "cmd": "test/ci-list-test.py",
+        "fail": 0,
+        "ok": 82,
+        "result": "pass",
+        "seconds": 1
+      },
+      {
+        "cmd": "test/version.sh",
+        "fail": 0,
+        "ok": 58,
+        "result": "pass",
+        "seconds": 4
+      },
+      {
+        "cmd": "test/telemetry-doc.sh",
+        "fail": 0,
+        "ok": 14,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/firmware-trim.sh",
+        "fail": 0,
+        "ok": 11,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/reproducible.sh",
+        "fail": 0,
+        "ok": 23,
+        "result": "pass",
+        "seconds": 191
+      },
+      {
+        "cmd": "test/backup.sh",
+        "fail": 0,
+        "ok": 50,
+        "result": "pass",
+        "seconds": 97
+      },
+      {
+        "cmd": "test/gen-commands.sh",
+        "fail": 0,
+        "ok": 54,
+        "result": "pass",
+        "seconds": 1
+      },
+      {
+        "cmd": "test/agent.sh",
+        "fail": 0,
+        "ok": 32,
+        "result": "pass",
+        "seconds": 102
+      },
+      {
+        "cmd": "test/agent-context.sh",
+        "fail": 0,
+        "ok": 97,
+        "result": "pass",
+        "seconds": 74
+      },
+      {
+        "cmd": "test/vw-run.sh",
+        "fail": 0,
+        "ok": 43,
+        "result": "pass",
+        "seconds": 13
+      },
+      {
+        "cmd": "test/vw-catalog.sh",
+        "fail": 0,
+        "ok": 24,
+        "result": "pass",
+        "seconds": 10
+      },
+      {
+        "cmd": "test/launcher-spike.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 37
+      },
+      {
+        "cmd": "test/os-verify.sh",
+        "fail": 0,
+        "ok": 25,
+        "result": "pass",
+        "seconds": 30
+      },
+      {
+        "cmd": "test/secdb-scan.sh",
+        "fail": 0,
+        "ok": 29,
+        "result": "pass",
+        "seconds": 10
+      },
+      {
+        "cmd": "test/recovery.sh",
+        "fail": 0,
+        "ok": 45,
+        "result": "pass",
+        "seconds": 121
+      },
+      {
+        "cmd": "test/matrix-test.sh",
+        "fail": 0,
+        "ok": 84,
+        "result": "pass",
+        "seconds": 24
+      }
+    ]
+  },
+  "commit": "ce0175fb7880119b7e7e354c22f356900c4b1580",
+  "date": "2026-12-25T20:50:40Z",
+  "guest_uptime_s": {
+    "chromium": 16.9,
+    "page": 16.9,
+    "sway": 13.8
+  },
+  "id": "51842329682",
+  "images": {
+    "01-desktop.png": {
+      "bytes": 9585
+    },
+    "02-browser.png": {
+      "bytes": 78239
+    },
+    "03-github.png": {
+      "bytes": 78239
+    }
+  },
+  "pass": true,
+  "steps": {
+    "browser": "ok",
+    "desktop": "ok",
+    "page": "ok"
+  },
+  "timings_s": {
+    "luks_prompt": 3.9,
+    "root_ready": 10.5
+  },
+  "title": "GitHub \u00b7 Change is constant. GitHub keeps you ahead. \u00b7 GitHub \u00b7 GitHub",
+  "url": "https://github.com/",
+  "workflow_run_url": "https://github.com/gdassori/rangos/actions/runs/51842329682"
+}
