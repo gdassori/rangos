@@ -1,0 +1,2 @@
+# The frame buffer console after a normal boot, for every built variant (F49).
+test/console.sh

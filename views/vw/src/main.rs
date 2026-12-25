@@ -1,17 +1,27 @@
+mod run;
+mod tui;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: vw check <file.view>...\n       vw cmd check <file.cmd|directory>...";
+fn usage() -> ExitCode {
+    eprintln!(
+        "usage: vw check <file.view>...\n       {}\n       vw cmd check <file.cmd|directory>...",
+        &run::USAGE["usage: ".len()..]
+    );
+    ExitCode::from(2)
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["check", _, ..] => check(&args[1..]),
-        ["cmd", "check", _, ..] => cmd_check(&args[2..]),
-        _ => {
-            eprintln!("{USAGE}");
-            ExitCode::from(2)
-        }
+    match args.first().map(String::as_str) {
+        Some("check") if args.len() > 1 => check(&args[1..]),
+        Some("cmd") if args.len() > 2 && args[1] == "check" => cmd_check(&args[2..]),
+        Some("run") => match run::parse_args(&args[1..]) {
+            Some(o) => ExitCode::from(run::run(&o)),
+            None => usage(),
+        },
+        _ => usage(),
     }
 }
 
