@@ -1,8 +1,9 @@
 #!/bin/sh
 # Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
 # (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
-# boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), and the
-# target's /etc as a git repository with one commit listing the package set (T04.13). Also
+# boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
+# root account, wired networking, the package front door `ao` with its one doas rule (T05.2),
+# and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
 # the small `vw`-wrapper contract (`next`/`step`/`get`/`set`/`help`) and `net-state`, at
 # skeleton level - the views themselves are T11.3.
 #
@@ -188,7 +189,8 @@ release_target() {
 
 # git (T04.13, D04.14): the installed system keeps /etc under git, so git is part of every
 # install - of the target only; the live medium does not carry it (seed_etc_git below).
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub git"
+# doas (T05.2, D03.4): how the one user reaches root, and only for what install_ao permits.
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub git doas"
 
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
@@ -258,6 +260,93 @@ seed_etc_git() {
 	chmod 700 "$target/etc/.git"
 	[ "$(etc_git rev-list --count HEAD)" = 1 ] || die "$target/etc: expected exactly one commit"
 	[ -z "$(etc_git status --porcelain)" ] || die "$target/etc: not clean right after the install commit"
+}
+
+# root_locked: root's password field in the target's shadow file starts with ! or *, which
+# no typed password matches.
+root_locked() {
+	case $(sed -n 's/^root:\([^:]*\):.*/\1/p' "$target/etc/shadow") in
+		'!'* | '*'*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+# install_network (F35): the installed system brings the loopback interface up and asks for
+# an address on the first wired interface, at boot, the way the live medium does (D03.2).
+# With no such interface, or no cable, boot goes on without one. Wi-Fi and NetworkManager
+# (D03.5) come with the service set of a later task.
+install_network() {
+	[ -e "$target/etc/init.d/networking" ] || die "no networking service in $target (it is part of the base package set)"
+	cat > "$target/etc/network/interfaces" <<'INTERFACES'
+# Written by the installer. Loopback, and DHCP on the first wired interface when there is one.
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+INTERFACES
+	ln -sf /etc/init.d/networking "$target/etc/runlevels/boot/networking"
+}
+
+# install_ao (T05.2, D05.1): the package front door of the installed system.
+# - `ao`, and its root half under its second name, copied from this medium (they are part of
+#   the image, not of an apk package yet: X21.4);
+# - /etc/apk/repositories: the branch this medium was built from; without it `apk` on the
+#   installed system knows no repository at all;
+# - the one doas rule of the system (D03.4: doas is for the person at the terminal, who types
+#   the account password): a member of wheel may run ao's root half as root, and nothing
+#   else - that program only installs, tries and removes packages by name and records the
+#   change in /etc. There is no other way from the user account to root;
+# - the service `os-try-gc`: removes what `ao try` installed and nobody kept, at every boot
+#   and when started by hand. It never stays "started", so it can be started again.
+install_ao() {
+	[ -x /usr/bin/ao ] || die "no /usr/bin/ao on this medium (it is part of the image)"
+	[ -x "$target/usr/bin/doas" ] || die "no doas in $target (it is part of the base package set)"
+	cp /usr/bin/ao "$target/usr/bin/ao"
+	chown 0:0 "$target/usr/bin/ao"
+	chmod 755 "$target/usr/bin/ao"
+	mkdir -p "$target/usr/libexec/os"
+	ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv"
+
+	printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$target/etc/apk/repositories"
+
+	mkdir -p "$target/etc/doas.d"
+	cat > "$target/etc/doas.d/ao.conf" <<'DOASRULE'
+# Written by the installer. The only thing the user account may run as root, after typing
+# its own password: the root half of `ao`, which installs, tries and removes packages by
+# name and records the change in /etc. Nothing else is permitted.
+permit persist :wheel as root cmd /usr/libexec/os/ao-priv
+DOASRULE
+	chown 0:0 "$target/etc/doas.d/ao.conf"
+	chmod 600 "$target/etc/doas.d/ao.conf"
+	in_target doas -C /etc/doas.d/ao.conf || die "the doas rule written to $target does not parse"
+
+	cat > "$target/etc/init.d/os-try-gc" <<'TRYGC'
+#!/sbin/openrc-run
+# Written by the installer. Removes the packages `ao try` installed that were not kept
+# (`ao try --promote`): at every boot, so that a try never outlives a restart, and whenever
+# it is started by hand (rc-service os-try-gc start).
+description="Remove packages installed with 'ao try' that were not kept"
+
+depend() {
+	need localmount
+	after bootmisc
+}
+
+start() {
+	ebegin "Removing packages left by ao try"
+	/usr/libexec/os/ao-priv gc
+	eend $?
+}
+
+# One run per start: not a service that stays up, so it must be startable again.
+start_post() {
+	mark_service_stopped "$RC_SVCNAME"
+}
+TRYGC
+	chown 0:0 "$target/etc/init.d/os-try-gc"
+	chmod 755 "$target/etc/init.d/os-try-gc"
+	ln -sf /etc/init.d/os-try-gc "$target/etc/runlevels/default/os-try-gc"
 }
 
 cmd_run() {
@@ -426,6 +515,14 @@ ENTRY
 	userpass=$(cat "$userpassfile")
 	printf '%s:%s\n' "$user_val" "$userpass" | chroot "$target" chpasswd
 	unset userpass
+	# Root has no password and no direct login (D03.4): a fresh root account has an empty
+	# password field, which lets anybody in. Locked here, before /etc is committed (F39).
+	root_locked || chroot "$target" passwd -l root >/dev/null 2>&1 || true
+	root_locked || die "could not lock the root account of $target"
+
+	log "network at boot, and the package front door (ao)"
+	install_network
+	install_ao
 
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git

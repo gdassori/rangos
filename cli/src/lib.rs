@@ -4,7 +4,8 @@
 //! The dispatcher owns argv parsing, `--help`, the man page and exit codes only.
 //! A verb's real logic belongs to the task named in its `task` field; until that
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
-//! a one-line notice, and exits 0).
+//! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`) and
+//! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -12,6 +13,7 @@ pub mod apkver;
 pub mod app;
 pub mod audit;
 pub mod json;
+pub mod pkg;
 
 /// One row of a dispatch table.
 pub struct Verb {
@@ -59,9 +61,9 @@ pub const RANG: Table = Table {
 pub const AO: Table = Table {
     bin: "ao",
     verbs: &[
-        Verb { name: "add", summary: "add a package: recipe plus live install (bare-word default)", task: "T05.2" },
-        Verb { name: "try", summary: "install a package in RAM only, not persisted", task: "T05.2" },
-        Verb { name: "rm", summary: "remove a package", task: "T05.2" },
+        Verb { name: "add", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2" },
+        Verb { name: "try", summary: "install a package until the session ends, not recorded", task: "T05.2" },
+        Verb { name: "rm", summary: "remove a package and record it in /etc", task: "T05.2" },
         Verb { name: "--deb", summary: "install a .deb into the Debian box", task: "T05.3" },
         Verb { name: "--app", summary: "install into the /data apps sysroot", task: "T05.9" },
         Verb { name: "mise", summary: "install a language runtime via mise", task: "T05.7" },
@@ -73,7 +75,8 @@ pub const AO: Table = Table {
 
 /// Runs one invocation: `args` is argv without the program name.
 /// `pkg_fallback`: when true (ao), a first word that matches no verb and is not
-/// a flag is a package name and routes to the `add` verb (X16: `ao <pkg>...`).
+/// a flag is a package name and routes to the `add` verb (X16: `ao <pkg>...`); so does
+/// one of `add`'s own flags in first place (`ao --yes htop`).
 pub fn run(table: &Table, args: &[String], pkg_fallback: bool) -> ExitCode {
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
@@ -86,8 +89,8 @@ fn dispatch(
     table: &Table,
     args: &[String],
     pkg_fallback: bool,
-    out: &mut impl Write,
-    err: &mut impl Write,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
 ) -> u8 {
     match args.first().map(String::as_str) {
         Some("--help") => {
@@ -107,10 +110,16 @@ fn dispatch(
     let word = args[0].as_str();
     let rest = &args[1..];
     if let Some(v) = table.verbs.iter().find(|v| v.name == word) {
-        // T05.9: `--app` graduated from a stub to a real implementation (D05.2); every
-        // other verb is still owned by a task that has not landed yet.
-        if table.bin == "ao" && v.name == "--app" {
-            return app::run_live(rest, out, err);
+        // Verbs whose owning task has landed run their real implementation (T05.9: `--app`,
+        // D05.2; T05.2: `add`, `try`, `rm`, D05.1); every other verb is still a stub.
+        if table.bin == "ao" {
+            match v.name {
+                "--app" => return app::run_live(rest, out, err),
+                "add" => return pkg::run_user(pkg::Verb::Add, rest, out, err),
+                "try" => return pkg::run_user(pkg::Verb::Try, rest, out, err),
+                "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
+                _ => {}
+            }
         }
         // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
         if table.bin == "rang" && v.name == "audit" {
@@ -118,17 +127,14 @@ fn dispatch(
         }
         return run_stub(table.bin, v, rest, out, err);
     }
+    // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
+    let add_flag = matches!(word, "--yes" | "-y" | "--json" | "--core" | "--");
+    if pkg_fallback && (add_flag || !word.starts_with('-')) {
+        return pkg::run_user(pkg::Verb::Add, args, out, err);
+    }
     if word.starts_with('-') {
         let _ = writeln!(err, "{}: unknown flag: {word}", table.bin);
         return 2;
-    }
-    if pkg_fallback {
-        let add = table
-            .verbs
-            .iter()
-            .find(|v| v.name == "add")
-            .expect("table has an add verb");
-        return run_stub(table.bin, add, args, out, err);
     }
     let _ = writeln!(err, "{}: unknown subcommand: {word}", table.bin);
     2
@@ -137,7 +143,7 @@ fn dispatch(
 /// Runs one verb as a stub: `--json` prints `{}`, anything else prints a
 /// one-line notice to stderr naming the owning task. Both exit 0. An
 /// unrecognized flag among `args` is a usage error (exit 2).
-fn run_stub(bin: &str, verb: &Verb, args: &[String], out: &mut impl Write, err: &mut impl Write) -> u8 {
+fn run_stub(bin: &str, verb: &Verb, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mut json = false;
     for a in args {
         match a.as_str() {
@@ -221,6 +227,10 @@ pub fn man_page(table: &Table) -> String {
     if table.bin == "ao" {
         s += ".SH PACKAGE SHORTHAND\n";
         s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error.\n";
+        s += ".SH PACKAGES\n";
+        s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR take one or more package names and the flags \\-\\-yes (do not ask; required where there is no terminal) and \\-\\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \\fBadd\\fR and \\fBrm\\fR record the change as one commit in the /etc git repository (\\(lqadd: htop\\(rq, \\(lqrm: htop\\(rq). \\fBtry\\fR makes no commit: the package is removed when the session that tried it ends (that session's tries only), by the service os\\-try\\-gc at the next boot, or by \\(lqrc\\-service os\\-try\\-gc start\\(rq (everything still being tried); \\(lqao try \\-\\-promote htop\\(rq or \\(lqao htop\\(rq keeps it instead. A package recorded in /etc is never removed by that cleanup, which removes nothing at all when the record cannot be read.\n";
+        s += ".PP\n";
+        s += "Requests are carried out one at a time, under one lock held from the first look at /etc to the commit or the undoing of the change. A request made while another one is running says so and waits for it, 120 seconds at most; then it gives up with exit status 1 and has changed nothing. The lock is gone when the process that holds it ends, however it ends.\n";
     }
     if table.bin == "rang" {
         s += AUDIT_MAN;
@@ -295,19 +305,45 @@ mod tests {
         assert_eq!(out, "{}\n");
     }
 
+    // The three tests below stop at `add`'s own argument check (exit 2), before anything is
+    // resolved or installed: what they show is where the words were routed.
     #[test]
     fn ao_bare_word_routes_to_add() {
-        // "ao nosuchcmd" cannot be a usage error: a bare word is a package name.
-        let (code, _, err) = run_captured(&AO, &["nosuchcmd"], true);
-        assert_eq!(code, 0);
-        assert!(err.contains("ao add: not implemented yet"));
+        // "ao nosuchcmd" cannot be an unknown subcommand: a bare word is a package name.
+        let (code, _, err) = run_captured(&AO, &["nosuchcmd", "--bogus"], true);
+        assert_eq!(code, 2);
+        assert_eq!(err, "ao add: unknown flag: --bogus\n");
     }
 
     #[test]
     fn ao_multi_word_package_list_routes_to_add() {
-        let (code, _, err) = run_captured(&AO, &["htop", "vim"], true);
-        assert_eq!(code, 0);
-        assert!(err.contains("ao add:"));
+        let (code, _, err) = run_captured(&AO, &["htop", "vim", "not;a;name"], true);
+        assert_eq!(code, 2);
+        assert_eq!(err, "ao add: not a package name: not;a;name\n");
+    }
+
+    #[test]
+    fn ao_add_flag_in_first_place_routes_to_add() {
+        let (code, _, err) = run_captured(&AO, &["--yes"], true);
+        assert_eq!(code, 2);
+        assert_eq!(err, "ao add: missing package name\n");
+        // rang has no package shorthand: there the same word is an unknown flag
+        let (code, _, err) = run_captured(&RANG, &["--yes"], false);
+        assert_eq!(code, 2);
+        assert_eq!(err, "rang: unknown flag: --yes\n");
+    }
+
+    #[test]
+    fn ao_verbs_check_their_arguments() {
+        for verb in ["add", "try", "rm"] {
+            let (code, out, err) = run_captured(&AO, &[verb], true);
+            assert_eq!(code, 2);
+            assert!(out.is_empty());
+            assert_eq!(err, format!("ao {verb}: missing package name\n"));
+        }
+        let (code, _, err) = run_captured(&AO, &["rm", "--promote", "jq"], true);
+        assert_eq!(code, 2);
+        assert_eq!(err, "ao rm: unknown flag: --promote\n");
     }
 
     #[test]
