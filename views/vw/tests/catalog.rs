@@ -207,6 +207,12 @@ fn the_seed_of_the_image_and_the_layer_of_the_user() {
     let (_, out) = f.build("user", &["--seed", &seed]);
     assert!(out.starts_with("catalog: 12 commands on the PATH, 9 with an entry (75.0%), 3 without; 2 built, 9 unchanged\nwithout an entry: b@d (name-not-usable), mystery (no-description), stray (not-owned)\n"), "{out}");
     assert_eq!(f.entries("user/built.cat"), "fresh \"A fresh command\" v0.1\n");
+    // The running system has no commands database: what it says is in the seed, and a
+    // build without it keeps those words (ls) where the package would say less.
+    let (root, reviewed, bare) = (f.path("root"), f.path("reviewed"), f.path("bare"));
+    let o = vw(&["catalog", "build", "--root", &root, "--reviewed", &reviewed, "--seed", &seed, "--out", &bare, "--full"], None);
+    assert_eq!((o.status.code(), text(&o.stderr)), (Some(0), String::new()));
+    assert!(f.entries("bare/built.cat").contains("ls \"List directory contents\" v1.37.0\n"), "{}", f.entries("bare/built.cat"));
     // `mine` is in no package, but it is the file the image came with (the seed's stamp):
     // a full build keeps its entry. Changed after the image was built, it is nobody's.
     let (_, out) = f.build("full", &["--seed", &seed, "--full"]);

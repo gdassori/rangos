@@ -319,9 +319,10 @@ sbom() {
 }
 
 # views: run the unit tests, then build the static musl vw into out/bin/.
+# PRODUCT_ID goes to the compiler: `vw catalog` names its directories after it (T07.4).
 views() {
   apk add --no-cache rust cargo >/dev/null || return 1
-  export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static"
+  export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
   # Without it the procedural macros of the TUI dependencies would be built static too,
   # which the compiler refuses ("cannot produce proc-macro").
@@ -539,6 +540,20 @@ rootfs() {
   for sv in $SERVICES_DEFAULT; do enable default "$sv"; done
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
   rm -rf "$OUT/rootfs/var/cache/apk"/* "$OUT/rootfs/lib/apk/db/scripts.tar" 2>/dev/null || true
+
+  # CLI catalogue seed (T07.4, D07.5): one short entry per command on the image's PATH, which
+  # `vw catalog find` reads. The vw built above writes it from the reviewed entries
+  # (views/catalog/*.cat), the descriptions of the commands database and the package
+  # descriptions of the apk database of this rootfs; no program of the image is run. The
+  # reviewed entries go along, for `vw catalog build` on the running system, and ATTRIBUTION
+  # credits the tldr-pages text of the descriptions (CC BY 4.0). Last step before the
+  # archive: an entry records the size and time of its command's file as they are now.
+  cat_dir=$OUT/rootfs/usr/share/$PRODUCT_ID/catalog
+  mkdir -p "$cat_dir/reviewed" || return 1
+  install -m 644 views/catalog/*.cat "$cat_dir/reviewed/" || return 1
+  cat views/catalog/ATTRIBUTION.head commands/ATTRIBUTION > "$cat_dir/ATTRIBUTION" || return 1
+  "$OUT/bin/vw" catalog build --root "$OUT/rootfs" --image --commands commands/generated \
+    --reviewed views/catalog --out "$cat_dir" || { echo "build.sh: catalogue build failed" >&2; return 1; }
 
   (cd "$OUT/rootfs" && find . -mindepth 1 | sed 's|^\./||' | sort | cpio -o -H newc --quiet) \
     | $INITRD_COMPRESS > "$OUT/initrd.img"

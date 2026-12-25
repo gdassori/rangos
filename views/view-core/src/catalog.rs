@@ -535,7 +535,9 @@ pub fn scan_help(name: &str, text: &str) -> Help {
                 add(&mut help, Kind::Lines, &[flag]);
             }
         }
-        if has_flag(line, "-0") && (lower.contains("nul") || lower.contains("zero") || lower.contains("\\0")) {
+        // `-0` ends each line of output with a NUL; where it says how the input is read
+        // (`cpio -0`, `xargs -0`) it is not a way to print.
+        if has_flag(line, "-0") && (lower.contains("nul") || lower.contains("zero") || lower.contains("\\0")) && !lower.contains("input") {
             add(&mut help, Kind::Lines, &["-0"]);
         }
         // Subcommands: `OBJECT := { link | address | route }` on one line ...
@@ -732,6 +734,9 @@ mod tests {
         assert_eq!(h, Help { summary: "Add SHELLs to /etc/shells".into(), ..Help::default() });
         let h = scan_help("xargs", "Usage: xargs [OPTIONS] [PROG ARGS]\n\nRun PROG on every item given by stdin\n\n\t-0\tNUL terminated input\n\t-t\tPrint the command on stderr before execution\n");
         assert_eq!(h.summary, "Run PROG on every item given by stdin");
+        // -0 there is how the input is read, not a way to print.
+        assert_eq!(h.machine, []);
+        let h = scan_help("env", "Usage: env [-i0] [-u NAME]... [-] [NAME=VALUE]... [PROG ARGS]\n\nPrint current environment or run PROG after setting up environment\n\n\t-0\tNUL terminated output\n");
         assert_eq!(h.machine, [Line { kind: Kind::Lines, words: vec!["-0".into()] }]);
     }
 

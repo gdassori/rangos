@@ -14,8 +14,9 @@
 //!
 //! `build` writes one entry for every executable on the PATH that an apk package owns or
 //! that came with the image. Its sources, most trusted first: a reviewed entry; the
-//! description of the commands database (D05.6, tldr-pages text); the description of the
-//! owning package in the apk database; the text `<command> --help` prints. `--help` is
+//! description of the commands database (D05.6, tldr-pages text), which on the running
+//! system is what the seed says of the command; the description of the owning package
+//! in the apk database; the text `<command> --help` prints. `--help` is
 //! run for apk-owned commands only, on the running system only, inside the sandbox of
 //! sandbox.rs, and adds the machine-readable flags and the subcommands.
 //!
@@ -341,6 +342,9 @@ struct Sources<'a> {
     b: &'a Build,
     reviewed_dir: Option<PathBuf>,
     commands_dirs: Vec<PathBuf>,
+    seed_dir: Option<PathBuf>,
+    /// The summaries of the seed, by command: the descriptions the image was built with.
+    seed_summaries: Option<HashMap<String, String>>,
     reviewed: Option<HashMap<(String, Option<String>), Entry>>,
     descriptions: Option<HashMap<String, String>>,
     apk: Option<ApkDb>,
@@ -389,6 +393,17 @@ impl Sources<'_> {
             self.descriptions = Some(map);
         }
         self.descriptions.as_ref().expect("just set").get(name).cloned()
+    }
+
+    /// What the seed says the command is. The image is built with the commands database
+    /// at hand and does not carry it: on the running system the seed is where its
+    /// descriptions are, and they hold for a command whose file has changed since.
+    fn seed_summary(&mut self, name: &str) -> Option<String> {
+        if self.seed_summaries.is_none() {
+            let entries = self.seed_dir.as_deref().map(read_entries).unwrap_or_default();
+            self.seed_summaries = Some(entries.into_iter().map(|(name, e)| (name, e.summary)).collect());
+        }
+        self.seed_summaries.as_ref().expect("just set").get(name).cloned()
     }
 
     fn apk(&mut self) -> &ApkDb {
@@ -462,6 +477,9 @@ impl Sources<'_> {
             e.summary = self.description(&c.name).map(|d| catalog::clip_summary(&d)).unwrap_or_default();
         }
         if e.summary.is_empty() {
+            e.summary = self.seed_summary(&c.name).unwrap_or_default();
+        }
+        if e.summary.is_empty() {
             e.summary = owner.as_ref().map(|p| catalog::clip_summary(&p.description)).unwrap_or_default();
         }
         if let Some(p) = &owner {
@@ -511,9 +529,11 @@ fn build(b: Build) -> u8 {
     // The seed, the reviewed entries and the commands database of the described system,
     // unless they are named.
     let seed = b.seed.clone().or_else(|| id.as_deref().map(|id| seed_dir(&b.root, id))).filter(|s| *s != out);
-    let reviewed_dir = b.reviewed.clone().or_else(|| id.as_deref().map(|id| seed_dir(&b.root, id).join("reviewed")));
+    // Where they would be by default, they are read if they are there: the image has no
+    // commands database of its own, for one.
+    let reviewed_dir = b.reviewed.clone().or_else(|| id.as_deref().map(|id| seed_dir(&b.root, id).join("reviewed")).filter(|d| d.exists()));
     let commands_dirs = if b.commands.is_empty() {
-        id.iter().map(|id| b.root.join("usr/share").join(id).join("commands")).collect()
+        id.iter().map(|id| b.root.join("usr/share").join(id).join("commands")).filter(|d| d.exists()).collect()
     } else {
         b.commands.clone()
     };
@@ -537,6 +557,8 @@ fn build(b: Build) -> u8 {
         b: &b,
         reviewed_dir,
         commands_dirs,
+        seed_dir: seed.clone(),
+        seed_summaries: None,
         reviewed: None,
         descriptions: None,
         apk: None,
