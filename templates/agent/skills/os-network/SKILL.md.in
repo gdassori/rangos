@@ -1,0 +1,10 @@
+---
+name: os-network
+description: Inspect the network of this system (addresses, routes, name servers, interfaces). Use when there is no connection, or for any network question.
+---
+
+- State: `ip addr`, `ip route`, `cat /etc/resolv.conf`, `ping -c 3 <host>`.
+- Configuration: `/etc/network/interfaces`, read by ifupdown-ng. `ifquery --list` names the configured interfaces. The service: `rc-service networking status`.
+- The installer configures loopback, and DHCP on the first wired interface, eth0.
+- Changing the file, `ifup <interface>` and `ifdown <interface>` need root: see os-priv.
+- There is no Wi-Fi set-up yet, and NetworkManager is not installed.

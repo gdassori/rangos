@@ -12,6 +12,13 @@ Usage: site/test.py
   2. site/check.py refuses a site whose run records a passing test/showcase.sh but has
      no showcase manifest, or a manifest without captures; it accepts the complete run
      and an older run that recorded no tests at all.
+  3. A drawn view (`vw run`) that is an empty frame does not reach the site. On made-up
+     screens: lib.view_frame_problems tells a view with its data from one that is still
+     loading, has a table with no rows, or has nothing but headings and buttons; and
+     site/check.py, at the end of the same pipeline, accepts the first and refuses the
+     others, unless the capture is declared an empty state. A screen of `vw run` that
+     does not say what it shows is refused in a current manifest and only counted in an
+     older one. The note, the keys and "shows" of a capture reach the site and the page.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import json
@@ -23,6 +30,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import lib  # noqa: E402
 SERIAL_MARK = "SERIAL-LOG-MARKER-5f1c"
 EXTRA_MARK = "EXTRA-FILE-MARKER-9a2e"
 # The 8-byte signature, then enough of a header for a file to be taken as a PNG.
@@ -167,10 +176,106 @@ def test_showcase_required(tmp):
     check("failed test/showcase.sh, no manifest: check.py accepts", r.returncode == 0, r.stderr.strip())
 
 
+def frame(heading, rows, age="fs: 2s ago"):
+    """A made-up 60x10 screen in the layout `vw run` draws: the title bar (reverse video)
+    with the age of the data, the heading of a table, its lines, a row of buttons, the
+    status bar."""
+    lines = ["\x1b[7m\x1b[1m Disk\x1b[22m" + age.rjust(54) + " \x1b[0m", f"\x1b[1m== {heading} ".ljust(64, "=") + "\x1b[0m"]
+    lines += rows + [""] * (6 - len(rows))
+    lines += [" [ Unmount ]   [ Sync ]", "\x1b[7m" + "j/k move  ? help  q quit ".rjust(60) + "\x1b[0m"]
+    return "\n".join(lines) + "\n"
+
+
+DATA = frame("fs 2 rows", ["\x1b[1m  dev    size  mnt\x1b[0m", "\x1b[7m> tmpfs  64M   /dev\x1b[0m", "  tmpfs  16M   /run"])
+LOADING = frame("fs 0 rows loading", [], age="fs: no data yet")
+NO_ROWS = frame("fs 0 rows", ["\x1b[1m  dev    size  mnt\x1b[0m"])
+BARE = frame("fs", [])
+FILTERED_OUT = frame("fs 0/2 rows  /zz_", ["\x1b[1m  dev    size  mnt\x1b[0m"])
+TEXT_LOADING = frame("fs 2 rows", ["Kernel:   [loading]", "> tmpfs  64M   /dev"])
+
+
+def test_view_frames(tmp):
+    check("a view with rows is not an empty frame", lib.view_frame_problems(DATA) == [],
+          str(lib.view_frame_problems(DATA)))
+    for name, text, word in (
+        ("still loading", LOADING, "loading"),
+        ("still loading", LOADING, "no data yet"),
+        ("with a table of 0 rows", NO_ROWS, "no rows"),
+        ("whose filter keeps 0 rows", FILTERED_OUT, "no rows"),
+        ("with headings and buttons only", BARE, "no line of data"),
+        ("with a line of text still loading", TEXT_LOADING, "[loading]"),
+    ):
+        why = lib.view_frame_problems(text)
+        check(f"a view {name} is an empty frame ({word!r} in the reasons)", any(word in w for w in why), str(why))
+
+    job = make_job(tmp, "frames", True)
+    showcase = os.path.join(job, "out", "ci", "showcase")
+    cap = {"id": "vw-disk", "title": "vw: a table", "command": "vw run disk.view", "kind": "screen",
+           "file": "vw-disk.ansi", "exit_status": 0, "note": "NOTE-OF-THE-CAPTURE", "keys": ["j", "Tab"],
+           "shows": "data", "unknown": "dropped"}
+    with open(os.path.join(showcase, "vw-disk.ansi"), "w", encoding="utf-8") as f:
+        f.write(DATA)
+    with open(os.path.join(showcase, "index.json"), "w", encoding="utf-8") as f:
+        json.dump({"format": 2, "vw_mode": "run", "captures": [cap]}, f)
+    site = os.path.join(tmp, "site-frames")
+    os.makedirs(site)
+    py("test/ci-collect.py", cwd=job, env={"GITHUB_STEP_SUMMARY": ""})
+    py("site/add_run.py", site, "400", os.path.join(job, "out", "report"))
+    manifest_path = os.path.join(site, "runs", "400", "showcase", "index.json")
+    capture_path = os.path.join(site, "runs", "400", "showcase", "vw-disk.ansi")
+    with open(manifest_path, encoding="utf-8") as f:
+        published = json.load(f)
+    want = {k: v for k, v in cap.items() if k != "unknown"}
+    check("add_run.py keeps the format of the manifest, and the note, keys and shows of a capture",
+          published.get("format") == 2 and published.get("captures") == [want], json.dumps(published))
+
+    def checked(text, change=None):
+        """Publishes text as the capture (and a changed manifest), builds, checks."""
+        with open(capture_path, "w", encoding="utf-8") as f:
+            f.write(text)
+        manifest = json.loads(json.dumps(published))
+        if change:
+            change(manifest)
+        with open(manifest_path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        py("site/build.py", site)
+        return py("site/check.py", site)
+
+    r = checked(DATA)
+    check("a view with its data: check.py accepts", r.returncode == 0, r.stderr.strip())
+    with open(os.path.join(site, "runs", "400", "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    check("the page shows the note of the capture and the keys pressed",
+          "NOTE-OF-THE-CAPTURE" in page and "<code>j</code> <code>Tab</code>" in page)
+    for name, text in (("still loading", LOADING), ("with a table of 0 rows", NO_ROWS),
+                       ("with headings and buttons only", BARE)):
+        r = checked(text)
+        check(f"a view {name}: check.py refuses, naming the capture as an empty frame",
+              r.returncode == 1 and "vw-disk" in r.stderr and "empty frame" in r.stderr,
+              r.stdout.strip() + r.stderr.strip())
+    r = checked(LOADING, lambda m: m["captures"][0].update(shows="empty"))
+    check("the same screen declared an empty state: check.py accepts", r.returncode == 0, r.stderr.strip())
+    r = checked(DATA, lambda m: m["captures"][0].pop("shows"))
+    check("a screen of vw run that does not say what it shows: check.py refuses",
+          r.returncode == 1 and "vw-disk" in r.stderr and "shows" in r.stderr, r.stdout.strip() + r.stderr.strip())
+    r = checked(DATA, lambda m: m["captures"][0].update(shows="everything"))
+    check('"shows" with another value: check.py refuses',
+          r.returncode == 1 and "vw-disk" in r.stderr and "shows" in r.stderr, r.stdout.strip() + r.stderr.strip())
+
+    def older(m):
+        del m["format"]
+        del m["captures"][0]["shows"]
+
+    r = checked(LOADING, older)
+    check("an older manifest (no format, no shows): check.py accepts and names the run in a note",
+          r.returncode == 0 and "note:" in r.stdout and "400 (1)" in r.stdout, r.stdout.strip() + r.stderr.strip())
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_allow_list(tmp)
         test_showcase_required(tmp)
+        test_view_frames(tmp)
     if fails:
         print(f"site/test.py: {fails} check(s) FAILED above", file=sys.stderr)
         return 1

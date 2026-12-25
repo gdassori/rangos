@@ -47,11 +47,19 @@ in that mode but still required on the command line for a uniform argv shape.
 
 --net (T03.12) gives the guest a user-mode (slirp) virtio-net NIC instead of no NIC at all.
 
+$LIVE_FIRST (T10.11, optional; "boot", "run" and "serve" of an .efi image): the firmware is
+told to boot the live image and nothing else (bootindex 0 on its drive), whatever the extra
+disk holds. Without it the firmware chooses, which is only safe while the extra disk has no
+boot loader of its own: an installed disk has one. This is the person choosing the live
+medium in the firmware's boot menu. The device names in the guest stay as they are.
+
 Secrets (F30) never travel on an argv or in an environment variable, only as files:
 $PASSPHRASE_FILE and $LOGIN_PASS_FILE name files whose content is typed at the guest's own
-no-echo prompts, and $GUEST_FILES ("<path here>:<path in the guest>", blank-separated; "run"
-mode only) names small files copied into the guest before <cmd> runs, over the serial line
-with the tty's echo off - so that neither the serial log nor a process list ever shows them.
+no-echo prompts (in "run" mode too, T10.11: when <cmd> runs `cryptsetup` and it asks for the
+passphrase of a device, the content of $PASSPHRASE_FILE is typed there), and $GUEST_FILES
+("<path here>:<path in the guest>", blank-separated; "run" mode only) names small files
+copied into the guest before <cmd> runs, over the serial line with the tty's echo off - so
+that neither the serial log nor a process list ever shows them.
 """
 import base64, json, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
 
@@ -81,6 +89,7 @@ class Vm:
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
         args += ["-nic", "user,model=virtio-net-pci"] if net else ["-nic", "none"]
+        live_device = []  # $LIVE_FIRST: the live medium's own device, with a boot index
         if direct:
             for p in (KERNEL, INITRD):
                 if not os.path.isfile(p):
@@ -101,11 +110,18 @@ class Vm:
             esp = tempfile.mkdtemp(prefix="esp")
             os.makedirs(f"{esp}/EFI/BOOT")
             shutil.copyfile(image, f"{esp}/EFI/BOOT/BOOTX64.EFI")
-            args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=virtio"]
+            if os.environ.get("LIVE_FIRST"):
+                # Its device is added below, after the extra disk's: the same order as the
+                # device `if=virtio` creates by itself, so the guest's names do not change.
+                args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=none,id=live"]
+                live_device = ["-device", "virtio-blk-pci,drive=live,bootindex=0"]
+            else:
+                args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=virtio"]
         extra_disk = os.environ.get("EXTRA_DISK")
         if extra_disk and not rawdisk:  # extra virtio-blk disk (/dev/vda in the guest; the ESP shifts to vdb), e.g. a FAT test image
             args += ["-drive", f"file={extra_disk},format=raw,if=none,id=extra",
                      "-device", "virtio-blk-pci,drive=extra"]
+        args += live_device
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         self.log = open(LOG, "wb")
         self.chown()
@@ -187,17 +203,21 @@ def prime(vm):
 
 # The prompt `doas` writes on the tty when it asks for the caller's password.
 DOAS_PROMPT = r"doas \([^)\n]*\) password: "
+# The prompt `cryptsetup` writes on the tty when it asks for the passphrase of a device.
+LUKS_PROMPT = r"Enter passphrase for [^:\n]+: "
 # A <cmd> gets at most this many prompts answered: a loop of prompts must end in a timeout.
 MAX_ANSWERS = 40
 
 
-def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm=""):
+def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret=""):
     """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout.
 
     doas_secret (diskboot only): the logged-in user's password. Whenever <cmd> makes `doas`
     ask for it, it is typed at that no-echo prompt.
     confirm (diskboot only): a regular expression; whenever the output of <cmd> matches it
-    (a yes/no question on the tty), "y" is typed."""
+    (a yes/no question on the tty), "y" is typed.
+    luks_secret (run only, T10.11): the passphrase of a LUKS volume. Whenever <cmd> makes
+    `cryptsetup` ask for one, it is typed at that no-echo prompt."""
     # Unlink the open script before the first command. In particular a logged-in
     # user's script must not appear in the ownership audit or survive a failed run.
     script = 'rm -f "$0" || exit 125\n' + cmd
@@ -217,6 +237,8 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm=""):
         pattern += "|(?P<doas>" + DOAS_PROMPT + ")"
     if confirm:
         pattern += "|(?P<confirm>" + confirm + ")"
+    if luks_secret:
+        pattern += "|(?P<luks>" + LUKS_PROMPT + ")"
     end = time.time() + timeout
     seen = pos
     answers = 0
@@ -228,7 +250,14 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm=""):
             m = None
             break
         answers += 1
-        vm.send((doas_secret if m.group("doas") else "y") + "\n")
+        asked = m.groupdict()
+        if asked.get("doas"):
+            reply = doas_secret
+        elif asked.get("luks"):
+            reply = luks_secret
+        else:
+            reply = "y"
+        vm.send(reply + "\n")
         seen = m.end()
     if not m:
         return None, None
@@ -293,7 +322,7 @@ def run(vm, cmd):
         return fail(vm, "no shell on the serial console")
     if not push_guest_files(vm):
         return fail(vm, "could not copy $GUEST_FILES into the guest")
-    out, rc = run_capture(vm, cmd)
+    out, rc = run_capture(vm, cmd, luks_secret=secret_from("PASSPHRASE_FILE"))
     if out is None:
         return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
     sys.stdout.write(out)
