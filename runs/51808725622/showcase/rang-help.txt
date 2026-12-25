@@ -1,0 +1,23 @@
+usage: rang <verb> [--json] [args...]
+  status     one-line system status (channel, disk, agent)
+  doctor     diagnose common problems and sysroot drift
+  hw         hardware report (Wi-Fi, Bluetooth, firmware)
+  priv       run one command with elevated privilege
+  backup     restic backup init/run/restore
+  usb        write and verify an installer image to a USB disk
+  agent      manage and run the coding agent (Claude Code, smith)
+  channel    switch the update channel (stable/beta)
+  update     check, apply or roll back a signed update
+  rebuild    rebuild the OS from /data/recipe into a new slot
+  repo       add or remove an external apt repository
+  box        manage podman/distrobox boxes
+  sb         Secure Boot key and revocation management
+  theme      switch or inspect the desktop theme and contrast
+  ui         adjust UI scale
+  power      power profile and suspend control
+  brightness screen brightness control
+  net        captive-portal network login helper
+  clip       read or write the clipboard
+  win        list or act on windows
+  bug        file a prefilled hardware/bug report issue
+  repair     repair a broken update or ESP

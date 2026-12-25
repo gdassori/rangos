@@ -1,0 +1,28 @@
+rangos:~# cat /tmp/disk.view; vw check /tmp/disk.view; echo "exit status $?"
+# Filesystems: select a row, unmount it.
+view "Disk"
+table fs <- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt  every 10s
+button "Unmount" -> umount -- {fs.mnt!}  confirm
+button "Sync" -> sync
+exit status 0
+rangos:~#
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
