@@ -1,0 +1,11 @@
+# Installer, step 1 of 7 (D11.1). Like every installer view: no logic here, every command
+# is the installer CLI (/usr/sbin/installer), every value one argument of it.
+view "Install 1/7: network"
+text "The install downloads its packages: it needs the network."
+text "Ethernet connects by itself. Without a network there is no install."
+text state "Network" <- installer show network  every 5s
+table links "Interfaces" <- installer links | cols name,state,address  every 3s
+table aps "Wi-Fi networks" <- installer wifi-list | sep : | cols signal,ssid  every 10s
+button "Join the selected Wi-Fi network" -> installer wifi-join --ssid={aps.ssid}
+text said "Installer" <- installer said  every 2s
+button "Next: disk" -> installer step disk

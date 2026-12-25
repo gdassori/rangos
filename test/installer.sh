@@ -143,17 +143,21 @@ check "plan --dry-run: image file unchanged on the host" [ "$before" = "$after1"
 
 # --- 1b. the wrapper contract, one check per subcommand, in one boot (F28): on a fresh
 # system (no state file yet) `get` prints nothing and `next` starts at the first step, both
-# with status 0. NET=1, so net-state must say "online" once the live image has its lease
-# (waited for, at most 30 s). ---
+# with status 0. `next` names the same step until `step` has asked for another one (T11.3:
+# a view that is closed without an answer comes back), and `step` refuses to go past a step
+# that lacks its answer. NET=1, so net-state must say "online" once the live image has its
+# lease (waited for, at most 30 s). ---
 script1b=$(cat <<'GUEST'
 I=/usr/sbin/installer
 t() { tag=$1; shift; o=$("$@" 2>&1); echo "$tag rc=$? out=[$o]"; }
 t GET_FRESH $I get hostname
 t NEXT1 $I next
 t NEXT2 $I next
-t STEP $I step user
-t GET_STEP $I get current_step
+t STEP $I step disk
 t NEXT3 $I next
+t GET_STEP $I get current_step
+t STEP_PAST $I step user
+t NEXT4 $I next
 t SET $I set hostname 'box #1 = "a"'
 t GET $I get hostname
 t SET2 $I set hostname second
@@ -176,16 +180,17 @@ GUEST
 out1b=$("$TESTDIR/run.sh" "$script1b") || true
 scan "$out1b"
 echo "$out1b"
-if line "$out1b" "NEXT1 rc=0 out=[network]" && line "$out1b" "NEXT2 rc=0 out=[disk]" &&
-	line "$out1b" "NEXT3 rc=0 out=[agent]"; then
-	ok "next: walks the steps from a fresh system"
+if line "$out1b" "NEXT1 rc=0 out=[network]" && line "$out1b" "NEXT2 rc=0 out=[network]" &&
+	line "$out1b" "NEXT3 rc=0 out=[disk]" && line "$out1b" "NEXT4 rc=0 out=[disk]"; then
+	ok "next: the first step on a fresh system, the same one until another is asked for"
 else
-	bad "next: walks the steps from a fresh system"
+	bad "next: the first step on a fresh system, the same one until another is asked for"
 fi
-if line "$out1b" "STEP rc=0 out=[]" && line "$out1b" "GET_STEP rc=0 out=[user]"; then
-	ok "step: records the current step"
+if line "$out1b" "STEP rc=0 out=[]" && line "$out1b" "GET_STEP rc=0 out=[disk]" &&
+	line "$out1b" "STEP_PAST rc=1 out=[installer: step user: no disk is chosen yet]"; then
+	ok "step: asks for a step; refused past a step without its answer"
 else
-	bad "step: records the current step"
+	bad "step: asks for a step; refused past a step without its answer"
 fi
 check "get: empty and status 0 without a state file" line "$out1b" "GET_FRESH rc=0 out=[]"
 if line "$out1b" "SET rc=0 out=[]" && line "$out1b" 'GET rc=0 out=[box #1 = "a"]' &&

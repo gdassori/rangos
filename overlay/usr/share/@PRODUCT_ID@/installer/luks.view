@@ -1,0 +1,12 @@
+# Installer, step 3 of 7 (D11.1). The passphrase is never a value of this view: the button
+# leaves the question to the terminal, where it is typed twice without echo.
+view "Install 3/7: encryption"
+text "The disk is encrypted (LUKS2). Its passphrase is asked at every start."
+text "A second key, the recovery key, is made by the install and shown at the end."
+button "Type the passphrase" -> installer luks-set
+text "It is asked on a plain screen, twice, and not shown: 8 characters or more."
+text pass "Passphrase" <- installer show luks  every 2s
+toggle luks "Encrypt the disk" <- installer get luks -> installer set luks {luks}  confirm
+text said "Installer" <- installer said  every 2s
+button "Back: disk" -> installer step disk
+button "Next: user" -> installer step user

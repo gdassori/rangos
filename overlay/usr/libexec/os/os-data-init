@@ -6,6 +6,7 @@
 #
 # Usage: os-data-init [--yes] [--answers <file>] --passphrase-file <file|->
 #                      [--recovery-key-file <file>] [--target <dir>] <disk>
+#        os-data-init --is-boot-medium <disk>
 #
 #   --yes                    required to actually erase <disk>; without it (and without
 #                            --answers) the erase plan is printed and nothing is touched.
@@ -20,6 +21,10 @@
 #   --target <dir>           leave the root filesystem mounted at <dir> for the installer to
 #                            continue into. Without it, the volume is unmounted and
 #                            luksClose'd cleanly before exiting.
+#   --is-boot-medium         only answers a question, changes nothing and needs no
+#                            passphrase: exit status 0 if <disk> holds the medium this
+#                            system was booted from, 1 if it does not (T11.3: the installer
+#                            does not list that disk).
 #
 # PRODUCT_ID always comes from /etc/os-release (X21.2) - never hard-coded.
 
@@ -35,6 +40,7 @@ YES=
 PASSFILE=
 RECFILE=
 TARGET=
+QUERY=
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -46,6 +52,7 @@ while [ $# -gt 0 ]; do
 		--passphrase-file) [ $# -ge 2 ] || die "--passphrase-file needs a file"; PASSFILE=$2; shift 2 ;;
 		--recovery-key-file) [ $# -ge 2 ] || die "--recovery-key-file needs a file"; RECFILE=$2; shift 2 ;;
 		--target) [ $# -ge 2 ] || die "--target needs a directory"; TARGET=$2; shift 2 ;;
+		--is-boot-medium) QUERY=1; shift ;;
 		--) shift; break ;;
 		-*) die "unknown option: $1" ;;
 		*) break ;;
@@ -54,8 +61,10 @@ done
 [ $# -eq 1 ] || die "usage: os-data-init [options] <disk>"
 DISK=$1
 [ -b "$DISK" ] || die "not a block device: $DISK"
-[ -n "$PASSFILE" ] || die "--passphrase-file is required"
-[ "$PASSFILE" = - ] || [ -f "$PASSFILE" ] || die "no such passphrase file: $PASSFILE"
+if [ -z "$QUERY" ]; then
+	[ -n "$PASSFILE" ] || die "--passphrase-file is required"
+	[ "$PASSFILE" = - ] || [ -f "$PASSFILE" ] || die "no such passphrase file: $PASSFILE"
+fi
 
 modprobe vfat >/dev/null 2>&1 || true
 
@@ -126,6 +135,11 @@ is_boot_medium() {
 	done
 	return 1
 }
+
+if [ -n "$QUERY" ]; then
+	if is_boot_medium "$DISK" 2>/dev/null; then exit 0; fi
+	exit 1
+fi
 
 in_use "$DISK" && die "refusing: $DISK (or a partition of it) is mounted or in use"
 is_boot_medium "$DISK" && die "refusing: $DISK looks like the boot medium"

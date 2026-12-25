@@ -1,0 +1,14 @@
+# Installer, step 7 of 7 (D11.1, R11.1). The one destructive command of the wizard: its
+# button asks first and shows the exact command, with the disk and the name typed for it
+# in the disk step. `installer run` checks that name against the disk once more.
+view "Install 7/7: install"
+text "Nothing has been changed so far. This step erases the disk below."
+table answers "Install onto" <- installer summary | cols disk,typed,size,user,hostname  every 3s
+button "Erase the disk and install" -> installer run --disk /dev/{answers.disk} --confirm-name={answers.typed} --background  confirm
+log progress "Progress" <- installer log
+text state "Install" <- installer show install  every 2s
+text key "Recovery key (write it down; shown only here)" <- installer recovery-key  every 2s
+text said "Installer" <- installer said  every 2s
+button "Back: local model" -> installer step model
+button "Restart" -> installer reboot  confirm
+button "Power off" -> installer poweroff  confirm

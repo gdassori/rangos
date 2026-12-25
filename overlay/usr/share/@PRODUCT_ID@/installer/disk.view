@@ -1,0 +1,14 @@
+# Installer, step 2 of 7 (D11.1, R11.1). The medium the installer runs from is not in the
+# list (`installer disks` leaves it out); a disk is only chosen by typing its name.
+view "Install 2/7: disk"
+text "Everything on the chosen disk is erased by the last step, nothing before it."
+text "The medium this installer runs from is not listed."
+table disks "Disks" <- installer disks | cols name,size,model,transport  every 5s
+list plan "What the install does to the selected disk" <- installer plan --disk /dev/{disks.name}
+text "To choose the selected disk, type its name below, then Enter."
+form choose "Choose the disk" -> installer disk --disk /dev/{disks.name} --confirm-name={typed}
+  field typed "Name of the selected disk"
+text chosen "Chosen disk" <- installer show disk  every 2s
+text said "Installer" <- installer said  every 2s
+button "Back: network" -> installer step network
+button "Next: encryption" -> installer step luks

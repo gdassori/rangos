@@ -496,6 +496,13 @@ rootfs() {
   # Overlay files keep the host uid with cp -a; in the image that uid can be DEFAULT_USER
   # (1000), which would own /etc, /usr/bin and /init (F15). Everything from the overlay is root's.
   (cd overlay && find . -print) | while IFS= read -r p; do chown -h 0:0 "$OUT/rootfs/$p" || return 1; done
+  # /usr/share/@PRODUCT_ID@ of the overlay is the product's own directory under /usr/share
+  # (the installer's views, T11.3): the name comes from the recipe, never from a path here.
+  if [ -d "$OUT/rootfs/usr/share/@PRODUCT_ID@" ]; then
+    mkdir -p "$OUT/rootfs/usr/share/$PRODUCT_ID" || return 1
+    cp -a "$OUT/rootfs/usr/share/@PRODUCT_ID@/." "$OUT/rootfs/usr/share/$PRODUCT_ID/" || return 1
+    rm -rf "$OUT/rootfs/usr/share/@PRODUCT_ID@" || return 1
+  fi
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
   sed -i "s|@DEFAULT_USER@|$DEFAULT_USER|g" "$OUT/rootfs/etc/init.d/os-data" \
     "$OUT/rootfs/etc/init.d/os-session" \

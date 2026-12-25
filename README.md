@@ -12,8 +12,8 @@ The design (see `plan/`; being revised, see `plan/tasks.md`):
   UI for a task with very few tokens.
 
 Status: early development. Today `build.sh` produces a ~21 MB live image (UKI + ISO) that boots
-in QEMU in about 2 s, with `rang`, `ao` and `vw`. No installer, no network in the VM image and no
-agent installed yet. The system architecture is being re-designed (classic Alpine on disk).
+in QEMU in about 2 s, with `rang`, `ao`, `vw` and the installer (see "Install" below). No agent
+is installed yet. The system architecture is being re-designed (classic Alpine on disk).
 
 ## Build and run
 
@@ -63,6 +63,45 @@ The recipe also carries the version and the channel of the release it builds
 the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.
 [`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
 the pinned Alpine branch.
+
+## Install
+
+The live image is the installer. Its first console starts the wizard
+(`/usr/libexec/os/installer-wizard`), which waits for Enter before it does anything; the second
+console (Ctrl-Alt-F2) is a root shell. The wizard is seven views, shown one after the other by
+`vw run`, in `/usr/share/<product id>/installer`:
+
+| Step | View | What it asks |
+|---|---|---|
+| 1 | `network.view` | nothing if Ethernet is up; the install needs the network |
+| 2 | `disk.view` | the disk: select it, then type its name. The medium the system runs from is not listed |
+| 3 | `luks.view` | the disk passphrase |
+| 4 | `user.view` | the one account: name, password, hostname |
+| 5 | `agent.view` | nothing yet: the agent is set up on the installed system (`rang agent start`) |
+| 6 | `model.view` | nothing yet: no local model is offered |
+| 7 | `install.view` | a confirmation that shows the exact command, then the install runs |
+
+The views hold no logic: each line of them calls `installer` (`/usr/sbin/installer`), which
+checks every answer and refuses what is wrong, with the reason on the screen. Nothing on any
+disk changes before the confirmation of step 7. The disk is chosen by typing its own name
+while its row is selected; any other name is refused, and the install checks the pair again.
+The disk is always encrypted (LUKS2). The passphrase and the account password are asked on a
+plain screen between two views, twice, without echo: they are never on a command line. The
+recovery key the install makes is shown once, in the last view, and kept nowhere else. The
+answers live in `/run/installer`, in memory: a restart forgets them.
+
+Without the wizard, from the shell of the live image:
+
+```sh
+installer plan --disk /dev/vda              # what would be erased and created; changes nothing
+installer run --answers answers.toml        # a scripted install (test/answers.toml is an example)
+installer help                              # every verb, the answers file, the steps
+/usr/libexec/os/installer-wizard answers.toml   # the wizard, with the account taken from a file
+```
+
+The wizard takes the account, the hostname and the two secret files from an answers file,
+never the disk. The Wi-Fi part of step 1 needs `nmcli`, which the image does not carry yet:
+today the install needs a wired network.
 
 ## Plan
 
