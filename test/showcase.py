@@ -99,6 +99,9 @@ def main():
         name = cap_id + (".ansi" if kind == "screen" else ".txt")
         with open(os.path.join(out_dir, name), "wb") as f:
             f.write(data)
+        # In the log too, so that a capture can be read where the test ran.
+        print(f"--- {cap_id} ({kind}): $ {command}")
+        print("\n".join("    " + line for line in text.rstrip().split("\n")))
         captures.append(
             {"id": cap_id, "title": title, "command": command, "kind": kind, "file": name, "exit_status": rc}
         )
