@@ -191,6 +191,7 @@ database lists fixed vulnerabilities only: one with no fixed package yet is not 
 The database: a directory holding main.json and community.json, one such file, or the
 https URL of such a directory. Default: https://secdb.alpinelinux.org/\\fIbranch\\fR,
 downloaded with wget, never as root (started by root, the download runs as nobody).
+A download of more than 64 MiB, or one that takes longer than two minutes, is stopped.
 Nothing is kept: with no network, give a copy with \\-\\-db.
 .TP
 .B \\-\\-sbom \\fIfile\\fR
@@ -204,9 +205,11 @@ and uncomparable.
 .PP
 Exit status: 0 no package is affected; 1 at least one is; 2 usage error; 4 no verdict:
 the database or the package list could not be read, downloaded or understood, or the
-database is of another branch. On 4 nothing is printed on stdout. A listed version that
-is not a version cannot be compared: it is a warning on stderr and is counted in the
-summary, and does not change the exit status.
+database is of another branch, or lists no package. A package list with a name or a
+version that is not one is not understood: nothing can be compared with it. On 4 nothing
+is printed on stdout, and one line on stderr says why. A version listed in the database
+that is not a version cannot be compared either: that one is a warning on stderr and is
+counted in the summary, and does not change the exit status.
 ";
 
 /// Man page text for `table`: also used by `--man` and to check that the

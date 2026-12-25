@@ -17,7 +17,8 @@
 #   - the scan fails (exit 1) on the vulnerable fixture and prints exactly the affected
 #     packages with the CVE identifiers and the fixed version; exit 0 on the clean fixture;
 #     exit 4 (no verdict) on a truncated database, on one of another branch, on a missing
-#     SBOM;
+#     SBOM, and on an SBOM with a version that is not a version (text and --json: nothing
+#     on stdout, one line on stderr naming the package and the version);
 #   - in the booted image `rang audit --db <fixture>` prints the same lines for the packages
 #     of the running system and exits 1; 0 on the clean fixture; 4 on the truncated one;
 #     `--json` is one JSON object naming the same packages; a download that fails (a host
@@ -32,7 +33,7 @@
 #     GitHub warning annotation) and a table in the job summary. D09.10 fails the *release*
 #     on a known CVE with a fix; a pull request did not cause what Alpine published today,
 #     and its test must not turn red for it. SECDB_STRICT=1 makes a finding a FAIL: that is
-#     what the release job sets.
+#     what the release job sets. No verdict is a FAIL with or without it.
 #
 # Environment: RANG (default out/bin/rang), SECDB_URL (default https://secdb.alpinelinux.org),
 # SECDB_STRICT (see above), FIX_ORIGIN (default busybox).
@@ -213,6 +214,29 @@ if [ "$rc" -eq 4 ] && [ ! -s "$work/nosbom.out" ]; then
 else
   bad "an SBOM that is not there: exit $rc, wanted 4"
 fi
+# A package list that cannot be compared: the SBOM with the version of $FIX_ORIGIN, which the
+# vulnerable fixture is above, made into something that is not a version.
+python3 - "$(sbom_of "$VARIANT")" "$FIX_ORIGIN" "$work/bad-version.cdx.json" <<'EOF'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    doc = json.load(f)
+for c in doc["components"]:
+    if c["name"] == sys.argv[2] and c.get("purl", "").startswith("pkg:apk/"):
+        c["version"] += "x"
+with open(sys.argv[3], "w", encoding="utf-8") as f:
+    json.dump(doc, f)
+EOF
+for flag in "" --json; do
+  # shellcheck disable=SC2086
+  "$RANG" audit $flag --sbom "$work/bad-version.cdx.json" --db "$fx/vuln.json" > "$work/badver.out" 2> "$work/badver.err"; rc=$?
+  if [ "$rc" -eq 4 ] && [ ! -s "$work/badver.out" ] && [ "$(wc -l < "$work/badver.err")" -eq 1 ] \
+    && grep -q "^rang audit: no verdict: .*: package $FIX_ORIGIN: not a version: \"[^\"]*x\"\$" "$work/badver.err"; then
+    ok "an SBOM with a version that is not one is no verdict${flag:+ ($flag)}: exit 4, nothing on stdout ($(cat "$work/badver.err"))"
+  else
+    bad "an SBOM with a version that is not one${flag:+ ($flag)}: exit $rc, wanted 4, nothing on stdout, one line on stderr"
+    cat "$work/badver.out" "$work/badver.err"
+  fi
+done
 
 # --- (b) the real database -------------------------------------------------------------------
 echo "== (b) the real database: $SECDB_URL/$ALPINE_BRANCH"
