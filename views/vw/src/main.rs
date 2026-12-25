@@ -48,9 +48,12 @@ fn cmd_files(arg: &str) -> Result<Vec<PathBuf>, String> {
     if !p.is_dir() {
         return Ok(vec![p.to_path_buf()]);
     }
-    let mut v: Vec<PathBuf> = std::fs::read_dir(p)
+    // An entry that cannot be read is an error, not a file that is quietly left out.
+    let entries: Result<Vec<_>, _> = std::fs::read_dir(p).and_then(|d| d.collect());
+    let mut v: Vec<PathBuf> = entries
         .map_err(|e| format!("cannot read: {e}"))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .into_iter()
+        .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "cmd"))
         .collect();
     v.sort();

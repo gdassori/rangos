@@ -50,6 +50,7 @@ DEB_RANK_MAX = 5000  # step 3: a deb route needs a package this popular
 DESCRIPTION_MAX = 80
 NAME = re.compile(r"[A-Za-z0-9._+-]+")
 PACKAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+LOCK_ROW = re.compile(r"[a-z]+ sha256:[0-9a-f]{64}( \S+)+")
 ALIAS_PAGE = re.compile(r"\s*This command is an alias of `([^` ]+)")
 BIN_DIRS = (b"usr/bin", b"usr/sbin", b"bin", b"sbin")
 LOCK_HEADER = """\
@@ -106,22 +107,55 @@ def download(url, dest):
 
 
 def read_lock(path):
+    """{name: (checksum, [url])} from SOURCES.lock, {} if there is none.
+
+    A row that is not `<name> sha256:<64 hex digits> <url>...`, or a second row for a
+    name, refuses the run (exit 3) in every mode: a lock that can be read in two ways pins
+    nothing, and a row that is skipped in silence is an input that nobody pinned.
+    """
     lock = {}
     if os.path.exists(path):
         with open(path) as f:
-            for line in f:
-                p = line.split()
-                if len(p) >= 2 and p[1].startswith("sha256:"):
-                    lock[p[0]] = p[1][7:]
+            for n, line in enumerate(f, 1):
+                row = line.split()
+                if not row or row[0].startswith("#"):
+                    continue
+                if not LOCK_ROW.fullmatch(" ".join(row)):
+                    die(f"{path}:{n}: not `<name> sha256:<64 hex digits> <url>...`; fix or delete the lock, nothing written", 3)
+                if row[0] in lock:
+                    die(f"{path}:{n}: a second row for `{row[0]}`; fix or delete the lock, nothing written", 3)
+                lock[row[0]] = (row[1][7:], row[2:])
     return lock
 
 
-def obtain(srcs, cache, lock, mode, offline):
+def pins(srcs, lock, locked):
+    """{name: checksum} for the inputs of this run that the lock pins, before any input is
+    read or downloaded.
+
+    The lock pins a run when it has exactly one row per input of the run, for the URLs of
+    the run: the names are compared as sets, not counted. Anything else (an input without
+    a row, a row for no input, a row for other URLs, as after an Alpine branch bump)
+    refuses a --locked run (exit 3); in the other modes it is said, the input is read
+    again and the lock is written again.
+    """
+    urls = {name: [u for _, u in files] for name, files in srcs}
+    problems = [f"no row for `{name}`" for name in urls if name not in lock]
+    problems += [f"unexpected row `{name}`" for name in lock if name not in urls]
+    problems += [f"`{name}` is pinned for other URLs" for name in urls if name in lock and lock[name][1] != urls[name]]
+    if problems and locked:
+        die("--locked: SOURCES.lock does not pin exactly the inputs of this run (" + "; ".join(problems) + "), nothing written", 3)
+    for problem in problems:
+        print(f"gen-commands: SOURCES.lock: {problem}")
+    return {name: lock[name][0] for name in urls if name in lock and lock[name][1] == urls[name]}
+
+
+def obtain(srcs, cache, pinned, mode, offline):
     """Make every input present in the cache; return {name: checksum}.
 
-    default  a cached input is used when it matches the lock, otherwise it is downloaded
+    default  a cached input is used when it matches its pin, otherwise it is downloaded
              and, if upstream has moved, re-pinned (the new lock shows in `git diff`)
-    locked   as default, but an input that does not match the lock is an error (exit 3)
+    locked   as default, but an input that does not match its pin is an error (exit 3);
+             `pins` has already refused a lock that does not pin every input
     update   download everything again
     offline  use the cache as it is, never download (with default or locked)
     """
@@ -134,20 +168,20 @@ def obtain(srcs, cache, lock, mode, offline):
             if not have:
                 failed.append(f"{name}: not in {cache} ({', '.join(f for f, _ in files)})")
                 continue
-        elif mode == "update" or not have or digest(paths) != lock.get(name):
+        elif mode == "update" or not have or digest(paths) != pinned.get(name):
             errs = [f"{name}: cannot fetch {url}: {e}" for (_, url), p in zip(files, paths) if (e := download(url, p))]
             if errs:
                 failed += errs
                 continue
             print(f"gen-commands: downloaded {name}")
         sums[name] = digest(paths)
-        if name in lock and sums[name] != lock[name]:
+        if name in pinned and sums[name] != pinned[name]:
             drift.append(name)
-            print(f"gen-commands: {name} differs from the lock: was {lock[name][:16]}, is {sums[name][:16]}")
+            print(f"gen-commands: {name} differs from the lock: was {pinned[name][:16]}, is {sums[name][:16]}")
     if failed:
         die("inputs missing, nothing written:\n  " + "\n  ".join(failed))
-    if mode == "locked" and (drift or len(lock) != len(srcs)):
-        die("--locked: the inputs do not match SOURCES.lock (" + (", ".join(drift) or "lock incomplete") + "), nothing written", 3)
+    if mode == "locked" and sums != pinned:
+        die("--locked: the inputs do not match SOURCES.lock (" + ", ".join(drift or sorted(sums.keys() ^ pinned.keys())) + "), nothing written", 3)
     return sums
 
 
@@ -401,16 +435,19 @@ def main():
     overrides = os.path.join(here, "overrides.cmd")
     srcs = sources(a.alpine_mirror, a.alpine_branch, a.arch)
 
-    def check(path):
+    def check(path, scratch=None):
         r = subprocess.run([a.vw, "cmd", "check", path], stdout=subprocess.PIPE, text=True)
         if r.returncode:
+            if scratch:
+                shutil.rmtree(scratch)
             die(f"cmd check {path} failed, nothing written:\n{r.stdout}")
 
     check(overrides)
     lock_path = os.path.join(out, "SOURCES.lock")
     if a.offline and a.mode == "update":
         ap.error("--update needs the network: not allowed with --offline")
-    sums = obtain(srcs, cache, read_lock(lock_path), a.mode or "default", a.offline)
+    locked = a.mode == "locked"
+    sums = obtain(srcs, cache, pins(srcs, read_lock(lock_path), locked), a.mode or "default", a.offline)
     lines, alpine, report = generate(cache, srcs, override_names(overrides), read_exclude(os.path.join(here, "deb-exclude")))
 
     # Write next to the destination, check, then swap: a failed run leaves the old files.
@@ -424,7 +461,7 @@ def main():
     shutil.copyfile(overrides, os.path.join(new, "overrides.cmd"))
 
     # 6: check the result, then the coverage report and the floor.
-    check(new)
+    check(new, scratch=new)
     counts = {route: len(body) for route, body in lines.items()}
     with open(overrides) as f:
         for line in f:
@@ -442,6 +479,10 @@ def main():
     write(os.path.join(out, "ATTRIBUTION"), attribution(srcs))
     if a.alpine_idx:
         write(a.alpine_idx, "".join(f"{cmd}\t{pkg}\n" for cmd, pkg in sorted(alpine.items())))
+    if locked:
+        # The lock was the condition of this run, not a result of it: never written.
+        print(f"wrote {dest} and ATTRIBUTION in {out}; SOURCES.lock is unchanged")
+        return
     write(lock_path, LOCK_HEADER + "".join(f"{name} sha256:{sums[name]} {' '.join(u for _, u in files)}\n" for name, files in srcs))
     print(f"wrote {dest}, ATTRIBUTION and SOURCES.lock in {out}")
 

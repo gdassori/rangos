@@ -10,7 +10,10 @@
 #   (no option)  use a cached input that matches SOURCES.lock, download the others; an
 #                input that changed upstream is re-pinned and shows in `git diff`
 #   --update     download every input again (the weekly run, an Alpine branch bump)
-#   --locked     exit 3 if an input differs from SOURCES.lock
+#   --locked     exit 3, before any input is read, unless SOURCES.lock has exactly one row
+#                per input of this run, for its URLs; exit 3 if an input then differs
+#                from its row. The lock is never written in this mode.
+# In every mode a lock with a malformed row or two rows for one input is refused (exit 3).
 #   --offline    never download: use the inputs in the cache as they are
 #   --alpine-idx FILE  also write command<TAB>package for every Alpine command (D05.6)
 # Inputs are cached in out/gen-commands (about 110 MiB). Needs python3 >= 3.11 and the vw

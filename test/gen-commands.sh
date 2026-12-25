@@ -66,6 +66,14 @@ printf '%s\n' 'not a cmd file' > "$tmp/set/notes.txt"
 has() {
   if cat "$1"/generated/*.cmd | grep -qxF -- "$2"; then ok "$2"; else bad "no line '$2' in $1/generated"; fi
 }
+# lock_rows <file>: the names of the well-formed rows, in order; every other row as `?`.
+# Compared with the five names: a count of five would also accept a renamed row.
+lock_rows() {
+  grep -v '^#' "$1" | sed -E 's/^([a-z]+) sha256:[0-9a-f]{64} https:\/\/.*$/\1/; t; s/.*/?/' | tr '\n' ' '
+}
+LOCK_ROWS='tldr popcon contents alpine mise '
+# The files of a generated directory: these four, no other.
+GENERATED='apk.cmd deb.cmd mise.cmd overrides.cmd '
 # checksums <dir>: one sha256 line per output file.
 checksums() { (cd "$1" && find . -type f | LC_ALL=C sort | xargs sha256sum); }
 
@@ -123,8 +131,10 @@ has "$tmp/a" 'node mise node@lts "JavaScript runtime"'
 if cat "$tmp/a"/generated/*.cmd | grep -q '^halt '; then bad "halt has a line although its Debian providers are in deb-exclude"
 else ok "a command whose Debian providers are all in deb-exclude has no line"; fi
 has "$tmp/a" 'hostnamectl deb hostname-tools "Get or set the hostname of the computer"'
-n=$(grep -cE '^[a-z]+ sha256:[0-9a-f]{64} https://' "$tmp/a/SOURCES.lock")
-[ "$n" -eq 5 ] && ok "SOURCES.lock has five sha256 lines" || bad "SOURCES.lock has $n sha256 lines"
+n=$(lock_rows "$tmp/a/SOURCES.lock")
+[ "$n" = "$LOCK_ROWS" ] && ok "SOURCES.lock has one sha256 line for each of: $n" || bad "SOURCES.lock rows: $n"
+n=$(ls "$tmp/a/generated" | tr '\n' ' ')
+[ "$n" = "$GENERATED" ] && ok "generated/ holds exactly: $n" || bad "generated/ holds: $n"
 grep -q 'tldr-pages' "$tmp/a/ATTRIBUTION" && grep -q 'CC BY 4.0' "$tmp/a/ATTRIBUTION" \
   && ok "ATTRIBUTION credits tldr-pages under CC BY 4.0" || bad "ATTRIBUTION"
 
@@ -132,7 +142,48 @@ grep -q 'tldr-pages' "$tmp/a/ATTRIBUTION" && grep -q 'CC BY 4.0' "$tmp/a/ATTRIBU
 "$RUN" --offline --cache "$tmp/cache" --out "$tmp/c" > "$tmp/c.log" 2>&1; rc=$?
 [ $rc -eq 1 ] && grep -q 'below the floor of 900' "$tmp/c.log" && [ ! -e "$tmp/c/generated" ] \
   && ok "below the floor of 900 entries: exit 1, nothing written" || bad "floor: exit $rc: $(cat "$tmp/c.log")"
-gen "$tmp/a" --locked > /dev/null 2>&1 && ok "--locked with unchanged inputs: exit 0" || bad "--locked with unchanged inputs"
+gen "$tmp/a" --locked > /dev/null 2>&1; rc=$?
+checksums "$tmp/a" > "$tmp/a1.sums"
+[ $rc -eq 0 ] && cmp -s "$tmp/a.sums" "$tmp/a1.sums" && ok "--locked with unchanged inputs: exit 0, same files" \
+  || bad "--locked with unchanged inputs: exit $rc"
+
+# The lock pins a run only with exactly one row per input: names compared as a set, before
+# any input is read. refused <what> <ERE the message must match> [--locked]: run.sh exits
+# 3 and the lock as it was handed in and the output are byte-for-byte unchanged.
+cp "$tmp/a/SOURCES.lock" "$tmp/lock.good"
+refused() {
+  checksums "$tmp/a" > "$tmp/before.sums"
+  gen "$tmp/a" ${3:-} > "$tmp/r.log" 2>&1; rc=$?
+  checksums "$tmp/a" > "$tmp/after.sums"
+  if [ $rc -eq 3 ] && grep -qE -- "$2" "$tmp/r.log" && cmp -s "$tmp/before.sums" "$tmp/after.sums"; then
+    ok "${3:-no option}, $1: exit 3, lock and output unchanged ($(tail -n 1 "$tmp/r.log" | sed "s|$tmp/||g"))"
+  else
+    bad "${3:-no option}, $1: exit $rc: $(cat "$tmp/r.log")"
+  fi
+  cp "$tmp/lock.good" "$tmp/a/SOURCES.lock"
+}
+sed 's/^mise /typo /' "$tmp/lock.good" > "$tmp/a/SOURCES.lock"
+refused "a row renamed, still five rows" 'no row for `mise`; unexpected row `typo`' --locked
+sed 's/^mise /typo /' "$tmp/lock.good" > "$tmp/a/SOURCES.lock"
+"$RUN" --offline --locked --cache "$tmp/empty" --out "$tmp/a" > "$tmp/r.log" 2>&1; rc=$?
+[ $rc -eq 3 ] && ! grep -q 'inputs missing' "$tmp/r.log" \
+  && ok "--locked, a row renamed and no input in the cache: exit 3 before any input is looked for" \
+  || bad "--locked refusal comes after the inputs: exit $rc: $(cat "$tmp/r.log")"
+grep -v '^mise ' "$tmp/lock.good" > "$tmp/a/SOURCES.lock"
+refused "a row missing" 'no row for `mise`\)' --locked
+{ cat "$tmp/lock.good"; echo "extra sha256:$(printf '%064d' 0) https://example.org/extra"; } > "$tmp/a/SOURCES.lock"
+refused "a row for no input" '\(unexpected row `extra`\)' --locked
+sed 's|^\(mise sha256:[0-9a-f]* \).*|\1https://example.org/other.tar.gz|' "$tmp/lock.good" > "$tmp/a/SOURCES.lock"
+refused "a row for another URL" '`mise` is pinned for other URLs' --locked
+rm "$tmp/a/SOURCES.lock"
+refused "no lock" 'no row for `tldr`; no row for `popcon`' --locked
+rm -f "$tmp/a/SOURCES.lock"
+for mode in --locked ''; do
+  { cat "$tmp/lock.good"; grep '^mise ' "$tmp/lock.good"; } > "$tmp/a/SOURCES.lock"
+  refused "a row twice" 'SOURCES.lock:9: a second row for `mise`' $mode
+  sed 's/^mise sha256:/mise md5:/' "$tmp/lock.good" > "$tmp/a/SOURCES.lock"
+  refused "a malformed row" 'SOURCES.lock:8: not `<name> sha256:' $mode
+done
 echo '9999  late-package  1 1 0 0 0 (Maintainers)' >> "$tmp/cache/popcon-by_inst"
 gen "$tmp/a" --locked > "$tmp/l.log" 2>&1; rc=$?
 checksums "$tmp/a" > "$tmp/a2.sums"
@@ -154,8 +205,10 @@ if [ -d "$DB/generated" ]; then
   for want in '^htop apk htop( |$)' '^fdfind alias fd$' '^code deb code @microsoft( |$)' '^node mise node@lts( |$)'; do
     cat "$DB"/generated/*.cmd | grep -qE -- "$want" && ok "commands/generated has $want" || bad "commands/generated has no $want"
   done
-  n=$(grep -cE '^[a-z]+ sha256:[0-9a-f]{64} https://' "$DB/SOURCES.lock")
-  [ "$n" -eq 5 ] && ok "commands/SOURCES.lock has five sha256 lines" || bad "commands/SOURCES.lock has $n sha256 lines"
+  n=$(lock_rows "$DB/SOURCES.lock")
+  [ "$n" = "$LOCK_ROWS" ] && ok "commands/SOURCES.lock has one sha256 line for each of: $n" || bad "commands/SOURCES.lock rows: $n"
+  n=$(ls "$DB/generated" | tr '\n' ' ')
+  [ "$n" = "$GENERATED" ] && ok "commands/generated holds exactly: $n" || bad "commands/generated holds: $n"
   # A change of overrides.cmd needs a new run of the generator.
   cmp -s "$ROOT/tools/gen-commands/overrides.cmd" "$DB/generated/overrides.cmd" \
     && ok "commands/generated/overrides.cmd is tools/gen-commands/overrides.cmd" \
