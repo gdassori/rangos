@@ -1,8 +1,9 @@
 #!/bin/sh
-# OS builder. Usage: ./build.sh {check|lock|rootfs|efi|iso|all|views|cli}
+# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|views|cli}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
+VARIANT_ENV=${VARIANT:-}
 . ./recipe.conf
 OUT=out
 CMD=${1:-}
@@ -43,11 +44,24 @@ verify_alpine_keys() {
 }
 
 # D02.7 closed key sets. RECIPE_OPTIONAL lists keys 02-boot-image.md reserves but build.sh
-# does not read yet; PACKAGES_<VARIANT> is a dynamic key in recipe.conf.
-RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH KERNEL_FLAVOR HOSTNAME PACKAGES CMDLINE MODULES_LIST INITRD_COMPRESS"
-RECIPE_OPTIONAL="VARIANT FIRMWARE_GROUPS BOOT_TRIES CHANNEL IMAGE_SERIAL LOCK_FILE"
-RECIPE_DYNPFX="PACKAGES_"
+# does not read yet (and LOCK_FILE, which has a default). VARIANT_KEYS are the keys a variant
+# may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
+RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST INITRD_COMPRESS"
+RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES CHANNEL IMAGE_SERIAL LOCK_FILE"
+VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
+
+# select_variant: apply the VARIANT switch (D02.5). A VARIANT in the environment replaces the
+# recipe's for this run and builds into out/<variant>/, so out/ only ever holds the recipe's
+# own variant. Then this variant's KEY_<variant> values (recipe.conf) take effect.
+select_variant() {
+  if [ -n "$VARIANT_ENV" ] && [ "$VARIANT_ENV" != "$VARIANT" ]; then VARIANT=$VARIANT_ENV; OUT=out/$VARIANT; fi
+  sfx=
+  for v in $VARIANTS; do [ "$v" != "$VARIANT" ] || sfx=$(printf %s "$v" | tr - _); done
+  [ -n "$sfx" ] || { echo "build.sh: unknown VARIANT \"$VARIANT\" (valid: $VARIANTS)" >&2; exit 2; }
+  for k in $VARIANT_KEYS; do eval "$k=\${${k}_$sfx-\${$k-}}"; done
+  eval "PACKAGES=\"\$PACKAGES \${PACKAGES_$sfx-}\""
+}
 
 # enable <runlevel> <service>: symlink in the rootfs if the init script exists.
 enable() {
@@ -63,21 +77,34 @@ render_os_release() {
   codename_cap=$(printf %s "$PRODUCT_CODENAME" | cut -c1 | tr a-z A-Z)$(printf %s "$PRODUCT_CODENAME" | cut -c2-)
   sed -e "s|@PRODUCT_NAME@|$PRODUCT_NAME|g" -e "s|@PRODUCT_ID@|$PRODUCT_ID|g" \
     -e "s|@PRODUCT_VERSION@|$PRODUCT_VERSION|g" -e "s|@PRODUCT_CODENAME@|$PRODUCT_CODENAME|g" \
-    -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" templates/os-release.in > "$OUT/os-release"
+    -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" -e "s|@VARIANT@|$VARIANT|g" \
+    templates/os-release.in > "$OUT/os-release"
 }
 
-# check_file <path> <required-keys> <optional-keys> <dynamic-prefix>: parse <path> as plain
-# KEY=value lines (comments, quotes; never sourced as shell, never executed) and enforce the
-# D02.7 closed key set. Exits 2 naming the offending key/line on an unknown key, a missing
-# required key, an unterminated quote, a reference to an undefined $VAR, or a bad value.
+# check_file <path> <required-keys> <optional-keys> <variant-keys> <VARIANT override>: parse
+# <path> as plain KEY=value lines (comments, quotes; never sourced as shell, never executed)
+# and enforce the D02.7 closed key set. Exits 2 naming the offending key/line on an unknown
+# key, a missing required key, an unterminated quote, a reference to an undefined $VAR, or a
+# bad value. <variant-keys>: keys that may also appear as KEY_<variant>, for the variants
+# listed in VARIANTS earlier in the file. <VARIANT override>: if not empty, the value checked
+# in place of the file's VARIANT (the environment's, which wins at build time).
 check_file() {
-  f=$1 req=$2 opt=$3 dynpfx=$4
-  awk -v fname="$f" -v reqk="$req" -v optk="$opt" -v dynpfx="$dynpfx" '
+  f=$1 req=$2 opt=$3 vark=$4 envv=$5
+  awk -v fname="$f" -v reqk="$req" -v optk="$opt" -v vark="$vark" -v envv="$envv" '
     BEGIN {
       n = split(reqk, a, " "); for (i = 1; i <= n; i++) { allowed[a[i]] = 1; required[a[i]] = 1 }
       n = split(optk, a, " "); for (i = 1; i <= n; i++) allowed[a[i]] = 1
     }
     function fail(msg) { printf "build.sh: check: %s\n", msg > "/dev/stderr"; close("/dev/stderr"); exit 2 }
+    # variant_key(key): is key KEY_<variant> for a key of vark and a variant of VARIANTS?
+    function variant_key(key,   ks, vs, nk, nv, i, j, v) {
+      nk = split(vark, ks, " "); nv = split(seen["VARIANTS"], vs, " ")
+      for (j = 1; j <= nv; j++) {
+        v = vs[j]; gsub(/-/, "_", v)
+        for (i = 1; i <= nk; i++) if (key == ks[i] "_" v) return 1
+      }
+      return 0
+    }
     {
       t = $0
       sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
@@ -86,9 +113,7 @@ check_file() {
       eq = index(t, "=")
       key = substr(t, 1, eq - 1)
       val = substr(t, eq + 1)
-      ok = (key in allowed)
-      if (!ok && dynpfx != "" && index(key, dynpfx) == 1) ok = 1
-      if (!ok) fail("unknown key " key " in " fname ":" NR)
+      if (!(key in allowed) && !variant_key(key)) fail("unknown key " key " in " fname ":" NR)
       if (val ~ /^"/) {
         if (length(val) < 2 || substr(val, length(val)) != "\"") fail(fname ":" NR ": unterminated quote for " key)
         val = substr(val, 2, length(val) - 2)
@@ -102,6 +127,13 @@ check_file() {
       if (key == "PRODUCT_ID" && val !~ /^[a-z][a-z0-9_-]*$/) fail(fname ":" NR ": bad value for PRODUCT_ID")
       if (key == "ALPINE_BRANCH" && val !~ /^v[0-9]+\.[0-9]+$/) fail(fname ":" NR ": bad value for ALPINE_BRANCH")
       if ((key == "BOOT_TRIES" || key == "IMAGE_SERIAL") && val !~ /^[0-9]+$/) fail(fname ":" NR ": bad value for " key)
+      if (key == "VARIANTS" && val !~ /^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/) fail(fname ":" NR ": bad value for VARIANTS")
+      if (key == "VARIANT") {
+        from = fname ":" NR
+        if (envv != "") { val = envv; from = "the environment" }
+        if (index(" " seen["VARIANTS"] " ", " " val " ") == 0 || val ~ / /)
+          fail("unknown VARIANT \"" val "\" in " from " (valid: " seen["VARIANTS"] ")")
+      }
       if (key in required && val == "") fail(fname ":" NR ": empty value for " key)
       seen[key] = val
       have[key] = 1
@@ -113,17 +145,20 @@ check_file() {
   ' "$f"
 }
 
-# check: validate recipe.conf (required) and, if present, user.conf (D02.7) against their
-# closed key sets. Pure POSIX awk, no docker/apk needed; neither file is ever sourced here.
-# RECIPE_CONF/USER_CONF env overrides let the done-check point at temporary copies.
+# check_recipe <recipe file> <user file>: validate the recipe file (required) and, if it is
+# there, the user file (D02.7) against their closed key sets. Pure POSIX awk, no docker/apk
+# needed; neither file is sourced here. Returns 2 at the first problem, also where the
+# caller's `set -e` does not apply (inside an && list).
+check_recipe() {
+  [ -f "$1" ] || die "no such file: $1" 2
+  check_file "$1" "$RECIPE_REQUIRED" "$RECIPE_OPTIONAL" "$VARIANT_KEYS PACKAGES" "$VARIANT_ENV" || return 2
+  if [ -f "$2" ]; then check_file "$2" "" "$USER_KEYS" "" "" || return 2; fi
+}
+
+# check: the `check` subcommand. RECIPE_CONF/USER_CONF env overrides let the done-check
+# point at temporary copies.
 check() {
-  rc_conf=${RECIPE_CONF:-recipe.conf}
-  us_conf=${USER_CONF:-user.conf}
-  [ -f "$rc_conf" ] || die "no such file: $rc_conf" 2
-  check_file "$rc_conf" "$RECIPE_REQUIRED" "$RECIPE_OPTIONAL" "$RECIPE_DYNPFX"
-  if [ -f "$us_conf" ]; then
-    check_file "$us_conf" "" "$USER_KEYS" ""
-  fi
+  check_recipe "${RECIPE_CONF:-recipe.conf}" "${USER_CONF:-user.conf}" || return 2
   echo "check: ok"
 }
 
@@ -255,6 +290,18 @@ iso() {
   echo "built $OUT/$PRODUCT_ID.iso"
 }
 
+# sbom: write out/<PRODUCT_ID>.cdx.json, the CycloneDX 1.5 SBOM of the image (D09.9, T09.3):
+# the installed apk packages of out/rootfs and the crates of cli/ and views/. The generator
+# is scripts/sbom; it needs the rootfs and out/local.lock of the same build. For another
+# variant than the recipe's own all of this is under out/<variant>/, and the generator is
+# told that variant's lock files and kernel one by one: left to itself it reads recipe.conf
+# and takes the recipe's own.
+sbom() {
+  { [ -f "$OUT/rootfs/lib/apk/db/installed" ] && [ -f "$OUT/local.lock" ]; } || rootfs || return 1
+  LOCK_FILE=${LOCK_FILE:-recipe.lock} LOCAL_LOCK=$OUT/local.lock KERNEL_FLAVOR=$KERNEL_FLAVOR \
+    sh scripts/sbom "$OUT/rootfs" "$OUT/$PRODUCT_ID.cdx.json"
+}
+
 # views: run the unit tests, then build the static musl vw into out/bin/.
 views() {
   apk add --no-cache rust cargo >/dev/null || return 1
@@ -266,9 +313,11 @@ views() {
 }
 
 # cli: run the unit tests, then build the static musl rang/ao binaries into out/bin/.
+# PRODUCT_ID goes to the compiler: `ao` names its state directories after it, also on the
+# installed system, whose own os-release does not carry it (T05.2).
 cli() {
   apk add --no-cache rust cargo >/dev/null || return 1
-  export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static"
+  export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
   mkdir -p "$OUT/bin"
   install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang"
@@ -390,12 +439,25 @@ rootfs() {
   fi
   rm -f "$setfile" "$wantedfile"
 
-  rm -rf "$OUT/rootfs"; mkdir -p "$OUT/rootfs"
+  # out/local.lock describes the rootfs it was written with: it goes when the rootfs goes.
+  rm -rf "$OUT/rootfs" "$OUT/local.lock"; mkdir -p "$OUT/rootfs"
   apkr() { "$APK" --root "$OUT/rootfs" --keys-dir "$stubd/keys" --no-cache \
     --repository "$stubd/repo/pkg" \
     --repository "$repo" --repository "$ALPINE_MIRROR/$ALPINE_BRANCH/community" \
     --arch "$ARCH" "$@"; }
   apkr --initdb add $PACKAGES "$PRODUCT_ID-initramfs-stub" "linux-$KERNEL_FLAVOR"
+  # out/local.lock (T09.3): the stub is installed in the image but was built here, not
+  # fetched, so recipe.lock has no line for it. Same "name version sha256" format, for the
+  # SBOM, which lists every installed package with the SHA-256 of its .apk. Every step is
+  # checked: this function runs with errexit off (it is called as `rootfs || rc=$?`).
+  stub=$PRODUCT_ID-initramfs-stub
+  stubapk=$(find "$stubd/repo" -name "$stub-*.apk") || die "cannot search $stubd/repo"
+  [ -f "$stubapk" ] || die "expected exactly one $stub .apk in $stubd/repo"
+  stubver=$(basename "$stubapk" .apk) || die "cannot name $stubapk"
+  stubver=${stubver#"$stub"-}
+  stubsum=$(sha256sum "$stubapk") || die "cannot hash $stubapk"
+  printf '%s\n' "# local.lock: generated by ./build.sh rootfs. The .apk files this build made itself." \
+    "$stub $stubver ${stubsum%% *}" > "$OUT/local.lock" || die "cannot write $OUT/local.lock"
   rm -rf "$stubd"
 
   # Kernel: keep modules in the rootfs, move vmlinuz out (it goes into the UKI, not the cpio).
@@ -434,6 +496,9 @@ rootfs() {
   cli || { echo "build.sh: cli build failed" >&2; return 1; }
   install -m 755 "$OUT/bin/rang" "$OUT/rootfs/usr/bin/rang" || return 1
   install -m 755 "$OUT/bin/ao" "$OUT/rootfs/usr/bin/ao" || return 1
+  # ao-priv (T05.2): the root half of `ao add|try|rm` is the same binary under a second
+  # name. The installer copies both onto the installed system.
+  ln -sf /usr/bin/ao "$OUT/rootfs/usr/libexec/os/ao-priv" || return 1
   # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
   # /data/apps/sysroot from, same as the core's recipe.conf.
   mkdir -p "$OUT/rootfs/etc/os"
@@ -446,10 +511,10 @@ rootfs() {
   cp "$OUT/os-release" "$OUT/rootfs/etc/os-release"
   ln -sf /bin/busybox "$OUT/rootfs/sbin/init" 2>/dev/null || true
   chmod 755 "$OUT/rootfs/init"
-  # OpenRC: device nodes, module autoload via mdev coldplug, hostname, bootmisc.
-  for sv in devfs dmesg mdev hwdrivers; do enable sysinit "$sv"; done
-  for sv in modules hostname bootmisc networking os-data os-agent-state os-session; do enable boot "$sv"; done
-  enable default os-ready
+  # OpenRC: the services of each runlevel come from the recipe (per variant, D03.1).
+  for sv in $SERVICES_SYSINIT; do enable sysinit "$sv"; done
+  for sv in $SERVICES_BOOT; do enable boot "$sv"; done
+  for sv in $SERVICES_DEFAULT; do enable default "$sv"; done
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
   rm -rf "$OUT/rootfs/var/cache/apk"/* "$OUT/rootfs/lib/apk/db/scripts.tar" 2>/dev/null || true
 
@@ -459,18 +524,25 @@ rootfs() {
   echo "built $OUT/initrd.img"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|all|views|cli}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|views|cli}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|all|views|cli) ;;
+  check|lock|rootfs|efi|iso|sbom|all|views|cli) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
 # check is pure POSIX awk/sh over the recipe files: no apk, no alpine image needed.
 if [ "$CMD" = check ]; then check; exit $?; fi
 
+# Every other command builds from recipe.conf (and user.conf): they must pass the same
+# checks first, so a mistyped key or value stops the build here instead of being ignored.
+check_recipe recipe.conf user.conf || exit 2
+select_variant
+
 if ! in_alpine; then
   command -v docker >/dev/null || die "docker not found"
-  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+  # SOURCE_DATE_EPOCH passes through when it is set (the SBOM's only timestamp, T09.3).
+  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" \
+    -e SOURCE_DATE_EPOCH \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
 
@@ -482,7 +554,8 @@ case "$CMD" in
   views) views || rc=$? ;;
   cli) cli || rc=$? ;;
   lock) lock || rc=$? ;;
-  all) { check && rootfs && efi && iso; } || rc=$? ;;
+  sbom) sbom || rc=$? ;;
+  all) { check && rootfs && efi && iso && sbom; } || rc=$? ;;
 esac
-if [ -n "${HOST_UID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" "$OUT" 2>/dev/null || true; fi
+if [ -n "${HOST_UID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" out 2>/dev/null || true; fi
 exit $rc
