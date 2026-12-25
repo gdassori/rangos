@@ -1,8 +1,9 @@
 #!/bin/sh
-# OS builder. Usage: ./build.sh {check|lock|rootfs|efi|iso|sbom|all|views|cli}
+# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|views|cli}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
+VARIANT_ENV=${VARIANT:-}
 . ./recipe.conf
 OUT=out
 CMD=${1:-}
@@ -43,11 +44,24 @@ verify_alpine_keys() {
 }
 
 # D02.7 closed key sets. RECIPE_OPTIONAL lists keys 02-boot-image.md reserves but build.sh
-# does not read yet; PACKAGES_<VARIANT> is a dynamic key in recipe.conf.
-RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH KERNEL_FLAVOR HOSTNAME PACKAGES CMDLINE MODULES_LIST INITRD_COMPRESS"
-RECIPE_OPTIONAL="VARIANT FIRMWARE_GROUPS BOOT_TRIES CHANNEL IMAGE_SERIAL LOCK_FILE"
-RECIPE_DYNPFX="PACKAGES_"
+# does not read yet (and LOCK_FILE, which has a default). VARIANT_KEYS are the keys a variant
+# may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
+RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST INITRD_COMPRESS"
+RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES CHANNEL IMAGE_SERIAL LOCK_FILE"
+VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
+
+# select_variant: apply the VARIANT switch (D02.5). A VARIANT in the environment replaces the
+# recipe's for this run and builds into out/<variant>/, so out/ only ever holds the recipe's
+# own variant. Then this variant's KEY_<variant> values (recipe.conf) take effect.
+select_variant() {
+  if [ -n "$VARIANT_ENV" ] && [ "$VARIANT_ENV" != "$VARIANT" ]; then VARIANT=$VARIANT_ENV; OUT=out/$VARIANT; fi
+  sfx=
+  for v in $VARIANTS; do [ "$v" != "$VARIANT" ] || sfx=$(printf %s "$v" | tr - _); done
+  [ -n "$sfx" ] || { echo "build.sh: unknown VARIANT \"$VARIANT\" (valid: $VARIANTS)" >&2; exit 2; }
+  for k in $VARIANT_KEYS; do eval "$k=\${${k}_$sfx-\${$k-}}"; done
+  eval "PACKAGES=\"\$PACKAGES \${PACKAGES_$sfx-}\""
+}
 
 # enable <runlevel> <service>: symlink in the rootfs if the init script exists.
 enable() {
@@ -63,21 +77,34 @@ render_os_release() {
   codename_cap=$(printf %s "$PRODUCT_CODENAME" | cut -c1 | tr a-z A-Z)$(printf %s "$PRODUCT_CODENAME" | cut -c2-)
   sed -e "s|@PRODUCT_NAME@|$PRODUCT_NAME|g" -e "s|@PRODUCT_ID@|$PRODUCT_ID|g" \
     -e "s|@PRODUCT_VERSION@|$PRODUCT_VERSION|g" -e "s|@PRODUCT_CODENAME@|$PRODUCT_CODENAME|g" \
-    -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" templates/os-release.in > "$OUT/os-release"
+    -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" -e "s|@VARIANT@|$VARIANT|g" \
+    templates/os-release.in > "$OUT/os-release"
 }
 
-# check_file <path> <required-keys> <optional-keys> <dynamic-prefix>: parse <path> as plain
-# KEY=value lines (comments, quotes; never sourced as shell, never executed) and enforce the
-# D02.7 closed key set. Exits 2 naming the offending key/line on an unknown key, a missing
-# required key, an unterminated quote, a reference to an undefined $VAR, or a bad value.
+# check_file <path> <required-keys> <optional-keys> <variant-keys> <VARIANT override>: parse
+# <path> as plain KEY=value lines (comments, quotes; never sourced as shell, never executed)
+# and enforce the D02.7 closed key set. Exits 2 naming the offending key/line on an unknown
+# key, a missing required key, an unterminated quote, a reference to an undefined $VAR, or a
+# bad value. <variant-keys>: keys that may also appear as KEY_<variant>, for the variants
+# listed in VARIANTS earlier in the file. <VARIANT override>: if not empty, the value checked
+# in place of the file's VARIANT (the environment's, which wins at build time).
 check_file() {
-  f=$1 req=$2 opt=$3 dynpfx=$4
-  awk -v fname="$f" -v reqk="$req" -v optk="$opt" -v dynpfx="$dynpfx" '
+  f=$1 req=$2 opt=$3 vark=$4 envv=$5
+  awk -v fname="$f" -v reqk="$req" -v optk="$opt" -v vark="$vark" -v envv="$envv" '
     BEGIN {
       n = split(reqk, a, " "); for (i = 1; i <= n; i++) { allowed[a[i]] = 1; required[a[i]] = 1 }
       n = split(optk, a, " "); for (i = 1; i <= n; i++) allowed[a[i]] = 1
     }
     function fail(msg) { printf "build.sh: check: %s\n", msg > "/dev/stderr"; close("/dev/stderr"); exit 2 }
+    # variant_key(key): is key KEY_<variant> for a key of vark and a variant of VARIANTS?
+    function variant_key(key,   ks, vs, nk, nv, i, j, v) {
+      nk = split(vark, ks, " "); nv = split(seen["VARIANTS"], vs, " ")
+      for (j = 1; j <= nv; j++) {
+        v = vs[j]; gsub(/-/, "_", v)
+        for (i = 1; i <= nk; i++) if (key == ks[i] "_" v) return 1
+      }
+      return 0
+    }
     {
       t = $0
       sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
@@ -86,9 +113,7 @@ check_file() {
       eq = index(t, "=")
       key = substr(t, 1, eq - 1)
       val = substr(t, eq + 1)
-      ok = (key in allowed)
-      if (!ok && dynpfx != "" && index(key, dynpfx) == 1) ok = 1
-      if (!ok) fail("unknown key " key " in " fname ":" NR)
+      if (!(key in allowed) && !variant_key(key)) fail("unknown key " key " in " fname ":" NR)
       if (val ~ /^"/) {
         if (length(val) < 2 || substr(val, length(val)) != "\"") fail(fname ":" NR ": unterminated quote for " key)
         val = substr(val, 2, length(val) - 2)
@@ -102,6 +127,13 @@ check_file() {
       if (key == "PRODUCT_ID" && val !~ /^[a-z][a-z0-9_-]*$/) fail(fname ":" NR ": bad value for PRODUCT_ID")
       if (key == "ALPINE_BRANCH" && val !~ /^v[0-9]+\.[0-9]+$/) fail(fname ":" NR ": bad value for ALPINE_BRANCH")
       if ((key == "BOOT_TRIES" || key == "IMAGE_SERIAL") && val !~ /^[0-9]+$/) fail(fname ":" NR ": bad value for " key)
+      if (key == "VARIANTS" && val !~ /^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/) fail(fname ":" NR ": bad value for VARIANTS")
+      if (key == "VARIANT") {
+        from = fname ":" NR
+        if (envv != "") { val = envv; from = "the environment" }
+        if (index(" " seen["VARIANTS"] " ", " " val " ") == 0 || val ~ / /)
+          fail("unknown VARIANT \"" val "\" in " from " (valid: " seen["VARIANTS"] ")")
+      }
       if (key in required && val == "") fail(fname ":" NR ": empty value for " key)
       seen[key] = val
       have[key] = 1
@@ -120,9 +152,9 @@ check() {
   rc_conf=${RECIPE_CONF:-recipe.conf}
   us_conf=${USER_CONF:-user.conf}
   [ -f "$rc_conf" ] || die "no such file: $rc_conf" 2
-  check_file "$rc_conf" "$RECIPE_REQUIRED" "$RECIPE_OPTIONAL" "$RECIPE_DYNPFX"
+  check_file "$rc_conf" "$RECIPE_REQUIRED" "$RECIPE_OPTIONAL" "$VARIANT_KEYS PACKAGES" "$VARIANT_ENV"
   if [ -f "$us_conf" ]; then
-    check_file "$us_conf" "" "$USER_KEYS" ""
+    check_file "$us_conf" "" "$USER_KEYS" "" ""
   fi
   echo "check: ok"
 }
@@ -467,10 +499,10 @@ rootfs() {
   cp "$OUT/os-release" "$OUT/rootfs/etc/os-release"
   ln -sf /bin/busybox "$OUT/rootfs/sbin/init" 2>/dev/null || true
   chmod 755 "$OUT/rootfs/init"
-  # OpenRC: device nodes, module autoload via mdev coldplug, hostname, bootmisc.
-  for sv in devfs dmesg mdev hwdrivers; do enable sysinit "$sv"; done
-  for sv in modules hostname bootmisc networking os-data os-agent-state os-session; do enable boot "$sv"; done
-  enable default os-ready
+  # OpenRC: the services of each runlevel come from the recipe (per variant, D03.1).
+  for sv in $SERVICES_SYSINIT; do enable sysinit "$sv"; done
+  for sv in $SERVICES_BOOT; do enable boot "$sv"; done
+  for sv in $SERVICES_DEFAULT; do enable default "$sv"; done
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
   rm -rf "$OUT/rootfs/var/cache/apk"/* "$OUT/rootfs/lib/apk/db/scripts.tar" 2>/dev/null || true
 
@@ -489,10 +521,13 @@ esac
 # check is pure POSIX awk/sh over the recipe files: no apk, no alpine image needed.
 if [ "$CMD" = check ]; then check; exit $?; fi
 
+select_variant
+
 if ! in_alpine; then
   command -v docker >/dev/null || die "docker not found"
   # SOURCE_DATE_EPOCH passes through when it is set (the SBOM's only timestamp, T09.3).
-  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SOURCE_DATE_EPOCH \
+  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" \
+    -e SOURCE_DATE_EPOCH \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
 
@@ -507,5 +542,5 @@ case "$CMD" in
   sbom) sbom || rc=$? ;;
   all) { check && rootfs && efi && iso && sbom; } || rc=$? ;;
 esac
-if [ -n "${HOST_UID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" "$OUT" 2>/dev/null || true; fi
+if [ -n "${HOST_UID:-}" ]; then chown -R "$HOST_UID:$HOST_GID" out 2>/dev/null || true; fi
 exit $rc
