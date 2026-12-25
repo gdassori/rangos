@@ -226,6 +226,20 @@ pub fn etc_owned(db: &str, names: &BTreeSet<&str>) -> Owned {
     owned
 }
 
+/// The packages that have a script of their own (install, upgrade, removal, trigger), as
+/// `name-version`, from the list of apk's store of package scripts (`listing`: one entry a
+/// line, `bash-5.3-r0.<checksum>.post-install`). Only such a package can have written
+/// something under `/etc` that it does not own file by file.
+pub fn scripted(listing: &str) -> BTreeSet<String> {
+    listing
+        .lines()
+        .filter_map(|entry| entry.trim().rsplit_once('.'))
+        .filter_map(|(rest, _phase)| rest.rsplit_once('.'))
+        .map(|(package, _checksum)| package.to_string())
+        .filter(|package| !package.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +384,17 @@ mod tests {
         assert_eq!(of(&["tree"]), Owned::default());
         assert_eq!(of(&["no-such-package"]), Owned::default());
         assert_eq!(of(&[]), Owned::default());
+    }
+
+    #[test]
+    fn the_packages_that_have_scripts() {
+        let listing = "bash-5.3.9-r2.X1ab25d34a75da4b2922d578a9d9e0867cf7c7be0c.post-install\n\
+                       bash-5.3.9-r2.X1ab25d34a75da4b2922d578a9d9e0867cf7c7be0c.pre-deinstall\n\
+                       busybox-1.38.0-r9.Q1BxzC9zo4BrORZKDsIMwBQ6LHFXA=.trigger\n\
+                       ca-certificates-20261020-r0.X13895bfd4da07197f89409cd5bec6db724650bc1f.post-deinstall\n\
+                       not-an-entry\n\n";
+        let have: Vec<String> = scripted(listing).into_iter().collect();
+        assert_eq!(have, ["bash-5.3.9-r2", "busybox-1.38.0-r9", "ca-certificates-20261020-r0"]);
+        assert!(scripted("").is_empty());
     }
 }

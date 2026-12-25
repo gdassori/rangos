@@ -361,12 +361,15 @@ rang apply; echo "LAST-RC=$?"
 unchanged LAST last
 
 # Somebody else at work in /etc while apk runs for an apply (the stand-in for apk does it,
-# after the request has looked at /etc and before it commits): a line added to motd, and a
-# new file staged. Neither is the apply's: not in its commit, and still there, as made.
+# after the request has looked at /etc and before it commits): a line added to motd, a new
+# file staged, and an edit of shells staged. None is the apply's - pv has no script, so
+# nothing accounts for a change of shells: not in its commit, and still there, as made.
 cat > $T/meanwhile <<'MEANWHILE'
 echo "a line added while apk ran" >> /etc/motd
 echo "staged while apk ran" > /etc/apply-test-staged
-/usr/bin/git -C /etc add apply-test-staged
+echo "# apply-test: an independent edit" >> /etc/shells
+/usr/bin/git -C /etc add apply-test-staged shells
+cp /etc/shells /run/apply-test/shells.staged
 MEANWHILE
 echo pv >> /etc/apk/world
 rang apply --commit >$T/out 2>&1; echo "MEAN-RC=$?"
@@ -378,15 +381,64 @@ echo "MEAN-COMMIT-FILES: [$(g show --format= --name-only HEAD | LC_ALL=C sort | 
 echo "MEAN-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
 echo "MEAN-MOTD: [$(tail -n1 /etc/motd)] in the commit: $(g show HEAD:motd | grep -c 'a line added while apk ran')"
 echo "MEAN-INSTALLED: [$(/sbin/apk info -e pv 2>/dev/null)]"
-g reset -q && g checkout -q -- motd && rm -f /etc/apply-test-staged $T/meanwhile.done; echo "MEAN-CLEANED=$?"
+if g show :shells | cmp -s - $T/shells.staged; then echo "MEAN-SHELLS-STAGED: as it was staged"; else echo "MEAN-SHELLS-STAGED: differs"; fi
+g reset -q && g checkout -q -- motd shells && rm -f /etc/apply-test-staged $T/meanwhile.done; echo "MEAN-CLEANED=$?"
 st MEANCLEAN
 
-# A change that cannot be recorded, and a lock file that cannot be put back afterwards. This
-# stand-in for git (first on the PATH the root half gives git) refuses, once, to make the
-# commit object; by then the new lock file is written. It also puts a directory where the
-# lock file is written through (its name plus ".new"), so that the old one cannot be
-# written back. The packages do go back; the message must name the lock file and must not
-# say that /etc is as it was.
+# The same two kinds of edit, staged BEFORE the apply, in places a script of this
+# transaction may write (bash has one: it adds itself to shells, and profile.d is a
+# directory of its): the apply refuses before it changes anything.
+stage_theirs() {
+	echo "# apply-test: an independent edit" >> /etc/shells
+	echo "# apply-test: an independent file" > /etc/profile.d/apply-test.sh
+	/usr/bin/git -C /etc add shells profile.d/apply-test.sh
+	cp /etc/shells /run/apply-test/shells.staged
+}
+echo bash >> /etc/apk/world
+stage_theirs
+snap stagedbefore
+rang apply --commit >$T/out 2>&1; echo "STAGEDBEFORE-RC=$?"
+sed 's/^/STAGEDBEFORE-LOG: /' $T/out | cut -c1-300
+unchanged STAGEDBEFORE stagedbefore
+echo "STAGEDBEFORE-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
+if g show :shells | cmp -s - $T/shells.staged; then echo "STAGEDBEFORE-SHELLS-STAGED: as it was staged"; else echo "STAGEDBEFORE-SHELLS-STAGED: differs"; fi
+g reset -q && g checkout -q -- shells && rm -f /etc/profile.d/apply-test.sh; echo "STAGEDBEFORE-CLEANED=$?"
+
+# And staged while apk runs for that apply. The script of bash then adds its line to
+# shells: two changes of one file, one staged by somebody. The commit holds neither that
+# file nor the staged new one; both stay staged exactly as they were staged, shells is
+# named as a conflict, the other as a change made meanwhile.
+cat > $T/meanwhile <<'MEANWHILE'
+echo "# apply-test: an independent edit" >> /etc/shells
+echo "# apply-test: an independent file" > /etc/profile.d/apply-test.sh
+/usr/bin/git -C /etc add shells profile.d/apply-test.sh
+cp /etc/shells /run/apply-test/shells.staged
+MEANWHILE
+rang apply --commit >$T/out 2>&1; echo "CONFLICT-RC=$?"
+sed 's/^/CONFLICT-LOG: /' $T/out | cut -c1-300
+st CONFLICT
+lockcmp CONFLICT
+files=$(g show --format= --name-only HEAD)
+echo "CONFLICT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), bashrc $(echo "$files" | grep -cx bash/bashrc), shells $(echo "$files" | grep -cx shells), the staged file $(echo "$files" | grep -cx profile.d/apply-test.sh)"
+echo "CONFLICT-STAGED: [$(g diff --cached --name-only | LC_ALL=C sort | tr '\n' ' ')]"
+if g show :shells | cmp -s - $T/shells.staged; then echo "CONFLICT-SHELLS-STAGED: as it was staged"; else echo "CONFLICT-SHELLS-STAGED: differs"; fi
+echo "CONFLICT-FILE-STAGED: [$(g show :profile.d/apply-test.sh)]"
+echo "CONFLICT-SHELLS-ON-DISK: their line $(grep -c 'apply-test: an independent edit' /etc/shells), the line of the script of bash $(grep -cx /bin/bash /etc/shells)"
+echo "CONFLICT-INSTALLED: [$(/sbin/apk info -e bash 2>/dev/null)]"
+# What is left is committed by hand, without their edits.
+sed -i '/apply-test: an independent edit/d' /etc/shells && rm -f /etc/profile.d/apply-test.sh $T/meanwhile.done && g reset -q &&
+	g add shells && g commit -q -m 'test: the line the script of bash added to shells'; echo "CONFLICT-CLEANED=$?"
+st CONFLICTCLEAN
+
+# Two things at the moment the commit object is made, by a stand-in for git (first on the
+# PATH the root half gives git), each once.
+# - "git-other": somebody else commits (motd) between the moment the apply read the last
+#   commit and the moment it would move the branch. The apply must not put its commit on
+#   top: nothing recorded, their commit and its file untouched, the packages put back.
+# - "git-fail": the commit is refused; by then the new lock file is written. A directory
+#   is put where the lock file is written through (its name plus ".new"), so that the old
+#   one cannot be written back. The packages do go back; the message must name the lock
+#   file and must not say that /etc is as it was.
 if [ -e /usr/sbin/git ] || [ /usr/sbin -ef /usr/bin ] || [ ! -x /usr/bin/git ]; then
 	echo GITFAIL-SETUP=impossible
 else
@@ -394,18 +446,39 @@ else
 	cat > /usr/sbin/git <<'WRAP'
 #!/bin/sh
 # Test scaffolding (test/apply.sh): see above.
-if [ -e /run/apply-test/git-fail ]; then
-	case " $* " in
-	*" commit-tree "*)
+case " $* " in
+*" commit-tree "*)
+	if [ -e /run/apply-test/git-other ]; then
+		rm -f /run/apply-test/git-other
+		echo "committed by somebody else while apk ran" >> /etc/motd
+		env -u GIT_INDEX_FILE /usr/bin/git -C /etc commit -q -m 'test: somebody else commits motd' -- motd
+	fi
+	if [ -e /run/apply-test/git-fail ]; then
 		rm -f /run/apply-test/git-fail
 		mkdir /etc/apk/world.lock.new
 		echo "stand-in: the commit is refused" >&2
-		exit 1 ;;
-	esac
-fi
+		exit 1
+	fi ;;
+esac
 exec /usr/bin/git "$@"
 WRAP
 	chmod 755 /usr/sbin/git
+	cp /etc/apk/world.lock $T/lock.before
+	/sbin/apk info -v 2>/dev/null | LC_ALL=C sort > $T/pkgs.before
+	echo tree >> /etc/apk/world
+	: > $T/git-other
+	rang apply --commit >$T/out 2>$T/err; echo "MOVED-RC=$?"
+	sed 's/^/MOVED-ERR: /' $T/err | cut -c1-400
+	echo "MOVED-SAYS: $(grep -c 'rang apply: could not record the change in /etc: somebody else committed to /etc while this ran (its last commit was [0-9a-f]*, it is [0-9a-f]* now), and this change is not put on top of theirs; the packages are as they were and /etc is as it was' $T/err)"
+	st MOVED
+	echo "MOVED-COMMIT-FILES: [$(g show --format= --name-only HEAD | tr '\n' ' ')]"
+	echo "MOVED-MOTD: in their commit $(g show HEAD:motd | grep -c 'committed by somebody else while apk ran'), on disk $(grep -c 'committed by somebody else while apk ran' /etc/motd)"
+	echo "MOVED-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
+	echo "MOVED-OURS: $(g log --format=%s | grep -c '^apply: +tree$')"
+	if /sbin/apk info -v 2>/dev/null | LC_ALL=C sort | cmp -s - $T/pkgs.before; then echo "MOVED-PACKAGES: as before"; else echo "MOVED-PACKAGES: changed"; fi
+	if cmp -s /etc/apk/world.lock $T/lock.before; then echo "MOVED-LOCK: as before"; else echo "MOVED-LOCK: changed"; fi
+	g checkout -q -- apk/world; echo "MOVED-CLEANED=$?"
+	st MOVEDCLEAN
 	cp /etc/apk/world.lock $T/lock.before
 	/sbin/apk info -v 2>/dev/null | LC_ALL=C sort > $T/pkgs.before
 	echo tree >> /etc/apk/world
@@ -609,19 +682,49 @@ else
 fi
 
 # --- somebody else at work in /etc while apk runs (review of T05.11, finding 1) ---
-others='rang apply: /etc has other changes, made while this ran, that are not in that commit and stay as they are: apply-test-staged, motd (git -C /etc status)'
+others='rang apply: /etc has other changes, made while this ran, that are not committed and stay as they are: apply-test-staged, motd, shells (git -C /etc status)'
 if all "$out" "MEAN-RC=0" "MEAN-DONE: 1" "MEAN-INSTALLED: [pv]" "MEAN-COMMITS: 9" "MEAN-SUBJECT: apply: +pv" "MEAN-COMMIT-FILES: [apk/world apk/world.lock ]" \
-	"MEAN-STATUS-LINES: 2" "MEAN-STATUS:  M motd" "MEAN-STATUS: A  apply-test-staged" "MEAN-STAGED: [apply-test-staged ]" \
-	"MEAN-MOTD: [a line added while apk ran] in the commit: 0" "MEAN-LOG: $others" "MEAN-CLEANED=0" "MEANCLEAN-COMMITS: 9" "MEANCLEAN-STATUS-LINES: 0" && lock_ok MEAN; then
-	ok "motd edited and a file staged while apk runs for rang apply: the commit (apply: +pv) holds apk/world and apk/world.lock only; the edit stands uncommitted, the staged file stays staged, both are named"
+	"MEAN-STATUS-LINES: 3" "MEAN-STATUS:  M motd" "MEAN-STATUS: A  apply-test-staged" "MEAN-STATUS: M  shells" "MEAN-STAGED: [apply-test-staged shells ]" \
+	"MEAN-SHELLS-STAGED: as it was staged" "MEAN-MOTD: [a line added while apk ran] in the commit: 0" "MEAN-LOG: $others" \
+	"MEAN-CLEANED=0" "MEANCLEAN-COMMITS: 9" "MEANCLEAN-STATUS-LINES: 0" && lock_ok MEAN; then
+	ok "motd edited, a file staged and an edit of shells staged while apk runs for rang apply: the commit (apply: +pv) holds apk/world and apk/world.lock only; the edit stands uncommitted, what was staged stays staged with the same content, all three are named"
 else
-	bad "motd edited and a file staged while apk runs for rang apply: the commit (apply: +pv) holds apk/world and apk/world.lock only; the edit stands uncommitted, the staged file stays staged, both are named"
+	bad "motd edited, a file staged and an edit of shells staged while apk runs for rang apply: the commit (apply: +pv) holds apk/world and apk/world.lock only; the edit stands uncommitted, what was staged stays staged with the same content, all three are named"
+fi
+
+# --- staged by somebody where a script of the transaction may write (review, round 2, finding 1) ---
+if all "$out" "STAGEDBEFORE-RC=1" "STAGEDBEFORE-LOG: rang apply: /etc has staged changes that are not committed (git -C /etc status); commit or unstage them first; nothing was changed" \
+	"STAGEDBEFORE-UNCHANGED: yes" "STAGEDBEFORE-APK-CALLS: 0" "STAGEDBEFORE-STAGED: [profile.d/apply-test.sh shells ]" "STAGEDBEFORE-SHELLS-STAGED: as it was staged" "STAGEDBEFORE-CLEANED=0" &&
+	[ "$(printf '%s\n' "$out" | grep -c '^STAGEDBEFORE-LOG: ')" -eq 1 ]; then
+	ok "an edit of shells and a new file in profile.d staged before rang apply --commit (bash added to world): refused in one line, exit 1, nothing changed, both still staged with the same content"
+else
+	bad "an edit of shells and a new file in profile.d staged before rang apply --commit (bash added to world): refused in one line, exit 1, nothing changed, both still staged with the same content"
+fi
+conflict='rang apply: conflict: somebody staged changes to shells while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C /etc status)'
+meanwhile='rang apply: /etc has other changes, made while this ran, that are not committed and stay as they are: profile.d/apply-test.sh (git -C /etc status)'
+if all "$out" "CONFLICT-RC=0" "CONFLICT-INSTALLED: [bash]" "CONFLICT-COMMITS: 10" "CONFLICT-SUBJECT: apply: +bash" \
+	"CONFLICT-IN-COMMIT: world 1, lock 1, bashrc 1, shells 0, the staged file 0" "CONFLICT-STAGED: [profile.d/apply-test.sh shells ]" \
+	"CONFLICT-SHELLS-STAGED: as it was staged" "CONFLICT-FILE-STAGED: [# apply-test: an independent file]" \
+	"CONFLICT-SHELLS-ON-DISK: their line 1, the line of the script of bash 1" "CONFLICT-STATUS-LINES: 2" "CONFLICT-STATUS: MM shells" "CONFLICT-STATUS: A  profile.d/apply-test.sh" \
+	"CONFLICT-LOG: $conflict" "CONFLICT-LOG: $meanwhile" "CONFLICT-CLEANED=0" "CONFLICTCLEAN-COMMITS: 11" "CONFLICTCLEAN-STATUS-LINES: 0" && lock_ok CONFLICT; then
+	ok "the same two staged while apk runs for that apply, and the script of bash edits shells after it: the commit (apply: +bash) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
+else
+	bad "the same two staged while apk runs for that apply, and the script of bash edits shells after it: the commit (apply: +bash) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
+fi
+
+# --- somebody else commits while the apply runs (review, round 2, finding 2) ---
+if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 12" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
+	"MOVED-MOTD: in their commit 1, on disk 1" "MOVED-STAGED: []" "MOVED-OURS: 0" "MOVED-PACKAGES: as before" "MOVED-LOCK: as before" \
+	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 12" "MOVEDCLEAN-STATUS-LINES: 0"; then
+	ok "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
+else
+	bad "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 fi
 
 # --- a restore that fails is reported (review of T05.11, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 9" \
+if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 12" \
 	"LOCKFAIL-PACKAGES: as before" "LOCKFAIL-LOCK: left changed, tree in it: 1" "LOCKFAIL-STATUS-LINES: 2" "LOCKFAIL-STATUS:  M apk/world" "LOCKFAIL-STATUS:  M apk/world.lock" \
-	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 9" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
+	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 12" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
 	ok "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
 else
 	bad "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
