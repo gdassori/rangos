@@ -7,10 +7,21 @@
 //! foreground group of its controlling terminal for any of the job control; where it is
 //! not (its input is a pipe, it was given a terminal that is not its own), the child
 //! simply runs in the launcher's group and is waited for.
+//!
+//! A signal that ends the launcher, and the terminal going away (`end_on_signals`), are
+//! taken by threads of their own, whatever the main thread is doing: the program in the
+//! foreground and a suspended one get the signal too, the terminal is given back, and the
+//! process exits with `128 + n`.
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
+
+/// Whom to signal for the program in the foreground, and for the suspended one (a process,
+/// or minus a process group); 0 when there is none. For the thread of `end_on_signals`.
+static FOREGROUND: AtomicI32 = AtomicI32::new(0);
+static SUSPENDED: AtomicI32 = AtomicI32::new(0);
 
 /// The terminal the launcher reads (its standard input), as the launcher found it.
 pub struct Tty {
@@ -64,6 +75,63 @@ impl Tty {
         }
     }
 
+    /// SIGTERM, SIGHUP and a SIGINT from outside end the launcher, and so does the
+    /// terminal going away, from threads that wait for just that: the main thread may be
+    /// waiting for a program, or be inside the terminal's event source, which does not
+    /// come back once the terminal is gone. The hang-up is watched on the terminal itself
+    /// as well as by its signal: the signal goes to the foreground process group, which
+    /// is the program's while one runs. The program in the foreground gets the same
+    /// signal, a suspended one is ended; unless the terminal is gone, `leave` and the
+    /// modes the launcher found give it back. Exit status `128 + n`.
+    pub fn end_on_signals(&self, leave: impl Fn() + Send + 'static) {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        fn finish(sig: libc::c_int) -> ! {
+            // SAFETY: signals to our own children, and _exit.
+            unsafe {
+                let fore = FOREGROUND.load(Ordering::SeqCst);
+                if fore != 0 {
+                    libc::kill(fore, sig);
+                    libc::kill(fore, libc::SIGCONT);
+                }
+                let stopped = SUSPENDED.load(Ordering::SeqCst);
+                if stopped != 0 {
+                    libc::kill(stopped, libc::SIGTERM);
+                    libc::kill(stopped, libc::SIGCONT);
+                }
+                libc::_exit(128 + sig)
+            }
+        }
+        let modes = self.modes;
+        if let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]) {
+            std::thread::spawn(move || {
+                let Some(sig) = signals.forever().next() else { return };
+                if sig != SIGHUP {
+                    leave();
+                    if let Some(t) = &modes {
+                        // SAFETY: the struct is the one tcgetattr filled.
+                        unsafe { libc::tcsetattr(0, libc::TCSADRAIN, t) };
+                    }
+                }
+                finish(sig);
+            });
+        }
+        if modes.is_some() {
+            std::thread::spawn(|| loop {
+                // Nothing is asked for: a hang-up and an error are reported all the same,
+                // and nothing else is, so this sleeps until the terminal is gone.
+                let mut fd = libc::pollfd { fd: 0, events: 0, revents: 0 };
+                // SAFETY: poll on one descriptor, in a struct of this thread.
+                let n = unsafe { libc::poll(&mut fd, 1, -1) };
+                if n > 0 && fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                    finish(SIGHUP);
+                }
+                if n < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    return;
+                }
+            });
+        }
+    }
+
     fn take_back(&self) {
         if self.controls {
             // SAFETY: plain system calls; SIGTTOU is ignored, so the call cannot stop us.
@@ -84,6 +152,17 @@ pub struct Job {
     /// The terminal modes it had when it was stopped.
     modes: Option<libc::termios>,
     pub started: Instant,
+}
+
+impl Job {
+    /// Whom a signal for this program goes to: its process group when it has its own.
+    fn target(&self) -> libc::pid_t {
+        if self.own_group {
+            -self.pid
+        } else {
+            self.pid
+        }
+    }
 }
 
 /// How a wait ended.
@@ -137,7 +216,9 @@ pub fn start(argv: &[String], tty: &Tty) -> io::Result<Job> {
             libc::tcsetpgrp(0, pid);
         }
     }
-    Ok(Job { pid, own_group, modes: None, started: Instant::now() })
+    let job = Job { pid, own_group, modes: None, started: Instant::now() };
+    FOREGROUND.store(job.target(), Ordering::SeqCst);
+    Ok(job)
 }
 
 /// The status of the child when it has changed: `Ok(None)` when it has not (only with
@@ -176,9 +257,11 @@ pub fn wait(job: &mut Job, tty: &Tty) -> Ended {
         Ok(Some(status)) => ended(status),
         _ => Ended::Exited(127),
     };
+    FOREGROUND.store(0, Ordering::SeqCst);
     tty.take_back();
     if how == Ended::Stopped {
         job.modes = modes_of_stdin();
+        SUSPENDED.store(job.target(), Ordering::SeqCst);
     }
     tty.restore();
     how
@@ -187,25 +270,25 @@ pub fn wait(job: &mut Job, tty: &Tty) -> Ended {
 /// Bring a stopped program back: its modes, the terminal, and the signal to go on.
 /// `wait` comes next.
 pub fn resume(job: &mut Job, tty: &Tty) {
+    SUSPENDED.store(0, Ordering::SeqCst);
+    FOREGROUND.store(job.target(), Ordering::SeqCst);
     // SAFETY: plain system calls on our own child and its group.
     unsafe {
         if let Some(t) = &job.modes {
             libc::tcsetattr(0, libc::TCSADRAIN, t);
         }
-        if job.own_group {
+        if job.own_group && tty.controls {
             libc::tcsetpgrp(0, job.pid);
-            libc::kill(-job.pid, libc::SIGCONT);
-        } else {
-            libc::kill(job.pid, libc::SIGCONT);
         }
+        libc::kill(job.target(), libc::SIGCONT);
     }
-    let _ = tty;
     job.started = Instant::now();
 }
 
 /// End a stopped program: asked to (`SIGTERM`), and after two seconds made to (`SIGKILL`).
 pub fn end(job: Job) {
-    let to = if job.own_group { -job.pid } else { job.pid };
+    SUSPENDED.store(0, Ordering::SeqCst);
+    let to = job.target();
     // SAFETY: signals to our own child (and its group).
     unsafe {
         libc::kill(to, libc::SIGTERM);

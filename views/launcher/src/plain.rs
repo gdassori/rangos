@@ -72,6 +72,8 @@ impl Runner for Foreground<'_> {
 /// The plain mode on the standard input and output of this process.
 pub fn run_on_stdio(opts: &Opts, setup: &Setup) -> u8 {
     let tty = Tty::here();
+    // A signal that ends the prompt leaves the terminal in the modes it was found in.
+    tty.end_on_signals(|| ());
     let echo = tty.is_terminal();
     let mut runner = Foreground { setup, tty };
     let out = std::io::stdout();

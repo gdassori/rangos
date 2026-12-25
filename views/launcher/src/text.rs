@@ -18,11 +18,11 @@ use crate::state::{Key, Request, State, Step};
 use crate::status::{self, Places};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-use ratatui::crossterm::cursor;
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, Clear, ClearType};
+use ratatui::crossterm::{cursor, execute};
 use ratatui::Terminal;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 use view_core::{runtime, sanitize};
@@ -73,8 +73,8 @@ pub fn translate(k: &KeyEvent) -> Option<Key> {
 }
 
 /// The line that holds a program's output: `[exit N] press a key`, on the screen the
-/// program wrote to, until any key. `gone` says that the launcher was told to end.
-fn hold(code: i32, gone: &dyn Fn() -> bool) {
+/// program wrote to, until any key.
+fn hold(code: i32) {
     let _ = enable_raw_mode();
     // On a line of its own, whether or not the program ended its last one.
     let at_line_start = matches!(cursor::position(), Ok((0, _)));
@@ -82,14 +82,9 @@ fn hold(code: i32, gone: &dyn Fn() -> bool) {
     let _ = write!(out, "{}[exit {code}] press a key", if at_line_start { "" } else { "\r\n" });
     let _ = out.flush();
     loop {
-        match event::poll(Duration::from_secs(1)) {
-            Ok(true) => match event::read() {
-                Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => break,
-                Ok(_) => {}
-                Err(_) => break,
-            },
-            Ok(false) if gone() => break,
-            Ok(false) => {}
+        match event::read() {
+            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => break,
+            Ok(_) => {}
             Err(_) => break,
         }
     }
@@ -117,12 +112,16 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     let started = *STARTED.get_or_init(Instant::now);
     let tty = Tty::here();
     // SIGTERM, SIGHUP (the terminal went away) and a SIGINT sent from outside end the
-    // launcher cleanly. The keys for these are read as keys: raw mode turns them off.
-    let got = Arc::new(AtomicUsize::new(0));
-    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP, signal_hook::consts::SIGINT] {
-        let _ = signal_hook::flag::register_usize(sig, got.clone(), sig as usize);
-    }
-    let gone = || got.load(Ordering::SeqCst) != 0;
+    // launcher, with the terminal given back: while the box is on it, blank, as on
+    // leaving. The keys for these are read as keys: raw mode turns them off.
+    let boxed = Arc::new(AtomicBool::new(false));
+    let on_screen = boxed.clone();
+    tty.end_on_signals(move || {
+        if on_screen.load(Ordering::SeqCst) {
+            let _ = execute!(io::stdout(), Clear(ClearType::All), cursor::MoveTo(0, 0));
+            tui_kit::leave(false);
+        }
+    });
 
     // The sources, behind the first frame. A reading has a number: only the latest one
     // asked for is taken.
@@ -148,6 +147,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             return 3;
         }
     };
+    boxed.store(true, Ordering::SeqCst);
 
     // The status fields: read now, when a state file changes, and when the minute does.
     // A change wakes the loop the one way the terminal's event source can be woken from
@@ -188,9 +188,6 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
         first_frame.get_or_insert_with(|| started.elapsed());
         if loaded.is_some() {
             rows_frame.get_or_insert_with(|| started.elapsed());
-        }
-        if gone() {
-            break 128 + got.load(Ordering::SeqCst) as u8;
         }
         // Sleep until a key. While the sources are being read: a moment, they are on
         // their way.
@@ -239,6 +236,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 // the launcher was started from.
                 wipe(&mut terminal);
                 tui_kit::leave(false);
+                boxed.store(false, Ordering::SeqCst);
                 let mut failed = None;
                 let running = match fore {
                     Fore::Start(request) => {
@@ -265,7 +263,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                         }
                         Ended::Exited(code) => {
                             if code != 0 || (fresh && j.started.elapsed() < HOLD_UNDER) {
-                                hold(code, &gone);
+                                hold(code);
                             }
                         }
                     }
@@ -279,6 +277,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 if tui_kit::enter(false).is_err() || terminal.clear().is_err() {
                     break 'main 3;
                 }
+                boxed.store(true, Ordering::SeqCst);
                 stale.store(true, Ordering::SeqCst);
                 break;
             }

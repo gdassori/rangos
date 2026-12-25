@@ -5,7 +5,7 @@
 //!
 //! Exit status: 0 the launcher was left (`Esc` in an empty box, the end of the input),
 //! 2 usage error, 3 the terminal could not be set up or was lost, `128 + n` ended by
-//! signal `n`.
+//! signal `n` (SIGTERM, SIGHUP, SIGINT: `job::Tty::end_on_signals`).
 use crate::cli::{self, Setup, USAGE};
 use crate::history::{self, Launch};
 use crate::state::Request;

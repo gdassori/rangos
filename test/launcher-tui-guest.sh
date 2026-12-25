@@ -36,7 +36,7 @@ cat > "$bin/fx-args" <<EOF
 #!/bin/sh
 { echo ran; for a in "\$@"; do printf '%s\n' "\$a"; done; } > "$HOME/ran.txt"
 echo "fx-args is running"
-sleep 1.55
+sleep 1.52
 cut -d' ' -f1 /proc/uptime > "$HOME/ran.end"
 EOF
 printf '#!/bin/sh\necho "fx-three is about to fail"\nexit 3\n' > "$bin/fx-three"
@@ -114,7 +114,7 @@ if [ -n "$back" ]; then
 	took=$(awk -v a="$t0" -v b="$back" 'BEGIN { printf "%.2f", b - a }')
 	after=$(awk -v a="$(cat "$HOME/ran.end" 2> /dev/null)" -v b="$back" 'BEGIN { printf "%.2f", b - a }')
 	if at_most "$took" 2; then
-		ok "the launcher box is on the screen again $took s after Enter ($after s after the fixture ended, which runs for 1.55 s)"
+		ok "the launcher box is on the screen again $took s after Enter ($after s after the fixture ended, which runs for 1.52 s)"
 	else
 		bad "the launcher box came back $took s after Enter, over 2 s ($after s after the fixture ended)"
 	fi

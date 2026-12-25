@@ -102,7 +102,14 @@ impl Fx {
     pub(crate) fn run(&self, argv: &[String]) -> Vec<String> {
         let cwd = self.dir.join("cwd");
         let _ = std::fs::remove_file(cwd.join("ran"));
-        let status = Command::new(&argv[0]).args(&argv[1..]).current_dir(&cwd).status().unwrap();
+        // A script just written can be "busy" for a moment when another test's thread
+        // forked while it was open: that is the tests' doing, so they try again.
+        let status = loop {
+            match Command::new(&argv[0]).args(&argv[1..]).current_dir(&cwd).status() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                other => break other.unwrap(),
+            }
+        };
         assert!(status.success(), "{argv:?}");
         std::fs::read_to_string(cwd.join("ran")).unwrap().lines().map(str::to_string).collect()
     }
