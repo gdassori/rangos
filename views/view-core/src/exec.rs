@@ -88,16 +88,34 @@ pub struct Limits {
 /// The commands of one running view: what is started through it can be stopped through
 /// it. It holds the children that are running or not yet reaped; their pid is also their
 /// process group (`setsid`). A pid is removed under the lock in the same step that reaps
-/// it, so a signal sent under the lock can never reach a recycled pid.
+/// it, so a signal sent under the lock can never reach a recycled pid. Once `kill_all`
+/// has closed it nothing starts through it any more.
 #[derive(Clone, Default)]
-pub struct Procs(Arc<Mutex<Vec<i32>>>);
+pub struct Procs(Arc<Mutex<Live>>);
+
+#[derive(Default)]
+struct Live {
+    /// Set by `kill_all`, under the lock, before the first signal: no child after that.
+    closed: bool,
+    pids: Vec<i32>,
+}
+
+/// Make the calling process the leader of a new session, and so of its own process
+/// group, without a controlling terminal. Runs in the forked child before exec.
+fn new_session() -> std::io::Result<()> {
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    if unsafe { setsid() } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
 
 impl Procs {
     pub fn new() -> Procs {
         Procs::default()
     }
 
-    fn live(&self) -> std::sync::MutexGuard<'_, Vec<i32>> {
+    fn live(&self) -> std::sync::MutexGuard<'_, Live> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -117,19 +135,21 @@ impl Procs {
             c.current_dir(home);
         }
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        // SAFETY: setsid is async-signal-safe and touches no memory; it runs in the forked
-        // child right before exec.
+        // SAFETY: the closure only makes a syscall and reads errno. If it fails the command
+        // is not executed and `spawn` returns its error: a child is only ever registered as
+        // the leader of its own process group, the one the signals below are sent to.
         unsafe {
-            c.pre_exec(|| {
-                setsid();
-                Ok(())
-            });
+            c.pre_exec(new_session);
         }
-        // The lock is held across the spawn so `kill_all` sees either no child or a registered one.
+        // The lock is held across the spawn: `kill_all` sees either no child or a registered
+        // one, and after it has closed the registry no child is started at all.
         let mut l = self.live();
+        if l.closed {
+            return Err(Status::Failed("the view is stopping".into()));
+        }
         match c.spawn() {
             Ok(ch) => {
-                l.push(ch.id() as i32);
+                l.pids.push(ch.id() as i32);
                 Ok(ch)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Status::NotFound),
@@ -150,7 +170,7 @@ impl Procs {
             Err(e) => Status::Failed(e.to_string()),
         };
         let pid = ch.id() as i32;
-        l.retain(|p| *p != pid);
+        l.pids.retain(|p| *p != pid);
         Some(st)
     }
 
@@ -158,8 +178,8 @@ impl Procs {
     fn signal(&self, ch: &Child, sig: i32) {
         let pid = ch.id() as i32;
         let l = self.live();
-        if l.contains(&pid) {
-            // SAFETY: plain syscall; the pid is unreaped (see LIVE), so it is ours.
+        if l.pids.contains(&pid) {
+            // SAFETY: plain syscall; the pid is unreaped while it is listed, so it is ours.
             unsafe { kill(-pid, sig) };
         }
     }
@@ -311,19 +331,23 @@ impl Procs {
         (status, take(&err))
     }
 
-    /// Stop every child that is still running (the view exits): SIGTERM to each process
-    /// group, then SIGKILL to those still there after the grace period. The threads that
-    /// started them reap them; this returns as soon as none is left.
+    /// Stop every child that is still running and start no other (the view exits): under
+    /// one lock the registry is closed and each process group gets SIGTERM, then SIGKILL
+    /// goes to those still there after the grace period. The threads that started them
+    /// reap them; this returns as soon as none is left. A thread that was about to start
+    /// a command gets `Failed` instead.
     pub fn kill_all(&self) {
         let sig = |s: i32| {
-            for &pid in self.live().iter() {
+            let mut l = self.live();
+            l.closed = true;
+            for &pid in l.pids.iter() {
                 // SAFETY: plain syscall on a pid that is unreaped while the lock is held.
                 unsafe { kill(-pid, s) };
             }
         };
         sig(SIGTERM);
         let end = Instant::now() + GRACE;
-        while !self.live().is_empty() && Instant::now() < end {
+        while !self.live().pids.is_empty() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
         sig(SIGKILL);
@@ -439,6 +463,45 @@ mod kill_tests {
     use super::*;
 
     #[test]
+    fn nothing_starts_once_the_view_is_stopping() {
+        let argv = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        let lim = Limits { timeout: Duration::from_secs(10), stdout: 100, stderr: 100 };
+        let mark = std::env::temp_dir().join(format!("vw-exec-{}-late", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        let script = format!("touch {}; sleep 2", mark.display());
+        let procs = Procs::new();
+        procs.kill_all();
+        // A worker that already held its job gets here after the view was stopped.
+        let t0 = Instant::now();
+        let o = procs.run(&argv(&["sh", "-c", &script]), &lim);
+        assert!(matches!(o.status, Status::Failed(_)), "{:?}", o.status);
+        let (st, _) = procs.stream(&argv(&["sh", "-c", &script]), 100, &mut |_| {});
+        assert!(matches!(st, Status::Failed(_)), "{st:?}");
+        assert!(!mark.exists() && t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+        assert!(procs.live().pids.is_empty());
+    }
+
+    #[test]
+    fn a_child_that_cannot_lead_its_own_group_is_not_started() {
+        let mark = std::env::temp_dir().join(format!("vw-exec-{}-session", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        let mut c = Command::new("touch");
+        c.arg(&mark);
+        // The second call fails (a session leader cannot make another session): what the
+        // child reports must stop the exec and reach the caller of `spawn`.
+        // SAFETY: as in `Procs::spawn`.
+        unsafe {
+            c.pre_exec(|| {
+                new_session()?;
+                new_session()
+            });
+        }
+        let e = c.spawn().expect_err("the command ran without its own session");
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+        assert!(!mark.exists());
+    }
+
+    #[test]
     fn kill_all_stops_what_this_view_started_and_nothing_else() {
         let argv = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
         let lim = Limits { timeout: Duration::from_secs(60), stdout: 100, stderr: 100 };
@@ -458,7 +521,7 @@ mod kill_tests {
         });
         let c = argv(&["sh", "-c", "sleep 1; echo survived"]);
         let t3 = std::thread::spawn(move || o.run(&c, &lim));
-        while mine.live().is_empty() || stubborn.live().is_empty() {
+        while mine.live().pids.is_empty() || stubborn.live().pids.is_empty() {
             std::thread::sleep(Duration::from_millis(2));
         }
         std::thread::sleep(Duration::from_millis(300)); // the shell has set its trap
