@@ -15,7 +15,8 @@
 #        the first commit of /etc, with no change pending on them;
 #      - the account's shell is busybox ash; `rang cnf` and `ao which` answer in one line
 #        for htop, fdfind, the typo htpo and xyzzy; a login shell that runs `htop` calls
-#        the lookup and ends with status 127.
+#        the lookup and ends with status 127;
+#      - a line the user writes to learned.cmd in the home of the account is read.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; exit codes and values
 # inside the guest are printed as distinct tags, each on its own line, and matched as whole
@@ -111,6 +112,13 @@ done
 got=$(ao which htop < /dev/null 2>&1); echo "WHICH-htop: rc=$? [$got]"
 got=$(sh -lc 'htop' < /dev/null 2>&1); echo "LOGIN-SHELL-htop: rc=$? [$got]"
 got=$(sh -c 'htop' < /dev/null 2>&1); echo "PLAIN-SHELL-htop: rc=$? [$got]"
+# The person's layer, in the home of the account: a line of learned.cmd is read.
+mine=$HOME/.local/share/@ID@/commands
+got=$(rang cnf quuxly < /dev/null 2>&1); echo "MINE-BEFORE: rc=$? [$got]"
+mkdir -p "$mine" && echo 'quuxly note "a line of the person"' > "$mine/learned.cmd"; echo "MINE-WRITTEN=$?"
+echo "MINE-FILE: $(stat -c '%U' "$mine/learned.cmd" 2>/dev/null) $HOME"
+got=$(rang cnf quuxly < /dev/null 2>&1); echo "MINE-AFTER: rc=$? [$got]"
+rm -f "$mine/learned.cmd"; echo "MINE-REMOVED=$?"
 sync; echo "SYNCED=$?"
 GUEST
 )
@@ -171,6 +179,12 @@ if line "$out" "LOGIN-SHELL-htop: rc=127 [htop: command not found (try: ao htop)
 	ok "a login shell of the installed system calls the lookup for a command it does not find (sh -lc htop: the lookup's line, status 127); a shell that reads no profile says its own '$plain'"
 else
 	bad "a login shell of the installed system calls the lookup for a command it does not find; a shell that reads no profile says its own line"
+fi
+if all "$out" "MINE-BEFORE: rc=1 [quuxly: command not found]" "MINE-WRITTEN=0" "MINE-FILE: $DEFAULT_USER /home/$DEFAULT_USER" \
+	"MINE-AFTER: rc=0 [quuxly: command not found (a line of the person)]" "MINE-REMOVED=0"; then
+	ok "the person's layer is read from the home of the account: a line written to ~/.local/share/$PRODUCT_ID/commands/learned.cmd by $DEFAULT_USER answers a name that had no answer before"
+else
+	bad "the person's layer is read from the home of the account: a line written to ~/.local/share/$PRODUCT_ID/commands/learned.cmd answers a name that had no answer before"
 fi
 if [ "$leaked" -eq 0 ]; then
 	ok "no generated secret in any captured output or serial log"

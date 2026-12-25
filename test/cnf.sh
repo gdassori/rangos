@@ -29,6 +29,9 @@
 # is asked; what an agent says reaches the terminal with its control characters made
 # harmless (a sequence that would set the title of the terminal does not); an agent that
 # needs the network is never asked by the lookup.
+# The scenario runs with a home directory of its own under /tmp: in this boot, which has no
+# data disk, the account cannot write its own home. That a line of learned.cmd in the real
+# home is read is shown on the installed system (test/cnf-installed.sh).
 #
 # Second boot, with a network interface, for one question only: does bash, once it is
 # installed, read /etc/bash/cnf.sh? bash is installed there by root with apk, from the
@@ -87,8 +90,15 @@ fi
 # ---- in the guest, as the default user ----
 ID=$PRODUCT_ID
 command -v tmux >/dev/null || { echo "FAIL - no tmux"; exit 1; }
-cd "$HOME" || { echo "FAIL - no home directory ($HOME)"; exit 1; }
 tmp=$(mktemp -d /tmp/cnfrun.XXXXXX) || exit 1
+# The scenario has a home of its own, as test/agent-plugin.sh has: without a data disk the
+# home of the live session is root's and the account cannot write there (see the report of
+# T05.6), and what the lookup keeps for a person (learned.cmd, the cache) and the agents
+# of the person are files of the home.
+real_home=$HOME
+mkdir "$tmp/home" || exit 1
+export HOME="$tmp/home"
+cd "$HOME" || { echo "FAIL - no home directory ($HOME)"; exit 1; }
 T="tmux -L cnf$$"
 cfg=$HOME/.config/$ID
 mine=$HOME/.local/share/$ID/commands
@@ -200,7 +210,8 @@ if [ "$CNF_SCENARIO" = bash ]; then
 fi
 
 # ---- boot 1: the lookup ----
-echo "scenario as $(id -un) in $HOME, $(tmux -V)"
+echo "scenario as $(id -un) with the home $HOME, $(tmux -V)"
+if [ -w "$real_home" ]; then echo "note: the account's own home, $real_home, can be written in this boot"; else echo "note: the account's own home, $real_home, cannot be written by $(id -un) in this boot ($(stat -c '%U:%G %a' "$real_home" 2>/dev/null)); the scenario's home is used"; fi
 
 # --- Done-check 5 comes first: the first run is the cold one. ---
 # cs <file>: the `real` line of `time` in the file, as hundredths of a second.
