@@ -71,8 +71,7 @@ export GUEST_FILES="$passf:$guest_pass $userpassf:$guest_userpass $answers:/tmp/
 
 # scan <captured output>: called after every VM run, while out/test/serial.log is still that
 # run's log (each run overwrites it). Neither may contain a generated secret, plain or in
-# the base64 form qemu.py sends it in: the guest never echoes one. A hit only sets a flag;
-# the check is reported once, at the end.
+# the base64 form qemu.py sends it in: the guest never echoes one. A hit stops the test before it prints the captured output.
 (
 	umask 077
 	for f in "$passf" "$userpassf"; do
@@ -85,6 +84,10 @@ scan() {
 	if printf '%s\n' "$1" | grep -qF -f "$patterns"; then leaked=1; fi
 	if [ -f "$ROOT/out/test/serial.log" ] && grep -qaF -f "$patterns" "$ROOT/out/test/serial.log"; then
 		leaked=1
+	fi
+	if [ "$leaked" -ne 0 ]; then
+		echo "FAIL - generated secret detected, output withheld" >&2
+		exit 1
 	fi
 }
 
@@ -201,7 +204,9 @@ else
 fi
 
 # --- 2. negative: wrong confirm_name refuses before touching the disk. ---
+private=$(cat "$TESTDIR/private-install.sh")
 script2=$(cat <<GUEST
+$private
 cat > /tmp/a.toml <<A
 disk = "/dev/vda"
 confirm_name = "not-vda"
@@ -209,7 +214,7 @@ passphrase_file = "$guest_pass"
 user = "$TESTUSER"
 user_password_file = "$guest_userpass"
 A
-/usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
+private_install /usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
 GUEST
 )
 out2=$("$TESTDIR/run.sh" "$script2") || true
@@ -225,6 +230,7 @@ check "wrong confirm_name: disk unchanged" [ "$before" = "$after2" ]
 
 # --- 3. negative: a missing passphrase_file refuses before touching the disk. ---
 script3=$(cat <<GUEST
+$private
 cat > /tmp/a.toml <<A
 disk = "/dev/vda"
 confirm_name = "vda"
@@ -232,7 +238,7 @@ passphrase_file = "/tmp/does-not-exist"
 user = "$TESTUSER"
 user_password_file = "/tmp/does-not-exist"
 A
-/usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
+private_install /usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
 GUEST
 )
 out3=$("$TESTDIR/run.sh" "$script3") || true
@@ -249,6 +255,7 @@ check "missing passphrase_file: disk unchanged" [ "$before" = "$after3" ]
 # --- 4. negative: targeting the boot medium (/dev/vdb, the booted image's own ESP) refuses
 # - os-data-init's own check (T04.12), reached through installer run. ---
 script4=$(cat <<GUEST
+$private
 cat > /tmp/a.toml <<A
 disk = "/dev/vdb"
 confirm_name = "vdb"
@@ -256,7 +263,7 @@ passphrase_file = "$guest_pass"
 user = "$TESTUSER"
 user_password_file = "$guest_userpass"
 A
-/usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
+private_install /usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
 GUEST
 )
 out4=$("$TESTDIR/run.sh" "$script4") || true
@@ -290,15 +297,16 @@ fi
 # disk on EXTRA_DISK, booting the live image again risks OVMF picking the installed disk's
 # own boot loader instead (two valid ESPs). ---
 script5=$(cat <<GUEST
+$private
 { cat /tmp/answers.toml; echo 'packages_extra = "no-such-package-for-the-installer-test"'; } > /tmp/bad.toml
-/usr/sbin/installer run --answers /tmp/bad.toml; echo "FAILED_RUN_RC=\$?"
+private_install /usr/sbin/installer run --answers /tmp/bad.toml; echo "FAILED_RUN_RC=\$?"
 if [ -e /dev/mapper/root ] || grep -q ' /mnt' /proc/mounts || [ -n "\$(ls /sys/class/block/vda2/holders 2>/dev/null)" ]; then
 	echo RELEASED=no
 	grep ' /mnt' /proc/mounts; ls /dev/mapper
 else
 	echo RELEASED=yes
 fi
-/usr/sbin/installer run --answers /tmp/answers.toml; echo "RUN_RC=\$?"
+private_install /usr/sbin/installer run --answers /tmp/answers.toml; echo "RUN_RC=\$?"
 (
 	set -e
 	cryptsetup luksOpen --key-file "$guest_pass" /dev/vda2 itest

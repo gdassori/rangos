@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Regenerates the gh-pages report site from runs/<id>/run.json + screenshots.
+"""Regenerates the gh-pages report site from runs/<id>/ (run.json, screenshots, showcase).
 
 Usage: build.py <site_root>
 
-Writes index.html (the latest run, with its screenshots and timings), history.html (every
-kept run, newest first) and runs/<id>/index.html (one page per run). Deletes the directory
-of any run beyond the latest lib.MAX_RUNS so the branch does not grow without bound. Pure
-python3 stdlib: no network, no CDN, no remote fonts or scripts.
+Writes index.html (the latest run: its numbers, tests, showcase captures and screenshots),
+history.html (every kept run, newest first, with the trend of the timings and sizes across
+runs as inline SVG charts) and runs/<id>/index.html (one page per run). Deletes the
+directory of any run beyond the latest lib.MAX_RUNS so the branch does not grow without
+bound. A run that lacks a field (an older run, a job that died early) shows a dash there.
+Pure python3 stdlib: no network, no CDN, no remote fonts or scripts.
 """
-import html
 import os
 import shutil
 import sys
@@ -33,43 +34,29 @@ def prune(site_root, runs):
     return kept
 
 
-def run_summary_row(run, repo):
-    rid = html.escape(str(run.get("id", "?")))
-    return (
-        "<tr>"
-        f'<td><a href="runs/{rid}/index.html">{rid}</a></td>'
-        f"<td>{lib.status_span(bool(run.get('pass')))}</td>"
-        f"<td>{lib.commit_link(run, repo)}</td>"
-        f"<td>{html.escape(str(run.get('date', '')))}</td>"
-        "</tr>"
+def run_body(site_root, run, repo, rel, heading):
+    """The sections of one run; rel is the path from the page to the run's directory."""
+    rid = lib.esc(run.get("id", "?"))
+    body = (
+        f'<h2 id="run">{heading} {rid}: {lib.status_span(bool(run.get("pass")))}</h2>'
+        f"<p>commit {lib.commit_link(run, repo)} &middot; {lib.fmt_date(run.get('date'))}"
     )
-
-
-def timings_block(run):
-    # timings_s: host-side (luks_prompt, root_ready); guest_uptime_s: from the guest's own
-    # clock (sway, chromium, page). Either map, or both, may be missing on an older or a
-    # synthetic failure run - timings_table tolerates that and returns "" in that case.
-    body = "<h3>Timings (host)</h3>" + (lib.timings_table(run, "timings_s") or "<p>none recorded</p>")
-    body += "<h3>Timings (guest uptime)</h3>" + (
-        lib.timings_table(run, "guest_uptime_s") or "<p>none recorded</p>"
-    )
+    if run.get("workflow_run_url"):
+        body += f' &middot; <a href="{lib.esc(run["workflow_run_url"])}">workflow run and logs</a>'
+    body += "</p>"
+    if run.get("reason"):
+        body += f"<p>{lib.esc(run['reason'])}</p>"
+    body += lib.run_facts(run)
+    body += lib.tests_section(run)
+    body += lib.showcase_section(lib.load_showcase(site_root, run))
+    body += lib.desktop_section(run, rel=rel)
+    body += lib.build_section(run)
     return body
 
 
 def write_run_page(site_root, run, repo):
     rid = run.get("id", "?")
-    body = (
-        f"<h2>Run {html.escape(str(rid))} - {lib.status_span(bool(run.get('pass')))}</h2>"
-        f"<p>commit {lib.commit_link(run, repo)} &middot; {html.escape(str(run.get('date', '')))}</p>"
-    )
-    if run.get("reason"):
-        body += f"<p>{html.escape(str(run['reason']))}</p>"
-    if run.get("workflow_run_url"):
-        body += f'<p><a href="{html.escape(run["workflow_run_url"])}">workflow run</a></p>'
-    body += lib.screenshots(run)
-    body += "<h3>Steps</h3>" + (lib.steps_table(run) or "<p>none recorded</p>")
-    body += timings_block(run)
-    body += '<p><a href="../../history.html">all runs</a></p>'
+    body = run_body(site_root, run, repo, "", "Run")
     out_dir = os.path.join(site_root, "runs", str(rid))
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
@@ -78,33 +65,83 @@ def write_run_page(site_root, run, repo):
 
 def write_index(site_root, runs, repo):
     if not runs:
-        body = "<p>No CI runs published yet.</p>"
+        body = '<h2 id="run">No CI runs published yet</h2>'
     else:
         latest = runs[0]
-        rid = latest.get("id", "?")
-        body = (
-            f"<h2>Latest run: {html.escape(str(rid))} - {lib.status_span(bool(latest.get('pass')))}</h2>"
-            f"<p>commit {lib.commit_link(latest, repo)} &middot; {html.escape(str(latest.get('date', '')))} "
-            f'&middot; <a href="runs/{html.escape(str(rid))}/index.html">run page</a></p>'
-        )
-        if latest.get("reason"):
-            body += f"<p>{html.escape(str(latest['reason']))}</p>"
-        body += lib.screenshots(latest, rel=f"runs/{rid}/")
-        body += "<h3>Steps</h3>" + (lib.steps_table(latest) or "<p>none recorded</p>")
-        body += timings_block(latest)
-    body += '<p><a href="history.html">history of every run</a></p>'
+        rid = lib.esc(latest.get("id", "?"))
+        body = run_body(site_root, latest, repo, f"runs/{rid}/", "Latest run")
+        body += f'<p><a href="runs/{rid}/index.html">This run on its own page</a></p>'
+    body += f'<p><a href="history.html">Build history: all {len(runs)} published run(s) and the trends</a></p>'
     with open(os.path.join(site_root, "index.html"), "w", encoding="utf-8") as f:
         f.write(lib.page_shell("Rang OS CI", body))
 
 
+HISTORY_COLUMNS = [
+    # header, formatter, path in run.json
+    ("job", lib.fmt_duration, ("ci", "job_seconds")),
+    ("boot", lib.fmt_seconds, ("ci", "boot_s")),
+    ("root ready", lib.fmt_seconds, ("timings_s", "root_ready")),
+    ("desktop", lib.fmt_seconds, ("guest_uptime_s", "sway")),
+    ("page", lib.fmt_seconds, ("guest_uptime_s", "page")),
+    ("UKI", lib.fmt_mib, ("ci", "sizes", "uki")),
+    ("ISO", lib.fmt_mib, ("ci", "sizes", "iso")),
+]
+
+# title, unit, path in run.json, divisor, digits
+TRENDS = [
+    ("Boot to OS-READY", "s", ("ci", "boot_s"), 1, 1),
+    ("Installed disk: root ready after unlock", "s", ("timings_s", "root_ready"), 1, 1),
+    ("Desktop up (sway), guest uptime", "s", ("guest_uptime_s", "sway"), 1, 1),
+    ("Web page loaded, guest uptime", "s", ("guest_uptime_s", "page"), 1, 1),
+    ("Test job duration", "min", ("ci", "job_seconds"), 60, 1),
+    ("UKI size", "MiB", ("ci", "sizes", "uki"), 1048576, 1),
+    ("ISO size", "MiB", ("ci", "sizes", "iso"), 1048576, 1),
+]
+
+
+def history_row(run, repo):
+    rid = lib.esc(run.get("id", "?"))
+    cells = [
+        f'<td class="nowrap"><a href="runs/{rid}/index.html">{rid}</a></td>',
+        f'<td class="nowrap">{lib.fmt_date(run.get("date"))}</td>',
+        f"<td>{lib.commit_link(run, repo)}</td>",
+        f"<td>{lib.fmt_text(lib.dig(run, 'ci', 'branch'))}</td>",
+        f"<td>{lib.status_span(bool(run.get('pass')))}</td>",
+    ]
+    cells += [f'<td class="num">{fmt(lib.dig(run, *path))}</td>' for _, fmt, path in HISTORY_COLUMNS]
+    return f'<tr data-run="{rid}">{"".join(cells)}</tr>'
+
+
 def write_history(site_root, runs, repo):
-    rows = "".join(run_summary_row(r, repo) for r in runs) or '<tr><td colspan="4">none</td></tr>'
+    oldest_first = list(reversed(runs))
+    charts = ""
+    for title, unit, path, divisor, digits in TRENDS:
+        points = []
+        for run in oldest_first:
+            value = lib.num(lib.dig(run, *path))
+            label = f"run {run.get('id', '?')}, {str(run.get('date', ''))[:10]}"
+            points.append((label, None if value is None else value / divisor, bool(run.get("pass"))))
+        charts += lib.trend_chart(title, unit, points, digits)
+    head = "".join(f'<th scope="col">{h}</th>' for h in ("run", "date", "commit", "branch", "result"))
+    head += "".join(f'<th scope="col" class="num">{h}</th>' for h, _, _ in HISTORY_COLUMNS)
+    rows = "".join(history_row(r, repo) for r in runs)
+    if not rows:
+        rows = f'<tr><td colspan="{5 + len(HISTORY_COLUMNS)}">No CI runs published yet.</td></tr>'
     body = (
-        "<h2>Run history</h2>"
-        f"<table><tr><th>run</th><th>status</th><th>commit</th><th>date</th></tr>{rows}</table>"
+        '<h2 id="history">Build history</h2>'
+        f"<p>{len(runs)} published run(s), newest first. A dash is a value that run did not "
+        "record (older runs recorded less; a run that failed early never got there).</p>"
+        '<h3 id="trends">Trends across runs</h3>'
+        "<p>Oldest run on the left, newest on the right, one point per run, every axis from "
+        "zero. A hollow red ring is a run that failed. The table below has the same numbers.</p>"
+        f'<div class="charts">{charts}</div>'
+        '<h3 id="all-runs">All runs</h3>'
+        "<p>boot: live image to OS-READY. root ready, desktop, page: the installed disk of "
+        "the desktop smoke test (unlock, sway up, web page loaded).</p>"
+        f'<div class="scroll"><table id="runs"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table></div>'
     )
     with open(os.path.join(site_root, "history.html"), "w", encoding="utf-8") as f:
-        f.write(lib.page_shell("Rang OS CI - history", body))
+        f.write(lib.page_shell("Rang OS CI - build history", body))
 
 
 def main():

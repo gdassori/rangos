@@ -42,14 +42,26 @@ The design and the task list live in [`plan/`](plan/): start with
 Every push and pull request runs `.github/workflows/vm.yml`: it builds the image, boots it
 under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
 (`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
-screenshots). Runs on `main` publish their report (pass/fail, timings and the screenshots)
+screenshots), and every test listed in `test/ci.list`. Runs on `main` publish their report
 to GitHub Pages:
 
 https://gdassori.github.io/rangos/
 
-A pull-request run only dry-runs the publish step and checks the generated pages; it never
-writes to the published site. The generator that turns a run's `run.json` and screenshots
-into the pages lives in [`site/`](site/) and keeps at most the latest 50 runs.
+The site has the latest run, one page per run and the build history. A run shows its
+result, the table of `test/ci.list` (pass/fail, duration and the number of `ok`/`FAIL`
+checks of each test), a showcase captured in the booted image by `test/showcase.sh` (`vw`
+on the example views as terminal screens, the help of `rang`, `ao` and `installer`, and an
+installer plan for a blank disk), the desktop screenshots, the timings and the sizes of
+the built artifacts. The history lists every published run, newest first, with the trend
+of the timings and sizes across runs.
+
+A run on any other branch only dry-runs the publish step: it generates and checks the
+pages (`site/check.py`; a broken site fails the job) and keeps them as the `site-preview`
+artifact of the workflow run, but never writes to the published site. The generator lives
+in [`site/`](site/), keeps at most the latest 50 runs, and writes pages that load nothing
+from any other site. Of a run's report only `run.json`, the screenshots it lists and the
+showcase captures are published; console logs and anything else in the report are not
+(`site/test.py` checks this without a VM).
 
 ## Privacy guard
 

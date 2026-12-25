@@ -3,16 +3,94 @@
 
 Usage: add_run.py <site_root> <run_id> <report_dir>
 
-<report_dir> holds run.json and the screenshot PNGs written by test/smoke-desktop.sh, or a
-synthetic failure report when an earlier CI step (build.sh, test/boot.sh, test/run.sh) never
-reached the smoke test. Copies them to <site_root>/runs/<run_id>/, stamping the run with its
-id and, when GITHUB_REPOSITORY/GITHUB_SERVER_URL are set, a link to the workflow run. Run
-site/build.py afterwards to regenerate index.html/history.html/runs/<id>/index.html.
+<report_dir> is the report of a run (out/report of the test job, or a synthetic failure
+report when the job produced none). Everything under <site_root> is published, so only an
+explicit list of files is taken from it, whether the run passed or failed:
+
+  run.json                     rewritten here, stamped with the run id and, when
+                               GITHUB_REPOSITORY/GITHUB_SERVER_URL are set, a link to the
+                               workflow run
+  <name>.png                   the screenshots run.json lists under "images", if the name
+                               is a plain lower-case name and the file starts as a PNG
+  showcase/index.json          rewritten here with the known fields only
+  showcase/<id>.txt|.ansi      the captures that manifest lists
+
+Anything else in <report_dir> (logs of any kind, files a later change of a test or of the
+workflow may leave there) is ignored and named on stderr. Run site/build.py afterwards to
+regenerate index.html/history.html/runs/<id>/index.html.
 """
 import json
 import os
+import re
 import shutil
 import sys
+
+
+PNG_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.png")
+CAPTURE_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi)")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+CAPTURE_FIELDS = ("id", "title", "command", "kind", "file", "exit_status")
+
+
+def regular_file(path):
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def copy_screenshots(run, report_dir, dest):
+    """Copies the PNGs run.json lists under "images"; returns the names copied."""
+    images = run.get("images") if isinstance(run.get("images"), dict) else {}
+    copied = []
+    for name in sorted(images):
+        src = os.path.join(report_dir, str(name))
+        if not PNG_NAME_RE.fullmatch(str(name)) or not regular_file(src):
+            continue
+        with open(src, "rb") as f:
+            if f.read(len(PNG_SIGNATURE)) != PNG_SIGNATURE:
+                continue
+        shutil.copyfile(src, os.path.join(dest, name))
+        copied.append(name)
+    return copied
+
+
+def copy_showcase(src, dest):
+    """Copies the showcase: a manifest rewritten with the known fields only, and exactly
+    the capture files it names. Returns the paths copied, relative to the run."""
+    index_path = os.path.join(src, "index.json")
+    if not regular_file(index_path):
+        return []
+    try:
+        with open(index_path, encoding="utf-8") as f:
+            index = json.load(f)
+        listed = index.get("captures") or []
+    except (ValueError, AttributeError) as e:
+        print(f"add_run: {index_path} is not a showcase index ({e}), showcase skipped", file=sys.stderr)
+        return []
+    captures = []
+    for cap in listed:
+        name = str(cap.get("file", "")) if isinstance(cap, dict) else ""
+        if CAPTURE_NAME_RE.fullmatch(name) and regular_file(os.path.join(src, name)):
+            captures.append({k: cap[k] for k in CAPTURE_FIELDS if k in cap})
+    if not captures:
+        return []
+    os.makedirs(dest)
+    for cap in captures:
+        shutil.copyfile(os.path.join(src, cap["file"]), os.path.join(dest, cap["file"]))
+    manifest = {k: index[k] for k in ("product", "vw_mode") if isinstance(index.get(k), str)}
+    manifest["captures"] = captures
+    with open(os.path.join(dest, "index.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
+    return ["showcase/index.json"] + ["showcase/" + cap["file"] for cap in captures]
+
+
+def ignored_files(report_dir, taken):
+    out = []
+    for base, _, names in os.walk(report_dir):
+        for name in names:
+            rel = os.path.relpath(os.path.join(base, name), report_dir).replace(os.sep, "/")
+            if rel not in taken:
+                out.append(rel)
+    return sorted(out)
 
 
 def main():
@@ -40,16 +118,17 @@ def main():
         shutil.rmtree(dest)
     os.makedirs(dest)
 
-    for name in sorted(os.listdir(report_dir)):
-        src = os.path.join(report_dir, name)
-        if os.path.isfile(src):
-            shutil.copy2(src, os.path.join(dest, name))
+    taken = ["run.json"]
+    taken += copy_screenshots(run, report_dir, dest)
+    taken += copy_showcase(os.path.join(report_dir, "showcase"), os.path.join(dest, "showcase"))
 
     with open(os.path.join(dest, "run.json"), "w", encoding="utf-8") as f:
         json.dump(run, f, indent=2, sort_keys=True)
         f.write("\n")
 
-    print(f"add_run: added run {run_id} to {dest}")
+    print(f"add_run: added run {run_id} to {dest}: {', '.join(taken)}")
+    for rel in ignored_files(report_dir, taken):
+        print(f"add_run: not published (not in the list of report files): {rel}", file=sys.stderr)
     return 0
 
 

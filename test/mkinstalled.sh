@@ -261,7 +261,9 @@ DOASSETUP
 )
 fi
 
+private=$(cat "$TESTDIR/private-install.sh")
 script=$(cat <<GUEST
+$private
 set -e
 . /etc/os-release
 # /tmp/pass and /tmp/userpass are already here: qemu.py copied them in (GUEST_FILES).
@@ -284,7 +286,7 @@ user = "$DEFAULT_USER"
 user_password_file = "/tmp/userpass"
 packages_extra = "$desktop_pkgs$doas_pkgs"
 ANSWERS
-/usr/sbin/installer run --answers /tmp/answers.toml
+private_install /usr/sbin/installer run --answers /tmp/answers.toml
 
 # --- test-only extras around the real install: reopen what installer run closed, so this
 # script can add the DESKTOP=1 smoke-test scaffolding, the serial-console boot-report, and

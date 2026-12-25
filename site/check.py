@@ -1,18 +1,135 @@
 #!/usr/bin/env python3
-"""Checks that every local link and image in the generated gh-pages site resolves.
+"""Checks the generated gh-pages site; the publish job fails on any finding.
 
 Usage: check.py <site_root>
 
-Scans every *.html file under <site_root> for href="..." and src="..." attributes, skips
-external (http(s)://, mailto:) and anchor-only (#...) references, resolves the rest
-relative to the HTML file's own directory, and fails if the target is missing.
+  - every local href="..."/src="..." of every *.html resolves to a file (external
+    http(s)://, mailto: and anchor-only references are skipped for this);
+  - no page loads anything from elsewhere or runs a script: no <script>, <link>, <iframe>,
+    <object>, <embed>, no src= pointing at another site, no @import or url() in the styles;
+  - index.html, history.html and one page per run exist and carry their sections
+    (the run, its tests, its showcase, the desktop smoke test, the build; the history
+    table and the trends, with one chart per trend);
+  - the history table lists exactly the published runs, newest first;
+  - a run whose test table records a passing test/showcase.sh has its showcase manifest
+    with at least one capture (a run without a test table, or whose showcase test did
+    not pass, need not have one);
+  - no capture is empty: every <pre class="term"> has text, and every capture a run's
+    showcase/index.json names has a non-empty file and its own figure on the run's page
+    (and on index.html for the latest run).
 """
 import glob
+import html
+import json
 import os
 import re
 import sys
 
-ATTR_RE = re.compile(r'(?:href|src)="([^"]+)"')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lib  # noqa: E402
+
+ATTR_RE = re.compile(r'(?:href|src)="([^"]*)"')
+SRC_RE = re.compile(r'\bsrc="([^"]*)"')
+FORBIDDEN_RE = re.compile(r"<(script|link|iframe|object|embed)\b|@import|url\(", re.I)
+PRE_RE = re.compile(r'<pre class="term"[^>]*>(.*?)</pre>', re.S)
+TAG_RE = re.compile(r"<[^>]+>")
+RUN_SECTIONS = ("run", "tests", "showcase", "desktop", "build")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def check_links(page, content, problems):
+    checked = 0
+    page_dir = os.path.dirname(page)
+    for target in ATTR_RE.findall(content):
+        if not target:
+            problems.append(f"{page}: an empty href/src")
+            continue
+        if target.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        target_path = target.split("#", 1)[0]
+        if not target_path:
+            continue
+        checked += 1
+        resolved = os.path.normpath(os.path.join(page_dir, target_path))
+        if not os.path.isfile(resolved):
+            problems.append(f"{page}: broken local link/image {target} -> {resolved}")
+    return checked
+
+
+def check_self_contained(page, content, problems):
+    m = FORBIDDEN_RE.search(content)
+    if m:
+        problems.append(f"{page}: loads or runs something it must not: {m.group(0)!r}")
+    for target in SRC_RE.findall(content):
+        if "://" in target or target.startswith("//"):
+            problems.append(f"{page}: src points at another site: {target}")
+
+
+def check_sections(page, content, ids, problems):
+    for section in ids:
+        if f'id="{section}"' not in content:
+            problems.append(f'{page}: section id="{section}" is missing')
+
+
+def check_pres(page, content, problems):
+    for i, inner in enumerate(PRE_RE.findall(content), 1):
+        if not html.unescape(TAG_RE.sub("", inner)).strip():
+            problems.append(f"{page}: capture {i} (<pre class=term>) is empty")
+
+
+def showcase_passed(run):
+    """True if the run's own test table (ci.tests) records a passing test/showcase.sh. An
+    older run has no test table, and a run whose showcase test failed has no captures to
+    show: neither is required to have a showcase."""
+    tests = lib.dig(run, "ci", "tests")
+    if not isinstance(tests, list):
+        return False
+    return any(
+        isinstance(t, dict) and "test/showcase.sh" in str(t.get("cmd", "")).split() and t.get("result") == "pass"
+        for t in tests
+    )
+
+
+def check_showcase(site_root, run, pages, problems):
+    """pages: [(path, content)] that must show every capture of this run."""
+    rid = str(run.get("id"))
+    base = os.path.join(site_root, "runs", rid, "showcase")
+    index_path = os.path.join(base, "index.json")
+    if not os.path.isfile(index_path):
+        if showcase_passed(run):
+            problems.append(
+                f"{index_path}: missing, although run {rid} records a passing test/showcase.sh "
+                "(the showcase captures did not reach the site)"
+            )
+        return 0
+    try:
+        captures = json.loads(read(index_path)).get("captures")
+    except (ValueError, AttributeError):
+        captures = None
+    if not isinstance(captures, list) or not captures:
+        problems.append(f"{index_path}: the showcase manifest of run {rid} lists no captures")
+        return 0
+    for cap in captures:
+        cap_id = cap.get("id") if isinstance(cap, dict) else None
+        name = os.path.basename(str(cap.get("file", ""))) if isinstance(cap, dict) else ""
+        if not cap_id or not name:
+            problems.append(f"{index_path}: a capture without id or file")
+            continue
+        path = os.path.join(base, name)
+        try:
+            text = lib.strip_ansi(open(path, encoding="utf-8", errors="replace").read())
+        except OSError:
+            text = ""
+        if not text.strip():
+            problems.append(f"{path}: capture {cap_id} is missing or empty")
+        for page, content in pages:
+            if f'id="cap-{cap_id}"' not in content:
+                problems.append(f"{page}: capture {cap_id} of run {rid} is not shown")
+    return len(captures)
 
 
 def main():
@@ -25,30 +142,59 @@ def main():
         print(f"check: no *.html files found under {site_root}", file=sys.stderr)
         return 1
 
-    missing = []
-    checked = 0
-    for page in html_files:
-        with open(page, encoding="utf-8") as f:
-            content = f.read()
-        page_dir = os.path.dirname(page)
-        for target in ATTR_RE.findall(content):
-            if not target or target.startswith(("http://", "https://", "mailto:", "#")):
-                continue
-            target_path = target.split("#", 1)[0]
-            if not target_path:
-                continue
-            resolved = os.path.normpath(os.path.join(page_dir, target_path))
-            checked += 1
-            if not os.path.isfile(resolved):
-                missing.append(f"{page}: {target} -> {resolved}")
-
-    if missing:
-        print(f"check: {len(missing)} broken local link(s)/image(s):", file=sys.stderr)
-        for m in missing:
-            print(f"  {m}", file=sys.stderr)
+    problems = []
+    try:
+        runs = lib.load_runs(site_root)
+    except ValueError as e:
+        print(f"check: a run.json is not valid JSON: {e}", file=sys.stderr)
         return 1
 
-    print(f"check: ok, {checked} local link(s)/image(s) across {len(html_files)} page(s)")
+    contents = {}
+    links = 0
+    for page in html_files:
+        contents[page] = read(page)
+        links += check_links(page, contents[page], problems)
+        check_self_contained(page, contents[page], problems)
+        check_pres(page, contents[page], problems)
+
+    index = os.path.join(site_root, "index.html")
+    history = os.path.join(site_root, "history.html")
+    for page in (index, history):
+        if page not in contents:
+            problems.append(f"{page}: missing")
+    if index in contents:
+        check_sections(index, contents[index], RUN_SECTIONS if runs else ("run",), problems)
+    if history in contents:
+        check_sections(history, contents[history], ("history", "trends", "all-runs", "runs"), problems)
+        listed = re.findall(r'<tr data-run="([^"]*)">', contents[history])
+        expected = [str(r.get("id")) for r in runs]
+        if listed != expected:
+            problems.append(f"{history}: lists runs {listed}, expected (newest first) {expected}")
+        charts = contents[history].count('<figure class="chart">')
+        if charts < 5:
+            problems.append(f"{history}: {charts} trend chart(s), expected at least 5")
+
+    captures = 0
+    for i, run in enumerate(runs):
+        page = os.path.join(site_root, "runs", str(run.get("id")), "index.html")
+        if page not in contents:
+            problems.append(f"{page}: missing (run {run.get('id')} has no page)")
+            continue
+        check_sections(page, contents[page], RUN_SECTIONS, problems)
+        pages = [(page, contents[page])]
+        if i == 0 and index in contents:
+            pages.append((index, contents[index]))
+        captures += check_showcase(site_root, run, pages, problems)
+
+    if problems:
+        print(f"check: {len(problems)} problem(s):", file=sys.stderr)
+        for p in problems:
+            print(f"  {p}", file=sys.stderr)
+        return 1
+    print(
+        f"check: ok, {len(html_files)} page(s), {links} local link(s)/image(s), "
+        f"{len(runs)} run(s) in the history, {captures} showcase capture(s)"
+    )
     return 0
 
 

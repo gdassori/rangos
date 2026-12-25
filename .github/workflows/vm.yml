@@ -46,8 +46,12 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Step timing (T10.17): each step below that does real work first appends
+      # "<epoch> <name>" to $RUNNER_TEMP/ci-marks; test/ci-collect.py turns the marks into
+      # seconds per step for the job summary and the report.
       - name: KVM probe (T10.1)
         run: |
+          echo "$(date +%s) setup" >> "$RUNNER_TEMP/ci-marks"
           if [ ! -e /dev/kvm ]; then
             echo "::error::/dev/kvm is not present on this runner - no hardware acceleration available; refusing to fall back to a silently slow TCG boot" >&2
             exit 1
@@ -55,90 +59,55 @@ jobs:
           ls -l /dev/kvm
 
       - name: build.sh check
-        run: ./build.sh check
+        run: |
+          echo "$(date +%s) build.sh check" >> "$RUNNER_TEMP/ci-marks"
+          ./build.sh check
 
       - name: build.sh all
-        run: ./build.sh all
+        run: |
+          echo "$(date +%s) build.sh all" >> "$RUNNER_TEMP/ci-marks"
+          ./build.sh all
 
       - name: Boot test (test/boot.sh)
-        run: test/boot.sh out/rangos.efi
+        # The output is kept (out/ci/boot.log) for its "OS-READY after <n>s" line, the boot
+        # time of the report; pipefail so that tee cannot hide a failed boot.
+        run: |
+          set -o pipefail
+          echo "$(date +%s) boot test" >> "$RUNNER_TEMP/ci-marks"
+          mkdir -p out/ci
+          test/boot.sh out/rangos.efi | tee out/ci/boot.log
 
       - name: Serial smoke command (test/run.sh)
-        run: test/run.sh 'cat /etc/os-release'
+        run: |
+          echo "$(date +%s) serial smoke command" >> "$RUNNER_TEMP/ci-marks"
+          test/run.sh 'cat /etc/os-release'
 
       # Each task adds its own end-to-end test to test/ci.list on its branch (ruling 1.34:
       # tasks are developed in cloud sessions without KVM, so this job is where their VM
       # tests run). Every listed command runs even if an earlier one failed; the step fails
-      # if any did, and the results table goes to the job summary and the report.
+      # if any did. test/ci-list.py records one result per line (pass/fail, seconds, and the
+      # number of `ok`/`FAIL` check lines the test printed) in out/ci/ci-tests.json for the
+      # report, and puts the table in the job summary. out/ci, not out/report:
+      # smoke-desktop.sh recreates out/report; the collect step below copies the results in.
       - name: Task tests (test/ci.list)
         run: |
-          # out/ci-tests.md, not out/report/: smoke-desktop.sh recreates out/report/; the
-          # collect step below copies the table in.
-          fail=0
-          echo "| test | result | seconds |" > out/ci-tests.md
-          echo "|---|---|---|" >> out/ci-tests.md
-          while IFS= read -r cmd; do
-            case "$cmd" in '' | '#'*) continue ;; esac
-            echo "::group::$cmd"
-            start=$(date +%s)
-            if sh -c "$cmd" </dev/null; then res=pass; else res=FAIL; fail=1; fi
-            echo "::endgroup::"
-            echo "| \`$cmd\` | $res | $(( $(date +%s) - start )) |" >> out/ci-tests.md
-          done < test/ci.list
-          cat out/ci-tests.md >> "$GITHUB_STEP_SUMMARY"
-          exit $fail
+          echo "$(date +%s) task tests (test/ci.list)" >> "$RUNNER_TEMP/ci-marks"
+          python3 test/ci-list.py test/ci.list out/ci/ci-tests
 
       - name: Graphical desktop smoke test (test/smoke-desktop.sh, T10.13)
-        run: test/smoke-desktop.sh
+        run: |
+          echo "$(date +%s) desktop smoke test" >> "$RUNNER_TEMP/ci-marks"
+          test/smoke-desktop.sh
 
       # Runs even if an earlier step failed, so a build/boot failure still produces a
       # report: the publish job below is meant to show failed runs too, not just green
       # ones. If test/smoke-desktop.sh never got to write out/report/run.json, a minimal
-      # one is synthesized here so the run still has something to publish.
-      - name: Collect the report (and serial logs)
+      # one is synthesized so the run still has something to publish. test/ci-collect.py
+      # also adds what the job itself knows (branch, step and boot timings, artifact sizes,
+      # the test/ci.list results), copies the showcase captures in, and writes the summary.
+      - name: Collect the report
         if: always()
-        run: |
-          mkdir -p out/report
-          if [ -s out/test/serial.log ]; then
-            cp out/test/serial.log out/report/serial.log
-          fi
-          if [ -s out/ci-tests.md ]; then
-            cp out/ci-tests.md out/report/ci-tests.md
-          fi
-          if [ ! -s out/report/run.json ]; then
-            python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-
-          commit = subprocess.run(
-              ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-          ).stdout.strip() or "unknown"
-          date = subprocess.run(
-              ["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"],
-              capture_output=True,
-              text=True,
-              check=False,
-              env={**os.environ, "LC_ALL": "C"},
-          ).stdout.strip()
-          report = {
-              "commit": commit,
-              "date": date,
-              "pass": False,
-              "steps": {},
-              "timings_s": {},
-              "guest_uptime_s": {},
-              "images": {},
-              "title": "",
-              "url": "",
-              "reason": "a step before the desktop smoke test produced its own report failed; see the workflow run logs",
-          }
-          os.makedirs("out/report", exist_ok=True)
-          with open("out/report/run.json", "w", encoding="utf-8") as f:
-              json.dump(report, f, indent=2, sort_keys=True)
-              f.write("\n")
-          PY
-          fi
+        run: python3 test/ci-collect.py "$RUNNER_TEMP/ci-marks"
 
       - name: Upload the report
         if: always()
@@ -229,6 +198,21 @@ jobs:
           python3 site/build.py site-pub
           python3 site/check.py site-pub
 
+      # Off main nothing is pushed, so the generated pages of this run are kept as an
+      # artifact instead: a reviewer can open them before the merge. Also when the check
+      # above failed, to see what it objected to.
+      - name: Upload the generated pages (dry run only)
+        if: ${{ always() && env.PUSH != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-preview
+          path: |
+            site-pub/index.html
+            site-pub/history.html
+            site-pub/runs/${{ github.run_id }}/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Commit the updated site
         id: commit
         env:
@@ -298,3 +282,22 @@ jobs:
           done
           echo "::error::$url never came up within about 10 minutes" >&2
           exit 1
+
+      - name: Job summary
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+          PUSHED: ${{ steps.push.outputs.pushed }}
+        run: |
+          site="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          {
+            echo "### Report site"
+            echo
+            if [ "$PUSHED" = "true" ]; then
+              echo "Published: [this run]($site/runs/$RUN_ID/index.html), [latest]($site/index.html), [build history]($site/history.html)."
+            elif [ "$PUSH" = "true" ]; then
+              echo "Not published: see the steps of this job. The site is at $site/index.html."
+            else
+              echo "Dry run (ref $GITHUB_REF_NAME, event $GITHUB_EVENT_NAME): the site was generated and checked, nothing was pushed. The pages of this run are in the artifact \`site-preview\`. Published runs: $site/history.html"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
