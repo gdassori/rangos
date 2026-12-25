@@ -290,7 +290,7 @@ Agent-shell session on core-vm (from old plan 3.1). Detail and decisions: `plan/
 
 ### T06.1 Claude Code install route and login [M2]
 Claude Code install route and login (superseded dependency: was the apps sysroot, T05.9; ruling 1.24/X21.6 makes this a plain `core` install so area 5's dispatcher skeleton is all it needs from area 5). Detail and decisions: `plan/design/06-agent.md`.
-- Status: [~] in review 2026-12-25: pull request 25, stacked on pull request 16 (base task/T05.2; three commits 3e55ecd, 7bdc45d, ace509a). CI run 51799594604 green, log read by the orchestrator: `ci-list: 11 of 11`, agent.sh 28 ok: `rang agent start` runs `ao claude-code`; `claude --version` prints 2.1.352, again after a reboot; `claude doctor` shows `Package manager: apk`; one /etc commit with the repository line, the key (equal to the SHA-256 pinned in the design) and the world line; offline, wrong key and tampered key refused; no credentials file, nothing token-shaped in the log (scanned by the orchestrator too). NOT VERIFIED, needs the owner by hand: the real login and the mode-600 credentials file (steps in the pull request). Found: the installed system has no bash, which the agent's shell tool needs (F54). To do: rebase onto main and retarget once 16 lands; the other agent's review.
+- Status: [~] in review 2026-12-25: pull request 25, stacked on pull request 16 (base task/T05.2; three commits 3e55ecd, 7bdc45d, ace509a). CI run 51799594604 green, log read by the orchestrator: `ci-list: 11 of 11`, agent.sh 28 ok: `rang agent start` runs `ao claude-code`; `claude --version` prints 2.1.352, again after a reboot; `claude doctor` shows `Package manager: apk`; one /etc commit with the repository line, the key (equal to the SHA-256 pinned in the design) and the world line; offline, wrong key and tampered key refused; no credentials file, nothing token-shaped in the log (scanned by the orchestrator too). NOT VERIFIED, needs the owner by hand: the real login and the mode-600 credentials file (steps in the pull request). Found: the installed system has no bash, which the agent's shell tool needs (F54). F54 sent back to the worker 2026-12-25 (bash in the same transaction, a check in agent.sh; commits only). To do: rebase onto main and retarget once 16 lands; the other agent's review.
 - Depends: T05.2, T03.12
 - Note: Plan change P1 (2026-12-24): `ao claude-code` needs T05.2 on an installed disk; T05.9 and T08.8 dropped earlier (R18).
 - Done-check: in QEMU on an installed disk image, `rang agent start` runs `ao claude-code`, then `claude --version` prints a version; `claude doctor` shows `Package manager: apk`; a real machine login by hand (URL + pasted code) succeeds; `ls -l ~/.claude/.credentials.json` shows mode 600 on the installed root's `/home`.
@@ -744,7 +744,7 @@ Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/
 
 ### T09.6 `rang audit` and the CI secdb scan [M4]
 `rang audit` and the CI secdb scan. Detail and decisions: `plan/design/09-security.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T09.6. The session cannot reach the security database's host, so the real file is only read in CI; fixtures follow the format evidence of D09.10.
 - Depends: T09.3, T03.10
 - Done-check: against a fixture db with a package below a `secfixes` version, `rang audit` prints the CVE and the fix version and exits 1; on the clean fixture exits 0; CI job fails on the fixture.
 - Out of scope: the SBOM generator itself (T09.3); the hardening cmdline check (T09.5).
