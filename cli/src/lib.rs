@@ -9,6 +9,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 pub mod app;
+pub mod backup;
 
 /// One row of a dispatch table.
 pub struct Verb {
@@ -31,7 +32,7 @@ pub const RANG: Table = Table {
         Verb { name: "doctor", summary: "diagnose common problems and sysroot drift", task: "T03.10" },
         Verb { name: "hw", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8" },
         Verb { name: "priv", summary: "run one command with elevated privilege", task: "T06.2" },
-        Verb { name: "backup", summary: "restic backup init/run/restore", task: "T04.5" },
+        Verb { name: "backup", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
         Verb { name: "usb", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
         Verb { name: "agent", summary: "manage and run the coding agent (Claude Code, smith)", task: "T06.1" },
         Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
@@ -108,6 +109,10 @@ fn dispatch(
         if table.bin == "ao" && v.name == "--app" {
             return app::run_live(rest, out, err);
         }
+        // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included.
+        if table.bin == "rang" && v.name == "backup" {
+            return backup::run_live(rest, out, err);
+        }
         return run_stub(table.bin, v, rest, out, err);
     }
     if word.starts_with('-') {
@@ -176,6 +181,10 @@ pub fn man_page(table: &Table) -> String {
     if table.bin == "ao" {
         s += ".SH PACKAGE SHORTHAND\n";
         s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error.\n";
+    }
+    if table.bin == "rang" {
+        s += ".SH BACKUP\n";
+        s += "\\fBrang backup\\fR \\fIcommand\\fR [\\-\\-root \\fIdir\\fR] [\\-\\-json], run as root, with the restic package installed. Commands: \\fBinit\\fR \\fIrepository\\fR [\\-\\-key\\-file \\fIfile\\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \\fBrun\\fR takes a snapshot and applies the retention rules. \\fBlist\\fR lists the snapshots. \\fBrestore\\fR \\fIsnapshot\\fR [\\fIpath\\fR...] writes a snapshot (\\(lqlatest\\(rq or an id) back, or only the named paths; without paths, files that belong to the machine (the \\fBlocal\\fR rules) are left alone. \\fBcheck\\fR verifies the repository. \\fBrules\\fR prints the include, exclude, local and keep rules in effect. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \\fBrang backup \\-\\-help\\fR prints the same in short.\n";
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
