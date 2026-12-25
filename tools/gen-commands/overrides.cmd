@@ -24,3 +24,16 @@ yum note "use: ao <package>"
 dnf note "use: ao <package>"
 pacman note "use: ao <package>"
 docker note "use podman: ao podman"
+
+# The Alpine index offers several packages for these commands, or a different program of
+# the same name, and the generator's pick was wrong (seen in the generated diff).
+vi alias vim
+scp apk openssh-client-common "Secure copy"
+errno apk moreutils "Look up errno names and descriptions"
+checksec apk checksec-rs "Check security properties of executables"
+hello deb hello "Print \"Hello, world!\" or a customizable text"
+next note "next is the Next.js command line: npx next"
+
+# Commands of systemd: there is none here, a box cannot run them either.
+systemctl note "no systemd here, services are managed by OpenRC: rc-service <name> start|stop|restart, rc-update add <name>, rc-status"
+journalctl note "no systemd here, so no journal: kernel messages with dmesg, logs under /var/log"

@@ -5,7 +5,7 @@
 # of test/fixtures/gen-commands (plain text, packed here into the archive formats of the
 # five real inputs), twice, and its output must be byte-identical both times and equal to
 # test/fixtures/gen-commands/expected. The committed database (commands/) is checked as it
-# is, without downloading its inputs again. Uses the vw binary `./build.sh all` (or
+# is, without downloading its inputs again (about 110 MiB). Uses the vw binary `./build.sh all` (or
 # `./build.sh views`) left in out/bin; VW=<path> overrides it.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -96,7 +96,7 @@ tar(cache + "/mise.tar.gz", [("mise-main/README.md", fix + "/popcon-by_inst")] +
 PY
 
 gen() { "$RUN" --offline --cache "$tmp/cache" --min-entries 20 --out "$@"; }
-if gen "$tmp/a" > "$tmp/a.log" && gen "$tmp/b" > /dev/null; then
+if gen "$tmp/a" --alpine-idx "$tmp/a/alpine.idx" > "$tmp/a.log" && gen "$tmp/b" --alpine-idx "$tmp/b/alpine.idx" > /dev/null; then
   ok "run.sh on the fixtures: $(tail -n 2 "$tmp/a.log" | head -n 1)"
 else
   bad "run.sh on the fixtures: $(cat "$tmp/a.log")"
@@ -107,7 +107,8 @@ if [ -s "$tmp/a.sums" ] && cmp -s "$tmp/a.sums" "$tmp/b.sums"; then
 else
   bad "two runs differ: $(diff "$tmp/a.sums" "$tmp/b.sums")"
 fi
-for f in apk.cmd deb.cmd mise.cmd alpine.idx; do
+diff -u "$FIX/expected/alpine.idx" "$tmp/a/alpine.idx" && ok "alpine.idx is the expected one" || bad "alpine.idx differs from $FIX/expected/alpine.idx"
+for f in apk.cmd deb.cmd mise.cmd; do
   diff -u "$FIX/expected/$f" "$tmp/a/generated/$f" && ok "$f is the expected one" || bad "$f differs from $FIX/expected/$f"
 done
 cmp -s "$ROOT/tools/gen-commands/overrides.cmd" "$tmp/a/generated/overrides.cmd" \
@@ -150,7 +151,13 @@ if [ -d "$DB/generated" ]; then
   done
   n=$(grep -cE '^[a-z]+ sha256:[0-9a-f]{64} https://' "$DB/SOURCES.lock")
   [ "$n" -eq 5 ] && ok "commands/SOURCES.lock has five sha256 lines" || bad "commands/SOURCES.lock has $n sha256 lines"
+  # A change of overrides.cmd needs a new run of the generator.
+  cmp -s "$ROOT/tools/gen-commands/overrides.cmd" "$DB/generated/overrides.cmd" \
+    && ok "commands/generated/overrides.cmd is tools/gen-commands/overrides.cmd" \
+    || bad "commands/generated/overrides.cmd is stale: run tools/gen-commands/run.sh"
+  dup=$(cat "$DB"/generated/*.cmd | awk '$1 !~ /^[#@]/ && NF { print $1 }' | LC_ALL=C sort | uniq -d | head -n 3)
+  [ -z "$dup" ] && ok "no command is defined twice in commands/generated" || bad "defined twice in commands/generated: $dup"
 else
-  echo "NOT VERIFIED - commands/generated is not in the tree yet: tools/gen-commands/run.sh has to run once with all five inputs reachable"
+  bad "commands/generated is not in the tree: run tools/gen-commands/run.sh"
 fi
 exit $fail

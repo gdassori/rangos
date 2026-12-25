@@ -49,20 +49,20 @@ o:xorg-server
 p:cmd:Xephyr=1.0-r0
 
 C:Q1fixture6=
-P:vi-two
+P:ex-two
 V:1.0-r0
 A:x86_64
-T:vi-two package
-o:vi-two
-p:cmd:vi=1.0-r0
+T:ex-two package
+o:ex-two
+p:cmd:ex=1.0-r0
 
 C:Q1fixture7=
-P:vi-one
+P:ex-one
 V:1.0-r0
 A:x86_64
-T:vi-one package
-o:vi-one
-p:cmd:vi=1.0-r0
+T:ex-one package
+o:ex-one
+p:cmd:ex=1.0-r0
 
 C:Q1fixture8=
 P:quotes

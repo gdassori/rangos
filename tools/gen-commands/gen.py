@@ -14,9 +14,11 @@ Outputs, all deterministic for the same inputs (sorted, no dates):
 
   <out>/generated/{apk,deb,mise}.cmd   generated lines, one route per file
   <out>/generated/overrides.cmd        a copy of the hand-written overrides.cmd, read last
-  <out>/generated/alpine.idx           command<TAB>package for every Alpine `cmd:` provide
   <out>/ATTRIBUTION                    where the data comes from, and under which terms
   <out>/SOURCES.lock                   one checksum line per input
+  --alpine-idx FILE                    on request: command<TAB>package for every Alpine
+                                       `cmd:` provide. Not kept in the repository: real
+                                       command names trip scripts/privacy-check.
 
 Only the Python standard library; archives are read in memory, never unpacked to disk.
 """
@@ -379,6 +381,7 @@ def main():
     ap.add_argument("--cache", help="where the inputs are kept (default: out/gen-commands)")
     ap.add_argument("--out", help="where the outputs go (default: commands)")
     ap.add_argument("--min-entries", type=int, default=900, help="fail below this many entries (default: 900)")
+    ap.add_argument("--alpine-idx", metavar="FILE", help="also write command<TAB>package for every Alpine command to FILE")
     for recipe_value in ("root", "vw", "alpine-mirror", "alpine-branch", "arch"):
         ap.add_argument("--" + recipe_value, required=True, help=argparse.SUPPRESS)
     a = ap.parse_args()
@@ -409,7 +412,6 @@ def main():
     for route, body in lines.items():
         write(os.path.join(new, route + ".cmd"), head + "".join(ln + "\n" for ln in body))
     shutil.copyfile(overrides, os.path.join(new, "overrides.cmd"))
-    write(os.path.join(new, "alpine.idx"), "".join(f"{cmd}\t{pkg}\n" for cmd, pkg in sorted(alpine.items())))
 
     # 6: check the result, then the coverage report and the floor.
     check(new)
@@ -420,7 +422,7 @@ def main():
             if len(w) > 1 and not w[0].startswith(("#", "@")):
                 counts[w[1]] = counts.get(w[1], 0) + 1
     total = sum(counts.values())
-    report.append("entries: " + ", ".join(f"{r} {n}" for r, n in sorted(counts.items())) + f"; total {total}; alpine.idx {len(alpine)}")
+    report.append("entries: " + ", ".join(f"{r} {n}" for r, n in sorted(counts.items())) + f"; total {total}; Alpine commands {len(alpine)}")
     print("\n".join(report))
     if total < a.min_entries:
         shutil.rmtree(new)
@@ -428,6 +430,8 @@ def main():
     shutil.rmtree(dest, ignore_errors=True)
     os.replace(new, dest)
     write(os.path.join(out, "ATTRIBUTION"), attribution(srcs))
+    if a.alpine_idx:
+        write(a.alpine_idx, "".join(f"{cmd}\t{pkg}\n" for cmd, pkg in sorted(alpine.items())))
     write(lock_path, LOCK_HEADER + "".join(f"{name} sha256:{sums[name]} {' '.join(u for _, u in files)}\n" for name, files in srcs))
     print(f"wrote {dest}, ATTRIBUTION and SOURCES.lock in {out}")
 

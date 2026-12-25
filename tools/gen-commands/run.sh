@@ -6,12 +6,13 @@
 # and finds the tools.
 #
 # Usage: tools/gen-commands/run.sh [--update | --locked] [--offline] [--cache DIR] [--out DIR]
-#                                  [--min-entries N]
+#                                  [--min-entries N] [--alpine-idx FILE]
 #   (no option)  use a cached input that matches SOURCES.lock, download the others; an
 #                input that changed upstream is re-pinned and shows in `git diff`
 #   --update     download every input again (the weekly run, an Alpine branch bump)
 #   --locked     exit 3 if an input differs from SOURCES.lock
 #   --offline    never download: use the inputs in the cache as they are
+#   --alpine-idx FILE  also write command<TAB>package for every Alpine command (D05.6)
 # Inputs are cached in out/gen-commands (about 110 MiB). Needs python3 >= 3.11 and the vw
 # binary of `./build.sh views` (out/bin/vw, or VW=<path>) for `vw cmd check`.
 set -eu
