@@ -1,0 +1,39 @@
+Attribution for the commands database (commands/generated/)
+
+The files in commands/generated/ are produced by tools/gen-commands/run.sh from the five
+inputs below. commands/SOURCES.lock records the checksum of each input.
+
+tldr-pages
+  Project: https://github.com/tldr-pages/tldr
+  Input:   https://github.com/tldr-pages/tldr/releases/latest/download/tldr.zip (pages/common, pages/linux)
+  Terms:   Copyright (c) the tldr-pages team and contributors. Licensed under the Creative
+           Commons Attribution 4.0 International License (CC BY 4.0):
+           https://creativecommons.org/licenses/by/4.0/
+  Used:    the command names and the one-line descriptions.
+  Changes: a description is the first line of the page summary (for a page that is only
+           an alias, of the page it names), with the markup removed, shortened to
+           80 characters.
+
+mise registry
+  Project: https://github.com/jdx/mise (registry/*.toml)
+  Input:   https://github.com/jdx/mise/archive/refs/heads/main.tar.gz
+  Terms:   MIT License. Copyright notice and licence text:
+           https://github.com/jdx/mise/blob/main/LICENSE
+  Used:    tool names, aliases and bins for the mise route; a description where tldr-pages
+           has none.
+
+Debian Popularity Contest
+  Input:   https://popcon.debian.org/by_inst
+  Terms:   public statistics; no text is copied.
+  Used:    how many machines installed a package, to pick which commands are listed.
+
+Debian archive, Contents index (trixie, main)
+  Input:   https://deb.debian.org/debian/dists/trixie/main/Contents-amd64.gz
+  Terms:   facts about the archive (which package ships which file); no text is copied.
+  Used:    the package behind a command, for the deb route.
+
+Alpine Linux package index
+  Input:   https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/APKINDEX.tar.gz https://dl-cdn.alpinelinux.org/alpine/v3.25/community/x86_64/APKINDEX.tar.gz
+  Terms:   facts about the repositories (which package provides which command); no text
+           is copied.
+  Used:    the package behind a command, for the apk route and for alpine.idx.

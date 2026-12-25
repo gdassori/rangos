@@ -1,0 +1,3 @@
+backends = ["core:node"]
+bins = ["node", "npm", "npx"]
+description = "A JavaScript runtime"

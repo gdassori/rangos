@@ -1,0 +1,2 @@
+# T09.6: the security database scan of every variant's SBOM and `rang audit` in the booted image (needs test/variants.sh, which test/ci.list runs first).
+test/secdb-scan.sh
