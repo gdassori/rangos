@@ -37,6 +37,27 @@ package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/`
 The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when it is set.
 It describes the image as built: packages installed on a machine afterwards are not in it.
 
+The recipe builds one of three variants of the live image, chosen by `VARIANT` (`recipe.conf`
+lists them in `VARIANTS` and says what each one changes: kernel, packages, services, lockfile):
+
+| Variant | For | Kernel |
+|---|---|---|
+| `core-vm` (the recipe's default) | VMs and CI | `linux-virt` |
+| `core-hw` | laptops, no graphics session | `linux-lts` |
+| `desktop` | laptops with a Wayland session: `core-hw` plus the session packages | `linux-lts` |
+
+```sh
+VARIANT=core-hw ./build.sh efi    # out/core-hw/rangos.efi
+VARIANT=core-hw ./build.sh lock   # recipe/core-hw.lock
+VARIANT=core-hw ./build.sh sbom   # out/core-hw/rangos.cdx.json
+```
+
+The recipe's own variant builds into `out/`, any other into `out/<variant>/`. `./build.sh check`
+rejects a value that is not in `VARIANTS`, and every build command runs the same checks on the
+recipe before it builds. The image says which variant it is in `VARIANT_ID` of
+`/etc/os-release`. The tests run in `core-vm`; they build `core-hw` and `desktop` and boot each
+once, no more: those two carry no firmware and no hardware module set yet.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with
@@ -48,8 +69,9 @@ The design and the task list live in [`plan/`](plan/): start with
 Every push and pull request runs `.github/workflows/vm.yml`: it builds the image, boots it
 under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
 (`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
-screenshots), and every test listed in `test/ci.list`. Runs on `main` publish their report
-to GitHub Pages:
+screenshots), and every test listed in `test/ci.list` and its drop-ins `test/ci.d/*.list`
+(a new test adds a file there, one per task). Runs on `main` publish their report to
+GitHub Pages:
 
 https://gdassori.github.io/rangos/
 
