@@ -1,38 +1,71 @@
 //! Running another program for its output, with a limit on how much of it is kept and on
-//! how long it may take (`vendor`: the download of a signing key; `agent`: the agent's own
-//! version and login state).
+//! how long the whole of it may take (`vendor`: the download of a signing key; `agent`: the
+//! agent's own version and login state; `pkg`: the start check after an install).
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Runs `c` to its end with no stdin, and returns whether it succeeded and the first `max`
-/// bytes of its stdout (one more than `max` if there was more: the caller can tell). `None`
-/// if it could not be started, or had not ended after `timeout` and was killed. Its stderr
-/// goes where `c` says; set it before the call.
+/// After the program has ended, the end of its output is waited for this long at most.
+/// What the program itself wrote is in the pipe by then and takes no time to read; only
+/// another process that still holds the pipe open can keep it from ending.
+const DRAIN: Duration = Duration::from_secs(1);
+
+/// Runs `c` with no stdin, and returns whether it succeeded and the first `max` bytes of
+/// its stdout (one more than `max` if there was more: the caller can tell). `None` if it
+/// could not be started, or if the whole of this - the program's run and the reading of
+/// its output to the end - was not over after `timeout`: the call never lasts longer.
+/// Its stderr goes where `c` says; set it before the call.
+///
+/// A program still running at that time is killed. A process it started and left behind
+/// is not: when such a one keeps stdout open after the program has ended, the output read
+/// until then (`DRAIN` at most after the end) is returned with the program's own status,
+/// and that process is left to itself. It holds nothing of the caller's but the pipe.
 pub fn capture(c: &mut Command, max: usize, timeout: Duration) -> Option<(bool, Vec<u8>)> {
+    let deadline = Instant::now() + timeout;
     let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = (&mut stdout).take(max as u64 + 1).read_to_end(&mut buf);
-        // The rest is read and dropped, so that the program never waits on a full pipe.
-        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-        buf
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (ended, end) = mpsc::channel::<()>();
+    let into = Arc::clone(&kept);
+    // The reader is never waited for without a limit: if the pipe stays open it is left
+    // behind, blocked in its read, and ends with this process.
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                // More than is kept is read and dropped: the program never waits on a full pipe.
+                Ok(n) => {
+                    if let Ok(mut kept) = into.lock() {
+                        let room = (max + 1).saturating_sub(kept.len());
+                        kept.extend_from_slice(&buf[..n.min(room)]);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = ended.send(());
     });
-    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
+            Ok(Some(s)) => break s,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break None;
+                return None;
             }
         }
     };
-    let out = reader.join().unwrap_or_default();
-    status.map(|s| (s.success(), out))
+    let left = deadline.saturating_duration_since(Instant::now());
+    if end.recv_timeout(left.min(DRAIN)).is_err() && left < DRAIN {
+        // The time was up before the output could be known to be whole.
+        return None;
+    }
+    let out = kept.lock().map(|mut k| std::mem::take(&mut *k)).unwrap_or_default();
+    Some((status.success(), out))
 }
 
 #[cfg(test)]
@@ -68,5 +101,29 @@ mod tests {
     #[test]
     fn a_program_that_is_not_there_gives_nothing() {
         assert_eq!(capture(&mut Command::new("/nonexistent/program"), 16, Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn a_process_left_behind_with_the_pipe_open_does_not_hold_the_call() {
+        // The program ends at once; the sleeper it started keeps stdout open for 5 s.
+        let t = Instant::now();
+        let got = capture(&mut sh("printf abc; sleep 5 & exit 0"), 16, Duration::from_secs(3));
+        assert_eq!(got, Some((true, b"abc".to_vec())));
+        assert!(t.elapsed() < Duration::from_secs(3), "took {:?}", t.elapsed());
+        // The program's own status is the one returned.
+        let got = capture(&mut sh("sleep 5 & exit 4"), 16, Duration::from_secs(3));
+        assert_eq!(got, Some((false, Vec::new())));
+        // With less time than the wait for the end of the output takes, the call fails,
+        // within its time: it does not return output it cannot know to be whole.
+        let t = Instant::now();
+        assert_eq!(capture(&mut sh("printf abc; sleep 5 & exit 0"), 16, Duration::from_millis(400)), None);
+        assert!(t.elapsed() < Duration::from_secs(1), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_program_that_ends_late_is_killed_at_the_time_limit_whoever_holds_the_pipe() {
+        let t = Instant::now();
+        assert_eq!(capture(&mut sh("sleep 5 & sleep 5"), 16, Duration::from_millis(300)), None);
+        assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
     }
 }
