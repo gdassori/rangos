@@ -19,11 +19,16 @@
 # Inputs besides the rootfs (all read, none executed except recipe.conf, which is sourced
 # exactly as build.sh does):
 #   RECIPE_CONF  recipe file (default recipe.conf): product name, id, version, branch, arch
-#   LOCK_FILE    "name version sha256" per .apk fetched from the mirror (default recipe.lock)
+#   LOCK_FILE    "name version sha256" per .apk fetched from the mirror (default: the
+#                recipe's LOCK_FILE, else recipe.lock)
+#   KERNEL_FLAVOR  the kernel is the package linux-<flavor> (default: the recipe's)
 #   LOCAL_LOCK   same format, for the .apk files the build made itself (default
 #                out/local.lock, written by `./build.sh rootfs`)
 #   CARGO_LOCKS  Cargo lock files (default "cli/Cargo.lock views/Cargo.lock")
 #   SOURCE_DATE_EPOCH  if set, becomes metadata.timestamp; otherwise there is no timestamp
+# What the environment gives wins over the recipe's line of the same name. The defaults
+# describe the recipe's own variant; for another one give its rootfs, LOCK_FILE, LOCAL_LOCK
+# and KERNEL_FLAVOR, as `VARIANT=<variant> ./build.sh sbom` does.
 #
 # The output is deterministic: the same inputs give the same bytes. The serial number is
 # derived from the SHA-256 of the rest of the document. Fails (exit 1, nothing written) if
@@ -44,12 +49,15 @@ die() { echo "sbom: $*" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 conf=${RECIPE_CONF:-recipe.conf}
 [ -f "$conf" ] || die "no such file: $conf"
+# The recipe has lines for LOCK_FILE and KERNEL_FLAVOR too: keep what the caller gave.
+given_lock=${LOCK_FILE:-} given_flavor=${KERNEL_FLAVOR:-}
 case $conf in */*) . "$conf" ;; *) . "./$conf" ;; esac
 
 rootfs=${1:-out/rootfs}
 out=${2:-out/$PRODUCT_ID.cdx.json}
 db=$rootfs/lib/apk/db/installed
-lock=${LOCK_FILE:-recipe.lock}
+lock=${given_lock:-${LOCK_FILE:-recipe.lock}}
+kernel_flavor=${given_flavor:-$KERNEL_FLAVOR}
 local_lock=${LOCAL_LOCK:-out/local.lock}
 cargo_locks=${CARGO_LOCKS:-cli/Cargo.lock views/Cargo.lock}
 
@@ -158,7 +166,7 @@ END {
   exit bad
 }
 EOF
-awk -v id="$PRODUCT_ID" -v branch="${ALPINE_BRANCH#v}" -v kernel="linux-$KERNEL_FLAVOR" \
+awk -v id="$PRODUCT_ID" -v branch="${ALPINE_BRANCH#v}" -v kernel="linux-$kernel_flavor" \
   -v kver="$kver" -v lockf="$lock" -v localf="$local_lock" -f "$tmp/lib.awk" -f "$tmp/apk.awk" \
   "$db" > "$tmp/apk" || die "the apk database and the lock files do not agree"
 

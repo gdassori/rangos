@@ -145,17 +145,20 @@ check_file() {
   ' "$f"
 }
 
-# check: validate recipe.conf (required) and, if present, user.conf (D02.7) against their
-# closed key sets. Pure POSIX awk, no docker/apk needed; neither file is ever sourced here.
-# RECIPE_CONF/USER_CONF env overrides let the done-check point at temporary copies.
+# check_recipe <recipe file> <user file>: validate the recipe file (required) and, if it is
+# there, the user file (D02.7) against their closed key sets. Pure POSIX awk, no docker/apk
+# needed; neither file is sourced here. Returns 2 at the first problem, also where the
+# caller's `set -e` does not apply (inside an && list).
+check_recipe() {
+  [ -f "$1" ] || die "no such file: $1" 2
+  check_file "$1" "$RECIPE_REQUIRED" "$RECIPE_OPTIONAL" "$VARIANT_KEYS PACKAGES" "$VARIANT_ENV" || return 2
+  if [ -f "$2" ]; then check_file "$2" "" "$USER_KEYS" "" "" || return 2; fi
+}
+
+# check: the `check` subcommand. RECIPE_CONF/USER_CONF env overrides let the done-check
+# point at temporary copies.
 check() {
-  rc_conf=${RECIPE_CONF:-recipe.conf}
-  us_conf=${USER_CONF:-user.conf}
-  [ -f "$rc_conf" ] || die "no such file: $rc_conf" 2
-  check_file "$rc_conf" "$RECIPE_REQUIRED" "$RECIPE_OPTIONAL" "$VARIANT_KEYS PACKAGES" "$VARIANT_ENV"
-  if [ -f "$us_conf" ]; then
-    check_file "$us_conf" "" "$USER_KEYS" "" ""
-  fi
+  check_recipe "${RECIPE_CONF:-recipe.conf}" "${USER_CONF:-user.conf}" || return 2
   echo "check: ok"
 }
 
@@ -289,10 +292,14 @@ iso() {
 
 # sbom: write out/<PRODUCT_ID>.cdx.json, the CycloneDX 1.5 SBOM of the image (D09.9, T09.3):
 # the installed apk packages of out/rootfs and the crates of cli/ and views/. The generator
-# is scripts/sbom; it needs the rootfs and out/local.lock of the same build.
+# is scripts/sbom; it needs the rootfs and out/local.lock of the same build. For another
+# variant than the recipe's own all of this is under out/<variant>/, and the generator is
+# told that variant's lock files and kernel one by one: left to itself it reads recipe.conf
+# and takes the recipe's own.
 sbom() {
   { [ -f "$OUT/rootfs/lib/apk/db/installed" ] && [ -f "$OUT/local.lock" ]; } || rootfs || return 1
-  sh scripts/sbom "$OUT/rootfs" "$OUT/$PRODUCT_ID.cdx.json"
+  LOCK_FILE=${LOCK_FILE:-recipe.lock} LOCAL_LOCK=$OUT/local.lock KERNEL_FLAVOR=$KERNEL_FLAVOR \
+    sh scripts/sbom "$OUT/rootfs" "$OUT/$PRODUCT_ID.cdx.json"
 }
 
 # views: run the unit tests, then build the static musl vw into out/bin/.
@@ -521,6 +528,9 @@ esac
 # check is pure POSIX awk/sh over the recipe files: no apk, no alpine image needed.
 if [ "$CMD" = check ]; then check; exit $?; fi
 
+# Every other command builds from recipe.conf (and user.conf): they must pass the same
+# checks first, so a mistyped key or value stops the build here instead of being ignored.
+check_recipe recipe.conf user.conf || exit 2
 select_variant
 
 if ! in_alpine; then
