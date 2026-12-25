@@ -57,13 +57,14 @@ fn me() -> Option<u32> {
 }
 
 /// Where the cache of this user is: `$XDG_CACHE_HOME` or `~/.cache`, then the product's
-/// directory. `None` when the place is not this user's own (root running with another
-/// user's `HOME` must not leave files there).
+/// directory. `None` when that place is not this user's own: the cache directory, or the
+/// directory it would be made in when it is not there yet, must be a directory this user
+/// owns. So root running with another user's `HOME` leaves nothing there, and nothing is
+/// made under a home that does not exist.
 pub fn default_path(product: &str, home: Option<&Path>, xdg_cache_home: Option<&Path>) -> Option<PathBuf> {
     let base = xdg_cache_home.filter(|p| p.is_absolute()).map(Path::to_path_buf).or_else(|| home.map(|h| h.join(".cache")))?;
-    let file = base.join(product).join("launcher/index");
-    let owner = file.ancestors().find_map(|a| fs::metadata(a).ok())?.uid();
-    (Some(owner) == me()).then_some(file)
+    let anchor = fs::metadata(&base).ok().or_else(|| fs::metadata(base.parent()?).ok())?;
+    (anchor.is_dir() && Some(anchor.uid()) == me()).then(|| base.join(product).join("launcher/index"))
 }
 
 fn escape(s: &str) -> String {
@@ -316,10 +317,16 @@ mod tests {
         // A relative XDG_CACHE_HOME is not a place; no home and no XDG_CACHE_HOME is nowhere.
         assert_eq!(default_path("product", Some(&home.0), Some(Path::new("relative"))), Some(home.0.join(".cache/product/launcher/index")));
         assert_eq!(default_path("product", None, None), None);
-        // A home that is another user's (here: one that does not exist, under a directory
-        // of root): nothing is written there. Root owns that directory, so root is not asked.
+        // A home that does not exist: nothing is made there, whoever asks.
+        assert_eq!(default_path("product", Some(Path::new("/proc/no-such-home")), None), None);
+        assert_eq!(default_path("product", None, Some(&home.0.join("no/such/place"))), None);
+        // A cache directory that is a file: nowhere.
+        fs::write(home.0.join("file"), "").unwrap();
+        assert_eq!(default_path("product", None, Some(&home.0.join("file"))), None);
+        // A home that is another user's: nothing is written there. (Root owns `/`, so root
+        // is not asked.)
         if me() != Some(0) {
-            assert_eq!(default_path("product", Some(Path::new("/proc/no-such-home")), None), None);
+            assert_eq!(default_path("product", Some(Path::new("/")), None), None);
         }
     }
 

@@ -88,7 +88,7 @@ echo
 echo "== empty"
 rang launcher query --json ""; echo rc=$?
 echo "== user"
-su -s /bin/sh '"$DEFAULT_USER"' -c "rang launcher query tm | head -n 1; rang launcher query tm | head -n 1; stat -c \"cache %a %U\" \$HOME/.cache/'"$PRODUCT_ID"'/launcher/index"
+su -s /bin/sh '"$DEFAULT_USER"' -c "export XDG_CACHE_HOME=\$(mktemp -d /tmp/launcher-cache.XXXXXX); rang launcher query tm | head -n 1; rang launcher query tm | head -n 1; stat -c \"cache %a %U\" \$XDG_CACHE_HOME/'"$PRODUCT_ID"'/launcher/index; echo \"unsettled \$(grep -c unsettled \$XDG_CACHE_HOME/'"$PRODUCT_ID"'/launcher/index)\""
 echo "== size"
 stat -c "size %s" /usr/libexec/os/os-launcher
 echo "== bench"
@@ -117,7 +117,10 @@ else
   bad "query with an empty line: '$(part empty | tr '\n' ' ')'"
 fi
 
-# As the default user: the same first row cold and warm, and the cache is the user's own.
+# As the default user, with a cache directory of its own (in a boot without a data disk the
+# home is not the user's, and then the launcher keeps no cache there): the same first row
+# cold and warm, and the cache file is the user's alone. The count of "unsettled" entries
+# in it (directories too new to be kept as valid) is printed above, not checked.
 # (The name and what Enter runs are separated by a tab, which a terminal may print as spaces.)
 want="program tmux run /usr/bin/tmux"
 line() { part user | sed -n "$1p" | tr '\t' ' ' | tr -s ' '; }
