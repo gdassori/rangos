@@ -101,6 +101,23 @@ checked by `vw cmd check`. It reads five public inputs, pinned by checksum in
 Credits: the command descriptions come from [tldr-pages](https://github.com/tldr-pages/tldr)
 (CC BY 4.0); `commands/ATTRIBUTION` lists every input and its terms.
 
+## CLI catalogue
+
+`vw catalog find <words>` prints the entries of at most five commands that fit the words: a
+one-line summary, the flag for machine-readable output, the main subcommands, a safe sample
+call. It is what an agent reads before it writes a view. The image carries one entry per
+command on its PATH in `/usr/share/<PRODUCT_ID>/catalog/built.cat`, written by
+`vw catalog build` when the image is built, from the hand-reviewed entries of
+[`views/catalog/core.cat`](views/catalog/core.cat), the descriptions of the commands database
+and the descriptions of the installed packages. On a running system `vw catalog build` adds
+the commands installed since to `~/.local/share/<PRODUCT_ID>/catalog/`; there it also reads
+what a command prints for `--help`, run inside a sandbox (no network, its own user namespace,
+every mount read-only, two seconds), and only for commands a package owns. A second build
+skips every command whose file is unchanged and whose entry would be made from the same
+sources (the stamp rule is at the top of `views/vw/src/catalog.rs`).
+`tools/catalog-tokens.py` counts what the entries cost in tokens. Credits: the same tldr-pages descriptions as the commands database;
+the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
+
 ## Documentation
 
 - [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.

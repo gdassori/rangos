@@ -1,0 +1,163 @@
+#! catalog 1
+# Hand-reviewed entries of the CLI catalogue (D07.5): a source of `vw catalog build`, which
+# prefers an entry of this file to anything it can work out by itself and copies it as it
+# is (it only adds the version of the package). Written for this project; no text here is
+# taken from elsewhere. A change here needs no generator run: the image build reads it.
+#
+# NAME@PACKAGE is the entry for the command as that apk package ships it; a plain NAME is
+# for every other provider (for most commands of the base image that is busybox, whose
+# applets take fewer options than the full tools).
+#
+# What goes in: the commands the shipped views use, the commands of this system, and
+# commands of the base image that no description of the commands database covers.
+
+# --- this system ---
+# rang and ao: only the verbs that do something today are listed.
+rang "System front door: the agent, backups of user data and /etc"
+  json --json
+  sub agent backup
+  try rang agent check --json
+  destructive backup restore
+ao "Install, try or remove a package; a bare word installs it"
+  json --json
+  sub add try rm
+  destructive rm
+vw "Views: check a view file, run it, query this catalogue"
+  sub check run cmd catalog
+  try vw check <file.view>
+installer "Install the system onto a disk: plan, run, wizard steps"
+  sub plan run next step get set net-state help
+  try installer net-state
+  destructive run
+os-app "Run a program from the apps sysroot, optionally in a sandbox"
+  sub export
+
+# --- what the shipped views use ---
+ip@iproute2 "Show and change network interfaces, addresses, routes"
+  json -j
+  sub link addr route neigh rule
+  try ip -j -br addr
+  destructive del flush
+ip@iproute2-minimal "Show and change network interfaces, addresses, routes"
+  json -j
+  sub link addr route neigh rule
+  try ip -j -br addr
+  destructive del flush
+ip "Show and change network interfaces, addresses, routes (busybox applet)"
+  lines -o
+  sub link addr route neigh rule
+  try ip -o addr
+  destructive del flush
+nmcli "NetworkManager client: devices, Wi-Fi networks, connections"
+  tsv -t -f <fields>
+  sub dev wifi con radio general
+  try nmcli -t -f ssid,signal,security dev wifi list
+  destructive radio con delete
+lsblk@lsblk "List block devices: disks, partitions, mount points"
+  json -J
+  try lsblk -J -o name,size,type,mountpoint
+lsblk "List block devices: disks, partitions, mount points (busybox applet)"
+rc-service "Start, stop or query an OpenRC service"
+  sub start stop restart status
+  try rc-service -l
+  destructive stop restart
+rc-status "Show the OpenRC services of each runlevel and their state"
+  lines -f ini
+  try rc-status -a
+rc-update "Add a service to an OpenRC runlevel, or remove it"
+  sub add del show
+  try rc-update show
+  destructive del
+apk "Alpine package manager (here packages are installed with ao)"
+  sub info list search stats policy
+  try apk info -vv
+  destructive add del upgrade fix
+
+# --- base image commands without a description in the commands database ---
+halt "Stop the system without powering it off"
+poweroff "Shut the system down and power it off"
+reboot "Restart the system"
+vi "Text editor (busybox vi)"
+adduser "Create a user account"
+deluser "Delete a user account, or remove a user from a group"
+addgroup "Create a group, or add a user to a group"
+delgroup "Delete a group, or remove a user from a group"
+udhcpc "DHCP client: get an address for an interface"
+syslogd "System logging daemon"
+klogd "Kernel log daemon: copies kernel messages to the system log"
+getty "Open a terminal and start login on it"
+init "The first process: starts and supervises the system"
+mdev "Create device nodes as devices appear (busybox)"
+ash "POSIX shell (busybox)"
+run-parts "Run every script of a directory"
+mkpasswd "Hash a password for /etc/shadow"
+cryptpw "Hash a password for /etc/shadow"
+ifquery "Query the interfaces configured in /etc/network/interfaces"
+  try ifquery -L
+openrc "Change the OpenRC runlevel"
+openrc-run "Interpreter of OpenRC service scripts"
+start-stop-daemon "Start or stop a daemon, with a pid file (OpenRC)"
+supervise-daemon "Start a daemon and restart it when it dies (OpenRC)"
+veritysetup "Create and open dm-verity devices"
+integritysetup "Create and open dm-integrity devices"
+traceroute6 "Print the route IPv6 packets take to a host"
+setup-alpine "Alpine's own set-up script (this system has its installer instead)"
+
+# --- busybox applets without a description in the commands database ---
+[ "Evaluate a condition and exit 0 or 1 (same as test)"
+[[ "Evaluate a condition and exit 0 or 1 (same as test)"
+acpid "Listen to ACPI events and run the matching scripts"
+add-shell "Add a shell to /etc/shells"
+adjtimex "Read or set the kernel's clock parameters"
+bbconfig "Print the configuration busybox was built with"
+cttyhack "Give a program a controlling terminal"
+dumpkmap "Print the kernel's keyboard map in binary form"
+ether-wake "Send a Wake-on-LAN packet to a machine"
+fatattr "Show or change the attributes of files on a FAT file system"
+fbset "Show or change the settings of a frame buffer"
+fbsplash "Show an image on the frame buffer"
+fdflush "Force a floppy drive to detect a changed disk"
+fsync "Write the data of files to disk now"
+ifenslave "Attach network interfaces to a bonding interface"
+inotifyd "Run a program when files change"
+ipaddr "Show and change interface addresses (same as ip addr)"
+iplink "Show and change interfaces (same as ip link)"
+ipneigh "Show and change the neighbour table (same as ip neigh)"
+iproute "Show and change routes (same as ip route)"
+iprule "Show and change routing rules (same as ip rule)"
+iptunnel "Show and change tunnels (same as ip tunnel)"
+killall5 "Send a signal to every process outside the current session"
+loadfont "Load a console font from standard input"
+loadkmap "Load a binary keyboard map from standard input"
+lzopcat "Decompress lzop files to standard output"
+makemime "Create a MIME message from files"
+microcom "Minimal serial terminal: talk to a serial port"
+nameif "Rename network interfaces by MAC address"
+nanddump "Dump the content of a NAND flash device"
+nandwrite "Write a file to a NAND flash device"
+nbd-client "Connect a network block device to a server"
+nmeter "Print system statistics (CPU, memory, network) at an interval"
+openvt "Start a program on a new virtual terminal"
+pipe_progress "Copy standard input to output, printing a dot per chunk"
+pscan "Scan a host for open TCP ports"
+raidautorun "Tell the kernel to detect and start RAID arrays"
+rdate "Get the date and time from a remote host"
+rdev "Print the device of the root file system"
+readahead "Preload files into the page cache"
+reformime "Parse a MIME message and extract its parts"
+remove-shell "Remove a shell from /etc/shells"
+setconsole "Redirect the system console to a device"
+setkeycodes "Map keyboard scan codes to key codes"
+setlogcons "Send kernel messages to a virtual console"
+setpriv "Run a program with changed privilege settings"
+sha3sum "Compute or check SHA-3 checksums"
+slattach "Attach a serial line as a network interface (SLIP)"
+ttysize "Print the size of the terminal"
+tunctl "Create or delete TUN/TAP interfaces"
+udhcpc6 "DHCPv6 client: get an IPv6 address for an interface"
+unlzop "Decompress lzop files"
+usleep "Pause for a number of microseconds"
+vconfig "Create and remove VLAN interfaces"
+volname "Print the volume name of a CD or DVD"
+watchdog "Write to a watchdog device at an interval"
+zcip "Manage a link-local (zeroconf) IPv4 address"
