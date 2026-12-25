@@ -1,0 +1,14 @@
+# An example: Aider as an agent. To use it, copy it to agents.d/aider.agent in your
+# configuration directory (docs/agents.md says where that is).
+# Only the format of this file is tested: its commands are written after the tool's own
+# documentation and were not run by this project. There is no `route` line: `ao` has no
+# route that installs it, so `rang agent start aider` does not offer to; and no `login`
+# line: it reads the key of the model's provider from its own configuration.
+agent   aider
+title   "Aider"
+check   aider --version
+start   aider
+ask     aider --message {prompt}
+needs   net
+caps    interactive oneshot tools
+perm    own
