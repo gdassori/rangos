@@ -5,7 +5,9 @@ Usage: add_run.py <site_root> <run_id> <report_dir>
 
 <report_dir> holds run.json and the screenshot PNGs written by test/smoke-desktop.sh, or a
 synthetic failure report when an earlier CI step (build.sh, test/boot.sh, test/run.sh) never
-reached the smoke test. Copies them to <site_root>/runs/<run_id>/, stamping the run with its
+reached the smoke test, and, when test/showcase.sh ran, showcase/ (index.json and the
+captures it names; nothing else is taken from that directory). Copies them to
+<site_root>/runs/<run_id>/, stamping the run with its
 id and, when GITHUB_REPOSITORY/GITHUB_SERVER_URL are set, a link to the workflow run. Run
 site/build.py afterwards to regenerate index.html/history.html/runs/<id>/index.html.
 """
@@ -13,6 +15,27 @@ import json
 import os
 import shutil
 import sys
+
+
+def copy_showcase(src, dest):
+    """Copies showcase/index.json and exactly the capture files it names (plain names, no
+    path), so that nothing else that might lie in the report directory gets published."""
+    index_path = os.path.join(src, "index.json")
+    if not os.path.isfile(index_path):
+        return
+    try:
+        with open(index_path, encoding="utf-8") as f:
+            captures = json.load(f).get("captures") or []
+    except (ValueError, AttributeError) as e:
+        print(f"add_run: {index_path} is not a showcase index ({e}), showcase skipped", file=sys.stderr)
+        return
+    os.makedirs(dest)
+    shutil.copy2(index_path, os.path.join(dest, "index.json"))
+    for cap in captures:
+        name = str(cap.get("file", "")) if isinstance(cap, dict) else ""
+        path = os.path.join(src, name)
+        if name and name == os.path.basename(name) and os.path.isfile(path):
+            shutil.copy2(path, os.path.join(dest, name))
 
 
 def main():
@@ -44,6 +67,8 @@ def main():
         src = os.path.join(report_dir, name)
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(dest, name))
+
+    copy_showcase(os.path.join(report_dir, "showcase"), os.path.join(dest, "showcase"))
 
     with open(os.path.join(dest, "run.json"), "w", encoding="utf-8") as f:
         json.dump(run, f, indent=2, sort_keys=True)
