@@ -1,0 +1,89 @@
+#!/bin/sh
+# Usage: test/smoke-desktop.sh [--no-net] [--rebuild]
+# T10.13: graphical boot smoke test. Builds (if missing, or --rebuild) a DESKTOP=1
+# installed disk (test/mkinstalled.sh: the T02.15 layout plus sway/chromium/the
+# smoke-test driver), boots it alone (test/qemu.py desktopboot - LUKS unlock, sway,
+# chromium on https://github.com, 3 grim screenshots, a DevTools poll), and writes
+# out/report/{run.json,01-desktop.png,02-browser.png,03-github.png}. Exits 0 only if
+# every step passed.
+# --no-net: boots the VM with no guest NIC at all (negative control); the browser can
+# then never reach github.com, so the "page" step is expected to fail and this script
+# exits 1 with a clear message, not a bare failure.
+# --rebuild: rebuilds out/smoke-desktop.img even if it already exists.
+set -eu
+TESTDIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$TESTDIR")
+cd "$ROOT"
+
+net=1
+rebuild=
+for a in "$@"; do
+	case "$a" in
+	--no-net) net=0 ;;
+	--rebuild) rebuild=1 ;;
+	*)
+		echo "usage: $0 [--no-net] [--rebuild]" >&2
+		exit 2
+		;;
+	esac
+done
+
+img="$ROOT/out/smoke-desktop.img"
+passfile="$img.pass"
+if [ -n "$rebuild" ] || [ ! -s "$img" ] || [ ! -s "$passfile" ]; then
+	echo "smoke-desktop: building $img (DESKTOP=1, this downloads ~450 MiB of packages)..." >&2
+	DESKTOP=1 "$TESTDIR/mkinstalled.sh" "$img" "$passfile"
+fi
+
+rm -rf "$ROOT/out/report"
+mkdir -p "$ROOT/out/report"
+
+PASSPHRASE=$(cat "$passfile")
+export PASSPHRASE
+COMMIT_SHA=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+export COMMIT_SHA
+RUN_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+export RUN_DATE
+export MEM=${MEM:-3G}
+export SMOKE_TIMEOUT=${SMOKE_TIMEOUT:-120}
+export BOOT_TIMEOUT=${BOOT_TIMEOUT:-90}
+if [ "$net" = 1 ]; then
+	export NET=1
+else
+	unset NET || true
+fi
+
+. "$TESTDIR/common.sh"
+rc=0
+qemu_py "$img" desktopboot "/work/out/report" || rc=$?
+
+if [ ! -f "$ROOT/out/report/run.json" ]; then
+	echo "smoke-desktop: FAIL: no run.json written" >&2
+	exit 1
+fi
+
+check_fail=0
+for shot in 01-desktop.png 02-browser.png 03-github.png; do
+	if [ -s "$ROOT/out/report/$shot" ]; then
+		python3 "$TESTDIR/check-png.py" "$ROOT/out/report/$shot" 1280 720 || check_fail=1
+	else
+		echo "smoke-desktop: FAIL: $shot missing or empty" >&2
+		check_fail=1
+	fi
+done
+
+if [ "$net" = 0 ]; then
+	page_step=$(python3 -c "import json; print(json.load(open('$ROOT/out/report/run.json'))['steps'].get('page', ''))")
+	if [ "$page_step" = fail ]; then
+		echo "smoke-desktop: --no-net negative control: the github step failed as expected (no network)" >&2
+		exit 1
+	fi
+	echo "smoke-desktop: --no-net but the github step did NOT fail - negative control did not trigger" >&2
+	exit 1
+fi
+
+if [ "$rc" != 0 ] || [ "$check_fail" != 0 ]; then
+	echo "smoke-desktop: FAIL (desktopboot rc=$rc, png-check-fail=$check_fail)" >&2
+	exit 1
+fi
+echo "smoke-desktop: PASS - out/report/ written"

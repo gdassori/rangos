@@ -9,6 +9,8 @@
 # the "diskboot" mode of qemu.py after the serial console's passphrase prompt.
 # BOOT_TIMEOUT=/CMD_TIMEOUT=<seconds> (env vars, optional, default 60 each): qemu.py's own
 # timeouts, raised by mkinstalled.sh for the one long `apk add` into a target disk.
+# MEM=<qemu -m size> (default 2G), SMOKE_TIMEOUT=<seconds> (default 120, per SMOKE-STEP),
+# COMMIT_SHA=/RUN_DATE=<string> (T10.13): used by qemu.py's desktopboot mode.
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
@@ -32,10 +34,11 @@ qemu_py() {
   [ -n "${DIRECT:-}" ] && direct_flag="--direct"
   net_flag=""
   [ -n "${NET:-}" ] && net_flag="--net"
-  # diskboot (T02.15) attaches <img> itself as a plain QEMU disk, not a vvfat-wrapped .efi:
-  # QEMU needs it read-write (mount options other than :ro below), not just to boot it.
+  # diskboot (T02.15) / desktopboot (T10.13) attach <img> itself as a plain QEMU disk, not a
+  # vvfat-wrapped .efi: QEMU needs it read-write (mount options other than :ro below), not
+  # just to boot it.
   img_mount=:ro
-  [ "$mode" = diskboot ] && img_mount=
+  case "$mode" in diskboot | desktopboot) img_mount= ;; esac
   # No --init needed: qemu.py kills QEMU in a finally block; the trap kills the container itself.
   # No --network flag here: the container keeps Docker's default bridge network, which is what
   # lets QEMU's slirp NIC (NET=1) reach the host's network / the internet.
@@ -45,6 +48,8 @@ qemu_py() {
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE="${PASSPHRASE:-}" \
     -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}" -e CMD_TIMEOUT="${CMD_TIMEOUT:-60}" \
+    -e MEM="${MEM:-2G}" -e SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}" \
+    -e COMMIT_SHA="${COMMIT_SHA:-}" -e RUN_DATE="${RUN_DATE:-}" \
     $extra_disk_env \
     -v "$ROOT":/work -v "$(realpath "$img")":/image/"$(basename "$img")"$img_mount $extra_disk_mount \
     $QEMU_IMAGE python3 /work/test/qemu.py "$mode" /image/"$(basename "$img")" "$@" $direct_flag $net_flag

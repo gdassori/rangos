@@ -19,6 +19,17 @@
                                              (re-prompt, no ROOT-READY) exits non-zero without
                                              ever reaching login, which is the expected result
                                              for that case too.
+  qemu.py desktopboot <disk.img> <outdir>   T10.13: like diskboot, but for a DESKTOP=1 disk
+                                             (test/mkinstalled.sh): after ROOT-READY, waits
+                                             for sway + chromium's SMOKE-STEP/SMOKE-DONE
+                                             markers, pulls the 3 PNGs + result.txt +
+                                             devtools.json out over the serial shell (base64),
+                                             and writes <outdir>/run.json. Exit 0 only if
+                                             every step passed and the DevTools page matches
+                                             github.com/"GitHub". MEM (default 2G) and
+                                             SMOKE_TIMEOUT (default 120s per step) are env
+                                             overrides; COMMIT_SHA/RUN_DATE are recorded in
+                                             run.json verbatim if set.
 
 --direct skips OVMF/UEFI: boots $KERNEL/$INITRD directly with -kernel/-initrd (T10.2, D10.1
 step 2b). Needs out/kernel/vmlinuz and out/initrd.img (built by rootfs()); <image> is ignored
@@ -26,10 +37,12 @@ in that mode but still required on the command line for a uniform argv shape.
 
 --net (T03.12) gives the guest a user-mode (slirp) virtio-net NIC instead of no NIC at all.
 """
-import base64, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
+import base64, json, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", "60"))
 CMD_TIMEOUT = int(os.environ.get("CMD_TIMEOUT", "60"))
+SMOKE_TIMEOUT = int(os.environ.get("SMOKE_TIMEOUT", "120"))
+MEM = os.environ.get("MEM", "2G")
 LOG = "/work/out/test/serial.log"
 FW = "/usr/share/OVMF/OVMF.fd"
 KERNEL = "/work/out/kernel/vmlinuz"
@@ -38,11 +51,16 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False):
-        args = ["qemu-system-x86_64", "-machine", "q35", "-m", "2G", "-enable-kvm", "-cpu", "host",
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False):
+        args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
                 "-device", "virtio-rng-pci"]
+        # gpu=True (T10.13 desktopboot): a virtio-gpu-pci device gives the guest a KMS/DRM
+        # node (/dev/dri/cardN) even with -display none on the host side - sway's DRM backend
+        # needs that node to come up at all; it renders into it with pixman (no virgl/3D here).
+        if gpu:
+            args += ["-device", "virtio-gpu-pci"]
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
@@ -222,6 +240,125 @@ def diskboot(image):
         vm.close()
 
 
+def pull_file(vm, remote, local):
+    """Pull <remote> out of the guest as base64 over the already-primed serial shell
+    (T10.13: same trick run_capture already uses the other way, to feed a long command in).
+    Returns the number of bytes written, or None if the remote file is missing/unreadable."""
+    out, rc = run_capture(vm, f"base64 '{remote}' 2>/dev/null || echo __NOFILE__")
+    if out is None or rc is None:
+        return None
+    data = "".join(out.split())
+    if not data or data == "__NOFILE__":
+        return None
+    try:
+        raw = base64.b64decode(data)
+    except Exception:
+        return None
+    with open(local, "wb") as f:
+        f.write(raw)
+    return len(raw)
+
+
+def desktopboot(image, outdir, net=False):
+    """T10.13: boot an installed DESKTOP=1 disk (T02.15 layout + sway/chromium/the
+    smoke-test driver), unlock LUKS, wait for the SMOKE-STEP/SMOKE-DONE markers the driver
+    prints on /dev/console, then pull the screenshots + devtools.json/result.txt back out
+    over the serial shell (test/mkinstalled.sh's os-test-autologin: a bare root shell on
+    ttyS0, no login prompt, same as the live image's own os.test=1 autologin) and write
+    out/report/run.json next to the PNGs. Exit 0 only if every step passed."""
+    passphrase = os.environ.get("PASSPHRASE", "")
+    os.makedirs(outdir, exist_ok=True)
+    vm = Vm(image, rawdisk=True, net=net, gpu=True)
+    try:
+        if not vm.wait_for(r"nter passphrase", BOOT_TIMEOUT):
+            return fail(vm, "no LUKS passphrase prompt")
+        t_prompt = time.time()
+        vm.send(passphrase + "\n")
+        m = vm.wait_for(r"ROOT-READY|nter passphrase", BOOT_TIMEOUT, start=len(vm.text()))
+        if not m:
+            return fail(vm, "no ROOT-READY and no re-prompt after the passphrase")
+        if "ROOT-READY" not in m.group(0):
+            sys.stdout.write("DESKTOPBOOT: passphrase rejected, re-prompted\n")
+            return 1
+        t_root = time.time()
+
+        if not prime(vm):
+            return fail(vm, "no shell on the serial console")
+        t_shell = time.time()
+
+        steps = {}
+        timings = {
+            "luks_prompt": t_prompt - vm.t0,
+            "root_ready": t_root - vm.t0,
+            "shell": t_shell - vm.t0,
+        }
+        for name, label in (("desktop", "sway"), ("browser", "chromium"), ("page", "page")):
+            # No start= offset: each SMOKE-STEP <name> line is unique per run and the driver
+            # (running independently inside the guest) can outrun these host-side waits, so
+            # len(vm.text()) taken "now" can already be past it - search the whole buffer.
+            m = vm.wait_for(rf"SMOKE-STEP {name} (ok|fail)", SMOKE_TIMEOUT)
+            if not m:
+                diag, _ = run_capture(vm, "echo ---net-debug---; cat /tmp/smoke-net-debug.txt 2>&1; "
+                                       "echo ---sway.log---; cat /tmp/sway.log 2>&1; "
+                                       "echo ---chromium.log---; cat /tmp/smoke/chromium.log 2>&1; "
+                                       "echo ---ps---; ps aux 2>&1", timeout=20)
+                sys.stderr.write(f"--- diagnostics ---\n{diag or '(no shell response)'}\n")
+                return fail(vm, f"no SMOKE-STEP {name} within {SMOKE_TIMEOUT}s")
+            steps[name] = m.group(1)
+            timings[label] = time.time() - vm.t0
+
+        # No start= offset here: SMOKE-DONE can arrive in the same read as the last
+        # SMOKE-STEP line (both written back-to-back by the driver), so len(vm.text()) right
+        # after that match can already be past it - search the whole buffer instead.
+        if not vm.wait_for(r"SMOKE-DONE", 30):
+            return fail(vm, "no SMOKE-DONE after the smoke steps")
+        timings["done"] = time.time() - vm.t0
+
+        images = {}
+        for png in ("01-desktop.png", "02-browser.png", "03-github.png"):
+            n = pull_file(vm, f"/tmp/smoke/{png}", os.path.join(outdir, png))
+            images[png] = {"bytes": n} if n else None
+
+        url, title = "", ""
+        result_path = os.path.join(outdir, "result.txt")
+        if pull_file(vm, "/tmp/smoke/result.txt", result_path):
+            for line in open(result_path, encoding="utf-8", errors="replace"):
+                if line.startswith("url="):
+                    url = line[len("url="):].strip()
+                elif line.startswith("title="):
+                    title = line[len("title="):].strip()
+        pull_file(vm, "/tmp/smoke/devtools.json", os.path.join(outdir, "devtools.json"))
+        pull_file(vm, "/tmp/smoke/chromium.log", os.path.join(outdir, "chromium.log"))
+        pull_file(vm, "/tmp/smoke-net-debug.txt", os.path.join(outdir, "net-debug.txt"))
+        pull_file(vm, "/tmp/sway.log", os.path.join(outdir, "sway.log"))
+
+        ok = (
+            steps.get("desktop") == "ok"
+            and steps.get("browser") == "ok"
+            and steps.get("page") == "ok"
+            and "github.com" in url
+            and "GitHub" in title
+            and all(v and v.get("bytes") for v in images.values())
+        )
+        run = {
+            "commit": os.environ.get("COMMIT_SHA", ""),
+            "date": os.environ.get("RUN_DATE", ""),
+            "timings_s": {k: round(v, 1) for k, v in timings.items()},
+            "steps": steps,
+            "images": images,
+            "url": url,
+            "title": title,
+            "pass": ok,
+        }
+        with open(os.path.join(outdir, "run.json"), "w", encoding="utf-8") as f:
+            json.dump(run, f, indent=2, sort_keys=True)
+            f.write("\n")
+        print(f"DESKTOPBOOT: steps={steps} url={url!r} title={title!r} pass={ok}")
+        return 0 if ok else 1
+    finally:
+        vm.close()
+
+
 def serve(image, sockpath, direct, net=False):
     vm, rc = boot_vm(image, direct, net)
     if vm is None:
@@ -330,6 +467,9 @@ def main():
 
     if mode == "diskboot":
         return diskboot(image)
+
+    if mode == "desktopboot":
+        return desktopboot(image, argv[2], net=net)
 
     vm, rc = boot_vm(image, direct, net)
     if vm is None:

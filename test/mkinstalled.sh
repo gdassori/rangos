@@ -1,5 +1,9 @@
 #!/bin/sh
-# Usage: test/mkinstalled.sh <out.img> [passphrase-out-file]
+# Usage: DESKTOP=1 test/mkinstalled.sh <out.img> [passphrase-out-file]
+# DESKTOP=1 (T10.13, opt-in): also installs sway/grim/chromium/seatd + a test user and the
+# graphical smoke-test driver (see desktop_setup/desktop_report_extra below), for
+# test/qemu.py's desktopboot mode / test/smoke-desktop.sh. Off by default: plain T02.15 disks
+# are unaffected.
 # T02.15 test helper (NOT the installer, T11.1): builds a classic installed-system disk
 # image, boot-ready for test/boot-disk.sh. One live-image boot (NET=1, a blank EXTRA_DISK):
 #   1. os-data-init lays out GPT + ESP + LUKS2 root (T04.12) and leaves it mounted at /mnt;
@@ -29,16 +33,25 @@ rm -f "$out"
 # ESP 512 MiB (D04.12) + root; the target package set is ~180 MiB installed (measured,
 # linux-firmware-none - no real hardware to support in a VM), so 1.25 GiB total is ample
 # and still well inside the "4 GiB or less, sparse" host budget.
-dd if=/dev/zero of="$out" bs=1M count=0 seek=1280 2>/dev/null
+# DESKTOP=1 (T10.13, opt-in): also installs sway/chromium/... (below) for the graphical
+# smoke test; those add ~450 MiB installed, so the nominal disk is bigger too. Still sparse
+# (seek, no real write), so the host only pays for the bytes actually used.
+size_mib=1280
+desktop_pkgs=""
+if [ -n "${DESKTOP:-}" ]; then
+	size_mib=3072
+	desktop_pkgs=" sway swaybg grim chromium seatd seatd-openrc font-dejavu foot"
+fi
+dd if=/dev/zero of="$out" bs=1M count=0 seek=$size_mib 2>/dev/null
 
 PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
 [ -n "$PASS" ] || { echo "could not generate a test passphrase" >&2; exit 1; }
 
 export EXTRA_DISK=$out
 export NET=1
-# apk downloads about 120 MB from the Alpine mirror: the default 60 s command timeout is too short
-# on a slower link (F22).
-export CMD_TIMEOUT=${CMD_TIMEOUT:-600}
+# apk downloads about 120 MB from the Alpine mirror (320 MB more with DESKTOP=1, chromium +
+# its dependencies): the default 60 s command timeout is too short on a slower link (F22).
+export CMD_TIMEOUT=${CMD_TIMEOUT:-$([ -n "${DESKTOP:-}" ] && echo 1200 || echo 600)}
 
 # Host-side expected key hashes (D09.9): the guest script below checks its own
 # /etc/apk/keys (the live image's alpine-keys package) against these, so a key mismatch
@@ -52,6 +65,147 @@ keyhashes=$(sha256sum "$ROOT"/keys/alpine/*.rsa.pub | awk '{print $1}' | sort)
 # itself a leak - only matching *content* is, so the check compares hashes, not just paths.
 overlay_hashes=$(cd "$ROOT/overlay" && find . -type f -exec sh -c 'echo "${1#.} $(sha256sum < "$1" | cut -d" " -f1)"' _ {} \; | tr '\n' ';')
 noverlay=$(cd "$ROOT/overlay" && find . -type f | wc -l)
+
+# --- DESKTOP=1 only (T10.13): test user + sway (headless wlroots backend) + the smoke-test
+# driver + a passwordless serial shell, so test/qemu.py's desktopboot mode can run the
+# graphical smoke test and pull the screenshots back out. None of this is overlay/ content
+# and none of it is installed by the real installer (T11.1) - it exists only on this
+# DESKTOP=1 test disk.
+desktop_setup=""
+desktop_report_extra=""
+if [ -n "${DESKTOP:-}" ]; then
+	desktop_setup=$(cat <<'DESKTOPSETUP'
+chroot /mnt adduser -D -u 1000 -h /home/user -s /bin/sh smoketest
+chroot /mnt chown smoketest:smoketest /home/user
+[ -e /mnt/etc/init.d/seatd ] && ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
+
+# Fixed output size (headless backend, no real GPU/monitor - see the DRM-backend deviation
+# note below): deterministic PNG dimensions for the host-side check in test/smoke-desktop.sh.
+cat > /mnt/home/user/.sway-test <<'SWAYCFG'
+output * resolution 1280x720
+output * bg #2b303b solid_color
+xwayland disable
+# A plain solid_color background alone makes the first (desktop) screenshot a single
+# colour, which test/check-png.py (and the T10.13 Done-check) rejects as "looks blank";
+# swaynag (ships with the sway package) draws a bar with text/buttons, and the driver opens
+# a foot terminal too, so the capture has real content even before chromium opens.
+exec_always swaynag -m 'Rang OS - T10.13 graphical smoke test' -b 'ok' true
+exec /usr/local/bin/smoke-driver.sh
+SWAYCFG
+chroot /mnt chown smoketest:smoketest /home/user/.sway-test
+
+cat > /mnt/usr/local/bin/smoke-driver.sh <<'DRIVERSH'
+#!/bin/sh
+# T10.13 test-only driver, exec'd by sway (as smoketest) once the headless compositor is
+# up: screenshots + chromium + a DevTools poll, with SMOKE-STEP/SMOKE-DONE markers on the
+# serial console (/dev/console). Never part of Rang OS or the installer.
+set -u
+OUT=/tmp/smoke
+mark() { echo "SMOKE-STEP $1 $2 $(awk "{print int(\$1)}" /proc/uptime)" > /dev/console; }
+mkdir -p "$OUT"
+sleep 3
+# foot (T10.13 Done-check): a terminal window open before the first screenshot, so it shows
+# real desktop content (swaynag's bar alone also already does) rather than relying on that.
+foot >"$OUT/foot.log" 2>&1 &
+sleep 2
+if grim "$OUT/01-desktop.png" 2>"$OUT/grim1.err"; then mark desktop ok; else mark desktop fail; fi
+
+chromium --ozone-platform=wayland --no-first-run --no-sandbox --disable-gpu \
+	--disable-dev-shm-usage --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-profile \
+	https://github.com >"$OUT/chromium.log" 2>&1 &
+sleep 5
+if grim "$OUT/02-browser.png" 2>"$OUT/grim2.err"; then mark browser ok; else mark browser fail; fi
+
+url=""; title=""
+i=0
+while [ "$i" -lt 30 ]; do
+	json=$(wget -qO- http://127.0.0.1:9222/json 2>/dev/null) || json=""
+	u=$(printf '%s' "$json" | grep -o '"url":[ ]*"[^"]*github\.com[^"]*"' | head -n1 | sed 's/.*"\(http[^"]*\)".*/\1/')
+	t=$(printf '%s' "$json" | grep -o '"title":[ ]*"[^"]*GitHub[^"]*"' | head -n1 | sed 's/.*"title":[ ]*"\(.*\)"/\1/')
+	if [ -n "$u" ] && [ -n "$t" ]; then url=$u; title=$t; printf '%s' "$json" > "$OUT/devtools.json"; break; fi
+	i=$((i + 1))
+	sleep 1
+done
+
+if [ -n "$url" ]; then
+	if grim "$OUT/03-github.png" 2>"$OUT/grim3.err"; then mark page ok; else mark page fail; fi
+else
+	grim "$OUT/03-github.png" 2>"$OUT/grim3.err" || true
+	mark page fail
+fi
+{ echo "url=$url"; echo "title=$title"; } > "$OUT/result.txt"
+chmod -R a+r "$OUT"
+echo SMOKE-DONE > /dev/console
+DRIVERSH
+chmod +x /mnt/usr/local/bin/smoke-driver.sh
+
+# Serial-console autologin (test scaffolding only, mirrors the live image's own os.test=1
+# autologin, D08.1 - never on this disk outside DESKTOP=1 test builds): the host harness
+# needs a shell on ttyS0 to pull the screenshots back out after SMOKE-DONE.
+cat > /mnt/usr/libexec/os-test-autologin <<'AUTOLOGIN'
+#!/bin/sh
+# T10.13 test scaffolding only: passwordless root shell on the serial console, never
+# shipped by the installer.
+exec /bin/sh -l
+AUTOLOGIN
+chmod +x /mnt/usr/libexec/os-test-autologin
+DESKTOPSETUP
+)
+	desktop_report_extra=$(cat <<'DESKTOPREPORT'
+if [ -x /usr/local/bin/smoke-driver.sh ]; then
+	# No networking service is set up on this otherwise-offline T02.15 disk: bring the NIC
+	# (NET=1's virtio-net-pci) up by hand with busybox's own udhcpc, one-shot, so chromium has
+	# a route to the internet at all.
+	ifname=$(ls /sys/class/net 2>/dev/null | grep -v '^lo$' | head -n1)
+	# ip link up: the NIC starts administratively down; busybox udhcpc does not always bring
+	# it up on its own. timeout: udhcpc must never be able to stall the boot (it blocks the
+	# "local" openrc service, and with it this whole report.start script, including the
+	# serial autologin that depends on the same runlevel) if the lease is ever slow/missing.
+	# No networking/loopback init script runs on this minimal disk either: lo stays DOWN,
+	# which makes chromium's own 127.0.0.1:9222 DevTools bind fail (EADDRNOTAVAIL) even once
+	# eth0 has a real route out.
+	ip link set lo up 2>/tmp/udhcpc.log
+	if [ -n "$ifname" ]; then
+		ip link set "$ifname" up 2>>/tmp/udhcpc.log
+		timeout 10 udhcpc -i "$ifname" -n -q >>/tmp/udhcpc.log 2>&1
+	fi
+	{
+		echo "ifname=$ifname"
+		ip addr show 2>&1
+		echo "---resolv.conf---"
+		cat /etc/resolv.conf 2>&1
+		echo "---udhcpc.log---"
+		cat /tmp/udhcpc.log 2>&1
+		echo "---wget-test---"
+		wget -q -T 5 -O- http://example.com 2>&1 | head -c 200
+		echo
+	} >/tmp/smoke-net-debug.txt 2>&1
+	mkdir -p /run/user/1000
+	chown smoketest:smoketest /run/user/1000
+	# smoketest (not root) needs to write the SMOKE-STEP/SMOKE-DONE markers to /dev/console
+	# itself (grep T10.13 smoke-driver.sh); the devtmpfs default (root-only) blocks that.
+	chmod 666 /dev/console
+	# T10.13 deviation: the Done-check asks for virtio-gpu (added above, qemu.py's
+	# desktopboot: -device virtio-gpu-pci) and tries sway on the DRM backend first, which was
+	# attempted here (seatd socket relaxed to let smoketest open it; "output * mode --custom"
+	# to get a deterministic size since virtio-gpu-pci's own EDID mode list is just 1280x800).
+	# Both the custom mode and virtio-gpu's own native 1280x800 mode fail the same way
+	# (sway.log: "Unable to clone DRM fd for client fd: Permission denied", "Requested
+	# backend configuration failed, searching for valid fallbacks"): sway reports the output
+	# as configured but grim's captures come back a single colour - the DRM backend never
+	# actually scans a real frame out through virtio-gpu-pci without 3D/virgl in this QEMU
+	# build (qemu-hw-display-virtio-gpu-pci, no -gl variant installed) with the pixman
+	# (software) renderer. After 3 distinct fixes for 3 distinct DRM-path failures (missing
+	# device model, mode mismatch, failed commit on the native mode too), falling back to the
+	# headless wlroots backend, which is what T10.13 allows when DRM does not pan out within
+	# ~2 attempts. The virtio-gpu-pci device stays attached (it is otherwise harmless and
+	# unused) so a future retry of the DRM path (virgl, or a from-source qemu build with GL)
+	# has it ready.
+	su smoketest -c 'XDG_RUNTIME_DIR=/run/user/1000 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c /home/user/.sway-test' >/tmp/sway.log 2>&1 &
+fi
+DESKTOPREPORT
+)
+fi
 
 script=$(cat <<GUEST
 set -e
@@ -72,7 +226,7 @@ echo "mkinstalled: apk keys match keys/alpine (\$(echo "\$got" | wc -l) keys)"
 # --- step 3: target packages (D02.9 evidence set + efi-mkuki/systemd-efistub for the UKI;
 # linux-firmware-none: no hardware to support inside a VM, R02.7 is the real trim) ---
 i=0
-until apk --root /mnt --initdb --keys-dir /etc/apk/keys --no-cache -X "$ALPINE_MIRROR/$ALPINE_BRANCH/main" -X "$ALPINE_MIRROR/$ALPINE_BRANCH/community" add alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub
+until apk --root /mnt --initdb --keys-dir /etc/apk/keys --no-cache -X "$ALPINE_MIRROR/$ALPINE_BRANCH/main" -X "$ALPINE_MIRROR/$ALPINE_BRANCH/community" add alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub$desktop_pkgs
 do
 	i=\$((i + 1))
 	[ "\$i" -ge 3 ] && { echo "mkinstalled: apk add into /mnt failed after \$i tries" >&2; exit 1; }
@@ -110,8 +264,11 @@ luksuuid=\$(uuid_of /dev/vda2)
 cmdline="console=ttyS0 cryptroot=UUID=\$luksuuid cryptdm=root root=/dev/mapper/root rw"
 mkdir -p /mnt/boot/efi/Alpine
 chroot /mnt /usr/bin/efi-mkuki -c "\$cmdline" -k "\$KVER" -S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi /boot/vmlinuz-lts /boot/initramfs-lts
-umount /mnt/sys /mnt/proc /mnt/dev
 [ -s /mnt/boot/efi/Alpine/linux-lts.efi ] || { echo "mkinstalled: no UKI written" >&2; exit 1; }
+
+$desktop_setup
+
+umount /mnt/sys /mnt/proc /mnt/dev
 
 # systemd-boot (D02.2): fallback path + the one UEFI boot-entry target, same file; one
 # Type #2 loader entry pointing at the UKI secureboot-hook will later sign in place.
@@ -143,6 +300,9 @@ for s in killprocs mount-ro savecache; do
 	[ -e "/mnt/etc/init.d/\$s" ] && ln -sf "/etc/init.d/\$s" "/mnt/etc/runlevels/shutdown/\$s"
 done
 sed -i 's/^#ttyS0::/ttyS0::/' /mnt/etc/inittab
+# DESKTOP=1 only (T10.13): replace the plain getty with the passwordless test-shell one
+# (os-test-autologin, written above) - must run after the uncomment above, not before it.
+[ -e /mnt/usr/libexec/os-test-autologin ] && sed -i 's#^ttyS0::respawn:/sbin/getty.*#ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-autologin -L ttyS0 115200 vt100#' /mnt/etc/inittab
 
 # Test-only boot-report (never the product's init path, T02.15 Done-check): proves the root
 # really is ext4 on /dev/mapper/root before the login prompt. The installer (T11.1) must
@@ -152,6 +312,7 @@ cat > /mnt/etc/local.d/report.start <<'REPORT'
 # Test scaffolding only (T02.15), not part of Rang OS: never installed by the real installer.
 awk '\$2=="/" {print \$1, \$3}' /proc/mounts > /dev/console
 echo ROOT-READY > /dev/console
+$desktop_report_extra
 REPORT
 chmod +x /mnt/etc/local.d/report.start
 
