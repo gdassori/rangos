@@ -477,7 +477,8 @@ g() { /usr/bin/git -C /etc "$@"; }
 # gives git) orders their git steps: where nothing serialises the requests, the second one
 # stages its world file between the first one's staging and the first one's commit. A
 # request that is waiting for the other (it says so in its log) cannot stage, and the first
-# goes on at once.
+# goes on at once. (The staging meant is the one that builds the commit; the second
+# update-index of a request, on the copy of the repository's index, is not held up.)
 if [ -e /usr/sbin/git ] || [ /usr/sbin -ef /usr/bin ] || [ ! -x /usr/bin/git ]; then
 	echo RACE-SETUP=impossible
 	exit 1
@@ -492,6 +493,7 @@ waiting() { grep -qs 'waiting for it' "$d"/a.log "$d"/b.log; }
 case " $* " in
 *" update-index "*)
 	"$real" "$@"; rc=$?
+	case "${GIT_INDEX_FILE:-}" in */index.pending) exit "$rc" ;; esac
 	if mkdir "$d/first" 2>/dev/null; then
 		i=0; until [ -e "$d/second" ] || waiting || [ "$i" -ge 600 ]; do i=$((i + 1)); sleep 0.1; done
 	else

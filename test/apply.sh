@@ -508,8 +508,11 @@ echo "GREETD-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
 # Three things the stand-in for git does (it is first on the PATH the root half gives
 # git), each once. The first, "git-edit", at the first object an apply hands to git, that
 # is after it has read and judged every path of its commit and before the commit is built:
-# somebody adds a line to shells and to a file of the package. The other two at the moment
-# the commit object is made.
+# somebody adds a line to shells and to a file of the package. At the same moment,
+# "git-stage": somebody stages a version of shells and then writes another. Then, when
+# the branch is moved, which is inside the index lock, "git-locked": somebody tries to
+# stage that file. The others at the moment the commit object is made.
+# - "git-lock": a git command of somebody else takes the index lock and keeps it.
 # - "git-other": somebody else commits (motd) between the moment the apply read the last
 #   commit and the moment it would move the branch. The apply must not put its commit on
 #   top: nothing recorded, their commit and its file untouched, the packages put back.
@@ -530,8 +533,25 @@ case " $* " in
 		rm -f /run/apply-test/git-edit
 		echo "# apply-test: edited after it was read" >> /etc/shells
 		echo "# apply-test: edited after it was read" >> /etc/skel/.mkshrc
+	fi
+	if [ -e /run/apply-test/git-stage ]; then
+		rm -f /run/apply-test/git-stage
+		echo "# apply-test: staged after it was read" >> /etc/shells
+		env -u GIT_INDEX_FILE /usr/bin/git -C /etc add shells
+		echo "# apply-test: written after it was staged" >> /etc/shells
+	fi ;;
+*" update-ref "*)
+	if [ -e /run/apply-test/git-locked ]; then
+		rm -f /run/apply-test/git-locked
+		ls /etc/.git/index.lock > /run/apply-test/locked.ls 2>&1
+		env -u GIT_INDEX_FILE /usr/bin/git -C /etc add shells > /run/apply-test/locked.out 2>&1
+		echo $? > /run/apply-test/locked.rc
 	fi ;;
 *" commit-tree "*)
+	if [ -e /run/apply-test/git-lock ]; then
+		rm -f /run/apply-test/git-lock
+		echo "apply-test: the lock of somebody else" > /etc/.git/index.lock
+	fi
 	if [ -e /run/apply-test/git-other ]; then
 		rm -f /run/apply-test/git-other
 		echo "committed by somebody else while apk ran" >> /etc/motd
@@ -567,6 +587,38 @@ WRAP
 	g checkout -q -- shells skel/.mkshrc; echo "AFTERREAD-CLEANED=$?"
 	st AFTERREADCLEAN
 
+	# Staged after the read (review, round 5). loksh: its script adds a line to shells.
+	# Three versions of shells: the one the apply read, the one somebody staged after
+	# that, the one they wrote after staging. The commit holds the first, the index
+	# entry stays the second, the file stays the third, and the path is named. And
+	# while the apply moves the branch and the index, nobody can stage: git says why.
+	echo "INDEX-FEATURES: version$(od -An -tu1 -j4 -N4 /etc/.git/index | tr -s ' '), split index [$(g rev-parse --shared-index-path)], core.splitIndex [$(g config --get core.splitIndex)], index.version [$(g config --get index.version)], core.untrackedCache [$(g config --get core.untrackedCache)], feature.manyFiles [$(g config --get feature.manyFiles)], untracked cache in the index: $(grep -c UNTR /etc/.git/index)"
+	echo loksh >> /etc/apk/world
+	: > $T/git-stage
+	: > $T/git-locked
+	rang apply --commit --json >$T/json 2>$T/out; echo "STAGEDLATE-RC=$?"
+	grep '^rang apply' $T/out | sed 's/^/STAGEDLATE-LOG: /' | cut -c1-500
+	echo "STAGEDLATE-JSON: $(cut -c1-300 $T/json)"
+	st STAGEDLATE
+	lockcmp STAGEDLATE
+	echo "STAGEDLATE-FLAGS: $(ls $T/git-stage $T/git-locked 2>/dev/null | wc -l) left"
+	echo "STAGEDLATE-COMMIT-FILES: [$(g show --format= --name-only HEAD | LC_ALL=C sort | tr '\n' ' ')]"
+	(g show HEAD~1:shells; echo /bin/ksh) > $T/expect
+	if g show HEAD:shells | cmp -s - $T/expect; then echo "STAGEDLATE-IN-COMMIT: the one of the commit before, and /bin/ksh"; else echo "STAGEDLATE-IN-COMMIT: something else"; fi
+	echo "# apply-test: staged after it was read" >> $T/expect
+	if [ "$(g rev-parse :shells)" = "$(g hash-object $T/expect)" ]; then echo "STAGEDLATE-IN-INDEX: the object of the version that was staged"; else echo "STAGEDLATE-IN-INDEX: something else"; fi
+	echo "# apply-test: written after it was staged" >> $T/expect
+	if cmp -s /etc/shells $T/expect; then echo "STAGEDLATE-ON-DISK: the version written after staging"; else echo "STAGEDLATE-ON-DISK: something else"; fi
+	echo "STAGEDLATE-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
+	echo "STAGEDLATE-ADD-WHILE-LOCKED: rc=$(cat $T/locked.rc 2>/dev/null) lock=[$(cat $T/locked.ls 2>/dev/null)] git said: $(head -1 $T/locked.out 2>/dev/null)"
+	echo "STAGEDLATE-LEFT-BEHIND: [$(ls /etc/.git/index.lock /etc/.git/index.pending /etc/.git/index.pending.lock 2>/dev/null | tr '\n' ' ')]"
+	snap stagednext
+	rang apply >$T/out 2>$T/err; echo "STAGEDNEXT-RC=$?"
+	sed 's/^/STAGEDNEXT-ERR: /' $T/err | cut -c1-300
+	unchanged STAGEDNEXT stagednext
+	g checkout -q HEAD -- shells; echo "STAGEDLATE-CLEANED=$?"
+	st STAGEDLATECLEAN
+
 	cp /etc/apk/world.lock $T/lock.before
 	/sbin/apk info -v 2>/dev/null | LC_ALL=C sort > $T/pkgs.before
 	echo tree >> /etc/apk/world
@@ -583,6 +635,32 @@ WRAP
 	if cmp -s /etc/apk/world.lock $T/lock.before; then echo "MOVED-LOCK: as before"; else echo "MOVED-LOCK: changed"; fi
 	g checkout -q -- apk/world; echo "MOVED-CLEANED=$?"
 	st MOVEDCLEAN
+
+	# The index lock is somebody else's, taken after the apply started, and stays: the
+	# change cannot be recorded. The line names the lock, the packages go back, the
+	# index and the lock are untouched. Then, the lock still there (as a git command
+	# that was killed leaves it): the next apply names it before it changes anything,
+	# git status still answers, and git add stops with git's message.
+	cp /etc/.git/index $T/index.before
+	echo tree >> /etc/apk/world
+	: > $T/git-lock
+	rang apply --commit >$T/out 2>$T/err; echo "HELD-RC=$?"
+	sed 's/^/HELD-ERR: /' $T/err | cut -c1-500
+	st HELD
+	if cmp -s /etc/.git/index $T/index.before; then echo "HELD-INDEX: as before"; else echo "HELD-INDEX: changed"; fi
+	echo "HELD-LOCK-FILE: [$(cat /etc/.git/index.lock 2>&1)] copy left: $(ls /etc/.git/index.pending 2>/dev/null | wc -l)"
+	echo "HELD-OURS: $(g log --format=%s | grep -c '^apply: +tree$')"
+	if /sbin/apk info -v 2>/dev/null | LC_ALL=C sort | cmp -s - $T/pkgs.before; then echo "HELD-PACKAGES: as before"; else echo "HELD-PACKAGES: changed"; fi
+	if cmp -s /etc/apk/world.lock $T/lock.before; then echo "HELD-LOCK: as before"; else echo "HELD-LOCK: changed"; fi
+	snap stale
+	rang apply --commit >$T/out 2>$T/err; echo "STALE-RC=$?"
+	sed 's/^/STALE-ERR: /' $T/err | cut -c1-500
+	unchanged STALE stale
+	g status --porcelain >$T/status 2>&1; echo "STALE-GIT-STATUS: rc=$? [$(tr '\n' ' ' < $T/status)]"
+	g add apk/world >$T/add 2>&1; echo "STALE-GIT-ADD: rc=$? git said: $(head -1 $T/add)"
+	rm -f /etc/.git/index.lock
+	g checkout -q -- apk/world; echo "HELD-CLEANED=$?"
+	st HELDCLEAN
 	cp /etc/apk/world.lock $T/lock.before
 	/sbin/apk info -v 2>/dev/null | LC_ALL=C sort > $T/pkgs.before
 	echo tree >> /etc/apk/world
@@ -873,8 +951,8 @@ if all "$out" "GREETD-RC=0" "GREETD-COMMITS: 18" "GREETD-SUBJECT: apply: +greetd
 else
 	bad "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
 fi
-if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 21" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
-	"CERTSRM-RC=0" "CERTSRM-COMMITS: 22" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
+if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 22" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
+	"CERTSRM-RC=0" "CERTSRM-COMMITS: 23" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
 	rline "$out" 'CERTS-LINKS: on disk ([1-9][0-9]{2,}), in the last commit \1' && lock_ok CERTS && lock_ok CERTSRM; then
 	ok "ca-certificates installed and removed, nobody else at work: the links its trigger makes in the certificate store are all in one commit (apply: +ca-certificates), their removal in another, nothing is left, /etc is clean"
 else
@@ -892,19 +970,59 @@ else
 	bad "shells (edited by the script of mksh) and a file of mksh edited after rang apply read them and before it built the commit: the commit (apply: +mksh) holds both as they were read; the files keep the later lines, modified and not staged, and are named"
 fi
 
+# --- staged after the read; the index lock (review, round 5) ---
+staged_line="rang apply: left uncommitted, staged by somebody while this ran and left staged: shells: the commit holds each as it was read before that; what they staged is still staged, and their file was not touched. As root, commit it or unstage it (git -C /etc status): ao and rang apply refuse until then"
+if all "$out" "GITFAIL-SETUP=ok" "STAGEDLATE-RC=0" "STAGEDLATE-FLAGS: 0 left" "STAGEDLATE-COMMITS: 20" "STAGEDLATE-SUBJECT: apply: +loksh" \
+	"STAGEDLATE-COMMIT-FILES: [apk/world apk/world.lock shells ]" "STAGEDLATE-IN-COMMIT: the one of the commit before, and /bin/ksh" \
+	"STAGEDLATE-IN-INDEX: the object of the version that was staged" "STAGEDLATE-ON-DISK: the version written after staging" \
+	"STAGEDLATE-STAGED: [shells ]" "STAGEDLATE-STATUS-LINES: 1" "STAGEDLATE-STATUS: MM shells" "STAGEDLATE-LOG: $staged_line" "STAGEDLATE-LEFT-BEHIND: []" \
+	"STAGEDNEXT-RC=1" "STAGEDNEXT-ERR: rang apply: /etc has staged changes that are not committed (git -C /etc status); commit or unstage them first; nothing was changed" \
+	"STAGEDNEXT-UNCHANGED: yes" "STAGEDNEXT-APK-CALLS: 0" "STAGEDLATE-CLEANED=0" "STAGEDLATECLEAN-COMMITS: 20" "STAGEDLATECLEAN-STATUS-LINES: 0" && lock_ok STAGEDLATE &&
+	rline "$out" 'STAGEDLATE-JSON: \{"ok":true,"verb":"apply","installed":\[[^]]*"loksh"[^]]*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["shells"\]\}' &&
+	! line "$out" "STAGEDLATE-LOG: $(left 'shells')"; then
+	ok "three versions of shells (edited by the script of loksh): the one rang apply read, one somebody staged after that, one they wrote after staging: the commit (apply: +loksh) holds the first, the index entry is the object of the second, the file is the third; one line names shells as staged meanwhile and left staged, --json lists it, no lock and no index copy is left; the next apply refuses the staged change and changes nothing"
+else
+	bad "three versions of shells (edited by the script of loksh): the one rang apply read, one somebody staged after that, one they wrote after staging: the commit (apply: +loksh) holds the first, the index entry is the object of the second, the file is the third; one line names shells as staged meanwhile and left staged, --json lists it, no lock and no index copy is left; the next apply refuses the staged change and changes nothing"
+fi
+if all "$out" "STAGEDLATE-ADD-WHILE-LOCKED: rc=128 lock=[/etc/.git/index.lock] git said: fatal: Unable to create '/etc/.git/index.lock': File exists."; then
+	ok "git -C /etc add, tried at the moment rang apply moves the branch: the index lock is there, and git stops with its own message (Unable to create '/etc/.git/index.lock': File exists), exit 128"
+else
+	bad "git -C /etc add, tried at the moment rang apply moves the branch: the index lock is there, and git stops with its own message (Unable to create '/etc/.git/index.lock': File exists), exit 128"
+fi
+if all "$out" "INDEX-FEATURES: version 0 0 0 2, split index [], core.splitIndex [], index.version [], core.untrackedCache [], feature.manyFiles [], untracked cache in the index: 0"; then
+	ok "the index of /etc on the installed system: version 2, no split index, no untracked cache, none of them configured"
+else
+	bad "the index of /etc on the installed system: version 2, no split index, no untracked cache, none of them configured"
+fi
+held="/etc/.git/index.lock exists: another git command is using the repository of /etc, or one was stopped and left its lock behind (when no git command runs there any more, as root: rm /etc/.git/index.lock)"
+if all "$out" "GITFAIL-SETUP=ok" "HELD-RC=1" "HELD-ERR: rang apply: could not record the change in /etc: $held; the packages are as they were and /etc is as it was" \
+	"HELD-COMMITS: 21" "HELD-INDEX: as before" "HELD-LOCK-FILE: [apply-test: the lock of somebody else] copy left: 0" "HELD-OURS: 0" "HELD-PACKAGES: as before" "HELD-LOCK: as before" \
+	"HELD-STATUS-LINES: 1" "HELD-STATUS:  M apk/world"; then
+	ok "the index lock taken by somebody else while rang apply runs, and kept: exit 1 after a second, the message names /etc/.git/index.lock, no commit, the index byte for byte as before, their lock file untouched, the packages and the lock file of the world put back"
+else
+	bad "the index lock taken by somebody else while rang apply runs, and kept: exit 1 after a second, the message names /etc/.git/index.lock, no commit, the index byte for byte as before, their lock file untouched, the packages and the lock file of the world put back"
+fi
+if all "$out" "STALE-RC=1" "STALE-ERR: rang apply: $held; nothing was changed" "STALE-UNCHANGED: yes" "STALE-APK-CALLS: 0" "STALE-GIT-STATUS: rc=0 [ M apk/world ]" \
+	"STALE-GIT-ADD: rc=128 git said: fatal: Unable to create '/etc/.git/index.lock': File exists." \
+	"HELD-CLEANED=0" "HELDCLEAN-COMMITS: 21" "HELDCLEAN-STATUS-LINES: 0"; then
+	ok "an index lock left behind (as by a git command that was killed): the next rang apply names it and how root removes it, before apk is run, and changes nothing; git status still answers; git add stops with git's own message about the file"
+else
+	bad "an index lock left behind (as by a git command that was killed): the next rang apply names it and how root removes it, before apk is run, and changes nothing; git status still answers; git add stops with git's own message about the file"
+fi
+
 # --- somebody else commits while the apply runs (review, round 2, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 20" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
+if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 21" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
 	"MOVED-MOTD: in their commit 1, on disk 1" "MOVED-STAGED: []" "MOVED-OURS: 0" "MOVED-PACKAGES: as before" "MOVED-LOCK: as before" \
-	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 20" "MOVEDCLEAN-STATUS-LINES: 0"; then
+	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 21" "MOVEDCLEAN-STATUS-LINES: 0"; then
 	ok "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 else
 	bad "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 fi
 
 # --- a restore that fails is reported (review of T05.11, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 20" \
+if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 21" \
 	"LOCKFAIL-PACKAGES: as before" "LOCKFAIL-LOCK: left changed, tree in it: 1" "LOCKFAIL-STATUS-LINES: 2" "LOCKFAIL-STATUS:  M apk/world" "LOCKFAIL-STATUS:  M apk/world.lock" \
-	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 20" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
+	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 21" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
 	ok "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
 else
 	bad "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"

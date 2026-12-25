@@ -55,11 +55,14 @@
 //! meanwhile. What changed and is not established is left as it is and named. Every commit
 //! is built in an index of this program's own (`commit`), from what each of its paths held
 //! when it was read, once (`hold`): the bytes that were judged are the bytes that are
-//! committed, and git is never asked to read a path of `/etc` for a commit. The repository's
-//! index is touched for the committed paths only, and the branch moves only if its last
-//! commit is still the one the new commit was built on. So an edit made or staged in `/etc` while apk ran for
-//! an apply is neither committed nor unstaged, and a commit somebody else made meanwhile is
-//! never undone: then nothing is recorded and the change is taken back.
+//! committed, and git is never asked to read a path of `/etc` for a commit. The branch and
+//! the repository's index then move to the commit together, with the repository's index
+//! lock held, which every git command that stages or commits waits for or stops at
+//! (`publish`): the branch moves only if its last commit is still the one the new commit
+//! was built on, and the index changes for the committed paths only, and not for one that
+//! somebody staged meanwhile. So an edit made or staged in `/etc` while this ran is neither
+//! committed nor unstaged nor lost, and a commit somebody else made meanwhile is never
+//! undone: then nothing is recorded and the change is taken back.
 //!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
@@ -1118,8 +1121,8 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
 
 /// After a change that could not be recorded: the lock file is again what it was before
 /// (or absent, if there was none). The index of the repository needs nothing: `commit`
-/// leaves it alone until the commit exists, and takes back itself what it did to it after
-/// that. What could not be put back is returned, one line each, with the path.
+/// changes it only together with the branch, never when the change is not recorded. What
+/// could not be put back is returned, one line each, with the path.
 fn unrecord(b: &Before) -> Vec<String> {
     let put_back = match &b.lock {
         Some((bytes, _)) if std::fs::read(LOCK_FILE).ok().as_ref() != Some(bytes) => write_file(LOCK_FILE, bytes),
@@ -1160,7 +1163,9 @@ struct Before {
 /// Taken before anything is changed. Refuses when somebody has staged changes in the `/etc`
 /// repository without committing them: they would end up in a commit named after a package.
 /// Refuses as well when the lock file is there and cannot be read as one: what it says is
-/// never guessed, and it is never taken for an empty one.
+/// never guessed, and it is never taken for an empty one. And refuses when the repository's
+/// index lock is there and stays: the change could not be recorded (`publish`), and a lock
+/// that a stopped program left behind is better named before a package is touched.
 fn before() -> Result<Before, String> {
     let world = read_world().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     if !has_repo() {
@@ -1171,6 +1176,9 @@ fn before() -> Result<Before, String> {
         Some(0) => {}
         Some(1) => return Err(format!("ao: {ETC} has staged changes that are not committed (git -C {ETC} status); commit or unstage them first; nothing was changed")),
         _ => return Err(format!("ao: {ETC} is not a usable git repository (git -C {ETC} status); nothing was changed")),
+    }
+    if let Some(held) = index_lock_in_the_way() {
+        return Err(format!("ao: {held}; nothing was changed"));
     }
     let dirty = dirty_paths().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     let head = head_world().map_err(|e| format!("ao: cannot read the package record of {ETC} ({e}); nothing was changed"))?;
@@ -1478,6 +1486,13 @@ fn moved_on(old: &str) -> Option<String> {
     }
 }
 
+/// A change that was recorded: the commit, and the paths of it that somebody staged while
+/// it was made (`publish`), which are left staged.
+struct Recorded {
+    sha: String,
+    staged: Vec<Vec<u8>>,
+}
+
 /// Commits the paths of `held` as they were read (`hold`) and `world` and `lock` as given,
 /// and nothing else: the world file and the lock file always go into the same commit. The
 /// lock file on disk is written first, so that it is what the commit holds. `Ok(None)` when
@@ -1485,46 +1500,323 @@ fn moved_on(old: &str) -> Option<String> {
 /// read keeps that change: the commit does not hold it, and afterwards the path differs
 /// from the commit like any uncommitted edit.
 ///
-/// The commit is built in an index of this program's own (`build_commit`), so that what
-/// somebody staged in the repository meanwhile is neither committed nor unstaged. Then the
-/// repository's index takes these paths, and only these, as the commit has them, and the
-/// branch moves to the commit - only if its last commit is still the one the new commit was
-/// built on. If somebody else committed meanwhile, nothing is recorded: their commit and
-/// the files in it are left alone. If the branch cannot move, the index gets those paths
-/// back as the last commit has them; if that fails too, the error says so.
-fn commit(held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<String>, NotRecorded> {
+/// The commit is built in an index of this program's own (`build_commit`), without a look
+/// at the repository's. Then the branch and the repository's index move to it together,
+/// with the repository's index lock held, so that no git command can stage in between
+/// (`publish`): the branch moves only if its last commit is still the one the new commit
+/// was built on, and the index takes the commit's paths as the commit has them, except a
+/// path somebody staged meanwhile, whose entry stays theirs and which is returned. If
+/// somebody else committed meanwhile, nothing is recorded: their commit and the files in
+/// it are left alone, and the index was never touched.
+fn commit(held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<Recorded>, NotRecorded> {
     if std::fs::read(LOCK_FILE).ok().as_deref() != Some(lock.as_bytes()) {
         write_file(LOCK_FILE, lock.as_bytes())?;
     }
     record(&private_index(), held, world, lock, message)
 }
 
-/// The part of `commit` that is git's: builds the commit in the index file `index`, gives
-/// the repository's index the committed paths as the commit has them, moves the branch.
-fn record(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<String>, NotRecorded> {
-    let list: Vec<u8> = held.keys().flat_map(|p| p.iter().copied().chain(std::iter::once(0))).collect();
+/// The part of `commit` that is git's: builds the commit in the index file `index`, then
+/// moves the branch and the repository's index to it (`publish`).
+fn record(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<Recorded>, NotRecorded> {
     let _ = std::fs::remove_file(index);
     let built = build_commit(index, held, world, lock, message);
     let _ = std::fs::remove_file(index);
     let Some((old, new)) = built? else { return Ok(None) };
-    if let Some(why) = moved_on(&old) {
-        return Err(why.into());
+    let mut paths: BTreeSet<Vec<u8>> = held.keys().cloned().collect();
+    paths.extend([WORLD_REL, LOCK_REL].map(|rel| rel.as_bytes().to_vec()));
+    let staged = publish(&old, &new, &paths, message)?;
+    let sha = git_out(&["rev-parse", "--short", &new]).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or(new);
+    Ok(Some(Recorded { sha, staged }))
+}
+
+/// How often the repository's index lock is tried, and how long apart, before the change
+/// is given up as not recorded: one second in all. A git command holds that lock for the
+/// moment it writes the index.
+const INDEX_LOCK_TRIES: u32 = 20;
+const INDEX_LOCK_PAUSE: Duration = Duration::from_millis(50);
+
+/// The git directory of the repository (`/etc/.git`), as git names it.
+fn git_dir() -> Result<PathBuf, String> {
+    let out = git_out(&["rev-parse", "--absolute-git-dir"])?;
+    let dir = String::from_utf8_lossy(&out).trim_end_matches('\n').to_string();
+    if dir.is_empty() {
+        return Err(format!("git does not say where the repository of {ETC} is"));
     }
-    let mut ours = list;
-    for rel in [WORLD_REL, LOCK_REL] {
-        ours.extend_from_slice(rel.as_bytes());
-        ours.push(0);
+    Ok(PathBuf::from(dir))
+}
+
+/// What to say when the repository's index lock is somebody else's and stays.
+fn index_lock_held(lock: &Path) -> String {
+    format!(
+        "{0} exists: another git command is using the repository of {ETC}, or one was stopped and left its lock behind (when no git command runs there any more, as root: rm {0})",
+        lock.display()
+    )
+}
+
+/// Waits a moment for the repository's index lock to go away; what to say if it stays.
+/// Asked before anything is changed: a lock a stopped program left behind (git, or this
+/// one) is named then, with the way out, and no package is touched.
+fn index_lock_in_the_way() -> Option<String> {
+    let lock = git_dir().ok()?.join("index.lock");
+    for _ in 0..INDEX_LOCK_TRIES {
+        if std::fs::symlink_metadata(&lock).is_err() {
+            return None;
+        }
+        std::thread::sleep(INDEX_LOCK_PAUSE);
     }
-    let index_at = |commit: &str| git_io(&["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", commit], &ours);
-    index_at(&new)?;
+    Some(index_lock_held(&lock))
+}
+
+/// The repository's index lock, held: `<git dir>/index.lock`, created the way git creates
+/// it, exclusively. While the file is there every git command that writes the index stops
+/// with git's own message about it, so nobody stages or commits meanwhile; commands that
+/// only read (`git status`, `git diff`) go on. The lock ends in one of two ways: the file
+/// becomes the index (`becomes`), or it is removed when this value is dropped, on every
+/// other way out.
+struct IndexLock {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+
+impl IndexLock {
+    fn take(git_dir: &Path) -> Result<IndexLock, String> {
+        let path = git_dir.join("index.lock");
+        for attempt in 0..INDEX_LOCK_TRIES {
+            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+                Ok(file) => return Ok(IndexLock { path, file: Some(file) }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if attempt + 1 < INDEX_LOCK_TRIES {
+                        std::thread::sleep(INDEX_LOCK_PAUSE);
+                    }
+                }
+                Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+            }
+        }
+        Err(index_lock_held(&path))
+    }
+
+    /// Writes the index that is to be into the lock file, as git does before it renames.
+    fn fill(&mut self, bytes: &[u8], like: Option<std::fs::Permissions>) -> Result<(), String> {
+        let wrote = match &mut self.file {
+            Some(file) => file.write_all(bytes).and_then(|()| like.map_or(Ok(()), |mode| file.set_permissions(mode))),
+            None => Ok(()),
+        };
+        wrote.map_err(|e| format!("cannot write {}: {e}", self.path.display()))
+    }
+
+    /// The lock file becomes the index: one rename, which is the index's update and the
+    /// lock's release at once.
+    fn becomes(mut self, index: &Path) -> Result<(), String> {
+        drop(self.file.take());
+        match std::fs::rename(&self.path, index) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&self.path);
+                Err(format!("cannot rename {} to {}: {e}", self.path.display(), index.display()))
+            }
+        }
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        if self.file.take().is_some() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The copy of the index that `publish` prepares, removed when this value is dropped (and
+/// with it the lock file git makes next to it while it writes it).
+struct Pending(PathBuf);
+
+impl Pending {
+    fn clear(&self) {
+        let _ = std::fs::remove_file(&self.0);
+        let mut lock = self.0.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// The mode and the object of an entry, of a tree or of an index.
+type Entry = (String, String);
+
+/// The files of a commit, from `git ls-tree -r -z`: path to mode and object.
+pub fn tree_entries(listing: &[u8]) -> BTreeMap<Vec<u8>, Entry> {
+    let mut entries = BTreeMap::new();
+    for record in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let Some(tab) = record.iter().position(|&b| b == b'\t') else { continue };
+        let head = String::from_utf8_lossy(&record[..tab]);
+        let mut words = head.split(' ');
+        if let (Some(mode), Some(_kind), Some(oid)) = (words.next(), words.next(), words.next()) {
+            entries.insert(record[tab + 1..].to_vec(), (mode.to_string(), oid.to_string()));
+        }
+    }
+    entries
+}
+
+/// The entries of an index, from `git ls-files -s -z`: path to mode and object. A path
+/// with an unfinished merge has no entry that could equal a tree's: it is listed with the
+/// mode `unmerged`.
+pub fn index_entries(listing: &[u8]) -> BTreeMap<Vec<u8>, Entry> {
+    let mut entries = BTreeMap::new();
+    for record in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let Some(tab) = record.iter().position(|&b| b == b'\t') else { continue };
+        let head = String::from_utf8_lossy(&record[..tab]);
+        let mut words = head.split(' ');
+        if let (Some(mode), Some(oid), Some(stage)) = (words.next(), words.next(), words.next()) {
+            let entry = if stage == "0" { (mode.to_string(), oid.to_string()) } else { ("unmerged".to_string(), String::new()) };
+            entries.insert(record[tab + 1..].to_vec(), entry);
+        }
+    }
+    entries
+}
+
+/// The path of `have` that stands where `add` is to go as a file: a file where `add` needs
+/// a directory, or a file below `add`. git would drop such an entry from the index to make
+/// room; `publish` stops instead.
+pub fn in_the_way<'a>(have: &'a BTreeSet<Vec<u8>>, add: &[u8]) -> Option<&'a [u8]> {
+    let above = add.iter().enumerate().filter(|(_, &b)| b == b'/').find_map(|(i, _)| have.get(&add[..i]));
+    let mut below = add.to_vec();
+    below.push(b'/');
+    above.or_else(|| have.range(below.clone()..).next().filter(|path| path.starts_with(&below))).map(|path| path.as_slice())
+}
+
+/// What `publish` does to the index entry of one path of the commit.
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    /// The entry is what the commit has already.
+    Keep,
+    /// The entry is still the last commit's: it becomes the new commit's (`None`: removed).
+    Set(Option<Entry>),
+    /// Somebody staged the path meanwhile: the entry stays as they made it.
+    Staged,
+}
+
+/// `Step` for a path whose entry is `is` in the index, `was` in the last commit and
+/// `will` be in the new one.
+pub fn step(is: Option<&Entry>, was: Option<&Entry>, will: Option<&Entry>) -> Step {
+    if is == will {
+        Step::Keep
+    } else if is == was {
+        Step::Set(will.cloned())
+    } else {
+        Step::Staged
+    }
+}
+
+/// Moves the branch from the commit `old` to the commit `new`, which was built on it and
+/// differs from it in `paths` at most, and the repository's index with it. The paths that
+/// somebody staged since the last commit are returned: their index entries are left
+/// exactly as they are. The files of `/etc` are neither read nor written.
+///
+/// All of it happens with the repository's index lock held (`IndexLock`), in this order:
+/// 1. the index is copied, next to itself, with its modification time (git tells by that
+///    time which entries it must compare by content);
+/// 2. on the copy, each path of `paths` whose entry is still the one `old` has gets the
+///    entry `new` has, or loses its entry; an entry that is neither was staged by
+///    somebody: it is left alone and the path remembered. If a staged entry stands where
+///    the commit has a file or a directory of the same name, nothing is recorded;
+/// 3. the prepared copy is written into the lock file;
+/// 4. the branch moves, `git update-ref HEAD new old`: git refuses if the last commit is
+///    no longer `old`. Then the lock file is removed, and the index was never touched;
+/// 5. the lock file is renamed over the index.
+///
+/// Nothing slow happens inside: three git commands on the index copy and the branch, no
+/// apk, no network, no file of `/etc`. A process that is killed inside leaves the lock
+/// file behind; the next run names it before it changes anything (`before`).
+fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Result<Vec<Vec<u8>>, NotRecorded> {
+    let git_dir = git_dir()?;
+    let index = git_dir.join("index");
+    let was = tree_entries(&git_out(&["ls-tree", "-r", "-z", old])?);
+    let will = tree_entries(&git_out(&["ls-tree", "-r", "-z", new])?);
+
+    let mut lock = IndexLock::take(&git_dir)?;
+    let pending = Pending(git_dir.join("index.pending"));
+    pending.clear();
+    let like = match std::fs::metadata(&index) {
+        Ok(meta) => {
+            std::fs::copy(&index, &pending.0)
+                .and_then(|_| std::fs::OpenOptions::new().write(true).open(&pending.0))
+                .and_then(|copy| meta.modified().and_then(|at| copy.set_modified(at)))
+                .map_err(|e| format!("cannot copy {} to {}: {e}", index.display(), pending.0.display()))?;
+            Some(meta.permissions())
+        }
+        // No index yet: git takes a missing one for an empty one.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", index.display()).into()),
+    };
+    let is = index_entries(&git_index_io(Some(&pending.0), &["ls-files", "-s", "-z"], b"")?);
+
+    let mut staged = Vec::new();
+    let (mut removals, mut additions) = (Vec::new(), Vec::new());
+    let mut have: BTreeSet<Vec<u8>> = is.keys().cloned().collect();
+    let mut added = Vec::new();
+    for path in paths {
+        match step(is.get(path), was.get(path), will.get(path)) {
+            Step::Keep => {}
+            Step::Staged => staged.push(path.clone()),
+            Step::Set(None) => {
+                removals.extend(index_record("0", &"0".repeat(old.len()), path));
+                have.remove(path);
+            }
+            Step::Set(Some((mode, oid))) => {
+                additions.extend(index_record(&mode, &oid, path));
+                added.push(path);
+            }
+        }
+    }
+    for path in added {
+        if let Some(theirs) = in_the_way(&have, path) {
+            return Err(format!(
+                "somebody staged {} in {ETC} while this ran, where the change has {}: one name cannot be a file and a directory; what they staged is as it was",
+                path_list(&[theirs.to_vec()]),
+                path_list(std::slice::from_ref(path))
+            )
+            .into());
+        }
+    }
+    // What is gone first, so that a file may stand where a directory was and the reverse.
+    let records = [removals, additions].concat();
+    if !records.is_empty() {
+        git_index_io(Some(&pending.0), &["update-index", "--add", "-z", "--index-info"], &records)?;
+        let bytes = std::fs::read(&pending.0).map_err(|e| format!("cannot read {}: {e}", pending.0.display()))?;
+        lock.fill(&bytes, like)?;
+    }
+    drop(pending);
+
     // The branch moves only if it still ends at `old`: git checks that itself.
-    if let Err(e) = git_out(&["update-ref", "-m", &format!("commit: {message}"), "HEAD", &new, &old]) {
-        let why = moved_on(&old).unwrap_or(e);
-        let left = index_at("HEAD").err().map(|e| format!("the index of {ETC} still holds the change ({e}): git -C {ETC} reset takes it out")).into_iter().collect();
+    if let Err(e) = git_out(&["update-ref", "-m", &format!("commit: {message}"), "HEAD", new, old]) {
+        return Err(moved_on(old).unwrap_or(e).into());
+    }
+    if records.is_empty() {
+        return Ok(staged);
+    }
+    if let Err(why) = lock.becomes(&index) {
+        // The branch is ahead of an index that could not follow: the branch goes back.
+        let back = git_out(&["update-ref", "-m", "reset: the index could not be written", "HEAD", old, new]);
+        let left = back.err().map(|e| format!("the last commit of {ETC} is the new one, and its index is not ({e}): git -C {ETC} reset brings the index to it")).into_iter().collect();
         return Err(NotRecorded { why, left });
     }
-    let sha = git_out(&["rev-parse", "--short", &new]).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or(new);
-    Ok(Some(sha))
+    Ok(staged)
+}
+
+/// One line for the paths of a commit that somebody staged while it was made: the commit
+/// has them as they were read, and what was staged is still staged. Paths only.
+fn say_staged(who: &str, staged: &[Vec<u8>], io: &mut Io) {
+    if !staged.is_empty() {
+        io.say(&format!(
+            "{who}: left uncommitted, staged by somebody while this ran and left staged: {}: the commit holds each as it was read before that; what they staged is still staged, and their file was not touched. As root, commit it or unstage it (git -C {ETC} status): ao and rang apply refuse until then",
+            path_list(staged)
+        ));
+    }
 }
 
 /// Runs `apk <args> <names>` as root, its output shown as it comes (on stderr with
@@ -1801,7 +2093,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         io.say(&format!("ao: installed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = (|| -> Result<Option<String>, NotRecorded> {
+    let recorded = (|| -> Result<Option<Recorded>, NotRecorded> {
         let mut paths = changed_since(&b)?;
         if !tried.is_empty() {
             // What the try itself changed in /etc was dirty before this operation; it
@@ -1816,14 +2108,17 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         commit(&hold_paths(&paths)?, &world, &lock_text(&after, &world)?, &format!("add: {list}"))
     })();
     match recorded {
-        Ok(sha) => {
+        Ok(recorded) => {
             forget(&tried, io);
             try_publish();
-            match &sha {
-                Some(sha) => io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}")),
+            match &recorded {
+                Some(Recorded { sha, staged }) => {
+                    io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}"));
+                    say_staged("ao", staged, io);
+                }
                 None => io.say(&format!("ao: {list}: already installed and recorded; nothing to do")),
             }
-            Ok(sha)
+            Ok(recorded.map(|r| r.sha))
         }
         Err(e) => {
             // D05.1 step 4: the record never lists something that is not installed, and the
@@ -1857,15 +2152,16 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         io.say(&format!("ao: removed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = (|| -> Result<Option<String>, NotRecorded> {
+    let recorded = (|| -> Result<Option<Recorded>, NotRecorded> {
         let paths = changed_since(&b)?;
         let after = read_world()?;
         let world = world_for_rm(&b.head, &after, names);
         commit(&hold_paths(&paths)?, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))
     })();
     match recorded {
-        Ok(Some(sha)) => {
+        Ok(Some(Recorded { sha, staged })) => {
             io.say(&format!("ao: removed {list}; recorded in {ETC} as {sha} rm: {list}"));
+            say_staged("ao", &staged, io);
             Ok(Some(sha))
         }
         Ok(None) => {
@@ -2082,17 +2378,21 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
         let lock = lock_text(&after, &world)?;
         let (installed, removed, changed) = worldlock::delta(&was, &installed_pkgs()?);
         let message = apply_message(&b.head, &world, (installed.len(), removed.len(), changed.len()));
-        let sha = commit(&held, &world, &lock, &message)?;
+        let (sha, staged) = match commit(&held, &world, &lock, &message)? {
+            Some(Recorded { sha, staged }) => (Some(sha), staged),
+            None => (None, Vec::new()),
+        };
         // A path of the commit that differs from it now was changed after it was read:
         // the commit holds what was read, the later change is nobody's that is known.
+        // (A path somebody staged meanwhile is named for that, by `say_staged`.)
         if let Ok(dirty) = dirty_paths() {
-            sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path)));
+            sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
             sorted.left.sort();
         }
-        Ok((sha, message, installed, removed, changed, sorted))
+        Ok((sha, staged, message, installed, removed, changed, sorted))
     })();
     match recorded {
-        Ok((sha, message, installed, removed, changed, sorted)) => {
+        Ok((sha, staged, message, installed, removed, changed, sorted)) => {
             let mut did = Vec::new();
             for (word, names) in [("installed", &installed), ("removed", &removed), ("replaced by another version", &changed)] {
                 if !names.is_empty() {
@@ -2105,7 +2405,8 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
                 None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
             }
             say_left(&sorted, io);
-            let uncommitted = sorted.conflicts.iter().chain(&sorted.left).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+            say_staged("rang apply", &staged, io);
+            let uncommitted = sorted.conflicts.iter().chain(&sorted.left).chain(&staged).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
             Ok(Applied { installed, removed, commit: sha, uncommitted })
         }
         Err(e) => {
@@ -2727,32 +3028,98 @@ mod tests {
         assert_eq!(index_record("0", "000", &[0xff, b'/', b'x']), [b"0 000\t".as_slice(), &[0xff, b'/', b'x', 0]].concat());
     }
 
+    // A scratch repository that stands in for /etc in the test's thread: one commit with a
+    // few files. These tests need git. Each says on stderr, past the capture of the test
+    // harness, whether it ran or was skipped for want of git, so that a log shows which
+    // (the build container has no git; test/apply.sh makes these checks on an installed disk).
+    struct Repo {
+        dir: Scratch,
+        root: PathBuf,
+        test: &'static str,
+    }
+    fn tell(test: &str, what: &str) {
+        let _ = writeln!(std::io::stderr(), "pkg test {test}: {what}");
+    }
+    impl Repo {
+        fn new(test: &'static str) -> Option<Repo> {
+            let dir = Scratch::new(test);
+            let root = dir.0.join("etc");
+            std::fs::create_dir_all(root.join("apk")).unwrap();
+            TEST_REPO.with(|r| *r.borrow_mut() = Some(root.clone()));
+            let repo = Repo { dir, root, test };
+            if git_out(&["init", "-q", "-b", "main"]).is_err() {
+                tell(test, "SKIPPED, no git to make a scratch repository with");
+                return None;
+            }
+            git_out(&["config", "user.name", "test"]).unwrap();
+            git_out(&["config", "user.email", "test.invalid"]).unwrap();
+            repo.write("shells", b"/bin/sh\n");
+            repo.write("old.conf", b"goes with the package\n");
+            repo.write("motd", b"welcome\n");
+            repo.write("apk/world", b"busybox\n");
+            git_out(&["add", "-A"]).unwrap();
+            git_out(&["commit", "-q", "-m", "install"]).unwrap();
+            Some(repo)
+        }
+        fn at(&self, name: &str) -> PathBuf {
+            self.root.join(name)
+        }
+        fn write(&self, name: &str, bytes: &[u8]) {
+            std::fs::write(self.at(name), bytes).unwrap();
+        }
+        fn text(&self, args: &[&str]) -> String {
+            String::from_utf8(git_out(args).unwrap()).unwrap()
+        }
+        fn head(&self) -> String {
+            self.text(&["rev-parse", "HEAD"]).trim().to_string()
+        }
+        // The object git makes of `bytes`.
+        fn oid(&self, bytes: &[u8]) -> String {
+            String::from_utf8(git_io(&["hash-object", "--stdin"], bytes).unwrap()).unwrap().trim().to_string()
+        }
+        // The index entry of a path, as `git ls-files -s` shows it; empty when it has none.
+        fn entry(&self, path: &str) -> String {
+            self.text(&["ls-files", "-s", "--", path])
+        }
+        fn index(&self) -> Vec<u8> {
+            std::fs::read(self.at(".git/index")).unwrap()
+        }
+        fn hold(&self, names: &[&str]) -> BTreeMap<Vec<u8>, Held> {
+            names.iter().map(|p| (p.as_bytes().to_vec(), hold(&self.at(p)).unwrap())).collect()
+        }
+        // No lock and no index copy are left behind.
+        fn nothing_left(&self) {
+            for name in ["index.lock", "index.pending", "index.pending.lock"] {
+                assert!(!self.at(".git").join(name).exists(), "{name} was left behind");
+            }
+        }
+        // What `record` does up to the commit, without the branch: the commit as built.
+        fn build(&self, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> (String, String, BTreeSet<Vec<u8>>) {
+            let (old, new) = build_commit(&self.dir.0.join("index"), held, world, lock, message).unwrap().unwrap();
+            let mut paths: BTreeSet<Vec<u8>> = held.keys().cloned().collect();
+            paths.extend([WORLD_REL, LOCK_REL].map(|rel| rel.as_bytes().to_vec()));
+            (old, new, paths)
+        }
+        fn ran(self) {
+            tell(self.test, "ran, in a scratch repository");
+        }
+    }
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            TEST_REPO.with(|r| *r.borrow_mut() = None);
+        }
+    }
+
     // Finding of the fourth review of T05.11: the commit holds the bytes that were read and
-    // judged, not what the file holds when the commit is built. Here a scratch repository
-    // stands in for /etc; the test needs git and says so when there is none (the build
-    // container has none; test/apply.sh makes the same check on an installed disk).
+    // judged, not what the file holds when the commit is built.
     #[test]
     fn the_commit_holds_what_was_read_and_a_later_edit_stays_in_the_file() {
-        let dir = Scratch::new("record");
-        let repo = dir.0.join("etc");
+        let Some(scratch) = Repo::new("the_commit_holds_what_was_read") else { return };
+        let (dir, repo) = (&scratch.dir, scratch.root.clone());
         std::fs::create_dir_all(repo.join("bash")).unwrap();
-        std::fs::create_dir_all(repo.join("apk")).unwrap();
-        TEST_REPO.with(|r| *r.borrow_mut() = Some(repo.clone()));
-        if git_out(&["init", "-q", "-b", "main"]).is_err() {
-            eprintln!("skipped: no git to make a scratch repository with");
-            return;
-        }
         let at = |name: &str| repo.join(name);
         let show = |what: &str| git_out(&["show", what]).unwrap();
         let text = |args: &[&str]| String::from_utf8(git_out(args).unwrap()).unwrap();
-        git_out(&["config", "user.name", "test"]).unwrap();
-        git_out(&["config", "user.email", "test.invalid"]).unwrap();
-        std::fs::write(at("shells"), b"/bin/sh\n").unwrap();
-        std::fs::write(at("old.conf"), b"goes with the package\n").unwrap();
-        std::fs::write(at("motd"), b"welcome\n").unwrap();
-        std::fs::write(at("apk/world"), b"busybox\n").unwrap();
-        git_out(&["add", "-A"]).unwrap();
-        git_out(&["commit", "-q", "-m", "install"]).unwrap();
         let first = text(&["rev-parse", "HEAD"]);
 
         // The transaction: a script adds a shell, a package brings a file, a script and a
@@ -2780,7 +3147,9 @@ mod tests {
         std::fs::write(at("apk/world"), b"bash\nbusybox\n").unwrap();
         std::fs::write(at("apk/world.lock"), b"# world: bash busybox\n").unwrap();
 
-        let sha = record(&dir.0.join("index"), &held, "bash\nbusybox\n", "# world: bash busybox\n", "apply: +bash").map_err(|e| e.why).unwrap().unwrap();
+        let Recorded { sha, staged } = record(&dir.0.join("index"), &held, "bash\nbusybox\n", "# world: bash busybox\n", "apply: +bash").map_err(|e| e.why).unwrap().unwrap();
+        assert!(staged.is_empty());
+        scratch.nothing_left();
         // One commit on top of the first; it holds what was read, byte for byte.
         assert_eq!(text(&["rev-parse", "HEAD~1"]), first);
         assert!(text(&["rev-parse", "HEAD"]).starts_with(&sha));
@@ -2808,9 +3177,239 @@ mod tests {
 
         // The same content again changes nothing: no commit.
         let again: BTreeMap<Vec<u8>, Held> = [(b"shells".to_vec(), Held::File { exec: false, bytes: b"/bin/sh\n/bin/bash\n".to_vec() })].into();
-        assert_eq!(record(&dir.0.join("index"), &again, "bash\nbusybox\n", "# world: bash busybox\n", "apply: nothing").map_err(|e| e.why), Ok(None));
+        assert!(matches!(record(&dir.0.join("index"), &again, "bash\nbusybox\n", "# world: bash busybox\n", "apply: nothing").map_err(|e| e.why), Ok(None)));
         assert!(text(&["rev-parse", "HEAD"]).starts_with(&sha));
-        TEST_REPO.with(|r| *r.borrow_mut() = None);
+        scratch.ran();
+    }
+
+    // The fifth review of T05.11: what somebody stages between the read and the commit is
+    // never lost. `publish` decides entry by entry.
+    #[test]
+    fn an_index_entry_is_set_only_if_it_is_still_the_last_commits() {
+        let e = |mode: &str, oid: &str| (mode.to_string(), oid.to_string());
+        let (was, will, theirs) = (e("100644", "aaa"), e("100644", "bbb"), e("100644", "ccc"));
+        // nobody staged the path: it takes what the commit has, or goes
+        assert_eq!(step(Some(&was), Some(&was), Some(&will)), Step::Set(Some(will.clone())));
+        assert_eq!(step(None, None, Some(&will)), Step::Set(Some(will.clone())));
+        assert_eq!(step(Some(&was), Some(&was), None), Step::Set(None));
+        // somebody staged another content, a new file, a removal, another mode
+        assert_eq!(step(Some(&theirs), Some(&was), Some(&will)), Step::Staged);
+        assert_eq!(step(Some(&theirs), None, Some(&will)), Step::Staged);
+        assert_eq!(step(None, Some(&was), Some(&will)), Step::Staged);
+        assert_eq!(step(Some(&e("100755", "aaa")), Some(&was), Some(&will)), Step::Staged);
+        assert_eq!(step(Some(&theirs), Some(&was), None), Step::Staged);
+        // the entry is the commit's already
+        assert_eq!(step(Some(&will), Some(&was), Some(&will)), Step::Keep);
+        assert_eq!(step(None, Some(&was), None), Step::Keep);
+        // the listings these come from
+        let tree = tree_entries(b"100644 blob aaa\tshells\x00120000 blob ddd\tssl/certs/a b.0\x00100755 blob eee\tbash/run\0");
+        assert_eq!(tree.get(b"shells".as_slice()), Some(&was));
+        assert_eq!(tree.get(b"ssl/certs/a b.0".as_slice()), Some(&e("120000", "ddd")));
+        assert_eq!(tree.len(), 3);
+        let index = index_entries(b"100644 aaa 0\tshells\x00100644 x1 1\tmotd\x00100644 x2 2\tmotd\x00100644 x3 3\tmotd\0");
+        assert_eq!(index.get(b"shells".as_slice()), Some(&was));
+        // an unfinished merge equals no entry of a tree
+        assert_eq!(step(index.get(b"motd".as_slice()), Some(&e("100644", "x2")), Some(&will)), Step::Staged);
+        // a file and a directory of one name
+        let have: BTreeSet<Vec<u8>> = ["conf", "dir/a", "dir/sub/b", "dirx"].iter().map(|p| p.as_bytes().to_vec()).collect();
+        assert_eq!(in_the_way(&have, b"conf/new"), Some(b"conf".as_slice()));
+        assert_eq!(in_the_way(&have, b"conf/deep/new"), Some(b"conf".as_slice()));
+        assert_eq!(in_the_way(&have, b"dir"), Some(b"dir/a".as_slice()));
+        assert_eq!(in_the_way(&have, b"dir/sub"), Some(b"dir/sub/b".as_slice()));
+        assert_eq!(in_the_way(&have, b"dir/a"), None);
+        assert_eq!(in_the_way(&have, b"dir/c"), None);
+        assert_eq!(in_the_way(&have, b"di"), None);
+        assert_eq!(in_the_way(&have, b"conf.d/new"), None);
+    }
+
+    // Three versions of one file: the one that was read for the commit, one that somebody
+    // staged after that, one they wrote after staging. The commit holds the first, the
+    // index entry stays the second, the file stays the third, and the path is named.
+    #[test]
+    fn what_is_staged_after_the_read_stays_staged_and_is_named() {
+        let Some(repo) = Repo::new("what_is_staged_after_the_read_stays_staged") else { return };
+        let (read, staged, later) = (b"/bin/sh\n/bin/ksh\n".as_slice(), b"/bin/sh\n/bin/ksh\n# staged after the read\n".as_slice(), b"/bin/sh\n# written after staging\n".as_slice());
+        repo.write("shells", read);
+        repo.write("ksh.conf", b"# as the package ships it\n");
+        std::fs::remove_file(repo.at("old.conf")).unwrap();
+        repo.write("apk/world", b"busybox\nloksh\n");
+        repo.write("apk/world.lock", b"# world: busybox loksh\n");
+        let held = repo.hold(&["shells", "ksh.conf", "old.conf"]);
+        let (old, new, paths) = repo.build(&held, "busybox\nloksh\n", "# world: busybox loksh\n", "apply: +loksh");
+        // Somebody, meanwhile: stages their version of a file of the commit, writes on;
+        // stages a file of their own; stages the removal of a file the commit removes too.
+        repo.write("shells", staged);
+        git_out(&["add", "shells"]).unwrap();
+        repo.write("shells", later);
+        repo.write("theirs.conf", b"their own\n");
+        git_out(&["add", "theirs.conf"]).unwrap();
+        git_out(&["rm", "-q", "--cached", "old.conf"]).unwrap();
+        assert_eq!(repo.entry("shells"), format!("100644 {} 0\tshells\n", repo.oid(staged)));
+
+        let left = publish(&old, &new, &paths, "apply: +loksh").map_err(|e| e.why).unwrap();
+        assert_eq!(left, [b"shells".to_vec()]);
+        repo.nothing_left();
+        // the commit is made, on the last one, and holds what was read
+        assert_eq!(repo.head(), new);
+        assert_eq!(repo.text(&["rev-parse", "HEAD~1"]).trim(), old);
+        assert_eq!(git_out(&["show", "HEAD:shells"]).unwrap(), read);
+        assert_eq!(repo.text(&["show", "--format=", "--name-only", "HEAD"]), "apk/world\napk/world.lock\nksh.conf\nold.conf\nshells\n");
+        // their staged blob is still the index entry, their file is the third version
+        assert_eq!(repo.entry("shells"), format!("100644 {} 0\tshells\n", repo.oid(staged)));
+        assert_eq!(std::fs::read(repo.at("shells")).unwrap(), later);
+        assert_eq!(repo.entry("theirs.conf"), format!("100644 {} 0\ttheirs.conf\n", repo.oid(b"their own\n")));
+        // the other paths of the commit are in the index as the commit has them
+        assert_eq!(repo.entry("ksh.conf"), format!("100644 {} 0\tksh.conf\n", repo.oid(b"# as the package ships it\n")));
+        assert_eq!(repo.entry("old.conf"), "");
+        assert_eq!(repo.text(&["diff", "--cached", "--name-only"]), "shells\ntheirs.conf\n");
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "MM shells\nA  theirs.conf\n");
+        // what the person reads: the path, and nothing of the file
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        say_staged("rang apply", &left, &mut Io { out: &mut out, err: &mut err, json: false });
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "rang apply: left uncommitted, staged by somebody while this ran and left staged: shells: the commit holds each as it was read before that; what they staged is still staged, and their file was not touched. As root, commit it or unstage it (git -C /etc status): ao and rang apply refuse until then\n"
+        );
+        repo.ran();
+    }
+
+    // Somebody commits between the read and the commit: nothing is recorded, and the index
+    // is byte for byte what it was, with what they staged since.
+    #[test]
+    fn when_the_branch_has_moved_the_index_is_not_touched() {
+        let Some(repo) = Repo::new("when_the_branch_has_moved") else { return };
+        repo.write("shells", b"/bin/sh\n/bin/ksh\n");
+        let held = repo.hold(&["shells"]);
+        let (old, new, paths) = repo.build(&held, "busybox\nloksh\n", "# world: busybox loksh\n", "apply: +loksh");
+        // Somebody commits a file of their own, then stages a version of a file of ours.
+        repo.write("motd", b"welcome\ntheirs\n");
+        git_out(&["add", "motd"]).unwrap();
+        git_out(&["commit", "-q", "-m", "theirs"]).unwrap();
+        repo.write("shells", b"/bin/sh\n# staged by them\n");
+        git_out(&["add", "shells"]).unwrap();
+        repo.write("shells", b"/bin/sh\n# and written on\n");
+        let (theirs, index) = (repo.head(), repo.index());
+        assert_ne!(theirs, old);
+
+        let Err(e) = publish(&old, &new, &paths, "apply: +loksh") else { panic!("recorded on top of a commit it was not built on") };
+        assert!(e.why.starts_with("somebody else committed to /etc while this ran"), "{}", e.why);
+        assert!(e.left.is_empty());
+        assert_eq!(repo.head(), theirs);
+        assert_eq!(repo.index(), index);
+        repo.nothing_left();
+        assert_eq!(std::fs::read(repo.at("shells")).unwrap(), b"/bin/sh\n# and written on\n");
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "MM shells\n");
+        repo.ran();
+    }
+
+    // The index lock is somebody else's and stays: nothing is recorded, the line names the
+    // lock, nothing changed, and the lock is left to its owner. A lock that goes away in
+    // time is waited for.
+    #[test]
+    fn an_index_lock_somebody_else_holds_is_named_and_left_alone() {
+        let Some(repo) = Repo::new("an_index_lock_somebody_else_holds") else { return };
+        repo.write("shells", b"/bin/sh\n/bin/ksh\n");
+        repo.write("apk/world", b"busybox\nloksh\n");
+        repo.write("apk/world.lock", b"# world: busybox loksh\n");
+        let held = repo.hold(&["shells"]);
+        let (old, new, paths) = repo.build(&held, "busybox\nloksh\n", "# world: busybox loksh\n", "apply: +loksh");
+        let lock = repo.at(".git/index.lock");
+        std::fs::write(&lock, b"theirs").unwrap();
+        let index = repo.index();
+        // git itself stops at that file, with its own words
+        let said = git_out(&["add", "shells"]).unwrap_err();
+        assert!(said.contains("index.lock': File exists"), "{said}");
+        assert_eq!(index_lock_in_the_way(), Some(index_lock_held(&lock)));
+
+        let Err(e) = publish(&old, &new, &paths, "apply: +loksh") else { panic!("recorded past the index lock of somebody else") };
+        assert_eq!(e.why, format!("{0} exists: another git command is using the repository of /etc, or one was stopped and left its lock behind (when no git command runs there any more, as root: rm {0})", lock.display()));
+        assert!(e.left.is_empty());
+        assert_eq!(repo.head(), old);
+        assert_eq!(repo.index(), index);
+        assert_eq!(std::fs::read(&lock).unwrap(), b"theirs");
+        assert!(!repo.at(".git/index.pending").exists());
+
+        // Their git command ends a moment later: the lock is waited for, the change recorded.
+        let theirs = lock.clone();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::remove_file(theirs).unwrap();
+        });
+        assert_eq!(publish(&old, &new, &paths, "apply: +loksh").map_err(|e| e.why), Ok(Vec::new()));
+        done.join().unwrap();
+        assert_eq!(index_lock_in_the_way(), None);
+        assert_eq!(repo.head(), new);
+        repo.nothing_left();
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "");
+        repo.ran();
+    }
+
+    // Somebody stages a file where the commit has a directory of that name (or the
+    // reverse): git would drop their entry to make room. Nothing is recorded instead.
+    #[test]
+    fn a_staged_file_where_the_commit_has_a_directory_stops_the_record() {
+        let Some(repo) = Repo::new("a_staged_file_where_the_commit_has_a_directory") else { return };
+        // the transaction makes old.conf a directory with a file in it
+        std::fs::remove_file(repo.at("old.conf")).unwrap();
+        std::fs::create_dir(repo.at("old.conf")).unwrap();
+        repo.write("old.conf/part", b"# as the package ships it\n");
+        repo.write("apk/world.lock", b"# world: busybox\n");
+        let held = repo.hold(&["old.conf", "old.conf/part"]);
+        let (old, new, paths) = repo.build(&held, "busybox\n", "# world: busybox\n", "apply: one file became a directory");
+        // somebody stages their version of the file that was there
+        let theirs = git_io(&["hash-object", "-w", "--stdin"], b"their version\n").map(|o| String::from_utf8(o).unwrap().trim().to_string()).unwrap();
+        git_out(&["update-index", "--cacheinfo", &format!("100644,{theirs},old.conf")]).unwrap();
+        let index = repo.index();
+
+        let Err(e) = publish(&old, &new, &paths, "apply: one file became a directory") else { panic!("their staged entry was dropped") };
+        assert_eq!(e.why, "somebody staged old.conf in /etc while this ran, where the change has old.conf/part: one name cannot be a file and a directory; what they staged is as it was");
+        assert_eq!(repo.head(), old);
+        assert_eq!(repo.index(), index);
+        repo.nothing_left();
+        // without their staging the same change is recorded, the directory in place of the file
+        git_out(&["reset", "-q"]).unwrap();
+        assert_eq!(publish(&old, &new, &paths, "apply: one file became a directory").map_err(|e| e.why), Ok(Vec::new()));
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "");
+        repo.ran();
+    }
+
+    // The index features git offers and no installed system of ours turns on: a split
+    // index, index version 4, the untracked cache. The copy of the index is sound with
+    // each: git reads and writes it by the same rules as the index itself.
+    #[test]
+    fn the_index_copy_is_sound_with_a_split_index_version_4_and_the_untracked_cache() {
+        let Some(repo) = Repo::new("the_index_copy_is_sound_with_a_split_index") else { return };
+        for (key, value) in [("core.splitIndex", "true"), ("core.untrackedCache", "true")] {
+            git_out(&["config", key, value]).unwrap();
+        }
+        git_out(&["update-index", "--index-version", "4"]).unwrap();
+        repo.write("motd", b"welcome\nagain\n");
+        git_out(&["add", "motd"]).unwrap();
+        git_out(&["commit", "-q", "-m", "theirs"]).unwrap();
+        git_out(&["status"]).unwrap();
+        assert_ne!(repo.text(&["rev-parse", "--shared-index-path"]), "", "the index of the scratch repository is not split");
+        assert_eq!(repo.index()[4..8], [0, 0, 0, 4]);
+        assert!(repo.index().windows(4).any(|w| w == b"UNTR"), "the index of the scratch repository has no untracked cache");
+
+        repo.write("shells", b"/bin/sh\n/bin/ksh\n");
+        repo.write("ksh.conf", b"# as the package ships it\n");
+        std::fs::remove_file(repo.at("old.conf")).unwrap();
+        repo.write("apk/world", b"busybox\nloksh\n");
+        repo.write("apk/world.lock", b"# world: busybox loksh\n");
+        let held = repo.hold(&["shells", "ksh.conf", "old.conf"]);
+        let (old, new, paths) = repo.build(&held, "busybox\nloksh\n", "# world: busybox loksh\n", "apply: +loksh");
+        repo.write("motd", b"staged by them\n");
+        git_out(&["add", "motd"]).unwrap();
+        assert_eq!(publish(&old, &new, &paths, "apply: +loksh").map_err(|e| e.why), Ok(Vec::new()));
+        repo.nothing_left();
+        assert_eq!(repo.head(), new);
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "M  motd\n");
+        assert_eq!(repo.entry("motd"), format!("100644 {} 0\tmotd\n", repo.oid(b"staged by them\n")));
+        git_out(&["fsck", "--strict"]).unwrap();
+        // git goes on with that index: a commit of theirs, and all is clean
+        git_out(&["commit", "-q", "-m", "theirs again"]).unwrap();
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "");
+        repo.ran();
     }
 
     // What could not be put back is said, with the path, in place of "as it was".
