@@ -44,9 +44,10 @@ import lib  # noqa: E402
 
 FILM_NAME = "film.mp4"
 FORMAT = 1
-# The largest film the site takes. Measured on the output of run 51827767019 (24 tests, 21
-# minutes, 4822 lines): a film of about five minutes at 1280x720 and 10 frames per second
-# is 3 to 4 MiB. The bound leaves room for a list twice as long.
+# The largest film the site takes. Measured in CI run 51843627606 (27 tests, 24 minutes,
+# 5300 lines): a film of 5 min 39 s at 1280x720 and 10 frames per second is 6.6 MiB. The
+# bound leaves room for a list half as long again; a film over it is encoded again,
+# coarser, by test/ci-film.py, and if that is not enough the run has no film and says so.
 FILM_MAX_BYTES = 10 * 1024 * 1024
 # Films are kept for this many of the latest runs: at most FILM_RUNS * FILM_MAX_BYTES
 # (120 MiB) of films in the site as it is served.

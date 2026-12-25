@@ -247,7 +247,12 @@ def test_film(tmp, film, site, keep):
           and f"sha256 {meta['sha256']}" in r.stdout and f"{meta['bytes']} bytes" in r.stdout, r.stdout[-500:])
     check("it says how the time was made shorter: 8 times faster, silences of one second, 30 rows a second",
           (meta.get("speed"), meta.get("idle_cap_s"), meta.get("line_rate")) == (8.0, 1.0, 30.0), str(meta))
-    check("the fonts are the pinned ones and nothing was left out", meta.get("notes") == [], str(meta.get("notes")))
+    # The fonts are the runner's: a build of them that is not known is a note, by design
+    # (checked further down with files made up for it), and is no defect of this film.
+    def other_notes(m):
+        return [n for n in m.get("notes", ["no notes"]) if not n.endswith(film.FONT_NOTE)]
+
+    check("nothing was left out (no note but one on the build of the fonts)", other_notes(meta) == [], str(meta.get("notes")))
 
     card = film.CARD_SECONDS
     length = [b - a for a, b in zip(starts[1:6], starts[2:7])]
@@ -376,7 +381,7 @@ def test_film(tmp, film, site, keep):
     r = py("test/ci-film.py", "out/report", cwd=job)
     meta2 = read_run(report).get("film") or {}
     items2 = meta2.get("items", [])
-    ok = r.returncode == 0 and "error" not in meta2 and len(items2) == 8 and meta2.get("notes") == []
+    ok = r.returncode == 0 and "error" not in meta2 and len(items2) == 8 and other_notes(meta2) == []
     inside = frames.at(items2[6]["start"] + card + 2.0) if ok else b""
     check("desktop_film: the video of the session is shown in place of the pictures, at its own pace, with its caption",
           ok and near((0x30, 0xA0, 0x60), 40)(frames.px(inside, *centre))
@@ -395,6 +400,28 @@ def test_film(tmp, film, site, keep):
           and any("video of the graphical session was not used" in n for n in meta3.get("notes", [])),
           f"{meta3.get('error')} {meta3.get('notes')}")
     os.remove(video)
+
+    # Fonts of a build that is not known: used all the same, and named.
+    other_fonts = os.path.join(tmp, "other-fonts")
+    os.makedirs(other_fonts)
+    font_dir = os.environ.get("FILM_FONT_DIR") or film.FONT_DIR
+    for name in film.FONT_SHA256:
+        with open(os.path.join(font_dir, name), "rb") as f:
+            data = f.read()
+        with open(os.path.join(other_fonts, name), "wb") as f:
+            f.write(data + b"\0")
+    with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
+        json.dump(run, f)
+    r = py("test/ci-film.py", "out/report", cwd=job, env={"FILM_FONT_DIR": other_fonts})
+    meta4 = read_run(report).get("film") or {}
+    check("fonts of a build that is not known: the film is made with them, and its notes and the log name both files",
+          r.returncode == 0 and "error" not in meta4 and len(meta4.get("items", [])) == 8
+          and sorted(meta4.get("notes", [])) == sorted(f"{name} {film.FONT_NOTE}" for name in film.FONT_SHA256)
+          and all(f"ci-film: note: {name} {film.FONT_NOTE}" in r.stdout for name in film.FONT_SHA256),
+          f"{meta4.get('error')} {meta4.get('notes')} {r.stderr[-300:]}")
+    check("the two builds of the fonts that are known: the one this was made with and the one of the CI runner",
+          all(len(known) == 2 and len(set(known)) == 2 and all(len(h) == 64 for h in known)
+              for known in film.FONT_SHA256.values()))
 
     # A film that cannot be made.
     with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:

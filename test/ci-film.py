@@ -100,13 +100,22 @@ X264 = ["-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-pix_fmt"
         "-x264-params", "me=umh:merange=96:bframes=0", "-g", str(FPS * 10)]
 
 FONT_DIR = "/usr/share/fonts/truetype/dejavu"
-# DejaVu 2.37, the files of the fonts-dejavu packages. Other bytes under these names are
-# used all the same and named in "notes": a font is not code, and a film with another cut
-# of the same letters is better than none.
+# DejaVu 2.37, the files of the fonts-dejavu packages. The packages build the fonts from
+# their sources, so two builds of one version are not the same bytes: the builds known
+# here are 2.37-8 and 2.37-8build1 (the one the CI runner had on 2026-12-25). Other bytes
+# under these names are used all the same and named in "notes": a font is not code, and a
+# film with another cut of the same letters is better than none.
 FONT_SHA256 = {
-    "DejaVuSansMono.ttf": "c805f9436dbc268644c1d9584f01a601a653e028e08fd74b9b949f6cf8304d88",
-    "DejaVuSansMono-Bold.ttf": "3a3c502eeff669a231549e80df9f7c49de109bafe303170409e905d0b31a38fe",
+    "DejaVuSansMono.ttf": (
+        "c805f9436dbc268644c1d9584f01a601a653e028e08fd74b9b949f6cf8304d88",
+        "a54dca07c76d6289e717e75e0a58c0128f6d7269ef3faf76417c9d7d3bba37ab",
+    ),
+    "DejaVuSansMono-Bold.ttf": (
+        "3a3c502eeff669a231549e80df9f7c49de109bafe303170409e905d0b31a38fe",
+        "2d67eed9b325ee2e69f906ce4f3f6264d5105230a13352c8494daad4f17b12c8",
+    ),
 }
+FONT_NOTE = "is not a build of DejaVu 2.37 known here: the film is drawn with it all the same"
 
 OK_RE = re.compile(r"^ok\s")
 FAIL_RE = re.compile(r"^FAIL\b")
@@ -292,8 +301,8 @@ class Painter:
             path = os.path.join(font_dir, name)
             if not os.path.isfile(path):
                 raise FilmError(f"the font {name} is not in {font_dir} (the package fonts-dejavu-core has it)")
-            if size == FONT_SIZE and name in FONT_SHA256 and sitefilm.sha256(path) != FONT_SHA256[name]:
-                notes.append(f"{name} is not the file of DejaVu 2.37 this was made with")
+            if size == FONT_SIZE and name in FONT_SHA256 and sitefilm.sha256(path) not in FONT_SHA256[name]:
+                notes.append(f"{name} {FONT_NOTE}")
             return ImageFont.truetype(path, size)
 
         for size in (FONT_SIZE, 15, 20, 30):
