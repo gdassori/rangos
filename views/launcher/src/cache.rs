@@ -318,16 +318,33 @@ mod tests {
         assert_eq!(default_path("product", Some(&home.0), Some(Path::new("relative"))), Some(home.0.join(".cache/product/launcher/index")));
         assert_eq!(default_path("product", None, None), None);
         // A home that does not exist: nothing is made there, whoever asks.
-        assert_eq!(default_path("product", Some(Path::new("/proc/no-such-home")), None), None);
+        assert_eq!(default_path("product", Some(&home.0.join("no-such-home")), None), None);
         assert_eq!(default_path("product", None, Some(&home.0.join("no/such/place"))), None);
         // A cache directory that is a file: nowhere.
         fs::write(home.0.join("file"), "").unwrap();
         assert_eq!(default_path("product", None, Some(&home.0.join("file"))), None);
-        // A home that is another user's: nothing is written there. (Root owns `/`, so root
-        // is not asked.)
-        if me() != Some(0) {
-            assert_eq!(default_path("product", Some(Path::new("/")), None), None);
+        // A home, or a cache directory, that is another user's: nothing is written there.
+        // Whose the directory is was read from the file system, not assumed; where no such
+        // directory can be had, this one check is skipped and says so.
+        match somebody_elses(&home.0) {
+            Some(other) => {
+                assert_eq!(default_path("product", Some(&other), None), None, "home {}", other.display());
+                assert_eq!(default_path("product", None, Some(&other)), None, "cache directory {}", other.display());
+            }
+            None => println!("skipped: no directory of another user to try (not root, and /, /usr and /proc are this user's)"),
         }
+    }
+
+    /// A directory that belongs to another user than the one running the test, by the
+    /// owner the file system reports: one made under `dir` and given away, which only root
+    /// can do, else a directory of the system. `None` when there is none.
+    fn somebody_elses(dir: &Path) -> Option<PathBuf> {
+        let me = me()?;
+        let given = dir.join("given-away");
+        fs::create_dir(&given).ok()?;
+        let _ = std::os::unix::fs::chown(&given, Some(if me == 65534 { 65533 } else { 65534 }), None);
+        let theirs = |p: &PathBuf| fs::metadata(p).is_ok_and(|m| m.is_dir() && m.uid() != me);
+        [given, PathBuf::from("/"), PathBuf::from("/usr"), PathBuf::from("/proc")].into_iter().find(theirs)
     }
 
     #[test]
