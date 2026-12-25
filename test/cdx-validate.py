@@ -15,6 +15,14 @@ schema is skipped silently.
 One exception, named here: "format" is asserted for date-time only; iri-reference, uri and
 idn-email are annotations (draft-07 leaves asserting a format to the validator).
 
+date-time is RFC 3339 section 5.6, checked for real dates and times, not only for shape:
+the day must exist in that month of that year (proleptic Gregorian leap years), hours 00-23,
+minutes 00-59, seconds 00-59, an optional fraction of one or more digits, then "Z" or a
+numeric offset +hh:mm / -hh:mm with hh 00-23 and mm 00-59 ("-00:00" included). "T" and "Z"
+may be lower case, as the RFC allows. A leap second, seconds = 60, is accepted only where
+section 5.7 puts one: at 23:59:60 UTC (after applying the offset) on the last day of a
+month. Which months really had one would need a table, which this does not carry.
+
 Exit status: 0 valid, 1 invalid (one line per violation), 2 usage or schema problem.
 """
 
@@ -35,11 +43,42 @@ ASSERTIONS = {
 }
 KNOWN = ANNOTATIONS | SCHEMA_KEYWORDS | SCHEMA_LIST_KEYWORDS | SCHEMA_MAP_KEYWORDS | ASSERTIONS
 FORMATS_NOT_ASSERTED = {"iri-reference", "idn-email", "uri"}
-DATE_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$")
+DATE_TIME = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?"
+    r"(?:[Zz]|([+-])([0-9]{2}):([0-9]{2}))"
+)
 
 
 class SchemaError(Exception):
     pass
+
+
+def days_in_month(year, month):
+    if month == 2:
+        return 29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28
+    return 30 if month in (4, 6, 9, 11) else 31
+
+
+def is_date_time(text):
+    """RFC 3339 date-time with a real calendar date and clock time (see the top of this file)."""
+    m = DATE_TIME.fullmatch(text)
+    if not m:
+        return False
+    year, month, day, hour, minute, second = (int(g) for g in m.groups()[:6])
+    sign, off_hour, off_minute = m.group(7), int(m.group(8) or 0), int(m.group(9) or 0)
+    if not 1 <= month <= 12 or not 1 <= day <= days_in_month(year, month):
+        return False
+    if hour > 23 or minute > 59 or second > 60 or off_hour > 23 or off_minute > 59:
+        return False
+    if second == 60:
+        # A leap second: 23:59:60 UTC on the last day of a month. In UTC that minute is
+        # either 23:59 of the local date or, with a positive offset, of the day before.
+        offset = (off_hour * 60 + off_minute) * (-1 if sign == "-" else 1)
+        utc_minute = hour * 60 + minute - offset
+        if utc_minute == 23 * 60 + 59:
+            return day == days_in_month(year, month)
+        return utc_minute == -1 and day == 1
+    return True
 
 
 def json_type(value):
@@ -157,7 +196,7 @@ class Validator:
                 errors.append(f"{here}: shorter than {schema['minLength']}")
             if "maxLength" in schema and len(value) > schema["maxLength"]:
                 errors.append(f"{here}: longer than {schema['maxLength']}")
-            if schema.get("format") == "date-time" and not DATE_TIME.match(value):
+            if schema.get("format") == "date-time" and not is_date_time(value):
                 errors.append(f"{here}: not a date-time")
         if kind in ("integer", "number"):
             if "minimum" in schema and value < schema["minimum"]:

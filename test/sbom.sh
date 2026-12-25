@@ -16,7 +16,8 @@
 #   - the document is valid against the official CycloneDX 1.5 JSON schema, and documents
 #     broken on purpose are not. The schema files are in test/schema/cyclonedx-1.5 (its
 #     README.md names the source and the licence), unchanged from upstream and checked here
-#     against their SHA-256; nothing is fetched. The validator is test/cdx-validate.py;
+#     against their SHA-256; nothing is fetched. The validator is test/cdx-validate.py; it
+#     must take a timestamp for a date-time only if the date and the time exist (RFC 3339);
 #   - content, test/sbom-check.py: every package of `apk info -v` is a component with a
 #     SHA-256, the component count is that list plus the crates of the Cargo lock files,
 #     the packages the recipe asks for and the kernel are there with a purl.
@@ -304,6 +305,54 @@ EOF
   else
     bad "a document with a signature: exit $rc, wanted 2"; head -n 5 "$work/signed.log"
   fi
+  # metadata.timestamp is a date-time (RFC 3339): the validator must accept every form the
+  # RFC allows and reject dates and times that do not exist, not only wrong shapes.
+  while read -r verdict value; do
+    sed "s#\"timestamp\": \"[^\"]*\"#\"timestamp\": \"$value\"#" "$work/epoch.cdx.json" > "$work/timestamp.json"
+    python3 test/cdx-validate.py "$schemad" "$work/timestamp.json" > "$work/timestamp.log" 2>&1; rc=$?
+    if [ "$verdict" = valid ] && [ "$rc" -eq 0 ] && grep -qF "\"$value\"" "$work/timestamp.json"; then
+      ok "date-time accepted: $value"
+    elif [ "$verdict" = invalid ] && [ "$rc" -eq 1 ] \
+      && [ "$(cat "$work/timestamp.log")" = "cdx-validate: /metadata/timestamp: not a date-time" ]; then
+      ok "date-time rejected: $value"
+    else
+      bad "date-time $value: exit $rc, must be $verdict"
+    fi
+  done <<'EOF'
+valid 2023-11-14T22:13:20Z
+valid 2024-02-29T23:59:59Z
+valid 2000-02-29T00:00:00Z
+valid 2026-01-31T00:00:00.5Z
+valid 2026-04-30T12:30:45.123456789Z
+valid 2026-01-01T00:00:00+05:30
+valid 2026-01-01T00:00:00-08:00
+valid 2026-01-01T00:00:00-00:00
+valid 2026-01-01T00:00:00+23:59
+valid 2026-01-01t00:00:00z
+valid 2016-12-31T23:59:60Z
+valid 2016-12-31T15:59:60-08:00
+valid 2017-01-01T05:29:60.25+05:30
+invalid 2026-02-31T27:65:00Z
+invalid 2026-13-01T00:00:00Z
+invalid 2026-00-10T00:00:00Z
+invalid 2026-01-00T00:00:00Z
+invalid 2026-04-31T00:00:00Z
+invalid 2025-02-29T12:00:00Z
+invalid 1900-02-29T12:00:00Z
+invalid 2026-01-01T24:00:00Z
+invalid 2026-01-01T12:60:00Z
+invalid 2026-01-01T12:00:61Z
+invalid 2026-01-01T12:00:60Z
+invalid 2026-06-15T23:59:60Z
+invalid 2016-12-31T23:59:60-08:00
+invalid 2026-01-01T00:00:00+24:00
+invalid 2026-01-01T00:00:00+01:60
+invalid 2026-01-01T00:00:00+0100
+invalid 2026-01-01T00:00:00
+invalid 2026-01-01T00:00:00.Z
+invalid 2026-01-01 00:00:00Z
+invalid 2026-01-01
+EOF
 fi
 
 # --- the image's own package list ---------------------------------------------------------
