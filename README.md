@@ -107,10 +107,20 @@ The launcher is the small text box that starts things. Its core is the crate `vi
 the rows (programs of the login `PATH`, `.desktop` applications, views, system actions, and
 the commands that can be installed), their ranking for a typed line, and what a row runs: an
 argv with an absolute program, never a string for a shell (the one exception is the row that
-hands a line with `|`, `>`, `&&`, `;` or `$(` to `bash -lc`, as one argument). It draws nothing
-yet; two commands read it, and `rang(1)` has the details:
+hands a line with `|`, `>`, `&&`, `;` or `$(` to the login shell of the account with `-lc`, as
+one argument).
+
+`rang launcher` in a terminal is the launcher: a box with the typed line, the rows for it and
+a last line that says what Enter will run. Enter runs a program in the foreground and the box
+comes back when it ends; `Tab` completes, `Esc` clears, `M-Enter` is a shell, `F1` lists the
+keys. Where the terminal cannot draw a box (`TERM=dumb`, a pipe) or with `--plain` it is a
+line prompt: `Tab` prints the matches as numbered lines, Enter runs the first. Views, system
+actions and installs are listed but not started from it yet. Two more commands read the core,
+and `rang(1)` has the details:
 
 ```sh
+rang launcher                   # the box, in this terminal
+rang launcher --plain --dry-run # the line prompt; say what would run, run nothing
 rang launcher query --json tm   # the rows for a typed line, best first, and their argv
 rang launcher bench             # index and keystroke times on 15 000 made-up rows
 ```
