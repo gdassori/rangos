@@ -29,10 +29,13 @@ re-runnable done-checks, evidence before ticks, state kept in this repository. S
 
 1. Pick a ready task from `plan/tasks.md` (all Depends done; see the roadmap's critical path).
 2. Brief a worker on a new branch `task/<id>` from `main`.
-3. The worker writes the code and adds its end-to-end test as one line in `test/ci.list`.
+3. The worker writes the code and adds its end-to-end test as one file `test/ci.d/<id>.list`
+   (one command per line, comments allowed; see `test/ci.d/README`), never as a line in the shared
+   `test/ci.list`: a shared file changed by every task made every open branch conflict (F51).
+   `python3 test/ci-list.py --list test/ci.list` shows the order and checks the lists.
 4. The worker pushes the branch; the orchestrator opens a pull request `task/<id>` -> `main`
    (title `<id>: ...`, body: what is in it, Done-check evidence, deviations, not verified). CI (`vm.yml`) builds, boots under KVM, runs the boot test, every
-   line of `test/ci.list` and the graphical smoke test. Off `main` it publishes nothing.
+   line of `test/ci.list` and of `test/ci.d/*.list`, and the graphical smoke test. Off `main` it publishes nothing.
 5. The orchestrator verifies independently: reads the CI run of that branch (job summary has the
    `test/ci.list` table; the `report` artifact has run.json, screenshots, serial log), reviews the
    diff against the task's Done-check and Out of scope, and has a fresh reviewer check it when the

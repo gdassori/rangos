@@ -128,10 +128,14 @@ jobs:
     if: ${{ always() && needs.test.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Serializes publishes regardless of which ref triggered them, so two runs never race
-    # pushing to the same gh-pages branch.
+    # Serializes the real publishes, so two runs never race pushing to the same gh-pages
+    # branch. Only a run that pushes (the condition of PUSH below, repeated because the env
+    # context is not available here) joins the shared group; a dry run pushes nothing and
+    # gets a group of its own. A group keeps one running and one pending job and cancels
+    # the older pending one, so dry runs in a shared group cancelled each other and could
+    # displace the publish of a run on main that was waiting (F46).
     concurrency:
-      group: gh-pages-publish
+      group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'gh-pages-publish' || format('gh-pages-dry-run-{0}', github.run_id) }}
       cancel-in-progress: false
     permissions:
       contents: write # the push to gh-pages (main only, see PUSH below)

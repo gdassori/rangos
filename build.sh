@@ -435,9 +435,11 @@ views() {
 }
 
 # cli: run the unit tests, then build the static musl rang/ao binaries into out/bin/.
+# PRODUCT_ID goes to the compiler: `ao` names its state directories after it, also on the
+# installed system, whose own os-release does not carry it (T05.2).
 cli() {
   install_tools
-  export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static"
+  export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
   mkdir -p "$OUT/bin"
   install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang"
@@ -659,6 +661,9 @@ rootfs() {
   cli || { echo "build.sh: cli build failed" >&2; return 1; }
   install -m 755 "$OUT/bin/rang" "$OUT/rootfs/usr/bin/rang" || return 1
   install -m 755 "$OUT/bin/ao" "$OUT/rootfs/usr/bin/ao" || return 1
+  # ao-priv (T05.2): the root half of `ao add|try|rm` is the same binary under a second
+  # name. The installer copies both onto the installed system.
+  ln -sf /usr/bin/ao "$OUT/rootfs/usr/libexec/os/ao-priv" || return 1
   # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
   # /data/apps/sysroot from, same as the core's recipe.conf.
   mkdir -p "$OUT/rootfs/etc/os"
