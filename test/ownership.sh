@@ -78,6 +78,10 @@ scan() {
 	if [ -f "$ROOT/out/test/serial.log" ] && grep -qaF -f "$patterns" "$ROOT/out/test/serial.log"; then
 		leaked=1
 	fi
+	if [ "$leaked" -ne 0 ]; then
+		echo "FAIL - generated secret detected, output withheld" >&2
+		exit 1
+	fi
 }
 
 # --- 1. a fresh install, through the installer. ---
@@ -105,12 +109,12 @@ else
 fi
 
 # --- 2/3. one boot of the installed disk: the audit, the negative control, the audit again.
-# The first line removes the harness's own command file, which the login user owns in /tmp.
+# The harness must have unlinked its own command file before the audit starts.
 # The root shell reads its script from the here-document; doas reads the password from the
 # tty, not from standard input. ---
 PLANT=/var/tmp/ownership-audit-negative-control
 cmd=$(sed -e "s|@USER@|$DEFAULT_USER|g" -e "s|@PLANT@|$PLANT|g" <<'GUEST'
-rm -f /tmp/cmd.sh
+[ ! -e /tmp/cmd.sh ] || exit 1
 doas sh -s <<'ROOTSH'
 U=@USER@
 PLANT=@PLANT@

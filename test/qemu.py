@@ -192,7 +192,10 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret=""):
     doas_secret (T10.12, diskboot only): the logged-in user's password. If <cmd> makes
     `doas` ask for it, it is typed at that no-echo prompt, at most once per <cmd> (a second
     prompt, e.g. after a wrong password, is left unanswered and the command times out)."""
-    b64 = base64.b64encode(cmd.encode()).decode()
+    # Unlink the open script before the first command. In particular a logged-in
+    # user's script must not appear in the ownership audit or survive a failed run.
+    script = 'rm -f "$0" || exit 125\n' + cmd
+    b64 = base64.b64encode(script.encode()).decode()
     pos = len(vm.text())
     # A single serial line is capped by the guest tty's canonical line discipline (Linux
     # N_TTY, ~4096 bytes): a long <cmd> (e.g. T02.15's mkinstalled.sh) must be fed to the
