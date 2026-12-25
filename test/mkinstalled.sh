@@ -31,6 +31,8 @@
 # at what only root can read (test/ownership.sh, test/ao.sh). Since T05.2 every install has
 # `doas` and one rule of its own, for the root half of `ao` only; naming the package again
 # in packages_extra, as this still does, changes nothing.
+# PACKAGES_EXTRA="<name> ..." (env var, optional, T10.11): more packages for the installer's
+# packages_extra, for a test that needs one on the built disk from the first boot on.
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
@@ -64,6 +66,8 @@ fi
 dd if=/dev/zero of="$out" bs=1M count=0 seek=$size_mib 2>/dev/null
 doas_pkgs=""
 [ -z "${DOAS:-}" ] || doas_pkgs=" doas"
+more_pkgs=""
+[ -z "${PACKAGES_EXTRA:-}" ] || more_pkgs=" $PACKAGES_EXTRA"
 
 mkdir -p "$ROOT/out/test"
 passf="$ROOT/out/test/mkinstalled.$$.pass"
@@ -310,7 +314,7 @@ passphrase_file = "/tmp/pass"
 hostname = "\$ID"
 user = "$DEFAULT_USER"
 user_password_file = "/tmp/userpass"
-packages_extra = "$desktop_pkgs$doas_pkgs"
+packages_extra = "$desktop_pkgs$doas_pkgs$more_pkgs"
 ANSWERS
 private_install /usr/sbin/installer run --answers /tmp/answers.toml
 
