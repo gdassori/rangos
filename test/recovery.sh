@@ -16,13 +16,21 @@
 #   2. the installed disk: files with known content are planted under the user's home, a
 #      backup is taken (`rang backup init`, `run`), /etc/apk/world is given a line that
 #      names a package that does not exist, and the failure is shown (`apk fix`, `apk
-#      upgrade`, `ao`);
+#      upgrade`, `ao`); then two changes that have nothing to do with the package list are
+#      left in /etc, one staged (a new file) and one not (an edit of a committed file);
 #   3. the live image against the same disk (LIVE_FIRST, test/common.sh): the page, step by
-#      step, with the first repair (`git -C /etc checkout`); then the same damage again and
-#      the second repair (the hand edit), in the same session; then the page's last steps;
-#   4. the installed disk again: the checks that failed are clean, /etc is as its last
-#      commit with no commit added, the planted files have the checksums of boot 2, and the
-#      snapshot the live session took, restored next to /home, is the same as /home.
+#      step, with the first repair (`git -C /etc checkout HEAD`); then the same damage again
+#      and the second repair (the hand edit); then the damage staged, with a second edit of
+#      the list that is not staged, and the first repair again; all in the same session;
+#      then the page's last steps;
+#   4. the installed disk again: the checks that failed are clean, the package list is the
+#      one of the last commit with no commit added, the two unrelated changes are as they
+#      were left (same content, same staged state), the planted files have the checksums
+#      of boot 2, and the snapshot the live session took, restored next to /home, is the
+#      same as /home.
+#
+# The unrelated changes are there from the damage to the end: `git status` never prints
+# nothing after a repair, it prints those two lines and only those.
 #
 # How /home is shown to be intact: by checksum of the planted files in boot 2 (before the
 # damage), in the live session (before the first repair and after the last) and in boot 4;
@@ -75,12 +83,22 @@ REPO=/srv/recovery-test-repo
 DATA=recovery-test
 NOTE='a file that must survive the recovery'
 TESTUSER=$DEFAULT_USER
+# The two unrelated changes in /etc: a new file, staged; a committed file, edited and not
+# staged. And what `git status` says of them, which every repair must leave as it is.
+STAGED=recovery-test.staged
+TRACKED=recovery-test.tracked
+ST_OTHERS="A  $STAGED
+ M $TRACKED"
+# A package that is installed and not named in the list: the second, unstaged edit of the
+# staged-damage round.
+EXTRA=musl
 
 # fill: the test's own guest text with its placeholders filled in. The lines of the page
 # never pass through it.
 fill() {
 	sed -e "s|@ID@|$PRODUCT_ID|g" -e "s|@USER@|$TESTUSER|g" -e "s|@BAD@|$BAD|g" \
-		-e "s|@REPO@|$REPO|g" -e "s|@DATA@|$DATA|g" -e "s|@NOTE@|$NOTE|g"
+		-e "s|@REPO@|$REPO|g" -e "s|@DATA@|$DATA|g" -e "s|@NOTE@|$NOTE|g" \
+		-e "s|@STAGED@|$STAGED|g" -e "s|@TRACKED@|$TRACKED|g" -e "s|@EXTRA@|$EXTRA|g"
 }
 
 # --- the page ---
@@ -151,10 +169,10 @@ if [ "$(page_names)" = "$STEPS" ]; then
 else
 	bad "the page has the steps this test runs, in this order: $STEPS (the page: $(page_names))"
 fi
-if step_lines repair-edit | grep -qF "/^$BAD\$/d" && step_lines repair-checkout | grep -q 'git -C /etc checkout'; then
-	ok "the page's two repairs are git -C /etc checkout and the removal of the line $BAD"
+if step_lines repair-edit | grep -qF "/^$BAD\$/d" && step_lines repair-checkout | grep -q 'git -C /etc checkout HEAD -- apk/world$'; then
+	ok "the page's two repairs are git -C /etc checkout HEAD -- apk/world (the last commit, into the index and the file) and the removal of the line $BAD"
 else
-	bad "the page's two repairs are git -C /etc checkout and the removal of the line $BAD"
+	bad "the page's two repairs are git -C /etc checkout HEAD -- apk/world (the last commit, into the index and the file) and the removal of the line $BAD"
 fi
 if [ "$fail" -ne 0 ]; then
 	echo "recovery.sh: the page and the test do not agree, nothing to run" >&2
@@ -260,6 +278,9 @@ git -C /etc status --porcelain --untracked-files=all | sed "s/^/$t-STATUS: /"
 echo "$t-STATUS-LINES: $(git -C /etc status --porcelain --untracked-files=all | wc -l)"
 if git -C /etc show HEAD:apk/world | cmp -s - /etc/apk/world; then echo "$t-WORLD=committed"; else echo "$t-WORLD=differs"; fi
 echo "$t-WORLD-BAD-LINES: $(grep -c -x -F '@BAD@' /etc/apk/world)"
+# The two unrelated changes: what the index holds of them, and the files themselves.
+git -C /etc ls-files -s -- @STAGED@ @TRACKED@ | sed "s/^/$t-INDEX: /"
+(cd /etc && sha256sum @STAGED@ @TRACKED@ 2>&1) | sed "s/^/$t-FILE: /"
 ROOTSH
 	echo "$1-STATE-RC=$?"
 }
@@ -309,8 +330,10 @@ sums PLANTED
 
 doas sh -s "$ROOT_HELPERS" <<'ROOTSH'
 eval "$1"
-# The test's own files in /etc (its doas rule, its boot script) become a commit of their
-# own, so that "clean" below means exactly that: git status prints nothing.
+# The test's own files in /etc (its doas rule, its boot script, and the file the unrelated
+# edit is made in later) become a commit of their own, so that "clean" below means exactly
+# that: git status prints nothing.
+echo 'a file of the test, as committed' > /etc/@TRACKED@
 git -C /etc add -A && git -C /etc commit -q -m 'test: scaffolding'; echo "SCAFFOLD-RC=$?"
 t HEALTHY-FIX apk fix --simulate
 t HEALTHY-UPGRADE apk --no-cache upgrade --simulate
@@ -338,6 +361,14 @@ echo "ROOT-BROKEN-RC=$?"
 # The package front door, as the user: refused, and nothing changed.
 ao htop --yes; echo "BROKEN-AO-RC=$?"
 present BROKEN-AO-INFO htop
+# Two changes that have nothing to do with the package list, left standing from here on:
+# an edit of a committed file, not staged; a new file, staged.
+doas sh -s <<'ROOTSH'
+export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+echo 'an unrelated edit, not staged' >> /etc/@TRACKED@ &&
+	echo 'an unrelated new file, staged' > /etc/@STAGED@ && git -C /etc add @STAGED@
+echo "OTHERS-RC=$?"
+ROOTSH
 state BROKEN
 sums BROKEN
 GUEST
@@ -378,10 +409,20 @@ base_commits=$(tagged "$out2" HEALTHY-COMMITS)
 base_head=$(tagged "$out2" HEALTHY-HEAD)
 
 if all "$out2" "DAMAGE-RC=0" "ROOT-BROKEN-RC=0" "BROKEN-STATE-RC=0" "BROKEN-WORLD=differs" "BROKEN-WORLD-BAD-LINES: 1" \
-	"BROKEN-STATUS-LINES: 1" "BROKEN-STATUS:  M apk/world" "BROKEN-COMMITS: $base_commits" "BROKEN-HEAD: $base_head"; then
+	"BROKEN-STATUS:  M apk/world" "BROKEN-COMMITS: $base_commits" "BROKEN-HEAD: $base_head"; then
 	ok "the damage: /etc/apk/world names $BAD, an uncommitted change (git status:  M apk/world)"
 else
 	bad "the damage: /etc/apk/world names $BAD, an uncommitted change (git status:  M apk/world)"
+fi
+# The unrelated changes as they were left: every later stage is compared with these.
+index2=$(tagged "$out2" BROKEN-INDEX)
+files2=$(tagged "$out2" BROKEN-FILE)
+if line "$out2" "OTHERS-RC=0" && [ "$(tagged "$out2" BROKEN-STATUS)" = " M apk/world
+$ST_OTHERS" ] && [ "$(printf '%s\n' "$index2" | grep -c .)" -eq 2 ] &&
+	[ "$(printf '%s\n' "$files2" | grep -cE '^[0-9a-f]{64}  ')" -eq 2 ]; then
+	ok "two unrelated changes are left in /etc: a new file, staged (A  $STAGED); a committed file, edited and not staged ( M $TRACKED)"
+else
+	bad "two unrelated changes are left in /etc: a new file, staged (A  $STAGED); a committed file, edited and not staged ( M $TRACKED)"
 fi
 broken_fix_rc=$(printf '%s\n' "$out2" | sed -n 's/^BROKEN-FIX-RC=\([0-9]*\)$/\1/p')
 broken_upgrade_rc=$(printf '%s\n' "$out2" | sed -n 's/^BROKEN-UPGRADE-RC=\([0-9]*\)$/\1/p')
@@ -430,6 +471,8 @@ facts() {
 	if chroot /mnt git -C /etc show HEAD:apk/world | cmp -s - /mnt/etc/apk/world; then echo "$1-WORLD=committed"; else echo "$1-WORLD=differs"; fi
 	echo "$1-WORLD-BAD-LINES: $(grep -c -x -F '@BAD@' /mnt/etc/apk/world)"
 	echo "$1-WORLD-FILE: $(stat -c '%a %U:%G' /mnt/etc/apk/world)"
+	chroot /mnt git -C /etc ls-files -s -- @STAGED@ @TRACKED@ | sed "s/^/$1-INDEX: /"
+	(cd /mnt/etc && sha256sum @STAGED@ @TRACKED@ 2>&1) | sed "s/^/$1-FILE: /"
 }
 SETUP
 	transcript first unlock mount
@@ -454,6 +497,24 @@ AGAIN
 	transcript first repair-edit
 	transcript fixed2 check
 	echo 'facts EDIT'
+	# The damage a third time, staged now: the line is added and `git add` is run on the
+	# list; then a second edit of the list that is not staged (a package that is installed).
+	# `git checkout -- apk/world` would take the list from the index here, and leave the
+	# line in it: the page's repair takes it from the last commit.
+	fill <<'STAGEDDAMAGE'
+echo '@BAD@' >> /mnt/etc/apk/world && chroot /mnt git -C /etc add apk/world && echo '@EXTRA@' >> /mnt/etc/apk/world; echo "DAMAGE3-RC=$?"
+echo "STAGED-INDEX-BAD-LINES: $(chroot /mnt git -C /etc show :apk/world | grep -c -x -F '@BAD@')"
+echo "STAGED-EXTRA-LINES: $(grep -c -x -F '@EXTRA@' /mnt/etc/apk/world)"
+facts STAGED
+STAGEDDAMAGE
+	transcript broken3 check
+	transcript staged repair-checkout
+	transcript fixed3 check
+	fill <<'RESTORED'
+echo "RESTORED-INDEX-BAD-LINES: $(chroot /mnt git -C /etc show :apk/world | grep -c -x -F '@BAD@')"
+echo "RESTORED-EXTRA-LINES: $(grep -c -x -F '@EXTRA@' /mnt/etc/apk/world)"
+facts RESTORED
+RESTORED
 	transcript first close
 	fill <<'CLOSED'
 if [ -e /dev/mapper/rescue ]; then echo MAPPING=open; else echo MAPPING=closed; fi
@@ -475,6 +536,13 @@ rc3=$?
 set -e
 show "$out3"
 
+# others_as_left <TAG>: at that stage of the live session the two unrelated changes are what
+# boot 2 left: the same entries in the index, the same content in the files.
+others_as_left() {
+	[ -n "$index2" ] && [ "$(tagged "$out3" "$1-INDEX")" = "$index2" ] &&
+		[ -n "$files2" ] && [ "$(tagged "$out3" "$1-FILE")" = "$files2" ]
+}
+
 if [ "$rc3" -eq 0 ] && line "$out3" "LIVE-MEDIUM=yes" && has "$(tagged "$out3" LIVE-CMDLINE)" "os.test=1" &&
 	! has "$(tagged "$out3" LIVE-CMDLINE)" "cryptroot="; then
 	ok "boot 3: with the installed disk attached the machine starts from the live medium"
@@ -490,11 +558,13 @@ if ran_ok "$out3" first/unlock.1 first/unlock.2 first/unlock.3 first/mount.1 fir
 else
 	bad "page, unlock and mount: one encrypted partition found (/dev/vda2), opened with the passphrase typed at cryptsetup's prompt, mounted at /mnt"
 fi
-if all "$out3" "ARRIVED-WORLD=differs" "ARRIVED-WORLD-BAD-LINES: 1" "ARRIVED-STATUS-LINES: 1" "ARRIVED-STATUS:  M apk/world" \
-	"ARRIVED-COMMITS: $base_commits" "ARRIVED-HEAD: $base_head" && [ "$(tagged "$out3" ARRIVED-SUM)" = "$sums2" ]; then
-	ok "the live session finds the disk as boot 2 left it: the damage, the same commit, the planted files"
+if all "$out3" "ARRIVED-WORLD=differs" "ARRIVED-WORLD-BAD-LINES: 1" \
+	"ARRIVED-COMMITS: $base_commits" "ARRIVED-HEAD: $base_head" && [ "$(tagged "$out3" ARRIVED-SUM)" = "$sums2" ] &&
+	[ "$(tagged "$out3" ARRIVED-STATUS)" = " M apk/world
+$ST_OTHERS" ] && others_as_left ARRIVED; then
+	ok "the live session finds the disk as boot 2 left it: the damage, the two unrelated changes, the same commit, the planted files"
 else
-	bad "the live session finds the disk as boot 2 left it: the damage, the same commit, the planted files"
+	bad "the live session finds the disk as boot 2 left it: the damage, the two unrelated changes, the same commit, the planted files"
 fi
 live_snapshot=$(tagged "$out3" LIVE-SNAPSHOT)
 if ran_ok "$out3" first/backup.1 first/backup.2 && line "$out3" "REPO-LINK-RC=0" &&
@@ -504,38 +574,60 @@ else
 	bad "page, backup: rang backup --root /mnt run takes a snapshot of the damaged system from the live medium"
 fi
 
-# broken <label>: the page's check on a damaged list: git shows the change, apk refuses.
+# broken <label> <XY>: the page's check on a damaged list: git status shows the list with
+# the columns <XY> and, after it, the two unrelated changes; apk refuses and names the
+# package; git diff HEAD shows the line as added.
 broken() {
-	[ "$(status "$out3" "$1/check.1")" = 0 ] && [ "$(said "$out3" "$1/check.1")" = " M apk/world" ] || return 1
+	[ "$(status "$out3" "$1/check.1")" = 0 ] && [ "$(said "$out3" "$1/check.1")" = "$2 apk/world
+$ST_OTHERS" ] || return 1
 	b_rc=$(status "$out3" "$1/check.2")
 	[ -n "$b_rc" ] && [ "$b_rc" -ne 0 ] || return 1
 	b_said=$(said "$out3" "$1/check.2")
 	line "$b_said" "ERROR: unable to select packages:" && rline "$b_said" " +$BAD \\(no such package\\):" &&
-		rline "$b_said" " +required by: world\\[$BAD\\]"
+		rline "$b_said" " +required by: world\\[$BAD\\]" || return 1
+	[ "$(status "$out3" "$1/check.3")" = 0 ] && line "$(said "$out3" "$1/check.3")" "+$BAD"
 }
-# fixed <label>: the page's check on a repaired list: git prints nothing, apk ends with OK.
+# fixed <label>: the page's check on a repaired list: git status prints the two unrelated
+# changes and only those, apk ends with OK, git diff HEAD prints nothing.
 fixed() {
-	ran_ok "$out3" "$1/check.1" "$1/check.2" && [ -z "$(said "$out3" "$1/check.1")" ] &&
-		said "$out3" "$1/check.2" | tail -n 1 | grep -q '^OK: '
+	ran_ok "$out3" "$1/check.1" "$1/check.2" "$1/check.3" && [ "$(said "$out3" "$1/check.1")" = "$ST_OTHERS" ] &&
+		said "$out3" "$1/check.2" | tail -n 1 | grep -q '^OK: ' && [ -z "$(said "$out3" "$1/check.3")" ]
 }
-# as_committed <TAG>: /etc is as its last commit, which is still the one of boot 2; the
-# planted files are as planted.
+# as_committed <TAG>: the package list is the one of the last commit, in the file and in the
+# index; that commit is still the one of boot 2; the two unrelated changes are as boot 2
+# left them; the planted files are as planted.
 as_committed() {
-	all "$out3" "$1-WORLD=committed" "$1-WORLD-BAD-LINES: 0" "$1-STATUS-LINES: 0" "$1-COMMITS: $base_commits" \
-		"$1-HEAD: $base_head" "$1-WORLD-FILE: 644 root:root" && [ "$(tagged "$out3" "$1-SUM")" = "$sums2" ]
+	all "$out3" "$1-WORLD=committed" "$1-WORLD-BAD-LINES: 0" "$1-COMMITS: $base_commits" \
+		"$1-HEAD: $base_head" "$1-WORLD-FILE: 644 root:root" && [ "$(tagged "$out3" "$1-SUM")" = "$sums2" ] &&
+		[ "$(tagged "$out3" "$1-STATUS")" = "$ST_OTHERS" ] && others_as_left "$1"
 }
-check "page, check on the damaged list: git status shows  M apk/world, apk fix --simulate fails and names $BAD" broken broken1
-check "page, repair 1: chroot /mnt git -C /etc checkout -- apk/world exits 0" ran_ok "$out3" first/repair-checkout.1
-check "page, check after repair 1: git status prints nothing, apk fix --simulate ends with OK" fixed fixed1
-check "after repair 1: the list is the committed one, /etc is clean, no commit was added, the planted files are unchanged" as_committed CHECKOUT
-if all "$out3" "DAMAGE2-RC=0" "AGAIN-WORLD=differs" "AGAIN-WORLD-BAD-LINES: 1" "AGAIN-STATUS:  M apk/world" && broken broken2; then
-	ok "the same damage again (the line at the top of the list): the page's check fails as before"
+check "page, check on the damaged list: git status shows  M apk/world and the two unrelated changes, apk fix --simulate fails and names $BAD, git diff HEAD shows +$BAD" broken broken1 " M"
+check "page, repair 1: chroot /mnt git -C /etc checkout HEAD -- apk/world exits 0" ran_ok "$out3" first/repair-checkout.1
+check "page, check after repair 1: git status lists the two unrelated changes and only those, apk fix --simulate ends with OK, git diff HEAD prints nothing" fixed fixed1
+check "after repair 1: the list is the committed one, no commit was added, both unrelated changes are as before (same content, same staged state), the planted files are unchanged" as_committed CHECKOUT
+if all "$out3" "DAMAGE2-RC=0" "AGAIN-WORLD=differs" "AGAIN-WORLD-BAD-LINES: 1" && broken broken2 " M"; then
+	ok "the same damage again (the line at the top of the list, not staged): the page's check fails as before"
 else
-	bad "the same damage again (the line at the top of the list): the page's check fails as before"
+	bad "the same damage again (the line at the top of the list, not staged): the page's check fails as before"
 fi
 check "page, repair 2: the hand edit (sed removes the line $BAD) exits 0" ran_ok "$out3" first/repair-edit.1
-check "page, check after repair 2: git status prints nothing, apk fix --simulate ends with OK" fixed fixed2
-check "after repair 2: the list is the committed one, /etc is clean, no commit was added, the planted files are unchanged" as_committed EDIT
+check "page, check after repair 2: git status lists the two unrelated changes and only those, apk fix --simulate ends with OK, git diff HEAD prints nothing" fixed fixed2
+check "after repair 2: the list is the committed one, no commit was added, both unrelated changes are as before (same content, same staged state), the planted files are unchanged" as_committed EDIT
+if all "$out3" "DAMAGE3-RC=0" "STAGED-INDEX-BAD-LINES: 1" "STAGED-EXTRA-LINES: 1" "STAGED-WORLD=differs" "STAGED-WORLD-BAD-LINES: 1" &&
+	[ "$(tagged "$out3" STAGED-STATUS)" = "MM apk/world
+$ST_OTHERS" ] && others_as_left STAGED; then
+	ok "the damage staged: the line $BAD is in the index (git add), a second edit of the list is not staged (git status: MM apk/world)"
+else
+	bad "the damage staged: the line $BAD is in the index (git add), a second edit of the list is not staged (git status: MM apk/world)"
+fi
+check "page, check on the staged damage: git status shows MM apk/world and the two unrelated changes, apk fix --simulate fails and names $BAD, git diff HEAD shows +$BAD" broken broken3 "MM"
+if ran_ok "$out3" staged/repair-checkout.1 && all "$out3" "RESTORED-INDEX-BAD-LINES: 0" "RESTORED-EXTRA-LINES: 0"; then
+	ok "page, repair 1 on the staged damage: chroot /mnt git -C /etc checkout HEAD -- apk/world exits 0; the line $BAD is gone from the index and from the file, the unstaged edit with it"
+else
+	bad "page, repair 1 on the staged damage: chroot /mnt git -C /etc checkout HEAD -- apk/world exits 0; the line $BAD is gone from the index and from the file, the unstaged edit with it"
+fi
+check "page, check after that repair: git status lists the two unrelated changes and only those, apk fix --simulate ends with OK, git diff HEAD prints nothing" fixed fixed3
+check "after that repair: the list is the committed one, no commit was added, both unrelated changes are as before (same content, same staged state), the planted files are unchanged" as_committed RESTORED
 if ran_ok "$out3" first/close.1 first/close.2 first/close.3 first/reboot.1 && all "$out3" "MAPPING=closed" "MOUNTED-AT-MNT: 0"; then
 	ok "page, last steps: umount, cryptsetup close and reboot exit 0; nothing is left mounted or open"
 else
@@ -570,6 +662,15 @@ t BACKUP-CHECK rang backup check
 ROOTSH
 echo "ROOT-REPAIRED-RC=$?"
 state REPAIRED
+# ao does not work while /etc holds a staged change, whatever the file (its own rule, the
+# page says so): shown here with the test's staged file, which has done its work by now
+# and is then taken out of the index, so that the page's last step can run.
+ao htop --yes; echo "STAGED-AO-RC=$?"
+present STAGED-AO-INFO htop
+doas sh -s <<'ROOTSH'
+export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+git -C /etc reset -q -- @STAGED@; echo "UNSTAGE-RC=$?"
+ROOTSH
 GUEST
 	transcript first after
 	fill <<'GUEST'
@@ -591,11 +692,16 @@ if all "$out4" "REPAIRED-FIX-RC=0" "REPAIRED-UPGRADE-RC=0" && rline "$out4" 'REP
 else
 	bad "the checks that failed are clean: apk fix --simulate and apk upgrade --simulate exit 0"
 fi
-if all "$out4" "REPAIRED-STATE-RC=0" "REPAIRED-STATUS-LINES: 0" "REPAIRED-WORLD=committed" "REPAIRED-WORLD-BAD-LINES: 0" \
-	"REPAIRED-COMMITS: $base_commits" "REPAIRED-HEAD: $base_head"; then
-	ok "the recovery left /etc clean (git status prints nothing) and made no commit: HEAD is the commit of boot 2"
+if all "$out4" "REPAIRED-STATE-RC=0" "REPAIRED-WORLD=committed" "REPAIRED-WORLD-BAD-LINES: 0" \
+	"REPAIRED-COMMITS: $base_commits" "REPAIRED-HEAD: $base_head" && [ "$(tagged "$out4" REPAIRED-STATUS)" = "$ST_OTHERS" ]; then
+	ok "the recovery left the package list as its last commit has it and made no commit (HEAD is the commit of boot 2): git status lists the two unrelated changes and only those"
 else
-	bad "the recovery left /etc clean (git status prints nothing) and made no commit: HEAD is the commit of boot 2"
+	bad "the recovery left the package list as its last commit has it and made no commit (HEAD is the commit of boot 2): git status lists the two unrelated changes and only those"
+fi
+if [ -n "$index2" ] && [ "$(tagged "$out4" REPAIRED-INDEX)" = "$index2" ] && [ -n "$files2" ] && [ "$(tagged "$out4" REPAIRED-FILE)" = "$files2" ]; then
+	ok "the unrelated staged file and the unrelated unstaged edit are exactly as before the recovery: same content, same staged state"
+else
+	bad "the unrelated staged file and the unrelated unstaged edit are exactly as before the recovery: same content, same staged state"
 fi
 check "the planted files have the sha256 they had before the damage" [ "$(tagged "$out4" REBOOTED-SUM)" = "$sums2" ]
 if all "$out4" "VERIFY-INIT-RC=0" "VERIFY-RESTORE-RC=0" "REBOOTED-SNAPSHOT: $live_snapshot" && [ -n "$live_snapshot" ] &&
@@ -611,12 +717,19 @@ else
 	bad "rang backup: diff -rq of that snapshot's /home and /home after the recovery finds no difference (the shell history of the test's own logins aside)"
 fi
 check "rang backup check: the repository verifies" line "$out4" "BACKUP-CHECK-RC=0"
+if rline "$out4" 'STAGED-AO-RC=[1-9][0-9]*' && line "$out4" "STAGED-AO-INFO: [] rc=1" &&
+	has "$out4" "has staged changes that are not committed" && line "$out4" "UNSTAGE-RC=0"; then
+	ok "with the unrelated staged file still there ao htop is refused (staged changes that are not committed) and installs nothing; the test then takes its file out of the index"
+else
+	bad "with the unrelated staged file still there ao htop is refused (staged changes that are not committed) and installs nothing; the test then takes its file out of the index"
+fi
 after_rc=$(status "$out4" first/after.1)
 if [ "$after_rc" = 0 ] && all "$out4" "AFTER-INFO: [htop] rc=0" "AFTER-STATE-RC=0" "AFTER-SUBJECT: add: htop" \
-	"AFTER-COMMITS: $((base_commits + 1))" "AFTER-STATUS-LINES: 0"; then
-	ok "page, on the installed system: ao htop installs again and records it (one new commit, add: htop; /etc clean)"
+	"AFTER-COMMITS: $((base_commits + 1))" && [ "$(tagged "$out4" AFTER-STATUS)" = " M $TRACKED
+?? $STAGED" ] && [ -n "$files2" ] && [ "$(tagged "$out4" AFTER-FILE)" = "$files2" ]; then
+	ok "page, on the installed system: ao htop installs again and records it (one new commit, add: htop); the two unrelated files are not in it and are unchanged"
 else
-	bad "page, on the installed system: ao htop installs again and records it (one new commit, add: htop; /etc clean)"
+	bad "page, on the installed system: ao htop installs again and records it (one new commit, add: htop); the two unrelated files are not in it and are unchanged"
 fi
 
 # Reached only if no captured output and no serial log held a generated secret (show).
