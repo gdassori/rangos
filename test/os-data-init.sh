@@ -20,30 +20,34 @@ img="$ROOT/out/test/os-data-init-disk.img"
 mkdir -p "$ROOT/out/test"
 rm -f "$img"
 dd if=/dev/zero of="$img" bs=1M count=0 seek=2048 2>/dev/null
-cleanup() { rm -f "$img"; }
+cleanup() { rm -f "$img" "$ROOT/out/test/os-data-init.pass"; }
 trap cleanup EXIT
 
 export EXTRA_DISK=$img
-PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
-[ -n "$PASS" ] || { echo "could not generate a test passphrase" >&2; exit 1; }
+# The passphrase never becomes a string on an argv (F30): it is generated straight into a
+# mode-600 file under out/test, and qemu.py copies that file into each guest as /tmp/p
+# (GUEST_FILES, test/common.sh).
+passf="$ROOT/out/test/os-data-init.pass"
+(umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$passf")
+[ -s "$passf" ] || { echo "could not generate a test passphrase" >&2; exit 1; }
+export GUEST_FILES="$passf:/tmp/p"
 
 sum_first_mib() { dd if="$img" bs=1M count=1 2>/dev/null | sha256sum | cut -d' ' -f1; }
 
 # 1. Without --yes, nothing changes (compare the disk's first MiB before/after).
 before=$(sum_first_mib)
-out1=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p; /usr/libexec/os/os-data-init --passphrase-file /tmp/p /dev/vda; echo RC=\$?")
+out1=$("$TESTDIR/run.sh" "/usr/libexec/os/os-data-init --passphrase-file /tmp/p /dev/vda; echo RC=\$?")
 after=$(sum_first_mib)
 if has "$out1" "RC=0"; then bad "refuses to run without --yes"; else ok "refuses to run without --yes"; fi
 if [ "$before" = "$after" ]; then ok "changes nothing without --yes (first MiB unchanged)"; else bad "changes nothing without --yes (first MiB unchanged)"; fi
 
 # 2. Refuses the boot medium (the booted image's own ESP, /dev/vdb here).
-out2=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p; /usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/vdb; echo RC=\$?")
+out2=$("$TESTDIR/run.sh" "/usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/vdb; echo RC=\$?")
 if has "$out2" "boot medium" && ! has "$out2" "RC=0"; then ok "refuses the boot device"; else bad "refuses the boot device"; fi
 
 # 2b. A disk carrying ANOTHER OS's ESP (a foreign \EFI\BOOT\BOOTX64.EFI) is not the boot
 # medium: the installer must be able to overwrite it.
-out2b=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p
-sgdisk -Z /dev/vda >/dev/null 2>&1; sgdisk -n 1:0:+64M -t 1:ef00 /dev/vda >/dev/null
+out2b=$("$TESTDIR/run.sh" "sgdisk -Z /dev/vda >/dev/null 2>&1; sgdisk -n 1:0:+64M -t 1:ef00 /dev/vda >/dev/null
 mkfs.vfat /dev/vda1 >/dev/null; mkdir -p /tmp/e; mount -t vfat /dev/vda1 /tmp/e
 mkdir -p /tmp/e/EFI/BOOT; echo 'ID=otheros' > /tmp/e/EFI/BOOT/BOOTX64.EFI; umount /tmp/e
 /usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/vda; echo RC=\$?")
@@ -51,8 +55,7 @@ if has "$out2b" "RC=0"; then ok "accepts a disk with a foreign EFI loader"; else
 
 # 3. The real run: GPT + LUKS2 (D04.3) + ext4 + D04.14's top-level tree, left mounted at
 # /mnt via --target.
-out3=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p
-/usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p --target /mnt /dev/vda
+out3=$("$TESTDIR/run.sh" "/usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p --target /mnt /dev/vda
 echo RC=\$?
 echo ---DUMP---; cryptsetup luksDump /dev/vda2
 echo ---BLKID---; blkid /dev/mapper/root

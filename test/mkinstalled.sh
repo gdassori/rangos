@@ -20,6 +20,9 @@
 #   5. LUKS is closed.
 # The passphrase is generated fresh for this run, never committed; written to
 # [passphrase-out-file] if given (mode 600), otherwise to <out.img>.pass next to the image.
+# Neither it nor the user password is ever a string on an argv (F30): both are generated
+# straight into mode-600 files under out/test, which qemu.py copies into the guest
+# (GUEST_FILES, test/common.sh).
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
@@ -48,10 +51,16 @@ if [ -n "${DESKTOP:-}" ]; then
 fi
 dd if=/dev/zero of="$out" bs=1M count=0 seek=$size_mib 2>/dev/null
 
-PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
-[ -n "$PASS" ] || { echo "could not generate a test passphrase" >&2; exit 1; }
-USERPASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
-[ -n "$USERPASS" ] || { echo "could not generate a test user password" >&2; exit 1; }
+mkdir -p "$ROOT/out/test"
+passf="$ROOT/out/test/mkinstalled.$$.pass"
+userpassf="$ROOT/out/test/mkinstalled.$$.userpass"
+cleanup() { rm -f "$passf" "$userpassf"; }
+trap cleanup EXIT
+gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$1"); }
+gen_secret "$passf"
+gen_secret "$userpassf"
+[ -s "$passf" ] && [ -s "$userpassf" ] || { echo "could not generate the test secrets" >&2; exit 1; }
+export GUEST_FILES="$passf:/tmp/pass $userpassf:/tmp/userpass"
 
 export EXTRA_DISK=$out
 export NET=1
@@ -231,8 +240,8 @@ fi
 script=$(cat <<GUEST
 set -e
 . /etc/os-release
-printf '%s' '$PASS' > /tmp/pass
-printf '%s' '$USERPASS' > /tmp/userpass
+# /tmp/pass and /tmp/userpass are already here: qemu.py copied them in (GUEST_FILES).
+[ -s /tmp/pass ] && [ -s /tmp/userpass ] || { echo "mkinstalled: no /tmp/pass or /tmp/userpass in the guest" >&2; exit 1; }
 
 # --- pinned-key check (D09.9): the live image's own keys vs. keys/alpine, by content hash ---
 got=\$(sha256sum /etc/apk/keys/*.rsa.pub 2>/dev/null | awk '{print \$1}' | sort)
@@ -255,7 +264,9 @@ ANSWERS
 
 # --- test-only extras around the real install: reopen what installer run closed, so this
 # script can add the DESKTOP=1 smoke-test scaffolding, the serial-console boot-report, and
-# check for leaked overlay/ content - none of which the real installer ever does. ---
+# check for leaked overlay/ content - none of which the real installer ever does. "root" is
+# only this live session's name for the opened volume (the one os-data-init uses too); the
+# installed system itself opens it as <PRODUCT_ID>-root (its kernel command line). ---
 cryptsetup luksOpen --key-file /tmp/pass /dev/vda2 root
 mount /dev/mapper/root /mnt
 mkdir -p /mnt/boot/efi
@@ -269,7 +280,7 @@ $desktop_setup
 umount /mnt/sys /mnt/proc /mnt/dev
 
 # Test-only boot-report (never the product's init path, T02.15 Done-check): proves the root
-# really is ext4 on /dev/mapper/root before the login prompt. The installer (T11.1) must
+# really is ext4 on /dev/mapper/<PRODUCT_ID>-root before the login prompt. The installer (T11.1) must
 # never ship this file.
 cat > /mnt/etc/local.d/report.start <<'REPORT'
 #!/bin/sh
@@ -310,6 +321,6 @@ GUEST
 
 "$TESTDIR/run.sh" "$script"
 
-printf '%s' "$PASS" > "$passout"
+(umask 077 && cat "$passf" > "$passout")
 chmod 600 "$passout"
 echo "mkinstalled: built $out, passphrase in $passout"
