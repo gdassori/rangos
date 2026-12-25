@@ -133,6 +133,13 @@ updates this file.
   with additions instead of multiplications, and on the recommendation (a QEMU task suite first,
   research note for the rest) said "adda fra le note del progetto" (add it to the project notes).
   Note: plan/notes/small-local-model.md; task T10.16 (post-1.0 backlog). No v1.0 scope change.
+- 2026-12-25, 1.34 where tasks run: "vorrei spostare lo sviluppo di questo task in claude cloud,
+  invece di farlo in locale" (move the development to cloud sessions instead of locally). Answers:
+  "All tasks from now on"; VM tests "Through GitHub CI". Method: each task gets a cloud session
+  briefed by the orchestrator, working on its own `task/<id>` branch; the session adds its
+  end-to-end test to `test/ci.list`; the CI workflow (which has KVM) runs it on the branch push and
+  publishes nothing off main; the orchestrator reads the CI result, re-runs the Done-check locally,
+  runs the privacy check over the branch diff (the local denylist is not in the cloud) and merges.
 
 ## Decisions
 

@@ -30,7 +30,7 @@ jobs:
     # genuinely stuck run fails loud instead of burning the whole job minutes budget.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # GitHub-hosted Linux runners that expose /dev/kvm need this udev rule to make it
       # usable by an unprivileged container (see plan/design/10-quality.md D10.3). A runner
@@ -63,6 +63,28 @@ jobs:
       - name: Serial smoke command (test/run.sh)
         run: test/run.sh 'cat /etc/os-release'
 
+      # Each task adds its own end-to-end test to test/ci.list on its branch (ruling 1.34:
+      # tasks are developed in cloud sessions without KVM, so this job is where their VM
+      # tests run). Every listed command runs even if an earlier one failed; the step fails
+      # if any did, and the results table goes to the job summary and the report.
+      - name: Task tests (test/ci.list)
+        run: |
+          # out/ci-tests.md, not out/report/: smoke-desktop.sh recreates out/report/; the
+          # collect step below copies the table in.
+          fail=0
+          echo "| test | result | seconds |" > out/ci-tests.md
+          echo "|---|---|---|" >> out/ci-tests.md
+          while IFS= read -r cmd; do
+            case "$cmd" in '' | '#'*) continue ;; esac
+            echo "::group::$cmd"
+            start=$(date +%s)
+            if sh -c "$cmd" </dev/null; then res=pass; else res=FAIL; fail=1; fi
+            echo "::endgroup::"
+            echo "| \`$cmd\` | $res | $(( $(date +%s) - start )) |" >> out/ci-tests.md
+          done < test/ci.list
+          cat out/ci-tests.md >> "$GITHUB_STEP_SUMMARY"
+          exit $fail
+
       - name: Graphical desktop smoke test (test/smoke-desktop.sh, T10.13)
         run: test/smoke-desktop.sh
 
@@ -76,6 +98,9 @@ jobs:
           mkdir -p out/report
           if [ -s out/test/serial.log ]; then
             cp out/test/serial.log out/report/serial.log
+          fi
+          if [ -s out/ci-tests.md ]; then
+            cp out/ci-tests.md out/report/ci-tests.md
           fi
           if [ ! -s out/report/run.json ]; then
             python3 - <<'PY'
@@ -114,7 +139,7 @@ jobs:
 
       - name: Upload the report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: report
           path: out/report/
@@ -144,14 +169,14 @@ jobs:
     steps:
       # The generator (site/) of the commit under test. No credentials kept here; the push
       # further down authenticates explicitly with the workflow token, only when PUSH.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Download this run's report
         id: download
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: report
           path: report

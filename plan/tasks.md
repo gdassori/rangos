@@ -1,5 +1,5 @@
 > **PHASE 0 re-design (rulings 1.24-1.29) consolidated, reviewed (R16-R19, all B, fixed:
-> `plan/design/14-review.md`) and approved 2026-12-24 (ruling 1.30). Execution resumed: T03.12, T11.12, T09.2 done; plan change P1 applied; T04.12, T02.15 done; T10.13, T10.14 done (CI green, reports on https://gdassori.github.io/rangos/); next T11.1.** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
+> `plan/design/14-review.md`) and approved 2026-12-24 (ruling 1.30). Execution resumed: T03.12, T11.12, T09.2 done; plan change P1 applied; T04.12, T02.15 done; T10.13, T10.14 done (CI green, reports on https://gdassori.github.io/rangos/); next T11.1. From ruling 1.34 on, tasks run in cloud sessions with their VM tests in CI (`test/ci.list`).** Earlier approval: ruling 1.23. Index: `plan/design/00-index.md`; roadmap:
 > `plan/design/12-roadmap.md`; open questions: `plan/design/13-questions.md`; conflicts:
 > `plan/design/00-conflicts.md`.
 
@@ -1184,7 +1184,7 @@ Open findings:
 - F23 (major, test/qemu.py, B, CLOSED 2026-12-25 in 09beacc): `run_capture` sent a command as one serial line; past the guest tty's 4096-byte canonical limit it was silently truncated. Found by the T02.15 worker; now sent in chunks of at most 2048 bytes.
 - F24 (major, test/common.sh, B, CLOSED 2026-12-25 in e024434): the cleanup trap `docker kill` fails once the container has gone, and under `set -e` that replaced the exit status: `test/smoke-desktop.sh` printed PASS and exited 1 (every CI run would have been red). Found by the orchestrator re-running T10.13. Fixed with `|| true` in the trap.
 - F25 (minor, test/qemu.py, B, CLOSED 2026-12-25 in e024434): run.json's sway/Chromium/page timings were host clock readings taken after the serial shell came up, so all read 25.4 s. They now come from the guest uptime carried by each SMOKE-STEP line (`guest_uptime_s`). Same commit: a fresh Chromium profile per boot (a second boot showed a "Restore pages?" bubble) and `--test-type` (no flag warning bar). Also a7da9f5/de901ae: the run date in the C locale (the host locale's calendar gave year 2569) and the QEMU container image tagged by test/Dockerfile's hash.
-- F26 (minor, .github/workflows/vm.yml, B, open): the first run warns that actions/checkout and actions/upload-artifact v4 target Node.js 20, now forced onto Node.js 24 by the runner; bump the pins to their Node 24 releases (SHA-pinned) in the next CI change.
+- F26 (minor, .github/workflows/vm.yml, B, CLOSED 2026-12-25): the first run warned that actions/checkout and actions/upload-artifact v4 target Node.js 20. Pins bumped to checkout v7.0.1, upload-artifact v7.0.2, download-artifact v8.0.2 (all node24, SHA-pinned), together with the `test/ci.list` step of ruling 1.34.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.

@@ -1,0 +1,5 @@
+# End-to-end tests the CI workflow runs after `./build.sh all` and the boot test, one shell
+# command per line (ruling 1.34). A task adds its own test here on its branch; keep each
+# line self-contained (it may build its own disk images under out/).
+scripts/test-privacy-check
+test/os-data-init.sh
