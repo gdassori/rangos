@@ -21,20 +21,32 @@ Requirements: Docker and `/dev/kvm`. Nothing is installed on the host.
 
 ```sh
 ./build.sh all        # out/rangos.efi (UKI) and out/rangos.iso
+./build.sh verify     # build a second time and compare: "UKI identical" and its SHA-256
 test/boot.sh out/rangos.efi
 ./vm                  # interactive boot, exit with Ctrl-A X
 ```
 
-Alpine packages are installed only with the signing keys pinned in `keys/alpine/` (never the
-build container's own `/etc/apk/keys`), checked against `keys/alpine/SHA256SUMS` before anything
-is fetched. The exact package set is pinned in `recipe.lock`; `./build.sh rootfs` fails if the
-resolved set drifts from it (name, version or sha256). `./build.sh lock` is the only normal way to
-update the lockfile; `LOCK_UPDATE=1 ./build.sh rootfs` regenerates it in place instead of failing.
+The build installs what its lock files name and nothing else: the packages of the image from
+the variant's lock (`recipe.lock` for the default variant), the build tools (the compiler, the
+EFI stub, `ukify`, `cpio`, `xz` and what they depend on) from `recipe/tools.lock`. A line is a
+package, its version and the SHA-256 of its `.apk`. A file is used only if it has that hash and
+a signature of one of the Alpine keys pinned in `keys/alpine/` (never the build container's own
+`/etc/apk/keys`; the key files are checked against `keys/alpine/SHA256SUMS` first). A lock that
+names a version the mirror no longer has, or other bytes, stops the build with the name of the
+package. `./build.sh lock` is the only command that writes the lock files. The downloaded
+packages are kept in `out/.cache/apk`.
+
+The build is reproducible: two builds of the same commit give the same UKI and the same ISO,
+byte for byte. The only time in them is `SOURCE_DATE_EPOCH`, by default the time of the commit.
+`./build.sh verify` checks it: it builds a second time, from scratch, into `out/.verify/`, and
+prints `UKI identical` and the SHA-256, or the first section of the UKI that differs
+(`scripts/uki-diff` compares two UKIs).
 
 `./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
 (`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
 package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/` and `views/`.
-The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when it is set.
+The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when the caller
+sets it.
 It describes the image as built: packages installed on a machine afterwards are not in it.
 
 The recipe builds one of three variants of the live image, chosen by `VARIANT` (`recipe.conf`
