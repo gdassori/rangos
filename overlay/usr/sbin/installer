@@ -362,6 +362,55 @@ install_agent_defs() {
 	done
 }
 
+# install_commands (T05.6, D05.6): what the lookup for a command that is not found
+# (`ao which`) needs on the installed system, copied from this medium: the commands
+# database, /usr/share/<product id>/commands, and the two files that make a shell call the
+# lookup, /etc/profile.d/cnf.sh (login shells) and /etc/bash/cnf.sh (bash, once it is
+# installed). The two files are the product's, not the live medium's own: the build takes
+# them from cli/data/shell, not from overlay/. It runs before /etc becomes a git
+# repository, so that the first commit holds the two files. Owner and mode are set on what this step makes and on nothing else: the
+# directory of the product only if it was not there, `commands`, /etc/bash only if it was
+# not there, and each file copied. What else is under /usr/share/<product id> keeps the
+# owner and the mode it has.
+# It reads $target and $PRODUCT_ID and calls nothing else of this file but `die`:
+# test/agent-plugin.sh runs these lines after those of the two steps above, on a tree of
+# its own.
+install_commands() {
+	db=/usr/share/$PRODUCT_ID/commands
+	[ -d "$db" ] || die "no $db on this medium (it is part of the image)"
+	[ -f /etc/profile.d/cnf.sh ] || die "no /etc/profile.d/cnf.sh on this medium (it is part of the image)"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	mkdir -p "$share/commands" || die "cannot create $share/commands"
+	chown 0:0 "$share/commands"
+	chmod 755 "$share/commands"
+	for f in "$db"/*; do
+		[ -f "$f" ] || continue
+		copy=$share/commands/${f##*/}
+		rm -f "$copy"
+		cp "$f" "$copy" || die "cannot copy $f to $copy"
+		chown 0:0 "$copy"
+		chmod 644 "$copy"
+	done
+	for d in profile.d bash; do
+		[ -f "/etc/$d/cnf.sh" ] || continue
+		if [ ! -d "$target/etc/$d" ]; then
+			mkdir -p "$target/etc/$d" || die "cannot create $target/etc/$d"
+			chown 0:0 "$target/etc/$d"
+			chmod 755 "$target/etc/$d"
+		fi
+		copy=$target/etc/$d/cnf.sh
+		rm -f "$copy"
+		cp "/etc/$d/cnf.sh" "$copy" || die "cannot copy /etc/$d/cnf.sh to $copy"
+		chown 0:0 "$copy"
+		chmod 644 "$copy"
+	done
+}
+
 # install_agent_state (T06.8, D08.2): the service that writes /run/os/agent.state at every
 # boot of the installed system. `rang agent use` rewrites that file as the user and never
 # creates it, so the system has to: the word `off`, in a file of the one user account, in a
@@ -647,9 +696,10 @@ ENTRY
 	root_locked || chroot "$target" passwd -l root >/dev/null 2>&1 || true
 	root_locked || die "could not lock the root account of $target"
 
-	log "network at boot, the package front door (ao), and what an agent reads about this system"
+	log "network at boot, the package front door (ao), the lookup for missing commands, and what an agent reads about this system"
 	install_network
 	install_ao
+	install_commands
 	install_agent_state
 	install_agent_context
 
