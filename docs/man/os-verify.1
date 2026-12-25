@@ -1,0 +1,62 @@
+.TH OS-VERIFY 1 "" "Rang OS" "Rang OS Manual"
+.SH NAME
+os\-verify \- verify a release manifest and its trust bundle
+.SH SYNOPSIS
+.nf
+os\-verify [options] <manifest> <manifest.minisig>
+os\-verify [options] \-\-bundle\-only
+.fi
+.SH DESCRIPTION
+Verifies a release manifest: the root key signs the trust bundle, a key the bundle lists signs the manifest. Checks both signatures, the expiry dates, the trust epoch and the rollback index against the state stored on this machine, and the size and SHA\-256 of each file given with \-\-file. Each signature is checked before its file is parsed.
+.SH OPTIONS
+.TP
+.B \-\-root\-key FILE
+root public key (minisign); default /etc/<id>/trust/root.pub.
+.TP
+.B \-\-trust FILE
+trust bundle; default /etc/<id>/trust/trust.json.
+.TP
+.B \-\-trust\-sig FILE
+signature of the trust bundle; default <trust bundle>.minisig.
+.TP
+.B \-\-state\-dir DIR
+stored rollback\-floor and trust\-epoch; default /var/lib/<id>/os\-verify.
+.TP
+.B \-\-now TIME
+the time to check against, as 2027\-01\-31T00:00:00Z or seconds since 1970; default the clock.
+.TP
+.B \-\-product ID
+product the files must be for; default <id>.
+.TP
+.B \-\-channel NAME
+channel the manifest must be for; default any.
+.TP
+.B \-\-installed\-index N
+also refuse a rollback_index below N.
+.TP
+.B \-\-file PATH
+check PATH against the artifact of the same name (size, SHA\-256); may be repeated.
+.TP
+.B \-\-print
+on success print the manifest as key=value lines instead of the ok line.
+.TP
+.B \-\-record
+on success raise the stored trust epoch and rollback floor (never lowers them).
+.TP
+.B \-\-bundle\-only
+verify the trust bundle alone; takes no manifest.
+.TP
+.B \-\-man
+print the man page source.
+.TP
+.B \-h, \-\-help
+print this text.
+.PP
+<id> is the ID of /etc/os\-release.
+.SH FILES
+The manifest and the trust bundle are JSON (at most 1 MiB and 256 KiB); each has a detached minisign signature (Ed25519, pre\-hashed). The state directory holds two files, rollback\-floor and trust\-epoch, each a decimal number; a missing file counts as 0.
+.SH OUTPUT
+On success one line starting with \(lqok:\(rq on standard output, or with \-\-print the manifest as key=value lines: schema, product, channel, version, released, rollback_index, min_rollback_index, valid_until, trust_epoch, then the optional min_from, alpine_branch, lockfile_sha256, source_date_epoch and notes_url, then per artifact \(lqartifact=<variant> <role> <name> <size> <sha256> <verity root hash>\(rq (\- for an absent size or hash) and \(lqurl=<name> <url>\(rq, then revoked= and revoked_pe_hash= lines. No value contains white space.
+On failure one line \(lqos\-verify: FAIL: <reason>: <detail>\(rq on standard error; <reason> is one of: malformed, bad\-signature, untrusted\-key, revoked\-key, expired, rollback, trust\-epoch, hash\-mismatch, not\-listed, revoked\-version, wrong\-product, wrong\-channel, unreadable.
+.SH EXIT STATUS
+0 verified, 1 not verified, 2 usage error or a file that cannot be read.

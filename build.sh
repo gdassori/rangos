@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|views|cli}
+# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|views|cli|os-verify}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -323,6 +323,21 @@ cli() {
   echo "built $OUT/bin/rang $OUT/bin/ao"
 }
 
+# os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
+# binary for every variant, so it always goes to out/bin/os-verify, whatever VARIANT is.
+# os-verify is not in the image yet (its first users are the release tooling and the USB
+# writer), so `all` does not build it and verify/Cargo.lock is not in the SBOM's list.
+# --locked: its one registry crate must be exactly what verify/Cargo.lock pins (version
+# and checksum), or the build stops.
+os_verify() {
+  apk add --no-cache rust cargo >/dev/null || return 1
+  export CARGO_TARGET_DIR=/tmp/os-verify-target RUSTFLAGS="-C target-feature=+crt-static"
+  (cd verify && cargo test --release --locked && cargo build --release --locked) || return 1
+  mkdir -p out/bin
+  install -m 755 "$CARGO_TARGET_DIR/release/os-verify" out/bin/os-verify
+  echo "built out/bin/os-verify"
+}
+
 # prune_modules <rootfs> <kver>: keep only the modules matching $MODULES_LIST (plus their
 # modules.dep dependencies), store them decompressed, regenerate the module indexes.
 prune_modules() {
@@ -519,9 +534,9 @@ rootfs() {
   echo "built $OUT/initrd.img"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|views|cli}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|views|cli|os-verify}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|views|cli) ;;
+  check|lock|rootfs|efi|iso|sbom|all|views|cli|os-verify) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -548,6 +563,7 @@ case "$CMD" in
   iso) iso || rc=$? ;;
   views) views || rc=$? ;;
   cli) cli || rc=$? ;;
+  os-verify) os_verify || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;
   all) { check && rootfs && efi && iso && sbom; } || rc=$? ;;
