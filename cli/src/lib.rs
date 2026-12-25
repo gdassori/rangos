@@ -4,13 +4,18 @@
 //! The dispatcher owns argv parsing, `--help`, the man page and exit codes only.
 //! A verb's real logic belongs to the task named in its `task` field; until that
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
-//! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`) and
-//! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`).
+//! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
+//! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
+//! own repository) and `rang agent` (T06.1, `agent`).
 use std::io::Write;
 use std::process::ExitCode;
 
+pub mod agent;
 pub mod app;
 pub mod pkg;
+mod sha256;
+mod sub;
+pub mod vendor;
 
 /// One row of a dispatch table.
 pub struct Verb {
@@ -35,7 +40,7 @@ pub const RANG: Table = Table {
         Verb { name: "priv", summary: "run one command with elevated privilege", task: "T06.2" },
         Verb { name: "backup", summary: "restic backup init/run/restore", task: "T04.5" },
         Verb { name: "usb", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
-        Verb { name: "agent", summary: "manage and run the coding agent (Claude Code, smith)", task: "T06.1" },
+        Verb { name: "agent", summary: "install, check, log in to and start the agent (Claude Code)", task: "T06.1" },
         Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
         Verb { name: "update", summary: "check, apply or roll back a signed update", task: "T11.6" },
         Verb { name: "rebuild", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
@@ -107,7 +112,11 @@ fn dispatch(
     let rest = &args[1..];
     if let Some(v) = table.verbs.iter().find(|v| v.name == word) {
         // Verbs whose owning task has landed run their real implementation (T05.9: `--app`,
-        // D05.2; T05.2: `add`, `try`, `rm`, D05.1); every other verb is still a stub.
+        // D05.2; T05.2: `add`, `try`, `rm`, D05.1; T06.1: `rang agent`, D06.1); every other
+        // verb is still a stub.
+        if table.bin == "rang" && v.name == "agent" {
+            return agent::run(rest, out, err);
+        }
         if table.bin == "ao" {
             match v.name {
                 "--app" => return app::run_live(rest, out, err),
@@ -184,6 +193,22 @@ pub fn man_page(table: &Table) -> String {
         s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error.\n";
         s += ".SH PACKAGES\n";
         s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR take one or more package names and the flags \\-\\-yes (do not ask; required where there is no terminal) and \\-\\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \\fBadd\\fR and \\fBrm\\fR record the change as one commit in the /etc git repository (\\(lqadd: htop\\(rq, \\(lqrm: htop\\(rq). \\fBtry\\fR makes no commit: the package is removed when the session that tried it ends, by the service os\\-try\\-gc at the next boot, or by \\(lqrc\\-service os\\-try\\-gc start\\(rq; \\(lqao try \\-\\-promote htop\\(rq or \\(lqao htop\\(rq keeps it instead.\n";
+    }
+    if table.bin == "ao" {
+        s += ".SH VENDOR REPOSITORIES\n";
+        s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. The line and the key are part of the \\(lqadd: claude\\-code\\(rq commit; if the install fails, both are taken out again. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
+    }
+    if table.bin == "rang" {
+        s += ".SH AGENT\n";
+        s += "\\fBagent\\fR installs, checks, signs in to and starts the coding agent, Claude Code.\n";
+        s += ".TP\n.B rang agent start \\fR[\\-\\-yes] [\\-\\- \\fIarguments\\fR...]\n";
+        s += "Starts the agent. When it is not installed yet, \\(lqao claude\\-code\\(rq is run first: it shows the plan and asks (\\-\\-yes: do not ask; required where there is no terminal). What follows \\-\\- is handed to the agent: \\(lqrang agent start \\-\\- \\-\\-version\\(rq.\n";
+        s += ".TP\n.B rang agent check \\fR[\\-\\-json]\n";
+        s += "Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \\(lqrang agent\\(rq is the same.\n";
+        s += ".TP\n.B rang agent login\n";
+        s += "Runs the agent's own sign\\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \\fBcheck\\fR.\n";
+        s += ".PP\n";
+        s += "The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.\n";
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";

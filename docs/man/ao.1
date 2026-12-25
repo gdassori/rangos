@@ -35,6 +35,8 @@ show package information (owned by T05.2).
 A bare word that matches no verb and is not a flag is a package name for \fBao add\fR: \(lqao htop\(rq is short for \(lqao add htop\(rq. Only an unrecognized leading flag is a usage error.
 .SH PACKAGES
 \fBadd\fR, \fBtry\fR and \fBrm\fR take one or more package names and the flags \-\-yes (do not ask; required where there is no terminal) and \-\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \fBadd\fR and \fBrm\fR record the change as one commit in the /etc git repository (\(lqadd: htop\(rq, \(lqrm: htop\(rq). \fBtry\fR makes no commit: the package is removed when the session that tried it ends, by the service os\-try\-gc at the next boot, or by \(lqrc\-service os\-try\-gc start\(rq; \(lqao try \-\-promote htop\(rq or \(lqao htop\(rq keeps it instead.
+.SH VENDOR REPOSITORIES
+\(lqao claude\-code\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\-256 is the one pinned in ao; a key already at that path with another SHA\-256 is refused, and nothing is changed. The line and the key are part of the \(lqadd: claude\-code\(rq commit; if the install fails, both are taken out again. Such a package is installed, not tried: \fBao try\fR refuses it.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS

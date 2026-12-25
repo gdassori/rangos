@@ -24,7 +24,7 @@ restic backup init/run/restore (owned by T04.5).
 write and verify an installer image to a USB disk (owned by T11.7).
 .TP
 .B agent
-manage and run the coding agent (Claude Code, smith) (owned by T06.1).
+install, check, log in to and start the agent (Claude Code) (owned by T06.1).
 .TP
 .B channel
 switch the update channel (stable/beta) (owned by T11.6).
@@ -70,6 +70,19 @@ file a prefilled hardware/bug report issue (owned by T11.16).
 .TP
 .B repair
 repair a broken update or ESP (owned by T04.6).
+.SH AGENT
+\fBagent\fR installs, checks, signs in to and starts the coding agent, Claude Code.
+.TP
+.B rang agent start \fR[\-\-yes] [\-\- \fIarguments\fR...]
+Starts the agent. When it is not installed yet, \(lqao claude\-code\(rq is run first: it shows the plan and asks (\-\-yes: do not ask; required where there is no terminal). What follows \-\- is handed to the agent: \(lqrang agent start \-\- \-\-version\(rq.
+.TP
+.B rang agent check \fR[\-\-json]
+Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \(lqrang agent\(rq is the same.
+.TP
+.B rang agent login
+Runs the agent's own sign\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \fBcheck\fR.
+.PP
+The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
