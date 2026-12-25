@@ -7,6 +7,16 @@
 # Each numbered check is its own test/run.sh (or qemu_py) call - a fresh VM boot - except
 # where the disk's own persisted state is exactly what is under test; nothing else persists
 # in the guest between calls.
+#
+# Secrets (F30): the LUKS passphrase and the user password are generated straight into
+# mode-600 files under out/test and never become a string on an argv or in an environment
+# variable; qemu.py copies the files into the guest (GUEST_FILES, test/common.sh) and types
+# them at the installed system's own no-echo prompts (PASSPHRASE_FILE, LOGIN_PASS_FILE).
+# The answers file is the committed sample, test/answers.toml, copied in the same way.
+#
+# Exit codes inside the guest are printed as distinct tags (PLAN_RC=, RUN_RC=, ...), each
+# on its own line, and matched as whole lines (F29): one tag can never satisfy the check
+# meant for another.
 set -eu
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
@@ -16,122 +26,313 @@ ROOT=$(dirname "$TESTDIR")
 fail=0
 ok() { echo "ok   - $1"; }
 bad() { echo "FAIL - $1"; fail=1; }
+# check <description> <command...>: ok if the command succeeds, FAIL otherwise.
+check() { desc=$1; shift; if "$@"; then ok "$desc"; else bad "$desc"; fi; }
+# has <text> <substring>; line <text> <whole line>
 has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
+line() { printf '%s\n' "$1" | grep -qxF -- "$2"; }
 
 img="$ROOT/out/test/installer-disk.img"
+passf="$ROOT/out/test/installer.pass"
+userpassf="$ROOT/out/test/installer.userpass"
+answers="$TESTDIR/answers.toml"
 mkdir -p "$ROOT/out/test"
 rm -f "$img"
+patterns="$ROOT/out/test/installer.patterns"
+cleanup() { rm -f "$img" "$passf" "$userpassf" "$patterns"; }
+trap cleanup EXIT
 # ESP 512 MiB + root; same package set as test/mkinstalled.sh's plain (non-DESKTOP) disk.
 dd if=/dev/zero of="$img" bs=1M count=0 seek=1280 2>/dev/null
-cleanup() { rm -f "$img"; }
-trap cleanup EXIT
+
+gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$1"); }
+gen_secret "$passf"
+gen_secret "$userpassf"
+[ -s "$passf" ] && [ -s "$userpassf" ] || { echo "could not generate test secrets" >&2; exit 1; }
+
+# The guest paths are the ones test/answers.toml names; the account is the one it creates.
+answer() { sed -n "s/^$1 = \"\\(.*\\)\"\$/\\1/p" "$answers"; }
+guest_pass=$(answer passphrase_file)
+guest_userpass=$(answer user_password_file)
+TESTUSER=$(answer user)
+TESTHOST=$(answer hostname)
+[ -n "$guest_pass" ] && [ -n "$guest_userpass" ] && [ -n "$TESTUSER" ] && [ -n "$TESTHOST" ] ||
+	{ echo "test/answers.toml lacks passphrase_file, user_password_file, user or hostname" >&2; exit 1; }
+[ "$(answer disk)" = /dev/vda ] || { echo "test/answers.toml: disk must be /dev/vda for this test" >&2; exit 1; }
+case "$TESTHOST" in *"$PRODUCT_ID"*) echo "test/answers.toml: hostname must not contain the product id" >&2; exit 1 ;; esac
 
 export EXTRA_DISK=$img
 export NET=1
 export CMD_TIMEOUT=${CMD_TIMEOUT:-600}
+export GUEST_FILES="$passf:$guest_pass $userpassf:$guest_userpass $answers:/tmp/answers.toml"
 
-PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
-USERPASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
-[ -n "$PASS" ] && [ -n "$USERPASS" ] || { echo "could not generate test secrets" >&2; exit 1; }
-TESTUSER=testuser
+# scan <captured output>: called after every VM run, while out/test/serial.log is still that
+# run's log (each run overwrites it). Neither may contain a generated secret, plain or in
+# the base64 form qemu.py sends it in: the guest never echoes one. A hit only sets a flag;
+# the check is reported once, at the end.
+(
+	umask 077
+	for f in "$passf" "$userpassf"; do
+		cat "$f"; echo
+		base64 -w0 < "$f"; echo
+	done > "$patterns"
+)
+leaked=0
+scan() {
+	if printf '%s\n' "$1" | grep -qF -f "$patterns"; then leaked=1; fi
+	if [ -f "$ROOT/out/test/serial.log" ] && grep -qaF -f "$patterns" "$ROOT/out/test/serial.log"; then
+		leaked=1
+	fi
+}
 
-sum_first_mib() { dd if="$img" bs=1M count=1 2>/dev/null | sha256sum | cut -d' ' -f1; }
+# The whole image, not just its first MiB: GPT also writes a backup table at the far end.
+# The file is sparse, so this reads mostly holes.
+sum_img() { sha256sum < "$img" | cut -d' ' -f1; }
 
-# --- 1. plan --dry-run: prints the erase list and the layout; lsblk of /dev/vda is
-# byte-identical before and after, within one boot (lsblk's own output can vary slot to
-# slot, not run to run of the same kernel/disk). ---
-out1=$("$TESTDIR/run.sh" "lsblk /dev/vda > /tmp/before.txt
-/usr/sbin/installer plan --disk /dev/vda --dry-run; echo RC=\$?
-lsblk /dev/vda > /tmp/after.txt
-echo ---PLAN-OUTPUT-ABOVE---
-diff /tmp/before.txt /tmp/after.txt; echo DIFF_RC=\$?")
-if has "$out1" "RC=0"; then ok "plan --dry-run exits 0"; else bad "plan --dry-run exits 0"; fi
-if has "$out1" "erase" && has "$out1" "512 MiB"; then ok "plan prints the erase list and layout"; else bad "plan prints the erase list and layout"; fi
-if has "$out1" "DIFF_RC=0"; then ok "plan --dry-run changes nothing (lsblk identical)"; else bad "plan --dry-run changes nothing (lsblk identical)"; fi
+# --- 1. plan --dry-run: prints the erase list and the layout, changes nothing, creates
+# nothing. "Nothing" is checked three ways: the guest's own view of /dev/vda before and
+# after, within one boot; /run/installer (the wrapper state) still absent; and the image
+# file's hash on the host, taken before this boot and after it.
+# The live image has no `lsblk` (it is not a busybox applet and the image carries no
+# util-linux), so the listing is what lsblk would be derived from, plus more: the kernel's
+# partition table view (/proc/partitions), blkid of the disk and its partitions, and a
+# sha256 of the whole device. If lsblk is ever added to the image, its output joins the
+# listing. An empty listing is a failure, not a pass (LISTING= below). ---
+before=$(sum_img)
+script1=$(cat <<'GUEST'
+listing() {
+	if command -v lsblk >/dev/null 2>&1; then lsblk /dev/vda; fi
+	grep -E ' vda[0-9]*$' /proc/partitions
+	blkid /dev/vda /dev/vda[0-9]* 2>/dev/null
+	sha256sum < /dev/vda
+}
+listing > /tmp/before.txt 2>&1
+/usr/sbin/installer plan --disk /dev/vda --dry-run; echo "PLAN_RC=$?"
+listing > /tmp/after.txt 2>&1
+if [ -s /tmp/before.txt ] && grep -q ' vda$' /tmp/before.txt && [ "$(wc -l < /tmp/before.txt)" -ge 2 ]; then
+	echo LISTING=nonempty
+else
+	echo LISTING=empty
+fi
+cmp /tmp/before.txt /tmp/after.txt; echo "DIFF_RC=$?"
+if [ -e /run/installer ]; then echo STATEDIR=present; else echo STATEDIR=absent; fi
+echo ---listing-before---
+cat /tmp/before.txt
+GUEST
+)
+out1=$("$TESTDIR/run.sh" "$script1") || true
+scan "$out1"
+echo "$out1"
+after1=$(sum_img)
+check "plan --dry-run exits 0" line "$out1" "PLAN_RC=0"
+if has "$out1" "erase: the entire disk /dev/vda" && has "$out1" "512 MiB" && has "$out1" "${PRODUCT_ID}-root"; then
+	ok "plan prints the erase list and layout"
+else
+	bad "plan prints the erase list and layout"
+fi
+check "plan --dry-run: the disk listing is not empty" line "$out1" "LISTING=nonempty"
+check "plan --dry-run changes nothing (listing identical before/after)" line "$out1" "DIFF_RC=0"
+check "plan --dry-run creates no /run/installer" line "$out1" "STATEDIR=absent"
+check "plan --dry-run: image file unchanged on the host" [ "$before" = "$after1" ]
 
-before=$(sum_first_mib)
+# --- 1b. the wrapper contract, one check per subcommand, in one boot (F28): on a fresh
+# system (no state file yet) `get` prints nothing and `next` starts at the first step, both
+# with status 0. NET=1, so net-state must say "online" once the live image has its lease
+# (waited for, at most 30 s). ---
+script1b=$(cat <<'GUEST'
+I=/usr/sbin/installer
+t() { tag=$1; shift; o=$("$@" 2>&1); echo "$tag rc=$? out=[$o]"; }
+t GET_FRESH $I get hostname
+t NEXT1 $I next
+t NEXT2 $I next
+t STEP $I step user
+t GET_STEP $I get current_step
+t NEXT3 $I next
+t SET $I set hostname 'box #1 = "a"'
+t GET $I get hostname
+t SET2 $I set hostname second
+t GET2 $I get hostname
+t SET_BAD $I set hostname
+i=0
+until $I net-state >/dev/null 2>&1 || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
+t NET $I net-state
+t HELP_STEP $I help disk
+t HELP_BAD $I help no-such-step
+$I help > /tmp/help.txt 2>&1; echo "HELP rc=$?"
+if grep -q 'installer run --answers' /tmp/help.txt && grep -q 'user_password_file' /tmp/help.txt &&
+	grep -q 'installer net-state' /tmp/help.txt; then
+	echo HELP_TEXT=ok
+else
+	echo HELP_TEXT=missing
+fi
+GUEST
+)
+out1b=$("$TESTDIR/run.sh" "$script1b") || true
+scan "$out1b"
+echo "$out1b"
+if line "$out1b" "NEXT1 rc=0 out=[network]" && line "$out1b" "NEXT2 rc=0 out=[disk]" &&
+	line "$out1b" "NEXT3 rc=0 out=[agent]"; then
+	ok "next: walks the steps from a fresh system"
+else
+	bad "next: walks the steps from a fresh system"
+fi
+if line "$out1b" "STEP rc=0 out=[]" && line "$out1b" "GET_STEP rc=0 out=[user]"; then
+	ok "step: records the current step"
+else
+	bad "step: records the current step"
+fi
+check "get: empty and status 0 without a state file" line "$out1b" "GET_FRESH rc=0 out=[]"
+if line "$out1b" "SET rc=0 out=[]" && line "$out1b" 'GET rc=0 out=[box #1 = "a"]' &&
+	line "$out1b" "SET2 rc=0 out=[]" && line "$out1b" "GET2 rc=0 out=[second]" &&
+	has "$out1b" "SET_BAD rc=1 out=[installer: set: usage"; then
+	ok "set: set then get round-trips, a second set replaces the first"
+else
+	bad "set: set then get round-trips, a second set replaces the first"
+fi
+check "net-state: online with status 0 (NET=1)" line "$out1b" "NET rc=0 out=[online]"
+if line "$out1b" "HELP rc=0" && line "$out1b" "HELP_TEXT=ok" && has "$out1b" "HELP_STEP rc=0 out=[disk: " &&
+	has "$out1b" "HELP_BAD rc=1 out=[installer: help: unknown step"; then
+	ok "help: usage, per-step help, unknown step refused"
+else
+	bad "help: usage, per-step help, unknown step refused"
+fi
 
 # --- 2. negative: wrong confirm_name refuses before touching the disk. ---
-out2=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p
+script2=$(cat <<GUEST
 cat > /tmp/a.toml <<A
-disk = \"/dev/vda\"
-confirm_name = \"not-vda\"
-passphrase_file = \"/tmp/p\"
-user = \"$TESTUSER\"
-user_password_file = \"/tmp/p\"
+disk = "/dev/vda"
+confirm_name = "not-vda"
+passphrase_file = "$guest_pass"
+user = "$TESTUSER"
+user_password_file = "$guest_userpass"
 A
-/usr/sbin/installer run --answers /tmp/a.toml; echo RC=\$?")
-after2=$(sum_first_mib)
-if has "$out2" "confirm_name" && ! has "$out2" "RC=0"; then ok "refuses a wrong confirm_name"; else bad "refuses a wrong confirm_name"; fi
-if [ "$before" = "$after2" ]; then ok "wrong confirm_name: disk unchanged"; else bad "wrong confirm_name: disk unchanged"; fi
+/usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
+GUEST
+)
+out2=$("$TESTDIR/run.sh" "$script2") || true
+scan "$out2"
+after2=$(sum_img)
+if has "$out2" "confirm_name 'not-vda' does not match" && line "$out2" "RUN_RC=1"; then
+	ok "refuses a wrong confirm_name"
+else
+	echo "$out2"
+	bad "refuses a wrong confirm_name"
+fi
+check "wrong confirm_name: disk unchanged" [ "$before" = "$after2" ]
 
 # --- 3. negative: a missing passphrase_file refuses before touching the disk. ---
-out3=$("$TESTDIR/run.sh" "cat > /tmp/a.toml <<A
-disk = \"/dev/vda\"
-confirm_name = \"vda\"
-passphrase_file = \"/tmp/does-not-exist\"
-user = \"$TESTUSER\"
-user_password_file = \"/tmp/does-not-exist\"
+script3=$(cat <<GUEST
+cat > /tmp/a.toml <<A
+disk = "/dev/vda"
+confirm_name = "vda"
+passphrase_file = "/tmp/does-not-exist"
+user = "$TESTUSER"
+user_password_file = "/tmp/does-not-exist"
 A
-/usr/sbin/installer run --answers /tmp/a.toml; echo RC=\$?")
-after3=$(sum_first_mib)
-if has "$out3" "passphrase_file" && ! has "$out3" "RC=0"; then ok "refuses a missing passphrase_file"; else bad "refuses a missing passphrase_file"; fi
-if [ "$before" = "$after3" ]; then ok "missing passphrase_file: disk unchanged"; else bad "missing passphrase_file: disk unchanged"; fi
+/usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
+GUEST
+)
+out3=$("$TESTDIR/run.sh" "$script3") || true
+scan "$out3"
+after3=$(sum_img)
+if has "$out3" "no such passphrase_file" && line "$out3" "RUN_RC=1"; then
+	ok "refuses a missing passphrase_file"
+else
+	echo "$out3"
+	bad "refuses a missing passphrase_file"
+fi
+check "missing passphrase_file: disk unchanged" [ "$before" = "$after3" ]
 
 # --- 4. negative: targeting the boot medium (/dev/vdb, the booted image's own ESP) refuses
 # - os-data-init's own check (T04.12), reached through installer run. ---
-out4=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/p
+script4=$(cat <<GUEST
 cat > /tmp/a.toml <<A
-disk = \"/dev/vdb\"
-confirm_name = \"vdb\"
-passphrase_file = \"/tmp/p\"
-user = \"$TESTUSER\"
-user_password_file = \"/tmp/p\"
+disk = "/dev/vdb"
+confirm_name = "vdb"
+passphrase_file = "$guest_pass"
+user = "$TESTUSER"
+user_password_file = "$guest_userpass"
 A
-/usr/sbin/installer run --answers /tmp/a.toml; echo RC=\$?")
-if has "$out4" "boot medium" && ! has "$out4" "RC=0"; then ok "refuses the boot medium"; else bad "refuses the boot medium"; fi
+/usr/sbin/installer run --answers /tmp/a.toml; echo "RUN_RC=\$?"
+GUEST
+)
+out4=$("$TESTDIR/run.sh" "$script4") || true
+scan "$out4"
+if has "$out4" "boot medium" && line "$out4" "RUN_RC=1"; then
+	ok "refuses the boot medium"
+else
+	echo "$out4"
+	bad "refuses the boot medium"
+fi
 
-# --- 5. the real install, plus (same boot, same run.sh call) a test-only marker: once
-# installer run leaves a genuinely bootable disk on EXTRA_DISK, booting the live image a
-# second time risks OVMF picking the installed disk's own boot loader instead (two valid
-# ESPs); everything below must stay inside this one boot, never a later one. The marker
-# itself (never installer's own job, same as test/mkinstalled.sh's report.start): qemu.py's
-# diskboot mode (T02.15) waits for a ROOT-READY line on the console before it will even
-# look for a login prompt, so re-open what installer run just closed and add it. ---
-out5=$("$TESTDIR/run.sh" "printf '%s' '$PASS' > /tmp/pass
-printf '%s' '$USERPASS' > /tmp/userpass
-cat > /tmp/a.toml <<A
-disk = \"/dev/vda\"
-confirm_name = \"vda\"
-passphrase_file = \"/tmp/pass\"
-hostname = \"installer-test\"
-user = \"$TESTUSER\"
-user_password_file = \"/tmp/userpass\"
-A
-/usr/sbin/installer run --answers /tmp/a.toml; echo RC=\$?
-cryptsetup luksOpen --key-file /tmp/pass /dev/vda2 root
-mount /dev/mapper/root /mnt
-cat > /mnt/etc/local.d/report.start <<'REPORT'
+# --- 5. one boot, three parts, in this order:
+# a. a run that fails half-way (an extra package that does not exist: `apk add` fails with
+#    the disk already laid out, the LUKS volume open and the target mounted) must give the
+#    target mounts and the mapping back (F31), so that
+# b. the real install, `installer run --answers` with the committed sample answers file,
+#    is not refused right after it, in the same boot;
+# c. a test-only marker: qemu.py's diskboot mode (T02.15) waits for a ROOT-READY line on
+#    the console before it will even look for a login prompt, so re-open what installer run
+#    just closed and add it (never installer's own job, same as test/mkinstalled.sh's
+#    report.start). "itest" is only this live session's name for the opened volume.
+# All of it must stay inside this one boot: once installer run leaves a genuinely bootable
+# disk on EXTRA_DISK, booting the live image again risks OVMF picking the installed disk's
+# own boot loader instead (two valid ESPs). ---
+script5=$(cat <<GUEST
+{ cat /tmp/answers.toml; echo 'packages_extra = "no-such-package-for-the-installer-test"'; } > /tmp/bad.toml
+/usr/sbin/installer run --answers /tmp/bad.toml; echo "FAILED_RUN_RC=\$?"
+if [ -e /dev/mapper/root ] || grep -q ' /mnt' /proc/mounts || [ -n "\$(ls /sys/class/block/vda2/holders 2>/dev/null)" ]; then
+	echo RELEASED=no
+	grep ' /mnt' /proc/mounts; ls /dev/mapper
+else
+	echo RELEASED=yes
+fi
+/usr/sbin/installer run --answers /tmp/answers.toml; echo "RUN_RC=\$?"
+(
+	set -e
+	cryptsetup luksOpen --key-file "$guest_pass" /dev/vda2 itest
+	mount /dev/mapper/itest /mnt
+	cat > /mnt/etc/local.d/report.start <<'REPORT'
 #!/bin/sh
 # Test scaffolding only (T02.15), not part of Rang OS: never installed by the real installer.
-awk '\$2==\"/\" {print \$1, \$3}' /proc/mounts > /dev/console
+awk '\$2=="/" {print \$1, \$3}' /proc/mounts > /dev/console
 echo ROOT-READY > /dev/console
 REPORT
-chmod +x /mnt/etc/local.d/report.start
-umount /mnt
-cryptsetup luksClose root
-echo MARKER_RC=\$?")
+	chmod +x /mnt/etc/local.d/report.start
+	umount /mnt
+	cryptsetup luksClose itest
+); echo "MARKER_RC=\$?"
+GUEST
+)
+out5=$("$TESTDIR/run.sh" "$script5") || true
+scan "$out5"
 echo "$out5"
-if has "$out5" "RC=0"; then ok "installer run --answers installs"; else bad "installer run --answers installs"; fi
-if has "$out5" "MARKER_RC=0"; then ok "test-only ROOT-READY marker added"; else bad "test-only ROOT-READY marker added"; fi
+if line "$out5" "FAILED_RUN_RC=1" && has "$out5" "apk add into /mnt failed after"; then
+	ok "a run whose apk add fails exits 1"
+else
+	bad "a run whose apk add fails exits 1"
+fi
+check "the failed run released the target mounts and the LUKS mapping" line "$out5" "RELEASED=yes"
+check "installer run --answers installs (right after the failed run)" line "$out5" "RUN_RC=0"
+check "test-only ROOT-READY marker added" line "$out5" "MARKER_RC=0"
 
-# --- 6/7. boot the installed disk alone, twice (R19): findmnt / and findmnt /boot/efi come
-# from the generated /etc/fstab; the created user can log in (wheel group too). ---
-export PASSPHRASE=$PASS
+# --- 6/7. boot the installed disk alone, twice (R19): / and /boot/efi are mounted as the
+# generated /etc/fstab says, / from the ${PRODUCT_ID}-root LUKS mapping; the created user
+# can log in (wheel group too). busybox has no findmnt; /proc/mounts gives the same answer
+# (source, mountpoint, fstype). ---
+unset GUEST_FILES EXTRA_DISK
+export PASSPHRASE_FILE=$passf
 export LOGIN_USER=$TESTUSER
-export LOGIN_PASS=$USERPASS
-# busybox has no findmnt; /proc/mounts gives the same answer (source, mountpoint, fstype).
-cmd='awk '"'"'$2=="/" {print $1, $3}'"'"' /proc/mounts; awk '"'"'$2=="/boot/efi" {print $1, $3}'"'"' /proc/mounts; id'
+export LOGIN_PASS_FILE=$userpassf
+cmd=$(cat <<'GUEST'
+awk '$2=="/" {print "ROOT:", $1, $3}' /proc/mounts
+awk '$2=="/boot/efi" {print "ESP:", $1, $3}' /proc/mounts
+awk '$1 !~ /^#/ && $2=="/" {print "FSTAB-ROOT:", ($1 ~ /^UUID=./ ? "by-uuid" : $1), $3}' /etc/fstab
+awk '$1 !~ /^#/ && $2=="/boot/efi" {print "FSTAB-ESP:", ($1 ~ /^UUID=./ ? "by-uuid" : $1), $3}' /etc/fstab
+echo "HOSTNAME: $(hostname)"
+echo "CMDLINE: $(cat /proc/cmdline)"
+echo "ID: $(id)"
+GUEST
+)
 
 n=1
 while [ "$n" -le 2 ]; do
@@ -139,24 +340,35 @@ while [ "$n" -le 2 ]; do
 	out=$(qemu_py "$img" diskboot "$cmd")
 	rc=$?
 	set -e
+	scan "$out"
 	echo "$out"
-	if [ "$rc" -eq 0 ] && has "$out" "/dev/mapper/root" && has "$out" "ext4"; then
-		ok "boot $n: findmnt / is /dev/mapper/root ext4"
+	if [ "$rc" -eq 0 ] && has "$out" "login prompt"; then
+		ok "boot $n: the installed disk reaches a login prompt and $TESTUSER logs in"
 	else
-		bad "boot $n: findmnt / is /dev/mapper/root ext4"
+		bad "boot $n: the installed disk reaches a login prompt and $TESTUSER logs in"
 	fi
-	if [ "$rc" -eq 0 ] && has "$out" "/dev/vda1" && has "$out" "vfat"; then
-		ok "boot $n: findmnt /boot/efi is the ESP"
+	check "boot $n: findmnt / is /dev/mapper/${PRODUCT_ID}-root ext4" line "$out" "ROOT: /dev/mapper/${PRODUCT_ID}-root ext4"
+	check "boot $n: findmnt /boot/efi is the ESP (/dev/vda1 vfat)" line "$out" "ESP: /dev/vda1 vfat"
+	if line "$out" "FSTAB-ROOT: by-uuid ext4" && line "$out" "FSTAB-ESP: by-uuid vfat"; then
+		ok "boot $n: both are in the generated /etc/fstab, by UUID"
 	else
-		bad "boot $n: findmnt /boot/efi is the ESP"
+		bad "boot $n: both are in the generated /etc/fstab, by UUID"
 	fi
-	if [ "$rc" -eq 0 ] && has "$out" "wheel"; then
-		ok "boot $n: $TESTUSER can log in, member of wheel"
+	if has "$out" "cryptdm=${PRODUCT_ID}-root root=/dev/mapper/${PRODUCT_ID}-root"; then
+		ok "boot $n: kernel command line names the ${PRODUCT_ID}-root mapping"
 	else
-		bad "boot $n: $TESTUSER can log in, member of wheel"
+		bad "boot $n: kernel command line names the ${PRODUCT_ID}-root mapping"
+	fi
+	check "boot $n: hostname is the one from the answers file" line "$out" "HOSTNAME: $TESTHOST"
+	if printf '%s\n' "$out" | grep -q "^ID: uid=[0-9]*($TESTUSER) .*(wheel)"; then
+		ok "boot $n: $TESTUSER is a member of wheel"
+	else
+		bad "boot $n: $TESTUSER is a member of wheel"
 	fi
 	n=$((n + 1))
 done
+
+check "no generated secret in any captured output or serial log" [ "$leaked" -eq 0 ]
 
 if [ "$fail" -eq 0 ]; then echo "installer.sh: all checks passed"; else echo "installer.sh: FAILURES above" >&2; fi
 exit "$fail"
