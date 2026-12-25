@@ -48,22 +48,24 @@
 //! makes the installed packages match a world file that was edited by hand or checked out,
 //! rewrites the lock file, and commits both.
 //!
-//! What the commit of an apply holds besides those two files is named from apk's database
-//! (`transaction_paths`): what the packages it installed, removed or replaced own under
-//! `/etc`, and, when such a package has a script, what stands in its directories there and
-//! the few files package scripts edit; never a path somebody staged meanwhile. Every commit is built in an index of this program's own (`commit`): the
-//! repository's index is touched for the committed paths only, and the branch moves only if
-//! its last commit is still the one the new commit was built on. So an edit made or staged
-//! in `/etc` while apk ran for an apply is neither committed nor unstaged, and a commit
-//! somebody else made meanwhile is never undone: then nothing is recorded and the change
-//! is taken back.
+//! What the commit of an apply holds besides those two files is what is established as the
+//! transaction's (`transaction_paths`, by the rules of module `etcown`): the files of the
+//! packages it installed, removed or replaced, by apk's file lists, and what their scripts
+//! wrote, by its content; never "whatever changed", and never a path somebody staged
+//! meanwhile. What changed and is not established is left as it is and named. Every commit
+//! is built in an index of this program's own (`commit`): the repository's index is touched
+//! for the committed paths only, and the branch moves only if its last commit is still the
+//! one the new commit was built on. So an edit made or staged in `/etc` while apk ran for
+//! an apply is neither committed nor unstaged, and a commit somebody else made meanwhile is
+//! never undone: then nothing is recorded and the change is taken back.
 //!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
+use crate::etcown;
 use crate::sub;
 use crate::vendor::{self, KeyState, Vendor};
 use crate::worldlock::{self, Pkg, WorldLock};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -404,43 +406,6 @@ pub fn dropped_protected<'a>(was: &[&'a str], lines: &[&str]) -> Option<&'a str>
 /// (`try_paths`, and the world file when the tried names are all that differs in it).
 pub fn pending_paths(dirty: &BTreeSet<Vec<u8>>, try_paths: &BTreeSet<Vec<u8>>, world_is_tries_only: bool) -> Vec<Vec<u8>> {
     dirty.iter().filter(|p| !try_paths.contains(*p) && !(world_is_tries_only && p.as_slice() == WORLD_REL.as_bytes())).cloned().collect()
-}
-
-/// Files of `/etc` that belong to one package and are edited by the install and removal
-/// scripts of others, with the system's own tools (addgroup, adduser, add-shell).
-pub const SCRIPT_EDITED: [&str; 4] = ["group", "passwd", "shadow", "shells"];
-
-/// Of the paths of `/etc` that changed while apk made the installed packages match the
-/// world file (`changed`: clean when the request looked, dirty now), the ones apk's database
-/// accounts for as that transaction's, never "whatever changed":
-/// - the files the packages it installed, removed or replaced own (`owned.files`), and the
-///   `.apk-new` files apk writes next to them;
-/// - what only a package script can have written, and so only when one of those packages
-///   has a script (`owned.dirs` holds the directories of those that do, `scripts` says
-///   there is one): what stands directly in such a directory (`/etc` itself is not one),
-///   like the links and the bundle of a certificate store, and the account and shell files
-///   scripts edit (`SCRIPT_EDITED`).
-///
-/// Anything else was changed by somebody else in the meantime and is not the
-/// transaction's to commit.
-pub fn transaction_own(changed: &BTreeSet<Vec<u8>>, owned: &worldlock::Owned, scripts: bool) -> BTreeSet<Vec<u8>> {
-    let own = |p: &&Vec<u8>| {
-        let Ok(path) = std::str::from_utf8(p) else { return false };
-        owned.files.contains(path.strip_suffix(".apk-new").unwrap_or(path))
-            || path.rsplit_once('/').is_some_and(|(dir, _)| owned.dirs.contains(dir))
-            || (scripts && SCRIPT_EDITED.contains(&path))
-    };
-    changed.iter().filter(own).cloned().collect()
-}
-
-/// What a transaction may commit of its own paths (`own`), and what it may not: a path
-/// that somebody staged in the repository while it ran (`staged`; neither apk nor a
-/// package script stages anything) is theirs and is left exactly as it is. Of those, the
-/// ones whose file differs from what was staged (`unstaged`) are conflicts: the transaction
-/// and somebody else both changed the file, and nothing can tell the two changes apart.
-pub fn without_staged(own: BTreeSet<Vec<u8>>, staged: &BTreeSet<Vec<u8>>, unstaged: &BTreeSet<Vec<u8>>) -> (BTreeSet<Vec<u8>>, Vec<Vec<u8>>) {
-    let (theirs, ours): (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>) = own.into_iter().partition(|p| staged.contains(p));
-    (ours, theirs.into_iter().filter(|p| unstaged.contains(p)).collect())
 }
 
 /// At most three of `paths`, made safe to print, and how many more there are.
@@ -1205,28 +1170,28 @@ fn changed_since(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
     Ok(now)
 }
 
-/// The packages that have a script of their own, as `name-version`, from apk's store of
-/// package scripts. Empty when the store cannot be listed: then no path is taken for a
-/// script's, and what a script wrote is left uncommitted and named.
-fn scripted_packages() -> BTreeSet<String> {
+/// apk's store of package scripts: each script (of install, upgrade and removal, and the
+/// trigger) by its entry name, which begins with the package's name and version. Empty
+/// when the store cannot be read: then no script accounts for anything, and what a script
+/// wrote is left uncommitted and named.
+fn script_store() -> Vec<(String, String)> {
     for path in worldlock::DB_PATHS {
         let store = Path::new(path).with_file_name("scripts.tar.gz");
         if store.is_file() {
-            let listed = Command::new("tar").arg("-tzf").arg(&store).stdin(Stdio::null()).stderr(Stdio::null()).output();
-            return match listed {
-                Ok(o) if o.status.success() => worldlock::scripted(&String::from_utf8_lossy(&o.stdout)),
-                _ => BTreeSet::new(),
+            let unpacked = Command::new("gzip")
+                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                .arg("-dc")
+                .arg(&store)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            return match unpacked {
+                Ok(o) if o.status.success() => worldlock::tar_entries(&o.stdout).into_iter().map(|(name, text)| (name, String::from_utf8_lossy(&text).into_owned())).collect(),
+                _ => Vec::new(),
             };
         }
     }
-    BTreeSet::new()
-}
-
-/// Of `names`, the packages that have a script: `pkgs` gives their versions, `scripted` the
-/// `name-version` of every package with one.
-fn with_scripts<'a>(names: &BTreeSet<&'a str>, pkgs: &[Pkg], scripted: &BTreeSet<String>) -> BTreeSet<&'a str> {
-    let has = |name: &str| pkgs.iter().any(|p| p.name == name && scripted.contains(&format!("{}-{}", p.name, p.version)));
-    names.iter().copied().filter(|n| has(n)).collect()
+    Vec::new()
 }
 
 /// The paths git names in a NUL-separated list.
@@ -1234,61 +1199,131 @@ fn nul_paths(list: &[u8]) -> BTreeSet<Vec<u8>> {
     list.split(|c| *c == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect()
 }
 
-/// What an apply commits besides the world file and the lock file, and what it must not.
+/// What an apply holds on to before apk runs, for `transaction_paths`: apk's database and
+/// its package scripts (a removed package is in neither afterwards), and the four files
+/// package scripts edit, as the last commit has them. A path the transaction is asked
+/// about was clean then, so that is what it held; nothing of it is ever printed.
 #[derive(Default)]
-struct Own {
-    paths: BTreeSet<Vec<u8>>,
-    /// Paths the transaction may have changed that somebody else staged other changes to
-    /// while it ran: not committed, left as they are, named.
-    conflicts: Vec<Vec<u8>>,
+struct Taken {
+    db: String,
+    pkgs: Vec<Pkg>,
+    scripts: Vec<(String, String)>,
+    texts: etcown::Texts,
 }
 
-/// The paths of `/etc` that the transaction of an apply made its own. The transaction
-/// began with the database `was_db` and the scripted packages `was_scripted`. Of the paths
-/// that were clean when the request looked (`b`) and are dirty now, it takes the ones apk's
-/// database accounts for (`transaction_own`): what the packages that were installed,
-/// removed or replaced own under `/etc`, by the database before and after, and, when such a
-/// package has a script, what stands in its directories and the files scripts edit. Of
-/// these, what somebody staged meanwhile is left out (`without_staged`). A path that
-/// changed and is none of these is somebody else's edit: it is not committed and stays as
-/// it is.
-fn transaction_paths(b: &Before, was_db: &str, was_scripted: &BTreeSet<String>) -> Result<Own, String> {
+/// `shells`, `passwd`, `group` and `shadow` as the last commit of `/etc` has them.
+fn head_texts() -> Result<etcown::Texts, String> {
+    let mut texts = etcown::Texts::new();
+    for file in etcown::Accounts::ALL.iter().map(|kind| kind.file()).chain([etcown::SHELLS]) {
+        if !git_out(&["ls-tree", "-z", "HEAD", "--", file])?.is_empty() {
+            texts.insert(file.to_string(), git_out(&["show", &format!("HEAD:{file}")])?);
+        }
+    }
+    Ok(texts)
+}
+
+/// The symbolic links of the last commit of `/etc`, each with its target: what a link was
+/// that a removal script has deleted since.
+fn head_links() -> Result<BTreeMap<String, String>, String> {
+    let tree = git_out(&["ls-tree", "-r", "-z", "HEAD"])?;
+    let mut links: Vec<(String, String)> = Vec::new();
+    for entry in tree.split(|c| *c == 0) {
+        // <mode> <type> <object>\t<path>
+        let Some(tab) = entry.iter().position(|c| *c == b'\t') else { continue };
+        let (Ok(meta), Ok(path)) = (std::str::from_utf8(&entry[..tab]), std::str::from_utf8(&entry[tab + 1..])) else { continue };
+        let mut fields = meta.split(' ');
+        if let (Some("120000"), Some(_), Some(object)) = (fields.next(), fields.next(), fields.next()) {
+            links.push((object.to_string(), path.to_string()));
+        }
+    }
+    if links.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let asked: String = links.iter().map(|(object, _)| format!("{object}\n")).collect();
+    let blobs = git_io(&["cat-file", "--batch"], asked.as_bytes())?;
+    // For each object asked for, in order: "<object> blob <size>\n", the content, "\n".
+    let mut targets = BTreeMap::new();
+    let mut at = 0;
+    for (_, path) in links {
+        let bad = || format!("git cat-file: unexpected answer for the link {}", printable(&path));
+        let header = blobs.get(at..).and_then(|rest| rest.split(|c| *c == b'\n').next()).ok_or_else(bad)?;
+        let size: usize = std::str::from_utf8(header).ok().and_then(|h| h.rsplit(' ').next()).and_then(|n| n.parse().ok()).ok_or_else(bad)?;
+        let start = at + header.len() + 1;
+        let target = start.checked_add(size).and_then(|end| blobs.get(start..end)).ok_or_else(bad)?;
+        targets.insert(path, String::from_utf8_lossy(target).into_owned());
+        at = start + size + 1;
+    }
+    Ok(targets)
+}
+
+/// Sorts the paths of `/etc` that changed while the transaction of an apply ran (clean
+/// when the request looked, `b`; dirty now) into the transaction's own, the conflicts and
+/// the ones nothing establishes as anybody's (`etcown`). The transaction began with what
+/// `taken` holds; what apk's database and the package scripts say now is read here, as
+/// are the files whose content decides and the links.
+fn transaction_paths(b: &Before, taken: &Taken) -> Result<etcown::Sorted, String> {
     let changed = changed_since(b)?;
     if changed.is_empty() {
-        return Ok(Own::default());
+        return Ok(etcown::Sorted::default());
     }
     let now_db = installed_db()?;
-    let (was, now) = (pkgs_of(was_db)?, pkgs_of(&now_db)?);
-    let (added, removed, replaced) = worldlock::delta(&was, &now);
+    let now = pkgs_of(&now_db)?;
+    let (added, removed, replaced) = worldlock::delta(&taken.pkgs, &now);
     let gone: BTreeSet<&str> = removed.iter().chain(&replaced).map(String::as_str).collect();
     let come: BTreeSet<&str> = added.iter().chain(&replaced).map(String::as_str).collect();
-    let now_scripted = scripted_packages();
-    let (gone_scripted, come_scripted) = (with_scripts(&gone, &was, was_scripted), with_scripts(&come, &now, &now_scripted));
-    let mut owned = worldlock::Owned { files: worldlock::etc_owned(was_db, &gone).files, dirs: worldlock::etc_owned(was_db, &gone_scripted).dirs };
-    owned.files.extend(worldlock::etc_owned(&now_db, &come).files);
-    owned.dirs.extend(worldlock::etc_owned(&now_db, &come_scripted).dirs);
-    let own = transaction_own(&changed, &owned, !gone_scripted.is_empty() || !come_scripted.is_empty());
+    let now_scripts = script_store();
+    let mut ev = etcown::Evidence::default();
+    for (names, pkgs, db, scripts) in [(&gone, &taken.pkgs, taken.db.as_str(), &taken.scripts), (&come, &now, now_db.as_str(), &now_scripts)] {
+        // The packages of this side of the transaction by the `name-version` their
+        // scripts are stored under.
+        let versions: BTreeMap<String, &str> = pkgs.iter().filter(|p| names.contains(p.name.as_str())).map(|p| (format!("{}-{}", p.name, p.version), p.name.as_str())).collect();
+        let mut scripted: BTreeSet<&str> = BTreeSet::new();
+        for (entry, text) in scripts {
+            if let Some(name) = worldlock::script_package(entry).and_then(|package| versions.get(package)) {
+                scripted.insert(name);
+                ev.words.extend(etcown::words(text).map(str::to_string));
+            }
+        }
+        ev.packages.extend(names.iter().map(|n| n.to_string()));
+        ev.files.extend(worldlock::owned_paths(db, names));
+        ev.dirs.extend(worldlock::etc_owned(db, &scripted).dirs);
+    }
     let staged = nul_paths(&git_out(&["diff", "--cached", "--name-only", "-z", "--no-renames"])?);
     let unstaged = nul_paths(&git_out(&["diff", "--name-only", "-z", "--no-renames"])?);
-    let (paths, conflicts) = without_staged(own, &staged, &unstaged);
-    Ok(Own { paths, conflicts })
+    // The files whose content decides, as they are now.
+    let mut texts = etcown::Texts::new();
+    for file in etcown::Accounts::ALL.iter().flat_map(|kind| [kind.file(), kind.backup()]).chain([etcown::SHELLS, etcown::MACHINE_ID]) {
+        if let Ok(content) = std::fs::read(Path::new(ETC).join(file)) {
+            texts.insert(file.to_string(), content);
+        }
+    }
+    let committed_links = std::cell::OnceCell::new();
+    let link = |path: &str| -> Option<String> {
+        let file = Path::new(ETC).join(path);
+        match std::fs::symlink_metadata(&file) {
+            Ok(meta) if meta.file_type().is_symlink() => std::fs::read_link(&file).ok().and_then(|target| target.to_str().map(str::to_string)),
+            Ok(_) => None,
+            Err(_) => committed_links.get_or_init(|| head_links().unwrap_or_default()).get(path).cloned(),
+        }
+    };
+    Ok(etcown::sort_out(&changed, &staged, &unstaged, &|path| etcown::established(path, &ev, &taken.texts, &texts, &link), &|path| etcown::may_write(path, &ev)))
 }
 
-/// After an apply: one line for the conflicts, and one for whatever else `/etc` holds that
-/// was changed while the apply ran and is not its own. Neither is committed; both are as
-/// they were made.
-fn say_others(b: &Before, conflicts: &[Vec<u8>], io: &mut Io) {
-    if !conflicts.is_empty() {
+/// After an apply: one line for the conflicts, and one for whatever else changed in `/etc`
+/// while it ran and is not established as its own. Neither is committed; all of it is as
+/// it was made. Paths only: never a line of a file.
+fn say_left(sorted: &etcown::Sorted, io: &mut Io) {
+    if !sorted.conflicts.is_empty() {
         io.say(&format!(
             "rang apply: conflict: somebody staged changes to {} while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C {ETC} status)",
-            path_list(conflicts)
+            path_list(&sorted.conflicts)
         ));
     }
-    if let Ok(others) = changed_since(b) {
-        let others: Vec<Vec<u8>> = others.into_iter().filter(|p| !conflicts.contains(p)).collect();
-        if !others.is_empty() {
-            io.say(&format!("rang apply: {ETC} has other changes, made while this ran, that are not committed and stay as they are: {} (git -C {ETC} status)", path_list(&others)));
-        }
+    if !sorted.left.is_empty() {
+        io.say(&format!(
+            "rang apply: left uncommitted, cannot tell whose change: {}: changed in {ETC} while this ran, and neither apk's database nor a package script accounts for the change; nothing of it was touched. As root, commit it or take it back (git -C {ETC} status): rang apply refuses until then",
+            path_list(&sorted.left)
+        ));
     }
 }
 
@@ -1766,6 +1801,8 @@ struct Applied {
     installed: Vec<String>,
     removed: Vec<String>,
     commit: Option<String>,
+    /// Paths of `/etc` that changed while it ran and are not in the commit.
+    uncommitted: Vec<String>,
 }
 
 /// Carries `rang apply` out, as root, and prints the result. The lock is the one of every
@@ -1784,9 +1821,10 @@ fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
                 let commit = done.commit.map_or("null".to_string(), |c| format!("\"{c}\""));
                 let _ = writeln!(
                     io.out,
-                    "{{\"ok\":true,\"verb\":\"apply\",\"installed\":{},\"removed\":{},\"commit\":{commit}}}",
+                    "{{\"ok\":true,\"verb\":\"apply\",\"installed\":{},\"removed\":{},\"commit\":{commit},\"uncommitted\":{}}}",
                     json_names(&done.installed),
-                    json_names(&done.removed)
+                    json_names(&done.removed),
+                    json_names(&done.uncommitted)
                 );
             }
             0
@@ -1880,14 +1918,14 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     if !pending.is_empty() {
         if !commit_pending {
             return Err(format!(
-                "rang apply: {ETC} has uncommitted changes ({}): commit them (git -C {ETC} commit), or use --commit when {WORLD_REL} and its lock file are the only ones; {UNCHANGED}",
+                "rang apply: {ETC} has uncommitted changes ({}): as root, commit them (git -C {ETC} add, then git -C {ETC} commit) or take them back (git -C {ETC} restore; a file that is new is removed), or use --commit when {WORLD_REL} and its lock file are the only ones; {UNCHANGED}",
                 path_list(&pending)
             ));
         }
         let others: Vec<Vec<u8>> = pending.iter().filter(|p| p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes()).cloned().collect();
         if !others.is_empty() {
             return Err(format!(
-                "rang apply --commit: {ETC} has uncommitted changes besides {WORLD_REL} ({}): --commit records the world file and its lock file only, commit the others yourself first; {UNCHANGED}",
+                "rang apply --commit: {ETC} has uncommitted changes besides {WORLD_REL} ({}): --commit records the world file and its lock file only; as root, commit the others first (git -C {ETC} add, then git -C {ETC} commit) or take them back (git -C {ETC} restore; a file that is new is removed); {UNCHANGED}",
                 path_list(&others)
             ));
         }
@@ -1915,8 +1953,8 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     // Said when everything was put back; `after_undo` replaces it by what was not.
     let back = format!("the packages are as they were and {ETC} is as it was");
 
-    // Which packages have scripts, before apk removes any: for `transaction_paths`.
-    let was_scripted = scripted_packages();
+    // What `transaction_paths` compares with afterwards: taken now, before apk runs.
+    let taken = if satisfied { Taken::default() } else { Taken { texts: head_texts().map_err(unchanged)?, scripts: script_store(), db: was_db, pkgs: was.clone() } };
     if !satisfied {
         io.say(&format!("rang apply: making the installed packages match {WORLD}"));
         if !apk(io, &["--no-progress", "add"], &[]) {
@@ -1925,19 +1963,19 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
         }
     }
     let recorded = (|| -> Result<_, NotRecorded> {
-        // Only what apk's database accounts for as this transaction's. An edit somebody
+        // Only what is established as this transaction's (`etcown`). An edit somebody
         // made meanwhile is not this commit's, least of all one they staged.
-        let own = transaction_paths(&b, &was_db, &was_scripted)?;
+        let sorted = transaction_paths(&b, &taken)?;
         let after = read_world()?;
         let world = world_content(world_without(&after, &extras), &after);
         let lock = lock_text(&after, &world)?;
         let (installed, removed, changed) = worldlock::delta(&was, &installed_pkgs()?);
         let message = apply_message(&b.head, &world, (installed.len(), removed.len(), changed.len()));
-        let sha = commit(&own.paths, &world, &lock, &message)?;
-        Ok((sha, message, installed, removed, changed, own.conflicts))
+        let sha = commit(&sorted.ours, &world, &lock, &message)?;
+        Ok((sha, message, installed, removed, changed, sorted))
     })();
     match recorded {
-        Ok((sha, message, installed, removed, changed, conflicts)) => {
+        Ok((sha, message, installed, removed, changed, sorted)) => {
             let mut did = Vec::new();
             for (word, names) in [("installed", &installed), ("removed", &removed), ("replaced by another version", &changed)] {
                 if !names.is_empty() {
@@ -1949,8 +1987,9 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
                 Some(sha) => io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}")),
                 None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
             }
-            say_others(&b, &conflicts, io);
-            Ok(Applied { installed, removed, commit: sha })
+            say_left(&sorted, io);
+            let uncommitted = sorted.conflicts.iter().chain(&sorted.left).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+            Ok(Applied { installed, removed, commit: sha, uncommitted })
         }
         Err(e) => {
             let mut left = e.left;
@@ -2512,65 +2551,6 @@ mod tests {
         assert!(pending_paths(&set(&["apk/world"]), &set(&[]), true).is_empty());
         assert_eq!(pending_paths(&set(&["apk/world.lock"]), &set(&[]), true), [b"apk/world.lock".to_vec()]);
         assert!(pending_paths(&set(&[]), &tries, false).is_empty());
-    }
-
-    // Findings of the reviews of T05.11: the commit of an apply holds what apk's database
-    // accounts for as the transaction's, and not whatever else became dirty while it ran.
-    #[test]
-    fn only_the_transactions_own_paths_are_committed() {
-        let set = |paths: &[&str]| paths.iter().map(|p| p.as_bytes().to_vec()).collect::<BTreeSet<Vec<u8>>>();
-        let names = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<BTreeSet<String>>();
-        // bash (it has a script) and a certificate package (it has one) were installed
-        let owned = worldlock::Owned { files: names(&["bash/bashrc", "ca-certificates.conf", "inputrc"]), dirs: names(&["bash", "ssl", "ssl/certs"]) };
-        let changed = set(&[
-            "bash/bashrc",
-            "ca-certificates.conf.apk-new",
-            "inputrc",
-            "motd",
-            "notes.apk-new",
-            "passwd",
-            "profile.d/mine.sh",
-            "shells",
-            "ssl/certs/002c0b4f.0",
-            "ssl/certs/ca-certificates.crt",
-            "ssl/certs/deeper/new",
-        ]);
-        // the packages' own files and their .apk-new, what stands in their directories (the
-        // links a script made, the bundle it rewrote), what scripts edit
-        let own = transaction_own(&changed, &owned, true);
-        assert_eq!(own, set(&["bash/bashrc", "ca-certificates.conf.apk-new", "inputrc", "passwd", "shells", "ssl/certs/002c0b4f.0", "ssl/certs/ca-certificates.crt"]));
-        // never: an edit made meanwhile to a file that is none of that (motd, a file in a
-        // directory of other packages), an .apk-new of nothing owned, a file below a
-        // directory of theirs but not in it
-        for other in ["motd", "profile.d/mine.sh", "notes.apk-new", "ssl/certs/deeper/new"] {
-            assert!(!own.contains(other.as_bytes()), "{other}");
-        }
-        // /etc itself is nobody's directory
-        assert!(transaction_own(&set(&["new-in-etc", "hostname"]), &owned, true).is_empty());
-        // a package without a script was installed (pv): what only a script writes is not
-        // its, whoever changed it meanwhile; its own files still are
-        let plain = worldlock::Owned { files: names(&["pv.conf"]), dirs: BTreeSet::new() };
-        assert_eq!(transaction_own(&set(&["motd", "shells", "passwd", "group", "shadow", "pv.conf", "ssl/certs/new.0"]), &plain, false), set(&["pv.conf"]));
-        // no package installed, removed or replaced at all
-        assert!(transaction_own(&set(&["motd", "shells", "passwd"]), &worldlock::Owned::default(), false).is_empty());
-        // a path that is not text belongs to no package
-        let odd: BTreeSet<Vec<u8>> = [vec![0xff, b'/', b'x']].into_iter().collect();
-        assert!(transaction_own(&odd, &owned, true).is_empty());
-    }
-
-    // What somebody staged while the transaction ran is theirs, even in a place a script
-    // may write; when the file was changed again after that, it is a conflict to name.
-    #[test]
-    fn a_path_somebody_staged_meanwhile_is_not_committed() {
-        let set = |paths: &[&str]| paths.iter().map(|p| p.as_bytes().to_vec()).collect::<BTreeSet<Vec<u8>>>();
-        let own = set(&["bash/bashrc", "profile.d/theirs.sh", "shells"]);
-        // nothing staged: all of it is the transaction's
-        assert_eq!(without_staged(own.clone(), &set(&[]), &set(&["bash/bashrc", "shells"])), (own.clone(), vec![]));
-        // shells and a file in a directory of bash were staged by somebody; the script of
-        // bash then changed shells again
-        let (ours, conflicts) = without_staged(own, &set(&["profile.d/theirs.sh", "shells", "unrelated"]), &set(&["shells", "motd"]));
-        assert_eq!(ours, set(&["bash/bashrc"]));
-        assert_eq!(conflicts, [b"shells".to_vec()]);
     }
 
     // What could not be put back is said, with the path, in place of "as it was".

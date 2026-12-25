@@ -373,7 +373,7 @@ cp /etc/shells /run/apply-test/shells.staged
 MEANWHILE
 echo pv >> /etc/apk/world
 rang apply --commit >$T/out 2>&1; echo "MEAN-RC=$?"
-sed 's/^/MEAN-LOG: /' $T/out | cut -c1-300
+sed 's/^/MEAN-LOG: /' $T/out | cut -c1-500
 st MEAN
 lockcmp MEAN
 echo "MEAN-DONE: $(ls $T/meanwhile.done 2>/dev/null | wc -l)"
@@ -415,7 +415,7 @@ echo "# apply-test: an independent file" > /etc/profile.d/apply-test.sh
 cp /etc/shells /run/apply-test/shells.staged
 MEANWHILE
 rang apply --commit >$T/out 2>&1; echo "CONFLICT-RC=$?"
-sed 's/^/CONFLICT-LOG: /' $T/out | cut -c1-300
+sed 's/^/CONFLICT-LOG: /' $T/out | cut -c1-500
 st CONFLICT
 lockcmp CONFLICT
 files=$(g show --format= --name-only HEAD)
@@ -429,6 +429,81 @@ echo "CONFLICT-INSTALLED: [$(/sbin/apk info -e bash 2>/dev/null)]"
 sed -i '/apply-test: an independent edit/d' /etc/shells && rm -f /etc/profile.d/apply-test.sh $T/meanwhile.done && g reset -q &&
 	g add shells && g commit -q -m 'test: the line the script of bash added to shells'; echo "CONFLICT-CLEANED=$?"
 st CONFLICTCLEAN
+
+# What package scripts write is judged by what changed, not by where (review, round 3).
+# A shell taken out and one put in: remove-shell and add-shell change whole lines of
+# shells, each the path of a file of the package. One commit each, /etc clean after it.
+sed -i '/^bash$/d' /etc/apk/world
+rang apply --commit >$T/out 2>&1; echo "SHELLRM-RC=$?"
+st SHELLRM
+lockcmp SHELLRM
+echo "SHELLRM-IN-COMMIT: shells $(g show --format= --name-only HEAD | grep -cx shells), bashrc $(g show --format= --name-only HEAD | grep -cx bash/bashrc)"
+echo "SHELLRM-SHELLS: the line of bash $(grep -cx /bin/bash /etc/shells)"
+echo dash >> /etc/apk/world
+rang apply --commit >$T/out 2>&1; echo "SHELLADD-RC=$?"
+st SHELLADD
+lockcmp SHELLADD
+echo "SHELLADD-COMMIT-FILES: [$(g show --format= --name-only HEAD | LC_ALL=C sort | tr '\n' ' ')]"
+echo "SHELLADD-SHELLS: the line of dash $(grep -cx /usr/bin/dash /etc/shells)"
+
+# bash again, with somebody at work by hand while apk runs, and nothing staged: a line
+# added to shells (the script of bash adds its own to the same file) and a file made in
+# profile.d, a directory of bash. Nothing tells the hand edit of shells from the script's,
+# and nothing accounts for the file: neither is committed, both are left as they are and
+# named, the exit status is 0 (the packages are recorded). The next apply refuses, names
+# them and says how to settle.
+cat > $T/meanwhile <<'MEANWHILE'
+echo "# apply-test: edited by hand" >> /etc/shells
+echo "# apply-test: made by hand" > /etc/profile.d/theirs.sh
+MEANWHILE
+echo bash >> /etc/apk/world
+rang apply --commit --json >$T/out 2>&1; echo "BYHAND-RC=$?"
+grep -e '^rang apply' -e '^{' $T/out | sed 's/^/BYHAND-LOG: /' | cut -c1-500
+st BYHAND
+lockcmp BYHAND
+files=$(g show --format= --name-only HEAD)
+echo "BYHAND-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), bashrc $(echo "$files" | grep -cx bash/bashrc), shells $(echo "$files" | grep -cx shells), the hand-made file $(echo "$files" | grep -cx profile.d/theirs.sh)"
+echo "BYHAND-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
+echo "BYHAND-SHELLS-ON-DISK: the hand line $(grep -c 'apply-test: edited by hand' /etc/shells), the line of the script of bash $(grep -cx /bin/bash /etc/shells)"
+echo "BYHAND-FILE-ON-DISK: [$(cat /etc/profile.d/theirs.sh)]"
+snap handnext
+rang apply >$T/out 2>&1; echo "BYHANDNEXT-RC=$?"
+sed 's/^/BYHANDNEXT-LOG: /' $T/out | cut -c1-500
+unchanged BYHANDNEXT handnext
+sed -i '/apply-test: edited by hand/d' /etc/shells && rm -f /etc/profile.d/theirs.sh $T/meanwhile.done && g add shells &&
+	g commit -q -m 'test: the line the script of bash added to shells, again'; echo "BYHAND-CLEANED=$?"
+st BYHANDCLEAN
+
+# A package whose script makes an account (dbus: messagebus), while somebody edits a line
+# of passwd that stays. passwd is not committed, nor is its backup; group and shadow,
+# where only the script's lines changed, are. No line of an account file is printed.
+cat > $T/meanwhile <<'MEANWHILE'
+sed -i 's|^nobody:x:65534:65534:nobody:|nobody:x:65534:65534:apply-test edited by hand:|' /etc/passwd
+MEANWHILE
+echo dbus >> /etc/apk/world
+rang apply --commit >$T/out 2>&1; echo "ACCT-RC=$?"
+grep '^rang apply' $T/out | sed 's/^/ACCT-LOG: /' | cut -c1-500
+st ACCT
+lockcmp ACCT
+files=$(g show --format= --name-only HEAD)
+echo "ACCT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow), passwd $(echo "$files" | grep -cx passwd), the backup of passwd $(echo "$files" | grep -cx passwd-)"
+echo "ACCT-ON-DISK: the hand edit of passwd $(grep -c 'apply-test edited by hand' /etc/passwd), the account of dbus in passwd $(grep -c '^messagebus:' /etc/passwd), in group $(grep -c '^messagebus:' /etc/group), in shadow $(grep -c '^messagebus:' /etc/shadow)"
+echo "ACCT-PRINTED: lines of an account file $(grep -c -e 'messagebus:' -e 'nobody:' -e '65534' $T/out)"
+sed -i 's|^nobody:x:65534:65534:apply-test edited by hand:|nobody:x:65534:65534:nobody:|' /etc/passwd && rm -f $T/meanwhile.done && g add passwd passwd- &&
+	g commit -q -m 'test: the account the script of dbus added to passwd'; echo "ACCT-CLEANED=$?"
+st ACCTCLEAN
+
+# The same kinds of change with nobody else at work: one commit each, /etc clean after it.
+# greetd: its script makes an account and a group and makes the account a member of video,
+# a line of group that stays.
+echo greetd >> /etc/apk/world
+rang apply --commit >$T/out 2>&1; echo "GREETD-RC=$?"
+st GREETD
+lockcmp GREETD
+files=$(g show --format= --name-only HEAD)
+echo "GREETD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow)"
+echo "GREETD-ON-DISK: the account $(grep -c '^greetd:' /etc/passwd), member of video $(grep -c '^video:.*[:,]greetd' /etc/group)"
+echo "GREETD-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
 
 # Two things at the moment the commit object is made, by a stand-in for git (first on the
 # PATH the root half gives git), each once.
@@ -498,6 +573,24 @@ WRAP
 	rang apply; echo "END-RC=$?"
 	unchanged END end
 fi
+
+# The same kind of change, nobody else at work: one commit each, /etc clean after it.
+# ca-certificates: its trigger fills the certificate store with links, two deep, to the
+# certificates the package owns, and writes the bundle again; its removal script deletes
+# the links, which are then judged by what they were in the last commit.
+links() { echo "$1-LINKS: on disk $(find /etc/ssl/certs -type l 2>/dev/null | wc -l), in the last commit $(g ls-tree -r HEAD -- ssl/certs | grep -c '^120000')"; }
+echo ca-certificates >> /etc/apk/world
+rang apply --commit >$T/out 2>&1; echo "CERTS-RC=$?"
+st CERTS
+lockcmp CERTS
+links CERTS
+echo "CERTS-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
+sed -i '/^ca-certificates$/d' /etc/apk/world
+rang apply --commit >$T/out 2>&1; echo "CERTSRM-RC=$?"
+st CERTSRM
+lockcmp CERTSRM
+links CERTSRM
+echo "CERTSRM-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
 rm -f /usr/sbin/apk
 ROOTSH
 echo "H-RC=$?"
@@ -626,7 +719,7 @@ fi
 
 # --- Done-check 3 ---
 if all "$out" "AGAIN-RC=0" "AGAIN-UNCHANGED: yes" "AGAIN-APK-CALLS: 0" "AGAIN-COMMITS: 4" "AGAIN-STATUS-LINES: 0" \
-	'AGAIN-JSON: {"ok":true,"verb":"apply","installed":[],"removed":[],"commit":null}' &&
+	'AGAIN-JSON: {"ok":true,"verb":"apply","installed":[],"removed":[],"commit":null,"uncommitted":[]}' &&
 	[ "$(printf '%s\n' "$out" | grep -cxF "$NOTHING")" -ge 3 ]; then
 	ok "Done-check 3: a second rang apply changes nothing (no new commit, no apk operation, no file touched)"
 else
@@ -682,7 +775,8 @@ else
 fi
 
 # --- somebody else at work in /etc while apk runs (review of T05.11, finding 1) ---
-others='rang apply: /etc has other changes, made while this ran, that are not committed and stay as they are: apply-test-staged, motd, shells (git -C /etc status)'
+left() { echo "rang apply: left uncommitted, cannot tell whose change: $1: changed in /etc while this ran, and neither apk's database nor a package script accounts for the change; nothing of it was touched. As root, commit it or take it back (git -C /etc status): rang apply refuses until then"; }
+others=$(left 'apply-test-staged, motd, shells')
 if all "$out" "MEAN-RC=0" "MEAN-DONE: 1" "MEAN-INSTALLED: [pv]" "MEAN-COMMITS: 9" "MEAN-SUBJECT: apply: +pv" "MEAN-COMMIT-FILES: [apk/world apk/world.lock ]" \
 	"MEAN-STATUS-LINES: 3" "MEAN-STATUS:  M motd" "MEAN-STATUS: A  apply-test-staged" "MEAN-STATUS: M  shells" "MEAN-STAGED: [apply-test-staged shells ]" \
 	"MEAN-SHELLS-STAGED: as it was staged" "MEAN-MOTD: [a line added while apk ran] in the commit: 0" "MEAN-LOG: $others" \
@@ -701,7 +795,7 @@ else
 	bad "an edit of shells and a new file in profile.d staged before rang apply --commit (bash added to world): refused in one line, exit 1, nothing changed, both still staged with the same content"
 fi
 conflict='rang apply: conflict: somebody staged changes to shells while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C /etc status)'
-meanwhile='rang apply: /etc has other changes, made while this ran, that are not committed and stay as they are: profile.d/apply-test.sh (git -C /etc status)'
+meanwhile=$(left 'profile.d/apply-test.sh')
 if all "$out" "CONFLICT-RC=0" "CONFLICT-INSTALLED: [bash]" "CONFLICT-COMMITS: 10" "CONFLICT-SUBJECT: apply: +bash" \
 	"CONFLICT-IN-COMMIT: world 1, lock 1, bashrc 1, shells 0, the staged file 0" "CONFLICT-STAGED: [profile.d/apply-test.sh shells ]" \
 	"CONFLICT-SHELLS-STAGED: as it was staged" "CONFLICT-FILE-STAGED: [# apply-test: an independent file]" \
@@ -712,19 +806,65 @@ else
 	bad "the same two staged while apk runs for that apply, and the script of bash edits shells after it: the commit (apply: +bash) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
 fi
 
+# --- what package scripts write, judged by what changed (review, round 3) ---
+if all "$out" "SHELLRM-RC=0" "SHELLRM-COMMITS: 12" "SHELLRM-SUBJECT: apply: -bash" "SHELLRM-IN-COMMIT: shells 1, bashrc 1" "SHELLRM-SHELLS: the line of bash 0" "SHELLRM-STATUS-LINES: 0" \
+	"SHELLADD-RC=0" "SHELLADD-COMMITS: 13" "SHELLADD-SUBJECT: apply: +dash" "SHELLADD-COMMIT-FILES: [apk/world apk/world.lock shells ]" "SHELLADD-SHELLS: the line of dash 1" "SHELLADD-STATUS-LINES: 0" &&
+	lock_ok SHELLRM && lock_ok SHELLADD; then
+	ok "a shell removed (apply: -bash) and one installed (apply: +dash), nobody else at work: each commit holds the change its script made to shells, /etc is clean"
+else
+	bad "a shell removed (apply: -bash) and one installed (apply: +dash), nobody else at work: each commit holds the change its script made to shells, /etc is clean"
+fi
+if all "$out" "BYHAND-RC=0" "BYHAND-COMMITS: 14" "BYHAND-SUBJECT: apply: +bash" "BYHAND-IN-COMMIT: world 1, lock 1, bashrc 1, shells 0, the hand-made file 0" "BYHAND-STAGED: []" \
+	"BYHAND-SHELLS-ON-DISK: the hand line 1, the line of the script of bash 1" "BYHAND-FILE-ON-DISK: [# apply-test: made by hand]" \
+	"BYHAND-STATUS-LINES: 2" "BYHAND-STATUS:  M shells" "BYHAND-STATUS: ?? profile.d/theirs.sh" "BYHAND-LOG: $(left 'profile.d/theirs.sh, shells')" &&
+	rline "$out" 'BYHAND-LOG: \{"ok":true,"verb":"apply","installed":\["bash".*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["profile.d/theirs.sh","shells"\]\}' && lock_ok BYHAND; then
+	ok "shells edited by hand and a file made by hand in profile.d, not staged, while apk installs bash and its script edits shells: exit 0, the commit (apply: +bash) holds neither; both are as they were made, named in one line and under uncommitted in --json"
+else
+	bad "shells edited by hand and a file made by hand in profile.d, not staged, while apk installs bash and its script edits shells: exit 0, the commit (apply: +bash) holds neither; both are as they were made, named in one line and under uncommitted in --json"
+fi
+if all "$out" "BYHANDNEXT-RC=1" "BYHANDNEXT-UNCHANGED: yes" "BYHANDNEXT-APK-CALLS: 0" \
+	"BYHANDNEXT-LOG: rang apply: /etc has uncommitted changes (profile.d/theirs.sh, shells): as root, commit them (git -C /etc add, then git -C /etc commit) or take them back (git -C /etc restore; a file that is new is removed), or use --commit when apk/world and its lock file are the only ones; nothing was changed" \
+	"BYHAND-CLEANED=0" "BYHANDCLEAN-COMMITS: 15" "BYHANDCLEAN-STATUS-LINES: 0" &&
+	[ "$(printf '%s\n' "$out" | grep -c '^BYHANDNEXT-LOG: ')" -eq 1 ]; then
+	ok "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
+else
+	bad "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
+fi
+if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 16" "ACCT-SUBJECT: apply: +dbus" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow 1, passwd 0, the backup of passwd 0" \
+	"ACCT-ON-DISK: the hand edit of passwd 1, the account of dbus in passwd 1, in group 1, in shadow 1" "ACCT-PRINTED: lines of an account file 0" \
+	"ACCT-STATUS-LINES: 2" "ACCT-STATUS:  M passwd" "ACCT-STATUS:  M passwd-" "ACCT-LOG: $(left 'passwd, passwd-')" \
+	"ACCT-CLEANED=0" "ACCTCLEAN-COMMITS: 17" "ACCTCLEAN-STATUS-LINES: 0" && lock_ok ACCT; then
+	ok "a line of passwd that stays edited by hand while apk installs dbus and its script adds an account: exit 0, the commit (apply: +dbus) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
+else
+	bad "a line of passwd that stays edited by hand while apk installs dbus and its script adds an account: exit 0, the commit (apply: +dbus) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
+fi
+if all "$out" "GREETD-RC=0" "GREETD-COMMITS: 18" "GREETD-SUBJECT: apply: +greetd" "GREETD-IN-COMMIT: passwd 1, group 1, shadow 1" "GREETD-ON-DISK: the account 1, member of video 1" \
+	"GREETD-LEFT: 0" "GREETD-STATUS-LINES: 0" && lock_ok GREETD; then
+	ok "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
+else
+	bad "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
+fi
+if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 20" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
+	"CERTSRM-RC=0" "CERTSRM-COMMITS: 21" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
+	rline "$out" 'CERTS-LINKS: on disk ([1-9][0-9]{2,}), in the last commit \1' && lock_ok CERTS && lock_ok CERTSRM; then
+	ok "ca-certificates installed and removed, nobody else at work: the links its trigger makes in the certificate store are all in one commit (apply: +ca-certificates), their removal in another, nothing is left, /etc is clean"
+else
+	bad "ca-certificates installed and removed, nobody else at work: the links its trigger makes in the certificate store are all in one commit (apply: +ca-certificates), their removal in another, nothing is left, /etc is clean"
+fi
+
 # --- somebody else commits while the apply runs (review, round 2, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 12" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
+if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 19" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
 	"MOVED-MOTD: in their commit 1, on disk 1" "MOVED-STAGED: []" "MOVED-OURS: 0" "MOVED-PACKAGES: as before" "MOVED-LOCK: as before" \
-	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 12" "MOVEDCLEAN-STATUS-LINES: 0"; then
+	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 19" "MOVEDCLEAN-STATUS-LINES: 0"; then
 	ok "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 else
 	bad "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 fi
 
 # --- a restore that fails is reported (review of T05.11, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 12" \
+if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 19" \
 	"LOCKFAIL-PACKAGES: as before" "LOCKFAIL-LOCK: left changed, tree in it: 1" "LOCKFAIL-STATUS-LINES: 2" "LOCKFAIL-STATUS:  M apk/world" "LOCKFAIL-STATUS:  M apk/world.lock" \
-	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 12" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
+	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 19" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
 	ok "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
 else
 	bad "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"

@@ -226,18 +226,87 @@ pub fn etc_owned(db: &str, names: &BTreeSet<&str>) -> Owned {
     owned
 }
 
-/// The packages that have a script of their own (install, upgrade, removal, trigger), as
-/// `name-version`, from the list of apk's store of package scripts (`listing`: one entry a
-/// line, `bash-5.3-r0.<checksum>.post-install`). Only such a package can have written
-/// something under `/etc` that it does not own file by file.
-pub fn scripted(listing: &str) -> BTreeSet<String> {
-    listing
-        .lines()
-        .filter_map(|entry| entry.trim().rsplit_once('.'))
-        .filter_map(|(rest, _phase)| rest.rsplit_once('.'))
-        .map(|(package, _checksum)| package.to_string())
-        .filter(|package| !package.is_empty())
-        .collect()
+/// Every file the packages `names` own, by apk's database of installed packages (`db`),
+/// as paths below `/` without the leading slash (`bin/bash`, `etc/bash/bashrc`).
+pub fn owned_paths(db: &str, names: &BTreeSet<&str>) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    for entry in db.split("\n\n") {
+        let name = entry.lines().find_map(|l| l.strip_prefix("P:")).unwrap_or("");
+        if !names.contains(name) {
+            continue;
+        }
+        let mut dir = "";
+        for line in entry.lines() {
+            if let Some(d) = line.strip_prefix("F:") {
+                dir = d;
+            } else if let Some(file) = line.strip_prefix("R:") {
+                files.insert(if dir.is_empty() { file.to_string() } else { format!("{dir}/{file}") });
+            }
+        }
+    }
+    files
+}
+
+/// The package, as `name-version`, of an entry of apk's store of package scripts
+/// (`bash-5.3-r0.<checksum>.post-install`: the scripts of install, upgrade and removal, and
+/// the trigger).
+pub fn script_package(entry: &str) -> Option<&str> {
+    let (rest, _phase) = entry.trim().rsplit_once('.')?;
+    let (package, _checksum) = rest.rsplit_once('.')?;
+    Some(package).filter(|p| !p.is_empty())
+}
+
+/// The files of a tar archive (`tar`, not compressed), name and content, in its order.
+/// Enough of the format for apk's store of package scripts: plain files, names in the
+/// header (with its prefix field), in a long-name entry or in an extended header before
+/// the file. Anything else is passed over; a damaged archive gives what came before the
+/// damage.
+pub fn tar_entries(tar: &[u8]) -> Vec<(String, Vec<u8>)> {
+    const BLOCK: usize = 512;
+    let text = |bytes: &[u8]| {
+        let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..end]).into_owned()
+    };
+    let mut entries = Vec::new();
+    let mut named: Option<String> = None;
+    let mut at = 0;
+    while let Some(header) = tar.get(at..at + BLOCK) {
+        at += BLOCK;
+        if header.iter().all(|b| *b == 0) {
+            continue;
+        }
+        let Ok(size) = usize::from_str_radix(text(&header[124..136]).trim(), 8) else { break };
+        let Some(data) = at.checked_add(size).and_then(|end| tar.get(at..end)) else { break };
+        at += size.div_ceil(BLOCK) * BLOCK;
+        match header[156] {
+            b'L' => named = Some(text(data)),
+            b'x' => named = pax_path(data).or(named),
+            b'g' => {}
+            b'0' | 0 => {
+                let name = named.take().unwrap_or_else(|| match (text(&header[345..500]), text(&header[..100])) {
+                    (prefix, name) if prefix.is_empty() => name,
+                    (prefix, name) => format!("{prefix}/{name}"),
+                });
+                entries.push((name, data.to_vec()));
+            }
+            _ => named = None,
+        }
+    }
+    entries
+}
+
+/// The `path` record of a tar extended header (records are `<length> <key>=<value>\n`).
+fn pax_path(mut records: &[u8]) -> Option<String> {
+    while !records.is_empty() {
+        let space = records.iter().position(|b| *b == b' ')?;
+        let len: usize = std::str::from_utf8(&records[..space]).ok()?.parse().ok()?;
+        let record = records.get(space + 1..len)?;
+        if let Some(value) = record.strip_prefix(b"path=") {
+            return Some(String::from_utf8_lossy(value.strip_suffix(b"\n").unwrap_or(value)).into_owned());
+        }
+        records = &records[len..];
+    }
+    None
 }
 
 #[cfg(test)]
@@ -387,14 +456,61 @@ mod tests {
     }
 
     #[test]
-    fn the_packages_that_have_scripts() {
-        let listing = "bash-5.3.9-r2.X1ab25d34a75da4b2922d578a9d9e0867cf7c7be0c.post-install\n\
-                       bash-5.3.9-r2.X1ab25d34a75da4b2922d578a9d9e0867cf7c7be0c.pre-deinstall\n\
-                       busybox-1.38.0-r9.Q1BxzC9zo4BrORZKDsIMwBQ6LHFXA=.trigger\n\
-                       ca-certificates-20261020-r0.X13895bfd4da07197f89409cd5bec6db724650bc1f.post-deinstall\n\
-                       not-an-entry\n\n";
-        let have: Vec<String> = scripted(listing).into_iter().collect();
-        assert_eq!(have, ["bash-5.3.9-r2", "busybox-1.38.0-r9", "ca-certificates-20261020-r0"]);
-        assert!(scripted("").is_empty());
+    fn every_path_named_packages_own() {
+        let db = "P:bash\nV:5.3\nF:bin\nR:bash\nF:etc\nF:etc/bash\nR:bashrc\nF:etc/profile.d\nR:00-bashrc.sh\n\nP:other\nF:etc\nR:motd\nF:usr/bin\nR:other\n";
+        let own: Vec<String> = owned_paths(db, &["bash"].into_iter().collect()).into_iter().collect();
+        assert_eq!(own, ["bin/bash", "etc/bash/bashrc", "etc/profile.d/00-bashrc.sh"]);
+        assert!(owned_paths(db, &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn the_package_of_a_script() {
+        assert_eq!(script_package("bash-5.3.9-r2.X1ab25d34a75da4b2922d578a9d9e0867cf7c7be0c.post-install"), Some("bash-5.3.9-r2"));
+        assert_eq!(script_package("busybox-1.38.0-r9.Q1BxzC9zo4BrORZKDsIMwBQ6LHFXA=.trigger\n"), Some("busybox-1.38.0-r9"));
+        assert_eq!(script_package("not-an-entry"), None);
+        assert_eq!(script_package(".x.y"), None);
+        assert_eq!(script_package(""), None);
+    }
+
+    // One header block of a tar archive, and the data blocks after it.
+    fn tar_file(name: &str, kind: u8, data: &[u8]) -> Vec<u8> {
+        let mut block = vec![0u8; 512];
+        block[..name.len()].copy_from_slice(name.as_bytes());
+        block[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
+        block[156] = kind;
+        block.extend_from_slice(data);
+        block.resize(512 + data.len().div_ceil(512) * 512, 0);
+        block
+    }
+
+    #[test]
+    fn the_files_of_a_tar_archive() {
+        let long = format!("{}.post-install", "p".repeat(120));
+        let mut tar = tar_file("bash-5.3-r0.X1ab.post-install", b'0', b"#!/bin/sh\nadd-shell '/bin/bash'\n");
+        tar.extend(tar_file("a-directory/", b'5', b""));
+        tar.extend(tar_file("empty-1-r0.X1cd.trigger", 0, b""));
+        tar.extend(tar_file("././@LongLink", b'L', format!("{long}\0").as_bytes()));
+        tar.extend(tar_file("cut-short", b'0', b"long"));
+        let record = "path=pax-1-r0.X1ef.pre-install\n";
+        tar.extend(tar_file("PaxHeader", b'x', format!("{} {record}", record.len() + 3).as_bytes()));
+        tar.extend(tar_file("ignored-name", b'0', &[b'x'; 600]));
+        tar.extend(vec![0u8; 1024]);
+        let entries = tar_entries(&tar);
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["bash-5.3-r0.X1ab.post-install", "empty-1-r0.X1cd.trigger", long.as_str(), "pax-1-r0.X1ef.pre-install"]);
+        assert_eq!(entries[0].1, b"#!/bin/sh\nadd-shell '/bin/bash'\n");
+        assert_eq!((entries[1].1.len(), entries[2].1.as_slice(), entries[3].1.len()), (0, b"long".as_slice(), 600));
+        // the prefix field of the header is the directory of the name
+        let mut split = tar_file("name", b'0', b"x");
+        split[345..351].copy_from_slice(b"prefix");
+        assert_eq!(tar_entries(&split)[0].0, "prefix/name");
+        // a damaged archive: what came before the damage, and no panic
+        let mut cut = tar_file("whole", b'0', b"1");
+        cut.extend(&tar_file("cut", b'0', &[b'y'; 600])[..700]);
+        assert_eq!(tar_entries(&cut).len(), 1);
+        let mut bad = tar_file("whole", b'0', b"1");
+        bad.extend(vec![b'z'; 512]);
+        assert_eq!(tar_entries(&bad).len(), 1);
+        assert!(tar_entries(b"").is_empty() && tar_entries(&[0u8; 100]).is_empty());
     }
 }
