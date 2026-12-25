@@ -921,7 +921,7 @@ Ownership audit as a release gate (Diary F15, carried forward unchanged by rulin
 
 ### T10.13 Graphical boot smoke test: installed disk -> sway -> Chromium on https://github.com, with screenshots [M2]
 Graphical boot smoke test: installed disk -> sway -> Chromium on https://github.com, with screenshots. Detail: `plan/design/10-quality.md` (requested by the user 2026-12-25).
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: first worker died (API timeout) with desktop and browser steps passing and the github.com page step failing; WIP committed on task/T10.13 (19f3e7d), second worker launched.
 - Depends: T02.15, T03.12
 - Done-check: `test/smoke-desktop.sh` builds an installed disk (the T02.15 helper plus `sway`, `seatd`, `foot`, `grim`, `chromium`, fonts), boots it in QEMU with `virtio-gpu` and a NIC, unlocks LUKS, starts sway as the user, opens Chromium on `https://github.com` and passes when (a) Chromium's DevTools endpoint (`--remote-debugging-port`, `/json`) lists a page whose URL is on `github.com` and whose title contains `GitHub`, and (b) `grim` screenshots are written at three moments (sway desktop, browser opened, page loaded), each a PNG of the expected size whose pixels are not all one colour; it writes `out/report/run.json` (commit, timings boot->LUKS prompt->root->sway->page loaded, sizes, pass/fail per step) next to the PNGs; a run with the network off fails at step (a) with a clear message (negative control).
 - Out of scope: the full `rangos-desktop` meta package (T08.3/M5), real GPUs, X11 sessions (sway is the session, Phase 0 questionnaire; X clients would go through Xwayland), the CI wiring (T10.14).
