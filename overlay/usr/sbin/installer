@@ -193,7 +193,9 @@ release_target() {
 # install - of the target only; the live medium does not carry it (seed_etc_git below).
 # doas (T05.2, D03.4): how the one user reaches root, and only for what install_ao permits.
 # libstdc++, libgcc (T05.7, D05.4): what the prebuilt toolchains mise downloads are linked
-# against (node is), 2.8 MiB installed; mise itself is not a package of the system.
+# against (node is), 2.8 MiB installed; mise itself is not a package of the system. Both
+# are installed anyway, as dependencies of binutils (which efi-mkuki needs): naming them
+# adds no file to the target, it keeps them there whatever becomes of that dependency.
 BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub git doas libstdc++ libgcc"
 
 # in_target <command...>: runs a command inside the installed system being built.

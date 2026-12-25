@@ -59,8 +59,8 @@ case "$MISE_VERSION" in
 	"" | *[!0-9.]*) echo "mise.sh: no VERSION in cli/src/mise.rs" >&2; exit 1 ;;
 esac
 ARCHIVE=mise-v$MISE_VERSION-linux-x64-musl.tar.gz
-# The two libraries the base set gained for mise's toolchains may take this much (the
-# Done-check: 3 MiB).
+# The two libraries the base set names for mise's toolchains may take this much (the
+# Done-check: 3 MiB). They are installed with or without that: binutils depends on both.
 CORE_LIMIT=$((3 * 1024 * 1024))
 # Time limits, in seconds: of `ao mise` (two downloads from github.com, some 80 MiB), of
 # `mise use -g node@22` (some 30 MiB), and of a whole boot.
@@ -218,6 +218,8 @@ done
 echo "CORE-ADDED-BYTES: $core"
 echo "CORE-ADDED-FILES: [$(apk info -qL libstdc++ libgcc 2>/dev/null | grep -c .)]"
 echo "INFO apk: $(apk info -s libstdc++ libgcc 2>/dev/null | tr '\n' ' ')"
+echo "INFO apk: $(apk info -r libstdc++ libgcc 2>/dev/null | tr '\n' ' ')"
+echo "INFO installed packages: $(apk info 2>/dev/null | wc -l)"
 echo "BASE-MISE: [$(command -v mise)]"
 echo "BASE-NODE: [$(command -v node)]"
 echo "BASE-HOME-LOCAL: [$(ls -A "$HOME/.local" 2>/dev/null | tr '\n' ' ')]"
@@ -231,7 +233,8 @@ ao mise --yes -- --global; echo "INJECT2-RC=$?"
 ao mise --yes '$(touch /tmp/mise-injected)'; echo "INJECT3-RC=$?"
 if [ -e /tmp/mise-injected ]; then echo INJECTED=yes; else echo INJECTED=no; fi
 doas ao mise --yes; echo "AS-ROOT-RC=$?"
-echo "REFUSED-LOCAL: [$(ls -A "$HOME/.local" 2>/dev/null | tr '\n' ' ')] root: [$(doas ls -A /root/.local 2>/dev/null | tr '\n' ' ')]"
+echo "REFUSED-LOCAL: [$(ls -A "$HOME/.local" 2>/dev/null | tr '\n' ' ')]"
+doas sh -c 'echo "REFUSED-ROOT-LOCAL: [$(ls -A /root/.local 2>/dev/null | tr "\n" " ")]"'
 
 # Done-check: `ao mise`, typed at the terminal: ao shows the plan and asks.
 t0=$(date +%s)
@@ -344,7 +347,7 @@ if all "$out" "NOYES-RC=2" "ao: not confirmed: pass --yes where there is no term
 	"INJECT1-RC=2" "ao mise: not a tool name: node;id" "INJECT2-RC=2" "ao mise: not a tool name: --global" \
 	"INJECT3-RC=2" "INJECTED=no" "AS-ROOT-RC=1" \
 	"ao mise: mise belongs to an account and is installed in its home: run this as that account, not as root; nothing was changed" \
-	"REFUSED-LOCAL: [] root: []"; then
+	"REFUSED-LOCAL: []" "REFUSED-ROOT-LOCAL: []"; then
 	ok "refused, nothing changed: no terminal and no --yes (exit 2), words that are not tool names (exit 2), root (exit 1)"
 else
 	bad "refused, nothing changed: no terminal and no --yes (exit 2), words that are not tool names (exit 2), root (exit 1)"
@@ -438,9 +441,9 @@ fi
 core=$(value "$out" CORE-ADDED-BYTES)
 case "$core" in "" | *[!0-9]*) core=0 ;; esac
 if [ "$core" -gt 0 ] && [ "$core" -le "$CORE_LIMIT" ] && line "$out" "ROOT-MISE-FILES: [/etc/profile.d/mise.sh ]"; then
-	ok "Done-check 3: the installed base set gained libstdc++ and libgcc, $core bytes of files, at most 3 MiB ($CORE_LIMIT); mise itself ($(value "$out" MISE-BYTES) bytes) is in no image and no package, only in the home after \`ao mise\`"
+	ok "Done-check 3: what the base set names for mise is libstdc++ and libgcc, $core bytes of files, at most 3 MiB ($CORE_LIMIT); mise itself ($(value "$out" MISE-BYTES) bytes) is in no image and no package, only in the home after \`ao mise\`"
 else
-	bad "Done-check 3: the installed base set gained libstdc++ and libgcc, $core bytes of files, at most 3 MiB ($CORE_LIMIT); mise itself is in no image and no package, only in the home after \`ao mise\`"
+	bad "Done-check 3: what the base set names for mise is libstdc++ and libgcc, $core bytes of files, at most 3 MiB ($CORE_LIMIT); mise itself is in no image and no package, only in the home after \`ao mise\`"
 fi
 
 # `ao mise <tool>`, and /etc after the whole sequence.

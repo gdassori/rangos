@@ -421,7 +421,9 @@ design (9, 6); views (7).
   - `~/.local/bin` and `~/.local/share/mise/shims` go to the end of the PATH, after the
     system's directories: a file in the home never takes the place of a system command.
   - `libstdc++` and `libgcc` are in the installer's base set (2 978 024 bytes of files),
-    not in the live image.
+    not in the live image. The installed root did not grow by them: both were installed
+    before, as dependencies of `binutils` (which `efi-mkuki` needs); the base set of 13
+    names installs the same 66 packages as the one of 11. Naming them records the need.
 
 ### D05.5 Flatpak: dropped from v1.0
 
