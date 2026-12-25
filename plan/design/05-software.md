@@ -156,9 +156,13 @@ design (9, 6); views (7).
   tell whose change: ...`; paths only, never a line of an account file; `uncommitted` in
   `--json`). The package change itself is recorded and the exit status is 0: there is no
   status for "done, with something left". The next `rang apply` refuses, names the paths
-  and says how root settles them (commit, or take back). A path somebody staged meanwhile
-  is never committed; a commit somebody else made meanwhile is never built upon: nothing
-  is recorded and the packages are put back. Known limits: a file of a package of the
+  and says how root settles them (commit, or take back). Every path of the commit is read
+  once; what was read is what the rules judge and what the commit holds (handed to git as
+  content, never read by git from `/etc`). A file changed after that read keeps the
+  change: the path then differs from the commit, not staged, and is named in the same
+  line. `ao add` and `ao rm` commit through the same mechanism. A path somebody staged
+  meanwhile is never committed; a commit somebody else made meanwhile is never built
+  upon: nothing is recorded and the packages are put back. Known limits: a file of a package of the
   transaction that somebody edits while apk writes it is committed with it (the file
   list establishes it, its content is not checked), and so is a hand-made account whose
   name is a word of one of those scripts. `ao add`, `ao rm` and `ao try` still commit or

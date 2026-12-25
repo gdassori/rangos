@@ -505,8 +505,11 @@ echo "GREETD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo 
 echo "GREETD-ON-DISK: the account $(grep -c '^greetd:' /etc/passwd), member of video $(grep -c '^video:.*[:,]greetd' /etc/group)"
 echo "GREETD-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
 
-# Two things at the moment the commit object is made, by a stand-in for git (first on the
-# PATH the root half gives git), each once.
+# Three things the stand-in for git does (it is first on the PATH the root half gives
+# git), each once. The first, "git-edit", at the first object an apply hands to git, that
+# is after it has read and judged every path of its commit and before the commit is built:
+# somebody adds a line to shells and to a file of the package. The other two at the moment
+# the commit object is made.
 # - "git-other": somebody else commits (motd) between the moment the apply read the last
 #   commit and the moment it would move the branch. The apply must not put its commit on
 #   top: nothing recorded, their commit and its file untouched, the packages put back.
@@ -522,6 +525,12 @@ else
 #!/bin/sh
 # Test scaffolding (test/apply.sh): see above.
 case " $* " in
+*" hash-object "*)
+	if [ -e /run/apply-test/git-edit ]; then
+		rm -f /run/apply-test/git-edit
+		echo "# apply-test: edited after it was read" >> /etc/shells
+		echo "# apply-test: edited after it was read" >> /etc/skel/.mkshrc
+	fi ;;
 *" commit-tree "*)
 	if [ -e /run/apply-test/git-other ]; then
 		rm -f /run/apply-test/git-other
@@ -538,6 +547,26 @@ esac
 exec /usr/bin/git "$@"
 WRAP
 	chmod 755 /usr/sbin/git
+	# An edit after the read (review, round 4). mksh: its script adds a line to shells,
+	# and it owns skel/.mkshrc. The commit holds both as the apply read them; the files
+	# keep the lines added afterwards, which are not staged, and are named.
+	echo mksh >> /etc/apk/world
+	: > $T/git-edit
+	rang apply --commit >$T/out 2>&1; echo "AFTERREAD-RC=$?"
+	grep '^rang apply' $T/out | sed 's/^/AFTERREAD-LOG: /' | cut -c1-500
+	st AFTERREAD
+	lockcmp AFTERREAD
+	echo "AFTERREAD-EDIT: $(ls $T/git-edit 2>/dev/null | wc -l) left to make"
+	echo "AFTERREAD-COMMIT-FILES: [$(g show --format= --name-only HEAD | LC_ALL=C sort | tr '\n' ' ')]"
+	(g show HEAD~1:shells; echo /bin/mksh) > $T/expect
+	if g show HEAD:shells | cmp -s - $T/expect; then echo "AFTERREAD-SHELLS-IN-COMMIT: the one of the commit before, and /bin/mksh"; else echo "AFTERREAD-SHELLS-IN-COMMIT: something else"; fi
+	g show HEAD:skel/.mkshrc > $T/expect
+	if [ -s $T/expect ] && sed '$d' /etc/skel/.mkshrc | cmp -s - $T/expect; then echo "AFTERREAD-FILE-IN-COMMIT: the file on disk without its last line"; else echo "AFTERREAD-FILE-IN-COMMIT: something else"; fi
+	echo "AFTERREAD-LATER-LINE: in the commit: shells $(g show HEAD:shells | grep -c 'edited after it was read'), .mkshrc $(g show HEAD:skel/.mkshrc | grep -c 'edited after it was read'); on disk: shells $(grep -c 'edited after it was read' /etc/shells), .mkshrc $(grep -c 'edited after it was read' /etc/skel/.mkshrc)"
+	echo "AFTERREAD-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
+	g checkout -q -- shells skel/.mkshrc; echo "AFTERREAD-CLEANED=$?"
+	st AFTERREADCLEAN
+
 	cp /etc/apk/world.lock $T/lock.before
 	/sbin/apk info -v 2>/dev/null | LC_ALL=C sort > $T/pkgs.before
 	echo tree >> /etc/apk/world
@@ -844,27 +873,38 @@ if all "$out" "GREETD-RC=0" "GREETD-COMMITS: 18" "GREETD-SUBJECT: apply: +greetd
 else
 	bad "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
 fi
-if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 20" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
-	"CERTSRM-RC=0" "CERTSRM-COMMITS: 21" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
+if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 21" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
+	"CERTSRM-RC=0" "CERTSRM-COMMITS: 22" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
 	rline "$out" 'CERTS-LINKS: on disk ([1-9][0-9]{2,}), in the last commit \1' && lock_ok CERTS && lock_ok CERTSRM; then
 	ok "ca-certificates installed and removed, nobody else at work: the links its trigger makes in the certificate store are all in one commit (apply: +ca-certificates), their removal in another, nothing is left, /etc is clean"
 else
 	bad "ca-certificates installed and removed, nobody else at work: the links its trigger makes in the certificate store are all in one commit (apply: +ca-certificates), their removal in another, nothing is left, /etc is clean"
 fi
 
+# --- an edit after the read (review, round 4) ---
+if all "$out" "GITFAIL-SETUP=ok" "AFTERREAD-RC=0" "AFTERREAD-EDIT: 0 left to make" "AFTERREAD-COMMITS: 19" "AFTERREAD-SUBJECT: apply: +mksh" \
+	"AFTERREAD-COMMIT-FILES: [apk/world apk/world.lock shells skel/.mkshrc ]" "AFTERREAD-SHELLS-IN-COMMIT: the one of the commit before, and /bin/mksh" \
+	"AFTERREAD-FILE-IN-COMMIT: the file on disk without its last line" "AFTERREAD-LATER-LINE: in the commit: shells 0, .mkshrc 0; on disk: shells 1, .mkshrc 1" \
+	"AFTERREAD-STAGED: []" "AFTERREAD-STATUS-LINES: 2" "AFTERREAD-STATUS:  M shells" "AFTERREAD-STATUS:  M skel/.mkshrc" "AFTERREAD-LOG: $(left 'shells, skel/.mkshrc')" \
+	"AFTERREAD-CLEANED=0" "AFTERREADCLEAN-COMMITS: 19" "AFTERREADCLEAN-STATUS-LINES: 0" && lock_ok AFTERREAD; then
+	ok "shells (edited by the script of mksh) and a file of mksh edited after rang apply read them and before it built the commit: the commit (apply: +mksh) holds both as they were read; the files keep the later lines, modified and not staged, and are named"
+else
+	bad "shells (edited by the script of mksh) and a file of mksh edited after rang apply read them and before it built the commit: the commit (apply: +mksh) holds both as they were read; the files keep the later lines, modified and not staged, and are named"
+fi
+
 # --- somebody else commits while the apply runs (review, round 2, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 19" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
+if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 20" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
 	"MOVED-MOTD: in their commit 1, on disk 1" "MOVED-STAGED: []" "MOVED-OURS: 0" "MOVED-PACKAGES: as before" "MOVED-LOCK: as before" \
-	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 19" "MOVEDCLEAN-STATUS-LINES: 0"; then
+	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 20" "MOVEDCLEAN-STATUS-LINES: 0"; then
 	ok "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 else
 	bad "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 fi
 
 # --- a restore that fails is reported (review of T05.11, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 19" \
+if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 20" \
 	"LOCKFAIL-PACKAGES: as before" "LOCKFAIL-LOCK: left changed, tree in it: 1" "LOCKFAIL-STATUS-LINES: 2" "LOCKFAIL-STATUS:  M apk/world" "LOCKFAIL-STATUS:  M apk/world.lock" \
-	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 19" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
+	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 20" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
 	ok "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
 else
 	bad "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
