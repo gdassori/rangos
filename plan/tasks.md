@@ -744,7 +744,7 @@ Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/
 
 ### T09.6 `rang audit` and the CI secdb scan [M4]
 `rang audit` and the CI secdb scan. Detail and decisions: `plan/design/09-security.md`.
-- Status: [~] claimed 2026-12-25, worker on branch task/T09.6. The session cannot reach the security database's host, so the real file is only read in CI; fixtures follow the format evidence of D09.10.
+- Status: [~] in review 2026-12-25: pull request 26 (2fdb631, b958866, 8ff5552). CI run 51806345955 green, log read by the orchestrator: `ci-list: 10 of 10`; secdb-scan.sh: the scan fails on the vulnerable fixture (exit 1, CVE ids and fixed version, three variants) and passes on the clean one (exit 0); unreadable, truncated or wrong-branch databases give exit 4, never clean; the real database was fetched in CI and no variant is affected; in the booted image `rang audit` gives exit 1 with CVE and fixed version on the fixture, 0 on the clean one, downloads as nobody. Decision to confirm: a finding against the real database warns and does not fail the pull-request test unless SECDB_STRICT=1 (the release gate T10.8 should set it). Not verified: the finding path against the real database; the job summary. Waiting for the other agent's review.
 - Depends: T09.3, T03.10
 - Done-check: against a fixture db with a package below a `secfixes` version, `rang audit` prints the CVE and the fix version and exits 1; on the clean fixture exits 0; CI job fails on the fixture.
 - Out of scope: the SBOM generator itself (T09.3); the hardening cmdline check (T09.5).
