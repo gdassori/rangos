@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Launcher mock-up (T08.11, D08.10)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  Mock-up for plan/design/08-session-ui.md D08.10 (ruling 1.36). Self-contained: no external
+  resources. Both skins are generated from the same row data below, as the real launcher draws
+  both skins from one core. Open with ?theme=light or ?theme=dark (default: dark), or use the
+  buttons. Rendered to the PNG files next to this file with headless Chromium.
+-->
+<style>
+  :root {
+    --ui: "DejaVu Sans", "Verdana", "Segoe UI", system-ui, sans-serif;
+    --mono: "DejaVu Sans Mono", "Menlo", "Consolas", "Liberation Mono", monospace;
+  }
+  /* os-dark (D08.7) plus the launcher tokens of D08.10 */
+  html[data-theme="dark"] {
+    --bg: #14161b; --card: #1b1e25; --sel: #252a35; --line: #39404e; --line2: #677286;
+    --fg: #d8dee9; --muted: #a9b4c6; --accent: #6fb1ff; --fin2: #b3a4ff; --fin3: #f08bd8;
+    --warn: #f2c94c; --page: #0c0d10; --page-fg: #a9b4c6;
+    --wall-a: rgba(111,177,255,.20); --wall-b: rgba(179,164,255,.17); --wall-c: rgba(240,139,216,.12);
+    --shadow: 0 30px 80px rgba(0,0,0,.55), 0 2px 0 rgba(255,255,255,.03) inset;
+    --card-alpha: rgba(27,30,37,.94);
+  }
+  /* os-light */
+  html[data-theme="light"] {
+    --bg: #f6f7f9; --card: #ffffff; --sel: #e6ecf7; --line: #8a94a6; --line2: #6b7586;
+    --fg: #14161b; --muted: #3d4656; --accent: #0b4a94; --fin2: #4a35b5; --fin3: #8f1f7c;
+    --warn: #6b4e00; --page: #dfe3ea; --page-fg: #3d4656;
+    --wall-a: rgba(11,74,148,.16); --wall-b: rgba(74,53,181,.13); --wall-c: rgba(143,31,124,.10);
+    --shadow: 0 30px 70px rgba(20,22,27,.22), 0 1px 0 rgba(255,255,255,.8) inset;
+    --card-alpha: rgba(255,255,255,.96);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: var(--page); color: var(--page-fg); font: 14px/1.5 var(--ui); }
+  h1 { font-size: 18px; margin: 0 0 4px; color: var(--fg); font-weight: 600; }
+  h2 { font-size: 13px; margin: 28px 0 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  p.lead { margin: 0 0 8px; max-width: 80ch; }
+  .bar { display: flex; gap: 8px; margin: 12px 0 0; }
+  .bar button { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+  .bar button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  body.only-desktop > :not(#desktop), body.only-tty > :not(#tty) { display: none; }
+  body.only-desktop, body.only-tty { padding: 0; }
+
+  /* ---------- the screen both skins sit on ---------- */
+  .screen { width: 1280px; height: 800px; position: relative; overflow: hidden; background: var(--bg);
+    border-radius: 6px; }
+  body.only-desktop .screen, body.only-tty .screen { border-radius: 0; }
+
+  /* ---------- desktop skin: a layer surface over sway ---------- */
+  #desktop.screen {
+    background:
+      radial-gradient(900px 520px at 12% 108%, var(--wall-a), transparent 62%),
+      radial-gradient(760px 520px at 96% -8%, var(--wall-b), transparent 60%),
+      radial-gradient(520px 380px at 70% 96%, var(--wall-c), transparent 64%),
+      var(--bg);
+  }
+  .fin { position: absolute; inset: 0; opacity: .5; pointer-events: none; }
+  .card { position: absolute; left: 50%; top: 168px; transform: translateX(-50%); width: 680px;
+    background: var(--card-alpha); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: var(--shadow); color: var(--fg); overflow: hidden; }
+  .box { display: flex; align-items: center; gap: 12px; padding: 18px 20px 16px; font: 22px/1.2 var(--ui); }
+  .box .prompt { width: 22px; height: 22px; flex: none; }
+  .box .typed { white-space: pre; }
+  .box .ghost { color: var(--muted); opacity: .75; white-space: pre; }
+  .caret { display: inline-block; width: 2px; height: 26px; background: var(--accent); margin: 0 1px; vertical-align: -5px; }
+  .hair { height: 2px; background: linear-gradient(90deg, var(--accent), var(--fin2) 55%, var(--fin3)); }
+  .rows { list-style: none; margin: 0; padding: 8px; }
+  .rows li { display: grid; grid-template-columns: 172px 1fr auto auto; align-items: center; column-gap: 14px;
+    height: 42px; padding: 0 12px 0 14px; border-radius: 9px; position: relative; }
+  .rows li .name { font: 15px/1 var(--mono); white-space: nowrap; }
+  .rows li .name b { color: var(--accent); font-weight: 700; }
+  .rows li .desc { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rows li .kind { font: 12px/1 var(--ui); color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+    padding: 5px 10px; white-space: nowrap; }
+  .rows li .key { font: 12px/1 var(--mono); color: var(--muted); width: 44px; text-align: right; }
+  .rows li.sel { background: var(--sel); }
+  .rows li.sel::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 3px;
+    background: linear-gradient(180deg, var(--accent), var(--fin2) 60%, var(--fin3)); }
+  .rows li.sel .name b { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+  .rows li.sel .desc, .rows li.sel .kind, .rows li.sel .key { color: var(--fg); }
+  .rows li.agent { margin-top: 6px; }
+  .rows li.agent::after { content: ""; position: absolute; left: 12px; right: 12px; top: -4px; border-top: 1px solid var(--line); opacity: .7; }
+  .foot { display: flex; justify-content: space-between; gap: 16px; padding: 11px 20px 12px; border-top: 1px solid var(--line);
+    font-size: 13px; color: var(--muted); }
+  .foot .will { color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .foot .will code { font: 13px/1 var(--mono); }
+  .foot kbd, .keys kbd { font: 11px/1 var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+    padding: 2px 5px; color: var(--fg); background: transparent; }
+  .foot .keys { white-space: nowrap; }
+  .status { position: absolute; left: 0; right: 0; bottom: 22px; text-align: center; font: 13px/1 var(--mono); color: var(--muted); }
+  .status span + span { margin-left: 22px; }
+
+  /* ---------- text skin: the Linux console, 100 x 30 cells ---------- */
+  #tty.screen { background: var(--bg); color: var(--fg); display: flex; align-items: flex-start; justify-content: center; }
+  #tty pre { margin: 0; padding: 40px 0 0; font: 21px/24px var(--mono); letter-spacing: 0; white-space: pre; }
+  #tty .m { color: var(--muted); }  #tty .a { color: var(--accent); font-weight: 700; }
+  #tty .l { color: var(--line2); }   #tty .s { background: var(--sel); color: var(--fg); }
+  #tty .s .m { color: var(--fg); }  #tty .s .a { color: var(--fg); text-decoration: underline; }  #tty .s > .a:first-child { color: var(--accent); text-decoration: none; }
+  #tty .c { background: var(--accent); color: var(--bg); }
+  #tty .w { color: var(--fg); }
+</style>
+</head>
+<body>
+<h1>Launcher, the default surface (D08.10, ruling 1.36)</h1>
+<p class="lead">One core, two skins. The same six rows (query <code>di</code>) drawn as the desktop layer surface over sway and as
+the text skin on the Linux console (100 x 30 cells). The first row is selected in the desktop skin; in the text skin the
+selection sits on a command that is not installed yet, to show the install offer.</p>
+<div class="bar" role="group" aria-label="Theme">
+  <button type="button" data-set="dark">os-dark</button>
+  <button type="button" data-set="light">os-light</button>
+</div>
+
+<h2>Desktop skin (sway, layer surface)</h2>
+<div id="desktop" class="screen">
+  <svg class="fin" viewBox="0 0 1280 800" aria-hidden="true">
+    <defs>
+      <linearGradient id="g" x1="0" y1="1" x2="1" y2="0">
+        <stop offset="0" stop-color="var(--accent)" stop-opacity=".0"/>
+        <stop offset=".5" stop-color="var(--fin2)" stop-opacity=".55"/>
+        <stop offset="1" stop-color="var(--fin3)" stop-opacity=".0"/>
+      </linearGradient>
+    </defs>
+    <g fill="none" stroke="url(#g)" stroke-width="1.2">
+      <path d="M-40 760 C 260 560, 520 640, 760 470 S 1160 180, 1340 150"/>
+      <path d="M-40 800 C 280 620, 540 700, 800 520 S 1180 250, 1340 230"/>
+      <path d="M-40 840 C 300 680, 560 760, 840 570 S 1200 320, 1340 310"/>
+      <path d="M-40 880 C 320 740, 580 820, 880 620 S 1220 390, 1340 390"/>
+      <path d="M-40 720 C 240 500, 500 580, 720 420 S 1140 110, 1340 70"/>
+    </g>
+  </svg>
+  <div class="card" role="dialog" aria-label="Launcher">
+    <div class="box">
+      <svg class="prompt" viewBox="0 0 22 22" aria-hidden="true">
+        <defs><linearGradient id="p" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="var(--accent)"/><stop offset=".6" stop-color="var(--fin2)"/><stop offset="1" stop-color="var(--fin3)"/>
+        </linearGradient></defs>
+        <path d="M6 4 L14 11 L6 18" fill="none" stroke="url(#p)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span><span class="typed" id="d-typed"></span><span class="caret"></span><span class="ghost" id="d-ghost"></span></span>
+    </div>
+    <div class="hair"></div>
+    <ul class="rows" id="d-rows" role="listbox"></ul>
+    <div class="foot">
+      <span class="will" id="d-will"></span>
+      <span class="keys"><kbd>Tab</kbd> complete &nbsp; <kbd>Alt</kbd>+<kbd>Enter</kbd> terminal &nbsp; <kbd>Esc</kbd> hide</span>
+    </div>
+  </div>
+  <div class="status" id="d-status"></div>
+</div>
+
+<h2>Text skin (TTY variants, Linux console)</h2>
+<div id="tty" class="screen"><pre id="t-pre" aria-label="Launcher, text skin"></pre></div>
+
+<script>
+// One data set for both skins.
+var query = "di";
+var rows = [
+  { name: "diff",       desc: "Compare files line by line",            kind: "program",       will: ["run", "/usr/bin/diff"] },
+  { name: "Disk",       desc: "Usage per filesystem",                  kind: "view",          will: ["open view", "vw run disk"] },
+  { name: "Display",    desc: "Scale and brightness",                  kind: "system",        will: ["open", "rang ui"] },
+  { name: "dig",        desc: "DNS lookup utility",                    kind: "install \u00b7 apk", will: ["install bind-tools with ao, then run", "dig"] },
+  { name: "difftastic", desc: "Structural diff that understands syntax", kind: "install \u00b7 apk", will: ["install difftastic with ao, then run", "difft"] },
+  { name: "Ask claude", desc: "\u201cdi\u201d",                        kind: "agent",         will: ["hand the text to", "claude"], agent: true }
+];
+var statusFields = ["agent:claude", "net:wifi home 72%", "bat:87%+", "10:42"];
+
+function esc(s) { return s.replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; }); }
+function mark(name, tag) {           // mark the typed prefix (case-insensitive)
+  if (name.toLowerCase().indexOf(query) !== 0) return esc(name);
+  return "<" + tag + ">" + esc(name.slice(0, query.length)) + "</" + tag.split(" ")[0] + ">" + esc(name.slice(query.length));
+}
+
+// ---- desktop skin ----
+(function () {
+  var sel = 0;
+  document.getElementById("d-typed").textContent = query;
+  document.getElementById("d-ghost").textContent = rows[sel].name.slice(query.length);
+  document.getElementById("d-rows").innerHTML = rows.map(function (r, i) {
+    return '<li role="option" class="' + (i === sel ? "sel " : "") + (r.agent ? "agent" : "") + '" aria-selected="' + (i === sel) + '">' +
+      '<span class="name">' + (r.agent ? esc(r.name) : mark(r.name, "b")) + '</span>' +
+      '<span class="desc">' + esc(r.desc) + '</span>' +
+      '<span class="kind">' + esc(r.kind) + '</span>' +
+      '<span class="key">Alt+' + (i + 1) + '</span></li>';
+  }).join("");
+  document.getElementById("d-will").innerHTML = "<kbd>Enter</kbd> &nbsp;" + esc(rows[sel].will[0]) + " <code>" + esc(rows[sel].will[1]) + "</code>";
+  document.getElementById("d-status").innerHTML = statusFields.map(function (s) { return "<span>" + esc(s) + "</span>"; }).join("");
+})();
+
+// ---- text skin: 100 x 30 cells, glyphs limited to ASCII and the console's box-drawing set ----
+(function () {
+  var W = 100, H = 30, BW = 76, left = Math.floor((W - BW) / 2), sel = 3, inner = BW - 2;
+  function pad(s, n) { return s.length > n ? s.slice(0, n - 3) + "..." : s + new Array(n - s.length + 1).join(" "); }
+  function rpad(s, n) { return new Array(Math.max(0, n - s.length) + 1).join(" ") + s; }
+  var sp = function (n) { return new Array(n + 1).join(" "); };
+  var L = function (s) { return '<span class="l">' + s + "</span>"; };
+  var hline = function (a, b) { return sp(left) + L(a + new Array(inner + 1).join("\u2500") + b); };
+  var out = [];
+  for (var i = 0; i < 4; i++) out.push("");
+  out.push(hline("\u250c", "\u2510"));
+  // text box line: "> di_" with the completion ghost
+  var boxText = ' <span class="a">&gt;</span> ' + esc(query) + '<span class="c"> </span>' ;
+  out.push(sp(left) + L("\u2502") + boxText + sp(inner - 3 - query.length - 1) + L("\u2502"));
+  out.push(hline("\u251c", "\u2524"));
+  var blank = sp(left) + L("\u2502") + sp(inner) + L("\u2502");
+  out.push(blank);
+  rows.forEach(function (r, i) {
+    var dw = inner - 2 - 2 - 13 - 1 - 1 - 15 - 1;
+    var name = pad(r.name, 13), desc = pad(r.agent ? '"' + query + '"' : r.desc, dw), kind = rpad(r.kind, 15);
+    var nameHtml = r.agent ? esc(name) : '<span class="a">' + esc(name.slice(0, query.length)) + "</span>" + esc(name.slice(query.length));
+    var body = (i === sel ? '<span class="a">\u258c</span> ' : "  ") + nameHtml + " " + '<span class="m">' + esc(desc) + "</span>" + " " + '<span class="m">' + esc(kind) + "</span>" + " ";
+    out.push(sp(left) + L("\u2502") + " " + (i === sel ? '<span class="s">' + body + "</span>" : body) + " " + L("\u2502"));
+  });
+  out.push(blank);
+  out.push(hline("\u251c", "\u2524"));
+  var will = " Enter  " + rows[sel].will[0] + " " + rows[sel].will[1];
+  var keys = "Tab  M-Enter shell ";
+  out.push(sp(left) + L("\u2502") + '<span class="w">' + esc(will) + "</span>" + sp(inner - will.length - keys.length) + '<span class="m">' + esc(keys) + "</span>" + L("\u2502"));
+  out.push(hline("\u2514", "\u2518"));
+  while (out.length < H - 1) out.push("");
+  var st = statusFields.join("  ");
+  out.push(sp(Math.floor((W - st.length) / 2)) + '<span class="m">' + esc(st) + "</span>");
+  // every line is exactly W cells wide so the grid is honest
+  document.getElementById("t-pre").innerHTML = out.map(function (l) {
+    var plain = l.replace(/<[^>]+>/g, "").replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
+    return l + sp(Math.max(0, W - plain.length));
+  }).join("\n");
+})();
+
+// ---- theme and single-panel modes (used by the screenshot script) ----
+(function () {
+  var q = new URLSearchParams(location.search);
+  function set(t) {
+    document.documentElement.setAttribute("data-theme", t);
+    [].forEach.call(document.querySelectorAll(".bar button"), function (b) { b.setAttribute("aria-pressed", String(b.dataset.set === t)); });
+  }
+  set(q.get("theme") === "light" ? "light" : "dark");
+  [].forEach.call(document.querySelectorAll(".bar button"), function (b) { b.addEventListener("click", function () { set(b.dataset.set); }); });
+  if (q.get("only") === "desktop" || q.get("only") === "tty") document.body.classList.add("only-" + q.get("only"));
+})();
+</script>
+</body>
+</html>

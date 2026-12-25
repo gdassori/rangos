@@ -205,6 +205,10 @@ skills live; this file defines the content). Steps, each cheap and deterministic
 - Output budget (estimate; T07.5 measures): a typical view is 5-12 lines, 60-200 output tokens.
 
 ### D07.7 Launcher and evolution
+- Updated by ruling 1.36 (2026-12-25, 08 D08.10): the launcher is no longer a view or a fuzzy menu over
+  `vw list --ranked`; it is area 8's own component, which links `view-core`, lists the views of D07.8 as one
+  of its sources and ranks them with the formula below next to programs and installable commands. The data,
+  ranking, archive and promotion rules of this decision are unchanged; `vw list --ranked` stays for scripts.
 - Data. `~/.local/share/PRODUCT_ID/views/.usage.tsv` (append-only, local, never sent by telemetry beyond counters
   in D01.9): `timestamp<TAB>name<TAB>event` with `event` in `open|action|save`. Not committed
   (`.gitignore`).

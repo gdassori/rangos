@@ -1,10 +1,11 @@
 # 8. Session and UI
 
-Re-designed 2026-12-24 after rulings 1.24-1.29.
+Re-designed 2026-12-24 after rulings 1.24-1.29. Updated 2026-12-25 by ruling 1.36 (D08.10: the launcher is
+the default surface); the decisions it touches carry a dated note and keep their earlier text.
 
 ## Scope
 
-Login, the TTY session (tmux, status line, launcher entry), the desktop session (greetd, sway, foot,
+Login, the launcher (the default surface, D08.10), the TTY session (tmux, status line, launcher entry), the desktop session (greetd, sway, foot,
 notifications, clipboard, screenshots, window control), look and accessibility, browser, keybindings.
 Left to others: view language and launcher view content (7), approval broker and agent sandbox (6),
 services, users, networking, audio daemons (3), boxes (5), installer UI (11).
@@ -25,10 +26,22 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Ruling 1.26: bash is the login shell on every variant (area 3 D03.4); the agent is a
   program the user starts from that shell or via `rang session`/`rang agent start`, not the
   shell itself (ruling 1.25).
+- Ruling 1.36 (2026-12-25): "non vogliamo un terminale come default dell'OS, ma una piccola textbox con
+  autocompletion, che permette di caricare programmi, abbastanza eye-candy in linea con l'OS" (we do not
+  want a terminal as the default of the OS, but a small text box with autocompletion that launches
+  programs, fairly eye-candy, in line with the OS). Narrows 1.4 and X21.8's first clause; keeps 1.25/1.26
+  (bash stays the login shell of the account). Design: D08.10.
 
 ## Decisions
 
 ### D08.1 Login: greetd in both variants, autologin after LUKS, bash not tmux as the TTY target (X21.8)
+- Updated by ruling 1.36 (2026-12-25, D08.10): on the TTY variants greetd's `initial_session` runs
+  `session-tty`, which starts the launcher's text skin on vt1 and falls back to `/bin/bash -l` on the same
+  console if the launcher exits abnormally; on the desktop `session-sway` is unchanged and sway shows the
+  launcher. The account's login shell stays bash (ruling 1.26), so ssh, `su` and the serial console are as
+  below. Whether the TTY variants take the launcher or keep the bare `bash -l` of this decision is Q08.4;
+  until it is answered the text below is what T08.1 builds, and T08.15 makes the switch. Mechanism
+  (greetd, autologin after the LUKS passphrase, tuigreet after logout) unchanged.
 - Superseded in part by ruling 1.24/1.25/X21.8: on the installed system there is no `/data`
   partition to test for (root itself is the one encrypted LUKS2 volume, area 4 X21.2) and the
   TTY `initial_session` is no longer a tmux session (D08.2, below, is itself superseded): it
@@ -59,6 +72,13 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Q08.1 (below) asks the user to confirm autologin.
 
 ### D08.2 TTY session: `rang session` tmux layout on demand, and the status line (superseded trigger, X21.8/X21.9)
+- Updated by ruling 1.36 (2026-12-25, D08.10): `rang session` keeps its meaning and stays on demand; it is
+  now reached from the launcher (row `session`) as well as from a shell. The `M-Space` popup runs the
+  launcher's text skin (`os-launcher --popup`) in place of `vw run .../launcher.view`, which is retired; a
+  program chosen in the popup opens as a new tmux window. The popup's fallback to a plain shell stays. The
+  status fields of `os-status` are also drawn by the launcher on vt1 (last row) and under the desktop card.
+  "Rejected: a custom TUI shell (views cover it)" below is narrowed: the launcher is a text box that starts
+  programs, not a shell (no job control, no scripting, no pipes).
 - Superseded by ruling 1.25/X21.8/X21.9: the old `session-tty` script that greetd started at
   every boot is retired (D08.1). The tmux layout itself is unchanged in shape but is now
   started **on demand** by the command `rang session` (any time, from the plain bash login
@@ -86,6 +106,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Rejected: screen/zellij (tmux is in the base, D4); a custom TUI shell (views cover it).
 
 ### D08.3 Desktop session: greetd, sway, per-user services
+- Updated by ruling 1.36 (2026-12-25, D08.10): after `exec sway` the vendor config starts the launcher
+  (`exec os-launcher --resident --show`), resident for the whole session, shown at session start in its home
+  state and toggled by the launcher key (D08.9). An empty sway with nothing to type into is no longer the
+  first screen. Nothing else in this decision changes.
 - `session-sway` (script in the overlay) does, in order: export `XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP=sway`, `XDG_SESSION_DESKTOP=sway`; require `XDG_RUNTIME_DIR` from elogind (abort with a message
   otherwise); start `dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus --nofork --nopidfile`
@@ -105,6 +129,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Rejected: seatd + profile snippet (D03.3); `dbus-run-session` (random socket path breaks boxes); a display manager other than greetd.
 
 ### D08.4 Terminal, notifications, clipboard
+- Updated by ruling 1.36 (2026-12-25, D08.10): foot stays the terminal and `Mod+Return` still opens it, but
+  it is no longer the default surface. foot also hosts every text program the launcher starts on the
+  desktop (one window per program, the argv passed to foot, no shell in between) and, until the surface skin
+  exists or if it fails its budget, the launcher itself (`app_id` `PRODUCT_ID.launcher`, floating).
 - Terminal: foot (479 KiB; server mode `foot --server` started by the session so new windows open in ~ms). `foot-terminfo`
   in the core. Default font DejaVu Sans Mono 11 (D08.7).
 - Notifications: mako, speaking the standard `org.freedesktop.Notifications` on the session bus, so Chromium
@@ -185,12 +213,18 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 
 ### D08.9 Keybinding table
 Modifier `Mod` = Super. TTY keys use tmux (no prefix needed) as in D08.2.
+Updated by ruling 1.36 (2026-12-25, D08.10): the Launcher row is rewritten and three rows for keys inside the
+launcher are added; the launcher's full key list is in D08.10. The swap of `Mod+Space` and the agent key is
+not applied here: it is Q08.5.
 
 | Action | Desktop (sway) | TTY (tmux) |
 |---|---|---|
-| Terminal | `Mod+Return` (foot) | `M-Enter` |
-| Agent window (scratchpad, toggle) | `Mod+Space` | `M-a` |
-| Launcher (view in a floating foot) | `Mod+d` | `M-Space` |
+| Terminal | `Mod+Return` (foot) | `M-Enter` (in tmux: new shell window; in the launcher on vt1, empty box: `bash -l`, D08.10) |
+| Agent window (scratchpad, toggle) | `Mod+Space` (Q08.5 proposes `Mod+a`, as on the TTY) | `M-a` |
+| Launcher (superseded 2026-12-25: was "view in a floating foot"; now the launcher of D08.10) | `Mod+d` (Q08.5 proposes `Mod+Space`, keeping `Mod+d` as a second binding) | home screen of vt1; `M-Space` popup in tmux; `rang launcher` from a shell |
+| Run the selected row in a terminal (inside the launcher) | `Alt+Enter` | `M-Enter` |
+| Run row 1..9 (inside the launcher) | `Alt+1`..`9` | `M-1`..`M-9` (the launcher has the keyboard while it is open) |
+| Hide the launcher / clear its box | `Esc` | `Esc` (clears; on vt1 it does not hide) |
 | Shell | `Mod+Shift+Return` (floating foot) | `M-s` |
 | Close window | `Mod+Shift+q` | `C-Space x` |
 | Focus | `Mod+h/j/k/l`, arrows | `C-Space h/j/k/l` |
@@ -212,6 +246,284 @@ Modifier `Mod` = Super. TTY keys use tmux (no prefix needed) as in D08.2.
 Rule: no binding uses `Mod+Ctrl+Alt` combinations; every binding is in `/usr/share/PRODUCT_ID/sway/config` with a
 comment, and `rang keys` prints the table from that file (so the help view and docs cannot drift).
 
+### D08.10 Launcher as the default surface (ruling 1.36)
+Added 2026-12-25 (T08.11). Ruling 1.36, as said: "non vogliamo un terminale come default dell'OS, ma una
+piccola textbox con autocompletion, che permette di caricare programmi, abbastanza eye-candy in linea con
+l'OS" (we do not want a terminal as the default of the OS, but a small text box with autocompletion that
+launches programs, fairly eye-candy, in line with the OS). Mock-up: `plan/notes/launcher-mockup.html`,
+rendered to `plan/notes/launcher-{desktop,tty}-{dark,light}.png`.
+
+**What the ruling changes and what it leaves alone.**
+
+| Earlier ruling or decision | Effect of 1.36 |
+|---|---|
+| 1.4 "Solo TTY + tmux" (v0) | Narrowed. The TTY variants stay text-only and tmux stays in the base, but what the user meets after login is the launcher, not a shell prompt or a tmux layout. |
+| 1.3 "Agente come shell", already superseded by 1.25 | Unchanged: the agent is a program. It gains one more entry point: free text typed in the launcher, handed over only on an explicit Enter (X4). |
+| 1.25 / 1.26 bash is the login shell | Kept. The account's shell in `/etc/passwd` stays `/bin/bash` (ssh, `su`, the serial console, scripts and both agents need it). Only the command greetd starts on vt1 changes (D08.1 note). |
+| 1.27 / 1.30 QX1 explicit lookup, local hint, never an agent | Kept and reused: the launcher reads the same local command data as `ao which`; nothing installs without a keypress; no agent is called while typing. |
+| X21.8 "bash login on TTY ... `rang session` starts tmux on demand", X21.9 no boot-time session | Superseded for the first clause on vt1 (launcher, not a bare bash prompt), pending Q08.4; kept for the rest: no tmux at boot, `rang session` on demand. |
+| Questionnaire "sway + foot + grim", D08.3, D08.4 | Kept. foot stays the terminal; it stops being the first thing a user must open. |
+| D7 / D07.7 "views are the UI", launcher as a view | Narrowed: the launcher is a component of its own (a view cannot own a text box with ranked completion over five sources); views are one of its sources and one of its targets. `launcher.view` is retired (D08.2 note). |
+| D08.9 keys | Extended (table below); one change is a question (Q08.5). |
+
+**Decision.** One launcher, built by us in Rust, with **one core and two skins**.
+
+- Core (library crate `launcher` in the `views/` workspace, next to `view-core`): the index of the five
+  sources, the matcher, the ranking, and the resolver that turns the selected row into an `Action` holding an
+  argv. It has no drawing code. `rang launcher query --json <text>` prints the ranked rows and the argv each
+  would run, without running anything: this is what the tests and the agent skill use.
+- **Text skin** (ratatui + crossterm, the stack `vw run` uses, D07.2): a small box, 76 columns wide, drawn in
+  the upper third of the screen; the rest of the screen is empty except for the status fields of D08.2 on the
+  last row. It is the skin of `core-hw` and `core-vm`, of the tmux popup inside `rang session`, and the
+  fallback of the desktop.
+- **Surface skin** (desktop): a `wlr-layer-shell` surface on the `overlay` layer with exclusive keyboard
+  focus, 680 px wide at scale 1, rounded card, its own soft shadow, drawn in software into a `wl_shm` buffer
+  (no GL, so it also works on `virtio-gpu` and the headless backend CI uses). Same rows, same keys.
+- Same binary, `os-launcher` (in `/usr/libexec/os/`, like the other session helpers); the user-facing verb is
+  `rang launcher [show|hide|toggle|query|bench]`. The name is Q08.6.
+- A third mode, **plain**: when `TERM=dumb`, when stdout is not a terminal that can address the cursor, or
+  with `--plain`, the launcher is a line prompt (`> `; Tab prints the matches as numbered lines; Enter runs).
+  It is what the serial console, a braille display or a screen reader on the console get (see Accessibility).
+
+**Where it runs, and what the user sees after login.**
+
+| Variant | After login | Where a launched program appears |
+|---|---|---|
+| `core-hw`, `core-vm` (vt1) | greetd's `initial_session` runs `session-tty`, which starts the text skin on the console: the box, an empty text field with the cursor in it, the five most used entries under it, the status fields on the last row. No shell prompt, no tmux. | In the foreground on the same console. When it exits the launcher is back. |
+| `desktop` (sway) | sway starts with the wallpaper and the surface skin open in its home state (the card, the most used entries, the status fields under it). The first launch or `Esc` hides it; the launcher key brings it back over anything, fullscreen windows included. | GUI program: its own window. Text program: a foot window. |
+| Inside `rang session` (tmux, either variant) | `M-Space` opens the text skin in a tmux popup (`display-popup -E`). | A new tmux window named after the program. |
+| Serial console, ssh | bash, as today (the harness's `os.test=1` root shell is untouched). `rang launcher --plain` works there. | Foreground. |
+| Live/installer medium | Unchanged by this decision: the installer owns the first screen (area 11). After `installer` exits, the same `session-tty`. | As above. |
+
+The process on vt1 is supervised by `session-tty`, a short script: it runs the launcher, and when the launcher
+exits with a status other than "log out" it starts `bash -l` on the same console and prints one line saying
+so. A broken launcher can therefore never leave a console with nothing on it. This is the one design decision
+left to the user for the TTY variants (Q08.4): the alternative is to keep D08.1's bare `bash -l` there and
+make the launcher desktop-only.
+
+**Candidates considered.** The package mirror is not reachable from the design session (the proxy refuses
+it) and there is no container daemon here, so **no package size below is measured**: licence, language and
+dependencies are as stated by each upstream project, and T08.12 records `apk info -s`, `apk info -R` and the
+simulated install delta on the pinned Alpine branch before any build task depends on them. What is measured
+here is our own option (spike, 2026-12-25, in the design session: Rust 1.100, x86_64 glibc host, release
+profile `opt-level=s`, LTO, stripped).
+
+| Candidate | Surface | Licence | Depends on (upstream) | Two skins? | Sources and Enter | Verdict |
+|---|---|---|---|---|---|---|
+| Our own, on the `views/` workspace | console and Wayland | the repository's | text skin: ratatui, crossterm only (pure Rust, already the `vw` stack). Surface skin: Wayland protocol and font rasteriser crates, `libxkbcommon` (already pulled by sway) | yes, one core | all five sources, own ranking, typed `Action`s | **chosen** |
+| `fuzzel` | Wayland layer surface | MIT | wayland, pixman, fcft, libxkbcommon; cairo, libpng, librsvg for icons | no (no console) | `.desktop` entries; a `--dmenu` mode filters lines we would feed it and returns one line | best existing desktop option; rejected, below |
+| `bemenu` | curses, Wayland, X11 back ends | GPL-3.0-or-later (program), LGPL-3.0-or-later (library) | ncurses; wayland, cairo, pango; X11 libraries for that back end | the only one with both | a dmenu: filters lines, returns one | rejected, below |
+| `tofi` | Wayland layer surface | MIT | wayland, freetype, harfbuzz, cairo, pango, libxkbcommon | no | `.desktop` or dmenu lines | rejected: same limits as `fuzzel`, fewer features |
+| `wofi` | Wayland, GTK 3 | GPL-3.0 | GTK 3 and its stack | no | `.desktop`, dmenu | rejected: GTK is a toolkit the product has refused once already (D07.4, D08.6) |
+| `rofi` | X11; Wayland in recent releases | MIT | pango, cairo, glib, gdk-pixbuf, xcb libraries | no | modes and scripts | rejected: the largest dependency set of the group for a text box |
+| `fzf` | terminal | MIT | none (one static binary) | no (no Wayland) | filters lines from a pipe; behaviour is shell glue around it | rejected: the glue is shell (`sh -c` on built strings), the opposite of the argv rule below |
+
+Why not adopt. (1) Every existing component is, at heart, "filter these lines and print the chosen one". The
+product's launcher has to rank five sources of different kinds against each other, say on each row what kind
+it is and what Enter will do, offer an install for a row that is not installed, and fall through to the agent
+for text that matches nothing. With a dmenu-style component all of that lives in a wrapper process that
+pre-computes lines and parses the answer back, so we would write the core anyway and lose control of ranking
+(the component re-filters with its own matcher). (2) None but `bemenu` has a console form, so the TTY
+variants, which are two of the three, would need a second, unrelated tool and the two would not look or
+behave alike. `bemenu` has both but offers one line per item, no second column, no footer, no states. (3) The
+security rules of D07.9 (argv, sanitised output, no shell) are already written once in `view-core`; a wrapper
+around a C component would restate them in shell. (4) Cost of our own text skin is small and known (below).
+
+Measured basis for our own option (spike binary: PATH scan, a subsequence matcher, one ratatui frame):
+binary **446 208 bytes**; scanning the 1 507 entries of this host's `PATH` **2.1 ms**; match and rank of
+**15 000** candidates (the planned ceiling: `PATH` + `alpine.idx` ~9 000 + DSL ~1 000 + views + `.desktop`)
+per keystroke **median 0.78 ms, p95 1.24 ms, worst 4.0 ms** over 600 queries; one frame drawn into ratatui's
+test back end **0.5 ms**. Not measured: the static-musl build, the surface skin, anything on the reference
+laptop (T08.13, T08.14, T08.19 gate them).
+
+Rejected ways of building our own: an egui window through `eframe`/winit like `vw-gui` (winit, to our knowledge, creates
+`xdg_toplevel` windows only, which T08.19's spike confirms or corrects; a launcher must be a layer surface so that sway does not tile it and it can sit
+over a fullscreen window; and egui wants GL); a view (`launcher.view`; a view has no ranked completion and
+cannot offer an install); a bash function with `read -e` and programmable completion (no ranking across
+sources, no skin, and it is a terminal).
+
+**Fallback, decided by precedent (Q07.1).** If the surface skin misses its budget or the spike of T08.19
+fails, `desktop` ships the text skin inside a dedicated foot window (`app_id` `PRODUCT_ID.launcher`; sway
+rule: floating, no border, centred, sticky; its own foot configuration: 14 pt, 16 px padding). That form is
+also the first desktop deliverable (T08.18), so the desktop has a working launcher before the surface skin
+exists. No question to the user: Q07.1 settled the same trade for views ("TUI in foot").
+
+**Completion sources.** All local, all read at open, none started per keystroke.
+
+| # | Source | Read from | Row kind shown | Notes |
+|---|---|---|---|---|
+| 1 | Installed programs | executables in the directories of `PATH` (the login `PATH`, not the caller's) | `program` | description from the catalogue seed (D07.5) or the DSL line, else none |
+| 2 | Applications | `.desktop` files in `/usr/share/applications` and `~/.local/share/applications` (box exports land there, D05.3); `NoDisplay`, `Hidden`, `TryExec`, `OnlyShowIn` honoured | `app` | desktop variant only for `Terminal=false` entries; an entry and the `PATH` program it runs are one row |
+| 3 | Views | `/usr/share/PRODUCT_ID/views/*.view`, `~/.local/share/PRODUCT_ID/views/*.view` (D07.8), title from the `view` statement, parsed by `view-core` | `view` | archived views are not listed |
+| 4 | System actions | a fixed table in the binary: `session`, `shell`, `agent`, `lock`, `log out`, `suspend`, `reboot`, `power off`, `keys`, `display`, `network`, `update` -> the `rang` verb or the shipped view that already exists for each | `system` | no new behaviour: each row runs a documented `rang` verb; the three power rows ask `y/N` |
+| 5 | Installable commands | the `ao` data of D05.6, read directly: the `.cmd` layers and `alpine.idx` | `install · apk`, `install · deb`, `install · mise` | hidden when the same name is installed; `note` and `alias` lines show their text |
+| 6 | History | `~/.local/state/PRODUCT_ID/launcher/history.tsv` (mode 0600): `timestamp<TAB>kind<TAB>key<TAB>line` | raises rows of the other sources; `Up` on an empty box recalls whole lines | see Security for what is and is not stored |
+| - | The agent | no data: one row, always last, `Ask <agent id>` with the typed text | `agent` | never selected by default while any other row matches; see below |
+
+Query syntax: the first word is matched against the sources; the rest of the line are arguments. The line is
+split with the views lexer (`view-core`: words, `'..'`, `".."` with `\"` and `\\`), nothing else: no variable,
+glob, tilde or command substitution, no pipes. A first word starting with `/`, `./` or `~/` completes paths to
+executables. A leading `?` puts the agent row first. A leading space keeps the line out of history.
+
+**Ranking.** Rows are ordered by, in turn: (1) match class of the first word against the row's name: exact,
+then prefix, then start of a word inside the name (`fox` in `fire-fox`), then subsequence; names are compared
+case-insensitively, a row's description is matched only from three characters on and counts as the lowest
+class; (2) inside a class, kind: `program`/`app`, `view`, `system`, `install`, in that order, so that an
+installed thing is never below an installable one of the same match quality, while an exact name that is not
+installed is above a loose match that is; (3) frecency from history, the formula of D07.7 so views and
+programs age alike: `sum of 0.5^(age_days/10)` over the row's launches; pinned rows first; (4) shorter name,
+then name. At most 8 rows are shown (9 with the agent row); `Alt+1`..`9` pick one. With an empty box the list
+is the pins followed by the five highest frecency rows ("home" state). The ordering is a pure function of the
+index and the query, so it is unit-tested with fixtures and identical in both skins.
+
+**Latency budget** (gates in the tasks; numbers above show the headroom):
+
+| Step | Budget | Where it is checked |
+|---|---|---|
+| Key press to visible box, desktop (the process is resident and hidden) | 50 ms | T08.19 |
+| Start to first frame, text skin, cold cache | 80 ms; typing is accepted from the first frame, sources arrive behind it | T08.14 |
+| Building the index, warm (cache keyed by directory mtimes under `$XDG_CACHE_HOME`) | 30 ms | T08.13 (`rang launcher bench`) |
+| Keystroke to redrawn list, 15 000 candidates | 16 ms at p95 | T08.13 |
+| Network use | none, ever | T08.13 (runs with no interface up) |
+| Idle cost | no timer while hidden; in the home state one wake-up a minute for the clock plus file events on `/run/os/*.state` | T08.14 |
+
+**What Enter does.** The footer of the box always shows it before the key is pressed (`Enter  run
+/usr/bin/diff`, `Enter  install bind-tools with ao, then run dig`); that line is the argv, elements quoted
+for display as in D07.2's confirm modal.
+
+| Selected row | Action |
+|---|---|
+| `program`, text | TTY: the launcher leaves the alternate screen, restores the terminal modes, starts the argv as a child in its own foreground process group on the same console and waits. When the child exits the launcher redraws; if it ran under 1.5 s or exited non-zero, one line `[exit N] press a key` holds its output first. `Ctrl-Z` in a child returns to the launcher with a `suspended` row (resume or kill): one program at a time is the rule here, more than one is what `rang session` is for. Desktop: `foot` runs the same argv in a new window (through a small `os-launcher run --hold-on-fail --` shim, no shell). Inside tmux: `tmux new-window -n <name> --` plus the argv. `Alt+Enter` forces "in a terminal" for any row. |
+| `program` or `app`, GUI (a `.desktop` entry with `Terminal=false`, or the `PATH` program such an entry runs) | Desktop: started detached (`setsid`), in the session's environment, through `rang open` so D08.5's log line exists. TTY variants: such rows are not listed. |
+| `app` with `Terminal=true` | As a text program. |
+| `view` | `vw run <name>` as a text program on the TTY variants; `vw-gui <name>` on the desktop when T07.7 has delivered it, else `vw run` in foot (Q07.1). |
+| `system` | The `rang` verb of the row. `session` attaches the tmux layout; `shell` is the terminal (below); `agent` is `rang agent start`. |
+| `install · <route>` | Nothing is installed by the first Enter. The footer becomes a choice, D05.6's own: `[a] install`, `[t] try`, `Esc`. On `a` or `t` the launcher runs the argv that `ao which --json <name>` returns for that choice, as a text program (so `ao`'s own output, its password or broker prompt and its failure are in front of the user), and on exit 0 runs the command that was typed, with its arguments. `note` rows print their text; `alias` rows offer the real name. |
+| `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start -- <text>`, the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id of `/run/os/agent.state`); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
+| Text with shell syntax (`\|`, `>`, `&&`, `;`, `$(`) | Not interpreted. A row `Run in a shell` appears; Enter opens the terminal and runs `bash -lc <the typed line>` there, the line as one argv element. Only text the user typed can reach this row, never text from a source. |
+| Nothing typed | Enter runs the selected home row. |
+
+**The terminal, one keystroke away.** Desktop: `Mod+Return` opens foot, unchanged (D08.9). TTY variants:
+`M-Enter` in the launcher with an empty box starts `bash -l` on the console (the same key tmux uses for a new
+shell window in D08.9); `exit` or `Ctrl-d` returns to the launcher. `shell` typed in the box does the same.
+From a shell, `rang launcher` is the way back in place.
+
+**`rang session`** keeps its meaning (D08.2): the tmux layout, started on demand, `agent` and `sh` windows,
+re-attach on a second call. It is no longer the only alternative to a bare prompt but the multi-window mode of
+the TTY variants, one row away (`session`). Its `M-Space` popup runs the launcher's text skin in place of
+`vw run launcher.view`, and a program launched from the popup opens as a new tmux window. Nothing starts tmux
+at login: T08.10's check stands.
+
+**Look.** Tied to D08.7: the palette file is the only source of colour, both themes exist, and the launcher
+adds tokens to it rather than colours of its own.
+
+- Palette. From D08.7: background `#14161b`, foreground `#d8dee9`, accent `#6fb1ff` (dark). Added tokens,
+  dark / light: card `#1b1e25` / `#ffffff`, selected row `#252a35` / `#e6ecf7`, hairline `#39404e` /
+  `#8a94a6`, box line on the console `#677286` / `#6b7586` (3.7:1 and 4.3:1 against the background: a
+  non-text boundary, 3:1 or better), muted text `#a9b4c6` / `#3d4656`. `os-light` values of D08.7's own
+  names, which D08.7 leaves undefined, are proposed here as background `#f6f7f9`, foreground `#14161b`,
+  accent `#0b4a94`; T08.6 fixes them.
+- Identity. 01-product and 01a-name define a name and a codename, no visual identity. This decision proposes
+  the smallest one that the codename gives for free: the **fin**, a three-stop gradient after the fighting
+  fish's fins, `#6fb1ff -> #b3a4ff -> #f08bd8` (light: `#0b4a94 -> #4a35b5 -> #8f1f7c`). It is used only where
+  there is no text: the 2 px line under the text field, the 3 px bar on the selected row, the prompt chevron,
+  thin curves in the default wallpaper. Text never sits on it and no meaning depends on it. On the console
+  (16 colours, set to the palette with the console's palette escape by `rang theme`) the fin is the plain
+  accent.
+- Contrast (computed in the design session with the WCAG luminance formula; T08.20 makes it a test):
+  foreground 13.4:1 on the background, 12.4 on the card, 10.6 on the selected row; muted text 8.6 / 8.0 on
+  background / card; accent 8.1 / 7.5. Muted and accent fall under 7:1 on the selected row (6.9, 6.4), so the
+  selected row draws every text in the foreground colour and marks the matched letters by underline, not by
+  colour. Light theme: every text pair is 7.3:1 or better, the selected row included. Kinds are words (`program`, `view`, `install · apk`), not colours or icons.
+- Type. Desktop: DejaVu Sans 22 px in the text field, 14 px for descriptions, DejaVu Sans Mono 15 px for names
+  and for the footer's argv (D08.7's fonts; no new font). Console: the console font of D03.7; glyphs are
+  limited to ASCII plus the box-drawing set every console font has (`┌ ─ ┐ │ ├ ┤ └ ┘ ▌ ·`), which T08.12
+  verifies on the real console.
+- Shape. Desktop card: 680 px wide, 14 px corner radius, 1 px hairline, a soft shadow drawn by the client
+  (sway draws none), rows 42 px. Text skin: 76 columns, square corners, one blank row above and below the list.
+- Motion. Desktop only: the card fades in and rises 8 px over 120 ms; the selection bar slides 80 ms; hiding
+  is immediate. The cursor does not blink. With reduced motion (`rang ui motion off`, a new
+  key of the same config `rang ui scale` writes) every duration is 0. The text skin has no
+  motion at all. Nothing flashes (D08.7).
+- High contrast (`rang theme contrast`): the fin becomes the solid accent, hairlines become 2 px in the
+  foreground colour, the card loses its transparency.
+
+**Size and dependency cost in the image.**
+
+| Part | Cost | Basis |
+|---|---|---|
+| Core + text skin + plain mode, every variant | one binary, budget **1.5 MiB installed**, no new apk package, no new shared library | spike: 446 KiB with ratatui + crossterm linked (measured); budget leaves room for the index, the `.desktop` parser and a static musl link; gate in T08.14 |
+| Surface skin, `desktop` only | budget **6 MiB installed** and **40 MB RSS** while shown, no new apk package beyond what sway already pulls (`libxkbcommon`) | estimate, not measured; T08.19 measures before building |
+| Data | nothing new: the `ao` data files and the catalogue seed are already in the image for D05.6 and D07.5 | - |
+| Retired | `launcher.view` | - |
+
+**Accessibility.** Keyboard-only by construction; the mouse (click a row, wheel) works on the desktop and is
+never needed. Every state is text in a fixed place: the footer says what Enter will do, kinds are words, an
+error is a sentence in the footer, not a colour. Font and UI scale follow `rang ui scale` (the card is sized
+in scaled pixels, the text skin in cells). High contrast and reduced motion as above. Plain mode is the
+linear form for a braille display or `espeakup` on the console (v1.1, Q08.3) and for the serial console; it
+needs no cursor addressing. The agent row is reachable but never the default while something else matches, so
+a mistyped command does not go to a model.
+
+**Keys inside the launcher** (both skins; added to `rang keys`):
+
+| Key | Action |
+|---|---|
+| typing | filters; the best completion is shown dimmed after the cursor |
+| `Tab` | completes the first word to the selected row's name; again: next row |
+| `Up` / `Down`, `Ctrl-p` / `Ctrl-n` | move the selection; `Up` in an empty box recalls history lines |
+| `Enter` | the footer's action |
+| `Alt+Enter` (`M-Enter`) | run the row in a terminal; with an empty box: a shell |
+| `Alt+1`..`9` | run row 1..9 |
+| `Ctrl-u` / `Ctrl-w` | clear the box / delete a word |
+| `Esc` | clear the box; on an empty box: hide (desktop, popup). On vt1 the launcher is home and has nowhere to hide |
+| `Ctrl-c` | same as `Esc`; never quits the home launcher |
+| `F1` | key help (the `keys` row) |
+
+Additions to the table of D08.9 are in D08.9 itself, marked with this decision's date.
+
+**Security** (area 9: T3, prompt injection reaching the agent, and same-uid tampering are the relevant
+threats; nothing here crosses a privilege boundary, the launcher runs as the user and starts programs as the
+user).
+
+- argv, never a shell. The launcher starts every program with `execvp` on an argv it built from tokens. No
+  source's text is ever joined into a string that a shell reads. The one shell row passes the user's own
+  typed line as a single element to `bash -lc`, and only on that explicit row.
+- `.desktop` `Exec` lines are parsed by the Desktop Entry rules into an argv (quoting, `%%`); field codes
+  (`%f %u %F %U %i %c %k`) are dropped since the launcher passes no files; an `Exec` that does not parse is
+  not listed. No `sh -c` is added around it.
+- Names and descriptions from every source go through `view-core`'s sanitiser (D07.2: control characters,
+  escape sequences, bidi overrides) before they are drawn, so a file name in `PATH` or a view title cannot
+  move the cursor or disguise a row.
+- Arguments typed after the name are passed as typed; a name is resolved to an absolute path before the
+  launch and that path is what the footer shows, so a look-alike earlier in `PATH` is visible.
+- User-writable sources (`~/.local/share/applications`, user views, `~/.local/bin`) can be written by any
+  process of the user, an agent included (R08.4, D08.5's honest limit). The launcher does not pretend
+  otherwise; it makes it visible: such rows carry the tag `user`, rank below a system row of the same name,
+  and the footer shows the real argv. `rang open <id>` from an agent stays under D08.5's rule ("allowed for
+  apps already in the launcher"), now defined as: rows from the system directories and the user's pins.
+- The desktop process listens on `$XDG_RUNTIME_DIR/PRODUCT_ID/launcher.sock` (mode 0600) for three words
+  only, `show`, `hide`, `toggle`. There is no "run this" request, so reaching the socket gives nothing; the
+  agent sandbox does not receive `XDG_RUNTIME_DIR` paths of the session in any case (D08.5).
+- The agent row hands text to `rang agent start`, which applies area 6's wrapper (`os-agent-run`: environment
+  scrub, ledger). The launcher adds no route around the broker: installs go through `ao`, root through
+  `rang priv` (X13).
+- History is local, mode 0600, on the encrypted root, never in telemetry (D01.9), excluded from `rang bug`
+  reports. It stores the line as typed for `program` rows so `Up` can recall it; lines for the agent row are
+  not stored (the agent keeps its own history), lines starting with a space are not stored, `history = off` in
+  `~/.config/PRODUCT_ID/launcher` stores nothing. A password typed as an argument is the user's risk as in any
+  shell history; the doc says so.
+- Installing is never one keypress away from typing: Enter on an `install` row opens the choice, a second key
+  confirms, and `ao` then asks for the privilege in its own way.
+
+**Consequences.** D08.1's TTY target, D08.2's popup command, D08.3's session start, D08.4's role of foot and
+D08.9's table carry dated notes. Area 7: D07.7's "area 8's launcher calls `vw list --ranked`" becomes "links
+`view-core` and uses the same formula". Area 5 is asked for `ao which --json` fields `route`, `package`,
+`description`, `install_argv`, `try_argv`. Area 6 is asked for `rang agent start -- <text>` (an initial prompt
+as one argv element). Build tasks T08.12 to T08.20; T08.1, T08.3 and T08.10 keep their checks and gain notes.
+Evidence: the spike numbers above (measured); everything about packages and the surface skin is unmeasured
+and says so.
+
 ## Interfaces
 
 - To 3: greetd + elogind + PAM (D03.3), dbus session path, audio start (D03.10), fonts and console font (D03.7),
@@ -220,6 +532,12 @@ comment, and `rang keys` prints the table from that file (so the help view and d
 - To 6: `/run/os/agent.state` (agent writes: `claude|local|off`); helpers and defaults of D08.5;
   agent sandbox must not inherit `WAYLAND_DISPLAY`, `SWAYSOCK`, `DBUS_SESSION_BUS_ADDRESS`.
 - To 7: launcher view path and `rang keys`/`makoctl history` as view sources; the launcher opens in a popup or floating foot.
+  Updated 2026-12-25 (D08.10): the launcher is its own binary linking `view-core` (lexer, sanitiser, view
+  titles); it reads the views directories of D07.8 and uses D07.7's frecency formula; `launcher.view` is retired.
+- To 5 (D08.10): `ao which --json <name>` with `route`, `package`, `description`, `install_argv`, `try_argv`;
+  the launcher reads the `.cmd` layers and `alpine.idx` of D05.6 for completion and never picks a route itself.
+- To 6 (D08.10): `rang agent start -- <text>` takes an initial prompt as one argv element; the launcher shows
+  the id from `/run/os/agent.state`.
 - To 9: lock screen and agent capture policy feed the threat model.
 - To 10: screenshot test of a headless sway (`WLR_BACKENDS=headless`) is a T-task.
 - To 11: the installer sets keymap, timezone, user and autologin mode.
@@ -232,12 +550,19 @@ comment, and `rang keys` prints the table from that file (so the help view and d
 - R08.4: Wayland offers no isolation between same-uid apps (certain, medium). Mitigation: sandbox boundary (D08.5), honesty in docs.
 - R08.5: no screen reader at v1.0 (certain, medium for blind developers). Mitigation: Q08.3; TTY keyboard-only operation.
 - R08.6: tmux prefix `C-Space` collides with an editor binding (low, low). Mitigation: configurable in `~/.tmux.conf.local` (superseded path, was `/data/home/.tmux.conf.local`). <!-- privacy-check: allow: tmux dotfile suffix, not a hostname -->
+- R08.7: the launcher on vt1 fails and leaves a console nobody can use (low, high). Mitigation: `session-tty` falls back to `bash -l` on any abnormal exit (D08.10, T08.15 tests it by killing the launcher).
+- R08.8: the surface skin (layer surface, software drawing) misses its size or latency budget (medium, low). Mitigation: the text skin in a floating foot ships first and stays as the fallback (D08.10, T08.18, T08.19; precedent Q07.1).
+- R08.9: a same-uid process plants a look-alike `.desktop` file or a program in `~/.local/bin` (low, medium). Mitigation: `user` tag, system rows rank first, the footer shows the real argv (D08.10 Security).
+- R08.10: a user who wanted a shell prompt meets a box (certain for some, low). Mitigation: one keystroke to a shell (`M-Enter`, `Mod+Return`), Q08.4 lets the user keep bash on the TTY variants.
 
 ## Open questions
 
 - Q08.1: Decided 2026-12-24 (ruling 1.23): (a) yes, autologin when the root is encrypted (superseded: was "`/data`"), else no.
 - Q08.2: Decided 2026-12-24 (ruling 1.23): (a) v1.0 if T08.4 shows the delta under 15 MB xz; otherwise (b) v1.1.
 - Q08.3: Decided 2026-12-24 (ruling 1.23): (a) none for v1.0; (b) TTY only (`espeakup`) as a v1.1 milestone; say so on the website.
+- Q08.4 (open, ruling 1.36): is the launcher also what vt1 shows after login on the TTY variants (`core-hw`, `core-vm`)? (a) yes: `session-tty` starts the launcher, falls back to `bash -l` if it fails, the account's shell stays bash; (b) no: the TTY variants keep the bare `bash -l` of D08.1 and the launcher is desktop-only plus `rang launcher`. Recommendation: (a), the ruling says "default of the OS", not of the desktop. Blocks T08.15.
+- Q08.5 (open, ruling 1.36): the launcher's key on the desktop. (a) `Mod+Space` for the launcher (as `M-Space` on the TTY), the agent window moves to `Mod+a` (as `M-a`), `Mod+d` stays as a second launcher binding; (b) keep D08.9 as approved: launcher `Mod+d`, agent `Mod+Space`. Recommendation: (a). Blocks T08.18 (the binding only).
+- Q08.6 (open, ruling 1.36): the launcher's name. (a) no name of its own: `rang launcher`, binary `os-launcher`; (b) a short name of the user's choosing, in the line of `ao` and `smith`, with a collision check like T05.10 before it is used. Recommendation: (a) until the user gives one; a rename later touches one binary and one verb. Blocks nothing.
 
 ## Tasks
 
@@ -247,6 +572,9 @@ unlocked by passphrase lands in a plain `bash -l` shell (superseded: was "the tm
 without a password prompt; `rang session` from that shell starts the tmux layout; logout shows
 tuigreet; with the root unencrypted tuigreet shows at boot; `os.test=1` absent
 means no root autologin on ttyS0 (`test/run.sh` fails without the flag). Out of scope: lock screen.
+Note 2026-12-25 (ruling 1.36, D08.10): this task still delivers the `bash -l` target; it is the fallback the
+launcher keeps and the state the TTY variants stay in if Q08.4 is answered (b). The switch of vt1 to the launcher is
+T08.15.
 
 ### T08.2 Status line and `os-netstate`
 Depends: T03.9. Done-check: `test/run.sh 'cat /run/os/net.state'` prints `eth0 up`; killing the link prints `off` within 2 s;
@@ -255,6 +583,7 @@ Depends: T03.9. Done-check: `test/run.sh 'cat /run/os/net.state'` prints `eth0 u
 ### T08.3 Desktop variant boots to sway
 Depends: T03.6, area 2. Done-check: headless QEMU (`virtio-gpu`), session reaches sway, `swaymsg -t get_version` works,
 `foot` window opens, `grim /tmp/s.png` writes a non-empty PNG. Out of scope: real GPU.
+Note 2026-12-25 (ruling 1.36, D08.10): unchanged; what sway shows at session start (the launcher) is T08.18.
 
 ### T08.4 Portals and boxed apps
 Depends: T08.3, area 5 boxes. Done-check: a box app opens a link in the host Chromium; `pw-cli ls Node` lists the PipeWire
@@ -298,7 +627,56 @@ re-attaches instead of creating a second session (`tmux ls` still shows one sess
 automatically at login (`test/run.sh 'pgrep tmux'` after a fresh boot, before any manual
 `rang session` call, finds nothing).
 Out of scope: the tmux keybindings and window content themselves (D08.2, already specified).
+Note 2026-12-25 (ruling 1.36, D08.10): unchanged, including "nothing starts tmux at login"; with T08.15 the fresh
+login is the launcher, from which the `session` row runs this command. The `M-Space` popup content is T08.17.
 
 ### T08.11 Design of the launcher as the default surface (new 2026-12-25, ruling 1.36)
 
 A small text box with autocompletion that launches programs, as the default surface of the OS in place of a terminal. Depends: none. Done-check and Out of scope: `plan/tasks.md`.
+
+### T08.12 Spike: launcher candidates measured, console capabilities checked (D08.10)
+Depends: none. Done-check: with the network up in the CI VM, `apk info -s` and `apk info -R` for `fuzzel`, `bemenu`,
+`tofi`, `wofi`, `rofi`, `fzf` and the simulated install delta on the pinned branch are recorded in D08.10's candidates
+table (a package absent from the branch is recorded as absent); on vt1 of a booted image the glyph set of D08.10,
+the 16-colour palette escape and the `M-Enter` key code are checked and recorded. Out of scope: building anything.
+
+### T08.13 Launcher core: index, matcher, ranking, resolver, `rang launcher query` (D08.10)
+Depends: T03.10, T05.5. Done-check: `cargo test` passes the ranking fixtures and the injection table of D08.10
+Security; `rang launcher query --json <text>` prints rows with `kind`, `name`, `argv`; `rang launcher bench` meets the
+index and keystroke budgets. Out of scope: any drawing; running the action.
+
+### T08.14 Launcher text skin and plain mode (D08.10)
+Depends: T08.13, T07.3. Done-check: driven with tmux `send-keys`/`capture-pane` in the VM: typing shows the ranked
+rows and the footer argv, Enter runs a fixture program in the foreground and the launcher is back after it exits;
+`TERM=dumb` gives the line prompt; binary within the 1.5 MiB budget. Out of scope: greetd wiring; install, view and
+agent rows; the desktop.
+
+### T08.15 Launcher as the default surface of the TTY variants: `session-tty`, fallback, shell key (D08.10, Q08.4)
+Depends: T08.1, T08.14. Done-check: on an installed disk vt1 shows the launcher after the unlock; killing it leaves
+`bash -l` on vt1; `M-Enter` gives a shell and `exit` returns; the account's shell is still bash; no tmux is running.
+Out of scope: the desktop; `rang session` itself (T08.10).
+
+### T08.16 Launcher actions: install offer through `ao`, views, system rows (D08.10)
+Depends: T08.14, T05.6. Done-check: a command known to `ao` and not installed is offered, installs only after the
+second key, then runs; a shipped view opens with `vw run`; each system row prints the `rang` verb it would run.
+Out of scope: the agent row; choosing a route (area 5 does).
+
+### T08.17 Launcher agent hand-off and the `rang session` popup (D08.10)
+Depends: T08.14, T06.8, T08.10. Done-check: free text reaches a stub agent as exactly one argv element and only
+after Enter on the agent row; with no agent the row offers the setup; `M-Space` inside `rang session` opens the
+launcher and a chosen program becomes a new tmux window. Out of scope: the agents themselves (area 6).
+
+### T08.18 Launcher on the desktop: resident process, key, foot-hosted skin, GUI and text programs (D08.10)
+Depends: T08.3, T08.14. Done-check: headless sway in QEMU: the launcher is visible in a `grim` screenshot at session
+start; `rang launcher toggle` hides and shows it; a text program opens in a foot window and a `.desktop` entry with
+`Terminal=false` opens its own window (`swaymsg -t get_tree`). Out of scope: the surface skin (T08.19).
+
+### T08.19 Launcher surface skin: layer surface, spike then build (D08.10)
+Depends: T08.18, T08.6. Done-check: spike first, size and RSS recorded in D08.10; then a `grim` screenshot shows the
+card over a fullscreen window, in both themes; key to visible box within 50 ms; within the 6 MiB / 40 MB budgets,
+otherwise the foot-hosted skin stays and this task records why. Out of scope: icons; blur; any GL path.
+
+### T08.20 Launcher look checks: contrast, reduced motion, high contrast, key table (D08.10)
+Depends: T08.6, T08.18. Done-check: the contrast script of T08.6 covers the launcher tokens and fails under 7:1 for
+text pairs and 3:1 for the console box line; with motion off the surface skin reports zero durations; `rang keys`
+lists the launcher keys of D08.10. Out of scope: new palette colours beyond D08.10's tokens.
