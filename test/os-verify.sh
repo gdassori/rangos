@@ -11,6 +11,10 @@
 #
 # The time and the stored anti-rollback state are given to os-verify (--now, --state-dir),
 # so the result does not depend on the clock or on the machine.
+#
+# Also here: the build step of build.sh fails cleanly and never leaves an earlier binary
+# (checked first, with stand-ins, before the build is relied on); --record prints nothing
+# when the state cannot be stored; two processes that record at once keep the higher floor.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/recipe.conf"
@@ -24,6 +28,41 @@ command -v docker >/dev/null || { echo "FAIL - docker not found: os-verify canno
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+# The build step itself, before it is relied on: `os_verify` of build.sh runs where the
+# shell's errexit is off (`os_verify || rc=$?`), so a failing step must stop it by hand, and
+# no failure may leave the binary of an earlier build for the checks below to pass on. The
+# function is taken out of build.sh and run here with stand-ins for its commands; <failing>
+# is the one that fails.
+# build_step <failing command, or none> <wanted: fail|pass>
+build_step() {
+  fx=$work/step-$1
+  mkdir -p "$fx/bin" "$fx/verify" "$fx/out/bin"
+  sed -n '/^os_verify() {$/,/^}$/p' "$ROOT/build.sh" > "$fx/fn.sh"
+  [ -s "$fx/fn.sh" ] || { bad "build step: no os_verify() found in build.sh"; return; }
+  for c in apk cargo install; do printf '#!/bin/sh\nexit 0\n' > "$fx/bin/$c"; done
+  # The stand-in for install writes its last argument, as the real one does.
+  printf '#!/bin/sh\nfor a; do :; done\necho new > "$a"\n' > "$fx/bin/install"
+  [ "$1" = none ] || printf '#!/bin/sh\nexit 1\n' > "$fx/bin/$1"
+  chmod +x "$fx/bin"/*
+  echo stale > "$fx/out/bin/os-verify"
+  out=$(cd "$fx" && PATH="$fx/bin:$PATH" sh -c '. ./fn.sh; rc=0; os_verify || rc=$?; exit $rc' 2>&1)
+  rc=$?
+  have=$(cat "$fx/out/bin/os-verify" 2>/dev/null || echo none)
+  if [ "$2" = pass ]; then
+    if [ "$rc" -eq 0 ] && [ "$have" = new ] && [ ! -e "$fx/out/bin/os-verify.new" ] && printf %s "$out" | grep -q '^built '; then
+      ok "build step, every command works: exit 0, the new binary is in place"
+    else
+      bad "build step, every command works: exit $rc, out/bin/os-verify is '$have': $out"
+    fi
+  elif [ "$rc" -ne 0 ] && [ "$have" = none ] && [ ! -e "$fx/out/bin/os-verify.new" ] && ! printf %s "$out" | grep -q built; then
+    ok "build step, '$1' fails: exit $rc, no 'built' line, the earlier binary is gone and nothing replaces it"
+  else
+    bad "build step, '$1' fails: exit $rc, out/bin/os-verify is '$have': $out"
+  fi
+}
+build_step none pass
+for c in apk cargo mkdir install mv; do build_step "$c" fail; done
 
 if [ -n "${OS_VERIFY:-}" ]; then
   echo "NOT VERIFIED - the unit tests: OS_VERIFY=$OS_VERIFY was given, ./build.sh os-verify did not run"
@@ -72,11 +111,11 @@ bundle() {
   "revoked": [] }
 EOF
 }
-# manifest <file> <rollback_index> <valid_until> <trust_epoch>
+# manifest <file> <rollback_index> <valid_until> <trust_epoch> [<min_rollback_index>, default 4]
 manifest() {
   cat > "$work/$1" <<EOF
 { "schema": 1, "product": "$PRODUCT_ID", "channel": "stable", "version": "1.2.3",
-  "released": "2026-12-20T00:00:00Z", "rollback_index": $2, "min_rollback_index": 4,
+  "released": "2026-12-20T00:00:00Z", "rollback_index": $2, "min_rollback_index": ${5:-4},
   "valid_until": "$3", "trust_epoch": $4,
   "variants": [ { "name": "base",
     "iso": { "name": "$iso", "size": $iso_size, "sha256": "$iso_sha", "urls": ["https://example.org/$iso"] } } ] }
@@ -87,6 +126,7 @@ manifest good.json 7 2027-01-25T00:00:00Z 3
 manifest expired.json 7 2026-12-24T00:00:00Z 3
 manifest rollback-low.json 4 2027-01-25T00:00:00Z 3
 manifest epoch-high.json 7 2027-01-25T00:00:00Z 4
+manifest floor-low.json 7 2027-01-25T00:00:00Z 3 2
 mkdir "$work/state" "$work/state-epoch4" "$work/edited"
 echo 5 > "$work/state/rollback-floor"
 echo 3 > "$work/state/trust-epoch"
@@ -97,7 +137,7 @@ echo 4 > "$work/state-epoch4/trust-epoch"
 # from /etc/<id>/trust, the state from /var/lib/<id>/os-verify. Only the time is given.
 alpine '
   minisign -S -s root.key -m trust.json >/dev/null || exit 1
-  for m in good expired rollback-low epoch-high; do minisign -S -s release.key -m $m.json >/dev/null || exit 1; done
+  for m in good expired rollback-low epoch-high floor-low; do minisign -S -s release.key -m $m.json >/dev/null || exit 1; done
   minisign -S -s stranger.key -m good.json -x good.stranger.minisig >/dev/null || exit 1
   printf "NAME=test\nID=%s\n" "$ID" > /etc/os-release
   mkdir -p "/etc/$ID/trust" && cp root.pub trust.json trust.json.minisig "/etc/$ID/trust/" || exit 1
@@ -148,6 +188,50 @@ check "hash mismatch" 1 "FAIL: hash-mismatch: $iso: sha256 is $(sha256sum "edite
 check "trust bundle alone" 0 "ok: trust bundle of $PRODUCT_ID: epoch 3, 1 key(s)" --bundle-only
 check "line form (--print) carries the size and hash sha256sum gave" 0 "artifact=base iso $iso $iso_size $iso_sha -" \
   --print good.json good.json.minisig
+
+# --record: nothing on standard output before the state is stored. A state directory whose
+# lock file cannot be opened for writing (it is a directory, which stops root too), then,
+# where the mode stops this user, a read-only one.
+mkdir -p blocked/lock readonly
+chmod 555 readonly
+record_fails() {
+  out=$("$OS_VERIFY" --root-key root.pub --trust trust.json --state-dir "$1" --product "$PRODUCT_ID" --now "$NOW" \
+    --record $2 good.json good.json.minisig 2> record.err)
+  rc=$?
+  if [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q '^os-verify: cannot record the state: ' record.err; then
+    ok "--record $2 with $1 state directory: exit 2, nothing on standard output: $(head -n 1 record.err)"
+  else
+    bad "--record $2 with $1 state directory: exit $rc, standard output '$out': $(cat record.err)"
+  fi
+}
+record_fails blocked ""
+record_fails blocked --print
+if touch readonly/probe 2>/dev/null; then
+  echo "NOT VERIFIED - --record with a read-only state directory: this user can write to it anyway (root)"
+else
+  record_fails readonly ""
+  record_fails readonly --print
+fi
+
+# Two os-verify processes that record at once, one manifest with a floor of 4 and one with
+# a floor of 2, on a fresh state directory each round: the higher floor must be what is
+# stored, whichever process finishes last. (The unit tests force the overlap with threads
+# and a barrier; here the processes are real and the overlap is up to the scheduler.)
+rounds=25 lost=0
+for i in $(seq 1 $rounds); do
+  for m in good floor-low; do
+    "$OS_VERIFY" --root-key root.pub --trust trust.json --state-dir "race-$i" --product "$PRODUCT_ID" --now "$NOW" \
+      --record "$m.json" "$m.json.minisig" > "race-$i-$m.out" 2>&1 &
+  done
+  wait
+  [ "$(cat "race-$i/rollback-floor" 2>&1)" = 4 ] && [ "$(cat "race-$i/trust-epoch" 2>&1)" = 3 ] \
+    && grep -q '^ok: ' "race-$i-good.out" && grep -q '^ok: ' "race-$i-floor-low.out" || lost=$((lost + 1))
+done
+if [ "$lost" -eq 0 ]; then
+  ok "$rounds rounds of two --record processes started together: both exit ok, floor 4 and epoch 3 stored every time"
+else
+  bad "$lost of $rounds rounds of two --record processes: the stored state is not floor 4, epoch 3 (see race-*/)"
+fi
 
 # The run with default paths made inside the container above.
 if [ "$(cat default.rc 2>/dev/null)" = 0 ] && grep -q "^ok: $PRODUCT_ID stable 1.2.3: " default.out \

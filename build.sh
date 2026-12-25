@@ -329,8 +329,9 @@ views() {
   [ -n "$views_target" ] || return 1
   (cd views && cargo test --release --target "$views_target" \
     && cargo build --release -p vw --target "$views_target") || return 1
-  mkdir -p "$OUT/bin"
-  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw"
+  # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
+  mkdir -p "$OUT/bin" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   echo "built $OUT/bin/vw"
 }
 
@@ -341,9 +342,10 @@ cli() {
   apk add --no-cache rust cargo >/dev/null || return 1
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
-  mkdir -p "$OUT/bin"
-  install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang"
-  install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao"
+  # Checked by hand, as is every step here: called as `cli || ...`, errexit is off.
+  mkdir -p "$OUT/bin" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao" || return 1
   echo "built $OUT/bin/rang $OUT/bin/ao"
 }
 
@@ -353,12 +355,22 @@ cli() {
 # writer), so `all` does not build it and verify/Cargo.lock is not in the SBOM's list.
 # --locked: its one registry crate must be exactly what verify/Cargo.lock pins (version
 # and checksum), or the build stops.
+# Not to be confused with `./build.sh verify`, the reproducible-build check (T02.2).
+# Every step is checked by hand: the function is called as `os_verify || rc=$?`, and in
+# such a list the shell's errexit is off. The binary of an earlier build is removed before
+# anything else, and the new one is put in place by a rename, so whatever fails, a test
+# that runs afterwards finds either this build's os-verify or none.
 os_verify() {
+  rm -f out/bin/os-verify out/bin/os-verify.new || return 1
   apk add --no-cache rust cargo >/dev/null || return 1
   export CARGO_TARGET_DIR=/tmp/os-verify-target RUSTFLAGS="-C target-feature=+crt-static"
   (cd verify && cargo test --release --locked && cargo build --release --locked) || return 1
-  mkdir -p out/bin
-  install -m 755 "$CARGO_TARGET_DIR/release/os-verify" out/bin/os-verify
+  mkdir -p out/bin || return 1
+  if ! install -m 755 "$CARGO_TARGET_DIR/release/os-verify" out/bin/os-verify.new \
+    || ! mv -f out/bin/os-verify.new out/bin/os-verify; then
+    rm -f out/bin/os-verify.new
+    return 1
+  fi
   echo "built out/bin/os-verify"
 }
 
