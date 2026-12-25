@@ -6,12 +6,13 @@
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
-//! own repository), `rang agent` (T06.1, `agent`), `rang apply` (T05.11, `pkg`) and
-//! `ao mise` (T05.7, `mise`).
+//! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
+//! is defined by), `rang apply` (T05.11, `pkg`) and `ao mise` (T05.7, `mise`).
 use std::io::Write;
 use std::process::ExitCode;
 
 pub mod agent;
+mod agentfile;
 pub mod apkver;
 pub mod app;
 pub mod audit;
@@ -48,7 +49,7 @@ pub const RANG: Table = Table {
         Verb { name: "priv", summary: "run one command with elevated privilege", task: "T06.2" },
         Verb { name: "backup", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
         Verb { name: "usb", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
-        Verb { name: "agent", summary: "install, check, log in to and start the agent (Claude Code)", task: "T06.1" },
+        Verb { name: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1" },
         Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
         Verb { name: "update", summary: "check, apply or roll back a signed update", task: "T11.6" },
         Verb { name: "rebuild", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
@@ -283,16 +284,7 @@ pub fn man_page(table: &Table) -> String {
         s += "The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false and MISE_NODE_COMPILE=false (prebuilt toolchains only: nothing is compiled on this machine, and a tool with no prebuilt build for musl fails with a message instead), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \\(lqmise reshim\\(rq after \\(lqnpm install \\-g\\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system.\n";
     }
     if table.bin == "rang" {
-        s += ".SH AGENT\n";
-        s += "\\fBagent\\fR installs, checks, signs in to and starts the coding agent, Claude Code.\n";
-        s += ".TP\n.B rang agent start \\fR[\\-\\-yes] [\\-\\- \\fIarguments\\fR...]\n";
-        s += "Starts the agent. When it is not installed yet, \\(lqao claude\\-code\\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\\-\\-yes: do not ask; required where there is no terminal). What follows \\-\\- is handed to the agent: \\(lqrang agent start \\-\\- \\-\\-version\\(rq.\n";
-        s += ".TP\n.B rang agent check \\fR[\\-\\-json]\n";
-        s += "Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \\(lqrang agent\\(rq is the same.\n";
-        s += ".TP\n.B rang agent login\n";
-        s += "Runs the agent's own sign\\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \\fBcheck\\fR.\n";
-        s += ".PP\n";
-        s += "The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.\n";
+        s += &agent::man();
     }
     if table.bin == "rang" {
         s += ".SH APPLY\n";

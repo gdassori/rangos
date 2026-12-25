@@ -1,0 +1,14 @@
+# An example: Gemini CLI as an agent. To use it, copy it to agents.d/gemini.agent in your
+# configuration directory (docs/agents.md says where that is).
+# Only the format of this file is tested: its commands are written after the tool's own
+# documentation and were not run by this project. There is no `route` line (install it
+# yourself) and no `login` line: it signs in when it is first started.
+agent   gemini
+title   "Gemini CLI"
+check   gemini --version
+start   gemini
+ask     gemini --prompt {prompt}
+context GEMINI.md
+needs   net
+caps    interactive oneshot tools
+perm    own

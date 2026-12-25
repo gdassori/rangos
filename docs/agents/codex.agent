@@ -1,0 +1,16 @@
+# An example: Codex CLI as an agent. To use it, copy it to agents.d/codex.agent in your
+# configuration directory (docs/agents.md says where that is).
+# Only the format of this file is tested: its commands are written after the tool's own
+# documentation and were not run by this project.
+agent   codex
+title   "Codex CLI"
+route   mise codex
+check   codex --version
+login   codex login
+start   codex
+ask     codex exec -- {prompt}
+context AGENTS.md
+env     CODEX_HOME={home}/.codex
+needs   net
+caps    interactive oneshot tools
+perm    own
