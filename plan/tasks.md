@@ -254,7 +254,7 @@ Split the crate into `view-core` / `vw` and rename the binary. Detail and decisi
 
 ### T05.5 Commands generator and `cmd check` [M1]
 Commands generator and `cmd check`. Detail and decisions: `plan/design/05-software.md`.
-- Status: [~] in progress 2026-12-25: worker briefed on branch task/T05.5 (attempt 1).
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T05.5 (attempt 1). 2026-12-25: first hand-back incomplete, `popcon.debian.org` was refused by the session's network (generator, `vw cmd check` and a fixture test are on task/T05.5, 16e8933, CI run 51777540442 green with the real-database checks reporting NOT VERIFIED); the owner allowed the host, the worker is finishing with the real inputs.
 - Depends: T07.1
 - Done-check: `tools/gen-commands/run.sh` produces `commands/generated/*.cmd` with at least 900 lines; `cmd check commands/generated` exits 0; `htop` -> `apk htop`, `fdfind` -> `alias fd`, `code` -> `deb code @microsoft`, `node` -> `mise node@lts` in the output; `SOURCES.lock` has five sha256 lines; `commands/ATTRIBUTION` exists; the run is reproducible on the same inputs (two runs, identical `sha256sum`).
 - Out of scope: the agent micro-prompt.
@@ -666,7 +666,7 @@ Initrd unlock block (D04.5), locked-mode fallback, keymap. Detail and decisions:
 
 ### T04.5 `rang backup` on restic: init/run/restore, classes, retention [M2]
 `rang backup` on restic: init/run/restore, classes, retention. Detail and decisions: `plan/design/04-storage.md`.
-- Status: [~] in progress 2026-12-25: worker briefed on branch task/T04.5 (attempt 1).
+- Status: [~] in review 2026-12-25: pull request 12 (branch rebased on main). Before the rebase CI run 51777654355 (5a207aa) green, log read by the orchestrator: `run: exits 0 and leaves one snapshot`, `diff -r of the reference and the restored /home/user is empty` (`DIFF-R rc=0 lines=0`), `restic ls: none of the 13 excluded paths, nor anything below one` (`LS-PATHS=742`), no credentials path, `PROC-KEY-HITS=0`, no secret in outputs, no failing check. Beyond the design: `rules`, `--root`, a `local` list skipped by a full restore, `run` always prunes. Not verified: remote backends, restore onto a fresh install (T04.14). Waiting for the CI run of the rebased head and the other agent's review. F43.
 - Depends: T04.12, 05 (`ao`), T03.10 (was T04.2, retired by the re-design; mechanical fix 2026-12-24)
 - Done-check: back up a seeded root to a local repo, delete `/home/<user>`, restore, `diff -r` is empty; excluded classes are absent from `restic ls`; `restic ls` of the snapshot has no path ending in `.claude/.credentials.json`.
 - Out of scope: schedule UI. (Paths updated to D04.14; mechanism unaffected.)
@@ -1281,6 +1281,7 @@ Open findings:
 - F40 (minor, test/, B, OPEN 2026-12-25, from T10.12): `os-data-init` prints the LUKS recovery key, and the tests let it reach the public CI log (throwaway test disks, but the secrets rule says never in a report). Also: the harness leaves a user-owned `/tmp/cmd.sh` on the installed disk; the plan's literal audit command (`! -uid 0`) does not run on the installed system's `find` (`-user 0` does). Fix: the tests capture the key to a 0600 file instead of the log.
 - F41 (minor, the `rang`/`ao` dispatcher help text, B, OPEN 2026-12-25, from T10.17's captures): `rang --help` and `ao --help` in the image still describe the design from before ruling 1.24 (rebuild from /data/recipe into a new slot, `ao try` in RAM only, `--app` into the /data apps sysroot). Fix: `ao` with T05.2; `rang` verbs as each lands, or one pass over the dispatcher table.
 - F42 (minor, build.sh, B, OPEN 2026-12-25, from T09.3): the SBOM differs between two builds of the same tree because the initramfs stub `.apk` is signed with a fresh key each build, so its SHA-256 changes; `systemd-efistub` and `ukify` come unpinned from the build container. Fix: with the reproducible-build task of area 9 (a fixed or no signature for the local stub; pin the two tools).
+- F43 (major, overlay/usr/sbin/installer, B, OPEN 2026-12-25, from T04.5): the installer does not put `rang` (nor, presumably, `ao` and `vw`) on the installed disk: the backup test copies it; it may also not write the product's `os-release` into the target (read from the code, not checked in a VM). Fix: asked of the T05.2 branch if `ao` needs the same; else with T11.15.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
