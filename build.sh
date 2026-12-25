@@ -474,6 +474,12 @@ prune_modules() {
   # busybox's depmod by name: the module indexes are in its format, and no other depmod a
   # tool's dependencies bring into the container may take its place.
   busybox depmod -b "$1" "$2" || die "depmod failed"
+  # depmod writes these three in the order it meets the modules, which is the order the
+  # build's filesystem lists a directory in: another on every machine. A line stands for
+  # itself, so sorted they say the same and are the same bytes everywhere (D02.6).
+  for f in modules.dep modules.alias modules.symbols; do
+    LC_ALL=C sort "$md/$f" > "$md/$f.sorted" && mv "$md/$f.sorted" "$md/$f" || die "cannot sort $md/$f"
+  done
   echo "modules: kept $(wc -l < "$keepf") of $total ($(du -sm "$md" | cut -f1) MB)"
   rm -f "$OUT/.mod.pat" "$keepf"
 }
