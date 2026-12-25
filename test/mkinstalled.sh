@@ -26,10 +26,11 @@
 # USERPASS_OUT=<file> (env var, optional, T10.12): also keeps the generated user password, in
 # that file (mode 600), for a test that logs in on the built disk; without it the password
 # is thrown away with this run.
-# DOAS=1 (T10.12, opt-in): also installs `doas` (through the installer's own packages_extra)
-# and a test-only rule letting the wheel group use it with the caller's password, so that a
-# test logged in as the user can run a command as root (the installer installs no `doas`
-# yet: test/ownership.sh).
+# DOAS=1 (T10.12, opt-in): also writes a test-only doas rule letting the wheel group run any
+# command as root with the caller's password, so that a test logged in as the user can look
+# at what only root can read (test/ownership.sh, test/ao.sh). Since T05.2 every install has
+# `doas` and one rule of its own, for the root half of `ao` only; naming the package again
+# in packages_extra, as this still does, changes nothing.
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
@@ -51,8 +52,7 @@ rm -f "$out"
 # smoke test; those add ~450 MiB installed, so the nominal disk is bigger too. Still sparse
 # (seek, no real write), so the host only pays for the bytes actually used.
 # SIZE_MIB=<n> (env var, optional, T05.2): another size, for a test that installs more onto
-# the built disk later (test/ao.sh). Since T05.2 every install has `doas` and one rule, for
-# the root half of `ao` only: DOAS=1 above now adds just its own, wider, test-only rule.
+# the built disk later (test/ao.sh).
 size_mib=${SIZE_MIB:-1280}
 desktop_pkgs=""
 if [ -n "${DESKTOP:-}" ]; then

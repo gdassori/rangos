@@ -25,6 +25,8 @@ ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
 . "$TESTDIR/common.sh"
 
+sh "$TESTDIR/installer-packages.sh"
+
 fail=0
 ok() { echo "ok   - $1"; }
 bad() { echo "FAIL - $1"; fail=1; }
