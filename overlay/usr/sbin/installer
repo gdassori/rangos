@@ -240,8 +240,10 @@ seed_etc_git() {
 	version=${VERSION_ID:-unknown}
 	write_etc_gitignore "$target/etc/.gitignore"
 	chmod 644 "$target/etc/.gitignore"
-	pkgs=$(in_target apk info -v 2>/dev/null | LC_ALL=C sort) || die "cannot list the installed packages of $target"
+	pkgs=$(in_target apk info -v 2>/dev/null) || die "cannot list the installed packages of $target"
 	[ -n "$pkgs" ] || die "the installed package list of $target is empty"
+	# Check apk before sorting: a successful sort can mask partial output from a failed apk.
+	pkgs=$(printf '%s\n' "$pkgs" | LC_ALL=C sort) || die "cannot sort the installed packages of $target"
 	npkgs=$(printf '%s\n' "$pkgs" | wc -l)
 	(
 		umask 077
