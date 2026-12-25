@@ -428,13 +428,13 @@ else
 	bad "Done-check 3: claude doctor shows Package manager: apk"
 fi
 check "F54: on the installed system bash --noprofile --norc -o pipefail -c 'echo ok' prints ok" line "$out" "BASH-RUN: [ok] rc=0"
-if all "$out" "COMMIT-FILE: apk/keys/$KEY_NAME" "COMMIT-FILE: apk/repositories" "COMMIT-FILE: apk/world" \
+if all "$out" "COMMIT-FILE: apk/keys/$KEY_NAME" "COMMIT-FILE: apk/repositories" "COMMIT-FILE: apk/world" "COMMIT-FILE: apk/world.lock" \
 	"COMMIT-REPO-LINE: 1" "COMMIT-KEY: $KEY_PIN" "COMMIT-WORLD: claude-code 1, bash 1" "COMMIT-WORLD-DIFF: +claude-code" "COMMIT-WORLD-DIFF: +bash" \
 	"INSTALL-SUBJECT: add: claude-code bash" "INSTALL-COMMITS: 3" &&
 	[ "$(printf '%s\n' "$out" | grep -c '^COMMIT-WORLD-DIFF: ')" -eq 2 ]; then
-	ok "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256) and the two world lines, claude-code and bash"
+	ok "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256), the two world lines, claude-code and bash, and the lock file (T05.11)"
 else
-	bad "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256) and the two world lines, claude-code and bash"
+	bad "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256), the two world lines, claude-code and bash, and the lock file (T05.11)"
 fi
 if all "$out" "REPO-BYTES: the old bytes and the line, on disk and in the commit" "REPO-COMMENT: 1" "INSTALL-REPO-FILE: 664 root:root" "RESTORED-REPO-FILE: 664 root:root"; then
 	ok "the repositories file keeps every byte (a comment that is not UTF-8), its mode (664) and its owner; the line is added after them, on disk and in the commit"

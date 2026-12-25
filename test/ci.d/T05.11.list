@@ -1,0 +1,2 @@
+# T05.11: /etc/apk/world.lock and rang apply on an installed disk (one disk, one boot).
+test/apply.sh
