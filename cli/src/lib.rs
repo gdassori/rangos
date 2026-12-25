@@ -45,6 +45,12 @@ pub struct Table {
 /// letters; every row of a table names exactly one.
 pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardware", "data", "network"];
 
+/// The verbs that are built and take no `--help` of their own: `<bin> <verb> --help` prints
+/// their row of the table and stops there. A stub needs no entry. A built verb that is not
+/// listed is handed `--help` like any other word, below its row: it has to answer it.
+const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
+    &[("rang", "apply"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--app")];
+
 pub const RANG: Table = Table {
     bin: "rang",
     verbs: &[
@@ -128,10 +134,12 @@ fn dispatch(
     let rest = &args[1..];
     if let Some(v) = table.verbs.iter().find(|v| v.name == word) {
         // `<bin> <verb> --help` says what the verb does, for every verb: its row of the table
-        // (F73). A verb with a longer help of its own prints it below that line, unchanged.
-        if rest.first().map(String::as_str) == Some("--help") {
+        // (F73). That line is all there is for a stub and for a verb of NO_HELP_OF_ITS_OWN;
+        // any other verb gets the words as they are and prints its own help below the line.
+        let help = rest.first().map(String::as_str) == Some("--help");
+        if help {
             let _ = writeln!(out, "{} {}: {}", table.bin, v.name, v.summary);
-            if !(table.bin == "rang" && matches!(v.name, "agent" | "backup" | "audit")) {
+            if NO_HELP_OF_ITS_OWN.contains(&(table.bin, v.name)) {
                 return 0;
             }
         }
@@ -162,6 +170,9 @@ fn dispatch(
         // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
         if table.bin == "rang" && v.name == "audit" {
             return audit::run_live(rest, out, err);
+        }
+        if help {
+            return 0;
         }
         return run_stub(table.bin, v, rest, out, err);
     }
@@ -584,7 +595,13 @@ mod tests {
                 let (code, out, err) = run_captured(table, &[v.name, "--help"], pkg_fallback);
                 let line = format!("{} {}: {}\n", table.bin, v.name, v.summary);
                 assert!(line.len() <= 81, "{} {} --help: a line of more than 80 columns", table.bin, v.name);
-                assert_eq!((code, err.as_str()), (0, ""), "{} {} --help", table.bin, v.name);
+                assert_eq!(
+                    (code, err.as_str()),
+                    (0, ""),
+                    "{} {} --help: a built verb either answers --help itself or is in NO_HELP_OF_ITS_OWN",
+                    table.bin,
+                    v.name
+                );
                 // A verb with a longer help of its own prints it below the line, as it is.
                 let below = match (table.bin, v.name) {
                     ("rang", "agent") => own_help(agent::run),
@@ -594,6 +611,11 @@ mod tests {
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);
             }
+        }
+        // The list names verbs of the two tables.
+        for (bin, name) in NO_HELP_OF_ITS_OWN {
+            let table = if *bin == "rang" { &RANG } else { &AO };
+            assert!(table.bin == *bin && table.verbs.iter().any(|v| v.name == *name), "{bin} {name} is not a verb");
         }
         assert_eq!(own_help(audit::run_live), audit::HELP);
         // Only as the first word after the verb: further on it is the verb's own business.
