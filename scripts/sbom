@@ -1,0 +1,235 @@
+#!/bin/sh
+# Usage: scripts/sbom [<rootfs-dir> [<out-file>]]   (relative paths: from the repository root)
+# SBOM generator (T09.3, D09.9): writes a CycloneDX 1.5 JSON document for one build.
+# Defaults: out/rootfs and out/<PRODUCT_ID>.cdx.json. `./build.sh sbom` runs it.
+#
+# Components, one per line, sorted by bom-ref:
+#   - every package in <rootfs-dir>/lib/apk/db/installed (the image's own apk database, what
+#     `apk info -v` prints there): name, version, description, licence (the index's L: field,
+#     copied as it is), upstream URL, origin package, and the SHA-256 of its .apk from the
+#     lock file. The kernel is the linux-<flavor> package (marked with the kernel release);
+#     packages built from the linux-firmware origin get the type "firmware".
+#   - every crate in the Cargo lock files of the workspaces built into the image: name,
+#     version, the lock file's checksum when it has one (registry crates), and for a
+#     workspace's own crates the licence from their Cargo.toml.
+# Not in it: anything that is not a package or a crate (the overlay files are the product
+# itself, described by metadata.component), the build container's tools, and whatever is
+# installed on a machine after the image was built.
+#
+# Inputs besides the rootfs (all read, none executed except recipe.conf, which is sourced
+# exactly as build.sh does):
+#   RECIPE_CONF  recipe file (default recipe.conf): product name, id, version, branch, arch
+#   LOCK_FILE    "name version sha256" per .apk fetched from the mirror (default recipe.lock)
+#   LOCAL_LOCK   same format, for the .apk files the build made itself (default
+#                out/local.lock, written by `./build.sh rootfs`)
+#   CARGO_LOCKS  Cargo lock files (default "cli/Cargo.lock views/Cargo.lock")
+#   SOURCE_DATE_EPOCH  if set, becomes metadata.timestamp; otherwise there is no timestamp
+#
+# The output is deterministic: the same inputs give the same bytes. The serial number is
+# derived from the SHA-256 of the rest of the document. Fails (exit 1, nothing written) if
+# an installed package has no SHA-256 in the lock files or its version differs from the
+# locked one, or if a lock file lists a package that is not installed.
+#
+# Plain POSIX sh + awk + sha256sum: runs on the host and inside Alpine/busybox.
+set -eu
+LC_ALL=C; export LC_ALL
+
+die() { echo "sbom: $*" >&2; exit 1; }
+
+cd "$(dirname "$0")/.."
+conf=${RECIPE_CONF:-recipe.conf}
+[ -f "$conf" ] || die "no such file: $conf"
+case $conf in */*) . "$conf" ;; *) . "./$conf" ;; esac
+
+rootfs=${1:-out/rootfs}
+out=${2:-out/$PRODUCT_ID.cdx.json}
+db=$rootfs/lib/apk/db/installed
+lock=${LOCK_FILE:-recipe.lock}
+local_lock=${LOCAL_LOCK:-out/local.lock}
+cargo_locks=${CARGO_LOCKS:-cli/Cargo.lock views/Cargo.lock}
+
+[ -f "$db" ] || die "no $db (run ./build.sh rootfs first)"
+[ -f "$lock" ] || die "no $lock"
+[ -f "$local_lock" ] || die "no $local_lock (run ./build.sh rootfs first)"
+for f in $cargo_locks; do [ -f "$f" ] || die "no such file: $f"; done
+
+timestamp=
+if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+  case $SOURCE_DATE_EPOCH in *[!0-9]*) die "SOURCE_DATE_EPOCH is not a number: $SOURCE_DATE_EPOCH" ;; esac
+  timestamp=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ) || die "cannot format SOURCE_DATE_EPOCH"
+fi
+kver=
+if [ -d "$rootfs/lib/modules" ]; then kver=$(ls "$rootfs/lib/modules" | head -n1); fi
+lock_sum=$(sha256sum "$lock" | cut -d' ' -f1)
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+# Shared awk helpers: js() quotes a JSON string, penc() percent-encodes a purl segment.
+cat > "$tmp/lib.awk" <<'EOF'
+function js(s,    i, c, o) {
+  o = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") o = o "\\\\"
+    else if (c == "\"") o = o "\\\""
+    else if (c == "\t") o = o "\\t"
+    else if (c < " ") o = o " "
+    else o = o c
+  }
+  return "\"" o "\""
+}
+function penc(s,    i, c, o) {
+  if (!hexready) {
+    for (i = 1; i < 256; i++) hex[sprintf("%c", i)] = sprintf("%%%02X", i)
+    hexready = 1
+  }
+  o = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    o = o (c ~ /[A-Za-z0-9._~-]/ ? c : hex[c])
+  }
+  return o
+}
+function prop(name, value) { return "{\"name\": " js(name) ", \"value\": " js(value) "}" }
+EOF
+
+# apk packages. Lock lines are "name version sha256"; which file a package is locked in
+# decides its purl namespace: the mirror's packages are Alpine's, the others are ours.
+cat > "$tmp/apk.awk" <<'EOF'
+function fail(msg) { printf "sbom: %s\n", msg > "/dev/stderr"; bad = 1 }
+function readlock(f, ns,    l, a) {
+  while ((getline l < f) > 0) {
+    if (l ~ /^#/ || l == "") continue
+    if (split(l, a, " ") != 3 || a[3] !~ /^[0-9a-f]+$/ || length(a[3]) != 64) { fail(f ": bad line: " l); continue }
+    if (a[1] in sum) { fail(f ": " a[1] " is locked twice"); continue }
+    ver[a[1]] = a[2]; sum[a[1]] = a[3]; nsof[a[1]] = ns
+  }
+  close(f)
+}
+function emit(    purl, type, o) {
+  if (p["P"] == "") return
+  n = p["P"]; v = p["V"]
+  seen[n] = 1
+  if (!(n in sum)) { fail("installed package " n "-" v " has no SHA-256 in " lockf " or " localf); return }
+  if (ver[n] != v) { fail("installed " n "-" v " but the lock file pins " ver[n]); return }
+  purl = "pkg:apk/" penc(nsof[n]) "/" penc(n) "@" penc(v) "?arch=" penc(p["A"])
+  if (nsof[n] == "alpine") purl = purl "&distro=alpine-" penc(branch)
+  type = (p["o"] == "linux-firmware") ? "firmware" : "library"
+  o = "{\"type\": \"" type "\", \"bom-ref\": " js(purl) ", \"name\": " js(n) ", \"version\": " js(v)
+  if (p["T"] != "") o = o ", \"description\": " js(p["T"])
+  o = o ", \"hashes\": [{\"alg\": \"SHA-256\", \"content\": \"" sum[n] "\"}]"
+  if (p["L"] != "") o = o ", \"licenses\": [{\"expression\": " js(p["L"]) "}]"
+  o = o ", \"purl\": " js(purl)
+  if (p["U"] != "") o = o ", \"externalReferences\": [{\"type\": \"website\", \"url\": " js(p["U"]) "}]"
+  o = o ", \"properties\": [" prop(id ":apk:origin", p["o"] == "" ? n : p["o"])
+  if (n == kernel && kver != "") o = o ", " prop(id ":kernel-release", kver)
+  print purl "\t" o "]}"
+}
+BEGIN { readlock(lockf, "alpine"); readlock(localf, id) }
+/^$/ { emit(); split("", p); next }
+/^[A-Za-z]:/ { p[substr($0, 1, 1)] = substr($0, 3) }
+END {
+  emit()
+  for (n in sum) if (!(n in seen)) fail("locked package " n "-" ver[n] " is not installed in the rootfs")
+  exit bad
+}
+EOF
+awk -v id="$PRODUCT_ID" -v branch="${ALPINE_BRANCH#v}" -v kernel="linux-$KERNEL_FLAVOR" \
+  -v kver="$kver" -v lockf="$lock" -v localf="$local_lock" -f "$tmp/lib.awk" -f "$tmp/apk.awk" \
+  "$db" > "$tmp/apk" || die "the apk database and the lock files do not agree"
+
+# Crates. A lock entry with a "source" is a registry (or git) crate and has a checksum; one
+# without is a crate of the workspace itself, whose licence is in its own Cargo.toml.
+cat > "$tmp/cargo.awk" <<'EOF'
+function unq(s) { sub(/^[^=]*=[ \t]*"/, "", s); sub(/"[ \t]*$/, "", s); return s }
+function emit(    purl, o) {
+  if (name == "") return
+  purl = "pkg:cargo/" penc(name) "@" penc(version)
+  o = "{\"type\": \"library\", \"bom-ref\": " js(purl) ", \"name\": " js(name) ", \"version\": " js(version)
+  if (source == "" && name in mdesc) o = o ", \"description\": " js(mdesc[name])
+  if (checksum != "") o = o ", \"hashes\": [{\"alg\": \"SHA-256\", \"content\": \"" checksum "\"}]"
+  if (source == "" && name in mlic) o = o ", \"licenses\": [{\"expression\": " js(mlic[name]) "}]"
+  o = o ", \"purl\": " js(purl)
+  o = o ", \"properties\": [" prop(id ":cargo:source", source == "" ? "workspace " ws : source) "]}"
+  print purl "\t" o
+  name = ""
+}
+BEGIN {
+  while ((getline m < manifests) > 0) {
+    sect = ""; mn = ""; ml = ""; md = ""
+    while ((getline l < m) > 0) {
+      if (l ~ /^\[/) sect = l
+      else if (sect == "[package]" && l ~ /^name[ \t]*=/) mn = unq(l)
+      else if (sect == "[package]" && l ~ /^license[ \t]*=/) ml = unq(l)
+      else if (sect == "[package]" && l ~ /^description[ \t]*=/) md = unq(l)
+    }
+    close(m)
+    if (mn != "" && ml != "") mlic[mn] = ml
+    if (mn != "" && md != "") mdesc[mn] = md
+  }
+}
+/^\[\[package\]\]/ { emit(); inpkg = 1; version = source = checksum = ""; next }
+/^\[/ { emit(); inpkg = 0; next }
+inpkg && /^name[ \t]*=/ { name = unq($0) }
+inpkg && /^version[ \t]*=/ { version = unq($0) }
+inpkg && /^source[ \t]*=/ { source = unq($0) }
+inpkg && /^checksum[ \t]*=/ { checksum = unq($0) }
+END { emit() }
+EOF
+: > "$tmp/cargo"
+for f in $cargo_locks; do
+  ws=$(dirname "$f")
+  find "$ws" -name Cargo.toml -not -path '*/target/*' | sort > "$tmp/manifests"
+  awk -v id="$PRODUCT_ID" -v ws="$ws" -v manifests="$tmp/manifests" -f "$tmp/lib.awk" -f "$tmp/cargo.awk" \
+    "$f" >> "$tmp/cargo" || die "cannot read $f"
+done
+
+# One line per component, sorted by bom-ref. The same crate locked by both workspaces is one
+# component; two different components with one bom-ref would be an invalid document.
+sort -u "$tmp/apk" "$tmp/cargo" > "$tmp/components"
+dup=$(cut -f1 "$tmp/components" | uniq -d)
+[ -z "$dup" ] || die "two different components share a bom-ref: $dup"
+[ -s "$tmp/components" ] || die "no components"
+
+cat > "$tmp/bom.awk" <<'EOF'
+BEGIN {
+  FS = "\t"
+  print "{"
+  print "  \"bomFormat\": \"CycloneDX\","
+  print "  \"specVersion\": \"1.5\","
+  print "  \"serialNumber\": \"@SERIAL@\","
+  print "  \"version\": 1,"
+  print "  \"metadata\": {"
+  if (timestamp != "") print "    \"timestamp\": " js(timestamp) ","
+  print "    \"tools\": {\"components\": [{\"type\": \"application\", \"group\": " js(id) ", \"name\": \"sbom\"}]},"
+  print "    \"component\": {\"type\": \"operating-system\", \"bom-ref\": " js(id) ", \"name\": " js(pname) ", \"version\": " js(pver) "},"
+  print "    \"properties\": ["
+  print "      " prop(id ":codename", codename) ","
+  print "      " prop(id ":alpine-branch", branch) ","
+  print "      " prop(id ":arch", arch) ","
+  if (kver != "") print "      " prop(id ":kernel-release", kver) ","
+  print "      " prop(id ":recipe-lock-sha256", lock_sum)
+  print "    ]"
+  print "  },"
+  print "  \"components\": ["
+}
+{ if (NR > 1) print prev ","; prev = "    " $2 }
+END { print prev; print "  ]"; print "}" }
+EOF
+awk -v id="$PRODUCT_ID" -v pname="$PRODUCT_NAME" -v pver="$PRODUCT_VERSION" \
+  -v codename="$PRODUCT_CODENAME" -v branch="$ALPINE_BRANCH" -v arch="$ARCH" -v kver="$kver" \
+  -v lock_sum="$lock_sum" -v timestamp="$timestamp" -f "$tmp/lib.awk" -f "$tmp/bom.awk" \
+  "$tmp/components" > "$tmp/bom" || die "cannot assemble the document"
+
+# Serial number: a UUID (version 8, RFC 9562: "custom") made of the first 122 bits of the
+# SHA-256 of the document, so the same content always carries the same serial number.
+h=$(sha256sum "$tmp/bom" | cut -d' ' -f1)
+serial=$(echo "$h" | awk '{
+  v = substr("89ab", index("0123456789abcdef", substr($0, 17, 1)) % 4 + 1, 1)
+  print "urn:uuid:" substr($0, 1, 8) "-" substr($0, 9, 4) "-8" substr($0, 14, 3) "-" v substr($0, 18, 3) "-" substr($0, 21, 12)
+}')
+sed "s/@SERIAL@/$serial/" "$tmp/bom" > "$tmp/bom.final"
+mkdir -p "$(dirname "$out")"
+cp "$tmp/bom.final" "$out.tmp" && mv "$out.tmp" "$out"
+echo "wrote $out ($(wc -l < "$tmp/apk") apk packages, $(sort -u "$tmp/cargo" | wc -l) crates)"

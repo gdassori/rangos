@@ -31,6 +31,12 @@ is fetched. The exact package set is pinned in `recipe.lock`; `./build.sh rootfs
 resolved set drifts from it (name, version or sha256). `./build.sh lock` is the only normal way to
 update the lockfile; `LOCK_UPDATE=1 ./build.sh rootfs` regenerates it in place instead of failing.
 
+`./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
+(`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
+package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/` and `views/`.
+The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when it is set.
+It describes the image as built: packages installed on a machine afterwards are not in it.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with

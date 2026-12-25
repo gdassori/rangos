@@ -1,0 +1,279 @@
+#!/bin/sh
+# T09.3 end-to-end: the SBOM of the image (D09.9). Needs `./build.sh all` first (it leaves
+# out/<PRODUCT_ID>.cdx.json, out/rootfs and out/local.lock), docker, python3 (3.11 or newer)
+# and curl. Run it without SOURCE_DATE_EPOCH in the environment (it is unset below).
+#
+# Checks, each printed as an "ok"/"FAIL" line:
+#   - `./build.sh all` wrote out/<id>.cdx.json; `./build.sh sbom` writes it again, and so
+#     does scripts/sbom on the host: all generations are byte-identical;
+#   - the only timestamp is SOURCE_DATE_EPOCH, when set (also through build.sh);
+#   - the product name, version and id come from the recipe (a changed copy changes them);
+#   - the generator refuses a package with no SHA-256 or another version in the lock files;
+#   - the document is valid against the official CycloneDX 1.5 JSON schema, and documents
+#     broken on purpose are not. The schema is not vendored: its three files are fetched
+#     from the CycloneDX specification repository at the commit of its tag 1.5 and pinned by
+#     SHA-256 (cached in out/test/cdx-schema). The validator is test/cdx-validate.py;
+#   - content, test/sbom-check.py: every package of `apk info -v` is a component with a
+#     SHA-256, the component count is that list plus the crates of the Cargo lock files,
+#     the packages the recipe asks for and the kernel are there with a purl.
+# `apk info -v` is the image's own apk run on out/rootfs (chroot in a container), and with
+# /dev/kvm also in the booted image (test/run.sh): the two lists must be the same.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT" || exit 1
+. ./recipe.conf
+unset SOURCE_DATE_EPOCH
+
+BOM=out/$PRODUCT_ID.cdx.json
+work=out/test/sbom
+schemad=out/test/cdx-schema
+# CycloneDX/specification, tag 1.5.
+SCHEMA_URL=https://raw.githubusercontent.com/CycloneDX/specification/c320fc0f0b46873864927d9d5684eea7ba439728/schema
+SCHEMA_FILES="bom-1.5.schema.json:067f7824b08653839ea050ae9e09ca48375eadc2652b0e2a299476e7db90335b
+spdx.schema.json:4f6e2b05c05d26a4f2dc5879fbc2fca94b0a28db46289d0c51345621b71cfbfc
+jsf-0.82.schema.json:8bae002c25e723db7ee1f26afde680ae1a2b1a8f6b4b4b0fd65dc3becb090aae"
+
+fail=0
+ok() { echo "ok   - $*"; }
+bad() { echo "FAIL - $*"; fail=1; }
+
+[ -s "$BOM" ] || { echo "FAIL - no $BOM: run ./build.sh all first"; exit 1; }
+rm -rf "$work"; mkdir -p "$work" "$schemad"
+cp "$BOM" "$work/from-all.cdx.json"
+ok "./build.sh all left $BOM"
+# Whatever happens below, out/ keeps the document `./build.sh all` wrote.
+trap 'cp "$work/from-all.cdx.json" "$BOM"' EXIT
+
+# --- generations are byte-identical -------------------------------------------------------
+rm -f "$BOM"
+if ./build.sh sbom > "$work/build-sbom.log" 2>&1 && [ -s "$BOM" ]; then
+  ok "./build.sh sbom exits 0 and writes $BOM ($(tail -n1 "$work/build-sbom.log"))"
+else
+  bad "./build.sh sbom did not write $BOM"; cat "$work/build-sbom.log"
+fi
+cmp -s "$BOM" "$work/from-all.cdx.json" && ok "./build.sh sbom and ./build.sh all: byte-identical" \
+  || bad "./build.sh sbom wrote other bytes than ./build.sh all"
+for n in 1 2; do
+  scripts/sbom out/rootfs "$work/host-$n.cdx.json" > /dev/null || bad "scripts/sbom failed on the host (run $n)"
+done
+cmp -s "$work/host-1.cdx.json" "$work/host-2.cdx.json" && cmp -s "$work/host-1.cdx.json" "$work/from-all.cdx.json" \
+  && ok "scripts/sbom twice on the host: byte-identical, and identical to the build's ($(sha256sum "$BOM" | cut -c1-16)...)" \
+  || bad "scripts/sbom on the host wrote other bytes"
+
+# --- SOURCE_DATE_EPOCH is the only timestamp ----------------------------------------------
+grep -q '"timestamp"' "$work/from-all.cdx.json" && bad "a timestamp without SOURCE_DATE_EPOCH" \
+  || ok "no timestamp without SOURCE_DATE_EPOCH"
+SOURCE_DATE_EPOCH=1700000000 scripts/sbom out/rootfs "$work/epoch.cdx.json" > /dev/null \
+  || bad "scripts/sbom failed with SOURCE_DATE_EPOCH"
+# Exactly two lines differ: the timestamp (added) and the serial number (derived from it).
+if [ "$(diff "$work/from-all.cdx.json" "$work/epoch.cdx.json" | grep -c '^[<>]')" -eq 3 ] \
+  && diff "$work/from-all.cdx.json" "$work/epoch.cdx.json" | grep -q '^> *"timestamp": "2023-11-14T22:13:20Z",$' \
+  && [ "$(diff "$work/from-all.cdx.json" "$work/epoch.cdx.json" | grep -c serialNumber)" -eq 2 ]; then
+  ok "SOURCE_DATE_EPOCH=1700000000 adds the timestamp 2023-11-14T22:13:20Z and changes the serial number, nothing else"
+else
+  bad "SOURCE_DATE_EPOCH changes something else than the timestamp and the serial number"
+  diff "$work/from-all.cdx.json" "$work/epoch.cdx.json" | cut -c1-200
+fi
+if SOURCE_DATE_EPOCH=1700000000 ./build.sh sbom > "$work/build-sbom-epoch.log" 2>&1 \
+  && cmp -s "$BOM" "$work/epoch.cdx.json"; then
+  ok "SOURCE_DATE_EPOCH reaches ./build.sh sbom: byte-identical to the host's"
+else
+  bad "SOURCE_DATE_EPOCH=1700000000 ./build.sh sbom differs from the host's"; cat "$work/build-sbom-epoch.log"
+fi
+cp "$work/from-all.cdx.json" "$BOM"
+
+# --- the generator refuses inputs that do not agree ---------------------------------------
+# refuse <name> <variable>=<file>: scripts/sbom must exit non-zero and write nothing.
+refuse() {
+  rm -f "$work/refused.cdx.json"
+  if env "$2" scripts/sbom out/rootfs "$work/refused.cdx.json" > "$work/refused.log" 2>&1; then
+    bad "$1: scripts/sbom exited 0"
+  elif [ -e "$work/refused.cdx.json" ]; then
+    bad "$1: scripts/sbom failed but wrote a document"
+  else
+    ok "$1: refused ($(head -n1 "$work/refused.log"))"
+  fi
+}
+lock=${LOCK_FILE:-recipe.lock}
+grep -v '^busybox ' "$lock" > "$work/missing.lock"
+refuse "installed package with no SHA-256 in the lock file" "LOCK_FILE=$work/missing.lock"
+sed 's/^\(busybox\) [^ ]* /\1 0.0.0-r0 /' "$lock" > "$work/version.lock"
+refuse "installed version differs from the locked one" "LOCK_FILE=$work/version.lock"
+{ cat "$lock"; echo "no-such-package 1.0-r0 $(printf x | sha256sum | cut -d' ' -f1)"; } > "$work/extra.lock"
+refuse "locked package that is not installed" "LOCK_FILE=$work/extra.lock"
+refuse "no local lock file" "LOCAL_LOCK=$work/absent.lock"
+
+# --- a fixture: what the image does not have today ------------------------------------------
+# A package name and a crate version that need percent-encoding in a purl, text that needs
+# escaping in JSON, a firmware package, a registry crate with a checksum, and one crate
+# locked by two workspaces. Validated against the schema further down.
+fx=$work/fixture
+mkdir -p "$fx/rootfs/lib/apk/db" "$fx/ws1" "$fx/ws2"
+sum_a=$(printf a | sha256sum | cut -d' ' -f1); sum_b=$(printf b | sha256sum | cut -d' ' -f1)
+printf 'C:Q1x=\nP:libfoo++\nV:1.2_rc3-r0\nA:x86_64\nT:A "quoted" back\\slash\tand a tab\nU:https://example.org/foo\nL:MIT AND (BSD-2-Clause OR ISC)\no:foo\nF:usr\nR:x\n\nC:Q1y=\nP:linux-firmware-other\nV:20260101-r0\nA:noarch\nT:firmware\nL:custom\no:linux-firmware\n' \
+  > "$fx/rootfs/lib/apk/db/installed"
+echo "libfoo++ 1.2_rc3-r0 $sum_a" > "$fx/alpine.lock"
+echo "linux-firmware-other 20260101-r0 $sum_b" > "$fx/local.lock"
+cat > "$fx/ws1/Cargo.lock" <<EOF
+version = 4
+
+[[package]]
+name = "fixture-app"
+version = "0.1.0"
+dependencies = [
+ "wasi",
+]
+
+[[package]]
+name = "wasi"
+version = "0.11.0+wasi-snapshot-preview1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "$sum_a"
+EOF
+printf '[package]\nname = "fixture-app"\nversion = "0.1.0"\nlicense = "MIT OR Apache-2.0"\n' > "$fx/ws1/Cargo.toml"
+{ echo '[[package]]'; sed -n '/^name = "wasi"/,$p' "$fx/ws1/Cargo.lock"; } > "$fx/ws2/Cargo.lock"
+if LOCK_FILE=$fx/alpine.lock LOCAL_LOCK=$fx/local.lock CARGO_LOCKS="$fx/ws1/Cargo.lock $fx/ws2/Cargo.lock" \
+  scripts/sbom "$fx/rootfs" "$fx/fixture.cdx.json" > "$fx/sbom.log" 2>&1 \
+  && python3 - "$fx/fixture.cdx.json" "$PRODUCT_ID" "$sum_a" "$sum_b" "${ALPINE_BRANCH#v}" <<'EOF'
+import json, sys
+bom = json.load(open(sys.argv[1], encoding="utf-8"))
+pid, sum_a, sum_b = sys.argv[2:5]
+c = {x["name"]: x for x in bom["components"]}
+assert len(bom["components"]) == 4, [x["bom-ref"] for x in bom["components"]]
+foo = c["libfoo++"]
+assert foo["purl"] == "pkg:apk/alpine/libfoo%2B%2B@1.2_rc3-r0?arch=x86_64&distro=alpine-" + sys.argv[5], foo["purl"]
+assert foo["description"] == 'A "quoted" back\\slash\tand a tab', foo["description"]
+assert foo["licenses"] == [{"expression": "MIT AND (BSD-2-Clause OR ISC)"}], foo["licenses"]
+assert foo["hashes"] == [{"alg": "SHA-256", "content": sum_a}] and foo["type"] == "library"
+assert foo["properties"] == [{"name": pid + ":apk:origin", "value": "foo"}], foo["properties"]
+fw = c["linux-firmware-other"]
+assert fw["type"] == "firmware" and fw["purl"] == f"pkg:apk/{pid}/linux-firmware-other@20260101-r0?arch=noarch", fw
+assert fw["hashes"][0]["content"] == sum_b
+wasi = c["wasi"]
+assert wasi["purl"] == "pkg:cargo/wasi@0.11.0%2Bwasi-snapshot-preview1", wasi["purl"]
+assert wasi["hashes"] == [{"alg": "SHA-256", "content": sum_a}] and "licenses" not in wasi, wasi
+assert wasi["properties"][0]["value"] == "registry+https://github.com/rust-lang/crates.io-index"
+app = c["fixture-app"]
+assert app["licenses"] == [{"expression": "MIT OR Apache-2.0"}] and "hashes" not in app, app
+assert "kernel-release" not in json.dumps(bom)
+EOF
+then
+  ok "fixture: purl encoding, JSON escaping, firmware type, registry crate checksum, one crate in two lock files"
+else
+  bad "fixture document is not what it should be"; cat "$fx/sbom.log"
+fi
+
+# --- schema ---------------------------------------------------------------------------------
+schema_ok=1
+for entry in $SCHEMA_FILES; do
+  name=${entry%%:*}; want=${entry#*:}
+  if [ "$(sha256sum "$schemad/$name" 2>/dev/null | cut -d' ' -f1)" != "$want" ]; then
+    for try in 1 2 3; do
+      curl -fsSL --max-time 60 -o "$schemad/$name.part" "$SCHEMA_URL/$name" && break
+      sleep 5
+    done
+    if [ "$(sha256sum "$schemad/$name.part" 2>/dev/null | cut -d' ' -f1)" = "$want" ]; then
+      mv "$schemad/$name.part" "$schemad/$name"
+    else
+      rm -f "$schemad/$name.part"; schema_ok=0
+      bad "cannot fetch $SCHEMA_URL/$name with SHA-256 $want"
+    fi
+  fi
+done
+if [ "$schema_ok" = 1 ]; then
+  ok "CycloneDX 1.5 schema files match their pinned SHA-256"
+  for doc in "$BOM" "$work/epoch.cdx.json" "$fx/fixture.cdx.json"; do
+    out=$(python3 test/cdx-validate.py "$schemad" "$doc" 2>&1) && ok "$out" || { bad "$doc is not valid:"; echo "$out" | head -n 20; }
+  done
+  # The validator must reject broken documents (exit 1: invalid; 2 would be a validator
+  # problem). Each sed expression breaks one rule of the schema.
+  n=0
+  while IFS='|' read -r what expr; do
+    n=$((n + 1))
+    sed "$expr" "$BOM" > "$work/broken-$n.json"
+    if cmp -s "$BOM" "$work/broken-$n.json"; then bad "broken document $n ($what): the edit changed nothing"; continue; fi
+    python3 test/cdx-validate.py "$schemad" "$work/broken-$n.json" > "$work/broken-$n.log" 2>&1; rc=$?
+    if [ "$rc" -eq 1 ]; then ok "rejected by the schema: $what ($(head -n1 "$work/broken-$n.log" | cut -c15-110))"
+    else bad "not rejected by the schema (exit $rc): $what"; fi
+  done <<'EOF'
+bomFormat is not CycloneDX|s#"bomFormat": "CycloneDX"#"bomFormat": "Other"#
+document version 0|s#^  "version": 1,#  "version": 0,#
+unknown top-level property|s#^  "version": 1,#  "version": 1, "extra": true,#
+serial number is not a UUID|s#"urn:uuid:#"urn:uuid:x#
+component without a type|s#{"type": "library", "bom-ref": "pkg:apk/#{"bom-ref": "pkg:apk/#
+component type outside the enumeration|s#{"type": "library", "bom-ref": "pkg:cargo/#{"type": "crate", "bom-ref": "pkg:cargo/#
+hash algorithm outside the enumeration|s#"alg": "SHA-256"#"alg": "SHA-257"#
+hash content that is not a digest|s#"content": "[0-9a-f]*"#"content": "abc"#
+two licence expressions on one component|s#"licenses": \[{"expression": "MIT"}\]#"licenses": [{"expression": "MIT"}, {"expression": "ISC"}]#
+external reference without a url|s#{"type": "website", "url": "[^"]*"}#{"type": "website"}#
+property value that is not a string|s#\("name": "[^"]*:apk:origin", "value": \)"[^"]*"#\17#
+metadata.component without a name|s#\("bom-ref": "[^"]*", \)"name": \("[^"]*", "version": "[^"]*"},\)$#\1"title": \2#
+EOF
+  # The same component twice (uniqueItems), which sed cannot write in one expression.
+  awk '/"bom-ref": "pkg:cargo\// && !done { l = $0; sub(/,?$/, ",", l); print l; done = 1 } { print }' "$BOM" \
+    > "$work/broken-dup.json"
+  dupline=$(grep -n '"bom-ref": "pkg:cargo/' "$work/broken-dup.json" | head -n1 | cut -d: -f1)
+  python3 test/cdx-validate.py "$schemad" "$work/broken-dup.json" > "$work/broken-dup.log" 2>&1; rc=$?
+  if [ "$rc" -eq 1 ] && grep -q 'duplicate item' "$work/broken-dup.log"; then
+    ok "rejected by the schema: the same component twice (line $dupline)"
+  else
+    bad "not rejected by the schema (exit $rc): the same component twice"; head -n 5 "$work/broken-dup.log"
+  fi
+fi
+
+# --- the image's own package list ---------------------------------------------------------
+if docker run --rm -v "$ROOT/out/rootfs":/r:ro "alpine:${ALPINE_BRANCH#v}" chroot /r /sbin/apk info -v \
+  2>/dev/null | LC_ALL=C sort > "$work/apk-info.rootfs" && [ -s "$work/apk-info.rootfs" ]; then
+  ok "\`apk info -v\` of out/rootfs (the image's own apk): $(wc -l < "$work/apk-info.rootfs") packages"
+else
+  bad "cannot run the image's apk on out/rootfs"
+fi
+if [ -e /dev/kvm ]; then
+  test/run.sh 'apk info -v 2>/dev/null' | tr -d '\r' | sed '/^$/d' | LC_ALL=C sort > "$work/apk-info.booted"
+  if [ -s "$work/apk-info.booted" ] && cmp -s "$work/apk-info.rootfs" "$work/apk-info.booted"; then
+    ok "\`apk info -v\` in the booted image: the same $(wc -l < "$work/apk-info.booted") packages"
+  else
+    bad "\`apk info -v\` in the booted image differs from out/rootfs"
+    diff "$work/apk-info.rootfs" "$work/apk-info.booted" | head -n 20
+  fi
+else
+  echo "note - no /dev/kvm here: \`apk info -v\` in the booted image not compared (CI does it)"
+fi
+
+# --- content ----------------------------------------------------------------------------------
+# check_content <bom> <id> <name> <version> [extra sbom-check.py arguments]
+check_content() {
+  cc_bom=$1 cc_id=$2 cc_name=$3 cc_version=$4; shift 4
+  set -- "$@" --bom "$cc_bom" --apk-info "$work/apk-info.rootfs" --lock "$lock" --own-lock out/local.lock \
+    --product-id "$cc_id" --product-name "$cc_name" --product-version "$cc_version" \
+    --kernel-package "linux-$KERNEL_FLAVOR" --kernel-release "$(cat out/kernel/version)" \
+    --cargo-lock cli/Cargo.lock --cargo-lock views/Cargo.lock \
+    --expect-package "$PRODUCT_ID-initramfs-stub"
+  for p in $PACKAGES; do set -- "$@" --expect-package "$p"; done
+  python3 test/sbom-check.py "$@" || { fail=1; return 1; }
+}
+check_content "$BOM" "$PRODUCT_ID" "$PRODUCT_NAME" "$PRODUCT_VERSION"
+if check_content "$work/epoch.cdx.json" "$PRODUCT_ID" "$PRODUCT_NAME" "$PRODUCT_VERSION" \
+  --timestamp 2023-11-14T22:13:20Z > "$work/epoch-check.log"; then
+  ok "the SOURCE_DATE_EPOCH document passes the same content checks ($(grep -c '^ok' "$work/epoch-check.log"))"
+else
+  bad "content of the SOURCE_DATE_EPOCH document"; grep '^FAIL' "$work/epoch-check.log"
+fi
+
+# --- nothing about the product is hard-coded -----------------------------------------------
+# A copy of the recipe with another name, id and version: the document follows it.
+sed -e 's/^PRODUCT_NAME=.*/PRODUCT_NAME="Other Name"/' -e 's/^PRODUCT_ID=.*/PRODUCT_ID=otherid/' \
+  -e 's/^PRODUCT_VERSION=.*/PRODUCT_VERSION=9.9/' recipe.conf > "$work/other.conf"
+if RECIPE_CONF=$work/other.conf scripts/sbom out/rootfs "$work/other.cdx.json" > /dev/null; then
+  if check_content "$work/other.cdx.json" otherid "Other Name" 9.9 > "$work/other-check.log" \
+    && ! grep -q "\"$PRODUCT_ID:" "$work/other.cdx.json" && ! grep -q "pkg:apk/$PRODUCT_ID/" "$work/other.cdx.json"; then
+    ok "another recipe (Other Name 9.9, id otherid) gives a document with that name, version and namespace"
+  else
+    bad "the document does not follow the recipe"; grep '^FAIL' "$work/other-check.log"
+  fi
+else
+  bad "scripts/sbom failed with another recipe"
+fi
+
+[ "$fail" = 0 ] && echo "PASS - test/sbom.sh" || echo "FAIL - test/sbom.sh"
+exit $fail
