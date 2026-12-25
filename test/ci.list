@@ -9,3 +9,4 @@ test/ownership.sh
 test/showcase.sh
 site/test.py
 test/sbom.sh
+test/launcher-spike.sh
