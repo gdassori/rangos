@@ -14,9 +14,9 @@
 #      audit runs again, and the gate must fail on exactly that file; the file is removed
 #      and a third audit must be clean again.
 #
-# Root: the installed system has no way to become root yet (the root account has no usable
-# password and the installer installs no `doas`), so the disk is built with mkinstalled.sh's
-# DOAS=1: the `doas` package, through the installer's own packages_extra, plus a test-only
+# Root: the installer sets up no way for the user to become root yet (it installs no `doas`,
+# and this test must not depend on the state of the root account's password, which it only
+# prints, as an INFO line), so the disk is built with mkinstalled.sh's DOAS=1: the `doas` package, through the installer's own packages_extra, plus a test-only
 # rule for the wheel group. The audit then runs under `doas`, which asks for the user's
 # password on the tty; qemu.py types it there from the mode-600 file (LOGIN_PASS_FILE).
 # The audited system therefore differs from a default install by that package and that rule.

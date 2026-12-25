@@ -28,8 +28,8 @@
 # is thrown away with this run.
 # DOAS=1 (T10.12, opt-in): also installs `doas` (through the installer's own packages_extra)
 # and a test-only rule letting the wheel group use it with the caller's password, so that a
-# test logged in as the user can run a command as root (the installer does not set up a way
-# to become root yet: test/ownership.sh).
+# test logged in as the user can run a command as root (the installer installs no `doas`
+# yet: test/ownership.sh).
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
