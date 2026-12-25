@@ -18,7 +18,7 @@ use crate::state::{Key, Request, State, Step};
 use crate::status::{self, Places};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, Clear, ClearType};
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, size, Clear, ClearType};
 use ratatui::crossterm::{cursor, execute};
 use ratatui::Terminal;
 use std::io::{self, Write};
@@ -76,10 +76,16 @@ pub fn translate(k: &KeyEvent) -> Option<Key> {
 /// program wrote to, until any key.
 fn hold(code: i32) {
     let _ = enable_raw_mode();
-    // On a line of its own, whether or not the program ended its last one.
-    let at_line_start = matches!(cursor::position(), Ok((0, _)));
+    // On a line of its own, whether or not the program ended its last one, and without
+    // asking the terminal where its cursor is (the answer is input, which may never
+    // come): a line's width of blanks ends on the same line when the cursor was at its
+    // start, on the next one when it was not; then back to the start, and erase.
+    let start = match size() {
+        Ok((cols, _)) if cols > 0 => format!("{}\r\x1b[K", " ".repeat(cols as usize)),
+        _ => "\r\n".to_string(),
+    };
     let mut out = io::stdout();
-    let _ = write!(out, "{}[exit {code}] press a key", if at_line_start { "" } else { "\r\n" });
+    let _ = write!(out, "{start}[exit {code}] press a key");
     let _ = out.flush();
     loop {
         match event::read() {
@@ -93,13 +99,18 @@ fn hold(code: i32) {
     let _ = disable_raw_mode();
 }
 
-/// The screen blank and the cursor at its top: how the terminal is handed to a program
-/// and given back on leaving. A terminal with a second screen shows its first one again
-/// anyway; one without (the console) would keep the box, and the program would write
-/// into the middle of it.
-fn wipe(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) {
-    let _ = terminal.clear();
-    let _ = terminal.set_cursor_position((0, 0));
+/// The screen blank, the cursor at its top, and nothing remembered of the last frame: the
+/// next one is drawn whole. It is how the launcher starts (the console has no second
+/// screen, and what was on it is not part of the box), how the terminal is handed to a
+/// program (which would otherwise write into the middle of the box) and how it is left.
+/// Not `Terminal::clear`: that asks the terminal where its cursor is and waits for the
+/// answer, which a terminal need not give and another reader of the console can take.
+fn blank(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
+    execute!(io::stdout(), Clear(ClearType::All), cursor::MoveTo(0, 0))?;
+    // Each call empties the buffer of the frame before the current one: two empty both.
+    terminal.swap_buffers();
+    terminal.swap_buffers();
+    Ok(())
 }
 
 /// What is run in the foreground: a new program, or the suspended one again.
@@ -136,9 +147,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     read(number);
 
     tui_kit::leave_on_panic(false);
-    // The screen is cleared before the first frame: the console has no second screen,
-    // and what was on it is not part of the box.
-    let entered = tui_kit::enter(false).and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout()))).and_then(|mut t| t.clear().map(|()| t));
+    let entered = tui_kit::enter(false).and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout()))).and_then(|mut t| blank(&mut t).map(|()| t));
     let mut terminal = match entered {
         Ok(t) => t,
         Err(e) => {
@@ -234,7 +243,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             if let Some(fore) = fore {
                 // The program gets the terminal as the launcher found it, on the screen
                 // the launcher was started from.
-                wipe(&mut terminal);
+                let _ = blank(&mut terminal);
                 tui_kit::leave(false);
                 boxed.store(false, Ordering::SeqCst);
                 let mut failed = None;
@@ -274,7 +283,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 (loaded, reading, read_at) = (Some(setup.at_now().load()), false, Instant::now());
                 st.reset(loaded.as_ref());
                 st.note = failed;
-                if tui_kit::enter(false).is_err() || terminal.clear().is_err() {
+                if tui_kit::enter(false).is_err() || blank(&mut terminal).is_err() {
                     break 'main 3;
                 }
                 boxed.store(true, Ordering::SeqCst);
@@ -284,7 +293,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             more = matches!(event::poll(Duration::ZERO), Ok(true));
         }
     };
-    wipe(&mut terminal);
+    let _ = blank(&mut terminal);
     tui_kit::leave(false);
     tty.restore();
     // A stopped program does not outlive the launcher.

@@ -51,15 +51,18 @@ rm -rf "$ph"
 # console's font lacks is stored as the glyph of a stand-in (`#`, `?`, or U+FFFD's), which
 # are written to the first cells afterwards to learn their glyphs.
 vt=/dev/tty1
+# The code points of the cells of vt1, one a line, as U+XXXX.
+points() { hexdump -v -e '1/4 "U+%04X "' /dev/vcsu1 2> /dev/null | tr ' ' '\n'; }
+# The mark of the selected row and the box's lines.
+MARK=U+2588 TL=U+250C H=U+2500 TR=U+2510 V=U+2502 LT=U+251C RT=U+2524 BL=U+2514 BR=U+2518
+# For the record, not checked: what the console is before anything is written to it.
+echo "vt1 as booted: vt.default_utf8 is $(cat /sys/module/vt/parameters/default_utf8 2> /dev/null); /dev/vcsu1 gives $(points | grep -c .) cells"
+# The console reads UTF-8, as it does for the measurements of T08.12 (ESC % G).
+printf '\033%%G' > $vt
 vh=/tmp/launcher-vt-home
 mkdir -p "$vh/.local/state/$ID/launcher"
 printf '%s\tprogram\ttmux\ttmux\n' "$(date +%s)" > "$vh/.local/state/$ID/launcher/history.tsv"
 HOME=$vh TERM=linux setsid rang launcher < $vt > $vt 2> /tmp/launcher-vt.err &
-# The code points of the cells of vt1, in decimal, one a line.
-points() { hexdump -v -e '1/4 "%d\n"' /dev/vcsu1 2> /dev/null; }
-# The mark and the box's lines: U+2588, U+250C, U+2500, U+2510, U+2502, U+251C, U+2524,
-# U+2514, U+2518.
-MARK=9608 TL=9484 H=9472 TR=9488 V=9474 LT=9500 RT=9508 BL=9492 BR=9496
 n=40
 while [ "$n" -gt 0 ]; do
 	cps=$(points)
@@ -68,25 +71,29 @@ while [ "$n" -gt 0 ]; do
 	n=$((n - 1))
 done
 cols=$(stty -F $vt size 2> /dev/null | awk '{ print $2 }')
-echo "vt1 is $(stty -F $vt size 2> /dev/null | awk '{ print $2 "x" $1 }') cells; the lines of it that hold the box, from /dev/vcsu1:"
+echo "vt1 is $(stty -F $vt size 2> /dev/null | awk '{ print $2 "x" $1 }') cells, /dev/vcsu1 gives $(printf '%s\n' "$cps" | grep -c .); its lines that are not empty:"
 printf '%s\n' "$cps" | awk -v cols="${cols:-80}" '
+	function number(hex,    i, n) {
+		n = 0
+		for (i = 1; i <= length(hex); i++) n = n * 16 + index("0123456789ABCDEF", substr(hex, i, 1)) - 1
+		return n
+	}
 	function utf8(c) {
 		if (c < 128) return sprintf("%c", c)
 		if (c < 2048) return sprintf("%c%c", 192 + int(c / 64), 128 + c % 64)
 		return sprintf("%c%c%c", 224 + int(c / 4096), 128 + int(c / 64) % 64, 128 + c % 64)
 	}
-	{ c = $1 + 0; line = line utf8(c); if (c != 32) full = 1 }
-	NR % cols == 0 { if (full) { sub(/ +$/, "", line); print "  | " line }; line = ""; full = 0 }'
+	/^U\+/ { c = number(substr($1, 3)); line = line utf8(c); if (c != 32) full = 1; cells++ }
+	/^U\+/ && cells % cols == 0 { if (full) { sub(/ +$/, "", line); print "  | " line }; line = ""; full = 0 }'
 # cell <code point>: the place of its first cell on vt1, counted from 0; empty when absent.
 cell() { printf '%s\n' "$cps" | awk -v want="$1" '$1 == want { print NR - 1; exit }'; }
 # glyph <cell>: the glyph byte the kernel stored there.
 glyph() { dd if=/dev/vcsa1 bs=1 skip=$((4 + $1 * 2)) count=1 2> /dev/null | hexdump -v -e '1/1 "%02x"'; }
-count() { printf '%s\n' "$cps" | grep -c "^$1\$"; }
+count() { printf '%s\n' "$cps" | grep -cxF "$1"; }
 stored=""
 for cp in $MARK $TL $H $TR $V $LT $RT $BL $BR; do
 	at=$(cell $cp)
-	name=$(printf 'U+%04X' "$cp")
-	if [ -n "$at" ]; then stored="$stored $name:$(glyph "$at")"; else stored="$stored $name:absent"; fi
+	if [ -n "$at" ]; then stored="$stored $cp:$(glyph "$at")"; else stored="$stored $cp:absent"; fi
 done
 if [ "$(count $MARK)" = 1 ] && [ "$(count $TL)" = 1 ] && [ "$(count $TR)" = 1 ] && [ "$(count $BL)" = 1 ] \
 	&& [ "$(count $BR)" = 1 ] && [ "$(count $LT)" = 2 ] && [ "$(count $RT)" = 2 ] && [ "$(count $H)" = 296 ]; then
@@ -102,7 +109,7 @@ while [ "$n" -gt 0 ] && [ -n "$(pidof os-launcher)" ]; do
 	sleep 0.25
 	n=$((n - 1))
 done
-if [ -n "$pid" ] && [ -z "$(pidof os-launcher)" ] && [ "$(points | grep -c "^$MARK\$")" = 0 ]; then
+if [ -n "$pid" ] && [ -z "$(pidof os-launcher)" ] && [ "$(points | grep -cxF "$MARK")" = 0 ]; then
 	ok "SIGTERM ends the launcher on vt1, and the box is gone from the console"
 else
 	bad "SIGTERM did not end the launcher on vt1 cleanly (pid '$pid', still there: '$(pidof os-launcher)')"
