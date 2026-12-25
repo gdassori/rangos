@@ -1,0 +1,1257 @@
+//! `ao which <command>` (T05.6; D05.6 of plan/design/05-software.md): what a command that
+//! was not found is, and how to get it. `rang cnf` is the same code under its first name
+//! (an alias of the dispatcher). The shell calls it for every command it does not find
+//! (`command_not_found_handle`, /etc/profile.d/cnf.sh).
+//!
+//! The lookup, in the order of D05.6, all of it local, with no network and no agent:
+//! 1. the command is installed after all: on the `PATH`, or in a place that is not on the
+//!    `PATH` here (the shims of mise, `~/.local/bin`);
+//! 2. its name is in the commands database (`*.cmd`, the format `vw cmd check` checks),
+//!    the last layer first: what was learned
+//!    (`~/.local/share/<product id>/commands/learned.cmd`), the person's other files in
+//!    that directory, the system's own in `/etc/<product id>/commands`, and the shipped
+//!    one in `/usr/share/<product id>/commands`;
+//! 3. its name is in `alpine.idx` of the shipped directory (`command<TAB>package`), when
+//!    that file is there;
+//! 4. it is a name of the database or of the `PATH` with one or two letters wrong;
+//! 5. an agent was asked about it before and knew nothing (`~/.cache/<product id>/cnf.tsv`).
+//!
+//! Then, and only where a person is at the terminal (standard input, output and error
+//! are all one), the active agent is asked - if it
+//! answers on this machine and at no cost (`agent::for_a_miss`; X4: an agent that needs
+//! the network or costs something is never asked from here). Its answer is text: it is
+//! shown with its control characters made harmless, and it is used only if it is one line
+//! of the commands format for the name that was typed, of a route that can be checked
+//! here, and the person says yes. Then the line is appended to `learned.cmd`, written out
+//! again from what was parsed, never as the agent sent it.
+//!
+//! Nothing is installed here: where the person chooses to install, `ao add` or `ao try` is
+//! run with the package's name, and shows its plan and asks as it always does.
+//!
+//! Everything is said on stderr (the command that was typed may be one of a pipeline);
+//! `--json` prints one object on stdout instead, asks nothing and asks no agent.
+use crate::agent::{self, json_string, Asked};
+use crate::agentfile::{lex_line, Word};
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The product id of the recipe (`recipe.conf`), handed over by `build.rs`.
+const PRODUCT_ID: &str = env!("RANG_PRODUCT_ID");
+const AO: &str = "/usr/bin/ao";
+pub const USAGE: &str = "usage: ao which [--json] <command>\n       rang cnf [--json] <command>   (the same)\n";
+/// A file of the database is some hundred KiB; one larger than this is not read.
+const MAX_FILE: u64 = 8 * 1024 * 1024;
+/// Longest description, in characters (D05.6).
+const DESCRIPTION_MAX: usize = 80;
+/// What is shown of an agent's answer, in characters.
+const SHOWN_MAX: usize = 240;
+/// How many similar names are offered.
+const SIMILAR_MAX: usize = 3;
+
+/// What a line of the database says to do (D05.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// `sandbox` is the mark `@box`.
+    Apk { package: String, sandbox: bool },
+    Deb { package: String, repo: Option<String> },
+    /// `tool[@version]`, as it is handed to `ao mise`.
+    Mise(String),
+    Alias(String),
+    Note(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    name: String,
+    target: Target,
+    description: Option<String>,
+}
+
+/// A command's name: `[A-Za-z0-9._+-]+`.
+fn is_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-'))
+}
+
+/// A package, a repository or a version: a name that starts with a letter or a digit.
+fn is_package(s: &str) -> bool {
+    is_name(s) && s.as_bytes()[0].is_ascii_alphanumeric()
+}
+
+/// A mise tool: a registry name or a `backend:owner/name` form.
+fn is_tool(s: &str) -> bool {
+    s.len() <= 128
+        && s.bytes().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-' | b':' | b'/'))
+}
+
+/// A text of the database in quotes, as the lexer reads it back.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The words of one line as an entry: the rules of `entry_line` in
+/// views/view-core/src/commands.rs, which is what `vw cmd check` applies. A line this
+/// accepts is one the checker accepts.
+fn entry(ws: &[Word]) -> Result<Entry, String> {
+    let (head, route) = match ws {
+        [head, route, ..] if !head.quoted && is_name(&head.text) => (head, route),
+        [head, ..] if head.quoted || !is_name(&head.text) => return Err("it does not start with a command's name".to_string()),
+        _ => return Err("it names no route (apk, deb, mise, alias, note)".to_string()),
+    };
+    let name = head.text.clone();
+    let route = match route.text.as_str() {
+        r @ ("apk" | "deb" | "mise" | "alias" | "note") if !route.quoted => r,
+        _ => return Err("its second word is not a route (apk, deb, mise, alias, note)".to_string()),
+    };
+    let mut args = &ws[2..];
+    if route == "note" {
+        return match args {
+            [t] if !t.text.trim().is_empty() => Ok(Entry { name, target: Target::Note(t.text.clone()), description: None }),
+            _ => Err("`note` takes one text, in quotes".to_string()),
+        };
+    }
+    let mut description = None;
+    if let Some((last, rest)) = args.split_last().filter(|(w, _)| w.quoted) {
+        let n = last.text.chars().count();
+        if n == 0 || n > DESCRIPTION_MAX {
+            return Err(format!("a description is 1 to {DESCRIPTION_MAX} characters"));
+        }
+        description = Some(last.text.clone());
+        args = rest;
+    }
+    if args.iter().any(|w| w.quoted) {
+        return Err("only the description is quoted, and it comes last".to_string());
+    }
+    let Some((first, marks)) = args.split_first() else {
+        return Err(format!("`{route}` needs a target"));
+    };
+    if marks.len() > usize::from(route == "apk" || route == "deb") {
+        return Err("too many words (a description must be in quotes)".to_string());
+    }
+    let mark = match marks.first() {
+        Some(m) => match m.text.strip_prefix('@').filter(|r| is_package(r)) {
+            Some(r) => Some(r),
+            None => return Err("after the target comes `@name` or a description in quotes".to_string()),
+        },
+        None => None,
+    };
+    let t = first.text.as_str();
+    let target = match route {
+        "apk" if is_package(t) && mark.is_none_or(|m| m == "box") => Target::Apk { package: t.to_string(), sandbox: mark.is_some() },
+        "deb" if is_package(t) => Target::Deb { package: t.to_string(), repo: mark.map(str::to_string) },
+        "mise" if t.split_once('@').map_or(is_tool(t), |(tool, v)| is_tool(tool) && is_package(v)) => Target::Mise(t.to_string()),
+        "alias" if is_name(t) && t != name => Target::Alias(t.to_string()),
+        _ => return Err(format!("its target is not one of the route `{route}`")),
+    };
+    Ok(Entry { name, target, description })
+}
+
+impl Entry {
+    /// The line of this entry, as it is written to `learned.cmd`.
+    fn line(&self) -> String {
+        let mut s = match &self.target {
+            Target::Apk { package, sandbox } => format!("{} apk {package}{}", self.name, if *sandbox { " @box" } else { "" }),
+            Target::Deb { package, repo } => format!("{} deb {package}{}", self.name, repo.as_ref().map(|r| format!(" @{r}")).unwrap_or_default()),
+            Target::Mise(tool) => format!("{} mise {tool}", self.name),
+            Target::Alias(command) => format!("{} alias {command}", self.name),
+            Target::Note(text) => format!("{} note {}", self.name, quoted(text)),
+        };
+        if let Some(d) = &self.description {
+            s += &format!(" {}", quoted(d));
+        }
+        s
+    }
+
+    fn route(&self) -> &'static str {
+        match self.target {
+            Target::Apk { .. } => "apk",
+            Target::Deb { .. } => "deb",
+            Target::Mise(_) => "mise",
+            Target::Alias(_) => "alias",
+            Target::Note(_) => "note",
+        }
+    }
+
+    /// The word after the route.
+    fn target_word(&self) -> &str {
+        match &self.target {
+            Target::Apk { package, .. } | Target::Deb { package, .. } => package,
+            Target::Mise(t) | Target::Alias(t) | Target::Note(t) => t,
+        }
+    }
+
+    /// The command that installs what the entry names, for the routes that install.
+    fn install(&self) -> Option<String> {
+        match &self.target {
+            Target::Apk { package, .. } => Some(format!("ao {package}")),
+            Target::Deb { package, .. } => Some(format!("ao --deb {package}")),
+            Target::Mise(tool) => Some(format!("ao mise {tool}")),
+            Target::Alias(_) | Target::Note(_) => None,
+        }
+    }
+}
+
+/// The entry of `name` in one line of a file, if the line is one for it.
+fn entry_in(line: &str, name: &str) -> Option<Entry> {
+    let rest = line.trim_start().strip_prefix(name)?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    lex_line(line).ok().and_then(|ws| entry(&ws).ok()).filter(|e| e.name == name)
+}
+
+/// Text that is not this program's own - of a file, of an agent, of the command line -
+/// made safe to print: a control character is written as `^` and its letter (`^[` for
+/// escape), any other character that moves the cursor or the direction of the text as
+/// `?`. Nothing a terminal acts on is left.
+fn clean(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '\u{0}'..='\u{1f}' => {
+                o.push('^');
+                o.push(char::from(c as u8 + 64));
+            }
+            '\u{7f}' => o += "^?",
+            c if c.is_control() => o.push('?'),
+            '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => o.push('?'),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+fn shown(path: &Path) -> String {
+    clean(&path.to_string_lossy())
+}
+
+/// The text of a file of the database; none if it is not there, too large or unreadable.
+fn text_of(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > MAX_FILE {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Where everything is.
+struct Places {
+    /// `/usr/share/<product id>/commands`: the generated database, part of the image.
+    shipped: PathBuf,
+    /// `/etc/<product id>/commands`: the system's own entries.
+    system: PathBuf,
+    /// `~/.local/share/<product id>/commands`: the person's, and `learned.cmd`.
+    user: Option<PathBuf>,
+    /// `~/.cache/<product id>/cnf.tsv`.
+    cache: Option<PathBuf>,
+    path: Vec<PathBuf>,
+    /// Where a command may be installed without being on the `PATH`.
+    elsewhere: Vec<PathBuf>,
+}
+
+impl Places {
+    fn live() -> Places {
+        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
+        let path: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect()).unwrap_or_default();
+        let elsewhere = home.iter().flat_map(|h| [h.join(".local/share/mise/shims"), h.join(".local/bin")]).filter(|d| !path.contains(d)).collect();
+        Places {
+            shipped: PathBuf::from(format!("/usr/share/{PRODUCT_ID}/commands")),
+            system: PathBuf::from(format!("/etc/{PRODUCT_ID}/commands")),
+            user: home.as_ref().map(|h| h.join(".local/share").join(PRODUCT_ID).join("commands")),
+            cache: home.as_ref().map(|h| h.join(".cache").join(PRODUCT_ID).join("cnf.tsv")),
+            path,
+            elsewhere,
+        }
+    }
+
+    fn learned(&self) -> Option<PathBuf> {
+        self.user.as_ref().map(|u| u.join("learned.cmd"))
+    }
+
+    /// The files of the database, the one that wins first: `learned.cmd`, then the other
+    /// files of the person, the system's, the shipped ones; in a directory a later name
+    /// wins over an earlier one (D05.6).
+    fn files(&self) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let learned = self.learned();
+        files.extend(learned.clone());
+        for dir in self.user.iter().chain([&self.system, &self.shipped]) {
+            let Ok(entries) = std::fs::read_dir(dir) else { continue };
+            let mut of_dir: Vec<PathBuf> =
+                entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "cmd") && Some(p) != learned.as_ref()).collect();
+            of_dir.sort();
+            files.extend(of_dir.into_iter().rev());
+        }
+        files
+    }
+
+    /// The command as a file that runs, in the first of `dirs` that has it.
+    fn runs_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        dirs.iter().map(|d| d.join(name)).find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    }
+
+    fn on_path(&self, name: &str) -> Option<PathBuf> {
+        Places::runs_in(&self.path, name)
+    }
+}
+
+/// A database read once: the text of its files, the one that wins first.
+struct Database {
+    texts: Vec<String>,
+    /// `alpine.idx` of the shipped directory, when it is there.
+    index: Option<String>,
+}
+
+impl Database {
+    fn read(places: &Places) -> Database {
+        Database { texts: places.files().iter().filter_map(|f| text_of(f)).collect(), index: text_of(&places.shipped.join("alpine.idx")) }
+    }
+
+    /// Step 2: the entry of `name`, of the layer that wins.
+    fn entry(&self, name: &str) -> Option<Entry> {
+        self.texts.iter().find_map(|t| t.lines().find_map(|l| entry_in(l, name)))
+    }
+
+    /// Step 3: the package `alpine.idx` names for the command.
+    fn indexed(&self, name: &str) -> Option<Entry> {
+        let package = self.index.as_ref()?.lines().find_map(|l| l.split_once('\t').filter(|(c, p)| *c == name && is_package(p)).map(|(_, p)| p))?;
+        Some(Entry { name: name.to_string(), target: Target::Apk { package: package.to_string(), sandbox: false }, description: None })
+    }
+
+    fn known(&self, name: &str) -> Option<Entry> {
+        self.entry(name).or_else(|| self.indexed(name))
+    }
+
+    /// Every command the files define.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.texts.iter().flat_map(|t| t.lines()).filter_map(|l| l.split_whitespace().next()).filter(|w| is_name(w))
+    }
+
+    /// Whether `package` is one the database installs: the target of an `apk` line, or a
+    /// package of `alpine.idx`.
+    fn has_package(&self, package: &str) -> bool {
+        let of_line = |l: &str| {
+            let mut w = l.split_whitespace();
+            is_name(w.next().unwrap_or("")) && w.next() == Some("apk") && w.next() == Some(package)
+        };
+        self.texts.iter().flat_map(|t| t.lines()).any(of_line) || self.index.as_ref().is_some_and(|i| i.lines().any(|l| l.split_once('\t').is_some_and(|(_, p)| p == package)))
+    }
+}
+
+/// How many letters apart two names are, a swap of two neighbours counting as one
+/// (the restricted Damerau-Levenshtein distance); none if more than `max`.
+fn distance(a: &[u8], b: &[u8], max: usize) -> Option<usize> {
+    if a.len().abs_diff(b.len()) > max {
+        return None;
+    }
+    let (mut before, mut prev, mut row) = (vec![0; b.len() + 1], (0..=b.len()).collect::<Vec<usize>>(), vec![0; b.len() + 1]);
+    for i in 1..=a.len() {
+        row[0] = i;
+        for j in 1..=b.len() {
+            let same = a[i - 1] == b[j - 1];
+            let mut d = (prev[j] + 1).min(row[j - 1] + 1).min(prev[j - 1] + usize::from(!same));
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(before[j - 2] + 1);
+            }
+            row[j] = d;
+        }
+        std::mem::swap(&mut before, &mut prev);
+        std::mem::swap(&mut prev, &mut row);
+    }
+    Some(prev[b.len()]).filter(|d| *d <= max)
+}
+
+/// How many letters of a name may be wrong: none of a name of one or two, one of three
+/// or four, two of a longer one (D05.6 says two; two wrong letters of four name half of
+/// all commands).
+fn slack(name: &str) -> usize {
+    match name.len() {
+        0..=2 => 0,
+        3..=4 => 1,
+        _ => 2,
+    }
+}
+
+/// Step 4: the names closest to `name`, of the `PATH` and of the database: the closest
+/// first, an installed one before one that is not, then by name. Only the names as close
+/// as the closest are kept.
+fn similar(places: &Places, db: &Database, name: &str) -> Vec<String> {
+    let max = slack(name);
+    if max == 0 {
+        return Vec::new();
+    }
+    let mut found: Vec<(usize, bool, String)> = Vec::new();
+    let mut take = |candidate: &str, installed: bool| {
+        if candidate == name || !is_name(candidate) {
+            return;
+        }
+        if let Some(d) = distance(name.as_bytes(), candidate.as_bytes(), max) {
+            match found.iter_mut().find(|f| f.2 == candidate) {
+                Some(f) => f.1 &= !installed,
+                None => found.push((d, !installed, candidate.to_string())),
+            }
+        }
+    };
+    for dir in &places.path {
+        for e in std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()) {
+            if let Some(n) = e.file_name().to_str() {
+                take(n, true);
+            }
+        }
+    }
+    for n in db.names() {
+        take(n, false);
+    }
+    found.sort();
+    let best = found.first().map(|f| f.0);
+    found.into_iter().filter(|f| Some(f.0) == best).map(|f| f.2).take(SIMILAR_MAX).collect()
+}
+
+/// What steps 1 to 4 find.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    Installed(PathBuf),
+    /// Installed, in a place that is not on the `PATH` here.
+    Elsewhere(PathBuf),
+    Known(Entry),
+    Similar(Vec<String>),
+    Nothing,
+}
+
+fn find(places: &Places, db: &Database, name: &str) -> Found {
+    if let Some(p) = places.on_path(name) {
+        return Found::Installed(p);
+    }
+    if let Some(p) = Places::runs_in(&places.elsewhere, name) {
+        return Found::Elsewhere(p);
+    }
+    if let Some(e) = db.known(name) {
+        return Found::Known(e);
+    }
+    match similar(places, db, name) {
+        s if s.is_empty() => Found::Nothing,
+        s => Found::Similar(s),
+    }
+}
+
+/// Step 5: what the cache says of `name`: the date an agent was asked, and the line that
+/// was accepted then or `none`.
+fn cached(places: &Places, name: &str) -> Option<(String, String)> {
+    let text = text_of(places.cache.as_ref()?)?;
+    text.lines().rev().find_map(|l| {
+        let mut f = l.splitn(3, '\t');
+        (f.next() == Some(name)).then(|| (f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string()))
+    })
+}
+
+/// Records in the cache what became of the question about `name`. A cache that cannot be
+/// written is no failure: the agent is asked again next time.
+fn remember(places: &Places, name: &str, today: &str, value: &str) {
+    let Some(path) = &places.cache else { return };
+    let mut text: String = text_of(path).unwrap_or_default().lines().filter(|l| l.split('\t').next() != Some(name)).map(|l| format!("{l}\n")).collect();
+    text += &format!("{name}\t{today}\t{value}\n");
+    let tmp = path.with_extension(format!("tsv.{}.tmp", std::process::id()));
+    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&tmp, text)).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// The date of `secs` after the epoch, as `YYYY-MM-DD` (UTC).
+fn date(secs: u64) -> String {
+    // Days to a civil date, the era being 400 years (146097 days) from 0000-03-01.
+    let z = secs / 86400 + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + u64::from(m <= 2))
+}
+
+/// What the agent is asked: the name that was typed and the form of the answer, nothing
+/// of the person's (no directory, no history, no arguments; D06.9).
+fn prompt(name: &str) -> String {
+    format!(
+        "The command `{name}` was typed on a Linux system whose packages are Alpine packages, installed with apk. It is not installed.\n\
+         Answer with one line and nothing else, in one of these forms:\n\
+         {name} apk PACKAGE \"what the command does, in a few words\"\n\
+         {name} alias COMMAND\n\
+         {name} note \"what to use instead, in one sentence\"\n\
+         PACKAGE is the Alpine package that has the command; COMMAND is the name the same program has there.\n\
+         If you do not know the command, answer with the one word: none"
+    )
+}
+
+/// An agent's answer as the entry it gives for `name`, or why it is not used. `Ok(None)`:
+/// the agent says it does not know.
+fn answer_entry(places: &Places, db: &Database, name: &str, answer: &[u8]) -> Result<Option<Entry>, String> {
+    let text = String::from_utf8_lossy(answer);
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    if text.is_empty() {
+        return Err("it is empty".to_string());
+    }
+    if text.chars().any(char::is_control) {
+        return Err("it is not one line of plain text".to_string());
+    }
+    let e = lex_line(text).and_then(|ws| entry(&ws)).map_err(|why| format!("it is not a line of the commands format: {why}"))?;
+    if e.name != name {
+        return Err(format!("it is a line for another command, {}", clean(&e.name)));
+    }
+    match &e.target {
+        Target::Apk { package, sandbox: false } if db.has_package(package) => Ok(Some(e)),
+        Target::Apk { package, sandbox: false } => Err(format!("the commands database knows no package {package}, and what an agent says is not installed unchecked (if the package exists: ao {package})")),
+        Target::Alias(command) if places.on_path(command).is_some() || db.known(command).is_some() => Ok(Some(e)),
+        Target::Alias(command) => Err(format!("{command} is neither installed nor in the commands database")),
+        Target::Note(_) => Ok(Some(e)),
+        _ => Err(format!("an answer of the route `{}` cannot be checked here (the routes taken from an agent: apk, alias, note)", e.route())),
+    }
+}
+
+/// Appends the entry to `learned.cmd` as one line; the path it was written to.
+fn learn(places: &Places, e: &Entry) -> Result<PathBuf, String> {
+    let path = places.learned().ok_or("there is no home directory (HOME) to keep it in")?;
+    let failed = |err: std::io::Error| format!("{} cannot be written: {err}", shown(&path));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    // A file that does not end with a newline gets one first: the entry is a line of its own.
+    let open = match std::fs::read(&path) {
+        Ok(text) if !text.is_empty() && !text.ends_with(b"\n") => "\n",
+        _ => "",
+    };
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open(&path).map_err(failed)?;
+    file.write_all(format!("{open}{}\n", e.line()).as_bytes()).map_err(failed)?;
+    Ok(path)
+}
+
+/// What is outside this program: the person, the agent, `ao`, the clock.
+struct World<'a> {
+    err: &'a mut dyn Write,
+    /// What the person types, where there is a terminal to ask on.
+    answers: Option<&'a mut dyn BufRead>,
+    /// Whom to turn to for a name nothing here knows.
+    agent: Asked,
+    /// One prompt to the agent `id`: its answer, or why there is none.
+    ask: &'a mut dyn FnMut(&str, &str) -> Result<Vec<u8>, String>,
+    /// Runs `ao` with these words; its exit status.
+    ao: &'a mut dyn FnMut(&[&str]) -> u8,
+    today: String,
+}
+
+impl World<'_> {
+    fn say(&mut self, line: &str) {
+        let _ = writeln!(self.err, "{line}");
+    }
+
+    /// Asks, and returns the answer in lower case without its blanks; nothing where
+    /// nobody can be asked.
+    fn question(&mut self, text: &str) -> String {
+        let Some(answers) = self.answers.as_mut() else { return String::new() };
+        let _ = write!(self.err, "{text} ");
+        let _ = self.err.flush();
+        let mut line = String::new();
+        let _ = answers.read_line(&mut line);
+        line.trim().to_ascii_lowercase()
+    }
+}
+
+/// The description of an entry, as the end of a sentence.
+fn described(e: &Entry) -> String {
+    e.description.as_ref().map(|d| format!(": {}", clean(d))).unwrap_or_default()
+}
+
+/// Says what is known about a command that is not installed, and where a person is at
+/// the terminal and a package would bring it, asks whether to install it. `name` is what
+/// was typed, `e` the entry that answers it.
+fn offer(w: &mut World, name: &str, e: &Entry, db: &Database, places: &Places) -> u8 {
+    let asking = w.answers.is_some();
+    match &e.target {
+        Target::Note(text) => {
+            w.say(&if asking { format!("{name}: command not found. {}", clean(text)) } else { format!("{name}: command not found ({})", clean(text)) });
+            0
+        }
+        Target::Alias(command) => {
+            let behind = if places.on_path(command).is_some() { None } else { db.known(command).filter(|b| b.install().is_some()) };
+            match behind {
+                Some(b) if asking => {
+                    w.say(&format!("{name}: command not found. The same program is called {command} here, and {command} is not installed."));
+                    install(w, command, &b)
+                }
+                Some(b) => {
+                    w.say(&format!("{name}: command not found (it is called {command} here; try: {})", b.install().unwrap_or_default()));
+                    0
+                }
+                None if asking => {
+                    w.say(&format!("{name}: command not found. The same program is called {command} here."));
+                    0
+                }
+                None => {
+                    w.say(&format!("{name}: command not found (it is called {command} here)"));
+                    0
+                }
+            }
+        }
+        _ if asking => {
+            w.say(&format!("{name}: command not found."));
+            install(w, name, e)
+        }
+        _ => {
+            w.say(&format!("{name}: command not found (try: {})", e.install().unwrap_or_default()));
+            0
+        }
+    }
+}
+
+/// The install line of `command`, and for a package of the system the question. `ao` is
+/// run only on the person's `a` or `t`, and asks its own question after its plan.
+fn install(w: &mut World, command: &str, e: &Entry) -> u8 {
+    let line = e.install().unwrap_or_default();
+    match &e.target {
+        Target::Apk { package, sandbox: false } => {
+            w.say(&format!("{command} is in the package {package}{}", described(e)));
+            w.say(&format!("Install with: {line}"));
+            match w.question(&format!("[a] {line}   [t] ao try {package} (gone when the session ends)   [N] nothing:")).as_str() {
+                "a" => (w.ao)(&["add", "--", package]),
+                "t" => (w.ao)(&["try", "--", package]),
+                _ => 0,
+            }
+        }
+        _ => {
+            w.say(&format!("{command} is installed by the route {}{}", e.route(), described(e)));
+            w.say(&format!("Install with: {line}"));
+            0
+        }
+    }
+}
+
+/// Steps 6 and 7: a name nothing here knows. One line where nobody is asked.
+fn unknown(w: &mut World, name: &str, db: &Database, places: &Places) -> u8 {
+    if let Some((when, _)) = cached(places, name) {
+        w.say(&format!("{name}: command not found (not in the commands database; an agent was asked on {} and knew nothing)", clean(&when)));
+        return 1;
+    }
+    if w.answers.is_none() {
+        w.say(&format!("{name}: command not found"));
+        return 1;
+    }
+    let id = match &w.agent {
+        Asked::Local(id) => id.clone(),
+        Asked::ByThePerson(id) => {
+            w.say(&format!("{name}: command not found (not in the commands database; {id} is asked only by you: rang agent ask)"));
+            return 1;
+        }
+        Asked::Nobody => {
+            w.say(&format!("{name}: command not found (not in the commands database; no agent that could be asked is installed: rang agent list)"));
+            return 1;
+        }
+    };
+    w.say(&format!("{name}: command not found, and not in the commands database. Asking {id} ..."));
+    let answer = match (w.ask)(&id, &prompt(name)) {
+        Ok(a) => a,
+        Err(why) => {
+            w.say(&format!("{id} gave no answer: {}", clean(&why)));
+            return 1;
+        }
+    };
+    let text = String::from_utf8_lossy(&answer);
+    let mut said: String = clean(text.trim()).chars().take(SHOWN_MAX).collect();
+    if text.trim().chars().count() > SHOWN_MAX {
+        said += " ...";
+    }
+    w.say(&format!("{id} answered: {said}"));
+    let e = match answer_entry(places, db, name, &answer) {
+        Ok(Some(e)) => e,
+        Ok(None) => {
+            remember(places, name, &w.today, "none");
+            w.say(&format!("{id} does not know {name}; nothing was learned."));
+            return 1;
+        }
+        Err(why) => {
+            remember(places, name, &w.today, "none");
+            w.say(&format!("That answer is not used: {why}. Nothing was learned, nothing was run."));
+            return 1;
+        }
+    };
+    let learned = places.learned().map(|p| shown(&p)).unwrap_or_else(|| "learned.cmd".to_string());
+    if w.question(&format!("Is that right? If so it is kept as a line of {learned} [y/N]")) != "y" {
+        w.say("Not kept; nothing was changed.");
+        return 1;
+    }
+    match learn(places, &e) {
+        Ok(path) => {
+            remember(places, name, &w.today, &e.line());
+            w.say(&format!("Kept: {} has the line now.", shown(&path)));
+        }
+        Err(why) => {
+            w.say(&format!("Not kept: {why}"));
+            return 1;
+        }
+    }
+    offer(w, name, &e, db, places)
+}
+
+/// The lookup for `name`, said in words. Exit status: 0 the command is installed or
+/// something is known about it, 1 nothing is, or the status of `ao` where the person had
+/// it run.
+fn lookup(w: &mut World, places: &Places, name: &str) -> u8 {
+    if !is_name(name) {
+        w.say(&format!("{}: command not found", clean(&name.chars().take(64).collect::<String>())));
+        return 1;
+    }
+    let db = Database::read(places);
+    match find(places, &db, name) {
+        Found::Installed(p) => {
+            w.say(&format!("{name}: installed, {}", shown(&p)));
+            0
+        }
+        Found::Elsewhere(p) => {
+            w.say(&format!("{name}: installed, not on the PATH here: {}", shown(&p)));
+            0
+        }
+        Found::Known(e) => offer(w, name, &e, &db, places),
+        Found::Similar(names) => {
+            let (last, first) = names.split_last().expect("at least one similar name");
+            let meant = if first.is_empty() { last.clone() } else { format!("{} or {last}", first.join(", ")) };
+            // What to do about the first of them, in the same line where nobody is asked.
+            let of = |n: &str| if places.on_path(n).is_some() { None } else { db.known(n).and_then(|e| e.install().map(|i| (e, i))) };
+            if w.answers.is_none() {
+                let hint = of(&names[0]).map(|(_, i)| format!(" try: {i}")).unwrap_or_default();
+                w.say(&format!("{name}: command not found (did you mean {meant}?{hint})"));
+                return 0;
+            }
+            w.say(&format!("{name}: command not found. Did you mean {meant}?"));
+            for n in &names {
+                if let Some((e, line)) = of(n) {
+                    let what = match &e.target {
+                        Target::Apk { package, .. } => format!("it is in the package {package}{}", described(&e)),
+                        _ => format!("the route {}{}", e.route(), described(&e)),
+                    };
+                    w.say(&format!("{n} is not installed: {what}. Install with: {line}"));
+                }
+            }
+            0
+        }
+        Found::Nothing => unknown(w, name, &db, places),
+    }
+}
+
+/// The lookup as one JSON object: steps 1 to 5, nothing asked of anybody.
+fn lookup_json(places: &Places, name: &str, out: &mut dyn Write) -> u8 {
+    let head = format!("{{\"command\":{}", json_string(&clean(name)));
+    let found = if is_name(name) { find(places, &Database::read(places), name) } else { Found::Nothing };
+    let (rest, code) = match found {
+        Found::Installed(p) => (format!(",\"status\":\"installed\",\"path\":{}", json_string(&shown(&p))), 0),
+        Found::Elsewhere(p) => (format!(",\"status\":\"elsewhere\",\"path\":{}", json_string(&shown(&p))), 0),
+        Found::Known(e) => {
+            let mut s = format!(",\"status\":\"known\",\"route\":\"{}\",\"target\":{}", e.route(), json_string(&clean(e.target_word())));
+            if let Some(i) = e.install() {
+                s += &format!(",\"install\":{}", json_string(&i));
+            }
+            if let Some(d) = &e.description {
+                s += &format!(",\"description\":{}", json_string(&clean(d)));
+            }
+            (s, 0)
+        }
+        Found::Similar(names) => (format!(",\"status\":\"similar\",\"similar\":[{}]", names.iter().map(|n| json_string(n)).collect::<Vec<_>>().join(",")), 0),
+        Found::Nothing => (",\"status\":\"unknown\"".to_string(), 1),
+    };
+    let _ = writeln!(out, "{head}{rest}}}");
+    code
+}
+
+/// `ao which ...` and `rang cnf ...`; `called` is the one of the two that was typed.
+/// Exit codes: D03.14 (2: usage).
+pub fn run(called: &str, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let (mut json, mut names, mut flags) = (false, Vec::new(), true);
+    for a in args {
+        match a.as_str() {
+            "--help" if flags => {
+                let _ = write!(out, "{USAGE}");
+                return 0;
+            }
+            "--json" if flags => json = true,
+            "--" if flags => flags = false,
+            _ if flags && a.starts_with('-') => {
+                let _ = write!(err, "{called}: unknown flag: {}\n{USAGE}", clean(&a.chars().take(64).collect::<String>()));
+                return 2;
+            }
+            _ => names.push(a),
+        }
+    }
+    let [name] = names[..] else {
+        let _ = write!(err, "{called}: {}\n{USAGE}", if names.is_empty() { "which command?" } else { "one command at a time" });
+        return 2;
+    };
+    let places = Places::live();
+    if json {
+        return lookup_json(&places, name, out);
+    }
+    let stdin = std::io::stdin();
+    let mut typed = stdin.lock();
+    // A person is asked only where all three are the terminal: the output of the command
+    // that was typed may go into a pipe or a variable, and a question there is one nobody sees.
+    let terminal = stdin.is_terminal() && std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+    let mut world = World {
+        err,
+        answers: if terminal { Some(&mut typed) } else { None },
+        // Nobody is asked where no person can say yes to the answer.
+        agent: if terminal { agent::for_a_miss() } else { Asked::Nobody },
+        ask: &mut |id, prompt| agent::answer(id, prompt),
+        ao: &mut |words| match Command::new(AO).args(words).status() {
+            Ok(s) => s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1),
+            Err(e) => {
+                eprintln!("{called}: cannot run {AO}: {e}; nothing was changed");
+                1
+            }
+        },
+        today: date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
+    };
+    lookup(&mut world, &places, name)
+}
+
+/// The section of ao(1).
+pub fn man() -> String {
+    let mut s = String::from(".SH WHICH\n");
+    s += "\\fBao which\\fR \\fIcommand\\fR says what a command that was not found is and how to get it. The shell runs it for every command it does not find (/etc/profile.d/cnf.sh defines the function the shell calls then, \\fBcommand_not_found_handle\\fR); \\fBrang cnf\\fR is the same under its earlier name. It looks, in this order and without the network: whether the command is installed after all, on the PATH or in a place that is not on the PATH here (the shims of mise, ~/.local/bin); for its name in the commands database, the last of these first: /usr/share/\\fIproduct id\\fR/commands (shipped), /etc/\\fIproduct id\\fR/commands (the system's own), ~/.local/share/\\fIproduct id\\fR/commands (the person's own, and in it learned.cmd, which wins over all); for its name in alpine.idx of the shipped directory, where that file is there; for a name of the database or of the PATH that differs from it by one letter (a name of three or four letters) or two (a longer one), a swap of two neighbours counting as one. The files of the database are text, one command per line: a name, a route (apk, deb, mise, alias, note), a target and a description in quotes; \\(lqvw cmd check\\(rq checks them.\n";
+    s += ".PP\n";
+    s += "What it finds it says on stderr. Where standard input, output and error are not all a terminal that is one line, \\(lqhtop: command not found (try: ao htop)\\(rq. On a terminal it prints the package, the description and the line \\(lqInstall with: ao htop\\(rq, and for a package of the system asks: a runs \\(lqao add\\(rq, t runs \\(lqao try\\(rq, anything else nothing. \\fBao\\fR then shows its plan and asks its own question: nothing is installed by the lookup itself. For another name of an installed program it says the name it has here; for a similar name it asks \\(lqDid you mean\\(rq and runs nothing.\n";
+    s += ".PP\n";
+    s += "A name that nothing above knows is one line on stderr, and exit status 1. Only on such a terminal, and only if the active agent (\\fBrang\\fR(1), AGENT) answers one prompt on this machine at no cost (\\(lqneeds none\\(rq, \\(lqcaps oneshot\\(rq without \\(lqcost\\(rq, no model to name), that agent is asked first, with a prompt that holds the name and nothing else of the person's. An agent that needs the network or costs something is never asked from here. The answer is shown with its control characters made harmless. It is used only if it is one line of the format above for the name that was typed, of the route apk (a package the database knows), alias (a command that is installed or in the database) or note, and the person answers y: then the line is appended to learned.cmd, written out again from what was read, and the lookup goes on as for any known command. Otherwise nothing is kept and nothing is run. A name the agent did not know is recorded in ~/.cache/\\fIproduct id\\fR/cnf.tsv with the date, and the agent is not asked about it again until that line is removed.\n";
+    s += ".PP\n";
+    s += "\\-\\-json prints one object on stdout instead, asks nothing and asks no agent: command, status (installed, elsewhere, known, similar, unknown), and with them path, or route, target, install and description, or similar. Exit status: 0 the command is installed or something is known about it, 1 nothing is, 2 usage error; where the person had \\fBao\\fR run, the exit status of \\fBao\\fR.\n";
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// The words of a line.
+    fn entry_of(line: &str) -> Result<Entry, String> {
+        lex_line(line).and_then(|ws| entry(&ws))
+    }
+
+    fn apk(name: &str, package: &str, description: Option<&str>) -> Entry {
+        Entry { name: name.into(), target: Target::Apk { package: package.into(), sandbox: false }, description: description.map(str::to_string) }
+    }
+
+    /// A directory of this test, removed when the value is dropped.
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let d = std::env::temp_dir().join(format!("cnf-test-{}-{tag}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Dir(d)
+        }
+        fn file(&self, rel: &str, text: &str) -> PathBuf {
+            let p = self.0.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+            p
+        }
+        fn program(&self, rel: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            let p = self.file(rel, "#!/bin/sh\n");
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The database of the repository as the shipped one, the rest in `d`: nothing on the
+    /// PATH but what a test puts into `bin`.
+    fn places(d: &Dir) -> Places {
+        Places {
+            shipped: Path::new(env!("CARGO_MANIFEST_DIR")).join("../commands/generated"),
+            system: d.0.join("etc"),
+            user: Some(d.0.join("home/commands")),
+            cache: Some(d.0.join("home/cache/cnf.tsv")),
+            path: vec![d.0.join("bin")],
+            elsewhere: vec![d.0.join("shims")],
+        }
+    }
+
+    /// What a run said and did.
+    struct Ran {
+        code: u8,
+        said: String,
+        asked: Vec<String>,
+        ao: Vec<String>,
+    }
+
+    /// A lookup with a person who types `typed` (none: no terminal) and an agent that
+    /// answers `answer`.
+    fn ran(p: &Places, name: &str, typed: Option<&str>, agent: Asked, answer: Result<&[u8], &str>) -> Ran {
+        let (mut err, mut asked, mut ao) = (Vec::new(), Vec::new(), Vec::new());
+        let mut input = typed.map(|t| Cursor::new(t.as_bytes().to_vec()));
+        let code = {
+            let mut w = World {
+                err: &mut err,
+                answers: input.as_mut().map(|c| c as &mut dyn BufRead),
+                agent,
+                ask: &mut |id, prompt| {
+                    asked.push(format!("{id}: {prompt}"));
+                    answer.map(<[u8]>::to_vec).map_err(str::to_string)
+                },
+                ao: &mut |words| {
+                    ao.push(words.join(" "));
+                    0
+                },
+                today: "2026-12-25".to_string(),
+            };
+            lookup(&mut w, p, name)
+        };
+        Ran { code, said: String::from_utf8(err).unwrap(), asked, ao }
+    }
+
+    fn local() -> Asked {
+        Asked::Local("stub".to_string())
+    }
+
+    #[test]
+    fn the_five_routes_and_what_is_no_line() {
+        assert_eq!(entry_of("htop      apk   htop   \"process monitor\"").unwrap(), apk("htop", "htop", Some("process monitor")));
+        assert_eq!(entry_of("chromium apk chromium @box").unwrap().target, Target::Apk { package: "chromium".into(), sandbox: true });
+        assert_eq!(entry_of("code deb code @microsoft \"VS Code\"").unwrap().target, Target::Deb { package: "code".into(), repo: Some("microsoft".into()) });
+        assert_eq!(entry_of("node mise node@lts 'JavaScript runtime'").unwrap().target, Target::Mise("node@lts".into()));
+        assert_eq!(entry_of("x mise aqua:owner/tool").unwrap().target, Target::Mise("aqua:owner/tool".into()));
+        assert_eq!(entry_of("fdfind alias fd").unwrap().target, Target::Alias("fd".into()));
+        assert_eq!(entry_of("apt note \"use: ao <name> # not a comment\" # a comment").unwrap().target, Target::Note("use: ao <name> # not a comment".into()));
+        assert_eq!(entry_of("g++ apk g++").unwrap().name, "g++");
+        for bad in [
+            "htop",
+            "htop apt htop",
+            "htop \"apk\" htop",
+            "\"htop\" apk htop",
+            "ht;op apk htop",
+            "htop apk",
+            "htop apk htop extra",
+            "htop apk -htop",
+            "htop apk htop @other",
+            "htop apk \"htop\" \"d\"",
+            "htop apk htop \"\"",
+            "x mise node@",
+            "x mise node@lts extra",
+            "fd alias fd",
+            "fd alias a b",
+            "apt note two words",
+            "apt note \"  \"",
+            "apt note \"a\" \"b\"",
+            "htop apk htop \"unterminated",
+        ] {
+            assert!(entry_of(bad).is_err(), "{bad}");
+        }
+        let long = format!("htop apk htop \"{}\"", "d".repeat(81));
+        assert!(entry_of(&long).is_err());
+        assert!(entry_of(&long.replacen('d', "", 1)).is_ok());
+    }
+
+    /// Every entry of the database of the repository is read, and written out again as a
+    /// line that reads as the same entry: what is learned is written with `line`.
+    #[test]
+    fn the_shipped_database_is_read_whole_and_lines_round_trip() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../commands/generated");
+        let mut n = 0;
+        for f in ["apk.cmd", "deb.cmd", "mise.cmd", "overrides.cmd"] {
+            let text = std::fs::read_to_string(dir.join(f)).unwrap();
+            for (i, line) in text.lines().enumerate() {
+                let ws = lex_line(line).unwrap_or_else(|e| panic!("{f}:{}: {e}", i + 1));
+                if ws.first().is_none_or(|w| w.text.starts_with('@')) {
+                    continue;
+                }
+                let e = entry(&ws).unwrap_or_else(|e| panic!("{f}:{}: {e}", i + 1));
+                assert_eq!(entry_of(&e.line()).as_ref(), Ok(&e), "{f}:{}", i + 1);
+                assert_eq!(entry_in(line, &e.name).as_ref(), Some(&e), "{f}:{}", i + 1);
+                n += 1;
+            }
+        }
+        assert!(n >= 900, "{n} entries");
+        let tricky = Entry { name: "x".into(), target: Target::Note("say \"hi\" \\ # not a comment".into()), description: None };
+        assert_eq!(entry_of(&tricky.line()), Ok(tricky));
+    }
+
+    #[test]
+    fn distance_counts_a_swap_as_one() {
+        let d = |a: &str, b: &str| distance(a.as_bytes(), b.as_bytes(), 2);
+        assert_eq!(d("htpo", "htop"), Some(1));
+        assert_eq!(d("htop", "htop"), Some(0));
+        assert_eq!(d("htop", "top"), Some(1));
+        assert_eq!(d("htpo", "http"), Some(2));
+        assert_eq!(d("gerp", "grep"), Some(1));
+        assert_eq!(d("abcd", "badc"), Some(2));
+        assert_eq!(d("kitten", "sitting"), None);
+        assert_eq!(d("ab", "abcde"), None);
+        assert_eq!((slack("ls"), slack("top"), slack("htpo"), slack("mkdri")), (0, 1, 1, 2));
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(date(0), "1970-01-01");
+        assert_eq!(date(951_782_400), "2000-02-29");
+        assert_eq!(date(1_798_156_800), "2026-12-25");
+        assert_eq!(date(1_798_761_599), "2026-12-31");
+    }
+
+    #[test]
+    fn control_characters_are_made_harmless() {
+        assert_eq!(clean("a\x1b]0;x\x07b\x7f\u{9b}c\u{202e}d\n"), "a^[]0;x^Gb^??c?d^J");
+        assert_eq!(clean("plain \"text\" é"), "plain \"text\" é");
+    }
+
+    // The Done-check's four names, against the database of the repository, with nobody at
+    // a terminal: one line each.
+    #[test]
+    fn one_line_where_there_is_no_terminal() {
+        let d = Dir::new("line");
+        let p = places(&d);
+        let line = |name: &str| {
+            let r = ran(&p, name, None, local(), Err("never asked"));
+            assert!(r.asked.is_empty() && r.ao.is_empty(), "{name}: an agent or ao was run");
+            (r.code, r.said)
+        };
+        assert_eq!(line("htop"), (0, "htop: command not found (try: ao htop)\n".to_string()));
+        assert_eq!(line("fdfind"), (0, "fdfind: command not found (it is called fd here; try: ao fd)\n".to_string()));
+        assert_eq!(line("htpo"), (0, "htpo: command not found (did you mean htop? try: ao htop)\n".to_string()));
+        assert_eq!(line("xyzzy"), (1, "xyzzy: command not found\n".to_string()));
+        assert_eq!(line("code"), (0, "code: command not found (try: ao --deb code)\n".to_string()));
+        assert_eq!(line("node"), (0, "node: command not found (try: ao mise node@lts)\n".to_string()));
+        assert_eq!(line("docker"), (0, "docker: command not found (use podman: ao podman)\n".to_string()));
+        assert_eq!(line("a;b\x1b"), (1, "a;b^[: command not found\n".to_string()));
+        // fd installed: the other name is all there is to say.
+        d.program("bin/fd");
+        assert_eq!(line("fdfind"), (0, "fdfind: command not found (it is called fd here)\n".to_string()));
+        assert_eq!(line("fd"), (0, format!("fd: installed, {}\n", d.0.join("bin/fd").display())));
+        // A command in a place that is not on the PATH.
+        d.program("shims/node");
+        assert_eq!(line("node"), (0, format!("node: installed, not on the PATH here: {}\n", d.0.join("shims/node").display())));
+    }
+
+    #[test]
+    fn on_a_terminal_the_install_line_and_a_question() {
+        let d = Dir::new("tty");
+        let p = places(&d);
+        let said = "htop: command not found.\n\
+                    htop is in the package htop: Display dynamic real-time information about running processes\n\
+                    Install with: ao htop\n\
+                    [a] ao htop   [t] ao try htop (gone when the session ends)   [N] nothing: ";
+        for (typed, ao) in [("a\n", vec!["add -- htop"]), ("T\n", vec!["try -- htop"]), ("\n", vec![]), ("y\n", vec![]), ("n\n", vec![]), ("", vec![]), ("add\n", vec![])] {
+            let r = ran(&p, "htop", Some(typed), local(), Err("never asked"));
+            assert_eq!((r.code, r.said.as_str(), &r.ao), (0, said, &ao.iter().map(|s| s.to_string()).collect()), "typed {typed:?}");
+            assert!(r.asked.is_empty());
+        }
+        let r = ran(&p, "fdfind", Some("a\n"), local(), Err("never asked"));
+        assert!(r.said.starts_with("fdfind: command not found. The same program is called fd here, and fd is not installed.\nfd is in the package fd: "), "{}", r.said);
+        assert!(r.said.contains("\nInstall with: ao fd\n"));
+        assert_eq!(r.ao, ["add -- fd"]);
+        let r = ran(&p, "htpo", Some("a\n"), local(), Err("never asked"));
+        assert_eq!(r.said, "htpo: command not found. Did you mean htop?\nhtop is not installed: it is in the package htop: Display dynamic real-time information about running processes. Install with: ao htop\n");
+        assert!(r.ao.is_empty() && r.asked.is_empty() && r.code == 0);
+        // The routes ao does not install by name yet: the line, no question.
+        let r = ran(&p, "code", Some("a\n"), local(), Err("never asked"));
+        assert_eq!(r.said, "code: command not found.\ncode is installed by the route deb: VS Code\nInstall with: ao --deb code\n");
+        assert!(r.ao.is_empty());
+        let r = ran(&p, "apt", Some("a\n"), local(), Err("never asked"));
+        assert_eq!(r.said, "apt: command not found. use: ao <package>, or ao --deb <package> for a .deb\n");
+    }
+
+    #[test]
+    fn a_later_layer_wins_and_a_broken_line_is_passed_over() {
+        let d = Dir::new("layers");
+        let p = places(&d);
+        let db = |p: &Places| Database::read(p);
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "htop");
+        d.file("etc/site.cmd", "htop apk htop-system\nonlysystem note \"s\"\n");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "htop-system");
+        d.file("home/commands/a.cmd", "htop apk from-a\n");
+        d.file("home/commands/b.cmd", "# a comment\nhtop apk from-b \"mine\"\nhtopx apk other\n");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "from-b");
+        d.file("home/commands/learned.cmd", "htop apk learned-one\n");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "learned-one");
+        d.file("home/commands/learned.cmd", "htop apk \"broken\nhtop apk\n");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "from-b");
+        assert_eq!(db(&p).entry("onlysystem").unwrap().route(), "note");
+        assert_eq!(db(&p).entry("hto"), None);
+        d.file("home/commands/notes.txt", "htop apk not-a-cmd-file\n");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "from-b");
+        // alpine.idx, where it is shipped: after the database.
+        let q = Places { shipped: d.0.join("shipped"), ..places(&d) };
+        d.file("shipped/alpine.idx", "nethack\tnethack\nxyzzy\tcolossal-cave\nbad\t-x\n");
+        assert_eq!(find(&q, &db(&q), "xyzzy"), Found::Known(apk("xyzzy", "colossal-cave", None)));
+        assert_eq!(find(&q, &db(&q), "bad"), Found::Nothing);
+        assert_eq!(db(&q).entry("htop").unwrap().target_word(), "from-b");
+        assert!(db(&q).has_package("colossal-cave") && db(&q).has_package("from-a") && !db(&q).has_package("xyzzy"));
+    }
+
+    #[test]
+    fn similar_names_the_closest_and_installed_first() {
+        let d = Dir::new("similar");
+        let p = places(&d);
+        let db = Database::read(&p);
+        assert_eq!(similar(&p, &db, "htpo"), ["htop"]);
+        assert_eq!(similar(&p, &db, "ls"), Vec::<String>::new());
+        assert_eq!(similar(&p, &db, "xyzzy"), Vec::<String>::new());
+        d.program("bin/htoq");
+        d.program("bin/htop");
+        // htop is at one swap, htoq at two letters: only the closest are named; and an
+        // installed htop is not offered for install.
+        assert_eq!(similar(&p, &db, "htpo"), ["htop"]);
+        let r = ran(&p, "htpo", Some(""), local(), Err("never asked"));
+        assert_eq!(r.said, "htpo: command not found. Did you mean htop?\n");
+        let r = ran(&p, "htoo", None, local(), Err("never asked"));
+        assert_eq!(r.said, "htoo: command not found (did you mean htop or htoq?)\n");
+    }
+
+    #[test]
+    fn nobody_to_ask_is_one_line_and_exit_1() {
+        let d = Dir::new("nobody");
+        let p = places(&d);
+        let r = ran(&p, "xyzzy", Some("y\n"), Asked::Nobody, Err("never asked"));
+        assert_eq!((r.code, r.said.as_str()), (1, "xyzzy: command not found (not in the commands database; no agent that could be asked is installed: rang agent list)\n"));
+        let r = ran(&p, "xyzzy", Some("y\n"), Asked::ByThePerson("claude".into()), Err("never asked"));
+        assert_eq!((r.code, r.said.as_str()), (1, "xyzzy: command not found (not in the commands database; claude is asked only by you: rang agent ask)\n"));
+        assert!(r.asked.is_empty() && r.ao.is_empty());
+        assert!(!d.0.join("home").exists(), "something was written");
+    }
+
+    #[test]
+    fn an_accepted_answer_is_one_line_of_learned_cmd() {
+        let d = Dir::new("learn");
+        let p = places(&d);
+        let learned = d.0.join("home/commands/learned.cmd");
+        let answer: &[u8] = b"  xyzzy apk moreutils   'A \"dungeon\" game'  # so it says\n";
+        // Refused by the person: shown, nothing kept, the agent is asked again next time.
+        let r = ran(&p, "xyzzy", Some("n\n"), local(), Ok(answer));
+        assert_eq!(r.code, 1);
+        assert_eq!(
+            r.said,
+            format!(
+                "xyzzy: command not found, and not in the commands database. Asking stub ...\n\
+                 stub answered: xyzzy apk moreutils   'A \"dungeon\" game'  # so it says\n\
+                 Is that right? If so it is kept as a line of {} [y/N] Not kept; nothing was changed.\n",
+                learned.display()
+            )
+        );
+        assert_eq!(r.asked.len(), 1);
+        assert!(r.asked[0].starts_with("stub: The command `xyzzy` was typed") && r.asked[0].ends_with("answer with the one word: none"), "{}", r.asked[0]);
+        assert!(!learned.exists() && !p.cache.as_ref().unwrap().exists() && r.ao.is_empty());
+        // Accepted: exactly one line, written out from what was parsed; then the offer.
+        let r = ran(&p, "xyzzy", Some("y\nt\n"), local(), Ok(answer));
+        assert_eq!(std::fs::read_to_string(&learned).unwrap(), "xyzzy apk moreutils \"A \\\"dungeon\\\" game\"\n");
+        assert!(r.said.contains(&format!("[y/N] Kept: {} has the line now.\nxyzzy: command not found.\nxyzzy is in the package moreutils: A \"dungeon\" game\nInstall with: ao moreutils\n", learned.display())), "{}", r.said);
+        assert_eq!((r.code, r.ao.as_slice()), (0, ["try -- moreutils".to_string()].as_slice()));
+        assert_eq!(std::fs::read_to_string(p.cache.as_ref().unwrap()).unwrap(), "xyzzy\t2026-12-25\txyzzy apk moreutils \"A \\\"dungeon\\\" game\"\n");
+        // The next miss of the name costs nothing: the line answers it, no agent is asked.
+        let r = ran(&p, "xyzzy", Some("\n"), local(), Err("never asked"));
+        assert!(r.asked.is_empty() && r.said.starts_with("xyzzy: command not found.\nxyzzy is in the package moreutils"), "{}", r.said);
+        // A second accepted answer is a second line; a file without a final newline gets one.
+        std::fs::write(&learned, "xyzzy apk moreutils \"A \\\"dungeon\\\" game\"").unwrap();
+        let r = ran(&p, "frobnicate", Some("y\n"), local(), Ok(b"frobnicate note \"a magic word\""));
+        assert_eq!(r.code, 0);
+        assert_eq!(std::fs::read_to_string(&learned).unwrap(), "xyzzy apk moreutils \"A \\\"dungeon\\\" game\"\nfrobnicate note \"a magic word\"\n");
+        let r = ran(&p, "quuxly", Some("y\n"), local(), Ok(b"quuxly alias htop\n"));
+        assert_eq!(r.code, 0);
+        assert_eq!(std::fs::read_to_string(&learned).unwrap().lines().count(), 3);
+    }
+
+    #[test]
+    fn an_answer_that_is_no_line_is_shown_harmless_and_not_used() {
+        let d = Dir::new("refuse");
+        let p = places(&d);
+        let learned = d.0.join("home/commands/learned.cmd");
+        let cases: [(&[u8], &str); 13] = [
+            (b"The command `xyzzy` was typed on a Linux system", "it is not a line of the commands format: its second word is not a route (apk, deb, mise, alias, note)"),
+            (b"`xyzzy` is in moreutils", "it is not a line of the commands format: it does not start with a command's name"),
+            (b"xyzzy apk moreutils\nxyzzy apk other\n", "it is not one line of plain text"),
+            (b"xyzzy apk moreutils \"\x1b]0;pwned\x07\"", "it is not one line of plain text"),
+            (b"frobnicate apk moreutils", "it is a line for another command, frobnicate"),
+            (b"xyzzy apk no-such-package-zz9", "the commands database knows no package no-such-package-zz9, and what an agent says is not installed unchecked (if the package exists: ao no-such-package-zz9)"),
+            (b"xyzzy apk moreutils @box", "an answer of the route `apk` cannot be checked here (the routes taken from an agent: apk, alias, note)"),
+            (b"xyzzy deb moreutils", "an answer of the route `deb` cannot be checked here (the routes taken from an agent: apk, alias, note)"),
+            (b"xyzzy mise node@lts", "an answer of the route `mise` cannot be checked here (the routes taken from an agent: apk, alias, note)"),
+            (b"xyzzy alias no-such-command-zz9", "no-such-command-zz9 is neither installed nor in the commands database"),
+            (b"xyzzy apk moreutils; rm -rf ~", "it is not a line of the commands format: too many words (a description must be in quotes)"),
+            (b"xyzzy apk $(id)", "it is not a line of the commands format: its target is not one of the route `apk`"),
+            (b"   \n", "it is empty"),
+        ];
+        for (i, (answer, why)) in cases.iter().enumerate() {
+            let name = "xyzzy";
+            let _ = std::fs::remove_file(p.cache.as_ref().unwrap());
+            let r = ran(&p, name, Some("y\ny\na\n"), local(), Ok(answer));
+            assert_eq!(r.code, 1, "case {i}");
+            assert!(r.said.ends_with(&format!("That answer is not used: {why}. Nothing was learned, nothing was run.\n")), "case {i}: {}", r.said);
+            assert!(!r.said.contains('\x1b') && !r.said.contains('\x07'), "case {i}: a control character was printed");
+            assert!(!learned.exists() && r.ao.is_empty(), "case {i}");
+            assert_eq!(std::fs::read_to_string(p.cache.as_ref().unwrap()).unwrap(), "xyzzy\t2026-12-25\tnone\n", "case {i}");
+        }
+        // The escape sequence is shown as text, and a long answer is cut.
+        let r = ran(&p, "frobnicate", Some("y\n"), local(), Ok(b"frobnicate apk moreutils \"\x1b]0;pwned\x07\""));
+        assert!(r.said.contains("stub answered: frobnicate apk moreutils \"^[]0;pwned^G\"\n"), "{}", r.said);
+        let r = ran(&p, "quuxly", Some("y\n"), local(), Ok("é".repeat(1000).as_bytes()));
+        assert!(r.said.contains(&format!("stub answered: {} ...\n", "é".repeat(SHOWN_MAX))), "{}", r.said);
+        // The agent does not know, or does not answer.
+        let _ = std::fs::remove_file(p.cache.as_ref().unwrap());
+        let r = ran(&p, "xyzzy", Some("y\n"), local(), Ok(b"None\n"));
+        assert!(r.code == 1 && r.said.ends_with("stub answered: None\nstub does not know xyzzy; nothing was learned.\n"), "{}", r.said);
+        // Step 5: asked before, not asked again; one line.
+        let r = ran(&p, "xyzzy", Some("y\n"), local(), Ok(b"xyzzy apk moreutils"));
+        assert_eq!((r.code, r.said.as_str()), (1, "xyzzy: command not found (not in the commands database; an agent was asked on 2026-12-25 and knew nothing)\n"));
+        assert!(r.asked.is_empty());
+        let r = ran(&p, "zz9zz9", Some("y\n"), local(), Err("rang agent ask: stub failed\x1b[2J"));
+        assert!(r.code == 1 && r.said.ends_with("stub gave no answer: rang agent ask: stub failed^[[2J\n"), "{}", r.said);
+        assert_eq!(cached(&p, "zz9zz9"), None);
+        assert!(!learned.exists());
+    }
+
+    #[test]
+    fn json_is_one_object_and_asks_nobody() {
+        let d = Dir::new("json");
+        let p = places(&d);
+        let json = |name: &str| {
+            let mut out = Vec::new();
+            let code = lookup_json(&p, name, &mut out);
+            (code, String::from_utf8(out).unwrap())
+        };
+        assert_eq!(
+            json("htop"),
+            (0, "{\"command\":\"htop\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"htop\",\"install\":\"ao htop\",\"description\":\"Display dynamic real-time information about running processes\"}\n".to_string())
+        );
+        assert_eq!(json("fdfind"), (0, "{\"command\":\"fdfind\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"fd\"}\n".to_string()));
+        assert_eq!(json("htpo"), (0, "{\"command\":\"htpo\",\"status\":\"similar\",\"similar\":[\"htop\"]}\n".to_string()));
+        assert_eq!(json("xyzzy"), (1, "{\"command\":\"xyzzy\",\"status\":\"unknown\"}\n".to_string()));
+        assert_eq!(json("a\"b\x1b"), (1, "{\"command\":\"a\\\"b^[\",\"status\":\"unknown\"}\n".to_string()));
+        d.program("bin/htop");
+        assert_eq!(json("htop"), (0, format!("{{\"command\":\"htop\",\"status\":\"installed\",\"path\":\"{}\"}}\n", d.0.join("bin/htop").display())));
+    }
+
+    #[test]
+    fn arguments() {
+        let run = |args: &[&str]| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = super::run("ao which", &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        };
+        assert_eq!(run(&["--help"]), (0, USAGE.to_string(), String::new()));
+        assert_eq!(run(&[]), (2, String::new(), format!("ao which: which command?\n{USAGE}")));
+        assert_eq!(run(&["--json"]), (2, String::new(), format!("ao which: which command?\n{USAGE}")));
+        assert_eq!(run(&["a", "b"]), (2, String::new(), format!("ao which: one command at a time\n{USAGE}")));
+        assert_eq!(run(&["--yes", "a"]), (2, String::new(), format!("ao which: unknown flag: --yes\n{USAGE}")));
+        // After `--` a word that starts with `-` is a name, and no command's: one line.
+        let (code, out, err) = run(&["--json", "--", "--help"]);
+        assert_eq!((code, out.as_str(), err.as_str()), (1, "{\"command\":\"--help\",\"status\":\"unknown\"}\n", ""));
+    }
+}

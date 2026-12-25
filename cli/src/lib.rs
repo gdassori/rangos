@@ -7,7 +7,11 @@
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
-//! is defined by) and `rang apply` (T05.11, `pkg`).
+//! is defined by), `rang apply` (T05.11, `pkg`) and `ao which` (T05.6, `cnf`).
+//!
+//! A first word runs something only if it is a row of the binary's table or an alias
+//! declared in `ALIASES` (`named`); for `ao`, any other word that is not a flag is a
+//! package name for `add`.
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -17,6 +21,7 @@ pub mod apkver;
 pub mod app;
 pub mod audit;
 pub mod backup;
+mod cnf;
 pub mod etcown;
 pub mod json;
 pub mod pkg;
@@ -81,8 +86,49 @@ pub const AO: Table = Table {
         Verb { name: "search", summary: "search available packages", task: "T05.2" },
         Verb { name: "list", summary: "list installed packages", task: "T05.2" },
         Verb { name: "info", summary: "show package information", task: "T05.2" },
+        Verb { name: "which", summary: "say what a command that was not found is and how to get it", task: "T05.6" },
     ],
 };
+
+/// Another name for a row: `<bin> <name>` runs what `<of_bin> <of_verb>` runs.
+pub struct Alias {
+    pub bin: &'static str,
+    pub name: &'static str,
+    /// The row it stands for: the binary and the verb.
+    pub of_bin: &'static str,
+    pub of_verb: &'static str,
+    /// Why the name is there, as the end of a sentence.
+    pub why: &'static str,
+}
+
+/// Every alias there is. An alias has no line in `--help`: the row it stands for has one,
+/// `<bin> <name> --help` says in one line what it is, and the man page of its binary
+/// lists it (ALIASES). A name that is neither a row nor declared here runs nothing.
+pub const ALIASES: &[Alias] = &[
+    // D05.6: the lookup is `ao which` since ruling 1.27; the name it had before stays.
+    Alias { bin: "rang", name: "cnf", of_bin: "ao", of_verb: "which", why: "the name the lookup had first, kept for one release" },
+];
+
+fn table_of(bin: &str) -> Option<&'static Table> {
+    [&RANG, &AO].into_iter().find(|t| t.bin == bin)
+}
+
+/// What the first word of a command line names.
+enum Named<'a> {
+    Row(&'a Verb),
+    /// An alias, and the row it stands for.
+    Alias(&'static Alias, &'static Verb),
+}
+
+/// The row or the alias `word` is in `table`: the only words that run a verb.
+fn named<'a>(table: &'a Table, word: &str) -> Option<Named<'a>> {
+    if let Some(v) = table.verbs.iter().find(|v| v.name == word) {
+        return Some(Named::Row(v));
+    }
+    let alias = ALIASES.iter().find(|a| a.bin == table.bin && a.name == word)?;
+    let row = table_of(alias.of_bin)?.verbs.iter().find(|v| v.name == alias.of_verb)?;
+    Some(Named::Alias(alias, row))
+}
 
 /// Runs one invocation: `args` is argv without the program name.
 /// `pkg_fallback`: when true (ao), a first word that matches no verb and is not
@@ -120,35 +166,17 @@ fn dispatch(
     }
     let word = args[0].as_str();
     let rest = &args[1..];
-    if let Some(v) = table.verbs.iter().find(|v| v.name == word) {
-        // Verbs whose owning task has landed run their real implementation (T05.9: `--app`,
-        // D05.2; T05.2: `add`, `try`, `rm`, D05.1; T06.1: `rang agent`, D06.1); every other
-        // verb is still a stub.
-        if table.bin == "rang" && v.name == "agent" {
-            return agent::run(rest, out, err);
-        }
-        if table.bin == "ao" {
-            match v.name {
-                "--app" => return app::run_live(rest, out, err),
-                "add" => return pkg::run_user(pkg::Verb::Add, rest, out, err),
-                "try" => return pkg::run_user(pkg::Verb::Try, rest, out, err),
-                "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
-                _ => {}
+    match named(table, word) {
+        Some(Named::Row(v)) => return run_row(table.bin, v, &format!("{} {}", table.bin, v.name), rest, out, err),
+        Some(Named::Alias(a, row)) => {
+            // An alias says what it is; everything else is the row's own.
+            if rest.first().map(String::as_str) == Some("--help") {
+                let _ = writeln!(out, "{} {}: the same as {} {} ({}): {}", a.bin, a.name, a.of_bin, a.of_verb, a.why, row.summary);
+                return 0;
             }
+            return run_row(a.of_bin, row, &format!("{} {}", a.bin, a.name), rest, out, err);
         }
-        // T05.11 (X22): `rang apply`.
-        if table.bin == "rang" && v.name == "apply" {
-            return pkg::run_apply_user(rest, out, err);
-        }
-        // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included.
-        if table.bin == "rang" && v.name == "backup" {
-            return backup::run_live(rest, out, err);
-        }
-        // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
-        if table.bin == "rang" && v.name == "audit" {
-            return audit::run_live(rest, out, err);
-        }
-        return run_stub(table.bin, v, rest, out, err);
+        None => {}
     }
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
     let add_flag = matches!(word, "--yes" | "-y" | "--json" | "--core" | "--");
@@ -161,6 +189,42 @@ fn dispatch(
     }
     let _ = writeln!(err, "{}: unknown subcommand: {word}", table.bin);
     2
+}
+
+/// Runs the row `v` of the table of `bin` with the words after it. `called` is what was
+/// typed for it, the binary and the verb or an alias: a verb that names itself in what it
+/// says uses that.
+fn run_row(bin: &str, v: &Verb, called: &str, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    // Verbs whose owning task has landed run their real implementation (T05.9: `--app`,
+    // D05.2; T05.2: `add`, `try`, `rm`, D05.1; T06.1: `rang agent`, D06.1); every other
+    // verb is still a stub.
+    if bin == "rang" && v.name == "agent" {
+        return agent::run(rest, out, err);
+    }
+    if bin == "ao" {
+        match v.name {
+            "--app" => return app::run_live(rest, out, err),
+            "add" => return pkg::run_user(pkg::Verb::Add, rest, out, err),
+            "try" => return pkg::run_user(pkg::Verb::Try, rest, out, err),
+            "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
+            // T05.6 (D05.6): the lookup for a command that was not found.
+            "which" => return cnf::run(called, rest, out, err),
+            _ => {}
+        }
+    }
+    // T05.11 (X22): `rang apply`.
+    if bin == "rang" && v.name == "apply" {
+        return pkg::run_apply_user(rest, out, err);
+    }
+    // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included.
+    if bin == "rang" && v.name == "backup" {
+        return backup::run_live(rest, out, err);
+    }
+    // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
+    if bin == "rang" && v.name == "audit" {
+        return audit::run_live(rest, out, err);
+    }
+    run_stub(bin, v, rest, out, err)
 }
 
 /// Runs one verb as a stub: `--json` prints `{}`, anything else prints a
@@ -258,6 +322,15 @@ pub fn man_page(table: &Table) -> String {
         s += &format!(".B {}\n", v.name);
         s += &format!("{} (owned by {}).\n", v.summary, v.task);
     }
+    if ALIASES.iter().any(|a| a.bin == table.bin) {
+        s += ".SH ALIASES\n";
+        s += "A name that is not in the list above and runs a verb all the same. It has no line in \\-\\-help; followed by \\-\\-help it says in one line what it stands for.\n";
+        for a in ALIASES.iter().filter(|a| a.bin == table.bin) {
+            s += ".TP\n";
+            s += &format!(".B {}\n", a.name);
+            s += &format!("The same as \\fB{} {}\\fR, with the same arguments and exit status ({}): see \\fB{}\\fR(1).\n", a.of_bin, a.of_verb, a.why, a.of_bin);
+        }
+    }
     if table.bin == "ao" {
         s += ".SH PACKAGE SHORTHAND\n";
         s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error.\n";
@@ -271,6 +344,9 @@ pub fn man_page(table: &Table) -> String {
     if table.bin == "ao" {
         s += ".SH VENDOR REPOSITORIES\n";
         s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. bash is installed with it, in the same transaction: the agent runs commands with it, and its package does not depend on it. The line, the key and both names in /etc/apk/world are one commit, \\(lqadd: claude\\-code bash\\(rq; if the install fails, all of it is taken out again: the repositories file gets back its exact bytes, mode and owner, a file that was not there is gone again, and a failure to undo is reported as that. The line is added to the file as it is, byte for byte. The install is refused, before anything is changed, while /etc/apk/repositories or the key's path has changes that are not committed in /etc: the record would otherwise lack them, or take in an edit nobody asked ao to record. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
+    }
+    if table.bin == "ao" {
+        s += &cnf::man();
     }
     if table.bin == "rang" {
         s += &agent::man();
@@ -446,6 +522,100 @@ mod tests {
         let man = man_page(&RANG);
         assert!(man.contains(".SH AUDIT\n") && man.contains("4 no verdict"));
         assert!(!man_page(&AO).contains("AUDIT"));
+    }
+
+    /// Every word that may stand first on a command line of either binary: the rows of
+    /// both tables, the aliases, and words that are neither.
+    fn first_words() -> Vec<&'static str> {
+        let mut words: Vec<&str> = RANG.verbs.iter().chain(AO.verbs).map(|v| v.name).collect();
+        words.extend(ALIASES.iter().flat_map(|a| [a.name, a.of_verb]));
+        words.extend(["cnf2", "whic", "nosuchcmd", "", "--help", "--man", "CNF", "htop"]);
+        words
+    }
+
+    // The condition of the alias (T05.6): a name runs a verb only if it is a row of the
+    // binary's help or an alias declared in ALIASES, which the man page lists.
+    #[test]
+    fn only_rows_and_declared_aliases_name_a_verb() {
+        for table in [&RANG, &AO] {
+            let help = help_text(table);
+            let man = man_page(table);
+            for word in first_words() {
+                let row = table.verbs.iter().any(|v| v.name == word);
+                let alias = ALIASES.iter().find(|a| a.bin == table.bin && a.name == word);
+                match named(table, word) {
+                    Some(Named::Row(v)) => {
+                        assert!(row && v.name == word, "{} {word}", table.bin);
+                        assert!(help.lines().any(|l| l.split_whitespace().next() == Some(word)), "{} --help has no line for {word}", table.bin);
+                    }
+                    Some(Named::Alias(a, of)) => {
+                        let declared = alias.unwrap_or_else(|| panic!("{} {word} runs a verb and is not declared", table.bin));
+                        assert!(a.bin == declared.bin && a.name == declared.name && of.name == a.of_verb);
+                        assert!(man.contains(&format!(".SH ALIASES\n")) && man.contains(&format!(".TP\n.B {word}\nThe same as \\fB{} {}\\fR", a.of_bin, a.of_verb)), "{}(1) does not list the alias {word}", table.bin);
+                    }
+                    None => assert!(!row && alias.is_none(), "{} {word} is a row or an alias and names nothing", table.bin),
+                }
+                // What `named` does not know is run by nothing: it is an unknown subcommand or
+                // flag, or for ao the name of a package (shown by add's own argument check).
+                if named(table, word).is_none() && !word.is_empty() && word != "--help" && word != "--man" {
+                    let (code, out, err) = run_captured(table, &[word, "--no-such-flag"], table.bin == "ao");
+                    assert_eq!(code, 2, "{} {word}", table.bin);
+                    assert!(out.is_empty());
+                    let want = match (table.bin, word.starts_with('-')) {
+                        ("ao", false) => "ao add: unknown flag: --no-such-flag\n".to_string(),
+                        (bin, true) => format!("{bin}: unknown flag: {word}\n"),
+                        (bin, false) => format!("{bin}: unknown subcommand: {word}\n"),
+                    };
+                    assert_eq!(err, want, "{} {word}", table.bin);
+                }
+            }
+        }
+        // Every alias is sound: its own binary has no row of that name, the row it stands
+        // for is there and is a line of that binary's help, and no name is declared twice.
+        for (i, a) in ALIASES.iter().enumerate() {
+            let own = table_of(a.bin).expect("the binary of an alias");
+            let of = table_of(a.of_bin).expect("the binary of the row");
+            assert!(!own.verbs.iter().any(|v| v.name == a.name), "{} {} is a row and an alias", a.bin, a.name);
+            assert!(of.verbs.iter().any(|v| v.name == a.of_verb), "{} {}: no row {} {}", a.bin, a.name, a.of_bin, a.of_verb);
+            assert!(help_text(of).contains(&format!("\n  {:<10} ", a.of_verb)));
+            assert!(!help_text(own).lines().any(|l| l.split_whitespace().next() == Some(a.name)), "an alias has no line in --help");
+            assert!(!ALIASES[..i].iter().any(|b| b.bin == a.bin && b.name == a.name));
+            assert!(matches!(named(own, a.name), Some(Named::Alias(..))));
+        }
+    }
+
+    #[test]
+    fn rang_cnf_is_ao_which() {
+        // The alias says what it is, in one line.
+        let (code, out, err) = run_captured(&RANG, &["cnf", "--help"], false);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(out, "rang cnf: the same as ao which (the name the lookup had first, kept for one release): say what a command that was not found is and how to get it\n");
+        // Both names run the same code, each under the name that was typed: the usage error.
+        let (code, out, err) = run_captured(&RANG, &["cnf"], false);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.starts_with("rang cnf: which command?\nusage: ao which [--json] <command>\n"), "{err}");
+        let (code, _, err) = run_captured(&AO, &["which"], true);
+        assert_eq!(code, 2);
+        assert!(err.starts_with("ao which: which command?\n"), "{err}");
+        let (code, _, err) = run_captured(&RANG, &["cnf", "--bogus", "htop"], false);
+        assert_eq!(code, 2);
+        assert!(err.starts_with("rang cnf: unknown flag: --bogus\n"), "{err}");
+        // `ao which --help` is the verb's own usage.
+        let (code, out, _) = run_captured(&AO, &["which", "--help"], true);
+        assert_eq!((code, out.as_str()), (0, "usage: ao which [--json] <command>\n       rang cnf [--json] <command>   (the same)\n"));
+        // Not a stub: with --json and no command it is a usage error, not `{}`.
+        let (code, out, _) = run_captured(&AO, &["which", "--json"], true);
+        assert_eq!((code, out.as_str()), (2, ""));
+        // The other way round there is nothing: rang has no `which`, and for ao `cnf` is a
+        // package name like any other word.
+        let (code, _, err) = run_captured(&RANG, &["which", "htop"], false);
+        assert_eq!((code, err.as_str()), (2, "rang: unknown subcommand: which\n"));
+        let (code, _, err) = run_captured(&AO, &["cnf", "--bogus"], true);
+        assert_eq!((code, err.as_str()), (2, "ao add: unknown flag: --bogus\n"));
+        // The row is in ao's help and both man pages say where the lookup is.
+        assert!(help_text(&AO).contains("\n  which      say what a command that was not found is and how to get it\n"));
+        assert!(man_page(&AO).contains(".SH WHICH\n") && man_page(&RANG).contains(".SH ALIASES\n"));
+        assert!(!man_page(&AO).contains(".SH ALIASES\n"));
     }
 
     #[test]
