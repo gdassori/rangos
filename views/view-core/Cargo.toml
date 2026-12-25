@@ -2,7 +2,7 @@
 name = "view-core"
 version = "0.1.0"
 edition = "2021"
-description = "Views: parser, checker, placeholder expansion and (later) the shared runtime"
+description = "Views: parser, checker, placeholder expansion and the shared runtime (sources, actions, sanitising, the view model)"
 license = "MIT"
 
 [lib]

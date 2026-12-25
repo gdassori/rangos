@@ -93,3 +93,43 @@ pub fn argv(
 ) -> Result<Vec<String>, Refused> {
     c.argv.iter().map(|w| element(w, kind_of, get)).collect()
 }
+
+/// One argv element as the confirm modal shows it (D07.2): bare when it is plain, in
+/// single quotes otherwise, so `'x; touch /tmp/pwn'` is visibly one argument. A newline
+/// or a tab inside a value is shown escaped. For reading only: nothing ever parses it.
+pub fn quote(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        return arg.to_string();
+    }
+    let mut out = String::from("'");
+    for c in arg.chars() {
+        match c {
+            '\'' => out.push_str("'\\''"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// The whole argv for display: every element quoted by `quote`, separated by one space.
+pub fn display(argv: &[String]) -> String {
+    argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_shows_each_element_as_one_argument() {
+        let argv: Vec<String> =
+            ["rm", "--", "x; touch /tmp/pwn", "", "it's", "a\nb\tc", "--name=v", "/dev/sda1"]
+                .map(String::from)
+                .to_vec();
+        assert_eq!(display(&argv), r"rm -- 'x; touch /tmp/pwn' '' 'it'\''s' 'a\nb\tc' --name=v /dev/sda1");
+    }
+}

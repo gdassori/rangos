@@ -306,9 +306,15 @@ sbom() {
 views() {
   apk add --no-cache rust cargo >/dev/null || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static"
-  (cd views && cargo test --release && cargo build --release -p vw) || return 1
+  # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
+  # Without it the procedural macros of the TUI dependencies would be built static too,
+  # which the compiler refuses ("cannot produce proc-macro").
+  views_target=$(rustc -vV | sed -n 's/^host: //p')
+  [ -n "$views_target" ] || return 1
+  (cd views && cargo test --release --target "$views_target" \
+    && cargo build --release -p vw --target "$views_target") || return 1
   mkdir -p "$OUT/bin"
-  install -m 755 "$CARGO_TARGET_DIR/release/vw" "$OUT/bin/vw"
+  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw"
   echo "built $OUT/bin/vw"
 }
 

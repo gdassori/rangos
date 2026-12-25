@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 pub mod agent;
 pub mod app;
+pub mod backup;
 pub mod pkg;
 mod sha256;
 mod sub;
@@ -38,7 +39,7 @@ pub const RANG: Table = Table {
         Verb { name: "doctor", summary: "diagnose common problems and sysroot drift", task: "T03.10" },
         Verb { name: "hw", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8" },
         Verb { name: "priv", summary: "run one command with elevated privilege", task: "T06.2" },
-        Verb { name: "backup", summary: "restic backup init/run/restore", task: "T04.5" },
+        Verb { name: "backup", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
         Verb { name: "usb", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
         Verb { name: "agent", summary: "install, check, log in to and start the agent (Claude Code)", task: "T06.1" },
         Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
@@ -126,6 +127,10 @@ fn dispatch(
                 _ => {}
             }
         }
+        // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included.
+        if table.bin == "rang" && v.name == "backup" {
+            return backup::run_live(rest, out, err);
+        }
         return run_stub(table.bin, v, rest, out, err);
     }
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
@@ -211,6 +216,10 @@ pub fn man_page(table: &Table) -> String {
         s += "Runs the agent's own sign\\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \\fBcheck\\fR.\n";
         s += ".PP\n";
         s += "The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.\n";
+    }
+    if table.bin == "rang" {
+        s += ".SH BACKUP\n";
+        s += "\\fBrang backup\\fR \\fIcommand\\fR [\\-\\-root \\fIdir\\fR] [\\-\\-json], run as root, with the restic package installed. Commands: \\fBinit\\fR \\fIrepository\\fR [\\-\\-key\\-file \\fIfile\\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \\fBrun\\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \\fBlist\\fR lists the snapshots. \\fBrestore\\fR \\fIsnapshot\\fR [\\fIpath\\fR...] writes a snapshot (\\(lqlatest\\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \\fBlocal\\fR rules: fstab, crypttab, machine\\-id, SSH host keys) is left as it is unless it is named itself \\- naming a directory above it does not restore it \\- and the command lists what it left. \\fBcheck\\fR verifies the repository. \\fBrules\\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \\fBrang backup \\-\\-help\\fR prints the same in short.\n";
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
