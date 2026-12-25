@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! AST of a view. No logic: renderers own state and execution.
 
 #[derive(Debug, Clone, PartialEq)]

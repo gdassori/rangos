@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: scripts/install-hooks
 # Installs the privacy guard (T11.12) as git hooks:
 #   pre-commit  - runs `scripts/privacy-check --staged`, blocking a commit

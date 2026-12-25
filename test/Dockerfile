@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 FROM alpine:3.25
 # e2fsprogs: mkfs.ext4/blkid for mkdisk.sh (T04.10), building /data test images without host sudo.
 # qemu-hw-display-virtio-gpu-pci (T10.13): Alpine's qemu-system-x86_64 ships device models as

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! `ao --app <pkg>` (T05.9, D05.2): installs a package into the apps sysroot on /data,
 //! bootstrapping the sysroot on first use. Running it (`os-app`, `ns`/`direct` launch
 //! modes) is a shell wrapper, not this binary; see overlay/usr/bin/os-app.

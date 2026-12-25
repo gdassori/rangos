@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Views: declarative UIs over CLIs. Spec: plan/views-spec.md.
 pub mod ast;
 pub mod check;

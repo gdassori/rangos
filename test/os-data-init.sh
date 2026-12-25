@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # T04.12 end-to-end: os-data-init creates the classic installed-system disk layout (D04.12)
 # on a blank disk. Boots out/$PRODUCT_ID.efi (build it first) with a blank EXTRA_DISK image
 # attached; per common.sh, that disk is /dev/vda and the ESP of the booted image itself

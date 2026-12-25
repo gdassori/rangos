@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: DESKTOP=1 test/mkinstalled.sh <out.img> [passphrase-out-file]
 # DESKTOP=1 (T10.13, opt-in): also installs sway/grim/chromium/seatd + a test user and the
 # graphical smoke-test driver (see desktop_setup/desktop_report_extra below), for

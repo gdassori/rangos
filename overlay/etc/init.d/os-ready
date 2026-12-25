@@ -1,4 +1,5 @@
 #!/sbin/openrc-run
+# SPDX-License-Identifier: Apache-2.0
 # Boot-complete marker for the test harness (test/boot.sh waits for it on serial).
 description="Print OS-READY once the default runlevel is up"
 

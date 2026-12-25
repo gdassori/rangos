@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Login shell for the os.test=1 serial autologin (D08.1). Plain sh, not tmux: the test
 # harness (test/run.sh, test/qemu.py) drives this with raw echo markers and needs a bare
 # shell prompt. The tmux agent/sh session (D08.2) is created separately at boot by the

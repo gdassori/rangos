@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Shared subcommand-table dispatcher for the `rang` and `ao` binaries (T03.10).
 //! Spec: plan/design/03-base-system.md D03.14, plan/design/00-cross-area.md X16.
 //!

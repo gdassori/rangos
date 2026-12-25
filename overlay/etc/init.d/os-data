@@ -1,4 +1,5 @@
 #!/sbin/openrc-run
+# SPDX-License-Identifier: Apache-2.0
 # Finds the /data disk by filesystem label and mounts it; binds /home/<user> onto it
 # (D04.7). No matching disk means an ephemeral boot: /home/<user> stays on the
 # initramfs root (gone at reboot) and OS-READY is still reached (T04.10).

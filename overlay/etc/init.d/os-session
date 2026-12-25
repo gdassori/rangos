@@ -1,4 +1,5 @@
 #!/sbin/openrc-run
+# SPDX-License-Identifier: Apache-2.0
 # Creates the PRODUCT_ID tmux session (D08.2): window 0 "agent", window 1 "sh", with the
 # status line, mouse and clipboard options of D08.2. Started once at boot, detached, so the
 # session and its windows exist and are testable (T08.8) without a real login.

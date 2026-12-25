@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Line lexer and parser. One statement per line, no shell involved.
 use crate::ast::*;
 

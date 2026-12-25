@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Sample installer answers file (T11.1). A flat TOML subset: `key = "value"` lines, `#`
 # comments, no tables, no arrays. See overlay/usr/sbin/installer's header for the key list.
 # The passphrase and the user password are never in this file: only paths to files holding

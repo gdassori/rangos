@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Runs inside the the QEMU test container. Boots an image in QEMU, drives the serial console.
 
   qemu.py boot   <image> [--direct]         exit 0 if OS-READY appears within BOOT_TIMEOUT

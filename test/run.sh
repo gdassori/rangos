@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: test/run.sh '<cmd>'
 # Boots out/<PRODUCT_ID>.efi (override: IMAGE=...), runs <cmd> in the guest over the serial
 # console, prints only its output (stdout+stderr) and exits with its exit code.

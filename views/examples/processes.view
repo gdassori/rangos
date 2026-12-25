@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 view "Processes"
 chart load <- cat /proc/loadavg | sep ws | cols one,rest  every 2s
 table ps <- ps -o pid,user,pcpu,comm | skip 1 | sep ws | cols pid,user,cpu,cmd  every 2s

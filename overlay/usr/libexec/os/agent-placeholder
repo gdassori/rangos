@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Window 0 ("agent") of the tmux session (D08.2). No agent is installed yet (T06.1 installs
 # Claude Code, T06.11 installs smith), so this is a placeholder that explains how to start
 # one, then falls back to a plain shell so the window is still useful.

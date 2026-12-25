@@ -1,4 +1,5 @@
 #!/sbin/openrc-run
+# SPDX-License-Identifier: Apache-2.0
 # Writes /run/os/agent.state at boot (area 6 interface, D08.2/D06.4). Today it is always
 # "off": no agent is installed, there is no network and there are no credentials (T06.1,
 # T06.11 are not done yet). Once an agent exists, `rang agent use` (area 6) rewrites this

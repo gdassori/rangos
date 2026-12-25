@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Creates the classic installed-system disk layout (D04.12) on a given disk: GPT with a
 # 512 MiB FAT32 ESP and a LUKS2 (D04.3) root volume formatted ext4, with the top-level tree
 # of D04.14. Destructive: erases only the given disk. Run from the live/installer medium

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: test/mkdisk.sh <out.img> [size_mb] [label]
 # Builds a raw ext4 image labelled "<PRODUCT_ID>-data" (default) for use as EXTRA_DISK, so
 # os-data (T04.10) finds and mounts it. Runs mkfs.ext4 inside the qemu test container (no

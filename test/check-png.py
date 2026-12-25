@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """T10.13: checks a grim screenshot PNG without PIL (zlib + struct only) - decodes IHDR +
 IDAT, verifies the exact width/height, and counts distinct colours in a stride-sampled
 subset of pixels, so an all-one-colour (blank) capture fails even though the file itself

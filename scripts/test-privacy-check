@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: scripts/test-privacy-check
 # Exercises scripts/privacy-check in a throwaway git repository under
 # /tmp, planting one sample per class, plus a clean file and an

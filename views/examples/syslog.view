@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 view "System log"
 log messages <- tail -n 100 -f /var/log/messages
 form note "Add a note" -> logger -t view -- {msg!}

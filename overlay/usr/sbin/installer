@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
 # (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
 # boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), and the

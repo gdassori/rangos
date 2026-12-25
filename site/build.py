@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Regenerates the gh-pages report site from runs/<id>/run.json + screenshots.
 
 Usage: build.py <site_root>

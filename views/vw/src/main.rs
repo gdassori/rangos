@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: vw check <file.view>...";

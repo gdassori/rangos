@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Semantic checks over a parsed view: ids, placeholder fields, safety hints.
 use crate::ast::*;
 use crate::parse::Diag;

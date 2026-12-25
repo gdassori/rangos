@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Checks that every local link and image in the generated gh-pages site resolves.
 
 Usage: check.py <site_root>

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: scripts/privacy-check [--staged | --file <path>]
 # Privacy guard for this PUBLIC repository (T11.12, from old plan R.2).
 #

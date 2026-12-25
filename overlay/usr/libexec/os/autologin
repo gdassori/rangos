@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Serial console login (D08.1). This is the test harness's only entry point (greetd, T08.1,
 # owns the real per-user login on vt1); it stays a root, no-password autologin only when the
 # kernel cmdline carries os.test=1 (closes F4 otherwise: DEFAULT_USER's password is locked

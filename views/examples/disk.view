@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Filesystems: select a row, unmount it.
 view "Disk"
 table fs <- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt  every 10s

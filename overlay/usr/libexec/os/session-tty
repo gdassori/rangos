@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # The TTY session entry point (D08.2). Attaches to the PRODUCT_ID tmux session, creating it
 # if it does not exist yet (the os-session OpenRC service normally creates it at boot, with
 # its windows and options already set, so this almost always just attaches).

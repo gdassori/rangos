@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Placeholder expansion: each argv word becomes exactly one string.
 //! Values are inserted verbatim: never re-split, never interpreted by a shell.
 use crate::ast::*;

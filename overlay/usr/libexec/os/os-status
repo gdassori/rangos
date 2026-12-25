@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # tmux status-right source (D08.2): `agent:<id|off>  net:<...|off>  bat:<...|n/a>  HH:MM`.
 # Reads files other services write; never polls NetworkManager or spawns per-interval work.
 # net.state (os-netstate, T08.2) and the battery sysfs are not this task's job: both degrade

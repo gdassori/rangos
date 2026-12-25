@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Boot the OS interactively in QEMU (inside the <PRODUCT_ID>-qemu container).
 # Usage: ./vm [out/<id>.efi | out/<id>.iso]   Exit QEMU: Ctrl-A then X.
 #

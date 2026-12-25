@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Persistent test VM session (T10.2, D10.1 step 1): boot once, run many commands fast.
 # Usage:
 #   test/vm start [image] [--direct]   boot once in a named container, keep it running

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! D07.3 (finding F6): the table of {how the placeholder is written or what it holds} x
 //! {value}, for the runtime rule, plus the checker rule and its interplay with `--`.
 use view_core::runtime::{argv, Refused};

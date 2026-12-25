@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Shared helpers for the gh-pages report site generator (site/build.py, site/check.py).
 
 Pure python3 stdlib: no network, no CDN, no remote fonts or scripts - the generated pages

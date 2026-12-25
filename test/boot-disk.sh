@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: test/boot-disk.sh <installed.img> <passphrase-file|->
 # T02.15: boots ONLY the installed disk (built by mkinstalled.sh) with OVMF - no live
 # medium, no EXTRA_DISK. Unlocks the LUKS root over the serial console with the given

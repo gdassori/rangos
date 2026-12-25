@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Kernel module allowlist. One shell glob per line, matched against the module name
 # (file name without .ko[.gz]; '-' and '_' are equivalent). Dependencies are added
 # automatically from modules.dep. Everything not matched or required is removed from the

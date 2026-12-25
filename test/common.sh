@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Shared by boot.sh and run.sh: run qemu.py in the <PRODUCT_ID>-qemu container.
 # Usage: qemu_py <image> <mode> [args...]. Needs docker and /dev/kvm; nothing is installed on the host.
 # EXTRA_DISK=<path to raw image> (env var, optional): attaches that file as an extra virtio

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: test/smoke-desktop.sh [--no-net] [--rebuild]
 # T10.13: graphical boot smoke test. Builds (if missing, or --rebuild) a DESKTOP=1
 # installed disk (test/mkinstalled.sh: the T02.15 layout plus sway/chromium/the

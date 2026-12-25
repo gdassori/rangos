@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # os-app [--direct] <cmd> [args...]: run a binary from the /data apps sysroot (D05.2, T05.9).
 #
 # ns mode (default): the sysroot becomes / inside a private bwrap mount namespace; host

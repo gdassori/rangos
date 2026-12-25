@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # T11.1 end-to-end: the installer CLI (overlay/usr/sbin/installer) does a classic install
 # onto a disk and the result boots. Boots out/$PRODUCT_ID.efi (build it first) with a blank,
 # sparse EXTRA_DISK raw image attached (NET=1: `installer run` needs the network for `apk`);

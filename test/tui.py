@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """T10.2: drives a terminal UI in the VM through the guest's `sh` tmux window (send-keys /
 capture-pane, run as the default user over the root serial shell via `test/vm`), and checks
 that a `vw` view refreshes at least once.

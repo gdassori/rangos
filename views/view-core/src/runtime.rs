@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Shared runtime rule for building the argv of an action or a source (D07.3, finding F6).
 //! Renderers call `argv` instead of `expand_argv`: a refusal means the command is not run.
 use crate::ast::*;

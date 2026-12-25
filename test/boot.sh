@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Usage: test/boot.sh <image.efi|image.iso>
 # Boots the image in QEMU (q35, KVM, OVMF, serial log in out/test/serial.log).
 # Exit 0 if OS-READY shows on serial within 60 s, else non-zero + last 30 serial lines.

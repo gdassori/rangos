@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # T07.2 end-to-end: `vw check` and finding F6 (D07.3). Uses the vw binary `./build.sh all`
 # (or `./build.sh views`) left in out/bin; VW=<path> overrides it. No VM: vw is static.
 # The table-driven unit tests of the runtime rule run inside `./build.sh views` (cargo test).

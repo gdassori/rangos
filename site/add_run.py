@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Adds one CI run to a gh-pages site tree (does not regenerate the HTML pages).
 
 Usage: add_run.py <site_root> <run_id> <report_dir>

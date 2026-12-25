@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Tiny fixture for test/tui.py (T10.2): a view whose only row changes every second, so a
 # refresh is observable even before `vw` has a TUI run mode (D07.2, T07.3, not implemented yet).
 view "Refresh test"
