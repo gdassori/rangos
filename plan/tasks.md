@@ -716,7 +716,7 @@ Remove the serial root autologin from release images (finding F4). Detail and de
 
 ### T09.3 SBOM generator (CycloneDX 1.5) [M4]
 SBOM generator (CycloneDX 1.5). Detail and decisions: `plan/design/09-security.md`.
-- Status: [~] in progress 2026-12-25: worker briefed on branch task/T09.3 (attempt 1).
+- Status: [~] in review 2026-12-25: pull request 11 (branch rebased on main, 760a44a). Before the rebase CI run 51776452555 (f89bec5) green, log read by the orchestrator: `./build.sh sbom exits 0 and writes out/rangos.cdx.json (47 apk packages, 3 crates)`, byte-identical across `sbom`, `all` and two host runs, `valid against bom-1.5.schema.json`, four refusal cases, no failing check in the job. Not covered by the SBOM: packages installed after the build, the EFI stub in the UKI, statically linked Rust std and musl, overlay files. Waiting for the CI run of 760a44a and the other agent's review (rulings 1.39, 1.41). F42.
 - Depends: T09.2
 - Done-check: `./build.sh sbom` writes `out/<id>.cdx.json`, validates against the CycloneDX schema, lists every installed package of `apk info -v` with a SHA-256.
 - Out of scope: kernel module level SBOM.
@@ -1280,6 +1280,7 @@ Open findings:
 - F39 (major, security, overlay/usr/sbin/installer, B, OPEN 2026-12-25, from T10.12): on the installed system root's password field in /etc/shadow is empty (`INFO root password field: empty` in CI run 51775475476): the installer creates the user but never locks root, so a console login or `su` as root may need no password. Not yet tested whether it does. Fix: lock root in `installer run` before the /etc commit, with a check on the installed disk; asked of the T05.2 branch, which is deciding the privilege route in the same file.
 - F40 (minor, test/, B, OPEN 2026-12-25, from T10.12): `os-data-init` prints the LUKS recovery key, and the tests let it reach the public CI log (throwaway test disks, but the secrets rule says never in a report). Also: the harness leaves a user-owned `/tmp/cmd.sh` on the installed disk; the plan's literal audit command (`! -uid 0`) does not run on the installed system's `find` (`-user 0` does). Fix: the tests capture the key to a 0600 file instead of the log.
 - F41 (minor, the `rang`/`ao` dispatcher help text, B, OPEN 2026-12-25, from T10.17's captures): `rang --help` and `ao --help` in the image still describe the design from before ruling 1.24 (rebuild from /data/recipe into a new slot, `ao try` in RAM only, `--app` into the /data apps sysroot). Fix: `ao` with T05.2; `rang` verbs as each lands, or one pass over the dispatcher table.
+- F42 (minor, build.sh, B, OPEN 2026-12-25, from T09.3): the SBOM differs between two builds of the same tree because the initramfs stub `.apk` is signed with a fresh key each build, so its SHA-256 changes; `systemd-efistub` and `ukify` come unpinned from the build container. Fix: with the reproducible-build task of area 9 (a fixed or no signature for the local stub; pin the two tools).
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
