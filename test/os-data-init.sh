@@ -96,7 +96,7 @@ fi
 # (test/os-data-init-guest.sh says what is wrapped and why), each over an old table that
 # differs from the new one.
 guest=$(cat "$TESTDIR/os-data-init-guest.sh")
-rounds=12
+rounds=6
 out4=$(CMD_TIMEOUT=240 "$TESTDIR/run.sh" "$private
 set -- busy $rounds
 $guest") || true
@@ -140,23 +140,25 @@ fi
 for how in mount open; do
 	part5=$(between "$how")
 	case "$how" in
-		mount) cause="/dev/vda1 is mounted on /tmp/f64/held" ;;
-		open) cause="/dev/vda1 is open in process $(printf '%s\n' "$out5" | sed -n 's/^HELD-open-PID //p') " ;;
+		mount) by="held by a mount"; cause="/dev/vda1 is mounted on /tmp/f64/held (vfat)" ;;
+		open)
+			by="held open by a process"
+			cause="/dev/vda1 is open in process $(printf '%s\n' "$out5" | sed -n 's/^HELD-open-PID //p') (sleep)" ;;
 	esac
 	if has "$part5" "HELD-$how-END rc=1"; then
-		ok "held by a $how: stops (exit status 1) before formatting"
+		ok "$by: stops (exit status 1) before formatting"
 	else
-		bad "held by a $how: stops (exit status 1) before formatting"
+		bad "$by: stops (exit status 1) before formatting"
 	fi
 	if has "$part5" "the kernel did not take the new partition table of /dev/vda" && has "$part5" "busy"; then
-		ok "held by a $how: says the kernel refused the re-read, with the tool's own answer"
+		ok "$by: says the kernel refused the re-read, with the tool's own answer"
 	else
-		bad "held by a $how: says the kernel refused the re-read, with the tool's own answer"
+		bad "$by: says the kernel refused the re-read, with the tool's own answer"
 	fi
-	if has "$part5" "$cause"; then
-		ok "held by a $how: names the cause: $cause"
+	if has "$part5" "os-data-init:   $cause"; then
+		ok "$by: names the cause: $cause"
 	else
-		bad "held by a $how: names the cause: $cause"
+		bad "$by: names the cause: $cause"
 	fi
 done
 

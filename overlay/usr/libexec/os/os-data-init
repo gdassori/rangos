@@ -158,19 +158,172 @@ trap cleanup EXIT
 # Partition 2's end is rounded down to a multiple of 8 512-byte sectors (= a multiple of the
 # LUKS2 4096-byte sector size below); "rest of the disk" otherwise leaves a tail of 1-7
 # sectors that cryptsetup refuses ("device size is not aligned to the sector size").
-sgdisk --zap-all "$DISK" >/dev/null
-sgdisk -n 1:0:+512MiB -t 1:ef00 -c "1:${PRODUCT_ID}-esp" "$DISK" >/dev/null
+#
+# sgdisk's stdout is kept, not discarded (F64): after each write it asks the kernel to read
+# the table again, and when the kernel refuses, sgdisk still exits 0 - the only trace is a
+# warning there.
+kept=0
+table() {
+	if ! t_out=$(sgdisk "$@" "$DISK"); then
+		printf '%s\n' "$t_out" >&2
+		die "sgdisk $1 failed on $DISK"
+	fi
+	case "$t_out" in *"still using the old partition table"*) kept=$((kept + 1)) ;; esac
+}
+table --zap-all
+table -n 1:0:+512MiB -t 1:ef00 -c "1:${PRODUCT_ID}-esp"
 first2=$(sgdisk -f "$DISK") && last2=$(sgdisk -E "$DISK") || die "sgdisk: could not read free sectors"
 count2=$(((last2 - first2 + 1) / 8 * 8))
 [ "$count2" -gt 0 ] || die "disk too small for a root partition"
 end2=$((first2 + count2 - 1))
-sgdisk -n "2:${first2}:${end2}" -t 2:8309 -c "2:${PRODUCT_ID}-root" "$DISK" >/dev/null
-partprobe "$DISK" >/dev/null 2>&1 || true
-mdev -s >/dev/null 2>&1 || true
+table -n "2:${first2}:${end2}" -t 2:8309 -c "2:${PRODUCT_ID}-root"
+
+# The kernel and /dev have to catch up with the new table before anything is formatted
+# (F64). Two things can be in the way, and neither is this script's own error:
+# - the kernel refuses to read the table again (BLKRRPART fails with EBUSY) for as long as a
+#   partition of the old table is open or mounted, even for the instant a device manager, or
+#   anything that watches the disk, takes to probe it. So the kernel's view is compared with
+#   the table on the disk, and the kernel is asked again until the two agree. Existing nodes
+#   prove nothing: they may be those of the old table.
+# - where mdev is the kernel's uevent helper, each event is handled by a process of its own,
+#   in no fixed order, and a `remove` handled late deletes the node of a partition the kernel
+#   has added again since. So the nodes are trusted only once no such handler is left and no
+#   new event has come, and are made again if one was deleted.
+# Bounds: REREAD_TRIES x 0.2 s and SETTLE_TRIES x 0.1 s, ten seconds each. A probe holds a
+# partition for milliseconds and whatever polls a disk comes back every few seconds, so ten
+# seconds span several of its rounds; a real holder (a mount, a device-mapper target, a
+# program) does not go away by itself, and ten seconds is long enough to wait before saying
+# what it is.
+REREAD_TRIES=50
+SETTLE_TRIES=100
+dname=${DISK##*/}
+# sgdisk counts logical sectors; /sys counts 512-byte units.
+unit=$(($(cat "/sys/class/block/$dname/queue/logical_block_size" 2>/dev/null || echo 512) / 512))
+
+# on_disk <n>: "<start> <size>" of partition <n> in the table on the disk, in /sys units.
+on_disk() {
+	sgdisk -i "$1" "$DISK" 2>/dev/null | awk -v u="$unit" '
+		/^First sector:/ { s = $3 }
+		/^Partition size:/ { z = $3 }
+		END { if (s == "" || z == "") exit 1; printf "%.0f %.0f\n", s * u, z * u }'
+}
+# in_kernel <node>: the same two numbers as the kernel has them; empty if it has no such
+# partition of this disk.
+in_kernel() {
+	k=/sys/block/$dname/${1##*/}
+	[ -r "$k/start" ] && echo "$(cat "$k/start" 2>/dev/null) $(cat "$k/size" 2>/dev/null)"
+}
+# kernel_view: every partition of the disk the kernel has, for a message.
+kernel_view() {
+	for k in "/sys/block/$dname"/*/partition; do
+		[ -e "$k" ] || continue
+		k=${k%/partition}
+		printf '%s (start %s, size %s) ' "${k##*/}" "$(cat "$k/start" 2>/dev/null)" "$(cat "$k/size" 2>/dev/null)"
+	done
+}
+# kernel_has_table: the kernel has exactly the two partitions of the new table.
+kernel_has_table() {
+	kn=0
+	for k in "/sys/block/$dname"/*/partition; do
+		[ -e "$k" ] && kn=$((kn + 1))
+	done
+	[ "$kn" -eq 2 ] && [ "$(in_kernel "$ESP")" = "$want1" ] && [ "$(in_kernel "$ROOTPART")" = "$want2" ]
+}
+# reread: ask the kernel to read the table again. Both tools are busybox applets and do the
+# same ioctl; what they print (e.g. "partprobe: /dev/vda: Resource busy") is the caller's to keep.
+reread() {
+	if command -v partprobe >/dev/null 2>&1; then partprobe "$DISK"; else blockdev --rereadpt "$DISK"; fi
+}
+# holders: what keeps the disk or one of its partitions busy, one line each; nothing if
+# nothing can be seen. Processes are named by number and name only, never by command line.
+holders() {
+	for part in "$DISK" "$DISK"[0-9]* "$DISK"p[0-9]*; do
+		[ -b "$part" ] || continue
+		awk -v p="$part" '$1 == p { print p " is mounted on " $2 " (" $3 ")" }' /proc/mounts
+		awk -v p="$part" 'NR > 1 && $1 == p { print p " is swap space in use" }' /proc/swaps 2>/dev/null
+		for h in "/sys/class/block/${part##*/}/holders"/*; do
+			[ -e "$h" ] && echo "$part is held by ${h##*/} (see /sys/class/block/${part##*/}/holders)"
+		done
+	done
+	# busybox lsof: process, executable, descriptor, path - tab-separated, one open file a line.
+	command -v lsof >/dev/null 2>&1 || return 0
+	lsof 2>/dev/null | awk -F '\t' -v d="$DISK" '
+		$NF == d || (index($NF, d) == 1 && substr($NF, length(d) + 1) ~ /^p?[0-9]+$/) { print $1, $NF }' |
+		sort -u | while read -r pid path; do
+			echo "$path is open in process $pid ($(cat "/proc/$pid/comm" 2>/dev/null || echo gone))"
+		done
+}
+# layout_die <what>: the reason the kernel or the tool gave, and what holds the disk.
+tries=0
+refused=0
+reread_said=
+reread_rc=0
+mdev_said=
+layout_die() {
+	{
+		echo "$1"
+		[ "$kept" -gt 0 ] && echo "  sgdisk warned after $kept of its 3 writes that the kernel was still using the old partition table"
+		[ "$tries" -gt 0 ] && echo "  the re-read was asked $tries times in about $((tries / 5))s; $refused refused; the last answer: ${reread_said:-none}; the last exit status: $reread_rc"
+		[ -n "$mdev_said" ] && echo "  mdev -s said: $mdev_said"
+		echo "  the table on $DISK has (start, size): ${ESP##*/} ($want1), ${ROOTPART##*/} ($want2)"
+		echo "  the kernel has: $(kernel_view)"
+		echo "  /dev has: $(for part in "$DISK"[0-9]* "$DISK"p[0-9]*; do [ -b "$part" ] && printf '%s ' "$part"; done)"
+		held=$(holders)
+		if [ -n "$held" ]; then
+			printf '%s\n' "$held" | sed 's/^/  /'
+		else
+			echo "  nothing is seen holding $DISK now: no mount, no holder, no process with it open"
+		fi
+		echo "the new partition table is written and nothing is formatted; free $DISK and run again"
+	} | sed 's/^/os-data-init: /' >&2
+	exit 1
+}
+
+want1=$(on_disk 1) && want2=$(on_disk 2) || die "sgdisk: could not read the new partition table back from $DISK"
+until kernel_has_table; do
+	[ "$tries" -lt "$REREAD_TRIES" ] || layout_die "the kernel did not take the new partition table of $DISK"
+	tries=$((tries + 1))
+	if said=$(reread 2>&1); then
+		reread_rc=0
+	else
+		reread_rc=$?
+		refused=$((refused + 1))
+	fi
+	# An answer is kept until the next one that says something: the refusal, not the
+	# silence of the try that worked.
+	[ -n "$said" ] && reread_said=$said
+	kernel_has_table && break
+	sleep 0.2
+done
+# Said, not hidden: sgdisk's own re-read was refused, and how many more were before one worked.
+[ "$tries" -eq 0 ] || echo "os-data-init: the kernel kept the old partition table of $DISK after sgdisk's writes; it took the new one at re-read $tries ($refused refused${reread_said:+: $reread_said})"
+
+helper=$(cat /proc/sys/kernel/hotplug 2>/dev/null || true)
+handlers_left() { [ -n "$helper" ] && pgrep -f "^$helper block" >/dev/null 2>&1; }
+events() { cat /sys/kernel/uevent_seqnum 2>/dev/null || echo 0; }
+nodes_there() { [ -b "$ESP" ] && [ -b "$ROOTPART" ]; }
 i=0
-while [ ! -b "$ESP" ] || [ ! -b "$ROOTPART" ]; do
+calm=0
+seen=$(events)
+while :; do
+	now=$(events)
+	if handlers_left || [ "$now" != "$seen" ]; then
+		calm=0
+	elif nodes_there; then
+		calm=$((calm + 1))
+		[ "$calm" -ge 3 ] && break
+	else
+		calm=0
+		# Only where mdev makes the nodes: elsewhere `mdev -s` would reset every node's mode.
+		case "${helper##*/}" in mdev) mdev_said=$(mdev -s 2>&1) || true ;; esac
+	fi
+	seen=$now
 	i=$((i + 1))
-	[ "$i" -ge 50 ] && die "partition device nodes did not appear: $ESP $ROOTPART"
+	if [ "$i" -ge "$SETTLE_TRIES" ]; then
+		nodes_there || layout_die "the kernel has the new partition table of $DISK, but /dev has no node for $ESP or $ROOTPART"
+		echo "os-data-init: events for block devices are still being handled after $((SETTLE_TRIES / 10))s; $ESP and $ROOTPART are there, going on" >&2
+		break
+	fi
 	sleep 0.1
 done
 
