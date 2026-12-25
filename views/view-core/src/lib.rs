@@ -1,9 +1,13 @@
 //! Views: declarative UIs over CLIs. Spec: plan/views-spec.md.
 pub mod ast;
 pub mod check;
+pub mod exec;
 pub mod expand;
+pub mod model;
 pub mod parse;
 pub mod runtime;
+pub mod sanitize;
+pub mod stages;
 
 pub use ast::*;
 pub use parse::Diag;
@@ -17,4 +21,14 @@ pub fn load(src: &str) -> (View, Vec<Diag>) {
     }
     d.sort_by_key(|x| (x.line, x.col));
     (v, d)
+}
+
+/// A view that was not written on this machine carries a provenance header among its
+/// first comment lines, `#! from <url> sha256=<hex>` (D07.11). Such a view is untrusted:
+/// a renderer asks before every action (`Model::confirm_all`).
+pub fn imported(src: &str) -> bool {
+    src.lines()
+        .map(str::trim)
+        .take_while(|l| l.is_empty() || l.starts_with('#'))
+        .any(|l| l.starts_with("#! from "))
 }

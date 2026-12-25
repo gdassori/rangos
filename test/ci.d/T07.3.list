@@ -1,0 +1,2 @@
+# vw run: the views runtime in the booted image (T07.3).
+test/vw-run.sh

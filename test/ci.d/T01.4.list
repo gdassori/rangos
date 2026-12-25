@@ -1,0 +1,2 @@
+# The version and channel scheme: recipe checks and os-release (T01.4).
+test/version.sh
