@@ -1,17 +1,15 @@
 //! Shared subcommand-table dispatcher for the `rang` and `ao` binaries (T03.10).
 //! Spec: plan/design/03-base-system.md D03.14, plan/design/00-cross-area.md X16.
 //!
-//! The dispatcher owns argv parsing, `--help`, the man page and exit codes only.
+//! The dispatcher owns argv parsing, `--help` (the binary's, and the one line of
+//! `<verb> --help`), the man page and exit codes only.
 //! A verb's real logic belongs to the task named in its `task` field; until that
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
-//! is defined by), `rang apply` (T05.11, `pkg`) and `ao which` (T05.6, `cnf`).
-//!
-//! A first word runs something only if it is a row of the binary's table or an alias
-//! declared in `ALIASES` (`named`); for `ao`, any other word that is not a flag is a
-//! package name for `add`.
+//! is defined by), `rang apply` (T05.11, `pkg`), and `ao which` with `rang cnf`, the same
+//! lookup under two names (T05.6, `cnf`).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -33,6 +31,8 @@ pub mod worldlock;
 /// One row of a dispatch table.
 pub struct Verb {
     pub name: &'static str,
+    /// One of `GROUPS`: where the compact `--help` lists the verb.
+    pub group: &'static str,
     pub summary: &'static str,
     /// Task id that owns this verb's real implementation, e.g. "T05.2".
     pub task: &'static str,
@@ -44,91 +44,64 @@ pub struct Table {
     pub verbs: &'static [Verb],
 }
 
+/// The groups of the compact `--help`, in the order it prints them (D03.14): the areas of
+/// the design a verb belongs to. At most eight, each a lowercase word of at most eight
+/// letters; every row of a table names exactly one.
+pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardware", "data", "network"];
+
+/// The verbs that are built and take no `--help` of their own: `<bin> <verb> --help` prints
+/// their row of the table and stops there. A stub needs no entry. A built verb that is not
+/// listed is handed `--help` like any other word, below its row: it has to answer it.
+const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
+    &[("rang", "apply"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--app")];
+
 pub const RANG: Table = Table {
     bin: "rang",
     verbs: &[
-        Verb { name: "status", summary: "one-line system status (channel, disk, agent)", task: "T03.10" },
-        Verb { name: "doctor", summary: "diagnose common problems and sysroot drift", task: "T03.10" },
-        Verb { name: "hw", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8" },
-        Verb { name: "priv", summary: "run one command with elevated privilege", task: "T06.2" },
-        Verb { name: "backup", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
-        Verb { name: "usb", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
-        Verb { name: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1" },
-        Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
-        Verb { name: "update", summary: "check, apply or roll back a signed update", task: "T11.6" },
-        Verb { name: "rebuild", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
-        Verb { name: "apply", summary: "make the installed packages match /etc/apk/world", task: "T05.11" },
-        Verb { name: "repo", summary: "add or remove an external apt repository", task: "T05.8" },
-        Verb { name: "box", summary: "manage podman/distrobox boxes", task: "T05.3" },
-        Verb { name: "sb", summary: "Secure Boot key and revocation management", task: "T11.14" },
-        Verb { name: "theme", summary: "switch or inspect the desktop theme and contrast", task: "T08.6" },
-        Verb { name: "ui", summary: "adjust UI scale", task: "T08.6" },
-        Verb { name: "power", summary: "power profile and suspend control", task: "T03.4" },
-        Verb { name: "brightness", summary: "screen brightness control", task: "T03.4" },
-        Verb { name: "net", summary: "captive-portal network login helper", task: "T08.5" },
-        Verb { name: "clip", summary: "read or write the clipboard", task: "T08.5" },
-        Verb { name: "win", summary: "list or act on windows", task: "T08.5" },
-        Verb { name: "bug", summary: "file a prefilled hardware/bug report issue", task: "T11.16" },
-        Verb { name: "repair", summary: "repair a broken update or ESP", task: "T04.6" },
-        Verb { name: "audit", summary: "list installed packages with known security fixes pending", task: "T09.6" },
+        Verb { name: "status", group: "system", summary: "one-line system status (channel, disk, agent)", task: "T03.10" },
+        Verb { name: "doctor", group: "system", summary: "diagnose common problems and sysroot drift", task: "T03.10" },
+        Verb { name: "hw", group: "hardware", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8" },
+        Verb { name: "priv", group: "agent", summary: "run one command with elevated privilege", task: "T06.2" },
+        Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
+        Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
+        Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1" },
+        Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6" },
+        Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6" },
+        Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
+        Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11" },
+        Verb { name: "repo", group: "software", summary: "add or remove an external apt repository", task: "T05.8" },
+        Verb { name: "box", group: "software", summary: "manage podman/distrobox boxes", task: "T05.3" },
+        Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14" },
+        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6" },
+        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6" },
+        Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4" },
+        Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4" },
+        Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5" },
+        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5" },
+        Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5" },
+        Verb { name: "bug", group: "system", summary: "file a prefilled hardware/bug report issue", task: "T11.16" },
+        Verb { name: "repair", group: "system", summary: "repair a broken update or ESP", task: "T04.6" },
+        Verb { name: "audit", group: "software", summary: "list installed packages with known security fixes pending", task: "T09.6" },
+        // D05.6: the lookup is `ao which` since ruling 1.27; this is the name it had first.
+        Verb { name: "cnf", group: "software", summary: "the same as ao which: what a command that was not found is", task: "T05.6" },
     ],
 };
 
 pub const AO: Table = Table {
     bin: "ao",
     verbs: &[
-        Verb { name: "add", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2" },
-        Verb { name: "try", summary: "install a package until the session ends, not recorded", task: "T05.2" },
-        Verb { name: "rm", summary: "remove a package and record it in /etc", task: "T05.2" },
-        Verb { name: "--deb", summary: "install a .deb into the Debian box", task: "T05.3" },
-        Verb { name: "--app", summary: "install into the /data apps sysroot", task: "T05.9" },
-        Verb { name: "mise", summary: "install a language runtime via mise", task: "T05.7" },
-        Verb { name: "search", summary: "search available packages", task: "T05.2" },
-        Verb { name: "list", summary: "list installed packages", task: "T05.2" },
-        Verb { name: "info", summary: "show package information", task: "T05.2" },
-        Verb { name: "which", summary: "say what a command that was not found is and how to get it", task: "T05.6" },
+        Verb { name: "add", group: "software", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2" },
+        Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2" },
+        Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2" },
+        Verb { name: "--deb", group: "software", summary: "install a .deb into the Debian box", task: "T05.3" },
+        Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9" },
+        Verb { name: "mise", group: "software", summary: "install a language runtime via mise", task: "T05.7" },
+        Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2" },
+        Verb { name: "list", group: "software", summary: "list installed packages", task: "T05.2" },
+        Verb { name: "info", group: "software", summary: "show package information", task: "T05.2" },
+        Verb { name: "which", group: "software", summary: "say what a command that was not found is and how to get it", task: "T05.6" },
     ],
 };
-
-/// Another name for a row: `<bin> <name>` runs what `<of_bin> <of_verb>` runs.
-pub struct Alias {
-    pub bin: &'static str,
-    pub name: &'static str,
-    /// The row it stands for: the binary and the verb.
-    pub of_bin: &'static str,
-    pub of_verb: &'static str,
-    /// Why the name is there, as the end of a sentence.
-    pub why: &'static str,
-}
-
-/// Every alias there is. An alias has no line in `--help`: the row it stands for has one,
-/// `<bin> <name> --help` says in one line what it is, and the man page of its binary
-/// lists it (ALIASES). A name that is neither a row nor declared here runs nothing.
-pub const ALIASES: &[Alias] = &[
-    // D05.6: the lookup is `ao which` since ruling 1.27; the name it had before stays.
-    Alias { bin: "rang", name: "cnf", of_bin: "ao", of_verb: "which", why: "the name the lookup had first, kept for one release" },
-];
-
-fn table_of(bin: &str) -> Option<&'static Table> {
-    [&RANG, &AO].into_iter().find(|t| t.bin == bin)
-}
-
-/// What the first word of a command line names.
-enum Named<'a> {
-    Row(&'a Verb),
-    /// An alias, and the row it stands for.
-    Alias(&'static Alias, &'static Verb),
-}
-
-/// The row or the alias `word` is in `table`: the only words that run a verb.
-fn named<'a>(table: &'a Table, word: &str) -> Option<Named<'a>> {
-    if let Some(v) = table.verbs.iter().find(|v| v.name == word) {
-        return Some(Named::Row(v));
-    }
-    let alias = ALIASES.iter().find(|a| a.bin == table.bin && a.name == word)?;
-    let row = table_of(alias.of_bin)?.verbs.iter().find(|v| v.name == alias.of_verb)?;
-    Some(Named::Alias(alias, row))
-}
 
 /// Runs one invocation: `args` is argv without the program name.
 /// `pkg_fallback`: when true (ao), a first word that matches no verb and is not
@@ -166,17 +139,55 @@ fn dispatch(
     }
     let word = args[0].as_str();
     let rest = &args[1..];
-    match named(table, word) {
-        Some(Named::Row(v)) => return run_row(table.bin, v, &format!("{} {}", table.bin, v.name), rest, out, err),
-        Some(Named::Alias(a, row)) => {
-            // An alias says what it is; everything else is the row's own.
-            if rest.first().map(String::as_str) == Some("--help") {
-                let _ = writeln!(out, "{} {}: the same as {} {} ({}): {}", a.bin, a.name, a.of_bin, a.of_verb, a.why, row.summary);
+    if let Some(v) = table.verbs.iter().find(|v| v.name == word) {
+        // `<bin> <verb> --help` says what the verb does, for every verb: its row of the table
+        // (F73). That line is all there is for a stub and for a verb of NO_HELP_OF_ITS_OWN;
+        // any other verb gets the words as they are and prints its own help below the line.
+        let help = rest.first().map(String::as_str) == Some("--help");
+        if help {
+            let _ = writeln!(out, "{} {}: {}", table.bin, v.name, v.summary);
+            if NO_HELP_OF_ITS_OWN.contains(&(table.bin, v.name)) {
                 return 0;
             }
-            return run_row(a.of_bin, row, &format!("{} {}", a.bin, a.name), rest, out, err);
         }
-        None => {}
+        // Verbs whose owning task has landed run their real implementation (T05.9: `--app`,
+        // D05.2; T05.2: `add`, `try`, `rm`, D05.1; T06.1: `rang agent`, D06.1); every other
+        // verb is still a stub.
+        if table.bin == "rang" && v.name == "agent" {
+            return agent::run(rest, out, err);
+        }
+        if table.bin == "ao" {
+            match v.name {
+                "--app" => return app::run_live(rest, out, err),
+                "add" => return pkg::run_user(pkg::Verb::Add, rest, out, err),
+                "try" => return pkg::run_user(pkg::Verb::Try, rest, out, err),
+                "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
+                // T05.6 (D05.6): the lookup for a command that was not found.
+                "which" => return cnf::run("ao which", rest, out, err),
+                _ => {}
+            }
+        }
+        // The same lookup under the name it had first; it names itself as it was called.
+        if table.bin == "rang" && v.name == "cnf" {
+            return cnf::run("rang cnf", rest, out, err);
+        }
+        // T05.11 (X22): `rang apply`.
+        if table.bin == "rang" && v.name == "apply" {
+            return pkg::run_apply_user(rest, out, err);
+        }
+        // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included
+        // (the dispatcher's line above comes first).
+        if table.bin == "rang" && v.name == "backup" {
+            return backup::run_live(rest, out, err);
+        }
+        // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
+        if table.bin == "rang" && v.name == "audit" {
+            return audit::run_live(rest, out, err);
+        }
+        if help {
+            return 0;
+        }
+        return run_stub(table.bin, v, rest, out, err);
     }
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
     let add_flag = matches!(word, "--yes" | "-y" | "--json" | "--core" | "--");
@@ -189,42 +200,6 @@ fn dispatch(
     }
     let _ = writeln!(err, "{}: unknown subcommand: {word}", table.bin);
     2
-}
-
-/// Runs the row `v` of the table of `bin` with the words after it. `called` is what was
-/// typed for it, the binary and the verb or an alias: a verb that names itself in what it
-/// says uses that.
-fn run_row(bin: &str, v: &Verb, called: &str, rest: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    // Verbs whose owning task has landed run their real implementation (T05.9: `--app`,
-    // D05.2; T05.2: `add`, `try`, `rm`, D05.1; T06.1: `rang agent`, D06.1); every other
-    // verb is still a stub.
-    if bin == "rang" && v.name == "agent" {
-        return agent::run(rest, out, err);
-    }
-    if bin == "ao" {
-        match v.name {
-            "--app" => return app::run_live(rest, out, err),
-            "add" => return pkg::run_user(pkg::Verb::Add, rest, out, err),
-            "try" => return pkg::run_user(pkg::Verb::Try, rest, out, err),
-            "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
-            // T05.6 (D05.6): the lookup for a command that was not found.
-            "which" => return cnf::run(called, rest, out, err),
-            _ => {}
-        }
-    }
-    // T05.11 (X22): `rang apply`.
-    if bin == "rang" && v.name == "apply" {
-        return pkg::run_apply_user(rest, out, err);
-    }
-    // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included.
-    if bin == "rang" && v.name == "backup" {
-        return backup::run_live(rest, out, err);
-    }
-    // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
-    if bin == "rang" && v.name == "audit" {
-        return audit::run_live(rest, out, err);
-    }
-    run_stub(bin, v, rest, out, err)
 }
 
 /// Runs one verb as a stub: `--json` prints `{}`, anything else prints a
@@ -250,12 +225,47 @@ fn run_stub(bin: &str, verb: &Verb, args: &[String], out: &mut dyn Write, err: &
     0
 }
 
-/// `--help` text: at most 25 lines total (usage line plus one per verb).
+/// The most lines `--help` may print (D03.14).
+const HELP_LINES: usize = 25;
+/// The column the compact `--help` wraps the names of a group at.
+const HELP_WRAP: usize = 78;
+
+/// `--help` text: at most 25 lines total, in one of two forms (D03.14, F73). The full
+/// form is the usage line plus one line per verb, name and summary. A table it does not
+/// fit in 25 lines is printed in the compact form: the usage line, then per group of
+/// `GROUPS` the names of its verbs in the table's order, wrapped with a hanging indent,
+/// then one line that says where the summaries are (`<verb> --help`, the man page).
 pub fn help_text(table: &Table) -> String {
-    let mut s = format!("usage: {} <verb> [--json] [args...]\n", table.bin);
-    for v in table.verbs {
-        s += &format!("  {:<10} {}\n", v.name, v.summary);
+    let bin = table.bin;
+    let mut s = format!("usage: {bin} <verb> [--json] [args...]\n");
+    // The usage line and one line per verb: the full form, where that fits.
+    if table.verbs.len() < HELP_LINES {
+        for v in table.verbs {
+            s += &format!("  {:<10} {}\n", v.name, v.summary);
+        }
+        return s;
     }
+    for group in GROUPS {
+        // "  hardware:" and then " name" per verb: the names start in column 13.
+        let mut line = format!("  {:<9}", format!("{group}:"));
+        let indent = line.len();
+        let mut names = 0;
+        for v in table.verbs.iter().filter(|v| v.group == *group) {
+            if line.len() > indent && line.len() + 1 + v.name.len() > HELP_WRAP {
+                s += &line;
+                s.push('\n');
+                line = " ".repeat(indent);
+            }
+            line.push(' ');
+            line += v.name;
+            names += 1;
+        }
+        if names > 0 {
+            s += &line;
+            s.push('\n');
+        }
+    }
+    s += &format!("{bin} <verb> --help says what a verb does; the man page ({bin} --man) lists all.\n");
     s
 }
 
@@ -322,15 +332,6 @@ pub fn man_page(table: &Table) -> String {
         s += &format!(".B {}\n", v.name);
         s += &format!("{} (owned by {}).\n", v.summary, v.task);
     }
-    if ALIASES.iter().any(|a| a.bin == table.bin) {
-        s += ".SH ALIASES\n";
-        s += "A name that is not in the list above and runs a verb all the same. It has no line in \\-\\-help; followed by \\-\\-help it says in one line what it stands for.\n";
-        for a in ALIASES.iter().filter(|a| a.bin == table.bin) {
-            s += ".TP\n";
-            s += &format!(".B {}\n", a.name);
-            s += &format!("The same as \\fB{} {}\\fR, with the same arguments and exit status ({}): see \\fB{}\\fR(1).\n", a.of_bin, a.of_verb, a.why, a.of_bin);
-        }
-    }
     if table.bin == "ao" {
         s += ".SH PACKAGE SHORTHAND\n";
         s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error.\n";
@@ -390,6 +391,246 @@ mod tests {
     fn help_fits_budget() {
         assert!(help_text(&RANG).lines().count() <= 25, "rang --help too long");
         assert!(help_text(&AO).lines().count() <= 25, "ao --help too long");
+    }
+
+    /// A table that is not one of the two real ones. The rows live as long as the test
+    /// binary does: `Table` holds `'static` data, as the real tables do.
+    fn made_up(bin: &'static str, verbs: Vec<Verb>) -> Table {
+        Table { bin, verbs: Vec::leak(verbs) }
+    }
+
+    /// `n` verbs, `v01`, `v02`, ...: one after the other into the groups, in `GROUPS`' order.
+    fn numbered(n: usize) -> Vec<Verb> {
+        (0..n)
+            .map(|i| Verb {
+                name: String::leak(format!("v{:02}", i + 1)),
+                group: GROUPS[i % GROUPS.len()],
+                summary: "does something",
+                task: "T00.0",
+            })
+            .collect()
+    }
+
+    /// The full form, written out here a second time: the usage line and one line per verb.
+    fn full_form(table: &Table) -> String {
+        let mut s = format!("usage: {} <verb> [--json] [args...]\n", table.bin);
+        for v in table.verbs {
+            s += &format!("  {:<10} {}\n", v.name, v.summary);
+        }
+        s
+    }
+
+    /// Whether a help text is in the compact form: its second line starts with a group.
+    fn is_compact(help: &str) -> bool {
+        help.lines().nth(1).and_then(|l| l.split_whitespace().next()).is_some_and(|w| w.ends_with(':'))
+    }
+
+    /// The verbs a help text names, in the order it names them, in either form: the first
+    /// word of every indented line of the full form; in the compact form every word of the
+    /// indented lines but the group's, which ends in a colon.
+    fn named_verbs(help: &str) -> Vec<&str> {
+        let compact = is_compact(help);
+        let mut names = Vec::new();
+        for line in help.lines().skip(1).filter(|l| l.starts_with("  ")) {
+            let mut words = line.split_whitespace();
+            if compact {
+                names.extend(words.filter(|w| !w.ends_with(':')));
+            } else {
+                names.extend(words.next());
+            }
+        }
+        names
+    }
+
+    /// What every help text has to hold, in either form: the budget of D03.14, the width,
+    /// and every verb of the table, once.
+    fn check_help(table: &Table) -> String {
+        let help = help_text(table);
+        let bin = table.bin;
+        assert_eq!(help.lines().next(), Some(format!("usage: {bin} <verb> [--json] [args...]").as_str()));
+        assert!(
+            help.lines().count() <= 25,
+            "{bin} --help is {} lines in the compact form, over the 25 of D03.14: the groups must be \
+             rebalanced (GROUPS and the group of each row), so that fewer lines are left half empty",
+            help.lines().count()
+        );
+        for line in help.lines() {
+            assert!(line.chars().count() <= 80, "{bin} --help: a line of {} columns: {line}", line.chars().count());
+            assert_eq!(line, line.trim_end(), "{bin} --help: a line ends in a blank");
+        }
+        let mut named = named_verbs(&help);
+        let mut verbs: Vec<&str> = table.verbs.iter().map(|v| v.name).collect();
+        if !is_compact(&help) {
+            assert_eq!(named, verbs, "{bin} --help: the full form names the verbs in the table's order");
+        }
+        named.sort_unstable();
+        verbs.sort_unstable();
+        assert_eq!(named, verbs, "{bin} --help does not name every verb of its table exactly once");
+        help
+    }
+
+    #[test]
+    fn groups_are_few_and_every_verb_is_in_one() {
+        assert!(GROUPS.len() <= 8, "more than eight groups");
+        for (i, g) in GROUPS.iter().enumerate() {
+            assert!(!g.is_empty() && g.len() <= 8 && g.bytes().all(|b| b.is_ascii_lowercase()), "group {g}");
+            assert!(!GROUPS[..i].contains(g), "group {g} is listed twice");
+        }
+        for table in [&RANG, &AO] {
+            for v in table.verbs {
+                assert!(GROUPS.contains(&v.group), "{} {}: {} is not one of GROUPS", table.bin, v.name, v.group);
+            }
+        }
+    }
+
+    #[test]
+    fn help_names_every_verb_within_25_lines_of_80_columns() {
+        for table in [&RANG, &AO] {
+            let help = check_help(table);
+            // The compact form exactly when the full one, of one line more than there are
+            // verbs, does not fit.
+            if table.verbs.len() <= 24 {
+                assert_eq!(help, full_form(table), "{} --help fits in the full form", table.bin);
+            } else {
+                assert!(is_compact(&help), "{} --help does not fit in the full form", table.bin);
+            }
+        }
+    }
+
+    #[test]
+    fn help_is_full_up_to_24_verbs_and_compact_from_25() {
+        let t24 = made_up("demo", numbered(24));
+        let help = check_help(&t24);
+        assert_eq!(help, full_form(&t24));
+        assert_eq!(help.lines().count(), 25);
+        assert!(help.contains("\n  v24        does something\n"));
+
+        let t25 = made_up("demo", numbered(25));
+        assert_eq!(full_form(&t25).lines().count(), 26);
+        assert_eq!(
+            check_help(&t25),
+            "usage: demo <verb> [--json] [args...]\n\
+             \x20 system:   v01 v08 v15 v22\n\
+             \x20 software: v02 v09 v16 v23\n\
+             \x20 agent:    v03 v10 v17 v24\n\
+             \x20 session:  v04 v11 v18 v25\n\
+             \x20 hardware: v05 v12 v19\n\
+             \x20 data:     v06 v13 v20\n\
+             \x20 network:  v07 v14 v21\n\
+             demo <verb> --help says what a verb does; the man page (demo --man) lists all.\n"
+        );
+    }
+
+    #[test]
+    fn compact_help_leaves_out_an_empty_group_and_keeps_the_tables_order() {
+        let mut verbs = numbered(25);
+        for v in &mut verbs {
+            v.group = if v.name < "v11" { "network" } else { "system" };
+        }
+        assert_eq!(
+            check_help(&made_up("demo", verbs)),
+            "usage: demo <verb> [--json] [args...]\n\
+             \x20 system:   v11 v12 v13 v14 v15 v16 v17 v18 v19 v20 v21 v22 v23 v24 v25\n\
+             \x20 network:  v01 v02 v03 v04 v05 v06 v07 v08 v09 v10\n\
+             demo <verb> --help says what a verb does; the man page (demo --man) lists all.\n"
+        );
+    }
+
+    #[test]
+    fn compact_help_wraps_at_78_columns_with_a_hanging_indent() {
+        // 60 verbs, 36 of them in one group: its names do not fit on one line.
+        let mut verbs = numbered(60);
+        for v in &mut verbs[28..] {
+            v.group = "system";
+        }
+        let help = check_help(&made_up("demo", verbs));
+        assert!(is_compact(&help));
+        let system: Vec<&str> = help.lines().skip(1).take_while(|l| !l.starts_with("  software:")).collect();
+        assert_eq!(
+            system,
+            [
+                "  system:   v01 v08 v15 v22 v29 v30 v31 v32 v33 v34 v35 v36 v37 v38 v39 v40",
+                "            v41 v42 v43 v44 v45 v46 v47 v48 v49 v50 v51 v52 v53 v54 v55 v56",
+                "            v57 v58 v59 v60",
+            ]
+        );
+        assert!(help.lines().all(|l| l.len() <= 78), "a line is wider than 78 columns");
+        assert_eq!(help.lines().count(), 1 + 3 + 6 + 1);
+
+        // A name that ends in column 78 stays on its line; one column more and it starts the next.
+        let one_group = |sixteenth: &'static str| {
+            let mut verbs = numbered(25);
+            for v in &mut verbs {
+                v.group = "data";
+            }
+            verbs[15].name = sixteenth;
+            check_help(&made_up("demo", verbs))
+        };
+        let help = one_group("v16-78");
+        let lines: Vec<&str> = help.lines().collect();
+        assert_eq!(lines[1].len(), 78);
+        assert!(lines[1].starts_with("  data:     v01 v02 ") && lines[1].ends_with(" v15 v16-78"));
+        assert_eq!(lines[2], "            v17 v18 v19 v20 v21 v22 v23 v24 v25");
+        let help = one_group("v16-079");
+        let lines: Vec<&str> = help.lines().collect();
+        assert!(lines[1].ends_with(" v14 v15"));
+        assert_eq!(lines[2], "            v16-079 v17 v18 v19 v20 v21 v22 v23 v24 v25");
+    }
+
+    // What `rang --help` prints once the table has one verb more than today: shown by
+    // `cargo test rang_with_one_more_verb -- --nocapture`.
+    #[test]
+    fn rang_with_one_more_verb_is_compact_and_names_them_all() {
+        let mut verbs: Vec<Verb> =
+            RANG.verbs.iter().map(|v| Verb { name: v.name, group: v.group, summary: v.summary, task: v.task }).collect();
+        verbs.push(Verb { name: "extra", group: "session", summary: "a verb made up for this test", task: "T00.0" });
+        let n = verbs.len();
+        let help = check_help(&made_up("rang", verbs));
+        assert!(n < 25 || is_compact(&help));
+        println!("{help}");
+    }
+
+    #[test]
+    fn verb_help_prints_the_summary_of_every_verb() {
+        fn own_help(run: fn(&[String], &mut dyn Write, &mut dyn Write) -> u8) -> String {
+            let mut out = Vec::new();
+            assert_eq!(run(&["--help".to_string()], &mut out, &mut Vec::new()), 0);
+            String::from_utf8(out).unwrap()
+        }
+        for (table, pkg_fallback) in [(&RANG, false), (&AO, true)] {
+            for v in table.verbs {
+                let (code, out, err) = run_captured(table, &[v.name, "--help"], pkg_fallback);
+                let line = format!("{} {}: {}\n", table.bin, v.name, v.summary);
+                assert!(line.len() <= 81, "{} {} --help: a line of more than 80 columns", table.bin, v.name);
+                assert_eq!(
+                    (code, err.as_str()),
+                    (0, ""),
+                    "{} {} --help: a built verb either answers --help itself or is in NO_HELP_OF_ITS_OWN",
+                    table.bin,
+                    v.name
+                );
+                // A verb with a longer help of its own prints it below the line, as it is.
+                let below = match (table.bin, v.name) {
+                    ("rang", "agent") => own_help(agent::run),
+                    ("rang", "backup") => own_help(backup::run_live),
+                    ("rang", "audit") => own_help(audit::run_live),
+                    ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
+                    _ => String::new(),
+                };
+                assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);
+            }
+        }
+        // The list names verbs of the two tables.
+        for (bin, name) in NO_HELP_OF_ITS_OWN {
+            let table = if *bin == "rang" { &RANG } else { &AO };
+            assert!(table.bin == *bin && table.verbs.iter().any(|v| v.name == *name), "{bin} {name} is not a verb");
+        }
+        assert_eq!(own_help(audit::run_live), audit::HELP);
+        // Only as the first word after the verb: further on it is the verb's own business.
+        let (code, out, err) = run_captured(&RANG, &["status", "--json", "--help"], false);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", "rang: unknown flag: --help\n"));
+        let (code, _, err) = run_captured(&AO, &["add", "htop", "--help"], true);
+        assert_eq!((code, err.as_str()), (2, "ao add: unknown flag: --help\n"));
     }
 
     #[test]
@@ -496,7 +737,10 @@ mod tests {
 
     #[test]
     fn help_and_man_page_name_apply() {
-        assert!(help_text(&RANG).contains("\n  apply      make the installed packages match /etc/apk/world\n"));
+        // In the help in either of its forms, and with its summary in `rang apply --help`.
+        assert!(named_verbs(&help_text(&RANG)).contains(&"apply"));
+        let (code, out, _) = run_captured(&RANG, &["apply", "--help"], false);
+        assert_eq!((code, out.as_str()), (0, "rang apply: make the installed packages match /etc/apk/world\n"));
         let man = man_page(&RANG);
         assert!(man.contains(".B apply\n") && man.contains(".SH APPLY\n") && man.contains("\\-\\-commit"));
         assert!(man_page(&AO).contains("/etc/apk/world.lock"));
@@ -504,10 +748,11 @@ mod tests {
 
     #[test]
     fn audit_is_dispatched_to_its_own_code() {
-        // `rang audit --help` is the verb's usage, not the stub's "unknown flag".
+        // `rang audit --help` is the verb's usage, not the stub's "unknown flag", below the
+        // line every verb gets from the dispatcher.
         let (code, out, _) = run_captured(&RANG, &["audit", "--help"], false);
         assert_eq!(code, 0);
-        assert_eq!(out, audit::HELP);
+        assert_eq!(out, format!("rang audit: list installed packages with known security fixes pending\n{}", audit::HELP));
         let (code, out, err) = run_captured(&RANG, &["audit", "--bogus"], false);
         assert_eq!(code, 2);
         assert!(out.is_empty());
@@ -518,78 +763,14 @@ mod tests {
         assert!(out.is_empty());
         assert!(err.contains("no verdict"));
         // The verb is in the help and in the man page, with its exit codes.
-        assert!(help_text(&RANG).contains("\n  audit "));
+        assert!(named_verbs(&help_text(&RANG)).contains(&"audit"));
         let man = man_page(&RANG);
         assert!(man.contains(".SH AUDIT\n") && man.contains("4 no verdict"));
         assert!(!man_page(&AO).contains("AUDIT"));
     }
 
-    /// Every word that may stand first on a command line of either binary: the rows of
-    /// both tables, the aliases, and words that are neither.
-    fn first_words() -> Vec<&'static str> {
-        let mut words: Vec<&str> = RANG.verbs.iter().chain(AO.verbs).map(|v| v.name).collect();
-        words.extend(ALIASES.iter().flat_map(|a| [a.name, a.of_verb]));
-        words.extend(["cnf2", "whic", "nosuchcmd", "", "--help", "--man", "CNF", "htop"]);
-        words
-    }
-
-    // The condition of the alias (T05.6): a name runs a verb only if it is a row of the
-    // binary's help or an alias declared in ALIASES, which the man page lists.
-    #[test]
-    fn only_rows_and_declared_aliases_name_a_verb() {
-        for table in [&RANG, &AO] {
-            let help = help_text(table);
-            let man = man_page(table);
-            for word in first_words() {
-                let row = table.verbs.iter().any(|v| v.name == word);
-                let alias = ALIASES.iter().find(|a| a.bin == table.bin && a.name == word);
-                match named(table, word) {
-                    Some(Named::Row(v)) => {
-                        assert!(row && v.name == word, "{} {word}", table.bin);
-                        assert!(help.lines().any(|l| l.split_whitespace().next() == Some(word)), "{} --help has no line for {word}", table.bin);
-                    }
-                    Some(Named::Alias(a, of)) => {
-                        let declared = alias.unwrap_or_else(|| panic!("{} {word} runs a verb and is not declared", table.bin));
-                        assert!(a.bin == declared.bin && a.name == declared.name && of.name == a.of_verb);
-                        assert!(man.contains(&format!(".SH ALIASES\n")) && man.contains(&format!(".TP\n.B {word}\nThe same as \\fB{} {}\\fR", a.of_bin, a.of_verb)), "{}(1) does not list the alias {word}", table.bin);
-                    }
-                    None => assert!(!row && alias.is_none(), "{} {word} is a row or an alias and names nothing", table.bin),
-                }
-                // What `named` does not know is run by nothing: it is an unknown subcommand or
-                // flag, or for ao the name of a package (shown by add's own argument check).
-                if named(table, word).is_none() && !word.is_empty() && word != "--help" && word != "--man" {
-                    let (code, out, err) = run_captured(table, &[word, "--no-such-flag"], table.bin == "ao");
-                    assert_eq!(code, 2, "{} {word}", table.bin);
-                    assert!(out.is_empty());
-                    let want = match (table.bin, word.starts_with('-')) {
-                        ("ao", false) => "ao add: unknown flag: --no-such-flag\n".to_string(),
-                        (bin, true) => format!("{bin}: unknown flag: {word}\n"),
-                        (bin, false) => format!("{bin}: unknown subcommand: {word}\n"),
-                    };
-                    assert_eq!(err, want, "{} {word}", table.bin);
-                }
-            }
-        }
-        // Every alias is sound: its own binary has no row of that name, the row it stands
-        // for is there and is a line of that binary's help, and no name is declared twice.
-        for (i, a) in ALIASES.iter().enumerate() {
-            let own = table_of(a.bin).expect("the binary of an alias");
-            let of = table_of(a.of_bin).expect("the binary of the row");
-            assert!(!own.verbs.iter().any(|v| v.name == a.name), "{} {} is a row and an alias", a.bin, a.name);
-            assert!(of.verbs.iter().any(|v| v.name == a.of_verb), "{} {}: no row {} {}", a.bin, a.name, a.of_bin, a.of_verb);
-            assert!(help_text(of).contains(&format!("\n  {:<10} ", a.of_verb)));
-            assert!(!help_text(own).lines().any(|l| l.split_whitespace().next() == Some(a.name)), "an alias has no line in --help");
-            assert!(!ALIASES[..i].iter().any(|b| b.bin == a.bin && b.name == a.name));
-            assert!(matches!(named(own, a.name), Some(Named::Alias(..))));
-        }
-    }
-
     #[test]
     fn rang_cnf_is_ao_which() {
-        // The alias says what it is, in one line.
-        let (code, out, err) = run_captured(&RANG, &["cnf", "--help"], false);
-        assert_eq!((code, err.as_str()), (0, ""));
-        assert_eq!(out, "rang cnf: the same as ao which (the name the lookup had first, kept for one release): say what a command that was not found is and how to get it\n");
         // Both names run the same code, each under the name that was typed: the usage error.
         let (code, out, err) = run_captured(&RANG, &["cnf"], false);
         assert_eq!((code, out.as_str()), (2, ""));
@@ -600,11 +781,16 @@ mod tests {
         let (code, _, err) = run_captured(&RANG, &["cnf", "--bogus", "htop"], false);
         assert_eq!(code, 2);
         assert!(err.starts_with("rang cnf: unknown flag: --bogus\n"), "{err}");
-        // `ao which --help` is the verb's own usage.
+        // `--help` of either: its row, then the usage of the lookup.
+        let usage = "usage: ao which [--json] <command>\n       rang cnf [--json] <command>   (the same)\n";
         let (code, out, _) = run_captured(&AO, &["which", "--help"], true);
-        assert_eq!((code, out.as_str()), (0, "usage: ao which [--json] <command>\n       rang cnf [--json] <command>   (the same)\n"));
+        assert_eq!((code, out), (0, format!("ao which: say what a command that was not found is and how to get it\n{usage}")));
+        let (code, out, _) = run_captured(&RANG, &["cnf", "--help"], false);
+        assert_eq!((code, out), (0, format!("rang cnf: the same as ao which: what a command that was not found is\n{usage}")));
         // Not a stub: with --json and no command it is a usage error, not `{}`.
         let (code, out, _) = run_captured(&AO, &["which", "--json"], true);
+        assert_eq!((code, out.as_str()), (2, ""));
+        let (code, out, _) = run_captured(&RANG, &["cnf", "--json"], false);
         assert_eq!((code, out.as_str()), (2, ""));
         // The other way round there is nothing: rang has no `which`, and for ao `cnf` is a
         // package name like any other word.
@@ -612,10 +798,10 @@ mod tests {
         assert_eq!((code, err.as_str()), (2, "rang: unknown subcommand: which\n"));
         let (code, _, err) = run_captured(&AO, &["cnf", "--bogus"], true);
         assert_eq!((code, err.as_str()), (2, "ao add: unknown flag: --bogus\n"));
-        // The row is in ao's help and both man pages say where the lookup is.
+        // Each is a row of its table, and ao(1) has the section.
         assert!(help_text(&AO).contains("\n  which      say what a command that was not found is and how to get it\n"));
-        assert!(man_page(&AO).contains(".SH WHICH\n") && man_page(&RANG).contains(".SH ALIASES\n"));
-        assert!(!man_page(&AO).contains(".SH ALIASES\n"));
+        assert!(named_verbs(&help_text(&RANG)).contains(&"cnf"));
+        assert!(man_page(&AO).contains(".SH WHICH\n") && man_page(&RANG).contains(".B cnf\nthe same as ao which"));
     }
 
     #[test]

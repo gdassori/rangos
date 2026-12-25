@@ -76,11 +76,9 @@ repair a broken update or ESP (owned by T04.6).
 .TP
 .B audit
 list installed packages with known security fixes pending (owned by T09.6).
-.SH ALIASES
-A name that is not in the list above and runs a verb all the same. It has no line in \-\-help; followed by \-\-help it says in one line what it stands for.
 .TP
 .B cnf
-The same as \fBao which\fR, with the same arguments and exit status (the name the lookup had first, kept for one release): see \fBao\fR(1).
+the same as ao which: what a command that was not found is (owned by T05.6).
 .SH AGENT
 \fBagent\fR lists, chooses, checks, signs in to, starts and asks the coding agents. An agent is described by one file, \fIid\fR.agent: the system's are in /usr/share/\fIproduct id\fR/agents.d (one is shipped, \fBclaude\fR, Claude Code), a person's own in ~/.config/\fIproduct id\fR/agents.d. A file there cannot take the id of a shipped agent: it is reported and not used. Where no agent is named, the active one is meant: the one chosen with \fBuse\fR, Claude Code before any choice.
 .TP
