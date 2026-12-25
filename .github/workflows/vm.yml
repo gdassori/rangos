@@ -1,0 +1,267 @@
+name: vm
+
+# Builds the image, boots it in QEMU under KVM, runs the smoke tests (serial + the
+# graphical desktop smoke test, T10.13) and publishes the report (run.json + screenshots)
+# to the gh-pages branch. Folds in T10.1 (the KVM probe).
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push on the same ref cancels a run in progress, except on main: there the run in
+# progress finishes (its report is still published by the job publish) and the newer one
+# waits its turn instead.
+concurrency:
+  group: vm-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # The desktop smoke test alone downloads about 450 MiB of packages for the installed
+    # disk image on a fresh runner (test/smoke-desktop.sh); a generous ceiling here is so a
+    # genuinely stuck run fails loud instead of burning the whole job minutes budget.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # GitHub-hosted Linux runners that expose /dev/kvm need this udev rule to make it
+      # usable by an unprivileged container (see plan/design/10-quality.md D10.3). A runner
+      # without /dev/kvm at all must fail here, clearly, rather than silently falling back
+      # to a slow TCG boot later (T10.1).
+      - name: Enable /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: KVM probe (T10.1)
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm is not present on this runner - no hardware acceleration available; refusing to fall back to a silently slow TCG boot" >&2
+            exit 1
+          fi
+          ls -l /dev/kvm
+
+      - name: build.sh check
+        run: ./build.sh check
+
+      - name: build.sh all
+        run: ./build.sh all
+
+      - name: Boot test (test/boot.sh)
+        run: test/boot.sh out/rangos.efi
+
+      - name: Serial smoke command (test/run.sh)
+        run: test/run.sh 'cat /etc/os-release'
+
+      - name: Graphical desktop smoke test (test/smoke-desktop.sh, T10.13)
+        run: test/smoke-desktop.sh
+
+      # Runs even if an earlier step failed, so a build/boot failure still produces a
+      # report: the publish job below is meant to show failed runs too, not just green
+      # ones. If test/smoke-desktop.sh never got to write out/report/run.json, a minimal
+      # one is synthesized here so the run still has something to publish.
+      - name: Collect the report (and serial logs)
+        if: always()
+        run: |
+          mkdir -p out/report
+          if [ -s out/test/serial.log ]; then
+            cp out/test/serial.log out/report/serial.log
+          fi
+          if [ ! -s out/report/run.json ]; then
+            python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          commit = subprocess.run(
+              ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+          ).stdout.strip() or "unknown"
+          date = subprocess.run(
+              ["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"],
+              capture_output=True,
+              text=True,
+              check=False,
+              env={**os.environ, "LC_ALL": "C"},
+          ).stdout.strip()
+          report = {
+              "commit": commit,
+              "date": date,
+              "pass": False,
+              "steps": {},
+              "timings_s": {},
+              "guest_uptime_s": {},
+              "images": {},
+              "title": "",
+              "url": "",
+              "reason": "a step before the desktop smoke test produced its own report failed; see the workflow run logs",
+          }
+          os.makedirs("out/report", exist_ok=True)
+          with open("out/report/run.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, indent=2, sort_keys=True)
+              f.write("\n")
+          PY
+          fi
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: report
+          path: out/report/
+          if-no-files-found: warn
+          retention-days: 90
+
+  # Adds this run's report to the gh-pages branch, regenerates the site (site/build.py) and
+  # checks it (site/check.py). Runs even when `test` failed, so a red run is published too
+  # (with pass: false) instead of disappearing from the history. Pushes only on main; a
+  # pull-request run (or any other ref) is a dry run that prints what it would have
+  # published and checks the result, but writes nothing to gh-pages.
+  publish:
+    needs: test
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Serializes publishes regardless of which ref triggered them, so two runs never race
+    # pushing to the same gh-pages branch.
+    concurrency:
+      group: gh-pages-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write # the push to gh-pages (main only, see PUSH below)
+      pages: write # the Pages build request after the push
+    env:
+      PUSH: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    steps:
+      # The generator (site/) of the commit under test. No credentials kept here; the push
+      # further down authenticates explicitly with the workflow token, only when PUSH.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download this run's report
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: report
+          path: report
+
+      - name: Minimal report if the artifact could not be downloaded
+        if: steps.download.outcome == 'failure'
+        run: |
+          mkdir -p report
+          cat > report/run.json <<EOF
+          {
+            "commit": "${GITHUB_SHA}",
+            "date": "$(LC_ALL=C date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "pass": false,
+            "steps": {},
+            "timings_s": {},
+            "guest_uptime_s": {},
+            "images": {},
+            "title": "",
+            "url": "",
+            "reason": "the test job produced no report artifact at all"
+          }
+          EOF
+
+      - name: Fetch the gh-pages branch (create it as an orphan if it does not exist yet)
+        run: |
+          set -euo pipefail
+          git config --global user.name "rangos-ci"
+          git config --global user.email "ci@users.noreply.github.com" # privacy-check: allow (generic no-reply address, not personal)
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          if git ls-remote --exit-code "$remote" gh-pages >/dev/null 2>&1; then
+            git clone --quiet --depth 1 --branch gh-pages "$remote" site-pub
+          else
+            echo "gh-pages does not exist yet on $remote: starting an empty orphan branch"
+            mkdir site-pub
+            git -C site-pub init -q -b gh-pages
+            git -C site-pub commit -q --allow-empty -m "gh-pages: initial empty branch"
+          fi
+
+      - name: Add this run to the site, regenerate it, and check it
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 site/add_run.py site-pub "$RUN_ID" report
+          python3 site/build.py site-pub
+          python3 site/check.py site-pub
+
+      - name: Commit the updated site
+        id: commit
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cd site-pub
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing changed in the generated site"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -q -m "report: run $RUN_ID (${GITHUB_SHA})"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push to gh-pages (main only; dry run elsewhere)
+        id: push
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cd site-pub
+          if [ "$PUSH" != "true" ]; then
+            echo "dry run (ref=$GITHUB_REF, event=$GITHUB_EVENT_NAME): would push the following to gh-pages, nothing pushed:"
+            git show --stat HEAD
+            exit 0
+          fi
+          git remote set-url origin "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
+          attempt=1
+          while true; do
+            if git push origin HEAD:gh-pages; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::push to gh-pages failed after $attempt attempts" >&2
+              exit 1
+            fi
+            echo "push rejected (gh-pages moved since the clone): re-fetching and rebasing, attempt $attempt" >&2
+            git fetch --quiet origin gh-pages
+            git rebase origin/gh-pages
+            attempt=$((attempt + 1))
+          done
+
+      # A push made with GITHUB_TOKEN does not start a Pages build by itself (GitHub
+      # documents this for the publishing branch), so it is requested explicitly; then the
+      # live site is polled until it shows this run.
+      - name: Request a Pages build and wait for it to go live
+        if: steps.push.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" --silent \
+            || echo "::warning::the request for a Pages build was refused; relying on one being triggered another way"
+          url="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/runs/${RUN_ID}/index.html"
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 10 "$url?check=$i-$RANDOM" >/dev/null 2>&1; then
+              echo "the live site shows run $RUN_ID at $url (try $i)"
+              exit 0
+            fi
+            echo "try $i of 60: $url not live yet"
+            sleep 10
+          done
+          echo "::error::$url never came up within about 10 minutes" >&2
+          exit 1

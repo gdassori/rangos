@@ -37,6 +37,20 @@ The design and the task list live in [`plan/`](plan/): start with
 [`plan/proposal.md`](plan/proposal.md), [`plan/design/00-index.md`](plan/design/00-index.md) and
 [`plan/tasks.md`](plan/tasks.md).
 
+## CI and test reports
+
+Every push and pull request runs `.github/workflows/vm.yml`: it builds the image, boots it
+under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
+(`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
+screenshots). Runs on `main` publish their report (pass/fail, timings and the screenshots)
+to GitHub Pages:
+
+https://gdassori.github.io/rangos/
+
+A pull-request run only dry-runs the publish step and checks the generated pages; it never
+writes to the published site. The generator that turns a run's `run.json` and screenshots
+into the pages lives in [`site/`](site/) and keeps at most the latest 50 runs.
+
 ## Privacy guard
 
 This is a public repository. `scripts/privacy-check` scans tracked files for e-mail addresses,
