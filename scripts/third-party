@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Refreshes the generated tables of THIRD_PARTY.md (T01.1, design D01.7).
+
+Usage: scripts/third-party [--check]
+
+THIRD_PARTY.md is hand-written prose around tables this script owns. Each table sits
+between a pair of marker comments, `<!-- generated:NAME -->` and `<!-- /generated:NAME -->`;
+everything between a pair is replaced, everything else is left alone.
+
+  alpine-image    every package of recipe.lock (what `./build.sh rootfs` installs into the
+                  live image), with the version pinned there
+  alpine-install  the packages the installer names for the installed system
+                  (BASE_PACKAGES in overlay/usr/sbin/installer)
+  alpine-build    the packages `build.sh` and `test/Dockerfile` add to the build and test
+                  containers (`apk add --no-cache ...`), plus apk-tools-static
+  rust            every crate of the tracked Cargo.lock files that does not come from this
+                  repository, from `cargo metadata`
+
+Licence, upstream URL and source package of an Alpine package are read from the APKINDEX of
+ALPINE_MIRROR/ALPINE_BRANCH (recipe.conf), repositories main and community: the script needs
+network access to that mirror. `cargo` is needed only once a Cargo.lock names a crate from
+outside this repository.
+
+Default: rewrite THIRD_PARTY.md in place. --check: write nothing, exit 1 if the file would
+change. Exit status: 0 done or up to date, 1 stale (--check), 2 usage or environment error.
+"""
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TARGET = "THIRD_PARTY.md"
+REPOS = ("main", "community")
+# Fetched by fetch_apk_static in build.sh with `apk fetch`, not `apk add`.
+FETCHED = ("build.sh", "apk-tools-static")
+APK_ADD_RE = re.compile(r"apk add --no-cache((?: +[a-z0-9][a-z0-9._+-]*)+)")
+PKG_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._+-]*$")
+
+
+class Problem(Exception):
+    """An input this script cannot work with; the message names it."""
+
+
+def read(path):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+        return f.read()
+
+
+def recipe_var(name):
+    m = re.search(rf"^{name}=([^\n#]*)", read("recipe.conf"), re.M)
+    if not m or not m.group(1).strip().strip('"'):
+        raise Problem(f"{name} missing in recipe.conf")
+    return m.group(1).strip().strip('"')
+
+
+def fetch_index(mirror, branch, arch):
+    """name -> (repository, {field letter: value}) for main and community; main wins."""
+    index = {}
+    for repo in REPOS:
+        url = f"{mirror}/{branch}/{repo}/{arch}/APKINDEX.tar.gz"
+        try:
+            with urllib.request.urlopen(url, timeout=120) as resp:
+                blob = resp.read()
+            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+                text = tar.extractfile("APKINDEX").read().decode("utf-8")
+        except (OSError, KeyError, tarfile.TarError) as exc:
+            raise Problem(f"cannot read {url}: {exc}") from exc
+        for record in text.split("\n\n"):
+            fields = dict(line.split(":", 1) for line in record.splitlines() if ":" in line)
+            if "P" in fields:
+                index.setdefault(fields["P"], (repo, fields))
+    return index
+
+
+def cell(text):
+    return text.replace("|", "\\|").strip() or "-"
+
+
+def table(header, rows):
+    out = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    out += ["| " + " | ".join(cell(c) for c in row) + " |" for row in rows]
+    return "\n".join(out)
+
+
+def alpine_row(index, name):
+    if name not in index:
+        raise Problem(f"package {name} is not in the Alpine index (main, community)")
+    repo, fields = index[name]
+    if not fields.get("L"):
+        raise Problem(f"package {name} has no licence field in the Alpine index")
+    return repo, fields
+
+
+def alpine_image(index):
+    rows = []
+    for line in read("recipe.lock").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        name, version = line.split()[:2]
+        repo, fields = alpine_row(index, name)
+        if fields.get("V") != version:
+            print(
+                f"third-party: note: {name} is {version} in recipe.lock and {fields.get('V')} in "
+                "the index; the licence shown is the index's",
+                file=sys.stderr,
+            )
+        rows.append((f"`{name}`", version, fields["L"], f"{repo}/{fields.get('o', name)}", fields.get("U", "")))
+    if not rows:
+        raise Problem("recipe.lock lists no package")
+    return table(("Package", "Version", "Licence", "aports", "Upstream"), rows)
+
+
+def alpine_install(index):
+    m = re.search(r'^BASE_PACKAGES="([^"\n]*)"', read("overlay/usr/sbin/installer"), re.M)
+    if not m or not m.group(1).split():
+        raise Problem("no BASE_PACKAGES line in overlay/usr/sbin/installer")
+    rows = []
+    for name in sorted(set(m.group(1).split())):
+        repo, fields = alpine_row(index, name)
+        rows.append((f"`{name}`", fields["L"], f"{repo}/{fields.get('o', name)}", fields.get("U", "")))
+    return table(("Package", "Licence", "aports", "Upstream"), rows)
+
+
+def alpine_build(index):
+    used = {}
+    for path in ("build.sh", "test/Dockerfile"):
+        names = [n for group in APK_ADD_RE.findall(read(path)) for n in group.split()]
+        if not names:
+            raise Problem(f"no `apk add --no-cache <packages>` line found in {path}")
+        for name in names:
+            used.setdefault(name, []).append(path)
+    path, name = FETCHED
+    if name not in read(path):
+        raise Problem(f"{path} no longer names {name}; update FETCHED in this script")
+    used.setdefault(name, []).append(path)
+    rows = []
+    for name in sorted(used):
+        repo, fields = alpine_row(index, name)
+        where = ", ".join(f"`{p}`" for p in sorted(set(used[name])))
+        rows.append((f"`{name}`", fields["L"], f"{repo}/{fields.get('o', name)}", fields.get("U", ""), where))
+    return table(("Package", "Licence", "aports", "Upstream", "Added by"), rows)
+
+
+def tracked_lockfiles():
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "--", "Cargo.lock", "*/Cargo.lock"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise Problem(f"git ls-files failed: {exc}") from exc
+    return sorted(out.split())
+
+
+def rust():
+    locks = tracked_lockfiles()
+    if not locks:
+        raise Problem("no tracked Cargo.lock")
+    crates = {}
+    for lock in locks:
+        # A [[package]] with a `source` line comes from a registry or a git repository;
+        # one without is a crate of this repository.
+        if not re.search(r"^source = ", read(lock), re.M):
+            continue
+        manifest = os.path.join(os.path.dirname(lock), "Cargo.toml")
+        try:
+            meta = subprocess.run(
+                ["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", manifest],
+                cwd=ROOT, capture_output=True, text=True, check=True,
+            ).stdout
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise Problem(f"cargo metadata failed for {manifest}: {getattr(exc, 'stderr', '') or exc}") from exc
+        for pkg in json.loads(meta)["packages"]:
+            if pkg.get("source") is None:
+                continue
+            licence = pkg.get("license") or (f"see `{pkg['license_file']}` in the crate" if pkg.get("license_file") else "")
+            if not licence:
+                raise Problem(f"crate {pkg['name']} {pkg['version']} declares no licence")
+            key = (pkg["name"], pkg["version"])
+            entry = crates.setdefault(key, (licence, pkg.get("repository") or pkg.get("homepage") or "", []))
+            entry[2].append(lock)
+    listed = ", ".join(f"`{lock}`" for lock in locks)
+    if not crates:
+        return f"None: every crate in {listed} is part of this repository."
+    rows = [
+        (f"`{name}`", version, licence, url, ", ".join(f"`{lock}`" for lock in sorted(set(where))))
+        for (name, version), (licence, url, where) in sorted(crates.items())
+    ]
+    return table(("Crate", "Version", "Licence", "Source", "Locked in"), rows)
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in ([], ["--check"]):
+        print(f"usage: {sys.argv[0]} [--check]", file=sys.stderr)
+        return 2
+    try:
+        index = fetch_index(recipe_var("ALPINE_MIRROR"), recipe_var("ALPINE_BRANCH"), recipe_var("ARCH"))
+        blocks = {
+            "alpine-image": alpine_image(index),
+            "alpine-install": alpine_install(index),
+            "alpine-build": alpine_build(index),
+            "rust": rust(),
+        }
+        old = read(TARGET)
+        new = old
+        for name, body in blocks.items():
+            begin, end = f"<!-- generated:{name} -->", f"<!-- /generated:{name} -->"
+            if new.count(begin) != 1 or new.count(end) != 1 or new.index(begin) > new.index(end):
+                raise Problem(f"{TARGET} needs exactly one '{begin}' ... '{end}' pair")
+            head, rest = new.split(begin, 1)
+            new = head + begin + "\n" + body + "\n" + end + rest.split(end, 1)[1]
+    except (Problem, OSError) as exc:
+        print(f"third-party: {exc}", file=sys.stderr)
+        return 2
+    if new == old:
+        print(f"third-party: {TARGET} is up to date")
+        return 0
+    if args:
+        print(f"third-party: {TARGET} is stale; run scripts/third-party", file=sys.stderr)
+        return 1
+    with open(os.path.join(ROOT, TARGET), "w", encoding="utf-8") as f:
+        f.write(new)
+    print(f"third-party: {TARGET} rewritten")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

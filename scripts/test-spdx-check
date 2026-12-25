@@ -1,0 +1,175 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Usage: scripts/test-spdx-check
+# Exercises scripts/spdx-check (T01.1) in throwaway git repositories under
+# /tmp, never in this repository itself:
+#   1. a scratch copy of this repository's tracked files must pass (the
+#      Done-check "exits 0 on the tree"); a planted file without the header
+#      makes it exit 1 and name the file; removing it gives exit 0 again;
+#   2. small repositories pin down where the line may be, which licence
+#      expressions pass, the exemptions, and what --fix writes.
+set -u
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+SPDX_CHECK="$HERE/spdx-check"
+SRC=$(cd "$HERE/.." && git rev-parse --show-toplevel) || { echo "not a git repository" >&2; exit 2; }
+ID="SPDX-License-Identifier:"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/spdx-check-test.XXXXXX")
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT INT TERM
+
+pass=0
+fail=0
+
+# check <description> <expected rc> <path expected in the output, or ""> <command...>
+check() {
+	desc=$1
+	expected_rc=$2
+	expected_path=$3
+	shift 3
+	out=$("$@" 2>/dev/null)
+	rc=$?
+	ok=1
+	if [ "$rc" != "$expected_rc" ]; then
+		ok=0
+		echo "FAIL $desc: rc=$rc, expected $expected_rc" >&2
+		echo "$out" >&2
+	fi
+	if [ -n "$expected_path" ] && ! printf '%s\n' "$out" | grep -qxF "$expected_path"; then
+		ok=0
+		echo "FAIL $desc: output does not list '$expected_path':" >&2
+		echo "$out" >&2
+	fi
+	if [ "$ok" = 1 ]; then
+		pass=$((pass + 1))
+	else
+		fail=$((fail + 1))
+	fi
+}
+
+# expect <description> <condition command...>
+expect() {
+	desc=$1
+	shift
+	if "$@"; then
+		pass=$((pass + 1))
+	else
+		fail=$((fail + 1))
+		echo "FAIL $desc" >&2
+	fi
+}
+
+mkrepo() {
+	rm -rf "$WORK/repo"
+	mkdir -p "$WORK/repo"
+	(cd "$WORK/repo" && git init -q && git config user.email test@example.com && git config user.name test)
+}
+
+run() { (cd "$WORK/repo" && "$SPDX_CHECK" "$@"); }
+add() { (cd "$WORK/repo" && git add -A); }
+
+# --- 1. the tree itself: clean, then a planted file, then clean again ---
+
+mkrepo
+(cd "$SRC" && git ls-files) | while IFS= read -r f; do
+	[ -f "$SRC/$f" ] || continue
+	mkdir -p "$WORK/repo/$(dirname "$f")"
+	cp -p "$SRC/$f" "$WORK/repo/$f"
+done
+add
+check "tree: every tracked file is stamped or exempt" 0 "" run
+
+printf '#!/bin/sh\necho planted\n' >"$WORK/repo/scripts/planted-without-header"
+add
+check "tree: planted file without header" 1 "scripts/planted-without-header" run
+
+(cd "$WORK/repo" && git rm -q -f scripts/planted-without-header)
+check "tree: clean again after removing the planted file" 0 "" run
+
+# --- 2. where the line may be ---
+
+mkrepo
+printf '#!/bin/sh\n# %s Apache-2.0\necho ok\n' "$ID" >"$WORK/repo/a.sh"
+printf '// %s Apache-2.0\nfn main() {}\n' "$ID" >"$WORK/repo/b.rs"
+printf '<!doctype html>\n<!-- %s Apache-2.0 -->\n<p>x</p>\n' "$ID" >"$WORK/repo/c.html"
+printf '/* %s Apache-2.0 */\nbody {}\n' "$ID" >"$WORK/repo/d.css"
+add
+check "line 1, line 2 after #! or <!doctype, with a comment closer" 0 "" run
+
+mkrepo
+printf '#!/bin/sh\n# a comment first\n# %s Apache-2.0\n' "$ID" >"$WORK/repo/late.sh"
+add
+check "line 3 is too late" 1 "late.sh" run
+
+mkrepo
+printf '# a comment first\n# %s Apache-2.0\n' "$ID" >"$WORK/repo/second.conf"
+add
+check "line 2 without an interpreter line is too late" 1 "second.conf" run
+
+mkrepo
+printf 'no header here\n' >"$WORK/repo/notes.txt"
+add
+check "a text file of no particular kind is checked too" 1 "notes.txt" run
+
+# --- other licence expressions do not pass ---
+
+mkrepo
+printf '# %s MIT\n' "$ID" >"$WORK/repo/mit.sh"
+add
+check "another licence" 1 "mit.sh" run
+
+mkrepo
+printf '# %s Apache-2.0 WITH LLVM-exception\n' "$ID" >"$WORK/repo/exc.sh"
+add
+check "Apache-2.0 with an exception is another licence" 1 "exc.sh" run
+
+# --- exemptions and skipped files ---
+
+mkrepo
+mkdir -p "$WORK/repo/docs" "$WORK/repo/plan"
+printf '# Title\n' >"$WORK/repo/docs/page.md"
+printf '{}\n' >"$WORK/repo/data.json"
+printf 'notes\n' >"$WORK/repo/plan/notes.txt"
+printf '\000\001\002binary\n' >"$WORK/repo/blob.bin"
+: >"$WORK/repo/empty"
+add
+check "exempt patterns, a binary file and an empty file" 0 "" run
+out=$(run --exempt 2>/dev/null)
+expect "--exempt lists the exempt files with their reason" \
+	sh -c 'printf "%s\n" "$1" | grep -q "^docs/page.md: ." && printf "%s\n" "$1" | grep -q "^data.json: ."' sh "$out"
+
+# --- --fix adds exactly one line, in the right place, and keeps the mode ---
+
+mkrepo
+printf '#!/bin/sh\necho ok\n' >"$WORK/repo/tool"
+chmod 755 "$WORK/repo/tool"
+printf 'fn main() {}\n' >"$WORK/repo/main.rs"
+printf '.TH X 1\n' >"$WORK/repo/x.1"
+printf '<!doctype html>\n<p>x</p>\n' >"$WORK/repo/page.html"
+printf 'KEY=value\n' >"$WORK/repo/some.conf"
+printf 'free text\n' >"$WORK/repo/unknown.txt"
+add
+check "--fix leaves a file of unknown comment syntax as an offender" 1 "unknown.txt" run --fix
+expect "--fix: after the interpreter line" \
+	[ "$(cat "$WORK/repo/tool")" = "$(printf '#!/bin/sh\n# %s Apache-2.0\necho ok' "$ID")" ]
+expect "--fix: executable bit kept" [ -x "$WORK/repo/tool" ]
+expect "--fix: Rust comment on line 1" \
+	[ "$(cat "$WORK/repo/main.rs")" = "$(printf '// %s Apache-2.0\nfn main() {}' "$ID")" ]
+expect "--fix: roff comment on line 1" \
+	[ "$(cat "$WORK/repo/x.1")" = "$(printf '.\\" %s Apache-2.0\n.TH X 1' "$ID")" ]
+expect "--fix: HTML comment after the doctype" \
+	[ "$(cat "$WORK/repo/page.html")" = "$(printf '<!doctype html>\n<!-- %s Apache-2.0 -->\n<p>x</p>' "$ID")" ]
+expect "--fix: hash comment on line 1" \
+	[ "$(cat "$WORK/repo/some.conf")" = "$(printf '# %s Apache-2.0\nKEY=value' "$ID")" ]
+expect "--fix: the unknown file is untouched" [ "$(cat "$WORK/repo/unknown.txt")" = "free text" ]
+(cd "$WORK/repo" && git rm -q -f unknown.txt)
+check "--fix: a second run changes nothing and passes" 0 "" run --fix
+expect "--fix: idempotent" [ "$(grep -c "$ID" "$WORK/repo/tool")" = 1 ]
+
+# --- usage error ---
+
+check "unknown option" 2 "" run --bogus
+
+echo "spdx-check tests: $pass passed, $fail failed"
+[ "$fail" = 0 ]

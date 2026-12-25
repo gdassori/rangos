@@ -1,0 +1,193 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Usage: scripts/spdx-check [--exempt | --fix]
+# Licence header check (T01.1, design D01.7): every source file starts with
+# the line
+#     SPDX-License-Identifier: Apache-2.0
+# written as a comment of the file's own format.
+#
+# What is checked: every tracked file (`git ls-files`) as it is on disk,
+# unless it matches a line of the exemption table below. There is no list of
+# "source" extensions to forget a new kind in: a file is either stamped or
+# exempt for a written reason. Skipped without an exemption: files git tracks
+# that are not regular files (symlinks), binary files (detected with
+# `grep -I`, as scripts/privacy-check does) and empty files.
+#
+# Where the line must be: line 1, or line 2 when line 1 is an interpreter
+# line (`#!`) or a document type line (`<!doctype`, `<?xml`). The identifier
+# must end the line, apart from a closing `-->` or `*/`, so a different
+# licence expression that merely starts with "Apache-2.0" does not pass.
+#
+# Default: prints one offending path per line on stdout.
+# --exempt: prints every exempt tracked file as "path: reason" (for review).
+# --fix: adds the line to every offender whose comment syntax is known (see
+#   comment_for below). Inserts exactly one line and changes nothing else; a
+#   file it cannot stamp is listed as an offender.
+#
+# Exit status: 0 clean, 1 offenders (listed on stdout), 2 usage/environment
+# error. Plain POSIX sh + grep/tail, on the host and inside Alpine/busybox.
+set -eu
+
+TAG="SPDX-License-Identifier: Apache-2.0"
+
+# Exemptions, one per line: "<pattern> <reason>". The pattern is a shell
+# `case` glob without spaces, matched against the path from the repository
+# root (`*` also matches `/`). A line without a reason is an error (exit 2).
+exemptions() {
+	cat <<'EOF'
+LICENSE the licence text itself
+NOTICE legal notice, kept as plain text
+*.md prose documentation, covered by LICENSE at the repository root
+plan/* planning documents and research notes, not part of the product
+*.lock written by a tool (cargo, ./build.sh lock) and rewritten on every refresh
+*.json JSON has no comment syntax
+.github/* CI workflow configuration, not stamped by T01.1; add the line there and drop this exemption when the workflow is next edited
+keys/* third-party key material with its checksums and provenance record, not our work
+templates/os-release.in rendered into the image's /etc/os-release, where a licence line would read as the licence of the whole system
+views/examples/broken/* deliberately malformed parser inputs, kept byte for byte
+EOF
+}
+
+# comment_for <path> <first line>: prints the header line in the comment
+# syntax of that file, or fails if the syntax is not known (--fix only; the
+# check itself accepts the identifier in any comment syntax).
+comment_for() {
+	case $1 in
+	*.rs) printf '// %s\n' "$TAG" ;;
+	*.html | *.xml | *.svg) printf '<!-- %s -->\n' "$TAG" ;;
+	*.[1-8]) printf '.\\" %s\n' "$TAG" ;;
+	*.sh | *.py | *.toml | *.conf | *.conf.in | *.list | *.view | *.yml | *.yaml | \
+		Dockerfile | */Dockerfile | .gitignore | */.gitignore | \
+		overlay/etc/inittab | overlay/etc/network/interfaces)
+		printf '# %s\n' "$TAG"
+		;;
+	*)
+		case $2 in
+		'#!'*) printf '# %s\n' "$TAG" ;;
+		*) return 1 ;;
+		esac
+		;;
+	esac
+}
+
+usage() {
+	echo "usage: $0 [--exempt | --fix]" >&2
+	exit 2
+}
+
+mode=check
+case "${1:-}" in
+"") ;;
+--exempt)
+	mode=exempt
+	shift
+	;;
+--fix)
+	mode=fix
+	shift
+	;;
+*) usage ;;
+esac
+[ $# -eq 0 ] || usage
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repository" >&2; exit 2; }
+cd "$ROOT"
+
+exemptions | while read -r pat reason; do
+	[ -n "$pat" ] || continue
+	[ -n "$reason" ] || { echo "$0: exemption '$pat' has no reason" >&2; exit 1; }
+done || exit 2
+
+# exempt_reason <path>: prints the reason and succeeds if the path is exempt.
+exempt_reason() {
+	while read -r pat reason; do
+		# shellcheck disable=SC2254 # the pattern is a glob on purpose
+		case $1 in
+		$pat)
+			printf '%s\n' "$reason"
+			return 0
+			;;
+		esac
+	done <<EOF
+$(exemptions)
+EOF
+	return 1
+}
+
+# tagged <line>: the line ends with the identifier (or with it and a comment closer).
+tagged() {
+	case $1 in
+	*"$TAG" | *"$TAG -->" | *"$TAG */") return 0 ;;
+	esac
+	return 1
+}
+
+# has_header <path>
+has_header() {
+	l1=""
+	l2=""
+	{
+		IFS= read -r l1 || :
+		IFS= read -r l2 || :
+	} <"$1"
+	if tagged "$l1"; then return 0; fi
+	case $l1 in
+	'#!'* | '<!'* | '<?'*) if tagged "$l2"; then return 0; fi ;;
+	esac
+	return 1
+}
+
+# add_header <path>: inserts the header line, after line 1 if that is an
+# interpreter or document type line. Writes through the existing file, so its
+# mode is kept.
+add_header() {
+	l1=""
+	IFS= read -r l1 <"$1" || :
+	line=$(comment_for "$1" "$l1") || return 1
+	case $l1 in
+	'#!'* | '<!'* | '<?'*)
+		{
+			printf '%s\n' "$l1"
+			printf '%s\n' "$line"
+			tail -n +2 "$1"
+		} >"$tmp2"
+		;;
+	*)
+		{
+			printf '%s\n' "$line"
+			cat "$1"
+		} >"$tmp2"
+		;;
+	esac
+	cat "$tmp2" >"$1"
+}
+
+tmp=$(mktemp)
+tmp2=$(mktemp)
+trap 'rm -f "$tmp" "$tmp2"' EXIT
+
+git ls-files | while IFS= read -r f; do
+	[ -f "$f" ] && [ ! -L "$f" ] || continue
+	if reason=$(exempt_reason "$f"); then
+		[ "$mode" = exempt ] && printf '%s: %s\n' "$f" "$reason"
+		continue
+	fi
+	[ "$mode" = exempt ] && continue
+	grep -Iq '' -- "$f" 2>/dev/null || continue
+	has_header "$f" && continue
+	if [ "$mode" = fix ] && add_header "$f"; then
+		echo "$0: stamped $f" >&2
+		continue
+	fi
+	printf '%s\n' "$f"
+done >"$tmp"
+
+[ "$mode" = exempt ] && { cat "$tmp"; exit 0; }
+
+if [ -s "$tmp" ]; then
+	cat "$tmp"
+	echo "$0: the files above lack '$TAG' in their first line (second after a #! line);" >&2
+	echo "$0: add it (scripts/spdx-check --fix), or an exemption with a reason in this script" >&2
+	exit 1
+fi
+exit 0

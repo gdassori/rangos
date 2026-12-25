@@ -1,0 +1,24 @@
+Rang OS
+Copyright 2026 The Rang OS authors
+
+Licensed under the Apache License, Version 2.0; see the LICENSE file.
+
+Third-party attributions
+------------------------
+
+tldr-pages (CC BY 4.0)
+
+  The command catalogue of Rang OS, where it is present, takes command names
+  and one-line descriptions from the tldr-pages project
+  (https://github.com/tldr-pages/tldr), copyright the tldr-pages team and
+  contributors, licensed under the Creative Commons Attribution 4.0
+  International License (CC BY 4.0),
+  https://creativecommons.org/licenses/by/4.0/. The descriptions were
+  shortened.
+
+Alpine Linux packages
+
+  Images built from this repository contain software packages of Alpine Linux
+  (https://alpinelinux.org/). They are not covered by the Apache License: each
+  package is redistributed unmodified under its own licence. THIRD_PARTY.md
+  lists them with their licences and where their source is.
