@@ -1,0 +1,135 @@
+#!/bin/sh
+# Usage: scripts/count-tokens [--root <dir>]
+#
+# Counts the tokens of the OS context an agent reads (T06.6, D06.5): the system CLAUDE.md
+# and the seven skills, each with one request to POST /v1/messages/count_tokens. Prints one
+# line per file, "<file> <tokens> <ceiling>", and exits 1 if a file is over its ceiling
+# (1 500 for the system file, 400 for a skill) or over the offline bound that
+# scripts/agent-context enforces without a key: that bound is meant to be an upper one, so
+# a count above it is a defect of the bound, reported here as such.
+#
+# Without --root the files are rendered from templates/agent/ into a temporary directory;
+# with it they are read from <dir>/etc/claude-code and <dir>/usr/share/<id>/agent/skills
+# (out/rootfs after a build, or / on a running system).
+#
+# The key is read from the environment variable ANTHROPIC_API_KEY and from nowhere else.
+# It is never printed, never written to a file and never an argument of a process: curl
+# reads the header that carries it from its standard input (--config -), which this shell
+# fills with its built-in printf. Without the variable nothing is counted (exit 2), unless
+# ANTHROPIC_BASE_URL names another server that implements the same endpoint and wants no
+# key, such as a local llama-server (D06.5): then the request goes there, without a key.
+#
+#   COUNT_TOKENS_MODEL  the model whose tokenizer counts (default claude-opus-5-6). Counts
+#                       differ between tokenizer generations: count with the model the
+#                       agent runs on.
+#   ANTHROPIC_BASE_URL  the server (default: the vendor's API, which needs the key)
+#
+# The count is the request's input_tokens: the file as the one user message, plus the few
+# tokens of the message's own framing. It is therefore never less than the file's own.
+#
+# Needs curl. Plain POSIX sh + awk otherwise.
+set -eu
+LC_ALL=C; export LC_ALL
+
+die() { echo "count-tokens: $*" >&2; exit 2; }
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+root= given=0
+while [ $# -gt 0 ]; do
+	case $1 in
+		--root) [ $# -ge 2 ] || die "--root needs a directory"; root=${2%/}; given=1; shift 2 ;;
+		*) die "usage: $0 [--root <dir>]" ;;
+	esac
+done
+
+default_url=https://api.anthropic.com
+url=${ANTHROPIC_BASE_URL:-$default_url}
+url=${url%/}
+model=${COUNT_TOKENS_MODEL:-claude-opus-5-6}
+have_key=0
+[ -z "${ANTHROPIC_API_KEY:-}" ] || have_key=1
+if [ "$have_key" = 0 ] && [ "$url" = "$default_url" ]; then
+	die "no ANTHROPIC_API_KEY in the environment: nothing was counted (the offline bound is checked by: scripts/agent-context check)"
+fi
+if [ "$have_key" = 1 ]; then
+	# The key goes into a curl configuration line between double quotes: anything that could
+	# end that line or that string is refused, and so is a shell whose printf is a program
+	# (its arguments would be visible to other processes).
+	case $ANTHROPIC_API_KEY in *[!A-Za-z0-9_-]*) die "ANTHROPIC_API_KEY has a character that is not a letter, a digit, - or _: not used" ;; esac
+	[ "$(command -v printf)" = printf ] || die "printf is not built into this shell: the key would be on an argument list; not used"
+fi
+command -v curl > /dev/null || die "curl not found"
+
+. "$here/recipe.conf"
+tmp=$(mktemp -d) || die "cannot make a temporary directory"
+trap 'rm -rf "$tmp"' EXIT
+if [ "$given" = 0 ]; then
+	root=$tmp/root
+	mkdir "$root"
+	sh "$here/scripts/agent-context" render "$root"
+fi
+shown_root=$root
+system=$root/etc/claude-code/CLAUDE.md
+set -- "$system" "$root/usr/share/$PRODUCT_ID/agent/skills"/*/SKILL.md
+for f in "$@"; do [ -f "$f" ] || die "no such file: $f"; done
+
+# json_string <file>: the file as one JSON string. Printable ASCII and the tab only, which
+# is what scripts/agent-context allows in these files; anything else is refused.
+json_string() {
+	awk '
+		/[^ -~\t]/ { print FILENAME ":" FNR ": a byte that is not printable ASCII" > "/dev/stderr"; bad = 1; exit }
+		{
+			gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t")
+			text = text $0 "\\n"
+		}
+		END { if (bad) exit 1; printf "\"%s\"", text }
+	' "$1"
+}
+
+# count <file>: prints the request's input_tokens.
+count() {
+	{
+		printf '{"model":"%s","messages":[{"role":"user","content":' "$model"
+		json_string "$1" || return 1
+		printf '}]}\n'
+	} > "$tmp/body.json" || return 1
+	rc=0
+	if [ "$have_key" = 1 ]; then
+		printf 'header = "x-api-key: %s"\n' "$ANTHROPIC_API_KEY" | curl -sS --max-time 60 --config - \
+			-H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
+			--data-binary "@$tmp/body.json" -o "$tmp/answer.json" -w '%{http_code}' \
+			"$url/v1/messages/count_tokens" > "$tmp/status" || rc=$?
+	else
+		curl -sS --max-time 60 \
+			-H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
+			--data-binary "@$tmp/body.json" -o "$tmp/answer.json" -w '%{http_code}' \
+			"$url/v1/messages/count_tokens" > "$tmp/status" || rc=$?
+	fi
+	if [ "$rc" != 0 ] || [ "$(cat "$tmp/status")" != 200 ]; then
+		echo "count-tokens: the request for ${1#"$shown_root"} failed (curl exit $rc, HTTP $(cat "$tmp/status" 2> /dev/null)):" >&2
+		# The answer is the server's error text; a request never has the key in its body.
+		head -c 600 "$tmp/answer.json" >&2 2> /dev/null || true
+		echo >&2
+		return 1
+	fi
+	n=$(sed -n 's/.*"input_tokens"[ ]*:[ ]*\([0-9][0-9]*\).*/\1/p' "$tmp/answer.json" | head -n 1)
+	[ -n "$n" ] || { echo "count-tokens: no input_tokens in the answer for ${1#"$shown_root"}" >&2; return 1; }
+	echo "$n"
+}
+
+fail=0
+for f in "$@"; do
+	case $f in "$system") ceiling=1500 ;; *) ceiling=400 ;; esac
+	tokens=$(count "$f") || exit 1
+	bound=$(sh "$here/scripts/agent-context" bound "$f" | cut -d' ' -f1)
+	echo "${f#"$shown_root"} $tokens $ceiling"
+	if [ "$tokens" -gt "$ceiling" ]; then
+		echo "count-tokens: FAIL: ${f#"$shown_root"}: $tokens tokens, over the ceiling of $ceiling" >&2
+		fail=1
+	fi
+	if [ "$tokens" -gt "$bound" ]; then
+		echo "count-tokens: FAIL: ${f#"$shown_root"}: $tokens tokens, more than the offline bound says ($bound): the bound is not an upper one for this file (scripts/agent-context, docs/agent-context.md)" >&2
+		fail=1
+	fi
+done
+exit "$fail"
