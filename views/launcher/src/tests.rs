@@ -505,6 +505,8 @@ fn sources_that_are_not_there_are_empty_not_errors() {
         graphical: false,
         desktops: vec![],
         cache: Some(gone.join("cache/index")),
+        passwd: Some(gone.join("passwd")),
+        uid: Some(FX_UID),
     };
     let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
     let index = setup.index();

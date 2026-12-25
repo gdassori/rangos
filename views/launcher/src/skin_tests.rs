@@ -1,9 +1,9 @@
 //! The text skin and the plain mode (T08.14) on a buffer and on bytes, never on a real
 //! terminal: the box as cells (ratatui's `TestBackend`), the keys as steps, the plain
 //! prompt as the text it writes. The made-up system is the fixture of `tests` (`Fx`).
-use crate::cli::Loaded;
+use crate::cli::{Loaded, Setup};
 use crate::draw::{self, Theme, MARK, WIDTH};
-use crate::index::{Kind, Row, Target};
+use crate::index::{Kind, Row, Sources, Target};
 use crate::job::Ended;
 use crate::matcher::Class;
 use crate::plain::{self, Runner};
@@ -11,7 +11,7 @@ use crate::rank::Hit;
 use crate::resolve::Action;
 use crate::session::Opts;
 use crate::state::{self, Key, Request, State, Step};
-use crate::tests::{desktop, Fx, NOW};
+use crate::tests::{desktop, Fx, FX_UID, NOW};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -258,6 +258,66 @@ fn buffer_the_footer_is_the_argv() {
     assert_eq!(lines, 3);
     assert!(text.starts_with("Enter  run /usr/bin/diff xxx") && text.ends_with("xxx...") && text.chars().count() == 216, "{text}");
     fx.assert_no_pwn();
+}
+
+/// A system with programs and nothing else (no applications, no views, no commands
+/// database, no history, no settings, no account database): an empty list is a box with
+/// its footer, never a failure, and the rows are the programs.
+#[test]
+fn buffer_sources_that_are_not_there_draw_an_empty_box() {
+    let fx = Fx::new("skin-bare");
+    fx.programs(&["git"]);
+    let gone = fx.dir.join("no-such-directory");
+    let sources = Sources {
+        path: vec![fx.dir.join("usr/bin"), gone.join("bin")],
+        home: Some(gone.join("home")),
+        applications: vec![gone.join("applications")],
+        views: vec![gone.join("views")],
+        commands: vec![gone.join("commands")],
+        alpine_idx: Some(gone.join("commands/alpine.idx")),
+        graphical: false,
+        desktops: vec![],
+        cache: None,
+        passwd: Some(gone.join("passwd")),
+        uid: Some(FX_UID),
+    };
+    let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
+    let loaded = setup.load();
+    assert!(loaded.lines.is_empty() && loaded.record);
+    let pad = " ".repeat(12);
+    let inner = |s: &str| format!("{pad}\u{2502}{s:<74}\u{2502}{pad}");
+    let rule = |l: &str, r: &str| format!("{pad}{l}{}{r}{pad}", "\u{2500}".repeat(74));
+    // Nothing typed and nothing launched before: the whole box, one hint, an empty footer.
+    let mut st = State::new(false, false);
+    st.refresh(Some(&loaded));
+    let got = screen(&st, 100, 30);
+    let want = [rule("\u{250c}", "\u{2510}"), inner(" >"), rule("\u{251c}", "\u{2524}"), inner(""), inner("   Type the name of a program."), inner(""), rule("\u{251c}", "\u{2524}"), inner(&format!(" {:>72} ", "Tab  M-Enter shell")), rule("\u{2514}", "\u{2518}")];
+    assert_eq!(got[4..13], want);
+    assert_eq!(got[29].trim(), STATUS);
+    // Before the sources have been read at all, the same box.
+    assert_eq!(screen(&State::new(false, false), 100, 30)[4..13], want);
+    // A line no row matches.
+    typed(&mut st, &loaded, "zz");
+    let got = screen(&st, 100, 30);
+    assert_eq!(got[8], inner("   no match"));
+    assert_eq!(got[11], inner(&format!(" {:<54}{} ", "Enter  nothing: no row matches", "Tab  M-Enter shell")));
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
+    // The programs are rows, and run.
+    st.key(Key::Clear, Some(&loaded));
+    typed(&mut st, &loaded, "gi");
+    assert_eq!(names(&st), ["git"]);
+    assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(_)));
+    // No account database: the shell rows say so, and nothing runs.
+    st.key(Key::Clear, Some(&loaded));
+    assert_eq!(st.key(Key::AltEnter, Some(&loaded)), Step::Stay);
+    assert_eq!(st.footer(), "no shell: the account database names no login shell for this user");
+    // The plain mode on the same system.
+    let (mut out, mut stub) = (vec![], Stub { ran: vec![], ends: Ok(Ended::Exited(0)) });
+    let code = plain::run(&Opts::default(), &mut |s| s.load(), &setup, &mut &b"\t\nzz\t\ngi\n"[..], &mut out, false, &mut stub);
+    assert_eq!((code, String::from_utf8(out).unwrap().as_str()), (0, "> \nno match\n> \n> \nno match\n> zz\nno match\n> \n> \n"));
+    assert_eq!(stub.ran.len(), 1);
+    // Nothing was made where nothing was.
+    assert!(!gone.exists());
 }
 
 /// The injection table of the core, on the drawn buffer: a hostile file name in `PATH`, a
