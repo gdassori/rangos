@@ -203,8 +203,10 @@ jobs:
       - name: Fetch the gh-pages branch (create it as an orphan if it does not exist yet)
         run: |
           set -euo pipefail
-          git config --global user.name "rangos-ci"
-          git config --global user.email "ci@users.noreply.github.com" # privacy-check: allow (generic no-reply address, not personal)
+          # The Actions bot identity: its no-reply address carries the bot's numeric id, so the
+          # commits are attributed to the bot and to no real account (F32).
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com" # privacy-check: allow (the Actions bot's no-reply address, not personal)
           remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           if git ls-remote --exit-code "$remote" gh-pages >/dev/null 2>&1; then
             git clone --quiet --depth 1 --branch gh-pages "$remote" site-pub
