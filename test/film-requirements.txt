@@ -1,0 +1,21 @@
+# What test/ci-film.py needs to make the film of a run (F69), pinned by version and by the
+# sha256 of the files; test/film-setup.sh installs exactly these with
+# `pip install --require-hashes --no-deps --only-binary=:all:` into out/film-pkgs.
+#   pyte            the terminal emulator the recordings are replayed through (LGPL-3.0)
+#   wcwidth         what pyte needs to know the width of a character (MIT)
+#   pillow          draws the frames (MIT-CMU); one file per Python version: 3.12, 3.13
+#   imageio-ffmpeg  carries a static ffmpeg with libx264, the encoder (BSD-2-Clause for the
+#                   wrapper; the ffmpeg binary inside is a GPL build, run here as a tool and
+#                   shipped nowhere)
+# To change a version: put the new one here with the sha256 of each file as
+# `pip download --no-deps --only-binary=:all: <name>==<version>` and `sha256sum` give them,
+# then run test/film-test.py.
+pyte==0.8.2 \
+    --hash=sha256:85db42a35798a5aafa96ac4d8da78b090b2c933248819157fc0e6f78876a0135
+wcwidth==0.9.6 \
+    --hash=sha256:d71521ccee1bf117a6cc7d1fed8c8d926e908e5b8cda9bc6f84fef386be7233b
+pillow==13.0.0 \
+    --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca \
+    --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582
+imageio-ffmpeg==0.8.2 \
+    --hash=sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1

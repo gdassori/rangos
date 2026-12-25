@@ -6,7 +6,9 @@ Usage: check.py <site_root>
   - every local href="..."/src="..." of every *.html resolves to a file (external
     http(s)://, mailto: and anchor-only references are skipped for this);
   - no page loads anything from elsewhere or runs a script: no <script>, <link>, <iframe>,
-    <object>, <embed>, no src= pointing at another site, no @import or url() in the styles;
+    <object>, <embed>, no src= pointing at another site, no @import or url() in the styles.
+    The one exception is the script of site/film.py, byte for byte, on a page that shows
+    a film: it moves the film to the entry of its list that was clicked;
   - index.html, history.html and one page per run exist and carry their sections
     (the run, its tests, its showcase, the desktop smoke test, the build; the history
     table and the trends, with one chart per trend);
@@ -24,6 +26,14 @@ Usage: check.py <site_root>
     "empty" may be a view without data. A manifest older than "format": 2 does not say
     what its views show: its `vw run` captures are counted and named in a note, not
     refused (those runs are already published and stay in the history as they were).
+  - the film of a run (F69; site/film.py has the details): a run whose run.json has
+    "film" either has film.mp4 or says why not. The file is an MP4 with one H.264 video
+    track that a browser plays from a static site (the boxes of the file are read here;
+    no ffprobe), of the size, checksum, duration and frame size the run recorded, within
+    film.FILM_MAX_BYTES; every test of the run's table has its entry in the film's list,
+    in order, starting inside the film; the run's page (and index.html for the latest
+    run) shows the film and lists the entries. Only the latest film.FILM_RUNS runs keep
+    their film. A run without "film" was made before there were films: named in a note.
 """
 import glob
 import html
@@ -34,6 +44,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
+import film  # noqa: E402
 
 ATTR_RE = re.compile(r'(?:href|src)="([^"]*)"')
 SRC_RE = re.compile(r'\bsrc="([^"]*)"')
@@ -68,6 +79,7 @@ def check_links(page, content, problems):
 
 
 def check_self_contained(page, content, problems):
+    content = film.without_seek_script(content)
     m = FORBIDDEN_RE.search(content)
     if m:
         problems.append(f"{page}: loads or runs something it must not: {m.group(0)!r}")
@@ -197,6 +209,9 @@ def main():
     for page in (index, history):
         if page not in contents:
             problems.append(f"{page}: missing")
+    films, film_notes = film.check_site(site_root, runs, contents, problems)
+    for note in film_notes:
+        print(f"check: note: {note}")
     if index in contents:
         check_sections(index, contents[index], RUN_SECTIONS if runs else ("run",), problems)
     if history in contents:
@@ -237,7 +252,7 @@ def main():
         return 1
     print(
         f"check: ok, {len(html_files)} page(s), {links} local link(s)/image(s), "
-        f"{len(runs)} run(s) in the history, {captures} showcase capture(s)"
+        f"{len(runs)} run(s) in the history, {captures} showcase capture(s)" + films
     )
     return 0
 

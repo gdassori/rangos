@@ -19,6 +19,8 @@ Usage: site/test.py
      others, unless the capture is declared an empty state. A screen of `vw run` that
      does not say what it shows is refused in a current manifest and only counted in an
      older one. The note, the keys and "shows" of a capture reach the site and the page.
+  The film of a run (F69) has its checks in site/test_film.py, run from here: what of it
+  reaches the site, what the page shows, what site/check.py requires and refuses.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import json
@@ -32,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import lib  # noqa: E402
+import test_film  # noqa: E402
 SERIAL_MARK = "SERIAL-LOG-MARKER-5f1c"
 EXTRA_MARK = "EXTRA-FILE-MARKER-9a2e"
 # The 8-byte signature, then enough of a header for a file to be taken as a PNG.
@@ -273,6 +276,7 @@ def test_view_frames(tmp):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
+        test_film.run(tmp, check, py)
         test_allow_list(tmp)
         test_showcase_required(tmp)
         test_view_frames(tmp)
