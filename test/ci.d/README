@@ -1,0 +1,5 @@
+Drop-ins of test/ci.list: one file per task, named after its task id (T09.1.list), in the
+format of test/ci.list (comments, one shell command per line). test/ci-list.py runs the
+commands of test/ci.list first, then these files in the byte order of their names.
+A command listed twice anywhere, an empty or unreadable file, or a file here not named
+*.list is an error and nothing runs. Check with: python3 test/ci-list.py --list test/ci.list

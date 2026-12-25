@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Runs every command of a test list (test/ci.list) and records one result per line.
+"""Runs every command of a test list (test/ci.list and its drop-ins, test/ci.d/*.list) and
+records one result per command.
 
 Usage: test/ci-list.py <list> <out_prefix>
+       test/ci-list.py --list <list>
 
 Each non-blank, non-comment line of <list> is one shell command, run with `sh -c` from the
 current directory with no stdin. Every command runs even if an earlier one failed. Its
@@ -10,9 +12,22 @@ inside a `::group::` block, and the lines a test prints for its own checks are c
 a line starting with `ok` followed by a blank is one passed check, a line starting with
 `FAIL` one failed check (the convention of test/installer.sh and the other tests here).
 
+Drop-ins: the directory next to <list> named after it with `.d` in place of `.list`
+(test/ci.d for test/ci.list) holds more lists in the same format, one file per task, so
+that a new test adds a file instead of a line to a file every branch edits. The commands
+of <list> run first, in order, then those of the drop-ins sorted by file name in byte
+order, each file's lines in order. Nothing runs, and the exit status is 2, if:
+  - the same command is listed twice, in any two places (both are named);
+  - a drop-in cannot be read or holds no command;
+  - the directory holds anything not named `*.list`, except the file `README`.
+A directory that does not exist is no drop-ins.
+
+`--list` runs nothing: it prints one `<file>:<line>: <command>` line per command, in the
+order they would run, after the same checks.
+
 Writes <out_prefix>.json (a list of {cmd, result, seconds, ok, fail}) and <out_prefix>.md
 (the same as a table); appends the table to $GITHUB_STEP_SUMMARY when that is set. Exits 1
-if any command failed, 0 otherwise, 2 on a usage error.
+if any command failed, 0 otherwise, 2 on a usage error or a list error.
 """
 import json
 import os
@@ -25,12 +40,60 @@ OK_RE = re.compile(rb"^ok\s")
 FAIL_RE = re.compile(rb"^FAIL\b")
 
 
+class ListError(Exception):
+    """One or more errors in the list or its drop-ins; nothing may run."""
+
+
 def commands(path):
+    """[(line number, command), ...] of one list file."""
+    found = []
     with open(path, encoding="utf-8") as f:
-        for line in f:
+        for number, line in enumerate(f, 1):
             line = line.strip()
             if line and not line.startswith("#"):
-                yield line
+                found.append((number, line))
+    return found
+
+
+def dropin_dir(list_path):
+    """test/ci.d for test/ci.list."""
+    return (list_path[: -len(".list")] if list_path.endswith(".list") else list_path) + ".d"
+
+
+def entries(list_path):
+    """[(file, line number, command), ...] in the order the commands run: the list, then
+    its drop-ins in the byte order of their file names. Raises ListError naming every
+    error found."""
+    errors = []
+    files = [list_path]
+    directory = dropin_dir(list_path)
+    if os.path.isdir(directory):
+        for name in sorted(os.listdir(directory), key=os.fsencode):
+            path = os.path.join(directory, name)
+            if name.endswith(".list") and name != ".list":
+                files.append(path)
+            elif name != "README":
+                errors.append(f"{path}: not a drop-in (only *.list files and README belong in {directory})")
+    found = []
+    first = {}
+    for path in files:
+        try:
+            lines = commands(path)
+        except (OSError, UnicodeDecodeError) as e:
+            errors.append(f"{path}: cannot be read: {e.strerror if isinstance(e, OSError) else e}")
+            continue
+        if not lines and path != list_path:
+            errors.append(f"{path}: an empty drop-in (no command)")
+        for number, cmd in lines:
+            place = f"{path}:{number}"
+            if cmd in first:
+                errors.append(f"{place}: `{cmd}` is already listed at {first[cmd]}")
+            else:
+                first[cmd] = place
+                found.append((path, number, cmd))
+    if errors:
+        raise ListError("\n".join(errors))
+    return found
 
 
 def run_one(cmd):
@@ -65,13 +128,26 @@ def table(results):
 
 
 def main():
-    if len(sys.argv) != 3:
-        print(f"usage: {sys.argv[0]} <list> <out_prefix>", file=sys.stderr)
+    listing = len(sys.argv) == 3 and sys.argv[1] == "--list"
+    if len(sys.argv) != 3 or (sys.argv[1].startswith("-") and not listing):
+        print(f"usage: {sys.argv[0]} <list> <out_prefix>\n       {sys.argv[0]} --list <list>", file=sys.stderr)
         return 2
-    list_path, prefix = sys.argv[1:3]
+    list_path = sys.argv[2] if listing else sys.argv[1]
+    try:
+        todo = entries(list_path)
+    except ListError as e:
+        for line in str(e).split("\n"):
+            print(f"ci-list: error: {line}", file=sys.stderr)
+        print("ci-list: nothing was run", file=sys.stderr)
+        return 2
+    if listing:
+        for path, number, cmd in todo:
+            print(f"{path}:{number}: {cmd}")
+        return 0
+    prefix = sys.argv[2]
     os.makedirs(os.path.dirname(os.path.abspath(prefix)), exist_ok=True)
     results = []
-    for cmd in commands(list_path):
+    for _, _, cmd in todo:
         results.append(run_one(cmd))
         # Rewritten after every command: a job cancelled or timed out half-way still leaves
         # the results so far for the report.
