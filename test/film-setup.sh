@@ -34,7 +34,7 @@ else
 		exit 1
 	}
 	echo "$want" >"$pkgs/.installed"
-	echo "film-setup: installed into $pkgs:"
+	echo "film-setup: installed into $pkgs, for python3 ${want##* }:"
 	grep -E '^[a-z].*==' "$req" | sed 's/ \\$//; s/^/film-setup:   /'
 fi
 
