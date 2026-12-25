@@ -19,6 +19,14 @@ Usage: site/test.py
      others, unless the capture is declared an empty state. A screen of `vw run` that
      does not say what it shows is refused in a current manifest and only counted in an
      older one. The note, the keys and "shows" of a capture reach the site and the page.
+  4. The views in sway (F66): the pictures the graphical smoke test takes of `vw run` in
+     a terminal window reach the site with their captions, and the text files next to
+     them do not; the page shows each with its caption. site/check.py refuses a current
+     run (run.json "smoke_format": 2) that passed with fewer than two of them, that
+     records more view steps as ok than it has pictures, whose picture is missing, is not
+     a PNG or is the very file of the bare desktop, or is without caption or not on the
+     page; it accepts a current run that failed before its views, and only names in a
+     note a run from before the smoke test showed views.
   The film of a run (F69) has its checks in site/test_film.py, run from here: what of it
   reaches the site, what the page shows, what site/check.py requires and refuses.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
@@ -274,12 +282,150 @@ def test_view_frames(tmp):
           r.returncode == 0 and "note:" in r.stdout and "400 (1)" in r.stdout, r.stdout.strip() + r.stderr.strip())
 
 
+VIEW_SHOTS = (
+    ("view-services", "04-vw-services.png", "services.view", "CAPTION-OF-THE-SERVICES-VIEW <in sway>"),
+    ("view-processes", "05-vw-processes.png", "processes.view", "CAPTION-OF-THE-PROCESSES-VIEW"),
+    ("view-confirm", "06-vw-confirm.png", "disk.view", "CAPTION-OF-THE-CONFIRMATION"),
+)
+
+
+def test_views_in_sway(tmp):
+    job = make_job(tmp, "views", True)
+    report = os.path.join(job, "out", "report")
+    with open(os.path.join(report, "run.json"), encoding="utf-8") as f:
+        run = json.load(f)
+    run["smoke_format"] = 2
+    run["view_window"] = "98x25"
+    run["images"]["01-desktop.png"]["caption"] = "CAPTION-OF-THE-DESKTOP"
+    for i, (step, png, view, caption) in enumerate(VIEW_SHOTS):
+        data = PNG + bytes([i + 1]) * 8
+        with open(os.path.join(report, png), "wb") as f:
+            f.write(data)
+        with open(os.path.join(report, png[:-4] + ".txt"), "w", encoding="utf-8") as f:
+            f.write(EXTRA_MARK + "\n")
+        run["steps"][step] = "ok"
+        run["images"][png] = {"bytes": len(data), "caption": caption, "view": view}
+    with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
+        json.dump(run, f)
+    site = os.path.join(tmp, "site-views")
+    os.makedirs(site)
+    py("test/ci-collect.py", cwd=job, env={"GITHUB_STEP_SUMMARY": ""})
+    r = py("site/add_run.py", site, "500", report)
+    check("views in sway: add_run.py succeeds", r.returncode == 0, r.stderr.strip())
+    run_dir = os.path.join(site, "runs", "500")
+    got = files_under(run_dir)
+    check("views in sway: the pictures reach the site, the text files next to them do not",
+          all(png in got for _, png, _, _ in VIEW_SHOTS) and not [n for n in got if n.endswith(".txt") and "/" not in n]
+          and not marker_hits(site), f"got {got}")
+    run_path = os.path.join(run_dir, "run.json")
+    with open(run_path, encoding="utf-8") as f:
+        published = f.read()
+
+    def checked(change=None, files=None, page=None):
+        """Restores the run as published, applies a change to its run.json, to its files
+        (files(run_dir)) or to its built page (page(text) -> text), builds, checks."""
+        for i, (_, png, _, _) in enumerate(VIEW_SHOTS):
+            with open(os.path.join(run_dir, png), "wb") as f:
+                f.write(PNG + bytes([i + 1]) * 8)
+        current = json.loads(published)
+        if change:
+            change(current)
+        with open(run_path, "w", encoding="utf-8") as f:
+            json.dump(current, f)
+        if files:
+            files(run_dir)
+        py("site/build.py", site)
+        if page:
+            for html_path in (os.path.join(run_dir, "index.html"), os.path.join(site, "index.html")):
+                with open(html_path, encoding="utf-8") as f:
+                    text = f.read()
+                with open(html_path, "w", encoding="utf-8") as f:
+                    f.write(page(text))
+        return py("site/check.py", site)
+
+    r = checked()
+    check("views in sway: a run with its three views: check.py accepts and counts them",
+          r.returncode == 0 and "3 view(s) in sway" in r.stdout
+          # the one note there is says that this made-up run has no film (F69), nothing of its views
+          and not [line for line in r.stdout.split("\n") if "note:" in line and "without a film" not in line],
+          r.stdout.strip() + r.stderr.strip())
+    with open(os.path.join(run_dir, "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    check("views in sway: the page shows each view in its own figure, with its caption",
+          all(f'id="shot-{png[:-4]}"' in page for _, png, _, _ in VIEW_SHOTS)
+          and "<figcaption>CAPTION-OF-THE-SERVICES-VIEW &lt;in sway&gt;</figcaption>" in page
+          and "<figcaption>CAPTION-OF-THE-CONFIRMATION</figcaption>" in page)
+    check("views in sway: the page says what they are and the size of the terminal window, and "
+          "shows the caption of the desktop screenshot",
+          'id="views-in-sway"' in page and "98x25 characters" in page
+          and "<figcaption>CAPTION-OF-THE-DESKTOP</figcaption>" in page)
+
+    def refused(desc, word, **how):
+        r = checked(**how)
+        check(f"views in sway: {desc}: check.py refuses", r.returncode == 1 and word in r.stderr,
+              r.stdout.strip() + r.stderr.strip())
+
+    def only_one(run):
+        for _, png, _, _ in VIEW_SHOTS[1:]:
+            run["images"][png] = None
+
+    refused("a run that passed with one view only", "fewer than 2", change=only_one)
+
+    def none_listed(run):
+        for _, png, _, _ in VIEW_SHOTS:
+            run["images"][png] = None
+
+    refused("a run that passed with no view at all", "fewer than 2", change=none_listed)
+
+    def one_unlisted(run):
+        run["pass"] = False
+        run["images"]["06-vw-confirm.png"] = None
+
+    refused("three view steps ok, two pictures", "3 view step(s) as ok", change=one_unlisted)
+    refused("a picture that is not on the site", "missing or is not a PNG",
+            files=lambda d: os.remove(os.path.join(d, "05-vw-processes.png")))
+
+    def not_png(d):
+        with open(os.path.join(d, "05-vw-processes.png"), "wb") as f:
+            f.write(b"not a picture")
+
+    refused("a picture that is not a PNG", "missing or is not a PNG", files=not_png)
+    refused("a picture that is the file of the bare desktop", "bare desktop",
+            files=lambda d: shutil.copyfile(os.path.join(d, "01-desktop.png"), os.path.join(d, "04-vw-services.png")))
+    refused("a view without caption", "has no caption",
+            change=lambda run: run["images"]["04-vw-services.png"].pop("caption"))
+    refused("a view that the page does not show", "is not shown",
+            page=lambda text: text.replace('id="shot-06-vw-confirm"', 'id="shot-other"'))
+    refused("a view shown without its caption", "without its caption",
+            page=lambda text: text.replace("CAPTION-OF-THE-CONFIRMATION", "another caption"))
+
+    def failed_early(run):
+        run["pass"] = False
+        run["steps"] = {"desktop": "ok", "browser": "fail"}
+        none_listed(run)
+
+    r = checked(change=failed_early)
+    check("views in sway: a current run that failed before its views: check.py accepts",
+          r.returncode == 0 and "0 view(s) in sway" in r.stdout, r.stdout.strip() + r.stderr.strip())
+
+    def older(run):
+        del run["smoke_format"]
+        none_listed(run)
+
+    r = checked(change=older)
+    check("views in sway: a run from before the smoke test showed views: check.py accepts and "
+          "names the run in a note",
+          r.returncode == 0 and "note: graphical smoke tests run before they showed views in sway" in r.stdout
+          and "by run: 500" in r.stdout, r.stdout.strip() + r.stderr.strip())
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_film.run(tmp, check, py)
         test_allow_list(tmp)
         test_showcase_required(tmp)
         test_view_frames(tmp)
+        test_views_in_sway(tmp)
     if fails:
         print(f"site/test.py: {fails} check(s) FAILED above", file=sys.stderr)
         return 1

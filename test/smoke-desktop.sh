@@ -6,6 +6,12 @@
 # chromium on https://github.com, 3 grim screenshots, a DevTools poll), and writes
 # out/report/{run.json,01-desktop.png,02-browser.png,03-github.png}. Exits 0 only if
 # every step passed.
+# F66: the same session then shows three views in a terminal window (`vw run` in foot,
+# test/smoke-views-guest.sh): out/report/{04-vw-services,05-vw-processes,06-vw-confirm}.png,
+# each taken once the data of the view is on the screen, with that screen as text next to
+# it (.txt). Checked here: each picture has the size of the output, is not one colour, is
+# not the picture of the bare desktop nor of the view before it (test/check-png.py), and
+# the text shows the view with its rows (test/smoke-views.py).
 # --no-net: boots the VM with no guest NIC at all (negative control); the browser can
 # then never reach github.com, so the "page" step is expected to fail and this script
 # exits 1 with a clear message, not a bare failure.
@@ -72,6 +78,24 @@ for shot in 01-desktop.png 02-browser.png 03-github.png; do
 		check_fail=1
 	fi
 done
+
+# The views (F66). A view whose data did not come has no picture: that is a failure here.
+before=01-desktop.png
+for shot in 04-vw-services.png 05-vw-processes.png 06-vw-confirm.png; do
+	if [ -s "$ROOT/out/report/$shot" ]; then
+		python3 "$TESTDIR/check-png.py" "$ROOT/out/report/$shot" 1280 720 \
+			--differs-from "$ROOT/out/report/01-desktop.png" || check_fail=1
+		if [ "$before" != 01-desktop.png ]; then
+			python3 "$TESTDIR/check-png.py" "$ROOT/out/report/$shot" 1280 720 \
+				--differs-from "$ROOT/out/report/$before" || check_fail=1
+		fi
+		before=$shot
+	else
+		echo "smoke-desktop: FAIL: $shot missing or empty (the view did not get its data, or was not opened)" >&2
+		check_fail=1
+	fi
+done
+python3 "$TESTDIR/smoke-views.py" "$ROOT/out/report" || check_fail=1
 
 if [ "$net" = 0 ]; then
 	page_step=$(python3 -c "import json; print(json.load(open('$ROOT/out/report/run.json'))['steps'].get('page', ''))")
