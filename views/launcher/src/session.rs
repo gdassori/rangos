@@ -1,0 +1,83 @@
+//! The launcher itself (`rang launcher` with no verb): the text skin in a terminal that
+//! can address the cursor, the plain line prompt everywhere else (D08.10, "A third mode,
+//! plain"), and what the two share: starting a program in the foreground and writing the
+//! launch to the history.
+//!
+//! Exit status: 0 the launcher was left (`Esc` in an empty box, the end of the input),
+//! 2 usage error, 3 the terminal could not be set up or was lost, `128 + n` ended by
+//! signal `n`.
+use crate::cli::{self, Setup, USAGE};
+use crate::history::{self, Launch};
+use crate::state::Request;
+use crate::{plain, text};
+use std::io::{IsTerminal, Write};
+
+/// The flags of `rang launcher`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Opts {
+    /// The line prompt, whatever the terminal is.
+    pub plain: bool,
+    /// Say what would run; run nothing and record nothing.
+    pub dry_run: bool,
+    /// On leaving, print to standard error how long the first frame took.
+    pub timings: bool,
+    /// The launcher is the first screen of its console: `Esc` in an empty box leaves nothing.
+    pub home: bool,
+}
+
+pub fn parse(args: &[String]) -> Result<Opts, String> {
+    let mut o = Opts::default();
+    for a in args {
+        match a.as_str() {
+            "--plain" => o.plain = true,
+            "--dry-run" => o.dry_run = true,
+            "--print-timings" => o.timings = true,
+            "--home" => o.home = true,
+            other if other.starts_with('-') => return Err(format!("unknown flag: {other}")),
+            other => return Err(format!("unexpected argument: {other} (the line is typed, not given)")),
+        }
+    }
+    Ok(o)
+}
+
+/// Write a launch to the history of this user. Not being able to is not an error of the
+/// launch: the home of a live session may not be writable.
+pub fn record(setup: &Setup, request: &Request) {
+    if let (Some(path), false) = (&setup.history, request.line.is_empty()) {
+        let launch = Launch { time: cli::now(), kind: request.kind.to_string(), key: request.key.clone(), line: request.line.clone() };
+        let _ = history::append(path, &launch);
+    }
+}
+
+/// The launcher, on the standard input and output of this process.
+pub fn run(args: &[String], setup: &Setup, err: &mut dyn Write) -> u8 {
+    let opts = match parse(args) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = writeln!(err, "rang launcher: {e}");
+            let _ = write!(err, "{USAGE}");
+            return 2;
+        }
+    };
+    let term = std::env::var("TERM").unwrap_or_default();
+    let full_screen = std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !term.is_empty() && term != "dumb";
+    if opts.plain || !full_screen {
+        plain::run_on_stdio(&opts, setup)
+    } else {
+        text::run(&opts, setup)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flags() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse(&[]), Ok(Opts::default()));
+        assert_eq!(parse(&args(&["--plain", "--dry-run", "--print-timings", "--home"])), Ok(Opts { plain: true, dry_run: true, timings: true, home: true }));
+        assert_eq!(parse(&args(&["--plain", "--bogus"])), Err("unknown flag: --bogus".to_string()));
+        assert_eq!(parse(&args(&["--plain", "tm"])), Err("unexpected argument: tm (the line is typed, not given)".to_string()));
+    }
+}
