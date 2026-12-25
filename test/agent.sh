@@ -19,6 +19,10 @@
 #   4. boot 3, the same disk again with no network interface (the reboot of the Done-check):
 #      `claude --version` still prints and nothing ran to make it so.
 #
+# One check is T06.8's: the installed system has the shipped definition of the agent
+# (/usr/share/<product id>/agents.d/claude.agent, copied by the installer), and `rang agent`
+# reads it from there. The rest of T06.8 is tested in the live image (test/agent-plugin.sh).
+#
 # The Done-check of T06.1 is checked clause by clause; those lines start "Done-check". Its
 # last two clauses (a login by hand, and the mode of the credentials file that login
 # writes) need a person and a subscription: this test never logs in, and checks instead
@@ -204,7 +208,7 @@ if [ "$rc" -eq 0 ] && all "$out" "WHOAMI: $DEFAULT_USER 1000" "NET-ADDR: []" "SY
 else
 	bad "boot 1: the installed disk boots with no network interface and $DEFAULT_USER logs in"
 fi
-if all "$out" "RANG: 755 root:root" "RANG-HELP-AGENT: install, check, log in to and start the agent (Claude Code)"; then
+if all "$out" "RANG: 755 root:root" "RANG-HELP-AGENT: list, choose, check, log in to, start and ask the coding agents"; then
 	ok "the installed system has rang, and rang --help describes the agent verb as it is"
 else
 	bad "the installed system has rang, and rang --help describes the agent verb as it is"

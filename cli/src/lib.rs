@@ -43,7 +43,7 @@ pub const RANG: Table = Table {
         Verb { name: "priv", summary: "run one command with elevated privilege", task: "T06.2" },
         Verb { name: "backup", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
         Verb { name: "usb", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
-        Verb { name: "agent", summary: "install, check, log in to and start the agent (Claude Code)", task: "T06.1" },
+        Verb { name: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1" },
         Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
         Verb { name: "update", summary: "check, apply or roll back a signed update", task: "T11.6" },
         Verb { name: "rebuild", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },

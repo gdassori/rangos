@@ -29,9 +29,10 @@
 //! - a placeholder in a command line (`check`, `login`, `start`, `ask`) is a whole word, so
 //!   a value is one argv element and never part of one; in an `env` value it may stand
 //!   anywhere;
-//! - only four placeholders exist, each only where it has a value: `{home}` everywhere,
-//!   `{project}` in `start`, `ask` and `env`, `{prompt}` in `ask` and `env`, `{model}` in
-//!   `ask`. Anything else of the form `{name}` is an error, not literal text;
+//! - only four placeholders exist, each only where it has a value: `{home}` in the four
+//!   command lines and in `env`, `{project}` in `start`, `ask` and `env`, `{prompt}` in
+//!   `ask` and `env`, `{model}` in `ask`. Anything else of the form `{name}` is an error,
+//!   not literal text, and no other line takes a placeholder;
 //! - every key but `env` is given once; `agent`, `check`, `needs`, `caps` and `perm` are
 //!   required; `caps interactive` and a `start` line go together, as do `caps oneshot` and
 //!   an `ask` line.
