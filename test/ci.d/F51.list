@@ -1,0 +1,2 @@
+# The self-test of the runner of these lists (test/ci-list.py); needs no VM.
+test/ci-list-test.py
