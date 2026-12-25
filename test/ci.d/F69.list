@@ -1,0 +1,2 @@
+# F69: the terminal test/ci-list.py runs every command in and the recordings it makes.
+test/ci-term-test.py
