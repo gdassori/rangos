@@ -1,0 +1,113 @@
+# Installed size in bytes, and dependencies among these packages, of every package built
+# from the linux-firmware source, as the package index of the Alpine branch below gives
+# them. Written by `NET=1 test/firmware-trim.sh record` (T02.16) and read by
+# test/firmware-trim.sh. Do not edit by hand.
+# branch=v3.25 firmware=20261124-r0 recorded=2026-12-25
+amd-ucode 307200
+linux-firmware 0 linux-firmware-s5p-mfc linux-firmware-yamaha linux-firmware-xe linux-firmware-wfx linux-firmware-vxge linux-firmware-ueagle-atm linux-firmware-tigon linux-firmware-ti-keystone linux-firmware-ti-connectivity linux-firmware-ti linux-firmware-tehuti linux-firmware-synaptics linux-firmware-sxg linux-firmware-slicoss linux-firmware-sdca linux-firmware-sb16 linux-firmware-rtw89 linux-firmware-rtw88 linux-firmware-rtlwifi linux-firmware-rtl_nic linux-firmware-rtl_bt linux-firmware-rsi linux-firmware-rockchip linux-firmware-realtek linux-firmware-radeon linux-firmware-r128 linux-firmware-qlogic linux-firmware-qed linux-firmware-qcom linux-firmware-qca linux-firmware-powervr linux-firmware-ositech linux-firmware-nxp linux-firmware-nvidia linux-firmware-netronome linux-firmware-mwlwifi linux-firmware-mwl8k linux-firmware-mrvl linux-firmware-moxa linux-firmware-morsemicro linux-firmware-microchip linux-firmware-meson linux-firmware-mellanox linux-firmware-mediatek linux-firmware-matrox linux-firmware-lontium linux-firmware-liquidio linux-firmware-libertas linux-firmware-lenovo linux-firmware-keyspan_pda linux-firmware-keyspan linux-firmware-kaweth linux-firmware-ixp4xx linux-firmware-isci linux-firmware-intel linux-firmware-inside-secure linux-firmware-imx linux-firmware-i915 linux-firmware-hp linux-firmware-go7007 linux-firmware-ene-ub6250 linux-firmware-emi26 linux-firmware-edgeport linux-firmware-e100 linux-firmware-dsp56k linux-firmware-dpaa2 linux-firmware-dell linux-firmware-dabusb linux-firmware-cypress linux-firmware-cxgb4 linux-firmware-cxgb3 linux-firmware-cpia2 linux-firmware-cnm linux-firmware-cis linux-firmware-cirrus linux-firmware-cavium linux-firmware-cadence linux-firmware-brcm linux-firmware-bnx2x linux-firmware-bnx2 linux-firmware-awinic linux-firmware-av7110 linux-firmware-atusb linux-firmware-atmel linux-firmware-ath9k_htc linux-firmware-ath6k linux-firmware-ath12k linux-firmware-ath11k linux-firmware-ath10k linux-firmware-arm linux-firmware-ar3k linux-firmware-amphion linux-firmware-amlogic linux-firmware-amdtee linux-firmware-amdnpu linux-firmware-amdgpu linux-firmware-amd-ucode linux-firmware-amd linux-firmware-airoha linux-firmware-aic linux-firmware-aeonsemi linux-firmware-advansys linux-firmware-adaptec linux-firmware-3com linux-firmware-other
+linux-firmware-3com 29643
+linux-firmware-adaptec 388
+linux-firmware-advansys 14323
+linux-firmware-aeonsemi 166145
+linux-firmware-aic 334159
+linux-firmware-airoha 309746
+linux-firmware-amd 490977
+linux-firmware-amd-ucode 306445
+linux-firmware-amdgpu 30923964
+linux-firmware-amdnpu 544893
+linux-firmware-amdtee 24271
+linux-firmware-amlogic 830928
+linux-firmware-amphion 340969
+linux-firmware-ar3k 277708
+linux-firmware-arm 334006
+linux-firmware-ath10k 11028408
+linux-firmware-ath11k 25690274
+linux-firmware-ath12k 16687131 linux-firmware-ath11k
+linux-firmware-ath6k 704035
+linux-firmware-ath9k_htc 59917
+linux-firmware-atmel 470176
+linux-firmware-atusb 11602
+linux-firmware-av7110 191
+linux-firmware-awinic 27068
+linux-firmware-bnx2 101716
+linux-firmware-bnx2x 2385858
+linux-firmware-brcm 8255462 linux-firmware-cypress linux-firmware-synaptics
+linux-firmware-cadence 22885
+linux-firmware-cavium 35034
+linux-firmware-cirrus 3388477
+linux-firmware-cis 1904
+linux-firmware-cnm 427148
+linux-firmware-cpia2 723
+linux-firmware-cxgb3 124050
+linux-firmware-cxgb4 2833548
+linux-firmware-cypress 5089837
+linux-firmware-dabusb 11966
+linux-firmware-dell 1322365
+linux-firmware-dpaa2 5615374
+linux-firmware-dsp56k 161
+linux-firmware-e100 792
+linux-firmware-edgeport 28669
+linux-firmware-emi26 59952
+linux-firmware-ene-ub6250 5049
+linux-firmware-go7007 56329
+linux-firmware-hp 691653
+linux-firmware-i915 9754496
+linux-firmware-imx 3434
+linux-firmware-inside-secure 212
+linux-firmware-intel 138873297 linux-firmware-dell linux-firmware-hp linux-firmware-lenovo
+linux-firmware-isci 73
+linux-firmware-ixp4xx 20387
+linux-firmware-kaweth 2794
+linux-firmware-keyspan 38723
+linux-firmware-keyspan_pda 2425
+linux-firmware-lenovo 1512394
+linux-firmware-libertas 1485001
+linux-firmware-liquidio 1656105
+linux-firmware-lontium 89115
+linux-firmware-matrox 3477
+linux-firmware-mediatek 38763331
+linux-firmware-mellanox 106556553
+linux-firmware-meson 106752
+linux-firmware-microchip 1376
+linux-firmware-morsemicro 451445
+linux-firmware-moxa 214804
+linux-firmware-mrvl 81396875 linux-firmware-libertas
+linux-firmware-mwl8k 407163
+linux-firmware-mwlwifi 403810
+linux-firmware-netronome 5681449
+linux-firmware-none 0
+linux-firmware-nvidia 109068268
+linux-firmware-nxp 2244798
+linux-firmware-ositech 1237
+linux-firmware-other 5892874
+linux-firmware-powervr 185896
+linux-firmware-qca 3066175
+linux-firmware-qcom 220932160 linux-firmware-ath10k linux-firmware-ath11k
+linux-firmware-qed 10589304
+linux-firmware-qlogic 58880
+linux-firmware-r128 657
+linux-firmware-radeon 1626502 linux-firmware-amdgpu
+linux-firmware-realtek 17763
+linux-firmware-rockchip 40332
+linux-firmware-rsi 630487
+linux-firmware-rtl_bt 859532
+linux-firmware-rtl_nic 75695
+linux-firmware-rtlwifi 595629
+linux-firmware-rtw88 425676
+linux-firmware-rtw89 7112657
+linux-firmware-s5p-mfc 1082922
+linux-firmware-sb16 4161
+linux-firmware-sdca 113250
+linux-firmware-slicoss 73194
+linux-firmware-sxg 35809
+linux-firmware-synaptics 64867
+linux-firmware-tehuti 5634
+linux-firmware-ti 839115 linux-firmware-lontium
+linux-firmware-ti-connectivity 5191471
+linux-firmware-ti-keystone 1186
+linux-firmware-tigon 6725
+linux-firmware-ueagle-atm 178304
+linux-firmware-vxge 839484
+linux-firmware-wfx 312879
+linux-firmware-xe 5424068 linux-firmware-ti
+linux-firmware-yamaha 1991
