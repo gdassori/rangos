@@ -1,0 +1,13 @@
+---
+name: os-troubleshoot
+description: Find out why something fails on this system (a service, the boot, the disk, memory, a program). Use for errors and when something does not work.
+---
+
+- Services: `rc-status` lists them with their state; `rc-service <name> status` shows one.
+- System log: `/var/log/messages`. Kernel log: `dmesg`.
+- Disk and memory: `df -h`, `free -m`.
+- The files of a package: `apk info -L <name>`. The package of a file: `apk info -W <path>`.
+- The agent: `rang agent check`.
+- `rang doctor` and `rang status` are not built yet.
+- Permission denied means root is needed: see os-priv.
+- Report what the commands printed. Change nothing to find out.

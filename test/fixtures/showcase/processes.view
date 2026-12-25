@@ -1,0 +1,10 @@
+# Written for test/showcase.sh (the example views/examples/processes.view asks `ps` for a
+# column the `ps` of the base image does not have). Several widgets in one view: two lines
+# of text, a chart that gains a column every second, a table, two buttons.
+view "Processes"
+text kernel "Kernel" <- uname -sr
+text load "Load" <- cat /proc/loadavg
+chart mem "Memory available, kB" <- awk '/^MemAvailable:/ {{print $2}}' /proc/meminfo  every 1s
+table ps "Processes" <- ps -o pid,user,vsz,comm | skip 1 | sep ws | cols pid,user,vsz,command  every 2s
+button "Terminate" -> kill -- {ps.pid!}  confirm
+button "Kill" -> kill -9 -- {ps.pid!}  confirm

@@ -802,6 +802,15 @@ rootfs() {
   install -m 755 "$OUT/bin/vw" "$OUT/rootfs/usr/bin/vw" || return 1
   # os-launcher (T08.13, D08.10): what `rang launcher` starts.
   install -m 755 "$OUT/bin/os-launcher" "$OUT/rootfs/usr/libexec/os/os-launcher" || return 1
+  # The OS context an agent reads (T06.6, D06.5): /etc/claude-code/CLAUDE.md and the seven
+  # skills, written from templates/agent/ with the recipe's product name, id and version,
+  # then checked against the tools just built. A verb the text names and the tools do not
+  # have, a file over its token ceiling or a product id written out in a source stops the
+  # build here (scripts/agent-context says what is checked).
+  sh scripts/agent-context source || { echo "build.sh: the agent context's sources do not pass" >&2; return 1; }
+  sh scripts/agent-context render "$OUT/rootfs" || { echo "build.sh: cannot write the agent context" >&2; return 1; }
+  sh scripts/agent-context check --root "$OUT/rootfs" --bin "$OUT/bin" --owner \
+    || { echo "build.sh: the agent context does not pass its check" >&2; return 1; }
   render_os_release
   printf '%s\n' "$HOSTNAME" > "$OUT/rootfs/etc/hostname"
   cp "$OUT/os-release" "$OUT/rootfs/etc/os-release"

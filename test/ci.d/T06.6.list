@@ -1,0 +1,3 @@
+# T06.6: the OS context an agent reads (system CLAUDE.md, seven skills): the check on the
+# host with its planted failures, in the booted live image, and on an installed system.
+test/agent-context.sh
