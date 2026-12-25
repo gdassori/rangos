@@ -6,7 +6,7 @@
 #   test/vw-run.sh --host   runs the same scenario here, with out/bin/vw (VW=<path>
 #                           overrides it); needs tmux, no VM
 # The scenario is the second half of this file: for the VM the whole file is sent to the
-# guest as one command (test/run.sh feeds it over the serial console in chunks).
+# guest inside one command (test/run.sh feeds it over the serial console in chunks).
 # The drawing itself is unit-tested with ratatui's TestBackend (views/vw/src/tui.rs).
 set -u
 
@@ -19,14 +19,23 @@ if [ -z "${VW_RUN_SCENARIO:-}" ]; then
     VW=$VW VW_RUN_SCENARIO=1 exec sh "$0"
   fi
   [ $# -eq 0 ] || { echo "usage: $0 [--host]" >&2; exit 2; }
-  # In the guest the command arrives as a script run by root: hand it to the default user.
-  prelude="if [ \"\$(id -u)\" = 0 ] && [ -z \"\${VW_RUN_SCENARIO:-}\" ]; then
-  cp \"\$0\" /tmp/vw-run-scenario.sh && chmod 644 /tmp/vw-run-scenario.sh || exit 1
-  exec su -s /bin/sh $DEFAULT_USER -c 'VW_RUN_SCENARIO=1 sh /tmp/vw-run-scenario.sh'
+  # In the guest the command is run by root, from a file the harness has already unlinked
+  # (test/qemu.py): the scenario is written to a file of its own from a here-document,
+  # run as the default user, and removed.
+  eof=VW_RUN_SCENARIO_EOF
+  CMD_TIMEOUT=300 exec "$ROOT/test/run.sh" "s=\$(mktemp /tmp/vw-run-scenario.XXXXXX) || exit 1
+cat > \"\$s\" <<'$eof'
+$(cat "$0")
+$eof
+chmod 644 \"\$s\"
+if [ \"\$(id -u)\" = 0 ]; then
+  su -s /bin/sh $DEFAULT_USER -c \"VW_RUN_SCENARIO=1 sh \$s\"
+else
+  VW_RUN_SCENARIO=1 sh \"\$s\"
 fi
-VW_RUN_SCENARIO=1"
-  CMD_TIMEOUT=300 exec "$ROOT/test/run.sh" "$prelude
-$(cat "$0")"
+rc=\$?
+rm -f \"\$s\"
+exit \$rc"
 fi
 
 # ---- the scenario (host with --host, or the guest) ----
