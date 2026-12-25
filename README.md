@@ -37,6 +37,15 @@ package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/`
 The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when it is set.
 It describes the image as built: packages installed on a machine afterwards are not in it.
 
+`rang audit` on a running system lists the installed packages that are below a version with
+security fixes, according to the Alpine security database of the installed branch: the package,
+its installed version, the CVE identifiers and the version that fixes them. It exits 1 when a
+package is affected, 0 when none is, and 4 when there is no verdict (the database could not be
+downloaded or read); `rang audit --help` and `docs/man/rang.1` have the options.
+`test/secdb-scan.sh` applies the same comparison to the SBOM of every variant. In CI a package
+it finds against the published database is reported in the log and the job summary and does not
+fail the run; `SECDB_STRICT=1` makes it fail, which is for a release.
+
 The recipe builds one of three variants of the live image, chosen by `VARIANT` (`recipe.conf`
 lists them in `VARIANTS` and says what each one changes: kernel, packages, services, lockfile):
 
