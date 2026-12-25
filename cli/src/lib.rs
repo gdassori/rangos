@@ -6,7 +6,8 @@
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
-//! own repository), `rang agent` (T06.1, `agent`) and `rang apply` (T05.11, `pkg`).
+//! own repository), `rang agent` (T06.1, `agent`), `rang apply` (T05.11, `pkg`) and
+//! `ao mise` (T05.7, `mise`).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -17,6 +18,7 @@ pub mod audit;
 pub mod backup;
 pub mod etcown;
 pub mod json;
+pub mod mise;
 pub mod pkg;
 mod sha256;
 mod sub;
@@ -75,7 +77,7 @@ pub const AO: Table = Table {
         Verb { name: "rm", summary: "remove a package and record it in /etc", task: "T05.2" },
         Verb { name: "--deb", summary: "install a .deb into the Debian box", task: "T05.3" },
         Verb { name: "--app", summary: "install into the /data apps sysroot", task: "T05.9" },
-        Verb { name: "mise", summary: "install a language runtime via mise", task: "T05.7" },
+        Verb { name: "mise", summary: "install mise, and language toolchains through it", task: "T05.7" },
         Verb { name: "search", summary: "search available packages", task: "T05.2" },
         Verb { name: "list", summary: "list installed packages", task: "T05.2" },
         Verb { name: "info", summary: "show package information", task: "T05.2" },
@@ -131,6 +133,8 @@ fn dispatch(
                 "add" => return pkg::run_user(pkg::Verb::Add, rest, out, err),
                 "try" => return pkg::run_user(pkg::Verb::Try, rest, out, err),
                 "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
+                // T05.7 (D05.4): mise, for the account that asks.
+                "mise" => return mise::run(rest, out, err),
                 _ => {}
             }
         }
@@ -269,6 +273,14 @@ pub fn man_page(table: &Table) -> String {
     if table.bin == "ao" {
         s += ".SH VENDOR REPOSITORIES\n";
         s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. bash is installed with it, in the same transaction: the agent runs commands with it, and its package does not depend on it. The line, the key and both names in /etc/apk/world are one commit, \\(lqadd: claude\\-code bash\\(rq; if the install fails, all of it is taken out again: the repositories file gets back its exact bytes, mode and owner, a file that was not there is gone again, and a failure to undo is reported as that. The line is added to the file as it is, byte for byte. The install is refused, before anything is changed, while /etc/apk/repositories or the key's path has changes that are not committed in /etc: the record would otherwise lack them, or take in an edit nobody asked ao to record. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
+    }
+    if table.bin == "ao" {
+        s += ".SH MISE\n";
+        s += &format!("\\(lqao mise\\(rq installs mise, the tool that installs language toolchains (node, python, go and others), for the account that runs it: the program goes to ~/.local/bin/mise, and what mise installs later to ~/.local/share/mise. It is release {} of mise, the build for musl, downloaded from github.com; it is put in place only if the archive has the SHA\\-256 that the release's own SHASUMS256.txt lists for it and the program in it starts and reports that release. Nothing runs as root, nothing is written outside the home, and /etc does not change. A mise that is already there and starts is left as it is: \\(lqmise self\\-update\\(rq updates it. It takes \\-\\-yes and \\-\\-json like \\fBadd\\fR, shows the plan and asks.\n", mise::VERSION);
+        s += ".PP\n";
+        s += "\\(lqao mise node@22\\(rq installs mise when it is missing and then runs \\(lqmise use \\-g node@22\\(rq, which installs the tool and records it in ~/.config/mise/config.toml; so does typing that command.\n";
+        s += ".PP\n";
+        s += "The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false and MISE_NODE_COMPILE=false (prebuilt toolchains only: nothing is compiled on this machine, and a tool with no prebuilt build for musl fails with a message instead), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \\(lqmise reshim\\(rq after \\(lqnpm install \\-g\\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system.\n";
     }
     if table.bin == "rang" {
         s += ".SH AGENT\n";

@@ -528,24 +528,47 @@ fn read(path: impl AsRef<Path>) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-fn is_root() -> bool {
+pub(crate) fn is_root() -> bool {
     euid_from_status(&read("/proc/self/status")) == Some(0)
 }
 
 /// Where the messages of one invocation go. With `--json`, stdout carries only the final
 /// JSON line; everything a person reads goes to stderr.
-struct Io<'a> {
-    out: &'a mut dyn Write,
-    err: &'a mut dyn Write,
-    json: bool,
+pub(crate) struct Io<'a> {
+    pub(crate) out: &'a mut dyn Write,
+    pub(crate) err: &'a mut dyn Write,
+    pub(crate) json: bool,
 }
 
 impl Io<'_> {
-    fn say(&mut self, msg: &str) {
+    pub(crate) fn say(&mut self, msg: &str) {
         let _ = if self.json { writeln!(self.err, "{msg}") } else { writeln!(self.out, "{msg}") };
     }
-    fn fail(&mut self, msg: &str) {
+    pub(crate) fn fail(&mut self, msg: &str) {
         let _ = writeln!(self.err, "{msg}");
+    }
+
+    /// The question every `ao` request ends its plan with, unless `yes` (`--yes`) was
+    /// given: asked on the terminal, and only "y" goes on. `Err` is the exit status of a
+    /// request that was not confirmed, after its one line: 2 where there is nobody to ask
+    /// (no terminal, or `--json`), 1 when the answer was not yes.
+    pub(crate) fn confirm(&mut self, yes: bool) -> Result<(), u8> {
+        if yes {
+            return Ok(());
+        }
+        if self.json || !std::io::stdin().is_terminal() {
+            self.fail("ao: not confirmed: pass --yes where there is no terminal to ask on; nothing was changed");
+            return Err(2);
+        }
+        let _ = write!(self.err, "ao: proceed? [y/N] ");
+        let _ = self.err.flush();
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            self.fail("ao: cancelled; nothing was changed");
+            return Err(1);
+        }
+        Ok(())
     }
 }
 
@@ -613,19 +636,8 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
             }
         }
     }
-    if !req.yes {
-        if req.json || !std::io::stdin().is_terminal() {
-            io.fail("ao: not confirmed: pass --yes where there is no terminal to ask on; nothing was changed");
-            return 2;
-        }
-        let _ = write!(io.err, "ao: proceed? [y/N] ");
-        let _ = io.err.flush();
-        let mut answer = String::new();
-        let _ = std::io::stdin().read_line(&mut answer);
-        if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            io.fail("ao: cancelled; nothing was changed");
-            return 1;
-        }
+    if let Err(status) = io.confirm(req.yes) {
+        return status;
     }
     if is_root() {
         return run_request(&req, &mut io);

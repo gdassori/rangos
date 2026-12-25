@@ -1,8 +1,9 @@
 //! Running another program for its output, with a limit on how much of it is kept and on
 //! how long the whole of it may take (`vendor`: the download of a signing key; `agent`: the
-//! agent's own version and login state; `pkg`: the start check after an install).
+//! agent's own version and login state; `pkg`: the start check after an install), or for
+//! its status alone, with the same limit on its time (`mise`: a download into a file).
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,26 @@ use std::time::{Duration, Instant};
 /// What the program itself wrote is in the pipe by then and takes no time to read; only
 /// another process that still holds the pipe open can keep it from ending.
 const DRAIN: Duration = Duration::from_secs(1);
+
+/// How long the start of a program whose file is busy is tried again.
+const BUSY: Duration = Duration::from_secs(2);
+
+/// Starts `c`. A program file that any process holds open for writing cannot be started
+/// ("Text file busy"), and a file this process has written and closed can still be held
+/// for a moment by a child another thread is starting: until that child runs its own
+/// program it has every file this process had open. That start is tried again, for `BUSY`
+/// at most and never past `deadline`; any other failure is final.
+fn spawn(c: &mut Command, deadline: Instant) -> Option<Child> {
+    const ETXTBSY: i32 = 26;
+    let give_up = deadline.min(Instant::now() + BUSY);
+    loop {
+        match c.spawn() {
+            Ok(child) => return Some(child),
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && Instant::now() < give_up => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return None,
+        }
+    }
+}
 
 /// Runs `c` with no stdin, and returns whether it succeeded and the first `max` bytes of
 /// its stdout (one more than `max` if there was more: the caller can tell). `None` if it
@@ -23,7 +44,7 @@ const DRAIN: Duration = Duration::from_secs(1);
 /// and that process is left to itself. It holds nothing of the caller's but the pipe.
 pub fn capture(c: &mut Command, max: usize, timeout: Duration) -> Option<(bool, Vec<u8>)> {
     let deadline = Instant::now() + timeout;
-    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+    let mut child = spawn(c.stdin(Stdio::null()).stdout(Stdio::piped()), deadline)?;
     let mut stdout = child.stdout.take()?;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let (ended, end) = mpsc::channel::<()>();
@@ -66,6 +87,25 @@ pub fn capture(c: &mut Command, max: usize, timeout: Duration) -> Option<(bool, 
     }
     let out = kept.lock().map(|mut k| std::mem::take(&mut *k)).unwrap_or_default();
     Some((status.success(), out))
+}
+
+/// Runs `c` with no stdin and returns whether it succeeded. Its stdout and stderr go where
+/// `c` says; set them before the call. `None` if it could not be started or was not over
+/// after `timeout`: it is killed then, and the call never lasts longer.
+pub fn status(c: &mut Command, timeout: Duration) -> Option<bool> {
+    let deadline = Instant::now() + timeout;
+    let mut child = spawn(c.stdin(Stdio::null()), deadline)?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return Some(s.success()),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -125,5 +165,62 @@ mod tests {
         let t = Instant::now();
         assert_eq!(capture(&mut sh("sleep 5 & sleep 5"), 16, Duration::from_millis(300)), None);
         assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn the_status_alone_is_returned_within_the_time_limit() {
+        let quiet = |script: &str| {
+            let mut c = sh(script);
+            c.stdout(Stdio::null());
+            c
+        };
+        assert_eq!(status(&mut quiet("exit 0"), Duration::from_secs(20)), Some(true));
+        assert_eq!(status(&mut quiet("exit 3"), Duration::from_secs(20)), Some(false));
+        assert_eq!(status(Command::new("/nonexistent/program").stdout(Stdio::null()), Duration::from_secs(1)), None);
+        let t = Instant::now();
+        assert_eq!(status(&mut quiet("exec sleep 30"), Duration::from_millis(200)), None);
+        assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_program_whose_file_is_busy_for_a_moment_is_started_all_the_same() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("sub-busy-test-{}", std::process::id()));
+        std::fs::write(&path, "#!/bin/sh\nprintf started\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Held open for writing for a moment, as a child being started by another thread
+        // holds it.
+        let held = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        // A kernel that starts such a file all the same has nothing to try again.
+        match Command::new(&path).stdout(Stdio::null()).spawn() {
+            Err(e) if e.raw_os_error() == Some(26) => {}
+            other => {
+                if let Ok(mut child) = other {
+                    let _ = child.wait();
+                }
+                let _ = std::fs::remove_file(&path);
+                eprintln!("this kernel does not refuse to start a file that is open for writing: nothing to test");
+                return;
+            }
+        }
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let t = Instant::now();
+        assert_eq!(capture(&mut Command::new(&path), 16, Duration::from_secs(20)), Some((true, b"started".to_vec())));
+        assert!(t.elapsed() >= Duration::from_millis(250), "started while the file was held: {:?}", t.elapsed());
+        release.join().unwrap();
+        // Held for good: the start is given up, well within the time limit of the call.
+        let held = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let t = Instant::now();
+        assert_eq!(status(Command::new(&path).stdout(Stdio::null()), Duration::from_secs(20)), None);
+        assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
+        // ... and at the limit of the call when that comes first.
+        let t = Instant::now();
+        assert_eq!(capture(&mut Command::new(&path), 16, Duration::from_millis(100)), None);
+        assert!(t.elapsed() < Duration::from_secs(1), "took {:?}", t.elapsed());
+        drop(held);
+        let _ = std::fs::remove_file(&path);
     }
 }
