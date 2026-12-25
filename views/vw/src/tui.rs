@@ -11,10 +11,11 @@ use ratatui::text::Span;
 use ratatui::widgets::{Block, Clear, Widget};
 use ratatui::Frame;
 use std::time::Instant;
-use view_core::model::{Event, Grid, Key, Modal, Model, State};
+use view_core::model::{Event, Grid, Key, Modal, Model, Reading, State};
 use view_core::{runtime, sanitize, Kind};
 
-/// Below this size the view only says so (and keeps running).
+/// Below this size the view only says so (and keeps running): nothing is shown, so no
+/// key but quitting is taken (`Model::obscured`).
 pub const MIN_W: u16 = 40;
 pub const MIN_H: u16 = 10;
 /// Flexible widgets (table, list, log, chart) never get fewer rows than this.
@@ -35,18 +36,25 @@ const HELP: &[&str] = &[
     "Ctrl-c                             quit anywhere",
 ];
 
-/// Where a widget was drawn, in the coordinates of the scroll region.
+/// Where a widget was drawn on screen, in the coordinates of the scroll region.
 struct Hit {
-    rect: Rect,
+    x: u16,
+    /// Negative when the widget starts above the region.
+    y: i64,
+    w: u16,
+    h: u16,
     widget: usize,
-    /// For a table or list: y of its first row and the position of that row.
+    /// For a table or list: the line of the widget its first row is on, and the position
+    /// of that row.
     rows: Option<(u16, usize)>,
 }
 
 /// What the renderer remembers between frames.
 #[derive(Default)]
 pub struct Ui {
-    scroll: u16,
+    /// First line of the view shown in the scroll region. A view can be longer than any
+    /// screen coordinate: lines of the view are counted in `usize`.
+    scroll: usize,
     hits: Vec<Hit>,
     /// The scroll region on screen.
     body: Rect,
@@ -56,7 +64,7 @@ enum Item {
     /// A widget of one row.
     Row(usize),
     /// Consecutive buttons, wrapped into rows: (widget, x, row, width).
-    Buttons(Vec<(usize, u16, u16, u16)>),
+    Buttons(Vec<(usize, u16, usize, u16)>),
     /// A table, list, log or chart.
     Flex(usize),
 }
@@ -103,42 +111,49 @@ fn button_text(label: &str, focused: bool) -> String {
 }
 
 /// The items of the scroll region in file order, with the height of each.
-fn plan(m: &Model, w: u16, avail: u16) -> Vec<(Item, u16)> {
-    let mut items: Vec<(Item, u16)> = vec![];
+fn plan(m: &Model, w: u16, avail: u16) -> Vec<(Item, usize)> {
+    let mut items: Vec<(Item, usize)> = vec![];
     let mut i = 0;
     let ws = &m.view.widgets;
     while i < ws.len() {
         match ws[i].kind {
             Kind::Button => {
-                let (mut placed, mut x, mut row) = (vec![], 0u16, 0u16);
+                let (mut placed, mut x, mut row) = (vec![], 0u16, 0usize);
                 while i < ws.len() && ws[i].kind == Kind::Button {
                     let bw = width(&sanitize::line(&button_text(&m.label(i), false))).min(w.max(1));
-                    if x > 0 && x + bw > w {
+                    if x > 0 && u32::from(x) + u32::from(bw) > u32::from(w) {
                         x = 0;
                         row += 1;
                     }
                     placed.push((i, x, row, bw));
-                    x += bw + 1;
+                    x = x.saturating_add(bw).saturating_add(1);
                     i += 1;
                 }
                 items.push((Item::Buttons(placed), row + 1));
                 continue;
             }
-            Kind::Table | Kind::List | Kind::Log | Kind::Chart => items.push((Item::Flex(i), FLEX_MIN)),
+            Kind::Table | Kind::List | Kind::Log | Kind::Chart => {
+                items.push((Item::Flex(i), FLEX_MIN as usize))
+            }
             _ => items.push((Item::Row(i), 1)),
         }
         i += 1;
     }
-    // Flexible widgets split what the fixed ones leave, equally, never below the minimum.
-    let fixed: u16 = items.iter().filter(|(it, _)| !matches!(it, Item::Flex(_))).map(|(_, h)| *h).sum();
-    let nflex = items.iter().filter(|(it, _)| matches!(it, Item::Flex(_))).count() as u16;
+    // Flexible widgets split what the fixed ones leave, equally, never below the minimum:
+    // each gets at most `avail` rows, or the minimum.
+    let flex = |it: &Item| matches!(it, Item::Flex(_));
+    let fixed = items.iter().filter(|(it, _)| !flex(it)).fold(0usize, |a, (_, h)| a.saturating_add(*h));
+    let nflex = items.iter().filter(|(it, _)| flex(it)).count();
     if nflex > 0 {
-        let room = avail.saturating_sub(fixed);
-        let (each, mut extra) =
-            if room >= nflex * FLEX_MIN { (room / nflex, room % nflex) } else { (FLEX_MIN, 0) };
+        let room = usize::from(avail).saturating_sub(fixed);
+        let (each, mut extra) = if room >= nflex.saturating_mul(FLEX_MIN as usize) {
+            (room / nflex, room % nflex)
+        } else {
+            (FLEX_MIN as usize, 0)
+        };
         for (it, h) in &mut items {
-            if matches!(it, Item::Flex(_)) {
-                *h = each + u16::from(extra > 0);
+            if flex(it) {
+                *h = each + usize::from(extra > 0);
                 extra = extra.saturating_sub(1);
             }
         }
@@ -186,7 +201,7 @@ fn grid_line(buf: &mut Buffer, y: u16, w: u16, cells: &[String], widths: &[u16],
         // The last column takes what is left of the line.
         let cw = if c + 1 == cells.len() { w - x } else { widths.get(c).copied().unwrap_or(0) };
         put(buf, x, y, cw, f, style);
-        x = x.saturating_add(cw + 2);
+        x = x.saturating_add(cw).saturating_add(2);
     }
 }
 
@@ -229,7 +244,7 @@ fn draw_flex(buf: &mut Buffer, area: Rect, m: &mut Model, i: usize, now: Instant
                 if p < g.top {
                     g.top = p;
                 } else if page > 0 && p >= g.top + page {
-                    g.top = p + 1 - page;
+                    g.top = (p + 1).saturating_sub(page);
                 }
             }
             g.top = g.top.min(g.vis.len().saturating_sub(page));
@@ -260,9 +275,10 @@ fn draw_flex(buf: &mut Buffer, area: Rect, m: &mut Model, i: usize, now: Instant
             let hi = vals.iter().copied().fold(f64::MIN, f64::max).max(lo + f64::MIN_POSITIVE);
             for (x, v) in vals.iter().enumerate() {
                 // Half rows: a full cell is '#', a half one '.'; no glyph outside ASCII.
-                let halves = (((v - lo) / (hi - lo)) * f64::from(rows) * 2.0).round() as u16;
+                // (A float becomes an integer by saturation, and 0 if it is not a number.)
+                let halves = (((v - lo) / (hi - lo)) * f64::from(rows) * 2.0).round() as u32;
                 for r in 0..rows {
-                    let ch = match halves.saturating_sub(r * 2) {
+                    let ch = match halves.saturating_sub(u32::from(r) * 2) {
                         0 => continue,
                         1 => '.',
                         _ => '#',
@@ -297,7 +313,7 @@ fn draw_row(buf: &mut Buffer, y: u16, w: u16, m: &Model, i: usize, now: Instant)
         }
         (State::Field(v), _) => {
             let x = put(buf, 0, y, w, &format!("  {mark}{}: ", m.label(i)), style);
-            let room = w.saturating_sub(x + 1) as usize;
+            let room = w.saturating_sub(x).saturating_sub(1) as usize;
             // The end of a long value stays visible while it is typed.
             let clean = sanitize::line(v);
             let chars: Vec<char> = clean.chars().collect();
@@ -317,9 +333,11 @@ fn draw_row(buf: &mut Buffer, y: u16, w: u16, m: &Model, i: usize, now: Instant)
         }
         (State::Slider(v), _) => {
             let (lo, hi) = wd.range.unwrap_or((0, 1));
-            let cells = 20i64;
-            let on = ((v - lo) * cells / (hi - lo).max(1)).clamp(0, cells) as usize;
-            let bar = format!("[{}{}]", "#".repeat(on), "-".repeat(cells as usize - on));
+            // In i128: the range of a slider may span all of i64.
+            let cells = 20usize;
+            let (pos, span) = (i128::from(*v) - i128::from(lo), (i128::from(hi) - i128::from(lo)).max(1));
+            let on = ((pos * cells as i128 / span).max(0) as usize).min(cells);
+            let bar = format!("[{}{}]", "#".repeat(on), "-".repeat(cells - on));
             put(buf, 0, y, w, &format!("{mark}{} {bar} {v}  ({lo}..{hi}){note}", m.label(i)), style);
         }
         (_, Kind::Form) => {
@@ -361,10 +379,10 @@ fn popup(buf: &mut Buffer, area: Rect, w: u16, h: u16, title: &str) -> Rect {
 
 /// Cut text into lines of at most `w` cells, at any character: an argv is shown as it is.
 fn wrap(s: &str, w: u16) -> Vec<String> {
-    let (mut out, mut cur, mut cw) = (vec![], String::new(), 0u16);
+    let (mut out, mut cur, mut cw) = (vec![], String::new(), 0u32);
     for c in s.chars() {
-        let n = width(c.encode_utf8(&mut [0; 4]));
-        if cw + n > w.max(1) {
+        let n = u32::from(width(c.encode_utf8(&mut [0; 4])));
+        if cw + n > u32::from(w.max(1)) && !cur.is_empty() {
             out.push(std::mem::take(&mut cur));
             cw = 0;
         }
@@ -375,41 +393,81 @@ fn wrap(s: &str, w: u16) -> Vec<String> {
     out
 }
 
-fn draw_modal(buf: &mut Buffer, area: Rect, m: &Model) {
-    match &m.modal {
+/// The rows of a confirm modal that are not the command: the border, the question, a
+/// blank line, where the command stands, the buttons, the keys.
+const CONFIRM_ROWS: u16 = 7;
+/// The narrowest confirm modal: it fits the smallest terminal and holds its keys line.
+const CONFIRM_MIN_W: u16 = MIN_W - 2;
+
+fn draw_modal(buf: &mut Buffer, area: Rect, m: &mut Model) {
+    match &mut m.modal {
         Modal::None => {}
-        Modal::Confirm { label, argv, yes, .. } => {
+        Modal::Confirm { label, argv, yes, read, .. } => {
             let text = sanitize::line(&runtime::display(argv));
-            let w = (width(&text) + 4).clamp(MIN_W.min(area.width), area.width.saturating_sub(2).max(1));
-            let lines = wrap(&text, w.saturating_sub(4));
-            let inner = popup(buf, area, w, lines.len() as u16 + 6, &format!("Confirm: {label}"));
-            put(buf, inner.x + 1, inner.y, inner.width.saturating_sub(1), "Run this command?", Style::new());
-            for (n, l) in lines.iter().enumerate() {
-                put(buf, inner.x + 1, inner.y + 2 + n as u16, inner.width.saturating_sub(1), l, bold());
+            // As wide as the command, between the narrowest modal and the screen less a
+            // margin; the screen itself is the last word (`max` then `min`, never `clamp`:
+            // the bounds may cross).
+            let w = width(&text)
+                .saturating_add(4)
+                .max(CONFIRM_MIN_W)
+                .min(area.width.saturating_sub(2))
+                .min(area.width);
+            let cols = w.saturating_sub(4);
+            let lines = wrap(&text, cols);
+            let fit = usize::from(area.height.saturating_sub(CONFIRM_ROWS));
+            let h = lines.len().min(fit) as u16 + CONFIRM_ROWS;
+            let inner = popup(buf, area, w, h, &format!("Confirm: {label}"));
+            // What is counted as read is what this frame really holds: the lines between
+            // the question and the three rows at the bottom, each at its full width.
+            let rows = inner.height.saturating_sub(5);
+            let whole = cols > 0 && inner.width > cols;
+            let page = if whole { lines.len().min(usize::from(rows)) } else { 0 };
+            if read.width != cols {
+                // Wrapped anew (first frame, or another size): read again from the top.
+                *read = Reading { width: cols, ..Reading::default() };
             }
-            let y = inner.bottom().saturating_sub(1);
-            let x = put(
+            read.page = page;
+            read.top = read.top.min(lines.len() - page);
+            if page > 0 && read.top <= read.shown {
+                read.shown = read.shown.max(read.top + page);
+            }
+            read.complete = read.complete || read.shown >= lines.len();
+            let (top, complete, more) = (read.top, read.complete, lines.len() > page);
+
+            let tw = inner.width.saturating_sub(1);
+            put(buf, inner.x + 1, inner.y, tw, "Run this command?", Style::new());
+            for (n, l) in lines.iter().skip(top).take(page).enumerate() {
+                put(buf, inner.x + 1, inner.y + 2 + n as u16, tw, l, bold());
+            }
+            let y = inner.bottom().saturating_sub(3);
+            if more {
+                let at = format!("(lines {}-{} of {})", top + 1, top + page, lines.len());
+                put(buf, inner.x + 1, y, tw, &at, dim());
+            }
+            // Yes cannot be chosen before the end of the command has been shown.
+            let y = inner.bottom().saturating_sub(2);
+            let on = |sel: bool| if sel { rev() } else { Style::new() };
+            let x = put(buf, inner.x + 1, y, tw, &button_text("No", !*yes), on(!*yes));
+            let yes_style = if complete { on(*yes) } else { on(*yes).add_modifier(Modifier::DIM) };
+            put(
                 buf,
-                inner.x + 1,
+                x.saturating_add(1),
                 y,
-                inner.width,
-                &button_text("No", !yes),
-                if *yes { Style::new() } else { rev() },
-            );
-            let x = put(
-                buf,
-                x + 1,
-                y,
-                inner.right().saturating_sub(x + 1),
+                inner.right().saturating_sub(x.saturating_add(1)),
                 &button_text("Yes", *yes),
-                if *yes { rev() } else { Style::new() },
+                yes_style,
             );
-            put(buf, x + 2, y, inner.right().saturating_sub(x + 2), "y run  n/Esc cancel", dim());
+            let keys = match (complete, more) {
+                (false, _) => "j/k read to the end  n/Esc cancel",
+                (true, true) => "y run  n/Esc cancel  j/k scroll",
+                (true, false) => "y run  n/Esc cancel",
+            };
+            put(buf, inner.x + 1, inner.bottom().saturating_sub(1), tw, keys, dim());
         }
         Modal::Help => {
             let w = HELP.iter().map(|l| width(l)).max().unwrap_or(0) + 4;
             let inner = popup(buf, area, w, HELP.len() as u16 + 2, "Keys");
-            for (n, l) in HELP.iter().enumerate() {
+            for (n, l) in HELP.iter().take(usize::from(inner.height)).enumerate() {
                 put(buf, inner.x + 1, inner.y + n as u16, inner.width.saturating_sub(1), l, Style::new());
             }
         }
@@ -434,24 +492,28 @@ fn draw_modal(buf: &mut Buffer, area: Rect, m: &Model) {
 }
 
 /// Draw the whole view. `m` is mutable only for what the renderer keeps in it: the
-/// first row drawn and the page size of tables, lists and logs.
+/// first row drawn and the page size of tables, lists and logs, how far the command of a
+/// confirmation has been shown, and whether the view is on screen at all.
 pub fn draw(f: &mut Frame, m: &mut Model, ui: &mut Ui, now: Instant) {
     let area = f.area();
     let buf = f.buffer_mut();
     ui.hits.clear();
     if area.width < MIN_W || area.height < MIN_H {
+        // Nothing of the view is shown: nothing in it can be answered or pressed.
+        m.obscured = true;
         put(buf, area.x, area.y, area.width, "terminal too small", Style::new());
         return;
     }
+    m.obscured = false;
     let w = area.width;
     // Title bar: the title, and how old the data of the focused widget is.
     fill(buf, Rect::new(area.x, area.y, w, 1), rev());
     put(buf, area.x + 1, area.y, w - 1, &m.view.title, rev().add_modifier(Modifier::BOLD));
     if let Some(a) = m.focus_age(now) {
         let a = sanitize::line(&a);
-        let aw = width(&a) + 1;
-        if aw + width(&sanitize::line(&m.view.title)) + 3 < w {
-            put(buf, area.x + w - aw, area.y, aw, &a, rev());
+        let aw = width(&a).saturating_add(1);
+        if u32::from(aw) + u32::from(width(&sanitize::line(&m.view.title))) + 3 < u32::from(w) {
+            put(buf, area.right() - aw, area.y, aw, &a, rev());
         }
     }
     // Status bar: the result of the last action, then the keys.
@@ -460,65 +522,90 @@ pub fn draw(f: &mut Frame, m: &mut Model, ui: &mut Ui, now: Instant) {
     let mut x = area.x + 1;
     if let Some(s) = m.status_text(now) {
         let s = if m.status.as_ref().is_some_and(|s| s.ran) { format!("{s}  (o: output)") } else { s };
-        x = put(buf, x, sy, w - 1, &s, rev().add_modifier(Modifier::BOLD)) + 2;
+        x = put(buf, x, sy, w - 1, &s, rev().add_modifier(Modifier::BOLD)).saturating_add(2);
     }
     let h = hints(m);
-    if x < area.right() && x + width(h) < area.right() {
-        put(buf, area.right() - width(h) - 1, sy, width(h), h, rev());
+    let hw = width(h);
+    if u32::from(x) + u32::from(hw) < u32::from(area.right()) {
+        put(buf, area.right() - hw - 1, sy, hw, h, rev());
     } else if x == area.x + 1 {
         put(buf, x, sy, w - 1, h, rev());
     }
 
-    // The scroll region: every widget is drawn on a canvas as tall as the view needs,
-    // and the part around the focused widget is copied to the screen.
+    // The scroll region: the view is a column of items that can be far longer than the
+    // screen; the part around the focused widget is drawn.
     let body = Rect::new(area.x, area.y + 1, w, area.height - 2);
     ui.body = body;
+    let page = usize::from(body.height);
     let items = plan(m, w, body.height);
-    let total: u16 = items.iter().map(|(_, h)| *h).sum();
-    let mut canvas = Buffer::empty(Rect::new(0, 0, w, total.max(1)));
-    let (mut y, mut focus_span) = (0u16, None);
-    for (item, h) in &items {
+    let (mut tops, mut total) = (Vec::with_capacity(items.len()), 0usize);
+    for (_, h) in &items {
+        tops.push(total);
+        total = total.saturating_add(*h);
+    }
+    let focus_span = items.iter().zip(&tops).find_map(|((item, h), &top)| match item {
+        Item::Row(i) | Item::Flex(i) => (m.focus == Some(*i)).then_some((top, *h)),
+        Item::Buttons(bs) => bs.iter().find(|b| m.focus == Some(b.0)).map(|b| (top.saturating_add(b.2), 1)),
+    });
+    if let Some((fy, fh)) = focus_span {
+        let end = fy.saturating_add(fh);
+        if fy < ui.scroll {
+            ui.scroll = fy;
+        } else if end > ui.scroll.saturating_add(page) {
+            ui.scroll = end.saturating_sub(page).min(fy);
+        }
+    }
+    ui.scroll = ui.scroll.min(total.saturating_sub(page));
+    let (from, to) = (ui.scroll, ui.scroll.saturating_add(page));
+    // Line `v` of the view is on row `v - from` of the region, for `from <= v < to`.
+    let mut canvas = Buffer::empty(Rect::new(0, 0, w, body.height));
+    for ((item, h), &top) in items.iter().zip(&tops) {
+        if top >= to || top.saturating_add(*h) <= from {
+            continue;
+        }
         match item {
             Item::Row(i) => {
+                let y = (top - from) as u16;
                 draw_row(&mut canvas, y, w, m, *i, now);
-                ui.hits.push(Hit { rect: Rect::new(0, y, w, 1), widget: *i, rows: None });
-                if m.focus == Some(*i) {
-                    focus_span = Some((y, 1));
-                }
+                ui.hits.push(Hit { x: 0, y: i64::from(y), w, h: 1, widget: *i, rows: None });
             }
             Item::Buttons(bs) => {
                 for &(i, bx, row, bw) in bs {
+                    let v = top.saturating_add(row);
+                    if v < from || v >= to {
+                        continue;
+                    }
+                    let y = (v - from) as u16;
                     let focused = m.focus == Some(i);
                     let style = if focused { rev().add_modifier(Modifier::BOLD) } else { Style::new() };
-                    put(&mut canvas, bx, y + row, bw, &button_text(&m.label(i), focused), style);
-                    ui.hits.push(Hit { rect: Rect::new(bx, y + row, bw, 1), widget: i, rows: None });
-                    if focused {
-                        focus_span = Some((y + row, 1));
-                    }
+                    put(&mut canvas, bx, y, bw, &button_text(&m.label(i), focused), style);
+                    ui.hits.push(Hit { x: bx, y: i64::from(y), w: bw, h: 1, widget: i, rows: None });
                 }
             }
             Item::Flex(i) => {
-                let mut hit = Hit { rect: Rect::new(0, y, w, *h), widget: *i, rows: None };
-                draw_flex(&mut canvas, hit.rect, m, *i, now, &mut hit);
-                ui.hits.push(hit);
-                if m.focus == Some(*i) {
-                    focus_span = Some((y, *h));
+                // Never taller than the region (see `plan`); it may begin above it or end
+                // below it, so it is drawn apart and the rows in sight are copied.
+                let fh = (*h).min(page) as u16;
+                let mut part = Buffer::empty(Rect::new(0, 0, w, fh));
+                // Both differences are below `fh` or `page`: the item overlaps the region.
+                let y = if top >= from { (top - from) as i64 } else { -((from - top) as i64) };
+                let mut hit = Hit { x: 0, y, w, h: fh, widget: *i, rows: None };
+                draw_flex(&mut part, Rect::new(0, 0, w, fh), m, *i, now, &mut hit);
+                for py in 0..fh {
+                    let sy = y + i64::from(py);
+                    if (0..i64::from(body.height)).contains(&sy) {
+                        for xx in 0..w {
+                            canvas[(xx, sy as u16)] = part[(xx, py)].clone();
+                        }
+                    }
                 }
+                ui.hits.push(hit);
             }
         }
-        y += h;
     }
-    if let Some((fy, fh)) = focus_span {
-        if fy < ui.scroll {
-            ui.scroll = fy;
-        } else if fy + fh > ui.scroll + body.height {
-            ui.scroll = (fy + fh).saturating_sub(body.height).min(fy);
-        }
-    }
-    ui.scroll = ui.scroll.min(total.saturating_sub(body.height));
-    for yy in 0..body.height.min(total.saturating_sub(ui.scroll)) {
+    for yy in 0..body.height {
         for xx in 0..w {
-            buf[(body.x + xx, body.y + yy)] = canvas[(xx, ui.scroll + yy)].clone();
+            buf[(body.x + xx, body.y + yy)] = canvas[(xx, yy)].clone();
         }
     }
     draw_modal(buf, area, m);
@@ -560,14 +647,19 @@ pub fn translate(ev: &ct::Event, ui: &Ui) -> Option<Event> {
             if me.row < b.y || me.row >= b.bottom() || me.column < b.x || me.column >= b.right() {
                 return None;
             }
-            let (x, y) = (me.column - b.x, me.row - b.y + ui.scroll);
-            let hit = ui
-                .hits
-                .iter()
-                .find(|h| x >= h.rect.x && x < h.rect.right() && y >= h.rect.y && y < h.rect.bottom())?;
+            let (x, y) = (me.column - b.x, i64::from(me.row - b.y));
+            let hit = ui.hits.iter().find(|h| {
+                x >= h.x
+                    && u32::from(x) < u32::from(h.x) + u32::from(h.w)
+                    && y >= h.y
+                    && y < h.y + i64::from(h.h)
+            })?;
             match me.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    let row = hit.rows.and_then(|(y0, top)| (y >= y0).then(|| top + (y - y0) as usize));
+                    let line = y - hit.y;
+                    let row = hit.rows.and_then(|(y0, first)| {
+                        (line >= i64::from(y0)).then(|| first + (line - i64::from(y0)) as usize)
+                    });
                     Some(Event::Click { widget: hit.widget, row })
                 }
                 MouseEventKind::ScrollDown => Some(Event::Wheel { widget: hit.widget, down: true }),
@@ -1116,5 +1208,208 @@ mod tests {
             "{}",
             s.join("\n")
         );
+    }
+    /// The text inside the boxes on a frame, one entry per line, trimmed.
+    fn boxed(lines: &[String]) -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|l| {
+                let (a, b) = (l.find('│')?, l.rfind('│')?);
+                (a < b).then(|| l[a + '│'.len_utf8()..b].trim().to_string())
+            })
+            .collect()
+    }
+
+    /// The lines of the command a confirm modal shows on this frame.
+    fn argv_lines(lines: &[String]) -> Vec<String> {
+        let b = boxed(lines);
+        let from = b.iter().position(|l| l == "Run this command?").expect("no confirm modal") + 1;
+        let to = b.iter().position(|l| l.contains("[ No ]")).expect("no buttons in the modal");
+        b[from..to].iter().filter(|l| !l.is_empty() && !l.starts_with("(lines ")).cloned().collect()
+    }
+
+    fn no_blanks(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    #[test]
+    fn the_confirm_modal_is_drawn_whole_at_the_smallest_widths() {
+        for w in [40u16, 41, 42, 39] {
+            let mut t = T::new(
+                &format!("narrow{w}"),
+                w,
+                12,
+                &[("some file", "")],
+                "view \"N\"\nbutton \"Del\" -> rm -- '@D/some file' confirm\n",
+            );
+            let argv = no_blanks(&format!("rm -- '{}/some file'", t.dir.display()));
+            let s = t.keys(&[ENTER]);
+            if w < MIN_W {
+                // Too small to show anything: nothing was opened, nothing can run.
+                assert_eq!(s[0], "terminal too small");
+                t.typed("y");
+                assert!(t.dir.join("some file").exists() && t.m.modal == Modal::None, "width {w}");
+                continue;
+            }
+            assert!(has(&s, "Confirm: Del") && has(&s, ">[ No ]<"), "width {w}:\n{}", s.join("\n"));
+            // The whole command is there, wrapped inside the box.
+            assert_eq!(no_blanks(&argv_lines(&s).concat()), argv, "width {w}:\n{}", s.join("\n"));
+            t.typed("y");
+            assert!(!t.dir.join("some file").exists(), "width {w}");
+        }
+    }
+
+    #[test]
+    fn nothing_runs_while_the_view_is_too_small_to_show_it() {
+        let mut t = T::new(
+            "hidden",
+            80,
+            20,
+            &[],
+            "view \"H\"\nbutton \"Mark\" -> touch @D/marked confirm\nbutton \"Plain\" -> touch @D/plain\n",
+        );
+        let s = t.keys(&[ENTER]);
+        assert!(has(&s, "Confirm: Mark"), "{}", s.join("\n"));
+        // The terminal shrinks under the open confirmation: no key answers it unseen.
+        for (w, h) in [(39, 20), (80, 9), (10, 3)] {
+            t.term.backend_mut().resize(w, h);
+            let s = t.draw();
+            assert!(
+                !s[0].is_empty() && "terminal too small".starts_with(s[0].as_str()),
+                "{w}x{h}: {:?}",
+                s[0]
+            );
+            assert!(!has(&s, "Confirm") && !has(&s, "touch"), "{w}x{h}:\n{}", s.join("\n"));
+            for e in [Event::ch('y'), ENTER, TAB, ENTER, Event::ch('Y'), Event::ch(' '), Event::ch('q'), ESC]
+            {
+                t.keys(&[e]);
+            }
+            assert!(!t.dir.join("marked").exists() && !t.dir.join("plain").exists(), "{w}x{h}");
+            assert!(matches!(t.m.modal, Modal::Confirm { yes: false, .. }), "{w}x{h}: {:?}", t.m.modal);
+            assert!(t.m.quit.is_none());
+        }
+        // Back at a size that shows it: the same confirmation, answered in sight.
+        t.term.backend_mut().resize(80, 20);
+        let s = t.draw();
+        assert!(has(&s, "Confirm: Mark") && has(&s, ">[ No ]<"), "{}", s.join("\n"));
+        // A change of size that no frame has followed yet (the event loop marks it) is
+        // the same: the key was typed at a screen that is no longer the one shown.
+        t.m.obscured = true;
+        t.m.handle(Event::ch('y'), Instant::now());
+        t.settle();
+        assert!(!t.dir.join("marked").exists() && matches!(t.m.modal, Modal::Confirm { .. }));
+        t.typed("y");
+        assert!(t.dir.join("marked").exists());
+        // Without a modal a hidden button is not pressed either; q still quits.
+        let s = t.keys(&[TAB]);
+        assert!(has(&s, ">[ Plain ]<"), "{}", s.join("\n"));
+        t.term.backend_mut().resize(39, 20);
+        t.keys(&[ENTER]);
+        assert!(!t.dir.join("plain").exists());
+        t.typed("q");
+        assert_eq!(t.m.quit, Some(Quit::Normal));
+        // Ctrl-c quits at any size, an open confirmation included.
+        let mut t =
+            T::new("hidden2", 80, 20, &[], "view \"H\"\nbutton \"Mark\" -> touch @D/marked confirm\n");
+        t.keys(&[ENTER]);
+        t.term.backend_mut().resize(20, 5);
+        t.keys(&[Event::ctrl('c')]);
+        assert_eq!(t.m.quit, Some(Quit::Interrupted));
+        assert!(!t.dir.join("marked").exists());
+    }
+
+    #[test]
+    fn a_long_command_must_be_read_to_its_end_before_it_runs() {
+        let long = format!("{}-THE-END", "0123456789".repeat(40));
+        let src = format!("view \"L\"\nbutton \"Go\" -> sh -c 'echo \"$1\" > @D/out' sh {long} confirm\n");
+        let mut t = T::new("long", 60, 12, &[], &src);
+        let full = no_blanks(&format!("sh -c 'echo \"$1\" > {}/out' sh {long}", t.dir.display()));
+        let s = t.keys(&[ENTER]);
+        let mut lines = argv_lines(&s);
+        assert!(has(&s, "Confirm: Go") && !has(&s, "THE-END"), "{}", s.join("\n"));
+        assert!(full.starts_with(&no_blanks(&lines.concat())) && lines.len() >= 2, "{}", s.join("\n"));
+        // Its end was never on screen: neither y nor Enter on Yes runs it.
+        let s = t.typed("y");
+        assert!(!t.dir.join("out").exists() && has(&s, "Confirm: Go"), "{}", s.join("\n"));
+        let s = t.keys(&[TAB, ENTER]);
+        assert!(!t.dir.join("out").exists() && has(&s, "Confirm: Go"), "{}", s.join("\n"));
+        t.keys(&[TAB]);
+        // Scrolling moves the window one line at a time, without a gap, down to the end.
+        let window = lines.len();
+        for _ in 0..40 {
+            let s = t.typed("j");
+            let now = argv_lines(&s);
+            if now[..] == lines[lines.len() - window..] {
+                break; // the end: the window no longer moves
+            }
+            assert_eq!(now[..window - 1], lines[lines.len() - window + 1..], "{}", s.join("\n"));
+            lines.push(now[window - 1].clone());
+        }
+        assert_eq!(no_blanks(&lines.concat()), full);
+        let s = t.draw();
+        assert!(has(&s, "-THE-END"), "{}", s.join("\n"));
+        // Scrolling back does not take the answer away again; k works.
+        let s = t.typed("kk");
+        assert!(!has(&s, "-THE-END"), "{}", s.join("\n"));
+        // Another width wraps the command anew: what was read at the old one does not count.
+        t.term.backend_mut().resize(50, 12);
+        let s = t.typed("y");
+        assert!(
+            !t.dir.join("out").exists() && has(&s, "Confirm: Go") && has(&s, "(lines 1-5 of "),
+            "{}",
+            s.join("\n")
+        );
+        // PageDown reads on by whole pages, and stops at the end.
+        for _ in 0..6 {
+            t.keys(&[Event::key(Key::PageDown)]);
+        }
+        let s = t.draw();
+        assert!(has(&s, "-THE-END") && has(&s, "y run  n/Esc cancel  j/k scroll"), "{}", s.join("\n"));
+        t.typed("y");
+        assert_eq!(t.read("out"), format!("{long}\n"));
+    }
+
+    #[test]
+    fn a_confirmation_that_was_never_on_screen_cannot_be_answered() {
+        let mut t = T::new("unseen", 80, 12, &[], "view \"U\"\nbutton \"Mark\" -> touch @D/marked confirm\n");
+        // Enter and y arrive in one burst, before any frame has shown the modal.
+        t.draw();
+        let now = Instant::now();
+        t.m.handle(ENTER, now);
+        t.m.handle(Event::ch('y'), now);
+        t.settle();
+        assert!(!t.dir.join("marked").exists());
+        let s = t.draw();
+        assert!(has(&s, "Confirm: Mark"), "{}", s.join("\n"));
+        t.typed("y");
+        assert!(t.dir.join("marked").exists());
+    }
+
+    #[test]
+    fn a_view_taller_than_any_screen_is_drawn_and_scrolled() {
+        // More rows than a u16 holds, a slider at its numeric limits, buttons that wrap.
+        let mut src = String::from("view \"Tall\"\nbutton \"Top\" -> true\n");
+        for i in 0..70_000 {
+            src.push_str(&format!("text \"line {i}\"\n"));
+        }
+        src.push_str("slider v \"Wide\" -9223372036854775808 9223372036854775807 -> true {v}\n");
+        for i in 0..30 {
+            src.push_str(&format!("button \"B{i}\" -> true\n"));
+        }
+        let mut t = T::new("tall", 40, 10, &[], &src);
+        let s = t.draw();
+        assert_eq!(s[1..3], [">[ Top ]<", "line 0"]);
+        // Shift-Tab wraps to the last button: the region scrolls to the very end.
+        let s = t.keys(&[Event::key(Key::BackTab)]);
+        assert!(s[8].ends_with(">[ B29 ]<") && has(&s, " [ B0 ]") && !has(&s, "Top"), "{}", s.join("\n"));
+        // The slider sits above the button rows; moving it at its limit does not overflow.
+        for _ in 0..30 {
+            t.keys(&[Event::key(Key::BackTab)]);
+        }
+        let s = t.keys(&[Event::ch('H'), Event::ch('h')]);
+        assert!(has(&s, "> Wide [--------------------] -922337203"), "{}", s.join("\n"));
+        assert!(matches!(t.m.w[70_001].state, State::Slider(i64::MIN)), "{:?}", t.m.w[70_001].state);
+        let s = t.keys(&[TAB, Event::key(Key::BackTab), Event::key(Key::BackTab)]);
+        assert_eq!(s[1], ">[ Top ]<");
     }
 }

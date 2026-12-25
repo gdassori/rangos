@@ -206,6 +206,11 @@ fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
         while event::poll(wait).unwrap_or(false) {
             match event::read() {
                 Ok(ev) => {
+                    // What is on screen was laid out for another size: no key acts on
+                    // it (quitting apart) before the next frame.
+                    if matches!(ev, event::Event::Resize(..)) {
+                        model.obscured = true;
+                    }
                     if let Some(e) = tui::translate(&ev, &ui) {
                         model.handle(e, Instant::now());
                     }

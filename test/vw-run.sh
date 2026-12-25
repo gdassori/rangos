@@ -120,6 +120,18 @@ if screen | grep -qF -- " $argv "; then ok "the modal shows the exact argv: $arg
 expect "the default focus is on No" 5 ">[ No ]<  [ Yes ]"
 show
 
+# 4b. The terminal shrinks below 40 columns under the open modal: the view only says so,
+# and y is not taken as an answer to a question that is not on screen.
+$T resize-window -t vw -x 30 -y 30
+expect "below 40 columns the view only says so" 5 "terminal too small"
+if screen | grep -qF -e "Confirm" -e "pwn"; then bad "the modal is still drawn on a terminal that is too small"; show; else ok "nothing of the modal is drawn"; fi
+key y; key Tab; key Enter
+sleep 1
+if [ -e "$tmp/d/a b; touch pwn" ]; then ok "y and Enter on a hidden modal ran nothing"; else bad "the file is gone: the action ran while its confirmation was hidden"; fi
+$T resize-window -t vw -x 100 -y 30
+expect "back at 100 columns the same modal is there" 5 "Confirm: Remove"
+expect "its focus is still on No" 5 ">[ No ]<  [ Yes ]"
+
 # 5. n cancels: nothing ran.
 key n
 expect "n cancels" 5 "Remove: not run: cancelled"

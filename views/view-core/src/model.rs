@@ -203,6 +203,30 @@ pub struct WidgetState {
     pub src: Option<Src>,
 }
 
+/// How far the command of a confirmation has been read. The renderer keeps it: only a
+/// renderer knows how the command wraps and how much of it a frame showed. The command
+/// can be confirmed once `complete` is set, never before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reading {
+    /// First line (of the wrapped command) to draw.
+    pub top: usize,
+    /// Lines of the command one frame shows.
+    pub page: usize,
+    /// Lines shown so far, counted from the first, without a gap.
+    pub shown: usize,
+    /// The width the command was wrapped to: a new width starts the reading again.
+    pub width: u16,
+    /// Every line has been on screen.
+    pub complete: bool,
+}
+
+impl Reading {
+    /// Scroll by `delta` lines, never past what has been shown: no line is skipped.
+    fn scroll(&mut self, delta: isize) {
+        self.top = self.top.saturating_add_signed(delta).min(self.shown);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
     None,
@@ -212,6 +236,7 @@ pub enum Modal {
         label: String,
         argv: Vec<String>,
         yes: bool,
+        read: Reading,
     },
     Help,
     /// The captured output of the last action; `top` is the first line drawn.
@@ -261,6 +286,10 @@ pub struct Model {
     /// Captured output of the last action (stdout then stderr), as the command wrote it.
     pub output: Option<String>,
     pub quit: Option<Quit>,
+    /// The view is not on screen as it is now (no frame was drawn yet, the terminal is
+    /// too small, or it changed size and no frame was drawn since). Set by the renderer. While it is set nothing
+    /// is answered and nothing runs: the only input taken is quitting.
+    pub obscured: bool,
     /// Ask before every action, whatever the file says: an imported view (D07.11).
     pub confirm_all: bool,
     busy: bool,
@@ -344,6 +373,7 @@ impl Model {
             status: None,
             output: None,
             quit: None,
+            obscured: true, // until the first frame
             confirm_all: false,
             busy: false,
             pending_slider: None,
@@ -454,7 +484,8 @@ impl Model {
         match self.argv(&action.cmd, over) {
             Err(r) => self.set_status(w, format!("not run: {r}"), false),
             Ok(argv) if action.confirm || self.confirm_all => {
-                self.modal = Modal::Confirm { widget: w, label: self.label(w), argv, yes: false };
+                let read = Reading::default();
+                self.modal = Modal::Confirm { widget: w, label: self.label(w), argv, yes: false, read };
             }
             Ok(argv) => self.run_action(w, argv),
         }
@@ -716,7 +747,7 @@ impl Model {
         let (State::Slider(v), Some((lo, hi))) = (&mut self.w[w].state, self.view.widgets[w].range) else {
             return;
         };
-        let new = (*v + delta).clamp(lo, hi);
+        let new = v.saturating_add(delta).clamp(lo, hi);
         if new != *v {
             *v = new;
             self.slider_apply(w);
@@ -734,6 +765,19 @@ impl Model {
     }
 
     pub fn handle(&mut self, ev: Event, now: Instant) {
+        if self.obscured {
+            // What a key would answer or press is not visible. Quitting stays possible:
+            // Ctrl-c anywhere, q and Esc where they mean quit (no modal, no text entry).
+            if let Event::Key { key, ctrl, .. } = ev {
+                let plain_quit = !ctrl && matches!(key, Key::Char('q') | Key::Esc);
+                if ctrl && key == Key::Char('c') {
+                    self.quit = Some(Quit::Interrupted);
+                } else if plain_quit && self.modal == Modal::None && !self.typing() {
+                    self.quit = Some(Quit::Normal);
+                }
+            }
+            return;
+        }
         match ev {
             Event::Key { key, ctrl, shift } => self.on_key(key, ctrl, shift, now),
             Event::Click { widget, row } => {
@@ -778,18 +822,34 @@ impl Model {
         // A modal takes every key.
         match self.modal.clone() {
             Modal::None => {}
-            Modal::Confirm { widget, argv, yes, label } => {
+            Modal::Confirm { widget, argv, yes, label, mut read } => {
+                let page = read.page.max(1) as isize;
                 let run = match key {
                     Char('y' | 'Y') if !ctrl => Some(true),
                     Char('n' | 'N') if !ctrl => Some(false),
                     Esc => Some(false),
                     Enter => Some(yes),
                     Tab | BackTab | Left | Right | Char('h' | 'l') => {
-                        self.modal = Modal::Confirm { widget, label, argv, yes: !yes };
+                        self.modal = Modal::Confirm { widget, label, argv, yes: !yes, read };
+                        return;
+                    }
+                    // A command longer than the modal is read by scrolling.
+                    Up | Down | PageUp | PageDown | Char('k' | 'j') => {
+                        read.scroll(match key {
+                            Up | Char('k') => -1,
+                            Down | Char('j') => 1,
+                            PageUp => -page,
+                            _ => page,
+                        });
+                        self.modal = Modal::Confirm { widget, label, argv, yes, read };
                         return;
                     }
                     _ => return,
                 };
+                // Yes only counts once the whole command has been on screen.
+                if run == Some(true) && !read.complete {
+                    return;
+                }
                 self.modal = Modal::None;
                 match run {
                     Some(true) => self.run_action(widget, argv),
