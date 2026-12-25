@@ -261,7 +261,7 @@ Commands generator and `cmd check`. Detail and decisions: `plan/design/05-softwa
 
 ### T05.6 `rang cnf` and the bash hook [M2]
 `rang cnf` and the bash hook. Detail and decisions: `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [ ] Ready since T05.5 landed (2026-12-25); deliberately started after T06.8 lands: its last clause (`learned.cmd` gains a line after an accepted agent answer) needs `rang agent ask`, which T06.8 is building on the same files.
 - Depends: T05.5, T05.2, T03.10
 - Done-check: in QEMU, typing `htop` in an image without it prints the install line and prompts; `fdfind` suggests `fd`; a typo `htpo` suggests `htop`; `xyzzy` with no agent prints one stderr line; time of steps 1-5 under 50 ms (`time rang cnf htop`); `learned.cmd` gains a line after an accepted agent answer.
 - Out of scope: UI.
@@ -275,7 +275,7 @@ F6 fix in `view-core` (runtime rule, `{x!}`, checker rule, `--` interplay). Deta
 
 ### T07.4 Catalogue builder and `find` (D07.5) [M1]
 Catalogue builder and `find` (D07.5). Detail and decisions: `plan/design/07-views.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T07.4 from main (d51bdf3, with T05.5).
 - Depends: T04.10, T05.5
 - Done-check: >= 90% of PATH commands have an entry; mean entry <= 80 tokens (tiktoken cl100k, script included); second build skips unchanged entries (time < 20% of first); `vw catalog find wifi list` returns `nmcli` in the top 3.
 - Out of scope: the TUI renderer (T07.3) and the agent skill (T07.5); the launcher ranking (T07.6).
@@ -872,7 +872,7 @@ Replace the unmeasured columns of the candidates table of D08.10 with numbers, a
 
 ### T08.13 Launcher core: index, matcher, ranking, resolver, `rang launcher query` (D08.10) [M3]
 The library crate `launcher` in the `views/` workspace and the `rang launcher query|bench` verbs: the five sources, the ranking and the row-to-argv resolver of D08.10, with no drawing code (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T08.13 from main (d51bdf3, with T05.5).
 - Depends: T03.10, T05.5
 - Done-check: `cargo test -p launcher` passes: the ranking fixtures (exact > prefix > word start > subsequence; installed above installable in the same class; frecency with a scripted history; pins first) and the injection table (a file named `x; touch pwn` in a `PATH` directory, a `.desktop` `Exec` with quotes and field codes, a view title holding an escape sequence, the typed line `ls; touch pwn`: each resolves to an argv with the hostile text as one element or is refused, and no `pwn` file exists afterwards). `test/run.sh 'rang launcher query --json tm | head -c 400'` prints a JSON array whose first row has `"kind":"program"`, `"name":"tmux"` and an `argv` starting with an absolute path; `test/run.sh 'rang launcher query --json ""; echo rc=$?'` prints `rc=0`; `test/run.sh 'ip link set eth0 down 2>/dev/null; rang launcher bench'` prints `index_ms` <= 30 (warm) and `keystroke_p95_ms` <= 16 for 15 000 candidates and exits 0 (non-zero over budget); `git grep -nE 'sh", *"-c|Command::new\("(sh|bash)"\)' views/launcher/src` finds only the one shell-row constructor.
 - Out of scope: any drawing (T08.14); running an action; the `ao which --json` fields themselves (T05.6); `vw list --ranked` (T07.6).
