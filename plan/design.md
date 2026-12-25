@@ -155,6 +155,11 @@ updates this file.
   a small text box with autocompletion that launches programs, fairly eye-candy, in line with the
   OS). Design first: T08.11 re-designs area 8 for it; what is unclear goes back to the user as
   questions, not guesses.
+- 2026-12-25, 1.37 coordination: "ho creato linear [...] dovresti usarlo per coordinarti con Astra,
+  cosi' lavorate insieme" (a Linear workspace exists; use it to coordinate with Astra, so the two
+  work together). Not yet in effect: the cloud session of that day had no Linear tools loaded;
+  until it has, `plan/tasks.md` stays the only source of task state. Open: who Astra is and which
+  tasks are Astra's, to be read from Linear or asked.
 
 ## Decisions
 

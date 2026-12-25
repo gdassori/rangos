@@ -202,7 +202,7 @@ core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness. Detail 
 
 ### T03.11 Collision check of the `rang` command (01a-name.md) [M1]
 Collision check of the `rang` command (01a-name.md, mirrors T05.10/T06.12). Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] in progress 2026-12-25: worker briefed on branch task/T03.11 (with T05.10, T06.12) (attempt 1).
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T03.11 (with T05.10, T06.12) (attempt 1). First pass: only the crates.io clause could run (404, met); the package index hosts were refused by the session's network. The user then approved a cloud environment `rangos` allowing those three hosts; the worker is re-running the lookups.
 - Depends: none
 - Done-check: `apk search -e cmd:rang` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/rang[[:space:]]' Contents-amd64.gz` for Debian trixie prints nothing, or the match (Debian's `rang` terminal-colour library, flagged in 01a-name.md) is checked for a shipped `/usr/bin/rang` and the result recorded in 01a-name.md with its resolution.
 - Out of scope: trademark.
