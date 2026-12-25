@@ -4,6 +4,8 @@
 # sparse EXTRA_DISK raw image attached (NET=1: `installer run` needs the network for `apk`);
 # per common.sh that disk is /dev/vda, and the booted image's own ESP becomes /dev/vdb (the
 # "boot medium" used below).
+# T04.13 rides on the same install: the installed disk's /etc is a git repository with one
+# commit listing the installed package set, clean on both boots, readable by root only.
 # Each numbered check is its own test/run.sh (or qemu_py) call - a fresh VM boot - except
 # where the disk's own persisted state is exactly what is under test; nothing else persists
 # in the guest between calls.
@@ -274,6 +276,13 @@ fi
 #    the console before it will even look for a login prompt, so re-open what installer run
 #    just closed and add it (never installer's own job, same as test/mkinstalled.sh's
 #    report.start). "itest" is only this live session's name for the opened volume.
+#    The same script, which runs as root at the end of every boot of the installed disk,
+#    also records what only root can read there - the state of the /etc git repository
+#    (T04.13; /etc/.git is mode 0700) - into /run/etc-git, for the logged-in test user to
+#    print (checks 6/7). The installed system has no way for that user to become root (the
+#    root account is locked and nothing like doas is installed), and the test adds none.
+#    The script itself is a file in /etc that the install commit cannot contain, so it is
+#    the one path `git status` is allowed, and required, to report.
 # All of it must stay inside this one boot: once installer run leaves a genuinely bootable
 # disk on EXTRA_DISK, booting the live image again risks OVMF picking the installed disk's
 # own boot loader instead (two valid ESPs). ---
@@ -295,6 +304,17 @@ fi
 #!/bin/sh
 # Test scaffolding only (T02.15), not part of Rang OS: never installed by the real installer.
 awk '\$2=="/" {print \$1, \$3}' /proc/mounts > /dev/console
+export HOME=/root
+mkdir -p /run/etc-git
+cd /run/etc-git
+git -C /etc log --oneline > commits 2>&1; echo "\$?" > commits.rc
+git -C /etc log --format=%B > body 2>&1
+git -C /etc log --format='%an <%ae> / %cn <%ce>' > ident 2>&1
+git -C /etc status --porcelain --untracked-files=all > status 2>&1; echo "\$?" > status.rc
+git -C /etc ls-files > files 2>&1
+stat -c '%a %U:%G' /etc/.git > gitdir 2>&1
+find /etc/.git -exec stat -c %a {} + | grep -vc '00\$' > loose 2>&1
+apk info 2>/dev/null | sort > apk-info
 echo ROOT-READY > /dev/console
 REPORT
 	chmod +x /mnt/etc/local.d/report.start
@@ -331,6 +351,41 @@ awk '$1 !~ /^#/ && $2=="/boot/efi" {print "FSTAB-ESP:", ($1 ~ /^UUID=./ ? "by-uu
 echo "HOSTNAME: $(hostname)"
 echo "CMDLINE: $(cat /proc/cmdline)"
 echo "ID: $(id)"
+# T04.13: what the root-run boot script recorded about /etc/.git (see 5c above).
+R=/run/etc-git
+echo "GIT-COMMITS: $(wc -l < $R/commits) rc=$(cat $R/commits.rc)"
+echo "GIT-SUBJECT: $(head -n 1 $R/body)"
+echo "GIT-IDENT: $(cat $R/ident)"
+echo "GIT-STATUS-RC: $(cat $R/status.rc)"
+echo "GIT-STATUS-LINES: $(wc -l < $R/status)"
+sed 's/^/GIT-STATUS: /' $R/status
+echo "GIT-DIR: $(cat $R/gitdir)"
+echo "GIT-LOOSE: $(cat $R/loose)"
+for f in .gitignore shadow passwd apk/world hostname fstab; do
+	if grep -qxF "$f" $R/files; then echo "GIT-TRACKED: $f"; fi
+done
+if grep -qxF local.d/report.start $R/files; then echo GIT-SCAFFOLD=tracked; else echo GIT-SCAFFOLD=untracked; fi
+# The package list: the lines after the "Installed packages (N):" heading, up to the first
+# blank line. N, the number of lines, and `apk info` of the running system must agree.
+awk 'on && $0 == "" {exit} on {print} /^Installed packages \([0-9]+\):$/ {on = 1}' $R/body > /tmp/pkgs
+echo "PKG-HEADING: $(sed -n 's/^Installed packages (\([0-9]*\)):$/\1/p' $R/body)"
+echo "PKG-LISTED: $(wc -l < /tmp/pkgs)"
+echo "PKG-APK-INFO: $(wc -l < $R/apk-info)"
+# every installed package name must begin one listed line, as <name>-<version>
+missing=0
+while read -r p; do
+	grep -q "^$p-[0-9]" /tmp/pkgs || { missing=$((missing + 1)); echo "PKG-MISSING: $p"; }
+done < $R/apk-info
+echo "PKG-MISSING-COUNT: $missing"
+for p in git alpine-base linux-lts cryptsetup systemd-boot; do
+	if grep -q "^$p-[0-9]" /tmp/pkgs; then echo "PKG-HAS: $p"; fi
+done
+if LC_ALL=C sort -c /tmp/pkgs 2>/dev/null; then echo PKG-SORTED=yes; else echo PKG-SORTED=no; fi
+# and the test user, not being root, cannot read the repository at all
+git -C /etc log >/dev/null 2>&1; echo "USER-GIT-LOG-RC=$?"
+if [ -r /etc/.git/HEAD ]; then echo USER-GIT-HEAD=readable; else echo USER-GIT-HEAD=unreadable; fi
+echo ---etc-git-commit---
+cat $R/body
 GUEST
 )
 
@@ -364,6 +419,52 @@ while [ "$n" -le 2 ]; do
 		ok "boot $n: $TESTUSER is a member of wheel"
 	else
 		bad "boot $n: $TESTUSER is a member of wheel"
+	fi
+	# --- T04.13: /etc is a git repository, seeded by installer run ---
+	check "boot $n: git -C /etc log has exactly one commit" line "$out" "GIT-COMMITS: 1 rc=0"
+	if printf '%s\n' "$out" | grep -qx "GIT-SUBJECT: install: $PRODUCT_ID $PRODUCT_VERSION"; then
+		ok "boot $n: the commit subject is install: <product id> <version>"
+	else
+		bad "boot $n: the commit subject is install: <product id> <version>"
+	fi
+	check "boot $n: author and committer are the fixed installer identity" line "$out" \
+		"GIT-IDENT: $PRODUCT_ID installer <installer@$PRODUCT_ID.invalid> / $PRODUCT_ID installer <installer@$PRODUCT_ID.invalid>"
+	npkg=$(printf '%s\n' "$out" | sed -n 's/^PKG-APK-INFO: \([0-9][0-9]*\)$/\1/p')
+	if [ -n "$npkg" ] && [ "$npkg" -ge 20 ] && line "$out" "PKG-HEADING: $npkg" &&
+		line "$out" "PKG-LISTED: $npkg" && line "$out" "PKG-MISSING-COUNT: 0" && line "$out" "PKG-SORTED=yes"; then
+		ok "boot $n: the commit lists the installed package set (${npkg} packages, as apk info, sorted)"
+	else
+		bad "boot $n: the commit lists the installed package set (${npkg:-no} packages, as apk info, sorted)"
+	fi
+	if line "$out" "PKG-HAS: git" && line "$out" "PKG-HAS: alpine-base" && line "$out" "PKG-HAS: linux-lts" &&
+		line "$out" "PKG-HAS: cryptsetup" && line "$out" "PKG-HAS: systemd-boot"; then
+		ok "boot $n: the list names git, alpine-base, linux-lts, cryptsetup, systemd-boot"
+	else
+		bad "boot $n: the list names git, alpine-base, linux-lts, cryptsetup, systemd-boot"
+	fi
+	# Clean = git status reports nothing but the test's own boot script (5c), which was
+	# added after the install: exactly that one line, and that file is not in the commit.
+	if line "$out" "GIT-STATUS-RC: 0" && line "$out" "GIT-STATUS-LINES: 1" &&
+		line "$out" "GIT-STATUS: ?? local.d/report.start" && line "$out" "GIT-SCAFFOLD=untracked"; then
+		ok "boot $n: git -C /etc status is clean (only the test's own boot script is reported)"
+	else
+		bad "boot $n: git -C /etc status is clean (only the test's own boot script is reported)"
+	fi
+	if line "$out" "GIT-TRACKED: .gitignore" && line "$out" "GIT-TRACKED: shadow" && line "$out" "GIT-TRACKED: passwd" &&
+		line "$out" "GIT-TRACKED: apk/world" && line "$out" "GIT-TRACKED: hostname" && line "$out" "GIT-TRACKED: fstab"; then
+		ok "boot $n: the commit holds .gitignore, shadow, passwd, apk/world, hostname, fstab"
+	else
+		bad "boot $n: the commit holds .gitignore, shadow, passwd, apk/world, hostname, fstab"
+	fi
+	if line "$out" "GIT-DIR: 700 root:root" && line "$out" "GIT-LOOSE: 0"; then
+		ok "boot $n: /etc/.git is root:root, mode 0700, nothing in it open to group or others"
+	else
+		bad "boot $n: /etc/.git is root:root, mode 0700, nothing in it open to group or others"
+	fi
+	if line "$out" "USER-GIT-LOG-RC=128" && line "$out" "USER-GIT-HEAD=unreadable"; then
+		ok "boot $n: $TESTUSER cannot read the /etc repository"
+	else
+		bad "boot $n: $TESTUSER cannot read the /etc repository"
 	fi
 	n=$((n + 1))
 done
