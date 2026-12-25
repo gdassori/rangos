@@ -1,0 +1,28 @@
+[7m [1mOpenRC services[0;7m                                                                   services: 1s ago
+[0;1m== services 57 rows ================================================================================
+  name               state
+[0m  sysfs              [  started  ]
+  devfs              [  started  ]
+[7m> dmesg              [  started  ]
+[0m  mdev               [  started  ]
+  modules            [  started  ]
+  hwdrivers          [  started  ]
+  watchdog           [  stopped  ]
+  user               [  stopped  ]
+  termencoding       [  stopped  ]
+  sysv-initctl       [  stopped  ]
+  hwclock            [  stopped  ]
+  hostname           [  started  ]
+  fsck               [  started  ]
+  root               [  started  ]
+  localmount         [  started  ]
+  bootmisc           [  started  ]
+  syslog             [  stopped  ]
+  sysfsconf          [  stopped  ]
+  sysctl             [  stopped  ]
+  swclock            [  stopped  ]
+  swap               [  stopped  ]
+  staticroute        [  stopped  ]
+  seedrng            [  stopped  ]
+ [ Start ]   [ Stop ]   [ Restart ]
+[7m                                            j/k move  / filter  Tab next  r refresh  ? help  q quit
