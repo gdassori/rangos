@@ -87,21 +87,32 @@ pub fn pin_in<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// True if `repositories` (the text of `/etc/apk/repositories`) has `url` as a line of its
-/// own. A commented-out line, or the URL with a tag in front, is not that.
-pub fn has_line(repositories: &str, url: &str) -> bool {
-    repositories.lines().any(|l| l.trim() == url)
+/// True if `repositories` (the bytes of `/etc/apk/repositories`) has `url` as a line of its
+/// own. A commented-out line, or the URL with a tag in front, is not that. Bytes, not text:
+/// the file is apk's, and apk does not ask it to be UTF-8.
+pub fn has_line(repositories: &[u8], url: &str) -> bool {
+    repositories.split(|b| *b == b'\n').any(|l| l.trim_ascii() == url.as_bytes())
 }
 
-/// `repositories` with `url` added as its last line.
-pub fn with_line(repositories: &str, url: &str) -> String {
-    let mut s = repositories.to_string();
-    if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
+/// `repositories` with `url` added as its last line. Every byte that was there stays.
+pub fn with_line(repositories: &[u8], url: &str) -> Vec<u8> {
+    let mut s = repositories.to_vec();
+    if !s.is_empty() && !s.ends_with(b"\n") {
+        s.push(b'\n');
     }
-    s.push_str(url);
-    s.push('\n');
+    s.extend_from_slice(url.as_bytes());
+    s.push(b'\n');
     s
+}
+
+/// The bytes of `/etc/apk/repositories` for a look at them (the caller's half): empty when
+/// the file is not there, an error when it is there and cannot be read. Never a guess.
+pub fn repositories() -> Result<Vec<u8>, String> {
+    match std::fs::read(REPOSITORIES) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("ao: {REPOSITORIES} cannot be read ({e}); nothing was changed")),
+    }
 }
 
 /// The uid and gid of the account `nobody` in the text of `/etc/passwd`.
@@ -259,19 +270,33 @@ mod tests {
     #[test]
     fn the_repository_line_is_found_and_added_once() {
         let url = "https://repo.example/apk/stable";
-        let base = "https://mirror.example/v3/main\nhttps://mirror.example/v3/community\n";
+        let line = format!("{url}\n");
+        let base = b"https://mirror.example/v3/main\nhttps://mirror.example/v3/community\n";
         assert!(!has_line(base, url));
         let added = with_line(base, url);
-        assert_eq!(added, format!("{base}{url}\n"));
+        assert_eq!(added, [&base[..], line.as_bytes()].concat());
         assert!(has_line(&added, url));
         // a file without a final newline, and an empty one
-        assert_eq!(with_line("https://mirror.example/v3/main", url), format!("https://mirror.example/v3/main\n{url}\n"));
-        assert_eq!(with_line("", url), format!("{url}\n"));
+        assert_eq!(with_line(b"https://mirror.example/v3/main", url), format!("https://mirror.example/v3/main\n{url}\n").into_bytes());
+        assert_eq!(with_line(b"", url), line.as_bytes());
         // neither a comment, a tagged line nor a longer URL is the line
-        assert!(!has_line(&format!("#{url}\n"), url));
-        assert!(!has_line(&format!("@vendor {url}\n"), url));
-        assert!(!has_line(&format!("{url}/extra\n"), url));
-        assert!(has_line(&format!("  {url}  \n"), url));
+        assert!(!has_line(format!("#{url}\n").as_bytes(), url));
+        assert!(!has_line(format!("@vendor {url}\n").as_bytes(), url));
+        assert!(!has_line(format!("{url}/extra\n").as_bytes(), url));
+        assert!(has_line(format!("  {url}  \r\n").as_bytes(), url));
+    }
+
+    #[test]
+    fn a_repositories_file_that_is_not_utf8_keeps_every_byte() {
+        // apk reads the file as bytes: a comment in another encoding is a valid file.
+        let url = "https://repo.example/apk/stable";
+        let base = b"# caf\xe9 \xff\xfe\nhttps://mirror.example/v3/main";
+        assert!(String::from_utf8(base.to_vec()).is_err());
+        assert!(!has_line(base, url));
+        let added = with_line(base, url);
+        assert!(added.starts_with(base));
+        assert_eq!(&added[base.len()..], format!("\n{url}\n").as_bytes());
+        assert!(has_line(&added, url) && has_line(&added, "https://mirror.example/v3/main"));
     }
 
     #[test]
