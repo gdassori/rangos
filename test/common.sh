@@ -5,8 +5,17 @@
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
 # needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
-# PASSPHRASE=<string> (env var, optional, T02.15): the LUKS passphrase boot-disk.sh sends to
-# the "diskboot" mode of qemu.py after the serial console's passphrase prompt.
+# Secrets are passed by file, never as a string (F30): an environment variable given to
+# `docker run -e` is on docker's argv and in the container's metadata. The three variables
+# below carry paths only; each file must be inside this repository checkout (in practice
+# out/test, git-ignored), which the container sees as /work.
+# PASSPHRASE_FILE=<file> (env var, optional, T02.15): holds the LUKS passphrase the "diskboot"
+# and "desktopboot" modes of qemu.py type at the serial console's passphrase prompt.
+# LOGIN_USER=<name>, LOGIN_PASS_FILE=<file> (env vars, optional, T11.1): with diskboot's
+# optional [cmd] argument, the account qemu.py logs in as before running <cmd>.
+# GUEST_FILES="<file>:<guest path> ..." (env var, optional, "run" mode): small files (2 KiB
+# at most, no blanks or colons in either path) qemu.py copies into the guest, mode 600,
+# before the command runs - how a test hands a passphrase file to the guest.
 # BOOT_TIMEOUT=/CMD_TIMEOUT=<seconds> (env vars, optional, default 60 each): qemu.py's own
 # timeouts, raised by mkinstalled.sh for the one long `apk add` into a target disk.
 # MEM=<qemu -m size> (default 2G), SMOKE_TIMEOUT=<seconds> (default 120, per SMOKE-STEP),
@@ -17,6 +26,15 @@ ROOT=$(dirname "$TESTDIR")
 # The tag carries a hash of test/Dockerfile, so a changed Dockerfile builds a new image
 # instead of reusing a stale one (T10.13 added a QEMU display module).
 QEMU_IMAGE=$PRODUCT_ID-qemu:$(sha256sum "$TESTDIR/Dockerfile" | cut -c1-12)
+
+# work_path <file>: the path of <file> as the container sees it (under /work).
+work_path() {
+  wp_root=$(realpath "$ROOT") && wp_file=$(realpath "$1") || return 1
+  case "$wp_file" in
+    "$wp_root"/*) echo "/work/${wp_file#"$wp_root"/}" ;;
+    *) echo "not inside $wp_root (the container cannot read it): $1" >&2; return 1 ;;
+  esac
+}
 
 qemu_py() {
   img=$1; mode=$2; shift 2
@@ -34,6 +52,23 @@ qemu_py() {
     extra_disk_mount="-v $(realpath "$EXTRA_DISK"):/image/extra-disk.img"
     extra_disk_env="-e EXTRA_DISK=/image/extra-disk.img"
   fi
+  passphrase_file=""
+  if [ -n "${PASSPHRASE_FILE:-}" ]; then
+    [ -f "$PASSPHRASE_FILE" ] || { echo "no such file: $PASSPHRASE_FILE" >&2; return 1; }
+    passphrase_file=$(work_path "$PASSPHRASE_FILE") || return 1
+  fi
+  login_pass_file=""
+  if [ -n "${LOGIN_PASS_FILE:-}" ]; then
+    [ -f "$LOGIN_PASS_FILE" ] || { echo "no such file: $LOGIN_PASS_FILE" >&2; return 1; }
+    login_pass_file=$(work_path "$LOGIN_PASS_FILE") || return 1
+  fi
+  guest_files=""
+  for gf in ${GUEST_FILES:-}; do
+    gf_src=${gf%%:*}
+    [ -f "$gf_src" ] || { echo "GUEST_FILES: no such file: $gf_src" >&2; return 1; }
+    gf_work=$(work_path "$gf_src") || return 1
+    guest_files="$guest_files $gf_work:${gf#*:}"
+  done
   direct_flag=""
   [ -n "${DIRECT:-}" ] && direct_flag="--direct"
   net_flag=""
@@ -50,7 +85,9 @@ qemu_py() {
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
     -e CMDLINE="$CMDLINE" \
-    -e PASSPHRASE="${PASSPHRASE:-}" \
+    -e PASSPHRASE_FILE="$passphrase_file" \
+    -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \
+    -e GUEST_FILES="$guest_files" \
     -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}" -e CMD_TIMEOUT="${CMD_TIMEOUT:-60}" \
     -e MEM="${MEM:-2G}" -e SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}" \
     -e COMMIT_SHA="${COMMIT_SHA:-}" -e RUN_DATE="${RUN_DATE:-}" \

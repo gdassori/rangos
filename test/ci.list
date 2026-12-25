@@ -3,3 +3,4 @@
 # line self-contained (it may build its own disk images under out/).
 scripts/test-privacy-check
 test/os-data-init.sh
+test/installer.sh

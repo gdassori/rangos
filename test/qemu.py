@@ -10,15 +10,20 @@
                                              request/response per connection) until killed
   qemu.py client <sockpath> <cmd>           send one <cmd> to a running "serve", print its
                                              output, exit with its rc
-  qemu.py diskboot <disk.img>               boot ONLY <disk.img> (a raw, GPT-partitioned
+  qemu.py diskboot <disk.img> [cmd]         boot ONLY <disk.img> (a raw, GPT-partitioned
                                              installed-system disk, its own ESP included) with
                                              OVMF; no live medium, no EXTRA_DISK. Waits for the
-                                             LUKS passphrase prompt, sends $PASSPHRASE, then
+                                             LUKS passphrase prompt, sends the passphrase read
+                                             from the file $PASSPHRASE_FILE names, then
                                              waits for ROOT-READY and a login prompt (T02.15).
                                              Exit 0 on success; on a rejected passphrase
                                              (re-prompt, no ROOT-READY) exits non-zero without
                                              ever reaching login, which is the expected result
-                                             for that case too.
+                                             for that case too. [cmd] (T11.1, optional): log in
+                                             as $LOGIN_USER with the password read from the
+                                             file $LOGIN_PASS_FILE names, run <cmd> on the
+                                             resulting shell, print its output, exit with its
+                                             own rc instead of 0.
   qemu.py desktopboot <disk.img> <outdir>   T10.13: like diskboot, but for a DESKTOP=1 disk
                                              (test/mkinstalled.sh): after ROOT-READY, waits
                                              for sway + chromium's SMOKE-STEP/SMOKE-DONE
@@ -36,6 +41,12 @@ step 2b). Needs out/kernel/vmlinuz and out/initrd.img (built by rootfs()); <imag
 in that mode but still required on the command line for a uniform argv shape.
 
 --net (T03.12) gives the guest a user-mode (slirp) virtio-net NIC instead of no NIC at all.
+
+Secrets (F30) never travel on an argv or in an environment variable, only as files:
+$PASSPHRASE_FILE and $LOGIN_PASS_FILE name files whose content is typed at the guest's own
+no-echo prompts, and $GUEST_FILES ("<path here>:<path in the guest>", blank-separated; "run"
+mode only) names small files copied into the guest before <cmd> runs, over the serial line
+with the tty's echo off - so that neither the serial log nor a process list ever shows them.
 """
 import base64, json, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
 
@@ -191,10 +202,61 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT):
     return out, int(m.group(1))
 
 
+def secret_from(var):
+    """The content of the file the environment variable <var> names, without a trailing
+    newline; "" if the variable is unset or empty. Only the path is ever in the environment."""
+    path = os.environ.get(var, "")
+    if not path:
+        return ""
+    with open(path, encoding="utf-8") as f:
+        return f.read().rstrip("\n")
+
+
+# One canonical-mode tty line (Linux N_TTY) holds at most 4095 bytes: push_file sends a whole
+# file as one base64 line, so the file must stay well below that.
+PUSH_MAX = 2048
+
+
+def push_file(vm, src, dst):
+    """Copy the small file <src> (here) to <dst> in the guest, mode 600, over the
+    already-primed serial shell, without its content ever reaching the serial log: the guest
+    turns the tty's echo off and only then asks for the data (the @@P marker), which a
+    foreground `head` reads straight from the tty - nothing echoes it and no command line
+    carries it. Returns True/False."""
+    with open(src, "rb") as f:
+        data = f.read()
+    if len(data) > PUSH_MAX:
+        sys.stderr.write(f"FAIL: {src} is larger than {PUSH_MAX} bytes\n")
+        return False
+    pos = len(vm.text())
+    vm.send(f"(stty -echo; umask 077; echo @@P$((6*7))@@; head -n 1 | base64 -d > '{dst}'; "
+            "echo @@Q$?@@)\n")
+    if not vm.wait_for(r"@@P42@@", 20, pos):
+        return False
+    vm.send(base64.b64encode(data).decode() + "\n")
+    m = vm.wait_for(r"@@Q(\d+)@@", 20, pos)
+    return bool(m) and m.group(1) == "0"
+
+
+def push_guest_files(vm):
+    """$GUEST_FILES: "<src>:<dst>" pairs, blank-separated. Returns True/False."""
+    for pair in os.environ.get("GUEST_FILES", "").split():
+        src, _, dst = pair.partition(":")
+        if not src or not dst or "'" in dst:
+            sys.stderr.write(f"FAIL: bad GUEST_FILES entry: {pair}\n")
+            return False
+        if not push_file(vm, src, dst):
+            sys.stderr.write(f"FAIL: could not copy {src} to {dst} in the guest\n")
+            return False
+    return True
+
+
 def run(vm, cmd):
     """Fresh-VM mode (run.sh): prime, run once, print, return rc."""
     if not prime(vm):
         return fail(vm, "no shell on the serial console")
+    if not push_guest_files(vm):
+        return fail(vm, "could not copy $GUEST_FILES into the guest")
     out, rc = run_capture(vm, cmd)
     if out is None:
         return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
@@ -211,12 +273,18 @@ def boot_vm(image, direct, net=False):
     return vm, 0
 
 
-def diskboot(image):
+def diskboot(image, cmd=None):
     """T02.15: boot an installed disk alone, unlock LUKS over the serial console with
-    $PASSPHRASE, then wait for the ROOT-READY test marker and a login prompt. A wrong
+    the passphrase in the file $PASSPHRASE_FILE names, then wait for the ROOT-READY test marker and a login prompt. A wrong
     passphrase is expected to re-prompt (or fail) and never reach ROOT-READY; that is
-    reported as a plain, non-crashing failure (rc 1), not a harness error."""
-    passphrase = os.environ.get("PASSPHRASE", "")
+    reported as a plain, non-crashing failure (rc 1), not a harness error.
+
+    cmd (T11.1, optional, backward compatible: omitted keeps the plain T02.15 behaviour
+    above): once the login prompt appears, log in as $LOGIN_USER with the password in the
+    file $LOGIN_PASS_FILE names (both required), prime the resulting shell, run <cmd> on it, print its output, and return its
+    exit code instead of 0 - the installer tests need to check what the created user's own
+    login session actually sees (findmnt, id, ...), not just that a login prompt exists."""
+    passphrase = secret_from("PASSPHRASE_FILE")
     vm = Vm(image, rawdisk=True)
     try:
         if not vm.wait_for(r"nter passphrase", BOOT_TIMEOUT):
@@ -235,7 +303,24 @@ def diskboot(image):
         to_root_ready = time.time() - t_prompt
         print(f"DISKBOOT: ROOT-READY {to_root_ready:.1f}s after the passphrase, "
               f"login prompt {elapsed:.1f}s after boot")
-        return 0
+        if cmd is None:
+            return 0
+        user = os.environ.get("LOGIN_USER")
+        passwd = secret_from("LOGIN_PASS_FILE")
+        if not user or not passwd:
+            return fail(vm, "diskboot with a command needs LOGIN_USER and LOGIN_PASS_FILE")
+        pos = len(vm.text())
+        vm.send(user + "\n")
+        if not vm.wait_for(r"assword:", 20, pos):
+            return fail(vm, "no password prompt after the login name")
+        vm.send(passwd + "\n")
+        if not prime(vm):
+            return fail(vm, "no shell after login")
+        out, rc = run_capture(vm, cmd)
+        if out is None:
+            return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
+        sys.stdout.write(out)
+        return rc
     finally:
         vm.close()
 
@@ -266,7 +351,7 @@ def desktopboot(image, outdir, net=False):
     over the serial shell (test/mkinstalled.sh's os-test-autologin: a bare root shell on
     ttyS0, no login prompt, same as the live image's own os.test=1 autologin) and write
     out/report/run.json next to the PNGs. Exit 0 only if every step passed."""
-    passphrase = os.environ.get("PASSPHRASE", "")
+    passphrase = secret_from("PASSPHRASE_FILE")
     os.makedirs(outdir, exist_ok=True)
     vm = Vm(image, rawdisk=True, net=net, gpu=True)
     try:
@@ -468,7 +553,7 @@ def main():
         return serve(image, argv[2], direct, net)
 
     if mode == "diskboot":
-        return diskboot(image)
+        return diskboot(image, argv[2] if len(argv) > 2 else None)
 
     if mode == "desktopboot":
         return desktopboot(image, argv[2], net=net)

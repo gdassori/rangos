@@ -38,8 +38,8 @@ fi
 rm -rf "$ROOT/out/report"
 mkdir -p "$ROOT/out/report"
 
-PASSPHRASE=$(cat "$passfile")
-export PASSPHRASE
+# By file, never as a string (F30): $passfile is under out/, which the test container sees.
+export PASSPHRASE_FILE="$passfile"
 COMMIT_SHA=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 export COMMIT_SHA
 # LC_ALL=C: a locale with a non-Gregorian calendar would change the year.
