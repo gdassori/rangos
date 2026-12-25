@@ -1,0 +1,2 @@
+# T04.5: `rang backup` on an installed disk, two VM boots (test/backup-root.sh is its root half).
+test/backup.sh
