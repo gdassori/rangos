@@ -15,12 +15,7 @@ pub fn expand_word(
         match p {
             Part::Lit(l) => out.push_str(l),
             Part::Ph(ph) => {
-                let v = get(&ph.id, ph.field.as_deref()).ok_or_else(|| {
-                    Unresolved(match &ph.field {
-                        Some(f) => format!("{}.{}", ph.id, f),
-                        None => ph.id.clone(),
-                    })
-                })?;
+                let v = get(&ph.id, ph.field.as_deref()).ok_or_else(|| Unresolved(ph.name()))?;
                 out.push_str(&v);
             }
         }

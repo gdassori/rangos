@@ -34,7 +34,8 @@ fn ident_at(c: &[char], mut i: usize) -> Option<(String, usize)> {
     Some((c[s..i].iter().collect(), i))
 }
 
-/// Split text into literal parts and `{id}` / `{id.field}` placeholders.
+/// Split text into literal parts and `{id}` / `{id.field}` placeholders; a `!` right
+/// before the `}` marks a raw placeholder (`{id!}`, `{id.field!}`).
 /// `{{` and `}}` are literal braces; any other `{` stays literal.
 fn scan(text: &str) -> Vec<Part> {
     let c: Vec<char> = text.chars().collect();
@@ -55,11 +56,15 @@ fn scan(text: &str) -> Vec<Part> {
                         j = k;
                     }
                 }
+                let raw = c.get(j) == Some(&'!');
+                if raw {
+                    j += 1;
+                }
                 if c.get(j) == Some(&'}') {
                     if !lit.is_empty() {
                         parts.push(Part::Lit(std::mem::take(&mut lit)));
                     }
-                    parts.push(Part::Ph(Placeholder { id, field }));
+                    parts.push(Part::Ph(Placeholder { id, field, raw }));
                     i = j + 1;
                     continue;
                 }
@@ -417,6 +422,21 @@ mod tests {
         assert_eq!(words("a#b '#c'"), ["a#b", "#c"]);
         assert_eq!(words("x; y && z $(w) `v` > f"), ["x;", "y", "&&", "z", "$(w)", "`v`", ">", "f"]);
         assert!(lex_line("a 'b", 3).is_err());
+    }
+
+    #[test]
+    fn raw_placeholder_grammar() {
+        let ph = |t: &str| -> Vec<(String, bool)> {
+            lex_line(t, 1).unwrap()[0].placeholders().map(|p| (p.name(), p.raw)).collect()
+        };
+        assert_eq!(ph("{x}"), [("x".to_string(), false)]);
+        assert_eq!(ph("{x!}"), [("x".to_string(), true)]);
+        assert_eq!(ph("{t.a!}"), [("t.a".to_string(), true)]);
+        assert_eq!(ph("a{t.a!}b{y}"), [("t.a".to_string(), true), ("y".to_string(), false)]);
+        // `!` anywhere else is not a placeholder: the text stays literal.
+        for t in ["{!x}", "{x!!}", "{x !}", "{x.!}", "{x!.f}", "{{x!}}"] {
+            assert!(ph(t).is_empty(), "{t}");
+        }
     }
 
     #[test]

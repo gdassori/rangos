@@ -1,5 +1,5 @@
 # Filesystems: select a row, unmount it.
 view "Disk"
 table fs <- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt  every 10s
-button "Unmount" -> umount {fs.mnt}  confirm
+button "Unmount" -> umount -- {fs.mnt!}  confirm
 button "Sync" -> sync

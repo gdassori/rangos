@@ -20,6 +20,13 @@ fn examples_are_clean() {
     assert_eq!(f.len(), 5);
     for p in f {
         let (_, d) = view_core::load(&fs::read_to_string(&p).unwrap());
+        // wifi.view keeps one F6 warning: its command gives `--` no end-of-options
+        // meaning, so the SSID stays a plain placeholder and the runtime rule guards it.
+        if p.file_name().is_some_and(|n| n == "wifi.view") {
+            assert_eq!(d.len(), 1, "{}: {:?}", p.display(), d);
+            assert!(d[0].warn && d[0].msg.starts_with("F6: {networks.ssid}"), "{:?}", d);
+            continue;
+        }
         assert!(d.is_empty(), "{}: {:?}", p.display(), d);
     }
 }

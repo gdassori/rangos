@@ -51,6 +51,34 @@ fn lint_cmd(c: &Command, out: &mut Vec<Diag>) {
     }
 }
 
+/// F6 (D07.3): a value that starts with `-` can be read as an option by the target.
+fn lint_f6(c: &Command, ids: &HashMap<&str, &Widget>, out: &mut Vec<Diag>) {
+    let is_destructive = destructive(c).is_some();
+    let mut dashdash = false;
+    for w in &c.argv {
+        if w.literal().as_deref() == Some("--") {
+            dashdash = true;
+            continue;
+        }
+        for ph in w.placeholders().filter(|p| p.raw && !dashdash) {
+            let n = ph.name();
+            out.push(Diag::err(w.line, w.col, format!("F6: raw placeholder {{{n}!}} needs a literal `--` word before it in the command")));
+        }
+        let Some(Part::Ph(ph)) = w.parts.first() else { continue };
+        // Unknown ids are reported by `resolve`; slider and toggle values cannot be options.
+        let Some(t) = ids.get(ph.id.as_str()) else { continue };
+        if ph.raw || matches!(t.kind, Kind::Slider | Kind::Toggle) {
+            continue;
+        }
+        let n = ph.name();
+        if is_destructive {
+            out.push(Diag::err(w.line, w.col, format!("F6: {{{n}}} may start with '-' and be read as an option by a destructive command; use a literal prefix (/path/{{{n}}}) or '-- {{{n}!}}'")));
+        } else {
+            out.push(Diag::warn(w.line, w.col, format!("F6: {{{n}}} may start with '-' and be read as an option; the renderer will refuse such values; use a literal prefix (--name={{{n}}}) or '-- {{{n}!}}'")));
+        }
+    }
+}
+
 pub fn check(v: &View) -> Vec<Diag> {
     let mut out = vec![];
     let mut ids: HashMap<&str, &Widget> = HashMap::new();
@@ -71,6 +99,7 @@ pub fn check(v: &View) -> Vec<Diag> {
                     }
                 }
             }
+            lint_f6(cmd, &ids, &mut out);
             lint_cmd(cmd, &mut out);
             if is_action && !w.action.as_ref().unwrap().confirm {
                 if let Some(d) = destructive(cmd) {
