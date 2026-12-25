@@ -442,6 +442,15 @@ same `/etc` git repo as everything else, D05.1a):
 1. `/usr/share/PRODUCT_ID/commands/*.cmd`: generated, in the image, ~1000 lines (~80 KB, estimate).
 2. `/etc/PRODUCT_ID/commands/*.cmd`: user entries, under the `/etc` git repo (D05.1a).
 3. `/etc/PRODUCT_ID/commands/learned.cmd`: appended when the user accepts a long-tail answer.
+
+Corrected 2026-12-25, T05.6: layers 2 and 3 as built. The lookup runs as the person, never
+as root, so what the person adds and what is learned are in the person's home, where area 4
+(D04.14) already has them: `~/.local/share/PRODUCT_ID/commands/*.cmd`, with `learned.cmd`
+in it, which wins over every other file. `/etc/PRODUCT_ID/commands/*.cmd` is read too, as
+the system's own layer between the shipped one and the person's; nothing writes there. The
+shipped layer is about 2 800 lines (199 KB), not 1 000. `alpine.idx` is read when it is in
+the shipped directory; it is not shipped (F45). `typo.idx` is not a file: the names are
+those of the layers and of the `PATH`, read at each lookup.
 Plus two non-DSL data files in the image: `alpine.idx` (`cmd<TAB>package` for the whole Alpine
 `main` + `community` `cmd:` index, ~9 000 lines, ~250 KB, estimate) and `typo.idx` (names for the
 distance match = PATH + all DSL names).
@@ -461,11 +470,21 @@ total target under 50 ms for everything before the agent:
 5. Answer cache `/etc/PRODUCT_ID/cnf-cache.tsv` (superseded path, was `/data/cache/cnf.tsv`;
    excluded from the `/etc` git repo's tracked set since it is a cache, not configuration)
    (name -> accepted line or "none", with a date).
+   Corrected 2026-12-25, T05.6: the cache is `~/.cache/PRODUCT_ID/cnf.tsv`, the path area 4
+   (D04.14) and the backup rules have; a file under `/etc` could not be written by the lookup.
 6. The local model, if installed (`routing.cnf=local`, the default, X4): one question, about 100 tokens in and one line out. The answer is
    accepted only if it **parses as one DSL line with an allowed route**, the package exists
    (`apk search`, Debian Contents, mise registry), and the user confirms. Accepted -> appended
    to `learned.cmd`; so the next miss of the same name costs 0 tokens.
 7. Then it stops and offers "ask the agent" as an explicit action (`rang agent ask`). `ao which` **never** calls Claude automatically (X4: a Claude call costs ~12k tokens; ruling 1.27 restates this explicitly for the Korn-shell/bash follow-up).
+   Corrected 2026-12-25, T05.6: steps 6 and 7 as built on the plug-in API (D06.4). There is
+   no `routing.cnf` setting yet (T06.4): "the local model" is the active agent, when its
+   definition says `needs none` and `caps oneshot` without `cost` and its `ask` line names no
+   model; any other agent is step 7. The answer is taken for the routes that can be checked
+   on the machine without the network: `apk` (a package the database knows), `alias` (a
+   command that is installed or in the database) and `note`; `deb` and `mise` are refused
+   until their indexes are there. The question is asked only where a person is at the
+   terminal.
 Nothing installs without a keypress; the agent never acts on a miss by itself. Proposals offer `[t] ao try` or `[a] ao` (X16).
 
 **Shell hook (ruling 1.26/1.27).** Claude Code requires `bash` or `zsh` for its Bash tool
@@ -477,6 +496,23 @@ interactive login shell** (ruling 1.26, area 8 D08.1/D08.2 build the session on 
 `command_not_found_handle() { ao which "$@"; return 127; }` (ruling 1.27: "bash's
 `command_not_found_handle` calls the same local lookup and prints the suggestion, never an
 agent"). busybox `sh` stays `/bin/sh` for system scripts.
+
+Corrected 2026-12-25, T05.6, three sentences of the paragraph above, from what the image
+holds:
+- busybox ash does have the hook: the busybox the recipe pins (1.38.0-r13) is built with it
+  (the string `command_not_found_handle` is in the binary, and a function of that name is
+  called with the name of the missing command; test/cnf.sh types into it). It hands the
+  function the name only, not the arguments, and the status of the command is 127 whatever
+  the function returns.
+- bash is not in the core today, and the account's login shell is `/bin/sh`, busybox ash,
+  on the live medium and on the installed system (F71). So the function is defined where
+  that shell reads it, `/etc/profile.d/cnf.sh`, which `/etc/profile` sources in every
+  login shell, bash's included.
+- the bash package does not read `/etc/bash/bashrc.d/`: its `/etc/bash/bashrc` sources
+  `/etc/bash/*.sh`, in every interactive bash. The file for an interactive bash that is no
+  login shell is therefore `/etc/bash/cnf.sh`, which sources the one above.
+The function is `ao which -- "$1"` and `return 127`; in a shell that is not interactive the
+lookup's standard input is `/dev/null`, so that it asks nothing.
 The handler prints and prompts only when stdin is a TTY; otherwise it prints one line to stderr
 (so scripts and the agent get a clean, parseable message: `Rang OS: command not found: x (try:
 ao x)`).
