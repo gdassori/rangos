@@ -608,7 +608,7 @@ Reference-laptop report. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T08.9 gettext catalogue skeleton and the string-bypass CI lint (D08.7) [M3]
 gettext catalogue skeleton and the string-bypass CI lint (D08.7). Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [ ]
+- Status: [ ] Ready since T03.10, deliberately not started 2026-12-25: its lint fails any tool string outside the catalogue, and nine open pull requests add strings to rang, ao, vw and the installer; started when that queue has landed, so that it is not rebuilt on every merge (the collision of finding F51, in another form).
 - Depends: T03.10
 - Done-check: `/usr/share/PRODUCT_ID/i18n/en.po` exists with every current user-facing string of `rang`, `ao`, `vw` and the installer text extracted into it; a CI job fails when a planted literal string is added to any of those tools outside the catalogue, and passes on the clean tree.
 - Out of scope: any non-English `.po` file; translation tooling beyond extraction and the lint.
@@ -915,7 +915,7 @@ mkinitfs with the `cryptsetup` feature boots a LUKS root (D02.10). Detail and de
 
 ### T02.16 Measure the firmware-trim saving of R02.7 [M3]
 Measure the firmware-trim saving of R02.7: `linux-firmware-<vendor>` picks vs the `linux-firmware` meta-package. Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T02.16 from main.
 - Depends: T11.1 (hardware-detection picker)
 - Done-check: for a fixed machine description (e.g. Intel BE200 + one GPU vendor), `apk add --simulate` with the picked vendor packages reports a total below the 1020.3 MiB baseline measured 2026-12-24, recorded in this file next to R02.7.
 - Out of scope: the picker logic itself (T11.1).
@@ -1138,7 +1138,7 @@ The look rules of D08.10 as tests: the launcher's palette tokens in the contrast
 
 ### T01.5 Telemetry policy page (`docs/telemetry.md`) stating D01.9 and pointing at the schema file (X12: the schema itself is written by T09.10) [M6]
 Telemetry policy page (`docs/telemetry.md`) stating D01.9 and pointing at the schema file (X12: the schema itself is written by T09.10). Detail and decisions: `plan/design/01-product.md`.
-- Status: [ ]
+- Status: [~] claimed 2026-12-25, worker on branch task/T01.5 from main.
 - Depends: T01.4
 - Done-check: `docs/telemetry.md` lists every field class of D01.9 and `grep -c 'telemetry/schema.json' docs/telemetry.md` is >= 1.
 - Out of scope: schema, client and backend (T09.10, T11.10).
