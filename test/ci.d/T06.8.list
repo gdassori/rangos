@@ -1,0 +1,2 @@
+# T06.8: the agent plug-in API (the .agent file, rang agent list|use|check|ask) in the booted image.
+test/agent-plugin.sh
