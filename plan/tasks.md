@@ -698,6 +698,7 @@ greetd login with autologin (done-check rewritten: bash, not tmux, is the TTY ta
 - Depends: T03.9 (was T04.3, retired by the re-design; mechanical fix 2026-12-24)
 - Done-check: boot on an installed system with an encrypted root (area 4, X21.2) unlocked by passphrase lands in a plain `bash -l` shell (superseded: was "the tmux session") without a password prompt; `rang session` from that shell starts the tmux layout; logout shows tuigreet; with the root unencrypted tuigreet shows at boot; `os.test=1` absent means no root autologin on ttyS0 (`test/run.sh` fails without the flag).
 - Out of scope: lock screen.
+- Note 2026-12-25 (ruling 1.36, D08.10): unchanged in what it delivers: the `bash -l` target is the fallback the launcher keeps and the state the TTY variants stay in if Q08.4 is answered (b). The switch of vt1 to the launcher is T08.15, which depends on this task.
 
 ### T09.1 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`) [M4]
 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`). Detail and decisions: `plan/design/09-security.md`.
@@ -846,6 +847,7 @@ Live-USB writer layout and persistence creation (shared code with T04.2). Detail
 - Depends: T03.10 (dispatcher skeleton), T08.1 (bash login shell; the area file's own text names T03.9, but the bash-login-shell behaviour this task needs is T08.1's done-check, not T03.9's core-hw/desktop service overlay; fixed 2026-12-24 to keep the milestone order valid)
 - Done-check: from a fresh `bash -l` login (no tmux running), `rang session` creates the 2-window layout of D08.2 and attaches to it; running it again while attached/detached re-attaches instead of creating a second session (`tmux ls` still shows one session named `PRODUCT_ID`); `rang session --json` exits 0 with the documented fields; nothing starts this automatically at login (`test/run.sh 'pgrep tmux'` after a fresh boot, before any manual `rang session` call, finds nothing).
 - Out of scope: the tmux keybindings and window content themselves (D08.2, already specified).
+- Note 2026-12-25 (ruling 1.36, D08.10): unchanged, including "nothing starts this automatically at login"; once T08.15 lands the fresh login is the launcher, whose `session` row runs this command, and the Done-check's "from a fresh `bash -l` login" reads "from a shell". The `M-Space` popup content is T08.17.
 
 ### T08.11 Design of the launcher as the default surface (ruling 1.36) [M3]
 Design of the launcher: a small text box with autocompletion that launches programs, the default surface of the OS in place of a terminal, good-looking and in line with the OS. Detail: `plan/design/08-session-ui.md`.
@@ -853,6 +855,48 @@ Design of the launcher: a small text box with autocompletion that launches progr
 - Depends: T03.10
 - Done-check: `plan/design/08-session-ui.md` has a decision D08.10 covering: where the launcher runs in each variant (TTY and desktop) and what the user sees after login; the candidates considered with a measured or cited basis and the choice; completion sources (installed commands, `ao` catalogue, views, history) and ranking; what Enter does for a program, an `ao` package not yet installed, a view, free text for the agent; how a terminal is still reached; look (palette, type, motion) tied to D08.7; size and dependency cost in the image; accessibility and keyboard table (D08.9); the changes to D08.1-D08.4 and to the tasks T08.1, T08.3, T08.10 with new build tasks (ids, Depends, Done-check, Out of scope) added here; the open questions for the user listed in `plan/design/13-questions.md` with a recommendation each; `python3 plan/check-plan.py` prints RESULT OK; a mock-up (HTML or image under `plan/notes/`) of the launcher in both variants.
 - Out of scope: building it (the new tasks); the agent's own UI (area 6); theming beyond D08.7.
+
+### T08.12 Spike: launcher candidates measured, console capabilities checked (D08.10) [M3]
+Replace the unmeasured columns of the candidates table of D08.10 with numbers, and check what the Linux console can draw, before any launcher task builds on either (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: none
+- Done-check: `NET=1 test/run.sh 'for p in fuzzel bemenu tofi wofi rofi fzf; do apk fetch --simulate --recursive $p | tail -1; apk info -s $p; apk info -R $p; done'` exits 0 and its output (installed size, dependency list, total download per candidate, or "absent from the branch") is copied into the candidates table of D08.10 with the Alpine branch and the date; `test/run.sh 'printf "\342\224\214\342\224\200\342\224\220\342\224\202\342\224\234\342\224\244\342\224\224\342\224\230\342\226\214\302\267" > /dev/tty1; cat /dev/vcs1 | head -c 200 | od -c | head'` shows the ten glyphs of D08.10 stored on vt1 (none replaced by `?`), and the same check after `setfont` of the D03.7 console font passes or the task records which glyph is missing; a note in D08.10 records whether the console honours the 16-colour palette escape and which bytes `Alt+Enter` produces on vt1 (read back with `showkey -a` driven by QEMU `sendkey`).
+- Out of scope: building any launcher code; choosing again between the candidates unless a measured number contradicts D08.10 (then: a finding and a question, not a silent change).
+
+### T08.13 Launcher core: index, matcher, ranking, resolver, `rang launcher query` (D08.10) [M3]
+The library crate `launcher` in the `views/` workspace and the `rang launcher query|bench` verbs: the five sources, the ranking and the row-to-argv resolver of D08.10, with no drawing code (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: T03.10, T05.5
+- Done-check: `cargo test -p launcher` passes: the ranking fixtures (exact > prefix > word start > subsequence; installed above installable in the same class; frecency with a scripted history; pins first) and the injection table (a file named `x; touch pwn` in a `PATH` directory, a `.desktop` `Exec` with quotes and field codes, a view title holding an escape sequence, the typed line `ls; touch pwn`: each resolves to an argv with the hostile text as one element or is refused, and no `pwn` file exists afterwards). `test/run.sh 'rang launcher query --json tm | head -c 400'` prints a JSON array whose first row has `"kind":"program"`, `"name":"tmux"` and an `argv` starting with an absolute path; `test/run.sh 'rang launcher query --json ""; echo rc=$?'` prints `rc=0`; `test/run.sh 'ip link set eth0 down 2>/dev/null; rang launcher bench'` prints `index_ms` <= 30 (warm) and `keystroke_p95_ms` <= 16 for 15 000 candidates and exits 0 (non-zero over budget); `git grep -nE 'sh", *"-c|Command::new\("(sh|bash)"\)' views/launcher/src` finds only the one shell-row constructor.
+- Out of scope: any drawing (T08.14); running an action; the `ao which --json` fields themselves (T05.6); `vw list --ranked` (T07.6).
+
+### T08.14 Launcher text skin and plain mode (D08.10) [M3]
+The ratatui text skin of the launcher (box, rows, footer, status fields, keys of D08.10), running a program in the foreground and coming back, and the line-prompt plain mode (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: T08.13, T07.3
+- Done-check: `cargo test -p launcher` passes the `TestBackend` buffer tests (the 76-column box, selected row, footer argv, sanitised names). A `test/ci.list` line drives the VM through tmux as `test/tui.py` does: after `tmux send-keys 'tm'` `capture-pane` shows a row `tmux` with kind `program` and a footer starting `Enter  run /usr/bin/tmux`; `send-keys` of a fixture name and Enter runs the fixture (it writes `ran <argv>` to a file, one line per argument) and `capture-pane` shows the launcher box again within 2 s; a fixture exiting 3 leaves `[exit 3] press a key`; `Esc` clears the box. `test/run.sh 'printf "tm\t\n" | TERM=dumb rang launcher --plain --dry-run'` prints the numbered matches and the argv it would run, with no escape sequence in the output (`grep -c $'\033'` is 0). `test/run.sh 'stat -c %s /usr/libexec/os/os-launcher'` is at most 1572864. Start to first frame, measured by the binary (`--print-timings`), is at most 80 ms in the VM.
+- Out of scope: greetd wiring (T08.15); install, view, system and agent rows (T08.16, T08.17); the desktop (T08.18).
+
+### T08.15 Launcher as the default surface of the TTY variants: `session-tty`, fallback, shell key (D08.10, Q08.4) [M3]
+greetd starts `session-tty` on vt1; it runs the launcher, falls back to `bash -l` if the launcher fails, and gives a shell on `M-Enter`. Needs Q08.4 answered (a); answered (b), this task is retired and D08.1 stands (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: T08.1, T08.14
+- Done-check: on an installed disk with an encrypted root (`test/boot-disk.sh`), after the unlock: `pgrep -t tty1 -x os-launcher` prints one pid and `head -c 4000 /dev/vcs1 | tr -d '\0'` holds the box's prompt line (`> `) and the status fields; `pgrep tmux` prints nothing; `getent passwd "$DEFAULT_USER" | cut -d: -f7` prints `/bin/bash`; after `pkill -KILL -t tty1 -x os-launcher`, within 3 s `pgrep -t tty1 -x bash` prints one pid and `/dev/vcs1` holds the one-line notice; QEMU `sendkey alt-ret` on a fresh boot leaves `bash` in the foreground of tty1 and a following `exit` brings `os-launcher` back; the serial `os.test=1` shell still answers `test/run.sh 'echo ok'`.
+- Out of scope: the desktop session (T08.18); `rang session` (T08.10); the lock screen; changing the account's shell.
+
+### T08.16 Launcher actions: install offer through `ao`, views, system rows (D08.10) [M3]
+Enter on a command `ao` knows and that is not installed offers the install and runs the command after it; Enter on a view opens it; the system rows run their `rang` verbs (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: T08.14, T05.6
+- Done-check: on an installed disk with the network up, with `htop` absent: `rang launcher query --json htop` has a first row `"kind":"install"` with the `install_argv` that `ao which --json htop` returns; driven through tmux, typing `htop` and Enter shows the choice line `[a] install  [t] try  Esc` and `apk info -e htop` still fails; `a` runs `ao`, after which `apk info -e htop` succeeds and `capture-pane` shows htop running; `Esc` at the choice installs nothing. Typing the name of a shipped view and Enter leaves `vw run <name>` in the foreground (`pgrep -a vw`). `rang launcher query --json lock` and the same for each system row of D08.10 print the documented `rang` argv; the three power rows need a `y`.
+- Out of scope: the agent row (T08.17); choosing or changing a route (area 5); `vw-gui` (T07.7).
+
+### T08.17 Launcher agent hand-off and the `rang session` popup (D08.10) [M3]
+Free text goes to the active agent only on an explicit Enter on the agent row, as one argv element; inside `rang session` the `M-Space` popup is the launcher (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: T08.14, T06.8, T08.10
+- Done-check: with a stub agent registered through the plug-in API that writes its arguments one per line to a file: typing `how do I; rm -rf ~ $(id)` and Enter on the agent row yields a file whose prompt is exactly that text on one line (one argv element), and nothing ran before Enter (the file did not exist); with any other row matching, the agent row is not the default (`rang launcher query --json tm` has `"default":0` on a `program` row); `rang launcher query --json '?tm'` has the agent row first; with no agent configured the row's argv is `rang agent login`; a network capture or `rang agent usage` shows no call while typing. Inside `rang session`, `tmux send-keys M-Space` opens a popup running `os-launcher` (`pgrep -a os-launcher` shows `--popup`), and choosing a fixture program adds a tmux window named after it (`tmux list-windows`).
+- Out of scope: the agents and `rang agent start` themselves (area 6); the agent window on the desktop (T08.5).
 
 ### T02.14 `secureboot-hook` end-to-end on the installed system [M4]
 `secureboot-hook` end-to-end on the installed system (D02.9). Detail and decisions: `plan/design/02-boot-image.md`.
@@ -1025,6 +1069,7 @@ Desktop variant boots to sway. Detail and decisions: `plan/design/08-session-ui.
 - Depends: T03.6, T02.8
 - Done-check: headless QEMU (`virtio-gpu`), session reaches sway, `swaymsg -t get_version` works, `foot` window opens, `grim /tmp/s.png` writes a non-empty PNG.
 - Out of scope: real GPU.
+- Note 2026-12-25 (ruling 1.36, D08.10): unchanged; what sway shows at session start (the launcher in place of an empty workspace) is T08.18.
 
 ### T05.1 Chromium launcher on the apps sysroot [M5]
 Chromium launcher on the apps sysroot. Detail and decisions: `plan/design/05-software.md`.
@@ -1067,6 +1112,27 @@ Keybinding table check. Detail and decisions: `plan/design/08-session-ui.md`.
 - Depends: T08.3, T03.10
 - Done-check: `rang keys` output equals the table of D08.9 (checked by a diff against a docs file) and `swaymsg -t get_binding_state` shows no duplicate bindings.
 - Out of scope: the desktop boot itself (T08.3); portals (T08.4).
+
+### T08.18 Launcher on the desktop: resident process, key, foot-hosted skin, GUI and text programs (D08.10) [M5]
+sway starts the launcher at session start and toggles it with the launcher key; until the surface skin exists it is the text skin in a floating foot; text programs open in foot, GUI programs in their own window (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: T08.3, T08.14
+- Done-check: headless QEMU with the desktop set (`test/smoke-desktop.sh` style): after sway is up `swaymsg -t get_tree` has one floating node with `app_id` ending `.launcher` and `grim` writes a PNG that `test/check-png.py` accepts as non-uniform at the card's place; `rang launcher toggle` removes the node and a second call brings it back; `swaymsg -t get_binding_state` and `rang keys` show the launcher binding (the key of Q08.5's answer) once; through the launcher, a text fixture opens a node with `app_id` `foot` running it (`pgrep -a foot` shows the argv after `--`, no `sh -c`), a `.desktop` fixture with `Terminal=false` opens a node with its own `app_id`, and one with a hostile `Exec` (`sh -c` absent, quotes, `%u`) starts with the argv of the Desktop Entry rules; the screenshot is added to the published report.
+- Out of scope: the surface skin (T08.19); portals (T08.4); the agent window (T08.5); icons.
+
+### T08.19 Launcher surface skin: layer surface, spike then build (D08.10) [M5]
+The desktop skin of D08.10: a layer surface drawn in software, with the card, the fin and the motion of the mock-up; a spike first, and the foot-hosted skin stays if the budgets are missed (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: T08.18, T08.6
+- Done-check: spike: a layer surface that draws the card and takes the keyboard runs under headless sway in QEMU; binary size and RSS (`ps -o rss=`) are recorded in D08.10. Build: with a fullscreen foot open, `rang launcher show` followed by `grim` gives a PNG in which the card's pixels are present at the centre (a fixed-point colour check against the palette's card colour, in `os-dark` and `os-light`), and `swaymsg -t get_tree` shows no new window node (it is a layer surface); `rang launcher bench --show` reports key to first frame <= 50 ms; `stat -c %s` of the skin's binary or library <= 6291456 and RSS while shown <= 40000 kB; the two screenshots are added to the published report. If a budget is missed: the task ends with the foot-hosted skin still the default, the numbers in D08.10, and a finding.
+- Out of scope: icons; blur behind the card; any GL path; changing the rows or keys (they are the core's).
+
+### T08.20 Launcher look checks: contrast, reduced motion, high contrast, key table (D08.10) [M5]
+The look rules of D08.10 as tests: the launcher's palette tokens in the contrast script, motion off, high contrast, and the launcher keys in `rang keys` (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
+- Status: [ ]
+- Depends: T08.6, T08.18
+- Done-check: the contrast script of T08.6 reads the launcher tokens from the palette file and exits non-zero when any text pair (foreground, muted, accent on background and card; foreground on the selected row) is under 7:1 or the console box line is under 3:1, in `os-dark`, `os-light` and high contrast (a planted `#777777` muted token makes it fail); `rang ui motion off --json` exits 0 and afterwards `rang launcher query --json --state` reports `"motion_ms":0`; with `rang theme contrast` the same state reports `"gradient":false`; `rang keys` prints the launcher rows of D08.9 and the key list of D08.10, checked by a diff against the docs file as in T08.7.
+- Out of scope: new palette colours beyond D08.10's tokens; icon themes; a screen reader (v1.1, Q08.3).
 
 ## M5 - public beta
 
