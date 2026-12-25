@@ -343,7 +343,7 @@ present CHROMIUM-INFO chromium
 echo "CHROMIUM-OWNER: [$(apk info -W /usr/bin/chromium 2>/dev/null | head -n1)]"
 echo "CHROMIUM-VERSION: [$(chromium --version 2>/dev/null | head -n1)]"
 state CHROMIUM
-echo "INFO root filesystem: $(df -m / | awk 'NR==2 {print $3 " MiB used, " $4 " MiB free"}')"
+echo "INFO root filesystem: $(df -mP / | awk 'NR==2 {print $3 " MiB used, " $4 " MiB free"}')"
 
 # One more try, which nothing removes in this boot: the machine goes down with it.
 ao try jq --yes >/dev/null 2>&1; echo "LAST-TRY-RC=$?"
