@@ -1,7 +1,7 @@
 #!/bin/sh
 # T09.3 end-to-end: the SBOM of the image (D09.9). Needs `./build.sh all` first (it leaves
-# out/<PRODUCT_ID>.cdx.json, out/rootfs and out/local.lock), docker, python3 (3.11 or newer)
-# and curl. Run it without SOURCE_DATE_EPOCH in the environment (it is unset below).
+# out/<PRODUCT_ID>.cdx.json, out/rootfs and out/local.lock), docker and python3 (3.11 or
+# newer); no network. Run it without SOURCE_DATE_EPOCH in the environment (it is unset below).
 #
 # Checks, each printed as an "ok"/"FAIL" line:
 #   - `./build.sh all` wrote out/<id>.cdx.json; `./build.sh sbom` writes it again, and so
@@ -10,9 +10,9 @@
 #   - the product name, version and id come from the recipe (a changed copy changes them);
 #   - the generator refuses a package with no SHA-256 or another version in the lock files;
 #   - the document is valid against the official CycloneDX 1.5 JSON schema, and documents
-#     broken on purpose are not. The schema is not vendored: its three files are fetched
-#     from the CycloneDX specification repository at the commit of its tag 1.5 and pinned by
-#     SHA-256 (cached in out/test/cdx-schema). The validator is test/cdx-validate.py;
+#     broken on purpose are not. The schema files are in test/schema/cyclonedx-1.5 (its
+#     README.md names the source and the licence), unchanged from upstream and checked here
+#     against their SHA-256; nothing is fetched. The validator is test/cdx-validate.py;
 #   - content, test/sbom-check.py: every package of `apk info -v` is a component with a
 #     SHA-256, the component count is that list plus the crates of the Cargo lock files,
 #     the packages the recipe asks for and the kernel are there with a purl.
@@ -26,19 +26,17 @@ unset SOURCE_DATE_EPOCH
 
 BOM=out/$PRODUCT_ID.cdx.json
 work=out/test/sbom
-schemad=out/test/cdx-schema
-# CycloneDX/specification, tag 1.5.
-SCHEMA_URL=https://raw.githubusercontent.com/CycloneDX/specification/c320fc0f0b46873864927d9d5684eea7ba439728/schema
+schemad=test/schema/cyclonedx-1.5
+# The upstream files' SHA-256 (CycloneDX/specification, tag 1.5; see the README.md there).
 SCHEMA_FILES="bom-1.5.schema.json:067f7824b08653839ea050ae9e09ca48375eadc2652b0e2a299476e7db90335b
-spdx.schema.json:4f6e2b05c05d26a4f2dc5879fbc2fca94b0a28db46289d0c51345621b71cfbfc
-jsf-0.82.schema.json:8bae002c25e723db7ee1f26afde680ae1a2b1a8f6b4b4b0fd65dc3becb090aae"
+spdx.schema.json:4f6e2b05c05d26a4f2dc5879fbc2fca94b0a28db46289d0c51345621b71cfbfc"
 
 fail=0
 ok() { echo "ok   - $*"; }
 bad() { echo "FAIL - $*"; fail=1; }
 
 [ -s "$BOM" ] || { echo "FAIL - no $BOM: run ./build.sh all first"; exit 1; }
-rm -rf "$work"; mkdir -p "$work" "$schemad"
+rm -rf "$work"; mkdir -p "$work"
 cp "$BOM" "$work/from-all.cdx.json"
 ok "./build.sh all left $BOM"
 # Whatever happens below, out/ keeps the document `./build.sh all` wrote.
@@ -164,24 +162,16 @@ else
 fi
 
 # --- schema ---------------------------------------------------------------------------------
+# The schema files in the repository are the upstream ones, byte for byte: nothing is fetched.
 schema_ok=1
 for entry in $SCHEMA_FILES; do
   name=${entry%%:*}; want=${entry#*:}
   if [ "$(sha256sum "$schemad/$name" 2>/dev/null | cut -d' ' -f1)" != "$want" ]; then
-    for try in 1 2 3; do
-      curl -fsSL --max-time 60 -o "$schemad/$name.part" "$SCHEMA_URL/$name" && break
-      sleep 5
-    done
-    if [ "$(sha256sum "$schemad/$name.part" 2>/dev/null | cut -d' ' -f1)" = "$want" ]; then
-      mv "$schemad/$name.part" "$schemad/$name"
-    else
-      rm -f "$schemad/$name.part"; schema_ok=0
-      bad "cannot fetch $SCHEMA_URL/$name with SHA-256 $want"
-    fi
+    schema_ok=0; bad "$schemad/$name does not have the pinned SHA-256 $want"
   fi
 done
 if [ "$schema_ok" = 1 ]; then
-  ok "CycloneDX 1.5 schema files match their pinned SHA-256"
+  ok "CycloneDX 1.5 schema files in $schemad match their pinned SHA-256"
   for doc in "$BOM" "$work/epoch.cdx.json" "$fx/fixture.cdx.json"; do
     out=$(python3 test/cdx-validate.py "$schemad" "$doc" 2>&1) && ok "$out" || { bad "$doc is not valid:"; echo "$out" | head -n 20; }
   done
@@ -218,6 +208,15 @@ EOF
     ok "rejected by the schema: the same component twice (line $dupline)"
   else
     bad "not rejected by the schema (exit $rc): the same component twice"; head -n 5 "$work/broken-dup.log"
+  fi
+  # A signature is described by a third schema file that is not in the repository: such a
+  # document must be refused (exit 2), not passed without its signature being looked at.
+  sed 's#^  "version": 1,#  "version": 1, "signature": {"algorithm": "ES256", "value": "x"},#' "$BOM" > "$work/signed.json"
+  python3 test/cdx-validate.py "$schemad" "$work/signed.json" > "$work/signed.log" 2>&1; rc=$?
+  if [ "$rc" -eq 2 ] && grep -q 'jsf-0.82.schema.json' "$work/signed.log"; then
+    ok "a document with a signature is refused, not passed (exit 2: no signature schema here)"
+  else
+    bad "a document with a signature: exit $rc, wanted 2"; head -n 5 "$work/signed.log"
   fi
 fi
 

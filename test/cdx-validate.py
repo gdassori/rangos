@@ -2,13 +2,16 @@
 """Usage: test/cdx-validate.py <schema-dir> <bom.json>
 
 Validates <bom.json> against the official CycloneDX 1.5 JSON schema (T09.3).
-<schema-dir> holds bom-1.5.schema.json and the two files it refers to, spdx.schema.json and
-jsf-0.82.schema.json, as published by the CycloneDX specification repository; test/sbom.sh
-fetches them pinned by SHA-256.
+<schema-dir> holds bom-1.5.schema.json and spdx.schema.json as published by the CycloneDX
+specification repository: test/schema/cyclonedx-1.5, whose README.md names the source.
+The third file the schema refers to, jsf-0.82.schema.json, describes the "signature"
+property only and is not kept there; a document that carries a signature is not validated
+but refused with exit 2 (the schema file cannot be read), never passed.
 
 A small JSON Schema draft-07 validator, standard library only, so the test installs
-nothing. It implements every keyword those three schema files use and refuses to run
-(exit 2) on a keyword it does not know, so nothing in the schema is skipped silently.
+nothing. It implements every keyword those schema files use (and the ones of the signature
+schema) and refuses to run (exit 2) on a keyword it does not know, so nothing in the
+schema is skipped silently.
 One exception, named here: "format" is asserted for date-time only; iri-reference, uri and
 idn-email are annotations (draft-07 leaves asserting a format to the validator).
 
@@ -230,8 +233,8 @@ def main():
         return 1
     validator = Validator(schema_dir)
     try:
-        # All three files are read and audited up front, used by this document or not.
-        for name in (ENTRY, "spdx.schema.json", "jsf-0.82.schema.json"):
+        # Both files are read and audited up front, used by this document or not.
+        for name in (ENTRY, "spdx.schema.json"):
             validator.load(name)
         errors = validator.check(bom, validator.load(ENTRY), ENTRY, "")
     except SchemaError as e:
