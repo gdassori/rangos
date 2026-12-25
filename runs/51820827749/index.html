@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rang OS CI - run 51820827749</title>
+<style>
+:root { color-scheme: light dark;
+  --bg: #ffffff; --fg: #191919; --muted: #5c5c5c; --line: #d9d9d9; --soft: #f3f3f3;
+  --link: #0a55ad; --pass: #0f6b2b; --fail: #b3201d; --series: #257de0; --grid: #e4e4e4; }
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #191919; --fg: #efefef; --muted: #ababab; --line: #3d3d3d; --soft: #262626;
+  --link: #8ab8f5; --pass: #5fd07c; --fail: #ff8a85; --series: #338ced; --grid: #333333; } }
+* { box-sizing: border-box; }
+body { font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; margin: 0;
+  color: var(--fg); background: var(--bg); line-height: 1.45; }
+header, main, footer { max-width: 68rem; margin: 0 auto; padding: 1rem; }
+header { border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem;
+  align-items: baseline; }
+header h1 { font-size: 1.25rem; margin: 0; }
+nav { display: flex; gap: 1rem; }
+h1, h2, h3 { font-weight: 600; line-height: 1.25; }
+h2 { font-size: 1.3rem; margin: 2rem 0 0.5rem; }
+h3 { font-size: 1.05rem; margin: 1.25rem 0 0.4rem; }
+a { color: var(--link); }
+.scroll { overflow-x: auto; margin: 0.5rem 0 1rem; }
+table { border-collapse: collapse; font-size: 0.92rem; }
+td, th { padding: 0.35rem 0.55rem; border-bottom: 1px solid var(--line); text-align: left;
+  vertical-align: top; }
+th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.nowrap { white-space: nowrap; }
+.pass { color: var(--pass); font-weight: 600; }
+.fail { color: var(--fail); font-weight: 600; }
+.na, .muted { color: var(--muted); }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.5rem;
+  margin: 1rem 0; padding: 0; }
+.facts div { background: var(--soft); border-radius: 6px; padding: 0.6rem 0.75rem; }
+.facts dt { font-size: 0.8rem; color: var(--muted); }
+.facts dd { margin: 0; font-size: 1.15rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.75rem;
+  margin: 0.75rem 0; }
+.shots img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 4px;
+  display: block; }
+code { background: var(--soft); padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+figure.cap { margin: 1rem 0 1.5rem; }
+figure.cap figcaption { margin-bottom: 0.35rem; }
+figure.cap figcaption code { display: inline-block; margin-top: 0.2rem; }
+pre.term { margin: 0; padding: 0.75rem 0.9rem; overflow-x: auto; border-radius: 6px;
+  background: #15171c; color: #e8e8e8; border: 1px solid var(--line); font-size: 0.8rem;
+  line-height: 1.3; font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+pre.term .b { font-weight: 700; } pre.term .d { opacity: 0.75; } pre.term .i { font-style: italic; }
+pre.term .u { text-decoration: underline; } pre.term .rv { background: #e8e8e8; color: #15171c; }
+pre.term .f0 { color: #8b93a1; } pre.term .f1 { color: #ff7b72; } pre.term .f2 { color: #6ed486; }
+pre.term .f3 { color: #e3b341; } pre.term .f4 { color: #79b8ff; } pre.term .f5 { color: #d7a6ff; }
+pre.term .f6 { color: #62d6e8; } pre.term .f7 { color: #e8e8e8; } pre.term .f8 { color: #a4acb9; }
+pre.term .f9 { color: #ffa198; } pre.term .f10 { color: #8ce99f; } pre.term .f11 { color: #f2cc60; }
+pre.term .f12 { color: #a5d0ff; } pre.term .f13 { color: #e6c6ff; } pre.term .f14 { color: #9fe8f5; }
+pre.term .f15 { color: #ffffff; }
+pre.term .g0 { background: #000000; } pre.term .g1 { background: #7d1f1a; } pre.term .g2 { background: #1d5a2c; }
+pre.term .g3 { background: #6b5200; } pre.term .g4 { background: #1d4f91; } pre.term .g5 { background: #5f3a8c; }
+pre.term .g6 { background: #17616d; } pre.term .g7 { background: #4a4f58; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1rem;
+  margin: 1rem 0; }
+.chart { border: 1px solid var(--line); border-radius: 6px; padding: 0.75rem; margin: 0; }
+.chart figcaption { font-weight: 600; font-size: 0.95rem; }
+.chart .latest { font-size: 0.85rem; color: var(--muted); margin: 0.1rem 0 0.4rem; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart .grid { stroke: var(--grid); stroke-width: 1; }
+.chart .axis { fill: var(--muted); font-size: 11px; font-family: inherit; }
+.chart .ln { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round;
+  stroke-linecap: round; }
+.chart .pt { fill: var(--series); stroke: var(--bg); stroke-width: 2; }
+.chart .pt.bad { fill: var(--bg); stroke: var(--fail); }
+.chart .val { fill: var(--fg); font-size: 12px; font-weight: 600; font-family: inherit; }
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--line); margin-top: 2rem; }
+</style>
+</head>
+<body>
+<header><h1><a href="../../index.html">Rang OS CI reports</a></h1>
+<nav><a href="../../index.html">Latest run</a> <a href="../../history.html">Build history</a></nav></header>
+<main>
+<h2 id="run">Run 51820827749: <span class="pass">pass</span></h2><p>commit <a href="https://github.com/gdassori/rangos/commit/15b5a49cf7cb3b48d0a3bc9a09316e21ebc52c9d"><code>15b5a49cf7</code></a> &middot; 2026-12-25 17:48&nbsp;UTC &middot; <a href="https://github.com/gdassori/rangos/actions/runs/51820827749">workflow run and logs</a></p><dl class="facts"><div><dt>Branch</dt><dd>main</dd></div><div><dt>Test job duration</dt><dd>27&nbsp;min&nbsp;34&nbsp;s</dd></div><div><dt>Boot to OS-READY</dt><dd>3.0&nbsp;s</dd></div><div><dt>Desktop up (sway)</dt><dd>14.8&nbsp;s</dd></div><div><dt>Web page loaded</dt><dd>17.9&nbsp;s</dd></div><div><dt>UKI size</dt><dd>22.0&nbsp;MiB</dd></div><div><dt>ISO size</dt><dd>26.4&nbsp;MiB</dd></div></dl><h3 id="tests">Tests (test/ci.list)</h3><p>One line of <code>test/ci.list</code> per row; the last two columns count the <code>ok</code> and <code>FAIL</code> lines the test printed for its own checks.</p><div class="scroll"><table><thead><tr><th scope="col">test</th><th scope="col">result</th><th scope="col" class="num">duration</th><th scope="col" class="num">checks ok</th><th scope="col" class="num">checks FAIL</th></tr></thead><tbody><tr><td><code>scripts/test-privacy-check</code></td><td><span class="pass">pass</span></td><td class="num">0&nbsp;s</td><td class="num">0</td><td class="num">0</td></tr><tr><td><code>test/os-data-init.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;24&nbsp;s</td><td class="num">13</td><td class="num">0</td></tr><tr><td><code>test/installer.sh</code></td><td><span class="pass">pass</span></td><td class="num">3&nbsp;min&nbsp;43&nbsp;s</td><td class="num">54</td><td class="num">0</td></tr><tr><td><code>test/vw-f6.sh</code></td><td><span class="pass">pass</span></td><td class="num">0&nbsp;s</td><td class="num">5</td><td class="num">0</td></tr><tr><td><code>test/ownership.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;08&nbsp;s</td><td class="num">15</td><td class="num">0</td></tr><tr><td><code>test/ao.sh</code></td><td><span class="pass">pass</span></td><td class="num">2&nbsp;min&nbsp;47&nbsp;s</td><td class="num">48</td><td class="num">0</td></tr><tr><td><code>test/showcase.sh</code></td><td><span class="pass">pass</span></td><td class="num">5&nbsp;s</td><td class="num">44</td><td class="num">0</td></tr><tr><td><code>site/test.py</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;s</td><td class="num">18</td><td class="num">0</td></tr><tr><td><code>test/sbom.sh</code></td><td><span class="pass">pass</span></td><td class="num">28&nbsp;s</td><td class="num">105</td><td class="num">0</td></tr><tr><td><code>test/variants.sh</code></td><td><span class="pass">pass</span></td><td class="num">7&nbsp;min&nbsp;08&nbsp;s</td><td class="num">74</td><td class="num">0</td></tr><tr><td><code>test/console.sh</code></td><td><span class="pass">pass</span></td><td class="num">19&nbsp;s</td><td class="num">15</td><td class="num">0</td></tr><tr><td><code>test/ci-list-test.py</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;s</td><td class="num">82</td><td class="num">0</td></tr><tr><td><code>test/version.sh</code></td><td><span class="pass">pass</span></td><td class="num">4&nbsp;s</td><td class="num">58</td><td class="num">0</td></tr><tr><td><code>test/firmware-trim.sh</code></td><td><span class="pass">pass</span></td><td class="num">0&nbsp;s</td><td class="num">11</td><td class="num">0</td></tr><tr><td><code>test/backup.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;38&nbsp;s</td><td class="num">50</td><td class="num">0</td></tr><tr><td><code>test/gen-commands.sh</code></td><td><span class="pass">pass</span></td><td class="num">2&nbsp;s</td><td class="num">54</td><td class="num">0</td></tr><tr><td><code>test/agent.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;46&nbsp;s</td><td class="num">32</td><td class="num">0</td></tr><tr><td><code>test/vw-run.sh</code></td><td><span class="pass">pass</span></td><td class="num">14&nbsp;s</td><td class="num">43</td><td class="num">0</td></tr><tr><td><code>test/launcher-spike.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;01&nbsp;s</td><td class="num">15</td><td class="num">0</td></tr><tr><td><code>test/os-verify.sh</code></td><td><span class="pass">pass</span></td><td class="num">32&nbsp;s</td><td class="num">25</td><td class="num">0</td></tr><tr><td><code>test/matrix-test.sh</code></td><td><span class="pass">pass</span></td><td class="num">40&nbsp;s</td><td class="num">84</td><td class="num">0</td></tr></tbody></table></div><h3 id="showcase">Showcase: captured in the booted image</h3><p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run.</p><figure class="cap" id="cap-vw-disk"><figcaption>vw: the Disk view <span class="muted">(terminal screen)</span><br><code>$ vw run disk.view</code></figcaption><pre class="term" tabindex="0"><span class="rv"> </span><span class="b rv">Disk</span><span class="rv">                                                                               fs: no data yet
+</span><span class="b">== fs 0 rows loading ===============================================================================
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</span> [ Unmount ]   [ Sync ]
+<span class="rv">                                            j/k move  / filter  Tab next  r refresh  ? help  q quit</span></pre></figure><figure class="cap" id="cap-vw-wifi"><figcaption>vw: the Wi-Fi view <span class="muted">(terminal screen)</span><br><code>$ vw run wifi.view</code></figcaption><pre class="term" tabindex="0"><span class="rv"> </span><span class="b rv">Wi-Fi</span><span class="rv">                                                                        networks: no data yet
+</span><span class="b">== networks 0 rows loading =========================================================================
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</span> [ Connect ]   [ Turn off ]
+<span class="rv">                                            j/k move  / filter  Tab next  r refresh  ? help  q quit</span></pre></figure><figure class="cap" id="cap-vw-broken"><figcaption>vw: a view with a mistake is refused, with the place of the mistake <span class="muted">(terminal screen)</span><br><code>$ vw check unknown-field.view</code></figcaption><pre class="term" tabindex="0">rangos:~# cat /tmp/unknown-field.view; vw check /tmp/unknown-field.view; echo &quot;exit status $?&quot;
+view &quot;X&quot;
+table networks &lt;- nmcli -t -f signal,ssid dev wifi | sep : | cols signal,ssid
+button &quot;Connect&quot; -&gt; nmcli dev wifi connect {networks.name}
+/tmp/unknown-field.view:3:44: error: field `name` is not in cols of `networks` (signal,ssid)
+/tmp/unknown-field.view:3:44: warning: F6: {networks.name} may start with &#x27;-&#x27; and be read as an opti
+on; the renderer will refuse such values; use a literal prefix (--name={networks.name}) or &#x27;-- {netw
+orks.name!}&#x27;
+exit status 1
+rangos:~#</pre></figure><figure class="cap" id="cap-rang-help"><figcaption>rang: the system command <span class="muted">(output)</span><br><code>$ rang --help</code></figcaption><pre class="term" tabindex="0">usage: rang &lt;verb&gt; [--json] [args...]
+  status     one-line system status (channel, disk, agent)
+  doctor     diagnose common problems and sysroot drift
+  hw         hardware report (Wi-Fi, Bluetooth, firmware)
+  priv       run one command with elevated privilege
+  backup     back up and restore user data and /etc (restic)
+  usb        write and verify an installer image to a USB disk
+  agent      install, check, log in to and start the agent (Claude Code)
+  channel    switch the update channel (stable/beta)
+  update     check, apply or roll back a signed update
+  rebuild    rebuild the OS from /data/recipe into a new slot
+  repo       add or remove an external apt repository
+  box        manage podman/distrobox boxes
+  sb         Secure Boot key and revocation management
+  theme      switch or inspect the desktop theme and contrast
+  ui         adjust UI scale
+  power      power profile and suspend control
+  brightness screen brightness control
+  net        captive-portal network login helper
+  clip       read or write the clipboard
+  win        list or act on windows
+  bug        file a prefilled hardware/bug report issue
+  repair     repair a broken update or ESP</pre></figure><figure class="cap" id="cap-ao-help"><figcaption>ao: the package command <span class="muted">(output)</span><br><code>$ ao --help</code></figcaption><pre class="term" tabindex="0">usage: ao &lt;verb&gt; [--json] [args...]
+  add        install a package and record it in /etc (bare-word default)
+  try        install a package until the session ends, not recorded
+  rm         remove a package and record it in /etc
+  --deb      install a .deb into the Debian box
+  --app      install into the /data apps sysroot
+  mise       install a language runtime via mise
+  search     search available packages
+  list       list installed packages
+  info       show package information</pre></figure><figure class="cap" id="cap-installer-help"><figcaption>installer: usage <span class="muted">(output)</span><br><code>$ installer help</code></figcaption><pre class="term" tabindex="0">Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
+(os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
+boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
+root account, wired networking, the package front door `ao` with its one doas rule (T05.2),
+and the target&#x27;s /etc as a git repository with one commit listing the package set (T04.13). Also
+the small `vw`-wrapper contract (`next`/`step`/`get`/`set`/`help`) and `net-state`, at
+skeleton level - the views themselves are T11.3.
+
+Usage: installer &lt;subcommand&gt; [args...]
+  installer plan --disk &lt;disk&gt; [--dry-run]
+                              prints the erase list and the disk layout; never touches
+                              the disk, with or without --dry-run.
+  installer run --answers &lt;file&gt;
+                              scripted install; see the answers-file format below.
+  installer run --disk &lt;disk&gt; --confirm-name &lt;name&gt; [--passphrase-file &lt;f&gt;] [...]
+                              the same install, options given individually instead of in
+                              an answers file (used by the `vw` views, D11.1).
+  installer next              prints the next wizard step name (skeleton, T11.3 fills it in).
+  installer step &lt;name&gt;       records &lt;name&gt; as the current wizard step.
+  installer get &lt;key&gt;         prints a value recorded by `set`.
+  installer set &lt;key&gt; &lt;value&gt; records a value for later `get`/wizard use.
+  installer net-state         prints &quot;online&quot; or &quot;offline&quot;; exits 0/1 to match.
+  installer help [step]       usage, or static help text for one wizard step.
+
+Answers file (a flat TOML subset: `key = &quot;value&quot;` lines, `#` comments, no tables, no
+arrays, no escapes inside a value - parseable by a POSIX shell). A `#` inside a quoted
+value is part of the value; a key given twice takes its last value. Keys:
+  disk                 the block device to erase and install onto, e.g. &quot;/dev/sda&quot;
+  confirm_name         must equal the disk&#x27;s own name (`sda`, not the path) - the D11.1
+                       typed erase confirmation; refuses before touching the disk otherwise
+  passphrase_file      path to a file holding the LUKS passphrase; the passphrase itself
+                       never goes in this answers file or on any argv (D11.1)
+  hostname             the installed system&#x27;s hostname
+  user                 the one user account&#x27;s login name
+  user_password_file   path to a file holding that account&#x27;s password
+  timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
+                       if tzdata is not installed
+  packages_extra       optional; extra apk package names, space-separated
+
+Example: test/answers.toml.</pre></figure><figure class="cap" id="cap-installer-plan"><figcaption>installer: the plan for a blank disk (nothing is changed) <span class="muted">(output)</span><br><code>$ installer plan --disk /dev/vda --dry-run</code></figcaption><pre class="term" tabindex="0">installer: plan for /dev/vda (nothing is changed)
+  erase: the entire disk /dev/vda (all existing partitions and data)
+  size:  67108864 bytes
+  new layout (GPT, D04.12):
+    1  /dev/vda1   512 MiB  EFI System Partition (vfat, label rangos-esp)
+    2  /dev/vda2  rest     LUKS2, ext4 inside (label rangos-root)</pre></figure><h3 id="desktop">Desktop smoke test</h3><div class="shots"><a href="01-desktop.png"><img src="01-desktop.png" alt="screenshot 01-desktop.png" width="1280" height="720" loading="lazy"></a><a href="02-browser.png"><img src="02-browser.png" alt="screenshot 02-browser.png" width="1280" height="720" loading="lazy"></a><a href="03-github.png"><img src="03-github.png" alt="screenshot 03-github.png" width="1280" height="720" loading="lazy"></a></div><div class="scroll"><table><thead><tr><th scope="col">step</th><th scope="col">status</th><th scope="col" class="num">reached after</th></tr></thead><tbody><tr><td>browser</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>desktop</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>page</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>luks_prompt <span class="muted">(since power-on, host clock)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">3.8&nbsp;s</td></tr><tr><td>root_ready <span class="muted">(since power-on, host clock)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">11.0&nbsp;s</td></tr><tr><td>chromium <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">17.9&nbsp;s</td></tr><tr><td>page <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">17.9&nbsp;s</td></tr><tr><td>sway <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">14.8&nbsp;s</td></tr></tbody></table></div><h3 id="build">Build and job steps</h3><div class="scroll"><table><thead><tr><th scope="col">artifact</th><th scope="col" class="num">size</th></tr></thead><tbody><tr><td>initrd</td><td class="num">9.0&nbsp;MiB</td></tr><tr><td>ISO</td><td class="num">26.4&nbsp;MiB</td></tr><tr><td>UKI (.efi)</td><td class="num">22.0&nbsp;MiB</td></tr></tbody></table></div><div class="scroll"><table><thead><tr><th scope="col">job step</th><th scope="col" class="num">duration</th></tr></thead><tbody><tr><td>setup</td><td class="num">0&nbsp;s</td></tr><tr><td>build.sh check</td><td class="num">0&nbsp;s</td></tr><tr><td>build.sh all</td><td class="num">2&nbsp;min&nbsp;31&nbsp;s</td></tr><tr><td>boot test</td><td class="num">10&nbsp;s</td></tr><tr><td>serial smoke command</td><td class="num">4&nbsp;s</td></tr><tr><td>task tests (test/ci.list)</td><td class="num">23&nbsp;min&nbsp;02&nbsp;s</td></tr><tr><td>desktop smoke test</td><td class="num">1&nbsp;min&nbsp;47&nbsp;s</td></tr></tbody></table></div>
+</main>
+<footer>Generated by site/build.py from the reports of the CI workflow (test/ci.list,
+test/showcase.sh, test/smoke-desktop.sh). At most the latest 50 runs are kept. This
+page loads nothing from any other site.</footer>
+</body>
+</html>

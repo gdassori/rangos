@@ -1,0 +1,224 @@
+{
+  "ci": {
+    "boot_s": 3.0,
+    "branch": "main",
+    "event": "push",
+    "job_seconds": 1654,
+    "sizes": {
+      "initrd": 9410868,
+      "iso": 27639808,
+      "uki": 23067136
+    },
+    "steps_s": [
+      [
+        "setup",
+        0
+      ],
+      [
+        "build.sh check",
+        0
+      ],
+      [
+        "build.sh all",
+        151
+      ],
+      [
+        "boot test",
+        10
+      ],
+      [
+        "serial smoke command",
+        4
+      ],
+      [
+        "task tests (test/ci.list)",
+        1382
+      ],
+      [
+        "desktop smoke test",
+        107
+      ]
+    ],
+    "tests": [
+      {
+        "cmd": "scripts/test-privacy-check",
+        "fail": 0,
+        "ok": 0,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/os-data-init.sh",
+        "fail": 0,
+        "ok": 13,
+        "result": "pass",
+        "seconds": 84
+      },
+      {
+        "cmd": "test/installer.sh",
+        "fail": 0,
+        "ok": 54,
+        "result": "pass",
+        "seconds": 223
+      },
+      {
+        "cmd": "test/vw-f6.sh",
+        "fail": 0,
+        "ok": 5,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/ownership.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 68
+      },
+      {
+        "cmd": "test/ao.sh",
+        "fail": 0,
+        "ok": 48,
+        "result": "pass",
+        "seconds": 167
+      },
+      {
+        "cmd": "test/showcase.sh",
+        "fail": 0,
+        "ok": 44,
+        "result": "pass",
+        "seconds": 5
+      },
+      {
+        "cmd": "site/test.py",
+        "fail": 0,
+        "ok": 18,
+        "result": "pass",
+        "seconds": 1
+      },
+      {
+        "cmd": "test/sbom.sh",
+        "fail": 0,
+        "ok": 105,
+        "result": "pass",
+        "seconds": 28
+      },
+      {
+        "cmd": "test/variants.sh",
+        "fail": 0,
+        "ok": 74,
+        "result": "pass",
+        "seconds": 428
+      },
+      {
+        "cmd": "test/console.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 19
+      },
+      {
+        "cmd": "test/ci-list-test.py",
+        "fail": 0,
+        "ok": 82,
+        "result": "pass",
+        "seconds": 1
+      },
+      {
+        "cmd": "test/version.sh",
+        "fail": 0,
+        "ok": 58,
+        "result": "pass",
+        "seconds": 4
+      },
+      {
+        "cmd": "test/firmware-trim.sh",
+        "fail": 0,
+        "ok": 11,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/backup.sh",
+        "fail": 0,
+        "ok": 50,
+        "result": "pass",
+        "seconds": 98
+      },
+      {
+        "cmd": "test/gen-commands.sh",
+        "fail": 0,
+        "ok": 54,
+        "result": "pass",
+        "seconds": 2
+      },
+      {
+        "cmd": "test/agent.sh",
+        "fail": 0,
+        "ok": 32,
+        "result": "pass",
+        "seconds": 106
+      },
+      {
+        "cmd": "test/vw-run.sh",
+        "fail": 0,
+        "ok": 43,
+        "result": "pass",
+        "seconds": 14
+      },
+      {
+        "cmd": "test/launcher-spike.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 61
+      },
+      {
+        "cmd": "test/os-verify.sh",
+        "fail": 0,
+        "ok": 25,
+        "result": "pass",
+        "seconds": 32
+      },
+      {
+        "cmd": "test/matrix-test.sh",
+        "fail": 0,
+        "ok": 84,
+        "result": "pass",
+        "seconds": 40
+      }
+    ]
+  },
+  "commit": "15b5a49cf7cb3b48d0a3bc9a09316e21ebc52c9d",
+  "date": "2026-12-25T17:48:44Z",
+  "guest_uptime_s": {
+    "chromium": 17.9,
+    "page": 17.9,
+    "sway": 14.8
+  },
+  "id": "51820827749",
+  "images": {
+    "01-desktop.png": {
+      "bytes": 9585
+    },
+    "02-browser.png": {
+      "bytes": 64436
+    },
+    "03-github.png": {
+      "bytes": 64232
+    }
+  },
+  "pass": true,
+  "steps": {
+    "browser": "ok",
+    "desktop": "ok",
+    "page": "ok"
+  },
+  "timings_s": {
+    "luks_prompt": 3.8,
+    "root_ready": 11.0
+  },
+  "title": "GitHub \u00b7 Change is constant. GitHub keeps you ahead. \u00b7 GitHub \u00b7 GitHub",
+  "url": "https://github.com/",
+  "workflow_run_url": "https://github.com/gdassori/rangos/actions/runs/51820827749"
+}
