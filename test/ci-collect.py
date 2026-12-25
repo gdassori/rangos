@@ -92,6 +92,16 @@ def size(path):
     return n or None
 
 
+def replace_file(path, data):
+    """Writes <path> through a new file renamed over it: the files the test container left
+    in out/report belong to root, the directory to the runner's user, so an existing file
+    can be replaced but not opened for writing."""
+    tmp = path + ".new"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
 def fmt(value, unit):
     return "-" if value is None else f"{value:g} {unit}"
 
@@ -131,9 +141,7 @@ def main():
         run["pass"] = False
         run.setdefault("reason", "failed in test/ci.list: " + ", ".join(failed))
 
-    with open(run_path, "w", encoding="utf-8") as f:
-        json.dump(run, f, indent=2, sort_keys=True)
-        f.write("\n")
+    replace_file(run_path, json.dumps(run, indent=2, sort_keys=True).encode() + b"\n")
 
     for src, name in (
         (os.path.join("out", "test", "serial.log"), "serial.log"),
@@ -141,7 +149,8 @@ def main():
         (os.path.join("out", "ci", "ci-tests.json"), "ci-tests.json"),
     ):
         if os.path.isfile(src) and os.path.getsize(src):
-            shutil.copyfile(src, os.path.join(report, name))
+            with open(src, "rb") as f:
+                replace_file(os.path.join(report, name), f.read())
     showcase = os.path.join("out", "ci", "showcase")
     if os.path.isfile(os.path.join(showcase, "index.json")):
         dest = os.path.join(report, "showcase")
