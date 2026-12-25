@@ -301,22 +301,55 @@ so. A broken launcher can therefore never leave a console with nothing on it. Th
 left to the user for the TTY variants (Q08.4): the alternative is to keep D08.1's bare `bash -l` there and
 make the launcher desktop-only.
 
-**Candidates considered.** The package mirror is not reachable from the design session (the proxy refuses
-it) and there is no container daemon here, so **no package size below is measured**: licence, language and
-dependencies are as stated by each upstream project, and T08.12 records `apk info -s`, `apk info -R` and the
-simulated install delta on the pinned Alpine branch before any build task depends on them. What is measured
-here is our own option (spike, 2026-12-25, in the design session: Rust 1.100, x86_64 glibc host, release
-profile `opt-level=s`, LTO, stripped).
+**Candidates considered.** The package mirror was not reachable from the design session (the proxy refused
+it) and there was no container daemon there, so the design was written with no package size measured:
+licence, language and dependencies as stated by each upstream project. Updated 2026-12-25 (T08.12): the
+dependencies in the table and the sizes in the table under it are now measured on the pinned Alpine branch,
+`v3.25` (`x86_64`, index `v3.25.1-124-gbda7dadb872` main and `v3.25.1-128-gc279bda24d8` community, apk-tools
+3.0.15-r0), in the booted image, by `test/launcher-spike.sh`; source: CI run 51787757925, job `test`, step
+"Task tests (test/ci.list)", commit `1ccc5d3`. All six packages are in the branch (repository `community`);
+none is absent. The licences are the ones the index gives. What was measured at design time is our own
+option (spike, 2026-12-25, in the design session: Rust 1.100, x86_64 glibc host, release profile
+`opt-level=s`, LTO, stripped).
 
-| Candidate | Surface | Licence | Depends on (upstream) | Two skins? | Sources and Enter | Verdict |
+| Candidate | Surface | Licence | Depends on (packages: measured, `apk info -R`, T08.12) | Two skins? | Sources and Enter | Verdict |
 |---|---|---|---|---|---|---|
 | Our own, on the `views/` workspace | console and Wayland | the repository's | text skin: ratatui, crossterm only (pure Rust, already the `vw` stack). Surface skin: Wayland protocol and font rasteriser crates, `libxkbcommon` (already pulled by sway) | yes, one core | all five sources, own ranking, typed `Action`s | **chosen** |
-| `fuzzel` | Wayland layer surface | MIT | wayland, pixman, fcft, libxkbcommon; cairo, libpng, librsvg for icons | no (no console) | `.desktop` entries; a `--dmenu` mode filters lines we would feed it and returns one line | best existing desktop option; rejected, below |
-| `bemenu` | curses, Wayland, X11 back ends | GPL-3.0-or-later (program), LGPL-3.0-or-later (library) | ncurses; wayland, cairo, pango; X11 libraries for that back end | the only one with both | a dmenu: filters lines, returns one | rejected, below |
-| `tofi` | Wayland layer surface | MIT | wayland, freetype, harfbuzz, cairo, pango, libxkbcommon | no | `.desktop` or dmenu lines | rejected: same limits as `fuzzel`, fewer features |
-| `wofi` | Wayland, GTK 3 | GPL-3.0 | GTK 3 and its stack | no | `.desktop`, dmenu | rejected: GTK is a toolkit the product has refused once already (D07.4, D08.6) |
-| `rofi` | X11; Wayland in recent releases | MIT | pango, cairo, glib, gdk-pixbuf, xcb libraries | no | modes and scripts | rejected: the largest dependency set of the group for a text box |
-| `fzf` | terminal | MIT | none (one static binary) | no (no Wayland) | filters lines from a pipe; behaviour is shell glue around it | rejected: the glue is shell (`sh -c` on built strings), the opposite of the argv rule below |
+| `fuzzel` | Wayland layer surface | MIT | 11 shared libraries: musl libc, cairo, fcft, fontconfig, glib (gobject), pixman, libpng, librsvg, wayland-client, wayland-cursor, libxkbcommon | no (no console) | `.desktop` entries; a `--dmenu` mode filters lines we would feed it and returns one line | best existing desktop option; rejected, below |
+| `bemenu` | curses, Wayland, X11 back ends | GPL-3.0-or-later (program), LGPL-3.0-or-later (library) | 10 shared libraries, one package for the three back ends: musl libc, ncursesw, wayland-client, libxkbcommon, cairo, pango, pangocairo, glib (gobject), libX11, libXinerama | the only one with both | a dmenu: filters lines, returns one | rejected, below |
+| `tofi` | Wayland layer surface | MIT | 12 shared libraries: musl libc, musl-fts, wayland-client, freetype, harfbuzz, cairo, pango, pangocairo, glib (gio, glib, gobject), libxkbcommon | no | `.desktop` or dmenu lines | rejected: same limits as `fuzzel`, fewer features |
+| `wofi` | Wayland, GTK 3 | GPL-3.0-only | 10 shared libraries: musl libc, GTK 3 (libgtk-3, libgdk-3), gdk-pixbuf, cairo, pango, glib (gio, glib, gobject), wayland-client | no | `.desktop`, dmenu | rejected: GTK is a toolkit the product has refused once already (D07.4, D08.6) |
+| `rofi` | X11; Wayland in recent releases | MIT | the package `rofi` has none (data only); `apk add rofi` installs `rofi-x11-wayland` for the name, which needs `rofi` and 22 shared libraries: musl libc, cairo, pango, pangocairo, gdk-pixbuf, glib (gio, glib, gmodule, gobject), startup-notification, wayland-client, wayland-cursor, eight xcb libraries, libxkbcommon, libxkbcommon-x11 | no | modes and scripts | rejected: the largest dependency set of the group for a text box |
+| `fzf` | terminal | MIT | 2: `/bin/sh` and musl libc (one binary, linked against the C library) | no (no Wayland) | filters lines from a pipe; behaviour is shell glue around it | rejected: the glue is shell (`sh -c` on built strings), the opposite of the argv rule below |
+
+Measured cost of each package (T08.12, 2026-12-25, Alpine `v3.25`, CI run 51787757925). "Alone" is `apk info
+-s`. The closure is what the solver picks on an empty system (`apk query --recursive`; `apk fetch --simulate
+--recursive` lists the same number of packages). The two "adds" columns are what `apk add --simulate` would
+install, with the sizes the index gives for those packages: on the booted image as it is today (47 packages,
+no sway), and on that image once `sway` and `foot` are in it (they add 78 packages; D08.3, D08.4). Each cell
+is packages / download / installed. Nothing was installed.
+
+| Candidate | Package | Alone | Closure, empty system | Adds to the image today | Adds on top of sway + foot |
+|---|---|---|---|---|---|
+| `fuzzel` | `fuzzel` 1.15.0-r0 | 198 KiB | 54 / 17.0 MiB / 44.5 MiB | 44 / 14.9 MiB / 39.7 MiB | 1 / 89 KiB / 198 KiB |
+| `bemenu` | `bemenu` 0.6.23-r0 | 219 KiB | 41 / 9.3 MiB / 24.2 MiB | 33 / 8.1 MiB / 22.0 MiB | 2 / 86 KiB / 233 KiB |
+| `tofi` | `tofi` 0.9.1-r2 | 102 KiB | 39 / 9.1 MiB / 23.7 MiB | 33 / 8.1 MiB / 21.9 MiB | 2 / 50 KiB / 124 KiB |
+| `wofi` | `wofi` 1.5.3-r0 | 87 KiB | 80 / 24.7 MiB / 63.9 MiB | 70 / 22.6 MiB / 59.1 MiB | 28 / 7.6 MiB / 19.4 MiB |
+| `rofi` | `rofi` 2.0.0-r0 with `rofi-x11-wayland` 2.0.0-r0 | 130 KiB + 455 KiB | 60 / 17.1 MiB / 44.6 MiB | 50 / 15.0 MiB / 39.9 MiB | 7 / 277 KiB / 723 KiB |
+| `fzf` | `fzf` 0.75.0-r0 | 5 969 KiB | 4 / 3.1 MiB / 7.3 MiB | 1 / 2.3 MiB / 5.8 MiB | 1 / 2.3 MiB / 5.8 MiB |
+
+What the numbers say about this decision (T08.12; the verdicts above are left as they were written, the
+points below are findings for the owner, not changes). No number touches reasons (1) to (3) below, which are
+about function, not size. Two statements of the table did not survive the measurement: (a) `rofi` was
+rejected as "the largest dependency set of the group"; the largest is `wofi` (80 packages, 63.9 MiB), and
+`rofi` (60 packages, 44.6 MiB) is level with `fuzzel` (54 packages, 44.5 MiB). Question: is `rofi` still
+rejected, on reasons (1) to (3) alone? (b) `fzf` is not "none (one static binary)": it needs `/bin/sh` and
+the C library, and at 5 969 KiB it is the largest single package of the group. One number bears on the
+choice itself: (c) size does not argue for our own surface skin. On a desktop that already has sway and
+foot, `fuzzel` adds one package of 198 KiB, `tofi` two (124 KiB), `bemenu` two (233 KiB), against the 6 MiB
+budget of the surface skin and the 1.5 MiB of the text skin (table "Size and dependency cost in the image").
+Question: does the owner keep the choice knowing that the existing desktop components cost less than a
+quarter of a MiB there?
 
 Why not adopt. (1) Every existing component is, at heart, "filter these lines and print the chosen one". The
 product's launcher has to rank five sources of different kinds against each other, say on each row what kind
@@ -448,6 +481,40 @@ adds tokens to it rather than colours of its own.
 - High contrast (`rang theme contrast`): the fin becomes the solid accent, hairlines become 2 px in the
   foreground colour, the card loses its transparency.
 
+**Console capabilities, measured (T08.12, 2026-12-25).** On vt1 of the booted image in the CI virtual
+machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 51787757925, the lines between
+`=== T08.12 console BEGIN ===` and `END` in the log of job `test`.
+
+- The console itself. As booted, vt1 is on the kernel's dummy console (80x25, no frame buffer): `simpledrm`
+  is in the image but is not loaded at boot. The test loads it for the run; vt1 then is a frame buffer
+  console of 160x50 cells (1280x800, 32 bits per pixel). The glyphs with the kernel's font were checked on
+  both; the Terminus fonts, the palette and the keys on the frame buffer console.
+- Glyphs, the kernel's own font. The ten glyphs are stored on vt1 each as a glyph of its own, none replaced
+  (`/dev/vcsa1`: `da c4 bf b3 c3 b4 c0 d9 dd fa`; U+FFFD is `fe`, `?` is `3f`), on the dummy console and on
+  the frame buffer console.
+- Glyphs, the console font of D03.7 (`font-terminus` 4.49.1-r4, loaded with the image's `setfont` from the
+  package file, not installed). With `ter-v16n` (the one D03.7 picks at this width) and with `ter-v28n`,
+  nine of the ten have a glyph. **U+258C `▌` is in neither font**: their Unicode tables do not list it, and
+  the kernel stores `#` in its cell (an ASCII stand-in, not `?`). U+2588 `█` is in both; U+2590 `▐` and
+  U+2503 `┃` are not. So the sentence under "Type" above, "the box-drawing set every console font has",
+  holds for nine glyphs and not for `▌`. Question for the owner: which mark does the text skin draw on the
+  selected row on the console: `█`, one of the nine, or does D03.7 take a font that has `▌`?
+- Palette. The console takes the palette escape (`ESC ] P n rrggbb`): the sequence is consumed, and each of
+  the 16 entries, once set, is the colour a full block is then drawn in (pixel read back from `/dev/fb0`;
+  foreground, SGR 30-37 for entries 0-7 and 90-97 for 8-15), 16 of 16 with the kernel's font and 16 of 16
+  with `ter-v16n` (512 glyphs). `ESC ] R` restores the default. A background can name entries 0-7 only: SGR
+  101 draws entry 1, not entry 9, so a token used as a background (card, selected row) has to be one of the
+  first eight entries.
+- `Alt+Enter`. A program reading vt1 in raw mode gets the two bytes `1b 0d` (ESC, CR); Enter alone gives
+  `0d`. `showkey -a` prints `27 0033 0x1b` and `13 0015 0x0d`. Keyboard in Unicode (UTF-8) mode, the
+  kernel's default keymap (the image loads none).
+- Not verified. The keys were not typed through QEMU's `sendkey`: the harness starts QEMU with no monitor.
+  The events of left Alt and Enter were written to the event device of the virtual machine's keyboard
+  (`/dev/input/event0`, "AT Translated Set 2 keyboard"), so the kernel's keymap and the line discipline of
+  vt1 are covered, and the scan codes of a real keyboard, a keymap chosen at install and right Alt are not.
+  For a human to close it: on vt1 of an installed system run `showkey -a`, press `Alt+Enter`, and expect the
+  two lines above. A real panel was not looked at either: the colours are pixels read from the frame buffer.
+
 **Size and dependency cost in the image.**
 
 | Part | Cost | Basis |
@@ -522,7 +589,8 @@ D08.9's table carry dated notes. Area 7: D07.7's "area 8's launcher calls `vw li
 `description`, `install_argv`, `try_argv`. Area 6 is asked for `rang agent start -- <text>` (an initial prompt
 as one argv element). Build tasks T08.12 to T08.20; T08.1, T08.3 and T08.10 keep their checks and gain notes.
 Evidence: the spike numbers above (measured); everything about packages and the surface skin is unmeasured
-and says so.
+and says so. Updated 2026-12-25 (T08.12): the package numbers and the console capabilities are now measured
+(CI run 51787757925); the surface skin still is not.
 
 ## Interfaces
 
