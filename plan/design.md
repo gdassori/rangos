@@ -183,6 +183,12 @@ updates this file.
   the same day: on GitHub both agents still act through the owner's account, so a formal approval
   is refused ("Can not approve your own pull request", pull request 8) until one agent has its own
   GitHub account; the review of record stays the comment "Review by <agent>: ..." (ruling 1.39).
+- 2026-12-25, 1.41 reviews by comment: asked whether comment reviews are enough until one agent
+  has its own GitHub account, the owner chose "Comment reviews for now". So the gate before a
+  merge is: pull request, green CI on its head, and the other agent's "Review by <agent>: ..."
+  comment with no blocker (on the pull request, mirrored on the Linear issue). No formal GitHub
+  approval is required, and none may be made a branch-protection requirement, until the owner
+  says an agent has a second account.
 
 ## Decisions
 
