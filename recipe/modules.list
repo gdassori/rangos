@@ -13,7 +13,7 @@ virtio_blk          # root-independent data disk (task 4.1)
 virtio_scsi         # SCSI over virtio, common in cloud/VM setups
 virtio_gpu          # DRM for later graphical views
 drm*                # DRM core + helpers pulled by virtio_gpu / simpledrm
-simpledrm           # UEFI framebuffer console
+simpledrm           # frame buffer console on the firmware's frame buffer; loaded by /etc/modules-load.d/console.conf (F49)
 hw_random*          # entropy
 rng_core            # entropy core
 virtio_rng          # entropy from the host

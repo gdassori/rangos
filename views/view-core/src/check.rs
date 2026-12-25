@@ -94,7 +94,7 @@ pub fn check(v: &View) -> Vec<Diag> {
         for (cmd, is_action) in cmds {
             for word in &cmd.argv {
                 for ph in word.placeholders() {
-                    if let Err(m) = resolve(&ids, ph, w) {
+                    if let Err(m) = resolve(&ids, ph, w, is_action) {
                         out.push(Diag::err(word.line, word.col, m));
                     }
                 }
@@ -112,11 +112,13 @@ pub fn check(v: &View) -> Vec<Diag> {
     out
 }
 
-fn resolve(ids: &HashMap<&str, &Widget>, ph: &Placeholder, user: &Widget) -> Result<(), String> {
+fn resolve(ids: &HashMap<&str, &Widget>, ph: &Placeholder, user: &Widget, is_action: bool) -> Result<(), String> {
     let Some(t) = ids.get(ph.id.as_str()) else {
         return Err(format!("unknown id `{}` in placeholder", ph.id));
     };
-    if user.id.as_deref() == Some(&ph.id) && user.source.is_some() {
+    // Only a source cannot use its own widget: the action of a toggle or a slider is
+    // given its own value (`toggle id <- STATE -> ACTION`, {id} = on|off).
+    if user.id.as_deref() == Some(&ph.id) && user.source.is_some() && !is_action {
         return Err(format!("`{}` refers to itself", ph.id));
     }
     let data = matches!(t.kind, Kind::Table | Kind::List);

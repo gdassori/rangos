@@ -63,10 +63,13 @@ verify_alpine_keys() {
 # D02.7 closed key sets. RECIPE_OPTIONAL lists keys 02-boot-image.md reserves but build.sh
 # does not read yet (and LOCK_FILE, which has a default). VARIANT_KEYS are the keys a variant
 # may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
-RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST INITRD_COMPRESS"
-RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES CHANNEL IMAGE_SERIAL LOCK_FILE"
+RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST INITRD_COMPRESS"
+RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE"
 VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
+# D01.8, D02.8 (docs/versions.md): the release channels. PRODUCT_VERSION is X.Y.Z, or
+# X.Y.0-beta.N, which only the beta channel may carry.
+CHANNELS="stable beta"
 
 # select_variant: apply the VARIANT switch (D02.5). A VARIANT in the environment replaces the
 # recipe's for this run and builds into out/<variant>/, so out/ only ever holds the recipe's
@@ -95,6 +98,7 @@ render_os_release() {
   sed -e "s|@PRODUCT_NAME@|$PRODUCT_NAME|g" -e "s|@PRODUCT_ID@|$PRODUCT_ID|g" \
     -e "s|@PRODUCT_VERSION@|$PRODUCT_VERSION|g" -e "s|@PRODUCT_CODENAME@|$PRODUCT_CODENAME|g" \
     -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" -e "s|@VARIANT@|$VARIANT|g" \
+    -e "s|@CHANNEL@|$CHANNEL|g" \
     templates/os-release.in > "$OUT/os-release"
 }
 
@@ -102,17 +106,21 @@ render_os_release() {
 # <path> as plain KEY=value lines (comments, quotes; never sourced as shell, never executed)
 # and enforce the D02.7 closed key set. Exits 2 naming the offending key/line on an unknown
 # key, a missing required key, an unterminated quote, a reference to an undefined $VAR, or a
-# bad value. <variant-keys>: keys that may also appear as KEY_<variant>, for the variants
-# listed in VARIANTS earlier in the file. <VARIANT override>: if not empty, the value checked
-# in place of the file's VARIANT (the environment's, which wins at build time).
+# bad value (among them: a PRODUCT_VERSION that is not X.Y.Z or X.Y.0-beta.N, a CHANNEL that
+# is not one of CHANNELS, a beta version on another channel than beta). <variant-keys>: keys
+# that may also appear as KEY_<variant>, for the variants listed in VARIANTS earlier in the
+# file. <VARIANT override>: if not empty, the value checked in place of the file's VARIANT
+# (the environment's, which wins at build time).
 check_file() {
   f=$1 req=$2 opt=$3 vark=$4 envv=$5
-  awk -v fname="$f" -v reqk="$req" -v optk="$opt" -v vark="$vark" -v envv="$envv" '
+  awk -v fname="$f" -v reqk="$req" -v optk="$opt" -v vark="$vark" -v envv="$envv" \
+    -v channels="$CHANNELS" '
     BEGIN {
       n = split(reqk, a, " "); for (i = 1; i <= n; i++) { allowed[a[i]] = 1; required[a[i]] = 1 }
       n = split(optk, a, " "); for (i = 1; i <= n; i++) allowed[a[i]] = 1
     }
-    function fail(msg) { printf "build.sh: check: %s\n", msg > "/dev/stderr"; close("/dev/stderr"); exit 2 }
+    # failed: END also runs after an exit, and must not add a second message to the first.
+    function fail(msg) { printf "build.sh: check: %s\n", msg > "/dev/stderr"; close("/dev/stderr"); failed = 1; exit 2 }
     # variant_key(key): is key KEY_<variant> for a key of vark and a variant of VARIANTS?
     function variant_key(key,   ks, vs, nk, nv, i, j, v) {
       nk = split(vark, ks, " "); nv = split(seen["VARIANTS"], vs, " ")
@@ -145,6 +153,11 @@ check_file() {
       if (key == "ALPINE_BRANCH" && val !~ /^v[0-9]+\.[0-9]+$/) fail(fname ":" NR ": bad value for ALPINE_BRANCH")
       if ((key == "BOOT_TRIES" || key == "IMAGE_SERIAL") && val !~ /^[0-9]+$/) fail(fname ":" NR ": bad value for " key)
       if (key == "VARIANTS" && val !~ /^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)*$/) fail(fname ":" NR ": bad value for VARIANTS")
+      if (key == "PRODUCT_VERSION" && val !~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ \
+          && val !~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0-beta\.[1-9][0-9]*$/)
+        fail(fname ":" NR ": bad value for PRODUCT_VERSION \"" val "\" (want X.Y.Z or X.Y.0-beta.N)")
+      if (key == "CHANNEL" && (index(" " channels " ", " " val " ") == 0 || val ~ / / || val == ""))
+        fail("unknown CHANNEL \"" val "\" in " fname ":" NR " (valid: " channels ")")
       if (key == "VARIANT") {
         from = fname ":" NR
         if (envv != "") { val = envv; from = "the environment" }
@@ -156,8 +169,11 @@ check_file() {
       have[key] = 1
     }
     END {
+      if (failed) exit 2
       n = split(reqk, a, " ")
       for (i = 1; i <= n; i++) if (!(a[i] in have)) fail("missing key " a[i] " in " fname)
+      if (seen["PRODUCT_VERSION"] ~ /-beta\./ && seen["CHANNEL"] != "beta")
+        fail("PRODUCT_VERSION \"" seen["PRODUCT_VERSION"] "\" in " fname " is a beta version: CHANNEL must be beta, not \"" seen["CHANNEL"] "\"")
     }
   ' "$f"
 }
@@ -428,9 +444,15 @@ sbom() {
 views() {
   install_tools
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static"
-  (cd views && cargo test --release && cargo build --release -p vw) || return 1
+  # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
+  # Without it the procedural macros of the TUI dependencies would be built static too,
+  # which the compiler refuses ("cannot produce proc-macro").
+  views_target=$(rustc -vV | sed -n 's/^host: //p')
+  [ -n "$views_target" ] || return 1
+  (cd views && cargo test --release --target "$views_target" \
+    && cargo build --release -p vw --target "$views_target") || return 1
   mkdir -p "$OUT/bin"
-  install -m 755 "$CARGO_TARGET_DIR/release/vw" "$OUT/bin/vw"
+  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw"
   echo "built $OUT/bin/vw"
 }
 
