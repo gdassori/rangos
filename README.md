@@ -58,6 +58,12 @@ recipe before it builds. The image says which variant it is in `VARIANT_ID` of
 `/etc/os-release`. The tests run in `core-vm`; they build `core-hw` and `desktop` and boot each
 once, no more: those two carry no firmware and no hardware module set yet.
 
+The recipe also carries the version and the channel of the release it builds
+(`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
+the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.
+[`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
+the pinned Alpine branch.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with

@@ -397,11 +397,11 @@ fi
 # --- nothing about the product is hard-coded -----------------------------------------------
 # A copy of the recipe with another name, id and version: the document follows it.
 sed -e 's/^PRODUCT_NAME=.*/PRODUCT_NAME="Other Name"/' -e 's/^PRODUCT_ID=.*/PRODUCT_ID=otherid/' \
-  -e 's/^PRODUCT_VERSION=.*/PRODUCT_VERSION=9.9/' recipe.conf > "$work/other.conf"
+  -e 's/^PRODUCT_VERSION=.*/PRODUCT_VERSION=9.9.0/' recipe.conf > "$work/other.conf"
 if RECIPE_CONF=$work/other.conf scripts/sbom out/rootfs "$work/other.cdx.json" > /dev/null; then
-  if check_content "$work/other.cdx.json" otherid "Other Name" 9.9 > "$work/other-check.log" \
+  if check_content "$work/other.cdx.json" otherid "Other Name" 9.9.0 > "$work/other-check.log" \
     && ! grep -q "\"$PRODUCT_ID:" "$work/other.cdx.json" && ! grep -q "pkg:apk/$PRODUCT_ID/" "$work/other.cdx.json"; then
-    ok "another recipe (Other Name 9.9, id otherid) gives a document with that name, version and namespace"
+    ok "another recipe (Other Name 9.9.0, id otherid) gives a document with that name, version and namespace"
   else
     bad "the document does not follow the recipe"; grep '^FAIL' "$work/other-check.log"
   fi
