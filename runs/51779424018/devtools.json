@@ -1,0 +1,18 @@
+[ {
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@dddaafb376caed960222ec039fe068737c3bb2db/inspector.html?ws=127.0.0.1:9222/devtools/page/D94151FA8CAB5CACD0F4CF1DBD1F2958",
+   "faviconUrl": "https://github.githubassets.com/favicons/favicon.svg",
+   "id": "D94151FA8CAB5CACD0F4CF1DBD1F2958",
+   "title": "GitHub · Change is constant. GitHub keeps you ahead. · GitHub · GitHub",
+   "type": "page",
+   "url": "https://github.com/",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/D94151FA8CAB5CACD0F4CF1DBD1F2958"
+}, {
+   "description": "",
+   "devtoolsFrontendUrl": "https://chrome-devtools-frontend.appspot.com/serve_rev/@dddaafb376caed960222ec039fe068737c3bb2db/inspector.html?ws=127.0.0.1:9222/devtools/page/1C1573E1B57B70670E82A68925491AE3",
+   "id": "1C1573E1B57B70670E82A68925491AE3",
+   "title": "Omnibox Popup",
+   "type": "browser_ui",
+   "url": "chrome://omnibox-popup.top-chrome/",
+   "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/1C1573E1B57B70670E82A68925491AE3"
+} ]
