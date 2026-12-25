@@ -53,6 +53,7 @@ export CMD_TIMEOUT=${CMD_TIMEOUT:-600}
 
 # The guest script travels as the command itself (qemu.py feeds it base64-encoded).
 guest="set -- /dev/vda
+$(cat "$TESTDIR/view-wait.sh")
 $(cat "$TESTDIR/showcase-guest.sh")"
 rc=0
 qemu_py "$ROOT/out/$PRODUCT_ID.efi" run "$guest" > "$raw" || rc=$?
