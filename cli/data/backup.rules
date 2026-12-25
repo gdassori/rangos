@@ -1,0 +1,62 @@
+# Backup rules of `rang backup` (T04.5): the backup classes of plan/design/04-storage.md
+# D04.14, the exclusion of D04.11, and the retention of D04.11, as data. This file is
+# compiled into `rang` as the default; a machine replaces it as a whole with
+# /etc/PRODUCT_ID/backup.rules (`rang backup rules` prints the rules in effect).
+#
+# One rule per line, two or three blank-separated words; `#` starts a comment. Paths are
+# absolute, without blanks, as they are on the installed system. The word PRODUCT_ID stands
+# for the product id and is replaced when the file is read.
+#
+#   include <directory>   a tree that is backed up
+#   exclude <pattern>     never backed up; a restic exclude pattern (* matches inside one
+#                         path component), so /home/*/x is x in every home directory
+#   local <pattern>       backed up, but written back by `restore` only when the path is
+#                         named on its command line: the file belongs to this machine
+#   keep <unit> <n>       retention applied after every run: `restic forget --keep-<unit> <n>`
+#                         (last, hourly, daily, weekly, monthly, yearly)
+
+# --- include (D04.14) ---
+# Home directories: dotfiles, projects, ~/.claude, ~/.ssh, views, catalog, commands.
+include /home
+# The whole /etc tree with its git history, /etc/PRODUCT_ID/secrets included: the snapshot is
+# encrypted on this machine before it leaves it.
+include /etc
+# Machine state: hostname, localtime, firmware, local-model, priv-allow.list, backup config.
+include /var/lib/PRODUCT_ID
+
+# --- not a rule: .claude/.credentials.json, the login token of the agent, is tied to this
+# machine (D04.11, D06.2) and is never backed up, in whatever directory it is. `rang` adds
+# that exclusion itself, so that no rules file - this one or a machine's own - can drop it.
+
+# --- exclude: re-creatable (boxes, sandboxes, installed tools) ---
+exclude /home/*/.local/share/containers
+exclude /home/*/.local/share/PRODUCT_ID/boxes
+exclude /home/*/.local/share/PRODUCT_ID/sandboxes
+exclude /home/*/.local/share/PRODUCT_ID/export
+exclude /home/*/.local/share/mise
+exclude /home/*/.local/share/flatpak
+
+# --- exclude: re-downloadable ---
+exclude /var/lib/PRODUCT_ID/models
+
+# --- exclude: caches and logs ---
+exclude /var/cache/apk
+exclude /home/*/.cache/mise
+exclude /home/*/.cache/PRODUCT_ID/cnf.tsv
+exclude /var/log
+
+# --- exclude: the first-run marker ---
+exclude /var/lib/PRODUCT_ID/.first-run
+
+# --- local: a restore keeps this machine's own copy (D04.11, X22) ---
+# File system UUIDs of this disk.
+local /etc/fstab
+local /etc/crypttab
+# Identity of this machine.
+local /etc/machine-id
+local /etc/ssh/ssh_host_*
+
+# --- retention (D04.11) ---
+keep daily 7
+keep weekly 4
+keep monthly 6
