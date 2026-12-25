@@ -57,9 +57,13 @@ runs in the build (a failure stops `./build.sh rootfs`), and in the test
 `test/agent-context.sh` on the host, in the booted live image and on an installed system.
 Its header lists everything it checks. The part that matters most:
 
-- the verbs of `ao` and `rang` are read from `ao --help` and `rang --help`, those of `vw`
-  from the usage it prints; a second word (`rang agent check`) and a flag must be in
-  `<tool> <verb> --help` or `<tool> --man`. There is no copy of these lists to go stale;
+- the verbs of `ao` and `rang` are read from `ao --man` and `rang --man` (the man page
+  names every verb with its summary, however many there are; `--help` names them too, one
+  per line or, past 24 verbs, by group), those of `vw` from the usage it prints; a second
+  word (`rang agent check`) must be in the verb's own help, which is `<tool> <verb> --help`
+  below its first line (that line is the summary every verb has, a stub too), and a flag
+  there or in `<tool> --help` or `<tool> --man`. There is no copy of these lists to go
+  stale;
 - a verb is a stub if `<tool> <verb> --json` prints `{}` and exits 0, which is the
   dispatcher's own rule. A stub named without "not built yet" fails, and so does a line
   that says "not built yet" about a verb that has been built since: the text has to

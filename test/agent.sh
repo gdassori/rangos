@@ -172,7 +172,10 @@ script1=$(cat <<'GUEST'
 echo "WHOAMI: $(id -un) $(id -u)"
 echo "NET-ADDR: [$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}')]"
 echo "RANG: $(stat -c '%a %U:%G' /usr/bin/rang 2>/dev/null)"
-rang --help | sed -n 's/^  agent  */RANG-HELP-AGENT: /p'
+# The help names the verb in either of its forms (D03.14: one line per verb, or the names
+# by group once there are too many); what the verb does is the first line of its own help.
+rang --help | grep -q -w agent && echo "RANG-HELP-NAMES-AGENT=yes"
+rang agent --help | sed -n '1s/^rang agent: /RANG-HELP-AGENT: /p'
 # From here on the test's own files in /etc are a commit of their own, so that "clean"
 # below means exactly that: git status prints nothing.
 doas sh -s <<'ROOTSH'
@@ -201,10 +204,10 @@ if [ "$rc" -eq 0 ] && all "$out" "WHOAMI: $DEFAULT_USER 1000" "NET-ADDR: []" "SY
 else
 	bad "boot 1: the installed disk boots with no network interface and $DEFAULT_USER logs in"
 fi
-if all "$out" "RANG: 755 root:root" "RANG-HELP-AGENT: install, check, log in to and start the agent (Claude Code)"; then
-	ok "the installed system has rang, and rang --help describes the agent verb as it is"
+if all "$out" "RANG: 755 root:root" "RANG-HELP-NAMES-AGENT=yes" "RANG-HELP-AGENT: install, check, log in to and start the agent (Claude Code)"; then
+	ok "the installed system has rang: rang --help names the agent verb, and rang agent --help describes it as it is"
 else
-	bad "the installed system has rang, and rang --help describes the agent verb as it is"
+	bad "the installed system has rang: rang --help names the agent verb, and rang agent --help describes it as it is"
 fi
 if all "$out" "REPO-FILE-SET=0" "BASE-REPO-FILE: 664 root:root" "SCAFFOLD-RC=0" "BASE-STATE-RC=0" "BASE-COMMITS: 2" "BASE-STATUS-LINES: 0" "BASE-KEY: absent" \
 	"BASE-REPO-LINES: 0 of 3" "BASE-WORLD: claude-code 0, bash 0" "BASE-PACKAGE: [] rc=1" "BASE-BASH: [] rc=1" "BASE-PROGRAM=absent" "BASE-CREDENTIALS=absent"; then
