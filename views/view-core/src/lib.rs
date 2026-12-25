@@ -3,6 +3,7 @@ pub mod ast;
 pub mod check;
 pub mod expand;
 pub mod parse;
+pub mod runtime;
 
 pub use ast::*;
 pub use parse::Diag;

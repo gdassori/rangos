@@ -4,6 +4,18 @@
 pub struct Placeholder {
     pub id: String,
     pub field: Option<String>,
+    /// Written `{x!}` / `{x.f!}` (views 1.1): the value skips the leading-dash rule (F6).
+    pub raw: bool,
+}
+
+impl Placeholder {
+    /// `x` or `x.f`, without braces and without the raw mark.
+    pub fn name(&self) -> String {
+        match &self.field {
+            Some(f) => format!("{}.{}", self.id, f),
+            None => self.id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -157,4 +169,11 @@ pub struct Widget {
 pub struct View {
     pub title: String,
     pub widgets: Vec<Widget>,
+}
+
+impl View {
+    /// Kind of the widget with this id, if any.
+    pub fn kind_of(&self, id: &str) -> Option<Kind> {
+        self.widgets.iter().find(|w| w.id.as_deref() == Some(id)).map(|w| w.kind)
+    }
 }
