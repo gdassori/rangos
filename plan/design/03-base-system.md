@@ -376,8 +376,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   not a verb's logic, is owned here (area 3, the base-system area, since both are system commands with no
   single owning feature area). It is a thin static Rust (or shell, if that proves lighter) binary: a static
   subcommand table (name -> one-line summary -> handler), `--json` on every subcommand (machine-readable
-  output or `{}` for a stub), `--help` at most 25 lines total (`rang --help` / `ao --help`), one man page per
-  binary generated from the same table (`docs/man/rang.1`, `docs/man/ao.1`), and closed exit codes: `0` ok,
+  output or `{}` for a stub), `--help` at most 25 lines total (`rang --help` / `ao --help`; its form is
+  in the amendment below), one man page per binary generated from the same table (`docs/man/rang.1`,
+  `docs/man/ao.1`), and closed exit codes: `0` ok,
   `1` the verb's own failure, `2` unknown subcommand or bad flags, `3` denied (used by `rang priv`, D06.8).
   A verb not yet implemented by its owning task is a stub: parses its own flags, prints `{}` for `--json`,
   exits 0. Every task that adds a `rang` or `ao` verb depends on this one and fills in its row of the table
@@ -388,9 +389,27 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `rang win list`/`win act`/`win agent` (T08.5) are every verb named in D03.7, D08.4 and D08.5; each is
   now an owning task's row, each task depends on this skeleton, and each Done-check runs the verb with
   `--json` (below).
+- Amendment (decided 2026-12-25 by the orchestrator, finding F73; the owner may overrule): the form of
+  `--help`. The bound stays: at most 25 lines, and no line over 80 columns. A binary whose usage line and
+  one line per verb (name and summary) fit in 25 lines prints exactly that, the full form: up to 24 verbs.
+  A binary with more verbs prints the compact form: the usage line; then one entry per group, the
+  group's name and the names of its verbs in the table's order, wrapped at 78 columns with a hanging
+  indent; then one line saying that `<binary> <verb> --help` says what a verb does and that the man page
+  (`<binary> --man`) lists them all. Every row of the table names its group: one of at most eight short
+  lowercase words taken from the areas of this design, in an order fixed in one place (`GROUPS` in
+  `cli/src/lib.rs`: system, software, agent, session, hardware, data, network); a group with no verb in
+  a table is not printed. `<binary> <verb> --help` prints the verb's row, `<binary> <verb>: <summary>`,
+  for every verb, a stub too, and exits 0; a verb with a longer help of its own prints it below that
+  line, unchanged. The man page keeps every verb with its summary. A unit test fails when the compact
+  form itself passes 25 lines: the groups must then be rebalanced, not the bound raised.
 - Why. Without a shared skeleton, each verb task would invent its own argv parsing, help text and exit
   codes, and `rang --help`/`ao --help` would not exist until whichever verb task happened to touch the
-  binary first; a one-line table keeps `--help` under budget as verbs are added over six milestones.
+  binary first; one row per verb in one table keeps the help, `<verb> --help` and the man page in step
+  as verbs are added over six milestones. Amended with the above (F73): this read "a one-line table
+  keeps `--help` under budget", which holds for 24 verbs only (the usage line is the 25th line), and
+  this design names more than that for `rang` alone. Past 24 verbs the summaries move to
+  `<verb> --help` and the man page, and the help lists every verb's name by area, which is what a reader
+  of 25 lines can still take in.
 - Rejected: one binary per verb (PATH pollution, no shared `--help`); deferring the skeleton to the first
   verb task (no single place to keep `--help` within 25 lines once a dozen tasks have added to it).
 
