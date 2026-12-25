@@ -16,6 +16,7 @@ umask 022
 H=/home/$U
 REPO=/srv/backup-test-repo
 REPO2=/srv/backup-test-repo2
+REPO3=/srv/backup-test-repo3
 KEY=/etc/$P/secrets/backup.key
 CONF=/var/lib/$P/backup.conf
 W=$(cd "$(dirname "$0")" && pwd)
@@ -57,6 +58,7 @@ mk "$H/.local/share/$P/commands/learned.cmd" 'a learned command'
 mk "$H/.cache/other/kept" 'a cache no rule excludes'
 mk "$H/Pictures/Screenshots/one.png" 'a screenshot'
 mk "/var/lib/$P/hostname" 'machine state that is backed up'
+mk /etc/backup-test.conf 'configuration that is backed up'
 # not backed up
 mk "$H/.claude/.credentials.json" '{"token":"tied to this machine"}'
 mk "$H/.local/share/containers/storage/layer" x
@@ -103,10 +105,11 @@ t RUN-BEFORE-INIT rang backup run
 says RUN-BEFORE-INIT 'not initialised'
 t BAD-COMMAND rang backup frobnicate
 says BAD-COMMAND 'unknown command: frobnicate'
+t INIT-EMPTY rang backup init ''
 t HELP rang backup --help
 says HELP 'Exit status: 0 done, 1 failed, 2 usage error, 3 not root.'
 t RULES rang backup rules
-if grep -q -x -F 'exclude /home/*/.claude/.credentials.json' "$R/RULES.out" &&
+if grep -q -F 'always excluded' "$R/RULES.out" && grep -q -F '.claude/.credentials.json' "$R/RULES.out" &&
 	grep -q -x -F "include /var/lib/$P" "$R/RULES.out" && grep -q -x -F 'keep daily 7' "$R/RULES.out"; then
 	echo RULES-TEXT=ok
 else
@@ -185,6 +188,7 @@ $H/.local/share/$P/commands/learned.cmd
 $H/.cache/other/kept
 $H/Pictures/Screenshots/one.png
 /etc/hostname
+/etc/backup-test.conf
 /etc/passwd
 /etc/shadow
 /etc/$P/secrets/backup.key
@@ -223,6 +227,7 @@ if [ -e "$H" ]; then echo HOME-DELETED=no; else echo HOME-DELETED=yes; fi
 rm -f "/var/lib/$P/hostname"
 echo '# backup-test: a line the snapshot does not have' >> /etc/fstab
 t RESTORE rang backup restore latest
+says RESTORE '/etc/fstab'
 diff -r "$REF" "$H" > "$R/diff.txt" 2>&1
 echo "DIFF-R rc=$? lines=$(wc -l < "$R/diff.txt")"
 sums "$H" > "$R/sums.after"
@@ -245,6 +250,19 @@ fi
 echo "FSTAB-MARKER-AFTER-RESTORE=$(grep -c 'backup-test' /etc/fstab)"
 t RESTORE-NAMED rang backup restore latest /etc/fstab
 echo "FSTAB-MARKER-AFTER-NAMED-RESTORE=$(grep -c 'backup-test' /etc/fstab)"
+# a named directory above it: the directory is written back, the machine's own file in it
+# is not (it was not named itself), and the command says so
+echo '# backup-test: a line the snapshot does not have' >> /etc/fstab
+echo 'changed after the snapshot' > /etc/backup-test.conf
+t RESTORE-PARENT rang backup restore latest /etc
+says RESTORE-PARENT '/etc/fstab'
+echo "FSTAB-MARKER-AFTER-PARENT-RESTORE=$(grep -c 'backup-test' /etc/fstab)"
+if [ "$(cat /etc/backup-test.conf)" = 'configuration that is backed up' ]; then
+	echo PARENT-FILE=restored
+else
+	echo PARENT-FILE=not-restored
+fi
+sed -i '/backup-test/d' /etc/fstab
 t RESTORE-RELATIVE rang backup restore latest relative/path
 t RESTORE-UNKNOWN rang backup restore ffffffff
 
@@ -285,7 +303,49 @@ rm -f "$ALT/home/$U/docs/a"
 t RESTORE-ALT rang backup restore latest --root "$ALT"
 if [ "$(cat "$ALT/home/$U/docs/a" 2>/dev/null)" = 'in the other root' ]; then echo ALT-RESTORED=yes; else echo ALT-RESTORED=no; fi
 
-# --- neither key is in anything this script left readable ---
+# --- a repository shared by two machines. The first has a host name; the second has none
+# (no etc/hostname under its root) and rules of its own: nothing but an include, and a
+# retention of one snapshot. Its runs must neither expire the first machine's snapshots
+# nor carry a credentials file, in whatever home directory. ---
+HA=$W/host-a
+HKEY=$HA/etc/$P/secrets/backup.key
+mk "$HA/home/$U/f" 'the machine with a host name'
+mk "$HA/etc/hostname" host-a
+(umask 077 && rang backup init --root "$HA" "$REPO3" > "$W/init3.out" 2>&1)
+echo "INIT-HOST-A rc=$?"
+t RUN-HOST-A1 rang backup run --root "$HA"
+t RUN-HOST-A2 rang backup run --root "$HA"
+# shared <restic snapshots arguments...>: the number of snapshots restic lists in REPO3.
+shared() {
+	RESTIC_REPOSITORY=$REPO3 RESTIC_PASSWORD_FILE=$HKEY restic snapshots --json "$@" 2>/dev/null |
+		tr ',' '\n' | grep -c '"short_id"'
+}
+echo "HOST-A-SNAPSHOTS-BEFORE=$(shared --host host-a)"
+NH=$W/no-host
+# G: a group of home directories, one level further down than /home/<user>.
+G=team
+mk "$NH/home/$U/f" 'the machine without a host name'
+mk "$NH/home/$U/.claude/settings.json" '{}'
+mk "$NH/home/$U/.claude/.credentials.json" x
+mk "$NH/home/$G/member/notes" 'a home directory one level further down'
+mk "$NH/home/$G/member/.claude/.credentials.json" x
+mk "$NH/etc/$P/backup.rules" 'include /home
+keep last 1'
+t INIT-NO-HOST rang backup init --root "$NH" "$REPO3" --key-file "$HKEY"
+t RUN-NO-HOST1 rang backup run --root "$NH"
+t RUN-NO-HOST2 rang backup run --root "$NH"
+says RUN-NO-HOST2 'retention is not applied'
+echo "HOST-A-SNAPSHOTS-AFTER=$(shared --host host-a)"
+echo "SHARED-SNAPSHOTS=$(shared)"
+RESTIC_REPOSITORY=$REPO3 RESTIC_PASSWORD_FILE=$HKEY restic ls latest 2>/dev/null | grep '^/' > "$R/ls-own-rules.txt"
+echo "OWN-RULES-LS-CREDENTIALS=$(grep -c '\.claude/\.credentials\.json$' "$R/ls-own-rules.txt")"
+echo "OWN-RULES-LS-KEPT=$(grep -c -x -F -e "/home/$U/.claude/settings.json" -e "/home/$G/member/notes" "$R/ls-own-rules.txt")"
+t RULES-OWN rang backup rules --root "$NH"
+says RULES-OWN '.claude/.credentials.json'
+
+# --- no key is in anything this script left readable ---
 echo "KEY-IN-RESULTS=$(grep -r -l -F -f "$KEY" "$R" 2>/dev/null | wc -l)"
-echo "GENKEY-IN-RESULTS=$(grep -r -l -F -f "$AKEY" "$R" 2>/dev/null | wc -l)"
+cat "$AKEY" "$HKEY" > "$W/generated-keys" 2>/dev/null
+echo "GENERATED-KEYS=$(grep -c . "$W/generated-keys")"
+echo "GENKEY-IN-RESULTS=$(grep -r -l -F -f "$W/generated-keys" "$R" 2>/dev/null | wc -l)"
 echo SCENARIO-DONE

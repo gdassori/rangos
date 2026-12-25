@@ -24,8 +24,9 @@ include /etc
 # Machine state: hostname, localtime, firmware, local-model, priv-allow.list, backup config.
 include /var/lib/PRODUCT_ID
 
-# --- exclude: the login token of the agent is tied to this machine (D04.11, D06.2) ---
-exclude /home/*/.claude/.credentials.json
+# --- not a rule: .claude/.credentials.json, the login token of the agent, is tied to this
+# machine (D04.11, D06.2) and is never backed up, in whatever directory it is. `rang` adds
+# that exclusion itself, so that no rules file - this one or a machine's own - can drop it.
 
 # --- exclude: re-creatable (boxes, sandboxes, installed tools) ---
 exclude /home/*/.local/share/containers

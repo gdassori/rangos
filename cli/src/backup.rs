@@ -5,6 +5,15 @@
 //! are kept is data, not code: `data/backup.rules`, compiled in as the default and replaced
 //! as a whole by `/etc/<product id>/backup.rules` when that file exists.
 //!
+//! Three things are not data, because no rules file may change them:
+//! - `.claude/.credentials.json`, in any directory, is never backed up (D04.11: the agent's
+//!   login token is tied to the machine);
+//! - retention only ever touches the snapshots of this machine: without a host name
+//!   (`etc/hostname`) the snapshot is taken and retention is skipped, with a message, and
+//!   the exit status stays 0 (the backup itself is complete);
+//! - a restore leaves the machine's own files (the `local` rules) alone unless such a file
+//!   is named itself; naming a directory above it does not count. It says which it kept.
+//!
 //! The repository key is a file only root can read, `/etc/<product id>/secrets/backup.key`
 //! (D04.14, D09.8). `restic` is given the path of that file (`RESTIC_PASSWORD_FILE`), never
 //! the key: it is on no command line and in no environment variable, and this module never
@@ -34,6 +43,10 @@ const DEFAULT_RULES: &str = include_str!("../data/backup.rules");
 /// The word in a rules file that stands for the product id.
 const ID_WORD: &str = "PRODUCT_ID";
 
+/// Never backed up, whatever the rules in effect say: restic exclude patterns without a
+/// leading `/`, which match at any depth - the home directory may be anywhere.
+pub const ALWAYS_EXCLUDED: [&str; 1] = [".claude/.credentials.json"];
+
 /// `restic` exit statuses this module tells apart (restic's own documented values).
 const RESTIC_INCOMPLETE: i32 = 3;
 const RESTIC_NO_REPOSITORY: i32 = 10;
@@ -50,17 +63,22 @@ usage: rang backup <command> [--root <dir>] [--json]
                         create the repository, or connect to an existing one, and store
                         its key; a new key is generated and shown once unless --key-file
                         names a file holding the key of an existing repository
-  run                   take a snapshot, then drop the snapshots the retention rules
-                        no longer keep
+  run                   take a snapshot, then drop the snapshots of this machine the
+                        retention rules no longer keep; without a host name (etc/hostname)
+                        the snapshot is taken, retention is skipped and the command says so
   list                  list the snapshots
   restore <snapshot> [<path>...]
-                        write a snapshot (\"latest\" or an id) back; with paths, only those
+                        write a snapshot (\"latest\" or an id) back; with paths, only those.
+                        A file that belongs to the machine (the local rules) is left as it
+                        is unless it is named itself, not just a directory above it; the
+                        command lists what it left
   check                 verify the repository
   rules                 print the include, exclude, local and keep rules in effect
 --root <dir>  work on the system mounted at <dir> instead of the running one
 --json        machine-readable result on stdout, restic's own output on stderr
 Needs root and the restic package. The repository is a local directory or any location
-restic understands. Exit status: 0 done, 1 failed, 2 usage error, 3 not root.
+restic understands. .claude/.credentials.json is never backed up, whatever the rules say.
+Exit status: 0 done, 1 failed, 2 usage error, 3 not root.
 ";
 
 // ---------------------------------------------------------------------------
@@ -145,9 +163,9 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, String> {
         "check" => none(Action::Check)?,
         "rules" => none(Action::Rules)?,
         "init" => match rest {
-            [repo] if !repo.is_empty() => Action::Init { repo: repo.to_string(), key_file },
-            [] => return Err("init: missing repository".to_string()),
-            _ => return Err(format!("init: unexpected argument: {}", rest[1])),
+            [] | [""] => return Err("init: missing repository".to_string()),
+            [repo] => Action::Init { repo: repo.to_string(), key_file },
+            [_, extra, ..] => return Err(format!("init: unexpected argument: {extra}")),
         },
         "restore" => {
             let Some((&snapshot, paths)) = rest.split_first() else {
@@ -235,7 +253,8 @@ pub fn parse_rules(text: &str, id: &str) -> Result<Rules, String> {
     Ok(rules)
 }
 
-/// The rules as text, in the format `parse_rules` reads.
+/// The rules as text, in the format `parse_rules` reads; what no rules file can change
+/// follows as comments.
 pub fn rules_text(rules: &Rules) -> String {
     let mut s = String::new();
     for (kind, list) in [("include", &rules.include), ("exclude", &rules.exclude), ("local", &rules.machine)] {
@@ -245,6 +264,9 @@ pub fn rules_text(rules: &Rules) -> String {
     }
     for (unit, count) in &rules.keep {
         s += &format!("keep {unit} {count}\n");
+    }
+    for p in ALWAYS_EXCLUDED {
+        s += &format!("# always excluded, in any directory, whatever the rules say: {p}\n");
     }
     s
 }
@@ -267,8 +289,9 @@ fn json_str(s: &str) -> String {
 pub fn rules_json(rules: &Rules) -> String {
     let list = |v: &Vec<String>| v.iter().map(|p| json_str(p)).collect::<Vec<_>>().join(",");
     let keep = rules.keep.iter().map(|(u, c)| format!("{}:{c}", json_str(u))).collect::<Vec<_>>().join(",");
+    let always = ALWAYS_EXCLUDED.iter().map(|p| json_str(p)).collect::<Vec<_>>().join(",");
     format!(
-        "{{\"include\":[{}],\"exclude\":[{}],\"local\":[{}],\"keep\":{{{keep}}}}}",
+        "{{\"include\":[{}],\"exclude\":[{}],\"always_excluded\":[{always}],\"local\":[{}],\"keep\":{{{keep}}}}}",
         list(&rules.include),
         list(&rules.exclude),
         list(&rules.machine)
@@ -303,6 +326,10 @@ pub fn backup_args(
         a.push("--exclude".into());
         a.push(format!("{prefix}{e}"));
     }
+    for p in ALWAYS_EXCLUDED {
+        a.push("--exclude".into());
+        a.push(p.into());
+    }
     if let Some(dir) = repo_dir {
         a.push("--exclude".into());
         a.push(dir.into());
@@ -312,17 +339,18 @@ pub fn backup_args(
     a
 }
 
-/// `restic forget` arguments for the keep rules, or None when there are none. Only this
-/// product's snapshots (the tag) of this machine (the host) are considered, as one series.
+/// `restic forget` arguments for the keep rules. None when there are no keep rules - and
+/// when the host is not known: only this product's snapshots (the tag) of this machine (the
+/// host) are ever considered, as one series, and without `--host` restic would apply the
+/// rules to the snapshots of every machine that shares the repository.
 pub fn forget_args(rules: &Rules, host: Option<&str>, tag: &str) -> Option<Vec<String>> {
+    let host = host?;
     if rules.keep.is_empty() {
         return None;
     }
     let mut a: Vec<String> = vec!["forget".into(), "--tag".into(), tag.into(), "--group-by".into(), "host".into()];
-    if let Some(h) = host {
-        a.push("--host".into());
-        a.push(h.into());
-    }
+    a.push("--host".into());
+    a.push(host.into());
     for (unit, count) in &rules.keep {
         a.push(format!("--keep-{unit}"));
         a.push(count.to_string());
@@ -331,8 +359,68 @@ pub fn forget_args(rules: &Rules, host: Option<&str>, tag: &str) -> Option<Vec<S
     Some(a)
 }
 
-/// `restic restore` arguments. With `paths`, exactly those are written back (named, so
-/// machine-local files among them too); without, everything but the `local` rules.
+/// True if one path component matches one pattern component: `*` is any run of characters,
+/// `?` any one. A component with another special character (`[`, `\\`, or `**`) only
+/// matches itself: when in doubt a file counts as not named, and stays as it is.
+fn component_matches(pattern: &str, name: &str) -> bool {
+    if pattern == "**" || pattern.contains(['[', '\\']) {
+        return pattern == name;
+    }
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    // The classic two-pointer match with one backtrack point, the last `*`.
+    let (mut pi, mut ni, mut star, mut mark) = (0, 0, None, 0);
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ni;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+fn components(path: &str) -> Vec<&str> {
+    path.split('/').filter(|c| !c.is_empty()).collect()
+}
+
+/// True if the first components of `path`, as many as `pattern` has, match `pattern`: the
+/// path is what the pattern holds, or lies inside it.
+fn names(pattern: &str, path: &str) -> bool {
+    let (pat, p) = (components(pattern), components(path));
+    pat.len() <= p.len() && pat.iter().zip(&p).all(|(a, b)| component_matches(a, b))
+}
+
+/// True if `path` is a directory above what `pattern` holds.
+fn above(pattern: &str, path: &str) -> bool {
+    let (pat, p) = (components(pattern), components(path));
+    p.len() < pat.len() && pat.iter().zip(&p).all(|(a, b)| component_matches(a, b))
+}
+
+/// The `local` rules a restore of `paths` leaves alone. Without paths, all of them. With
+/// paths, the ones below a named directory - unless a path names the file itself: naming
+/// `/etc` is not a request to replace this machine's `/etc/fstab`, naming `/etc/fstab` is.
+pub fn kept_local(rules: &Rules, paths: &[String]) -> Vec<String> {
+    rules
+        .machine
+        .iter()
+        .filter(|l| paths.is_empty() || paths.iter().any(|p| above(l, p)))
+        .filter(|l| !paths.iter().any(|p| names(l, p)))
+        .cloned()
+        .collect()
+}
+
+/// `restic restore` arguments. Without `paths`, everything but the `local` rules. With
+/// `paths`, those, minus the `local` rules `kept_local` holds back (restic takes includes
+/// or excludes, not both: what is held back is an include with a `!` in front).
 /// `latest` is the latest snapshot this product made (the tag), not any other in the same
 /// repository.
 pub fn restore_args(rules: &Rules, snapshot: &str, paths: &[String], root: &str, tag: &str) -> Vec<String> {
@@ -341,15 +429,20 @@ pub fn restore_args(rules: &Rules, snapshot: &str, paths: &[String], root: &str,
         a.push("--tag".into());
         a.push(tag.into());
     }
+    let kept = kept_local(rules, paths);
     if paths.is_empty() {
-        for l in &rules.machine {
+        for l in kept {
             a.push("--exclude".into());
-            a.push(l.clone());
+            a.push(l);
         }
     } else {
         for p in paths {
             a.push("--include".into());
             a.push(p.clone());
+        }
+        for l in kept {
+            a.push("--include".into());
+            a.push(format!("!{l}"));
         }
     }
     a
@@ -678,7 +771,9 @@ fn init(l: &Layout, repo: &str, key_file: Option<&str>, json: bool, out: &mut dy
     Ok(())
 }
 
-fn run_backup(l: &Layout, sink: &Sink, err: &mut dyn Write) -> Result<(), Fail> {
+/// Takes a snapshot and applies the retention. Returns what became of the retention:
+/// "applied", "none" (no keep rule) or "skipped" (no host name).
+fn run_backup(l: &Layout, sink: &Sink, err: &mut dyn Write) -> Result<&'static str, Fail> {
     let repo = configured_repo(l)?;
     check_key(l)?;
     let rules = load_rules(l)?;
@@ -704,10 +799,25 @@ fn run_backup(l: &Layout, sink: &Sink, err: &mut dyn Write) -> Result<(), Fail> 
         RESTIC_INCOMPLETE => return fail("the snapshot is incomplete: restic could not read some files (see above)"),
         rc => return fail(format!("restic backup failed (exit status {rc})")),
     }
-    if let Some(args) = forget_args(&rules, host.as_deref(), PRODUCT_ID) {
-        restic_ok(l, &repo, &args, sink)?;
+    if rules.keep.is_empty() {
+        return Ok("none");
     }
-    Ok(())
+    match forget_args(&rules, host.as_deref(), PRODUCT_ID) {
+        Some(args) => {
+            restic_ok(l, &repo, &args, sink)?;
+            Ok("applied")
+        }
+        None => {
+            let _ = writeln!(
+                err,
+                "rang backup: the snapshot is taken, but retention is not applied: {} does not name this \
+                 machine, and without a host name the keep rules would reach the snapshots of every machine \
+                 in the repository",
+                l.hostname.display()
+            );
+            Ok("skipped")
+        }
+    }
 }
 
 fn live(p: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Fail> {
@@ -731,11 +841,12 @@ fn live(p: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Fail
         ));
     }
     let sink = if json { Sink::Aside } else { Sink::Show };
-    let verb = match &p.action {
+    // `more`: what the JSON result says beyond "ok" and the verb.
+    let (verb, more) = match &p.action {
         Action::Init { repo, key_file } => return init(&l, repo, key_file.as_deref(), json, out),
         Action::Run => {
-            run_backup(&l, &sink, err)?;
-            "run"
+            let retention = run_backup(&l, &sink, err)?;
+            ("run", format!(",\"retention\":\"{retention}\""))
         }
         Action::List => {
             let repo = configured_repo(&l)?;
@@ -753,18 +864,27 @@ fn live(p: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Fail
             let rules = load_rules(&l)?;
             let target = l.root.to_string_lossy().into_owned();
             restic_ok(&l, &repo, &restore_args(&rules, snapshot, paths, &target, PRODUCT_ID), &sink)?;
-            "restore"
+            let kept = kept_local(&rules, paths);
+            if !json && !kept.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "rang backup: left as they are, they belong to this machine (name one to restore it): {}",
+                    kept.join(" ")
+                );
+            }
+            let kept = kept.iter().map(|k| json_str(k)).collect::<Vec<_>>().join(",");
+            ("restore", format!(",\"kept\":[{kept}]"))
         }
         Action::Check => {
             let repo = configured_repo(&l)?;
             check_key(&l)?;
             restic_ok(&l, &repo, &["check".to_string()], &sink)?;
-            "check"
+            ("check", String::new())
         }
         Action::Help | Action::Rules => unreachable!("handled before"),
     };
     if json {
-        let _ = writeln!(out, "{{\"ok\":true,\"verb\":\"{verb}\"}}");
+        let _ = writeln!(out, "{{\"ok\":true,\"verb\":\"{verb}\"{more}}}");
     }
     Ok(())
 }
@@ -810,8 +930,10 @@ mod tests {
     fn default_rules_hold_the_design_table() {
         let r = default_rules();
         assert_eq!(r.include, ["/home", "/etc", "/var/lib/pid"]);
-        // D04.11: the agent's login token never travels in a backup.
-        assert!(r.exclude.contains(&"/home/*/.claude/.credentials.json".to_string()));
+        // D04.11: the agent's login token never travels in a backup - not a rule, so that
+        // no rules file can drop it.
+        assert_eq!(ALWAYS_EXCLUDED, [".claude/.credentials.json"]);
+        assert!(!DEFAULT_RULES.lines().any(|l| l.starts_with("exclude") && l.contains("credentials")));
         // D04.14, every "exclude" row.
         for e in [
             "/home/*/.local/share/containers",
@@ -829,7 +951,7 @@ mod tests {
         ] {
             assert!(r.exclude.contains(&e.to_string()), "missing exclude {e}");
         }
-        assert_eq!(r.exclude.len(), 13, "an exclude was added: name it in this test too");
+        assert_eq!(r.exclude.len(), 12, "an exclude was added: name it in this test too");
         assert!(r.machine.contains(&"/etc/fstab".to_string()));
         assert!(r.machine.contains(&"/etc/ssh/ssh_host_*".to_string()));
         // D04.11: --keep-daily 7 --keep-weekly 4 --keep-monthly 6.
@@ -881,7 +1003,8 @@ mod tests {
         let r = parse_rules("include /home\nexclude /home/*/x\nlocal /etc/fstab\nkeep daily 7\n", "pid").unwrap();
         assert_eq!(
             rules_json(&r),
-            "{\"include\":[\"/home\"],\"exclude\":[\"/home/*/x\"],\"local\":[\"/etc/fstab\"],\"keep\":{\"daily\":7}}"
+            "{\"include\":[\"/home\"],\"exclude\":[\"/home/*/x\"],\"always_excluded\":[\".claude/.credentials.json\"],\
+             \"local\":[\"/etc/fstab\"],\"keep\":{\"daily\":7}}"
         );
     }
 
@@ -962,7 +1085,7 @@ mod tests {
         assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains(&format!("include /var/lib/{PRODUCT_ID}\n")));
-        assert!(text.contains("exclude /home/*/.claude/.credentials.json\n"));
+        assert!(text.contains("# always excluded, in any directory, whatever the rules say: .claude/.credentials.json\n"));
     }
 
     #[test]
@@ -973,7 +1096,7 @@ mod tests {
             backup_args(&r, "", &present, Some("box"), "pid", None),
             args(&[
                 "backup", "--tag", "pid", "--host", "box", "--exclude", "/home/*/.cache/mise", "--exclude", "/var/log",
-                "--", "home", "etc"
+                "--exclude", ".claude/.credentials.json", "--", "home", "etc"
             ])
         );
         // Another root: the excludes follow the files, the includes stay relative. A local
@@ -982,7 +1105,7 @@ mod tests {
             backup_args(&r, "/mnt", &present[..1], None, "pid", Some("/home/user/repo")),
             args(&[
                 "backup", "--tag", "pid", "--exclude", "/mnt/home/*/.cache/mise", "--exclude", "/mnt/var/log", "--exclude",
-                "/home/user/repo", "--", "home"
+                ".claude/.credentials.json", "--exclude", "/home/user/repo", "--", "home"
             ])
         );
     }
@@ -1001,6 +1124,104 @@ mod tests {
         assert_eq!(forget_args(&none, None, "pid"), None);
     }
 
+    // --- review round (pull request 12) ---
+
+    #[test]
+    fn forget_never_runs_without_a_host() {
+        // Without a host restic would apply the keep rules to every machine's snapshots in
+        // a shared repository: no command line at all, then.
+        assert_eq!(forget_args(&default_rules(), None, "pid"), None);
+    }
+
+    #[test]
+    fn credentials_exclusion_cannot_be_overridden() {
+        // A machine's own rules file with nothing but an include.
+        let r = parse_rules("include /home\n", "pid").unwrap();
+        for prefix in ["", "/mnt"] {
+            let a = backup_args(&r, prefix, &["home".to_string()], Some("box"), "pid", None);
+            assert!(
+                a.windows(2).any(|w| w == ["--exclude", ".claude/.credentials.json"]),
+                "no credentials exclude in {a:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn init_with_an_empty_repository_is_a_usage_error() {
+        assert!(parse_args(&args(&["init", ""])).is_err());
+        assert!(parse_args(&args(&["init", "", "--json"])).is_err());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run_live(&args(&["init", ""]), &mut out, &mut err), 2);
+    }
+
+    #[test]
+    fn restore_of_a_named_parent_keeps_machine_files() {
+        let r = parse_rules("include /etc\nlocal /etc/fstab\nlocal /etc/ssh/ssh_host_*\n", "pid").unwrap();
+        // /etc is named, the machine's own files below it are not: they stay.
+        assert_eq!(
+            restore_args(&r, "0a1b2c3d", &["/etc".to_string()], "/", "pid"),
+            args(&[
+                "restore", "0a1b2c3d", "--target", "/", "--include", "/etc", "--include", "!/etc/fstab", "--include",
+                "!/etc/ssh/ssh_host_*"
+            ])
+        );
+        // Named itself, next to its parent: restored; the other one still stays.
+        assert_eq!(
+            restore_args(&r, "0a1b2c3d", &["/etc".to_string(), "/etc/fstab".to_string()], "/", "pid"),
+            args(&[
+                "restore", "0a1b2c3d", "--target", "/", "--include", "/etc", "--include", "/etc/fstab", "--include",
+                "!/etc/ssh/ssh_host_*"
+            ])
+        );
+        // A file the pattern matches is named: that pattern no longer holds anything back.
+        assert_eq!(
+            restore_args(&r, "0a1b2c3d", &["/etc/ssh".to_string(), "/etc/ssh/ssh_host_rsa_key".to_string()], "/", "pid"),
+            args(&["restore", "0a1b2c3d", "--target", "/", "--include", "/etc/ssh", "--include", "/etc/ssh/ssh_host_rsa_key"])
+        );
+    }
+
+    #[test]
+    fn kept_local_says_what_a_restore_leaves_alone() {
+        let r = default_rules();
+        let all = ["/etc/fstab", "/etc/crypttab", "/etc/machine-id", "/etc/ssh/ssh_host_*"];
+        let k = |paths: &[&str]| kept_local(&r, &args(paths));
+        assert_eq!(k(&[]), all);
+        assert_eq!(k(&["/etc"]), all);
+        assert_eq!(k(&["/etc/"]), all);
+        assert_eq!(k(&["/etc/ssh"]), ["/etc/ssh/ssh_host_*"]);
+        assert_eq!(k(&["/etc", "/etc/fstab"]), ["/etc/crypttab", "/etc/machine-id", "/etc/ssh/ssh_host_*"]);
+        assert_eq!(k(&["/etc", "/etc/ssh/ssh_host_ed25519_key.pub"]), ["/etc/fstab", "/etc/crypttab", "/etc/machine-id"]);
+        // A name the pattern does not match is not "named itself".
+        assert_eq!(k(&["/etc/ssh", "/etc/ssh/sshd_config"]), ["/etc/ssh/ssh_host_*"]);
+        assert!(k(&["/home/user"]).is_empty());
+        assert!(k(&["/etc/fstab"]).is_empty());
+        assert!(k(&["/etc/hostname"]).is_empty());
+    }
+
+    #[test]
+    fn component_patterns() {
+        for (pattern, name, want) in [
+            ("ssh_host_*", "ssh_host_rsa_key", true),
+            ("ssh_host_*", "ssh_host_", true),
+            ("ssh_host_*", "sshd_config", false),
+            ("*", "anything", true),
+            ("a*b*c", "aXbYc", true),
+            ("a*b*c", "aXbY", false),
+            ("fsta?", "fstab", true),
+            ("fsta?", "fsta", false),
+            ("fstab", "fstab", true),
+            ("fstab", "fstab.bak", false),
+            ("[fx]stab", "fstab", false),
+            ("**", "etc", false),
+        ] {
+            assert_eq!(component_matches(pattern, name), want, "{pattern} against {name}");
+        }
+        // A wildcard in a directory component: the home of any user.
+        assert!(above("/home/*/keep", "/home/user"));
+        assert!(names("/home/*/keep", "/home/user/keep/inside"));
+        assert!(!names("/home/*/keep", "/home/user"));
+    }
+
     #[test]
     fn restore_command_line() {
         let r = parse_rules("include /etc\nlocal /etc/fstab\nlocal /etc/ssh/ssh_host_*\n", "pid").unwrap();
@@ -1011,10 +1232,15 @@ mod tests {
                 "/etc/ssh/ssh_host_*"
             ])
         );
-        // Named paths: only those, and no exclude - restic takes one kind or the other.
+        // A machine's own file, named itself: restored, and nothing else is in play.
         assert_eq!(
             restore_args(&r, "0a1b2c3d", &["/etc/fstab".to_string()], "/mnt", "pid"),
             args(&["restore", "0a1b2c3d", "--target", "/mnt", "--include", "/etc/fstab"])
+        );
+        // A path with no such file below it: plain includes.
+        assert_eq!(
+            restore_args(&r, "0a1b2c3d", &["/home/user".to_string()], "/", "pid"),
+            args(&["restore", "0a1b2c3d", "--target", "/", "--include", "/home/user"])
         );
     }
 
