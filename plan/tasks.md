@@ -878,7 +878,7 @@ Measure the firmware-trim saving of R02.7: `linux-firmware-<vendor>` picks vs th
 
 ### T04.13 `/etc` as a git repository, seeded at install [M2]
 `/etc` as a git repository, seeded at install and kept current by `ao` (D02.11/D04.14). Detail and decisions: `plan/design/04-storage.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T04.13 (attempt 1): `installer run` seeds /etc as a git repository with one commit listing the package set; checks added to test/installer.sh.
 - Depends: T04.12, T11.1
 - Note: Plan change P1 (2026-12-24): was T04.12, T05.2; the `ao` half of the Done-check moved to T05.2, which now depends on this task.
 - Done-check: after `installer run`, `git -C /etc log` has one commit listing the installed package set, and `git -C /etc status` is clean.
