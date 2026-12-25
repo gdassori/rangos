@@ -41,7 +41,7 @@ check PATH against the artifact of the same name (size, SHA\-256); may be repeat
 on success print the manifest as key=value lines instead of the ok line.
 .TP
 .B \-\-record
-on success raise the stored trust epoch and rollback floor (never lowers them).
+on success store the trust epoch and rollback floor if higher; if that fails: exit 2, no output.
 .TP
 .B \-\-bundle\-only
 verify the trust bundle alone; takes no manifest.
@@ -54,9 +54,11 @@ print this text.
 .PP
 <id> is the ID of /etc/os\-release.
 .SH FILES
-The manifest and the trust bundle are JSON (at most 1 MiB and 256 KiB); each has a detached minisign signature (Ed25519, pre\-hashed). The state directory holds two files, rollback\-floor and trust\-epoch, each a decimal number; a missing file counts as 0.
+The manifest and the trust bundle are JSON (at most 1 MiB and 256 KiB); each has a detached minisign signature (Ed25519, pre\-hashed). The state directory holds two files, rollback\-floor and trust\-epoch, each a decimal number; a missing file counts as 0. Writers (\-\-record) take an exclusive lock on the file lock in that directory, so that concurrent runs never lower a number.
 .SH OUTPUT
 On success one line starting with \(lqok:\(rq on standard output, or with \-\-print the manifest as key=value lines: schema, product, channel, version, released, rollback_index, min_rollback_index, valid_until, trust_epoch, then the optional min_from, alpine_branch, lockfile_sha256, source_date_epoch and notes_url, then per artifact \(lqartifact=<variant> <role> <name> <size> <sha256> <verity root hash>\(rq (\- for an absent size or hash) and \(lqurl=<name> <url>\(rq, then revoked= and revoked_pe_hash= lines. No value contains white space.
 On failure one line \(lqos\-verify: FAIL: <reason>: <detail>\(rq on standard error; <reason> is one of: malformed, bad\-signature, untrusted\-key, revoked\-key, expired, rollback, trust\-epoch, hash\-mismatch, not\-listed, revoked\-version, wrong\-product, wrong\-channel, unreadable.
 .SH EXIT STATUS
-0 verified, 1 not verified, 2 usage error or a file that cannot be read.
+0 verified, 1 not verified, 2 usage error or a file that cannot be read or written. Standard output is empty unless the status is 0.
+.SH NOTES
+The signature check itself is the minisign\-verify library, unchanged. This tool is covered by unit tests, by an end\-to\-end test against the minisign program and by a functional review; it has not had a cryptographic audit.

@@ -14,6 +14,10 @@
 //! The verifier has no clock and no disk of its own: the caller passes the time and the
 //! stored anti-rollback state in a [`Policy`], which is what makes the tests deterministic.
 //! [`State::load`] and [`State::record`] are the on-disk form of that state.
+//!
+//! What stands behind this crate: unit tests, an end-to-end test against the real
+//! `minisign`, and a functional review. It has not had a cryptographic audit; the
+//! signature arithmetic is `minisign-verify`'s, unchanged.
 
 pub mod cli;
 pub mod json;
@@ -31,6 +35,7 @@ use minisig::{KeyId, PublicKey, Signature};
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use trust::TrustBundle;
 
 /// Why a verification failed. `code()` is the stable word printed first on the failure
@@ -111,6 +116,7 @@ pub struct State {
 }
 
 const STATE_FILES: [&str; 2] = ["rollback-floor", "trust-epoch"];
+const LOCK_FILE: &str = "lock";
 
 fn read_counter(path: &Path) -> Result<u64, String> {
     let mut buf = Vec::new();
@@ -139,10 +145,25 @@ impl State {
     }
 
     /// Raises the stored values to those of `self` where `self` is higher; never lowers
-    /// one. Each file is replaced by a rename, so a crash leaves the old or the new value.
+    /// one, also when several processes record at once.
+    ///
+    /// The whole of it (read the stored values, compare, replace) runs under an exclusive
+    /// lock on `<dir>/lock`, which every writer takes and which the kernel drops if the
+    /// holder dies. Each counter is written to a temporary file of this writer's own, synced
+    /// and renamed over the old one, and the directory is synced after the renames: a reader
+    /// (readers take no lock) sees the old or the new number, never a partial one. A failure
+    /// leaves a counter at its old value; the two counters are separate files, so a failure
+    /// on the second does not undo the first, which is already safe to keep since it only
+    /// went up.
     pub fn record(&self, dir: &Path) -> Result<(), String> {
+        let at = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
+        std::fs::create_dir_all(dir).map_err(|e| at(dir, e))?;
+        let lock_path = dir.join(LOCK_FILE);
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|e| at(&lock_path, e))?;
+        lock.lock().map_err(|e| at(&lock_path, e))?;
+        // Read under the lock: what another writer recorded before us is in `old`.
         let old = State::load(dir)?;
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let mut renamed = false;
         for (name, new, was) in [
             (STATE_FILES[0], self.rollback_floor, old.rollback_floor),
             (STATE_FILES[1], self.trust_epoch, old.trust_epoch),
@@ -150,17 +171,29 @@ impl State {
             if new <= was {
                 continue;
             }
-            let (tmp, dst) = (dir.join(format!("{name}.tmp")), dir.join(name));
+            static SERIAL: AtomicU64 = AtomicU64::new(0);
+            let tmp = dir.join(format!("{name}.{}.{}.tmp", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+            let dst = dir.join(name);
             let write = || -> std::io::Result<()> {
                 use std::io::Write;
-                let mut f = std::fs::File::create(&tmp)?;
+                // A file of that name can only be left over from a dead process with our id.
+                let _ = std::fs::remove_file(&tmp);
+                let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
                 f.write_all(format!("{new}\n").as_bytes())?;
                 f.sync_all()?;
                 std::fs::rename(&tmp, &dst)
             };
-            write().map_err(|e| format!("{}: {e}", dst.display()))?;
+            if let Err(e) = write() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(at(&dst, e));
+            }
+            renamed = true;
+        }
+        if renamed {
+            std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| at(dir, e))?;
         }
         Ok(())
+        // `lock` is closed here, which releases it.
     }
 }
 

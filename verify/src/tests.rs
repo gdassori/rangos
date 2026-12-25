@@ -9,6 +9,11 @@ use crate::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// Rounds of each two- and four-writer race, and steps of each of the eight writers of
+/// the long one, in `concurrent_records_keep_the_maxima`.
+const RACE_ROUNDS: u64 = 200;
+const RACE_STEPS: u64 = 50;
+
 const NOW: u64 = 1_798_156_800; // 2026-12-25T00:00:00Z
 const PRODUCT: &str = "exampleos";
 const ARTIFACT: &[u8] = b"not really an installer image\n";
@@ -513,7 +518,10 @@ fn stored_state() {
     // Never lowered; each value moves on its own.
     State { rollback_floor: 4, trust_epoch: 9 }.record(&dir).unwrap();
     assert_eq!(State::load(&dir), Ok(State { rollback_floor: 5, trust_epoch: 9 }));
-    assert!(!dir.join("trust-epoch.tmp").exists());
+    // Nothing is left behind but the two counters and the lock file.
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["lock", "rollback-floor", "trust-epoch"]);
     // A damaged file is an error, not a fresh start.
     for bad in ["", "5", "five\n", "-1\n", "5\n5\n", " 5\n", "99999999999999999999999\n"] {
         std::fs::write(dir.join("trust-epoch"), bad).unwrap();
@@ -522,24 +530,165 @@ fn stored_state() {
     }
 }
 
-/// The command as a user runs it: the files on disk, the options, the exit status and the
-/// one-line reason. (`test/os-verify.sh` does the same with the built binary and with the
-/// real `minisign` as the signer.)
+/// Writers that run at once must not lose each other's update: the stored numbers only
+/// ever go up, whichever writer finishes last. Each writer here opens the lock file
+/// itself, as a separate process would (the lock belongs to the open file, not to the
+/// process, so threads contend for it exactly as processes do).
 #[test]
-fn command_line() {
-    let f = Fixture::new();
+fn concurrent_records_keep_the_maxima() {
+    use std::sync::{Arc, Barrier};
     let t = TempDir::new();
-    let iso = format!("{PRODUCT}-base-0.1.0.iso");
-    let root = t.file("root.pub", f.root.public_file().as_bytes());
-    let trust = t.file("trust.json", f.bundle.as_bytes());
-    t.file("trust.json.minisig", f.bundle_sig.as_bytes());
-    let manifest = t.file("stable.json", f.manifest.as_bytes());
-    let sig = t.file("stable.json.minisig", f.manifest_sig.as_bytes());
-    let artifact = t.file(&iso, ARTIFACT);
-    let state = t.0.join("state").to_str().unwrap().to_string();
-    // The fixture's options, each left out when the case gives its own.
-    let run = |extra: &[&str], files: &[&str]| -> (u8, String, String) {
-        let defaults = [("--root-key", root.as_str()), ("--trust", trust.as_str()), ("--state-dir", state.as_str()), ("--product", PRODUCT), ("--now", "2026-12-25T00:00:00Z")];
+    let race = |dir: &std::path::Path, states: Vec<State>| {
+        let barrier = Arc::new(Barrier::new(states.len()));
+        let writers: Vec<_> = states
+            .into_iter()
+            .map(|s| {
+                let (dir, barrier) = (dir.to_path_buf(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    s.record(&dir)
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap().unwrap();
+        }
+    };
+    // Two writers, each ahead on a different counter: both maxima must be stored.
+    for round in 0..RACE_ROUNDS {
+        let dir = t.0.join(format!("two-{round}"));
+        race(&dir, vec![State { rollback_floor: 9, trust_epoch: 2 }, State { rollback_floor: 3, trust_epoch: 8 }]);
+        assert_eq!(State::load(&dir), Ok(State { rollback_floor: 9, trust_epoch: 8 }), "round {round}");
+    }
+    // Four writers on the same counters with four different values, in an order that
+    // changes every round: the highest must be what is stored, never a lower latecomer.
+    for round in 0..RACE_ROUNDS {
+        let dir = t.0.join(format!("four-{round}"));
+        State { rollback_floor: 1, trust_epoch: 1 }.record(&dir).unwrap();
+        let states = (0..4u64).map(|i| State { rollback_floor: 10 * ((i + round) % 4 + 1), trust_epoch: 10 * ((i + 3 * round) % 4 + 1) }).collect();
+        race(&dir, states);
+        assert_eq!(State::load(&dir), Ok(State { rollback_floor: 40, trust_epoch: 40 }), "round {round}");
+    }
+    // One directory, eight writers recording interleaved rising values while a reader
+    // watches: a reader never sees a number go down or a damaged file, and the end is
+    // the maximum.
+    let dir = t.0.join("long");
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let (dir, stop) = (dir.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut last = State::default();
+            let mut reads = 0u32;
+            while !stop.load(Ordering::SeqCst) {
+                let now = State::load(&dir).unwrap();
+                assert!(now.rollback_floor >= last.rollback_floor && now.trust_epoch >= last.trust_epoch, "{last:?} then {now:?}");
+                last = now;
+                reads += 1;
+            }
+            reads
+        })
+    };
+    let barrier = Arc::new(Barrier::new(8));
+    let writers: Vec<_> = (0..8u64)
+        .map(|k| {
+            let (dir, barrier) = (dir.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                for j in 0..RACE_STEPS {
+                    // Within a step the last writer is ahead on the floor, the first on the epoch.
+                    let (a, b) = (8 * j + k + 1, 8 * j + (7 - k) + 1);
+                    State { rollback_floor: a, trust_epoch: b }.record(&dir).unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    stop.store(true, Ordering::SeqCst);
+    assert!(reader.join().unwrap() > 0);
+    assert_eq!(State::load(&dir), Ok(State { rollback_floor: 8 * RACE_STEPS, trust_epoch: 8 * RACE_STEPS }));
+}
+
+/// With --record, "ok" (or the --print lines) must not be printed before the state is
+/// stored: when it cannot be, the status is 2 and standard output is empty.
+#[test]
+fn record_failure_prints_nothing() {
+    let c = CliFiles::new();
+    let pair = [c.manifest.as_str(), c.sig.as_str()];
+    // A state directory whose lock file cannot be opened for writing (it is a directory):
+    // this stops root as well, which a read-only mode would not.
+    let blocked = c.t.0.join("blocked");
+    std::fs::create_dir_all(blocked.join("lock")).unwrap();
+    let mut dirs = vec![blocked];
+    // And a read-only state directory, where the mode does stop this user.
+    let readonly = c.t.0.join("readonly");
+    std::fs::create_dir(&readonly).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    if std::fs::File::create(readonly.join("probe")).is_err() {
+        dirs.push(readonly);
+    } else {
+        eprintln!("NOT VERIFIED - a read-only state directory: this user (root) can write to it anyway");
+    }
+    for dir in &dirs {
+        let dir = dir.to_str().unwrap();
+        // The same commands succeed and print when nothing has to be stored.
+        assert_eq!(c.run(&["--state-dir", dir], &pair).0, 0);
+        for (extra, files) in [
+            (&["--state-dir", dir, "--record"][..], &pair[..]),
+            (&["--state-dir", dir, "--record", "--print"], &pair[..]),
+            (&["--state-dir", dir, "--record", "--file", c.artifact.as_str()], &pair[..]),
+            (&["--state-dir", dir, "--record", "--bundle-only"], &[][..]),
+        ] {
+            let (code, out, err) = c.run(extra, files);
+            assert_eq!((code, out.as_str()), (2, ""), "{extra:?}: {err}");
+            assert!(err.starts_with("os-verify: cannot record the state: ") && err.lines().count() == 1, "{extra:?}: {err}");
+        }
+        assert_eq!(State::load(dir.as_ref()), Ok(State::default()));
+    }
+}
+
+/// The fixture's files on disk and the options that name them.
+struct CliFiles {
+    f: Fixture,
+    t: TempDir,
+    root: String,
+    trust: String,
+    manifest: String,
+    sig: String,
+    artifact: String,
+    state: String,
+}
+
+impl CliFiles {
+    fn new() -> CliFiles {
+        let (f, t) = (Fixture::new(), TempDir::new());
+        t.file("trust.json.minisig", f.bundle_sig.as_bytes());
+        CliFiles {
+            root: t.file("root.pub", f.root.public_file().as_bytes()),
+            trust: t.file("trust.json", f.bundle.as_bytes()),
+            manifest: t.file("stable.json", f.manifest.as_bytes()),
+            sig: t.file("stable.json.minisig", f.manifest_sig.as_bytes()),
+            artifact: t.file(&format!("{PRODUCT}-base-0.1.0.iso"), ARTIFACT),
+            state: t.0.join("state").to_str().unwrap().to_string(),
+            f,
+            t,
+        }
+    }
+
+    /// Runs os-verify with the fixture's options, each left out when `extra` gives its own.
+    /// Returns the exit status, standard output and standard error.
+    fn run(&self, extra: &[&str], files: &[&str]) -> (u8, String, String) {
+        let defaults = [
+            ("--root-key", self.root.as_str()),
+            ("--trust", self.trust.as_str()),
+            ("--state-dir", self.state.as_str()),
+            ("--product", PRODUCT),
+            ("--now", "2026-12-25T00:00:00Z"),
+        ];
         let mut args: Vec<String> = Vec::new();
         for (flag, value) in defaults {
             if !extra.contains(&flag) {
@@ -550,7 +699,19 @@ fn command_line() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = cli::run(&args, &mut out, &mut err);
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
-    };
+    }
+}
+
+/// The command as a user runs it: the files on disk, the options, the exit status and the
+/// one-line reason. (`test/os-verify.sh` does the same with the built binary and with the
+/// real `minisign` as the signer.)
+#[test]
+fn command_line() {
+    let c = CliFiles::new();
+    let (f, t) = (&c.f, &c.t);
+    let iso = format!("{PRODUCT}-base-0.1.0.iso");
+    let (manifest, sig, artifact, state) = (c.manifest.clone(), c.sig.clone(), c.artifact.clone(), c.state.clone());
+    let run = |extra: &[&str], files: &[&str]| c.run(extra, files);
     let pair = [manifest.as_str(), sig.as_str()];
 
     let (code, out, err) = run(&["--file", &artifact, "--channel", "stable"], &pair);

@@ -3,7 +3,9 @@
 //! `verify_manifest`, `check_file`).
 //!
 //! Exit status: 0 verified, 1 not verified (one line `os-verify: FAIL: <reason>: <detail>`
-//! on stderr), 2 usage error or a file that cannot be read.
+//! on stderr), 2 usage error or a file that cannot be read or written. Nothing is written
+//! to standard output unless the status is 0: with `--record`, not before the state is
+//! stored.
 
 use crate::manifest::{self, token};
 use crate::minisig::{self, PublicKey};
@@ -32,7 +34,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--installed-index N", "also refuse a rollback_index below N"),
     ("--file PATH", "check PATH against the artifact of the same name (size, SHA-256); may be repeated"),
     ("--print", "on success print the manifest as key=value lines instead of the ok line"),
-    ("--record", "on success raise the stored trust epoch and rollback floor (never lowers them)"),
+    ("--record", "on success store the trust epoch and rollback floor if higher; if that fails: exit 2, no output"),
     ("--bundle-only", "verify the trust bundle alone; takes no manifest"),
     ("--man", "print the man page source"),
     ("-h, --help", "print this text"),
@@ -46,7 +48,7 @@ pub fn help_text() -> String {
     for (flag, what) in OPTIONS {
         s += &format!("  {flag:<20} {what}\n");
     }
-    s += "<id> is the ID of /etc/os-release. Exit: 0 verified, 1 not verified, 2 usage or unreadable file.\n";
+    s += "<id> is the ID of /etc/os-release. Exit: 0 verified, 1 not verified, 2 usage or file error.\n";
     s
 }
 
@@ -66,7 +68,7 @@ pub fn man_page() -> String {
     s += ".SH FILES\n";
     s += "The manifest and the trust bundle are JSON (at most 1 MiB and 256 KiB); each has a detached minisign signature \
 (Ed25519, pre\\-hashed). The state directory holds two files, rollback\\-floor and trust\\-epoch, each a decimal number; \
-a missing file counts as 0.\n";
+a missing file counts as 0. Writers (\\-\\-record) take an exclusive lock on the file lock in that directory, so that concurrent runs never lower a number.\n";
     s += ".SH OUTPUT\n";
     s += "On success one line starting with \\(lqok:\\(rq on standard output, or with \\-\\-print the manifest as key=value lines: \
 schema, product, channel, version, released, rollback_index, min_rollback_index, valid_until, trust_epoch, then the optional \
@@ -75,7 +77,9 @@ min_from, alpine_branch, lockfile_sha256, source_date_epoch and notes_url, then 
 \\(lqurl=<name> <url>\\(rq, then revoked= and revoked_pe_hash= lines. No value contains white space.\n";
     s += "On failure one line \\(lqos\\-verify: FAIL: <reason>: <detail>\\(rq on standard error; <reason> is one of: ";
     s += &esc(REASONS);
-    s += ".\n.SH EXIT STATUS\n0 verified, 1 not verified, 2 usage error or a file that cannot be read.\n";
+    s += ".\n.SH EXIT STATUS\n0 verified, 1 not verified, 2 usage error or a file that cannot be read or written. Standard output is empty unless the status is 0.\n";
+    s += ".SH NOTES\nThe signature check itself is the minisign\\-verify library, unchanged. This tool is covered by unit tests, \
+by an end\\-to\\-end test against the minisign program and by a functional review; it has not had a cryptographic audit.\n";
     s
 }
 
@@ -261,15 +265,16 @@ fn verify(o: &Opts, out: &mut dyn Write) -> Result<(), Stop> {
     let bundle = crate::verify_bundle(&root, &bundle_bytes, &bundle_sig, &policy)?;
     let mut new_state = State { rollback_floor: 0, trust_epoch: bundle.epoch };
 
-    if o.bundle_only {
-        let _ = writeln!(
-            out,
-            "ok: trust bundle of {}: epoch {}, {} key(s), valid until {}",
+    // The success output is held back until a requested --record has succeeded: a caller
+    // must never read "ok" (or the --print lines) for a run that then fails.
+    let output = if o.bundle_only {
+        format!(
+            "ok: trust bundle of {}: epoch {}, {} key(s), valid until {}\n",
             bundle.product,
             bundle.epoch,
             bundle.keys.len(),
             time::format_utc(bundle.valid_until)
-        );
+        )
     } else {
         let data = read_capped(&o.positional[0], manifest::MAX_BYTES).map_err(Stop::Io)?.ok_or_else(|| too_large("manifest", manifest::MAX_BYTES))?;
         let sig = read_capped(&o.positional[1], minisig::MAX_SIG_BYTES)
@@ -283,12 +288,11 @@ fn verify(o: &Opts, out: &mut dyn Write) -> Result<(), Stop> {
         }
         new_state.rollback_floor = v.manifest.min_rollback_index;
         let m = &v.manifest;
-        let _ = if o.print {
-            out.write_all(m.lines().as_bytes())
+        if o.print {
+            m.lines()
         } else {
-            writeln!(
-                out,
-                "ok: {} {} {}: rollback_index {}, signed by key {}, trust bundle epoch {}, valid until {}, {} file(s) match",
+            format!(
+                "ok: {} {} {}: rollback_index {}, signed by key {}, trust bundle epoch {}, valid until {}, {} file(s) match\n",
                 m.product,
                 m.channel,
                 m.version,
@@ -298,11 +302,12 @@ fn verify(o: &Opts, out: &mut dyn Write) -> Result<(), Stop> {
                 time::format_utc(m.valid_until),
                 o.files.len()
             )
-        };
-    }
+        }
+    };
     if o.record {
         new_state.record(&state_dir).map_err(|e| Stop::Io(format!("cannot record the state: {e}")))?;
     }
+    out.write_all(output.as_bytes()).and_then(|()| out.flush()).map_err(|e| Stop::Io(format!("cannot write the result: {e}")))?;
     Ok(())
 }
 
