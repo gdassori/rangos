@@ -1,0 +1,129 @@
+# Runs in the guest (sh), as root, fed by test/launcher-tui.sh over the serial console
+# after the here-document that holds the user half. $1 is the default user.
+# One "ok   - ..." or "FAIL - ..." line per check. Exit status 1 when a check failed.
+user=$1
+fail=0
+ok() { echo "ok   - $1"; }
+bad() { echo "FAIL - $1"; fail=1; }
+. /etc/os-release
+
+# --- the size of the helper ------------------------------------------------------------------
+size=$(stat -c %s /usr/libexec/os/os-launcher)
+if [ "$size" -le 1572864 ] 2> /dev/null; then
+	ok "stat -c %s /usr/libexec/os/os-launcher: $size (at most 1572864)"
+else
+	bad "stat -c %s /usr/libexec/os/os-launcher: '$size' (at most 1572864)"
+fi
+
+# --- the plain mode, byte for byte -----------------------------------------------------------
+# The same command as the Done-check's, its output kept in a file: what is counted is what
+# the launcher wrote, not what a console made of it.
+printf "tm\t\n" | TERM=dumb rang launcher --plain --dry-run > /tmp/launcher-plain.out 2>&1
+rc=$?
+sed 's/^/  | /' /tmp/launcher-plain.out
+escapes=$(grep -c "$(printf '\033')" /tmp/launcher-plain.out)
+controls=$(tr -d '\n -~' < /tmp/launcher-plain.out | wc -c)
+if [ "$rc" = 0 ] && [ "$escapes" = 0 ] && [ "$controls" = 0 ] \
+	&& grep -Eq '^ *1  tmux +program +run /usr/bin/tmux$' /tmp/launcher-plain.out \
+	&& grep -qx 'would run: /usr/bin/tmux' /tmp/launcher-plain.out; then
+	ok "plain mode, in a file: the numbered matches, 'would run: /usr/bin/tmux', exit status 0; grep -c ESC is 0, and no byte but printable ASCII and line breaks"
+else
+	bad "plain mode, in a file: exit status $rc, $escapes line(s) with an ESC, $controls byte(s) that are not printable ASCII"
+fi
+# Without --dry-run, the input not a terminal: Enter runs the row, its arguments as typed.
+ph=/tmp/launcher-plain-home
+rm -rf "$ph"
+mkdir -p "$ph"
+(cd "$ph" && printf "touch touched 'a b; touch pwn'\n" | TERM=dumb HOME=$ph rang launcher --plain > /tmp/launcher-plain.out 2>&1)
+rc=$?
+if [ "$rc" = 0 ] && [ -e "$ph/touched" ] && [ -e "$ph/a b; touch pwn" ] && [ ! -e "$ph/pwn" ]; then
+	ok "plain mode, Enter: the program ran with its two arguments, the quoted one as one word; no shell read it"
+else
+	bad "plain mode, Enter: exit status $rc; $(tr '\n' '|' < /tmp/launcher-plain.out); $(ls -A "$ph" | tr '\n' '|')"
+fi
+rm -rf "$ph"
+
+# --- the box on vt1 --------------------------------------------------------------------------
+# The launcher is not what vt1 starts yet (T08.15): it is started here on that console, with
+# a history of one launch so that its home state has a row, and the cells of vt1 are read
+# back. /dev/vcsu1 holds the code point written to each cell, /dev/vcsa1 the glyph the
+# kernel stored for it (4 bytes of header, then glyph and attribute): a character the
+# console's font lacks is stored as the glyph of a stand-in (`#`, `?`, or U+FFFD's), which
+# are written to the first cells afterwards to learn their glyphs.
+vt=/dev/tty1
+vh=/tmp/launcher-vt-home
+mkdir -p "$vh/.local/state/$ID/launcher"
+printf '%s\tprogram\ttmux\ttmux\n' "$(date +%s)" > "$vh/.local/state/$ID/launcher/history.tsv"
+HOME=$vh TERM=linux setsid rang launcher < $vt > $vt 2> /tmp/launcher-vt.err &
+# The code points of the cells of vt1, in decimal, one a line.
+points() { hexdump -v -e '1/4 "%d\n"' /dev/vcsu1 2> /dev/null; }
+# The mark and the box's lines: U+2588, U+250C, U+2500, U+2510, U+2502, U+251C, U+2524,
+# U+2514, U+2518.
+MARK=9608 TL=9484 H=9472 TR=9488 V=9474 LT=9500 RT=9508 BL=9492 BR=9496
+n=40
+while [ "$n" -gt 0 ]; do
+	cps=$(points)
+	case "$cps" in *"$MARK"*"$BR"*) break ;; esac
+	sleep 0.25
+	n=$((n - 1))
+done
+cols=$(stty -F $vt size 2> /dev/null | awk '{ print $2 }')
+echo "vt1 is $(stty -F $vt size 2> /dev/null | awk '{ print $2 "x" $1 }') cells; the lines of it that hold the box, from /dev/vcsu1:"
+printf '%s\n' "$cps" | awk -v cols="${cols:-80}" '
+	function utf8(c) {
+		if (c < 128) return sprintf("%c", c)
+		if (c < 2048) return sprintf("%c%c", 192 + int(c / 64), 128 + c % 64)
+		return sprintf("%c%c%c", 224 + int(c / 4096), 128 + int(c / 64) % 64, 128 + c % 64)
+	}
+	{ c = $1 + 0; line = line utf8(c); if (c != 32) full = 1 }
+	NR % cols == 0 { if (full) { sub(/ +$/, "", line); print "  | " line }; line = ""; full = 0 }'
+# cell <code point>: the place of its first cell on vt1, counted from 0; empty when absent.
+cell() { printf '%s\n' "$cps" | awk -v want="$1" '$1 == want { print NR - 1; exit }'; }
+# glyph <cell>: the glyph byte the kernel stored there.
+glyph() { dd if=/dev/vcsa1 bs=1 skip=$((4 + $1 * 2)) count=1 2> /dev/null | hexdump -v -e '1/1 "%02x"'; }
+count() { printf '%s\n' "$cps" | grep -c "^$1\$"; }
+stored=""
+for cp in $MARK $TL $H $TR $V $LT $RT $BL $BR; do
+	at=$(cell $cp)
+	name=$(printf 'U+%04X' "$cp")
+	if [ -n "$at" ]; then stored="$stored $name:$(glyph "$at")"; else stored="$stored $name:absent"; fi
+done
+if [ "$(count $MARK)" = 1 ] && [ "$(count $TL)" = 1 ] && [ "$(count $TR)" = 1 ] && [ "$(count $BL)" = 1 ] \
+	&& [ "$(count $BR)" = 1 ] && [ "$(count $LT)" = 2 ] && [ "$(count $RT)" = 2 ] && [ "$(count $H)" = 296 ]; then
+	ok "the box is on vt1: one mark U+2588, the four corners, two rules, 4 x 74 cells of U+2500"
+else
+	bad "the box on vt1: U+2588 x$(count $MARK), corners $(count $TL) $(count $TR) $(count $BL) $(count $BR), tees $(count $LT) $(count $RT), U+2500 x$(count $H); $(head -c 300 /tmp/launcher-vt.err | tr '\n' '|')"
+fi
+# The launcher is ended the way a session ends it; it gives the console back.
+pid=$(pidof os-launcher)
+[ -n "$pid" ] && kill -TERM $pid
+n=20
+while [ "$n" -gt 0 ] && [ -n "$(pidof os-launcher)" ]; do
+	sleep 0.25
+	n=$((n - 1))
+done
+if [ -n "$pid" ] && [ -z "$(pidof os-launcher)" ] && [ "$(points | grep -c "^$MARK\$")" = 0 ]; then
+	ok "SIGTERM ends the launcher on vt1, and the box is gone from the console"
+else
+	bad "SIGTERM did not end the launcher on vt1 cleanly (pid '$pid', still there: '$(pidof os-launcher)')"
+fi
+# The stand-ins: U+FFFD, `#`, `?` in the first three cells.
+printf '\033[H\357\277\275#?' > $vt
+standins="$(glyph 0) $(glyph 1) $(glyph 2)"
+replaced=""
+for s in $stored; do
+	case " $standins absent " in *" ${s#*:} "*) replaced="$replaced $s" ;; esac
+done
+if [ -z "$replaced" ]; then
+	ok "on vt1 each is stored as a glyph of its own (code point:glyph$stored), none as a stand-in (the glyphs of U+FFFD, '#', '?': $standins)"
+else
+	bad "on vt1 stored as a stand-in or absent:$replaced (code point:glyph$stored; the glyphs of U+FFFD, '#', '?': $standins)"
+fi
+printf '\033[H\033[2J' > $vt
+
+# --- the box in a terminal, as the default user ----------------------------------------------
+echo "the login shell of $user in /etc/passwd: $(awk -F: -v u="$user" '$1 == u { print $7 }' /etc/passwd)"
+chmod 644 /tmp/launcher-tui-user.sh
+su -s /bin/sh "$user" -c 'sh /tmp/launcher-tui-user.sh' || { bad "the user half (exit status $?)"; }
+rm -f /tmp/launcher-tui-user.sh
+exit $fail

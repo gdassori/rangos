@@ -84,7 +84,8 @@ fn listing(rows: &[(crate::rank::Hit, Result<Action, String>)]) -> String {
     let name_w = rows.iter().map(|(h, _)| sanitize::line(&h.row.name).chars().count()).max().unwrap_or(0).min(28);
     let mut out = String::new();
     for (i, (hit, action)) in rows.iter().enumerate() {
-        let (name, kind) = (sanitize::line(&hit.row.name), state::kind_text(&hit.row));
+        // The kind in ASCII: `install, apk`, `program, user`.
+        let (name, kind) = (sanitize::line(&hit.row.name), state::kind_text(&hit.row).replace(" \u{b7} ", ", "));
         out.push_str(&format!("{:>2}  {name:<name_w$}  {kind:<15}  {}\n", i + 1, state::will(&hit.row, action)));
     }
     out

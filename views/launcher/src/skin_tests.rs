@@ -795,6 +795,12 @@ fn plain_tab_lists_the_matches_and_enter_says_what_would_run() {
     assert_eq!((code, out.as_str()), (0, want.as_str()));
     assert!(ran.is_empty());
     assert!(!out.contains('\x1b'));
+    // The kinds are ASCII here: a terminal that cannot draw a box may not have more.
+    fx.exe("home/.local/bin/tmine");
+    let (_, out, _) = plain(&fx, b"dig\t\x15tmi\t");
+    assert!(out.contains(" 1  dig  install, apk     not available yet: install (apk), then run dig\n"), "{out}");
+    assert!(out.contains(" 1  tmine  program, user    run "), "{out}");
+    assert!(out.is_ascii());
 }
 
 #[test]

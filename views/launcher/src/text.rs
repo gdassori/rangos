@@ -98,6 +98,15 @@ fn hold(code: i32, gone: &dyn Fn() -> bool) {
     let _ = disable_raw_mode();
 }
 
+/// The screen blank and the cursor at its top: how the terminal is handed to a program
+/// and given back on leaving. A terminal with a second screen shows its first one again
+/// anyway; one without (the console) would keep the box, and the program would write
+/// into the middle of it.
+fn wipe(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) {
+    let _ = terminal.clear();
+    let _ = terminal.set_cursor_position((0, 0));
+}
+
 /// What is run in the foreground: a new program, or the suspended one again.
 enum Fore {
     Start(Request),
@@ -128,7 +137,10 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     read(number);
 
     tui_kit::leave_on_panic(false);
-    let mut terminal = match tui_kit::enter(false).and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout()))) {
+    // The screen is cleared before the first frame: the console has no second screen,
+    // and what was on it is not part of the box.
+    let entered = tui_kit::enter(false).and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout()))).and_then(|mut t| t.clear().map(|()| t));
+    let mut terminal = match entered {
         Ok(t) => t,
         Err(e) => {
             tui_kit::leave(false);
@@ -225,6 +237,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             if let Some(fore) = fore {
                 // The program gets the terminal as the launcher found it, on the screen
                 // the launcher was started from.
+                wipe(&mut terminal);
                 tui_kit::leave(false);
                 let mut failed = None;
                 let running = match fore {
@@ -272,6 +285,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             more = matches!(event::poll(Duration::ZERO), Ok(true));
         }
     };
+    wipe(&mut terminal);
     tui_kit::leave(false);
     tty.restore();
     // A stopped program does not outlive the launcher.
