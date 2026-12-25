@@ -60,7 +60,12 @@ Reviews by a fresh reader at milestone boundaries and before anything is release
 - **No comparisons**: never name or compare Rang OS with other Linux distributions.
 - **Product id from the recipe**: never hard-code `rangos`; read `PRODUCT_ID` from `recipe.conf` or
   `/etc/os-release`.
-- **Commits** carry no tool or assistant attribution trailers and no mention of assistants.
+- **Commits** carry no tool or assistant attribution trailers and no mention of assistants. They are
+  authored and committed as the repository owner (ruling 2026-12-25): a cloud session's default
+  git identity is the assistant's, so first thing in every fresh clone, after the hooks, run
+  `git config user.name "$(git log -1 --format=%an origin/main)"` and the same for `user.email`
+  with `%ae`, and check `git log -1 --format='%an %cn'` after the first commit. Workers share
+  the clone's config; a worker in a separate clone does the same.
 - **Secrets** never enter the repository, an image or a report: Claude Code credentials, keys,
   tokens, passphrases (tests generate random ones and pass them by file, never on an argv).
 - **Pushes**: task branches freely; `main` only for merges and plan heartbeats.
