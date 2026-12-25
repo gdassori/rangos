@@ -5,10 +5,12 @@ sbin/obscure                                            utils/obscure-tools
 usr/bin/apt                                             admin/apt
 usr/bin/bazel                                           devel/bazel-bootstrap
 usr/bin/cs                                              devel/coursier
+usr/bin/hostnamectl                                     admin/systemd,utils/hostname-tools
 usr/bin/htop                                            utils/htop
 usr/bin/rename                                          utils/file-rename-other,perl/rename
 usr/bin/reportbug                                       utils/reportbug
 usr/bin/sub/nowhere                                     utils/htop
 usr/lib/x86_64-linux-gnu/nowhere                        utils/htop
+usr/sbin/halt                                           admin/systemd-sysv,admin/sysvinit-core
 usr/sbin/unranked                                       admin/unranked-tools
 usr/share/doc/htop/copyright                            utils/htop

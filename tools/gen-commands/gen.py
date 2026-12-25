@@ -14,6 +14,8 @@ Outputs, all deterministic for the same inputs (sorted, no dates):
 
   <out>/generated/{apk,deb,mise}.cmd   generated lines, one route per file
   <out>/generated/overrides.cmd        a copy of the hand-written overrides.cmd, read last
+                                       (deb-exclude, also hand-written, lists the Debian
+                                       packages that are never a deb route)
   <out>/ATTRIBUTION                    where the data comes from, and under which terms
   <out>/SOURCES.lock                   one checksum line per input
   --alpine-idx FILE                    on request: command<TAB>package for every Alpine
@@ -267,6 +269,12 @@ def read_mise(path):
     return ({cmd: tool for cmd, (_, tool) in names.items()}, descriptions) if names else die(f"{path}: no registry/*.toml")
 
 
+def read_exclude(path):
+    """The Debian packages of deb-exclude: one per line, `#` starts a comment."""
+    with open(path) as f:
+        return {word for line in f for word in line.split("#")[0].split()}
+
+
 def override_names(path):
     """The command names overrides.cmd defines (the first word of each command line)."""
     names = set()
@@ -281,12 +289,14 @@ def override_names(path):
 # --- the pipeline ----------------------------------------------------------------------
 
 
-def generate(cache, srcs, overrides):
+def generate(cache, srcs, overrides, excluded):
     """Steps 1 to 5 of D05.6. Returns ({route: [line]}, {command: package}, report lines)."""
     path = {name: [os.path.join(cache, f) for f, _ in files] for name, files in srcs}
     tldr = read_tldr(path["tldr"][0])  # 1: candidates
     inst, rank = read_popcon(path["popcon"][0])
-    owners = read_contents(path["contents"][0], tldr)
+    found = read_contents(path["contents"][0], tldr)
+    # A package of deb-exclude is not a provider: its commands cannot work in a box.
+    owners = {cmd: pkgs - excluded for cmd, pkgs in found.items() if pkgs - excluded}
     alpine = read_apkindex(path["alpine"])
     mise, mise_desc = read_mise(path["mise"][0])
 
@@ -316,7 +326,7 @@ def generate(cache, srcs, overrides):
         lines[route].append(f"{cmd} {route} {target}{quoted}")
     report = [
         f"candidates (tldr pages, common + linux): {len(tldr)}",
-        f"with a Debian package: {len(debian)}, kept by popularity: {len(top)}; provided by Alpine: {len(tldr.keys() & alpine.keys())}",
+        f"with a Debian package: {len(debian)} (and {len(found) - len(owners)} only in packages of deb-exclude), kept by popularity: {len(top)}; provided by Alpine: {len(tldr.keys() & alpine.keys())}",
         f"kept: {len(kept)}, left to overrides.cmd: {len(kept & overrides)}, dropped (no route): {dropped}",
     ]
     return lines, alpine, report
@@ -401,7 +411,7 @@ def main():
     if a.offline and a.mode == "update":
         ap.error("--update needs the network: not allowed with --offline")
     sums = obtain(srcs, cache, read_lock(lock_path), a.mode or "default", a.offline)
-    lines, alpine, report = generate(cache, srcs, override_names(overrides))
+    lines, alpine, report = generate(cache, srcs, override_names(overrides), read_exclude(os.path.join(here, "deb-exclude")))
 
     # Write next to the destination, check, then swap: a failed run leaves the old files.
     os.makedirs(out, exist_ok=True)

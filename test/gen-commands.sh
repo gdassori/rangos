@@ -118,6 +118,11 @@ has "$tmp/a" 'htop apk htop "Display dynamic real-time information about running
 has "$tmp/a" 'fdfind alias fd'
 has "$tmp/a" 'code deb code @microsoft "VS Code"'
 has "$tmp/a" 'node mise node@lts "JavaScript runtime"'
+# deb-exclude: `halt` has only excluded Debian providers (the most popular one within the
+# rank limit), so it has no line; `hostnamectl` has an excluded one and an allowed one.
+if cat "$tmp/a"/generated/*.cmd | grep -q '^halt '; then bad "halt has a line although its Debian providers are in deb-exclude"
+else ok "a command whose Debian providers are all in deb-exclude has no line"; fi
+has "$tmp/a" 'hostnamectl deb hostname-tools "Get or set the hostname of the computer"'
 n=$(grep -cE '^[a-z]+ sha256:[0-9a-f]{64} https://' "$tmp/a/SOURCES.lock")
 [ "$n" -eq 5 ] && ok "SOURCES.lock has five sha256 lines" || bad "SOURCES.lock has $n sha256 lines"
 grep -q 'tldr-pages' "$tmp/a/ATTRIBUTION" && grep -q 'CC BY 4.0' "$tmp/a/ATTRIBUTION" \

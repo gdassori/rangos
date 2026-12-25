@@ -34,6 +34,9 @@ checksec apk checksec-rs "Check security properties of executables"
 hello deb hello "Print \"Hello, world!\" or a customizable text"
 next note "next is the Next.js command line: npx next"
 
-# Commands of systemd: there is none here, a box cannot run them either.
+# Commands of systemd: there is none here, and a box cannot run them either (deb-exclude
+# keeps the generator from routing them there). halt, poweroff and reboot need no entry:
+# they are in the base system.
 systemctl note "no systemd here, services are managed by OpenRC: rc-service <name> start|stop|restart, rc-update add <name>, rc-status"
 journalctl note "no systemd here, so no journal: kernel messages with dmesg, logs under /var/log"
+shutdown note "use poweroff or reboot"
