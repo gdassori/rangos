@@ -4,8 +4,9 @@
 # fails if it is not there.
 #   - the recipe check accepts X.Y.Z on either channel and X.Y.0-beta.N on beta, and refuses
 #     with exit 2, naming the value, a malformed PRODUCT_VERSION, an unknown, empty or
-#     missing CHANNEL and a beta version on the stable channel; every build command refuses
-#     such a recipe before it reaches the build container, not only `check` does;
+#     missing CHANNEL and a beta version on the stable channel, with one line of message;
+#     every build command refuses such a recipe before it reaches the build container, not
+#     only `check` does;
 #   - the image carries the recipe's version and channel in os-release (VERSION,
 #     VERSION_ID, CHANNEL, PRETTY_NAME, each once). Read in three places, because each one
 #     catches something the others do not: the root filesystem the job built
@@ -32,14 +33,15 @@ expect() {
   desc=$1; shift
   if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; fi
 }
-# reject <description> <text the message must contain> <command...>: exit 2 with that text.
+# reject <description> <text the message must contain> <command...>: exit 2 with that text,
+# and nothing else: one line, the first problem found.
 reject() {
   desc=$1 want=$2; shift 2
   msg=$("$@" 2>&1); rc=$?
-  if [ "$rc" -eq 2 ] && printf %s "$msg" | grep -qF -- "$want"; then
+  if [ "$rc" -eq 2 ] && printf %s "$msg" | grep -qF -- "$want" && [ "$(printf '%s\n' "$msg" | wc -l)" -eq 1 ]; then
     ok "$desc: exit 2, '$msg'"
   else
-    bad "$desc: exit $rc, wanted 2 with '$want': $msg"
+    bad "$desc: exit $rc, wanted 2 with the one line '$want': $msg"
   fi
 }
 no() { ! "$@"; }

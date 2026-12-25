@@ -102,7 +102,8 @@ check_file() {
       n = split(reqk, a, " "); for (i = 1; i <= n; i++) { allowed[a[i]] = 1; required[a[i]] = 1 }
       n = split(optk, a, " "); for (i = 1; i <= n; i++) allowed[a[i]] = 1
     }
-    function fail(msg) { printf "build.sh: check: %s\n", msg > "/dev/stderr"; close("/dev/stderr"); exit 2 }
+    # failed: END also runs after an exit, and must not add a second message to the first.
+    function fail(msg) { printf "build.sh: check: %s\n", msg > "/dev/stderr"; close("/dev/stderr"); failed = 1; exit 2 }
     # variant_key(key): is key KEY_<variant> for a key of vark and a variant of VARIANTS?
     function variant_key(key,   ks, vs, nk, nv, i, j, v) {
       nk = split(vark, ks, " "); nv = split(seen["VARIANTS"], vs, " ")
@@ -151,6 +152,7 @@ check_file() {
       have[key] = 1
     }
     END {
+      if (failed) exit 2
       n = split(reqk, a, " ")
       for (i = 1; i <= n; i++) if (!(a[i] in have)) fail("missing key " a[i] " in " fname)
       if (seen["PRODUCT_VERSION"] ~ /-beta\./ && seen["CHANNEL"] != "beta")
