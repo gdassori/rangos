@@ -69,8 +69,9 @@ The design and the task list live in [`plan/`](plan/): start with
 Every push and pull request runs `.github/workflows/vm.yml`: it builds the image, boots it
 under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
 (`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
-screenshots), and every test listed in `test/ci.list`. One of them, `test/matrix-test.sh`,
-runs the pull-request tier of the test matrix. Runs on `main` publish their report to
+screenshots), and every test listed in `test/ci.list` and its drop-ins `test/ci.d/*.list`
+(a new test adds a file there, one per task). One of them, `test/matrix-test.sh`, runs the
+pull-request tier of the test matrix. Runs on `main` publish their report to
 GitHub Pages:
 
 https://gdassori.github.io/rangos/

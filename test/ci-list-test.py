@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Tests of test/ci-list.py, the runner of test/ci.list and its drop-ins test/ci.d/*.list,
+on made-up lists in a temporary directory. Needs no VM; runs in seconds.
+
+Usage: test/ci-list-test.py
+
+  1. Order: the commands of the list run first, in order, then those of the drop-ins in
+     the byte order of their file names (so `B.list` before `a.list`, `T10.list` before
+     `T9.list`), each file's lines in order; comments and blank lines are no commands; a
+     `README` in the drop-in directory is no drop-in; every command is counted in the
+     summary line, the JSON, the table and the job summary; a failed drop-in command
+     fails the run but the commands after it still run.
+  2. Errors, each with exit status 2 and nothing run: a command listed twice (in the list
+     and a drop-in, in two drop-ins, twice in one file; both places are named), an empty
+     drop-in, an unreadable one, a file in the drop-in directory not named `*.list`, a
+     list that does not exist.
+  3. A list with no drop-in directory runs as before, and the lists of this repository
+     are valid and hold this test.
+Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+RUNNER = os.path.join(HERE, "ci-list.py")
+
+fails = 0
+
+
+def check(desc, cond, detail=""):
+    global fails
+    if cond:
+        print(f"ok   - {desc}")
+    else:
+        print(f"FAIL - {desc}" + (f": {detail}" if detail else ""))
+        fails += 1
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def runner(*args, cwd, summary=""):
+    """The runner in <cwd>. Its own output is captured, never passed on: the `ok` lines and
+    the `::group::` markers of the made-up commands are not checks of this test."""
+    return subprocess.run(
+        [sys.executable, RUNNER, *args],
+        cwd=cwd, env={**os.environ, "GITHUB_STEP_SUMMARY": summary},
+        capture_output=True, text=True, check=False,
+    )
+
+
+def tree(tmp, name, files):
+    """A directory <tmp>/<name> holding <files> ({relative path: text})."""
+    top = os.path.join(tmp, name)
+    os.makedirs(top)
+    for rel, text in files.items():
+        write(os.path.join(top, rel), text)
+    return top
+
+
+def ran(top):
+    """What the made-up commands appended to <top>/ran, one word each."""
+    try:
+        with open(os.path.join(top, "ran"), encoding="utf-8") as f:
+            return f.read().split()
+    except OSError:
+        return []
+
+
+def refused(desc, top, *expected):
+    """The runner refuses the lists of <top>: exit 2, nothing run, no results written, and
+    every string of <expected> in its error output; the listing mode refuses them too."""
+    r = runner("t/ci.list", "out/res", cwd=top)
+    check(f"{desc}: exit status 2", r.returncode == 2, f"got {r.returncode}: {r.stderr.strip()}")
+    check(f"{desc}: nothing was run", ran(top) == [] and not os.path.exists(os.path.join(top, "out", "res.json")),
+          f"ran {ran(top)}")
+    missing = [e for e in expected if e not in r.stderr]
+    check(f"{desc}: the error names {', '.join(expected)}", not missing, f"missing {missing} in: {r.stderr.strip()}")
+    r = runner("--list", "t/ci.list", cwd=top)
+    check(f"{desc}: --list exits 2 too", r.returncode == 2 and r.stdout == "", f"got {r.returncode}: {r.stdout}")
+
+
+def test_order(tmp):
+    top = tree(tmp, "order", {
+        "t/ci.list": "# a comment\necho one >> ran\n\n  echo two >> ran  \n",
+        "t/ci.d/README": "not a list\n",
+        "t/ci.d/a.list": "# lower case sorts after upper case in byte order\necho a >> ran\n",
+        "t/ci.d/B.list": "echo b1 >> ran; echo 'ok   - a check'; echo 'FAIL - a check'\n\necho b2 >> ran\n",
+        "t/ci.d/T10.list": "echo t10 >> ran; exit 3\n",
+        "t/ci.d/T9.list": "echo t9 >> ran\n",
+    })
+    order = ["one", "two", "b1", "b2", "t10", "t9", "a"]
+    summary = os.path.join(top, "summary.md")
+
+    r = runner("--list", "t/ci.list", cwd=top)
+    places = [line.split(": ", 1)[0] for line in r.stdout.splitlines()]
+    check("--list: exit status 0 and nothing run", r.returncode == 0 and ran(top) == [], r.stderr.strip())
+    check("--list: one line per command, the list first, then the drop-ins in byte order",
+          places == ["t/ci.list:2", "t/ci.list:4", "t/ci.d/B.list:1", "t/ci.d/B.list:3",
+                     "t/ci.d/T10.list:1", "t/ci.d/T9.list:1", "t/ci.d/a.list:2"], str(places))
+
+    r = runner("t/ci.list", "out/res", cwd=top, summary=summary)
+    check("run: the list first, then the drop-ins in byte order, each file in order", ran(top) == order, str(ran(top)))
+    check("run: a failed drop-in command fails the run (exit status 1)", r.returncode == 1, f"got {r.returncode}")
+    check("run: the summary line counts the drop-ins", "ci-list: 6 of 7 test(s) passed" in r.stdout, r.stdout[-300:])
+    check("run: the failed command is named", "ci-list: FAILED: echo t10 >> ran; exit 3" in r.stdout, r.stdout[-300:])
+    try:
+        with open(os.path.join(top, "out", "res.json"), encoding="utf-8") as f:
+            results = json.load(f)
+    except (OSError, ValueError) as e:
+        results = []
+        check("run: the JSON results can be read", False, str(e))
+    check("run: the JSON holds one result per command, in order",
+          [x.get("cmd", "").split()[1] for x in results] == order, str(results))
+    check("run: the JSON keeps its fields", all(sorted(x) == ["cmd", "fail", "ok", "result", "seconds"] for x in results))
+    check("run: results and check counts of the drop-in commands",
+          [(x["result"], x["ok"], x["fail"]) for x in results[2:5]] == [("pass", 1, 1), ("pass", 0, 0), ("fail", 0, 0)],
+          str(results[2:5]))
+    for path, what in ((os.path.join(top, "out", "res.md"), "table"), (summary, "job summary")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                rows = [line for line in f if line.startswith("| `")]
+        except OSError:
+            rows = []
+        check(f"run: the {what} has one row per command", len(rows) == 7 and "echo a >> ran" in rows[-1], str(rows))
+
+
+def test_errors(tmp):
+    base = {"t/ci.list": "echo one >> ran\n"}
+
+    top = tree(tmp, "dup-list", {**base, "t/ci.d/x.list": "# again\necho one >> ran\n"})
+    refused("a command of the list repeated in a drop-in", top, "t/ci.list:1", "t/ci.d/x.list:2")
+
+    top = tree(tmp, "dup-dropins", {**base, "t/ci.d/x.list": "echo x >> ran\n", "t/ci.d/y.list": "echo x >> ran\n"})
+    refused("a command in two drop-ins", top, "t/ci.d/x.list:1", "t/ci.d/y.list:1")
+
+    top = tree(tmp, "dup-same", {**base, "t/ci.d/x.list": "echo x >> ran\n\necho x >> ran\n"})
+    refused("a command twice in one drop-in", top, "t/ci.d/x.list:1", "t/ci.d/x.list:3")
+
+    top = tree(tmp, "empty", {**base, "t/ci.d/x.list": ""})
+    refused("an empty drop-in", top, "t/ci.d/x.list", "empty")
+
+    top = tree(tmp, "comments", {**base, "t/ci.d/x.list": "# only a comment\n\n"})
+    refused("a drop-in of comments only", top, "t/ci.d/x.list", "empty")
+
+    # Not by its mode: root, which a container runs as, reads a file of mode 000.
+    top = tree(tmp, "unreadable", base)
+    os.makedirs(os.path.join(top, "t", "ci.d", "x.list"))
+    refused("a drop-in that is a directory", top, "t/ci.d/x.list", "cannot be read")
+
+    top = tree(tmp, "dangling", {**base, "t/ci.d/y.list": "echo y >> ran\n"})
+    os.symlink("nowhere", os.path.join(top, "t", "ci.d", "x.list"))
+    refused("a drop-in that is a dangling link", top, "t/ci.d/x.list", "cannot be read")
+
+    top = tree(tmp, "binary", base)
+    with open(os.path.join(top, "t", "ci.d-tmp"), "wb") as f:
+        f.write(b"echo \xff\xfe >> ran\n")
+    os.makedirs(os.path.join(top, "t", "ci.d"))
+    os.rename(os.path.join(top, "t", "ci.d-tmp"), os.path.join(top, "t", "ci.d", "x.list"))
+    refused("a drop-in that is not UTF-8", top, "t/ci.d/x.list", "cannot be read")
+
+    for name in ("T09.1.lst", "T09.1.list.orig", "T09.1", "readme", ".list", ".T09.1.list.swp"):
+        top = tree(tmp, "suffix-" + name, {**base, "t/ci.d/ok.list": "echo x >> ran\n", "t/ci.d/" + name: "echo y >> ran\n"})
+        refused(f"a file named {name} in the drop-in directory", top, "t/ci.d/" + name, "not a drop-in")
+
+    top = tree(tmp, "two-errors", {**base, "t/ci.d/x.list": "", "t/ci.d/y.txt": "echo y >> ran\n"})
+    refused("two errors at once are both reported", top, "t/ci.d/x.list", "t/ci.d/y.txt")
+
+    top = tree(tmp, "no-list", {"t/ci.d/x.list": "echo x >> ran\n"})
+    refused("a list that does not exist", top, "t/ci.list", "cannot be read")
+
+
+def test_plain(tmp):
+    top = tree(tmp, "plain", {"t/ci.list": "echo one >> ran\necho two >> ran\n"})
+    r = runner("t/ci.list", "out/res", cwd=top)
+    check("a list with no drop-in directory runs as before",
+          r.returncode == 0 and ran(top) == ["one", "two"] and "ci-list: 2 of 2 test(s) passed" in r.stdout,
+          f"{r.returncode}: {r.stdout[-200:]}{r.stderr.strip()}")
+
+    top = tree(tmp, "empty-dir", {"t/ci.list": "echo one >> ran\n", "t/ci.d/README": "no drop-in yet\n"})
+    r = runner("t/ci.list", "out/res", cwd=top)
+    check("a drop-in directory with only a README adds nothing",
+          r.returncode == 0 and ran(top) == ["one"] and "ci-list: 1 of 1 test(s) passed" in r.stdout,
+          f"{r.returncode}: {r.stdout[-200:]}{r.stderr.strip()}")
+
+    r = runner(cwd=top)
+    check("no argument is a usage error", r.returncode == 2 and "usage:" in r.stderr, f"{r.returncode}: {r.stderr.strip()}")
+    r = runner("--dry", "t/ci.list", cwd=top)
+    check("an unknown option is a usage error", r.returncode == 2 and "usage:" in r.stderr and ran(top) == ["one"],
+          f"{r.returncode}: {r.stderr.strip()}")
+
+    r = runner("--list", "test/ci.list", cwd=ROOT)
+    lines = r.stdout.splitlines()
+    check("the lists of this repository are valid", r.returncode == 0 and lines, r.stderr.strip())
+    check("the lists of this repository hold this test, in a drop-in",
+          any(line.startswith("test/ci.d/") and line.endswith(": test/ci-list-test.py") for line in lines), r.stdout)
+    firsts = [i for i, line in enumerate(lines) if line.startswith("test/ci.d/")]
+    check("in this repository every command of test/ci.list comes before the drop-ins",
+          firsts and firsts == list(range(firsts[0], len(lines))), r.stdout)
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="ci-list-test-") as tmp:
+        test_order(tmp)
+        test_errors(tmp)
+        test_plain(tmp)
+    print(f"ci-list-test: {'all checks passed' if not fails else f'{fails} check(s) FAILED'}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
