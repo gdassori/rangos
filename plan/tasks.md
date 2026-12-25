@@ -702,7 +702,7 @@ greetd login with autologin (done-check rewritten: bash, not tmux, is the TTY ta
 
 ### T09.1 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`) [M4]
 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`). Detail and decisions: `plan/design/09-security.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker launched on branch task/T09.1 (verifier crate and `os-verify`, the seven Done-check cases through the real binary, one line in test/ci.list).
 - Depends: T02.1
 - Done-check: `os-verify manifest.txt manifest.minisig` exits 0 for a good file and non-zero (with the failing reason) for each of: wrong key, edited file, expired `valid_until`, lower `rollback_index`, lower `trust_epoch`, hash mismatch; 6 unit tests.
 - Out of scope: the downloader.
@@ -858,7 +858,7 @@ Design of the launcher: a small text box with autocompletion that launches progr
 
 ### T08.12 Spike: launcher candidates measured, console capabilities checked (D08.10) [M3]
 Replace the unmeasured columns of the candidates table of D08.10 with numbers, and check what the Linux console can draw, before any launcher task builds on either (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker launched on branch task/T08.12 (measurements in the booted image through CI, then the numbers into D08.10; no launcher code).
 - Depends: none
 - Done-check: `NET=1 test/run.sh 'for p in fuzzel bemenu tofi wofi rofi fzf; do apk fetch --simulate --recursive $p | tail -1; apk info -s $p; apk info -R $p; done'` exits 0 and its output (installed size, dependency list, total download per candidate, or "absent from the branch") is copied into the candidates table of D08.10 with the Alpine branch and the date; `test/run.sh 'printf "\342\224\214\342\224\200\342\224\220\342\224\202\342\224\234\342\224\244\342\224\224\342\224\230\342\226\214\302\267" > /dev/tty1; cat /dev/vcs1 | head -c 200 | od -c | head'` shows the ten glyphs of D08.10 stored on vt1 (none replaced by `?`), and the same check after `setfont` of the D03.7 console font passes or the task records which glyph is missing; a note in D08.10 records whether the console honours the 16-colour palette escape and which bytes `Alt+Enter` produces on vt1 (read back with `showkey -a` driven by QEMU `sendkey`).
 - Out of scope: building any launcher code; choosing again between the candidates unless a measured number contradicts D08.10 (then: a finding and a question, not a silent change).
