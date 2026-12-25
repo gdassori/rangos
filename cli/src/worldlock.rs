@@ -187,6 +187,32 @@ pub fn delta(before: &[Pkg], after: &[Pkg]) -> (Vec<String>, Vec<String>, Vec<St
     (added, removed, changed)
 }
 
+/// The files under `/etc` that the packages `names` own, by apk's database of installed
+/// packages (`db`), each as the `/etc` repository names it (`terminfo/x/xterm`). In that
+/// database an entry lists its directories (`F:etc/terminfo/x`) and, after each, the files
+/// in it (`R:xterm`).
+pub fn etc_files(db: &str, names: &BTreeSet<&str>) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    for entry in db.split("\n\n") {
+        let name = entry.lines().find_map(|l| l.strip_prefix("P:")).unwrap_or("");
+        if !names.contains(name) {
+            continue;
+        }
+        let mut dir = None;
+        for line in entry.lines() {
+            if let Some(d) = line.strip_prefix("F:") {
+                dir = d.strip_prefix("etc").and_then(|rest| match rest {
+                    "" => Some(String::new()),
+                    _ => rest.strip_prefix('/').map(|sub| format!("{sub}/")),
+                });
+            } else if let (Some(file), Some(d)) = (line.strip_prefix("R:"), &dir) {
+                files.insert(format!("{d}{file}"));
+            }
+        }
+    }
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +336,19 @@ mod tests {
         assert_eq!(delta(&before, &after), (strings(&["d"]), strings(&["b"]), strings(&["c"])));
         assert_eq!(delta(&before, &before), (vec![], vec![], vec![]));
         assert!(same_set(&before, &before) && !same_set(&before, &after));
+    }
+
+    #[test]
+    fn the_files_under_etc_of_named_packages() {
+        let db = "C:Q1aaaa=\nP:bash\nV:5.3-r0\nF:bin\nR:bash\nF:etc\nF:etc/bash\nR:bashrc\nZ:Q1x=\nF:etc/profile.d\nR:00-bashrc.sh\nF:usr/etcetera\nR:not-etc\nF:etcetera\nR:neither\n\n\
+                  C:Q1bbbb=\nP:alpine-baselayout\nV:3.8.0-r0\nF:etc\nR:motd\nR:shells\nF:etc/apk\nM:0:0:755\nR:arch\n\n\
+                  C:Q1cccc=\nP:tree\nV:2.2-r0\nF:usr/bin\nR:tree\n\n";
+        let of = |names: &[&str]| etc_files(db, &names.iter().copied().collect()).into_iter().collect::<Vec<_>>();
+        assert_eq!(of(&["bash"]), ["bash/bashrc", "profile.d/00-bashrc.sh"]);
+        assert_eq!(of(&["alpine-baselayout"]), ["apk/arch", "motd", "shells"]);
+        assert_eq!(of(&["bash", "tree"]), ["bash/bashrc", "profile.d/00-bashrc.sh"]);
+        assert!(of(&["tree"]).is_empty());
+        assert!(of(&["no-such-package"]).is_empty());
+        assert!(of(&[]).is_empty());
     }
 }

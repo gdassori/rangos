@@ -499,7 +499,7 @@ case " $* " in
 		i=0; until [ -e "$d/committed" ] || [ "$i" -ge 100 ]; do i=$((i + 1)); sleep 0.1; done
 	fi
 	exit "$rc" ;;
-*" commit "*)
+*" update-ref "*)
 	"$real" "$@"; rc=$?
 	: > "$d/committed"
 	exit "$rc" ;;

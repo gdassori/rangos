@@ -48,6 +48,12 @@
 //! makes the installed packages match a world file that was edited by hand or checked out,
 //! rewrites the lock file, and commits both.
 //!
+//! What a commit holds besides those two files is named one by one (`transaction_paths`):
+//! the files under `/etc` of the packages the operation installed, removed or replaced, by
+//! apk's database, the few files their scripts edit, and what this program wrote itself.
+//! It is built in an index of this program's own (`commit`), so an edit made or staged in
+//! `/etc` while apk ran is neither committed nor unstaged.
+//!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
 use crate::sub;
@@ -394,6 +400,25 @@ pub fn dropped_protected<'a>(was: &[&'a str], lines: &[&str]) -> Option<&'a str>
 /// (`try_paths`, and the world file when the tried names are all that differs in it).
 pub fn pending_paths(dirty: &BTreeSet<Vec<u8>>, try_paths: &BTreeSet<Vec<u8>>, world_is_tries_only: bool) -> Vec<Vec<u8>> {
     dirty.iter().filter(|p| !try_paths.contains(*p) && !(world_is_tries_only && p.as_slice() == WORLD_REL.as_bytes())).cloned().collect()
+}
+
+/// Files of `/etc` that belong to one package and are edited by the install and removal
+/// scripts of others, with the system's own tools (addgroup, adduser, add-shell).
+pub const SCRIPT_EDITED: [&str; 4] = ["group", "passwd", "shadow", "shells"];
+
+/// Of the paths of `/etc` that changed while a package transaction ran (`changed`), the
+/// ones that are the transaction's own, named one by one and never "whatever changed":
+/// the files the packages it installed, removed or replaced own (`owned`, from apk's
+/// database), the `.apk-new` files apk writes next to them, the files their scripts edit
+/// (`SCRIPT_EDITED`; only when a package was installed, removed or replaced: `scripts`), and
+/// the files this program wrote itself (`also`). Anything else was changed by somebody
+/// else in the meantime and is not this transaction's to commit.
+pub fn transaction_own(changed: &BTreeSet<Vec<u8>>, owned: &BTreeSet<String>, scripts: bool, also: &[String]) -> BTreeSet<Vec<u8>> {
+    let own = |p: &&Vec<u8>| {
+        let Ok(path) = std::str::from_utf8(p) else { return false };
+        owned.contains(path.strip_suffix(".apk-new").unwrap_or(path)) || (scripts && SCRIPT_EDITED.contains(&path)) || also.iter().any(|a| a == path)
+    };
+    changed.iter().filter(own).cloned().collect()
 }
 
 /// At most three of `paths`, made safe to print, and how many more there are.
@@ -929,7 +954,16 @@ fn git() -> Command {
 
 /// Runs git, feeding `input` to it; its stdout if it succeeded, its stderr as the error.
 fn git_io(args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut child = git()
+    git_index_io(None, args, input)
+}
+
+/// `git_io`, on the index file `index` instead of the repository's when one is given.
+fn git_index_io(index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut c = git();
+    if let Some(index) = index {
+        c.env("GIT_INDEX_FILE", index);
+    }
+    let mut child = c
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -992,16 +1026,26 @@ fn read_lock() -> Result<Option<(Vec<u8>, WorldLock)>, String> {
     Ok(Some((bytes, lock)))
 }
 
-/// The installed packages, read from apk's own database of them (a file; apk is not run).
-fn installed_pkgs() -> Result<Vec<Pkg>, String> {
+/// apk's own database of installed packages, as it is now (a file; apk is not run).
+fn installed_db() -> Result<String, String> {
     for path in worldlock::DB_PATHS {
         match std::fs::read_to_string(path) {
-            Ok(db) => return worldlock::installed(&db).map_err(|e| format!("cannot use apk's database of installed packages, {path}: {e}")),
+            Ok(db) => return Ok(db),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("cannot read apk's database of installed packages, {path}: {e}")),
         }
     }
     Err(format!("apk's database of installed packages is not there ({})", worldlock::DB_PATHS[0]))
+}
+
+/// The packages a database of installed packages lists.
+fn pkgs_of(db: &str) -> Result<Vec<Pkg>, String> {
+    worldlock::installed(db).map_err(|e| format!("cannot use apk's database of installed packages ({}): {e}", worldlock::DB_PATHS[0]))
+}
+
+/// The installed packages, read from apk's own database of them.
+fn installed_pkgs() -> Result<Vec<Pkg>, String> {
+    pkgs_of(&installed_db()?)
 }
 
 /// The names of the packages that are installed for the tries alone: what `apk del` of the
@@ -1066,15 +1110,33 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-/// After a change that could not be recorded: nothing stays staged, and the lock file is
-/// again what it was before (or absent, if there was none).
-fn unrecord(b: &Before) {
-    let _ = git_out(&["reset", "-q"]);
-    let _ = match &b.lock {
+/// After a change that could not be recorded: the lock file is again what it was before
+/// (or absent, if there was none). The index of the repository needs nothing: `commit`
+/// leaves it alone until the commit exists, and takes back itself what it did to it after
+/// that. What could not be put back is returned, one line each, with the path.
+fn unrecord(b: &Before) -> Vec<String> {
+    let put_back = match &b.lock {
         Some((bytes, _)) if std::fs::read(LOCK_FILE).ok().as_ref() != Some(bytes) => write_file(LOCK_FILE, bytes),
         Some(_) => Ok(()),
-        None => std::fs::remove_file(LOCK_FILE).or(Ok(())),
+        None => match std::fs::remove_file(LOCK_FILE) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot remove {LOCK_FILE}: {e}")),
+            _ => Ok(()),
+        },
     };
+    put_back.err().map(|e| format!("{LOCK_FILE} is not what it was ({e})")).into_iter().collect()
+}
+
+/// Why a change could not be recorded, and what the attempt left behind that could not be
+/// taken back (nothing, almost always).
+struct NotRecorded {
+    why: String,
+    left: Vec<String>,
+}
+
+impl From<String> for NotRecorded {
+    fn from(why: String) -> NotRecorded {
+        NotRecorded { why, left: Vec::new() }
+    }
 }
 
 /// What `/etc` looked like before an operation, to tell its changes from older ones.
@@ -1118,36 +1180,107 @@ fn changed_since(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
     Ok(now)
 }
 
-/// Stages `paths` as they are on disk and `world` and `lock` as given, and commits: the
-/// world file and the lock file always go into the same commit. The lock file on disk is
-/// written first, so that it is what the commit holds. `Ok(None)` when all that changes
-/// nothing against the last commit.
-fn commit(paths: &BTreeSet<Vec<u8>>, world: &str, lock: &str, message: &str) -> Result<Option<String>, String> {
-    if !paths.is_empty() {
-        let list: Vec<u8> = paths.iter().flat_map(|p| p.iter().copied().chain(std::iter::once(0))).collect();
-        git_io(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], &list)?;
+/// The paths of `/etc` that the package transaction which began with the database `was_db`
+/// made its own (`transaction_own`): of the paths that became dirty since `b`, the files
+/// under `/etc` of the packages that were installed, removed or replaced, by apk's database
+/// before and after, what their scripts edit, and `also`. A path that changed meanwhile and
+/// is none of these is somebody else's edit: it is not committed and stays as it is.
+fn transaction_paths(b: &Before, was_db: &str, also: &[String]) -> Result<BTreeSet<Vec<u8>>, String> {
+    let changed = changed_since(b)?;
+    if changed.is_empty() {
+        return Ok(changed);
     }
+    let now_db = installed_db()?;
+    let (added, removed, replaced) = worldlock::delta(&pkgs_of(was_db)?, &pkgs_of(&now_db)?);
+    let gone: BTreeSet<&str> = removed.iter().chain(&replaced).map(String::as_str).collect();
+    let come: BTreeSet<&str> = added.iter().chain(&replaced).map(String::as_str).collect();
+    let mut owned = worldlock::etc_files(was_db, &gone);
+    owned.extend(worldlock::etc_files(&now_db, &come));
+    Ok(transaction_own(&changed, &owned, !gone.is_empty() || !come.is_empty(), also))
+}
+
+/// apk's database of installed packages before a transaction, for `transaction_paths`.
+/// Not read where nothing is recorded (no repository: the live medium).
+fn db_before(b: &Before) -> Result<String, String> {
+    if !b.repo {
+        return Ok(String::new());
+    }
+    installed_db().map_err(|e| format!("ao: {e}; nothing was changed"))
+}
+
+/// One line, after a commit, when `/etc` holds changes made while the operation ran that
+/// are not the operation's own: they are not in the commit, and they are as they were made.
+fn say_others(who: &str, b: &Before, io: &mut Io) {
+    if let Ok(others) = changed_since(b) {
+        if !others.is_empty() {
+            let others: Vec<Vec<u8>> = others.into_iter().collect();
+            io.say(&format!("{who}: {ETC} has other changes, made while this ran, that are not in that commit and stay as they are: {} (git -C {ETC} status)", path_list(&others)));
+        }
+    }
+}
+
+/// The index file a commit is built in: this program's own, under its lock, never the
+/// repository's.
+fn private_index() -> PathBuf {
+    Path::new("/run").join(product_id()).join("ao.index")
+}
+
+/// Builds, without touching the repository's index or its branch, the commit that is the
+/// last one plus `paths` as they are on disk and `world` and `lock` as given. `Ok(None)`
+/// when that is the tree of the last commit; else the last commit and the new one.
+fn build_commit(index: &Path, paths: &[u8], world: &str, lock: &str, message: &str) -> Result<Option<(String, String)>, String> {
+    let run = |args: &[&str], input: &[u8]| git_index_io(Some(index), args, input).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+    run(&["read-tree", "HEAD"], b"")?;
+    if !paths.is_empty() {
+        run(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], paths)?;
+    }
+    let (world_blob, lock_blob) = (run(&["hash-object", "-w", "--stdin"], world.as_bytes())?, run(&["hash-object", "-w", "--stdin"], lock.as_bytes())?);
+    run(
+        &["update-index", "--add", "--cacheinfo", &format!("100644,{world_blob},{WORLD_REL}"), "--cacheinfo", &format!("100644,{lock_blob},{LOCK_REL}")],
+        b"",
+    )?;
+    let tree = run(&["write-tree"], b"")?;
+    if tree == run(&["rev-parse", "--verify", "HEAD^{tree}"], b"")? {
+        return Ok(None);
+    }
+    let old = run(&["rev-parse", "--verify", "HEAD^{commit}"], b"")?;
+    let new = run(&["commit-tree", &tree, "-p", &old, "-m", message], b"")?;
+    Ok(Some((old, new)))
+}
+
+/// Commits `paths` as they are on disk and `world` and `lock` as given, and nothing else:
+/// the world file and the lock file always go into the same commit. The lock file on disk
+/// is written first, so that it is what the commit holds. `Ok(None)` when all that changes
+/// nothing against the last commit.
+///
+/// The commit is built in an index of this program's own (`build_commit`), so that what
+/// somebody staged in the repository meanwhile is neither committed nor unstaged. Then the
+/// repository's index takes these paths, and only these, as the commit has them, and the
+/// branch moves to the commit. If the branch cannot move, the index gets those paths back
+/// as they were; if that fails too, the error says so.
+fn commit(paths: &BTreeSet<Vec<u8>>, world: &str, lock: &str, message: &str) -> Result<Option<String>, NotRecorded> {
     if std::fs::read(LOCK_FILE).ok().as_deref() != Some(lock.as_bytes()) {
         write_file(LOCK_FILE, lock.as_bytes())?;
     }
-    let blob = |content: &str| git_io(&["hash-object", "-w", "--stdin"], content.as_bytes()).map(|b| String::from_utf8_lossy(&b).trim().to_string());
-    let (world_blob, lock_blob) = (blob(world)?, blob(lock)?);
-    // One step for both files: the index never holds one without the other.
-    git_out(&[
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        &format!("100644,{world_blob},{WORLD_REL}"),
-        "--cacheinfo",
-        &format!("100644,{lock_blob},{LOCK_REL}"),
-    ])?;
-    let staged = git().args(["diff", "--cached", "--quiet"]).status().map_err(|e| format!("cannot run git: {e}"))?;
-    if staged.code() == Some(0) {
-        return Ok(None);
+    let list: Vec<u8> = paths.iter().flat_map(|p| p.iter().copied().chain(std::iter::once(0))).collect();
+    let index = private_index();
+    let _ = std::fs::remove_file(&index);
+    let built = build_commit(&index, &list, world, lock, message);
+    let _ = std::fs::remove_file(&index);
+    let Some((old, new)) = built? else { return Ok(None) };
+    let mut ours = list;
+    for rel in [WORLD_REL, LOCK_REL] {
+        ours.extend_from_slice(rel.as_bytes());
+        ours.push(0);
     }
-    git_out(&["commit", "-q", "-m", message])?;
-    let sha = git_out(&["rev-parse", "--short", "HEAD"])?;
-    Ok(Some(String::from_utf8_lossy(&sha).trim().to_string()))
+    let index_at = |commit: &str| git_io(&["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", commit], &ours);
+    index_at(&new)?;
+    if let Err(why) = git_out(&["update-ref", "-m", &format!("commit: {message}"), "HEAD", &new, &old]) {
+        let left = index_at(&old).err().map(|e| format!("the index of {ETC} still holds the change ({e}): git -C {ETC} reset takes it out")).into_iter().collect();
+        return Err(NotRecorded { why, left });
+    }
+    let sha = git_out(&["rev-parse", "--short", &new]).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or(new);
+    Ok(Some(sha))
 }
 
 /// Runs `apk <args> <names>` as root, its output shown as it comes (on stderr with
@@ -1243,6 +1376,16 @@ struct AddedVendors {
 }
 
 impl AddedVendors {
+    /// The files it wrote, as the `/etc` repository names them: they belong to the commit
+    /// of the install.
+    fn paths(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self.keys.iter().map(|k| etc_rel(k)).collect();
+        if self.repositories.is_some() {
+            paths.push(etc_rel(Path::new(vendor::REPOSITORIES)));
+        }
+        paths
+    }
+
     /// Takes it all out again. An error names every file that could not be put back.
     fn undo(&self) -> Result<(), String> {
         let mut failed = Vec::new();
@@ -1394,6 +1537,7 @@ fn starts(v: &Vendor) -> bool {
 /// (promoted) by the same commit.
 fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before()?;
+    let was_db = db_before(&b)?;
     let tried: Vec<String> = try_names().into_iter().filter(|n| names.contains(n)).collect();
     let list = names.join(" ");
     let vendors = vendor::of_packages(names);
@@ -1424,8 +1568,8 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         io.say(&format!("ao: installed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = (|| {
-        let mut paths = changed_since(&b)?;
+    let recorded = (|| -> Result<Option<String>, NotRecorded> {
+        let mut paths = transaction_paths(&b, &was_db, &added.paths())?;
         if !tried.is_empty() {
             // What the try itself changed in /etc was dirty before this operation; it
             // belongs to the package now being kept.
@@ -1443,7 +1587,10 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
             forget(&tried, io);
             try_publish();
             match &sha {
-                Some(sha) => io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}")),
+                Some(sha) => {
+                    io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}"));
+                    say_others("ao", &b, io);
+                }
                 None => io.say(&format!("ao: {list}: already installed and recorded; nothing to do")),
             }
             Ok(sha)
@@ -1451,8 +1598,10 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         Err(e) => {
             // D05.1 step 4: the record never lists something that is not installed, and the
             // system never keeps something the record could not take.
-            unrecord(&b);
-            Err(after_undo(format!("ao: could not record the change in {ETC}: {e}; {list} was removed again"), &undo(io)))
+            let mut left = e.left;
+            left.extend(unrecord(&b));
+            left.extend(undo(io));
+            Err(after_undo(format!("ao: could not record the change in {ETC}: {}; {list} was removed again", e.why), &left))
         }
     }
 }
@@ -1468,6 +1617,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
         return Err(format!("ao rm: {n} is not in {WORLD} (not installed by name); nothing was changed"));
     }
+    let was_db = db_before(&b)?;
     if !apk(io, &["--no-progress", "del"], names) {
         return Err(format!("ao: removing {} failed", names.join(" ")));
     }
@@ -1478,14 +1628,16 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         io.say(&format!("ao: removed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = changed_since(&b).and_then(|paths| {
+    let recorded = (|| -> Result<Option<String>, NotRecorded> {
+        let paths = transaction_paths(&b, &was_db, &[])?;
         let after = read_world()?;
         let world = world_for_rm(&b.head, &after, names);
         commit(&paths, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))
-    });
+    })();
     match recorded {
         Ok(Some(sha)) => {
             io.say(&format!("ao: removed {list}; recorded in {ETC} as {sha} rm: {list}"));
+            say_others("ao", &b, io);
             Ok(Some(sha))
         }
         Ok(None) => {
@@ -1493,8 +1645,11 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
             Ok(None)
         }
         Err(e) => {
-            unrecord(&b);
-            Err(format!("ao: {list} was removed, but the change could not be recorded in {ETC}: {e} (git -C {ETC} status shows it)"))
+            // The removal stands; what is taken back is the attempt to record it.
+            let mut left = e.left;
+            left.extend(unrecord(&b));
+            let also = if left.is_empty() { String::new() } else { format!("; and {}", left.join("; ")) };
+            Err(format!("ao: {list} was removed, but the change could not be recorded in {ETC}: {} (git -C {ETC} status shows it){also}", e.why))
         }
     }
 }
@@ -1570,20 +1725,37 @@ fn count_and_names(names: &[String]) -> String {
 /// After an apply that failed: puts the packages back as they were (`was`). apk is given,
 /// for that, the world file the system was last resolved from (`base`), and then the world
 /// file gets back the bytes the request found, so that `/etc` is as it was. Nothing is run
-/// when apk had not changed anything. True if the installed set is `was` again.
-fn undo_apply(io: &Io, b: &Before, base: &str, was: &[Pkg]) -> bool {
+/// when apk had not changed anything. What could not be put back is returned, one line
+/// each: a world file that could not be written (with the path), packages that are not the
+/// ones of before. Empty when everything is as it was.
+fn undo_apply(io: &Io, b: &Before, base: &str, was: &[Pkg]) -> Vec<String> {
+    let mut left = Vec::new();
     let same = || installed_pkgs().is_ok_and(|now| worldlock::same_set(&now, was));
-    if !same() && write_file(WORLD, base.as_bytes()).is_ok() {
-        let _ = apk(io, &["--quiet", "add"], &[]);
+    if !same() {
+        match write_file(WORLD, base.as_bytes()) {
+            Ok(()) => {
+                let _ = apk(io, &["--quiet", "add"], &[]);
+            }
+            Err(e) => left.push(format!("{e}, so apk was not asked to put the packages back")),
+        }
     }
     if std::fs::read(WORLD).ok().as_deref() != Some(b.world.as_bytes()) {
-        let _ = write_file(WORLD, b.world.as_bytes());
+        if let Err(e) = write_file(WORLD, b.world.as_bytes()) {
+            left.push(format!("{WORLD} is not what it was ({e})"));
+        }
     }
-    same()
+    if !same() {
+        left.push("the installed packages are not the ones of before (apk info -v; rang apply again once the cause is gone)".to_string());
+    }
+    left
 }
 
 /// The root half of `rang apply`: makes the installed packages match the world file, then
-/// commits the world file and the lock file (and what apk changed in `/etc` doing so).
+/// commits the world file and the lock file, and with them the files under `/etc` of the
+/// packages apk installed, removed or replaced doing so (`transaction_paths`), nothing else:
+/// what somebody edited or staged in `/etc` meanwhile stays as it is, uncommitted, and is
+/// named. When the change cannot be made or recorded it is taken back, and whatever could
+/// not be put back is said with its path (`after_undo`), never "as it was".
 ///
 /// Nothing to do, found without running anything and without writing anything: nothing
 /// stands uncommitted, and the lock file - which names the world file it was resolved from
@@ -1639,7 +1811,8 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
         }
     }
 
-    let was = installed_pkgs().map_err(unchanged)?;
+    let was_db = installed_db().map_err(unchanged)?;
+    let was = pkgs_of(&was_db).map_err(unchanged)?;
     let tried = try_only(&extras).map_err(unchanged)?;
     let current: Vec<Pkg> = was.iter().filter(|p| !tried.contains(&p.name)).cloned().collect();
     let entries = worldlock::world_entries(&b.world, &extras, world_name);
@@ -1657,30 +1830,27 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     };
     base.extend(world_lines(&b.world).into_iter().filter(|l| extras.iter().any(|n| n == world_name(l))));
     let base: String = base.iter().map(|l| format!("{l}\n")).collect();
-    let back = |ok: bool| {
-        if ok {
-            format!("the packages are as they were and {ETC} is as it was")
-        } else {
-            format!("the packages could not all be put back as they were (rang apply again once the cause is gone); {ETC} is as it was")
-        }
-    };
+    // Said when everything was put back; `after_undo` replaces it by what was not.
+    let back = format!("the packages are as they were and {ETC} is as it was");
 
     if !satisfied {
         io.say(&format!("rang apply: making the installed packages match {WORLD}"));
         if !apk(io, &["--no-progress", "add"], &[]) {
-            let ok = undo_apply(io, &b, &base, &was);
-            return Err(format!("rang apply: apk could not make the installed packages match {WORLD} (its own messages are above); {}", back(ok)));
+            let left = undo_apply(io, &b, &base, &was);
+            return Err(after_undo(format!("rang apply: apk could not make the installed packages match {WORLD} (its own messages are above); {back}"), &left));
         }
     }
-    let recorded = (|| {
-        let paths = changed_since(&b)?;
+    let recorded = (|| -> Result<_, NotRecorded> {
+        // Only what this transaction changed: the files of the packages apk installed,
+        // removed or replaced. An edit somebody made meanwhile is not this commit's.
+        let paths = transaction_paths(&b, &was_db, &[])?;
         let after = read_world()?;
         let world = world_content(world_without(&after, &extras), &after);
         let lock = lock_text(&after, &world)?;
         let (installed, removed, changed) = worldlock::delta(&was, &installed_pkgs()?);
         let message = apply_message(&b.head, &world, (installed.len(), removed.len(), changed.len()));
         let sha = commit(&paths, &world, &lock, &message)?;
-        Ok::<_, String>((sha, message, installed, removed, changed))
+        Ok((sha, message, installed, removed, changed))
     })();
     match recorded {
         Ok((sha, message, installed, removed, changed)) => {
@@ -1692,15 +1862,21 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
             }
             let did = if did.is_empty() { "no package installed or removed".to_string() } else { did.join(", ") };
             match &sha {
-                Some(sha) => io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}")),
+                Some(sha) => {
+                    io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}"));
+                    say_others("rang apply", &b, io);
+                }
                 None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
             }
             Ok(Applied { installed, removed, commit: sha })
         }
         Err(e) => {
-            unrecord(&b);
-            let ok = satisfied || undo_apply(io, &b, &base, &was);
-            Err(format!("rang apply: could not record the change in {ETC}: {e}; {}", back(ok)))
+            let mut left = e.left;
+            left.extend(unrecord(&b));
+            if !satisfied {
+                left.extend(undo_apply(io, &b, &base, &was));
+            }
+            Err(after_undo(format!("rang apply: could not record the change in {ETC}: {}; {back}", e.why), &left))
         }
     }
 }
@@ -1797,6 +1973,7 @@ fn try_publish() {
 fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     vendors_allowed(Verb::Try, &vendor::of_packages(names))?;
     let b = before()?;
+    let was_db = db_before(&b)?;
     let session = own_session();
     let owner = session.as_ref().and_then(|(pid, start)| owner_of(pid, start));
     let listed = names_in(&b.world);
@@ -1826,7 +2003,9 @@ fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Err(format!("ao: installing {} failed (apk's own messages are above); nothing was changed", new.join(" ")));
     }
     if b.repo {
-        if let Ok(paths) = changed_since(&b) {
+        // What the try changed in /etc: the files of the packages it installed, not whatever
+        // else was edited meanwhile.
+        if let Ok(paths) = transaction_paths(&b, &was_db, &[]) {
             for n in &new {
                 let _ = try_record(n, owner.as_deref(), &paths);
             }
@@ -2254,6 +2433,42 @@ mod tests {
         assert!(pending_paths(&set(&["apk/world"]), &set(&[]), true).is_empty());
         assert_eq!(pending_paths(&set(&["apk/world.lock"]), &set(&[]), true), [b"apk/world.lock".to_vec()]);
         assert!(pending_paths(&set(&[]), &tries, false).is_empty());
+    }
+
+    // Finding of the review of T05.11: a commit holds what the transaction changed, named
+    // from apk's database, and not whatever else became dirty while it ran.
+    #[test]
+    fn only_the_transactions_own_paths_are_committed() {
+        let set = |paths: &[&str]| paths.iter().map(|p| p.as_bytes().to_vec()).collect::<BTreeSet<Vec<u8>>>();
+        let owned: BTreeSet<String> = ["bash/bashrc", "inputrc", "terminfo/x/xterm"].iter().map(|p| p.to_string()).collect();
+        let changed = set(&["bash/bashrc", "inputrc.apk-new", "motd", "shells", "passwd", "apk/keys/vendor.rsa.pub", "terminfo/x/xterm-color", "notes.apk-new"]);
+        // the packages' own files and their .apk-new, what scripts edit, what was named
+        assert_eq!(
+            transaction_own(&changed, &owned, true, &["apk/keys/vendor.rsa.pub".to_string()]),
+            set(&["apk/keys/vendor.rsa.pub", "bash/bashrc", "inputrc.apk-new", "passwd", "shells"])
+        );
+        // an edit made meanwhile (motd), a file next to an owned one, an .apk-new of nothing owned: never
+        let own = transaction_own(&changed, &owned, true, &[]);
+        assert!(!own.contains(b"motd".as_slice()) && !own.contains(b"terminfo/x/xterm-color".as_slice()) && !own.contains(b"notes.apk-new".as_slice()));
+        // no package installed, removed or replaced: no script ran, so not even those files
+        assert_eq!(transaction_own(&set(&["motd", "shells", "passwd"]), &BTreeSet::new(), false, &[]), set(&[]));
+        // a path that is not text belongs to no package
+        let odd: BTreeSet<Vec<u8>> = [vec![0xff, b'x']].into_iter().collect();
+        assert!(transaction_own(&odd, &owned, true, &[]).is_empty());
+    }
+
+    // What could not be put back is said, with the path, in place of "as it was".
+    #[test]
+    fn a_failed_restore_is_reported_in_place_of_as_it_was() {
+        let msg = "rang apply: could not record the change in /etc: git commit-tree: refused; the packages are as they were and /etc is as it was".to_string();
+        assert_eq!(after_undo(msg.clone(), &[]), msg);
+        let left = ["/etc/apk/world.lock is not what it was (cannot write /etc/apk/world.lock: Is a directory (os error 21))".to_string()];
+        let said = after_undo(msg, &left);
+        assert_eq!(
+            said,
+            "rang apply: could not record the change in /etc: git commit-tree: refused; undoing it failed, the system was left changed: /etc/apk/world.lock is not what it was (cannot write /etc/apk/world.lock: Is a directory (os error 21))"
+        );
+        assert!(!said.contains("as it was") && !said.contains("as they were"));
     }
 
     #[test]

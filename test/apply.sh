@@ -153,8 +153,17 @@ if [ -e /usr/sbin/apk ] || [ /usr/sbin -ef /sbin ] || [ ! -x /sbin/apk ]; then
 fi
 cat > /usr/sbin/apk <<'WRAP'
 #!/bin/sh
-# Test scaffolding (test/apply.sh): writes down every apk that root starts.
+# Test scaffolding (test/apply.sh): writes down every apk that root starts. And when the
+# test left something to be done while apk runs (the file "meanwhile"), does it, once,
+# before the real apk starts; never for a simulation, which belongs to no transaction.
 { echo "$*" >> /run/apply-test/apk.log; } 2>/dev/null
+case " $* " in
+*" --simulate "*) ;;
+*)
+	if [ -f /run/apply-test/meanwhile ]; then
+		mv /run/apply-test/meanwhile /run/apply-test/meanwhile.done && sh /run/apply-test/meanwhile.done
+	fi ;;
+esac
 exec /sbin/apk "$@"
 WRAP
 chmod 755 /usr/sbin/apk
@@ -350,6 +359,72 @@ if g show "$c:apk/world.lock" | cmp -s - /etc/apk/world.lock; then echo "BACK-LO
 snap last
 rang apply; echo "LAST-RC=$?"
 unchanged LAST last
+
+# Somebody else at work in /etc while apk runs for an apply (the stand-in for apk does it,
+# after the request has looked at /etc and before it commits): a line added to motd, and a
+# new file staged. Neither is the apply's: not in its commit, and still there, as made.
+cat > $T/meanwhile <<'MEANWHILE'
+echo "a line added while apk ran" >> /etc/motd
+echo "staged while apk ran" > /etc/apply-test-staged
+/usr/bin/git -C /etc add apply-test-staged
+MEANWHILE
+echo pv >> /etc/apk/world
+rang apply --commit >$T/out 2>&1; echo "MEAN-RC=$?"
+sed 's/^/MEAN-LOG: /' $T/out | cut -c1-300
+st MEAN
+lockcmp MEAN
+echo "MEAN-DONE: $(ls $T/meanwhile.done 2>/dev/null | wc -l)"
+echo "MEAN-COMMIT-FILES: [$(g show --format= --name-only HEAD | LC_ALL=C sort | tr '\n' ' ')]"
+echo "MEAN-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
+echo "MEAN-MOTD: [$(tail -n1 /etc/motd)] in the commit: $(g show HEAD:motd | grep -c 'a line added while apk ran')"
+echo "MEAN-INSTALLED: [$(/sbin/apk info -e pv 2>/dev/null)]"
+g reset -q && g checkout -q -- motd && rm -f /etc/apply-test-staged $T/meanwhile.done; echo "MEAN-CLEANED=$?"
+st MEANCLEAN
+
+# A change that cannot be recorded, and a lock file that cannot be put back afterwards. This
+# stand-in for git (first on the PATH the root half gives git) refuses, once, to make the
+# commit object; by then the new lock file is written. It also puts a directory where the
+# lock file is written through (its name plus ".new"), so that the old one cannot be
+# written back. The packages do go back; the message must name the lock file and must not
+# say that /etc is as it was.
+if [ -e /usr/sbin/git ] || [ /usr/sbin -ef /usr/bin ] || [ ! -x /usr/bin/git ]; then
+	echo GITFAIL-SETUP=impossible
+else
+	echo GITFAIL-SETUP=ok
+	cat > /usr/sbin/git <<'WRAP'
+#!/bin/sh
+# Test scaffolding (test/apply.sh): see above.
+if [ -e /run/apply-test/git-fail ]; then
+	case " $* " in
+	*" commit-tree "*)
+		rm -f /run/apply-test/git-fail
+		mkdir /etc/apk/world.lock.new
+		echo "stand-in: the commit is refused" >&2
+		exit 1 ;;
+	esac
+fi
+exec /usr/bin/git "$@"
+WRAP
+	chmod 755 /usr/sbin/git
+	cp /etc/apk/world.lock $T/lock.before
+	/sbin/apk info -v 2>/dev/null | LC_ALL=C sort > $T/pkgs.before
+	echo tree >> /etc/apk/world
+	: > $T/git-fail
+	rang apply --commit >$T/out 2>$T/err; echo "LOCKFAIL-RC=$?"
+	rm -f /usr/sbin/git
+	sed 's/^/LOCKFAIL-ERR: /' $T/err | cut -c1-400
+	echo "LOCKFAIL-REFUSED: $(grep -c 'could not record the change in /etc: git commit-tree: stand-in: the commit is refused' $T/err)"
+	echo "LOCKFAIL-NAMES-LOCK: $(grep -c 'undoing it failed, the system was left changed: /etc/apk/world.lock is not what it was (cannot write /etc/apk/world.lock: ' $T/err)"
+	echo "LOCKFAIL-SAYS-AS-IT-WAS: $(cat $T/out $T/err | grep -c 'as it was\|as they were\|nothing was changed')"
+	st LOCKFAIL
+	if /sbin/apk info -v 2>/dev/null | LC_ALL=C sort | cmp -s - $T/pkgs.before; then echo "LOCKFAIL-PACKAGES: as before"; else echo "LOCKFAIL-PACKAGES: changed"; fi
+	if cmp -s /etc/apk/world.lock $T/lock.before; then echo "LOCKFAIL-LOCK: as before"; else echo "LOCKFAIL-LOCK: left changed, tree in it: $(grep -c '^tree=' /etc/apk/world.lock)"; fi
+	rmdir /etc/apk/world.lock.new && g checkout -q -- apk/world apk/world.lock; echo "LOCKFAIL-CLEANED=$?"
+	st LOCKFAILCLEAN
+	snap end
+	rang apply; echo "END-RC=$?"
+	unchanged END end
+fi
 rm -f /usr/sbin/apk
 ROOTSH
 echo "H-RC=$?"
@@ -531,6 +606,25 @@ if line "$out" "BACK-LOCK: as in that generation"; then
 	echo "INFO the lock file after that apply is byte for byte the one of the older generation"
 else
 	echo "INFO the lock file after that apply differs from the older generation's (the repositories offer another build now)"
+fi
+
+# --- somebody else at work in /etc while apk runs (review of T05.11, finding 1) ---
+others='rang apply: /etc has other changes, made while this ran, that are not in that commit and stay as they are: apply-test-staged, motd (git -C /etc status)'
+if all "$out" "MEAN-RC=0" "MEAN-DONE: 1" "MEAN-INSTALLED: [pv]" "MEAN-COMMITS: 9" "MEAN-SUBJECT: apply: +pv" "MEAN-COMMIT-FILES: [apk/world apk/world.lock ]" \
+	"MEAN-STATUS-LINES: 2" "MEAN-STATUS:  M motd" "MEAN-STATUS: A  apply-test-staged" "MEAN-STAGED: [apply-test-staged ]" \
+	"MEAN-MOTD: [a line added while apk ran] in the commit: 0" "MEAN-LOG: $others" "MEAN-CLEANED=0" "MEANCLEAN-COMMITS: 9" "MEANCLEAN-STATUS-LINES: 0" && lock_ok MEAN; then
+	ok "motd edited and a file staged while apk runs for rang apply: the commit (apply: +pv) holds apk/world and apk/world.lock only; the edit stands uncommitted, the staged file stays staged, both are named"
+else
+	bad "motd edited and a file staged while apk runs for rang apply: the commit (apply: +pv) holds apk/world and apk/world.lock only; the edit stands uncommitted, the staged file stays staged, both are named"
+fi
+
+# --- a restore that fails is reported (review of T05.11, finding 2) ---
+if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 9" \
+	"LOCKFAIL-PACKAGES: as before" "LOCKFAIL-LOCK: left changed, tree in it: 1" "LOCKFAIL-STATUS-LINES: 2" "LOCKFAIL-STATUS:  M apk/world" "LOCKFAIL-STATUS:  M apk/world.lock" \
+	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 9" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
+	ok "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
+else
+	bad "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
 fi
 
 check "no generated secret in any captured output or serial log" [ "$leaked" -eq 0 ]
