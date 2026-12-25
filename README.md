@@ -4,6 +4,10 @@ Rang OS (codename **Betta**) is a small, agent-first Linux distribution built on
 The design (see `plan/`; being revised, see `plan/tasks.md`):
 
 - A classic Alpine install on an encrypted disk, installed from a live ISO with networking.
+  The installed system has no second copy of itself to fall back to: a damaged package list
+  is repaired from the same live medium, step by step in
+  [`docs/recovery.md`](docs/recovery.md) (`test/recovery.sh` runs that page on an installed
+  disk).
 - A Korn shell login; agents (Claude Code with your own subscription login, or `smith`, a small
   built-in agent for local models and other providers) are programs you start, not the shell.
 - `ao` installs software: Alpine packages, big apps in an apps sysroot on `/data`, `.deb` packages
@@ -51,6 +55,15 @@ package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/`
 The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when the caller
 sets it.
 It describes the image as built: packages installed on a machine afterwards are not in it.
+
+`rang audit` on a running system lists the installed packages that are below a version with
+security fixes, according to the Alpine security database of the installed branch: the package,
+its installed version, the CVE identifiers and the version that fixes them. It exits 1 when a
+package is affected, 0 when none is, and 4 when there is no verdict (the database could not be
+downloaded or read); `rang audit --help` and `docs/man/rang.1` have the options.
+`test/secdb-scan.sh` applies the same comparison to the SBOM of every variant. In CI a package
+it finds against the published database is reported in the log and the job summary and does not
+fail the run; `SECDB_STRICT=1` makes it fail, which is for a release.
 
 The recipe builds one of three variants of the live image, chosen by `VARIANT` (`recipe.conf`
 lists them in `VARIANTS` and says what each one changes: kernel, packages, services, lockfile):
@@ -133,10 +146,13 @@ https://gdassori.github.io/rangos/
 
 The site has the latest run, one page per run and the build history. A run shows its
 result, the table of `test/ci.list` (pass/fail, duration and the number of `ok`/`FAIL`
-checks of each test), a showcase captured in the booted image by `test/showcase.sh` (`vw`
-on the example views as terminal screens, the help of `rang`, `ao` and `installer`, and an
-installer plan for a blank disk), the desktop screenshots, the timings and the sizes of
-the built artifacts. The history lists every published run, newest first, with the trend
+checks of each test), a showcase captured in the booted image by `test/showcase.sh` (what
+`vw run` draws in a terminal for a handful of views, each with the data of that machine
+and the keys that were pressed: a table and its selection, a filter, a chart, a stream and
+a form, the confirmation of an action; then an installer plan for a blank disk and the help
+of `rang`, `ao` and `installer`), the desktop screenshots, the timings and the sizes of
+the built artifacts. A view is captured only once its data is on the screen: one that
+stays empty fails the test, and `site/check.py` refuses a site that shows an empty frame. The history lists every published run, newest first, with the trend
 of the timings and sizes across runs.
 
 The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with

@@ -1,0 +1,2 @@
+# T10.11: the recovery of docs/recovery.md on an installed disk, four VM boots (the live image against the installed disk is one).
+test/recovery.sh

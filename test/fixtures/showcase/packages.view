@@ -1,0 +1,5 @@
+# Written for test/showcase.sh: the installed packages as a table to filter, and the files
+# of the selected one.
+view "Installed packages"
+table pkgs "Packages" <- apk list -I | sep ws | cols package,arch,origin,licence  every 60s
+button "Files" -> apk info -L -- {pkgs.package!}
