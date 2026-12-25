@@ -162,6 +162,11 @@ updates this file.
   project "Rang OS" in the Linear workspace, one issue per open task, ownership by the label
   group `agent` (claude, codex, astra), rules in its document "How agents coordinate here" and in
   `plan/README.md`. `plan/tasks.md` stays the source of the task text and of the evidence.
+- 2026-12-25, 1.38 launcher questions (D08.10), answered as recommended: Q08.4 (a) the launcher is
+  also what vt1 shows after login on the TTY variants, a shell one key away, the account's shell
+  stays bash; Q08.5 (a) on the desktop `Mod+Space` opens the launcher, `Mod+a` the agent window,
+  `Mod+d` stays as a second launcher binding; Q08.6 (a) no name of its own: the verb is
+  `rang launcher`, the binary `os-launcher`.
 
 ## Decisions
 
