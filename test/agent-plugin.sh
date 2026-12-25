@@ -19,11 +19,15 @@
 #   3. `rang agent use echo-agent` changes /run/os/agent.state.
 # No agent of another vendor is run: the examples are only read.
 #
-# In the guest, before the scenario and as root: the installer's copy of the shipped
-# definitions (install_agent_defs of /usr/sbin/installer, the lines of the medium) is run
-# on trees of this test, where files of another owner are already under
-# /usr/share/<product id>: they keep their owner and mode. The install itself, and the
-# state file of the installed system, are tested on an installed disk (test/agent.sh).
+# In the guest, before the scenario and as root: the steps of the installer that write
+# under /usr/share/<product id> (install_agent_defs, then install_agent_context, in the
+# installer's order; the lines of /usr/sbin/installer on the medium) are run on trees of
+# this test, where files of another owner are already under that directory: they keep
+# their owner and mode. That these two are all the steps that name the directory is
+# checked too, so that a third one cannot be added without being run here. A real install
+# cannot show this: the installer makes the target itself, nothing can be put there before
+# it. The install, and the state file of the installed system, are tested on an installed
+# disk (test/agent.sh, test/agent-context.sh).
 set -u
 
 if [ -z "${AGENT_PLUGIN_SCENARIO:-}" ]; then
@@ -67,35 +71,45 @@ rm -rf \"\$s\"
 exit \$rc"
 fi
 
-# ---- the installer's copy of the shipped definitions (in the guest, as root) ----
+# ---- the installer's steps under /usr/share/<product id> (in the guest, as root) ----
 if [ "$AGENT_PLUGIN_SCENARIO" = installer ]; then
   fail=0
   ok() { echo "ok   - $1"; }
   bad() { echo "FAIL - $1"; fail=1; }
   t=$(mktemp -d /tmp/agentcopy.XXXXXX) || exit 1
   trap 'rm -rf "$t"' EXIT
-  medium=/usr/share/$PRODUCT_ID/agents.d
-  step=$(sed -n '/^install_agent_defs() {$/,/^}$/p' /usr/sbin/installer)
-  # run_step <tree>: the step with <tree> as the installer's target, under a umask that
-  # gives nothing to anybody: the modes that come out are the ones the step sets.
-  run_step() {
+  medium=/usr/share/$PRODUCT_ID
+  # The steps, in the order cmd_run of the installer runs them (install_ao calls the first).
+  steps="install_agent_defs install_agent_context"
+  code=""
+  for f in $steps; do
+    code="$code
+$(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
+  done
+  # named: the functions of the installer with a line, not a comment, that names the
+  # directory of the product under /usr/share.
+  named=$(awk '/^[a-z_]+\(\) \{$/ { f = $1; sub(/\(\)/, "", f) } /^[ \t]*#/ { next } /usr\/share\/\$PRODUCT_ID/ { print f }' /usr/sbin/installer | sort -u | tr '\n' ' ')
+  # run_steps <tree>: the steps with <tree> as the installer's target, under a umask that
+  # gives nothing to anybody: the modes that come out are the ones the steps set.
+  run_steps() {
     (
       set -eu
       umask 077
       target=$1
       die() { echo "installer: $*" >&2; exit 1; }
-      eval "$step"
-      install_agent_defs
+      eval "$code"
+      for f in $steps; do "$f"; done
     )
   }
-  # others <directory>: owner, mode and name of all that is under it and is not agents.d.
-  others() { find "$1" -path "$1/agents.d" -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
+  # others <directory>: owner, mode and name of all that is under it and is neither
+  # agents.d nor agent, the two the steps make.
+  others() { find "$1" \( -path "$1/agents.d" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
   # copied <directory>: agents.d in it is root's, 755, and holds the definitions of the
   # medium and nothing else, each root's, 644, the same bytes.
   copied() {
     [ "$(stat -c '%u:%g %a' "$1/agents.d" 2>/dev/null)" = "0:0 755" ] || return 1
     n=0
-    for f in "$medium"/*.agent; do
+    for f in "$medium"/agents.d/*.agent; do
       [ -f "$f" ] || return 1
       n=$((n + 1))
       [ "$(stat -c '%u:%g %a' "$1/agents.d/${f##*/}" 2>/dev/null)" = "0:0 644" ] || return 1
@@ -103,6 +117,20 @@ if [ "$AGENT_PLUGIN_SCENARIO" = installer ]; then
     done
     [ "$(ls -A "$1/agents.d" | grep -c .)" -eq "$n" ]
   }
+  # context <tree>: the agent directory and /etc/claude-code of the tree are there, all of
+  # both root's, the first with the files of the medium.
+  context() {
+    [ -f "$1/etc/claude-code/CLAUDE.md" ] && [ -d "$1/usr/share/$PRODUCT_ID/agent/skills" ] || return 1
+    [ -z "$(find "$1/etc/claude-code" "$1/usr/share/$PRODUCT_ID/agent" \( ! -user 0 -o ! -group 0 \) | head -n 1)" ] || return 1
+    diff -r "$medium/agent" "$1/usr/share/$PRODUCT_ID/agent" >/dev/null
+  }
+
+  if [ "$named" = "install_agent_context install_agent_defs " ]; then
+    ok "the steps of the installer that name /usr/share/$PRODUCT_ID are install_agent_defs and install_agent_context, the two run here, and no other"
+  else
+    bad "the steps of the installer that name /usr/share/$PRODUCT_ID are install_agent_defs and install_agent_context, the two run here, and no other"
+    echo "  named: $named"
+  fi
 
   # A tree where the directory of the product is somebody else's and holds their files.
   a=$t/a/usr/share/$PRODUCT_ID
@@ -112,29 +140,29 @@ if [ "$AGENT_PLUGIN_SCENARIO" = installer ]; then
   chown 1234:4321 "$a" "$a/planted" "$a/other" "$a/other/file"
   chmod 750 "$a"; chmod 640 "$a/planted"; chmod 700 "$a/other"; chmod 600 "$a/other/file"
   before=$(others "$a")
-  run_step "$t/a"; rc=$?
-  if [ -n "$step" ] && [ "$rc" -eq 0 ] && [ "$(others "$a")" = "$before" ] && [ "$(echo "$before" | grep -c '^1234:4321 ')" -eq 4 ]; then
-    ok "the installer's copy of the definitions: a directory and files of another owner that are already under /usr/share/$PRODUCT_ID keep owner and mode (4 planted, uid 1234)"
+  run_steps "$t/a"; rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(others "$a")" = "$before" ] && [ "$(echo "$before" | grep -c '^1234:4321 ')" -eq 4 ]; then
+    ok "the installer's steps under /usr/share/$PRODUCT_ID, in its order: a directory and files of another owner that are already there keep owner and mode (4 planted, uid 1234)"
   else
-    bad "the installer's copy of the definitions: a directory and files of another owner that are already under /usr/share/$PRODUCT_ID keep owner and mode (4 planted, uid 1234)"
+    bad "the installer's steps under /usr/share/$PRODUCT_ID, in its order: a directory and files of another owner that are already there keep owner and mode (4 planted, uid 1234)"
     echo "  rc=$rc"; echo "$before" | sed 's/^/  before| /'; others "$a" | sed 's/^/  after | /'
   fi
-  if copied "$a"; then
-    ok "next to them agents.d is root's, mode 755, with the definitions of the medium and nothing else, each root's, mode 644, the same bytes"
+  if copied "$a" && context "$t/a"; then
+    ok "next to them agents.d is root's, mode 755, with the definitions of the medium and nothing else, each root's, mode 644, the same bytes; agent and /etc/claude-code are there, all of both root's"
   else
-    bad "next to them agents.d is root's, mode 755, with the definitions of the medium and nothing else, each root's, mode 644, the same bytes"
-    ls -lan "$a/agents.d" 2>&1 | sed 's/^/  /'
+    bad "next to them agents.d is root's, mode 755, with the definitions of the medium and nothing else, each root's, mode 644, the same bytes; agent and /etc/claude-code are there, all of both root's"
+    ls -lanR "$a" "$t/a/etc" 2>&1 | head -n 60 | sed 's/^/  /'
   fi
 
-  # A tree where the directory of the product is not there: the step makes it.
+  # A tree where the directory of the product is not there: the first step makes it.
   b=$t/b/usr/share/$PRODUCT_ID
   mkdir -p "$t/b/usr/share"
-  run_step "$t/b"; rc=$?
-  if [ "$rc" -eq 0 ] && [ "$(stat -c '%u:%g %a' "$b" 2>/dev/null)" = "0:0 755" ] && copied "$b"; then
-    ok "where /usr/share/$PRODUCT_ID is not there the step makes it root's, mode 755, whatever the umask, with agents.d and the definitions as above"
+  run_steps "$t/b"; rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(stat -c '%u:%g %a' "$b" 2>/dev/null)" = "0:0 755" ] && copied "$b" && context "$t/b"; then
+    ok "where /usr/share/$PRODUCT_ID is not there the steps make it root's, mode 755, whatever the umask, with agents.d, the definitions and agent as above"
   else
-    bad "where /usr/share/$PRODUCT_ID is not there the step makes it root's, mode 755, whatever the umask, with agents.d and the definitions as above"
-    echo "  rc=$rc"; ls -lanR "$t/b/usr/share" 2>&1 | sed 's/^/  /'
+    bad "where /usr/share/$PRODUCT_ID is not there the steps make it root's, mode 755, whatever the umask, with agents.d, the definitions and agent as above"
+    echo "  rc=$rc"; ls -lanR "$t/b/usr/share" 2>&1 | head -n 60 | sed 's/^/  /'
   fi
   exit "$fail"
 fi
@@ -161,7 +189,7 @@ cfg=$HOME/.config/$PRODUCT_ID
 mkdir -p "$cfg/agents.d" "$tmp/bin" "$tmp/work"
 cd "$tmp/work" || exit 1
 
-# In the guest the checks of the installer's copy ran before these: a failure there is one here.
+# In the guest the checks of the installer's steps ran before these: a failure there is one here.
 fail=${AGENT_PLUGIN_FAILED:-0}
 ok() { echo "ok   - $1"; }
 bad() { echo "FAIL - $1"; fail=1; }

@@ -269,15 +269,28 @@ seed_etc_git() {
 # medium, where the build wrote them from the recipe (like ao and rang they are part of
 # the image, not of an apk package yet: X21.4). It runs before /etc becomes a git
 # repository, so that the first commit holds the managed file and the links.
+# Owner and mode are set on what this step makes and on nothing else (T06.8): all of
+# /etc/claude-code and all of /usr/share/<product id>/agent, which are its own, and the
+# directory of the product only if it was not there. What else is under
+# /usr/share/<product id> keeps the owner and the mode it has.
+# It reads $target and $PRODUCT_ID and calls nothing else of this file but `die`:
+# test/agent-plugin.sh runs these lines, after those of install_agent_defs, on a tree of
+# its own.
 install_agent_context() {
 	[ -f /etc/claude-code/CLAUDE.md ] || die "no /etc/claude-code/CLAUDE.md on this medium (it is part of the image)"
 	[ -d "/usr/share/$PRODUCT_ID/agent/skills" ] || die "no /usr/share/$PRODUCT_ID/agent/skills on this medium (it is part of the image)"
-	mkdir -p "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	mkdir -p "$target/etc/claude-code"
 	cp -a /etc/claude-code/. "$target/etc/claude-code/"
-	rm -rf "$target/usr/share/$PRODUCT_ID/agent"
-	cp -a "/usr/share/$PRODUCT_ID/agent" "$target/usr/share/$PRODUCT_ID/agent"
-	chown -R -h 0:0 "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
-	chmod 755 "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
+	rm -rf "$share/agent"
+	cp -a "/usr/share/$PRODUCT_ID/agent" "$share/agent"
+	chown -R -h 0:0 "$target/etc/claude-code" "$share/agent"
+	chmod 755 "$target/etc/claude-code"
 }
 
 # root_locked: root's password field in the target's shadow file starts with ! or *, which
@@ -312,7 +325,9 @@ INTERFACES
 # only if it was not there, `agents.d`, and each file copied. What else is under
 # /usr/share/<product id> keeps the owner and the mode it has.
 # It reads $target and $PRODUCT_ID and calls nothing else of this file but `die`:
-# test/agent-plugin.sh runs these lines by themselves on a tree of its own.
+# test/agent-plugin.sh runs these lines, and then those of install_agent_context, on a
+# tree of its own. A step that writes under /usr/share/<product id> is written the same
+# way, and that test names the steps that do.
 install_agent_defs() {
 	defs=/usr/share/$PRODUCT_ID/agents.d
 	[ -d "$defs" ] || return 0
