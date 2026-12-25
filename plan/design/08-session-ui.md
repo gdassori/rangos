@@ -319,7 +319,7 @@ option (spike, 2026-12-25, in the design session: Rust 1.100, x86_64 glibc host,
 | `bemenu` | curses, Wayland, X11 back ends | GPL-3.0-or-later (program), LGPL-3.0-or-later (library) | 10 shared libraries, one package for the three back ends: musl libc, ncursesw, wayland-client, libxkbcommon, cairo, pango, pangocairo, glib (gobject), libX11, libXinerama | the only one with both | a dmenu: filters lines, returns one | rejected, below |
 | `tofi` | Wayland layer surface | MIT | 12 shared libraries: musl libc, musl-fts, wayland-client, freetype, harfbuzz, cairo, pango, pangocairo, glib (gio, glib, gobject), libxkbcommon | no | `.desktop` or dmenu lines | rejected: same limits as `fuzzel`, fewer features |
 | `wofi` | Wayland, GTK 3 | GPL-3.0-only | 10 shared libraries: musl libc, GTK 3 (libgtk-3, libgdk-3), gdk-pixbuf, cairo, pango, glib (gio, glib, gobject), wayland-client | no | `.desktop`, dmenu | rejected: GTK is a toolkit the product has refused once already (D07.4, D08.6) |
-| `rofi` | X11; Wayland in recent releases | MIT | the package `rofi` has none (data only); `apk add rofi` installs `rofi-x11-wayland` for the name, which needs `rofi` and 22 shared libraries: musl libc, cairo, pango, pangocairo, gdk-pixbuf, glib (gio, glib, gmodule, gobject), startup-notification, wayland-client, wayland-cursor, eight xcb libraries, libxkbcommon, libxkbcommon-x11 | no | modes and scripts | rejected: the largest dependency set of the group for a text box |
+| `rofi` | X11; Wayland in recent releases | MIT | the package `rofi` has none (data only); `apk add rofi` installs `rofi-x11-wayland` for the name, which needs `rofi` and 22 shared libraries: musl libc, cairo, pango, pangocairo, gdk-pixbuf, glib (gio, glib, gmodule, gobject), startup-notification, wayland-client, wayland-cursor, eight xcb libraries, libxkbcommon, libxkbcommon-x11 | no | modes and scripts | rejected on reasons (1) to (3) below. Corrected 2026-12-25 (ruling 1.42): the reason first written here, "the largest dependency set of the group for a text box", was disproved by T08.12: `wofi` has the largest, and `rofi` is level with `fuzzel` |
 | `fzf` | terminal | MIT | 2: `/bin/sh` and musl libc (one binary, linked against the C library) | no (no Wayland) | filters lines from a pipe; behaviour is shell glue around it | rejected: the glue is shell (`sh -c` on built strings), the opposite of the argv rule below |
 
 Measured cost of each package (T08.12, 2026-12-25, Alpine `v3.25`, CI run 51787757925). "Alone" is `apk info
@@ -350,6 +350,13 @@ foot, `fuzzel` adds one package of 198 KiB, `tofi` two (124 KiB), `bemenu` two (
 budget of the surface skin and the 1.5 MiB of the text skin (table "Size and dependency cost in the image").
 Question: does the owner keep the choice knowing that the existing desktop components cost less than a
 quarter of a MiB there?
+
+Decided 2026-12-25 (ruling 1.42), after these questions were put to the owner: the decision stands and the
+product builds its own launcher. (a) `rofi` stays rejected, on reasons (1) to (3) alone; its row in the
+candidates table no longer gives its dependency set as the reason. (b) The `fzf` row gives its two
+dependencies; it is rejected for the shell glue, as before. (c) The 0.2 MiB an existing desktop component
+would cost does not buy the console: ruling 1.38 wants one program with two skins and the argv rule, and no
+measured candidate has both skins. The 6 MiB of the surface skin is a ceiling, not a target.
 
 Why not adopt. (1) Every existing component is, at heart, "filter these lines and print the chosen one". The
 product's launcher has to rank five sources of different kinds against each other, say on each row what kind
@@ -471,7 +478,10 @@ adds tokens to it rather than colours of its own.
 - Type. Desktop: DejaVu Sans 22 px in the text field, 14 px for descriptions, DejaVu Sans Mono 15 px for names
   and for the footer's argv (D08.7's fonts; no new font). Console: the console font of D03.7; glyphs are
   limited to ASCII plus the box-drawing set every console font has (`┌ ─ ┐ │ ├ ┤ └ ┘ ▌ ·`), which T08.12
-  verifies on the real console.
+  verifies on the real console. Corrected 2026-12-25 by that measurement and ruling 1.42: `▌` (U+258C) is in
+  neither console font of D03.7, so on the console the selected-row mark is a glyph both fonts hold (U+2588
+  `█` is measured present); the launcher task picks it from the measured set and its test asserts that it is
+  stored on vt1.
 - Shape. Desktop card: 680 px wide, 14 px corner radius, 1 px hairline, a soft shadow drawn by the client
   (sway draws none), rows 42 px. Text skin: 76 columns, square corners, one blank row above and below the list.
 - Motion. Desktop only: the card fades in and rises 8 px over 120 ms; the selection bar slides 80 ms; hiding
@@ -485,8 +495,13 @@ adds tokens to it rather than colours of its own.
 machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 51787757925, the lines between
 `=== T08.12 console BEGIN ===` and `END` in the log of job `test`.
 
-- The console itself. As booted, vt1 is on the kernel's dummy console (80x25, no frame buffer): `simpledrm`
-  is in the image but is not loaded at boot. The test loads it for the run; vt1 then is a frame buffer
+- The console itself. Two states, kept apart. As measured by T08.12 (run 51787757925, before finding F49 was
+  fixed): as booted, vt1 was on the kernel's dummy console (80x25, no frame buffer), because `simpledrm` was
+  in the image but not loaded at boot. Since pull request 22 (F49, 2026-12-25) the image loads `simpledrm` at
+  boot (`/etc/modules-load.d/console.conf`, checked by `test/console.sh`), so vt1 is a frame buffer console as
+  booted and the dummy console is no longer what a user meets; the test's own loading step is now only a
+  fallback, and its "as booted" line names the driver it finds. In the original measurement the test loaded
+  the driver for the run; vt1 then is a frame buffer
   console of 160x50 cells (1280x800, 32 bits per pixel). The glyphs with the kernel's font were checked on
   both; the Terminus fonts, the palette and the keys on the frame buffer console.
 - Glyphs, the kernel's own font. The ten glyphs are stored on vt1 each as a glyph of its own, none replaced
@@ -498,7 +513,8 @@ machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 5178
   the kernel stores `#` in its cell (an ASCII stand-in, not `?`). U+2588 `█` is in both; U+2590 `▐` and
   U+2503 `┃` are not. So the sentence under "Type" above, "the box-drawing set every console font has",
   holds for nine glyphs and not for `▌`. Question for the owner: which mark does the text skin draw on the
-  selected row on the console: `█`, one of the nine, or does D03.7 take a font that has `▌`?
+  selected row on the console: `█`, one of the nine, or does D03.7 take a font that has `▌`? Decided
+  2026-12-25 (ruling 1.42): a glyph both fonts hold; D03.7's fonts stay.
 - Palette. The console takes the palette escape (`ESC ] P n rrggbb`): the sequence is consumed, and each of
   the 16 entries, once set, is the colour a full block is then drawn in (pixel read back from `/dev/fb0`;
   foreground, SGR 30-37 for entries 0-7 and 90-97 for 8-15), 16 of 16 with the kernel's font and 16 of 16
