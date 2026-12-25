@@ -274,6 +274,23 @@ seed_etc_git() {
 	[ -z "$(etc_git status --porcelain)" ] || die "$target/etc: not clean right after the install commit"
 }
 
+# install_agent_context (T06.6, D06.5): what an agent reads about this system - the managed
+# file /etc/claude-code/CLAUDE.md, the skills under /usr/share/<product id>/agent and the
+# links in /etc/claude-code/.claude/skills that Claude Code finds them by - copied from this
+# medium, where the build wrote them from the recipe (like ao and rang they are part of
+# the image, not of an apk package yet: X21.4). It runs before /etc becomes a git
+# repository, so that the first commit holds the managed file and the links.
+install_agent_context() {
+	[ -f /etc/claude-code/CLAUDE.md ] || die "no /etc/claude-code/CLAUDE.md on this medium (it is part of the image)"
+	[ -d "/usr/share/$PRODUCT_ID/agent/skills" ] || die "no /usr/share/$PRODUCT_ID/agent/skills on this medium (it is part of the image)"
+	mkdir -p "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
+	cp -a /etc/claude-code/. "$target/etc/claude-code/"
+	rm -rf "$target/usr/share/$PRODUCT_ID/agent"
+	cp -a "/usr/share/$PRODUCT_ID/agent" "$target/usr/share/$PRODUCT_ID/agent"
+	chown -R -h 0:0 "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
+	chmod 755 "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
+}
+
 # root_locked: root's password field in the target's shadow file starts with ! or *, which
 # no typed password matches.
 root_locked() {
@@ -538,9 +555,10 @@ ENTRY
 	root_locked || chroot "$target" passwd -l root >/dev/null 2>&1 || true
 	root_locked || die "could not lock the root account of $target"
 
-	log "network at boot, and the package front door (ao)"
+	log "network at boot, the package front door (ao), and what an agent reads about this system"
 	install_network
 	install_ao
+	install_agent_context
 
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git

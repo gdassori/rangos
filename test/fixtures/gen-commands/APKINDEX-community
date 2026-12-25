@@ -1,0 +1,73 @@
+C:Q1fixture0=
+P:ripgrep
+V:1.0-r0
+A:x86_64
+T:ripgrep package
+o:ripgrep
+p:cmd:rg=1.0-r0
+
+C:Q1fixture1=
+P:gvim
+V:1.0-r0
+A:x86_64
+T:gvim package
+o:vim
+k:1
+p:cmd:vim=1.0-r0 cmd:gvim=1.0-r0
+
+C:Q1fixture2=
+P:vim
+V:1.0-r0
+A:x86_64
+T:vim package
+o:vim
+k:10
+p:cmd:vim=1.0-r0
+
+C:Q1fixture3=
+P:libressl-nc
+V:1.0-r0
+A:x86_64
+T:libressl-nc package
+o:libressl
+p:cmd:nc=1.0-r0
+
+C:Q1fixture4=
+P:docker-cli
+V:1.0-r0
+A:x86_64
+T:docker-cli package
+o:docker
+p:cmd:docker=1.0-r0
+
+C:Q1fixture5=
+P:xorg-server-xephyr
+V:1.0-r0
+A:x86_64
+T:xorg-server-xephyr package
+o:xorg-server
+p:cmd:Xephyr=1.0-r0
+
+C:Q1fixture6=
+P:ex-two
+V:1.0-r0
+A:x86_64
+T:ex-two package
+o:ex-two
+p:cmd:ex=1.0-r0
+
+C:Q1fixture7=
+P:ex-one
+V:1.0-r0
+A:x86_64
+T:ex-one package
+o:ex-one
+p:cmd:ex=1.0-r0
+
+C:Q1fixture8=
+P:quotes
+V:1.0-r0
+A:x86_64
+T:quotes package
+o:quotes
+p:cmd:quotes=1.0-r0

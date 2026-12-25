@@ -11,9 +11,12 @@ use std::io::Write;
 use std::process::ExitCode;
 
 pub mod agent;
+pub mod apkver;
 pub mod app;
+pub mod audit;
 pub mod backup;
 pub mod etcown;
+pub mod json;
 pub mod pkg;
 mod sha256;
 mod sub;
@@ -60,6 +63,7 @@ pub const RANG: Table = Table {
         Verb { name: "win", summary: "list or act on windows", task: "T08.5" },
         Verb { name: "bug", summary: "file a prefilled hardware/bug report issue", task: "T11.16" },
         Verb { name: "repair", summary: "repair a broken update or ESP", task: "T04.6" },
+        Verb { name: "audit", summary: "list installed packages with known security fixes pending", task: "T09.6" },
     ],
 };
 
@@ -138,6 +142,10 @@ fn dispatch(
         if table.bin == "rang" && v.name == "backup" {
             return backup::run_live(rest, out, err);
         }
+        // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
+        if table.bin == "rang" && v.name == "audit" {
+            return audit::run_live(rest, out, err);
+        }
         return run_stub(table.bin, v, rest, out, err);
     }
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
@@ -184,6 +192,54 @@ pub fn help_text(table: &Table) -> String {
     }
     s
 }
+
+/// The section of rang(1) on `rang audit` (T09.6, D09.10); `rang audit --help` is the short form.
+const AUDIT_MAN: &str = "\
+.SH AUDIT
+.B rang audit
+[\\-\\-json] [\\-\\-db \\fIdir\\fR|\\fIfile\\fR|\\fIhttps-url\\fR] [\\-\\-sbom \\fIfile\\fR] [\\-\\-branch \\fIbranch\\fR]
+.PP
+Lists the installed packages that are below a version with security fixes. The packages
+and their versions are read from the apk database of this system; the fixed versions from
+the Alpine security database of the installed branch, which names, for each package, the
+versions that fixed a vulnerability and the identifiers (CVE) fixed there. A package is
+affected when its installed version is lower than a listed one, in apk's own version
+ordering. Each affected package is printed with its installed version, the version that
+fixes it and the identifiers, one line per fixed version, then one summary line. The
+database lists fixed vulnerabilities only: one with no fixed package yet is not in it.
+.TP
+.B \\-\\-db \\fIsource\\fR
+The database: a directory holding main.json and community.json, one such file, or the
+https URL of such a directory. Default: https://secdb.alpinelinux.org/\\fIbranch\\fR,
+downloaded with wget, never as root (started by root, the download runs as nobody).
+A download of more than 64 MiB, or one that takes longer than two minutes, is stopped.
+Nothing is kept: with no network, give a copy with \\-\\-db.
+.TP
+.B \\-\\-sbom \\fIfile\\fR
+Check the apk packages of a CycloneDX SBOM (the one published with an image) instead of
+this system's.
+.TP
+.B \\-\\-branch \\fIbranch\\fR
+The Alpine branch of the packages (v3.25, edge), for a system or an SBOM that does not say
+it. The system says it in /etc/apk/repositories or in /etc/os/apps-sysroot.conf, the SBOM
+in its metadata. The branch has to be known with \\-\\-db too: every database file states
+the branch it is for, and one for another branch than the packages' is refused. A branch
+named here that is not the one the system or the SBOM states is refused as well.
+.TP
+.B \\-\\-json
+One JSON object: branch, source, packages (how many were checked), listed (how many have
+an entry in the database), affected (package, installed, origin, fixes: version and ids)
+and uncomparable.
+.PP
+Exit status: 0 no package is affected; 1 at least one is; 2 usage error; 4 no verdict:
+the database or the package list could not be read, downloaded or understood, or the
+branch of the packages is not known, or the database is of another branch, or lists no
+package. A package list with a name or a
+version that is not one is not understood: nothing can be compared with it. On 4 nothing
+is printed on stdout, and one line on stderr says why. A version listed in the database
+that is not a version cannot be compared either: that one is a warning on stderr and is
+counted in the summary, and does not change the exit status.
+";
 
 /// Man page text for `table`: also used by `--man` and to check that the
 /// committed `docs/man/*.1` files are up to date (see the tests below).
@@ -236,10 +292,16 @@ pub fn man_page(table: &Table) -> String {
         s += ".SH BACKUP\n";
         s += "\\fBrang backup\\fR \\fIcommand\\fR [\\-\\-root \\fIdir\\fR] [\\-\\-json], run as root, with the restic package installed. Commands: \\fBinit\\fR \\fIrepository\\fR [\\-\\-key\\-file \\fIfile\\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \\fBrun\\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \\fBlist\\fR lists the snapshots. \\fBrestore\\fR \\fIsnapshot\\fR [\\fIpath\\fR...] writes a snapshot (\\(lqlatest\\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \\fBlocal\\fR rules: fstab, crypttab, machine\\-id, SSH host keys) is left as it is unless it is named itself \\- naming a directory above it does not restore it \\- and the command lists what it left. \\fBcheck\\fR verifies the repository. \\fBrules\\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \\fBrang backup \\-\\-help\\fR prints the same in short.\n";
     }
+    if table.bin == "rang" {
+        s += AUDIT_MAN;
+    }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
     s += ".SH EXIT STATUS\n";
     s += "0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.\n";
+    if table.bin == "rang" {
+        s += "\\fBrang audit\\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.\n";
+    }
     s
 }
 
@@ -369,6 +431,28 @@ mod tests {
         let man = man_page(&RANG);
         assert!(man.contains(".B apply\n") && man.contains(".SH APPLY\n") && man.contains("\\-\\-commit"));
         assert!(man_page(&AO).contains("/etc/apk/world.lock"));
+    }
+
+    #[test]
+    fn audit_is_dispatched_to_its_own_code() {
+        // `rang audit --help` is the verb's usage, not the stub's "unknown flag".
+        let (code, out, _) = run_captured(&RANG, &["audit", "--help"], false);
+        assert_eq!(code, 0);
+        assert_eq!(out, audit::HELP);
+        let (code, out, err) = run_captured(&RANG, &["audit", "--bogus"], false);
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("rang audit: unknown flag: --bogus"));
+        // A database that is not there: no verdict (4), never the stub's exit 0.
+        let (code, out, err) = run_captured(&RANG, &["audit", "--db", "/nonexistent/secdb.json"], false);
+        assert_eq!(code, audit::EXIT_NO_VERDICT);
+        assert!(out.is_empty());
+        assert!(err.contains("no verdict"));
+        // The verb is in the help and in the man page, with its exit codes.
+        assert!(help_text(&RANG).contains("\n  audit "));
+        let man = man_page(&RANG);
+        assert!(man.contains(".SH AUDIT\n") && man.contains("4 no verdict"));
+        assert!(!man_page(&AO).contains("AUDIT"));
     }
 
     #[test]

@@ -1,0 +1,2 @@
+# The commands database generator and its output (T05.5).
+test/gen-commands.sh
