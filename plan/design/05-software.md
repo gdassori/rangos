@@ -160,10 +160,42 @@ design (9, 6); views (7).
   once; what was read is what the rules judge and what the commit holds (handed to git as
   content, never read by git from `/etc`). A file changed after that read keeps the
   change: the path then differs from the commit, not staged, and is named in the same
-  line. `ao add` and `ao rm` commit through the same mechanism. A path somebody staged
-  meanwhile is never committed; a commit somebody else made meanwhile is never built
-  upon: nothing is recorded and the packages are put back. Known limits: a file of a package of the
-  transaction that somebody edits while apk writes it is committed with it (the file
+  line. `ao add` and `ao rm` commit through the same mechanism.
+
+  The branch and the repository's index move to the commit in one critical section that
+  git itself respects. The program takes the repository's index lock the way git does
+  (`index.lock` in the git directory, created exclusively); while it holds it, every git
+  command that stages or commits stops with git's own message about that file, and
+  commands that only read (`git status`) go on. A lock somebody else holds is waited for,
+  one second; if it stays, nothing is recorded, the line names the lock file, and the
+  packages are put back. Inside the lock, in this order: the index is copied (with its
+  modification time, by which git tells what it must compare by content); on the copy,
+  every path of the commit whose entry is still the last commit's takes the new commit's
+  entry, or loses it; an entry that is neither was staged by somebody since the
+  transaction looked: it is left exactly as it is and the path is remembered; the
+  prepared copy is written into the lock file; `git update-ref HEAD <new> <old>` moves
+  the branch, only if its last commit is still the one the new commit was built on; the
+  lock file is renamed over the index, which updates the index and releases the lock at
+  once. If the branch does not move (somebody else committed meanwhile), the lock file is
+  removed and the index was never touched: nothing is recorded, nothing is put on top of
+  their commit, and the packages are put back. A path left staged is named (`left
+  uncommitted, staged by somebody while this ran and left staged: ...`, and in
+  `uncommitted`): what they staged is still the index entry, their file is not touched,
+  and the commit holds the path as it was read. A staged entry that stands where the
+  commit has a file and a directory of one name stops the record (git would drop the
+  entry to make room). Nothing slow runs inside the lock: three git commands, on the
+  index copy and the branch. A process killed inside leaves `index.lock` behind; if it
+  dies in the one rename between the branch and the index, the branch is also one commit
+  ahead of the index, which `git -C /etc reset` settles. With the file left behind,
+  `git status` still answers, a git command that stages or commits stops with git's
+  message about the file, and the next `ao` or `rang apply` names the file and how root
+  removes it before it changes anything. The copy is read and written
+  by git itself, so the format of the index is git's business: a split index, index
+  version 4 and the untracked cache are covered by a test, and the installer turns none
+  of them on.
+
+  Known limits: a file of a package of the transaction that somebody edits while apk
+  writes it is committed with it (the file
   list establishes it, its content is not checked), and so is a hand-made account whose
   name is a word of one of those scripts. `ao add`, `ao rm` and `ao try` still commit or
   record every path that became dirty, as before T05.11; routing them through the same
