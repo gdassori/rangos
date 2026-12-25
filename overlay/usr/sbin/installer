@@ -303,8 +303,10 @@ INTERFACES
 install_ao() {
 	[ -x /usr/bin/ao ] || die "no /usr/bin/ao on this medium (it is part of the image)"
 	[ -x /usr/bin/rang ] || die "no /usr/bin/rang on this medium (it is part of the image)"
+	# `vw` too (F66, F63): views run on the installed system as they do on this medium.
+	[ -x /usr/bin/vw ] || die "no /usr/bin/vw on this medium (it is part of the image)"
 	[ -x "$target/usr/bin/doas" ] || die "no doas in $target (it is part of the base package set)"
-	for b in ao rang; do
+	for b in ao rang vw; do
 		cp "/usr/bin/$b" "$target/usr/bin/$b"
 		chown 0:0 "$target/usr/bin/$b"
 		chmod 755 "$target/usr/bin/$b"
