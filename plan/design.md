@@ -157,9 +157,11 @@ updates this file.
   questions, not guesses.
 - 2026-12-25, 1.37 coordination: "ho creato linear [...] dovresti usarlo per coordinarti con Astra,
   cosi' lavorate insieme" (a Linear workspace exists; use it to coordinate with Astra, so the two
-  work together). Not yet in effect: the cloud session of that day had no Linear tools loaded;
-  until it has, `plan/tasks.md` stays the only source of task state. Open: who Astra is and which
-  tasks are Astra's, to be read from Linear or asked.
+  work together). Then: "da ora usalo, lo daro' anche a codex e vi dovete coordinare
+  da li'" (use it from now on; Codex gets it too; coordinate there). In effect since 2026-12-25:
+  project "Rang OS" in the Linear workspace, one issue per open task, ownership by the label
+  group `agent` (claude, codex, astra), rules in its document "How agents coordinate here" and in
+  `plan/README.md`. `plan/tasks.md` stays the source of the task text and of the evidence.
 
 ## Decisions
 

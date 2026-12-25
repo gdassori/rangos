@@ -49,6 +49,22 @@ place, scenario, fix; triage A = the user decides, B = fix now), never silent fi
 task. A change of plan is its own commit with its reason; growth of scope is a question to the user.
 Reviews by a fresh reader at milestone boundaries and before anything is released.
 
+## Working with other agents (ruling 1.37)
+
+More than one agent works on this repository (Claude, Codex, Astra). They coordinate in the Linear
+project "Rang OS" (workspace `rangos`): one issue per open task, titled `<task id> <title>`.
+All agents act there as the same user, so ownership is the label group `agent`.
+
+- Before starting a task: its issue must be in Todo, carry no `agent` label, and have no open
+  blocking issue. Claim it: set your `agent` label, move it to In Progress, comment the branch name
+  and which shared files you will touch (`test/ci.list`, `.github/workflows/vm.yml`,
+  `overlay/usr/sbin/installer`). Never work on an issue with another agent's label.
+- Pull request open: In Review, with the link. Squash-merged and ticked here with evidence: Done.
+- Release without finishing: comment what is done and what is left, remove the label, back to Todo.
+- `plan/tasks.md` keeps the task text, the evidence and the findings diary; pull with rebase right
+  before every commit to it and never rewrite another agent's entry. The issue mirrors the status.
+- The full rules are in the Linear document "How agents coordinate here".
+
 ## Rules that always hold
 
 - **English only** in code, docs, commits and the plan. The user may write in Italian; their words
