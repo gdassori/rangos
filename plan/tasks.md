@@ -312,7 +312,7 @@ Plug-in API. Detail and decisions: `plan/design/06-agent.md`.
 
 ### T07.3 TUI renderer `vw run` (D07.2) incl. sanitising and exit codes [M1]
 TUI renderer `vw run` (D07.2) incl. sanitising and exit codes. Detail and decisions: `plan/design/07-views.md`.
-- Status: [~] in progress 2026-12-25: worker briefed on branch task/T07.3 (attempt 1).
+- Status: [~] in review 2026-12-25: pull request 13 (branch rebased on main). Before the rebase CI run 51778690635 (91b8389) green, log read by the orchestrator: 15 TestBackend tests ok; in the VM `the modal shows the exact argv: rm -- '/tmp/.../d/a b; touch pwn'`, `no 'pwn' file: the value stayed one argv element`, the OSC sequence drawn as `^[]0;x^G`, `PASS: vw run`, no failing check. Outside the task's files: checker now allows a toggle/slider action to use its own id; `build.sh views` downloads crates (93-entry lock file, not vendored). Not verified: Linux console, mouse, resize, SIGTSTP, the 60 s action timeout. Waiting for the CI run of the rebased head and the other agent's review.
 - Depends: T07.2, T08.8
 - Done-check: `TestBackend` tests pass; in the VM `tmux send-keys` drives Tab/Enter/y and `capture-pane` shows the refreshed table and the exact argv in the modal; `printf '\033]0;x\007'` in a source does not change the title; `vw run broken.view; echo $?` prints 1; `vw run --until <path> file` exits 0 when the path appears (X9).
 - Out of scope: Wayland.
