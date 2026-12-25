@@ -69,8 +69,9 @@ The design and the task list live in [`plan/`](plan/): start with
 Every push and pull request runs `.github/workflows/vm.yml`: it builds the image, boots it
 under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
 (`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
-screenshots), and every test listed in `test/ci.list`. Runs on `main` publish their report
-to GitHub Pages:
+screenshots), and every test listed in `test/ci.list`. One of them, `test/matrix-test.sh`,
+runs the pull-request tier of the test matrix. Runs on `main` publish their report to
+GitHub Pages:
 
 https://gdassori.github.io/rangos/
 
@@ -81,6 +82,12 @@ on the example views as terminal screens, the help of `rang`, `ao` and `installe
 installer plan for a blank disk), the desktop screenshots, the timings and the sizes of
 the built artifacts. The history lists every published run, newest first, with the trend
 of the timings and sizes across runs.
+
+The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
+the tier it runs in (every pull request, nightly, weekly, each release candidate).
+`test/matrix list` shows the cells, `test/matrix run --pr` runs those of the pull-request
+tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) and prints a
+table; a failing cell, or one that cannot run on the machine, makes it exit 1.
 
 A run on any other branch only dry-runs the publish step: it generates and checks the
 pages (`site/check.py`; a broken site fails the job) and keeps them as the `site-preview`
