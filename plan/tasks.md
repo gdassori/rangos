@@ -290,7 +290,7 @@ Agent-shell session on core-vm (from old plan 3.1). Detail and decisions: `plan/
 
 ### T06.1 Claude Code install route and login [M2]
 Claude Code install route and login (superseded dependency: was the apps sysroot, T05.9; ruling 1.24/X21.6 makes this a plain `core` install so area 5's dispatcher skeleton is all it needs from area 5). Detail and decisions: `plan/design/06-agent.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker launched on branch task/T06.1, stacked on task/T05.2 (pull request 16, in review) so the critical path does not wait for the review; to be rebased onto main once 16 lands. The manual login of the Done-check needs the owner and will be reported as not verified.
 - Depends: T05.2, T03.12
 - Note: Plan change P1 (2026-12-24): `ao claude-code` needs T05.2 on an installed disk; T05.9 and T08.8 dropped earlier (R18).
 - Done-check: in QEMU on an installed disk image, `rang agent start` runs `ao claude-code`, then `claude --version` prints a version; `claude doctor` shows `Package manager: apk`; a real machine login by hand (URL + pasted code) succeeds; `ls -l ~/.claude/.credentials.json` shows mode 600 on the installed root's `/home`.
@@ -377,7 +377,7 @@ Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`). Detail and dec
 
 ### T01.4 Channel and version scheme in `recipe.conf` and docs [M1]
 Channel and version scheme in `recipe.conf` and docs. Detail and decisions: `plan/design/01-product.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker launched on branch task/T01.4 (after T01.3 landed).
 - Depends: T01.3
 - Done-check: `./build.sh efi` embeds `VERSION` and `CHANNEL` in os-release; doc lists Alpine release dates fetched from alpinelinux.org.
 - Out of scope: manifest signing.
@@ -433,7 +433,7 @@ Pin Alpine keys and the lockfile in `build.sh`. Detail and decisions: `plan/desi
 
 ### T02.2 `./build.sh` consumes `recipe.lock` and pinned Alpine keys; `SOURCE_DATE_EPOCH`; deterministic packing [M3]
 `./build.sh` consumes `recipe.lock` and pinned Alpine keys; `SOURCE_DATE_EPOCH`; deterministic packing. Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker launched on branch task/T02.2 (after T01.3 landed). `build.sh verify` is this task's command; T09.1's build command is being renamed to `build.sh os-verify`.
 - Depends: T02.1, T09.2
 - Done-check: `./build.sh verify` prints `UKI identical` and the SHA-256; a build with one package version changed in the lock fails.
 - Out of scope: pack.
@@ -702,7 +702,7 @@ greetd login with autologin (done-check rewritten: bash, not tmux, is the TTY ta
 
 ### T09.1 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`) [M4]
 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`). Detail and decisions: `plan/design/09-security.md`.
-- Status: [~] in review 2026-12-25: pull request 20 (0b7c3ab). CI run 51788097716 green, log read by the orchestrator: `ci-list: 9 of 9`, test/os-verify.sh 14 ok: good file exit 0; exit 1 with the reason for wrong key, edited file, expired valid_until, lower rollback_index, lower trust_epoch, hash mismatch; 30 unit tests. Decisions inside the change, for the owner: the first external crates of the repository (minisign-verify, and ed25519-compact for tests only; pinned by a lock, fetched from crates.io at build time); JSON per D09.6 instead of the task block's manifest.txt; format details beyond D09 (an `iso` artifact, bundle fields, one timestamp form, `--record`, state under /var/lib/<id>), to be written into the design once confirmed. Not in `all`, the image or the SBOM yet. Waiting for the other agent's review.
+- Status: [~] in review 2026-12-25: pull request 20 (0b7c3ab). CI run 51788097716 green, log read by the orchestrator: `ci-list: 9 of 9`, test/os-verify.sh 14 ok: good file exit 0; exit 1 with the reason for wrong key, edited file, expired valid_until, lower rollback_index, lower trust_epoch, hash mismatch; 30 unit tests. Decisions inside the change, for the owner: the first external crates of the repository (minisign-verify, and ed25519-compact for tests only; pinned by a lock, fetched from crates.io at build time); JSON per D09.6 instead of the task block's manifest.txt; format details beyond D09 (an `iso` artifact, bundle fields, one timestamp form, `--record`, state under /var/lib/<id>), to be written into the design once confirmed. Not in `all`, the image or the SBOM yet. Waiting for the other agent's review. Follow-up asked of the worker: rename its build command to `build.sh os-verify` (the plan reserves `build.sh verify` for T02.2) and rebase on main after pull request 15.
 - Depends: T02.1
 - Done-check: `os-verify manifest.txt manifest.minisig` exits 0 for a good file and non-zero (with the failing reason) for each of: wrong key, edited file, expired `valid_until`, lower `rollback_index`, lower `trust_epoch`, hash mismatch; 6 unit tests.
 - Out of scope: the downloader.
@@ -773,7 +773,7 @@ Installer CLI skeleton `installer {next,step,plan,run,net-state,help,get,set}` w
 
 ### T10.4 Matrix runner and `test/matrix.toml`, smoke suite [M2]
 Matrix runner and `test/matrix.toml`, smoke suite. Detail and decisions: `plan/design/10-quality.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker launched on branch task/T10.4.
 - Depends: T10.1, T10.2, T11.1
 - Done-check: `test/matrix run --pr` runs the "every PR" cells and prints a table; failing one cell exits 1.
 - Out of scope: the installer CLI itself (T11.1); the Wi-Fi emulation test content (T10.5).
@@ -1287,7 +1287,7 @@ Open findings:
 - F46 (major, .github/workflows/vm.yml, B, OPEN 2026-12-25, from T05.5's run): the `publish` job joins the repository-wide concurrency group `gh-pages-publish` on every branch, also for its dry run; with several branches in flight a pending publish is cancelled by a newer one (run 51781130515: `publish` cancelled, run `cancelled` though `test` passed), and the real publish of a run on main can be displaced the same way. Fix: only the real publish uses the shared group, a dry run gets a group of its own (branch task/F46, 35ee975, CI run 51782437298: test and publish success); pull request 18, in review. Not verified until merged: that a publish on main is no longer displaced. Residual: two real publishes queued behind a running one still displace each other.
 - F47 (minor, plan/, B, OPEN 2026-12-25, from the review of T01.3): the core-vm UKI size recorded in the plan and the design (20.6 MB: plan/tasks.md, 01-product.md, 02-boot-image.md, 10-quality.md, design.md) is stale; CI run 51786072571 measures 22,790,144 bytes (22.8 MB, 21.7 MiB), and main's published run 51781524383 shows the same 21.7 MiB. Nothing enforces a size budget yet (T10.7, held). Fix: correct the figures with their date and run id when T10.7 sets the budgets, and say where the 2.2 MB came from.
 - F48 (major, plan/design/08-session-ui.md D08.10, A, OPEN 2026-12-25, from T08.12): the measurements leave three questions for the owner; the choice of D08.10 is not changed meanwhile. (a) The selected-row mark U+258C is in neither console font of D03.7 (ter-v16n, ter-v28n): another mark (U+2588 is present) or another font? (b) Two reasons in the candidates table are wrong: rofi does not have the largest dependency set (wofi has: 80 packages, 63.9 MiB), fzf is not a static binary without dependencies. (c) Size does not argue for our own surface skin: on a desktop with sway and foot an existing component adds under 0.25 MiB (fuzzel 198 KiB) against the 6 MiB budget of our skin; the reasons of D08.10 are about function and stand, but the owner should confirm the choice knowing the number. DECIDED 2026-12-25 (ruling 1.42): we keep our own launcher; the mark is a glyph both fonts hold; the two wrong reasons are corrected in D08.10 after pull request 19 lands (still to do).
-- F49 (major, image/boot, B, OPEN 2026-12-25, from T08.12): in the VM vt1 boots on the kernel's dummy console (80x25, no frame buffer): `simpledrm` is in the image but not loaded at boot; the spike test loads it by hand. The console skin of the launcher (ruling 1.38: a TTY after login) needs a frame buffer console for fonts and palette. Fix: load it at boot (modules list or initramfs), with a boot check that vt1 is a frame buffer console.
+- F49 (major, image/boot, B, OPEN 2026-12-25, from T08.12): in the VM vt1 boots on the kernel's dummy console (80x25, no frame buffer): `simpledrm` is in the image but not loaded at boot; the spike test loads it by hand. The console skin of the launcher (ruling 1.38: a TTY after login) needs a frame buffer console for fonts and palette. Fix: load it at boot (modules list or initramfs), with a boot check that vt1 is a frame buffer console. Worker launched on branch task/F49 (root cause first, then the smallest fix and a boot check).
 - F50 (minor, mixed, B, OPEN 2026-12-25, from T08.12 and T09.1): `hwdrivers` is in the sysinit runlevel although D03 says it is not enabled; D09.14 and D11.5 specify a signed SHA256SUMS for the ISO while D09.6 specifies the manifest (one must go); D09.3 and D09.6 still cite `/data/state`; `build.sh views` and `cli` build without `--locked`.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
