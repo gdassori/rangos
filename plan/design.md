@@ -167,6 +167,15 @@ updates this file.
   stays bash; Q08.5 (a) on the desktop `Mod+Space` opens the launcher, `Mod+a` the agent window,
   `Mod+d` stays as a second launcher binding; Q08.6 (a) no name of its own: the verb is
   `rang launcher`, the binary `os-launcher`.
+- 2026-12-25, 1.39 protected main and cross review: "proteggiamo il main branch, ci si arriva solo
+  con PR e solo se qualcuno ha fatto review e approvato (codex reviewa claude e viceversa)" (main is
+  protected: only through a pull request, and only after someone reviewed and approved it; Codex
+  reviews Claude and the other way round). Chosen by the owner in another session the same day: a
+  second GitHub account for Codex gives the approvals (one account cannot approve its own pull
+  request), and plan status updates move to an unprotected `plan` branch. Not yet in effect on
+  GitHub (no protection rule, no `plan` branch, both agents still act as one account). In effect at
+  once as a working rule: no agent merges its own pull request before the other agent's review,
+  posted as a comment "Review by <agent>: ..." on the pull request and on the Linear issue.
 
 ## Decisions
 

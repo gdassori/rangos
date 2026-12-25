@@ -37,9 +37,12 @@ re-runnable done-checks, evidence before ticks, state kept in this repository. S
    `test/ci.list` table; the `report` artifact has run.json, screenshots, serial log), reviews the
    diff against the task's Done-check and Out of scope, and has a fresh reviewer check it when the
    change is large. A Done-check item CI cannot show is written as not verified, never ticked.
-6. Squash-merge the pull request (ruling 2026-12-25: "usa PR e squash merge"; one commit per
-   task on `main`, title `<id>: ... (#<n>)`), tick the task with its evidence (pull request, CI run
-   id, what was seen), push. No local `--no-ff` merges any more.
+6. Ask the other agent for a review on the Linear issue (In Review, pull request linked). After
+   its review ("Review by <agent>: ..." on the pull request and the issue, no blocker) and a green
+   CI run, the author squash-merges (ruling 1.35: one commit per task on `main`, title
+   `<id>: ... (#<n>)`), ticks the task with its evidence (pull request, CI run id, what was seen)
+   and moves the issue to Done. Ruling 1.39: no agent merges its own pull request unreviewed; once
+   `main` is protected on GitHub the review is a formal approval from the other agent's account.
 7. Heartbeat: after every step (worker launched, branch pushed, CI result, merge) commit and push
    `plan/tasks.md`. Commits touching only `plan/` do not start CI.
 8. Retry budget: two failed attempts on a task mean `blocked`; write what was tried, tell the user.
