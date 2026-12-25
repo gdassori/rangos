@@ -1,0 +1,2 @@
+# os-verify: the release bundle verifier (T09.1).
+test/os-verify.sh

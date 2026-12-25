@@ -1,0 +1,8 @@
+# SOURCES.lock: the inputs of generated/, written by tools/gen-commands/run.sh. Do not edit.
+# One line per input: <name> sha256:<hex> <url>... For an input made of several files
+# the checksum is the one of the files concatenated in the order of the URLs.
+tldr sha256:e3a6fe20c89f4aaf7151c426e5c74f902f351e90e317eb0e78e4e997956a88d9 https://github.com/tldr-pages/tldr/releases/latest/download/tldr.zip
+popcon sha256:3f7cf95e8dd600d06cbd3adc82dd21b58668fd5e34ed970b6af12b5b9404d146 https://popcon.debian.org/by_inst
+contents sha256:3fb7f46705dee87d0721df64b7bc461a862edb4933c358973d55954e1fb0db48 https://deb.debian.org/debian/dists/trixie/main/Contents-amd64.gz
+alpine sha256:581d882aa60c9a8d4ab3d119ab1d32626fba9927a14299952d5b7ff322858690 https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/APKINDEX.tar.gz https://dl-cdn.alpinelinux.org/alpine/v3.25/community/x86_64/APKINDEX.tar.gz
+mise sha256:ffac9d6e5a19da4b40d95a5f0920b9f43c13c8a2b47147f258f044183e8956ab https://github.com/jdx/mise/archive/refs/heads/main.tar.gz

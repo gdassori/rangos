@@ -73,6 +73,15 @@ the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release
 [`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
 the pinned Alpine branch.
 
+## Commands database
+
+`tools/gen-commands/run.sh` generates the commands database into `commands/generated/`: one line
+per command (`htop apk htop "..."`) that says how to get a command that is missing, in the DSL
+checked by `vw cmd check`. It reads five public inputs, pinned by checksum in
+`commands/SOURCES.lock`; hand-written entries live in `tools/gen-commands/overrides.cmd`.
+Credits: the command descriptions come from [tldr-pages](https://github.com/tldr-pages/tldr)
+(CC BY 4.0); `commands/ATTRIBUTION` lists every input and its terms.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with

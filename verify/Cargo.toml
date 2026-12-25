@@ -1,0 +1,33 @@
+[package]
+name = "os-verify"
+version = "0.1.0"
+edition = "2021"
+description = "Release manifest and trust bundle verifier (T09.1; D09.2, D09.3, D09.6)"
+license = "MIT"
+
+[lib]
+name = "os_verify"
+path = "src/lib.rs"
+
+[[bin]]
+name = "os-verify"
+path = "src/main.rs"
+
+# The only run-time dependency. minisign-verify is the verify-only half of minisign by the
+# author of the format: Ed25519, SHA-512, BLAKE2b and base64 in about 100 kB of source with
+# no dependency of its own. The signature check is the one part of this tool that must not
+# be home-made. Pinned to an exact version; Cargo.lock pins its checksum and build.sh
+# builds with --locked.
+[dependencies]
+minisign-verify = "=0.2.5"
+
+# Tests only (never linked into os-verify): the unit tests sign with keys they generate at
+# run time. No dependency of its own with the default features off.
+[dev-dependencies]
+ed25519-compact = { version = "=2.6.1", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

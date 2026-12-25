@@ -1,0 +1,2 @@
+# The firmware of one machine against the linux-firmware meta-package (R02.7); needs no VM and no network (T02.16).
+test/firmware-trim.sh

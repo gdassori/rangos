@@ -77,7 +77,7 @@ cp build.sh "$fx/"
 { cat recipe.conf; echo 'PACKAGES_typo="tmux"'; } > "$fx/recipe.conf"
 printf '#!/bin/sh\ntouch "%s/docker-called"\n' "$fx" > "$fx/bin/docker"
 chmod +x "$fx/bin/docker"
-for c in rootfs efi iso sbom all lock views cli; do
+for c in rootfs efi iso sbom all lock views cli os-verify; do
   reject "'build.sh $c' on a recipe with a mistyped KEY_<variant>" 'unknown key PACKAGES_typo' \
     env PATH="$fx/bin:$PATH" VARIANT=core-hw sh "$fx/build.sh" "$c"
 done
