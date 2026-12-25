@@ -8,3 +8,4 @@ test/vw-f6.sh
 test/ownership.sh
 test/showcase.sh
 site/test.py
+test/gen-commands.sh

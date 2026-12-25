@@ -1,0 +1,12 @@
+Xephyr	xorg-server-xephyr
+apk	apk-tools
+docker	docker-cli
+gvim	gvim
+htop	htop
+nc	netcat-openbsd
+node	nodejs
+quotes	quotes
+rg	ripgrep
+sh	busybox-binsh
+vi	vi-one
+vim	vim

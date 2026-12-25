@@ -1,11 +1,13 @@
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: vw check <file.view>...";
+const USAGE: &str = "usage: vw check <file.view>...\n       vw cmd check <file.cmd|directory>...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("check") if args.len() > 1 => check(&args[1..]),
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["check", _, ..] => check(&args[1..]),
+        ["cmd", "check", _, ..] => cmd_check(&args[2..]),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -24,6 +26,62 @@ fn check(files: &[String]) -> ExitCode {
             bad |= !d.warn;
             let sev = if d.warn { "warning" } else { "error" };
             println!("{f}:{}:{}: {sev}: {}", d.line, d.col, d.msg);
+        }
+    }
+    ExitCode::from(bad as u8)
+}
+
+/// The `*.cmd` files of a directory in name order (the order the layers are read in), or
+/// the file itself.
+fn cmd_files(arg: &str) -> Result<Vec<PathBuf>, String> {
+    let p = Path::new(arg);
+    if !p.is_dir() {
+        return Ok(vec![p.to_path_buf()]);
+    }
+    let mut v: Vec<PathBuf> = std::fs::read_dir(p)
+        .map_err(|e| format!("cannot read: {e}"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "cmd"))
+        .collect();
+    v.sort();
+    if v.is_empty() {
+        return Err("no .cmd files in this directory".into());
+    }
+    Ok(v)
+}
+
+/// `vw cmd check`: the commands DSL (D05.6). All the files named are checked as one set, so
+/// a repository declared in one file can be used in another. One `file:line: message` per
+/// error; exit 1 if there is any.
+fn cmd_check(args: &[String]) -> ExitCode {
+    let (mut bad, mut files, mut sources) = (false, vec![], vec![]);
+    for a in args {
+        match cmd_files(a) {
+            Ok(v) => {
+                for f in v {
+                    match std::fs::read_to_string(&f) {
+                        Ok(src) => {
+                            files.push(f);
+                            sources.push(src);
+                        }
+                        Err(e) => {
+                            bad = true;
+                            println!("{}:1: cannot read: {e}", f.display());
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                bad = true;
+                println!("{a}:1: {e}");
+            }
+        }
+    }
+    let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
+    for (f, diags) in files.iter().zip(view_core::commands::check_set(&refs)) {
+        for d in diags {
+            bad = true;
+            println!("{}:{}: {}", f.display(), d.line, d.msg);
         }
     }
     ExitCode::from(bad as u8)

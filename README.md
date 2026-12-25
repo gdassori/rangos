@@ -31,6 +31,15 @@ is fetched. The exact package set is pinned in `recipe.lock`; `./build.sh rootfs
 resolved set drifts from it (name, version or sha256). `./build.sh lock` is the only normal way to
 update the lockfile; `LOCK_UPDATE=1 ./build.sh rootfs` regenerates it in place instead of failing.
 
+## Commands database
+
+`tools/gen-commands/run.sh` generates the commands database into `commands/generated/`: one line
+per command (`htop apk htop "..."`) that says how to get a command that is missing, in the DSL
+checked by `vw cmd check`. It reads five public inputs, pinned by checksum in
+`commands/SOURCES.lock`; hand-written entries live in `tools/gen-commands/overrides.cmd`.
+Credits: the command descriptions come from [tldr-pages](https://github.com/tldr-pages/tldr)
+(CC BY 4.0); `commands/ATTRIBUTION` lists every input and its terms.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with

@@ -1,0 +1,16 @@
+#Format
+#
+#<name> is the package name;
+#<inst> is the number of people who installed this package;
+#rank name                            inst  vote   old recent no-files (maintainer)
+1     dpkg                           250000 220000  7000 17000    21 (Maintainers)
+2     apt                            249000 219000  7100 17100    22 (Maintainers)
+3     htop                            90000  20000 60000  9000     5 (Maintainers)
+40    reportbug                       80000  10000 60000  9000     5 (Maintainers)
+300   rename                          30000   5000 20000  4000     3 (Maintainers)
+301   file-rename-other                 100     50    20    20    10 (Maintainers)
+4000  bazel-bootstrap                   900    100   700    90    10 (Maintainers)
+4500  coursier                          800    100   600    90    10 (Maintainers)
+5001  obscure-tools                     700    100   500    90    10 (Maintainers)
+-----------------------------------------------------------------------
+5001 Total                          700500 474350 154920  47300   86
