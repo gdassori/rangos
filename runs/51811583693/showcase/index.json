@@ -1,0 +1,62 @@
+{
+  "product": "Rang OS",
+  "vw_mode": "run",
+  "captures": [
+    {
+      "id": "vw-disk",
+      "title": "vw: the Disk view",
+      "command": "vw run disk.view",
+      "kind": "screen",
+      "file": "vw-disk.ansi",
+      "exit_status": 0
+    },
+    {
+      "id": "vw-wifi",
+      "title": "vw: the Wi-Fi view",
+      "command": "vw run wifi.view",
+      "kind": "screen",
+      "file": "vw-wifi.ansi",
+      "exit_status": 0
+    },
+    {
+      "id": "vw-broken",
+      "title": "vw: a view with a mistake is refused, with the place of the mistake",
+      "command": "vw check unknown-field.view",
+      "kind": "screen",
+      "file": "vw-broken.ansi",
+      "exit_status": 0
+    },
+    {
+      "id": "rang-help",
+      "title": "rang: the system command",
+      "command": "rang --help",
+      "kind": "text",
+      "file": "rang-help.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "ao-help",
+      "title": "ao: the package command",
+      "command": "ao --help",
+      "kind": "text",
+      "file": "ao-help.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "installer-help",
+      "title": "installer: usage",
+      "command": "installer help",
+      "kind": "text",
+      "file": "installer-help.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "installer-plan",
+      "title": "installer: the plan for a blank disk (nothing is changed)",
+      "command": "installer plan --disk /dev/vda --dry-run",
+      "kind": "text",
+      "file": "installer-plan.txt",
+      "exit_status": 0
+    }
+  ]
+}

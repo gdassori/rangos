@@ -81,23 +81,61 @@ footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--li
 <header><h1><a href="index.html">Rang OS CI reports</a></h1>
 <nav><a href="index.html">Latest run</a> <a href="history.html">Build history</a></nav></header>
 <main>
-<h2 id="run">Latest run 51808852037: <span class="pass">pass</span></h2><p>commit <a href="https://github.com/gdassori/rangos/commit/bef58bac4fc5f77dc2ef98e0884a2555810585b6"><code>bef58bac4f</code></a> &middot; 2026-12-25 16:11&nbsp;UTC &middot; <a href="https://github.com/gdassori/rangos/actions/runs/51808852037">workflow run and logs</a></p><dl class="facts"><div><dt>Branch</dt><dd>main</dd></div><div><dt>Test job duration</dt><dd>15&nbsp;min&nbsp;28&nbsp;s</dd></div><div><dt>Boot to OS-READY</dt><dd>2.5&nbsp;s</dd></div><div><dt>Desktop up (sway)</dt><dd>12.9&nbsp;s</dd></div><div><dt>Web page loaded</dt><dd>16.0&nbsp;s</dd></div><div><dt>UKI size</dt><dd>21.8&nbsp;MiB</dd></div><div><dt>ISO size</dt><dd>26.4&nbsp;MiB</dd></div></dl><h3 id="tests">Tests (test/ci.list)</h3><p>One line of <code>test/ci.list</code> per row; the last two columns count the <code>ok</code> and <code>FAIL</code> lines the test printed for its own checks.</p><div class="scroll"><table><thead><tr><th scope="col">test</th><th scope="col">result</th><th scope="col" class="num">duration</th><th scope="col" class="num">checks ok</th><th scope="col" class="num">checks FAIL</th></tr></thead><tbody><tr><td><code>scripts/test-privacy-check</code></td><td><span class="pass">pass</span></td><td class="num">0&nbsp;s</td><td class="num">0</td><td class="num">0</td></tr><tr><td><code>test/os-data-init.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;09&nbsp;s</td><td class="num">13</td><td class="num">0</td></tr><tr><td><code>test/installer.sh</code></td><td><span class="pass">pass</span></td><td class="num">2&nbsp;min&nbsp;59&nbsp;s</td><td class="num">54</td><td class="num">0</td></tr><tr><td><code>test/vw-f6.sh</code></td><td><span class="pass">pass</span></td><td class="num">0&nbsp;s</td><td class="num">5</td><td class="num">0</td></tr><tr><td><code>test/ownership.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;08&nbsp;s</td><td class="num">15</td><td class="num">0</td></tr><tr><td><code>test/ao.sh</code></td><td><span class="pass">pass</span></td><td class="num">2&nbsp;min&nbsp;40&nbsp;s</td><td class="num">48</td><td class="num">0</td></tr><tr><td><code>test/showcase.sh</code></td><td><span class="pass">pass</span></td><td class="num">4&nbsp;s</td><td class="num">44</td><td class="num">0</td></tr><tr><td><code>site/test.py</code></td><td><span class="pass">pass</span></td><td class="num">0&nbsp;s</td><td class="num">18</td><td class="num">0</td></tr><tr><td><code>test/sbom.sh</code></td><td><span class="pass">pass</span></td><td class="num">6&nbsp;s</td><td class="num">105</td><td class="num">0</td></tr><tr><td><code>test/variants.sh</code></td><td><span class="pass">pass</span></td><td class="num">4&nbsp;min&nbsp;07&nbsp;s</td><td class="num">73</td><td class="num">0</td></tr><tr><td><code>test/ci-list-test.py</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;s</td><td class="num">82</td><td class="num">0</td></tr></tbody></table></div><h3 id="showcase">Showcase: captured in the booted image</h3><p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run. <code>vw</code> can check a view today; drawing it is the work of the views runtime, and these captures switch to the drawn views by themselves once <code>vw run</code> exists.</p><figure class="cap" id="cap-vw-disk"><figcaption>vw: the Disk example view passes the check <span class="muted">(terminal screen)</span><br><code>$ vw check disk.view</code></figcaption><pre class="term" tabindex="0">rangos:~# cat /tmp/disk.view; vw check /tmp/disk.view; echo &quot;exit status $?&quot;
-# Filesystems: select a row, unmount it.
-view &quot;Disk&quot;
-table fs &lt;- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt  every 10s
-button &quot;Unmount&quot; -&gt; umount -- {fs.mnt!}  confirm
-button &quot;Sync&quot; -&gt; sync
-exit status 0
-rangos:~#</pre></figure><figure class="cap" id="cap-vw-wifi"><figcaption>vw: the Wi-Fi example view passes the check <span class="muted">(terminal screen)</span><br><code>$ vw check wifi.view</code></figcaption><pre class="term" tabindex="0">rangos:~# cat /tmp/wifi.view; vw check /tmp/wifi.view; echo &quot;exit status $?&quot;
-view &quot;Wi-Fi&quot;
-table networks &lt;- nmcli -t -f signal,ssid dev wifi | sep : | cols signal,ssid  every 5s
-button &quot;Connect&quot; -&gt; nmcli dev wifi connect {networks.ssid}
-button &quot;Turn off&quot; -&gt; nmcli radio wifi off  confirm
-/tmp/wifi.view:3:44: warning: F6: {networks.ssid} may start with &#x27;-&#x27; and be read as an option; the r
-enderer will refuse such values; use a literal prefix (--name={networks.ssid}) or &#x27;-- {networks.ssid
-!}&#x27;
-exit status 0
-rangos:~#</pre></figure><figure class="cap" id="cap-vw-broken"><figcaption>vw: a view with a mistake is refused, with the place of the mistake <span class="muted">(terminal screen)</span><br><code>$ vw check unknown-field.view</code></figcaption><pre class="term" tabindex="0">rangos:~# cat /tmp/unknown-field.view; vw check /tmp/unknown-field.view; echo &quot;exit status $?&quot;
+<h2 id="run">Latest run 51811583693: <span class="pass">pass</span></h2><p>commit <a href="https://github.com/gdassori/rangos/commit/3c358e3e357e8dc63e20b2e8f82849c47480313b"><code>3c358e3e35</code></a> &middot; 2026-12-25 16:33&nbsp;UTC &middot; <a href="https://github.com/gdassori/rangos/actions/runs/51811583693">workflow run and logs</a></p><dl class="facts"><div><dt>Branch</dt><dd>main</dd></div><div><dt>Test job duration</dt><dd>21&nbsp;min&nbsp;30&nbsp;s</dd></div><div><dt>Boot to OS-READY</dt><dd>3.1&nbsp;s</dd></div><div><dt>Desktop up (sway)</dt><dd>14.5&nbsp;s</dd></div><div><dt>Web page loaded</dt><dd>17.6&nbsp;s</dd></div><div><dt>UKI size</dt><dd>22.0&nbsp;MiB</dd></div><div><dt>ISO size</dt><dd>26.4&nbsp;MiB</dd></div></dl><h3 id="tests">Tests (test/ci.list)</h3><p>One line of <code>test/ci.list</code> per row; the last two columns count the <code>ok</code> and <code>FAIL</code> lines the test printed for its own checks.</p><div class="scroll"><table><thead><tr><th scope="col">test</th><th scope="col">result</th><th scope="col" class="num">duration</th><th scope="col" class="num">checks ok</th><th scope="col" class="num">checks FAIL</th></tr></thead><tbody><tr><td><code>scripts/test-privacy-check</code></td><td><span class="pass">pass</span></td><td class="num">0&nbsp;s</td><td class="num">0</td><td class="num">0</td></tr><tr><td><code>test/os-data-init.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;06&nbsp;s</td><td class="num">13</td><td class="num">0</td></tr><tr><td><code>test/installer.sh</code></td><td><span class="pass">pass</span></td><td class="num">2&nbsp;min&nbsp;57&nbsp;s</td><td class="num">54</td><td class="num">0</td></tr><tr><td><code>test/vw-f6.sh</code></td><td><span class="pass">pass</span></td><td class="num">0&nbsp;s</td><td class="num">5</td><td class="num">0</td></tr><tr><td><code>test/ownership.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;10&nbsp;s</td><td class="num">15</td><td class="num">0</td></tr><tr><td><code>test/ao.sh</code></td><td><span class="pass">pass</span></td><td class="num">2&nbsp;min&nbsp;42&nbsp;s</td><td class="num">48</td><td class="num">0</td></tr><tr><td><code>test/showcase.sh</code></td><td><span class="pass">pass</span></td><td class="num">5&nbsp;s</td><td class="num">44</td><td class="num">0</td></tr><tr><td><code>site/test.py</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;s</td><td class="num">18</td><td class="num">0</td></tr><tr><td><code>test/sbom.sh</code></td><td><span class="pass">pass</span></td><td class="num">9&nbsp;s</td><td class="num">105</td><td class="num">0</td></tr><tr><td><code>test/variants.sh</code></td><td><span class="pass">pass</span></td><td class="num">6&nbsp;min&nbsp;51&nbsp;s</td><td class="num">73</td><td class="num">0</td></tr><tr><td><code>test/console.sh</code></td><td><span class="pass">pass</span></td><td class="num">19&nbsp;s</td><td class="num">15</td><td class="num">0</td></tr><tr><td><code>test/ci-list-test.py</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;s</td><td class="num">82</td><td class="num">0</td></tr><tr><td><code>test/backup.sh</code></td><td><span class="pass">pass</span></td><td class="num">1&nbsp;min&nbsp;38&nbsp;s</td><td class="num">50</td><td class="num">0</td></tr><tr><td><code>test/vw-run.sh</code></td><td><span class="pass">pass</span></td><td class="num">14&nbsp;s</td><td class="num">43</td><td class="num">0</td></tr></tbody></table></div><h3 id="showcase">Showcase: captured in the booted image</h3><p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run.</p><figure class="cap" id="cap-vw-disk"><figcaption>vw: the Disk view <span class="muted">(terminal screen)</span><br><code>$ vw run disk.view</code></figcaption><pre class="term" tabindex="0"><span class="rv"> </span><span class="b rv">Disk</span><span class="rv">                                                                               fs: no data yet
+</span><span class="b">== fs 0 rows loading ===============================================================================
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</span> [ Unmount ]   [ Sync ]
+<span class="rv">                                            j/k move  / filter  Tab next  r refresh  ? help  q quit</span></pre></figure><figure class="cap" id="cap-vw-wifi"><figcaption>vw: the Wi-Fi view <span class="muted">(terminal screen)</span><br><code>$ vw run wifi.view</code></figcaption><pre class="term" tabindex="0"><span class="rv"> </span><span class="b rv">Wi-Fi</span><span class="rv">                                                                        networks: no data yet
+</span><span class="b">== networks 0 rows loading =========================================================================
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</span> [ Connect ]   [ Turn off ]
+<span class="rv">                                            j/k move  / filter  Tab next  r refresh  ? help  q quit</span></pre></figure><figure class="cap" id="cap-vw-broken"><figcaption>vw: a view with a mistake is refused, with the place of the mistake <span class="muted">(terminal screen)</span><br><code>$ vw check unknown-field.view</code></figcaption><pre class="term" tabindex="0">rangos:~# cat /tmp/unknown-field.view; vw check /tmp/unknown-field.view; echo &quot;exit status $?&quot;
 view &quot;X&quot;
 table networks &lt;- nmcli -t -f signal,ssid dev wifi | sep : | cols signal,ssid
 button &quot;Connect&quot; -&gt; nmcli dev wifi connect {networks.name}
@@ -111,7 +149,7 @@ rangos:~#</pre></figure><figure class="cap" id="cap-rang-help"><figcaption>rang:
   doctor     diagnose common problems and sysroot drift
   hw         hardware report (Wi-Fi, Bluetooth, firmware)
   priv       run one command with elevated privilege
-  backup     restic backup init/run/restore
+  backup     back up and restore user data and /etc (restic)
   usb        write and verify an installer image to a USB disk
   agent      manage and run the coding agent (Claude Code, smith)
   channel    switch the update channel (stable/beta)
@@ -181,7 +219,7 @@ Example: test/answers.toml.</pre></figure><figure class="cap" id="cap-installer-
   size:  67108864 bytes
   new layout (GPT, D04.12):
     1  /dev/vda1   512 MiB  EFI System Partition (vfat, label rangos-esp)
-    2  /dev/vda2  rest     LUKS2, ext4 inside (label rangos-root)</pre></figure><h3 id="desktop">Desktop smoke test</h3><div class="shots"><a href="runs/51808852037/01-desktop.png"><img src="runs/51808852037/01-desktop.png" alt="screenshot 01-desktop.png" width="1280" height="720" loading="lazy"></a><a href="runs/51808852037/02-browser.png"><img src="runs/51808852037/02-browser.png" alt="screenshot 02-browser.png" width="1280" height="720" loading="lazy"></a><a href="runs/51808852037/03-github.png"><img src="runs/51808852037/03-github.png" alt="screenshot 03-github.png" width="1280" height="720" loading="lazy"></a></div><div class="scroll"><table><thead><tr><th scope="col">step</th><th scope="col">status</th><th scope="col" class="num">reached after</th></tr></thead><tbody><tr><td>browser</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>desktop</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>page</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>luks_prompt <span class="muted">(since power-on, host clock)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">3.7&nbsp;s</td></tr><tr><td>root_ready <span class="muted">(since power-on, host clock)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">9.4&nbsp;s</td></tr><tr><td>chromium <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">16.0&nbsp;s</td></tr><tr><td>page <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">16.0&nbsp;s</td></tr><tr><td>sway <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">12.9&nbsp;s</td></tr></tbody></table></div><h3 id="build">Build and job steps</h3><div class="scroll"><table><thead><tr><th scope="col">artifact</th><th scope="col" class="num">size</th></tr></thead><tbody><tr><td>initrd</td><td class="num">8.8&nbsp;MiB</td></tr><tr><td>ISO</td><td class="num">26.4&nbsp;MiB</td></tr><tr><td>UKI (.efi)</td><td class="num">21.8&nbsp;MiB</td></tr></tbody></table></div><div class="scroll"><table><thead><tr><th scope="col">job step</th><th scope="col" class="num">duration</th></tr></thead><tbody><tr><td>setup</td><td class="num">0&nbsp;s</td></tr><tr><td>build.sh check</td><td class="num">0&nbsp;s</td></tr><tr><td>build.sh all</td><td class="num">1&nbsp;min&nbsp;10&nbsp;s</td></tr><tr><td>boot test</td><td class="num">13&nbsp;s</td></tr><tr><td>serial smoke command</td><td class="num">3&nbsp;s</td></tr><tr><td>task tests (test/ci.list)</td><td class="num">12&nbsp;min&nbsp;15&nbsp;s</td></tr><tr><td>desktop smoke test</td><td class="num">1&nbsp;min&nbsp;47&nbsp;s</td></tr></tbody></table></div><p><a href="runs/51808852037/index.html">This run on its own page</a></p><p><a href="history.html">Build history: all 16 published run(s) and the trends</a></p>
+    2  /dev/vda2  rest     LUKS2, ext4 inside (label rangos-root)</pre></figure><h3 id="desktop">Desktop smoke test</h3><div class="shots"><a href="runs/51811583693/01-desktop.png"><img src="runs/51811583693/01-desktop.png" alt="screenshot 01-desktop.png" width="1280" height="720" loading="lazy"></a><a href="runs/51811583693/02-browser.png"><img src="runs/51811583693/02-browser.png" alt="screenshot 02-browser.png" width="1280" height="720" loading="lazy"></a><a href="runs/51811583693/03-github.png"><img src="runs/51811583693/03-github.png" alt="screenshot 03-github.png" width="1280" height="720" loading="lazy"></a></div><div class="scroll"><table><thead><tr><th scope="col">step</th><th scope="col">status</th><th scope="col" class="num">reached after</th></tr></thead><tbody><tr><td>browser</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>desktop</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>page</td><td><span class="pass">pass</span></td><td class="num"><span class="na" title="not recorded by this run">&ndash;</span></td></tr><tr><td>luks_prompt <span class="muted">(since power-on, host clock)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">3.8&nbsp;s</td></tr><tr><td>root_ready <span class="muted">(since power-on, host clock)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">10.8&nbsp;s</td></tr><tr><td>chromium <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">17.5&nbsp;s</td></tr><tr><td>page <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">17.6&nbsp;s</td></tr><tr><td>sway <span class="muted">(guest uptime)</span></td><td><span class="na" title="not recorded by this run">&ndash;</span></td><td class="num">14.5&nbsp;s</td></tr></tbody></table></div><h3 id="build">Build and job steps</h3><div class="scroll"><table><thead><tr><th scope="col">artifact</th><th scope="col" class="num">size</th></tr></thead><tbody><tr><td>initrd</td><td class="num">8.9&nbsp;MiB</td></tr><tr><td>ISO</td><td class="num">26.4&nbsp;MiB</td></tr><tr><td>UKI (.efi)</td><td class="num">22.0&nbsp;MiB</td></tr></tbody></table></div><div class="scroll"><table><thead><tr><th scope="col">job step</th><th scope="col" class="num">duration</th></tr></thead><tbody><tr><td>setup</td><td class="num">0&nbsp;s</td></tr><tr><td>build.sh check</td><td class="num">0&nbsp;s</td></tr><tr><td>build.sh all</td><td class="num">2&nbsp;min&nbsp;18&nbsp;s</td></tr><tr><td>boot test</td><td class="num">10&nbsp;s</td></tr><tr><td>serial smoke command</td><td class="num">4&nbsp;s</td></tr><tr><td>task tests (test/ci.list)</td><td class="num">17&nbsp;min&nbsp;12&nbsp;s</td></tr><tr><td>desktop smoke test</td><td class="num">1&nbsp;min&nbsp;46&nbsp;s</td></tr></tbody></table></div><p><a href="runs/51811583693/index.html">This run on its own page</a></p><p><a href="history.html">Build history: all 17 published run(s) and the trends</a></p>
 </main>
 <footer>Generated by site/build.py from the reports of the CI workflow (test/ci.list,
 test/showcase.sh, test/smoke-desktop.sh). At most the latest 50 runs are kept. This
