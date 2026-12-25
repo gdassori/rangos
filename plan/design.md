@@ -189,6 +189,19 @@ updates this file.
   comment with no blocker (on the pull request, mirrored on the Linear issue). No formal GitHub
   approval is required, and none may be made a branch-protection requirement, until the owner
   says an agent has a second account.
+- 2026-12-25, 1.42 launcher after the measurements (F48): asked "keep building our own launcher,
+  or use fuzzel on the desktop?", with the measured numbers of T08.12, the owner answered "up to
+  you. continue, don't stop" (the choice is the orchestrator's; the campaign goes on without
+  waiting). Decided: D08.10 stands, we build our own launcher. Reason: ruling 1.38 wants the
+  launcher on the TTY after login and on the desktop, one program with two skins and the argv
+  rule; no measured candidate has both skins, and the 0.2 MiB an existing desktop component would
+  cost does not buy the console. The surface skin keeps its 6 MiB budget as a ceiling, not a
+  target. The selected-row mark is a glyph that both console fonts of D03.7 hold (U+2588 is
+  measured present; U+258C is not): the launcher task picks it from the measured set and its test
+  asserts it is stored on vt1. The two reasons of the candidates table that the measurement
+  disproved (rofi's dependency set, fzf's static binary) are corrected in D08.10 when the
+  measurements land (pull request 19). "continue, don't stop" also means: do not wait on the
+  review queue to start ready tasks.
 
 ## Decisions
 

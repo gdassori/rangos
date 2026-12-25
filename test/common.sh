@@ -13,6 +13,8 @@
 # and "desktopboot" modes of qemu.py type at the serial console's passphrase prompt.
 # LOGIN_USER=<name>, LOGIN_PASS_FILE=<file> (env vars, optional, T11.1): with diskboot's
 # optional [cmd] argument, the account qemu.py logs in as before running <cmd>.
+# CONFIRM_PROMPT=<regular expression> (env var, optional, T05.2): with diskboot's [cmd], a
+# question <cmd> asks on the tty that qemu.py answers with "y" each time it appears.
 # GUEST_FILES="<file>:<guest path> ..." (env var, optional, "run" mode): small files (2 KiB
 # at most, no blanks or colons in either path) qemu.py copies into the guest, mode 600,
 # before the command runs - how a test hands a passphrase file to the guest.
@@ -87,6 +89,7 @@ qemu_py() {
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \
+    -e CONFIRM_PROMPT="${CONFIRM_PROMPT:-}" \
     -e GUEST_FILES="$guest_files" \
     -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}" -e CMD_TIMEOUT="${CMD_TIMEOUT:-60}" \
     -e MEM="${MEM:-2G}" -e SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-120}" \
