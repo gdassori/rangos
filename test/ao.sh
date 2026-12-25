@@ -15,6 +15,12 @@
 #      nothing removes before the machine goes down;
 #   4. boot 3, with no network interface: that jq is gone (os-try-gc at boot), chromium is
 #      still there, and `ao` says it is offline and changes nothing.
+#   5. boot 4, with a network interface again: two requests at the same time (each commit
+#      holds its own package; the second request waits for the lock, also when the holder is
+#      killed), the cleanup after a try when the record in /etc cannot be read (nothing is
+#      removed) and when it can (a committed package with a stale try record stays), and two
+#      sessions of the user, each trying a package through doas: the end of one removes its
+#      own try only.
 #
 # The Done-check of T05.2 is checked clause by clause; those lines start "Done-check".
 #
@@ -453,6 +459,208 @@ if all "$out" "OFFLINE-INFO: [] rc=1" "OFFLINE-TRY-INFO: [] rc=1" "OFFLINE-STATE
 	ok "offline: nothing installed, no commit, /etc clean, nothing recorded as tried"
 else
 	bad "offline: nothing installed, no commit, /etc clean, nothing recorded as tried"
+fi
+
+# --- 5. boot 4, with a network interface: what a review of T05.2 found. ---
+script4=$(cat <<'GUEST'
+state REVIEW
+# `script` gives a command a terminal and a session of its own (the two sessions below).
+ao util-linux-misc --yes >/tmp/script-pkg.log 2>&1; echo "SCRIPT-PKG-RC=$?"
+tail -n 1 /tmp/script-pkg.log
+
+doas sh -s <<'ROOTSH'
+export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+g() { /usr/bin/git -C /etc "$@"; }
+
+# 1. Two requests at the same time, for packages that need no other package (each commit
+# is then the world file alone). This stand-in for git (first on the PATH the root half
+# gives git) orders their git steps: where nothing serialises the requests, the second one
+# stages its world file between the first one's staging and the first one's commit. A
+# request that is waiting for the other (it says so in its log) cannot stage, and the first
+# goes on at once.
+if [ -e /usr/sbin/git ] || [ /usr/sbin -ef /usr/bin ] || [ ! -x /usr/bin/git ]; then
+	echo RACE-SETUP=impossible
+	exit 1
+fi
+echo RACE-SETUP=ok
+cat > /usr/sbin/git <<'WRAP'
+#!/bin/sh
+d=/run/ao-race
+real=/usr/bin/git
+[ -d "$d" ] || exec "$real" "$@"
+waiting() { grep -qs 'waiting for it' "$d"/a.log "$d"/b.log; }
+case " $* " in
+*" update-index "*)
+	"$real" "$@"; rc=$?
+	if mkdir "$d/first" 2>/dev/null; then
+		i=0; until [ -e "$d/second" ] || waiting || [ "$i" -ge 600 ]; do i=$((i + 1)); sleep 0.1; done
+	else
+		: > "$d/second"
+		i=0; until [ -e "$d/committed" ] || [ "$i" -ge 100 ]; do i=$((i + 1)); sleep 0.1; done
+	fi
+	exit "$rc" ;;
+*" commit "*)
+	"$real" "$@"; rc=$?
+	: > "$d/committed"
+	exit "$rc" ;;
+esac
+exec "$real" "$@"
+WRAP
+chmod 755 /usr/sbin/git
+before=$(g rev-list --count HEAD)
+mkdir /run/ao-race
+(ao --yes tree </dev/null >/run/ao-race/a.log 2>&1; echo "rc=$?" >>/run/ao-race/a.log) &
+(ao --yes figlet </dev/null >/run/ao-race/b.log 2>&1; echo "rc=$?" >>/run/ao-race/b.log) &
+wait
+rm -f /usr/sbin/git
+echo "RACE-RC: [$(grep -h '^rc=' /run/ao-race/a.log /run/ao-race/b.log | tr '\n' ' ')]"
+echo "RACE-WAITED: $(grep -l 'waiting for it' /run/ao-race/a.log /run/ao-race/b.log 2>/dev/null | wc -l)"
+echo "RACE-INSTALLED: [$(apk info -e tree figlet | sort | tr '\n' ' ')]"
+echo "RACE-NEW-COMMITS: $(($(g rev-list --count HEAD) - before))"
+for p in tree figlet; do
+	c=$(g log --format=%h --fixed-strings --grep="add: $p" | head -n1)
+	echo "RACE-COMMITS-$p: $(g log --format=%s | grep -cx "add: $p")"
+	echo "RACE-WORLD-$p: [$(g show --format= -U0 "${c:-none}" -- apk/world 2>/dev/null | grep '^[+-][^+-]' | tr '\n' ' ')]"
+	echo "RACE-FILES-$p: [$(g show --format= --name-only "${c:-none}" 2>/dev/null | tr '\n' ' ')]"
+done
+echo "RACE-HEAD-WORLD: [$(g show HEAD:apk/world | grep -x -e tree -e figlet | sort | tr '\n' ' ')]"
+echo "RACE-STATUS-LINES: $(g status --porcelain --untracked-files=all | wc -l)"
+sed 's/^/RACE-LOG-A: /' /run/ao-race/a.log | grep -v 'Installing\|Executing\|^RACE-LOG-A: OK:'
+sed 's/^/RACE-LOG-B: /' /run/ao-race/b.log | grep -v 'Installing\|Executing\|^RACE-LOG-B: OK:'
+rm -f /run/ao-race/a.log /run/ao-race/b.log /run/ao-race/second /run/ao-race/committed
+rmdir /run/ao-race/first /run/ao-race
+
+# The holder of the lock is killed: the request that waits for it gets the lock. apk's own
+# database lock, held here, keeps the first request inside its transaction meanwhile.
+flock -x /lib/apk/db/lock sh -c 'until [ -e /run/ao-kill-release ]; do sleep 0.2; done' &
+sleep 1
+ao --yes pv </dev/null >/tmp/kill-a.log 2>&1 &
+victim=$!
+i=0
+until pgrep -f 'apk --wait 60 --no-progress add' >/dev/null || [ "$i" -ge 120 ]; do i=$((i + 1)); sleep 1; done
+echo "KILL-HOLDER-IN-APK: $(pgrep -f 'apk --wait 60 --no-progress add' | wc -l)"
+ao --yes dos2unix </dev/null >/tmp/kill-b.log 2>&1 &
+second=$!
+i=0
+until grep -q 'waiting for it' /tmp/kill-b.log || [ "$i" -ge 120 ]; do i=$((i + 1)); sleep 1; done
+echo "KILL-SECOND-WAITS: $(grep -c 'waiting for it' /tmp/kill-b.log)"
+kill -9 "$victim"; echo "KILL-RC=$?"
+pkill -9 -f 'apk --wait 60 --no-progress add'
+: > /run/ao-kill-release
+wait "$second"; echo "KILL-SECOND-RC=$?"
+wait
+rm -f /run/ao-kill-release
+echo "KILL-INSTALLED: [$(apk info -e pv dos2unix | sort | tr '\n' ' ')]"
+echo "KILL-SUBJECT: $(g log -1 --format=%s)"
+echo "KILL-STATUS-LINES: $(g status --porcelain --untracked-files=all | wc -l)"
+
+# 2. The cleanup after a try and the record in /etc. tree is committed (above); it gets a
+# stale try record, and jq is really being tried.
+ao try --yes jq </dev/null >/dev/null 2>&1; echo "GCR-TRY-RC=$?"
+: > /var/lib/@ID@/try/tree
+# The record cannot be read: the object store of the /etc repository is out of reach.
+mv /etc/.git/objects /etc/.git/objects.off
+/usr/libexec/os/ao-priv gc >/tmp/gcr.log 2>&1; echo "GCR-UNREADABLE-RC=$?"
+mv /etc/.git/objects.off /etc/.git/objects
+echo "GCR-UNREADABLE-LINES: $(wc -l < /tmp/gcr.log)"
+sed 's/^/GCR-UNREADABLE-LOG: /' /tmp/gcr.log
+echo "GCR-UNREADABLE-INSTALLED: [$(apk info -e jq tree | sort | tr '\n' ' ')]"
+echo "GCR-UNREADABLE-RECORDS: [$(ls /var/lib/@ID@/try | tr '\n' ' ')]"
+# The record can be read again: it protects the committed package, whatever its try record
+# says; what is really only tried goes.
+rc-service os-try-gc start >/dev/null 2>&1; echo "GCR-READABLE-RC=$?"
+echo "GCR-READABLE-INSTALLED: [$(apk info -e jq tree | sort | tr '\n' ' ')]"
+echo "GCR-READABLE-RECORDS: [$(ls /var/lib/@ID@/try | tr '\n' ' ')]"
+echo "GCR-STATUS-LINES: $(g status --porcelain --untracked-files=all | wc -l)"
+ROOTSH
+echo "REVIEW-ROOT-RC=$?"
+
+# 3. Two sessions of the user, both through doas with the password typed: this login
+# session (S1) and one on a terminal of its own (S2), which ends while S1 goes on. The end
+# of S2 removes what S2 tried and leaves what S1 tried.
+ao try --yes htop; echo "SES-TRY1-RC=$?"
+script -qec "ao try --yes jq; echo SES-TRY2-RC=\$?; apk info -e jq | sed 's/^/SES-TRY2-PRESENT: /'; awk '{print \"SES-S2-SID: \" \$6}' /proc/self/stat" /dev/null
+echo "SES-SCRIPT-RC=$?"
+sid=$(awk '{print $6}' /proc/self/stat)
+echo "SES-S1-SID: $sid"
+i=0
+while apk info -e jq >/dev/null 2>&1 && [ "$i" -lt 60 ]; do i=$((i + 1)); sleep 1; done
+sleep 3
+echo "INFO jq gone ${i}s after session S2 ended"
+echo "SES-AFTER-S2: [$(apk info -e htop jq | sort | tr '\n' ' ')]"
+echo "SES-WATCHERS: $(ps -o args | grep -c '[a]o-priv watch')"
+if ps -o args | grep -q "[a]o-priv watch $sid "; then echo SES-S1-WATCHED=yes; else echo SES-S1-WATCHED=no; fi
+doas sh -s "$sid" <<'ROOTSH'
+echo "SES-RECORDS: [$(ls /var/lib/@ID@/try | tr '\n' ' ')]"
+case "$(tr '\0' ' ' < /var/lib/@ID@/try/htop)" in "$1 "[0-9]*) echo SES-HTOP-OWNER=S1 ;; *) echo SES-HTOP-OWNER=other ;; esac
+echo "SES-TRY-LIST: [$(cat /run/@ID@/try.list 2>/dev/null | tr '\n' ' ')]"
+# The collection of everything (the service) still removes what S1 tried.
+rc-service os-try-gc start >/dev/null 2>&1; echo "SES-GC-RC=$?"
+ROOTSH
+echo "SES-AFTER-GC: [$(apk info -e htop jq | sort | tr '\n' ' ')]"
+state REVIEW-END
+GUEST
+)
+export NET=1
+export CMD_TIMEOUT=900
+boot "$script4"
+unset NET
+
+if [ "$rc" -eq 0 ] && all "$out" "SYNCED=0" "REVIEW-STATE-RC=0" "REVIEW-COMMITS: 5" "REVIEW-STATUS-LINES: 0" \
+	"SCRIPT-PKG-RC=0" "REVIEW-ROOT-RC=0"; then
+	ok "boot 4: the installed disk boots with a network interface, /etc as boot 3 left it"
+else
+	bad "boot 4: the installed disk boots with a network interface, /etc as boot 3 left it"
+fi
+if all "$out" "RACE-SETUP=ok" "RACE-RC: [rc=0 rc=0 ]" "RACE-WAITED: 1" "RACE-INSTALLED: [figlet tree ]"; then
+	ok "two requests at once: one says it waits for the other, both succeed, both packages are installed"
+else
+	bad "two requests at once: one says it waits for the other, both succeed, both packages are installed"
+fi
+if all "$out" "RACE-NEW-COMMITS: 2" "RACE-COMMITS-tree: 1" "RACE-WORLD-tree: [+tree ]" "RACE-FILES-tree: [apk/world ]" \
+	"RACE-COMMITS-figlet: 1" "RACE-WORLD-figlet: [+figlet ]" "RACE-FILES-figlet: [apk/world ]" \
+	"RACE-HEAD-WORLD: [figlet tree ]" "RACE-STATUS-LINES: 0"; then
+	ok "two requests at once: two commits, add: tree holds tree and add: figlet holds figlet, nothing else; /etc clean"
+else
+	bad "two requests at once: two commits, add: tree holds tree and add: figlet holds figlet, nothing else; /etc clean"
+fi
+if all "$out" "KILL-HOLDER-IN-APK: 1" "KILL-SECOND-WAITS: 1" "KILL-RC=0" "KILL-SECOND-RC=0" "KILL-INSTALLED: [dos2unix ]" \
+	"KILL-SUBJECT: add: dos2unix" "KILL-STATUS-LINES: 0"; then
+	ok "the request holding the lock is killed: the waiting one gets the lock and completes, /etc clean"
+else
+	bad "the request holding the lock is killed: the waiting one gets the lock and completes, /etc clean"
+fi
+if all "$out" "GCR-TRY-RC=0" "GCR-UNREADABLE-RC=1" "GCR-UNREADABLE-LINES: 1" "GCR-UNREADABLE-INSTALLED: [jq tree ]" \
+	"GCR-UNREADABLE-RECORDS: [jq tree ]" &&
+	rline "$out" 'GCR-UNREADABLE-LOG: ao: cannot read the package record of /etc \(.*\); nothing was removed and the try records are kept'; then
+	ok "cleanup, record unreadable: fails in one line, removes nothing, keeps every try record"
+else
+	bad "cleanup, record unreadable: fails in one line, removes nothing, keeps every try record"
+fi
+if all "$out" "GCR-READABLE-RC=0" "GCR-READABLE-INSTALLED: [tree ]" "GCR-READABLE-RECORDS: []" "GCR-STATUS-LINES: 0"; then
+	ok "cleanup, record readable: the committed tree stays despite its stale try record, the tried jq goes"
+else
+	bad "cleanup, record readable: the committed tree stays despite its stale try record, the tried jq goes"
+fi
+s1=$(printf '%s\n' "$out" | sed -n 's/^SES-S1-SID: //p' | tail -n1)
+s2=$(printf '%s\n' "$out" | sed -n 's/^SES-S2-SID: //p' | tail -n1)
+if all "$out" "SES-TRY1-RC=0" "SES-TRY2-RC=0" "SES-TRY2-PRESENT: jq" "SES-SCRIPT-RC=0" &&
+	rline "$out" 'SES-S1-SID: [0-9]+' && rline "$out" 'SES-S2-SID: [0-9]+' && [ "$s1" != "$s2" ]; then
+	ok "two sessions of $DEFAULT_USER each try a package through doas (htop in S1, jq in S2)"
+else
+	bad "two sessions of $DEFAULT_USER each try a package through doas (htop in S1, jq in S2)"
+fi
+if all "$out" "SES-AFTER-S2: [htop ]" "SES-RECORDS: [htop ]" "SES-TRY-LIST: [htop ]" "SES-HTOP-OWNER=S1" \
+	"SES-WATCHERS: 1" "SES-S1-WATCHED=yes"; then
+	ok "S2 ends: its jq is removed, the htop of the live session S1 stays, recorded as S1's and still watched"
+else
+	bad "S2 ends: its jq is removed, the htop of the live session S1 stays, recorded as S1's and still watched"
+fi
+if all "$out" "SES-GC-RC=0" "SES-AFTER-GC: []" "REVIEW-END-STATE-RC=0" "REVIEW-END-COMMITS: 9" "REVIEW-END-STATUS-LINES: 0" \
+	"REVIEW-END-TRY-LIST: []" "REVIEW-END-TRY-RECORDS: 0"; then
+	ok "the service still removes every try, S1's included; four commits in this boot, /etc clean"
+else
+	bad "the service still removes every try, S1's included; four commits in this boot, /etc clean"
 fi
 
 check "no generated secret in any captured output or serial log" [ "$leaked" -eq 0 ]
