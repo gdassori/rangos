@@ -92,6 +92,15 @@ the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release
 [`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
 the pinned Alpine branch.
 
+## Agents
+
+`rang agent` lists, chooses, checks, signs in to, starts and asks coding agents. The system
+ships the definition of one, Claude Code: on an installed system `rang agent start` installs
+it, after asking, and starts it. Any other command-line agent is added with one small file in
+`~/.config/<product id>/agents.d/`: the commands that check, start and ask it, and what it can
+do. [`docs/agents.md`](docs/agents.md) describes that file and the verbs; `docs/agents/` has
+example definitions for three other tools, tested for their format only.
+
 ## Commands database
 
 `tools/gen-commands/run.sh` generates the commands database into `commands/generated/`: one line
@@ -124,6 +133,8 @@ the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
 - [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
   by default, and the page lists every field it may carry and what is never collected. Nothing
   is collected or sent today: the client, the schema and the backend are not written.
+- [`docs/agents.md`](docs/agents.md): the file an agent is defined by, and the verbs of
+  `rang agent`.
 - [`docs/man/`](docs/man/): the man pages of `rang` and `ao`.
 
 ## Plan

@@ -3,7 +3,8 @@
 # (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
 # boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
 # root account, wired networking, the package front door `ao` with its one doas rule (T05.2),
-# and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
+# `rang` with the shipped agent definitions and the service that writes the agent state at
+# every boot (T06.8), and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
 # the small `vw`-wrapper contract (`next`/`step`/`get`/`set`/`help`) and `net-state`, at
 # skeleton level - the views themselves are T11.3.
 #
@@ -280,15 +281,28 @@ seed_etc_git() {
 # medium, where the build wrote them from the recipe (like ao and rang they are part of
 # the image, not of an apk package yet: X21.4). It runs before /etc becomes a git
 # repository, so that the first commit holds the managed file and the links.
+# Owner and mode are set on what this step makes and on nothing else (T06.8): all of
+# /etc/claude-code and all of /usr/share/<product id>/agent, which are its own, and the
+# directory of the product only if it was not there. What else is under
+# /usr/share/<product id> keeps the owner and the mode it has.
+# It reads $target and $PRODUCT_ID and calls nothing else of this file but `die`:
+# test/agent-plugin.sh runs these lines, after those of install_agent_defs, on a tree of
+# its own.
 install_agent_context() {
 	[ -f /etc/claude-code/CLAUDE.md ] || die "no /etc/claude-code/CLAUDE.md on this medium (it is part of the image)"
 	[ -d "/usr/share/$PRODUCT_ID/agent/skills" ] || die "no /usr/share/$PRODUCT_ID/agent/skills on this medium (it is part of the image)"
-	mkdir -p "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	mkdir -p "$target/etc/claude-code"
 	cp -a /etc/claude-code/. "$target/etc/claude-code/"
-	rm -rf "$target/usr/share/$PRODUCT_ID/agent"
-	cp -a "/usr/share/$PRODUCT_ID/agent" "$target/usr/share/$PRODUCT_ID/agent"
-	chown -R -h 0:0 "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
-	chmod 755 "$target/etc/claude-code" "$target/usr/share/$PRODUCT_ID"
+	rm -rf "$share/agent"
+	cp -a "/usr/share/$PRODUCT_ID/agent" "$share/agent"
+	chown -R -h 0:0 "$target/etc/claude-code" "$share/agent"
+	chmod 755 "$target/etc/claude-code"
 }
 
 # root_locked: root's password field in the target's shadow file starts with ! or *, which
@@ -317,10 +331,85 @@ INTERFACES
 	ln -sf /etc/init.d/networking "$target/etc/runlevels/boot/networking"
 }
 
+# install_agent_defs (T06.8): the shipped agent definitions `rang agent` reads, copied from
+# this medium to the same place on the target, /usr/share/<product id>/agents.d. Owner and
+# mode are set on what this step makes and on nothing else: the directory of the product
+# only if it was not there, `agents.d`, and each file copied. What else is under
+# /usr/share/<product id> keeps the owner and the mode it has.
+# It reads $target and $PRODUCT_ID and calls nothing else of this file but `die`:
+# test/agent-plugin.sh runs these lines, and then those of install_agent_context, on a
+# tree of its own. A step that writes under /usr/share/<product id> is written the same
+# way, and that test names the steps that do.
+install_agent_defs() {
+	defs=/usr/share/$PRODUCT_ID/agents.d
+	[ -d "$defs" ] || return 0
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	mkdir -p "$share/agents.d" || die "cannot create $share/agents.d"
+	chown 0:0 "$share/agents.d"
+	chmod 755 "$share/agents.d"
+	for def in "$defs"/*.agent; do
+		[ -f "$def" ] || continue
+		copy=$share/agents.d/${def##*/}
+		rm -f "$copy"
+		cp "$def" "$copy" || die "cannot copy $def to $copy"
+		chown 0:0 "$copy"
+		chmod 644 "$copy"
+	done
+}
+
+# install_agent_state (T06.8, D08.2): the service that writes /run/os/agent.state at every
+# boot of the installed system. `rang agent use` rewrites that file as the user and never
+# creates it, so the system has to: the word `off`, in a file of the one user account, in a
+# directory that stays root's (the file can be rewritten, not replaced).
+# The owner is written into the script as a number: the uid the account just created has
+# in the target's own /etc/passwd. Not the name the live medium was built with (the script
+# of the medium names that one, and the account of the installed system has the name the
+# person gave), and not the name given either: a number cannot be read as anything else by
+# the shell that runs the script, and it is still the right account after a rename.
+# In the runlevel `boot`, where the medium has its own: before anybody can log in. The
+# medium's script orders itself before os-session and os-ready; the installed system has
+# neither, so this one only waits for bootmisc, which is in the same runlevel.
+install_agent_state() {
+	uid=$(in_target id -u "$user_val") || die "no uid for $user_val in $target"
+	case $uid in
+		'' | *[!0-9]*) die "the uid of $user_val in $target is not a number: $uid" ;;
+	esac
+	cat > "$target/etc/init.d/os-agent-state" <<AGENTSTATE
+#!/sbin/openrc-run
+# Written by the installer. Writes /run/os/agent.state at every boot: "off", no agent has
+# been started. The file belongs to the user account of this system (uid $uid), which
+# rewrites it with "rang agent use"; the directory stays root's.
+description="Write the initial agent.state (off: no agent started)"
+
+depend() {
+	after bootmisc
+}
+
+start() {
+	mkdir -p /run/os
+	chown 0:0 /run/os
+	chmod 755 /run/os
+	echo off > /run/os/agent.state
+	chmod 644 /run/os/agent.state
+	chown $uid /run/os/agent.state || ewarn "/run/os/agent.state stays root's: rang agent use cannot update it"
+	return 0
+}
+AGENTSTATE
+	chown 0:0 "$target/etc/init.d/os-agent-state"
+	chmod 755 "$target/etc/init.d/os-agent-state"
+	ln -sf /etc/init.d/os-agent-state "$target/etc/runlevels/boot/os-agent-state"
+}
+
 # install_ao (T05.2, D05.1): the package front door of the installed system.
 # - `ao`, and its root half under its second name, copied from this medium (they are part of
 #   the image, not of an apk package yet: X21.4); `rang` with them (T06.1): `rang agent start`
-#   is how the agent is installed (through `ao`) and started on the installed system;
+#   is how the agent is installed (through `ao`) and started on the installed system, and
+#   the shipped agent definitions it reads (T06.8), /usr/share/<product id>/agents.d;
 # - /etc/apk/repositories: the branch this medium was built from; without it `apk` on the
 #   installed system knows no repository at all;
 # - the one doas rule of the system (D03.4: doas is for the person at the terminal, who types
@@ -343,6 +432,7 @@ install_ao() {
 	done
 	mkdir -p "$target/usr/libexec/os"
 	ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv"
+	install_agent_defs
 
 	printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$target/etc/apk/repositories"
 
@@ -560,6 +650,7 @@ ENTRY
 	log "network at boot, the package front door (ao), and what an agent reads about this system"
 	install_network
 	install_ao
+	install_agent_state
 	install_agent_context
 
 	log "/etc as a git repository (one commit, the installed package set)"

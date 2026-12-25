@@ -24,7 +24,7 @@ back up and restore user data and /etc (restic) (owned by T04.5).
 write and verify an installer image to a USB disk (owned by T11.7).
 .TP
 .B agent
-install, check, log in to and start the agent (Claude Code) (owned by T06.1).
+list, choose, check, log in to, start and ask the coding agents (owned by T06.1).
 .TP
 .B channel
 switch the update channel (stable/beta) (owned by T11.6).
@@ -77,18 +77,27 @@ repair a broken update or ESP (owned by T04.6).
 .B audit
 list installed packages with known security fixes pending (owned by T09.6).
 .SH AGENT
-\fBagent\fR installs, checks, signs in to and starts the coding agent, Claude Code.
+\fBagent\fR lists, chooses, checks, signs in to, starts and asks the coding agents. An agent is described by one file, \fIid\fR.agent: the system's are in /usr/share/\fIproduct id\fR/agents.d (one is shipped, \fBclaude\fR, Claude Code), a person's own in ~/.config/\fIproduct id\fR/agents.d. A file there cannot take the id of a shipped agent: it is reported and not used. Where no agent is named, the active one is meant: the one chosen with \fBuse\fR, Claude Code before any choice.
 .TP
-.B rang agent start \fR[\-\-yes] [\-\- \fIarguments\fR...]
-Starts the agent. When it is not installed yet, \(lqao claude\-code\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\-\-yes: do not ask; required where there is no terminal). What follows \-\- is handed to the agent: \(lqrang agent start \-\- \-\-version\(rq.
+.B rang agent list
+Prints one line for each definition: the id (after a * for the active agent), the title, what the definition says of the agent (caps, needs, perm) and the file. A file that is not a definition is named on standard error as \fIfile\fR:\fIline\fR: \fImessage\fR, and the exit status is 1.
 .TP
-.B rang agent check \fR[\-\-json]
-Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \(lqrang agent\(rq is the same.
+.B rang agent use \fIid\fR
+Makes \fIid\fR the active agent: the id is recorded in ~/.config/\fIproduct id\fR/agent, and written to /run/os/agent.state, which the status line shows, if the agent is installed and runs; \(lqoff\(rq is written there if it is not.
 .TP
-.B rang agent login
-Runs the agent's own sign\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \fBcheck\fR.
+.B rang agent start \fR[\-\-yes] [\fIid\fR] [\-\- \fIarguments\fR...]
+Starts the agent. When Claude Code is not installed yet, \(lqao claude\-code\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\-\-yes: do not ask; required where there is no terminal). What follows \-\- is handed to the agent: \(lqrang agent start \-\- \-\-version\(rq. An agent is installed like that only where its definition names a package (\(lqroute apk\(rq); for any other the command to install it is printed.
+.TP
+.B rang agent check \fR[\-\-json] [\fIid\fR | \fIfile\fR.agent]...
+Prints one line for each agent named, for every agent when none is: the version its own check command prints, and for Claude Code whether somebody is logged in. A \fIfile\fR (a name with a / in it, or one that ends in .agent) is only read: one line says that it is a definition, or what is wrong with it, as \fIfile\fR:\fIline\fR: \fImessage\fR on standard error. Exits 0 if every agent named is installed and runs and every file named is a definition; with nothing named, if the active agent is installed and runs and every file of the two directories is a definition. Plain \(lqrang agent\(rq is the same.
+.TP
+.B rang agent login \fR[\fIid\fR]
+Runs the agent's own sign\-in, on a terminal. Claude Code's is with a Claude subscription: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \fBcheck\fR.
+.TP
+.B rang agent ask \fR[\-\-model \fIname\fR] [\fIid\fR]
+Reads one prompt from standard input, without its last newline, hands it to the agent and prints the agent's answer. Only an agent whose definition says \(lqcaps oneshot\(rq is asked; any other is refused. The prompt is one argument of the agent's command, or its standard input, as the definition says: it is never split and never read by a shell. A prompt that starts with \- is refused where the definition's command has no \-\- before it. \-\-model names the model for an agent whose command takes one (Claude Code's does). Exit status: 0 with the answer, 1 if the agent is not installed, fails or has not answered after 300 seconds, 2 if the request is refused.
 .PP
-The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.
+Claude Code keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of every agent, and so are WAYLAND_DISPLAY, SWAYSOCK, DBUS_SESSION_BUS_ADDRESS and SSH_AUTH_SOCK. docs/agents.md of the sources describes the file an agent is defined by.
 .SH APPLY
 \fBapply\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\(lqapply: +tree \-htop\(rq, or \(lqapply: 1 installed\(rq when the world file itself was already committed). It takes \-\-commit and \-\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \fBao\fR package operation holds.
 .PP
