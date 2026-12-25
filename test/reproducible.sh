@@ -13,7 +13,12 @@
 #   - the lock decides what is installed. In a copy of the recipe and its lock files (the
 #     real ones are never edited), a build stops, names the package and installs nothing
 #     when the lock has: another version of one package; another SHA-256 for one package;
-#     another version of one build tool; one package the recipe does not install.
+#     another version of one build tool; one package the recipe does not install; one
+#     record less in the tools lock, for a package the container image has anyway;
+#   - a lock file without a final newline says what it said with one (review of pull
+#     request 27): the build installs every record of both locks, the last one too, and
+#     the last record with another version or another SHA-256 is refused by name, in
+#     either lock. A last line cut short is refused with the file and the line.
 # Prints how long the second build and the refusals took.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -159,6 +164,74 @@ else
   else
     fixture && echo "$tool_line" >> "$fx/$lock" || bad "cannot make the fixture"
     refuse "one package added to the lock ($tool)" "names a package that is not installed: $tool"
+  fi
+
+  echo "== a lock without a final newline"
+  # unterminate <file>: drop the newline (every newline) after its last line.
+  unterminate() {
+    printf %s "$(cat "$1")" > "$1.new" && mv "$1.new" "$1" && [ -n "$(tail -c 1 "$1")" ]
+  }
+  # last_record <lock file>: the name and version of its last record.
+  last_record() { awk '!/^[ \t]*(#|$)/ { n = $1; v = $2 } END { print n, v }' "$1"; }
+  # change_last <lock file> <field number> <value>: another value in its last record.
+  change_last() {
+    awk -v k="$2" -v val="$3" '{ l[NR] = $0 } !/^[ \t]*(#|$)/ { last = NR }
+      END { for (i = 1; i <= NR; i++) { if (i == last) { $0 = l[i]; $k = val; l[i] = $0 } print l[i] } }' \
+      "$1" > "$1.new" && mv "$1.new" "$1"
+  }
+  n_lock=$(awk '!/^[ \t]*(#|$)/' "$lock" | wc -l)
+  n_tools=$(awk '!/^[ \t]*(#|$)/' "$tools_lock" | wc -l)
+
+  # Both locks unterminated and otherwise the real ones: the build goes on as with the
+  # real ones, past the two comparisons of what was installed with what the lock says.
+  # The fixture holds nothing to build an image from after that (no overlay): it stops.
+  if fixture && unterminate "$fx/$lock" && unterminate "$fx/$tools_lock"; then
+    start=$(date +%s)
+    msg=$(SOURCE_DATE_EPOCH=1700000000 sh "$fx/build.sh" rootfs 2>&1); rc=$?
+    took=$(($(date +%s) - start))
+    t_line="tools: $n_tools package(s) in the build container, as $tools_lock says"
+    r_line="rootfs: $((n_lock + 1)) package(s) installed, as $lock says (and the stub)"
+    if printf '%s\n' "$msg" | grep -qxF "$t_line"; then
+      ok "$tools_lock without a final newline: '$t_line'"
+    else
+      bad "$tools_lock without a final newline: no line '$t_line': $(printf '%s\n' "$msg" | tail -n 5)"
+    fi
+    if printf '%s\n' "$msg" | grep -qxF "$r_line" && printf '%s\n' "$msg" | grep -qF 'cannot list overlay/'; then
+      ok "$lock without a final newline: '$r_line' ($took s; the fixture has no overlay, the build stops there, exit $rc)"
+    else
+      bad "$lock without a final newline: no line '$r_line': $(printf '%s\n' "$msg" | tail -n 5)"
+    fi
+  else
+    bad "cannot make the fixture"
+  fi
+
+  for lf in "$lock" "$tools_lock"; do
+    set -- $(last_record "$lf"); l_name=$1; l_ver=$2
+    fixture && change_last "$fx/$lf" 2 0.0.1-r0 && unterminate "$fx/$lf" || bad "cannot make the fixture"
+    refuse "$lf without a final newline, another version in its last record ($l_name $l_ver -> 0.0.1-r0)" \
+      "$lf: package $l_name 0.0.1-r0 is not in"
+    fixture && change_last "$fx/$lf" 3 "$zeros" && unterminate "$fx/$lf" || bad "cannot make the fixture"
+    refuse "$lf without a final newline, another SHA-256 in its last record ($l_name)" \
+      "$lf: package $l_name $l_ver has sha256"
+  done
+
+  # A file cut in the middle of its last record is not a lock: refused with file and line.
+  fixture && change_last "$fx/$lock" 3 "$(printf %.40s "$zeros")" && unterminate "$fx/$lock" || bad "cannot make the fixture"
+  set -- $(last_record "$lock")
+  refuse "$lock cut short in its last record" "bad sha256 for package $1 $2"
+
+  echo "== the build container holds what the tools lock says"
+  # A record taken out of the tools lock, for a package the container image ships: apk
+  # has no reason to complain (the package is there), the comparison after the install does.
+  shipped=zlib
+  if ! awk -v n="$shipped" '$1 == n { found = 1 } END { exit !found }' "$tools_lock"; then
+    bad "NOT VERIFIED: $shipped is not in $tools_lock, cannot stand for a package of the container image"
+  else
+    fixture && awk -v n="$shipped" '$1 != n' "$tools_lock" > "$fx/$tools_lock.new" \
+      && mv "$fx/$tools_lock.new" "$fx/$tools_lock" \
+      || bad "cannot make the fixture"
+    refuse "one record taken out of the tools lock ($shipped, which the container image has)" \
+      "the build container has package $shipped "
   fi
 
   [ "$before" = "$(sha256sum "$lock" "$tools_lock")" ] && ok "the real $lock and $tools_lock were left as they are" \

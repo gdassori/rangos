@@ -15,8 +15,8 @@ die() { echo "build.sh: $1" >&2; exit "${2:-1}"; }
 # D02.6: the build is reproducible. Everything it installs, in the image and in the build
 # container, is named in a lock file with the SHA-256 of its .apk:
 #   - the image's packages in the variant's lock (LOCK_FILE, recipe.conf);
-#   - the build tools below and all they depend on in TOOLS_LOCK, one file for every
-#     variant. They decide bytes of the image too: the EFI stub and ukify (the UKI), rust
+#   - the build tools below, all they depend on and the packages the container image came
+#     with in TOOLS_LOCK, one file for every variant. They decide bytes of the image too: the EFI stub and ukify (the UKI), rust
 #     and cargo (rang, ao, vw), cpio and xz (the initramfs), busybox (its depmod writes
 #     the module indexes, and its sed, awk and find run all through this script).
 # `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
@@ -45,7 +45,8 @@ verify_alpine_keys() {
   # mailing-list address - keeping it out of tracked content keeps scripts/privacy-check
   # clean, see keys/alpine/SOURCES); each <keyid> must match exactly one *-<keyid>.rsa.pub.
   nlisted=0
-  while read -r want_sum keyid; do
+  # `|| [ -n ... ]`: the last line counts with or without a final newline.
+  while read -r want_sum keyid || [ -n "$want_sum" ]; do
     [ -n "$keyid" ] || continue
     nlisted=$((nlisted + 1))
     match=$(ls "$ALPINE_KEYS_DIR"/*-"$keyid".rsa.pub 2>/dev/null) || die "no key file for id $keyid listed in $sums"
@@ -211,11 +212,51 @@ need_epoch() {
   SOURCE_DATE_EPOCH=$EPOCH; export SOURCE_DATE_EPOCH
 }
 
-# lock_entries <lock file>: its "name version sha256" lines, without the comments.
-lock_entries() { sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$1"; }
+# lock_entries <lock file>: its records, one "name version sha256" line each, every line
+# ended by a newline. This is the only reader of a lock file: whatever else needs a lock
+# (the files to fetch, the files to install, the set to compare with what was installed)
+# reads this output, so no two of them can see different records.
+# The rule: a record is a line of three fields, and the last line of the file is a record
+# like any other, with or without a final newline (awk reads it either way; a shell `read`
+# loop over the file itself would drop it). A lock that lost its newline is not refused: it
+# says what it said before, and refusing it would leave nothing safer than reading it all.
+# What is refused, with the file and the line, is a line that is not a record: a wrong
+# number of fields, a name or version that could not be a file name, a checksum that is
+# not 64 hexadecimal digits (a line cut short, a carriage return), a package named twice.
+lock_entries() {
+  awk -v f="$1" '
+    function fail(msg) { printf "build.sh: %s:%d: %s\n", f, NR, msg > "/dev/stderr"; bad = 1; exit 1 }
+    /^[ \t]*(#|$)/ { next }
+    {
+      if (NF != 3) fail("not a lock record (want: name version sha256)")
+      if ($1 !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) fail("bad package name \"" $1 "\"")
+      if ($2 !~ /^[A-Za-z0-9][A-Za-z0-9._+~-]*$/) fail("bad version \"" $2 "\" for package " $1)
+      if (length($3) != 64 || $3 ~ /[^0-9a-f]/) fail("bad sha256 for package " $1 " " $2)
+      if ($1 in seen) fail("package " $1 " is named twice")
+      seen[$1] = 1
+      print $1, $2, $3
+    }
+    END { if (bad) exit 1 }
+  ' "$1"
+}
+
+# check_lock <lock file>: stop here, before any package operation, if the file is not a
+# lock. Every command that uses a lock calls fetch_locked first, which starts with this.
+check_lock() {
+  [ -f "$1" ] || die "no $1 - run ./build.sh lock first"
+  lock_entries "$1" > /dev/null || die "$1 is not a lock file; ./build.sh lock writes a new one"
+}
 
 # lock_files <lock file>: the path in APK_CACHE of each .apk the lock names.
-lock_files() { lock_entries "$1" | while read -r name ver _; do echo "$APK_CACHE/$name-$ver.apk"; done; }
+lock_files() { lock_entries "$1" | awk -v d="$APK_CACHE" '{ print d "/" $1 "-" $2 ".apk" }'; }
+
+# lock_set <lock file>: its "name version" pairs, sorted.
+lock_set() { lock_entries "$1" | awk '{ print $1, $2 }' | LC_ALL=C sort; }
+
+# installed_set <root>: the "name version" pairs of the root's apk database, sorted.
+installed_set() {
+  awk '/^P:/ { n = substr($0, 3) } /^V:/ { print n, substr($0, 3) }' "$1/lib/apk/db/installed" | LC_ALL=C sort
+}
 
 # fetch_locked <lock file>: bring every .apk the lock names into APK_CACHE, at exactly the
 # version the lock gives, and check its SHA-256 against the lock. Dies naming the package if
@@ -225,11 +266,12 @@ lock_files() { lock_entries "$1" | while read -r name ver _; do echo "$APK_CACHE
 fetch_locked() {
   lf=$1; ents=$OUT/.fetch.lock; needf=$OUT/.fetch.need; errf=$OUT/.fetch.err
   mkdir -p "$APK_CACHE" "$OUT"
+  check_lock "$lf"
   lock_entries "$lf" > "$ents" || die "cannot read $lf"
   [ -s "$ents" ] || die "$lf names no package"
   : > "$needf"
+  # $ents and $needf are written here, a newline after every record: `read` drops none.
   while read -r name ver sum; do
-    [ -n "$sum" ] || die "$lf: malformed line for $name (want: name version sha256)"
     f=$APK_CACHE/$name-$ver.apk
     if [ -f "$f" ]; then
       [ "$(sha256sum < "$f" | cut -d' ' -f1)" != "$sum" ] || continue
@@ -274,10 +316,11 @@ fetch_locked() {
 }
 
 # verify_signatures <lock file>: every .apk the lock names (already in APK_CACHE) must carry
-# a signature of one of the pinned Alpine keys (D09.9) over the bytes it holds.
+# a signature of one of the pinned Alpine keys (D09.9) over the bytes it holds. Called
+# after install_tools: the apk that checks is the tools lock's.
 verify_signatures() {
   logf=$OUT/.verify.log
-  if ! apk verify --keys-dir "$ALPINE_KEYS_DIR" $(lock_files "$1") > "$logf" 2>&1; then
+  if ! "$APK" verify --keys-dir "$ALPINE_KEYS_DIR" $(lock_files "$1") > "$logf" 2>&1; then
     grep -v ': OK$' "$logf" >&2
     rm -f "$logf"
     die "a package of $1 is not signed by a pinned Alpine key (keys/alpine)"
@@ -285,13 +328,21 @@ verify_signatures() {
   rm -f "$logf"
 }
 
-# install_tools: install BUILD_TOOLS into this container from the .apk files TOOLS_LOCK
-# names, and only from them (no repository, no network): `apk add <file>` installs that very
-# file, at the lock's version whatever the container image had, after checking its
-# signature against the pinned keys. From here on APK is the locked apk.static.
+# install_tools: make this container's packages those of TOOLS_LOCK, from the .apk files
+# the lock names and only from them (no repository, no network): `apk add <file>` installs
+# that very file, after checking its signature against the pinned keys.
+# Then the container's package database is compared with the lock, name and version, and
+# the two must be the same set:
+#   - a record of the lock that is not installed, or is installed at another version (the
+#     image's own, which apk kept), stops the build naming the package;
+#   - so does a package of the container the lock does not name: the lock holds the image's
+#     own packages too (see `lock`), so nothing the build runs after this point comes from
+#     a package whose version only the image decided.
+# Before this point the image's own apk and busybox fetch the tools' files, compare their
+# SHA-256 with the lock and install them: that much has to come from somewhere.
+# From here on APK is the locked apk.static.
 install_tools() {
   [ -z "${TOOLS_READY:-}" ] || return 0
-  [ -f "$TOOLS_LOCK" ] || die "no $TOOLS_LOCK - run ./build.sh lock first"
   mkdir -p "$OUT"
   verify_alpine_keys
   fetch_locked "$TOOLS_LOCK"
@@ -301,6 +352,24 @@ install_tools() {
     die "cannot install the build tools from $TOOLS_LOCK; ./build.sh lock writes a new one"
   fi
   rm -f "$OUT/.tools.log"
+  lock_set "$TOOLS_LOCK" > "$OUT/.tools.locked" || die "cannot read $TOOLS_LOCK"
+  installed_set "" > "$OUT/.tools.installed" || die "cannot read the container's package database"
+  if ! cmp -s "$OUT/.tools.locked" "$OUT/.tools.installed"; then
+    awk -v lf="$TOOLS_LOCK" '
+      NR == FNR { want[$1] = $2; next }
+      { have[$1] = $2 }
+      END {
+        for (n in want)
+          if (!(n in have)) printf "build.sh: %s: package %s %s is not installed in the build container\n", lf, n, want[n]
+          else if (have[n] != want[n]) printf "build.sh: %s: package %s %s is not the one the build container has (%s)\n", lf, n, want[n], have[n]
+        for (n in have)
+          if (!(n in want)) printf "build.sh: the build container has package %s %s, which %s does not name\n", n, have[n], lf
+      }' "$OUT/.tools.locked" "$OUT/.tools.installed" | LC_ALL=C sort >&2
+    rm -f "$OUT/.tools.locked" "$OUT/.tools.installed"
+    die "the packages of the build container are not those of $TOOLS_LOCK; ./build.sh lock writes a new one"
+  fi
+  echo "tools: $(wc -l < "$OUT/.tools.locked") package(s) in the build container, as $TOOLS_LOCK says"
+  rm -f "$OUT/.tools.locked" "$OUT/.tools.installed"
   for t in $BUILD_TOOLS; do
     apk info -e "$t" >/dev/null 2>&1 || die "$TOOLS_LOCK does not install $t; ./build.sh lock writes a new one"
   done
@@ -369,7 +438,10 @@ lock() {
   EPOCH=${EPOCH_GIVEN:-${BUILD_EPOCH:-0}}
   setfile=$OUT/.lock.set
   # The tools first, resolved with the container's own apk: nothing is installed yet.
-  resolve apk "$ALPINE_KEYS_DIR" "$setfile" "" $BUILD_TOOLS
+  # With them, every package the container image came with: the tools lock then names all
+  # that the build container holds, and install_tools can ask for exactly that.
+  image_pkgs=$(installed_set "" | awk '{ print $1 }') || die "cannot read the container's package database"
+  resolve apk "$ALPINE_KEYS_DIR" "$setfile" "" $BUILD_TOOLS $image_pkgs
   write_lock "$setfile" "$TOOLS_LOCK" tools.lock
   install_tools
   # The image: linux-* needs the stub, so the solver sees it in a local repository.
@@ -579,11 +651,12 @@ rootfs() {
   # lock's SHA-256 and a signature of a pinned Alpine key, and nothing else. A version the
   # mirror no longer has, other bytes or a bad signature stop the build here, naming the
   # package, before anything is installed.
+  # Both locks are read and their files fetched before anything is installed; then the
+  # tools, and the signatures are checked by the tools lock's apk.
   lock_file=${LOCK_FILE:-recipe.lock}
-  [ -f "$lock_file" ] || die "no $lock_file - run ./build.sh lock first"
   fetch_locked "$lock_file"
-  verify_signatures "$lock_file"
   install_tools
+  verify_signatures "$lock_file"
 
   # A local repository of the lock's files and the stub: the only one apk sees, with the
   # network off, so the solver can pick nothing the lock does not name.
@@ -601,16 +674,15 @@ rootfs() {
     || { drop_rootfs; rm -rf "$OUT/.stub" "$repod"; die "$lock_file does not provide what the recipe installs; ./build.sh lock writes a new one"; }
   # Exactly the lock: a package the lock names and the recipe does not install is an error
   # too, or the lock would describe another image than this one.
-  awk '/^P:/ { n = substr($0, 3) } /^V:/ { print n, substr($0, 3) }' "$OUT/rootfs/lib/apk/db/installed" \
-    | LC_ALL=C sort > "$OUT/.set.installed"
-  { lock_entries "$lock_file" | awk '{ print $1, $2 }'; echo "$stub $STUB_VER"; } \
-    | LC_ALL=C sort > "$OUT/.set.locked"
+  installed_set "$OUT/rootfs" > "$OUT/.set.installed" || die "cannot read the package database of $OUT/rootfs"
+  { lock_set "$lock_file"; echo "$stub $STUB_VER"; } | LC_ALL=C sort > "$OUT/.set.locked"
   if ! cmp -s "$OUT/.set.locked" "$OUT/.set.installed"; then
     LC_ALL=C comm -23 "$OUT/.set.locked" "$OUT/.set.installed" | sed "s|^|build.sh: $lock_file names a package that is not installed: |" >&2
     LC_ALL=C comm -13 "$OUT/.set.locked" "$OUT/.set.installed" | sed "s|^|build.sh: installed, but not in $lock_file: |" >&2
     drop_rootfs; rm -rf "$OUT/.stub" "$repod" "$OUT/.set.locked" "$OUT/.set.installed"
     die "$lock_file is not the package set of this recipe; ./build.sh lock writes a new one"
   fi
+  echo "rootfs: $(wc -l < "$OUT/.set.installed") package(s) installed, as $lock_file says (and the stub)"
   rm -f "$OUT/.set.locked" "$OUT/.set.installed"
   # out/local.lock (T09.3): the stub is installed in the image but was built here, not
   # fetched, so the lock has no line for it. Same "name version sha256" format, for the
