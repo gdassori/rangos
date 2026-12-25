@@ -144,6 +144,17 @@ updates this file.
   must move entirely to cloud development): the orchestrator runs in the cloud too and no local
   machine is used; verification is CI plus a fresh reviewer, not a local re-run. Method and rules:
   `plan/README.md`.
+- 2026-12-25, 1.35 workflow and identity: "non vedo le PR, voglio le PR", "usa PR e squash merge"
+  (tasks reach `main` through squash-merged pull requests); "fixa tutto, riscrivi la storia, e
+  voglio che usi la mia identita'" (commits are authored as the repository owner; the report
+  publisher commits as the Actions bot; history re-authored, F32); "sviluppa l'intero OS, vai
+  avanti" (run the whole campaign without waiting for a go-ahead per task).
+- 2026-12-25, 1.36 the default surface is a launcher, not a terminal: "non vogliamo un terminale come
+  default dell'OS, ma una piccola textbox con autocompletion, che permette di caricare programmi,
+  abbastanza eye-candy in linea con l'OS" (we do not want a terminal as the default of the OS, but
+  a small text box with autocompletion that launches programs, fairly eye-candy, in line with the
+  OS). Design first: T08.11 re-designs area 8 for it; what is unclear goes back to the user as
+  questions, not guesses.
 
 ## Decisions
 

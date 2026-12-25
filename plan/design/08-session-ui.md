@@ -298,3 +298,7 @@ re-attaches instead of creating a second session (`tmux ls` still shows one sess
 automatically at login (`test/run.sh 'pgrep tmux'` after a fresh boot, before any manual
 `rang session` call, finds nothing).
 Out of scope: the tmux keybindings and window content themselves (D08.2, already specified).
+
+### T08.11 Design of the launcher as the default surface (new 2026-12-25, ruling 1.36)
+
+A small text box with autocompletion that launches programs, as the default surface of the OS in place of a terminal. Depends: none. Done-check and Out of scope: `plan/tasks.md`.

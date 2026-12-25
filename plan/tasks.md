@@ -202,14 +202,14 @@ core-vm network: udhcpc on eth0 and a user-mode NIC in the test harness. Detail 
 
 ### T03.11 Collision check of the `rang` command (01a-name.md) [M1]
 Collision check of the `rang` command (01a-name.md, mirrors T05.10/T06.12). Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T03.11 (with T05.10, T06.12) (attempt 1).
 - Depends: none
 - Done-check: `apk search -e cmd:rang` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/rang[[:space:]]' Contents-amd64.gz` for Debian trixie prints nothing, or the match (Debian's `rang` terminal-colour library, flagged in 01a-name.md) is checked for a shipped `/usr/bin/rang` and the result recorded in 01a-name.md with its resolution.
 - Out of scope: trademark.
 
 ### T05.10 Collision check of the `ao` command (X16) [M1]
 Collision check of the `ao` command (X16). Detail and decisions: `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T03.11 (with T03.11, T06.12) (attempt 1).
 - Depends: none
 - Done-check: `apk search -e cmd:ao` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/ao[[:space:]]' Contents-amd64.gz` for Debian trixie prints nothing, or the match is recorded in 01a-name.md with the resolution.
 - Out of scope: trademark.
@@ -240,7 +240,7 @@ Optional `--sandbox` bwrap route (rewritten for ruling 1.24/X21.6/X21.9: repurpo
 
 ### T06.12 Collision check of the `smith` name (ruling 1.22) [M1]
 Collision check of the `smith` name (ruling 1.22). Detail and decisions: `plan/design/06-agent.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T03.11 (with T03.11, T05.10) (attempt 1).
 - Depends: none
 - Done-check: `apk search -e cmd:smith` in alpine:3.25 prints nothing (true on 2026-12-24); `zgrep -E '(^|/)s?bin/smith[[:space:]]' Contents-amd64.gz` for Debian trixie (and so the Debian box) prints nothing, or the match is recorded with its resolution; the crate name `rangos-smith` is free on crates.io (HTTP 404 on its API page).
 - Out of scope: trademark.
@@ -268,7 +268,7 @@ Commands generator and `cmd check`. Detail and decisions: `plan/design/05-softwa
 
 ### T07.2 F6 fix in `view-core` (runtime rule, `{x!}`, checker rule, `--` interplay) [M1]
 F6 fix in `view-core` (runtime rule, `{x!}`, checker rule, `--` interplay). Detail and decisions: `plan/design/07-views.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T07.2 (attempt 1).
 - Depends: T07.1
 - Done-check: the table-driven test of D07.3 passes; `vw check` on `rm {t.a}` exits 1 with an `F6` message; on `rm -- {t.a!}` exits 0; the 8.1 injection test still passes.
 - Out of scope: TUI.
@@ -847,6 +847,13 @@ Live-USB writer layout and persistence creation (shared code with T04.2). Detail
 - Done-check: from a fresh `bash -l` login (no tmux running), `rang session` creates the 2-window layout of D08.2 and attaches to it; running it again while attached/detached re-attaches instead of creating a second session (`tmux ls` still shows one session named `PRODUCT_ID`); `rang session --json` exits 0 with the documented fields; nothing starts this automatically at login (`test/run.sh 'pgrep tmux'` after a fresh boot, before any manual `rang session` call, finds nothing).
 - Out of scope: the tmux keybindings and window content themselves (D08.2, already specified).
 
+### T08.11 Design of the launcher as the default surface (ruling 1.36) [M3]
+Design of the launcher: a small text box with autocompletion that launches programs, the default surface of the OS in place of a terminal, good-looking and in line with the OS. Detail: `plan/design/08-session-ui.md`.
+- Status: [~] in progress 2026-12-25: design worker briefed on branch task/T08.11 (attempt 1).
+- Depends: T03.10
+- Done-check: `plan/design/08-session-ui.md` has a decision D08.10 covering: where the launcher runs in each variant (TTY and desktop) and what the user sees after login; the candidates considered with a measured or cited basis and the choice; completion sources (installed commands, `ao` catalogue, views, history) and ranking; what Enter does for a program, an `ao` package not yet installed, a view, free text for the agent; how a terminal is still reached; look (palette, type, motion) tied to D08.7; size and dependency cost in the image; accessibility and keyboard table (D08.9); the changes to D08.1-D08.4 and to the tasks T08.1, T08.3, T08.10 with new build tasks (ids, Depends, Done-check, Out of scope) added here; the open questions for the user listed in `plan/design/13-questions.md` with a recommendation each; `python3 plan/check-plan.py` prints RESULT OK; a mock-up (HTML or image under `plan/notes/`) of the launcher in both variants.
+- Out of scope: building it (the new tasks); the agent's own UI (area 6); theming beyond D08.7.
+
 ### T02.14 `secureboot-hook` end-to-end on the installed system [M4]
 `secureboot-hook` end-to-end on the installed system (D02.9). Detail and decisions: `plan/design/02-boot-image.md`.
 - Status: [ ]
@@ -914,7 +921,7 @@ Recovery test (new, ruling 1.24/1.28; replaces the retired A/B rollback test, D1
 
 ### T10.12 Ownership audit as a release gate on the installed system [M2]
 Ownership audit as a release gate (Diary F15, carried forward unchanged by ruling 1.24, now checked on the installed system instead of only the live image). Detail and decisions: `plan/design/10-quality.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T10.12 (attempt 1).
 - Depends: T10.2 (`--disk` boot mode)
 - Done-check: on a freshly installed qcow2, `test/run.sh 'find / -xdev \! -uid 0 \! -path "/home/*"'` (`-xdev` now also needs to stay within the single root+`/home` filesystem of X21.2, not cross into `/proc`/`/sys`) prints nothing; a planted file owned by the login user outside `/home` makes the check fail (negative control), proving the assertion is live, not vacuous.
 - Out of scope: boxes/sandboxes' own internal ownership (area 5's convenience boundary, not this gate's concern).
