@@ -11,19 +11,34 @@ sed -n '/^write_etc_gitignore() {$/,/^}$/p; /^seed_etc_git() {$/,/^}$/p' \
 PRODUCT_ID=testos
 VERSION_ID=1
 target=$tmp/target
-mkdir -p "$target/etc" "$target/usr/bin"
+mkdir -p "$target/etc/apk" "$target/usr/bin"
 ln -s "$(command -v git)" "$target/usr/bin/git"
+# T05.11: seed_etc_git has the target's own `ao` (its root half) write /etc/apk/world.lock.
+# Here a stand-in file, and in_target below answers for it.
+: > "$target/usr/bin/ao"
+chmod 755 "$target/usr/bin/ao"
 die() { echo "$*" >&2; exit 1; }
 chown() { :; }
 etc_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$target/etc" "$@"; }
 in_target() {
-	[ "$*" = "apk info -v" ] || return 2
-	[ "$mode" != empty ] || return 0
-	printf 'z-1\na-2\n'
-	[ "$mode" != partial ] || return 42
+	case "$*" in
+		"apk info -v")
+			[ "$mode" != empty ] || return 0
+			printf 'z-1\na-2\n'
+			[ "$mode" != partial ] || return 42
+			;;
+		"/usr/libexec/os/ao-priv world-lock")
+			[ "$mode" != nolock ] || return 1
+			printf '# world: a z\na=2 Q1aaaa=\n'
+			[ "$mode" != shortlock ] || return 0
+			printf 'z=1 Q1zzzz=\n'
+			;;
+		*) return 2 ;;
+	esac
 }
 
-for mode in partial empty; do
+# nolock: the lock file cannot be written; shortlock: it does not list every package.
+for mode in partial empty nolock shortlock; do
 	if (seed_etc_git) 2>"$tmp/error"; then
 		die "accepted $mode package list"
 	fi
@@ -31,6 +46,8 @@ for mode in partial empty; do
 	case $mode in
 		partial) grep -Fq 'cannot list the installed packages' "$tmp/error" ;;
 		empty) grep -Fq 'is empty' "$tmp/error" ;;
+		nolock) grep -Fq 'cannot write the package lock' "$tmp/error" ;;
+		shortlock) grep -Fq 'does not list its 2 installed packages' "$tmp/error" ;;
 	esac
 done
 mode=valid
@@ -38,4 +55,6 @@ seed_etc_git
 [ "$(etc_git rev-list --count HEAD)" = 1 ]
 [ -z "$(etc_git status --porcelain)" ]
 [ "$(etc_git log -1 --format=%B | sed -n '/^Installed packages/,$p')" = "$(printf 'Installed packages (2):\na-2\nz-1')" ]
-echo "PASS: installer package list (partial, empty, sorted)"
+[ "$(etc_git show HEAD:apk/world.lock)" = "$(printf '# world: a z\na=2 Q1aaaa=\nz=1 Q1zzzz=')" ]
+[ "$(stat -c %a "$target/etc/apk/world.lock")" = 644 ]
+echo "PASS: installer package list (partial, empty, sorted) and package lock (unwritable, incomplete, committed)"
