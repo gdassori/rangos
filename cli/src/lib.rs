@@ -8,7 +8,10 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+pub mod apkver;
 pub mod app;
+pub mod audit;
+pub mod json;
 
 /// One row of a dispatch table.
 pub struct Verb {
@@ -49,6 +52,7 @@ pub const RANG: Table = Table {
         Verb { name: "win", summary: "list or act on windows", task: "T08.5" },
         Verb { name: "bug", summary: "file a prefilled hardware/bug report issue", task: "T11.16" },
         Verb { name: "repair", summary: "repair a broken update or ESP", task: "T04.6" },
+        Verb { name: "audit", summary: "list installed packages with known security fixes pending", task: "T09.6" },
     ],
 };
 
@@ -108,6 +112,10 @@ fn dispatch(
         if table.bin == "ao" && v.name == "--app" {
             return app::run_live(rest, out, err);
         }
+        // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
+        if table.bin == "rang" && v.name == "audit" {
+            return audit::run_live(rest, out, err);
+        }
         return run_stub(table.bin, v, rest, out, err);
     }
     if word.starts_with('-') {
@@ -158,6 +166,43 @@ pub fn help_text(table: &Table) -> String {
     s
 }
 
+/// The section of rang(1) on `rang audit` (T09.6, D09.10); `rang audit --help` is the short form.
+const AUDIT_MAN: &str = "\
+.SH AUDIT
+.B rang audit
+[\\-\\-json] [\\-\\-db \\fIdir\\fR|\\fIfile\\fR|\\fIhttps-url\\fR] [\\-\\-sbom \\fIfile\\fR]
+.PP
+Lists the installed packages that are below a version with security fixes. The packages
+and their versions are read from the apk database of this system; the fixed versions from
+the Alpine security database of the installed branch, which names, for each package, the
+versions that fixed a vulnerability and the identifiers (CVE) fixed there. A package is
+affected when its installed version is lower than a listed one, in apk's own version
+ordering. Each affected package is printed with its installed version, the version that
+fixes it and the identifiers, one line per fixed version, then one summary line. The
+database lists fixed vulnerabilities only: one with no fixed package yet is not in it.
+.TP
+.B \\-\\-db \\fIsource\\fR
+The database: a directory holding main.json and community.json, one such file, or the
+https URL of such a directory. Default: https://secdb.alpinelinux.org/\\fIbranch\\fR,
+downloaded with wget, never as root (started by root, the download runs as nobody).
+Nothing is kept: with no network, give a copy with \\-\\-db.
+.TP
+.B \\-\\-sbom \\fIfile\\fR
+Check the apk packages of a CycloneDX SBOM (the one published with an image) instead of
+this system's.
+.TP
+.B \\-\\-json
+One JSON object: branch, source, packages (how many were checked), listed (how many have
+an entry in the database), affected (package, installed, origin, fixes: version and ids)
+and uncomparable.
+.PP
+Exit status: 0 no package is affected; 1 at least one is; 2 usage error; 4 no verdict:
+the database or the package list could not be read, downloaded or understood, or the
+database is of another branch. On 4 nothing is printed on stdout. A listed version that
+is not a version cannot be compared: it is a warning on stderr and is counted in the
+summary, and does not change the exit status.
+";
+
 /// Man page text for `table`: also used by `--man` and to check that the
 /// committed `docs/man/*.1` files are up to date (see the tests below).
 pub fn man_page(table: &Table) -> String {
@@ -177,10 +222,16 @@ pub fn man_page(table: &Table) -> String {
         s += ".SH PACKAGE SHORTHAND\n";
         s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error.\n";
     }
+    if table.bin == "rang" {
+        s += AUDIT_MAN;
+    }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
     s += ".SH EXIT STATUS\n";
     s += "0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.\n";
+    if table.bin == "rang" {
+        s += "\\fBrang audit\\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.\n";
+    }
     s
 }
 
@@ -257,6 +308,28 @@ mod tests {
         let (code, _, err) = run_captured(&AO, &["htop", "vim"], true);
         assert_eq!(code, 0);
         assert!(err.contains("ao add:"));
+    }
+
+    #[test]
+    fn audit_is_dispatched_to_its_own_code() {
+        // `rang audit --help` is the verb's usage, not the stub's "unknown flag".
+        let (code, out, _) = run_captured(&RANG, &["audit", "--help"], false);
+        assert_eq!(code, 0);
+        assert_eq!(out, audit::HELP);
+        let (code, out, err) = run_captured(&RANG, &["audit", "--bogus"], false);
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("rang audit: unknown flag: --bogus"));
+        // A database that is not there: no verdict (4), never the stub's exit 0.
+        let (code, out, err) = run_captured(&RANG, &["audit", "--db", "/nonexistent/secdb.json"], false);
+        assert_eq!(code, audit::EXIT_NO_VERDICT);
+        assert!(out.is_empty());
+        assert!(err.contains("no verdict"));
+        // The verb is in the help and in the man page, with its exit codes.
+        assert!(help_text(&RANG).contains("\n  audit "));
+        let man = man_page(&RANG);
+        assert!(man.contains(".SH AUDIT\n") && man.contains("4 no verdict"));
+        assert!(!man_page(&AO).contains("AUDIT"));
     }
 
     #[test]

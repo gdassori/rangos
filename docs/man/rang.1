@@ -70,7 +70,44 @@ file a prefilled hardware/bug report issue (owned by T11.16).
 .TP
 .B repair
 repair a broken update or ESP (owned by T04.6).
+.TP
+.B audit
+list installed packages with known security fixes pending (owned by T09.6).
+.SH AUDIT
+.B rang audit
+[\-\-json] [\-\-db \fIdir\fR|\fIfile\fR|\fIhttps-url\fR] [\-\-sbom \fIfile\fR]
+.PP
+Lists the installed packages that are below a version with security fixes. The packages
+and their versions are read from the apk database of this system; the fixed versions from
+the Alpine security database of the installed branch, which names, for each package, the
+versions that fixed a vulnerability and the identifiers (CVE) fixed there. A package is
+affected when its installed version is lower than a listed one, in apk's own version
+ordering. Each affected package is printed with its installed version, the version that
+fixes it and the identifiers, one line per fixed version, then one summary line. The
+database lists fixed vulnerabilities only: one with no fixed package yet is not in it.
+.TP
+.B \-\-db \fIsource\fR
+The database: a directory holding main.json and community.json, one such file, or the
+https URL of such a directory. Default: https://secdb.alpinelinux.org/\fIbranch\fR,
+downloaded with wget, never as root (started by root, the download runs as nobody).
+Nothing is kept: with no network, give a copy with \-\-db.
+.TP
+.B \-\-sbom \fIfile\fR
+Check the apk packages of a CycloneDX SBOM (the one published with an image) instead of
+this system's.
+.TP
+.B \-\-json
+One JSON object: branch, source, packages (how many were checked), listed (how many have
+an entry in the database), affected (package, installed, origin, fixes: version and ids)
+and uncomparable.
+.PP
+Exit status: 0 no package is affected; 1 at least one is; 2 usage error; 4 no verdict:
+the database or the package list could not be read, downloaded or understood, or the
+database is of another branch. On 4 nothing is printed on stdout. A listed version that
+is not a version cannot be compared: it is a warning on stderr and is counted in the
+summary, and does not change the exit status.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
 0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.
+\fBrang audit\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.
