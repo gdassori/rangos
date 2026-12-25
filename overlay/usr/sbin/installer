@@ -290,7 +290,8 @@ INTERFACES
 
 # install_ao (T05.2, D05.1): the package front door of the installed system.
 # - `ao`, and its root half under its second name, copied from this medium (they are part of
-#   the image, not of an apk package yet: X21.4);
+#   the image, not of an apk package yet: X21.4); `rang` with them (T06.1): `rang agent start`
+#   is how the agent is installed (through `ao`) and started on the installed system;
 # - /etc/apk/repositories: the branch this medium was built from; without it `apk` on the
 #   installed system knows no repository at all;
 # - the one doas rule of the system (D03.4: doas is for the person at the terminal, who types
@@ -301,10 +302,13 @@ INTERFACES
 #   and when started by hand. It never stays "started", so it can be started again.
 install_ao() {
 	[ -x /usr/bin/ao ] || die "no /usr/bin/ao on this medium (it is part of the image)"
+	[ -x /usr/bin/rang ] || die "no /usr/bin/rang on this medium (it is part of the image)"
 	[ -x "$target/usr/bin/doas" ] || die "no doas in $target (it is part of the base package set)"
-	cp /usr/bin/ao "$target/usr/bin/ao"
-	chown 0:0 "$target/usr/bin/ao"
-	chmod 755 "$target/usr/bin/ao"
+	for b in ao rang; do
+		cp "/usr/bin/$b" "$target/usr/bin/$b"
+		chown 0:0 "$target/usr/bin/$b"
+		chmod 755 "$target/usr/bin/$b"
+	done
 	mkdir -p "$target/usr/libexec/os"
 	ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv"
 
