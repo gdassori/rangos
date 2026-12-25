@@ -144,7 +144,7 @@ Repository for every task: `~/src/personal/oldname`, base `main`, one branch per
 
 ### T01.1 `LICENSE`, `NOTICE`, `THIRD_PARTY.md`, SPDX header check [M1]
 `LICENSE`, `NOTICE`, `THIRD_PARTY.md`, SPDX header check. Detail and decisions: `plan/design/01-product.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T01.1 (attempt 1).
 - Depends: none
 - Done-check: `scripts/spdx-check` exits 0 on the tree and exit 1 on a planted file without header; `NOTICE` mentions tldr-pages CC BY 4.0.
 - Out of scope: trademark filing.
@@ -216,7 +216,7 @@ Collision check of the `ao` command (X16). Detail and decisions: `plan/design/05
 
 ### T05.2 `ao`, `ao try`, `ao rm` + user layer + replay [M2]
 `ao`, `ao try`, `ao rm` + user layer + replay. Detail and decisions: `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T05.2 (attempt 1).
 - Depends: T04.13, T03.10
 - Note: Plan change P1 (2026-12-24): the Done-check needs an installed disk (the live root is in RAM), so this task follows T04.13; T02.1 and T04.10 were dependencies and are done.
 - Done-check: in QEMU on an installed disk image: `ao htop` -> `apk info -e htop` succeeds and `git -C /etc log --oneline -- apk/world | head -1` shows `add: htop`; `git -C /etc status` is clean afterwards; reboot; `htop --version` still works with no replay step; `ao try jq` leaves no `/etc` commit, and after a simulated logout (`rc-service os-try-gc start` or the session's own hook) `apk info -e jq` fails; `ao rm htop` commits and `htop` is gone; `ao chromium` installs the package directly with no sysroot bootstrap step and `chromium --version` prints.
@@ -254,7 +254,7 @@ Split the crate into `view-core` / `vw` and rename the binary. Detail and decisi
 
 ### T05.5 Commands generator and `cmd check` [M1]
 Commands generator and `cmd check`. Detail and decisions: `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T05.5 (attempt 1).
 - Depends: T07.1
 - Done-check: `tools/gen-commands/run.sh` produces `commands/generated/*.cmd` with at least 900 lines; `cmd check commands/generated` exits 0; `htop` -> `apk htop`, `fdfind` -> `alias fd`, `code` -> `deb code @microsoft`, `node` -> `mise node@lts` in the output; `SOURCES.lock` has five sha256 lines; `commands/ATTRIBUTION` exists; the run is reproducible on the same inputs (two runs, identical `sha256sum`).
 - Out of scope: the agent micro-prompt.
@@ -312,7 +312,7 @@ Plug-in API. Detail and decisions: `plan/design/06-agent.md`.
 
 ### T07.3 TUI renderer `vw run` (D07.2) incl. sanitising and exit codes [M1]
 TUI renderer `vw run` (D07.2) incl. sanitising and exit codes. Detail and decisions: `plan/design/07-views.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T07.3 (attempt 1).
 - Depends: T07.2, T08.8
 - Done-check: `TestBackend` tests pass; in the VM `tmux send-keys` drives Tab/Enter/y and `capture-pane` shows the refreshed table and the exact argv in the modal; `printf '\033]0;x\007'` in a source does not change the title; `vw run broken.view; echo $?` prints 1; `vw run --until <path> file` exits 0 when the path appears (X9).
 - Out of scope: Wayland.
@@ -326,7 +326,7 @@ Agent skill (D07.6) and `vw preview`, `vw save`, `vw edit`. Detail and decisions
 
 ### T10.1 CI KVM probe [M1]
 CI KVM probe. Detail and decisions: `plan/design/10-quality.md`.
-- Status: [ ]
+- Status: [x] Done 2026-12-25 (folded into the `vm` workflow by T10.14). Evidence, read by the orchestrator in the log of CI run 51773054498: after the udev step `crw-rw-rw- 1 root kvm 10, 232 ... /dev/kvm`; the boot test runs `qemu-system-x86_64 ... -enable-kvm -cpu host` (test/qemu.py) and prints `OS-READY after 2.4s`; a runner without /dev/kvm fails the probe step with an error instead of a slow TCG boot (the step's code; never observed, every run so far had KVM).
 - Depends: none
 - Done-check: workflow output shows `crw-rw-rw- ... /dev/kvm` after the udev step and `qemu-system-x86_64 -accel kvm` booting `out/<id>.efi` to `OS-READY`; if absent, record it here and the TCG boot time.
 - Out of scope: the full matrix.
@@ -370,7 +370,7 @@ Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINER
 
 ### T01.3 Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`) [M1]
 Variant switch in the recipe (`VARIANT=core-hw|desktop|core-vm`). Detail and decisions: `plan/design/01-product.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T01.3 (attempt 1).
 - Depends: T02.1
 - Done-check: `VARIANT=core-vm ./build.sh efi` gives the current artifact within 5% of 20.6 MB; the other two build.
 - Out of scope: desktop contents.
@@ -666,7 +666,7 @@ Initrd unlock block (D04.5), locked-mode fallback, keymap. Detail and decisions:
 
 ### T04.5 `rang backup` on restic: init/run/restore, classes, retention [M2]
 `rang backup` on restic: init/run/restore, classes, retention. Detail and decisions: `plan/design/04-storage.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T04.5 (attempt 1).
 - Depends: T04.12, 05 (`ao`), T03.10 (was T04.2, retired by the re-design; mechanical fix 2026-12-24)
 - Done-check: back up a seeded root to a local repo, delete `/home/<user>`, restore, `diff -r` is empty; excluded classes are absent from `restic ls`; `restic ls` of the snapshot has no path ending in `.claude/.credentials.json`.
 - Out of scope: schedule UI. (Paths updated to D04.14; mechanism unaffected.)
@@ -715,7 +715,7 @@ Remove the serial root autologin from release images (finding F4). Detail and de
 
 ### T09.3 SBOM generator (CycloneDX 1.5) [M4]
 SBOM generator (CycloneDX 1.5). Detail and decisions: `plan/design/09-security.md`.
-- Status: [ ]
+- Status: [~] in progress 2026-12-25: worker briefed on branch task/T09.3 (attempt 1).
 - Depends: T09.2
 - Done-check: `./build.sh sbom` writes `out/<id>.cdx.json`, validates against the CycloneDX schema, lists every installed package of `apk info -v` with a SHA-256.
 - Out of scope: kernel module level SBOM.
