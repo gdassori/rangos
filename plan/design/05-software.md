@@ -395,6 +395,33 @@ design (9, 6); views (7).
   orchestrator's 2026-12-22 measurement. Registry file format verified: each tool is one TOML
   at https://raw.githubusercontent.com/jdx/mise/main/registry/<tool>.toml, e.g. `ripgrep.toml`
   has `aliases = ["rg"]`, `bins = ["rg"]`, `description = ...` (curl, 2026-12-23).
+- As built (T05.7), where the lines above were silent or still describe the `/data` layout:
+  - The installed system has no `/data` and no bind mount (D04.14): `~/.local/share/mise`,
+    `~/.cache/mise` and `~/.config/mise` are plain directories of the home on the one root
+    filesystem, at mise's own defaults.
+  - `ao mise` installs one release, named in `cli/src/mise.rs` (`VERSION`), from that
+    release's `mise-v<version>-linux-<arch>-musl.tar.gz` on github.com (member
+    `mise/bin/mise`). "Checksum-verified against the release manifest" is: the archive must
+    have the SHA-256 the release's own `SHASUMS256.txt` lists for it, and the program in it
+    must start and report that version; only then is it moved to `~/.local/bin/mise`. Both
+    files come over TLS from the same host: this catches a damaged or swapped download, not
+    a release replaced at its source. A SHA-256 kept in this repository (as `keys/` does
+    for a vendor's key) would; it is not there yet.
+  - Nothing runs as root and `/etc` does not change: mise is no package, so there is no
+    line in `/etc/apk/world` and no commit. The manifest of D05.1 step 3 is not built for
+    this route: what the account chose is in `~/.config/mise/config.toml`, mise's own file.
+    `ao mise <tool>...` installs mise if needed and runs `mise use -g <tool>...`.
+  - The profile is `/etc/profile.d/mise.sh`, written by the installer into the install
+    commit; the login shell is `/bin/sh`, which reads it. Beside `MISE_ALL_COMPILE=false` it
+    sets `MISE_NODE_COMPILE=false`: with the first alone mise 2026.12.18 still compiles node
+    when the prebuilt archive for musl is missing (read in its source), with both it fails
+    with a message. It sets `MISE_NODE_NPM_SHIM=false` while bash is not installed: mise
+    replaces a new node's npm with a bash script, and `mise use -g node@22` fails on a
+    system without bash (exit 127 from that script; reproduced in a container).
+  - `~/.local/bin` and `~/.local/share/mise/shims` go to the end of the PATH, after the
+    system's directories: a file in the home never takes the place of a system command.
+  - `libstdc++` and `libgcc` are in the installer's base set (2 978 024 bytes of files),
+    not in the live image.
 
 ### D05.5 Flatpak: dropped from v1.0
 
