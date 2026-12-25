@@ -23,7 +23,7 @@ qemu_py() {
   [ -e "$img" ] || { echo "no such image: $img" >&2; return 1; }
   docker image inspect $QEMU_IMAGE >/dev/null 2>&1 || docker build -q -t $QEMU_IMAGE "$TESTDIR" >/dev/null || return 1
   mkdir -p "$ROOT/out/test"
-  name=$QEMU_IMAGE-$$
+  name=$PRODUCT_ID-qemu-$$
   trap 'docker kill "$name" >/dev/null 2>&1' EXIT INT TERM
   extra_disk_mount=""
   extra_disk_env=""
