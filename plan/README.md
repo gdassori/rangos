@@ -75,10 +75,5 @@ Reviews by a fresh reader at milestone boundaries and before anything is release
 
 ## Current state
 
-See the banner at the top of `plan/tasks.md` for the next action. At the hand-over to the cloud
-(2026-12-25): T10.13 and T10.14 done (CI green, reports live); T11.1 (installer) in progress on
-branch `task/T11.1` (commit 117beb5): `overlay/usr/sbin/installer`, `test/answers.toml`,
-`test/installer.sh`, and `test/mkinstalled.sh` now calls the installer. Its last local run passed
-`test/smoke-desktop.sh --rebuild`; `test/installer.sh` and `smoke-desktop.sh --no-net` were not yet
-re-run. Next: rebase it on `main`, add `test/installer.sh` to `test/ci.list`, let CI run it, then
-verify against the T11.1 Done-check. After T11.1 the critical path is T04.13 -> T05.2 -> T06.1.
+See the banner at the top of `plan/tasks.md` for the next action. State on 2026-12-25: T11.1
+(installer) done through pull request 1; the critical path continues T04.13 -> T05.2 -> T06.1.
