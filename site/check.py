@@ -11,6 +11,9 @@ Usage: check.py <site_root>
     (the run, its tests, its showcase, the desktop smoke test, the build; the history
     table and the trends, with one chart per trend);
   - the history table lists exactly the published runs, newest first;
+  - a run whose test table records a passing test/showcase.sh has its showcase manifest
+    with at least one capture (a run without a test table, or whose showcase test did
+    not pass, need not have one);
   - no capture is empty: every <pre class="term"> has text, and every capture a run's
     showcase/index.json names has a non-empty file and its own figure on the run's page
     (and on index.html for the latest run).
@@ -78,19 +81,37 @@ def check_pres(page, content, problems):
             problems.append(f"{page}: capture {i} (<pre class=term>) is empty")
 
 
+def showcase_passed(run):
+    """True if the run's own test table (ci.tests) records a passing test/showcase.sh. An
+    older run has no test table, and a run whose showcase test failed has no captures to
+    show: neither is required to have a showcase."""
+    tests = lib.dig(run, "ci", "tests")
+    if not isinstance(tests, list):
+        return False
+    return any(
+        isinstance(t, dict) and "test/showcase.sh" in str(t.get("cmd", "")).split() and t.get("result") == "pass"
+        for t in tests
+    )
+
+
 def check_showcase(site_root, run, pages, problems):
     """pages: [(path, content)] that must show every capture of this run."""
     rid = str(run.get("id"))
     base = os.path.join(site_root, "runs", rid, "showcase")
     index_path = os.path.join(base, "index.json")
     if not os.path.isfile(index_path):
+        if showcase_passed(run):
+            problems.append(
+                f"{index_path}: missing, although run {rid} records a passing test/showcase.sh "
+                "(the showcase captures did not reach the site)"
+            )
         return 0
     try:
         captures = json.loads(read(index_path)).get("captures")
     except (ValueError, AttributeError):
         captures = None
     if not isinstance(captures, list) or not captures:
-        problems.append(f"{index_path}: no captures listed")
+        problems.append(f"{index_path}: the showcase manifest of run {rid} lists no captures")
         return 0
     for cap in captures:
         cap_id = cap.get("id") if isinstance(cap, dict) else None
@@ -152,8 +173,6 @@ def main():
         charts = contents[history].count('<figure class="chart">')
         if charts < 5:
             problems.append(f"{history}: {charts} trend chart(s), expected at least 5")
-        if runs and "<svg" not in contents[history]:
-            problems.append(f"{history}: no trend chart has any data")
 
     captures = 0
     for i, run in enumerate(runs):

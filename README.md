@@ -59,7 +59,9 @@ A run on any other branch only dry-runs the publish step: it generates and check
 pages (`site/check.py`; a broken site fails the job) and keeps them as the `site-preview`
 artifact of the workflow run, but never writes to the published site. The generator lives
 in [`site/`](site/), keeps at most the latest 50 runs, and writes pages that load nothing
-from any other site.
+from any other site. Of a run's report only `run.json`, the screenshots it lists and the
+showcase captures are published; console logs and anything else in the report are not
+(`site/test.py` checks this without a VM).
 
 ## Privacy guard
 

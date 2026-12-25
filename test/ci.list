@@ -7,3 +7,4 @@ test/installer.sh
 test/vw-f6.sh
 test/ownership.sh
 test/showcase.sh
+site/test.py

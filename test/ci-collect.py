@@ -11,9 +11,10 @@ Run from the repository root, whether the earlier steps passed or not:
     the initrd, whichever exist), steps_s (a list of [step name, seconds] in job order,
     from the marks file: one "<epoch> <step name>" line written at the start of each step) and tests (the results
     test/ci-list.py wrote to out/ci/ci-tests.json); a failed test forces pass: false;
-  - copies into out/report what the site publishes besides run.json: the serial log of
-    the last VM, the test table and the showcase captures (out/ci/showcase). Nothing else
-    of out/test is copied: the tests keep their secrets there.
+  - copies into out/report the test table (ci-tests.md/.json) and the showcase captures
+    (out/ci/showcase). Nothing of out/test is copied, in particular no serial log: a
+    console log is raw output of a VM and can show what a test typed or what the guest
+    printed for the user's eyes only, and out/report is uploaded and published.
   - appends a summary to $GITHUB_STEP_SUMMARY when that is set.
 A missing input is a missing field, never an error: the site shows a dash for it.
 """
@@ -144,7 +145,6 @@ def main():
     replace_file(run_path, json.dumps(run, indent=2, sort_keys=True).encode() + b"\n")
 
     for src, name in (
-        (os.path.join("out", "test", "serial.log"), "serial.log"),
         (os.path.join("out", "ci", "ci-tests.md"), "ci-tests.md"),
         (os.path.join("out", "ci", "ci-tests.json"), "ci-tests.json"),
     ):

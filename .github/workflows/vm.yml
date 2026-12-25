@@ -105,7 +105,7 @@ jobs:
       # one is synthesized so the run still has something to publish. test/ci-collect.py
       # also adds what the job itself knows (branch, step and boot timings, artifact sizes,
       # the test/ci.list results), copies the showcase captures in, and writes the summary.
-      - name: Collect the report (and serial logs)
+      - name: Collect the report
         if: always()
         run: python3 test/ci-collect.py "$RUNNER_TEMP/ci-marks"
 
