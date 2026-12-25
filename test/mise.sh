@@ -8,7 +8,9 @@
 #      set, no mise, no node, no compiler), the requests `ao mise` must refuse, then
 #      `ao mise` typed at the terminal (qemu.py answers its question), `mise use -g node@22`
 #      and `node --version`; where the data is, what the node binary is linked against,
-#      and the state of /etc;
+#      the word mise after a flag (`ao --yes mise`: the same route, never the package of
+#      that name) and where a package name is expected (`ao add mise`: refused), and the
+#      state of /etc;
 #   3. boot 2, the same disk with no network interface (the reboot): node still answers,
 #      from the same file, and nothing can have been downloaded.
 #
@@ -59,6 +61,9 @@ case "$MISE_VERSION" in
 	"" | *[!0-9.]*) echo "mise.sh: no VERSION in cli/src/mise.rs" >&2; exit 1 ;;
 esac
 ARCHIVE=mise-v$MISE_VERSION-linux-x64-musl.tar.gz
+# What ao says where the word mise stands for a package name: read from the source too.
+NOT_A_PACKAGE=$(sed -n 's/^pub const NOT_A_PACKAGE: &str = "\(.*\)";$/\1/p' "$ROOT/cli/src/mise.rs")
+[ -n "$NOT_A_PACKAGE" ] || { echo "mise.sh: no NOT_A_PACKAGE in cli/src/mise.rs" >&2; exit 1; }
 # The two libraries the base set names for mise's toolchains may take this much (the
 # Done-check: 3 MiB). They are installed with or without that: binutils depends on both.
 CORE_LIMIT=$((3 * 1024 * 1024))
@@ -297,6 +302,19 @@ echo "INFO root filesystem after: $(df -Pm / | awk 'NR == 2 {print $3 " MiB used
 # `ao mise <tool>`: the same through ao; the tool is there already.
 MISE_LOG_HTTP=1 timeout 120 ao mise --yes node@22 </dev/null >/tmp/ao-tool.out 2>&1; echo "TOOL-RC=$?"
 clean < /tmp/ao-tool.out | tail -n 12 | sed 's/^/TOOL| /'
+# The word mise after flags is the same route, with those flags; it is never a package.
+ff=$(timeout 60 ao --yes mise </dev/null 2>&1); echo "FLAGFIRST-RC=$?"
+printf '%s\n' "$ff" | sed 's/^/FLAGFIRST| /'
+timeout 60 ao -y --json mise </dev/null 2>/dev/null | sed 's/^/FLAGFIRST-JSON: /'
+ft=$(timeout 120 ao -y mise node@22 </dev/null 2>&1); echo "FLAGFIRST-TOOL-RC=$?"
+printf '%s\n' "$ft" | clean | tail -n 12 | sed 's/^/FLAGFIRST-TOOL| /'
+# ... and where a package name is expected it is refused.
+for words in 'add mise' 'try --yes mise' '--yes htop mise'; do
+	nw=$(timeout 60 ao $words </dev/null 2>&1); echo "NOTPKG-RC=$? [$words]"
+	printf '%s\n' "$nw" | sed 's/^/NOTPKG| /'
+done
+present WORD-MISE-PACKAGE mise
+present WORD-HTOP-PACKAGE htop
 # Every host mise asked in this boot, from the log of each of its runs above.
 echo "MISE-HOSTS: [$(cat /tmp/mise-use.out /tmp/mise-http.log /tmp/ao-tool.out 2>/dev/null | clean | grep -oE '(GET|HEAD|POST) https?://[^/ ]+' | sed 's|.*://||' | sort -u | tr '\n' ' ')]"
 state END
@@ -451,6 +469,23 @@ if all "$out" "TOOL-RC=0" "TOOL| ao: route mise: node@22 (mise $MISE_VERSION, $h
 	ok "\`ao mise --yes node@22\`: the route line, then mise's own \`use -g\`: node is already installed, exit 0"
 else
 	bad "\`ao mise --yes node@22\`: the route line, then mise's own \`use -g\`: node is already installed, exit 0"
+fi
+if all "$out" "FLAGFIRST-RC=0" "FLAGFIRST| ao: route mise: mise $MISE_VERSION is installed ($home/.local/bin/mise); nothing to do" \
+	"FLAGFIRST-JSON: {\"ok\":true,\"verb\":\"mise\",\"route\":\"mise\",\"version\":\"$MISE_VERSION\",\"path\":\"$home/.local/bin/mise\",\"installed\":false,\"tools\":[]}" \
+	"FLAGFIRST-TOOL-RC=0" "FLAGFIRST-TOOL| ao: route mise: node@22 (mise $MISE_VERSION, $home/.local/bin/mise)" \
+	"WORD-MISE-PACKAGE: [] rc=1" "END-COMMITS: 2" "END-HEAD: $base_head" "END-STATUS-LINES: 0" "END-WORLD-MISE: 0" &&
+	[ "$(printf '%s\n' "$out" | grep -c '^FLAGFIRST| ')" -eq 1 ] && ! has "$out" "route core" &&
+	rhas "$out" '^FLAGFIRST-TOOL\| .*already installed'; then
+	ok "\`ao --yes mise\` where mise is there: the route mise, nothing to do, exit 0 (\`ao -y --json mise\`: route \"mise\"; \`ao -y mise node@22\`: mise's own \`use -g\`); no route core, no package mise, /etc clean at the same commit"
+else
+	bad "\`ao --yes mise\` where mise is there: the route mise, nothing to do, exit 0 (\`ao -y --json mise\`: route \"mise\"; \`ao -y mise node@22\`: mise's own \`use -g\`); no route core, no package mise, /etc clean at the same commit"
+fi
+if all "$out" "NOTPKG-RC=2 [add mise]" "NOTPKG-RC=2 [try --yes mise]" "NOTPKG-RC=2 [--yes htop mise]" "NOTPKG| $NOT_A_PACKAGE" \
+	"WORD-MISE-PACKAGE: [] rc=1" "WORD-HTOP-PACKAGE: [] rc=1" "END-COMMITS: 2" "END-STATUS-LINES: 0" &&
+	[ "$(printf '%s\n' "$out" | grep -c '^NOTPKG| ')" -eq 3 ]; then
+	ok "\`ao add mise\`, \`ao try --yes mise\`, \`ao --yes htop mise\`: each refused in one line that names the route and --core, exit 2, nothing installed (no mise, no htop), /etc clean"
+else
+	bad "\`ao add mise\`, \`ao try --yes mise\`, \`ao --yes htop mise\`: each refused in one line that names the route and --core, exit 2, nothing installed (no mise, no htop), /etc clean"
 fi
 if all "$out" "END-STATE-RC=0" "END-COMMITS: 2" "END-HEAD: $base_head" "END-STATUS-LINES: 0" "END-ETC-MISE: [/etc/profile.d/mise.sh ]" "END-WORLD-MISE: 0"; then
 	ok "after the whole sequence: /etc has no new commit and git status prints nothing; no file of mise or node in /etc; nothing in the home belongs to root"

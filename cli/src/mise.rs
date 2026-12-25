@@ -53,6 +53,59 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// `mise --version` answers at once; a program that does not is not started again.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The word that names this route.
+pub const ROUTE: &str = "mise";
+
+/// What a package request of `ao` that has the word `mise` in it is.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Word {
+    /// A request for this route: `run` with these words.
+    Route(Vec<String>),
+    /// `mise` where a package name is expected, and no `--core`: refused (`NOT_A_PACKAGE`).
+    NotAPackage,
+    /// Nothing to do with this route: a package request like any other.
+    Package,
+}
+
+/// What `ao` says to `ao add mise` and its like, before it exits with status 2.
+pub const NOT_A_PACKAGE: &str = "ao: mise is a route of ao, not a package to install: `ao mise` installs mise for this account, `ao mise <tool>` a toolchain through it; the package of that name is asked for with --core; nothing was changed";
+
+/// The one place where `ao` tells the route `mise` from a package of that name. `args` are
+/// the words of a package request: all of them for the shorthand (`ao [flags] <name>...`,
+/// `shorthand`), or what follows `add` or `try`.
+///
+/// - The first word that is not a flag is `mise`, in the shorthand: the route, whatever
+///   flags stand before it (`ao --yes mise`, `ao -y mise node@22`, `ao --json mise`). The
+///   flags and the words after it are the route's own, as after `ao mise`.
+/// - `mise` anywhere else a package name is expected (`ao add mise`, `ao try mise`,
+///   `ao htop mise`): refused, so that the package of that name, which is large and is not
+///   what gives this system its toolchains, is never installed by a slip.
+/// - `--core` among the flags names the route for packages, and with it `mise` is the
+///   package: `ao --core mise` is the one way to ask for it.
+pub fn word(args: &[String], shorthand: bool) -> Word {
+    let mut flags = true;
+    let mut core = false;
+    let mut first = None;
+    let mut named = false;
+    for (i, a) in args.iter().enumerate() {
+        if flags && a.starts_with('-') {
+            match a.as_str() {
+                "--" => flags = false,
+                "--core" => core = true,
+                _ => {}
+            }
+            continue;
+        }
+        first.get_or_insert(i);
+        named |= a == ROUTE;
+    }
+    match first {
+        _ if core || !named => Word::Package,
+        Some(i) if shorthand && args[i] == ROUTE => Word::Route(args[..i].iter().chain(&args[i + 1..]).cloned().collect()),
+        _ => Word::NotAPackage,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
     pub tools: Vec<String>,
@@ -454,6 +507,56 @@ mod tests {
         assert_eq!(parse(&args(&["--", "--global"])).unwrap_err(), "not a tool name: --global");
         assert_eq!(parse(&args(&["node;id"])).unwrap_err(), "not a tool name: node;id");
         assert_eq!(parse(&args(&["a\nb"])).unwrap_err(), "not a tool name: a\\nb");
+    }
+
+    #[test]
+    fn the_word_mise_after_flags_is_the_route_with_those_flags() {
+        let route = |l: &[&str]| match word(&args(l), true) {
+            Word::Route(to) => parse(&to),
+            other => panic!("{l:?} is not the route: {other:?}"),
+        };
+        let wanted = |tools: &[&str], yes: bool, json: bool| Ok(Args { tools: args(tools), yes, json });
+        // every flag the dispatcher takes in first place, before the word
+        assert_eq!(route(&["--yes", "mise"]), wanted(&[], true, false));
+        assert_eq!(route(&["-y", "mise"]), wanted(&[], true, false));
+        assert_eq!(route(&["--json", "mise"]), wanted(&[], false, true));
+        assert_eq!(route(&["--json", "--yes", "mise"]), wanted(&[], true, true));
+        assert_eq!(route(&["--", "mise"]), wanted(&[], false, false));
+        // ... and the same with tools, and flags, after it
+        assert_eq!(route(&["--yes", "mise", "node@22"]), wanted(&["node@22"], true, false));
+        assert_eq!(route(&["-y", "mise", "node@22", "python@3.13"]), wanted(&["node@22", "python@3.13"], true, false));
+        assert_eq!(route(&["--json", "mise", "--yes", "node@22"]), wanted(&["node@22"], true, true));
+        assert_eq!(route(&["-y", "mise", "--", "npm:prettier"]), wanted(&["npm:prettier"], true, false));
+        // a tool may be called mise: only the first word names the route
+        assert_eq!(route(&["--yes", "mise", "mise"]), wanted(&["mise"], true, false));
+        // what the route does not take is its own usage error, not a package request
+        assert_eq!(route(&["--yes", "--frob", "mise"]), Err("unknown flag: --frob".to_string()));
+        assert_eq!(route(&["--yes", "mise", "node;id"]), Err("not a tool name: node;id".to_string()));
+    }
+
+    #[test]
+    fn mise_where_a_package_name_is_expected_is_refused_unless_core_is_named() {
+        // after add or try, the word is never the route
+        for l in [&["mise"][..], &["--yes", "mise"], &["mise", "--yes"], &["htop", "mise"], &["--", "mise"], &["--json", "htop", "mise", "jq"]] {
+            assert_eq!(word(&args(l), false), Word::NotAPackage, "{l:?}");
+        }
+        // in the shorthand, behind another package
+        for l in [&["htop", "mise"][..], &["--yes", "htop", "mise"], &["--yes", "htop", "--", "mise"]] {
+            assert_eq!(word(&args(l), true), Word::NotAPackage, "{l:?}");
+        }
+        // --core names the route for packages: there mise is the package of that name
+        for l in [&["--core", "mise"][..], &["--yes", "--core", "mise"], &["mise", "--core"], &["--core", "htop", "mise"]] {
+            assert_eq!(word(&args(l), true), Word::Package, "{l:?}");
+            assert_eq!(word(&args(l), false), Word::Package, "{l:?}");
+        }
+        // ... but not after the end of the flags, where --core is a word like any other
+        assert_eq!(word(&args(&["--", "--core", "mise"]), false), Word::NotAPackage);
+        // no mise in it: a package request like any other; a name that only contains the word too
+        for l in [&[][..], &["htop"], &["--yes", "htop", "jq"], &["--yes"], &["mise-doc"], &["--yes", "promise"], &["--mise"], &["MISE"]] {
+            assert_eq!(word(&args(l), true), Word::Package, "{l:?}");
+            assert_eq!(word(&args(l), false), Word::Package, "{l:?}");
+        }
+        assert!(NOT_A_PACKAGE.starts_with("ao: mise is a route") && NOT_A_PACKAGE.ends_with("nothing was changed") && !NOT_A_PACKAGE.contains('\n'));
     }
 
     #[test]

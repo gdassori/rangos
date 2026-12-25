@@ -131,6 +131,11 @@ fn dispatch(
         if table.bin == "ao" {
             match v.name {
                 "--app" => return app::run_live(rest, out, err),
+                // T05.7: `mise` is a route, never a package by a slip (`mise::word`).
+                "add" | "try" if mise::word(rest, false) == mise::Word::NotAPackage => {
+                    let _ = writeln!(err, "{}", mise::NOT_A_PACKAGE);
+                    return 2;
+                }
                 "add" => return pkg::run_user(pkg::Verb::Add, rest, out, err),
                 "try" => return pkg::run_user(pkg::Verb::Try, rest, out, err),
                 "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
@@ -156,7 +161,16 @@ fn dispatch(
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
     let add_flag = matches!(word, "--yes" | "-y" | "--json" | "--core" | "--");
     if pkg_fallback && (add_flag || !word.starts_with('-')) {
-        return pkg::run_user(pkg::Verb::Add, args, out, err);
+        // T05.7: `ao --yes mise` is `ao mise --yes`: the word of a route after the flags is
+        // that route, not a package of the same name (`mise::word` is where that is decided).
+        return match mise::word(args, true) {
+            mise::Word::Route(words) => mise::run(&words, out, err),
+            mise::Word::NotAPackage => {
+                let _ = writeln!(err, "{}", mise::NOT_A_PACKAGE);
+                2
+            }
+            mise::Word::Package => pkg::run_user(pkg::Verb::Add, args, out, err),
+        };
     }
     if word.starts_with('-') {
         let _ = writeln!(err, "{}: unknown flag: {word}", table.bin);
@@ -281,6 +295,8 @@ pub fn man_page(table: &Table) -> String {
         s += ".PP\n";
         s += "\\(lqao mise node@22\\(rq installs mise when it is missing and then runs \\(lqmise use \\-g node@22\\(rq, which installs the tool and records it in ~/.config/mise/config.toml; so does typing that command.\n";
         s += ".PP\n";
+        s += "The word mise is always this route when it is the first word of a request that is not a flag: \\(lqao \\-\\-yes mise\\(rq, \\(lqao \\-y mise node@22\\(rq and \\(lqao \\-\\-json mise\\(rq are \\(lqao mise\\(rq with those flags. Where a package name is expected the word is refused, with exit status 2 and nothing installed: \\(lqao add mise\\(rq, \\(lqao try mise\\(rq, \\(lqao htop mise\\(rq. The package repositories have a package of that name; it is not what this system takes its toolchains from, and the one way to ask ao for it is to name the route for packages: \\(lqao \\-\\-core mise\\(rq.\n";
+        s += ".PP\n";
         s += "The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false and MISE_NODE_COMPILE=false (prebuilt toolchains only: nothing is compiled on this machine, and a tool with no prebuilt build for musl fails with a message instead), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \\(lqmise reshim\\(rq after \\(lqnpm install \\-g\\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system.\n";
     }
     if table.bin == "rang" {
@@ -325,6 +341,29 @@ mod tests {
     fn help_fits_budget() {
         assert!(help_text(&RANG).lines().count() <= 25, "rang --help too long");
         assert!(help_text(&AO).lines().count() <= 25, "ao --help too long");
+    }
+
+    // T05.7: the word of the route mise, with flags before it, never becomes a package
+    // request. What is checked here ends before anything is done: a word the route refuses
+    // is the route's own usage error, and a package request for it is refused by ao.
+    #[test]
+    fn mise_after_flags_is_the_route_and_never_a_package_by_a_slip() {
+        for flags in [&["--yes"][..], &["-y"], &["--json"], &["--json", "--yes"], &["--"]] {
+            let mut words = flags.to_vec();
+            words.extend(["mise", "node;id"]);
+            let (code, out, err) = run_captured(&AO, &words, true);
+            assert_eq!((code, out.as_str(), err.as_str()), (2, "", "ao mise: not a tool name: node;id\n"), "{words:?}");
+        }
+        let (code, out, err) = run_captured(&AO, &["--yes", "--promote", "mise"], true);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", "ao mise: unknown flag: --promote\n"));
+        for words in [&["add", "mise"][..], &["add", "--yes", "mise"], &["try", "mise"], &["add", "htop", "mise"], &["htop", "mise"], &["--yes", "htop", "mise"], &["--json", "htop", "--", "mise"]] {
+            let (code, out, err) = run_captured(&AO, words, true);
+            assert_eq!((code, out.as_str()), (2, ""), "{words:?}");
+            assert_eq!(err, format!("{}\n", mise::NOT_A_PACKAGE), "{words:?}");
+        }
+        // rang has no such route: there the word is what it was
+        let (code, _, err) = run_captured(&RANG, &["mise"], false);
+        assert_eq!((code, err.as_str()), (2, "rang: unknown subcommand: mise\n"));
     }
 
     #[test]

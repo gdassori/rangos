@@ -46,6 +46,8 @@ Requests are carried out one at a time, under one lock held from the first look 
 .PP
 \(lqao mise node@22\(rq installs mise when it is missing and then runs \(lqmise use \-g node@22\(rq, which installs the tool and records it in ~/.config/mise/config.toml; so does typing that command.
 .PP
+The word mise is always this route when it is the first word of a request that is not a flag: \(lqao \-\-yes mise\(rq, \(lqao \-y mise node@22\(rq and \(lqao \-\-json mise\(rq are \(lqao mise\(rq with those flags. Where a package name is expected the word is refused, with exit status 2 and nothing installed: \(lqao add mise\(rq, \(lqao try mise\(rq, \(lqao htop mise\(rq. The package repositories have a package of that name; it is not what this system takes its toolchains from, and the one way to ask ao for it is to name the route for packages: \(lqao \-\-core mise\(rq.
+.PP
 The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false and MISE_NODE_COMPILE=false (prebuilt toolchains only: nothing is compiled on this machine, and a tool with no prebuilt build for musl fails with a message instead), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \(lqmise reshim\(rq after \(lqnpm install \-g\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.

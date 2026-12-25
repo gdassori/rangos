@@ -411,6 +411,11 @@ design (9, 6); views (7).
     line in `/etc/apk/world` and no commit. The manifest of D05.1 step 3 is not built for
     this route: what the account chose is in `~/.config/mise/config.toml`, mise's own file.
     `ao mise <tool>...` installs mise if needed and runs `mise use -g <tool>...`.
+  - Route word or package name (decided in one place, `mise::word`): `mise` as the first
+    word of a request that is not a flag is the route, whatever flags stand before it
+    (`ao --yes mise` is `ao mise --yes`). Where a package name is expected (`ao add mise`,
+    `ao try mise`, `ao htop mise`) it is refused, exit 2, nothing installed. The package of
+    that name is reached only with the route for packages named: `ao --core mise`.
   - The profile is `/etc/profile.d/mise.sh`, written by the installer into the install
     commit; the login shell is `/bin/sh`, which reads it. Beside `MISE_ALL_COMPILE=false` it
     sets `MISE_NODE_COMPILE=false`: with the first alone mise 2026.12.18 still compiles node
