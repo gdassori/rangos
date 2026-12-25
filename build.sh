@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli}
+# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -514,7 +514,7 @@ sbom() {
 
 # views: run the unit tests, then build the static musl vw into out/bin/.
 views() {
-  install_tools
+  install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static"
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
   # Without it the procedural macros of the TUI dependencies would be built static too,
@@ -523,8 +523,9 @@ views() {
   [ -n "$views_target" ] || return 1
   (cd views && cargo test --release --target "$views_target" \
     && cargo build --release -p vw --target "$views_target") || return 1
-  mkdir -p "$OUT/bin"
-  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw"
+  # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
+  mkdir -p "$OUT/bin" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   echo "built $OUT/bin/vw"
 }
 
@@ -532,13 +533,40 @@ views() {
 # PRODUCT_ID goes to the compiler: `ao` names its state directories after it, also on the
 # installed system, whose own os-release does not carry it (T05.2).
 cli() {
-  install_tools
+  install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
-  mkdir -p "$OUT/bin"
-  install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang"
-  install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao"
+  # Checked by hand, as is every step here: called as `cli || ...`, errexit is off.
+  mkdir -p "$OUT/bin" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang" || return 1
+  install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao" || return 1
   echo "built $OUT/bin/rang $OUT/bin/ao"
+}
+
+# os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
+# binary for every variant, so it always goes to out/bin/os-verify, whatever VARIANT is.
+# os-verify is not in the image yet (its first users are the release tooling and the USB
+# writer), so `all` does not build it and verify/Cargo.lock is not in the SBOM's list.
+# --locked: its one registry crate must be exactly what verify/Cargo.lock pins (version
+# and checksum), or the build stops.
+# Not to be confused with `./build.sh verify`, the reproducible-build check (T02.2).
+# Every step is checked by hand: the function is called as `os_verify || rc=$?`, and in
+# such a list the shell's errexit is off. The binary of an earlier build is removed before
+# anything else, and the new one is put in place by a rename, so whatever fails, a test
+# that runs afterwards finds either this build's os-verify or none.
+os_verify() {
+  rm -f out/bin/os-verify out/bin/os-verify.new || return 1
+  # The compiler of the tools lock, as for rang, ao and vw (D02.6).
+  install_tools || return 1
+  export CARGO_TARGET_DIR=/tmp/os-verify-target RUSTFLAGS="-C target-feature=+crt-static"
+  (cd verify && cargo test --release --locked && cargo build --release --locked) || return 1
+  mkdir -p out/bin || return 1
+  if ! install -m 755 "$CARGO_TARGET_DIR/release/os-verify" out/bin/os-verify.new \
+    || ! mv -f out/bin/os-verify.new out/bin/os-verify; then
+    rm -f out/bin/os-verify.new
+    return 1
+  fi
+  echo "built out/bin/os-verify"
 }
 
 # prune_modules <rootfs> <kver>: keep only the modules matching $MODULES_LIST (plus their
@@ -853,9 +881,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|views|cli) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -895,6 +923,7 @@ case "$CMD" in
   iso) iso || rc=$? ;;
   views) views || rc=$? ;;
   cli) cli || rc=$? ;;
+  os-verify) os_verify || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;
   all) { check && rootfs && efi && iso && sbom; } || rc=$? ;;

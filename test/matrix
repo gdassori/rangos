@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""The test matrix runner (T10.4; plan/design/10-quality.md, D10.2).
+
+Usage:
+  test/matrix list [--matrix <file>]
+      the cells of each tier with what they run, or why they are not implemented; runs
+      nothing.
+  test/matrix run <selection>... [--strict] [--matrix <file>]
+      runs the selected cells one after the other, every one of them even after a
+      failure, then prints a table (cell, tier, result, seconds, the `ok`, `FAIL` and
+      `skip` lines the cell printed, a note).
+      <selection>: --pr | --nightly | --weekly | --release | --report, or --tier <name>
+      (all the cells of that tier), --cell <name>; several may be given.
+
+The matrix is test/matrix.toml (its header describes the format); --matrix reads another
+file, which is how test/matrix-test.sh tests this runner on fixtures. Needs python3 3.11 or
+newer (tomllib), nothing outside the standard library.
+
+Results of a cell:
+  pass             its command exited 0;
+  FAIL             it exited with anything else, or was killed at its timeout;
+  cannot run       it exited 77: the environment lacks what the cell needs (no KVM, no
+                   image). A failure, never a pass;
+  not implemented  the cell has `pending` instead of `run`: nothing was run. Shown in the
+                   table. It does not fail a run by tier (unless --strict), it does fail a
+                   run that named the cell with --cell.
+
+Exit status of `run`: 0 if every selected cell passed (not-implemented cells aside, see
+above), 1 otherwise, 2 on a usage error or a matrix file that does not parse or validate.
+`list` exits 0, or 2.
+"""
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+try:
+    import tomllib
+except ImportError:  # python3 older than 3.11
+    sys.stderr.write("matrix: needs python3 3.11 or newer (tomllib)\n")
+    sys.exit(2)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TARGETS = ("qemu", "laptop", "community")
+MEDIA = ("efi", "iso", "installed", "any")
+TIERS = ("pr", "nightly", "weekly", "release", "report")
+TIER_TEXT = {
+    "pr": "every pull request",
+    "nightly": "nightly",
+    "weekly": "weekly",
+    "release": "each release candidate",
+    "report": "per hardware report",
+}
+KEYS = {"variant", "target", "medium", "tier", "run", "pending", "timeout"}
+CANNOT_RUN = 77
+DEFAULT_TIMEOUT = 900
+MAX_TIMEOUT = 86400
+OK_RE = re.compile(rb"^ok\s")
+FAIL_RE = re.compile(rb"^FAIL\b")
+SKIP_RE = re.compile(rb"^skip\s")
+CANNOT_RE = re.compile(rb"^cannot run: (.*)")
+
+
+class MatrixError(Exception):
+    pass
+
+
+def shown(value):
+    """A value of the matrix file for an error message: one line, not a page."""
+    text = repr(value)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def recipe_variants():
+    """VARIANTS of recipe.conf, as the shell reads it."""
+    out = subprocess.run(
+        ["sh", "-c", '. ./recipe.conf && printf %s "$VARIANTS"'],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    if out.returncode != 0 or not out.stdout.split():
+        raise MatrixError("cannot read VARIANTS from recipe.conf")
+    return out.stdout.split()
+
+
+def load(path):
+    """The cells of a matrix file, validated, in file order."""
+    try:
+        with open(path, "rb") as f:
+            doc = tomllib.load(f)
+    except OSError as e:
+        raise MatrixError(f"{path}: {e.strerror}") from e
+    except RecursionError as e:
+        raise MatrixError(f"{path}: nested too deeply to be a matrix") from e
+    except ValueError as e:  # not TOML (tomllib.TOMLDecodeError), or not UTF-8
+        raise MatrixError(f"{path}: {' '.join(str(e).split())}") from e
+    if set(doc) != {"cell"} or not isinstance(doc["cell"], list) or not doc["cell"]:
+        raise MatrixError(f"{path}: expected [[cell]] tables and nothing else")
+    variants = recipe_variants()
+    cells, seen = [], set()
+    for n, raw in enumerate(doc["cell"], 1):
+        where = f"{path}: cell {n}"
+        if not isinstance(raw, dict):
+            raise MatrixError(f"{where}: not a table (a cell is written as [[cell]] and its keys)")
+        unknown = sorted(set(raw) - KEYS)
+        if unknown:
+            raise MatrixError(f"{where}: unknown key {shown(unknown[0])}")
+        for key, valid in (("variant", variants), ("target", TARGETS), ("medium", MEDIA), ("tier", TIERS)):
+            if not isinstance(raw.get(key), str) or raw[key] not in valid:
+                raise MatrixError(f"{where}: {key} = {shown(raw.get(key))}, expected one of: {' '.join(valid)}")
+        name = f"{raw['variant']}-{raw['target']}-{raw['medium']}"
+        where = f"{path}: cell {name}"
+        if (raw["medium"] == "any") != (raw["target"] == "community"):
+            raise MatrixError(f'{where}: medium "any" is for the target "community", and only for it')
+        if name in seen:
+            raise MatrixError(f"{where}: defined twice")
+        seen.add(name)
+        if ("run" in raw) == ("pending" in raw):
+            raise MatrixError(f"{where}: needs exactly one of run and pending")
+        text = raw.get("run", raw.get("pending"))
+        if not isinstance(text, str) or not text.strip() or "\n" in text:
+            raise MatrixError(f"{where}: run or pending must be one line of text")
+        timeout = raw.get("timeout", DEFAULT_TIMEOUT)
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 0 < timeout <= MAX_TIMEOUT:
+            raise MatrixError(f"{where}: timeout must be a whole number of seconds, 1 to {MAX_TIMEOUT}")
+        cells.append({
+            "name": name, "tier": raw["tier"], "run": raw.get("run"),
+            "pending": raw.get("pending"), "timeout": timeout,
+        })
+    return cells
+
+
+def run_cell(cell):
+    """Runs one cell, passing its output through; returns its row of the table."""
+    out = sys.stdout.buffer
+    out.write(f"== cell {cell['name']}: {cell['run']}\n".encode())
+    out.flush()
+    start = time.monotonic()
+    # Its own process group, so that a cell stuck at its timeout is killed with everything
+    # it started; the tests' own traps then remove their containers.
+    proc = subprocess.Popen(
+        ["sh", "-c", cell["run"]], cwd=ROOT, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+    )
+    timed_out = threading.Event()
+
+    def kill(sig):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            pass
+
+    finished = threading.Event()
+
+    def on_timeout():
+        timed_out.set()
+        kill(signal.SIGTERM)
+        # Whatever still holds the cell's output open 5 s later did not listen.
+        if not finished.wait(5):
+            kill(signal.SIGKILL)
+
+    timer = threading.Timer(cell["timeout"], on_timeout)
+    timer.daemon = True
+    timer.start()
+    ok = fail = skip = 0
+    why = ""
+    try:
+        for line in proc.stdout:
+            out.write(line)
+            out.flush()
+            if OK_RE.match(line):
+                ok += 1
+            elif FAIL_RE.match(line):
+                fail += 1
+            elif SKIP_RE.match(line):
+                skip += 1
+            else:
+                m = CANNOT_RE.match(line)
+                if m:
+                    why = m.group(1).decode("utf-8", "replace").strip()
+        rc = proc.wait()
+    except BaseException:
+        kill(signal.SIGTERM)
+        raise
+    finally:
+        finished.set()
+        timer.cancel()
+    seconds = round(time.monotonic() - start)
+    if timed_out.is_set():
+        result, note = "FAIL", f"killed at its timeout of {cell['timeout']} s"
+    elif rc == 0:
+        result, note = "pass", ""
+    elif rc == CANNOT_RUN:
+        result, note = "cannot run", why or "exit 77, no reason given"
+    else:
+        result, note = "FAIL", (f"exit {rc}" if rc > 0 else f"killed by signal {-rc}")
+    out.write(f"== cell {cell['name']}: {result} in {seconds} s\n".encode())
+    out.flush()
+    return {"name": cell["name"], "tier": cell["tier"], "result": result, "seconds": seconds,
+            "ok": ok, "fail": fail, "skip": skip, "note": note}
+
+
+def table(rows):
+    lines = ["| cell | tier | result | seconds | ok | FAIL | skip | note |", "|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        ran = r["result"] != "not implemented"
+        counts = [str(r[k]) if ran else "-" for k in ("seconds", "ok", "fail", "skip")]
+        note = r["note"].replace("|", "/")
+        lines.append(f"| {r['name']} | {r['tier']} | {r['result']} | {' | '.join(counts)} | {note} |")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_list(cells):
+    for tier in TIERS:
+        mine = [c for c in cells if c["tier"] == tier]
+        if not mine:
+            continue
+        print(f"{tier} ({TIER_TEXT[tier]}):" if TIER_TEXT[tier] != tier else f"{tier}:")
+        width = max(len(c["name"]) for c in mine)
+        for c in mine:
+            what = c["run"] if c["run"] else f"not implemented: {c['pending']}"
+            print(f"  {c['name']:<{width}}  {what}")
+    ready = sum(1 for c in cells if c["run"])
+    print(f"{len(cells)} cells, {ready} implemented, {len(cells) - ready} not implemented")
+    return 0
+
+
+def cmd_run(cells, tiers, names, strict):
+    by_name = {c["name"]: c for c in cells}
+    for name in names:
+        if name not in by_name:
+            raise MatrixError(f"no such cell: {name} (see `test/matrix list`)")
+    selected = [c for c in cells if c["tier"] in tiers or c["name"] in names]
+    if not selected:
+        raise MatrixError("the selection holds no cell")
+    rows, bad = [], []
+    for cell in selected:
+        if cell["run"]:
+            row = run_cell(cell)
+            if row["result"] != "pass":
+                bad.append(row)
+        else:
+            row = {"name": cell["name"], "tier": cell["tier"], "result": "not implemented",
+                   "seconds": 0, "ok": 0, "fail": 0, "skip": 0, "note": cell["pending"]}
+            if strict or cell["name"] in names:
+                bad.append(row)
+        rows.append(row)
+    print()
+    print(table(rows))
+    count = {r: sum(1 for row in rows if row["result"] == r) for r in ("pass", "FAIL", "cannot run", "not implemented")}
+    print(f"matrix: {len(rows)} cell(s): {count['pass']} passed, {count['FAIL']} failed, "
+          f"{count['cannot run']} could not run, {count['not implemented']} not implemented")
+    for row in bad:
+        print(f"matrix: {row['result']}: {row['name']}" + (f" ({row['note']})" if row["note"] else ""))
+    return 1 if bad else 0
+
+
+def usage():
+    sys.stderr.write(__doc__.split("\n\n")[1] + "\n")
+    return 2
+
+
+def main(argv):
+    if not argv or argv[0] not in ("list", "run"):
+        return usage()
+    command, args = argv[0], argv[1:]
+    path = os.path.join(ROOT, "test", "matrix.toml")
+    tiers, names, strict = set(), set(), False
+    while args:
+        a = args.pop(0)
+        if a in ("--matrix", "--tier", "--cell"):
+            if not args:
+                return usage()
+            value = args.pop(0)
+            if a == "--matrix":
+                path = value
+            elif a == "--cell" and command == "run":
+                names.add(value)
+            elif a == "--tier" and command == "run" and value in TIERS:
+                tiers.add(value)
+            else:
+                return usage()
+        elif command == "run" and a.startswith("--") and a[2:] in TIERS:
+            tiers.add(a[2:])
+        elif command == "run" and a == "--strict":
+            strict = True
+        else:
+            return usage()
+    if command == "run" and not (tiers or names):
+        return usage()
+    try:
+        cells = load(path)
+        if command == "list":
+            return cmd_list(cells)
+        return cmd_run(cells, tiers, names, strict)
+    except MatrixError as e:
+        sys.stderr.write(f"matrix: {e}\n")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
