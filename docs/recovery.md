@@ -14,7 +14,9 @@ What the procedure promises: your files under `/home` are not written by any ste
 does not promise: the exact package set you had before. It gives back a package list that
 `apk` accepts.
 
-Not covered here: a disk that does not unlock, or a root filesystem that does not mount.
+Not covered here: a disk that does not unlock. For a root filesystem that does not mount, or
+that the system says is damaged, type `rang repair` in the root shell of the live medium: it
+lists the disks it can check and repair (`rang repair --help`).
 
 You need the live medium and the passphrase of the disk.
 

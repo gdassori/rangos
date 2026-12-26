@@ -11,6 +11,7 @@
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang session` (T08.10, `session`),
 //! `ao which` with `rang cnf`, the same lookup under two names (T05.6, `cnf`), and
 //! `ao mise` (T05.7, `mise`).
+//! `rang repair` too (T04.6, `repair`; `diskwatch` is the watcher cron runs).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -21,11 +22,13 @@ pub mod app;
 pub mod audit;
 pub mod backup;
 mod cnf;
+pub mod diskwatch;
 pub mod etcown;
 pub mod json;
 pub mod launcher;
 pub mod mise;
 pub mod pkg;
+pub mod repair;
 pub mod session;
 mod sha256;
 mod sub;
@@ -94,7 +97,7 @@ pub const RANG: Table = Table {
         Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: None },
         Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5", run: None },
         Verb { name: "bug", group: "system", summary: "file a prefilled hardware/bug report issue", task: "T11.16", run: None },
-        Verb { name: "repair", group: "system", summary: "repair a broken update or ESP", task: "T04.6", run: None },
+        Verb { name: "repair", group: "system", summary: "check and repair an installed system's disk, from the live medium", task: "T04.6", run: Some(repair::run) },
         Verb { name: "audit", group: "software", summary: "list installed packages with known security fixes pending", task: "T09.6", run: Some(audit::run_live) },
         // D05.6: the lookup is `ao which` since ruling 1.27; this is the name it had first.
         Verb { name: "cnf", group: "software", summary: "the same as ao which: what a command that was not found is", task: "T05.6", run: Some(|args, out, err| cnf::run("rang cnf", args, out, err)) },
@@ -372,12 +375,14 @@ pub fn man_page(table: &Table) -> String {
     }
     if table.bin == "rang" {
         s += AUDIT_MAN;
+        s += repair::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
     s += ".SH EXIT STATUS\n";
     s += "0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.\n";
     if table.bin == "rang" {
+        s += "\\fBrang repair\\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.\n";
         s += "\\fBrang audit\\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.\n";
     }
     s
@@ -648,6 +653,7 @@ mod tests {
                     ("rang", "audit") => own_help(audit::run_live),
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
+                    ("rang", "repair") => repair::USAGE.to_string(),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
                     _ => String::new(),
                 };
