@@ -197,9 +197,11 @@ export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 if git -C /etc ls-files --error-unmatch profile.d/mise.sh >/dev/null 2>&1; then echo "PROFILE-TRACKED=yes"; else echo "PROFILE-TRACKED=no"; fi
 echo "PROFILE-IN-INSTALL-COMMIT: $(git -C /etc log --format=%s -- profile.d/mise.sh | wc -l) commit(s), the first of $(git -C /etc rev-list --count HEAD)"
 echo "PROFILE-FILE: $(stat -c '%a %U:%G' /etc/profile.d/mise.sh)"
-# Nothing named mise, mise.* or mise-* but the one settings file, on the whole root
-# filesystem.
+# Everything named mise, mise.* or mise-* on the whole root filesystem: the settings file,
+# and the part of the commands database (T05.6) that says which commands come with a
+# toolchain, which is text. What that one is, is printed after the list.
 echo "ROOT-MISE-FILES: [$(find / -xdev \( -name mise -o -name 'mise[.-]*' -o -name '.mise*' \) 2>/dev/null | sort | tr '\n' ' ')]"
+echo "COMMANDS-FILE: $(stat -c '%a %U:%G %F' /usr/share/@ID@/commands/mise.cmd 2>&1) $(sha256sum < /usr/share/@ID@/commands/mise.cmd | cut -d' ' -f1)"
 # From here on the test's own files in /etc are a commit of their own, so that "clean"
 # below means exactly that: git status prints nothing.
 git -C /etc add -A && git -C /etc commit -q -m 'test: scaffolding'; echo "SCAFFOLD-RC=$?"
@@ -358,13 +360,17 @@ else
 fi
 check "the installed system has an address on eth0 by its own networking service" rline "$out" 'NET-ADDR: \[[0-9.]+/[0-9]+\]'
 
-# What the installer left.
+# What the installer left. The files named mise on the installed root are these two and no
+# third, and the second is the file of this checkout, which the build puts into the image
+# and the installer copies: a text of the commands database, no program.
+mise_files="ROOT-MISE-FILES: [/etc/profile.d/mise.sh /usr/share/$PRODUCT_ID/commands/mise.cmd ]"
+commands_file="COMMANDS-FILE: 644 root:root regular file $(sha256sum < "$ROOT/commands/generated/mise.cmd" | cut -d' ' -f1)"
 home=/home/$DEFAULT_USER
 if all "$out" "BASE-STATE-RC=0" "BASE-COMMITS: 1" "PROFILE-TRACKED=yes" "PROFILE-IN-INSTALL-COMMIT: 1 commit(s), the first of 1" \
-	"PROFILE-FILE: 644 root:root" "PROFILE-SETS: 1 1" "BASE-ETC-MISE: [/etc/profile.d/mise.sh ]" "ROOT-MISE-FILES: [/etc/profile.d/mise.sh ]"; then
-	ok "the installer wrote /etc/profile.d/mise.sh (root, 644, in the install commit): the only file named mise on the installed root"
+	"PROFILE-FILE: 644 root:root" "PROFILE-SETS: 1 1" "BASE-ETC-MISE: [/etc/profile.d/mise.sh ]" "$mise_files" "$commands_file"; then
+	ok "the installer wrote /etc/profile.d/mise.sh (root, 644, in the install commit); the only other file named mise on the installed root is the commands database's /usr/share/$PRODUCT_ID/commands/mise.cmd (root, 644, the bytes of commands/generated/mise.cmd)"
 else
-	bad "the installer wrote /etc/profile.d/mise.sh (root, 644, in the install commit): the only file named mise on the installed root"
+	bad "the installer wrote /etc/profile.d/mise.sh (root, 644, in the install commit); the only other file named mise on the installed root is the commands database's /usr/share/$PRODUCT_ID/commands/mise.cmd (root, 644, the bytes of commands/generated/mise.cmd)"
 fi
 if all "$out" "SCAFFOLD-RC=0" "CLEAN-STATE-RC=0" "CLEAN-COMMITS: 2" "CLEAN-STATUS-LINES: 0"; then
 	ok "baseline: /etc is clean at 2 commits (the install, the test's scaffolding)"
@@ -492,10 +498,10 @@ fi
 # What the core gained.
 core=$(value "$out" CORE-ADDED-BYTES)
 case "$core" in "" | *[!0-9]*) core=0 ;; esac
-if [ "$core" -gt 0 ] && [ "$core" -le "$CORE_LIMIT" ] && line "$out" "ROOT-MISE-FILES: [/etc/profile.d/mise.sh ]"; then
-	ok "Done-check 3: what the base set names for mise is libstdc++ and libgcc, $core bytes of files, at most 3 MiB ($CORE_LIMIT); mise itself ($(value "$out" MISE-BYTES) bytes) is in no image and no package, only in the home after \`ao mise\`"
+if [ "$core" -gt 0 ] && [ "$core" -le "$CORE_LIMIT" ] && all "$out" "$mise_files" "$commands_file"; then
+	ok "Done-check 3: what the base set names for mise is libstdc++ and libgcc, $core bytes of files, at most 3 MiB ($CORE_LIMIT); mise itself ($(value "$out" MISE-BYTES) bytes) is in no image and no package (the two files of that name on the installed root are settings and a text of the commands database), only in the home after \`ao mise\`"
 else
-	bad "Done-check 3: what the base set names for mise is libstdc++ and libgcc, $core bytes of files, at most 3 MiB ($CORE_LIMIT); mise itself is in no image and no package, only in the home after \`ao mise\`"
+	bad "Done-check 3: what the base set names for mise is libstdc++ and libgcc, $core bytes of files, at most 3 MiB ($CORE_LIMIT); mise itself is in no image and no package (the two files of that name on the installed root are settings and a text of the commands database), only in the home after \`ao mise\`"
 fi
 
 # `ao mise <tool>`, and /etc after the whole sequence.
