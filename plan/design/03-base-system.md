@@ -172,15 +172,15 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   change networking: acceptable on a single-user laptop; documented.
 - **Who can read a Wi-Fi passphrase (T11.21, measured 2026-12-26, NetworkManager 1.58).** The
   profile is mode 0600, root's, but with `auth-polkit=false` NetworkManager answers every local
-  user who asks for it: `nmcli -s -g 802-11-wireless-security.psk connection show <network>`
-  prints it to an account in no special group, on the medium and on the installed system
+  user who asks for it: `nmcli -s -g 802-11-wireless-security.psk connection show <network>` prints
+  it to an account in no special group, on the medium and on the installed system
   (`test/installed-network.sh` checks that it is so). The mode of the file keeps it from a copy of
   the disk's files and from the history of `/etc`, not from the programs of a session, an agent
   that reaches the system bus included. `connection.permissions=user:<other>` does not change it.
   Ways to close it, none taken: (a) `auth-polkit=root-only`: the user can then no longer change
-  networks at all without `doas`; (b) polkit (`polkit-elogind` and 3 packages it
-  needs, 0.8 MiB beside what is there), one more daemon with rights of root, and rules to write; (c) a policy file for the bus,
-  `/etc/dbus-1/system.d`, of one rule that refuses `GetSecrets` of
+  networks at all without `doas`; (b) polkit (`polkit-elogind` and 3 packages it needs, 0.8 MiB
+  beside what is there), one more daemon with rights of root, and rules to write; (c) a policy file
+  for the bus, `/etc/dbus-1/system.d`, of one rule that refuses `GetSecrets` of
   `org.freedesktop.NetworkManager.Settings.Connection` to everyone but root: no package; tried in a
   container: the user gets nothing, root does, and the user still connects, disconnects and changes
   a profile, whose passphrase stays. Its price: `nmcli -s` no longer shows the user a passphrase
