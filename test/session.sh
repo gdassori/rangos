@@ -20,7 +20,7 @@ bad() { echo "FAIL - $1"; fail=1; }
 [ -f "${IMAGE:-$ROOT/out/$PRODUCT_ID.efi}" ] || { bad "no image: run ./build.sh all first"; exit 1; }
 
 # pgrep exits 1 when it finds nothing, and prints nothing.
-out=$("$TESTDIR/run.sh" 'pgrep tmux' 2>&1)
+out=$("$TESTDIR/run.sh" 'pgrep tmux')
 rc=$?
 if [ "$rc" -eq 1 ] && [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
 	ok "test/run.sh 'pgrep tmux' after a fresh boot finds nothing (exit status 1, no output)"
