@@ -24,10 +24,23 @@ the place of its windows, and for the title of the browser's. A part that does n
 the recording, and there is no film: <outdir>/record.json then says which and why.
 
 Secrets: the passphrase of the disk is typed only when the question for it, which does not
-echo, is the last line on the screen; the password of the user is not typed at all. At the end every
-picture of the console that was recorded is read, and what the guest wrote on the serial line
-and holds on its console, and there is no recording if eight characters in a row of either
-secret are in any of them.
+echo, is the last line on the screen (Operator.secret). The password of the user is not typed.
+  - From before the first key of a secret until its question has been answered, no picture
+    goes into the recording: the film stands still on the one with the question, taken before,
+    and its time goes on.
+  - The screen is looked at all that time, by its pixels (class Question). After the last
+    character and before Enter it has to be, pixel for pixel, the picture that was held, and the
+    line of the question empty after it, its cursor aside. After Enter the line has to be seen
+    once more, still empty, before pictures are recorded again; and no picture is recorded, up
+    to the end, that has the question with anything after it. What cannot be shown empty, an
+    echo or a message of the kernel, ends the recording: there is no film, and the reason
+    says only that.
+  - From the first key of a secret on, a failure prints what the screen shows only from inside
+    a window of the session, never from the text console.
+  - A second look, which finds much but proves nothing about a picture, because the reader can
+    take one character for another (kept_secret): there is no recording if eight characters
+    in a row of either secret are in what the guest wrote on the serial line or holds on its
+    console (both are its own text), or are read on a picture of the console.
 
 Writes <outdir>/frames.bin, the pictures that differ from the one before, each compressed,
 and <outdir>/record.json: {width, height, fps, seconds, frames: [[second, offset, length,
@@ -59,6 +72,8 @@ WAIT = 30 * SLOW
 FRAMES_MAX_BYTES = 700 * 1024 * 1024
 # What may stand after a question of the console: nothing, or its cursor, which is like no letter.
 REST = rf"[\s_{film_read.UNKNOWN}]*$"
+# From the last character of a secret to the picture that must not show it.
+ECHO = 0.5
 # Asked for by the browser and shown by it; the smoke test loads the same one.
 PAGE, PAGE_TITLE = "github.com", "GitHub"
 
@@ -130,8 +145,85 @@ class Qmp:
                     return answer["return"]
 
 
+def ink(picture, row, start=0, ground=b"\0\0\0"):
+    """The cells of a row of the text console, from the column `start` on, with a pixel that is
+    not of the ground: [(column, whether it can be the cursor: each of its lines has one
+    colour, which no letter has but the underscore)]."""
+    width, _, pixels = picture
+    cw, ch = film_read.CELLS["console"]
+    size, columns = cw * 3, width // cw
+    lines = [pixels[y * width * 3 : y * width * 3 + columns * size] for y in range(row * ch, (row + 1) * ch)]
+    if all(line[start * size :] == ground * ((columns - start) * cw) for line in lines):
+        return []
+    found = []
+    for column in range(start, columns):
+        cell = [line[column * size : (column + 1) * size] for line in lines]
+        if any(part != ground * cw for part in cell):
+            found.append((column, all(part == part[:3] * cw for part in cell)))
+    return found
+
+
+class Question:
+    """A question for a secret on the text console, and what its line shows after it: told by
+    the pixels, all of them. Only its place is read with the reader."""
+
+    def __init__(self, picture, pattern, reader, what):
+        self.what, self.held = what, picture
+        lines = reader.lines(picture)
+        self.row = max((n for n, line in enumerate(lines) if line.strip()), default=0)
+        match = re.search(pattern, lines[self.row]) if lines else None
+        if not match:
+            raise self.refused()
+        self.end = match.end()
+        strip = self.strip(picture, self.row)
+        points = [strip[i : i + 3] for i in range(0, len(strip), 3)]
+        self.ground = max(set(points), key=points.count)
+        self.entered = False  # Enter has been pressed
+        if not self.empty(picture, self.row):
+            raise self.refused()
+
+    def refused(self):
+        return Stuck(f"it could not be shown that {self.what} stays off the screen")
+
+    def strip(self, picture, row):
+        """The pixels of a row from its first column to the end of the question."""
+        width, _, pixels = picture
+        cw, ch = film_read.CELLS["console"]
+        return b"".join(pixels[y * width * 3 : (y * width + self.end * cw) * 3] for y in range(row * ch, (row + 1) * ch))
+
+    def empty(self, picture, row):
+        """Nothing after the question but its cursor, next to it or a blank further."""
+        rest = ink(picture, row, self.end, self.ground)
+        return not rest or (len(rest) == 1 and rest[0][1] and rest[0][0] <= self.end + 1)
+
+    def rows(self, picture):
+        """The rows of a picture that have the question."""
+        if picture[0] != self.held[0]:
+            return []
+        want = self.strip(self.held, self.row)
+        return [row for row in range(picture[1] // film_read.CELLS["console"][1]) if self.strip(picture, row) == want]
+
+    def untouched(self, picture):
+        """The picture is the held one, but for the cursor after the question."""
+        if picture[:2] != self.held[:2]:
+            return False
+        line = picture[0] * film_read.CELLS["console"][1] * 3
+        start, end = self.row * line, (self.row + 1) * line
+        return (picture[2][:start] == self.held[2][:start] and picture[2][end:] == self.held[2][end:]
+                and self.strip(picture, self.row) == self.strip(self.held, self.row) and self.empty(picture, self.row))
+
+    def answered(self, picture):
+        """The question is on the screen, and something has come below it."""
+        rows = self.rows(picture)
+        if not rows:
+            return False
+        below = (ink(picture, row, 0, self.ground) for row in range(rows[-1] + 1, picture[1] // film_read.CELLS["console"][1]))
+        return any(len(cells) > 1 or (cells and not cells[0][1]) for cells in below)
+
+
 class Camera(threading.Thread):
-    """Takes the picture of the screen FPS times a second and keeps each new one."""
+    """Takes the picture of the screen FPS times a second and keeps each new one, except while
+    a secret is typed (hold): then it only looks, and refuses to go on if one may show."""
 
     def __init__(self, qmp, path, shot):
         super().__init__(daemon=True)
@@ -139,8 +231,12 @@ class Camera(threading.Thread):
         self.file = open(path, "wb")
         self.bytes = 0
         self.frames = []  # [second, offset, length, width, height]
-        self.latest = None  # (second, picture)
+        self.latest = None  # (second, picture): of the screen, recorded or not
+        self.before = None  # the picture before, as it came
         self.taken = 0
+        self.lock = threading.Lock()
+        self.entry = None  # the Question that is being answered: nothing is recorded
+        self.questions = []  # all that were answered
         self.error = ""
         self.stopping = threading.Event()
         self.began = time.monotonic()
@@ -148,8 +244,29 @@ class Camera(threading.Thread):
     def now(self):
         return time.monotonic() - self.began
 
+    def hold(self, pattern, reader, what):
+        """From here on nothing is recorded, until the question that is the last line on the
+        screen has been answered (look)."""
+        with self.lock:
+            self.entry = Question(self.latest[1], pattern, reader, what)
+            self.questions.append(self.entry)
+
+    def look(self, picture):
+        """Whether this picture may be recorded. Raises Stuck if a secret may be on it."""
+        entry = self.entry
+        if entry and not entry.entered:
+            if not entry.untouched(picture):
+                raise entry.refused()
+            return False
+        for question in self.questions:
+            if not all(question.empty(picture, row) for row in question.rows(picture)):
+                raise question.refused()
+        if entry and not entry.answered(picture):
+            return False
+        self.entry = None
+        return True
+
     def run(self):
-        before = None
         due = self.began
         try:
             while not self.stopping.is_set():
@@ -157,23 +274,29 @@ class Camera(threading.Thread):
                 self.qmp("screendump", filename=self.shot)
                 with open(self.shot, "rb") as f:
                     data = f.read()
+                if data != self.before:
+                    with self.lock:
+                        self.keep(at, film_read.parse_ppm(data))
+                    self.before = data
                 self.taken += 1
-                if data != before:
-                    before = data
-                    picture = film_read.parse_ppm(data)
-                    packed = zlib.compress(picture[2], 1)
-                    if self.bytes + len(packed) > FRAMES_MAX_BYTES:
-                        raise RuntimeError("the pictures need too much room")
-                    self.file.write(packed)
-                    self.frames.append([round(at, 3), self.bytes, len(packed), picture[0], picture[1]])
-                    self.bytes += len(packed)
-                    self.latest = (at, picture)
                 due = max(due + 1 / FPS, time.monotonic())
                 self.stopping.wait(due - time.monotonic())
-        except Exception as e:  # said by the next look at the screen
-            self.error = f"{type(e).__name__}: {e}"
+        except Stuck as e:  # said by the next look at the screen
+            self.error = str(e)
+        except Exception as e:
+            self.error = f"the screen can no longer be recorded: {type(e).__name__}: {e}"
         finally:
             self.file.close()
+
+    def keep(self, at, picture):
+        if self.look(picture):
+            packed = zlib.compress(picture[2], 1)
+            if self.bytes + len(packed) > FRAMES_MAX_BYTES:
+                raise RuntimeError("the pictures need too much room")
+            self.file.write(packed)
+            self.frames.append([round(at, 3), self.bytes, len(packed), picture[0], picture[1]])
+            self.bytes += len(packed)
+        self.latest = (at, picture)
 
     def stop(self):
         self.stopping.set()
@@ -191,15 +314,20 @@ class Operator:
         self.pointer = (WIDTH // 2, HEIGHT // 2)
         self.random = random.Random(80)  # the same uneven hand in every run
         self.primed = False
+        self.typed_secret = False
 
     # --- looking ---
 
-    def lines(self):
-        """(the second of the newest picture, the text on it)"""
+    def alive(self):
+        """Raises Stuck if the recording cannot go on."""
         if self.camera.error:
-            raise Stuck(f"the screen can no longer be recorded: {self.camera.error}")
+            raise Stuck(self.camera.error)
         if self.camera.now() > LIMIT:
             raise Stuck(f"the recording took longer than {LIMIT:.0f} s")
+
+    def lines(self):
+        """(the second of the newest picture, the text on it)"""
+        self.alive()
         if not self.camera.latest:
             return 0.0, []
         at, picture = self.camera.latest
@@ -293,6 +421,45 @@ class Operator:
                 self.key(NAMED.get(c, c))
             time.sleep(max(0.0, pace * self.random.uniform(0.6, 1.4) - 0.04))
 
+    def secret(self, question, secret, what):
+        """Answers the question that is the last line on the screen with a secret. Nothing is
+        recorded meanwhile, and there is no film unless the screen is seen not to show it."""
+        self.typed_secret = True
+        self.camera.hold(question, self.reader, what)
+        began, looked = self.camera.now(), self.camera.taken
+        try:
+            self.type(secret, pace=0.07)
+            # Two more pictures: the first may have been begun before.
+            self.pause(ECHO * SLOW)
+            seen = self.camera.taken
+            while self.camera.taken < seen + 2:
+                self.alive()
+                time.sleep(0.02)
+            self.alive()
+            self.camera.entry.entered = True
+            self.key("ret")
+            end = time.monotonic() + 60 * SLOW
+            while self.camera.entry:
+                self.alive()
+                if time.monotonic() > end:
+                    raise Stuck(f"nothing was seen to follow the question for {what} within {60 * SLOW:.0f} s")
+                time.sleep(0.02)
+        except Stuck:
+            raise
+        except Exception:  # its words may name a key
+            raise Stuck(f"{what} could not be typed") from None
+        print(f"FILM: {began:6.1f} s  the film stands still for {self.camera.now() - began:.1f} s while {what} is typed: nothing was "
+              f"after the question in any of the {self.camera.taken - looked} pictures looked at", flush=True)
+
+    def screen_text(self):
+        """The text on the screen, for the log; "" where it must not be told: on the text console
+        once a secret has been typed there."""
+        picture = self.camera.latest[1] if self.camera.latest else None
+        if not picture or (self.typed_secret and (not self.area or self.camera.entry
+                                                  or any(q.rows(picture) for q in self.camera.questions))):
+            return ""
+        return "\n".join(self.reader.lines(picture, "terminal" if self.area else "console", self.area))
+
     def move(self, x, y, seconds=0.6):
         """The mouse goes to (x, y) of the screen, slower at both ends."""
         (x0, y0), n = self.pointer, max(1, int(seconds * 40))
@@ -336,7 +503,7 @@ def unlock(op, passphrase):
     at = op.wait("the question for the passphrase of the disk", question + REST, timeout=60 * SLOW, last=True)
     op.found("passphrase", at, question, "the question for it is the last line")
     op.pause(1.2)
-    op.type(passphrase + "\n", pace=0.07)
+    op.secret(question, passphrase, "the passphrase of the disk")
 
 
 def ready(op):
@@ -532,8 +699,10 @@ def leave(op, user):
 
 
 def kept_secret(op, secrets):
-    """Raises Stuck if a secret can be read in what was recorded or printed. Every picture of
-    the text console is read: the passphrase is typed there and nowhere else."""
+    """The second look: raises Stuck if a secret is in the text of the serial line or of the
+    console, or if the reader finds one on a picture of the console. The reader may take one
+    character for another, so that it finds none proves nothing about the pictures: what does
+    is that none was recorded while a secret was typed (Operator.secret)."""
     if not all(secrets):
         raise Stuck("the secrets of the disk are not known here: whether one shows cannot be told")
     texts = [op.vm.text()]
@@ -548,8 +717,8 @@ def kept_secret(op, secrets):
             texts.append("\n".join(reader.lines((width, height, zlib.decompress(f.read(length))))))
     if any(film_read.holds_secret(text, secrets) for text in texts):
         raise Stuck("a secret of the disk is in what was recorded")
-    print(f"FILM: neither the passphrase of the disk nor the password of the user is on any of the {len(op.camera.frames)} "
-          f"pictures, on the console or on the serial line ({sum(map(len, texts))} characters read)")
+    print(f"FILM: second look: neither secret is in the text of the console or of the serial line, and the reader finds none "
+          f"on the {len(op.camera.frames)} pictures ({sum(map(len, texts))} characters)")
 
 
 def main(image, outdir):
@@ -576,17 +745,15 @@ def main(image, outdir):
             browser(op)
             leave(op, user)
         except Exception:
-            try:
-                _, lines = op.lines()
-                if not film_read.holds_secret("\n".join(lines), secrets):
-                    print("FILM: what the screen shows:\n" + "\n".join("    " + line for line in lines if line.strip()))
-            except Stuck:
-                pass
+            print("FILM: the last part that came: " + (op.steps[-1]["title"] if op.steps else "none"))
+            text = op.screen_text()
+            if text and not film_read.holds_secret(text, secrets):
+                print("FILM: what the screen shows:\n" + "\n".join("    " + line for line in text.split("\n") if line.strip()))
             raise
         end = camera.now()
         camera.stop()
         if camera.error:
-            raise Stuck(f"the screen could not be recorded: {camera.error}")
+            raise Stuck(camera.error)
         kept_secret(op, secrets)
         print(f"FILM: {end:.1f} s recorded, {camera.taken} pictures taken ({camera.taken / end:.1f} a second), "
               f"{len(camera.frames)} of them new, {camera.bytes / 1048576:.0f} MiB")
