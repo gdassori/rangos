@@ -1,0 +1,2 @@
+# The launcher core: rang launcher query and bench in the booted image (T08.13).
+test/launcher.sh

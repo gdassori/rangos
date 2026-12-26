@@ -1,0 +1,129 @@
+//! JSON output of `query --json`, written by hand: the crate has no dependency for it.
+use crate::rank::Hit;
+use crate::resolve::Action;
+use view_core::commands::Target;
+use view_core::sanitize;
+
+/// A JSON string. Besides what JSON requires, every control character and every bidi
+/// override is written as `\uXXXX`: the output is safe to print on a terminal as it is,
+/// and still decodes to the exact string (an argv element is data, never sanitised).
+pub fn string(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}') => {
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{u:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn strings(out: &mut String, v: &[String]) {
+    out.push('[');
+    for (i, s) in v.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        string(out, s);
+    }
+    out.push(']');
+}
+
+fn field(out: &mut String, key: &str, value: &str) {
+    out.push_str(&format!(",\"{key}\":"));
+    string(out, value);
+}
+
+/// One row: `kind`, `name` (sanitised for display) and, for a row that runs something,
+/// `argv` come first. Then `action` (`run`, `offer`, `alias`, `note`, `none`) and its own
+/// fields, `match`, `user`, `pinned` and `description`.
+pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>) {
+    let r = &hit.row;
+    out.push_str(&format!("{{\"kind\":\"{}\"", r.kind.as_str()));
+    field(out, "name", &sanitize::line(&r.name));
+    match action {
+        Ok(Action::Run { argv, terminal, confirm }) => {
+            out.push_str(",\"argv\":");
+            strings(out, argv);
+            out.push_str(&format!(",\"action\":\"run\",\"terminal\":{terminal},\"confirm\":{confirm}"));
+        }
+        Ok(Action::Offer { target, then, .. }) => {
+            out.push_str(&format!(",\"action\":\"offer\",\"route\":\"{}\"", target.route()));
+            match target {
+                Target::Apk { package, sandbox } => {
+                    field(out, "package", package);
+                    out.push_str(&format!(",\"sandbox\":{sandbox}"));
+                }
+                Target::Deb { package, repo } => {
+                    field(out, "package", package);
+                    if let Some(repo) = repo {
+                        field(out, "repo", repo);
+                    }
+                }
+                Target::Mise { tool, version } => {
+                    field(out, "tool", tool);
+                    if let Some(version) = version {
+                        field(out, "version", version);
+                    }
+                }
+                Target::Alias { .. } | Target::Note { .. } => {}
+            }
+            out.push_str(",\"then\":");
+            strings(out, then);
+        }
+        Ok(Action::Alias { command }) => {
+            out.push_str(",\"action\":\"alias\",\"route\":\"alias\"");
+            field(out, "command", command);
+        }
+        Ok(Action::Note { text }) => {
+            out.push_str(",\"action\":\"note\",\"route\":\"note\"");
+            field(out, "text", text);
+        }
+        Err(why) => {
+            out.push_str(",\"action\":\"none\"");
+            field(out, "error", why);
+        }
+    }
+    match hit.class {
+        Some(c) => out.push_str(&format!(",\"match\":\"{}\"", c.as_str())),
+        None => out.push_str(",\"match\":null"),
+    }
+    out.push_str(&format!(",\"user\":{},\"pinned\":{}", r.user, r.pin.is_some()));
+    field(out, "description", &r.description);
+    out.push('}');
+}
+
+/// The rows as a JSON array, one row per line.
+pub fn rows(list: &[(Hit, Result<Action, String>)]) -> String {
+    let mut out = String::from("[");
+    for (i, (hit, action)) in list.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n ");
+        }
+        row(&mut out, hit, action);
+    }
+    out.push_str("]\n");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strings_are_escaped_and_printable() {
+        let mut out = String::new();
+        string(&mut out, "a\"b\\c\nd\te\x1b[2J\x07\u{9b}\u{202e}é\u{1f600}");
+        assert_eq!(out, "\"a\\\"b\\\\c\\nd\\te\\u001b[2J\\u0007\\u009b\\u202eé\u{1f600}\"");
+        assert!(!out.chars().any(|c| c.is_control()));
+    }
+}

@@ -1,0 +1,81 @@
+//! The resolver (D08.10, "What Enter does" and "Security"): from the selected row and the
+//! typed line to an action, without running it.
+//!
+//! The rule is argv, never a shell. An action that runs something holds an argv whose
+//! first element is an absolute path; every other element is either a word the user typed
+//! (after quote removal, nothing expanded) or an element of the row's own command. No text
+//! of a source is ever joined into a string that a shell reads. The one exception the
+//! design allows is the row `Run in a shell`: `shell_argv` below is its only constructor,
+//! and it takes the typed line, never a row.
+use crate::index::{Index, Kind, Row, Target};
+use crate::query::Query;
+use view_core::commands;
+
+/// The login shell (ruling 1.25/1.26): what the `shell` row starts and what the row
+/// `Run in a shell` hands the typed line to.
+pub const LOGIN_SHELL: &str = "bash";
+
+/// What Enter on a row does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Run this argv. `terminal`: a text program (in the foreground of a console, in a
+    /// terminal window on the desktop); otherwise a graphical program, started detached.
+    /// `confirm`: ask `y/N` first (the power rows).
+    Run { argv: Vec<String>, terminal: bool, confirm: bool },
+    /// The command is not installed: nothing runs. The choice `[a] install`, `[t] try` is
+    /// offered, the argv of each coming from `ao which --json <name>`; after it, `then`
+    /// (the command as typed, with its arguments) runs.
+    Offer { name: String, target: commands::Target, then: Vec<String> },
+    /// The same program under another name: the real name is offered.
+    Alias { command: String },
+    /// A note of the commands database: its text is shown, nothing runs.
+    Note { text: String },
+}
+
+/// The argv of the row `Run in a shell`: the line the user typed, as ONE element, for the
+/// login shell to read. This is the only place in the crate where a string reaches a shell.
+fn shell_argv(shell: &str, typed: &Query) -> Vec<String> {
+    vec![shell.to_string(), "-lc".to_string(), typed.line.clone()]
+}
+
+fn which(index: &Index, name: &str) -> Result<String, String> {
+    index.which(name).map(str::to_string).ok_or_else(|| format!("{name} is not installed"))
+}
+
+/// The action of `row` for the line `q`. `Err` is why the row cannot run, as a sentence.
+pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
+    if let Some(e) = &q.error {
+        return Err(format!("the line does not split into words: {e}"));
+    }
+    // Words typed after the name are the arguments, each one element, of a row that takes any.
+    let typed = || q.args.iter().cloned();
+    let action = match &row.target {
+        Target::Program { path } => {
+            Action::Run { argv: std::iter::once(path.clone()).chain(typed()).collect(), terminal: true, confirm: false }
+        }
+        Target::App { argv, terminal } => {
+            Action::Run { argv: argv.iter().cloned().chain(typed()).collect(), terminal: *terminal, confirm: false }
+        }
+        Target::View => Action::Run { argv: vec![which(index, "vw")?, "run".into(), row.name.clone()], terminal: true, confirm: false },
+        Target::System { argv: Some(command), confirm } => {
+            let mut argv = vec![which(index, command[0])?];
+            argv.extend(command[1..].iter().map(|s| s.to_string()));
+            Action::Run { argv, terminal: true, confirm: *confirm }
+        }
+        Target::System { argv: None, .. } => return Err("no command is defined for this row yet".into()),
+        Target::Install(commands::Target::Alias { command }) => Action::Alias { command: command.clone() },
+        Target::Install(commands::Target::Note { text }) => Action::Note { text: text.clone() },
+        Target::Install(target) => {
+            Action::Offer { name: row.name.clone(), target: target.clone(), then: std::iter::once(row.name.clone()).chain(typed()).collect() }
+        }
+        Target::Shell => Action::Run { argv: shell_argv(&which(index, LOGIN_SHELL)?, q), terminal: true, confirm: false },
+        Target::Directory => return Err("a directory".into()),
+    };
+    if let Action::Run { argv, .. } = &action {
+        if !argv[0].starts_with('/') {
+            return Err(format!("{}: not an absolute path", argv[0]));
+        }
+    }
+    debug_assert!(row.kind != Kind::Shell || q.shell_syntax);
+    Ok(action)
+}
