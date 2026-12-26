@@ -3,7 +3,7 @@
 # test/variants.sh leaves in out/ (each built here if it is missing). For core-hw and for
 # desktop, booted with a wired network card and without any (twice for the time, once for a shell):
 #   - it reaches OS-READY both ways, and with the card less than 1.5 s later than without, or on
-#     a slow runner in the usual ratio (`card_in_time` in test/common.sh, F91):
+#     a slow runner in the usual ratio and less than 3 s (`card_in_time` in test/common.sh, F91):
 #     the boot does not wait for the network (DHCP in the boot runlevel cost 3.5 s, F17).
 #     core-hw also stays under the 5 s of T02.3, or on a slow runner in the usual ratio to
 #     core-vm (`in_time` in test/common.sh, F88); desktop has no bound yet (T03.2);
