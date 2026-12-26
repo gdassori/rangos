@@ -1,0 +1,20 @@
+machine-description 1
+# Devices the map has no packages for, each for another reason, and a processor vendor
+# without a microcode package.
+cpu CentaurHauls
+# A PCI and a USB device no driver takes.
+device pci:v0000F00Dd0000BEEFsv00000000sd00000000bc02sc80i00 -
+device usb:vF00DpBEEFd0100dc00dsc00dp00icFFiscFFipFFin00 -
+# The same, but a driver of the live medium has it and names its files.
+device pci:v0000F00Dd0000CAFEsv00000000sd00000000bc02sc00i00 r8169 rtl_nic/rtl8168h-2.fw
+device pci:v0000F00Dd0000D00Dsv00000000sd00000000bc02sc00i00 vendor_net nobody/has/this.fw
+# A Bluetooth adapter known by its class only: its chip, and so its firmware, is not known.
+device usb:vF00Dp0001d0100dcE0dsc01dp01icE0isc01ip01in00 btusb
+# A driver whose files are in no package; audio with firmware of another source.
+device usb:v0586p340Fd4810dcFFdscFFdpFFicFFiscFFipFFin00 -
+device pci:v00008086d000051C8sv000017AAsd00003809bc04sc80i00 -
+# Not a PCI or USB id.
+device sdio:c07v02D0d4329
+# Twice the same, and needing nothing.
+device pci:v0000144Dd0000A80Csv0000144Dsd0000A801bc01sc08i02 nvme
+device pci:v0000144Dd0000A80Csv0000144Dsd0000A801bc01sc08i02 nvme

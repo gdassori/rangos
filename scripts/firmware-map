@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Usage: scripts/firmware-map <directory with .apk files> > <map file>
+
+Writes the map the installer picks firmware packages with (T11.20, D11.1, R02.7):
+overlay/usr/share/os/firmware.map. The map is derived, not written by
+hand, from two things of the Alpine branch the recipe pins:
+
+  - the kernel package of the installed system, linux-lts: which driver takes which PCI or
+    USB device (modules.alias, modules.builtin.modinfo) and which firmware files a driver
+    and the modules it depends on ask for (what `modinfo -F firmware` prints, the depends of
+    each module);
+  - the packages of the linux-firmware source: which of them holds a file.
+
+The directory holds linux-lts, every package of the linux-firmware source and nothing else
+of another version. They are fetched, and their signatures checked against the pinned keys,
+by apk (about 1 GB):
+
+  . ./recipe.conf; d=$(mktemp -d); docker run --rm -v "$PWD":/src:ro -v "$d":/apks \\
+    "alpine:${ALPINE_BRANCH#v}" sh -c 'cd /apks && a="apk --keys-dir /src/keys/alpine" &&
+      $a update && $a fetch linux-lts $(sed -n "s/^\\(amd-ucode\\|linux-firmware[^ ]*\\) .*/\\1/p" \\
+        /src/test/fixtures/firmware-trim.table)'
+  scripts/firmware-map "$d" > overlay/usr/share/os/firmware.map
+
+To run again when test/installer-firmware.sh says that the map is of another branch, or
+that it names a package the branch does not have; and when a driver moved, which a test
+cannot see: the map is of one kernel version, named in its head.
+
+Format of the map, one item per line, fields separated by one blank:
+
+  pci <driver> <answer> <pattern>...    the devices a driver takes, and what it asks for
+  usb <driver> <answer> <pattern>...
+  file <package> <prefix>...            the package of a firmware file by its name; used only
+                                        for a device no driver line takes, or takes with ?
+
+  <pattern>: the fields of the kernel's modalias joined by ":", those at the end that match
+    anything left out. PCI: vendor device subvendor subdevice class subclass interface; USB:
+    vendor product release class subclass protocol, then the interface's class subclass
+    protocol number.
+  <answer>: "-", no firmware; "<package>[,<package>]"; "!<file>[,<file>]", files no package
+    of the source has; "=<package>", a package of another source, which the installer names
+    and does not pick; "?", the driver can load firmware, and this map cannot say which.
+"""
+import collections
+import fnmatch
+import gzip
+import os
+import re
+import struct
+import sys
+import tarfile
+
+# Firmware loaders whose file names are known only at run time.
+LOADER = re.compile(rb"\0(?:_?request_firmware|firmware_request)\w*\0")
+NAME = re.compile(rb"\0([\w/.-]{3,80}\.(?:bin|fw|ucode|sfi|hcd|dfu))(?=\0)")
+# Modules that load a file whose name the driver above them gives without declaring it.
+NAMED_BY_DRIVER = {"dvb_usb", "dvb_usb_v2"}
+# Not firmware of a device: the regulatory database of cfg80211 (package wireless-regdb).
+NOT_FIRMWARE = {"regulatory.db", "regulatory.db.p7s"}
+# Bridges of a PCI card to a bus of its own: the driver behind it asks for the firmware.
+BEHIND = {"bcma": ["brcmsmac", "b43"], "ssb": ["b43", "b43legacy"]}
+# Audio of the processor's chipset. The snd_sof drivers load sof-firmware, which is not of
+# the linux-firmware source. snd_soc_avs is the driver of a few boards for devices that
+# snd_hda_intel or snd_sof drivers take on every other: left out, or the audio device of
+# every Intel machine of some years would pick linux-firmware-intel (132 MiB).
+SOF, SOF_PACKAGE = "snd_sof", "sof-firmware"
+LEFT_OUT = {"snd_soc_avs"}
+# btusb takes every Bluetooth adapter; the chip, and so the firmware, is in the flags of its
+# quirks_table (drivers/bluetooth/btusb.c). A known adapter of each checks the values.
+BLUETOOTH = [
+    (0x000100, "linux-firmware-intel", (0x8087, 0x0036)),
+    (0x010000, "linux-firmware-rtl_bt", (0x0BDA, 0xB850)),
+    (0x100000, "linux-firmware-mediatek", (0x13D3, 0x3560)),
+    (0x000080, "linux-firmware-ar3k", (0x0489, 0xE04D)),
+    (0x004000, "linux-firmware-qca", (0x0CF3, 0xE300)),
+    (0x800000, "linux-firmware-qca", (0x0489, 0xE0C7)),
+]
+
+
+def die(why):
+    sys.exit("firmware-map: " + why)
+
+
+def package_name(path):
+    """('linux-firmware-qca', '20261124-r0') of .../linux-firmware-qca-20261124-r0.apk"""
+    name, version, release = os.path.basename(path)[: -len(".apk")].rsplit("-", 2)
+    return name, version + "-" + release
+
+
+class Module:
+    def __init__(self, data):
+        info = collections.defaultdict(list)
+        for key, value in re.findall(rb"\0(firmware|depends)=([^\0]*)(?=\0)", b"\0" + data):
+            info[key].append(value.decode("ascii", "replace"))
+        self.firmware = {f for f in info[b"firmware"] if f not in NOT_FIRMWARE and "%" not in f}
+        self.depends = [d.replace("-", "_") for d in ",".join(info[b"depends"]).split(",") if d]
+        self.loads = LOADER.search(data) is not None
+        self.names = {n.decode() for n in NAME.findall(data)} if self.loads else set()
+
+
+def pattern(alias):
+    """('pci', '8086:272B') of 'pci:v00008086d0000272Bsv*sd*bc*sc*i*'"""
+    bus, rest = alias.split(":", 1)
+    keys = ["v", "d", "sv", "sd", "bc", "sc", "i"] if bus == "pci" else \
+        ["v", "p", "d", "dc", "dsc", "dp", "ic", "isc", "ip", "in"]
+    found = re.fullmatch("".join(k + r"((?:[0-9A-F*]|\[[0-9A-F-]*\])*)" for k in keys), rest)
+    if not found:
+        die("not understood: " + alias)
+    parts = [p[4:] if len(p) == 8 and p.startswith("0000") else p for p in found.groups()]
+    while parts and parts[-1] == "*":
+        parts.pop()
+    return bus, ":".join(parts)
+
+
+def quirks(data):
+    """The entries of btusb's quirks_table: (flags, vendor, product, the match as a pattern)"""
+    shoff, = struct.unpack_from("<Q", data, 0x28)
+    size, count = struct.unpack_from("<HH", data, 0x3A)
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * size) for i in range(count)]
+    for s in sections:
+        if s[1] != 2:  # the symbol table
+            continue
+        strings = sections[s[6]][4]
+        for o in range(s[4], s[4] + s[5], 24):
+            name, _, _, section, value, length = struct.unpack_from("<IBBHQQ", data, o)
+            start = strings + name
+            if data[start:data.index(b"\0", start)] != b"quirks_table":
+                continue
+            table = sections[section][4] + value
+            for e in range(table, table + length, 32):
+                match, vendor, product, low, high, *cls = struct.unpack_from("<HHHHHBBBBBBB", data, e)
+                flags, = struct.unpack_from("<Q", data, e + 24)
+                if match == 0:
+                    return
+                want = [(1, "%04X" % vendor), (2, "%04X" % product), (0, "")]
+                want += [(16 << i, "%02X" % c) for i, c in enumerate(cls[:6])]
+                if match & 0x0C:
+                    die("btusb: a quirk by device release, not understood")
+                parts = [v if match & bit else "*" for bit, v in want]
+                while parts[-1] == "*":
+                    parts.pop()
+                yield flags, vendor, product, ":".join(parts)
+            return
+    die("btusb: no quirks_table")
+
+
+def main(directory):
+    packages = sorted(os.path.join(directory, f) for f in os.listdir(directory) if f.endswith(".apk"))
+    modules, aliases, owner, versions = {}, collections.defaultdict(set), {}, collections.defaultdict(set)
+    btusb = None
+    for path in packages:
+        package, version = package_name(path)
+        if package == "linux-lts":
+            versions["kernel"].add(version)
+        elif package == "amd-ucode" or package.startswith("linux-firmware"):
+            versions["firmware"].add(version)
+        else:
+            continue
+        with tarfile.open(path) as archive:
+            for member in archive:
+                name = member.name
+                if package != "linux-lts":
+                    if name.startswith("lib/firmware/") and not member.isdir():
+                        owner[re.sub(r"\.zst$", "", name[len("lib/firmware/"):])] = package
+                elif name.endswith(".ko.gz"):
+                    data = gzip.decompress(archive.extractfile(member).read())
+                    driver = os.path.basename(name)[: -len(".ko.gz")].replace("-", "_")
+                    modules[driver] = Module(data)
+                    if driver == "btusb":
+                        btusb = data
+                elif name.endswith("/modules.alias"):
+                    for line in archive.extractfile(member).read().decode().splitlines():
+                        if line.startswith(("alias pci:", "alias usb:")):
+                            _, alias, driver = line.split()
+                            aliases[driver].add(alias)
+                elif name.endswith("/modules.builtin.modinfo"):
+                    text = archive.extractfile(member).read().decode("ascii", "replace")
+                    for driver, alias in re.findall(r"(\w+)\.alias=((?:pci|usb):[^\0]*)", text):
+                        aliases[driver].add(alias)
+                        modules.setdefault(driver, Module(b""))
+    for what in ("kernel", "firmware"):
+        if len(versions[what]) != 1:
+            die("%s: one version expected in %s, found: %s" % (what, directory, sorted(versions[what])))
+    if btusb is None or not aliases:
+        die("no drivers read from linux-lts")
+
+    def closure(driver):
+        seen, queue = set(), [driver]
+        while queue:
+            m = queue.pop()
+            if m in modules and m not in seen:
+                seen.add(m)
+                queue += modules[m].depends
+        return seen
+
+    def packages_of(names):
+        found = set()
+        for n in names:
+            found |= {owner[f] for f in (fnmatch.filter(owner, n) if "*" in n else [n]) if f in owner}
+        return found
+
+    def answer(driver):
+        used = set()
+        for d in [driver] + BEHIND.get(driver, []):
+            used |= closure(d)
+        if SOF in used:
+            return "=" + SOF_PACKAGE
+        asked = set().union(*(modules[m].firmware for m in used))
+        if packages_of(asked):
+            return ",".join(sorted(packages_of(asked)))
+        if asked:
+            return "!" + ",".join(sorted(asked)[:2])
+        if modules[driver].loads:
+            return ",".join(sorted(packages_of(modules[driver].names))) or "?"
+        return "?" if used & NAMED_BY_DRIVER else "-"
+
+    lines = []
+    for driver in sorted(aliases):
+        if driver in LEFT_OUT or driver not in modules:
+            continue
+        by_bus = collections.defaultdict(set)
+        for alias in aliases[driver]:
+            bus, text = pattern(alias)
+            by_bus[bus].add(text)
+        for bus in sorted(by_bus):
+            told = "?" if driver == "btusb" else answer(driver)
+            lines.append(" ".join([bus, driver, told] + sorted(by_bus[bus])))
+    left = {a for d in LEFT_OUT for a in aliases[d]} - {a for d in aliases if d not in LEFT_OUT for a in aliases[d]}
+    print("only a driver left out takes: %s" % (" ".join(sorted(left)) or "no device"), file=sys.stderr)
+
+    chips, checked = collections.defaultdict(set), set()
+    for flags, vendor, product, text in quirks(btusb):
+        if flags & 1:  # BTUSB_IGNORE: btusb leaves it to another driver, or to none
+            continue
+        packs = {package for bit, package, _ in BLUETOOTH if flags & bit}
+        chips[",".join(sorted(packs)) or "-"].add(text)
+        checked |= {(bit, package) for bit, package, known in BLUETOOTH
+                    if flags & bit and known == (vendor, product) and packs == {package}}
+    if len(checked) != len(BLUETOOTH):
+        die("btusb: the flags of quirks_table are not those this script knows")
+    for told, texts in chips.items():
+        lines.append(" ".join(["usb", "btusb", told] + sorted(texts)))
+
+    # A file by its name: the shortest directory, or else first word, all files of which are
+    # of one package.
+    prefixes = collections.defaultdict(set)
+
+    def split(names, depth):
+        groups = collections.defaultdict(set)
+        for n in names:
+            parts = n.split("/")
+            if len(parts) > depth:
+                groups["/".join(parts[:depth]) + "/"].add(n)
+            else:
+                word = re.match(r"[A-Za-z_]{4,}[-_.]?", parts[-1])
+                groups[n[: len(n) - len(parts[-1])] + word.group() if word else n].add(n)
+        for prefix, files in groups.items():
+            of = {owner[f] for f in files}
+            if len(of) == 1:
+                prefixes[of.pop()].add(prefix)
+            elif prefix.endswith("/"):
+                split(files, depth + 1)
+            else:
+                for f in files:
+                    prefixes[owner[f]].add(f)
+
+    split([f for f in owner if re.search(r"[A-Za-z]{3}", f) and " " not in f], 1)
+    for package in sorted(prefixes):
+        lines.append(" ".join(["file", package] + sorted(prefixes[package])))
+
+    recipe = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "recipe.conf")).read()
+    branch = re.search(r"^ALPINE_BRANCH=(\S+)", recipe, re.M).group(1)
+    print("# Which firmware package a PCI or USB device needs: read by the installer (T11.20). Written")
+    print("# by scripts/firmware-map, whose head has the format; not edited by hand.")
+    print("# branch=%s kernel=%s firmware=%s" % (branch, *versions["kernel"], *versions["firmware"]))
+    for line in sorted(lines):
+        print(line)
+
+
+if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
+    sys.exit(__doc__)
+main(sys.argv[1])

@@ -28,10 +28,11 @@ jobs:
     # would start a second, identical one. It only runs for pull requests from forks (F34).
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ubuntu-latest
-    # The desktop smoke test alone downloads about 450 MiB of packages for the installed
-    # disk image on a fresh runner (test/smoke-desktop.sh); a generous ceiling here is so a
-    # genuinely stuck run fails loud instead of burning the whole job minutes budget.
-    timeout-minutes: 60
+    # The job runs every test one after the other and took 58 min 48 s on main (F83), so 60
+    # minutes were no longer a ceiling for stuck runs but a limit for good ones. 90 until the
+    # job is split into parts (T10.18); a genuinely stuck run still fails loud instead of
+    # burning the whole budget of job minutes.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
