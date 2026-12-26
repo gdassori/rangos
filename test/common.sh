@@ -173,19 +173,24 @@ in_time() {
 # (F17). A slow runner stretches that too (F91), so over the margin the ratio is judged. In
 # twelve runs of 2026-12-26 the time with a card was 1.06 to 1.13 times the time without, for
 # core-hw and for desktop alike (mean 1.10, standard deviation 0.02); with 1.5 s more it is
-# 1.22 times or more in every one of them (test/boot-time-test.sh).
+# 1.22 times or more in every one of them (test/boot-time-test.sh). The ratio alone would let
+# a card hold a long boot by seconds: from CARD_CAP on it is too much whatever the ratio. The
+# most a card added in those runs is 1.5 s, and DHCP in the boot runlevel cost 3.5 s (F17).
 CARD_MARGIN=1.5  # seconds, between the faster of two boots each way
 CARD_RATIO=1.2   # times the time without a card
+CARD_CAP=3       # seconds
 
 # card_in_time <seconds with a card> <seconds without>: prints the verdict with both numbers.
-# Exit status 0 if the card adds less than the margin, or more in the usual ratio.
+# Exit status 0 if the card adds less than the margin, or less than the cap in the usual ratio.
 card_in_time() {
-  awk -v w="$1" -v a="$2" -v g="$CARD_MARGIN" -v r="$CARD_RATIO" 'BEGIN {
+  awk -v w="$1" -v a="$2" -v g="$CARD_MARGIN" -v r="$CARD_RATIO" -v c="$CARD_CAP" 'BEGIN {
     number = "^[0-9]+([.][0-9]+)?$"
     if (w !~ number || a !~ number || a + 0 == 0) { print "no time to OS-READY with a card or without"; exit 1 }
     printf "OS-READY in %s s with it, %s s without, ratio %.2f: ", w, a, w / a
-    if (w + 0 < a + g) { printf "less than %s s more\n", g; exit 0 }
-    printf "%s s more or over, and ", g
+    more = sprintf("%.1f", w - a) + 0  # the times have one decimal
+    if (more < g + 0) { printf "less than %s s more\n", g; exit 0 }
+    if (more >= c + 0) { printf "%s s more or over, whatever the ratio the card holds the boot\n", c; exit 1 }
+    printf "%s s more or over but less than %s s, and ", g, c
     if (w / a > r + 0) { printf "over %s, the card holds the boot\n", r; exit 1 }
     printf "up to %s is usual, the runner is slow\n", r
   }'
