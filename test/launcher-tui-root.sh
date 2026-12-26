@@ -51,8 +51,19 @@ rm -rf "$ph"
 # console's font lacks is stored as the glyph of a stand-in (`#`, `?`, or U+FFFD's), which
 # are written to the first cells afterwards to learn their glyphs.
 vt=/dev/tty1
-# The code points of the cells of vt1, one a line, as U+XXXX.
-points() { hexdump -v -e '1/4 "U+%04X "' /dev/vcsu1 2> /dev/null | tr ' ' '\n'; }
+# The code points of the cells of vt1, one a line, as U+XXXX. Through dd: the kernel answers
+# a read of this device only when its offset and its size are multiples of 4 (one cell), and
+# EINVAL otherwise. hexdump on the device itself asks for 3 bytes first (the C library's
+# buffered read asks for one byte less than its caller did, the rest into its own buffer), is
+# refused, and still exits 0. What dd says is kept, for a check that finds no cells.
+points() { dd if=/dev/vcsu1 bs=4096 2> /tmp/launcher-vcsu.err | hexdump -v -e '1/4 "U+%04X "' | tr ' ' '\n'; }
+# why_no_cells: what there is to know when points gives nothing.
+why_no_cells() {
+	echo "dd of /dev/vcsu1 said: $(tr '\n' '|' < /tmp/launcher-vcsu.err)"
+	ls -l /dev/vcsu1 /dev/vcsa1 $vt 2>&1
+	echo "as $(id -un), kernel $(uname -r), vt.default_utf8 $(cat /sys/module/vt/parameters/default_utf8 2>&1), the active console $(cat /sys/class/tty/tty0/active 2>&1), vt1 $(stty -F $vt size 2>&1) (rows columns)"
+	echo "/dev/vcsa1 gives $(dd if=/dev/vcsa1 bs=4096 2> /dev/null | wc -c) bytes; its header: $(dd if=/dev/vcsa1 bs=4 count=1 2> /dev/null | hexdump -v -e '1/1 "%02x "')(rows, columns, cursor column, cursor row)"
+}
 # The mark of the selected row and the box's lines.
 MARK=U+2588 TL=U+250C H=U+2500 TR=U+2510 V=U+2502 LT=U+251C RT=U+2524 BL=U+2514 BR=U+2518
 # For the record, not checked: what the console is before anything is written to it.
@@ -71,7 +82,15 @@ while [ "$n" -gt 0 ]; do
 	n=$((n - 1))
 done
 cols=$(stty -F $vt size 2> /dev/null | awk '{ print $2 }')
-echo "vt1 is $(stty -F $vt size 2> /dev/null | awk '{ print $2 "x" $1 }') cells, /dev/vcsu1 gives $(printf '%s\n' "$cps" | grep -c .); its lines that are not empty:"
+size=$(stty -F $vt size 2> /dev/null | awk '{ print $1 * $2 }')
+got=$(printf '%s\n' "$cps" | grep -c .)
+if [ "$got" -gt 0 ] && [ "$got" = "$size" ]; then
+	ok "/dev/vcsu1 gives the $got cells of vt1"
+else
+	bad "/dev/vcsu1 gives $got cells, vt1 has '$size'"
+	why_no_cells | sed 's/^/  | /'
+fi
+echo "vt1 is $(stty -F $vt size 2> /dev/null | awk '{ print $2 "x" $1 }') cells; its lines that are not empty:"
 printf '%s\n' "$cps" | awk -v cols="${cols:-80}" '
 	function number(hex,    i, n) {
 		n = 0
@@ -109,10 +128,12 @@ while [ "$n" -gt 0 ] && [ -n "$(pidof os-launcher)" ]; do
 	sleep 0.25
 	n=$((n - 1))
 done
-if [ -n "$pid" ] && [ -z "$(pidof os-launcher)" ] && [ "$(points | grep -cxF "$MARK")" = 0 ]; then
+cps=$(points)
+got=$(printf '%s\n' "$cps" | grep -c .)
+if [ -n "$pid" ] && [ -z "$(pidof os-launcher)" ] && [ "$got" -gt 0 ] && [ "$(count $MARK)" = 0 ] && [ "$(count $TL)" = 0 ]; then
 	ok "SIGTERM ends the launcher on vt1, and the box is gone from the console"
 else
-	bad "SIGTERM did not end the launcher on vt1 cleanly (pid '$pid', still there: '$(pidof os-launcher)')"
+	bad "SIGTERM did not end the launcher on vt1 cleanly (pid '$pid', still there: '$(pidof os-launcher)'; of the $got cells read, U+2588 x$(count $MARK), U+250C x$(count $TL))"
 fi
 # The stand-ins: U+FFFD, `#`, `?` in the first three cells.
 printf '\033[H\357\277\275#?' > $vt
