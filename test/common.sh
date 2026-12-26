@@ -14,7 +14,7 @@
 # DISK_BUS=virtio|nvme (env var, optional, T02.3): the bus of the disk an .efi image is
 # booted from (default virtio).
 # Secrets are passed by file, never as a string (F30): an environment variable given to
-# `docker run -e` is on docker's argv and in the container's metadata. The three variables
+# `docker run -e` is on docker's argv and in the container's metadata. The variables
 # below carry paths only; each file must be inside this repository checkout (in practice
 # out/test, git-ignored), which the container sees as /work.
 # PASSPHRASE_FILE=<file> (env var, optional, T02.15): holds the LUKS passphrase the "diskboot"
@@ -22,6 +22,8 @@
 # "run" mode (T10.11) it is typed when the command runs `cryptsetup` and that asks for it.
 # LOGIN_USER=<name>, LOGIN_PASS_FILE=<file> (env vars, optional, T11.1): with diskboot's
 # optional [cmd] argument, the account qemu.py logs in as before running <cmd>.
+# NEW_PASS_FILE=<file> (env var, optional, T05.13): with diskboot's [cmd], the password that
+# account changes to when <cmd> runs `passwd`; qemu.py types the old one and this one.
 # CONFIRM_PROMPT=<regular expression> (env var, optional, T05.2): with diskboot's [cmd], a
 # question <cmd> asks on the tty that qemu.py answers with "y" each time it appears.
 # GUEST_FILES="<file>:<guest path> ..." (env var, optional, "run" mode): small files (2 KiB
@@ -79,6 +81,11 @@ qemu_py() {
     [ -f "$LOGIN_PASS_FILE" ] || { echo "no such file: $LOGIN_PASS_FILE" >&2; return 1; }
     login_pass_file=$(work_path "$LOGIN_PASS_FILE") || return 1
   fi
+  new_pass_file=""
+  if [ -n "${NEW_PASS_FILE:-}" ]; then
+    [ -f "$NEW_PASS_FILE" ] || { echo "no such file: $NEW_PASS_FILE" >&2; return 1; }
+    new_pass_file=$(work_path "$NEW_PASS_FILE") || return 1
+  fi
   guest_files=""
   for gf in ${GUEST_FILES:-}; do
     gf_src=${gf%%:*}
@@ -105,6 +112,7 @@ qemu_py() {
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \
+    -e NEW_PASS_FILE="$new_pass_file" \
     -e CONFIRM_PROMPT="${CONFIRM_PROMPT:-}" \
     -e GUEST_FILES="$guest_files" \
     -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}" -e CMD_TIMEOUT="${CMD_TIMEOUT:-60}" \
@@ -113,4 +121,70 @@ qemu_py() {
     $extra_disk_env \
     -v "$ROOT":/work -v "$(realpath "$img")":/image/"$(basename "$img")"$img_mount $extra_disk_mount \
     $QEMU_IMAGE python3 /work/test/qemu.py "$mode" /image/"$(basename "$img")" "$@" $direct_flag $net_flag
+}
+
+# The bound on the time to OS-READY (T02.3), for every test that judges it (F88). Runners
+# differ by a third and more, so a time over the bound is held against the time core-vm takes
+# on the same runner. A test does:
+#   machine=$(machine_secs)                     # once: two boots of core-vm
+#   if verdict=$(in_time "$secs" "$machine"); then ok "...: $verdict"; else bad "...: $verdict"; fi
+# The numbers, from the six runs of 2026-12-26 that booted both images on one runner since
+# T03.9 (test/boot-time-test.sh has them): core-hw / core-vm is 1.39 to 1.60 without a network
+# card (mean 1.50) and 1.57 to 1.70 with one (mean 1.64, standard deviation 0.05). The limit is
+# that mean, three deviations, and what rounding both times to 0.1 s can add.
+# core-vm itself took 2.3 to 3.2 s in 16 runs. Over MACHINE_LIMIT it is no measure any more:
+# what holds up both images alike would otherwise pass as a slow runner.
+READY_LIMIT=5     # seconds to OS-READY
+RATIO_LIMIT=1.85  # times core-vm's
+MACHINE_LIMIT=4   # seconds, core-vm
+
+# machine_secs: the faster of two boots of core-vm, without a network card, in seconds.
+# Prints nothing, with exit status 1, if one of them does not reach OS-READY.
+machine_secs() {
+  ms_uki=out/core-vm/$PRODUCT_ID.efi
+  [ "$VARIANT" != core-vm ] || ms_uki=out/$PRODUCT_ID.efi
+  for ms_n in 1 2; do
+    env -u NET -u DISK_BUS -u DIRECT -u EXTRA_DISK -u EXTRA_DISK2 -u ISO_AS_DISK -u LIVE_FIRST \
+      "$TESTDIR/boot.sh" "$ROOT/$ms_uki"
+  done | sed -n 's/^OS-READY after \([0-9.]*\)s$/\1/p' | sort -n |
+    awk 'NR == 1 { s = $1 } END { if (NR != 2) exit 1; print s }'
+}
+
+# in_time <seconds to OS-READY> <seconds of machine_secs>: prints the verdict with both
+# numbers. Exit status 0 if the time is under the bound, or over it on a slow runner.
+in_time() {
+  awk -v s="$1" -v m="$2" -v l="$READY_LIMIT" -v r="$RATIO_LIMIT" -v c="$MACHINE_LIMIT" 'BEGIN {
+    number = "^[0-9]+([.][0-9]+)?$"
+    if (s !~ number || s + 0 == 0) { print "no time to OS-READY"; exit 1 }
+    known = m ~ number && m + 0 > 0
+    here = known ? sprintf("core-vm takes %s s on this runner, ratio %.2f", m, s / m) : "core-vm gave no time on this runner"
+    if (s + 0 < l + 0) { printf "OS-READY in %s s (under %s s; %s)\n", s, l, here; exit 0 }
+    printf "OS-READY in %s s, not under %s s; %s: ", s, l, here
+    if (!known) { print "nothing to judge the runner by"; exit 1 }
+    if (m + 0 > c + 0) { printf "over %s s it is no measure, the runner or both images are slow\n", c; exit 1 }
+    if (s / m > r + 0) { printf "over %s, the image is slow\n", r; exit 1 }
+    printf "up to %s is usual, the runner is slow\n", r
+  }'
+}
+
+# What a network card may add to the time to OS-READY: the boot does not wait for the network
+# (F17). A slow runner stretches that too (F91), so over the margin the ratio is judged. In
+# twelve runs of 2026-12-26 the time with a card was 1.06 to 1.13 times the time without, for
+# core-hw and for desktop alike (mean 1.10, standard deviation 0.02); with 1.5 s more it is
+# 1.22 times or more in every one of them (test/boot-time-test.sh).
+CARD_MARGIN=1.5  # seconds, between the faster of two boots each way
+CARD_RATIO=1.2   # times the time without a card
+
+# card_in_time <seconds with a card> <seconds without>: prints the verdict with both numbers.
+# Exit status 0 if the card adds less than the margin, or more in the usual ratio.
+card_in_time() {
+  awk -v w="$1" -v a="$2" -v g="$CARD_MARGIN" -v r="$CARD_RATIO" 'BEGIN {
+    number = "^[0-9]+([.][0-9]+)?$"
+    if (w !~ number || a !~ number || a + 0 == 0) { print "no time to OS-READY with a card or without"; exit 1 }
+    printf "OS-READY in %s s with it, %s s without, ratio %.2f: ", w, a, w / a
+    if (w + 0 < a + g) { printf "less than %s s more\n", g; exit 0 }
+    printf "%s s more or over, and ", g
+    if (w / a > r + 0) { printf "over %s, the card holds the boot\n", r; exit 1 }
+    printf "up to %s is usual, the runner is slow\n", r
+  }'
 }

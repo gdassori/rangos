@@ -2,9 +2,11 @@
 # T03.9 end-to-end: the services of the hardware variants (D03.1, D03.5). Uses the builds
 # test/variants.sh leaves in out/ (each built here if it is missing). For core-hw and for
 # desktop, booted with a wired network card and without any (twice for the time, once for a shell):
-#   - it reaches OS-READY both ways, and with the card no more than 1.5 s later than without:
+#   - it reaches OS-READY both ways, and with the card less than 1.5 s later than without, or on
+#     a slow runner in the usual ratio (`card_in_time` in test/common.sh, F91):
 #     the boot does not wait for the network (DHCP in the boot runlevel cost 3.5 s, F17).
-#     core-hw also stays under the 5 s of T02.3; desktop has no bound yet (T03.2);
+#     core-hw also stays under the 5 s of T02.3, or on a slow runner in the usual ratio to
+#     core-vm (`in_time` in test/common.sh, F88); desktop has no bound yet (T03.2);
 #   - every service of D03.1's table that has landed is started (`rc-status -a`). Those another
 #     task owns are listed as `skip` with that task, never as `ok`;
 #   - `nmcli -t device` shows eth0:ethernet:connected, and NetworkManager is alone on the
@@ -20,12 +22,9 @@
 # And that none of it is in core-vm, which keeps mdev and ifupdown-ng (QC4 b).
 # Not tested: a Wi-Fi association (T03.1), real hardware, the boot-time budget (T03.2).
 set -u
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-cd "$ROOT" || exit 1
 unset VARIANT SOURCE_DATE_EPOCH IMAGE EXTRA_DISK DIRECT NET LIVE_FIRST DISK_BUS
-. ./recipe.conf
-LIMIT=5    # seconds to OS-READY, core-hw (T02.3)
-MARGIN=1.5 # seconds a network card may add, between the faster of two boots each way
+. "$(dirname "$0")/common.sh"
+cd "$ROOT" || exit 1
 
 fail=0
 ok() { echo "ok   - $*"; }
@@ -99,11 +98,11 @@ GUEST
 )
 guest=$(printf '%s\n' "$guest" | sed "s/@USER@/$DEFAULT_USER/")
 
-# less <a> <b>: a < b, decimal numbers.
-less() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a < b) }'; }
 # started <service>: rc-status, as the guest printed it, has it as started.
 started() { printf '%s\n' "$out" | grep -qE "^ $1 +\[ +started( [^]]*)? *\]$"; }
 
+machine=$(machine_secs)
+echo "core-vm, the measure of this runner: OS-READY after ${machine:-?} s, the faster of two boots"
 for v in core-hw desktop; do
   uki=$(dir "$v")/$PRODUCT_ID.efi
   # The table of D03.1; iwd and klogd are in its notes and in D03.8.
@@ -121,15 +120,15 @@ for v in core-hw desktop; do
     if [ -z "$secs" ]; then
       bad "$v, $with: did not reach OS-READY twice"
     elif [ "$v" = core-hw ]; then
-      check "$v, $with: OS-READY in $secs s (under $LIMIT s)" less "$secs" "$LIMIT"
+      if verdict=$(in_time "$secs" "$machine"); then ok "$v, $with: $verdict"; else bad "$v, $with: $verdict"; fi
     else
       ok "$v, $with: OS-READY in $secs s"
     fi
     if [ -z "$net" ]; then
       alone=$secs
     elif [ -n "$secs" ] && [ -n "$alone" ]; then
-      check "$v: the network card does not hold the boot: OS-READY in $secs s with it, $alone s without" \
-        less "$secs" "$(awk -v s="$alone" -v m="$MARGIN" 'BEGIN { print s + m }')"
+      desc="$v: the network card does not hold the boot"
+      if verdict=$(card_in_time "$secs" "$alone"); then ok "$desc: $verdict"; else bad "$desc: $verdict"; fi
     fi
     out=$(NET=$net IMAGE=$uki test/run.sh "$guest" </dev/null)
     printf '%s\n' "$out"

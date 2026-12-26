@@ -1,6 +1,6 @@
 # Runs in the guest (sh), as the default user of the live image, with no network interface:
-# test/session.sh puts PRODUCT_ID and test/view-wait.sh (`look`, `holds`, `await`, `steps`)
-# in front of it. A terminal is a session of a tmux server of the test's own (-L terminals),
+# test/session.sh puts PRODUCT_ID and test/view-wait.sh (`end_terminal`, `look`, `holds`, `await`,
+# `steps`) in front of it. A terminal is a session of a tmux server of the test's own (-L terminals),
 # whose variables are taken out: what runs in it is in no tmux, as on a console. One
 # "ok   - ..." or "FAIL - ..." line per check; exit status 1 when a check failed.
 set -f # the steps are split into words: no file name is ever meant
@@ -25,6 +25,9 @@ terminal() { # <name>: a terminal of 100x30 with a login shell, and the steps go
 		{ bad "a terminal"; exit 1; }
 	steps 'wait:1 [$] *$'
 }
+# fresh: ends the user's own server, the one `rang session` uses, and stops here if it does
+# not end: what starts next could reach it while it is still ending (F87).
+fresh() { (T=tmux; end_terminal || { bad "$why"; exit 1; }) || exit 1; }
 sessions() { tmux ls -F '#{session_name}' 2>&1; }
 windows() { echo $(tmux list-windows -t "=$PRODUCT_ID:" -F '#I:#W' 2>&1); }
 clients() { tmux list-clients -t "=$PRODUCT_ID:" 2> /dev/null | grep -c .; }
@@ -108,7 +111,7 @@ steps 'type:rang session; echo "status=$?"' keys:Enter 'wait:1 ^rang session: th
 stepped "inside a tmux with another server it refuses, with exit status 1"
 
 # --- no terminal, on a fresh server -----------------------------------------------------------------------
-tmux kill-server
+fresh
 rang session > /dev/null 2> "$HOME/err" < /dev/null
 is "with no terminal it starts the layout and attaches nothing" "0 rang session: $PRODUCT_ID started; not attached: the standard input and output are not both a terminal" "$? $(cat "$HOME/err")"
 is "the two windows" "0:agent 1:sh" "$(windows)"
@@ -116,7 +119,7 @@ is "the options of D08.2" "C-Space on on 10 50000 tmux-256color 5" "$(option pre
 is "default-shell is the login shell of the account" "$SHELL_OF" "$(option default-shell)"
 
 # --- the person's own ~/.tmux.conf, with a line tmux does not take ----------------------------------------------
-tmux kill-server
+fresh
 printf 'set -g prefix C-a\nset -g no-such-option 1\nset -g history-limit 1234\n' > "$HOME/.tmux.conf"
 SHELL=/bin/false rang session --json > "$HOME/out" 2> "$HOME/err"
 is "a line of ~/.tmux.conf that tmux refuses does not keep the layout from starting" "0 {\"session\":\"$PRODUCT_ID\",\"started\":true,\"attached\":0,\"windows\":[\"agent\",\"sh\"]}" "$? $(cat "$HOME/out")"
@@ -127,12 +130,12 @@ is "\$SHELL is not what the windows run" "$SHELL_OF" "$(option default-shell)"
 rm "$HOME/.tmux.conf"
 
 # --- a server that is running already --------------------------------------------------------------------------
-tmux kill-server
+fresh
 tmux -f /dev/null new-session -d -s work "$SHELL_OF" -l
 rang session --json > "$HOME/out"
 is "next to a session of the person's the layout is added" "$PRODUCT_ID work" "$(echo $(sessions))"
 is "and the options of the running server are left alone (prefix)" "C-b" "$(option prefix)"
-tmux kill-server
+fresh
 
 # --- from the launcher ---------------------------------------------------------------------------------------------
 BOX='┌(─){74}┐'
@@ -145,8 +148,8 @@ steps keys:C-Space keys:d "wait:1 $BOX" 'wait:1 │ > +│'
 stepped "after C-Space d the box of the launcher is back, empty"
 is "the layout goes on" "0:agent 1:sh" "$(windows)"
 
-tmux kill-server
-$T kill-server
+(T=tmux; end_terminal || { bad "$why"; exit 1; }) || fail=1
+end_terminal || bad "$why"
 rm -rf "$HOME"
 echo "session-guest: the end"
 exit $fail
