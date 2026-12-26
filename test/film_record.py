@@ -12,10 +12,12 @@ guest takes part in it. Every key and every movement of the mouse is an event of
 keyboard and tablet, one at a time, at the pace of a hand; no program is started any other
 way, and nothing is cut or sped up.
 
-Two things of this boot are not as on a machine, both given from outside, not on the disk
+Three things of this boot are not as on a machine, all given from outside, not on the disk
 (systemd's stub reads them from the machine's SMBIOS): `console=tty0`, because the installed
 system talks on the serial line only and its question for the passphrase would not be on the
-screen, and `os.film=1`, which tells the test disk that this is not the smoke test.
+screen; `loglevel=4`, because on a fast machine the kernel is still finding devices when that
+question comes, and would write about them over it; and `os.film=1`, which tells the test disk
+that this is not the smoke test.
 
 What is on the screen is read off its pictures (film_read.py). The next key is typed when
 the text a person would wait for is there, and each part of the film (STEPS) counts only
@@ -33,8 +35,10 @@ echo, is the last line on the screen (Operator.secret). The password of the user
     line of the question empty after it, its cursor aside. After Enter the line has to be seen
     once more, still empty, before pictures are recorded again; and no picture is recorded, up
     to the end, that has the question with anything after it. What cannot be shown empty, an
-    echo or a message of the kernel, ends the recording: there is no film, and the reason
-    says only that.
+    echo or a message of the kernel, ends the take, and the log says in numbers what differed.
+  - Typing begins when the screen has not changed for a while. If something still comes in
+    between at the question, the machine is started again and the film begins
+    anew, TAKES times in all; then there is no film, and the reason says only that.
   - From the first key of a secret on, a failure prints what the screen shows only from inside
     a window of the session, never from the text console.
   - A second look, which finds much but proves nothing about a picture, because the reader can
@@ -51,6 +55,7 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
 import sys
 import tempfile
@@ -74,6 +79,9 @@ FRAMES_MAX_BYTES = 700 * 1024 * 1024
 REST = rf"[\s_{film_read.UNKNOWN}]*$"
 # From the last character of a secret to the picture that must not show it.
 ECHO = 0.5
+# A secret is typed when nothing but the cursor has changed for STILL seconds, waited for as
+# long as SETTLE; and so often at most is the machine started, if a question was disturbed.
+STILL, SETTLE, TAKES = 1.5, 10, 3
 # Asked for by the browser and shown by it; the smoke test loads the same one.
 PAGE, PAGE_TITLE = "github.com", "GitHub"
 
@@ -111,6 +119,15 @@ NAMED = {
 class Stuck(Exception):
     """A part of the film did not come. The words are for the page of the run: they name
     the part and what was waited for, never what the screen showed instead."""
+
+
+class Disturbed(Stuck):
+    """Something came on the screen at a question for a secret: an echo, or a message. numbers:
+    what differed, for the log, without any of the text."""
+
+    def __init__(self, what, numbers):
+        super().__init__(f"it could not be shown that {what} stays off the screen")
+        self.numbers = numbers
 
 
 class Qmp:
@@ -167,23 +184,43 @@ class Question:
     """A question for a secret on the text console, and what its line shows after it: told by
     the pixels, all of them. Only its place is read with the reader."""
 
-    def __init__(self, picture, pattern, reader, what):
-        self.what, self.held = what, picture
-        lines = reader.lines(picture)
-        self.row = max((n for n, line in enumerate(lines) if line.strip()), default=0)
-        match = re.search(pattern, lines[self.row]) if lines else None
-        if not match:
-            raise self.refused()
-        self.end = match.end()
+    def __init__(self, picture, row, end, what):
+        """row, end: its row on the picture, and the first column after it."""
+        self.what, self.held, self.row, self.end = what, picture, row, end
         strip = self.strip(picture, self.row)
         points = [strip[i : i + 3] for i in range(0, len(strip), 3)]
         self.ground = max(set(points), key=points.count)
         self.entered = False  # Enter has been pressed
-        if not self.empty(picture, self.row):
-            raise self.refused()
 
-    def refused(self):
-        return Stuck(f"it could not be shown that {self.what} stays off the screen")
+    @classmethod
+    def last_on(cls, picture, pattern, reader, what):
+        """The question, if it is the last line of the picture with nothing after it; or None."""
+        lines = reader.lines(picture)
+        row = max((n for n, line in enumerate(lines) if line.strip()), default=0)
+        match = re.search(pattern, lines[row]) if lines else None
+        question = match and cls(picture, row, match.end(), what)
+        return question if question and question.empty(picture, row) else None
+
+    def disturbed(self, picture):
+        return Disturbed(self.what, self.numbers(picture))
+
+    def numbers(self, picture):
+        """How a picture differs from the held one, without a word of what is on it."""
+        (w, h, now), (w0, h0, was) = picture, self.held
+        ch = film_read.CELLS["console"][1]
+        line = w0 * ch * 3
+        said = [f"the picture is {w}x{h}, was {w0}x{h0}", f"the question was on row {self.row} of {h0 // ch}"]
+        if (w, h) == (w0, h0):
+            changed = [n for n in range(h // ch) if n != self.row and now[n * line : (n + 1) * line] != was[n * line : (n + 1) * line]]
+            said.append(f"{len(changed)} other rows changed" + (f" ({changed[0]} to {changed[-1]})" if changed else ""))
+            up = next((n for n in range(1, self.row) if any(was[n * line : self.row * line])
+                       and now[: (self.row - n) * line] == was[n * line : self.row * line]), 0) if changed else 0
+            said.append(f"scrolled by {up} rows" if up else "not scrolled by whole rows")
+            rows = self.rows(picture)
+            cells = [column - self.end for column, _ in ink(picture, rows[-1], self.end, self.ground)] if rows else []
+            said.append(f"the question is now on row {rows[-1]}, with {len(cells)} cells after it that are not empty"
+                        + (f" (the {cells[0] + 1}. to the {cells[-1] + 1}.)" if cells else "") if rows else "the question is on no row")
+        return "; ".join(said)
 
     def strip(self, picture, row):
         """The pixels of a row from its first column to the end of the question."""
@@ -237,30 +274,31 @@ class Camera(threading.Thread):
         self.lock = threading.Lock()
         self.entry = None  # the Question that is being answered: nothing is recorded
         self.questions = []  # all that were answered
-        self.error = ""
+        self.error = None  # a Stuck
         self.stopping = threading.Event()
         self.began = time.monotonic()
 
     def now(self):
         return time.monotonic() - self.began
 
-    def hold(self, pattern, reader, what):
-        """From here on nothing is recorded, until the question that is the last line on the
-        screen has been answered (look)."""
+    def hold(self, question):
+        """From here on nothing is recorded, until the question has been answered (look)."""
         with self.lock:
-            self.entry = Question(self.latest[1], pattern, reader, what)
-            self.questions.append(self.entry)
+            if not question.untouched(self.latest[1]):
+                raise question.disturbed(self.latest[1])
+            self.entry = question
+            self.questions.append(question)
 
     def look(self, picture):
         """Whether this picture may be recorded. Raises Stuck if a secret may be on it."""
         entry = self.entry
         if entry and not entry.entered:
             if not entry.untouched(picture):
-                raise entry.refused()
+                raise entry.disturbed(picture)
             return False
         for question in self.questions:
             if not all(question.empty(picture, row) for row in question.rows(picture)):
-                raise question.refused()
+                raise question.disturbed(picture)
         if entry and not entry.answered(picture):
             return False
         self.entry = None
@@ -281,10 +319,10 @@ class Camera(threading.Thread):
                 self.taken += 1
                 due = max(due + 1 / FPS, time.monotonic())
                 self.stopping.wait(due - time.monotonic())
-        except Stuck as e:  # said by the next look at the screen
-            self.error = str(e)
+        except Stuck as e:  # raised by the next look at the screen
+            self.error = e
         except Exception as e:
-            self.error = f"the screen can no longer be recorded: {type(e).__name__}: {e}"
+            self.error = Stuck(f"the screen can no longer be recorded: {type(e).__name__}: {e}")
         finally:
             self.file.close()
 
@@ -315,13 +353,14 @@ class Operator:
         self.random = random.Random(80)  # the same uneven hand in every run
         self.primed = False
         self.typed_secret = False
+        self.asked_at = 0, 0  # when the question for the passphrase came, and when it was answered
 
     # --- looking ---
 
     def alive(self):
         """Raises Stuck if the recording cannot go on."""
         if self.camera.error:
-            raise Stuck(self.camera.error)
+            raise self.camera.error
         if self.camera.now() > LIMIT:
             raise Stuck(f"the recording took longer than {LIMIT:.0f} s")
 
@@ -421,11 +460,53 @@ class Operator:
                 self.key(NAMED.get(c, c))
             time.sleep(max(0.0, pace * self.random.uniform(0.6, 1.4) - 0.04))
 
-    def secret(self, question, secret, what):
-        """Answers the question that is the last line on the screen with a secret. Nothing is
-        recorded meanwhile, and there is no film unless the screen is seen not to show it."""
+    def asked(self, what, question, secret, timeout=WAIT):
+        """Waits until a question is the last line on the screen, with nothing after it: (the
+        second it was there, the Question). what: for the reader of the page; secret: what it
+        is about."""
+        end, pushed = time.monotonic() + timeout, None
+        while True:
+            at, lines = self.lines()
+            if re.search(question + REST, film_read.last_line(lines)):
+                at, picture = self.camera.latest
+                asked = Question.last_on(picture, question, self.reader, secret)
+                if asked:
+                    return at, asked
+            if any(re.search(question, line) for line in lines):
+                pushed = pushed or time.monotonic()
+                if time.monotonic() - pushed > SETTLE * SLOW:
+                    raise Disturbed(secret, "the question is on the screen, but something came after it before it was seen alone")
+            if time.monotonic() > end:
+                raise Stuck(f"{what} did not come on the screen within {timeout:.0f} s")
+            time.sleep(0.05)
+
+    def still(self, asked, question):
+        """Waits until nothing but the cursor has changed for STILL seconds; returns the Question
+        as it stands then."""
+        began = since = time.monotonic()
+        changes, seen = 0, None
+        while time.monotonic() - since < STILL * SLOW or not asked.untouched(self.camera.latest[1]):
+            self.alive()
+            picture = self.camera.latest[1]
+            if picture is not seen and not asked.untouched(picture):
+                changes, since = changes + 1, time.monotonic()
+                asked = Question.last_on(picture, question, self.reader, asked.what) or asked
+            seen = picture
+            if time.monotonic() - began > SETTLE * SLOW:
+                raise asked.disturbed(picture)
+            time.sleep(0.02)
+        if changes:
+            print(f"FILM: the screen changed {changes} times after the question for {asked.what} had come")
+        return asked
+
+    def secret(self, asked, question, secret):
+        """Answers the question that is the last line on the screen with a secret; returns the
+        second of Enter. Nothing is recorded meanwhile, and there is no film unless the screen is
+        seen not to show it."""
+        what = asked.what
+        asked = self.still(asked, question)
         self.typed_secret = True
-        self.camera.hold(question, self.reader, what)
+        self.camera.hold(asked)
         began, looked = self.camera.now(), self.camera.taken
         try:
             self.type(secret, pace=0.07)
@@ -436,6 +517,7 @@ class Operator:
                 self.alive()
                 time.sleep(0.02)
             self.alive()
+            entered = self.camera.now()
             self.camera.entry.entered = True
             self.key("ret")
             end = time.monotonic() + 60 * SLOW
@@ -450,6 +532,7 @@ class Operator:
             raise Stuck(f"{what} could not be typed") from None
         print(f"FILM: {began:6.1f} s  the film stands still for {self.camera.now() - began:.1f} s while {what} is typed: nothing was "
               f"after the question in any of the {self.camera.taken - looked} pictures looked at", flush=True)
+        return entered
 
     def screen_text(self):
         """The text on the screen, for the log; "" where it must not be told: on the text console
@@ -500,10 +583,9 @@ def find_button(picture, colour=(0x6F, 0xB1, 0xFF)):
 
 def unlock(op, passphrase):
     question = r"[Ee]nter passphrase for \S+:"
-    at = op.wait("the question for the passphrase of the disk", question + REST, timeout=60 * SLOW, last=True)
+    at, asked = op.asked("the question for the passphrase of the disk", question, "the passphrase of the disk", timeout=60 * SLOW)
     op.found("passphrase", at, question, "the question for it is the last line")
-    op.pause(1.2)
-    op.secret(question, passphrase, "the passphrase of the disk")
+    op.asked_at = at, op.secret(asked, question, passphrase)
 
 
 def ready(op):
@@ -721,59 +803,109 @@ def kept_secret(op, secrets):
           f"on the {len(op.camera.frames)} pictures ({sum(map(len, texts))} characters)")
 
 
-def main(image, outdir):
-    os.makedirs(outdir, exist_ok=True)
-    record = {"error": "the recording did not start"}
-    frames = os.path.join(outdir, "frames.bin")
-    secrets = [qemu.secret_from("PASSPHRASE_FILE"), qemu.secret_from("LOGIN_PASS_FILE")]
-    scratch = tempfile.mkdtemp(prefix="film", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
-    vm = camera = None
+def beside_the_question(op):
+    """Says in the log how many lines the kernel had to say from the moment the question for the
+    passphrase came until Enter: without loglevel=4 each would have been written over it."""
+    op.prime()
+    before = op.camera.now()
+    up, _ = qemu.run_capture(op.vm, "cat /proc/uptime", timeout=20 * SLOW)
+    after = op.camera.now()
+    log, _ = qemu.run_capture(op.vm, "dmesg -r", timeout=20 * SLOW)
+    lines = [(int(m[1]) & 7, float(m[2])) for m in re.finditer(r"(?m)^<(\d+)>\[ *(\d+\.\d+)\]", log or "")]
+    if not lines or not re.match(r"\d+\.\d+ ", up or ""):
+        print("FILM: the log of the kernel could not be read")
+        return
+    start = (before + after) / 2 - float(up.split()[0])  # of the kernel's clock, on that of the film
+    asked, answered = op.asked_at
+    late = [(level, start + at - asked) for level, at in lines if asked <= start + at < answered]
+    print(f"FILM: the kernel had {len(lines)} lines to say, {len(late)} of them while the question for the passphrase stood"
+          + (f" ({late[0][1]:.1f} to {late[-1][1]:.1f} s after it came), {sum(level < 4 for level, _ in late)} of them important "
+             "enough to be shown" if late else ""))
+
+
+def take(image, frames, scratch, secrets, number, whole=True):
+    """One start of the machine, from the firmware to the last part (whole=False: to the shell
+    after the login): (its record, whether it is worth another start: a question for a secret was
+    disturbed)."""
+    vm = camera = op = None
+    place = os.path.join(scratch, str(number))
+    os.makedirs(place)
     try:
-        vm = qemu.Vm(image, rawdisk=True, net=True, screen=os.path.join(scratch, "qmp"))
-        qmp = Qmp(os.path.join(scratch, "qmp"))
-        camera = Camera(qmp, frames, os.path.join(scratch, "shot.ppm"))
+        vm = qemu.Vm(image, rawdisk=True, net=True, screen=os.path.join(place, "qmp"))
+        qmp = Qmp(os.path.join(place, "qmp"))
+        camera = Camera(qmp, frames, os.path.join(place, "shot.ppm"))
         camera.start()
         op = Operator(vm, qmp, camera)
         user = os.environ.get("LOGIN_USER", "")
         try:
             unlock(op, secrets[0])
             login(op)
+            if not whole:
+                beside_the_question(op)
+                return {}, False
             session(op)
             terminal(op)
             layout(op)
             launcher(op)
             browser(op)
             leave(op, user)
-        except Exception:
+        except Exception as e:
             print("FILM: the last part that came: " + (op.steps[-1]["title"] if op.steps else "none"))
-            text = op.screen_text()
+            text = "" if isinstance(e, Disturbed) else op.screen_text()  # for that there are numbers
             if text and not film_read.holds_secret(text, secrets):
                 print("FILM: what the screen shows:\n" + "\n".join("    " + line for line in text.split("\n") if line.strip()))
             raise
         end = camera.now()
         camera.stop()
         if camera.error:
-            raise Stuck(camera.error)
+            raise camera.error
         kept_secret(op, secrets)
+        beside_the_question(op)
         print(f"FILM: {end:.1f} s recorded, {camera.taken} pictures taken ({camera.taken / end:.1f} a second), "
               f"{len(camera.frames)} of them new, {camera.bytes / 1048576:.0f} MiB")
-        record = {"width": WIDTH, "height": HEIGHT, "fps": FPS, "seconds": round(end, 3), "steps": op.steps,
-                  "frames": camera.frames}
+        return {"width": WIDTH, "height": HEIGHT, "fps": FPS, "seconds": round(end, 3), "steps": op.steps,
+                "frames": camera.frames}, False
     except Exception as e:
         reason = str(e) if isinstance(e, Stuck) else f"{type(e).__name__}: {e}"
         if any(film_read.holds_secret(reason, [s]) for s in secrets if s):
             reason = "an error whose words cannot be shown"
-        print(f"FILM: none: {reason}")
-        record = {"error": reason}
+        print(f"FILM: take {number} failed: {reason}")
+        if isinstance(e, Disturbed):
+            print(f"FILM: in numbers: {e.numbers}")
+        return {"error": reason}, isinstance(e, Disturbed) and len(op.steps) <= 2  # the login is the second part
     finally:
         if camera:
             camera.stop()
         if vm:
             vm.close()
-    if "error" in record and os.path.exists(frames):
-        os.remove(frames)
+
+
+def main(image, outdir):
+    os.makedirs(outdir, exist_ok=True)
+    frames = os.path.join(outdir, "frames.bin")
+    secrets = [qemu.secret_from("PASSPHRASE_FILE"), qemu.secret_from("LOGIN_PASS_FILE")]
+    scratch = tempfile.mkdtemp(prefix="film", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+    for number in range(1, TAKES + 1):
+        record, again = take(image, frames, scratch, secrets, number)
+        if not again or number == TAKES:
+            break
+        print(f"FILM: the machine is started again, take {number + 1} of {TAKES}", flush=True)
+    if "error" in record:
+        print(f"FILM: none: {record['error']}")
+        if os.path.exists(frames):
+            os.remove(frames)
     with open(os.path.join(outdir, "record.json"), "w", encoding="utf-8") as f:
         json.dump(record, f)
         f.write("\n")
+    # A film that comes says little of the next one, if what spoils it is a matter of timing.
+    # Where it is worth the time (vm.yml: a run that publishes nothing) the machine is started
+    # some more times, up to the login, and the log says how many of these were not disturbed.
+    more, good = int(os.environ.get("FILM_MORE_STARTS") or 0) if "error" not in record else 0, 0
+    for n in range(more):
+        print(f"FILM: start {n + 1} of {more} up to the login, not for the film", flush=True)
+        good += "error" not in take(image, os.path.join(scratch, "more.bin"), scratch, secrets, f"more{n}", whole=False)[0]
+    if more:
+        print(f"FILM: {good} of {more} more starts came to the login with nothing at the questions for the secrets")
+    shutil.rmtree(scratch, ignore_errors=True)
     sys.stdout.flush()
     return 1 if "error" in record else 0
