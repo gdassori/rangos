@@ -14,7 +14,7 @@
 # DISK_BUS=virtio|nvme (env var, optional, T02.3): the bus of the disk an .efi image is
 # booted from (default virtio).
 # Secrets are passed by file, never as a string (F30): an environment variable given to
-# `docker run -e` is on docker's argv and in the container's metadata. The three variables
+# `docker run -e` is on docker's argv and in the container's metadata. The variables
 # below carry paths only; each file must be inside this repository checkout (in practice
 # out/test, git-ignored), which the container sees as /work.
 # PASSPHRASE_FILE=<file> (env var, optional, T02.15): holds the LUKS passphrase the "diskboot"
@@ -22,6 +22,8 @@
 # "run" mode (T10.11) it is typed when the command runs `cryptsetup` and that asks for it.
 # LOGIN_USER=<name>, LOGIN_PASS_FILE=<file> (env vars, optional, T11.1): with diskboot's
 # optional [cmd] argument, the account qemu.py logs in as before running <cmd>.
+# NEW_PASS_FILE=<file> (env var, optional, T05.13): with diskboot's [cmd], the password that
+# account changes to when <cmd> runs `passwd`; qemu.py types the old one and this one.
 # CONFIRM_PROMPT=<regular expression> (env var, optional, T05.2): with diskboot's [cmd], a
 # question <cmd> asks on the tty that qemu.py answers with "y" each time it appears.
 # GUEST_FILES="<file>:<guest path> ..." (env var, optional, "run" mode): small files (2 KiB
@@ -79,6 +81,11 @@ qemu_py() {
     [ -f "$LOGIN_PASS_FILE" ] || { echo "no such file: $LOGIN_PASS_FILE" >&2; return 1; }
     login_pass_file=$(work_path "$LOGIN_PASS_FILE") || return 1
   fi
+  new_pass_file=""
+  if [ -n "${NEW_PASS_FILE:-}" ]; then
+    [ -f "$NEW_PASS_FILE" ] || { echo "no such file: $NEW_PASS_FILE" >&2; return 1; }
+    new_pass_file=$(work_path "$NEW_PASS_FILE") || return 1
+  fi
   guest_files=""
   for gf in ${GUEST_FILES:-}; do
     gf_src=${gf%%:*}
@@ -105,6 +112,7 @@ qemu_py() {
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \
+    -e NEW_PASS_FILE="$new_pass_file" \
     -e CONFIRM_PROMPT="${CONFIRM_PROMPT:-}" \
     -e GUEST_FILES="$guest_files" \
     -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}" -e CMD_TIMEOUT="${CMD_TIMEOUT:-60}" \
