@@ -995,9 +995,9 @@ install_login() {
 # The account the login is for, by its uid.
 login_uid=$uid
 
-# yes: after a start of the machine at which the passphrase of the disk was typed, this
-# account is logged in without its password, once; from then on, and with "no" always, the
-# login screen asks for the password.
+# yes: after a start of the machine at which the passphrase was the only way to open the
+# disk, this account is logged in without its password, once; from then on, with any other
+# way set up (a key file, a TPM), and with "no" always, the login screen asks for the password.
 autologin=yes
 
 # What the login screen is headed with.

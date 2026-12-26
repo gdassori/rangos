@@ -87,9 +87,24 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
      (`/proc/self/mountinfo`) has a device-mapper entry in the kernel (`/sys/dev/block/<number>/dm`), whose
      identifier is the one cryptsetup gives a LUKS2 volume (`CRYPT-LUKS2-<UUID>-<name>`), and
      `cryptsetup status` reads it back as LUKS2 with a cipher that is not the null one.
-  2. The initramfs of this boot opened that volume by asking: the kernel command line names it (`cryptroot=UUID=`,
-     the same UUID) and has no key file (`cryptkey`). Any later way to unlock the root without a person
-     (a TPM, T04.9; a key on a stick) must make this answer no.
+  2. The boot image opened that volume, and had no other way to than the passphrase. That is a conclusion, not
+     a record: `nlplug-findfs`, which asks for the passphrase, writes no file and no log, and the init of
+     mkinitfs says the same `Mounting root: ok` after a key file, so nothing in the running system tells the
+     two apart (mkinitfs 3.15.0: the init read, the program by what it imports). The rule therefore holds only
+     for what the installer sets up, and any other way to unlock, known to it or not, gets the login screen:
+     - of the words about unlocking the kernel command line has exactly the installer's two, once each,
+       `cryptroot=UUID=` with the UUID of this volume and `cryptdm=` with its name; any other word with `crypt`,
+       `luks`, `key` or `header` in it, and `rdinit=`, is one too many;
+     - the LUKS2 header, read from the device the volume is on, has no token: a TPM (T04.9), a security key or
+       a key in the kernel's keyring would open the volume without a question;
+     - no key file is set up for the boot image: not the feature `cryptkey` in `/etc/mkinitfs/mkinitfs.conf`, no
+       feature file of one's own that names a key, no `/crypto_keyfile.bin`. The content of the initramfs is not
+       read: its init uses a key file only when `cryptkey` is on the command line;
+     - what cannot be read counts as a no.
+     A task that adds a way to unlock (T04.9) gets the login screen from this rule without a change here.
+     The limits: root can make the answer yes (it can also log in as anybody); a boot image with another init
+     than the package's is not noticed, which is for Secure Boot to prevent (D02.9); and the one who
+     typed the passphrase is taken to be the user of the machine.
   3. It is the first time in this boot: `/run/os-greetd`, on the RAM filesystem and root's, is made before
      greetd starts and is there from then on. A crash of greetd, a restart of the service, a logout or an
      automatic login that fails all find it. greetd's own mark (`/run/greetd.run`) is a second one.

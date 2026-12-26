@@ -278,7 +278,7 @@ def encrypted(q, disk, second):
               "(no login screen ran, no tmux)", good, shown + "\n".join(lines))
         check("the session has XDG_RUNTIME_DIR, a directory of the user, mode 700", re.search(rf"^RUNTIME: \[/run/user/\d+\] directory 700 {m.user}$", out, re.M), shown)
         check("the reason is recorded: " + (re.search(r"^DECISION: (.*)$", out, re.M) or ["", "none"])[1],
-              re.search(rf"^DECISION: {m.user} is logged in: the passphrase of the root \(LUKS2, \S+\) was typed in this boot$", out, re.M), shown)
+              re.search(rf"^DECISION: {m.user} is logged in: the root \(LUKS2, \S+\) was opened by the boot image, which has no other way than the passphrase$", out, re.M), shown)
         check("/etc has nothing uncommitted after the login but what the test itself put there",
               not [x for x in re.findall(r"^ETC: .. (.*)$", out, re.M) if x not in ("local.d/report.start", "doas.d/20-wheel.conf", "doas.d/")], shown)
 
@@ -331,16 +331,50 @@ def encrypted(q, disk, second):
         # The rule, one condition at a time, and the control: with all of them it logs in.
         out = m.root(r"""
 rule() { echo "$1: $(/usr/libexec/os/os-greetd check)"; }
-line() { printf '%s\n' "$1" > /run/cmdline; mount --bind /run/cmdline /proc/cmdline; }
+line() { printf '%s\n' "$2" > /run/cmdline; mount --bind /run/cmdline /proc/cmdline; rule "$1"; umount /proc/cmdline; }
 real=$(cat /proc/cmdline)
 rule RULE
-line "$real cryptkey"; rule KEY-FILE; umount /proc/cmdline
-line "$real cryptkey=/dev/sda1:ext4:/key"; rule KEY-DEVICE; umount /proc/cmdline
-line "$real cryptroot=UUID=00000000-0000-4000-8000-000000000000"; rule OTHER-VOLUME; umount /proc/cmdline
-line "root=/dev/mapper/$PRODUCT_ID-root rw"; rule NO-CRYPTROOT; umount /proc/cmdline
+for w in cryptkey cryptkey=/dev/sda1:ext4:/key cryptheader=/dev/sda1 cryptdiscards cryptoffset=1 cryptnew=x rd.luks.uuid=x rd.luks.key=/k luks.name=x keyfile=/k rdinit=/x; do
+	line "WORD-$w" "$real $w"
+done
+line OTHER-VOLUME "$(echo "$real" | sed 's/cryptroot=UUID=[^ ]*/cryptroot=UUID=00000000-0000-4000-8000-000000000000/')"
+line SECOND-VOLUME "$real cryptroot=UUID=00000000-0000-4000-8000-000000000000"
+line OTHER-NAME "$(echo "$real" | sed 's/cryptdm=[^ ]*/cryptdm=x/')"
+line NO-CRYPTROOT "root=/dev/mapper/$PRODUCT_ID-root rw"
+line NO-CMDLINE ""
 """)
-        check("the rule, asked again: yes; and no when the command line has a key file or a key on a device, another volume, or no cryptroot",
-              re.search(r"^RULE: yes: ", out, re.M) and all(re.search(rf"^{t}: no: ", out, re.M) for t in ("KEY-FILE", "KEY-DEVICE", "OTHER-VOLUME", "NO-CRYPTROOT")), out)
+        words = re.findall(r"^WORD-(\S+): (yes|no): (.*)$", out, re.M)
+        check("the rule, asked again: yes; and no with any other word about unlocking on the kernel command line: " + " ".join(w for w, _, _ in words),
+              re.search(r"^RULE: yes: ", out, re.M) and len(words) == 11 and all(a == "no" and "another word about unlocking" in why for _, a, why in words), out)
+        check("no for a cryptroot of another volume, a second cryptroot, another name, no cryptroot, no command line",
+              all(re.search(rf"^{t}: no: ", out, re.M) for t in ("OTHER-VOLUME", "SECOND-VOLUME", "OTHER-NAME", "NO-CRYPTROOT", "NO-CMDLINE")), out)
+        out = m.root(r"""
+rule() { echo "$1: $(/usr/libexec/os/os-greetd check)"; }
+disk=$(cryptsetup status "$PRODUCT_ID-root" | sed -n 's/^ *device: *//p')
+cryptsetup token add --token-id 7 --key-description os-test "$disk"; echo "TOKEN-ADD=$?"
+rule TOKEN
+cryptsetup token remove --token-id 7 "$disk"; echo "TOKEN-REMOVE=$?"
+rule TOKEN-GONE
+conf=/etc/mkinitfs/mkinitfs.conf
+cp -p $conf /run/conf
+sed -i 's/^features="/features="cryptkey /' $conf; rule KEY-FEATURE
+rm $conf; rule NO-CONF
+cp -p /run/conf $conf
+echo '/etc/keys/root.key' > /etc/mkinitfs/features.d/own.files; rule KEY-OWN-FEATURE; rm /etc/mkinitfs/features.d/own.files
+: > /crypto_keyfile.bin; rule KEY-FILE; rm /crypto_keyfile.bin
+rule ALL-BACK
+t0=$(cut -d' ' -f1 /proc/uptime | tr -d .)
+for i in 1 2 3 4 5 6 7 8 9 10; do /usr/libexec/os/os-greetd check >/dev/null; done
+echo "TIME: $(($(cut -d' ' -f1 /proc/uptime | tr -d .) - t0))"
+""")
+        yes = all(re.search(rf"^{t}: yes: ", out, re.M) for t in ("TOKEN-GONE", "ALL-BACK"))
+        check("a token in the header of the volume: no; taken out again: yes",
+              yes and "TOKEN-ADD=0" in out and "TOKEN-REMOVE=0" in out and re.search(r"^TOKEN: no: .* has a token", out, re.M), out)
+        check("a key file set up for the boot image (the feature cryptkey, a feature of one's own that names a key, /crypto_keyfile.bin), or no "
+              "mkinitfs.conf to tell by: no; all as it was: yes",
+              yes and all(re.search(rf"^{t}: no: .*key file", out, re.M) for t in ("KEY-FEATURE", "KEY-OWN-FEATURE", "KEY-FILE"))
+              and re.search(r"^NO-CONF: no: .*cannot be told", out, re.M), out)
+        print("INFO the whole rule takes %s ms (the mean of ten)" % (re.search(r"^TIME: (\d+)$", out, re.M) or ["", "?"])[1])
         out = m.root(FRESH + "sed -i 's/^autologin=.*/autologin=no/' /etc/conf.d/os-greetd\n" + START
                      + "await login %d; decision; sed -i 's/^autologin=.*/autologin=yes/' /etc/conf.d/os-greetd" % (20 * SLOW), 90)
         check("autologin=no in /etc/conf.d/os-greetd, the marks of this boot removed: the login screen", "STATE: login" in out and "it is turned off" in out, out)
