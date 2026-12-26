@@ -1045,6 +1045,10 @@ fn git() -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        // What git writes is on the disk before what refers to it: by itself it leaves that
+        // out for the objects of a commit, and a power cut would leave a branch without them.
+        .args(["-c", "core.fsync=all"])
         .arg("-C")
         .arg(repo_dir());
     c
@@ -1696,19 +1700,26 @@ struct Recorded {
 /// somebody else committed meanwhile, nothing is recorded: their commit and the files in
 /// it are left alone, and the index was never touched.
 fn commit(held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<Recorded>, NotRecorded> {
+    commit_announced(held, world, lock, message, &mut |_| Ok(()))
+}
+
+/// `commit`, which hands the id of the new commit to `announce` before the branch moves to
+/// it. When that fails nothing is recorded.
+fn commit_announced(held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str, announce: &mut dyn FnMut(&str) -> Result<(), String>) -> Result<Option<Recorded>, NotRecorded> {
     if std::fs::read(LOCK_FILE).ok().as_deref() != Some(lock.as_bytes()) {
         write_file(LOCK_FILE, lock.as_bytes())?;
     }
-    record(&private_index(), held, world, lock, message)
+    record(&private_index(), held, world, lock, message, announce)
 }
 
 /// The part of `commit` that is git's: builds the commit in the index file `index`, then
 /// moves the branch and the repository's index to it (`publish`).
-fn record(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<Recorded>, NotRecorded> {
+fn record(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str, announce: &mut dyn FnMut(&str) -> Result<(), String>) -> Result<Option<Recorded>, NotRecorded> {
     let _ = std::fs::remove_file(index);
     let built = build_commit(index, held, world, lock, message);
     let _ = std::fs::remove_file(index);
     let Some((old, new)) = built? else { return Ok(None) };
+    announce(&new)?;
     let mut paths: BTreeSet<Vec<u8>> = held.keys().cloned().collect();
     paths.extend([WORLD_REL, LOCK_REL].map(|rel| rel.as_bytes().to_vec()));
     let staged = publish(&old, &new, &paths, message)?;
@@ -1730,6 +1741,38 @@ fn git_dir() -> Result<PathBuf, String> {
         return Err(format!("git does not say where the repository of {ETC} is"));
     }
     Ok(PathBuf::from(dir))
+}
+
+/// Whether a git command is running anywhere on this system.
+fn git_runs() -> bool {
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    all.into_iter().any(|p| std::fs::read(p.path().join("comm")).is_ok_and(|name| name.starts_with(b"git")))
+}
+
+/// Removes the locks a `git update-ref` of this program left when the power went, or it was
+/// killed, while it moved the branch to `commit`: `HEAD.lock`, which is empty, and the lock
+/// of the branch, which holds that id once it is written. Git itself never removes them, and
+/// nobody could commit any more. They are ours only if all of this is so: `commit` is one
+/// this program had announced it was moving the branch to (the caller knows that from its own
+/// note), neither holds anything else, no git runs, and both are the same after a second.
+fn free_the_branch(git_dir: &Path, commit: &str) -> Result<(), String> {
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+    let mut locks = vec![git_dir.join("HEAD.lock")];
+    locks.extend(head.trim().strip_prefix("ref: refs/heads/").map(|b| git_dir.join("refs/heads").join(format!("{b}.lock"))));
+    let look = || -> Vec<Option<(u64, Vec<u8>)>> { locks.iter().map(|l| Some((std::fs::symlink_metadata(l).ok()?.ino(), std::fs::read(l).ok()?))).collect() };
+    let first = look();
+    let ours = |held: &[u8]| held.is_empty() || held == format!("{commit}\n").as_bytes();
+    if first.iter().all(Option::is_none) || !first.iter().flatten().all(|(_, held)| ours(held)) {
+        return Ok(());
+    }
+    std::thread::sleep(INDEX_LOCK_PAUSE * INDEX_LOCK_TRIES);
+    if git_runs() || look() != first {
+        return Ok(());
+    }
+    for (lock, _) in locks.iter().zip(&first).filter(|(_, there)| there.is_some()) {
+        std::fs::remove_file(lock).map_err(|e| format!("cannot remove {}: {e}", lock.display()))?;
+    }
+    Ok(())
 }
 
 /// What to say when the repository's index lock is somebody else's and stays.
@@ -1785,7 +1828,7 @@ impl IndexLock {
     /// Writes the index that is to be into the lock file, as git does before it renames.
     fn fill(&mut self, bytes: &[u8], like: Option<std::fs::Permissions>) -> Result<(), String> {
         let wrote = match &mut self.file {
-            Some(file) => file.write_all(bytes).and_then(|()| like.map_or(Ok(()), |mode| file.set_permissions(mode))),
+            Some(file) => file.write_all(bytes).and_then(|()| like.map_or(Ok(()), |mode| file.set_permissions(mode))).and_then(|()| file.sync_all()),
             None => Ok(()),
         };
         wrote.map_err(|e| format!("cannot write {}: {e}", self.path.display()))
@@ -3362,8 +3405,11 @@ mod tests {
         assert_eq!(seen, [("a b".to_string(), "new", true), ("shells".to_string(), "modified", false)]);
         assert_eq!(repo.index(), index);
         assert_eq!(head_paths().unwrap().len(), 4);
-        // the same look with git's optional lock does write it: the test above can fail
+        // nor does the look of ao and rang apply (F94)
         dirty_paths().unwrap();
+        assert_eq!(repo.index(), index);
+        // the same look with git's optional lock does write it: the test above can fail
+        assert!(git().env("GIT_OPTIONAL_LOCKS", "1").args(["status", "--porcelain"]).output().unwrap().status.success());
         assert_ne!(repo.index(), index);
         repo.ran();
     }
@@ -3375,7 +3421,7 @@ mod tests {
     fn no_commit_holds_a_secret_tracked_or_not() {
         let Some(repo) = Repo::new("no_commit_holds_a_secret") else { return };
         let tree = || repo.text(&["ls-tree", "-r", "--name-only", "HEAD"]);
-        let commit = |names: &[&str]| record(&repo.dir.0.join("index"), &repo.hold(names), "busybox\n", "lock\n", "add: x").map(|r| r.is_some()).map_err(|e| e.why);
+        let commit = |names: &[&str]| record(&repo.dir.0.join("index"), &repo.hold(names), "busybox\n", "lock\n", "add: x", &mut |_| Ok(())).map(|r| r.is_some()).map_err(|e| e.why);
         let unwritten = |name: &str| git_out(&["cat-file", "-e", &repo.oid(&std::fs::read(repo.at(name)).unwrap())]).is_err();
         std::fs::create_dir_all(repo.at("ssh")).unwrap();
         repo.write("shadow", b"user:old-hash:1::::::\n");
@@ -3463,7 +3509,7 @@ mod tests {
         std::fs::write(at("apk/world"), b"bash\nbusybox\n").unwrap();
         std::fs::write(at("apk/world.lock"), b"# world: bash busybox\n").unwrap();
 
-        let Recorded { sha, staged } = record(&dir.0.join("index"), &held, "bash\nbusybox\n", "# world: bash busybox\n", "apply: +bash").map_err(|e| e.why).unwrap().unwrap();
+        let Recorded { sha, staged } = record(&dir.0.join("index"), &held, "bash\nbusybox\n", "# world: bash busybox\n", "apply: +bash", &mut |_| Ok(())).map_err(|e| e.why).unwrap().unwrap();
         assert!(staged.is_empty());
         scratch.nothing_left();
         // One commit on top of the first; it holds what was read, byte for byte.
@@ -3493,7 +3539,7 @@ mod tests {
 
         // The same content again changes nothing: no commit.
         let again: BTreeMap<Vec<u8>, Held> = [(b"shells".to_vec(), Held::File { exec: false, bytes: b"/bin/sh\n/bin/bash\n".to_vec() })].into();
-        assert!(matches!(record(&dir.0.join("index"), &again, "bash\nbusybox\n", "# world: bash busybox\n", "apply: nothing").map_err(|e| e.why), Ok(None)));
+        assert!(matches!(record(&dir.0.join("index"), &again, "bash\nbusybox\n", "# world: bash busybox\n", "apply: nothing", &mut |_| Ok(())).map_err(|e| e.why), Ok(None)));
         assert!(text(&["rev-parse", "HEAD"]).starts_with(&sha));
         scratch.ran();
     }

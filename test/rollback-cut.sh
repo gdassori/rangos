@@ -1,0 +1,282 @@
+#!/bin/sh
+# T05.12: a rollback that is cut off, by a kill and by a loss of power, and what is made of
+# it afterwards. No VM: a system of its own stands on an ext4 in a file, in a container.
+#
+# The loss of power is the one ext4 has for its own tests (the ioctl "shutdown", by xfs_io,
+# without a flush of its journal): from that moment nothing reaches the disk, and what was
+# written and not synced is lost, a file apk wrote and renamed included. The file system is
+# then unmounted, mounted again (its journal is replayed), and the next command runs. What
+# this does not show: a disk that loses what it said it had written, and a machine that
+# starts again (test/rollback.sh cuts one off).
+#
+# The two generations between which it goes differ in packages (one with an account of its
+# own), in a file of /etc and in the kernel command line. The boot image is a stand-in: an
+# EFI file with the version of a kernel, and the command line as it was when it was made.
+#
+#   1. cut at a chosen point, SIGKILL or power, and then on, or back, with and without a
+#      commit somebody made in between;
+#   2. power cuts at CUTS points spread over a whole rollback, on or back in turn.
+# shellcheck disable=SC2034  # some variables are read by eval in check
+set -eu
+if [ -z "${ROLLBACK_CUT_FIXTURE:-}" ]; then
+	TESTDIR=$(cd "$(dirname "$0")" && pwd)
+	ROOT=$(dirname "$TESTDIR")
+	. "$ROOT/recipe.conf"
+	bin=${BIN:-$ROOT/out/bin}
+	[ -x "$bin/rang" ] && [ -x "$bin/ao" ] || { echo "rollback-cut.sh: no $bin/rang and ao: ./build.sh all" >&2; exit 2; }
+	# Privileged: it mounts a file system. DOCKER_ARGS: more words for docker, by hand.
+	# shellcheck disable=SC2086
+	exec docker run --rm --privileged -v /dev:/dev -e ROLLBACK_CUT_FIXTURE=1 -e PRODUCT_ID="$PRODUCT_ID" -e CUTS="${CUTS:-40}" \
+		-e REPOS="$ALPINE_MIRROR/$ALPINE_BRANCH" ${DOCKER_ARGS:-} \
+		-v "$bin":/bins:ro -v "$TESTDIR/rollback-cut.sh":/rollback-cut.sh:ro \
+		"alpine:${ALPINE_BRANCH#v}" sh /rollback-cut.sh
+fi
+
+# ---- in the container ----
+[ -e /.dockerenv ] || { echo "this part runs only in its container" >&2; exit 2; }
+fail=0
+ok() { echo "ok   - $1"; }
+bad() { echo "FAIL - $1"; fail=1; }
+check() { desc=$1; shift; if "$@"; then ok "$desc"; else bad "$desc"; sed 's/^/     | /' /tmp/log; fi; }
+says() { grep -qE -- "$1" /tmp/log; }
+M=/mnt/system
+WORK=$M/var/lib/$PRODUCT_ID/rollback
+# Every mount is another start of the machine, for the programs in it.
+mounted() { mount -o loop,noatime /disk.img $M && mount -t proc proc $M/proc && cat /proc/sys/kernel/random/uuid > /boot_id && mount --bind /boot_id $M/proc/sys/kernel/random/boot_id && mount --bind /dev $M/dev && mount -t tmpfs tmpfs $M/run && mount -t tmpfs tmpfs $M/tmp; }
+unmounted() {
+	# What still runs in there works on a disk that is gone.
+	for p in /proc/[0-9]*; do if [ "$(readlink "$p/root" 2>/dev/null)" = $M ]; then kill -9 "${p#/proc/}" 2>/dev/null || true; fi; done
+	for d in tmp run dev proc/sys/kernel/random/boot_id proc .; do
+		tries=0; until umount "$M/$d" 2>/dev/null; do tries=$((tries + 1)); [ $tries -lt 50 ] || { echo "FAIL - $M/$d stays busy"; exit 1; }; sleep 0.1; done
+	done
+}
+trap 'set +e; [ -d $M/proc/1 ] && unmounted' EXIT
+# The new system's own programs, without a network but for `online`.
+online() { chroot $M /usr/bin/env -i HOME=/root PATH="${P:-}/usr/sbin:/usr/bin:/sbin:/bin" LC_ALL=C ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY" https_proxy="$HTTPS_PROXY"} "$@"; }
+in_it() { unshare -n chroot $M /usr/bin/env -i HOME=/root PATH="${P:-}/usr/sbin:/usr/bin:/sbin:/bin" LC_ALL=C "$@"; }
+g() { in_it git -C /etc --no-optional-locks "$@"; }
+run() { rc=0; in_it "$@" >/tmp/log 2>&1 || rc=$?; }
+
+apk add -q coreutils e2fsprogs xfsprogs-extra >/tmp/log 2>&1 || { cat /tmp/log; echo "FAIL - the tools could not be installed"; exit 1; }
+truncate -s 1500M /disk.img && mkfs.ext4 -q /disk.img && mkdir -p $M && mount -o loop,noatime /disk.img $M
+mkdir -p $M/var/cache/apk $M/proc $M/dev $M/run $M/tmp $M/etc/apk
+cp /etc/ssl/certs/ca-certificates.crt /ca-here.crt
+apk --root $M --initdb --keys-dir /etc/apk/keys --cache-packages --cache-dir $M/var/cache/apk -X "$REPOS/main" -X "$REPOS/community" \
+	add alpine-base git xfsprogs-extra ca-certificates-bundle >/tmp/log 2>&1 || { tail -n 5 /tmp/log; echo "FAIL - no system to test with"; exit 1; }
+umount $M; mounted
+cp /ca-here.crt $M/etc/ssl/certs/ca-certificates.crt; cp /etc/resolv.conf $M/etc/resolv.conf
+printf '%s\n' "$REPOS/main" "$REPOS/community" > $M/etc/apk/repositories
+ln -s /var/cache/apk $M/etc/apk/cache
+install -m 755 /bins/rang /bins/ao $M/usr/bin/
+mkdir -p $M/usr/libexec/os $M/usr/share/kernel/lts $M/boot/efi/Alpine $M/etc/kernel $M/root/at && ln -s /usr/bin/ao $M/usr/libexec/os/ao-priv
+
+# The stand-in for the boot image and what makes it: the header of an EFI file with one
+# section, .uname, which is all that is read of it.
+KERNEL=1.2.3-0-lts
+echo $KERNEL > $M/usr/share/kernel/lts/kernel.release
+{
+	printf 'MZ'; head -c 58 /dev/zero; printf '\200\0\0\0'; head -c 64 /dev/zero
+	printf 'PE\0\0\144\206\1\0'; head -c 12 /dev/zero; printf '\0\0\0\0'
+	printf '.uname\0\0\14\0\0\0\0\0\0\0\14\0\0\0\0\2\0\0'; head -c 16 /dev/zero
+	head -c 320 /dev/zero; printf '%s\n' $KERNEL
+} > $M/root/image.head
+cat > $M/usr/libexec/os/boot-image <<'IMAGE'
+#!/bin/sh
+i=/boot/efi/Alpine/linux-lts.efi
+cat /root/image.head /etc/kernel/cmdline > $i.new && sync $i.new && mv $i.new $i && sync -f /boot/efi
+IMAGE
+chmod 755 $M/usr/libexec/os/boot-image
+
+# The stand-ins that cut: /root/at/apk and /root/at/git, on the path before the real ones
+# (git: in /usr/sbin, which is where the program looks). /root/at/cut says how and when.
+cat > $M/root/at/cut-now <<'CUT'
+#!/bin/sh
+# cut-now <pid of the program>. The one fsync lets the journal have what apk did last, but
+# not the content of the files: the worst case of a loss of power there.
+how=$(cat /root/at/how); rm -f /root/at/cut /root/at/how
+case $how in
+kill) kill -9 "$1" ;;
+power) echo x > /root/at/x; /bin/sync /root/at/x; xfs_io -x -c shutdown /; kill -9 "$1" ;;
+esac
+CUT
+cat > $M/root/at/apk <<'APK'
+#!/bin/sh
+/sbin/apk "$@"; rc=$?
+case " $* " in *" /dev/null "*" add "*) [ "$(cat /root/at/cut 2>/dev/null)" != packages ] || /root/at/cut-now $PPID ;; esac
+exit $rc
+APK
+cat > $M/root/at/sync <<'SYNC'
+#!/bin/sh
+# The last one: the commit is made, git's index has followed, and the note is there still.
+if [ "$(cat /root/at/cut 2>/dev/null)" = end ] && grep -q "^commit $(/usr/bin/git -C /etc rev-parse HEAD)" /var/lib/*/rollback/note; then
+	/root/at/cut-now $PPID; exit 1
+fi
+exec /bin/sync "$@"
+SYNC
+cat > $M/usr/sbin/git <<'GIT'
+#!/bin/sh
+at=$(cat /root/at/cut 2>/dev/null)
+case "$at $* " in "image "*" hash-object "* | "ready "*" update-ref "*) /root/at/cut-now $PPID; exit 1 ;; esac
+/usr/bin/git "$@"; rc=$?
+case "$at $* " in "recorded "*" update-ref "*) /root/at/cut-now $PPID ;; esac
+exit $rc
+GIT
+chmod 755 $M/root/at/* $M/usr/sbin/git
+
+# The two generations: A and B.
+echo "root=/dev/a quiet" > $M/etc/kernel/cmdline; echo "of A" > $M/etc/test.conf
+printf '%s\n' /shadow /shadow- /machine-id /mtab /resolv.conf /hosts /hostname /ssl/certs/ca-certificates.crt > $M/etc/.gitignore
+in_it sh -c 'rm -f /etc/shadow-; /usr/libexec/os/ao-priv world-lock > /etc/apk/world.lock; cd /etc; git init -q -b main && git config user.name test && git config user.email test.invalid && git add -A && git commit -q -m install' > /tmp/log 2>&1 || { cat /tmp/log; echo "FAIL - no repository"; exit 1; }
+{ online ao --yes figlet && online ao --yes mksh; } >/tmp/log 2>&1 || { cat /tmp/log; echo "FAIL - ao"; exit 1; }
+A=$(g rev-parse --short HEAD)
+# (One change of the packages: the cache keeps those of three.)
+sed -i 's/^figlet$/dnsmasq/' $M/etc/apk/world; echo tree >> $M/etc/apk/world
+online rang apply --commit >/tmp/log 2>&1 || { cat /tmp/log; echo "FAIL - rang apply"; exit 1; }
+echo "root=/dev/b" > $M/etc/kernel/cmdline; echo "of B" > $M/etc/test.conf; echo "only B" > $M/etc/test.b
+g add -A; g commit -q -m "by hand"
+B=$(g rev-parse --short HEAD)
+in_it /usr/libexec/os/boot-image
+in_it apk audit --system > /tmp/audit || true
+echo "INFO two generations, A $A and B $B: $(g diff --stat "$A" "$B" | tail -n1); apk audit --system says $(wc -l < /tmp/audit) lines of such a system"
+
+# is <generation>: the system is all of it, and nothing is left behind. What is not: /tmp/not.
+is() {
+	: > /tmp/not
+	not() { echo "$*" >> /tmp/not; }
+	g show "$1:apk/world.lock" | sed -n 's/^\([^# ]*\)=\([^ ]*\) .*/\1-\2/p' | sort > /tmp/want
+	in_it apk info -v 2>/dev/null | sort | cmp -s - /tmp/want || not "other packages"
+	in_it apk audit --system 2>/dev/null | cmp -s - /tmp/audit || not "damaged files: $(in_it apk audit --system | head -n 3 | tr '\n' ' ')"
+	in_it apk --no-network add >/tmp/apk 2>&1 || not "apk: $(tail -n1 /tmp/apk)"
+	[ -z "$(g diff --name-only "$1" HEAD)" ] || not "the record differs in $(g diff --name-only "$1" HEAD | tr '\n' ' ')"
+	[ -z "$(g status --porcelain)" ] || not "not committed: $(g status --porcelain | tr '\n' ' ')"
+	in_it rang diff >/tmp/apk 2>&1 || not "rang diff: $(head -n 3 /tmp/apk)"
+	tail -c +513 $M/boot/efi/Alpine/linux-lts.efi | tail -n +2 | cmp -s - $M/etc/kernel/cmdline || not "the boot image has the command line [$(tail -c +513 $M/boot/efi/Alpine/linux-lts.efi | tail -n +2)]"
+	[ "$(cut -d: -f1 $M/etc/passwd | sort)" = "$(cut -d: -f1 $M/etc/shadow | sort)" ] || not "accounts in shadow"
+	[ -z "$(find $M/etc -name '*.ao-tmp' -o -name '*+' -o -name '.apk.*' -o -name 'index.lock' -o -name '*.new')" ] || not "files left in /etc"
+	[ ! -e "$WORK" ] || not "$WORK is left"
+	g fsck --strict >/tmp/apk 2>&1 || not "git fsck: $(head -n 3 /tmp/apk)"
+	[ ! -s /tmp/not ] || { sed 's/^/     ! /' /tmp/not; return 1; }
+}
+# at <point> <kill|power> <generation>: a rollback to it that is cut there.
+at() {
+	echo "$1" > $M/root/at/cut; echo "$2" > $M/root/at/how; sync -f $M
+	P=/root/at: run rang rollback "$3"
+	if [ "$2" = power ]; then unmounted; mounted; fi
+	rm -f $M/root/at/cut $M/root/at/how
+	damaged=$(in_it apk audit --system | wc -l)
+}
+halted() { [ -e "$WORK/note" ]; }
+is "$B" && ok "the system to begin with is B" || bad "the system to begin with is B"
+unmounted; cp --sparse=always /disk.img /disk.b; mounted
+# fresh: that system again, whatever became of it.
+fresh() { unmounted; cp --sparse=always /disk.b /disk.img; mounted; }
+
+# --- 1. at a chosen point. ---
+# Always from B to A; on is A, back is B.
+for how in kill power; do
+	for way in on back; do
+		for commit in "" "a commit"; do
+			for point in packages image; do
+				fresh
+				from=$B; [ "$way" = on ] && to=$A || to=$from
+				at $point $how "$A"
+				[ $point != packages ] || [ $how != power ] || lost=$damaged
+				name="$how at the $point${commit:+, then a commit by hand}, then $way"
+				if [ -n "$commit" ]; then
+					echo "by hand, $name" > $M/etc/motd; g commit -q -m "a motd" motd >/tmp/log 2>&1 || true; u=$(g rev-parse --short HEAD)
+					found="The last commit of /etc is $u \(a motd\), which is not of that rollback: rang rollback $A goes on, rang rollback $from goes back; either way what that commit changed is undone too"
+				else
+					found="between two generations: rang rollback $A goes on, rang rollback $from goes back"
+				fi
+				run ao rm --yes mksh; r1=$rc; says "$found" && s1=1 || s1=0
+				run rang apply; r2=$rc; says "$found" && s2=1 || s2=0
+				check "$name: ao and rang apply refuse, and say what was found and the two ways" eval '[ $r1$r2$s1$s2 = 1111 ] && halted'
+				run rang rollback "$to"
+				check "$name: it ends, and the system is all of that generation, the boot image too" eval '[ $rc = 0 ] && is "$to"'
+				[ -z "$commit" ] || check "$name: the commit is in the history" eval 'g merge-base --is-ancestor "$u" HEAD && [ "$(g show "$u:motd")" = "by hand, $name" ]'
+			done
+		done
+	done
+	[ $how != power ] || check "the power cut at the packages does lose files that apk's database says are there ($lost)" [ "$lost" -gt 0 ]
+	# Right after its own commit: it is done, whoever committed on top.
+	fresh
+	at recorded $how "$A"
+	halted && left=1 || left=0
+	run rang generations; r=$rc
+	check "$how right after the commit: the next command finds it done, and ends it" eval '[ $left$r = 10 ] && is "$A"'
+	fresh
+	at end $how "$A"
+	halted && left=1 || left=0
+	echo "by hand, $how" > $M/etc/motd; g commit -q -m "a motd" motd >/tmp/log 2>&1 || true
+	run ao rm --yes mksh
+	check "$how right after the commit, and one of somebody on top of it: done all the same, and ao goes on" \
+		eval '[ $left$rc = 10 ] && ! halted && [ "$(g log -3 --format=%s | cut -c1-12 | tr "\n" ,)" = "rm: mksh,a motd,rollback: to," ]'
+done
+# What a git that was moving the branch leaves when the power goes in it: its locks, one with
+# the id of the commit. (Rare in the cuts below, so it is made here.)
+fresh
+at ready power "$A"
+id=$(sed -n 's/^commit //p' "$WORK/note"); : > $M/etc/.git/HEAD.lock; echo "$id" > $M/etc/.git/refs/heads/main.lock
+rm -f $M/etc/.git/index.lock
+run rang rollback "$A"
+check "power while git moves the branch, its locks left: they are taken away, and it ends" eval '[ -n "$id" ] && [ $rc = 0 ] && is "$A" && [ ! -e $M/etc/.git/HEAD.lock ]'
+fresh
+at ready power "$A"
+: > $M/etc/.git/HEAD.lock; echo "0123456789012345678901234567890123456789" > $M/etc/.git/refs/heads/main.lock
+run ao rm --yes mksh
+check "a lock of the branch with another commit in it is left alone" eval '[ $rc = 1 ] && [ -e $M/etc/.git/HEAD.lock ] && [ -e $M/etc/.git/refs/heads/main.lock ]'
+# The run that goes on after a power cut is stopped too, before it has put the packages
+# right: the next one has to know still that they are not to be believed.
+fresh
+at packages power "$A"
+at packages kill "$A"
+run rang rollback "$A"
+check "power at the packages, the run that goes on killed there, then on: every file of the packages is whole" eval '[ $rc = 0 ] && is "$A"'
+
+# --- 2. power cuts, spread over a rollback. ---
+fresh
+now() { awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime; }
+run rang rollback "$A"; run rang rollback "$B"
+begin=$(now); run rang rollback "$A"; took=$(($(now) - begin))
+echo "INFO a rollback takes $took ms here"
+rm -f /tmp/locks; touch /tmp/locks
+n=0 locked=0 before=0 half=0 after=0 wrong=0
+while [ $n -lt "$CUTS" ]; do
+	n=$((n + 1))
+	from=$(g rev-parse --short HEAD)
+	if [ -z "$(g diff --name-only "$A" HEAD)" ]; then to=$B; else to=$A; fi
+	sync -f $M
+	in_it rang rollback "$to" >/tmp/log.cut 2>&1 & pid=$!
+	sleep "$(awk "BEGIN { print $took * ($n + 1) / ($CUTS + 1) / 1000 }")"
+	xfs_io -x -c shutdown $M; kill -9 $pid 2>/dev/null || true; wait $pid 2>/dev/null || true
+	unmounted; mounted
+	for l in index.lock HEAD.lock refs/heads/main.lock; do [ ! -e $M/etc/.git/$l ] || echo "$l" >> /tmp/locks; done
+	if halted; then
+		run ao rm --yes mksh
+		if [ $rc = 1 ] && says "was not finished"; then where=half; half=$((half + 1)); else where="after"; after=$((after + 1)); fi
+	else
+		where=before; before=$((before + 1))
+	fi
+	[ $((n % 3)) != 0 ] || [ "$where" = "after" ] && end=$to || end=$from
+	if [ $((n % 4)) = 0 ] && [ $where = half ]; then 
+		# As git tells a person to, who finds its locks in the way.
+		for l in index.lock HEAD.lock refs/heads/main.lock; do
+			if [ -e $M/etc/.git/$l ]; then locked=$((locked + 1)); rm $M/etc/.git/$l; fi
+		done
+		echo "cut $n" > $M/etc/motd; g commit -q -m "a motd" motd >/tmp/log 2>&1 || true; where="half, then a commit"
+	fi
+	run rang rollback "$end"
+	if [ $rc = 1 ] && says "index.lock exists.* as root: rm /etc/.git/index.lock"; then
+		locked=$((locked + 1)); rm $M/etc/.git/index.lock; run rang rollback "$end"
+	fi
+	if [ $rc != 0 ] || ! is "$end"; then
+		wrong=$((wrong + 1)); echo "     cut $n of $CUTS ($where), then to $end: status $rc"; sed 's/^/     | /' /tmp/log
+		fresh
+	fi
+done
+echo "INFO $n power cuts, the locks of git found after them:$(sort /tmp/locks | uniq -c | sed 's/  */ /g' | tr '\n' ','); $half between the generations, $((before + after)) before anything was changed or when all was; $locked with a lock of git left, which was named and removed by hand"
+check "Done-check: after each of $n power cuts the next command leads to all of one generation or the other, as asked" \
+	eval '[ $wrong = 0 ] && [ $half -ge 5 ]'
+
+if [ "$fail" -eq 0 ]; then echo "rollback-cut.sh: all checks passed"; else echo "rollback-cut.sh: FAILURES above" >&2; fi
+exit "$fail"

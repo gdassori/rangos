@@ -5,19 +5,36 @@
 //! A rollback makes the system what one of them says - the packages of its lock file, to the
 //! build, and its `/etc` - and records that as a new commit: history is only added to.
 //!
-//! The order, under the lock of every package operation:
+//! The order, under the lock of every package operation. What a step relies on is on the disk
+//! before the step begins ("synced": syncfs, which takes files and directories alike), because
+//! apk itself syncs nothing: after a power cut its database may name a package whose files
+//! are empty.
 //! 1. nothing is changed yet: the generation is found, the system is what its own record
 //!    says (`rang diff`), nothing is being tried, somebody can still log in afterwards, and
 //!    every package it needs is on the disk, whole, by its checksum. Those are hard links in
-//!    a directory of this program: what empties the cache meanwhile does not take them;
-//! 2. a note is left (`Halted`) of where the system comes from and where it goes. From here
-//!    until the end `ao` and `rang apply` refuse, and `rang rollback` goes on from any
-//!    point, a power cut included, or goes back;
+//!    a directory of this program: what empties the cache meanwhile does not take them. That
+//!    directory, with copies of apk's database and scripts, is synced;
+//! 2. a note is left there (`Halted`) of where the system comes from and where it goes, and
+//!    fsynced with its directory. It relies on 1: whoever finds it finds the packages too.
+//!    From here until the end `ao` and `rang apply` refuse, and `rang rollback` goes on or
+//!    goes back;
 //! 3. apk installs and removes, in one transaction, without a repository: every package is
-//!    asked for by its checksum;
-//! 4. the files of `/etc` are written, then the lines of accounts in `shadow`;
-//! 5. the boot image is made again if what it is made of changed in `/etc`;
-//! 6. the commit; the note is removed.
+//!    asked for by its checksum. Synced; then the note says that the packages are on the
+//!    disk. Without that, and after another start of the machine, a run believes nothing of
+//!    apk's database about the packages in question: it installs them again;
+//! 4. the files of `/etc` are written, each beside the old one, fsynced and renamed, then the
+//!    lines of accounts in `shadow`. A run that goes on compares every one of them;
+//! 5. the boot image is made again if what it is made of differs (`feeds_image`); the program
+//!    that makes it syncs the ESP. A run that goes on makes it again whenever the
+//!    generations it is between differ in that: it cannot know what the image holds;
+//! 6. the commit is built (git syncs its objects), its id goes into the note, all is synced,
+//!    then the branch moves. The id in the history is the one proof that the rollback is
+//!    complete: with it 1 to 5 are on the disk. No other commit ends a rollback;
+//! 7. synced, then the note is removed, then the directory.
+//!
+//! A commit somebody makes while a rollback is not finished stands on neither generation.
+//! Both ways on make the system what the generation says, as every rollback does: what that
+//! commit changed is undone with it, and it stays in the history.
 //!
 //! What a rollback leaves as it is on the disk: every file no commit may hold
 //! (`diff::secret_kind`), `/etc/.gitignore`, which is about the repository and not about the
@@ -87,7 +104,11 @@ fn parse_batch(answer: &[u8], count: usize) -> Option<Vec<Option<Vec<u8>>>> {
 
 /// Every generation, the last one first.
 fn generations() -> Result<Vec<Gen>, String> {
-    let log = git_out(&["--no-optional-locks", "log", "--first-parent", "-z", "--date=format-local:%Y-%m-%d %H:%M", "--format=%H%x1f%h%x1f%cI%x1f%cd%x1f%s"])?;
+    generations_from("HEAD")
+}
+
+fn generations_from(commit: &str) -> Result<Vec<Gen>, String> {
+    let log = git_out(&["--no-optional-locks", "log", "--first-parent", "-z", "--date=format-local:%Y-%m-%d %H:%M", "--format=%H%x1f%h%x1f%cI%x1f%cd%x1f%s", commit, "--"])?;
     let mut gens = Vec::new();
     for line in String::from_utf8_lossy(&log).split('\0').filter(|l| !l.is_empty()) {
         let mut f = line.splitn(5, '\x1f').map(str::to_string);
@@ -338,62 +359,142 @@ fn work_dir() -> PathBuf {
 /// A rollback that has begun to change the system and has not ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Halted {
-    /// The commit it goes to, and the last commit when it began.
+    /// The generation it goes to, and the last one when it began.
     to: String,
     from: String,
+    /// The start of the machine (`this_boot`) in which apk's database was last known to be
+    /// right about the packages; it is as long as the machine runs.
+    boot: String,
+    /// The packages are those of one generation, and on the disk.
+    synced: bool,
+    /// The commit that records it, once that is built: in the history, the rollback is done.
+    commit: Option<String>,
 }
 
 impl Halted {
     fn encode(&self) -> String {
-        format!("to {}\nfrom {}\n", self.to, self.from)
+        let commit = self.commit.as_ref().map_or(String::new(), |c| format!("commit {c}\n"));
+        format!("to {}\nfrom {}\nboot {}\npackages {}\n{commit}", self.to, self.from, self.boot, if self.synced { "synced" } else { "changing" })
     }
 
     fn decode(note: &str) -> Option<Halted> {
-        let mut lines = note.lines();
-        let id = |line: Option<&str>, key: &str| line?.strip_prefix(key).filter(|id| id.len() >= 40 && id.bytes().all(|c| c.is_ascii_hexdigit())).map(str::to_string);
-        Some(Halted { to: id(lines.next(), "to ")?, from: id(lines.next(), "from ")? })
+        let mut lines = note.strip_suffix('\n')?.split('\n');
+        let id = |id: &str| Some(id.to_string()).filter(|id| id.len() >= 40 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+        let mut next = |key: &str| lines.next()?.strip_prefix(key);
+        let (to, from, boot) = (id(next("to ")?)?, id(next("from ")?)?, next("boot ")?.to_string());
+        let synced = match next("packages ")? {
+            "synced" => true,
+            "changing" => false,
+            _ => return None,
+        };
+        let commit = match lines.next() {
+            Some(line) => Some(id(line.strip_prefix("commit ")?)?),
+            None => None,
+        };
+        lines.next().is_none().then_some(Halted { to, from, boot, synced, commit })
     }
 
-    /// The one of this system. A note whose `from` is no longer the last commit is no such
-    /// thing: the commit was made, and what comes after it is done here (`ended`). The lock
-    /// of the package operations is held by the caller.
+    /// Leaves the note, on the disk with its directory.
+    fn write(&self) -> Result<(), String> {
+        let dir = work_dir();
+        write_atomic(&dir.join("note"), self.encode().as_bytes(), 0o600, None)?;
+        std::fs::File::open(&dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
+    }
+
+    /// The one of this system. When the commit it names is in the history, wherever, the
+    /// rollback was stopped after it was done: what is left of it is ended here. Any other
+    /// commit says nothing about it. The lock of the package operations is held by the caller.
     fn here() -> Result<Option<Halted>, String> {
         let note = work_dir().join("note");
         let text = match std::fs::read_to_string(&note) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Stopped before it changed anything, or when all was done.
+                let _ = std::fs::remove_dir_all(work_dir());
+                return Ok(None);
+            }
             Err(e) => return Err(format!("cannot read {}: {e}", note.display())),
         };
         let halted = Halted::decode(&text).ok_or_else(|| format!("{} is malformed: rang diff says what differs; delete it when the system is as it should be", note.display()))?;
-        let head = git_out(&["rev-parse", "--verify", "HEAD^{commit}"])?;
-        if String::from_utf8_lossy(&head).trim() == halted.from {
-            return Ok(Some(halted));
-        }
-        halted.ended()?;
-        Ok(None)
-    }
-
-    /// Ends a rollback that was stopped after its commit: git's index, prepared in its lock
-    /// file, takes its place if that had not happened, and the directory goes. A lock file
-    /// that does not hold exactly the last commit, or a commit that is not the one of this
-    /// rollback, is somebody else's.
-    fn ended(&self) -> Result<(), String> {
-        let last = git_out(&["log", "-1", "--format=%P%n%s"])?;
-        let message = format!("rollback: to {}", &self.to[..7]);
-        let dir = git_dir()?;
-        let prepared = dir.join("index.lock");
-        if String::from_utf8_lossy(&last).split_once('\n').is_some_and(|(parent, subject)| parent == self.from && subject.starts_with(&message)) && prepared.exists() {
-            let holds = git_index_io(Some(&prepared), &["ls-files", "-s", "-z"], b"").map(|o| index_entries(&o));
-            if holds.is_ok_and(|h| tree("HEAD").is_ok_and(|t| h == t)) {
-                std::fs::rename(&prepared, dir.join("index")).map_err(|e| format!("cannot rename {}: {e}", prepared.display()))?;
+        if let Some(commit) = &halted.commit {
+            free_the_branch(&git_dir()?, commit)?;
+            if in_history(commit)? {
+                ended(commit)?;
+                return Ok(None);
             }
         }
-        std::fs::remove_dir_all(work_dir()).map_err(|e| format!("cannot remove {}: {e}", work_dir().display()))
+        Ok(Some(halted))
     }
 
-    fn advice(&self) -> String {
-        format!("a rollback to {0} was not finished, and the system is between two generations: rang rollback {0} goes on, rang rollback {1} goes back", &self.to[..7], &self.from[..7])
+    /// Whether apk's database can be believed about the packages this one changes.
+    fn believed(&self) -> bool {
+        self.synced || self.boot == this_boot()
     }
+
+    /// What was found, and the two ways on.
+    fn advice(&self) -> String {
+        let (to, from) = (&self.to[..7], &self.from[..7]);
+        let ways = format!("rang rollback {to} goes on, rang rollback {from} goes back");
+        let found = format!("a rollback to {to} was not finished, and the system is between two generations");
+        let last = git_out(&["log", "-1", "--format=%H%n%h (%s)"]).ok().and_then(|o| shown_line(&o));
+        match last {
+            Some((id, last)) if id != self.from => format!("{found}. The last commit of {ETC} is {last}, which is not of that rollback: {ways}; either way what that commit changed is undone too, and it stays in the history"),
+            _ => format!("{found}: {ways}"),
+        }
+    }
+}
+
+/// The two lines `<id>` and `<what a person reads>`.
+fn shown_line(out: &[u8]) -> Option<(String, String)> {
+    let text = String::from_utf8_lossy(out);
+    let (id, line) = text.split_once('\n')?;
+    Some((id.to_string(), shown(line)))
+}
+
+/// What the kernel calls this start of the machine.
+fn this_boot() -> String {
+    read("/proc/sys/kernel/random/boot_id").trim().to_string()
+}
+
+fn in_history(commit: &str) -> Result<bool, String> {
+    Ok(String::from_utf8_lossy(&git_out(&["rev-list", "HEAD"])?).lines().any(|id| id == commit))
+}
+
+/// Ends a rollback that was stopped after `commit`, its own: git's index, prepared in its
+/// lock file, takes its place if that had not happened, and the note goes. A lock file that
+/// does not hold exactly that commit, the last one, is somebody else's.
+fn ended(commit: &str) -> Result<(), String> {
+    let dir = git_dir()?;
+    let prepared = dir.join("index.lock");
+    if String::from_utf8_lossy(&git_out(&["rev-parse", "HEAD"])?).trim() == commit && prepared.exists() {
+        let holds = git_index_io(Some(&prepared), &["ls-files", "-s", "-z"], b"").map(|o| index_entries(&o));
+        if holds.is_ok_and(|h| tree(commit).is_ok_and(|t| h == t)) {
+            std::fs::rename(&prepared, dir.join("index")).map_err(|e| format!("cannot rename {}: {e}", prepared.display()))?;
+        }
+    }
+    retire()
+}
+
+/// Everything written so far is on the disk after this: the files and the directories, of
+/// the root, of `/etc` and of the directory of this program.
+fn sync() -> Result<(), String> {
+    let dir = work_dir();
+    let o = Command::new("sync").args(["-f", "/", ETC]).args(dir.parent()).stdin(Stdio::null()).output().map_err(|e| format!("cannot run sync: {e}"))?;
+    if o.status.success() {
+        return Ok(());
+    }
+    Err(format!("what was written cannot be brought to the disk ({})", String::from_utf8_lossy(&o.stderr).split_whitespace().collect::<Vec<_>>().join(" ")))
+}
+
+/// The note goes, on the disk, when all it stands for is there; then the rest of the
+/// directory, which means nothing without it.
+fn retire() -> Result<(), String> {
+    sync()?;
+    let dir = work_dir();
+    let gone = std::fs::remove_file(dir.join("note")).and_then(|()| std::fs::File::open(&dir)?.sync_all());
+    gone.map_err(|e| format!("cannot remove {}: {e}", dir.join("note").display()))?;
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }
 
 /// Refuses while a rollback is not finished: for every operation that changes packages.
@@ -579,6 +680,11 @@ fn keys_for(tree: &Tree, dir: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(keys))
 }
 
+/// The keys `keys_for` prepared in `dir`, if it had to.
+fn keys_in(dir: &Path) -> Option<PathBuf> {
+    Some(dir.join("keys")).filter(|k| k.is_dir())
+}
+
 // ---------------------------------------------------------------------------
 // the files of /etc
 // ---------------------------------------------------------------------------
@@ -654,11 +760,11 @@ enum Fate {
 
 /// `now`: what the file holds. `want`: what the generation has there. `ours`: apk's change by
 /// the evidence `rang apply` goes by. `untouched`: it is still what the last commit has.
-/// `begun`: what an interrupted rollback would have written there.
-fn fate(now: &Held, want: &Held, ours: bool, untouched: bool, begun: Option<&Held>) -> Fate {
+/// `begun`: what the runs of an interrupted rollback may have written there.
+fn fate(now: &Held, want: &Held, ours: bool, untouched: bool, begun: &[Held]) -> Fate {
     if now == want {
         Fate::Done
-    } else if ours || untouched || begun == Some(now) {
+    } else if ours || untouched || begun.contains(now) {
         Fate::Write
     } else {
         Fate::Left
@@ -708,13 +814,25 @@ fn names(paths: &[Vec<u8>]) -> Vec<String> {
 fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     let unchanged = |e: String| format!("{e}; {UNCHANGED}");
     let gens = generations().map_err(unchanged)?;
-    let from = gens.first().ok_or_else(|| unchanged(format!("{ETC} has no commit")))?;
-    let to = find(&gens, word).map_err(unchanged)?;
+    let last = gens.first().ok_or_else(|| unchanged(format!("{ETC} has no commit")))?;
     let halted = Halted::here().map_err(unchanged)?;
+    // The two generations a stopped one is between, the way it goes on first. Whatever
+    // somebody did to the history since, they are named and found by their ids.
+    let mut between: Vec<Gen> = Vec::new();
     if let Some(h) = &halted {
-        if to.id != h.to && to.id != h.from {
-            return Err(unchanged(h.advice()));
+        let mut ids = vec![&h.to, &h.from];
+        ids.dedup();
+        for id in ids {
+            between.push(generations_from(id).map_err(|e| unchanged(format!("{}; {e}", h.advice())))?.swap_remove(0));
         }
+    }
+    let to = match (&halted, find(&between, word)) {
+        (None, _) => find(&gens, word).map_err(unchanged)?,
+        (Some(_), Ok(to)) => to,
+        (Some(h), Err(_)) => return Err(unchanged(h.advice())),
+    };
+    if halted.is_some() {
+        apk_ended(io).map_err(unchanged)?;
     }
     let mut b = look_commit().map_err(|e| e.replacen("ao: ", "", 1))?;
     let tried = records_of(&try_records().map_err(unchanged)?, None);
@@ -727,29 +845,34 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
 
     // What the generation is.
     let theirs = tree(&to.id).map_err(unchanged)?;
-    let ours = tree(&from.id).map_err(unchanged)?;
+    let ours = tree(&last.id).map_err(unchanged)?;
     let lock = to.lock.clone().ok_or_else(|| unchanged(format!("{} has no usable {LOCK_REL}, so its packages are not known", to.named())))?;
     let lock_file = content_of(&theirs, LOCK_REL).map_err(unchanged)?.unwrap_or_default();
     let world = content_of(&theirs, WORLD_REL).map_err(unchanged)?.ok_or_else(|| unchanged(format!("{} has no {WORLD_REL}", to.named())))?;
     let crypttab = content_of(&theirs, "crypttab").map_err(unchanged)?.unwrap_or_default();
     let secret = crate::diff::never_commit_with(theirs.keys(), &crypttab);
-    let begun = match &halted {
-        Some(h) => tree(&h.to).map_err(unchanged)?,
-        None => Tree::new(),
-    };
+    let begun = between.iter().map(|g| tree(&g.id)).collect::<Result<Vec<Tree>, String>>().map_err(unchanged)?;
     let wanted: BTreeSet<Vec<u8>> = ours.keys().chain(theirs.keys()).filter(|p| ours.get(*p) != theirs.get(*p) && rolled(p, theirs.get(*p), &secret)).cloned().collect();
 
     let db = installed_db().map_err(unchanged)?;
     let scripts = script_store();
     let installed = pkgs_of(&db).map_err(unchanged)?;
     let broken = worldlock::broken_pkgs(&db);
-    let whole = |p: &Pkg| installed.contains(p) && !broken.contains(&p.name);
-    let needed: Vec<&Pkg> = lock.pkgs.iter().filter(|p| !whole(p)).collect();
+    let (here, needed): (Vec<&Pkg>, Vec<&Pkg>) = lock.pkgs.iter().partition(|p| installed.contains(p));
+    // Installed, by apk's database, and to be installed again: what apk marked as damaged,
+    // and, when that database cannot be believed, every package that was being changed.
+    let mut again: Vec<&Pkg> = here.iter().filter(|p| broken.contains(&p.name)).copied().collect();
+    let mut doubted: Vec<&Pkg> = Vec::new();
+    if halted.as_ref().is_some_and(|h| !h.believed()) {
+        let before = pkgs_of(&read(work_dir().join("installed"))).unwrap_or_default();
+        let sets: Vec<&[Pkg]> = between.iter().filter_map(|g| g.lock.as_ref()).map(|l| l.pkgs.as_slice()).chain([before.as_slice()]).collect();
+        doubted = here.iter().filter(|p| !again.contains(p) && sets.iter().any(|s| !s.contains(p))).copied().collect();
+    }
     let gone: Vec<&Pkg> = installed.iter().filter(|p| !lock.pkgs.iter().any(|q| q.name == p.name)).collect();
     if let Some(p) = gone.iter().find(|p| PROTECTED.contains(&p.name.as_str()) && p.name != "claude-code") {
         return Err(unchanged(format!("{} does not have {}, which the system needs to boot, to install or to record changes", to.named(), p.name)));
     }
-    if halted.is_none() && needed.is_empty() && gone.is_empty() && wanted.is_empty() && b.head == world {
+    if halted.is_none() && needed.is_empty() && again.is_empty() && gone.is_empty() && wanted.is_empty() && b.head == world {
         io.say(&format!("rang rollback: nothing to do: the system is what {} says", to.named()));
         return Ok(Done { to: to.id.clone(), ..Done::default() });
     }
@@ -762,8 +885,20 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
 
     // The packages. The ones of the way back are kept at hand too.
     let dir = if halted.is_some() { work_dir() } else { new_work_dir().map_err(unchanged)? };
-    let back: Vec<&Pkg> = from.lock.iter().flat_map(|l| &l.pkgs).filter(|p| !lock.pkgs.contains(p)).collect();
-    let fetched = match gather(to, &needed, &back, &theirs, &dir, io) {
+    let back: Vec<&Pkg> = last.lock.iter().flat_map(|l| &l.pkgs).filter(|p| !lock.pkgs.contains(p)).collect();
+    let gathered = gather(to, &[needed.as_slice(), &again].concat(), &[back.as_slice(), &doubted].concat(), &theirs, &dir, io).and_then(|mut fetched| {
+        // Of the doubted ones, those that are kept are installed again; of the others only
+        // one that apk finds damaged has to be got.
+        let kept = cache::verified(&doubted, &dir.join("packages"), keys_in(&dir).as_deref())?;
+        let damaged = if kept.len() < doubted.len() { damaged_pkgs()? } else { BTreeSet::new() };
+        let get: Vec<&Pkg> = doubted.iter().filter(|p| !kept.contains(p) && damaged.contains(&full_name(p))).copied().collect();
+        if !get.is_empty() {
+            fetched.extend(gather(to, &get, &[], &theirs, &dir, io)?);
+        }
+        again.extend(kept.into_iter().chain(get));
+        Ok(fetched)
+    });
+    let fetched = match gathered {
         Ok(f) => f,
         Err(e) if halted.is_none() => {
             let _ = std::fs::remove_dir_all(&dir);
@@ -776,37 +911,46 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     }
 
     // The note. From here on the system is between two generations until the end.
-    let note = halted.clone().unwrap_or(Halted { to: to.id.clone(), from: from.id.clone() });
-    if halted.is_none() {
-        let written = (|| -> Result<(), String> {
-            for name in ["installed", "scripts.tar.gz"] {
-                if let Some(file) = apk_db(name) {
-                    std::fs::copy(&file, dir.join(name)).map_err(|e| format!("cannot copy {}: {e}", file.display()))?;
-                }
+    let mut note = match &halted {
+        // While the database is not to be believed that has to stay known: the start of the
+        // machine in the note is the old one until the packages are synced.
+        Some(h) => Halted { boot: if h.believed() { this_boot() } else { h.boot.clone() }, synced: false, commit: None, ..h.clone() },
+        None => Halted { to: to.id.clone(), from: last.id.clone(), boot: this_boot(), synced: false, commit: None },
+    };
+    let written = (|| -> Result<(), String> {
+        for name in ["installed", "scripts.tar.gz"] {
+            if let Some(file) = apk_db(name).filter(|_| halted.is_none()) {
+                std::fs::copy(&file, dir.join(name)).map_err(|e| format!("cannot copy {}: {e}", file.display()))?;
             }
-            write_atomic(&dir.join("note"), note.encode().as_bytes(), 0o600, None)?;
-            std::fs::File::open(&dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
-        })();
-        if let Err(e) = written {
+        }
+        sync()?;
+        note.write()
+    })();
+    if let Err(e) = written {
+        if halted.is_none() {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(unchanged(e));
         }
+        return Err(format!("{e}; {}", note.advice()));
     }
-    let half = |e: &str| format!("{e}. {}. Until then ao and rang apply refuse", note.advice().replacen("was not finished", "is not finished", 1));
+    let halfway = note.clone();
+    let half = |e: &str| format!("{e}. {}. Until then ao and rang apply refuse", halfway.advice().replacen("was not finished", "is not finished", 1));
 
-    if !needed.is_empty() || !gone.is_empty() {
-        io.say(&format!("rang rollback: {}: packages to install: {}, to remove: {}", to.named(), needed.len(), gone.len()));
-        if let Err(e) = transact(&lock, &needed, &gone, &dir, io) {
+    if !needed.is_empty() || !again.is_empty() || !gone.is_empty() {
+        let more = if again.is_empty() { String::new() } else { format!(", to install again because they may be damaged: {}", again.len()) };
+        io.say(&format!("rang rollback: {}: packages to install: {}, to remove: {}{more}", to.named(), needed.len(), gone.len()));
+        if let Err(e) = transact(&lock, &needed, &again, &gone, &dir, io) {
             let back = write_file(WORLD, if halted.is_none() { b.world.as_bytes() } else { b.head.as_bytes() });
             // apk may have refused before it touched anything.
-            if halted.is_none() && back.is_ok() && installed_db().is_ok_and(|now| now == db) {
-                let _ = std::fs::remove_dir_all(&dir);
+            if halted.is_none() && back.is_ok() && installed_db().is_ok_and(|now| now == db) && retire().is_ok() {
                 return Err(unchanged(e));
             }
             return Err(half(&e));
         }
     }
     write_file(WORLD, world.as_bytes()).map_err(|e| half(&e))?;
+    note.synced = true;
+    sync().and_then(|()| note.write()).map_err(|e| half(&e))?;
 
     // /etc. What changed there since the last commit is apk's, by the evidence `rang apply`
     // goes by, or somebody else's.
@@ -820,7 +964,7 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
             let (added, removed, changed) = worldlock::delta(set, &sets[2]);
             touched.extend(added.into_iter().chain(removed).chain(changed));
         }
-        if let Some(begun) = halted.as_ref().and_then(|h| gens.iter().find(|g| g.id == h.to)).and_then(|g| g.lock.as_ref()) {
+        for begun in between.iter().filter_map(|g| g.lock.as_ref()) {
             let (added, removed, changed) = worldlock::delta(&sets[0], &begun.pkgs);
             touched.extend(added.into_iter().chain(removed).chain(changed));
         }
@@ -830,19 +974,30 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
             add_evidence(&mut ev, &touched, pkgs, db, scripts);
         }
         b.dirty.clear();
-        let changed = changed_since(&b)?;
+        let mut changed = changed_since(&b)?;
+        if halted.is_some() {
+            changed.retain(|p| !half_written(p) || std::fs::remove_file(etc_file(p)).is_err());
+        }
         let (sorted, _) = sort_changes(&changed, &ev, &head_texts()?)?;
-        write_etc(&wanted, &changed, &sorted.ours, &theirs, &begun, &secret, &now_db, io)
+        let mut ours = sorted.ours;
+        if halted.is_some() {
+            // What the account tools leave when a script of a package is stopped in them: the
+            // new file they were writing, and the copy of the old one.
+            ours.extend(["passwd+", "passwd-", "group+", "group-"].map(|p| p.as_bytes().to_vec()));
+        }
+        write_etc(&wanted, &changed, &ours, &theirs, &begun, &secret, &now_db, io)
     })();
     let (mut left, held) = settled.map_err(|e| half(&format!("the packages are those of {}, its files are not all in {ETC}: {e}", to.short)))?;
     accounts(&ours, halted.is_some(), io).map_err(|e| half(&e))?;
 
     // The hook of apk has made the image with the files of before, if the kernel changed; or
-    // not at all, if it was stopped.
-    let feeds_image = |p: &&Vec<u8>| ["kernel/", "kernel-hooks.d/", "mkinitfs/", "modprobe.d/"].iter().any(|d| p.starts_with(d.as_bytes()));
+    // not at all, if it was stopped. An interrupted run may have made it with the files of
+    // either generation, and the image does not say.
+    let mut trees = begun.iter().chain([&ours]);
+    let fed_differently = trees.any(|t| t.keys().chain(theirs.keys()).any(|p| feeds_image(p) && t.get(p) != theirs.get(p)));
     let stopped = halted.is_some() && boot::stale().is_some();
-    let boot_image = (stopped || boot::kernel().is_some() && held.keys().any(|p| feeds_image(&p))).then(|| {
-        io.say(&format!("rang rollback: {}: making the boot image again", if stopped { "the boot image is not the one of the installed kernel" } else { "files of /etc that the boot image is made with changed" }));
+    let boot_image = (stopped || boot::kernel().is_some() && fed_differently).then(|| {
+        io.say(&format!("rang rollback: {}: making the boot image again", if stopped { "the boot image is not the one of the installed kernel" } else { "the generations differ in files of /etc that the boot image is made with" }));
         let made = boot::make(io);
         if !made {
             io.fail("rang rollback: the boot image could not be made again (its own lines are above): the machine starts with the one it had. When that is put right: /usr/libexec/os/boot-image, as root");
@@ -851,7 +1006,13 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     });
 
     let message = format!("rollback: to {}", to.named());
-    let recorded = commit(&held, &world, &lock_file, &message).map_err(|e| half(&format!("the system is what {} says, but that could not be recorded in {ETC}: {}", to.short, after_undo(e.why, &e.left))))?;
+    // Its id is in the note, and all the rest on the disk, before the branch moves to it.
+    let mut announce = |id: &str| {
+        note.commit = Some(id.to_string());
+        note.write()?;
+        sync()
+    };
+    let recorded = commit_announced(&held, &world, &lock_file, &message, &mut announce).map_err(|e| half(&format!("the system is what {} says, but that could not be recorded in {ETC}: {}", to.short, after_undo(e.why, &e.left))))?;
     let (sha, staged) = recorded.map_or((None, Vec::new()), |r| (Some(r.sha), r.staged));
     if let Ok(dirty) = dirty_paths() {
         left.extend(dirty.into_iter().filter(|p| held.contains_key(p) && !staged.contains(p)));
@@ -862,7 +1023,11 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     for name in &fetched {
         let _ = std::fs::rename(dir.join("packages").join(name), Path::new(cache::DIR).join(name));
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    retire().map_err(|e| match &sha {
+        // The next run finds the commit, and ends it.
+        Some(sha) => format!("the system is what {} says, recorded in {ETC} as {sha}, but {e}: a power cut now may undo part of it. When that is put right, run any ao command", to.named()),
+        None => half(&e),
+    })?;
 
     let (added, removed, changed) = worldlock::delta(&installed, &lock.pkgs);
     let mut did = Vec::new();
@@ -890,19 +1055,25 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
 
 /// The one transaction of apk: exactly the packages of `lock`, each asked for by its
 /// checksum, and none of `gone`. It sees no repository, only what is installed and the files
-/// in `dir`. The world file is left with those requests in it.
-fn transact(lock: &WorldLock, needed: &[&Pkg], gone: &[&Pkg], dir: &Path, io: &mut Io) -> Result<(), String> {
+/// in `dir`. The world file is left with those requests in it. Those of `again` are
+/// installed already, and get a transaction of their own after it (`reinstall`).
+fn transact(lock: &WorldLock, needed: &[&Pkg], again: &[&Pkg], gone: &[&Pkg], dir: &Path, io: &mut Io) -> Result<(), String> {
     let mut world: String = lock.pkgs.iter().map(|p| format!("{}><{}\n", p.name, p.checksum)).collect();
     world.extend(gone.iter().map(|p| format!("!{}\n", p.name)));
     write_file(WORLD, world.as_bytes())?;
     let files: Vec<String> = needed.iter().filter_map(|p| cache::file_name(p)).map(|f| dir.join("packages").join(f).display().to_string()).collect();
-    let keys = dir.join("keys").display().to_string();
+    let keys = keys_in(dir).map(|k| k.display().to_string());
     let mut args = vec!["--no-network", "--repositories-file", "/dev/null", "--no-progress"];
-    if Path::new(&keys).is_dir() {
+    if let Some(keys) = &keys {
         args.extend(["--keys-dir", keys.as_str()]);
     }
     args.push("add");
-    let ended_well = apk(io, &args, &files);
+    let mut ended_well = apk(io, &args, &files);
+    if !again.is_empty() {
+        // apk reports a failure for as long as one is marked as damaged.
+        reinstall(again, dir, io)?;
+        ended_well = true;
+    }
     let db = installed_db()?;
     let there = worldlock::same_set(&pkgs_of(&db)?, &lock.pkgs) && worldlock::broken_pkgs(&db).is_empty();
     match (there, ended_well) {
@@ -915,26 +1086,107 @@ fn transact(lock: &WorldLock, needed: &[&Pkg], gone: &[&Pkg], dir: &Path, io: &m
     }
 }
 
+/// Installs packages again that apk takes for installed: `apk add` does nothing about them,
+/// not even about one it marked as damaged, and `apk fix` takes the files only from a
+/// repository. So one is made of them here. It is not signed: the files were checked, each
+/// by its signature and checksum, and are in a directory of root's alone.
+fn reinstall(again: &[&Pkg], dir: &Path, io: &mut Io) -> Result<(), String> {
+    let repository = dir.join("again");
+    let _ = std::fs::remove_dir_all(&repository);
+    let failed = |e: std::io::Error| format!("cannot prepare {}: {e}", repository.display());
+    std::fs::create_dir(&repository).map_err(failed)?;
+    let mut files = Vec::new();
+    for p in again {
+        let file = repository.join(format!("{}.apk", full_name(p)));
+        std::fs::hard_link(dir.join("packages").join(cache::file_name(p).unwrap_or_default()), &file).map_err(failed)?;
+        files.push(file.display().to_string());
+    }
+    let index = repository.join("index.adb").display().to_string();
+    if !apk(io, &["mkndx", "--quiet", "--allow-untrusted", "--output", &index], &files) {
+        return Err(format!("apk could not make an index of {}", repository.display()));
+    }
+    let names: Vec<String> = again.iter().map(|p| p.name.clone()).collect();
+    if !apk(io, &["--no-network", "--repositories-file", "/dev/null", "--allow-untrusted", "--repository", &index, "--no-progress", "fix", "--reinstall"], &names) {
+        return Err("apk did not install all of the packages again that may be damaged (its own messages are above)".to_string());
+    }
+    Ok(())
+}
+
+/// The packages with a file outside `/etc` that is not what apk installed, or is gone.
+fn damaged_pkgs() -> Result<BTreeSet<String>, String> {
+    let o = Command::new("apk").args(["audit", "--system", "--packages"]).stdin(Stdio::null()).output().map_err(|e| format!("cannot run apk: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("apk audit: {}", String::from_utf8_lossy(&o.stderr).split_whitespace().collect::<Vec<_>>().join(" ")));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
+}
+
+/// Waits for the apk of a run that was killed: it works on alone, and what its database says
+/// before it has ended is not what the system will be. apk holds a lock of its own.
+fn apk_ended(io: &mut Io) -> Result<(), String> {
+    let Some(lock) = apk_db("lock") else { return Ok(()) };
+    match Lock::take(&lock, Duration::from_secs(600), &mut || io.say("rang rollback: the apk of the interrupted run is still at work: waiting for it, 10 minutes at most")) {
+        Ok(_) => Ok(()),
+        Err(LockError::Busy) => Err("an apk is still at work: run this again when it has ended".to_string()),
+        Err(LockError::Failed(e)) => Err(format!("cannot take the lock of apk: {e}")),
+    }
+}
+
+/// Whether a path is a file this program or apk writes beside another one before it takes
+/// that one's name: left there, it is of a run that was stopped.
+fn half_written(path: &[u8]) -> bool {
+    let path = String::from_utf8_lossy(path);
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let of_apk = name.strip_prefix(".apk.").is_some_and(|id| id.len() >= 40 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+    of_apk || name.starts_with('.') && name.ends_with(".ao-tmp") || [WORLD_REL, LOCK_REL].iter().any(|p| path.strip_suffix(".new") == Some(p))
+}
+
+/// The files of `/etc` that end up in the boot image, or say how it is made: the kernel
+/// command line, the hooks, and what mkinitfs copies with the features it has here.
+fn feeds_image(path: &[u8]) -> bool {
+    let dirs = ["kernel/", "kernel-hooks.d/", "keymap/", "mkinitfs/", "modprobe.d/"];
+    path == b"mdadm.conf" || dirs.iter().any(|d| path.starts_with(d.as_bytes()))
+}
+
 /// Writes what the generation (`theirs`) has in `/etc`: the paths `wanted`, in which it
 /// differs from the last commit, and those `changed` since that commit. Returns what was
 /// left as it is, and what the commit gets.
+///
+/// `begun` is not empty when this run goes on after another: the trees of the generations it
+/// is between. A path in which they differ is what the rollback is about, and gets what
+/// `theirs` has even when it holds something else: a file can have been half made when the
+/// machine stopped. It can be an edit by hand as well, so what it held is put into git's
+/// store, and that is said.
 #[allow(clippy::too_many_arguments)]
-fn write_etc(wanted: &BTreeSet<Vec<u8>>, changed: &BTreeSet<Vec<u8>>, ours: &BTreeSet<Vec<u8>>, theirs: &Tree, begun: &Tree, secret: &[Vec<u8>], db: &str, io: &mut Io) -> Result<(Vec<Vec<u8>>, BTreeMap<Vec<u8>, Held>), String> {
+fn write_etc(wanted: &BTreeSet<Vec<u8>>, changed: &BTreeSet<Vec<u8>>, ours: &BTreeSet<Vec<u8>>, theirs: &Tree, begun: &[Tree], secret: &[Vec<u8>], db: &str, io: &mut Io) -> Result<(Vec<Vec<u8>>, BTreeMap<Vec<u8>, Held>), String> {
     let paths: BTreeSet<Vec<u8>> = wanted.union(changed).filter(|p| rolled(p, theirs.get(*p), secret)).cloned().collect();
     let of = |tree: &Tree| contents(&tree.iter().filter(|(p, _)| paths.contains(*p)).map(|(p, e)| (p.clone(), e.clone())).collect());
-    let (new, old) = (of(theirs)?, of(begun)?);
+    let new = of(theirs)?;
+    let old = begun.iter().map(of).collect::<Result<Vec<_>, String>>()?;
     let modes = worldlock::etc_modes(db);
     let every: BTreeSet<&str> = db.lines().filter_map(|l| l.strip_prefix("P:")).collect();
     let owned = worldlock::etc_owned(db, &every).dirs;
-    let (mut left, mut closed) = (Vec::new(), Vec::new());
+    let (mut left, mut closed, mut replaced) = (Vec::new(), Vec::new(), Vec::new());
+    let disputed = |p: &Vec<u8>| begun.iter().any(|t| t.get(p) != begun[0].get(p));
     let want = |p: &Vec<u8>| new.get(p).cloned().unwrap_or(Held::Gone);
     // What goes comes first, so that a file may stand where a directory was and the reverse.
     let (go, come): (Vec<_>, Vec<_>) = paths.iter().partition(|p| !new.contains_key(*p));
     for path in go.into_iter().chain(come) {
         let file = etc_file(path);
         let rel = file.strip_prefix(ETC).unwrap_or(&file);
-        let interrupted = if begun.is_empty() { None } else { Some(old.get(path).cloned().unwrap_or(Held::Gone)) };
-        match fate(&hold(&file)?, &want(path), ours.contains(path), !changed.contains(path), interrupted.as_ref()) {
+        let interrupted: Vec<Held> = old.iter().map(|o| o.get(path).cloned().unwrap_or(Held::Gone)).collect();
+        let now = hold(&file)?;
+        let mut fate = fate(&now, &want(path), ours.contains(path), !changed.contains(path), &interrupted);
+        if fate == Fate::Left && disputed(path) && !through_a_link(Path::new(ETC), rel) {
+            if let Held::File { bytes, .. } | Held::Link(bytes) = &now {
+                if !bytes.is_empty() {
+                    let object = git_io(&["hash-object", "-w", "--stdin"], bytes)?;
+                    replaced.push(format!("{} (git -C {ETC} cat-file -p {:.12})", path_list(std::slice::from_ref(path)), String::from_utf8_lossy(&object)));
+                }
+            }
+            fate = Fate::Write;
+        }
+        match fate {
             Fate::Done => {}
             Fate::Write if !through_a_link(Path::new(ETC), rel) => {
                 if put(Path::new(ETC), rel, &want(path), std::str::from_utf8(path).ok().and_then(|p| modes.get(p)).copied())? {
@@ -947,6 +1199,9 @@ fn write_etc(wanted: &BTreeSet<Vec<u8>>, changed: &BTreeSet<Vec<u8>>, ours: &BTr
             _ => left.push(path.clone()),
         }
     }
+    if !replaced.is_empty() {
+        io.say(&format!("rang rollback: held neither what the one generation has nor what the other has, half made when the rollback was stopped or changed by hand since, and replaced; what each held is kept: {}", replaced.join(", ")));
+    }
     if !closed.is_empty() {
         io.say(&format!("rang rollback: made readable for root only, because the history of {ETC} does not say who may read them: {} (chmod changes that)", names(&closed).join(", ")));
     }
@@ -956,13 +1211,22 @@ fn write_etc(wanted: &BTreeSet<Vec<u8>>, changed: &BTreeSet<Vec<u8>>, ours: &BTr
 /// The lines of accounts in `shadow`, and in `gshadow` where there is one, after `/etc/passwd`
 /// (or `/etc/group`) got other names than `ours`, the last commit, has: nothing else of these files is touched, and nothing of them is
 /// ever printed but the names.
-fn accounts(ours: &Tree, always: bool, io: &mut Io) -> Result<(), String> {
+///
+/// `resumed`: this run goes on after another. Then the files are gone through whatever the
+/// names are, and what the account tools were writing when they were stopped is removed.
+fn accounts(ours: &Tree, resumed: bool, io: &mut Io) -> Result<(), String> {
+    for half in ["/etc/shadow+", "/etc/gshadow+"].iter().filter(|_| resumed) {
+        match std::fs::remove_file(half) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot remove {half}: {e}")),
+            _ => {}
+        }
+    }
     let passwd = read("/etc/passwd");
     let group_line = |name: &str| format!("{name}:!::\n");
     let files: [(&str, &str, String, &dyn Fn(&str) -> String); 2] = [("/etc/shadow", "passwd", passwd.clone(), &locked_line), ("/etc/gshadow", "group", read("/etc/group"), &group_line)];
     for (file, names, accounts, line) in files {
         let before = content_of(ours, names)?.unwrap_or_default();
-        if accounts.is_empty() || (!always && account_names(&before) == account_names(&accounts)) {
+        if accounts.is_empty() || (!resumed && account_names(&before) == account_names(&accounts)) {
             continue;
         }
         let Kept::File { bytes, mode, uid, gid } = keep(Path::new(file))? else { continue };
@@ -1077,12 +1341,75 @@ mod tests {
 
     #[test]
     fn the_note_of_a_rollback_under_way() {
-        let h = Halted { to: "a".repeat(40), from: "b".repeat(40) };
-        assert_eq!(Halted::decode(&h.encode()), Some(h.clone()));
-        assert!(h.advice().contains("rang rollback aaaaaaa goes on, rang rollback bbbbbbb goes back"));
-        for bad in ["", "to aaaa\nfrom bbbb\n", &h.encode()[..60]] {
+        let h = Halted { to: "a".repeat(40), from: "b".repeat(40), boot: "x-1".to_string(), synced: false, commit: None };
+        let done = Halted { synced: true, commit: Some("c".repeat(40)), ..h.clone() };
+        for h in [&h, &done] {
+            assert_eq!(Halted::decode(&h.encode()).as_ref(), Some(h));
+        }
+        let note = done.encode();
+        for bad in ["", "to aaaa\nfrom bbbb\n", &note[..60], &note[..note.len() - 1], &note[..note.len() - 9], &format!("{note}x\n"), &note.replace("synced", "?")] {
             assert_eq!(Halted::decode(bad), None, "{bad}");
         }
+        // the database is believed while the machine runs on, or when all of it was synced
+        assert!(!h.believed() && done.believed() && Halted { boot: this_boot(), ..h }.believed());
+    }
+
+    #[test]
+    fn what_a_stopped_run_leaves_beside_its_files() {
+        for p in [".shadow.ao-tmp", "a/.b.ao-tmp", "apk/world.new", "apk/world.lock.new", "conf.d/.apk.3f7ad9a6c5c99aa3840d9c328db94b7ffc0251207ab2b5e9"] {
+            assert!(half_written(p.as_bytes()), "{p}");
+        }
+        for p in ["shadow", "a.ao-tmp", ".apk.conf", ".apk.3f7a", "world.new", "x.new", "a.apk-new"] {
+            assert!(!half_written(p.as_bytes()), "{p}");
+        }
+    }
+
+    #[test]
+    fn what_the_boot_image_is_made_of() {
+        for p in ["kernel/cmdline", "mkinitfs/mkinitfs.conf", "mkinitfs/features.d/x.files", "modprobe.d/a.conf", "kernel-hooks.d/50-boot-image.hook", "keymap/x", "mdadm.conf"] {
+            assert!(feeds_image(p.as_bytes()), "{p}");
+        }
+        for p in ["kernel", "motd", "conf.d/mkinitfs/", "mdadm.conf.d"] {
+            assert!(!feeds_image(p.as_bytes()), "{p}");
+        }
+    }
+
+    #[test]
+    fn only_its_own_commit_ends_a_rollback() {
+        let dir = Dir::new("own-commit");
+        let etc = dir.0.join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        TEST_REPO.with(|r| *r.borrow_mut() = Some(etc.clone()));
+        if git_out(&["init", "-q", "-b", "main"]).is_err() {
+            let _ = writeln!(std::io::stderr(), "rollback test: SKIPPED, no git to make a scratch repository with");
+            return;
+        }
+        git_out(&["config", "user.name", "test"]).unwrap();
+        git_out(&["config", "user.email", "test.invalid"]).unwrap();
+        let commit = |message: &str| {
+            git_out(&["commit", "-q", "--allow-empty", "-m", message]).unwrap();
+            String::from_utf8(git_out(&["rev-parse", "HEAD"]).unwrap()).unwrap().trim().to_string()
+        };
+        let from = commit("install");
+        let h = Halted { to: "a".repeat(40), from: from.clone(), boot: String::new(), synced: false, commit: None };
+        assert_eq!(h.advice(), format!("a rollback to aaaaaaa was not finished, and the system is between two generations: rang rollback aaaaaaa goes on, rang rollback {} goes back", &from[..7]));
+        // one that only looks like it, by its subject and its parent
+        let other = commit("rollback: to aaaaaaa (x)");
+        assert!(h.advice().contains(&format!("The last commit of /etc is {} (rollback: to aaaaaaa (x)), which is not of that rollback: rang rollback aaaaaaa goes on", &other[..7])), "{}", h.advice());
+        commit("on top");
+        // git's locks on the branch: with our commit in it, or empty; and another git's
+        let git = etc.join(".git");
+        let (head, branch) = (git.join("HEAD.lock"), git.join("refs/heads/main.lock"));
+        let ours = "d".repeat(40);
+        std::fs::write(&head, "").unwrap();
+        std::fs::write(&branch, format!("{other}\n")).unwrap();
+        free_the_branch(&git, &ours).unwrap();
+        assert!(head.exists() && branch.exists());
+        // (other tests run git: then it is not ours to take)
+        std::fs::write(&branch, format!("{ours}\n")).unwrap();
+        let freed = (0..30).any(|_| free_the_branch(&git, &ours).is_ok() && !head.exists());
+        assert!(freed && !branch.exists());
+        assert_eq!((in_history(&other), in_history(&"c".repeat(40))), (Ok(true), Ok(false)));
     }
 
     #[test]
@@ -1124,13 +1451,13 @@ mod tests {
     fn a_file_somebody_else_changed_is_left() {
         let f = |t: &str| Held::File { exec: false, bytes: t.as_bytes().to_vec() };
         let (old, new, other) = (f("old"), f("new"), f("other"));
-        assert_eq!(fate(&new, &new, false, false, None), Fate::Done);
-        assert_eq!(fate(&old, &new, false, true, None), Fate::Write);
-        assert_eq!(fate(&other, &new, true, false, None), Fate::Write);
-        assert_eq!(fate(&other, &new, false, false, None), Fate::Left);
+        assert_eq!(fate(&new, &new, false, false, &[]), Fate::Done);
+        assert_eq!(fate(&old, &new, false, true, &[]), Fate::Write);
+        assert_eq!(fate(&other, &new, true, false, &[]), Fate::Write);
+        assert_eq!(fate(&other, &new, false, false, &[]), Fate::Left);
         // what a stopped rollback had written is not somebody else's
-        assert_eq!(fate(&other, &old, false, false, Some(&other)), Fate::Write);
-        assert_eq!(fate(&other, &old, false, false, Some(&new)), Fate::Left);
+        assert_eq!(fate(&other, &old, false, false, &[new.clone(), other.clone()]), Fate::Write);
+        assert_eq!(fate(&other, &old, false, false, &[new, old.clone()]), Fate::Left);
     }
 
     #[test]
