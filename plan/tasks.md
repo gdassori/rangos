@@ -850,7 +850,7 @@ Live-USB writer layout and persistence creation (shared code with T04.2). Detail
 
 ### T08.10 `rang session` [M3]
 `rang session` (new, X21.8/X21.9: the on-demand replacement for the retired boot-time tmux session, T08.8). Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-26 (branch task/T08.10, stacked on task/T08.16, pull request 48, under ruling 1.42).
 - Depends: T03.10 (dispatcher skeleton), T08.1 (bash login shell; the area file's own text names T03.9, but the bash-login-shell behaviour this task needs is T08.1's done-check, not T03.9's core-hw/desktop service overlay; fixed 2026-12-24 to keep the milestone order valid)
 - Done-check: from a fresh `bash -l` login (no tmux running), `rang session` creates the 2-window layout of D08.2 and attaches to it; running it again while attached/detached re-attaches instead of creating a second session (`tmux ls` still shows one session named `PRODUCT_ID`); `rang session --json` exits 0 with the documented fields; nothing starts this automatically at login (`test/run.sh 'pgrep tmux'` after a fresh boot, before any manual `rang session` call, finds nothing).
 - Out of scope: the tmux keybindings and window content themselves (D08.2, already specified).
@@ -1021,7 +1021,7 @@ Dated snapshots of the Alpine packages in the project apk repository (ruling 1.3
 
 ### T05.13 `rang diff`: drift of the system versus `/etc` and the lock [M2]
 `rang diff`: drift of the system versus `/etc` and the lock (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-26 (branch task/T05.13).
 - Depends: T05.11
 - Done-check: on an installed disk: a clean system prints nothing and exits 0; each of (a) an uncommitted `/etc` edit, (b) a package added with plain `apk add` bypassing `ao`, (c) a modified file under `/usr` is reported in its own section and the exit code is 1; a secret file (`/etc/shadow`, an SSH host key) staged by mistake is reported as an error; the `/etc/.gitignore` of X22 is in place.
 - Out of scope: fixing drift automatically.
