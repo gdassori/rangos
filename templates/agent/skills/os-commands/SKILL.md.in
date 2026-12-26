@@ -3,7 +3,7 @@ name: os-commands
 description: Find which package provides a command that is not found on this system. Use when a command is missing or the user asks what to install for it.
 ---
 
-- `apk search -e cmd:<command>` prints the package that provides the command. Install it as os-software says.
-- No match: `apk search -d <word>` searches package names and descriptions.
-- Both read the package index and change nothing; offline they find nothing.
-- The commands database of this system, with what it learns, is not built yet: nothing suggests a package by itself.
+- `ao which <command>` says what a missing command is: its package, its name here, or what to use instead. It reads the commands database of this system, needs no network and installs nothing. `ao which --json <command>` prints one object.
+- A login shell runs it for a command it does not find: one line on stderr.
+- Not there: `apk search -e cmd:<command>` prints the package of a command, `apk search -d <word>` searches descriptions. Both need the package index; offline they find nothing.
+- Install it as os-software says.
