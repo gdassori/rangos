@@ -125,17 +125,6 @@ if [ "$(tty)" = /dev/tty1 ]; then
 fi
 FILMPROFILE
 
-# The shell of the login is on the screen before the last services have started, and with the
-# console on the screen, which only this boot has (test/qemu.py, screen), what those say would
-# be written over its prompt. T02.19 puts the console of an install there and has to settle it.
-for s in seatd local; do
-	cat >> "/mnt/etc/conf.d/$s" <<'FILMQUIET'
-
-# Test disk only (test/film-disk-guest.sh).
-if grep -qw os.film=1 /proc/cmdline; then export EINFO_QUIET=yes; fi
-FILMQUIET
-done
-
 mkdir -p /mnt/etc/chromium
 # No first-run page and no question about the default browser.
 echo 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland --no-first-run --no-default-browser-check"' \
@@ -144,12 +133,11 @@ echo 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland --no-first-run --
 cat > /mnt/usr/local/bin/film-start.sh <<'FILMSTART'
 #!/bin/sh
 # Test disk only: run by /etc/local.d/report.start in the boot that is filmed (os.film=1 on
-# the kernel command line). Prints nothing on the screen; /run/film-ready is there when it is
-# done, and test/film_record.py starts sway after that.
+# the kernel command line). Prints nothing on the screen. The login waits for it, as for
+# every service (F97), so sway finds the keyboard and the mouse when it is typed.
 exec >/dev/null 2>&1
 udevd --daemon
 udevadm trigger --action=add
 udevadm settle --timeout=10
-: > /run/film-ready
 FILMSTART
 chmod +x /mnt/usr/local/bin/film-start.sh

@@ -74,9 +74,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   installer's). The installer adds greetd, greetd-tuigreet, elogind, dbus, bash and tmux (`LOGIN_PACKAGES`,
   `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 and the
   serial console keep theirs, with the password). Three files of `/usr/libexec/os`, copied from the medium:
-  - `os-greetd start`: what the service `os-greetd` runs, as root, under `supervise-daemon` (greetd ends when its
-    login screen does, and the console must not stay empty). It writes the configuration of greetd for this
-    start to `/run/os-greetd` and becomes greetd. The package's own service `greetd` is not used: its
+  - `os-greetd start`: what init runs, as root, in place of the getty of the first console (the line
+    `::respawn:` of `/etc/inittab`), and again whenever it ends (greetd ends when its login screen does, and the
+    console must not stay empty). It writes the configuration of greetd for this start to `/run/os-greetd` and
+    becomes greetd; what both say goes to the system log. The package's own service `greetd` is not used: its
     configuration is a fixed file, and the decision below is made at each start.
   - `session-tty`: the one place that names what a login starts, for the automatic login and for the one with
     the password alike. Today `exec $SHELL -l`; T08.15 changes this file and nothing else.
@@ -121,7 +122,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
        has replaced is what the comparison goes by; `rang diff` reports it;
      - the one who typed the passphrase is taken to be the user of the machine.
   3. It is the first time in this boot: `/run/os-greetd`, on the RAM filesystem and root's, is made before
-     greetd starts and is there from then on. A crash of greetd, a restart of the service, a logout or an
+     greetd starts and is there from then on. A crash of greetd, a new start of it, a logout or an
      automatic login that fails all find it. greetd's own mark (`/run/greetd.run`) is a second one.
   4. The account, named by its uid in `/etc/conf.d/os-greetd`, exists and has a password that works, and
      `autologin=` in that file says `yes`.
@@ -134,6 +135,21 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   the time, the name of the account filled in. Printable ASCII and a plain box only, which every console font
   of D03.7 has. The rows of tuigreet for a command, a session and the power are off: they need polkit or change
   what the login starts.
+- The login comes after the services (F97, 2026-12-26). Until then `os-greetd` was a service of the runlevel
+  `default`, and the services after it wrote their lines over the prompt. No order inside the runlevel cures
+  that: `local` declares `after *` and is started last whatever another service declares. So init starts the
+  login, as it does every getty, once `openrc default` has ended: nothing of the runlevel is left to write.
+  - Up to that moment the screen has the messages of the start, as they come; then the login clears it.
+  - A service that did not start is named in a line above the prompt, by `session-tty`, after either way to log
+    in: `Did not start: <names> (see /var/log/messages)`. It compares the runlevels `sysinit`, `boot` and
+    `default` with what OpenRC has as started; the reason is in the system log, which the account can read
+    (group `wheel`). A service of ours that runs once and is over says so (`service_set_value done yes`,
+    `os-try-gc`). What replaces the shell (T08.15) has to show this too. The login screen itself does not say it;
+    a daemon that starts and ends later is not told.
+  - The login waits for the services of `default` and for nothing else, and not for the network: no service of
+    that runlevel waits for it, and none that does belongs there. Whatever is slow there is waited for, and a
+    service that never comes back keeps every login away, on this console as on the others, whose gettys have
+    always been started in the same way.
 - Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
   `os.test=1`), with keys typed at the machine's keyboard and the console read back.
 
