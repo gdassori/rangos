@@ -749,8 +749,8 @@ rootfs() {
   while IFS= read -r p; do
     src=overlay/$p; dst=$OUT/rootfs/$p
     case $p in
-      usr/share/@PRODUCT_ID@ | usr/share/@PRODUCT_ID@/*)
-        dst=$OUT/rootfs/usr/share/$PRODUCT_ID${p#usr/share/@PRODUCT_ID@} ;;
+      ./usr/share/@PRODUCT_ID@ | ./usr/share/@PRODUCT_ID@/*)
+        dst=$OUT/rootfs/usr/share/$PRODUCT_ID${p#./usr/share/@PRODUCT_ID@} ;;
     esac
     if [ -d "$src" ] && [ ! -L "$src" ]; then
       [ -d "$dst" ] && continue
