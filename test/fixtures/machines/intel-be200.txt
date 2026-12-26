@@ -1,0 +1,11 @@
+machine-description 1
+# The machine intel-be200 of test/firmware-trim.sh: Intel BE200 wireless and Bluetooth, Intel
+# graphics; with parts that need no firmware.
+cpu GenuineIntel
+device pci:v00008086d00007D01sv000017AAsd00002234bc06sc00i00 -
+device pci:v00008086d00007D55sv000017AAsd00002234bc03sc00i00 -
+device pci:v00008086d00007E7Dsv000017AAsd00002234bc0Csc03i30 xhci_hcd
+device pci:v00008086d0000272Bsv00008086sd000000F4bc02sc80i00 - iwlwifi-gl-c0-fm-c0-101.ucode iwlwifi-gl-c0-fm-c0.pnvm
+device pci:v0000144Dd0000A80Csv0000144Dsd0000A801bc01sc08i02 nvme
+device usb:v1D6Bp0002d0703dc09dsc00dp01ic09isc00ip00in00 -
+device usb:v8087p0036d0000dcE0dsc01dp01icE0isc01ip01in00 - intel/ibt-0291-0291.sfi
