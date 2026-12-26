@@ -17,7 +17,8 @@ explicit list of files is taken from it, whether the run passed or failed:
   showcase/<id>.txt|.ansi      the captures that manifest lists
   film.mp4                     the film of the run, if run.json records one and the file is
                                that film (site/film.py); the recordings it was made from
-                               (casts/) stay in the report
+                               (casts/, and desktop.mkv, the graphical session) stay in
+                               the report
 
 Anything else in <report_dir> (logs of any kind, files a later change of a test or of the
 workflow may leave there) is ignored and named on stderr. Run site/build.py afterwards to

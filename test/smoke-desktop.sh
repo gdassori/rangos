@@ -12,6 +12,10 @@
 # it (.txt). Checked here: each picture has the size of the output, is not one colour, is
 # not the picture of the bare desktop nor of the view before it (test/check-png.py), and
 # the text shows the view with its rows (test/smoke-views.py).
+# F68: the session is recorded inside the guest from the start of sway to the last view
+# (test/smoke-recorder-guest.sh): out/report/desktop.mkv, which test/ci-film.py puts into the
+# film of the run in place of the pictures. Nothing here depends on it: without a recording
+# run.json gives the reason and the result is the same.
 # --no-net: boots the VM with no guest NIC at all (negative control); the browser can
 # then never reach github.com, so the "page" step is expected to fail and this script
 # exits 1 with a clear message, not a bare failure.

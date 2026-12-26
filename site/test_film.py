@@ -219,6 +219,24 @@ def run(tmp, check, py):
           r.returncode == 0 and "1 film(s); film of run 600: 20.0 s, " in r.stdout
           and f"{len(mp4())} bytes, 1280x720, 5 entries, sha256 " in r.stdout, r.stdout.strip() + r.stderr.strip())
 
+    shown = {}
+    for what in ("recording", "pictures"):
+        def session(run, report, what=what):
+            run["film"]["desktop"] = what
+            with open(os.path.join(report, "desktop.mkv"), "w", encoding="utf-8") as f:
+                f.write(RECORDING_MARK + "\n")
+
+        site, added, r = site_of(what, [("600", make_report(tmp, what, change=session))])
+        with open(os.path.join(site, "runs", "600", "index.html"), encoding="utf-8") as f:
+            shown[what] = (r.returncode, "desktop.mkv" in files_under(os.path.join(site, "runs", "600")), f.read())
+    check("film: the page says whether the graphical session is shown as its recording or as its pictures; the recording "
+          "itself is not published",
+          all(rc == 0 and not published for rc, published, _ in shown.values())
+          and "recording of the session of the graphical smoke test" in shown["recording"][2]
+          and "pictures of the graphical smoke test" in shown["pictures"][2]
+          and "pictures of the graphical smoke test" not in shown["recording"][2]
+          and "pictures of the graphical smoke test" in page, str([v[:2] for v in shown.values()]))
+
     # 2. What check.py refuses.
     def gone(site):
         os.remove(os.path.join(site, "runs", "600", "film.mp4"))
