@@ -59,7 +59,8 @@ $DISK_BUS (T02.3, optional; .efi images only): the disk the firmware boots the i
 Secrets (F30) never travel on an argv or in an environment variable, only as files:
 $PASSPHRASE_FILE and $LOGIN_PASS_FILE name files whose content is typed at the guest's own
 no-echo prompts (in "run" mode too, T10.11: when <cmd> runs `cryptsetup` and it asks for the
-passphrase of a device, the content of $PASSPHRASE_FILE is typed there), and $GUEST_FILES
+passphrase of a device, the content of $PASSPHRASE_FILE is typed there; with diskboot, when
+<cmd> runs `passwd`, the content of $NEW_PASS_FILE is the new password), and $GUEST_FILES
 ("<path here>:<path in the guest>", blank-separated; "run" mode only) names small files
 copied into the guest before <cmd> runs, over the serial line with the tty's echo off - so
 that neither the serial log nor a process list ever shows them.
@@ -221,7 +222,7 @@ LUKS_PROMPT = r"Enter passphrase for [^:\n]+: "
 MAX_ANSWERS = 40
 
 
-def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret=""):
+def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret="", new_secret=""):
     """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout.
 
     doas_secret (diskboot only): the logged-in user's password. Whenever <cmd> makes `doas`
@@ -229,7 +230,10 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     confirm (diskboot only): a regular expression; whenever the output of <cmd> matches it
     (a yes/no question on the tty), "y" is typed.
     luks_secret (run only, T10.11): the passphrase of a LUKS volume. Whenever <cmd> makes
-    `cryptsetup` ask for one, it is typed at that no-echo prompt."""
+    `cryptsetup` ask for one, it is typed at that no-echo prompt.
+    new_secret (diskboot only, T05.13): the password the logged-in user changes to. When
+    <cmd> runs `passwd`, the one of now and this one are typed at its no-echo prompts; from
+    then on it is the one `doas` gets."""
     # Unlink the open script before the first command. In particular a logged-in
     # user's script must not appear in the ownership audit or survive a failed run.
     script = 'rm -f "$0" || exit 125\n' + cmd
@@ -251,6 +255,8 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
         pattern += "|(?P<confirm>" + confirm + ")"
     if luks_secret:
         pattern += "|(?P<luks>" + LUKS_PROMPT + ")"
+    if new_secret:  # the prompts of busybox `passwd`, in this order
+        pattern += "|(?P<passwd_old>Old password: )|(?P<passwd_new>New password: )|(?P<passwd_again>Retype password: )"
     end = time.time() + timeout
     seen = pos
     answers = 0
@@ -267,6 +273,12 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
             reply = doas_secret
         elif asked.get("luks"):
             reply = luks_secret
+        elif asked.get("passwd_old"):
+            reply = doas_secret
+        elif asked.get("passwd_new"):
+            reply = new_secret
+        elif asked.get("passwd_again"):
+            reply = doas_secret = new_secret
         else:
             reply = "y"
         vm.send(reply + "\n")
@@ -393,7 +405,8 @@ def diskboot(image, cmd=None, net=False):
         vm.send(passwd + "\n")
         if not prime(vm):
             return fail(vm, "no shell after login")
-        out, rc = run_capture(vm, cmd, doas_secret=passwd, confirm=os.environ.get("CONFIRM_PROMPT", ""))
+        out, rc = run_capture(vm, cmd, doas_secret=passwd, confirm=os.environ.get("CONFIRM_PROMPT", ""),
+                              new_secret=secret_from("NEW_PASS_FILE"))
         if out is None:
             return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
         sys.stdout.write(out)

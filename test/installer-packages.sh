@@ -51,10 +51,24 @@ for mode in partial empty nolock shortlock; do
 	esac
 done
 mode=valid
+# T05.13: the secrets and machine-local files of X22 (plan/design/00-cross-area.md) are not
+# in the first commit, nor is the object of one; what stands next to them is.
+etc=$target/etc
+mkdir -p "$etc/ssh" "$etc/dropbear" "$etc/NetworkManager/system-connections" "$etc/iwd" "$etc/cryptsetup-keys.d" "$etc/$PRODUCT_ID/secrets"
+x22="shadow shadow- shadow+ gshadow gshadow- gshadow+ machine-id ssh/ssh_host_ed25519_key ssh/ssh_host_ed25519_key.pub
+	ssh/ssh_host_rsa_key dropbear/dropbear_ed25519_host_key NetworkManager/system-connections/home.nmconnection
+	iwd/cafe.psk iwd/work.8021x cryptsetup-keys.d/home.key $PRODUCT_ID/secrets/db.key"
+for f in $x22; do echo "X22-SECRET $f" > "$etc/$f"; done
+for f in passwd group ssh/sshd_config NetworkManager/NetworkManager.conf iwd/main.conf; do echo "kept $f" > "$etc/$f"; done
 seed_etc_git
+[ "$(etc_git ls-tree -r --name-only HEAD | tr '\n' ' ')" = ".gitignore NetworkManager/NetworkManager.conf apk/world.lock group iwd/main.conf passwd ssh/sshd_config " ]
+[ "$(etc_git cat-file --batch-all-objects --batch | grep -c 'X22-SECRET')" = 0 ]
+[ "$(etc_git cat-file --batch-all-objects --batch | grep -c '^kept ')" = 5 ]
+[ "$(stat -c %a "$etc/.git")" = 700 ]
+[ -z "$(find "$etc/.git" -type f -perm /077)" ]
 [ "$(etc_git rev-list --count HEAD)" = 1 ]
 [ -z "$(etc_git status --porcelain)" ]
 [ "$(etc_git log -1 --format=%B | sed -n '/^Installed packages/,$p')" = "$(printf 'Installed packages (2):\na-2\nz-1')" ]
 [ "$(etc_git show HEAD:apk/world.lock)" = "$(printf '# world: a z\na=2 Q1aaaa=\nz=1 Q1zzzz=')" ]
 [ "$(stat -c %a "$target/etc/apk/world.lock")" = 644 ]
-echo "PASS: installer package list (partial, empty, sorted) and package lock (unwritable, incomplete, committed)"
+echo "PASS: installer package list (partial, empty, sorted) and package lock (unwritable, incomplete, committed); no secret or machine-local file in the first commit"
