@@ -18,6 +18,7 @@
 #     the passphrase is typed at the wizard's own prompt (pasted from a file: never on an
 #     argv, never on the screen); the confirmation of the last step shows the exact
 #     command; the install runs and ends;
+#   - the view of the last step polls without ever opening the target disk (F64);
 #   - the decoy is byte for byte what it was (checksum before and after, in the guest and
 #     of the image file here).
 # Then the installed disk boots alone (test/installer.sh's way: qemu.py diskboot), the
@@ -488,6 +489,25 @@ else
 	show
 fi
 expect "nothing has started" 10 "Install: not started"
+
+# What the view polls (every 2 to 3 s, the same commands before and during the install) must
+# not open the target: an open partition makes the kernel refuse the table os-data-init
+# writes (F64). inotifyd reports every open of a node in /dev, however short.
+opens() { grep -c "[[:space:]]$target[p0-9]*\$" "$tmp/opens"; }
+inotifyd - /dev:r > "$tmp/opens" 2>/dev/null &
+watcher=$!
+sleep 10
+polled=$(opens)
+: < "/dev/$target"
+sleep 1
+control=$(opens)
+kill "$watcher"
+if [ "$polled" -eq 0 ] && [ "$control" -gt 0 ]; then
+	ok "the view of the install step never opens the target: 0 opens in 10 s of polling (control: $control seen)"
+else
+	bad "opens of the target counted while the view polled: $polled in 10 s (control: $control)"
+fi
+
 press "Erase the disk and install"
 need "the destructive step asks first" 10 "Confirm: Erase the disk and install"
 argv="installer run --disk /dev/$target --confirm-name=$target --background"

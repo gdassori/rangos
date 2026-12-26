@@ -1189,6 +1189,10 @@ live_medium() {
 			return
 		fi
 	fi
+	# While an install runs no disk is opened here: finding the answer reads the disk and can
+	# mount a partition of it, and with a partition open the kernel refuses the new partition
+	# table os-data-init has just written (F64). A disk not known by then is not listed.
+	[ "$(install_status)" != running ] || return 0
 	if /usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" >/dev/null 2>&1; then lm=yes; else lm=no; fi
 	if [ -n "$lm_file" ] && mkdir -p "$STATE_DIR/live" 2>/dev/null; then
 		echo "$lm" > "$lm_file"
