@@ -97,8 +97,9 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
        (D02.9) puts it there, and only after it has looked into the initramfs it just made: its `init` and its
        `nlplug-findfs` are byte for byte those of the package mkinitfs, which take a key file only when the
        kernel command line names one; and it holds nothing that the features of the installer do not bring: no
-       key file, no token plugin of cryptsetup, no file of a feature of one's own. If that does not hold, the
-       image is made without the word, and the program says why. The word in `/etc/kernel/cmdline` never
+       key file, no token plugin of cryptsetup, no file of a feature of one's own, and no second archive after the first
+       (cpio would not list it, the kernel unpacks it). If that does not hold, or a step of the look fails,
+       whatever it wrote, the image is made without the word, and the program says why. The word in `/etc/kernel/cmdline` never
        reaches an image. The image before the one in use has the word of its own build; an image from before
        this rule, or made by hand, has none and gets the login screen;
      - of the words about unlocking the kernel command line of this boot (`/proc/cmdline`) has exactly the two

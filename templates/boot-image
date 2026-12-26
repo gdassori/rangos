@@ -139,18 +139,35 @@ take_back() {
 # And there is nothing in it that the features of the installer do not bring: no key file, no
 # token plugin of cryptsetup, no file of a feature of somebody's own. The installed files are
 # asked, not apk's database: while apk runs its hooks that is still the one from before.
+# Each step is asked whether it worked; one that did not refuses the word, whatever it wrote.
 only_passphrase() {
-	strange=$(sed 's|^\./||; s|^usr/||' "$tmp/files" | grep -vE "$KNOWN" | head -n 1)
-	if [ -n "$strange" ]; then why="the initramfs has a file of another feature: $strange"; return 1; fi
-	if [ -n "$(sort "$tmp/files" | uniq -d)" ]; then why="the initramfs has a file twice"; return 1; fi
-	names=$(grep -xE "(\./)?(init|(usr/)?${FINDFS#/})" "$tmp/files")
-	mkdir "$tmp/look" || { why="no temporary directory"; return 1; }
-	# shellcheck disable=SC2086
-	$unpack < "$tmp/initramfs" | (cd "$tmp/look" && cpio -id $names) 2> /dev/null
-	for f in "$INIT" "$FINDFS"; do
-		case $f in "$INIT") made=$tmp/look/init ;; *) made=$tmp/look/$(echo "$names" | grep "${FINDFS##*/}") ;; esac
-		if [ ! -f "$made" ] || ! cmp -s "$f" "$made"; then why="its ${made##*/} is not $f"; return 1; fi
-	done
+	why="the list of the initramfs cannot be read"
+	[ -s "$tmp/files" ] && sed 's|^\./||; s|^usr/||' "$tmp/files" > "$tmp/plain" && sort "$tmp/files" > "$tmp/sorted" || return 1
+	strange=$(grep -vE "$KNOWN" "$tmp/plain")
+	case $? in
+		1) ;;
+		0) why="the initramfs has a file of another feature: $(echo "$strange" | head -n 1)"; return 1 ;;
+		*) return 1 ;;
+	esac
+	twice=$(uniq -d "$tmp/sorted") || return 1
+	if [ -n "$twice" ]; then why="the initramfs has a file twice"; return 1; fi
+	# One name each: without a name cpio would unpack everything.
+	why="the initramfs does not have one init and one ${FINDFS##*/}"
+	init=$(grep -xE '(\./)?init' "$tmp/files") && findfs=$(grep -xE "(\./)?(usr/)?${FINDFS#/}" "$tmp/files") || return 1
+	case $init:$findfs in :* | *: | *[[:space:]]*) return 1 ;; esac
+	why="no temporary directory"
+	mkdir "$tmp/look" || return 1
+	# To the end of what the kernel gets: cpio stops after the first archive, the kernel does
+	# not, so only zeros may follow it.
+	why="the initramfs cannot be unpacked to look into it, or has something after its end"
+	$unpack < "$tmp/initramfs" 2> /dev/null | (
+		cd "$tmp/look" && cpio -id "$init" "$findfs" 2> /dev/null && rest=$(tr -d '\000' | wc -c) && [ "$rest" -eq 0 ]
+	) || return 1
+	why="its init is not $INIT"
+	[ -f "$tmp/look/$init" ] && [ ! -L "$tmp/look/$init" ] && cmp -s "$INIT" "$tmp/look/$init" || return 1
+	why="its ${FINDFS##*/} is not $FINDFS"
+	[ -f "$tmp/look/$findfs" ] && [ ! -L "$tmp/look/$findfs" ] && cmp -s "$FINDFS" "$tmp/look/$findfs" || return 1
+	why=
 }
 
 if [ -n "${1:-}" ] && [ "$1" != "$FLAVOR" ]; then
@@ -210,7 +227,8 @@ make_image() {
 	# and to hold what opens and mounts the root of this system.
 	initfscomp=$(. /etc/mkinitfs/mkinitfs.conf > /dev/null 2>&1; echo "${initfscomp:-gzip}")
 	if [ "$initfscomp" = none ]; then unpack="cat"; else unpack="$initfscomp -dc"; fi
-	$unpack < "$tmp/initramfs" | cpio -t > "$tmp/files" 2> /dev/null || fail "the initramfs of kernel $ver is damaged"
+	# cat: a decompressor that nobody reads to its end would fail for that alone.
+	$unpack < "$tmp/initramfs" | (cpio -t && cat > /dev/null) > "$tmp/files" 2> /dev/null || fail "the initramfs of kernel $ver is damaged"
 	missing=
 	grep -qx '\(\./\)\?init' "$tmp/files" || missing="$missing init"
 	grep -q "/modules/$ver/modules\.dep\$" "$tmp/files" || missing="$missing modules.dep"
