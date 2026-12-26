@@ -299,10 +299,16 @@ A film that got stuck is told from a good one by what is on it: the recorder typ
 only when the text a person would wait for stands on the screen, read off its picture
 (`test/film_read.py`), and `test/ci-film.py` looks for each part again in the finished film and
 prints at which second it found it. If a part does not come there is no film, and the page of the
-run says which part it was. The two secrets of the test disk are typed at questions that do not
-echo; every picture of the console, the serial line and the console's own memory are searched for
-them, and a recording that has a piece of one is thrown away. The film decides nothing: it is
-made after the results are collected and never fails the job.
+run says which part it was. The film decides nothing: it is made after the
+results are collected and never fails the job.
+
+The two secrets of the test disk are typed at questions that do not echo, and the film does not
+trust that. While one is typed nothing is recorded: the film stands still on the question, and its
+time goes on. The screen is looked at meanwhile, by its pixels: if the line of the question is not
+seen empty after it, before and after Enter, or if anything stands there in a later picture, there
+is no film. As a second look, the text of the serial line and of the console, and what can be
+read on the pictures, are searched for the two; that finds an echo but does not prove there is
+none.
 
 `site/check.py` requires of a run that has a film that the file is an MP4 a browser plays, of the
 recorded duration, size and checksum, within 15 MiB, with a list whose entries are in order and
