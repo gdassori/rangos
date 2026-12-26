@@ -1,2 +1,5 @@
+# What `installer run` refuses before any disk operation, one install at a time, and who
+# releases what: stand-ins in a container, no virtual machine and no disk (T11.3).
+test/installer-run.sh
 # The installer wizard: the seven views and their wrapper, in the booted image (T11.3).
 test/installer-views.sh
