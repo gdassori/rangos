@@ -29,7 +29,9 @@
 # is asked; what an agent says reaches the terminal with its control characters made
 # harmless (a sequence that would set the title of the terminal does not); an agent that
 # needs the network is never asked by the lookup; the install line does what it says (an
-# entry of the sandbox has none, a package named `which` gets `ao add -- which`); the PATH
+# entry of the sandbox has none, a package named `which` gets `ao add -- which`, the one
+# named `mise` `ao --core mise`, a command of a toolchain `ao mise <tool>`, with no mise
+# started by the lookup); the PATH
 # is read as the shell reads it, and a near name is suggested only if it is a command.
 # The scenario runs with a home directory of its own under /tmp: in this boot, which has no
 # data disk, the account cannot write its own home. That a line of learned.cmd in the real
@@ -417,11 +419,12 @@ else
   bad "and that line is on stderr: typed with 2> a file, the screen shows nothing and the file has one line"; show; cat "$tmp/typed.err"
 fi
 
-# --- The install line is a command that does what it says (the person's layer has two
-# entries for it: one of the sandbox, one for the package `which`, a verb of ao). ---
+# --- The install line is a command that does what it says (the person's layer has three
+# entries for it: one of the sandbox, one for the package `which`, a verb of ao, and one for
+# the package `mise`, a route of ao). ---
 sandbox="the package chromium belongs in the sandbox, and ao has no sandbox route yet (T05.9)"
 mkdir -p "$mine"
-printf '%s\n' 'boxdemo apk chromium @box "A browser kept in the sandbox"' 'whichdemo apk which "Locate a program"' > "$mine/demo.cmd"
+printf '%s\n' 'boxdemo apk chromium @box "A browser kept in the sandbox"' 'whichdemo apk which "Locate a program"' 'misedemo apk mise "Runtimes"' > "$mine/demo.cmd"
 typed box boxdemo
 if ended box 127 && vw cmd check "$mine/demo.cmd" > "$tmp/check" 2>&1 &&
   [ "$(printed box)" = "boxdemo: command not found.
@@ -456,7 +459,54 @@ if ended whichdemo 127 && printed whichdemo | grep -q '^ao: route core: which$' 
 else
   bad "an answer of a runs it and reaches ao's add with the package which; the JSON has the same line"; show; cat "$tmp/json" "$tmp/err"
 fi
+# T05.7: `ao add mise` is refused; the package of that name is asked for with --core.
+question_mise="[a] ao --core mise   [t] ao try --core mise (gone when the session ends)   [N] nothing:"
+for a in a t; do
+  typed "misedemo$a" misedemo
+  if wait_for 20 "$question_mise" && on_screen "misedemo is in the package mise: Runtimes" "Install with: ao --core mise"; then asks=yes; else asks=no; show; fi
+  say "$a"; key Enter
+  if [ "$asks" = yes ] && ended "misedemo$a" 127 && printed "misedemo$a" | grep -q '^ao: route core: mise$' && printed "misedemo$a" | grep -q '^ao: .*; nothing was changed$' && [ "$(packages)" = "$before" ]; then
+    ok "the package named mise: 'Install with: ao --core mise', and an answer of $a runs a request ao takes for it ('$(printed "misedemo$a" | grep '^ao: route')', then ao's own refusal on this medium); the question: $question_mise"
+  else
+    bad "the package named mise: 'Install with: ao --core mise', and an answer of $a runs a request ao takes for it"; show
+  fi
+done
 rm -f "$mine/demo.cmd"
+
+# --- T05.7: a command that comes with a toolchain. The lookup prints the line of the route
+# mise and starts nothing: not `ao mise`, and not the mise of the person, here a program
+# that writes down every call of it. ---
+mkdir -p "$HOME/.local/bin"
+: > "$tmp/mise.calls"
+cat > "$HOME/.local/bin/mise" <<EOF
+#!/bin/sh
+echo "mise \$*" >> $tmp/mise.calls
+echo "2099.1.1 linux-x64 (a stand-in)"
+EOF
+chmod 755 "$HOME/.local/bin/mise"
+node_json='{"command":"node","status":"known","route":"mise","target":"node@lts","install":"ao mise node@lts","description":"JavaScript runtime"}'
+ao which --json node < /dev/null > "$tmp/json" 2> "$tmp/err"; got=$?
+ao which node < /dev/null > "$tmp/out" 2>> "$tmp/err"; got=$got$?
+typed node node
+ended node 127; got=$got$?
+node_calls=$(lines_of "$tmp/mise.calls")
+ao mise < /dev/null > "$tmp/ao-mise" 2>&1; mise_rc=$?
+if [ "$got" = 000 ] && [ "$(cat "$tmp/json")" = "$node_json" ] && [ ! -s "$tmp/out" ] &&
+  [ "$(cat "$tmp/err")" = "node: command not found (try: ao mise node@lts)" ] &&
+  [ "$(printed node)" = "node: command not found.
+node is installed by the route mise: JavaScript runtime
+Install with: ao mise node@lts" ] && [ "$node_calls" = 0 ]; then
+  ok "ao which --json node, ao which node and node typed into the shell print the line 'ao mise node@lts' and start no mise: the one in ~/.local/bin, which writes down its calls, has $node_calls; the JSON: $(cat "$tmp/json")"
+else
+  bad "ao which --json node, ao which node and node typed into the shell print the line 'ao mise node@lts' and start no mise (calls: $node_calls)"; show; cat "$tmp/json" "$tmp/out" "$tmp/err" "$tmp/mise.calls"
+fi
+if [ "$mise_rc" -eq 0 ] && [ "$(cat "$tmp/mise.calls")" = "mise --version" ] &&
+  [ "$(cat "$tmp/ao-mise")" = "ao: route mise: mise 2099.1.1 is installed ($HOME/.local/bin/mise); nothing to do" ]; then
+  ok "control: the route itself, ao mise, does start that mise, and the call is written down: '$(cat "$tmp/mise.calls")'"
+else
+  bad "control: the route itself, ao mise, does start that mise, and the call is written down (exit $mise_rc)"; cat "$tmp/ao-mise" "$tmp/mise.calls"
+fi
+rm -f "$HOME/.local/bin/mise"
 
 # --- The PATH as the shell reads it, and one test for what a command is. ---
 mkdir -p "$tmp/rel/bin"
