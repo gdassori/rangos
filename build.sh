@@ -745,9 +745,15 @@ rootfs() {
   # file is root's; mode 755 for a file git marks executable and for a directory the
   # packages did not make, 644 for any other file. A directory the packages made keeps the
   # owner and mode they gave it. The checkout's uid, umask and times do not reach the image.
+  # usr/share/@PRODUCT_ID@ is the product's own directory under /usr/share (the installer's
+  # views, T11.3): its name in the image comes from the recipe, never from a path here.
   (cd overlay && find . -mindepth 1 | LC_ALL=C sort) > "$OUT/.overlay.list" || die "cannot list overlay/"
   while IFS= read -r p; do
     src=overlay/$p; dst=$OUT/rootfs/$p
+    case $p in
+      ./usr/share/@PRODUCT_ID@ | ./usr/share/@PRODUCT_ID@/*)
+        dst=$OUT/rootfs/usr/share/$PRODUCT_ID${p#./usr/share/@PRODUCT_ID@} ;;
+    esac
     if [ -d "$src" ] && [ ! -L "$src" ]; then
       [ -d "$dst" ] && continue
       mkdir -m 755 "$dst" || die "cannot create $dst"

@@ -2,6 +2,9 @@
 # Usage: qemu_py <image> <mode> [args...]. Needs docker and /dev/kvm; nothing is installed on the host.
 # EXTRA_DISK=<path to raw image> (env var, optional): attaches that file as an extra virtio
 # disk (/dev/vda in the guest; the ESP becomes /dev/vdb), e.g. to test mounting a filesystem other than the rootfs/ESP.
+# EXTRA_DISK2=<path to raw image> (env var, optional, only with EXTRA_DISK; T11.3): a second
+# extra virtio disk, after the first one (the ESP then comes third). Which name each disk
+# gets in the guest is for the test to find out (by size), not to assume.
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
 # needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
@@ -59,6 +62,12 @@ qemu_py() {
     [ -e "$EXTRA_DISK" ] || { echo "no such file: $EXTRA_DISK" >&2; return 1; }
     extra_disk_mount="-v $(realpath "$EXTRA_DISK"):/image/extra-disk.img"
     extra_disk_env="-e EXTRA_DISK=/image/extra-disk.img"
+  fi
+  if [ -n "${EXTRA_DISK2:-}" ]; then
+    [ -n "${EXTRA_DISK:-}" ] || { echo "EXTRA_DISK2 needs EXTRA_DISK" >&2; return 1; }
+    [ -e "$EXTRA_DISK2" ] || { echo "no such file: $EXTRA_DISK2" >&2; return 1; }
+    extra_disk_mount="$extra_disk_mount -v $(realpath "$EXTRA_DISK2"):/image/extra-disk2.img"
+    extra_disk_env="$extra_disk_env -e EXTRA_DISK2=/image/extra-disk2.img"
   fi
   passphrase_file=""
   if [ -n "${PASSPHRASE_FILE:-}" ]; then

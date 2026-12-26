@@ -1,0 +1,71 @@
+#!/bin/sh
+# The installer on a terminal (D11.1, T11.3): the seven steps, one view after the other.
+# The first console of the live medium starts it (/etc/inittab); it can also be started by
+# hand, as root, with an answers file whose values the steps then already have:
+#   installer-wizard [<answers file>]
+#
+# The steps are views (/usr/share/<product id>/installer/<step>.view) drawn by `vw`; every
+# check and every change is the installer CLI's (/usr/sbin/installer), which the views
+# call. This script only shows the step the CLI names, until the CLI names none:
+#   while step=$(installer next); do vw run --until <state>/next <views>/$step.view; done
+# plus one thing a view cannot do: ask for a passphrase. `vw` runs the commands of a view
+# without a terminal, so `installer ask` asks here, between two views, without echo.
+#
+# Nothing is created or read before Enter is pressed on the first screen.
+set -u
+
+# getty -n -l gives the program it starts "--" as its first argument.
+if [ "${1:-}" = -- ]; then shift; fi
+answers=${1:-}
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# A view passes no such variable on to the commands it runs: the wizard has one state.
+unset INSTALLER_STATE_DIR
+state=/run/installer
+
+. /etc/os-release || exit 1
+views=/usr/share/$ID/installer
+
+# Ctrl-c is a key of the views (it leaves the wizard, below); at a passphrase prompt it
+# does nothing.
+trap '' INT
+
+cat <<WELCOME
+
+${PRETTY_NAME:-$ID}: installer
+
+Seven steps: network, disk, encryption, user, agent, local model, install.
+Nothing on any disk is changed before the last step, and there not before you
+have confirmed the exact command.
+
+In a step: Tab moves, Enter presses or submits, Space flips a switch, ? lists
+the keys, Ctrl-c leaves the installer. A shell is on the second console
+(Ctrl-Alt-F2).
+
+Press Enter to start.
+WELCOME
+read -r _ || exit 0
+
+if [ -n "$answers" ]; then
+	installer answers "$answers" || exit 1
+fi
+
+while step=$(installer next); do
+	rc=0
+	vw run --until "$state/next" "$views/$step.view" || rc=$?
+	case $rc in
+		0) ;;
+		130 | 129 | 143)
+			echo "installer: left at the step '$step'; the answers given so far are kept."
+			exit "$rc" ;;
+		*)
+			echo "installer: the step '$step' cannot be shown (vw: exit status $rc)."
+			installer help "$step"
+			echo "Press Enter to try again."
+			read -r _ || exit 1 ;;
+	esac
+	installer ask || true
+done
+# `installer next` named no step: the machine is restarting or stopping, or it failed and
+# has said why. Either way, leave the message on screen for a moment.
+sleep 5

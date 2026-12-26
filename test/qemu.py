@@ -128,6 +128,11 @@ class Vm:
         if extra_disk and not rawdisk:  # extra virtio-blk disk (/dev/vda in the guest; the ESP shifts to vdb), e.g. a FAT test image
             args += ["-drive", f"file={extra_disk},format=raw,if=none,id=extra",
                      "-device", "virtio-blk-pci,drive=extra"]
+            # A second one (T11.3: the disk an install must leave alone).
+            extra_disk2 = os.environ.get("EXTRA_DISK2")
+            if extra_disk2:
+                args += ["-drive", f"file={extra_disk2},format=raw,if=none,id=extra2",
+                         "-device", "virtio-blk-pci,drive=extra2"]
         args += live_device
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         self.log = open(LOG, "wb")

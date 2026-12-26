@@ -1,0 +1,13 @@
+# Installer, step 4 of 7 (D11.1). One account; its password is asked on the terminal, like
+# the disk passphrase, and is never a value of this view.
+view "Install 4/7: user"
+text "One account. It is the only way in: root has no password."
+text "Type a name, a hostname or both, then Enter; an empty field changes nothing."
+form account "Account" -> installer user --name={name} --hostname={hostname}
+  field name "User name"
+  field hostname "Hostname"
+text now "Recorded" <- installer show user  every 2s
+button "Type the account password" -> installer password-set
+text said "Installer" <- installer said  every 2s
+button "Back: encryption" -> installer step luks
+button "Next: agent" -> installer step agent
