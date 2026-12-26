@@ -1,0 +1,2 @@
+# T03.9: the services of core-hw and desktop, booted with and without a network card (eight boots): rc-status, NetworkManager on eth0, nothing listening.
+test/services.sh
