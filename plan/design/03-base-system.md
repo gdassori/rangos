@@ -90,7 +90,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   memory, and `/var/log/messages` (2 MiB, 8 older files) when it is on a disk.
 - Wi-Fi joined on the medium (T11.21): the installer copies NetworkManager's profile
   (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only a file that
-  the `/etc` repository ignores (X22), asked of git for each one. Not iwd's file in
+  the `/etc` repository ignores (X22), asked of git for each one. What is at the destination
+  already, or a link on the way, is left as it is and counted as not carried over. Not iwd's file in
   `/var/lib/iwd`: NetworkManager holds the passphrase and gives it to iwd, which writes its own.
   Only with proof of a join: a time above 0 for the profile, from NetworkManager itself
   (`connection.timestamp`; measured with 1.58: set at once when a connection is up, and in the file
