@@ -86,7 +86,7 @@ check "its services are all in SERVICES_DEFAULT_core_hw: $services (not:${missin
 	eval '[ -n "$services" ] && [ -z "$missing" ]'
 
 docker run --rm --network none -v "$ROOT":/src:ro "alpine:${ALPINE_BRANCH#v}" \
-	sh /src/test/installed-network.sh in-container || fail=1
+	sh /src/test/installed-network.sh in-container || bad "the carry-over of a Wi-Fi network, in a container"
 
 # ---- 3. the install ----
 d=$ROOT/out/test
