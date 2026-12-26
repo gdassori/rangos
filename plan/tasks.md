@@ -699,6 +699,7 @@ greetd login with autologin (done-check rewritten: bash, not tmux, is the TTY ta
 - Done-check: boot on an installed system with an encrypted root (area 4, X21.2) unlocked by passphrase lands in a plain `bash -l` shell (superseded: was "the tmux session") without a password prompt; `rang session` from that shell starts the tmux layout; logout shows tuigreet; with the root unencrypted tuigreet shows at boot; `os.test=1` absent means no root autologin on ttyS0 (`test/run.sh` fails without the flag).
 - Out of scope: lock screen.
 - Note 2026-12-25 (ruling 1.36, D08.10): unchanged in what it delivers: the `bash -l` target is the fallback the launcher keeps and the state the TTY variants stay in if Q08.4 is answered (b). The switch of vt1 to the launcher is T08.15, which depends on this task.
+- Note 2026-12-26 (from T08.10): the installer has to put tmux and `/usr/libexec/os/os-status` on the disk, or the clause on `rang session` cannot hold; the user's shell becomes bash (D03.4, D08.1).
 
 ### T09.1 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`) [M4]
 Manifest and trust-bundle formats + verifier library/CLI (`os-verify`). Detail and decisions: `plan/design/09-security.md`.
@@ -850,7 +851,7 @@ Live-USB writer layout and persistence creation (shared code with T04.2). Detail
 
 ### T08.10 `rang session` [M3]
 `rang session` (new, X21.8/X21.9: the on-demand replacement for the retired boot-time tmux session, T08.8). Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] with a worker since 2026-12-26 (branch task/T08.10, stacked on task/T08.16, pull request 48, under ruling 1.42). Pushed b19a42d, run 51947935362.
+- Status: [~] in review, pull request 49 (b19a42d, which holds main at cd80a70). Run 51947935362 green, log and diff read by the orchestrator, `ci-list: 42 of 42`, `UKI identical`, session.sh 43 ok: every clause met, with `/bin/sh -l` in place of `bash -l` (no bash in the image, T08.1). The boot service that started tmux is deleted. Differences: the second, local tmux file of R08.6 not read, prefix-less keys not bound. Gap: an installed system has neither tmux nor `os-status`, the verb says `ao tmux`; to be closed by T08.1. The same run is the first with pull requests 44, 46, 47 and 48 together.
 - Depends: T03.10 (dispatcher skeleton), T08.1 (bash login shell; the area file's own text names T03.9, but the bash-login-shell behaviour this task needs is T08.1's done-check, not T03.9's core-hw/desktop service overlay; fixed 2026-12-24 to keep the milestone order valid)
 - Done-check: from a fresh `bash -l` login (no tmux running), `rang session` creates the 2-window layout of D08.2 and attaches to it; running it again while attached/detached re-attaches instead of creating a second session (`tmux ls` still shows one session named `PRODUCT_ID`); `rang session --json` exits 0 with the documented fields; nothing starts this automatically at login (`test/run.sh 'pgrep tmux'` after a fresh boot, before any manual `rang session` call, finds nothing).
 - Out of scope: the tmux keybindings and window content themselves (D08.2, already specified).
