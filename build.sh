@@ -774,8 +774,8 @@ rootfs() {
   rm -f "$OUT/.overlay.list"
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
   sed -i "s|@DEFAULT_USER@|$DEFAULT_USER|g" "$OUT/rootfs/etc/init.d/os-data" \
-    "$OUT/rootfs/etc/init.d/os-session" "$OUT/rootfs/etc/init.d/os-agent-state" \
-    "$OUT/rootfs/usr/libexec/os/shell" "$OUT/rootfs/usr/libexec/os/agent-placeholder"
+    "$OUT/rootfs/etc/init.d/os-agent-state" \
+    "$OUT/rootfs/usr/libexec/os/shell"
 
   # DEFAULT_USER account (D03.4, T08.8): uid 1000, shell /bin/sh, home /home/$DEFAULT_USER,
   # groups wheel/audio/video/render/netdev (no "input": D03.4). No installer exists yet to

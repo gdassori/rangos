@@ -5,17 +5,16 @@
 #   - every module D02.4 names is in the core-hw and the desktop image or built into their
 #     kernel, and so is virtio_pci, without which linux-lts sees no virtio disk;
 #   - the recipe's own variant has none of what recipe/modules-hw.list adds;
-#   - on each bus test/boot.sh reaches OS-READY in under 5 s;
+#   - on each bus test/boot.sh reaches OS-READY in under 5 s; on a slow runner, in the usual
+#     ratio to the time of core-vm on it (`in_time` in test/common.sh, F88);
 #   - on each bus the running system has found, by itself, the disk it was booted from, and
 #     reads the boot file on it back byte for byte. OS-READY alone does not say that: the
 #     root file system is in RAM, and the image boots just as well when no driver loads.
 # The disk is all there is: an ESP that holds one file, the UKI. Real hardware is not tested.
 set -u
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-cd "$ROOT" || exit 1
 unset VARIANT SOURCE_DATE_EPOCH IMAGE EXTRA_DISK DIRECT NET LIVE_FIRST DISK_BUS
-. ./recipe.conf
-LIMIT=5
+. "$(dirname "$0")/common.sh"
+cd "$ROOT" || exit 1
 
 fail=0
 ok() { echo "ok   - $*"; }
@@ -65,6 +64,8 @@ fi
 echo "== core-hw boots from a virtio and from an NVMe disk"
 uki=$(dir core-hw)/$PRODUCT_ID.efi
 sum=$(sha256sum < "$uki" | cut -d' ' -f1)
+machine=$(machine_secs)
+echo "core-vm, the measure of this runner: OS-READY after ${machine:-?} s, the faster of two boots"
 for bus in virtio nvme; do
   case $bus in virtio) disk=vda ;; nvme) disk=nvme0n1 ;; esac
   case $disk in *[0-9]) part=${disk}p1 ;; *) part=${disk}1 ;; esac
@@ -72,10 +73,10 @@ for bus in virtio nvme; do
   rc=$?
   echo "$bus: $out"
   secs=$(printf '%s\n' "$out" | sed -n 's/^OS-READY after \([0-9.]*\)s$/\1/p')
-  if [ "$rc" -eq 0 ] && [ -n "$secs" ] && awk -v s="$secs" -v l="$LIMIT" 'BEGIN { exit !(s < l) }'; then
-    ok "$bus: test/boot.sh $uki reaches OS-READY in ${secs} s (under $LIMIT s)"
+  if verdict=$(in_time "$secs" "$machine") && [ "$rc" -eq 0 ]; then
+    ok "$bus: test/boot.sh $uki: $verdict"
   else
-    bad "$bus: test/boot.sh $uki: exit $rc, OS-READY after '${secs}' s, wanted under $LIMIT s"
+    bad "$bus: test/boot.sh $uki: exit $rc, $verdict"
   fi
   # udev loads the drivers while the boot goes on: the disk may appear just after OS-READY.
   out=$(DISK_BUS=$bus IMAGE=$uki test/run.sh "

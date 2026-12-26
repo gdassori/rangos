@@ -89,6 +89,16 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   agent, `M-s` shell, `M-Space` launcher popup, `M-?` key help popup. Running `rang session`
   again while the session exists attaches to it (`-A`), so it is also the "get back to my
   layout" command.
+- As built by T08.10 (2026-12-26). The verb starts the session detached (`new-session -d`, then
+  `new-window`) and then attaches, so that both windows are there at the first attach; the effect is that of
+  `-A`. The window `sh` is the login shell of the account (F71; the text above says bash, which no variant
+  ships). The window `agent` runs `rang agent start` and, when that ends for any reason (no agent, no network,
+  the person left it), says so with the exit status and becomes that login shell. When the verb starts the tmux
+  server it sets the options below, then reads the files tmux itself reads (`~/.tmux.conf` and the others), so
+  the person's own settings win; a server that runs already keeps its options. Inside the session the verb does
+  nothing and exits 0; inside another session of the same server it switches to the layout; inside another tmux
+  server it refuses (exit 1). With no terminal, or with `--json`, it starts the session and attaches nothing.
+  `--json`: `session`, `started`, `attached`, `windows`. The keys without prefix above are not bound yet.
 - Launcher: `tmux display-popup -E -w 80% -h 80% 'vw run /usr/share/PRODUCT_ID/views/launcher.view'` (area 7 owns the
   file; user copies under `~/.config/PRODUCT_ID/views` shadow it, superseded path, was
   `/data/views`). If the view binary fails, the popup falls back to a plain shell.

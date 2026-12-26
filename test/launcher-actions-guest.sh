@@ -77,13 +77,13 @@ none='"action":"none","error":"no command is defined for this row yet"'
 sys_bad=
 sys shell "$(runs "\"$shell\",\"-l\"")"
 sys agent "$(runs '"/usr/bin/rang","agent","start"')"
-[ -z "$sys_bad" ] && ok "query --json: shell is $shell -l and agent is rang agent start; both run" || bad "query --json: not as expected:$sys_bad"
+sys session "$(runs '"/usr/bin/rang","session"')"
+[ -z "$sys_bad" ] && ok "query --json: shell is $shell -l, agent is rang agent start and session is rang session; the three run" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
-sys session "$(waits '"session"' false session)"
 sys suspend "$(waits '"power","suspend"' true power)"
 sys keys "$(waits '"keys"' false keys)"
 sys update "$(waits '"update"' false update)"
-[ -z "$sys_bad" ] && ok "query --json: session, suspend, keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
+[ -z "$sys_bad" ] && ok "query --json: suspend, keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
 for name in lock 'log out' reboot 'power off' display network; do sys "$name" "$none"; done
 [ -z "$sys_bad" ] && ok "query --json: lock, log out, reboot, power off, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
@@ -104,9 +104,8 @@ cd "$HOME" || exit 1
 # open_box: the launcher in a new terminal. Each part has its own, so that no wait is met by
 # what an earlier program left on the screen, and doas (persist) asks in each.
 open_box() {
-	$T kill-server 2> /dev/null
-	if ! $T new-session -d -s "$PANE" -x 100 -y 30 "rang launcher; sleep 600"; then
-		bad "a tmux terminal for the launcher"
+	if ! new_terminal -s "$PANE" -x 100 -y 30 "rang launcher; sleep 600"; then
+		bad "a tmux terminal for the launcher: $why"
 		exit 1
 	fi
 	steps "wait:1 $BOX"
@@ -213,6 +212,6 @@ steps type:agent 'wait:1 │ █ agent .* system +│' 'wait:1 │ Enter  run /u
 stepped "agent runs rang agent start (no agent is installed and there is no network: it says so and ends)"
 show "rang agent start, from its row"
 
-$T kill-server 2> /dev/null
+end_terminal || bad "$why"
 echo "launcher-actions-guest: the end"
 exit $fail
