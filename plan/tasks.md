@@ -951,7 +951,7 @@ New 2026-12-26 from finding F81: the boot image follows the kernel at every inst
 
 ### T02.19 The installed system speaks on the screen (F92) [M3]
 New 2026-12-26 from finding F92: the kernel command line the installer writes names the screen, and the serial line only where one is wanted. Detail: `plan/design/02-boot-image.md` (D02.10).
-- Status: [ ]
+- Status: [~] with the worker of T02.18 since 2026-12-26, after its review changes (branch task/T02.19, stacked on task/T02.18, under ruling 1.42).
 - Depends: T02.18
 - Done-check: a disk installed with the installer's defaults and booted with a screen shows the question for the passphrase on it (read off a picture of the screen), takes the passphrase from the keyboard and boots; the serial line asks nothing; an installation that asks for the serial console, as the tests do, works over it as today; a failed boot leaves its messages on the screen.
 - Out of scope: a graphical question for the passphrase; the keyboard layout at that question (a finding if it is not the one chosen at the installation).
