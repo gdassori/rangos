@@ -84,14 +84,18 @@ fn size(kib: u64) -> String {
     }
 }
 
-/// The text of the notice. `emptied`: the caches emptied just now.
-fn notice(now: Usage, emptied: &[&str]) -> String {
+/// The text of the notice. `emptied`: the caches emptied just now; `in_part`: those in which
+/// something is left.
+fn notice(now: Usage, emptied: &[&str], in_part: &[&str]) -> String {
     let mut s = format!("The disk is {} % full: {} left.\n", now.percent, size(now.avail_kib));
     if now.percent >= LAST {
         s += "Programs are about to fail when they save a file: free some space now.\n";
     }
     if !emptied.is_empty() {
         s += &format!("The download cache of {} was emptied to make room; nothing else was deleted.\n", emptied.join(" and of "));
+    }
+    if !in_part.is_empty() {
+        s += &format!("The download cache of {} was emptied only in part: something in it could not be deleted.\n", in_part.join(" and of "));
     }
     s += "What takes the space in your home: du -xh -d 1 ~ | sort -h\n";
     s
@@ -111,25 +115,36 @@ fn at(dir: &File, name: &OsStr) -> PathBuf {
     Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string()).join(name)
 }
 
-/// The directory `name` of `dir`, opened. `None`: there is none, it is a link, or what was
-/// opened is on another file system than `/` (emptying it would free nothing).
-fn open_in(dir: &File, name: &OsStr, root_dev: u64) -> Option<File> {
-    let sub = std::fs::OpenOptions::new().read(true).custom_flags(DIRECTORY_ITSELF).open(at(dir, name)).ok()?;
-    (sub.metadata().ok()?.dev() == root_dev).then_some(sub)
+/// The directory `name` of `dir`, opened. An error: there is none, it is a link, what was
+/// opened is on another file system than `/` (emptying it would free nothing), or the
+/// system does not open it for a reason of its own.
+fn open_in(dir: &File, name: &OsStr, root_dev: u64) -> std::io::Result<File> {
+    let sub = std::fs::OpenOptions::new().read(true).custom_flags(DIRECTORY_ITSELF).open(at(dir, name))?;
+    if sub.metadata()?.dev() == root_dev { Ok(sub) } else { Err(std::io::ErrorKind::CrossesDevices.into()) }
+}
+
+/// What a purge did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Purged {
+    /// What came free: counted for what was deleted, and for nothing else.
+    kib: u64,
+    /// Whether anything is still in the cache. This is looked up at the end, not worked out
+    /// from the errors on the way: an error of any kind leaves something there.
+    left: bool,
 }
 
 /// Empties the directory `names` lead to from `base`, one name after the other, and leaves
-/// the directory itself. Returns the KiB that came free; `None` if there is no such
-/// directory (`open_in`).
-fn purge(base: &Path, names: &[&str], root_dev: u64) -> Option<u64> {
+/// the directory itself. What cannot be opened or deleted stays, and the rest goes on.
+/// `None`: the cache itself cannot be opened (`open_in`), and nothing was done.
+fn purge(base: &Path, names: &[&str], root_dev: u64) -> Option<Purged> {
     let mut dir = File::open(base).ok()?;
     if dir.metadata().ok()?.dev() != root_dev {
         return None;
     }
     for name in names {
-        moment(Moment::Checked, name.as_ref());
-        dir = open_in(&dir, name.as_ref(), root_dev)?;
-        moment(Moment::Opened, name.as_ref());
+        moment(Moment::Checked, name.as_ref()).ok()?;
+        dir = open_in(&dir, name.as_ref(), root_dev).ok()?;
+        moment(Moment::Opened, name.as_ref()).ok()?;
     }
     let mut walk = Walk { top: &dir, root_dev, blocks: 0, moved: 0 };
     loop {
@@ -137,7 +152,8 @@ fn purge(base: &Path, names: &[&str], root_dev: u64) -> Option<u64> {
         walk.empty(&dir, LEVELS);
         // What was moved up is emptied by the next round.
         if walk.moved == before {
-            return Some(walk.blocks / 2);
+            let left = std::fs::read_dir(at(&dir, OsStr::new(""))).map_or(true, |mut names| names.next().is_some());
+            return Some(Purged { kib: walk.blocks / 2, left });
         }
     }
 }
@@ -161,33 +177,31 @@ impl Walk<'_> {
             let path = at(dir, &name);
             let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
             if !m.is_dir() {
-                moment(Moment::Delete, &name);
                 // A name in the open directory: this cannot reach anything outside it.
-                if std::fs::remove_file(&path).is_ok() && m.nlink() == 1 {
+                let gone = moment(Moment::Delete, &name).and_then(|()| std::fs::remove_file(&path));
+                if gone.is_ok() && m.nlink() == 1 {
                     self.blocks += m.blocks();
                 }
                 continue;
             }
-            moment(Moment::Checked, &name);
-            let Some(sub) = open_in(dir, &name, self.root_dev) else { continue };
-            moment(Moment::Opened, &name);
+            let sub = moment(Moment::Checked, &name).and_then(|()| open_in(dir, &name, self.root_dev));
+            let Ok(sub) = sub.and_then(|sub| moment(Moment::Opened, &name).map(|()| sub)) else { continue };
             if levels == 0 {
                 let up = format!(".{NAME}.{}.{}", std::process::id(), self.moved);
                 self.moved += u64::from(std::fs::rename(&path, at(self.top, up.as_ref())).is_ok());
                 continue;
             }
             self.empty(&sub, levels - 1);
-            moment(Moment::Delete, &name);
             // Whatever has this name by now, only an empty directory can go here.
-            if std::fs::remove_dir(&path).is_ok() {
+            if moment(Moment::Delete, &name).and_then(|()| std::fs::remove_dir(&path)).is_ok() {
                 self.blocks += m.blocks();
             }
         }
     }
 }
 
-/// The moments of the walk at which a test changes the cache under it. Nothing happens at
-/// them outside the tests.
+/// The moments of the walk at which a test changes the cache under it, or has the system
+/// refuse the next step. Nothing happens at them outside the tests.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Moment {
     /// The name was looked at, or is about to be opened.
@@ -199,7 +213,9 @@ enum Moment {
 }
 
 #[cfg(not(test))]
-fn moment(_: Moment, _: &OsStr) {}
+fn moment(_: Moment, _: &OsStr) -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(test)]
 use tests::moment;
@@ -209,7 +225,7 @@ fn root_dev() -> Option<u64> {
 }
 
 /// The cache of apk, unless apk is at work: it may be about to install from there.
-fn purge_apk(root_dev: u64) -> Option<u64> {
+fn purge_apk(root_dev: u64) -> Option<Purged> {
     let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(APK_LOCK).ok()?;
     lock.try_lock().ok()?;
     purge(Path::new("/"), &["var", "cache", "apk"], root_dev)
@@ -229,12 +245,18 @@ fn people(passwd: &str) -> Vec<(u32, u32, PathBuf)> {
 
 /// The cache of mise in `home`, emptied by a child with the rights of the account: this
 /// program again, as `os-diskwatch purge <home>`.
-fn purge_mise(uid: u32, gid: u32, home: &Path) -> Option<u64> {
+fn purge_mise(uid: u32, gid: u32, home: &Path) -> Option<Purged> {
     let mut c = Command::new(std::env::current_exe().ok()?);
     // Without other groups: std drops them all when root sets another uid.
     c.arg0(NAME).arg("purge").arg(home).uid(uid).gid(gid).env_clear().current_dir("/").stderr(Stdio::null());
-    let (ok, kib) = sub::capture(&mut c, 32, PURGE_TIME)?;
-    String::from_utf8(kib).ok()?.trim().parse().ok().filter(|_| ok)
+    let (ok, said) = sub::capture(&mut c, 32, PURGE_TIME)?;
+    parse_purged(std::str::from_utf8(&said).ok()?).filter(|_| ok)
+}
+
+/// What the child says: `824` or `824 left`.
+fn parse_purged(said: &str) -> Option<Purged> {
+    let (kib, left) = said.trim().split_once(' ').unwrap_or((said.trim(), ""));
+    Some(Purged { kib: kib.parse().ok()?, left: !left.is_empty() })
 }
 
 /// Writes the notice in one step: a login never reads half of one.
@@ -255,35 +277,34 @@ fn watch() -> Result<(), String> {
     let write = |text: String| write_notice(path, &text).map_err(|e| format!("{NOTICE}: {e}"));
     let mut now = measure()?;
     let known = path.exists();
-    let (mut emptied, mut freed) = (Vec::new(), 0);
+    let (mut emptied, mut in_part, mut freed) = (Vec::new(), Vec::new(), 0);
     if now.percent >= PURGE {
         // The notice first: whatever holds the rest up, a login says that the disk is full.
         if !known {
-            write(notice(now, &[]))?;
+            write(notice(now, &[], &[]))?;
         }
         let dev = root_dev().ok_or("/ cannot be looked at")?;
-        if let Some(kib) = purge_apk(dev) {
-            emptied.push("apk");
-            freed += kib;
-        }
         let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-        let mise: Vec<u64> = people(&passwd).iter().filter_map(|(uid, gid, home)| purge_mise(*uid, *gid, home)).collect();
-        if !mise.is_empty() {
-            emptied.push("mise");
-            freed += mise.iter().sum::<u64>();
+        let mise = people(&passwd).iter().filter_map(|(uid, gid, home)| purge_mise(*uid, *gid, home)).collect();
+        for (name, purged) in [("apk", Vec::from_iter(purge_apk(dev))), ("mise", mise)] {
+            if !purged.is_empty() {
+                if purged.iter().any(|p| p.left) { &mut in_part } else { &mut emptied }.push(name);
+                freed += purged.iter().map(|p| p.kib).sum::<u64>();
+            }
         }
         now = measure()?;
     }
     if now.percent < WARN {
         let _ = std::fs::remove_file(path);
     } else {
-        write(notice(now, &emptied))?;
+        write(notice(now, &emptied, &in_part))?;
     }
     // One line in the system log when something has changed, not one every five minutes.
     if freed > 0 || (!known && now.percent >= WARN) {
         let mut line = format!("the disk is {} % full, {} left", now.percent, size(now.avail_kib));
         if freed > 0 {
-            line += &format!("; emptied the cache of {}: {} freed", emptied.join(" and of "), size(freed));
+            let all: Vec<String> = emptied.iter().map(|n| n.to_string()).chain(in_part.iter().map(|n| format!("{n} (in part)"))).collect();
+            line += &format!("; emptied the cache of {}: {} freed", all.join(" and of "), size(freed));
         }
         let _ = Command::new("logger").args(["-t", NAME, "-p", "daemon.warning", &line]).stdin(Stdio::null()).status();
     }
@@ -306,8 +327,8 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         // Never as root: what makes this half safe is that it has the account's rights only.
         [word, home] if word == "purge" && !pkg::is_root() => {
             match root_dev().and_then(|dev| purge(Path::new(home), &[".cache", "mise"], dev)) {
-                Some(kib) => {
-                    let _ = writeln!(out, "{kib}");
+                Some(p) => {
+                    let _ = writeln!(out, "{}{}", p.kib, if p.left { " left" } else { "" });
                     0
                 }
                 None => 1,
@@ -337,12 +358,17 @@ mod tests {
     #[test]
     fn the_notice_says_what_happened_and_what_to_do() {
         let at = |percent: u64| Usage { percent, avail_kib: (100 - percent) * 10240 };
-        let text = notice(at(91), &[]);
+        let text = notice(at(91), &[], &[]);
         assert_eq!(text, "The disk is 91 % full: 90 MiB left.\nWhat takes the space in your home: du -xh -d 1 ~ | sort -h\n");
-        let text = notice(at(96), &["apk", "mise"]);
+        let text = notice(at(96), &["apk", "mise"], &[]);
         assert!(text.contains("The download cache of apk and of mise was emptied to make room; nothing else was deleted.\n"), "{text}");
-        assert!(!text.contains("about to fail"), "{text}");
-        assert!(notice(at(98), &["apk"]).contains("about to fail"));
+        assert!(!text.contains("about to fail") && !text.contains("in part"), "{text}");
+        let text = notice(at(96), &["apk"], &["mise"]);
+        assert!(text.contains("The download cache of apk was emptied to make room; nothing else was deleted.\nThe download cache of mise was emptied only in part: something in it could not be deleted.\n"), "{text}");
+        assert_eq!(parse_purged("824\n"), Some(Purged { kib: 824, left: false }));
+        assert_eq!(parse_purged("824 left\n"), Some(Purged { kib: 824, left: true }));
+        assert_eq!((parse_purged(""), parse_purged("left")), (None, None));
+        assert!(notice(at(98), &["apk"], &[]).contains("about to fail"));
         assert_eq!((size(3), size(1023 * 1024), size(1572864)), ("3 KiB".into(), "1023 MiB".into(), "1.5 GiB".into()));
     }
 
@@ -377,6 +403,11 @@ mod tests {
         }
     }
 
+    /// What files take on this file system, whatever that is.
+    fn kib(files: &[PathBuf]) -> u64 {
+        files.iter().map(|p| std::fs::metadata(p).unwrap().blocks()).sum::<u64>() / 2
+    }
+
     #[test]
     fn a_purge_empties_the_cache_and_no_link_leads_it_out() {
         let t = Tmp::new("inside");
@@ -385,13 +416,14 @@ mod tests {
         symlink(t.0.join("projects"), t.0.join(".cache/mise/dir")).unwrap();
         symlink(t.0.join("projects/p"), t.0.join(".cache/mise/node/file")).unwrap();
         symlink("/no/such/place", t.0.join(".cache/mise/dangling")).unwrap();
-        let freed = purge(&t.0, &[".cache", "mise"], t.dev()).unwrap();
-        assert!(freed >= 3 * 8, "{freed} KiB");
+        let files = kib(&gone);
+        let purged = purge(&t.0, &[".cache", "mise"], t.dev()).unwrap();
+        assert!(purged.kib >= files && !purged.left, "{purged:?}, the files had {files} KiB");
         assert!(gone.iter().all(|p| !p.exists()));
         assert!(kept.iter().all(|p| std::fs::read(p).unwrap().len() == 9000));
         assert_eq!(std::fs::read_dir(t.0.join(".cache/mise")).unwrap().count(), 0);
         // empty by now, and that is no failure
-        assert_eq!(purge(&t.0, &[".cache", "mise"], t.dev()), Some(0));
+        assert_eq!(purge(&t.0, &[".cache", "mise"], t.dev()), Some(Purged { kib: 0, left: false }));
     }
 
     #[test]
@@ -411,22 +443,18 @@ mod tests {
         assert!(t.0.join("one/.cache/mise").is_symlink() && t.0.join("two/.cache").is_symlink());
     }
 
-    type Hook = Box<dyn FnMut(Moment, &OsStr)>;
+    type Hook = Box<dyn FnMut(Moment, &OsStr) -> std::io::Result<()>>;
     thread_local! {
         static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
     }
 
-    pub(super) fn moment(m: Moment, name: &OsStr) {
-        HOOK.with_borrow_mut(|h| {
-            if let Some(h) = h {
-                h(m, name);
-            }
-        })
+    pub(super) fn moment(m: Moment, name: &OsStr) -> std::io::Result<()> {
+        HOOK.with_borrow_mut(|h| h.as_mut().map_or(Ok(()), |h| h(m, name)))
     }
 
     /// One purge of `~/.cache/mise`, with `change` made the first time the walk is at that
     /// moment with that name. The change has been made when this returns.
-    fn purge_while(t: &Tmp, when: Moment, name: &'static str, change: impl FnOnce() + 'static) -> Option<u64> {
+    fn purge_while(t: &Tmp, when: Moment, name: &'static str, change: impl FnOnce() + 'static) -> Option<Purged> {
         let mut change = Some(change);
         let made = std::rc::Rc::new(std::cell::Cell::new(false));
         let seen = made.clone();
@@ -437,6 +465,7 @@ mod tests {
                     seen.set(true);
                 }
             }
+            Ok(())
         })));
         let freed = purge(&t.0, &[".cache", "mise"], t.dev());
         HOOK.set(None);
@@ -514,43 +543,83 @@ mod tests {
         let top = File::open("/").unwrap();
         let dev = |p: &str| std::fs::metadata(p).unwrap().dev();
         assert_ne!(dev("/"), dev("/proc"));
-        assert!(open_in(&top, "proc".as_ref(), dev("/")).is_none());
-        assert!(open_in(&top, "proc".as_ref(), dev("/proc")).is_some());
+        assert!(open_in(&top, "proc".as_ref(), dev("/")).is_err());
+        assert!(open_in(&top, "proc".as_ref(), dev("/proc")).is_ok());
     }
 
     #[test]
     fn a_deep_cache_is_emptied_with_a_few_open_directories() {
         let t = Tmp::new("deep");
         let deep = ["d"; 300].join("/");
-        t.file(&format!(".cache/mise/{deep}/a"));
+        let file = kib(&[t.file(&format!(".cache/mise/{deep}/a"))]);
         let most = std::rc::Rc::new(std::cell::Cell::new(0));
         let (seen, top) = (most.clone(), t.0.clone());
         HOOK.set(Some(Box::new(move |_, _| {
             let open = std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter(|e| std::fs::read_link(e.path()).is_ok_and(|p| p.starts_with(&top)));
             seen.set(seen.get().max(open.count()));
+            Ok(())
         })));
-        let freed = purge(&t.0, &[".cache", "mise"], t.dev());
+        let purged = purge(&t.0, &[".cache", "mise"], t.dev());
         HOOK.set(None);
-        assert!(freed.unwrap() >= 300 * 4, "{freed:?}");
+        assert!(purged.is_some_and(|p| p.kib >= file && !p.left), "{purged:?}, the file had {file} KiB");
         assert_eq!(std::fs::read_dir(t.0.join(".cache/mise")).unwrap().count(), 0);
         assert!((30..=LEVELS as usize + 3).contains(&most.get()), "{} directories were open at once", most.get());
     }
 
-    /// Deeper than any path can be written out.
+    /// Deeper than a path can be written out (PATH_MAX, 4096 bytes), so that only a walk by
+    /// handles gets there. It has to stay under 8192 bytes: where a container is confined by
+    /// AppArmor, that writes out the whole path for each access, and refuses the access with
+    /// ENAMETOOLONG when it is longer than its `path_max`, 2 * PATH_MAX. 100 levels were
+    /// fine on a machine without it, and could not be made on the one that builds.
     #[test]
     fn a_cache_deeper_than_a_path_is_long_is_emptied() {
+        const PATH_MAX: usize = 4096;
         let t = Tmp::new("long");
         t.file(".cache/mise/a");
         let name = "n".repeat(250);
-        let mut dir = File::open(t.0.join(".cache/mise")).unwrap();
-        for _ in 0..100 {
-            std::fs::create_dir(at(&dir, name.as_ref())).unwrap();
-            dir = open_in(&dir, name.as_ref(), t.dev()).unwrap();
+        let cache = t.0.join(".cache/mise");
+        let mut length = cache.as_os_str().len();
+        let mut dir = File::open(&cache).unwrap();
+        for level in 1..=24 {
+            length += 1 + name.len();
+            let made = std::fs::create_dir(at(&dir, name.as_ref())).and_then(|()| open_in(&dir, name.as_ref(), t.dev()));
+            dir = made.unwrap_or_else(|e| panic!("the test cannot make its tree here: level {level}, a path of {length} bytes: {e}"));
         }
         std::fs::write(at(&dir, "a".as_ref()), "x").unwrap();
         drop(dir);
-        purge(&t.0, &[".cache", "mise"], t.dev()).unwrap();
-        assert_eq!(std::fs::read_dir(t.0.join(".cache/mise")).unwrap().count(), 0);
+        assert!(length > PATH_MAX, "the tree is only {length} bytes deep: a path reaches all of it, and this shows nothing");
+        assert!(!purge(&t.0, &[".cache", "mise"], t.dev()).unwrap().left);
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+    }
+
+    /// The system can refuse any step for a reason of its own, as above. Then the purge ends,
+    /// counts what did go and nothing more, and says that something is left.
+    #[test]
+    fn what_the_system_refuses_is_left_and_never_taken_for_empty() {
+        for (i, (when, name)) in [(Moment::Checked, "node"), (Moment::Checked, "deep"), (Moment::Opened, "node"), (Moment::Delete, "b"), (Moment::Delete, "node")].into_iter().enumerate() {
+            let t = Tmp::new(&format!("refused{i}"));
+            let gone = kib(&[t.file(".cache/mise/a")]);
+            let refused = t.file(".cache/mise/node/deep/b");
+            HOOK.set(Some(Box::new(move |m, n| if m == when && n == name { Err(std::io::Error::from_raw_os_error(36)) } else { Ok(()) })));
+            let purged = purge(&t.0, &[".cache", "mise"], t.dev()).unwrap();
+            HOOK.set(None);
+            assert!(purged.left, "{when:?} {name}: {purged:?}");
+            assert!(!t.0.join(".cache/mise/a").exists(), "{when:?} {name}: the rest did not go on");
+            assert!(t.0.join(".cache/mise/node").exists());
+            if when != Moment::Delete || name == "b" {
+                assert!(refused.exists());
+                assert_eq!(purged.kib, gone, "{when:?} {name}");
+            }
+            // The next run, five minutes later, finds it.
+            assert!(!purge(&t.0, &[".cache", "mise"], t.dev()).unwrap().left);
+        }
+        // The cache itself: nothing was done, and nothing is said to be emptied.
+        let t = Tmp::new("refused");
+        let file = t.file(".cache/mise/a");
+        HOOK.set(Some(Box::new(|_, n| if n == "mise" { Err(std::io::Error::from_raw_os_error(36)) } else { Ok(()) })));
+        assert_eq!(purge(&t.0, &[".cache", "mise"], t.dev()), None);
+        HOOK.set(None);
+        assert!(file.exists());
     }
 
     #[test]
@@ -558,7 +627,7 @@ mod tests {
         let t = Tmp::new("hardlink");
         let a = t.file(".cache/mise/a");
         std::fs::hard_link(&a, t.0.join("kept")).unwrap();
-        assert_eq!(purge(&t.0, &[".cache", "mise"], t.dev()), Some(0));
+        assert_eq!(purge(&t.0, &[".cache", "mise"], t.dev()), Some(Purged { kib: 0, left: false }));
         assert!(!a.exists() && t.0.join("kept").exists());
     }
 

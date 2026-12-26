@@ -173,7 +173,8 @@ banner=$(printf '%s\n' "$out" | sed -n '/^BANNER-BEGIN$/,/^BANNER-END$/p')
 said=$(printf '%s\n' "$banner" | grep -c '^The disk is 9[56] % full: [0-9]* MiB left\.$') || true
 check "Done-check: at 96 % a login shell shows the banner" [ "$said" -eq 1 ]
 check "the banner says what was done, and nothing else was" \
-	line "$banner" "The download cache of apk and of mise was emptied to make room; nothing else was deleted."
+	all "$banner" "The download cache of apk was emptied to make room; nothing else was deleted." \
+	"The download cache of mise was emptied only in part: something in it could not be deleted."
 check "a shell that nobody types in does not show it" line "$out" "NOT-ASKED-FOR: 0"
 check "the notice is root's, and everybody can read it" line "$out" "NOTICE-FILE: 644 root"
 want_gone="/home/$DEFAULT_USER/.cache/mise/a
@@ -193,7 +194,7 @@ check "the four links out of the caches were not followed, to the person's files
 	eval '[ "$(tagged "$out" GONE)" = "$want_gone" ] && line "$out" "PLANTED-LINKS: 4"'
 check "nothing is left of the directories there either, but root's and the one another file system is mounted on" \
 	line "$out" "CACHE-DIRS: . ./mounted ./roots "
-if printf '%s\n' "$out" | grep -q '^LOG: .*emptied the cache of apk and of mise: [0-9]* KiB freed$'; then
+if printf '%s\n' "$out" | grep -q '^LOG: .*emptied the cache of apk and of mise (in part): [0-9]* KiB freed$'; then
 	ok "the system log has the purge and how much came free"
 else
 	bad "the system log has the purge and how much came free"

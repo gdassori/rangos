@@ -253,6 +253,9 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
     they are. The name of an emptied directory is the one thing resolved again, in its parent's handle, by `rmdir`: it
     removes an empty directory or nothing. At most 32 levels are open; a directory below them is moved up into the cache
     and emptied from there.
+  - **What cannot be opened or deleted**, for whatever reason, stays, and the rest goes on; the next run finds it. What came free
+    is counted for what was deleted only. Whether the cache is empty is looked up at the end: if anything is left, the notice says
+    "emptied only in part".
   - **`rang repair <disk>`** runs on the live medium only. The kernel has the running root mounted, so there it says what to do
     instead. It never chooses a disk: without one it lists those with a partition named `PRODUCT_ID-root`. It works on that one
     partition, only while nothing holds it, through a mapping named after its process, and closes that mapping and no other on
