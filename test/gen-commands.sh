@@ -36,10 +36,13 @@ expect good 0 '' "htop apk htop \"process monitor\"
 @vendor deb https://example.org/repo stable main $KEY
 code deb code @vendor \"an editor\"
 node mise node@lts
+mise mise \"toolchains\"
 fdfind alias fd
 apt note \"use: ao <package>\""
 expect route 1 "$tmp/route.cmd:2: unknown route \`rpm\`" "a apk a
 b rpm b"
+expect mise 1 "$tmp/mise.cmd:2: \`mise\` needs a target" "mise mise
+node mise"
 expect twice 1 "$tmp/twice.cmd:3: command \`a\` is already defined on line 1" "a apk a
 
 a apk b"
@@ -202,7 +205,7 @@ if [ -d "$DB/generated" ]; then
   "$VW" cmd check "$DB/generated" && ok "cmd check commands/generated: exit 0" || bad "cmd check commands/generated"
   n=$(cat "$DB"/generated/*.cmd | wc -l)
   [ "$n" -ge 900 ] && ok "commands/generated/*.cmd: $n lines" || bad "commands/generated/*.cmd: $n lines, fewer than 900"
-  for want in '^htop apk htop( |$)' '^fdfind alias fd$' '^code deb code @microsoft( |$)' '^node mise node@lts( |$)'; do
+  for want in '^htop apk htop( |$)' '^fdfind alias fd$' '^code deb code @microsoft( |$)' '^node mise node@lts( |$)' '^mise mise "'; do
     cat "$DB"/generated/*.cmd | grep -qE -- "$want" && ok "commands/generated has $want" || bad "commands/generated has no $want"
   done
   n=$(lock_rows "$DB/SOURCES.lock")
