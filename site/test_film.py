@@ -1,10 +1,13 @@
-"""The checks of site/test.py on the film of a run (F69): site/add_run.py -> site/build.py
+"""The checks of site/test.py on the film of a run (F69, F80): site/add_run.py -> site/build.py
 -> site/check.py on made-up reports. Run by site/test.py (run(tmp, check, py)); needs no
 VM, no encoder and no player: the films here are MP4 files written box by box, as large
 as their headers, which is all the site reads of a film.
 
-  1. A report with a film: film.mp4 reaches the run's directory and the recordings it was
-     made from (casts/) do not; the page of the run, and index.html for the latest run,
+Checks 1 to 5 run on a film of format 1, which the site has of older runs and has the longer
+list; what it is made of besides that list is the same in both.
+
+  1. A report with a film: film.mp4 reaches the run's directory and a file the report has
+     besides (casts/) does not; the page of the run, and index.html for the latest run,
      show the film in a <video controls preload="metadata"> served from the site, with
      the list of its entries, each a link that carries its second; site/check.py accepts
      the site and its last line names the film.
@@ -24,6 +27,11 @@ as their headers, which is all the site reads of a film.
   5. Films are kept for the latest FILM_RUNS runs: site/build.py deletes the film of an
      older run, whose page then says that it is no longer kept; site/check.py accepts
      that, names those runs, and refuses a film kept beyond them.
+  6. A film of format 2, the installed system in use: it stands on the page before
+     everything else of the run, with its parts as links; the page says that it is at real
+     speed and what of it an install does not bring; site/check.py accepts it next to a film
+     of format 1 of the run before, and refuses faults of its list and a format it does not
+     know.
 """
 import html
 import json
@@ -193,8 +201,8 @@ def run(tmp, check, py):
     run_dir = os.path.join(site, "runs", "600")
     check("film: film.mp4 reaches the run's directory, the recordings do not",
           files_under(run_dir) == ["film.mp4", "index.html", "run.json", "showcase/index.json", "showcase/rang-help.txt"]
-          and "film.mp4" in added[0].stdout and "not published: the 3 file(s) of casts/" in added[0].stdout,
-          str(files_under(run_dir)) + added[0].stdout)
+          and "film.mp4" in added[0].stdout and "not published (not in the list of report files): casts/01.cast" in added[0].stderr,
+          str(files_under(run_dir)) + added[0].stdout + added[0].stderr)
     hits = [rel for rel in files_under(site) if RECORDING_MARK.encode() in open(os.path.join(site, rel), "rb").read()]
     check("film: nothing of a recording is in any file of the site", hits == [], str(hits))
     with open(os.path.join(run_dir, "index.html"), encoding="utf-8") as f:
@@ -462,5 +470,59 @@ def run(tmp, check, py):
     r = py("site/check.py", site)
     check("film: a film kept beyond them: check.py refuses",
           r.returncode == 1 and f"a film kept beyond the latest {film.FILM_RUNS} runs" in r.stderr, r.stderr.strip()[-300:])
-    check("film: the bounds: 10 MiB a film, the latest 12 runs",
-          (film.FILM_MAX_BYTES, film.FILM_RUNS) == (10 * 1024 * 1024, 12))
+    check("film: the bounds: 15 MiB a film, the latest 12 runs",
+          (film.FILM_MAX_BYTES, film.FILM_RUNS) == (15 * 1024 * 1024, 12))
+
+    # 6. The installed system in use.
+    def in_use(run, report):
+        run["film"] = {
+            **{k: v for k, v in run["film"].items() if k not in ("speed", "line_rate", "idle_cap_s", "real_seconds")},
+            "format": 2, "fps": 15, "items": [
+                {"kind": "step", "id": "login", "title": "The login", "start": 3.2},
+                {"kind": "step", "id": "services", "title": "vw run services <all>", "start": 7.933},
+                {"kind": "step", "id": "leave", "title": "The way out", "start": 18.0}]}
+
+    site, added, r = site_of("use", [("600", report), ("601", make_report(tmp, "use", change=in_use))])
+    with open(os.path.join(site, "runs", "601", "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    with open(os.path.join(site, "index.html"), encoding="utf-8") as f:
+        index = f.read()
+    with open(os.path.join(site, "runs", "600", "index.html"), encoding="utf-8") as f:
+        older = f.read()
+    check("film: the installed system in use: the film stands before everything else of the run, on its page and on index.html",
+          all(0 < p.index("<video") < min(p.index(x) for x in ('class="facts"', "<table", "<h3 id=\"showcase")) and
+              p.index("<h3") == p.index('<h3 id="film"') for p in (page, index)), page[:1500])
+    check("film: its parts are listed with their times, as links that carry their seconds",
+          'src="film.mp4#t=' not in page and '<a href="film.mp4#t=7.933" data-film-t="7.933">vw run services &lt;all&gt;</a>' in page
+          and page.count("data-film-t=") == 3 and '<span class="at">0:07</span>' in page, page[page.find("<ol>"):][:500])
+    check("film: the page says that it is at real speed and names what of it an install does not bring; the page of a film of the "
+          "tests says what it said", film.ABOUT in page and film.FROM_TEST_DISK in page and "Not in real time" not in page
+          and "Not in real time" in older and film.ABOUT not in older)
+    check("film: check.py accepts both, and its last line names the film of the latest",
+          r.returncode == 0 and "2 film(s); film of run 601: 20.0 s, " in r.stdout and "3 entries" in r.stdout,
+          r.stdout.strip()[-300:] + r.stderr.strip()[-300:])
+
+    def then(change):
+        def both(run, report):
+            in_use(run, report)
+            change(run["film"])
+        return both
+
+    for what, words, change in (
+        ("an entry of the film of the tests", "entry 2 of the film has no kind or no title", entry(1, kind="test")),
+        ("entries out of order", "entry 3 of the film starts at 1.0", entry(2, start=1.0)),
+        ("an entry after its end", "entry 3 of the film starts at 21.0", entry(2, start=21.0)),
+        ("a format that is not known", "the film is of a format that is not known: 3", put("format", 3)),
+        ("no format", "the film is of a format that is not known: None", put("format", None)),
+        ("a format that is a list", "the film is of a format that is not known: [2]", put("format", [2])),
+    ):
+        bad = make_report(tmp, "use-bad", change=then(change))
+        with open(os.path.join(bad, "run.json"), encoding="utf-8") as f:
+            stated = json.load(f)
+        add = py("site/add_run.py", os.path.join(tmp, "film-site-use"), "602", bad)
+        with open(os.path.join(tmp, "film-site-use", "runs", "602", "run.json"), encoding="utf-8") as f:
+            published = json.load(f)
+        check(f"film: the installed system in use, with {what}: refused, and published without it",
+              any(words in p for p in film.film_problems(stated, stated["film"], os.path.join(bad, "film.mp4")))
+              and add.returncode == 0 and words in published["film"].get("error", ""), str(published.get("film")))
+        shutil.rmtree(bad)

@@ -1,6 +1,6 @@
 //! `os-netstate` (T08.2, D08.2): writes `/run/os/net.state`, one line that says how this
 //! machine is connected, for the status line. It is this binary under a second name (the
-//! link at `PROGRAM`), a service that sleeps in the kernel until something changes.
+//! link in `/usr/libexec/os`), a service that sleeps in the kernel until something changes.
 //!
 //! The line, whose last word says how to read it:
 //!   off           no network
@@ -37,8 +37,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The second name of `rang` that is this service.
-pub const PROGRAM: &str = "/usr/libexec/os/os-netstate";
+/// The name this runs under: a link to `/usr/bin/rang` in `/usr/libexec/os`.
+pub const NAME: &str = "os-netstate";
 const FILE: &str = "net.state";
 
 /// Letters of an SSID that are shown: with ` 100%` it fits in a field of the launcher (32)
