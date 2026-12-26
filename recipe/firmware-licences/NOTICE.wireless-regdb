@@ -1,0 +1,4 @@
+regulatory.db and regulatory.db.p7s are the wireless regulatory database, from the package
+wireless-regdb. Its package names the ISC licence. The licence text with its copyright lines
+is in the source of wireless-regdb (file LICENSE); neither the package nor this directory
+has it yet.

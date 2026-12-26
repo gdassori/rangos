@@ -18,10 +18,11 @@ die() { echo "build.sh: $1" >&2; exit "${2:-1}"; }
 #   - the build tools below, all they depend on and the packages the container image came
 #     with in TOOLS_LOCK, one file for every variant. They decide bytes of the image too: the EFI stub and ukify (the UKI), rust
 #     and cargo (rang, ao, vw), cpio and xz (the initramfs), busybox (its depmod writes
-#     the module indexes, and its sed, awk and find run all through this script).
+#     the module indexes, and its sed, awk and find run all through this script),
+#     squashfs-tools and cryptsetup (its veritysetup; the network pack).
 # `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
 # the variants; a file there is used only if its SHA-256 is the lock's.
-BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools mtools rust systemd-efistub tar ukify xorriso xz zstd"
+BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio cryptsetup dosfstools mtools rust squashfs-tools systemd-efistub tar ukify xorriso xz zstd"
 TOOLS_LOCK=recipe/tools.lock
 APK_CACHE=out/.cache/apk
 
@@ -65,8 +66,8 @@ verify_alpine_keys() {
 # does not read yet (and LOCK_FILE, which has a default). VARIANT_KEYS are the keys a variant
 # may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
 RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST OVERLAYS INITRD_COMPRESS"
-RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE"
-VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT"
+RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
+VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
 # D01.8, D02.8 (docs/versions.md): the release channels. PRODUCT_VERSION is X.Y.Z, or
 # X.Y.0-beta.N, which only the beta channel may carry.
@@ -451,6 +452,14 @@ lock() {
   resolve "$APK" "$PWD/$OUT/.repo/keys" "$setfile" "$PWD/$OUT/.repo" \
     $PACKAGES "$PRODUCT_ID-initramfs-stub" "linux-$KERNEL_FLAVOR"
   write_lock "$setfile" "${LOCK_FILE:-recipe.lock}" recipe.lock
+  # The packages the network pack is made from (T02.17): not installed, so a lock of their own.
+  if has_net_pack; then
+    resolve "$APK" "$ALPINE_KEYS_DIR" "$setfile" "" $NET_PACK_PACKAGES
+    # Only the firmware: a package's install script wants a shell, and none is run.
+    grep '^linux-firmware-' "$setfile" > "$setfile.fw" || die "no firmware package among $NET_PACK_PACKAGES"
+    mv "$setfile.fw" "$setfile"
+    write_lock "$setfile" "$NET_PACK_LOCK" net-pack.lock
+  fi
   rm -rf "$setfile" "$OUT/.stub" "$OUT/.repo"
 }
 
@@ -487,6 +496,12 @@ iso() {
   # UEFI only: El Torito EFI entry + the same ESP as a GPT partition (hybrid, dd-able).
   tree=$OUT/.isotree; rm -rf "$tree"; mkdir -p "$tree"
   mkdir -p "$tree/EFI"; cp "$esp" "$tree/EFI/esp.img"
+  # The network pack (T02.17), under the name the UKI looks for.
+  if has_net_pack; then
+    pack=$(sed -n 's/^FILE=//p' "$OUT/rootfs/etc/os/net-pack.conf")
+    [ -n "$pack" ] && mkdir -p "$tree/${pack%/*}" && cp "$OUT/net-pack.img" "$tree/$pack" \
+      || die "no network pack for the ISO"
+  fi
   # xorriso records the times of the files it is given: the epoch, not when they were made.
   find "$tree" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $tree"
   xorriso -as mkisofs -V "$label" -o "$OUT/$PRODUCT_ID.iso" \
@@ -577,15 +592,36 @@ os_verify() {
   echo "built out/bin/os-verify"
 }
 
-# prune_modules <rootfs> <kver>: keep only the modules matching the globs of the files
-# $MODULES_LIST names (plus their modules.dep dependencies), store them decompressed,
-# regenerate the module indexes.
-prune_modules() {
-  md=$1/lib/modules/$2; keepf=$PWD/$OUT/.mod.keep
+# has_net_pack: does this variant's medium carry a network pack (T02.17)?
+has_net_pack() { [ -n "${NET_PACK_PACKAGES:-}" ]; }
+
+# net_pack <rootfs>: the network pack of the medium (T02.17, D02.4): the wireless drivers
+# prune_modules left in $OUT/net-pack/modules and the firmware the drivers ask for, taken
+# from the packages of NET_PACK_LOCK, as one squashfs image, $OUT/net-pack.img. The root gets
+# the image's name and dm-verity root hash, with which overlay-hw/usr/libexec/os/net-pack
+# finds and checks it on the medium. scripts/net-pack makes the image.
+net_pack() {
+  fwd=$OUT/.net-pack.fw; rm -rf "$fwd"; mkdir -p "$fwd"
+  for p in $NET_PACK_PACKAGES; do
+    lock_entries "$NET_PACK_LOCK" | grep -q "^$p " || die "$NET_PACK_LOCK does not name $p; ./build.sh lock writes a new one"
+  done
+  for f in $(lock_files "$NET_PACK_LOCK"); do
+    tar -xzf "$f" -C "$fwd" lib/firmware || die "cannot unpack $f"
+  done
+  lock_entries "$NET_PACK_LOCK" > "$fwd/packages" || die "cannot read $NET_PACK_LOCK"
+  mkdir -p "$1/etc/os"
+  sh scripts/net-pack "$1" "$fwd" "$OUT/net-pack" "$OUT/net-pack.img" "$PRODUCT_ID" > "$1/etc/os/net-pack.conf" \
+    || die "cannot make the network pack"
+  rm -rf "$fwd"
+}
+
+# module_set <module directory> <out-file> <list file>...: the modules matching the globs of
+# the list files and their modules.dep dependencies, as sorted paths in the directory.
+module_set() {
+  msd=$1 msf=$2; shift 2
   # Globs -> awk regexes over the module name ('-' and '_' equivalent).
-  sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' $MODULES_LIST \
+  sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' "$@" \
     | tr - _ | sed -e 's/[.]/[.]/g' -e 's/[*]/.*/g' -e 's/?/./g' -e 's/^/^(/' -e 's/$/)$/' > "$OUT/.mod.pat"
-  total=$(wc -l < "$md/modules.dep")
   awk -v patf="$OUT/.mod.pat" '
     BEGIN { while ((getline l < patf) > 0) pat[++np] = l }
     { sub(/:$/, "", $1); f = $1; n = f; sub(/.*\//, "", n); sub(/[.]ko.*/, "", n); gsub(/-/, "_", n)
@@ -598,7 +634,27 @@ prune_modules() {
           for (k = 1; k <= m; k++) if (!(d[k] in keep)) { keep[d[k]] = 1; ch = 1 } }
       } while (ch)
       for (f in keep) print f
-    }' "$md/modules.dep" | sort > "$keepf"
+    }' "$msd/modules.dep" | sort > "$msf"
+  rm -f "$OUT/.mod.pat"
+}
+
+# prune_modules <rootfs> <kver>: keep only the modules matching the globs of the files
+# $MODULES_LIST names (plus their modules.dep dependencies), store them decompressed,
+# regenerate the module indexes. With a network pack, what $NET_PACK_MODULES adds to that set
+# goes to $OUT/net-pack/modules: the indexes name it too, under pack/, which in the image is a
+# link to where the pack is mounted.
+prune_modules() {
+  md=$1/lib/modules/$2; keepf=$PWD/$OUT/.mod.keep; packf=$PWD/$OUT/.mod.pack
+  module_set "$md" "$keepf" $MODULES_LIST
+  total=$(wc -l < "$md/modules.dep")
+  : > "$packf"
+  if has_net_pack; then
+    module_set "$md" "$packf.all" $MODULES_LIST $NET_PACK_MODULES
+    comm -13 "$keepf" "$packf.all" > "$packf"
+    (cd "$md" && while read -r f; do
+       mkdir -p "pack/${f%/*}" && gzip -dc "$f" > "pack/${f%.gz}" || exit 1
+     done < "$packf") || die "cannot take the modules of the network pack"
+  fi
   (cd "$md" && find kernel -type f -name '*.ko*' | sort | comm -23 - "$keepf" | xargs rm -f)
   (cd "$md" && for f in $(cat "$keepf"); do
      case $f in *.gz) gzip -dc "$f" > "${f%.gz}" && rm -f "$f" ;; esac; done)
@@ -613,8 +669,14 @@ prune_modules() {
   for f in modules.dep modules.alias modules.symbols; do
     LC_ALL=C sort "$md/$f" > "$md/$f.sorted" && mv "$md/$f.sorted" "$md/$f" || die "cannot sort $md/$f"
   done
+  if has_net_pack; then
+    rm -rf "$OUT/net-pack"; mkdir -p "$OUT/net-pack"
+    mv "$md/pack" "$OUT/net-pack/modules" && ln -s /run/net-pack/fs/modules "$md/pack" \
+      || die "cannot move the modules of the network pack"
+    echo "modules: $(wc -l < "$packf") more for the network pack ($(du -sm "$OUT/net-pack/modules" | cut -f1) MB)"
+  fi
   echo "modules: kept $(wc -l < "$keepf") of $total ($(du -sm "$md" | cut -f1) MB)"
-  rm -f "$OUT/.mod.pat" "$keepf"
+  rm -f "$keepf" "$packf" "$packf.all"
 }
 
 # build_stub <dir>: write the initramfs stub, a tiny apk package that is empty except for
@@ -679,11 +741,11 @@ rootfs() {
   mkdir -p "$OUT"
   need_epoch
   verify_alpine_keys
-  for f in $MODULES_LIST; do [ -r "$f" ] || die "no module list $f (MODULES_LIST of $VARIANT)"; done
+  for f in $MODULES_LIST ${NET_PACK_MODULES:-}; do [ -r "$f" ] || die "no module list $f (MODULES_LIST or NET_PACK_MODULES of $VARIANT)"; done
   stub=$PRODUCT_ID-initramfs-stub
   # The initramfs of an earlier build does not outlive the start of this one: if this one
   # stops, `efi` must not find it and take it for the result.
-  rm -f "$OUT/initrd.img"
+  rm -f "$OUT/initrd.img" "$OUT/net-pack.img"
 
   # The lock decides what is installed (D02.6, D09.9): its .apk files, each with the
   # lock's SHA-256 and a signature of a pinned Alpine key, and nothing else. A version the
@@ -693,8 +755,10 @@ rootfs() {
   # tools, and the signatures are checked by the tools lock's apk.
   lock_file=${LOCK_FILE:-recipe.lock}
   fetch_locked "$lock_file"
+  if has_net_pack; then fetch_locked "$NET_PACK_LOCK"; fi
   install_tools
   verify_signatures "$lock_file"
+  if has_net_pack; then verify_signatures "$NET_PACK_LOCK"; fi
 
   # A local repository of the lock's files and the stub: the only one apk sees, with the
   # network off, so the solver can pick nothing the lock does not name.
@@ -772,6 +836,7 @@ rootfs() {
   done < "$OUT/.overlay.list"
   done
   rm -f "$OUT/.overlay.list"
+  if has_net_pack; then net_pack "$OUT/rootfs"; fi
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
   sed -i "s|@DEFAULT_USER@|$DEFAULT_USER|g" "$OUT/rootfs/etc/init.d/os-data" \
     "$OUT/rootfs/etc/init.d/os-session" "$OUT/rootfs/etc/init.d/os-agent-state" \

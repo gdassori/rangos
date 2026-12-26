@@ -7,4 +7,5 @@ description: Inspect the network of this system (addresses, routes, name servers
 - Configuration: `/etc/network/interfaces`, read by ifupdown-ng. `ifquery --list` names the configured interfaces. The service: `rc-service networking status`.
 - The installer configures loopback, and DHCP on the first wired interface, eth0.
 - Changing the file, `ifup <interface>` and `ifdown <interface>` need root: see os-priv.
-- There is no Wi-Fi set-up yet, and NetworkManager is not installed.
+- On the live medium for laptops NetworkManager runs the network instead, wired and Wi-Fi: use
+  nmcli. Elsewhere nmcli is not found, and there is no Wi-Fi set-up yet.

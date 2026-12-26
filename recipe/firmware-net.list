@@ -1,0 +1,26 @@
+# Firmware the network drivers ask for by a name they work out from the card, so that
+# `modinfo -F firmware` does not say it (T02.17). What modinfo says is taken from the modules
+# themselves by scripts/net-pack and is not repeated here. Format: <glob under /lib/firmware,
+# without .zst>  # reason. A line that matches no file of the packages stops the build.
+
+# iwlwifi builds the name from the step of the chip and of its radio, asks for the newest
+# version it knows (c107, 100 for the radios gf and hr) and goes down from there. Its module
+# information names other steps of these chips than the ones the packages have firmware for.
+iwlwifi-bz-b0-fm-c0-c107.ucode     # radio of BE201
+iwlwifi-bz-b0-wh-b0-c107.ucode     # radio of BE211 and BE213
+iwlwifi-bz-b0-gf-a0-100.ucode      # radio of AX211
+iwlwifi-bz-b0-hr-b0-100.ucode      # radio of AX201
+iwlwifi-sc-a0-wh-b0-c107.ucode     # radio of BE211 and BE213, next platform
+iwlwifi-sc2-a0-wh-b0-c107.ucode    # the same, the one after it
+iwlwifi-bz-b0-*.pnvm               # radio data that goes with the firmware above
+iwlwifi-gl-c0-fm-c0.pnvm           # the same for BE200
+iwlwifi-6000-4.ucode               # Centrino 6200 and 6300: the driver asks for 6, then 5, then 4
+
+ath10k/QCA9377/hw1.0/board-2.bin   # board data, looked for before board.bin
+ath11k/QCA2066/hw2.1/*             # a card of the driver its module information leaves out
+ath11k/QCA6698AQ/hw2.1/*           # the same
+ath12k/QCC2072/hw1.0/*             # the same
+
+ath10k/QCA6174/hw*/notice_*        # no driver asks for these: notices that go with the firmware
+ath10k/QCA9377/hw1.0/notice_*      # the same
+ath10k/QCA988[7X]/hw*/notice_*     # the same

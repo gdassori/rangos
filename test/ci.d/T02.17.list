@@ -1,0 +1,2 @@
+# T02.17: the live medium of core-hw boots with each network card QEMU has and gets an address; its network pack is checked before use; the firmware the network modules ask for is on it (ten boots).
+test/net-medium.sh

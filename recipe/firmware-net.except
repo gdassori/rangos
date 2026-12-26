@@ -1,0 +1,49 @@
+# Firmware the network drivers of the medium name and the medium does not have, each with the
+# reason (T02.17). Format: <glob under /lib/firmware, without .zst>  # reason. scripts/net-pack
+# leaves a file that matches out even if a package has it, and stops the build on a name that
+# no package has and no line here matches; test/net-medium.sh checks the same on the booted
+# medium. "Not published": not in linux-firmware 20261124.
+
+# Not published; the driver takes another file or does without.
+iwlwifi-6000-6.ucode               # version 4 is there and the driver goes down to it
+iwlwifi-bz-a0-*                    # an early step of the chip; b0 is there
+iwlwifi-gl-b0-*                    # an early step of the chip; c0 is there
+iwlwifi-ma-a0-*                    # an early step of the chip; b0 is there
+iwlwifi-sc-a0-fm-b0-*              # an early step of the radio; c0 is there
+iwlwifi-sc-a0-wh-a0-*              # an early step of the radio; b0 is there
+iwlwifi-sc2-a0-wh-a0-*             # an early step of the radio; b0 is there
+ath10k/QCA6174/hw2.1/firmware-4.bin # an older format; firmware-5 is there
+ath10k/QCA6174/hw3.0/firmware-5.bin # another format; firmware-6 is there
+ath10k/QCA988X/hw2.0/firmware-[23].bin # older formats; firmware-5 is there
+ath10k/QCA988*/hw*/board-2.bin     # the driver goes on to board.bin, which is there
+rtl_nic/rtl8157-1.fw               # a patch of the PHY; the driver goes on without it
+rtl_nic/rtl8159-1.fw               # the same
+brcm/brcmfmac*.clm_blob            # channel tables, for the chips that have none published; the driver goes on without
+brcm/brcmfmac*.txcap_blob          # the same
+brcm/brcmfmac*-pcie.txt            # board data as a file, for cards that do not hold their own
+
+# Not published; the card does not work from this medium.
+iwlwifi-sc-a0-gf4-a0-*             # no firmware for this pairing of chip and radio
+iwlwifi-sc-a0-hr-b0-*              # the same
+iwlwifi-sc2-a0-fm-c0-*             # the same
+iwlwifi-dr-a0-*                    # a chip there is no firmware for
+mediatek/mt7928/*                  # the same
+brcm/brcmfmac43430b0-sdio.bin      # only board files of single-board computers exist
+brcm/brcmfmac4355*                 # no firmware for this chip
+brcm/brcmfmac4359*                 # no firmware for this chip
+brcm/brcmfmac4364b[23]-pcie.*      # no firmware for this chip
+brcm/brcmfmac4365[bc]-pcie.bin     # no firmware for this chip
+brcm/brcmfmac43752-*               # no firmware for this chip
+brcm/brcmfmac4377b3-pcie.*         # no firmware for this chip
+brcm/brcmfmac4378b[13]-pcie.*      # no firmware for this chip
+brcm/brcmfmac4387c2-pcie.*         # no firmware for this chip
+
+# Published and left out: no machine this image runs on has the hardware.
+ath11k/*/nfa7[26]5/*               # the driver takes nfa765 on Arm boards only and nfa725 never
+ath12k/WCN7850/hw2.0/ncm865/*      # the driver never asks for it
+ath11k/QCN9074/*                   # a card of access points
+ath12k/QCN9274/*                   # a card of access points
+brcm/brcmfmac*,*                   # board files of device tree machines (vendor,board)
+brcm/brcmfmac*-sdio.*.bin          # the same: every file this name matches is one of those
+brcm/brcmfmac4343[69]*             # single-board computers; the package has them from another source, with no licence named
+brcm/brcmfmac43456-sdio*           # the same

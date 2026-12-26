@@ -91,7 +91,13 @@ class Vm:
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
-        args += ["-nic", "user,model=virtio-net-pci"] if net else ["-nic", "none"]
+        # $NET_MODEL (T02.17): that card instead of the virtio one.
+        nic = os.environ.get("NET_MODEL") or "virtio-net-pci"
+        if net and nic == "usb-net":  # a USB adapter, on a controller of its own
+            args += ["-device", "qemu-xhci,id=netusb", "-netdev", "user,id=net0",
+                     "-device", "usb-net,netdev=net0,bus=netusb.0"]
+        else:
+            args += ["-nic", f"user,model={nic}"] if net else ["-nic", "none"]
         live_device = []  # $LIVE_FIRST: the live medium's own device, with a boot index
         if direct:
             for p in (KERNEL, INITRD):

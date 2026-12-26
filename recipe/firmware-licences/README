@@ -1,0 +1,15 @@
+Licences of the firmware on the live medium
+
+FILES names the licence of each firmware file: the file's name under /lib/firmware, a tab,
+the name of the licence's file in this directory. The texts are those of linux-firmware
+20261124, unchanged (GPL-2.0: the one of the kernel sources); which file has which licence
+is what its list WHENCE says.
+
+The firmware is not part of this system: it is loaded into the network cards, belongs to the
+companies that make them, and comes unchanged from the packages of linux-firmware. The
+licences allow passing it on in this form, with the licence next to it. Several also forbid
+taking it apart or using it with other hardware than the maker's.
+
+ath9k_htc is free software; its source is at https://github.com/qca/open-ath9k-htc-firmware.
+The brcm .txt files are board data under the GPL, and are their own source.
+The notices of ath10k, ath11k and ath12k (notice*, Notice.txt) are next to the firmware.
