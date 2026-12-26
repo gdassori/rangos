@@ -754,6 +754,53 @@ fn ask(places: &Places, agent: &Agent, a: &Args, input: &mut dyn Read, out: &mut
     }
 }
 
+/// Whom `ao which` may turn to for a command that is in no list (D05.6 steps 6 and 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// The active agent answers one prompt on this machine, at no cost: it is asked.
+    Local(String),
+    /// The active agent is installed and answers one prompt, but over the network, at a
+    /// cost or with a model to name: it is asked only by the person (X4).
+    ByThePerson(String),
+    /// No agent that answers one prompt is installed.
+    Nobody,
+}
+
+/// The active agent as the one to ask about a command nobody asked it about: `Local` if
+/// its definition says `needs none` and `caps oneshot` without `cost`, its `ask` line
+/// names no model, and its program is installed.
+pub(crate) fn for_a_miss() -> Asked {
+    for_a_miss_in(&Places::live())
+}
+
+fn for_a_miss_in(places: &Places) -> Asked {
+    let Ok(id) = active(places) else { return Asked::Nobody };
+    let Ok(Some((agent, _))) = find(places, &id) else { return Asked::Nobody };
+    let d = &agent.def;
+    let Some(line) = d.ask.as_ref().filter(|_| d.has("oneshot")) else { return Asked::Nobody };
+    if find_program(agentfile::program(line)).is_none() {
+        return Asked::Nobody;
+    }
+    if d.needs == Needs::None && !d.has("cost") && !line.contains(&Arg::Ph(Ph::Model)) {
+        Asked::Local(id)
+    } else {
+        Asked::ByThePerson(id)
+    }
+}
+
+/// One prompt to the agent `id`, handed over as `rang agent ask <id>` does it: the answer,
+/// or the line that says why there is none. The agent runs in `/`, not in the directory
+/// the person is in: nothing of a project there is the agent's to read for a question
+/// the person did not ask (D06.7 point 10).
+pub(crate) fn answer(id: &str, prompt: &str) -> Result<Vec<u8>, String> {
+    let _ = std::env::set_current_dir("/");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    match run_in(&Places::live(), &["ask".to_string(), id.to_string()], &mut prompt.as_bytes(), &mut out, &mut err) {
+        0 => Ok(out),
+        _ => Err(String::from_utf8_lossy(&err).lines().next().unwrap_or("no answer").to_string()),
+    }
+}
+
 /// The section of the manual page.
 pub fn man() -> String {
     let mut s = String::from(".SH AGENT\n");
@@ -833,6 +880,35 @@ mod tests {
     const ARGV: &str = "agent argv-agent\ncheck echo argv 1\nask sh -c 'printf \"[%s]\" \"$#\" \"$@\"' sh -- {prompt}\nneeds none\ncaps oneshot\nperm os\n";
     const CAT: &str = "agent cat-agent\ncheck echo cat 1\nask cat\naskin stdin\nneeds none\ncaps oneshot\nperm os\n";
     const CHAT: &str = "agent chat-agent\ncheck echo chat 1\nstart sh\nneeds none\ncaps interactive\nperm os\n";
+
+    // D05.6 step 6, X4: whom `ao which` asks without having been told to.
+    #[test]
+    fn only_a_local_agent_at_no_cost_is_asked_for_a_miss() {
+        let d = Dirs::new("miss");
+        let chosen = |id: &str| {
+            let (code, _, err) = d.run(&["use", id], b"");
+            assert_eq!(code, 0, "{err}");
+            for_a_miss_in(&d.places())
+        };
+        // Before any choice the active agent is Claude Code: it needs the network and
+        // costs something, so it is never the one, installed or not.
+        assert_ne!(for_a_miss_in(&d.places()), Asked::Local("claude".to_string()));
+        d.user("echo-agent", ECHO);
+        assert_eq!(chosen("echo-agent"), Asked::Local("echo-agent".to_string()));
+        d.user("chat-agent", CHAT);
+        assert_eq!(chosen("chat-agent"), Asked::Nobody);
+        d.user("net-agent", &ECHO.replace("echo-agent", "net-agent").replace("needs none", "needs net").replace("caps oneshot offline", "caps oneshot"));
+        assert_eq!(chosen("net-agent"), Asked::ByThePerson("net-agent".to_string()));
+        d.user("cost-agent", &ECHO.replace("echo-agent", "cost-agent").replace("caps oneshot offline", "caps oneshot cost"));
+        assert_eq!(chosen("cost-agent"), Asked::ByThePerson("cost-agent".to_string()));
+        d.user("model-agent", &ECHO.replace("echo-agent", "model-agent").replace("ask echo {prompt}", "ask echo {model} -- {prompt}").replace("caps oneshot offline", "caps oneshot model"));
+        assert_eq!(chosen("model-agent"), Asked::ByThePerson("model-agent".to_string()));
+        d.user("gone-agent", &ECHO.replace("echo-agent", "gone-agent").replace("ask echo", "ask /nonexistent/zz9"));
+        assert_eq!(chosen("gone-agent"), Asked::Nobody);
+        // A choice that names no definition.
+        std::fs::write(d.places().config.unwrap().join("agent"), "nobody-there\n").unwrap();
+        assert_eq!(for_a_miss_in(&d.places()), Asked::Nobody);
+    }
 
     #[test]
     fn the_shipped_definition_is_what_the_code_did_and_what_ao_checks_after_the_install() {
