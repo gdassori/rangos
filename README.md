@@ -292,7 +292,9 @@ it; a part of the list moves the film to its start.
 The system in the film is what the installer installs. What an install does not bring yet is on
 the test disk only (`test/film-disk-guest.sh`): sway with the keys and colours of the design, the
 terminal, the browser, udev and the two views. The kernel is told from outside to use the screen
-as its console, because the installed system asks for its passphrase on the serial line only.
+as its console, because the installed system asks for its passphrase on the serial line only, and
+to show there only its errors: it is still finding devices when that question comes, and would
+write about them over it.
 Nothing of this boot is written to the disk.
 
 A film that got stuck is told from a good one by what is on it: the recorder types the next key
@@ -309,6 +311,11 @@ seen empty after it, before and after Enter, or if anything stands there in a la
 is no film. As a second look, the text of the serial line and of the console, and what can be
 read on the pictures, are searched for the two; that finds an echo but does not prove there is
 none.
+
+A message that comes on the screen at one of these questions cannot be told from an echo. So the
+secret is typed only when the screen has been still for a while, and if something comes even then
+the machine is started again and the film begins anew, three times at most. The log says in
+numbers what differed, and nothing of what was on the screen.
 
 `site/check.py` requires of a run that has a film that the file is an MP4 a browser plays, of the
 recorded duration, size and checksum, within 15 MiB, with a list whose entries are in order and

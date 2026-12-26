@@ -101,7 +101,7 @@ class Vm:
             args += ["-vga", "none", "-device", "VGA,edid=on,xres=1280,yres=800",
                      "-device", "qemu-xhci", "-device", "usb-tablet",
                      "-qmp", f"unix:{screen},server=on,wait=off",
-                     "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 os.film=1"]
+                     "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 loglevel=4 os.film=1"]
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).

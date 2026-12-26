@@ -33,6 +33,9 @@ text.
      of one character; after Enter; a message of the kernel) there is no film, no picture with
      it is in frames.bin, and nothing of the screen is printed; nor when the entry fails, or
      when a later part does not come with the console of the entry still there.
+     A message that comes after one of the two questions: the machine is started again, and
+     there is a film if the next start is quiet; none after three, and the log says in numbers
+     what differed. A screen that is only drawn anew is waited for.
   6. test/film-record.sh without the installed disk leaves the reason.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
@@ -378,10 +381,12 @@ class Console:
     characters of a secret: "" (nothing), "all", "odd" (each a little changed, as a font the
     reader does not know would), "one" (only the third), "late" (all, once Enter is pressed),
     "kernel" (no echo, but a message comes after the question). hang: "passphrase" (nothing
-    follows it) or "login" (it does not come)."""
+    follows it) or "login" (it does not come). late: the stage ("passphrase", "password") in
+    which a message comes a moment after the question, "flicker" for a screen that is black for
+    a moment instead."""
 
-    def __init__(self, echo="", hang=""):
-        self.echo, self.hang = echo, hang
+    def __init__(self, echo="", hang="", late=""):
+        self.echo, self.hang, self.late, self.looks = echo, hang, late, 0
         self.lock = threading.Lock()
         self.screen, self.row, self.column = Picture(), 49, 0
         self.shift, self.typed, self.stage, self.begun = False, "", "passphrase", time.monotonic()
@@ -430,7 +435,12 @@ class Console:
         with self.lock:
             if command == "screendump":
                 shown = Picture()
-                shown.pixels[:] = self.screen.pixels
+                self.looks += self.stage == ("passphrase" if self.late == "flicker" else self.late)
+                if self.looks == 3 and self.late != "flicker":
+                    self.late, self.looks = "", 0
+                    self.say("[    2.0] usb 1-2: a new device\n")
+                if self.looks != 3 or self.late != "flicker":
+                    shown.pixels[:] = self.screen.pixels
                 if int((time.monotonic() - self.begun) * 5) % 2:  # the cursor blinks
                     shown.box(self.column * 8, self.row * 16 + 14, 8, 2, GREY)
                 with open(filename, "wb") as f:
@@ -444,8 +454,9 @@ class Console:
                     self.pressed(next((c for c, name in names.items() if name == key), key))
 
 
-def record(tmp, machine, parts=None):
-    """main of the recorder with that machine, up to the shell: (exit status, what it printed,
+def record(tmp, machine, parts=None, takes=1):
+    """main of the recorder with that machine (or what makes one for each start of it, takes at
+    most), up to the shell: (exit status, what it printed,
     record.json, every picture that was put into frames.bin). The parts after the login are
     taken as done, or are what `parts` does."""
     out = tempfile.mkdtemp(dir=tmp)
@@ -458,8 +469,10 @@ def record(tmp, machine, parts=None):
                              "decompress": staticmethod(zlib.decompress)})
     vm = type("Vm", (), {"text": lambda self: "a boot", "close": lambda self: None})
     qemu = type("qemu", (), {"Vm": staticmethod(lambda *a, **k: vm()), "run_capture": staticmethod(lambda *a, **k: ("rangos:~$", 0)),
+                             "prime": staticmethod(lambda vm: True),
                              "secret_from": staticmethod({"PASSPHRASE_FILE": PASSPHRASE, "LOGIN_PASS_FILE": PASSWORD}.get)})
-    modules = {"zlib": fake, "qemu": qemu, "Qmp": lambda path: machine, "SLOW": 0.05}
+    modules = {"zlib": fake, "qemu": qemu, "Qmp": lambda path: machine if isinstance(machine, Console) else machine(),
+               "SLOW": 0.05, "STILL": 6, "SETTLE": 40, "TAKES": takes}
     before |= {name: getattr(film_record, name) for name in modules}
     said = io.StringIO()
     os.environ["LOGIN_USER"] = "user"
@@ -521,6 +534,45 @@ def test_secrets(tmp):
     check("an echo of the password: no film, no such picture, nothing of the screen printed",
           rc == 1 and made == {"error": off.replace("passphrase of the disk", "password of the user")} and files == ["record.json"]
           and not any(beside(p, questions[1]) for p in kept) and "rangos" not in said, f"{str(made)[:300]} {said}")
+
+    for late, what in (("passphrase", "the passphrase of the disk"), ("password", "the password of the user")):
+        starts = [Console(late=late), Console()]
+        rc, said, made, kept, files = record(tmp, lambda: starts.pop(0), takes=3)
+        check(f"a message after the question for {what}: the machine is started once more, and there is a film",
+              rc == 0 and starts == [] and "error" not in made and len(made["steps"]) == 2 and "take 2 of 3" in said
+              and sorted(files) == ["frames.bin", "record.json"], f"{str(made)[:200]} {said}")
+        numbers = re.search(r"in numbers: (.*)", said)
+        check("and the log says in numbers what differed, without the text", numbers and "scrolled by 1 rows" in numbers[1]
+              and re.search(r"now on row 48, with \d\d cells after it that are not empty", numbers[1]) and "usb" not in said, said)
+    starts = [Console(late="passphrase") for _ in range(4)]
+    rc, said, made, _, files = record(tmp, lambda: starts.pop(0), takes=3)
+    check("a message at every start: no film after three", rc == 1 and len(starts) == 1 and made == {"error": off} and files == ["record.json"], said)
+    rc, said, made, _, _ = record(tmp, Console(late="flicker"))
+    check("a screen that is black for a moment after the question is waited for", rc == 0 and "error" not in made
+          and "changed" in said, said)
+    starts = [Console(), Console(late="passphrase"), Console()]
+    os.environ["FILM_MORE_STARTS"] = "2"
+    try:
+        rc, said, made, _, files = record(tmp, lambda: starts.pop(0))
+    finally:
+        del os.environ["FILM_MORE_STARTS"]
+    check("more starts after the film are counted, and change nothing in it", rc == 0 and starts == [] and len(made.get("steps", [])) == 2
+          and sorted(files) == ["frames.bin", "record.json"] and "1 of 2 more starts came to the login" in said, said)
+    check("the machine is started three times at most", film_record.TAKES == 3)
+
+    op = film_record.Operator(FakeVm(), None, type("Camera", (), {"now": lambda self: 100.0})())
+    op.asked_at, op.primed = (4.5, 8.0), True
+    # The clock of the kernel began at 3.0 s of the film: its question came at 1.5 s.
+    texts = {"cat /proc/uptime": "97.00 12.0\n", "dmesg -r": "<6>[    1.000000] a\n<6>[    1.700000] b\n<4>[    2.500000] c\n<6>[    5.100000] d\n"}
+    capture, film_record.qemu.run_capture = film_record.qemu.run_capture, lambda vm, cmd, timeout: (texts[cmd], 0)
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            film_record.beside_the_question(op)
+    finally:
+        film_record.qemu.run_capture = capture
+    check("the log says how many lines of the kernel the question was spared", "4 lines to say, 2 of them while the question for the "
+          "passphrase stood (0.2 to 1.0 s after it came), 0 of them important" in said.getvalue(), said.getvalue())
 
     rc, said, made, _, _ = record(tmp, Console(hang="passphrase"))
     check("a failure during the entry says which step it was, and prints nothing of the screen",
