@@ -8,6 +8,7 @@
 #     address; the same from the UKI alone, where there is no network pack;
 #   - the network pack of the medium is found, checked and mounted, a wireless driver in it
 #     loads by the name of a card, and wireless is there in no other way;
+#   - no network driver is loaded but the one of the card;
 #   - every firmware file the network modules ask for (`modinfo -F firmware`, in the running
 #     system) is on the medium or in recipe/firmware-net.except, with a reason; that check
 #     fails when a file or an exception is taken away;
@@ -99,13 +100,15 @@ echo "card ${id%:} device $dev driver $drv"
 m=$(readlink -f $d/driver/module); m=${m##*/}
 lsmod | grep "^$m " && echo "module $m loaded"
 addr() { ip -4 -o addr show dev $dev | sed -n 's/.* inet \([0-9.]*\).*/\1/p'; }
-n=0; while [ -z "$(addr)" ] && [ $n -lt 8 ]; do sleep 0.5; n=$((n + 1)); done
+n=0; while [ -z "$(addr)" ] && [ $n -lt 40 ]; do sleep 0.5; n=$((n + 1)); done
 by=boot
 [ -n "$(addr)" ] || { by=udhcpc; ip link set $dev up; udhcpc -i $dev -n -q -t 10 >/dev/null 2>&1; }
 echo "address $(addr) by $by"
 n=0; while [ -n "${WAIT_PACK:-}" ] && ! grep -qs '^/dev/' /run/net-pack/log && [ $n -lt 40 ]; do sleep 0.5; n=$((n + 1)); done
 echo "pack: $(cat /run/net-pack/log 2>&1 | tr '\n' ';')"
 [ -e /run/net-pack/ready ] && echo "pack ready"
+echo "network drivers loaded: $(cd /lib/modules/$(uname -r) && lsmod | while read -r l x; do
+  grep -oE "^[^:]*/drivers/net/[^:]*/$(echo $l | sed 's/_/[-_]/g')[.]ko:" modules.dep; done | sed 's|.*/||; s|[.]ko:||' | sort | tr '\n' ' ')"
 echo "wireless: $(modprobe pci:v00008086d00002723sv00008086sd00000084bc02sc80i00 2>/dev/null; lsmod | grep -c '^iwlwifi ')"
 E1
 # card <what> <image> <card> <id> <driver> <module>: boot the image with that card; the
@@ -135,6 +138,9 @@ wireless() {
 echo "== the cards, booted from the ISO"
 card CD-ROM "$iso" e1000e 8086:10d3 e1000e e1000e
 wireless CD-ROM 1
+# No driver without its hardware, from the UKI or from the pack.
+if grep -qx 'network drivers loaded: e1000e ' "$tmp/out"; then ok "CD-ROM: of all the network drivers only e1000e is loaded"
+else bad "CD-ROM: not only e1000e is loaded: $(grep '^network drivers' "$tmp/out")"; fi
 card CD-ROM "$iso" igb 8086:10c9 igb igb
 card CD-ROM "$iso" rtl8139 10ec:8139 '8139cp|8139too' '8139cp|8139too'
 card CD-ROM "$iso" vmxnet3 15ad:07b0 vmxnet3 vmxnet3

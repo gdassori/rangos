@@ -47,7 +47,3 @@ brcm/brcmfmac*,*                   # board files of device tree machines (vendor
 brcm/brcmfmac*-sdio.*.bin          # the same: every file this name matches is one of those
 brcm/brcmfmac4343[69]*             # single-board computers; the package has them from another source, with no licence named
 brcm/brcmfmac43456-sdio*           # the same
-
-# Published and left out until recipe/firmware-licences/ has the text of their licence.
-mt7601u.bin                        # LICENCE.ralink_a_mediatek_company_firmware
-mt7662*.bin                        # the same

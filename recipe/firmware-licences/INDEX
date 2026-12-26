@@ -21,7 +21,7 @@ brcm/brcmfmac54591-pcie.*          LICENCE.cypress
 brcm/brcmfmac*                     LICENCE.broadcom_bcm43xx
 iwlwifi-*                          LICENCE.iwlwifi_firmware
 mediatek/*                         LICENCE.mediatek
-# mt76* LICENCE.ralink_a_mediatek_company_firmware: no text yet, see firmware-net.except
+mt76*                              LICENCE.ralink_a_mediatek_company_firmware
 rt28*                              LICENCE.ralink-firmware.txt
 rt3*                               LICENCE.ralink-firmware.txt
 rtl_nic/rtl815*                    LICENCE.rtlwifi_firmware.txt
