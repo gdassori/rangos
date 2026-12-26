@@ -245,9 +245,10 @@ check "rang diff is clean" line DIFF-RC=0
 # ---- 5. no wait for the network ----
 out=$(qemu_py "$img" diskboot 2>&1)
 without=$(printf '%s\n' "$out" | sed -n 's/^DISKBOOT: ROOT-READY \([0-9.]*\)s after the passphrase.*/\1/p')
-# DHCP in the boot runlevel cost 3.5 s (F17), and more where nothing answers.
-check "the start does not wait for the network: ${with:-?} s from the passphrase to the last service with the card, ${without:-?} s without" \
-	awk -v a="$with" -v b="$without" 'BEGIN { exit !(a > 0 && b > 0 && a < b + 1.5) }'
+# DHCP in the boot runlevel cost 3.5 s (F17), and more where nothing answers. Judged as on the
+# live medium (card_in_time, F91); its "OS-READY" is here the last service of the disk.
+desc="the start does not wait for the network, from the passphrase to the last service"
+if verdict=$(card_in_time "$with" "$without"); then ok "$desc: $verdict"; else bad "$desc: $verdict"; fi
 
 [ "$fail" -eq 0 ] && echo "PASS - installed-network" || echo "FAIL - installed-network"
 exit $fail
