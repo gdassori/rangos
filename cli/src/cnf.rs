@@ -32,6 +32,7 @@
 //! `--json` prints one object on stdout instead, asks nothing and asks no agent.
 use crate::agent::{self, json_string, Asked};
 use crate::agentfile::{lex_line, Word};
+use crate::Table;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -183,13 +184,14 @@ impl Entry {
 
     /// What the person can type to get what the entry names: the one place where a command
     /// for the person is made. Every line, question and JSON field that names one takes it
-    /// from here. None for the routes that install nothing (alias, note).
-    fn hint(&self) -> Option<Hint> {
+    /// from here. None for the routes that install nothing (alias, note). `ao` is the table
+    /// of `ao`: it is read, and nothing in it is run.
+    fn hint(&self, ao: &Table) -> Option<Hint> {
         Some(match &self.target {
             Target::Apk { package, sandbox: false } => Hint::Package {
                 // `ao <package>` is short for `ao add <package>` only for a word that `ao`
                 // does not read as something else.
-                add: if reserved(package) { format!("ao add -- {package}") } else { format!("ao {package}") },
+                add: if reserved(ao, package) { format!("ao add -- {package}") } else { format!("ao {package}") },
                 try_it: format!("ao try {package}"),
                 package: package.clone(),
             },
@@ -197,10 +199,10 @@ impl Entry {
             // the apps sysroot on /data that the sandbox replaces, and a line that installs
             // into the core is not what the entry says.
             Target::Apk { package, sandbox: true } => {
-                Hint::No(format!("the package {package} belongs in the sandbox, and ao has no sandbox route yet ({})", task_of("--app")))
+                Hint::No(format!("the package {package} belongs in the sandbox, and ao has no sandbox route yet ({})", task_of(ao, "--app")))
             }
-            Target::Deb { package, .. } => route_line("--deb", format!("ao --deb {package}")),
-            Target::Mise(tool) => route_line("mise", format!("ao mise {tool}")),
+            Target::Deb { package, .. } => route_line(ao, "--deb", format!("ao --deb {package}")),
+            Target::Mise(tool) => route_line(ao, "mise", format!("ao mise {tool}")),
             Target::Alias(_) | Target::Note(_) => return None,
         })
     }
@@ -238,25 +240,24 @@ impl Hint {
 
 /// Whether `ao` reads `word`, in the first place, as something other than a package to
 /// add: a verb or route of its table (`which`, `mise`, `add`, ...) or a flag.
-fn reserved(word: &str) -> bool {
-    word.starts_with('-') || crate::AO.verbs.iter().any(|v| v.name == word)
+fn reserved(ao: &Table, word: &str) -> bool {
+    word.starts_with('-') || ao.verbs.iter().any(|v| v.name == word)
 }
 
 /// The task that owns the verb `verb` of `ao`, from its row.
-fn task_of(verb: &str) -> &'static str {
-    crate::AO.verbs.iter().find(|v| v.name == verb).map(|v| v.task).unwrap_or("no task")
+fn task_of(ao: &Table, verb: &str) -> &'static str {
+    ao.verbs.iter().find(|v| v.name == verb).map(|v| v.task).unwrap_or("no task")
 }
 
 /// The line of a route of `ao`, if that route is built: a verb that is still a stub
-/// (the dispatcher's own rule: with `--json` it prints `{}` and exits 0) installs nothing,
-/// and a line that only prints a notice is not a way to get the command.
-fn route_line(verb: &str, line: String) -> Hint {
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = crate::dispatch(&crate::AO, &[verb.to_string(), "--json".to_string()], true, &mut out, &mut err);
-    if code == 0 && out == b"{}\n" {
-        Hint::No(format!("the route `ao {verb}` installs it, and that route is not built yet ({})", task_of(verb)))
-    } else {
+/// installs nothing, and a line that only prints a notice is not a way to get the command.
+/// Which it is, its row says (`Verb::run`, what the dispatcher goes by too): the route is
+/// never started to find out, since a lookup starts nothing.
+fn route_line(ao: &Table, verb: &str, line: String) -> Hint {
+    if ao.verbs.iter().any(|v| v.name == verb && v.run.is_some()) {
         Hint::Line(line)
+    } else {
+        Hint::No(format!("the route `ao {verb}` installs it, and that route is not built yet ({})", task_of(ao, verb)))
     }
 }
 
@@ -318,6 +319,8 @@ struct Places {
     path: Vec<PathBuf>,
     /// Where a command may be installed without being on the `PATH`.
     elsewhere: Vec<PathBuf>,
+    /// The table of `ao`: which of its routes are built.
+    ao: &'static Table,
 }
 
 impl Places {
@@ -332,6 +335,7 @@ impl Places {
             cache: home.as_ref().map(|h| h.join(".cache").join(PRODUCT_ID).join("cnf.tsv")),
             path,
             elsewhere,
+            ao: &crate::AO,
         }
     }
 
@@ -671,7 +675,7 @@ fn offer(w: &mut World, name: &str, e: &Entry, db: &Database, places: &Places) -
             match behind(command, db, places) {
                 Some((b, _)) if asking => {
                     w.say(&format!("{name}: command not found. The same program is called {command} here, and {command} is not installed."));
-                    install(w, command, &b)
+                    install(w, command, &b, places.ao)
                 }
                 Some((_, h)) => {
                     w.say(&format!("{name}: command not found (it is called {command} here; {})", h.short()));
@@ -689,10 +693,10 @@ fn offer(w: &mut World, name: &str, e: &Entry, db: &Database, places: &Places) -
         }
         _ if asking => {
             w.say(&format!("{name}: command not found."));
-            install(w, name, e)
+            install(w, name, e, places.ao)
         }
         _ => {
-            w.say(&format!("{name}: command not found ({})", e.hint().map(|h| h.short()).unwrap_or_default()));
+            w.say(&format!("{name}: command not found ({})", e.hint(places.ao).map(|h| h.short()).unwrap_or_default()));
             0
         }
     }
@@ -704,7 +708,7 @@ fn behind(command: &str, db: &Database, places: &Places) -> Option<(Entry, Hint)
     if places.on_path(command).is_some() {
         return None;
     }
-    db.known(command).and_then(|b| b.hint().map(|h| (b, h)))
+    db.known(command).and_then(|b| b.hint(places.ao).map(|h| (b, h)))
 }
 
 /// What brings `command`, in words: its package or its route, with the description.
@@ -718,9 +722,9 @@ fn brought_by(e: &Entry) -> String {
 /// On a terminal: what brings `command`, then the entry's hint: the install line, and for
 /// a package of the system the question; or why there is no line. `ao` is run only on the
 /// person's `a` or `t`, and asks its own question after its plan.
-fn install(w: &mut World, command: &str, e: &Entry) -> u8 {
+fn install(w: &mut World, command: &str, e: &Entry, ao: &Table) -> u8 {
     w.say(&format!("{command} {}", brought_by(e)));
-    match e.hint() {
+    match e.hint(ao) {
         Some(Hint::Package { add, try_it, package }) => {
             w.say(&format!("Install with: {add}"));
             match w.question(&format!("[a] {add}   [t] {try_it} (gone when the session ends)   [N] nothing:")).as_str() {
@@ -831,7 +835,7 @@ fn lookup(w: &mut World, places: &Places, name: &str) -> u8 {
             let meant = if first.is_empty() { last.clone() } else { format!("{} or {last}", first.join(", ")) };
             // What to do about a name that is not installed: its entry and the entry's hint.
             // Where nobody is asked, the hint of the first is in the same line.
-            let of = |n: &str| if places.on_path(n).is_some() { None } else { db.known(n).and_then(|e| e.hint().map(|h| (e, h))) };
+            let of = |n: &str| if places.on_path(n).is_some() { None } else { db.known(n).and_then(|e| e.hint(places.ao).map(|h| (e, h))) };
             if w.answers.is_none() {
                 let hint = of(&names[0]).map(|(_, h)| format!(" {}", h.short())).unwrap_or_default();
                 w.say(&format!("{name}: command not found (did you mean {meant}?{hint})"));
@@ -867,7 +871,7 @@ fn lookup_json(places: &Places, name: &str, out: &mut dyn Write) -> u8 {
             // line, or why there is none. The same as the lookup says in words.
             let hint = match &e.target {
                 Target::Alias(command) => behind(command, &db, places).map(|(_, h)| h),
-                _ => e.hint(),
+                _ => e.hint(places.ao),
             };
             match hint {
                 Some(Hint::No(why)) => s += &format!(",\"no_install\":{}", json_string(&why)),
@@ -1002,6 +1006,7 @@ mod tests {
             cache: Some(d.0.join("home/cache/cnf.tsv")),
             path: vec![d.0.join("bin")],
             elsewhere: vec![d.0.join("shims")],
+            ao: &crate::AO,
         }
     }
 
@@ -1207,7 +1212,7 @@ mod tests {
         );
         let p = own_places(&d);
         let db = Database::read(&p);
-        let hint = |name: &str| db.entry(name).and_then(|e| e.hint());
+        let hint = |name: &str| db.entry(name).and_then(|e| e.hint(p.ao));
         let package = |add: &str, package: &str| Some(Hint::Package { add: add.to_string(), try_it: format!("ao try {package}"), package: package.to_string() });
         assert_eq!(hint("plainly"), package("ao htop", "htop"));
         // `ao which`, `ao mise` and `ao add` are verbs of ao: the bare word would run them.
@@ -1216,9 +1221,10 @@ mod tests {
         assert_eq!(hint("addly"), package("ao add -- add", "add"));
         // Every verb of ao's table is reserved, and nothing else that is a plain word.
         for v in crate::AO.verbs {
-            assert!(reserved(v.name), "{} is a verb of ao", v.name);
+            assert!(reserved(p.ao, v.name), "{} is a verb of ao", v.name);
         }
-        assert!(reserved("--core") && reserved("-y") && !reserved("htop") && !reserved("cnf") && !reserved("whichever"));
+        let word = |w: &str| reserved(p.ao, w);
+        assert!(word("--core") && word("-y") && !word("htop") && !word("cnf") && !word("whichever"));
         // A word that starts with a dash is no package name: the line is not an entry.
         assert_eq!(hint("flagly"), None);
         let sandbox = "the package jq belongs in the sandbox, and ao has no sandbox route yet (T05.9)";
@@ -1283,6 +1289,61 @@ mod tests {
         let mut out = Vec::new();
         lookup_json(&repo, "which", &mut out);
         assert!(String::from_utf8(out).unwrap().contains("\"install\":\"ao add -- which\""));
+    }
+
+    // A lookup starts no route: whether `ao mise` and `ao --deb` are built is read from their
+    // rows. In this table both are built, and what they run panics.
+    #[test]
+    fn a_lookup_of_a_built_route_does_not_run_it() {
+        fn started(args: &[String], _: &mut dyn Write, _: &mut dyn Write) -> u8 {
+            panic!("the lookup started a route, with {args:?}");
+        }
+        let verbs = crate::AO.verbs.iter().map(|v| crate::Verb { name: v.name, group: v.group, summary: v.summary, task: v.task, run: Some(started) });
+        let built: &'static Table = Box::leak(Box::new(Table { bin: "ao", verbs: Vec::leak(verbs.collect()) }));
+        let d = Dir::new("built");
+        d.file("share/a.cmd", "nodely mise node@22 \"JavaScript runtime\"\ncodely deb code\nnodalias alias nodely\n");
+        let p = Places { ao: built, ..own_places(&d) };
+        let json = |name: &str| {
+            let mut out = Vec::new();
+            (lookup_json(&p, name, &mut out), String::from_utf8(out).unwrap())
+        };
+        for (name, one_line, on_a_terminal, object) in [
+            (
+                "nodely",
+                "(try: ao mise node@22)",
+                "nodely: command not found.\nnodely is installed by the route mise: JavaScript runtime\nInstall with: ao mise node@22\n",
+                "\"status\":\"known\",\"route\":\"mise\",\"target\":\"node@22\",\"install\":\"ao mise node@22\",\"description\":\"JavaScript runtime\"",
+            ),
+            (
+                "codely",
+                "(try: ao --deb code)",
+                "codely: command not found.\ncodely is installed by the route deb\nInstall with: ao --deb code\n",
+                "\"status\":\"known\",\"route\":\"deb\",\"target\":\"code\",\"install\":\"ao --deb code\"",
+            ),
+            (
+                "nodalias",
+                "(it is called nodely here; try: ao mise node@22)",
+                "nodalias: command not found. The same program is called nodely here, and nodely is not installed.\n\
+                 nodely is installed by the route mise: JavaScript runtime\nInstall with: ao mise node@22\n",
+                "\"status\":\"known\",\"route\":\"alias\",\"target\":\"nodely\",\"install\":\"ao mise node@22\"",
+            ),
+            (
+                "nodelx",
+                "(did you mean nodely? try: ao mise node@22)",
+                "nodelx: command not found. Did you mean nodely?\n\
+                 nodely is not installed: it is installed by the route mise: JavaScript runtime. Install with: ao mise node@22\n",
+                "\"status\":\"similar\",\"similar\":[\"nodely\"]",
+            ),
+        ] {
+            let r = ran(&p, name, None, local(), Err("never asked"));
+            assert_eq!((r.code, r.said), (0, format!("{name}: command not found {one_line}\n")));
+            assert!(r.asked.is_empty() && r.ao.is_empty(), "{name}");
+            // On a terminal the line is shown, and whatever is typed nothing is run.
+            let r = ran(&p, name, Some("a\n"), local(), Err("never asked"));
+            assert_eq!((r.code, r.said.as_str()), (0, on_a_terminal));
+            assert!(r.asked.is_empty() && r.ao.is_empty(), "{name}");
+            assert_eq!(json(name), (0, format!("{{\"command\":\"{name}\",{object}}}\n")));
+        }
     }
 
     // The explicit form is one `ao` takes for a package of that name, and the bare word is
