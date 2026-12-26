@@ -1,0 +1,678 @@
+//! `rang diff` (T05.13; ruling 1.32, X22 of plan/design/00-cross-area.md): where the running
+//! system differs from its record, in three sections, and what is wrong with the record
+//! itself, in a fourth:
+//!
+//! - `etc`: what `/etc` has that its last commit does not (`git status`), less what a
+//!   package being tried changed: exactly the paths `rang apply` refuses for;
+//! - `packages`: the installed packages against `/etc/apk/world.lock`, and the world file
+//!   against the one the lock was made from, both without the tries: this section is empty
+//!   exactly when `rang apply`, on a committed `/etc`, has nothing to do;
+//! - `files`: the files of packages outside `/etc` that are not what the package installed,
+//!   by `apk audit --system` (contents and absence; apk compares neither mode nor owner
+//!   there);
+//! - `secrets`: a secret or machine-local file (X22) that is staged in the `/etc`
+//!   repository, is in its last commit, or is there and named by no ignore rule.
+//!
+//! It only reads. git is told to take no optional lock, so not even its index is refreshed;
+//! apk runs without the network, for an audit and, while something is being tried, for the
+//! simulation `rang apply` makes too. Every reader of the world file, the lock file, apk's
+//! database, the try records and the repository is `pkg`'s own.
+//!
+//! What could not be looked at is never passed over: it is named on stderr and in
+//! `unchecked`, its section is `null` in the JSON (not an empty list), and the exit status is
+//! then not 0. An ordinary user is in that position: only root may read `/etc/.git`. Nothing
+//! is asked and nobody becomes root here; the last line says how root sees all of it.
+//!
+//! Names only: no line of a file is ever read for the output, let alone printed.
+use crate::audit::EXIT_NO_VERDICT;
+use crate::json::quote;
+use crate::pkg::{self, Io, StatusEntry};
+use crate::worldlock::{self, Pkg};
+use std::collections::BTreeSet;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// A path of `/etc` that differs from the last commit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EtcChange {
+    pub path: String,
+    pub state: &'static str,
+    pub staged: bool,
+}
+
+/// The installed packages against the lock file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Packages {
+    pub added: Vec<Pkg>,
+    pub removed: Vec<Pkg>,
+    /// The installed one, and the one of the lock file.
+    pub changed: Vec<(Pkg, Pkg)>,
+    /// Entries of the world file the lock file was not made from, and the reverse.
+    pub world_added: Vec<String>,
+    pub world_removed: Vec<String>,
+}
+
+impl Packages {
+    pub fn is_empty(&self) -> bool {
+        *self == Packages::default()
+    }
+}
+
+/// A secret or machine-local file and what is wrong about it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Secret {
+    pub path: String,
+    pub kind: &'static str,
+    /// `staged`, `committed` or `unignored`.
+    pub state: &'static str,
+}
+
+/// Something that was not looked at: a section, or (`paths`) some files of it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unchecked {
+    pub section: &'static str,
+    pub paths: Vec<String>,
+    pub why: String,
+}
+
+/// What was found. A section that was not looked at is `None`, never empty.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub secrets: Option<Vec<Secret>>,
+    pub etc: Option<Vec<EtcChange>>,
+    pub packages: Option<Packages>,
+    /// Path and state (`modified`, `missing`).
+    pub files: Option<Vec<(String, &'static str)>>,
+    pub unchecked: Vec<Unchecked>,
+}
+
+/// The kind of secret or machine-local file the path (as the `/etc` repository names it) is,
+/// by the list of X22, and whether the record of the installed system holds it all the same
+/// today: the installer commits the whole of `/etc`, account databases included (D04.14),
+/// and a package change commits the lines and the machine id its scripts wrote (D05.1a).
+/// `keys`: the key files `/etc/crypttab` names (`crypttab_keys`).
+pub fn secret_kind(path: &str, product: &str, keys: &[String]) -> Option<(&'static str, bool)> {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let kind = match (dir, name) {
+        ("", "shadow" | "shadow-" | "gshadow" | "gshadow-") => return Some(("password hashes", true)),
+        ("", "machine-id") => return Some(("the identity of this machine", true)),
+        ("ssh", n) if n.starts_with("ssh_host_") && n.ends_with("_key") => "an SSH host key",
+        ("dropbear", n) if n.starts_with("dropbear_") && n.ends_with("_host_key") => "an SSH host key",
+        ("iwd", n) if n.ends_with(".psk") || n.ends_with(".8021x") => "a network secret",
+        _ if path.starts_with("NetworkManager/system-connections/") => "a network secret",
+        _ if path.starts_with("cryptsetup-keys.d/") || keys.iter().any(|k| k == path) => "a disk key",
+        _ if path.strip_prefix(product).is_some_and(|rest| rest.starts_with("/secrets/")) => "a secret of this system",
+        _ => return None,
+    };
+    Some((kind, false))
+}
+
+/// The key files under `/etc` that a crypttab names (its third field), as the repository
+/// names them.
+pub fn crypttab_keys(crypttab: &str) -> Vec<String> {
+    let lines = crypttab.lines().filter(|l| !l.trim_start().starts_with('#'));
+    lines.filter_map(|l| l.split_whitespace().nth(2)?.strip_prefix("/etc/")).map(str::to_string).collect()
+}
+
+/// `secret_kind` for this system.
+fn kind_here(path: &[u8]) -> Option<(&'static str, bool)> {
+    let keys = crypttab_keys(&std::fs::read_to_string("/etc/crypttab").unwrap_or_default());
+    secret_kind(&String::from_utf8_lossy(path), &pkg::product_id(), &keys)
+}
+
+/// Those of `paths` that must not be committed: secrets the record does not hold anyway.
+pub(crate) fn never_commit(paths: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    paths.iter().filter(|p| kind_here(p).is_some_and(|(_, recorded)| !recorded)).cloned().collect()
+}
+
+/// The secrets among what is staged.
+pub(crate) fn staged_secrets(status: &[StatusEntry]) -> Vec<Vec<u8>> {
+    status.iter().filter(|e| e.puts_in() && kind_here(&e.path).is_some()).map(|e| e.path.clone()).collect()
+}
+
+/// What is wrong about secrets: `status` is what differs from the last commit, `committed`
+/// the paths that commit holds, `kind` says what a path is. One entry per path, the worst.
+pub fn secrets(status: &[StatusEntry], committed: &BTreeSet<Vec<u8>>, kind: &dyn Fn(&[u8]) -> Option<(&'static str, bool)>) -> Vec<Secret> {
+    let mut found: Vec<Secret> = Vec::new();
+    let mut add = |path: &[u8], kind, state| {
+        let path = etc_name(path);
+        if !found.iter().any(|s| s.path == path) {
+            found.push(Secret { path, kind, state });
+        }
+    };
+    for e in status.iter().filter(|e| e.puts_in()) {
+        if let Some((what, _)) = kind(&e.path) {
+            add(&e.path, what, "staged");
+        }
+    }
+    for path in committed {
+        if let Some((what, false)) = kind(path) {
+            add(path, what, "committed");
+        }
+    }
+    for e in status.iter().filter(|e| e.untracked()) {
+        if let Some((what, false)) = kind(&e.path) {
+            add(&e.path, what, "unignored");
+        }
+    }
+    found
+}
+
+/// The uncommitted paths: those `rang apply` counts (`pending`, from `pkg::pending_paths`)
+/// and everything staged, which it refuses whatever it is.
+pub fn etc_changes(status: &[StatusEntry], pending: &[Vec<u8>]) -> Vec<EtcChange> {
+    let counts = |e: &&StatusEntry| e.staged() || pending.contains(&e.path);
+    status.iter().filter(counts).map(|e| EtcChange { path: etc_name(&e.path), state: e.word(), staged: e.staged() }).collect()
+}
+
+/// The installed packages and the world entries (both without the tries) against the lock
+/// file. Empty exactly when `WorldLock::records` says the lock file records them.
+pub fn packages(lock: &worldlock::WorldLock, world: &[String], installed: &[Pkg]) -> Packages {
+    let (added, removed, changed) = worldlock::delta(&lock.pkgs, installed);
+    let of = |set: &[Pkg], names: &[String]| -> Vec<Pkg> { names.iter().filter_map(|n| set.iter().find(|p| p.name == *n).cloned()).collect() };
+    let only = |a: &[String], b: &[String]| -> Vec<String> { a.iter().filter(|e| !b.contains(e)).cloned().collect() };
+    Packages {
+        added: of(installed, &added),
+        removed: of(&lock.pkgs, &removed),
+        changed: of(installed, &changed).into_iter().zip(of(&lock.pkgs, &changed)).collect(),
+        world_added: only(world, &lock.world),
+        world_removed: only(&lock.world, world),
+    }
+}
+
+/// What `apk audit --system` printed, outside `/etc` (git answers for that): the files that
+/// differ, those that could not be read, and the lines that are not understood. `seen` says
+/// whether a file apk did not find was really looked for: apk calls a file missing when it
+/// is in a directory it may not list.
+pub fn audited(out: &str, seen: &dyn Fn(&str) -> bool) -> (Vec<(String, &'static str)>, Vec<String>, Vec<String>) {
+    let (mut files, mut unread, mut odd) = (Vec::new(), Vec::new(), Vec::new());
+    for line in out.lines().filter(|l| !l.is_empty()) {
+        let Some((mark, path)) = line.split_once(' ') else {
+            odd.push(line.to_string());
+            continue;
+        };
+        if path == "etc" || path.starts_with("etc/") {
+            continue;
+        }
+        let path = format!("/{path}");
+        match mark {
+            "U" => files.push((path, "modified")),
+            "X" if seen(&path) => files.push((path, "missing")),
+            "X" | "e" => unread.push(path),
+            _ => odd.push(line.to_string()),
+        }
+    }
+    (files, unread, odd)
+}
+
+/// Whether this process can tell that `path` is missing: nothing on the way to it, and not
+/// its directory, is closed to it.
+fn can_see(path: &str) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Path::new(path).parent().is_some_and(|dir| std::fs::read_dir(dir).is_ok()),
+        Err(e) => e.kind() != ErrorKind::PermissionDenied,
+    }
+}
+
+/// A path of the `/etc` repository as the system names it.
+fn etc_name(path: &[u8]) -> String {
+    format!("/etc/{}", String::from_utf8_lossy(path))
+}
+
+impl Report {
+    /// 1: something differs, whatever else could not be looked at; 4: nothing was found but
+    /// not everything was looked at; 0: all of it was, and nothing differs.
+    pub fn status(&self) -> u8 {
+        if self.differs() {
+            1
+        } else if self.complete() {
+            0
+        } else {
+            EXIT_NO_VERDICT
+        }
+    }
+
+    fn differs(&self) -> bool {
+        self.secrets.as_ref().is_some_and(|s| !s.is_empty())
+            || self.etc.as_ref().is_some_and(|e| !e.is_empty())
+            || self.packages.as_ref().is_some_and(|p| !p.is_empty())
+            || self.files.as_ref().is_some_and(|f| !f.is_empty())
+    }
+
+    /// Everything was looked at. A missing section counts, reason given or not.
+    fn complete(&self) -> bool {
+        self.unchecked.is_empty() && self.secrets.is_some() && self.etc.is_some() && self.packages.is_some() && self.files.is_some()
+    }
+
+    fn not_checked(&mut self, section: &'static str, why: impl Into<String>) {
+        self.unchecked.push(Unchecked { section, paths: Vec::new(), why: why.into() });
+    }
+
+    /// The report for a person: a section with nothing in it is not printed, and a system
+    /// where nothing differs prints nothing.
+    pub fn text(&self) -> String {
+        let mut s = String::new();
+        let mut section = |title: &str, rows: Vec<(&str, String)>| {
+            if !rows.is_empty() {
+                s += title;
+                s.push('\n');
+                for (word, rest) in rows {
+                    s += &format!("  {word:<9} {}\n", shown(&rest));
+                }
+            }
+        };
+        let rows = self.secrets.iter().flatten().map(|x| {
+            let advice = match x.state {
+                "staged" => "unstage it (git -C /etc restore --staged), do not commit it",
+                "committed" => "the history of /etc keeps it: replace the secret, and take the file out of the repository (git -C /etc rm --cached)",
+                _ => "the next git add would take it: name it in /etc/.gitignore, do not commit it",
+            };
+            (x.state, format!("{} ({}): {advice}", x.path, x.kind))
+        });
+        section("error: secrets, which do not belong in the /etc repository:", rows.collect());
+        let rows = self.etc.iter().flatten().map(|e| (e.state, format!("{}{}", e.path, if e.staged { " (staged)" } else { "" })));
+        section("etc: not committed (git -C /etc status):", rows.collect());
+        if let Some(p) = &self.packages {
+            let mut rows: Vec<(&str, String)> = p.added.iter().map(|x| ("added", format!("{} {}", x.name, x.version))).collect();
+            rows.extend(p.removed.iter().map(|x| ("removed", format!("{} {}", x.name, x.version))));
+            rows.extend(p.changed.iter().map(|(is, was)| {
+                let was = if is.version == was.version { "the lock has another build of it".to_string() } else { format!("the lock has {}", was.version) };
+                ("changed", format!("{} {} ({was})", is.name, is.version))
+            }));
+            let world: Vec<String> = p.world_added.iter().map(|e| format!("+{e}")).chain(p.world_removed.iter().map(|e| format!("-{e}"))).collect();
+            if !world.is_empty() {
+                rows.push(("world", format!("{} (/etc/apk/world, against the one the lock was made from)", world.join(" "))));
+            }
+            section("packages: installed, against /etc/apk/world.lock:", rows);
+        }
+        let rows = self.files.iter().flatten().map(|(path, state)| (*state, path.clone()));
+        section("files: outside /etc, against their packages (rang apply does not put them back):", rows.collect());
+        s
+    }
+
+    pub fn json(&self) -> String {
+        fn list<T>(items: &[T], one: impl Fn(&T) -> String) -> String {
+            format!("[{}]", items.iter().map(one).collect::<Vec<_>>().join(","))
+        }
+        let or_null = |s: Option<String>| s.unwrap_or_else(|| "null".to_string());
+        let pkg = |p: &Pkg| format!("{{\"name\":{},\"version\":{}}}", quote(&p.name), quote(&p.version));
+        let strings = |v: &[String]| list(v, |s| quote(s));
+        let secrets = self.secrets.as_ref().map(|v| list(v, |s| format!("{{\"path\":{},\"kind\":{},\"state\":{}}}", quote(&s.path), quote(s.kind), quote(s.state))));
+        let etc = self.etc.as_ref().map(|v| list(v, |e| format!("{{\"path\":{},\"state\":{},\"staged\":{}}}", quote(&e.path), quote(e.state), e.staged)));
+        let packages = self.packages.as_ref().map(|p| {
+            format!(
+                "{{\"added\":{},\"removed\":{},\"changed\":{},\"world_added\":{},\"world_removed\":{}}}",
+                list(&p.added, pkg),
+                list(&p.removed, pkg),
+                list(&p.changed, |(is, was)| format!("{{\"name\":{},\"version\":{},\"lock\":{}}}", quote(&is.name), quote(&is.version), quote(&was.version))),
+                strings(&p.world_added),
+                strings(&p.world_removed)
+            )
+        });
+        let files = self.files.as_ref().map(|v| list(v, |(path, state)| format!("{{\"path\":{},\"state\":{}}}", quote(path), quote(state))));
+        let unchecked = list(&self.unchecked, |u| format!("{{\"section\":{},\"paths\":{},\"why\":{}}}", quote(u.section), strings(&u.paths), quote(&u.why)));
+        format!(
+            "{{\"verb\":\"diff\",\"clean\":{},\"complete\":{},\"secrets\":{},\"etc\":{},\"packages\":{},\"files\":{},\"unchecked\":{unchecked}}}",
+            self.status() == 0,
+            self.complete(),
+            or_null(secrets),
+            or_null(etc),
+            or_null(packages),
+            or_null(files)
+        )
+    }
+}
+
+/// `s` made safe to print: a control character in a file name does not reach the terminal.
+fn shown(s: &str) -> String {
+    s.chars().flat_map(|c| if c.is_control() { c.escape_default().collect::<Vec<_>>() } else { vec![c] }).collect()
+}
+
+/// Looks at `/etc` and its repository, and at the packages.
+fn look_at_the_record(r: &mut Report) {
+    let status = if !pkg::has_repo() {
+        Err("it is not a git repository on this system, so there is no record to compare with".to_string())
+    } else if std::fs::read_dir("/etc/.git").is_err_and(|e| e.kind() == ErrorKind::PermissionDenied) {
+        Err("only root may read its repository, /etc/.git".to_string())
+    } else {
+        pkg::status_entries()
+    };
+    let head = if status.is_ok() { Some(pkg::head_world()) } else { None };
+    let records = pkg::try_records();
+    let world = pkg::read_world();
+
+    match &status {
+        Ok(status) => {
+            let (records, world) = (records.as_deref().unwrap_or_default(), world.as_deref().unwrap_or_default());
+            // Without the last commit's world file nothing can be put down to a try.
+            let pending = match &head {
+                Some(Ok(head)) => pkg::pending_now(status, records, world, head),
+                _ => status.iter().map(|e| e.path.clone()).collect(),
+            };
+            r.etc = Some(etc_changes(status, &pending));
+            match pkg::head_paths() {
+                Ok(committed) => r.secrets = Some(secrets(status, &committed, &kind_here)),
+                Err(e) => r.not_checked("secrets", e),
+            }
+        }
+        Err(why) => {
+            r.not_checked("etc", why.as_str());
+            r.not_checked("secrets", why.as_str());
+        }
+    }
+
+    let packages = (|| -> Result<Packages, String> {
+        let world = world?;
+        let (_, lock) = pkg::read_lock()?.ok_or("there is no /etc/apk/world.lock to compare with (rang apply writes it)")?;
+        // The names only being tried are told by the last commit's world file, as `rang
+        // apply` tells them; who cannot read that commit goes by the lock file's.
+        let committed = match head {
+            Some(head) => head?,
+            None => lock.world.join("\n"),
+        };
+        let extras = pkg::tried_extras(&pkg::records_of(&records?, None), &world, &committed);
+        let entries = worldlock::world_entries(&world, &extras, pkg::world_name);
+        Ok(packages(&lock, &entries, &pkg::locked_pkgs(&extras)?))
+    })();
+    match packages {
+        Ok(p) => r.packages = Some(p),
+        Err(why) => r.not_checked("packages", why),
+    }
+}
+
+/// Looks at the files of packages outside `/etc`.
+fn look_at_the_files(r: &mut Report) {
+    let root = pkg::is_root();
+    let ran = Command::new("apk").args(["--no-network", "audit", "--system"]).stdin(Stdio::null()).output();
+    let o = match ran {
+        Ok(o) => o,
+        Err(e) => return r.not_checked("files", format!("cannot run apk: {e}")),
+    };
+    if !o.status.success() {
+        let said = String::from_utf8_lossy(&o.stderr);
+        return r.not_checked("files", format!("apk audit failed: {}", said.split_whitespace().collect::<Vec<_>>().join(" ")));
+    }
+    let (files, unread, odd) = audited(&String::from_utf8_lossy(&o.stdout), &|path| root || can_see(path));
+    r.files = Some(files);
+    if !unread.is_empty() {
+        let why = if root { "they cannot be read" } else { "this account may not read them" };
+        r.unchecked.push(Unchecked { section: "files", paths: unread, why: why.to_string() });
+    }
+    if !odd.is_empty() {
+        r.not_checked("files", format!("apk audit said what is not understood here: {}", odd.join("; ")));
+    }
+}
+
+/// `rang diff [--json]`, and `ao-priv diff [--json]` as root. Exit status: 0 nothing differs,
+/// 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.
+pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let mut json = false;
+    for a in args {
+        match a.as_str() {
+            "--json" => json = true,
+            _ => {
+                let what = if a.starts_with('-') { "unknown flag" } else { "unexpected argument" };
+                let _ = writeln!(err, "rang diff: {what}: {}", shown(a));
+                return 2;
+            }
+        }
+    }
+    let mut r = Report::default();
+    // Root waits for a package operation that is running, so that a half-made change is not
+    // reported as drift; the lock file is not created for that.
+    let lock = if pkg::is_root() && pkg::lock_path().exists() { pkg::lock(&mut Io { out: &mut *out, err: &mut *err, json }).map(Some) } else { Ok(None) };
+    match &lock {
+        Ok(_) => {
+            look_at_the_record(&mut r);
+            look_at_the_files(&mut r);
+        }
+        Err(why) => {
+            for section in ["secrets", "etc", "packages", "files"] {
+                r.not_checked(section, why.strip_prefix("ao: ").unwrap_or(why));
+            }
+        }
+    }
+    drop(lock);
+    let _ = if json { writeln!(out, "{}", r.json()) } else { write!(out, "{}", r.text()) };
+    for u in &r.unchecked {
+        let what = match u.paths.len() {
+            0 => u.section.to_string(),
+            n => format!("{}: {}{}", u.section, u.paths[..n.min(3)].join(", "), if n > 3 { format!(" and {} more", n - 3) } else { String::new() }),
+        };
+        let _ = writeln!(err, "rang diff: not looked at: {}", shown(&format!("{what}: {}", u.why)));
+    }
+    if !r.complete() && !pkg::is_root() && Path::new(pkg::HELPER).exists() {
+        let _ = writeln!(err, "rang diff: root sees all of it: doas {} diff{}", pkg::HELPER, if json { " --json" } else { "" });
+    }
+    r.status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json;
+
+    fn entry(codes: &str, path: &str) -> StatusEntry {
+        let b = codes.as_bytes();
+        StatusEntry { index: b[0], tree: b[1], path: path.as_bytes().to_vec() }
+    }
+    fn p(name: &str, version: &str, checksum: &str) -> Pkg {
+        Pkg { name: name.to_string(), version: version.to_string(), checksum: checksum.to_string() }
+    }
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+    fn kind(path: &[u8]) -> Option<(&'static str, bool)> {
+        secret_kind(std::str::from_utf8(path).unwrap(), "prod", &[])
+    }
+    fn clean() -> Report {
+        Report { secrets: Some(vec![]), etc: Some(vec![]), packages: Some(Packages::default()), files: Some(vec![]), unchecked: vec![] }
+    }
+
+    #[test]
+    fn what_is_a_secret() {
+        let keys = crypttab_keys("# home /dev/x /etc/commented\nhome /dev/sda3 /etc/keys/home.bin luks\nswap /dev/sda4 /dev/urandom swap\nroot /dev/sda2 none\nshort\n");
+        assert_eq!(keys, ["keys/home.bin"]);
+        let kind = |path: &str| secret_kind(path, "prod", &keys);
+        for path in ["shadow", "shadow-", "gshadow", "gshadow-"] {
+            assert_eq!(kind(path), Some(("password hashes", true)), "{path}");
+        }
+        assert_eq!(kind("machine-id"), Some(("the identity of this machine", true)));
+        for path in ["ssh/ssh_host_ed25519_key", "ssh/ssh_host_rsa_key", "dropbear/dropbear_ed25519_host_key"] {
+            assert_eq!(kind(path), Some(("an SSH host key", false)), "{path}");
+        }
+        for path in ["NetworkManager/system-connections/home.nmconnection", "iwd/cafe.psk", "iwd/work.8021x"] {
+            assert_eq!(kind(path), Some(("a network secret", false)), "{path}");
+        }
+        for path in ["cryptsetup-keys.d/home.key", "keys/home.bin"] {
+            assert_eq!(kind(path), Some(("a disk key", false)), "{path}");
+        }
+        assert_eq!(kind("prod/secrets/db.key"), Some(("a secret of this system", false)));
+        for path in ["passwd", "ssh/ssh_host_rsa_key.pub", "ssh/sshd_config", "ssh/ssh_config", "x/shadow", "prod/secrets.conf", "product/secrets/x", "iwd/main.conf", "keys/other", "NetworkManager/conf.d/10.conf", "motd"] {
+            assert_eq!(kind(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_secret_is_reported_once_and_what_the_record_holds_by_design_is_not() {
+        let committed: BTreeSet<Vec<u8>> = ["shadow", "machine-id", "motd", "ssh/ssh_host_rsa_key", "ssh/ssh_host_ecdsa_key"].iter().map(|p| p.as_bytes().to_vec()).collect();
+        // as the installer leaves it, and after a password change: nothing about shadow
+        let installed: BTreeSet<Vec<u8>> = [b"shadow".to_vec(), b"passwd".to_vec()].into();
+        assert_eq!(secrets(&[], &installed, &kind), []);
+        assert_eq!(secrets(&[entry(" M", "shadow"), entry("??", "shadow-")], &installed, &kind), []);
+        let found = secrets(
+            &[entry("M ", "shadow"), entry("A ", "ssh/ssh_host_ed25519_key"), entry("AD", "iwd/a.psk"), entry("??", "iwd/b.psk"), entry("M ", "ssh/ssh_host_rsa_key"), entry("D ", "ssh/ssh_host_ecdsa_key"), entry("A ", "motd2")],
+            &committed,
+            &kind,
+        );
+        let got: Vec<(&str, &str)> = found.iter().map(|s| (s.path.as_str(), s.state)).collect();
+        assert_eq!(
+            got,
+            [
+                ("/etc/shadow", "staged"),
+                ("/etc/ssh/ssh_host_ed25519_key", "staged"),
+                ("/etc/iwd/a.psk", "staged"),
+                ("/etc/ssh/ssh_host_rsa_key", "staged"),
+                // taking it out is no error, that the last commit has it still is
+                ("/etc/ssh/ssh_host_ecdsa_key", "committed"),
+                ("/etc/iwd/b.psk", "unignored"),
+            ]
+        );
+    }
+
+    #[test]
+    fn etc_shows_what_apply_counts_and_everything_staged() {
+        let status = [entry(" M", "apk/world"), entry(" M", "motd"), entry("??", "new"), entry(" D", "gone"), entry("M ", "tried.conf"), entry("A ", "in")];
+        let pending = vec![b"motd".to_vec(), b"new".to_vec(), b"gone".to_vec(), b"in".to_vec()];
+        let got: Vec<(String, &str, bool)> = etc_changes(&status, &pending).into_iter().map(|e| (e.path, e.state, e.staged)).collect();
+        let want = [("/etc/motd", "modified", false), ("/etc/new", "new", false), ("/etc/gone", "deleted", false), ("/etc/tried.conf", "modified", true), ("/etc/in", "new", true)];
+        assert_eq!(got, want.map(|(p, s, x)| (p.to_string(), s, x)));
+    }
+
+    // The same drift, asked both ways: what this section shows, and what `rang apply` goes
+    // by to say that there is nothing to do.
+    #[test]
+    fn packages_are_empty_exactly_when_apply_has_nothing_to_do() {
+        let lock = worldlock::WorldLock { world: strings(&["busybox", "htop"]), pkgs: vec![p("busybox", "1-r0", "Q1a="), p("htop", "3-r0", "Q1b="), p("ncurses", "6-r0", "Q1c=")] };
+        let same = lock.pkgs.clone();
+        let mut more = same.clone();
+        more.push(p("tree", "2-r0", "Q1d="));
+        let less = same[..2].to_vec();
+        let mut upgraded = same.clone();
+        upgraded[1] = p("htop", "4-r0", "Q1e=");
+        let mut rebuilt = same.clone();
+        rebuilt[1] = p("htop", "3-r0", "Q1f=");
+        let mut reordered = same.clone();
+        reordered.reverse();
+        for (world, installed, clean) in [
+            (&["busybox", "htop"][..], &same, true),
+            (&["busybox", "htop"], &reordered, true),
+            (&["busybox", "htop"], &more, false),
+            (&["busybox", "htop"], &less, false),
+            (&["busybox", "htop"], &upgraded, false),
+            (&["busybox", "htop"], &rebuilt, false),
+            (&["busybox", "htop", "tree"], &same, false),
+            (&["busybox"], &same, false),
+            (&["busybox", "htop", "tree"], &more, false),
+        ] {
+            let world = strings(world);
+            assert_eq!(lock.records(&world, installed), clean, "{world:?} {installed:?}");
+            assert_eq!(packages(&lock, &world, installed).is_empty(), clean, "{world:?} {installed:?}");
+        }
+        let d = packages(&lock, &strings(&["busybox", "tree"]), &[p("busybox", "2-r0", "Q1x="), p("htop", "3-r0", "Q1f="), p("tree", "2-r0", "Q1d=")]);
+        assert_eq!(d.added, [p("tree", "2-r0", "Q1d=")]);
+        assert_eq!(d.removed, [p("ncurses", "6-r0", "Q1c=")]);
+        assert_eq!((d.world_added.clone(), d.world_removed.clone()), (strings(&["tree"]), strings(&["htop"])));
+        let text = Report { packages: Some(d), ..clean() }.text();
+        assert_eq!(
+            text,
+            "packages: installed, against /etc/apk/world.lock:\n\
+             \x20 added     tree 2-r0\n\
+             \x20 removed   ncurses 6-r0\n\
+             \x20 changed   busybox 2-r0 (the lock has 1-r0)\n\
+             \x20 changed   htop 3-r0 (the lock has another build of it)\n\
+             \x20 world     +tree -htop (/etc/apk/world, against the one the lock was made from)\n"
+        );
+    }
+
+    #[test]
+    fn what_apk_audit_says() {
+        // apk 3.0.12's own lines, those of an ordinary user among them
+        let out = "U usr/bin/git\ne bin/bbsuid\nX usr/bin/lddtree\nX usr/share/closed/passwd\nX etc/motd\nU etc/hosts\nU usr/share/a b\n";
+        let (files, unread, odd) = audited(out, &|path| !path.contains("closed"));
+        let want = [("/usr/bin/git", "modified"), ("/usr/bin/lddtree", "missing"), ("/usr/share/a b", "modified")];
+        assert_eq!(files, want.map(|(p, s)| (p.to_string(), s)));
+        assert_eq!(unread, ["/bin/bbsuid", "/usr/share/closed/passwd"]);
+        assert!(odd.is_empty());
+        assert_eq!(audited("", &|_| true), (vec![], vec![], vec![]));
+        // a mark this program does not know is never read as "nothing"
+        assert_eq!(audited("Z usr/bin/git\nwhat\n", &|_| true).2, ["Z usr/bin/git", "what"]);
+    }
+
+    #[test]
+    fn a_file_that_is_missing_and_one_that_cannot_be_seen() {
+        assert!(can_see("/no-such-directory/file"));
+        assert!(can_see("/etc/no-such-file"));
+        assert!(can_see("/etc/passwd"));
+    }
+
+    #[test]
+    fn a_clean_system_prints_nothing_and_what_was_not_looked_at_is_not_clean() {
+        assert_eq!((clean().status(), clean().text().as_str()), (0, ""));
+        assert_eq!(
+            clean().json(),
+            "{\"verb\":\"diff\",\"clean\":true,\"complete\":true,\"secrets\":[],\"etc\":[],\
+             \"packages\":{\"added\":[],\"removed\":[],\"changed\":[],\"world_added\":[],\"world_removed\":[]},\"files\":[],\"unchecked\":[]}"
+        );
+        // Each section by itself, not looked at: no drift is not what is said.
+        for i in 0..4 {
+            let mut r = clean();
+            match i {
+                0 => r.secrets = None,
+                1 => r.etc = None,
+                2 => r.packages = None,
+                _ => r.files = None,
+            }
+            assert_eq!(r.status(), 4);
+            let v = json::parse(&r.json()).unwrap();
+            assert_eq!((v.get("clean"), v.get("complete")), (Some(&json::Value::Bool(false)), Some(&json::Value::Bool(false))));
+            assert_eq!(v.get(["secrets", "etc", "packages", "files"][i]), Some(&json::Value::Null));
+        }
+        // Some files that could not be read; and drift found next to them is still drift.
+        let mut r = clean();
+        r.unchecked.push(Unchecked { section: "files", paths: strings(&["/bin/bbsuid"]), why: "this account may not read them".to_string() });
+        assert_eq!(r.status(), 4);
+        r.files = Some(vec![("/usr/bin/git".to_string(), "modified")]);
+        assert_eq!(r.status(), 1);
+        assert_eq!(Report::default().status(), 4);
+    }
+
+    #[test]
+    fn each_kind_has_its_section_and_its_json() {
+        let r = Report {
+            secrets: Some(vec![Secret { path: "/etc/shadow".to_string(), kind: "password hashes", state: "staged" }]),
+            etc: Some(vec![
+                EtcChange { path: "/etc/motd".to_string(), state: "modified", staged: false },
+                EtcChange { path: "/etc/a\u{1b}[2J\"b".to_string(), state: "new", staged: true },
+            ]),
+            packages: Some(Packages { added: vec![p("tree", "2-r0", "Q1d=")], world_added: strings(&["tree"]), ..Packages::default() }),
+            files: Some(vec![("/usr/bin/git".to_string(), "modified")]),
+            unchecked: vec![],
+        };
+        assert_eq!(r.status(), 1);
+        assert_eq!(
+            r.text(),
+            "error: secrets, which do not belong in the /etc repository:\n\
+             \x20 staged    /etc/shadow (password hashes): unstage it (git -C /etc restore --staged), do not commit it\n\
+             etc: not committed (git -C /etc status):\n\
+             \x20 modified  /etc/motd\n\
+             \x20 new       /etc/a\\u{1b}[2J\"b (staged)\n\
+             packages: installed, against /etc/apk/world.lock:\n\
+             \x20 added     tree 2-r0\n\
+             \x20 world     +tree (/etc/apk/world, against the one the lock was made from)\n\
+             files: outside /etc, against their packages (rang apply does not put them back):\n\
+             \x20 modified  /usr/bin/git\n"
+        );
+        let v = json::parse(&r.json()).unwrap();
+        let first = |key: &str| v.get(key).and_then(|s| s.as_arr()).and_then(|a| a.first()).cloned().unwrap();
+        assert_eq!(first("secrets").get("state").and_then(|s| s.as_str()), Some("staged"));
+        assert_eq!(first("files").get("path").and_then(|s| s.as_str()), Some("/usr/bin/git"));
+        assert_eq!(v.get("etc").and_then(|e| e.as_arr()).unwrap()[1].get("path").and_then(|s| s.as_str()), Some("/etc/a\u{1b}[2J\"b"));
+        assert_eq!(v.get("packages").and_then(|x| x.get("added")).and_then(|a| a.as_arr()).unwrap()[0].get("name").and_then(|s| s.as_str()), Some("tree"));
+    }
+
+    // `rang diff` stops at its own argument check (exit 2) before it looks at the system.
+    #[test]
+    fn arguments_help_and_man_page() {
+        for (args, said) in [(&["--bogus"][..], "unknown flag: --bogus"), (&["--json", "/etc"], "unexpected argument: /etc"), (&["--commit"], "unknown flag: --commit")] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert_eq!(run(&strings(args), &mut out, &mut err), 2);
+            assert!(out.is_empty());
+            assert_eq!(String::from_utf8(err).unwrap(), format!("rang diff: {said}\n"));
+        }
+        assert!(crate::help_text(&crate::RANG).split_whitespace().any(|w| w == "diff"));
+        let man = crate::man_page(&crate::RANG);
+        assert!(man.contains(".B diff\n") && man.contains(".SH DIFF\n") && man.contains("\\fBrang diff\\fR: 0 nothing differs"));
+    }
+}

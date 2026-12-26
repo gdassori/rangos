@@ -243,10 +243,47 @@ pub fn world_for_rm(head: &str, after: &str, names: &[String]) -> String {
     world_content(lines, after)
 }
 
-/// The paths `git status --porcelain=v1 -z --no-renames` reports, without the two status
-/// letters. Bytes, not text: a file name need not be UTF-8.
+/// A path `git status` reports, with its two letters: how the index differs from the last
+/// commit, and how the file differs from the index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusEntry {
+    pub index: u8,
+    pub tree: u8,
+    pub path: Vec<u8>,
+}
+
+impl StatusEntry {
+    pub fn untracked(&self) -> bool {
+        self.index == b'?'
+    }
+    /// The index differs from the last commit.
+    pub fn staged(&self) -> bool {
+        !matches!(self.index, b' ' | b'?')
+    }
+    /// The index holds something for this path that the last commit does not (not: its
+    /// removal), or a mere intention to add it.
+    pub fn puts_in(&self) -> bool {
+        (self.staged() && self.index != b'D') || self.tree == b'A'
+    }
+    pub fn word(&self) -> &'static str {
+        match (self.index, self.tree) {
+            (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => "unmerged",
+            (b'D', _) | (_, b'D') => "deleted",
+            (b'?' | b'A', _) | (_, b'A') => "new",
+            _ => "modified",
+        }
+    }
+}
+
+/// What `git status --porcelain=v1 -z --no-renames` reports, in its order. Bytes, not text:
+/// a file name need not be UTF-8.
+pub fn parse_status_entries(z: &[u8]) -> Vec<StatusEntry> {
+    z.split(|b| *b == 0).filter(|e| e.len() > 3).map(|e| StatusEntry { index: e[0], tree: e[1], path: e[3..].to_vec() }).collect()
+}
+
+/// The paths alone of `parse_status_entries`.
 pub fn parse_status(z: &[u8]) -> BTreeSet<Vec<u8>> {
-    z.split(|b| *b == 0).filter(|e| e.len() > 3).map(|e| e[3..].to_vec()).collect()
+    parse_status_entries(z).into_iter().map(|e| e.path).collect()
 }
 
 /// One line about what `apk --simulate` planned: how many packages, and apk's own total.
@@ -411,6 +448,24 @@ pub fn dropped_protected<'a>(was: &[&'a str], lines: &[&str]) -> Option<&'a str>
 /// (`try_paths`, and the world file when the tried names are all that differs in it).
 pub fn pending_paths(dirty: &BTreeSet<Vec<u8>>, try_paths: &BTreeSet<Vec<u8>>, world_is_tries_only: bool) -> Vec<Vec<u8>> {
     dirty.iter().filter(|p| !try_paths.contains(*p) && !(world_is_tries_only && p.as_slice() == WORLD_REL.as_bytes())).cloned().collect()
+}
+
+/// `pending_paths` for a system as it is: what `git status` reports (`status`), the try
+/// records, the world file on disk and the one of the last commit (`head`).
+pub(crate) fn pending_now(status: &[StatusEntry], records: &[(String, TryRecord)], world: &str, head: &str) -> Vec<Vec<u8>> {
+    let dirty = status.iter().map(|e| e.path.clone()).collect();
+    let extras = tried_extras(&records_of(records, None), world, head);
+    pending_paths(&dirty, &recorded_paths(records), tries_only(world, head, &extras))
+}
+
+/// The paths of `/etc` the tries in progress changed.
+fn recorded_paths(records: &[(String, TryRecord)]) -> BTreeSet<Vec<u8>> {
+    records.iter().flat_map(|(_, r)| r.paths.iter().cloned()).collect()
+}
+
+/// The tried names (`extras`) are all that the world file differs in from the last commit's.
+fn tries_only(world: &str, head: &str, extras: &[String]) -> bool {
+    !extras.is_empty() && same_lines(&world_without(world, extras), &world_lines(head))
 }
 
 /// At most three of `paths`, made safe to print, and how many more there are.
@@ -818,18 +873,19 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 // ---------------------------------------------------------------------------
 
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
-/// [--json]`, `ao-priv gc`, and the internal `ao-priv watch <pid> <starttime>` and `ao-priv
-/// world-lock` (prints the lock file for the system as it is, for the installer's first
-/// commit; reads only). Root only. Whatever the caller's half checked is checked again here:
-/// the words come through doas from a program the user runs.
+/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv gc`, and the
+/// internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
+/// for the system as it is, for the installer's first commit; reads only). Root only.
+/// Whatever the caller's half checked is checked again here: the words come through doas
+/// from a program the user runs.
 pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let verb = match args.first().map(String::as_str) {
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply") | Some("gc") | Some("watch") | Some("world-lock") => None,
+        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv gc");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv gc");
             return 2;
         }
     };
@@ -843,6 +899,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         return 3;
     }
     let Some(verb) = verb else {
+        if args[0] == "diff" {
+            return crate::diff::run(&args[1..], out, err);
+        }
         if args[0] == "apply" {
             return match parse_apply(&args[1..]) {
                 Ok(a) => apply_request(&a, &mut Io { out, err, json: a.json }),
@@ -880,14 +939,14 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
 }
 
 /// The lock file. `/run` is root's, and so is the directory made in it.
-fn lock_path() -> PathBuf {
+pub(crate) fn lock_path() -> PathBuf {
     Path::new("/run").join(product_id()).join("ao.lock")
 }
 
 /// Takes the lock for one request, or says in one line why not. A request that finds it
 /// held says so and waits, `LOCK_WAIT_SECS` at most, then gives up without having changed
 /// anything.
-fn lock(io: &mut Io) -> Result<Lock, String> {
+pub(crate) fn lock(io: &mut Io) -> Result<Lock, String> {
     let path = lock_path();
     let taken = Lock::take(&path, Duration::from_secs(LOCK_WAIT_SECS), &mut || {
         io.fail(&format!("ao: another package operation is running; waiting for it (up to {LOCK_WAIT_SECS} s)"));
@@ -1000,7 +1059,8 @@ fn git_index_io(index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<Vec
     } else {
         // One line, whatever git wrote: the callers put it into one-line messages.
         let said = String::from_utf8_lossy(&o.stderr);
-        Err(format!("git {}: {}", args[0], said.split_whitespace().collect::<Vec<_>>().join(" ")))
+        let command = args.iter().find(|a| !a.starts_with('-')).unwrap_or(&args[0]);
+        Err(format!("git {command}: {}", said.split_whitespace().collect::<Vec<_>>().join(" ")))
     }
 }
 
@@ -1010,7 +1070,7 @@ fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
 
 /// True if `/etc` is the git repository the installer seeds (T04.13). The live medium has
 /// none: there a change is made and not recorded.
-fn has_repo() -> bool {
+pub(crate) fn has_repo() -> bool {
     Path::new(ETC).join(".git").is_dir()
 }
 
@@ -1019,9 +1079,20 @@ fn dirty_paths() -> Result<BTreeSet<Vec<u8>>, String> {
     git_out(&["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]).map(|o| parse_status(&o))
 }
 
+/// `dirty_paths` with git's letters, for who only reads (`diff`): without the optional lock
+/// `git status` takes to write a refreshed index.
+pub(crate) fn status_entries() -> Result<Vec<StatusEntry>, String> {
+    git_out(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]).map(|o| parse_status_entries(&o))
+}
+
+/// The paths of the last commit.
+pub(crate) fn head_paths() -> Result<BTreeSet<Vec<u8>>, String> {
+    git_out(&["ls-tree", "-r", "-z", "--name-only", "HEAD"]).map(|o| nul_paths(&o))
+}
+
 /// The world file of the last commit; empty if that commit has none. An error if the
 /// commit cannot be read: "nothing is recorded" must never be concluded from a failure.
-fn head_world() -> Result<String, String> {
+pub(crate) fn head_world() -> Result<String, String> {
     if git_out(&["ls-tree", "-z", "HEAD", "--", WORLD_REL])?.is_empty() {
         return Ok(String::new());
     }
@@ -1029,13 +1100,13 @@ fn head_world() -> Result<String, String> {
 }
 
 /// The world file as it is on disk; an error if it cannot be read.
-fn read_world() -> Result<String, String> {
+pub(crate) fn read_world() -> Result<String, String> {
     std::fs::read_to_string(WORLD).map_err(|e| format!("cannot read {WORLD}: {e}"))
 }
 
 /// The lock file as it is on disk and what it says; `None` when there is none. A lock file
 /// that cannot be read, or that is not what `worldlock::render` writes, is an error.
-fn read_lock() -> Result<Option<(Vec<u8>, WorldLock)>, String> {
+pub(crate) fn read_lock() -> Result<Option<(Vec<u8>, WorldLock)>, String> {
     let bytes = match std::fs::read(LOCK_FILE) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1092,7 +1163,7 @@ fn try_only(extras: &[String]) -> Result<BTreeSet<String>, String> {
 
 /// The packages the lock file lists: the installed ones, less those that are installed for
 /// the tries alone (`extras`: the tried names).
-fn locked_pkgs(extras: &[String]) -> Result<Vec<Pkg>, String> {
+pub(crate) fn locked_pkgs(extras: &[String]) -> Result<Vec<Pkg>, String> {
     let mut pkgs = installed_pkgs()?;
     let tried = try_only(extras)?;
     pkgs.retain(|p| !tried.contains(&p.name));
@@ -1186,7 +1257,16 @@ fn before() -> Result<Before, String> {
     let staged = git().args(["diff", "--cached", "--quiet"]).status().map_err(|e| format!("ao: cannot run git: {e}"))?;
     match staged.code() {
         Some(0) => {}
-        Some(1) => return Err(format!("ao: {ETC} has staged changes that are not committed (git -C {ETC} status); commit or unstage them first; nothing was changed")),
+        Some(1) => {
+            let secret = crate::diff::staged_secrets(&status_entries().unwrap_or_default());
+            if !secret.is_empty() {
+                return Err(format!(
+                    "ao: {ETC} has staged changes that are not committed, and what is secret among them must not be ({}): unstage it (git -C {ETC} restore --staged); nothing was changed",
+                    path_list(&secret)
+                ));
+            }
+            return Err(format!("ao: {ETC} has staged changes that are not committed (git -C {ETC} status); commit or unstage them first; nothing was changed"));
+        }
         _ => return Err(format!("ao: {ETC} is not a usable git repository (git -C {ETC} status); nothing was changed")),
     }
     if let Some(held) = index_lock_in_the_way() {
@@ -2331,10 +2411,17 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
         ));
     }
 
-    let try_paths: BTreeSet<Vec<u8>> = records.iter().flat_map(|(_, r)| r.paths.iter().cloned()).collect();
-    let tries_only = !extras.is_empty() && same_lines(&lines, &world_lines(&b.head));
-    let pending = pending_paths(&b.dirty, &try_paths, tries_only);
+    let pending = pending_paths(&b.dirty, &recorded_paths(&records), tries_only(&b.world, &b.head, &extras));
     if !pending.is_empty() {
+        // What `rang diff` says of such a path, and nothing else: it is not to be committed.
+        let secret = crate::diff::never_commit(&pending);
+        if !secret.is_empty() {
+            return Err(format!(
+                "rang apply: {ETC} has uncommitted changes ({}), and what is secret among them must not be committed ({}): as root, name it in {ETC}/.gitignore (rang diff lists it); {UNCHANGED}",
+                path_list(&pending),
+                path_list(&secret)
+            ));
+        }
         if !commit_pending {
             return Err(format!(
                 "rang apply: {ETC} has uncommitted changes ({}): as root, commit them (git -C {ETC} add, then git -C {ETC} commit) or take them back (git -C {ETC} restore; a file that is new is removed), or use --commit when {WORLD_REL} and its lock file are the only ones; {UNCHANGED}",
@@ -2355,7 +2442,7 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     let tried = try_only(&extras).map_err(unchanged)?;
     let current: Vec<Pkg> = was.iter().filter(|p| !tried.contains(&p.name)).cloned().collect();
     let entries = worldlock::world_entries(&b.world, &extras, world_name);
-    let satisfied = lock0.is_some_and(|l| l.world == entries && worldlock::same_set(&l.pkgs, &current));
+    let satisfied = lock0.is_some_and(|l| l.records(&entries, &current));
     if satisfied && pending.is_empty() {
         io.say(&format!("rang apply: nothing to do: the installed packages are the ones {WORLD} and {LOCK_FILE} record"));
         return Ok(Applied::default());
@@ -2450,7 +2537,7 @@ fn try_list() -> PathBuf {
 
 /// Every record, sorted by name. No directory means no record; any other failure to read
 /// the directory or one of its records is an error, never "nothing is being tried".
-fn try_records() -> Result<Vec<(String, TryRecord)>, String> {
+pub(crate) fn try_records() -> Result<Vec<(String, TryRecord)>, String> {
     let dir = try_dir();
     let unreadable = |e: std::io::Error| format!("cannot read the try records in {}: {e}", dir.display());
     let entries = match std::fs::read_dir(&dir) {
@@ -3120,6 +3207,51 @@ mod tests {
         fn drop(&mut self) {
             TEST_REPO.with(|r| *r.borrow_mut() = None);
         }
+    }
+
+    #[test]
+    fn the_letters_of_git_status() {
+        let entries = parse_status_entries(b"?? new\0 M edited\0M  staged\0A  added\0D  taken out\0 D gone\0AD added, gone\0 A meant\0UU both\0");
+        let got: Vec<(&str, bool, bool, bool)> = entries.iter().map(|e| (e.word(), e.untracked(), e.staged(), e.puts_in())).collect();
+        assert_eq!(
+            got,
+            [
+                ("new", true, false, false),
+                ("modified", false, false, false),
+                ("modified", false, true, true),
+                ("new", false, true, true),
+                ("deleted", false, true, false),
+                ("deleted", false, false, false),
+                ("deleted", false, true, true),
+                ("new", false, false, true),
+                ("unmerged", false, true, true),
+            ]
+        );
+        assert_eq!(entries[4].path, b"taken out");
+    }
+
+    // T05.13: `rang diff` sees what `git status` sees and writes nothing, not even the index
+    // git status refreshes on its own account when a file's times are not the index's.
+    #[test]
+    fn a_look_at_the_repository_does_not_write_its_index() {
+        let Some(repo) = Repo::new("a_look_at_the_repository") else { return };
+        let later = std::time::SystemTime::now() + Duration::from_secs(100);
+        std::fs::OpenOptions::new().write(true).open(repo.at("motd")).unwrap().set_modified(later).unwrap();
+        let index = repo.index();
+        assert_eq!(status_entries(), Ok(vec![]));
+        assert_eq!(repo.index(), index);
+        repo.write("shells", b"edited\n");
+        repo.write("a b", b"new\n");
+        git_out(&["add", "--", "a b"]).unwrap();
+        let index = repo.index();
+        let seen: Vec<(String, &str, bool)> = status_entries().unwrap().iter().map(|e| (String::from_utf8_lossy(&e.path).into_owned(), e.word(), e.staged())).collect();
+        assert_eq!(seen, [("a b".to_string(), "new", true), ("shells".to_string(), "modified", false)]);
+        assert_eq!(repo.index(), index);
+        assert_eq!(head_paths().unwrap().len(), 4);
+        // the same look with git's optional lock does write it: the test above can fail
+        dirty_paths().unwrap();
+        assert_ne!(repo.index(), index);
+        repo.ran();
     }
 
     // Finding of the fourth review of T05.11: the commit holds the bytes that were read and
