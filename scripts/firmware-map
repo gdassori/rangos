@@ -2,7 +2,7 @@
 """Usage: scripts/firmware-map <directory with .apk files> > <map file>
 
 Writes the map the installer picks firmware packages with (T11.20, D11.1, R02.7):
-overlay/usr/share/@PRODUCT_ID@/installer/firmware.map. The map is derived, not written by
+overlay/usr/share/os/firmware.map. The map is derived, not written by
 hand, from two things of the Alpine branch the recipe pins:
 
   - the kernel package of the installed system, linux-lts: which driver takes which PCI or
@@ -19,7 +19,7 @@ by apk (about 1 GB):
     "alpine:${ALPINE_BRANCH#v}" sh -c 'cd /apks && a="apk --keys-dir /src/keys/alpine" &&
       $a update && $a fetch linux-lts $(sed -n "s/^\\(amd-ucode\\|linux-firmware[^ ]*\\) .*/\\1/p" \\
         /src/test/fixtures/firmware-trim.table)'
-  scripts/firmware-map "$d" > overlay/usr/share/@PRODUCT_ID@/installer/firmware.map
+  scripts/firmware-map "$d" > overlay/usr/share/os/firmware.map
 
 To run again when test/installer-firmware.sh says that the map is of another branch, or
 that it names a package the branch does not have; and when a driver moved, which a test

@@ -247,7 +247,7 @@ cmd_plan() {
 # The map: which driver of the installed kernel takes which PCI or USB device, and which
 # package has the firmware that driver asks for. Derived from the packages themselves by
 # scripts/firmware-map, whose head has the format.
-FIRMWARE_MAP=/usr/share/$PRODUCT_ID/installer/firmware.map
+FIRMWARE_MAP=/usr/share/os/firmware.map
 # The first line of a machine description. The others, blank-separated:
 #   cpu <vendor id of /proc/cpuinfo> [virtual]
 #   device <modalias> [<driver bound to it, or -> [<firmware file it asks for>...]]

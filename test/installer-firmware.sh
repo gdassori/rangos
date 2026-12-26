@@ -43,13 +43,13 @@ lacks() { ! has "$1" "$2"; }
 refused() { [ "$rc" = 1 ] && has "$out" "$1"; }
 . /src/recipe.conf
 
-mkdir -p $F/sys/bus/pci/devices $F/sys/bus/usb/devices /stub /usr/libexec/os /etc/os /usr/share/testos/installer
+mkdir -p $F/sys/bus/pci/devices $F/sys/bus/usb/devices /stub /usr/libexec/os /etc/os /usr/share/os
 printf 'ID=testos\nPRETTY_NAME="Test"\n' > /etc/os-release
 sed -e 's#/sys/#/fix/sys/#g' -e 's#/proc/cpuinfo#/fix/cpuinfo#g' -e 's#/proc/cmdline#/fix/cmdline#g' \
 	/src/overlay/usr/sbin/installer > /usr/sbin/installer
 chmod 755 /usr/sbin/installer
-MAP=/usr/share/testos/installer/firmware.map
-cp /src/overlay/usr/share/@PRODUCT_ID@/installer/firmware.map $MAP
+MAP=/usr/share/os/firmware.map
+cp /src/overlay/usr/share/os/firmware.map $MAP
 mknod /dev/vdq b 240 0 && mknod /dev/vdq1 b 240 1 || exit 1
 
 # The stand-ins, one program under many names. $F/calls: every call, in order. The real `apk
