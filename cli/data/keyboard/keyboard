@@ -21,8 +21,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 say() { echo "keyboard: $*"; }
 die() { say "$*" >&2; exit 1; }
 
-. /etc/os-release || exit 1
-share=/usr/share/$ID/keyboard
+# The product id is put here by the build: the /etc/os-release of the installed system is not ours.
+share=/usr/share/@PRODUCT_ID@/keyboard
 tab=$(printf '\t')
 
 # row <name>: its line of the table, status 1 if there is none.

@@ -60,7 +60,7 @@ class Keyboard(screen.Case):
         out, status = qemu.run_capture(self.vm, command, timeout=timeout * SLOW)
         return (out or "").replace("\r", "").strip(), status
 
-    def secret(self, what, question, secret):
+    def answers(self, what, question, secret):
         """Types a secret at its question; Enter only if nothing of it is on the screen."""
         op = self.op
         try:
@@ -108,7 +108,7 @@ def unlocked(case, secret):
         return False
     shown = any(re.search(r"Setting keymap it\.bmap\.gz", line) for line in case.op.lines()[1])
     case.check("above it the boot image says which layout it has loaded: it", shown)
-    return (case.secret("the passphrase of the disk", question, secret)
+    return (case.answers("the passphrase of the disk", question, secret)
             and case.comes("typed with the keys of an Italian keyboard it opens the disk: the login is on the screen", r"\blogin:", timeout=120))
 
 
@@ -133,16 +133,16 @@ def medium(case):
 
 def first(case):
     op = case.op
-    if not unlocked(case, case.secret_text):
+    if not unlocked(case, case.secret):
         return
     press(op, os.environ["LOGIN_USER"] + "\n")
     password = qemu.secret_from("LOGIN_PASS_FILE")
-    if not case.secret("the password of the account", r"Password:", password):
+    if not case.answers("the password of the account", r"Password:", password):
         return
     if not case.comes("typed with the same keys it logs in: a prompt of the shell", r"\$" + film_record.REST, last=True):
         return
     case.written("on the text console", "vt")
-    out, _ = case.run("rc-service loadkmap status; cat /etc/keymap/it.bmap.gz | cmp - /usr/share/$(. /etc/os-release; echo $ID)/keyboard/maps/it.bmap.gz && ls -A /etc/keymap")
+    out, _ = case.run("rc-service -C loadkmap status; cmp /etc/keymap/it.bmap.gz /usr/share/*/keyboard/maps/it.bmap.gz && ls -A /etc/keymap")
     case.check("the console has it from the one file in /etc/keymap, by the service loadkmap", "started" in out and out.endswith("\nit.bmap.gz"), out)
 
     press(op, "sway 2>/tmp/sway.log\n")
@@ -154,10 +154,9 @@ def first(case):
         return
     op.pause(2 * SLOW)
     case.written("in a terminal of sway", "foot")
-    out, _ = case.run("tr '\\0' '\\n' < /proc/$(pidof sway)/environ | grep ^XKB; SWAYSOCK=$(ls /run/user/1000/sway-ipc.*) swaymsg -r -t get_inputs | grep -o '\"xkb_active_layout_name\": \"[^\"]*\"' | sort -u; "
-                      "grep -rlE 'xkb|XKB' /etc/sway /home/*/.config/sway 2>/dev/null")
-    case.check("sway has the layout from the login shell, with no line about it in its configuration",
-               out.split("\n")[:3] == ["XKB_DEFAULT_LAYOUT=it", "XKB_DEFAULT_VARIANT=", '"xkb_active_layout_name": "Italian"'], out)
+    out, _ = case.run("tr '\\0' '\\n' < /proc/$(pidof sway)/environ | grep ^XKB; SWAYSOCK=$(ls /run/user/1000/sway-ipc.*) swaymsg -r -t get_inputs | grep -o '\"xkb_active_layout_name\": \"[^\"]*\"' | sort -u")
+    case.check("sway has the layout from the login shell, whose configuration does not name one",
+               out.split("\n") == ["XKB_DEFAULT_LAYOUT=it", "XKB_DEFAULT_VARIANT=", '"xkb_active_layout_name": "Italian"'], out)
 
     out, _ = case.run("export HOME=/root GIT_CONFIG_GLOBAL=/dev/null; git -C /etc status --porcelain --untracked-files=all | grep -c 'keymap\\|loadkmap\\|keyboard'; "
                       "git -C /etc ls-files keymap conf.d/loadkmap runlevels/boot/loadkmap profile.d/keyboard.sh | tr '\\n' ' '")
@@ -179,7 +178,7 @@ def first(case):
 
 
 def second(case):
-    if not unlocked(case, case.secret_text):
+    if not unlocked(case, case.secret):
         return
     out, status = case.run("/usr/libexec/os/keyboard set de && /usr/libexec/os/keyboard show; " + IMAGE_KEYMAPS, timeout=240)
     case.check("another layout, set by hand: in /etc, and in the boot image instead of the first",
@@ -199,7 +198,6 @@ def main(image, name):
         qmp = film_record.Qmp(os.path.join(scratch, "qmp"))
         op = film_record.Operator(vm, qmp, screen.Eyes(qmp, os.path.join(scratch, "shot.ppm")))
         case = Keyboard(vm, op, secret)
-        case.secret_text = secret
         try:
             {"medium": medium, "first": first, "second": second}[name](case)
         except film_record.Stuck as e:

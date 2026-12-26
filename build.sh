@@ -847,7 +847,8 @@ rootfs() {
   kb=$OUT/rootfs/usr/share/$PRODUCT_ID/keyboard
   install -d -m 755 "$kb/maps" || return 1
   install -m 644 cli/data/keyboard/layouts "$kb/layouts" || return 1
-  install -m 755 cli/data/keyboard/keyboard "$OUT/rootfs/usr/libexec/os/keyboard" || return 1
+  sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/keyboard/keyboard > "$OUT/rootfs/usr/libexec/os/keyboard" &&
+    chmod 755 "$OUT/rootfs/usr/libexec/os/keyboard" || return 1
   install -m 644 cli/data/keyboard/keyboard.sh "$OUT/rootfs/etc/profile.d/keyboard.sh" || return 1
   grep -v '^#' cli/data/keyboard/layouts | while read -r name map rest; do
     install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1

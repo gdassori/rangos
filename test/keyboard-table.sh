@@ -34,11 +34,13 @@ table=$ROOT/cli/data/keyboard/layouts
 python3 -I "$TESTDIR/keyboard-table.py" "$table" "$ROOT/overlay/usr/libexec/os/os-data-init" || fail=1
 
 # ---- 2 ----
-. /etc/os-release
-share=/usr/share/$ID/keyboard
+# As on the installed system, whose /etc/os-release has another ID than the product's.
+share=/usr/share/$PRODUCT_ID/keyboard
 mkdir -p "$share/maps" /usr/libexec/os
 cp "$table" "$share/layouts"
-cp "$ROOT/cli/data/keyboard/keyboard" /usr/libexec/os/
+sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" "$ROOT/cli/data/keyboard/keyboard" > /usr/libexec/os/keyboard
+chmod 755 /usr/libexec/os/keyboard
+check "this system has the name of another one, as the installed system has" eval '! grep -qx "ID=$PRODUCT_ID" /etc/os-release'
 names=$(grep -v '^#' "$table" | cut -f1)
 grep -v '^#' "$table" | while read -r name map rest; do cp "/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$share/maps/$name.bmap.gz"; done
 kb=/usr/libexec/os/keyboard
@@ -96,7 +98,8 @@ check "a map of somebody's own: named, nothing exported" [ "$($kb show):$(login)
 $kb set us > /dev/null
 check "us: nothing exported" [ "$($kb show):$(login)" = "us:" ]
 
-# The installer.
+# The installer, on the medium, whose /etc/os-release is the product's.
+rm -f /etc/os-release; echo "ID=$PRODUCT_ID" > /etc/os-release
 export INSTALLER_STATE_DIR=/tmp/state
 cp "$ROOT/overlay/usr/sbin/installer" /usr/sbin/installer
 out=$(installer keyboard nosuch 2>&1); rc=$?

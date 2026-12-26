@@ -43,8 +43,8 @@ printf '#!/bin/sh\nexec /bin/sh -l\n' > /mnt/usr/libexec/os-test-shell
 chmod 755 /mnt/usr/libexec/os-test-shell
 chroot /mnt addgroup $DEFAULT_USER seat
 ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
-printf '#!/bin/sh\nmkdir -p /run/user/1000; chown 1000:1000 /run/user/1000; chmod 700 /run/user/1000\n' > /mnt/etc/local.d/keyboard.start
-chmod 755 /mnt/etc/local.d/keyboard.start
+printf '#!/bin/sh\nmkdir -p /run/user/1000; chown 1000:1000 /run/user/1000; chmod 700 /run/user/1000\n' > /mnt/etc/local.d/test-sway.start
+chmod 755 /mnt/etc/local.d/test-sway.start
 echo 'export XDG_RUNTIME_DIR=/run/user/1000 WLR_RENDERER=pixman' > /mnt/etc/profile.d/test-sway.sh
 mkdir -p /mnt/home/$DEFAULT_USER/.config/sway
 printf 'xwayland disable\nexec foot\n' > /mnt/home/$DEFAULT_USER/.config/sway/config
