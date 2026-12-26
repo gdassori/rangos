@@ -1,0 +1,28 @@
+[7m [1mInstalled packages[0;7m                                                                    pkgs: 1s ago
+[0;1m== Packages 16/47 rows  /lib_ ======================================================================
+  package                        arch    origin           licence
+[0;7m> cryptsetup-libs-2.8.8-r0       x86_64  {cryptsetup}     (GPL-2.0-or-later WITH cryptsetup-OpenSSL-
+[0m  device-mapper-libs-2.03.44-r1  x86_64  {device-mapper}  (GPL-2.0-or-later AND LGPL-2.1-or-later) [
+  e2fsprogs-libs-1.47.4-r0       x86_64  {e2fsprogs}      (GPL-2.0-or-later AND LGPL-2.0-or-later AN
+  libapk-3.0.15-r0               x86_64  {apk-tools}      (GPL-2.0-only) [installed]
+  libblkid-2.42.4-r3             x86_64  {util-linux}     (LGPL-2.1-or-later) [installed]
+  libcap2-2.78-r1                x86_64  {libcap}         (BSD-3-Clause OR GPL-2.0-only) [installed]
+  libcom_err-1.47.4-r0           x86_64  {e2fsprogs}      (GPL-2.0-or-later AND LGPL-2.0-or-later AN
+  libcrypto3-3.5.10-r0           x86_64  {openssl}        (Apache-2.0) [installed]
+  libeconf-0.8.8-r0              x86_64  {libeconf}       (MIT) [installed]
+  libevent-2.1.13-r0             x86_64  {libevent}       (BSD-3-Clause) [installed]
+  libgcc-15.2.0-r9               x86_64  {gcc}            (GPL-2.0-or-later AND LGPL-2.1-or-later) [
+  libncursesw-6.6_p20261114-r0   x86_64  {ncurses}        (X11) [installed]
+  libssl3-3.5.10-r0              x86_64  {openssl}        (Apache-2.0) [installed]
+  libstdc++-15.2.0-r9            x86_64  {gcc}            (GPL-2.0-or-later AND LGPL-2.1-or-later) [
+  libuuid-2.42.4-r3              x86_64  {util-linux}     (BSD-3-Clause) [installed]
+  zlib-1.4-r0                    x86_64  {zlib}           (Zlib) [installed]
+
+
+
+
+
+
+
+ [ Files ]
+[7m                                                              type to filter  Enter keep  Esc clear
