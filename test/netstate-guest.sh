@@ -106,8 +106,15 @@ if [ "$MODE" = networkmanager ]; then
 	within "NetworkManager is started again" $STATE "eth0 up" 3000
 fi
 
-# --- what it costs: 60 s in which the link goes and comes back five times ---------------------------
+# --- what it costs: 60 s in which the link goes and comes back five times, and in which (core-hw)
+# the bus ends every connection of dbus-monitor within a second ----------------------------------------
 pid=$(service_pid)
+rm -f /tmp/stop
+: > /tmp/ended
+[ "$MODE" = kernel ] || (while [ ! -e /tmp/stop ]; do
+	sleep 1
+	m=$(pidof dbus-monitor) && kill $m && echo "$m" >> /tmp/ended
+done) &
 start=$(now)
 before=$(used "$pid")
 changes=0
@@ -122,11 +129,15 @@ done
 while [ $(($(now) - start)) -lt 6000 ]; do sleep 0.2; done
 ticks=$(($(used "$pid") - before))
 over=$(($(now) - start))
+touch /tmp/stop
+ends=$(grep -c . /tmp/ended)
+[ "$MODE" = kernel ] || if [ "$ends" -ge 3 ] && [ "$ends" -le 8 ]; then ok "its dbus-monitor was ended $ends times in these seconds: it comes back after growing pauses"
+else bad "its dbus-monitor was ended $ends times in these seconds, not 3 to 8"; fi
 is "the link went and came back five times in the measured time, and the line followed each time" 10 "$changes"
 hz=$(getconf CLK_TCK)
 share=$(awk -v t="$ticks" -v h="$hz" -v o="$over" 'BEGIN { printf "%.3f", 100 * (t / h) / (o / 100) }')
 if [ "$(service_pid)" = "$pid" ] && awk -v s="$share" 'BEGIN { exit !(s < 0.5) }'; then
-	ok "$MODE: os-netstate with its children used $share % of a CPU over $(secs "$over"), five changes of the link in it (under 0.5 %)"
+	ok "$MODE: os-netstate with its children used $share % of a CPU over $(secs "$over"), five changes of the link and $ends ends of dbus-monitor in it (under 0.5 %)"
 else
 	bad "$MODE: os-netstate with its children used $share % of a CPU over $(secs "$over") (under 0.5 %)"
 fi
@@ -190,10 +201,20 @@ if [ "$MODE" = kernel ]; then
 	cat > $N/nmcli <<-'SCRIPT'
 		#!/bin/sh
 		echo "$*" > /tmp/net/asked
+		echo x >> /tmp/net/questions
+		fails=$(cat /tmp/net/fails 2> /dev/null) || fails=0
+		if [ "$fails" -gt 0 ]; then
+			echo $((fails - 1)) > /tmp/net/fails
+			echo "Error: NetworkManager is not running." >&2
+			exit 8
+		fi
 		cat /tmp/net/answer
 	SCRIPT
 	cat > $N/monitor <<-'SCRIPT'
 		#!/bin/sh
+		[ ! -e /tmp/net/away ] || exit 1
+		# What the real one writes once it listens, before any signal.
+		printf '#type\ttimestamp\tserial\tsender\tdestination\tpath\tinterface\tmember\n#\t\t\t\t\tin_reply_to\n'
 		exec cat /tmp/net/events
 	SCRIPT
 	chmod 755 $N $N/run $N/nmcli $N/monitor
@@ -245,6 +266,65 @@ if [ "$MODE" = kernel ]; then
 	n=0
 	while [ "$n" -lt 40 ] && [ "$(line $N/run/net.state)" != "again 50%" ]; do event; sleep 0.25; n=$((n + 1)); done
 	is "and its signals count" "again 50%" "$(line $N/run/net.state)"
+
+	# --- what changes while nobody listens, and questions without an answer; the link stays as it is -----------
+	questions() { grep -c . $N/questions; }
+	# asked_to <n> <seconds>: waits for the n-th question since the count began, answered or not.
+	asked_to() {
+		n=$(($2 * 10))
+		while [ "$n" -gt 0 ] && { [ "$(questions)" -lt "$1" ] || [ -n "$(asking)" ]; }; do sleep 0.1; n=$((n - 1)); done
+		[ "$n" -gt 0 ]
+	}
+	sleep 3 # the last question of those signals
+	: > $N/questions
+	touch $N/away
+	exec 9>&-
+	if asked_to 1 5; then ok "the source of the events ends, and one question follows"
+	else bad "the source of the events ends, and one question follows: $(questions)"; fi
+	air 2 50 hotel
+	sleep 3
+	is "a portal comes while nobody listens: the line does not know yet" "again 50%" "$(line $N/run/net.state)"
+	rm $N/away
+	exec 9> $N/events # it waits here until the source is back
+	within "the source is back and says nothing: the line comes right without a signal" $N/run/net.state portal 500
+	air 4 61 home
+	event
+	within "the portal is gone" $N/run/net.state "home 61%" 500
+	sleep 2
+
+	: > $N/questions
+	echo 2 > $N/fails
+	air 4 44 later
+	event
+	asked_to 2 6
+	is "nmcli fails twice: the line stays meanwhile" "home 61%" "$(line $N/run/net.state)"
+	within "it answers then: the line comes right without another signal" $N/run/net.state "later 44%" 700
+	is "questions this took" 3 "$(questions)"
+	sleep 2
+
+	: > $N/questions
+	echo 99 > $N/fails
+	event
+	asked_to 1 5 || bad "a question that fails"
+	ip link set eth0 down
+	within "the link goes while a question waits for its next time" $N/run/net.state off 200
+	: > $N/questions
+	sleep 7
+	is "questions without a link, in 7 s" 0 "$(questions)"
+	echo 0 > $N/fails
+	ip link set eth0 up
+	within "the link is back" $N/run/net.state "later 44%" 700
+	sleep 2
+
+	: > $N/questions
+	echo 99 > $N/fails
+	event
+	within "nmcli does not answer any more: the name goes" $N/run/net.state "eth0 up" 5000
+	sleep 5
+	is "questions until then, and none after" 5 "$(questions)"
+	echo 0 > $N/fails
+	event
+	within "NetworkManager says something again: the name is back" $N/run/net.state "later 44%" 500
 
 	# --- the status line -----------------------------------------------------------------------------------
 	# fields <what> <wanted> <net.state> [<capacity> <status>]: os-status for tmux, without the colours and the time.

@@ -15,7 +15,12 @@
 //! - NetworkManager, where it is installed: what it signals on D-Bus, read as events through
 //!   `dbus-monitor` (`nmcli monitor` has no event for the strength of the signal). An event
 //!   only leads to a question to `nmcli`; its content is not used. The bus outlives a restart
-//!   of NetworkManager, and so does the watching.
+//!   of NetworkManager, and so does the watching. What it signals while nobody listens is
+//!   lost, so each time `dbus-monitor` listens again there is one question without a signal.
+//!
+//! A question without an answer is asked again, a few times (`AGAIN`). A name, a strength or a
+//! `portal` stays that long, half a minute, and no longer: then the line says what the kernel
+//! knows, `<interface> up`, until NetworkManager answers again.
 //!
 //! Only network cards count (an interface with a `device` in sysfs): not `lo`, a VPN, or a
 //! bridge. With a cable and Wi-Fi, the cable is shown, which is where NetworkManager sends
@@ -49,8 +54,13 @@ const ASK_EVERY: Duration = Duration::from_secs(2);
 const RADIO_EVERY: Duration = Duration::from_secs(30);
 /// An `nmcli` that has not answered by then is stopped.
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+/// The pauses before a question that had no answer is asked again. After the last one the
+/// line falls back, and the next question needs a reason: a signal, or a new subscription.
+const AGAIN: [Duration; 4] = [Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(16)];
 /// How long until `dbus-monitor` is started again after it ended, doubled each time up to
-/// the second: it only ends with the bus itself.
+/// the second: it only ends with the bus itself. One that lived as long as the second starts
+/// the row again; its first signs do not, or a bus that comes and goes would cost a program
+/// and a question every second.
 const RETRY: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 
 const NM_SIGNALS: [&str; 4] = [
@@ -141,12 +151,19 @@ struct Service {
     /// When NetworkManager is asked next; nothing is pending without it.
     due: Option<Instant>,
     asked: Option<Instant>,
+    /// Questions in a row that had no answer.
+    unanswered: usize,
     written: String,
 }
 
 struct Monitor {
     child: Child,
     lines: Lines,
+    since: Instant,
+    /// It has written something: it listens. `dbus-monitor` writes its first line (the names
+    /// of the columns, then what the bus says to it) only after the bus has answered that it is
+    /// a monitor now (seen in a trace of 1.16).
+    listens: bool,
 }
 
 impl Service {
@@ -165,6 +182,7 @@ impl Service {
             link: None,
             due: None,
             asked: None,
+            unanswered: 0,
             written: String::new(),
         })
     }
@@ -184,6 +202,7 @@ impl Service {
         if link != self.link {
             self.link = link;
             self.due = None;
+            self.unanswered = 0;
             match &self.link {
                 None => self.write("off"),
                 Some(l) => {
@@ -203,8 +222,11 @@ impl Service {
                 self.due = None;
                 self.asked = Some(Instant::now());
                 match self.ask(&link)? {
-                    Answer::Text(t) => self.write(&t),
-                    Answer::Nothing => {}
+                    Answer::Text(t) => {
+                        self.unanswered = 0;
+                        self.write(&t);
+                    }
+                    Answer::Nothing => self.no_answer(&link),
                     Answer::Changed => return Ok(()),
                 }
             }
@@ -219,6 +241,24 @@ impl Service {
             self.signals();
         }
         Ok(())
+    }
+
+    fn ask_by(&mut self, when: Instant) {
+        self.due = Some(self.due.map_or(when, |due| due.min(when)));
+    }
+
+    /// Asks again later; after the last time, says only what is known without an answer.
+    fn no_answer(&mut self, link: &Link) {
+        match AGAIN.get(self.unanswered) {
+            Some(pause) => {
+                self.unanswered += 1;
+                self.ask_by(Instant::now() + *pause);
+            }
+            None => {
+                self.unanswered = 0;
+                self.write(&up(link));
+            }
+        }
     }
 
     fn write(&mut self, text: &str) {
@@ -244,7 +284,7 @@ impl Service {
             });
         }
         match command.spawn() {
-            Ok(child) => self.monitor = Some(Monitor { child, lines: Lines::default() }),
+            Ok(child) => self.monitor = Some(Monitor { child, lines: Lines::default(), since: Instant::now(), listens: false }),
             Err(_) => self.retry_later(),
         }
     }
@@ -266,19 +306,26 @@ impl Service {
         if n == 0 {
             let _ = m.child.kill();
             let _ = m.child.wait();
+            if m.since.elapsed() >= RETRY.1 {
+                self.wait = RETRY.0;
+            }
+            let listened = m.listens;
             self.monitor = None;
             self.retry_later();
+            // From now on nobody says it when what the line has from NetworkManager is no longer
+            // true, and the bus may be gone for good, with what would answer.
+            if listened && self.link.as_ref().is_some_and(|link| self.written != up(link)) {
+                self.ask_by(Instant::now() + SETTLE);
+            }
             return;
         }
-        let Some(signal) = m.lines.push(&buf[..n]) else { return };
-        self.wait = RETRY.0;
-        let Some(link) = &self.link else { return };
+        let first = !std::mem::replace(&mut m.listens, true);
+        let signal = m.lines.push(&buf[..n]).or(first.then_some(Signal::Manager));
+        let (Some(signal), Some(link)) = (signal, &self.link) else { return };
         let named = self.written != up(link);
-        let when = plan(signal, link.wifi, named, Instant::now(), self.asked);
-        self.due = match (self.due, when) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        if let Some(when) = plan(signal, link.wifi, named, Instant::now(), self.asked) {
+            self.ask_by(when);
+        }
     }
 
     /// Asks `nmcli` about `link`, unless the link changes meanwhile.
@@ -611,6 +658,15 @@ mod tests {
             hex(ssid)
         )
     }
+    /// Some places a test runs in forbid the calls to the kernel. CI may not (build.sh passes CI
+    /// on), and test/netstate.sh makes them in a machine of its own.
+    fn forbidden(e: &io::Error) -> bool {
+        e.kind() == io::ErrorKind::PermissionDenied && std::env::var_os("CI").is_none()
+    }
+    /// Not with eprintln!, which cargo shows only for a test that fails.
+    fn skipped(test: &str, e: &io::Error) {
+        let _ = writeln!(io::stderr(), "SKIPPED {test}: the kernel's interfaces cannot be asked for here: {e}");
+    }
     fn text(s: &str) -> Answer {
         Answer::Text(s.into())
     }
@@ -702,6 +758,35 @@ mod tests {
         assert_eq!(plan(Signal::Radio, true, false, now, ago(0)), after(2));
     }
 
+    /// A question without an answer: again after growing pauses, with an end, and then the
+    /// line has nothing left that only NetworkManager could know.
+    #[test]
+    fn a_name_nobody_confirms_does_not_stay() {
+        let out = std::env::temp_dir().join(format!("netstate-again-{}", std::process::id()));
+        let places = Places { out: out.clone(), ..Places::standard() };
+        let mut service = match Service::new(places) {
+            Err(e) if forbidden(&e) => return skipped("a_name_nobody_confirms_does_not_stay", &e),
+            service => service.unwrap(),
+        };
+        for line in ["home 72%", "portal"] {
+            service.write(line);
+            let mut last = Duration::ZERO;
+            for _ in AGAIN {
+                service.due = None;
+                service.no_answer(&wifi());
+                let pause = service.due.unwrap() - Instant::now();
+                assert!(pause > last && pause <= Duration::from_secs(16), "{pause:?} after {last:?}");
+                last = pause;
+                assert_eq!(std::fs::read_to_string(out.join(FILE)).unwrap(), format!("{line}\n"));
+            }
+            service.due = None;
+            service.no_answer(&wifi());
+            assert_eq!(service.due, None);
+            assert_eq!(std::fs::read_to_string(out.join(FILE)).unwrap(), "wlan0 up\n");
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
     #[test]
     fn addresses_that_lead_nowhere_do_not_count() {
         let six = |head: &[u8], last: u8| {
@@ -743,8 +828,11 @@ mod tests {
     fn the_loopback_interface_is_no_network() {
         let dir = std::env::temp_dir().join(format!("netstate-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("lo/device")).unwrap();
-        assert_eq!(connected(&dir).unwrap(), None);
+        let seen = connected(&dir).and_then(|c| netlink().map(|_| c));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(netlink().is_ok());
+        match seen {
+            Err(e) if forbidden(&e) => skipped("the_loopback_interface_is_no_network", &e),
+            seen => assert_eq!(seen.unwrap(), None),
+        }
     }
 }

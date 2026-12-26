@@ -129,6 +129,13 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   - NetworkManager, where it is installed, for the SSID, the strength and the portal: its D-Bus signals, through one
     `dbus-monitor` (superseded: was `nmcli monitor`, which has no event for the strength). A signal leads to one
     `nmcli` call, at most one in 2 s, and one in 30 s for the radio's own; its content is not read. The bus outlives a restart of NetworkManager.
+    What it signals while `dbus-monitor` is away is lost, so there is one question each time it listens again,
+    known by the first thing it writes: it writes nothing before the bus has made it a monitor. (A question at its
+    start could come too early, and one after a fixed pause would be a guess.) It is started again after 1 s, 2 s and
+    so on up to 60 s, and the row begins again only after one that lived for 60 s.
+  - A question without an answer is asked again after 2, 4, 8 and 16 s, not while there is no link. So long the line
+    stays, which is what a restart of NetworkManager needs; then a name, a strength or `portal` that nobody confirms
+    gives way to `<if> up`, until the next signal or subscription leads to an answer.
 - Only interfaces of a network card count: a VPN or a bridge is not shown. With a cable and Wi-Fi the cable is shown.
 - `portal` needs the connectivity check of D03.5, which no variant configures yet: until then a portal reads as connected.
 - The dispatcher of NetworkManager is in the image but not used: it knows nothing of the strength or of the carrier.
