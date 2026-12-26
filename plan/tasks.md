@@ -468,7 +468,7 @@ Variants in the recipe (`VARIANT`). Detail and decisions: `plan/design/02-boot-i
 
 ### T03.9 core-hw/desktop service overlay [M3]
 core-hw/desktop service overlay. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] in review, pull request 51 (7cb12b7). Second attempt, run 51952671545 green, log and diff read by the orchestrator: `ci-list: 42 of 42`, `UKI identical`, services.sh 53 ok; core-vm unchanged byte for byte. First attempt red (51946442015: chronyd's DNS socket taken for a listener). OS-READY core-hw 4.1 s, desktop 9.7 s. Not verified: real hardware, Wi-Fi association, NTP synchronisation.
+- Status: [~] in review, pull request 51 (7cb12b7). Reviewed by the other agent 2026-12-26, no blocker; held until pull request 52 (the CI limit) is on main, since services.sh would take main's run over 60 minutes. Second attempt, run 51952671545 green, log and diff read by the orchestrator: `ci-list: 42 of 42`, `UKI identical`, services.sh 53 ok; core-vm unchanged byte for byte. First attempt red (51946442015: chronyd's DNS socket taken for a listener). OS-READY core-hw 4.1 s, desktop 9.7 s. Not verified: real hardware, Wi-Fi association, NTP synchronisation.
 - Depends: T02.1, T02.8
 - Done-check: (amended 2026-12-26: the services that have landed; greetd, `os-netstate` and `os-fwtrace` are checked by T08.1, T08.2 and T03.7, `os-state` and `os-locale` by T04.11; core-vm stays minimal, without the chronyd, syslog, seedrng and sysctl that the table of D03.1 gave it) `./build.sh all` with the packages and services of D03.1 produces an image where `rc-status -a` lists the table's services as started and `nmcli -t device` shows `eth0:ethernet:connected`. One repository, one branch.
 - Out of scope: the Wi-Fi hwsim test (T03.1); the boot-time measurement (T03.2); the desktop pack contents (T03.6).
@@ -1015,7 +1015,7 @@ CI report v2 on GitHub Pages. Requested by the user 2026-12-25: "migliora la CI,
 
 ### T10.18 The test job in parallel parts, under 25 minutes (F83) [M2]
 New 2026-12-26 from finding F83. Detail: `plan/design/10-quality.md` (D10.3), `.github/workflows/vm.yml`.
-- Status: [~] with a worker since 2026-12-26 (branch task/T10.18; the limit alone, 60 to 90 minutes, is pull request 52: merge it first).
+- Status: [~] with a worker since 2026-12-26 (branch task/T10.18; the limit alone, 60 to 90 minutes, is pull request 52: reviewed, no blocker, waits for its run 51958819461; merged before anything else).
 - Depends: T10.14, T10.17
 - Done-check: a run of the workflow executes every line of the test lists exactly once, in parallel jobs that share one build of the images; from the start of the first job to the end of the last test under 25 minutes on a GitHub runner; one red test makes the run red, and a part that was cancelled or never reported too; the published page of the run has the same content as before from all parts; adding a test is still one file in `test/ci.d/`, and no part has to be chosen by hand.
 - Out of scope: fewer tests, or a cache that would let an old image pass for a new one.
