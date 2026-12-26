@@ -1,16 +1,12 @@
 #!/bin/sh
 # Installs what test/ci-film.py needs to make the film of a run (F69): the packages of
 # test/film-requirements.txt, each at its pinned version and checked against its pinned
-# sha256, into out/film-pkgs (nothing is installed into the system's Python), and checks
-# that the fonts the frames are drawn with are there.
+# sha256, into out/film-pkgs (nothing is installed into the system's Python).
 #
 # Usage: test/film-setup.sh
 #
 # Does nothing when out/film-pkgs already holds the packages of the present requirements
 # file. Needs python3 with pip, and the network the first time (the package index).
-# The fonts are not installed here: DejaVu Sans Mono, regular and bold, are expected in
-# $FILM_FONT_DIR or /usr/share/fonts/truetype/dejavu (the package fonts-dejavu-core; the
-# CI workflow installs it when the runner lacks it).
 # Exit 0: ready. Exit 1: something is missing, named on stderr.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,12 +33,3 @@ else
 	echo "film-setup: installed into $pkgs, for python3 ${want##* }:"
 	grep -E '^[a-z].*==' "$req" | sed 's/ \\$//; s/^/film-setup:   /'
 fi
-
-fonts=${FILM_FONT_DIR:-/usr/share/fonts/truetype/dejavu}
-for f in DejaVuSansMono.ttf DejaVuSansMono-Bold.ttf; do
-	[ -f "$fonts/$f" ] || {
-		echo "film-setup: the font $fonts/$f is missing (the package fonts-dejavu-core has it)" >&2
-		exit 1
-	}
-done
-echo "film-setup: fonts in $fonts: $(cd "$fonts" && sha256sum DejaVuSansMono.ttf DejaVuSansMono-Bold.ttf | cut -c1-16 | tr '\n' ' ')"
