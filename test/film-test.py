@@ -35,8 +35,10 @@ leaves them.
   4. The recording of the graphical session (F68): "desktop_film" in run.json naming a
      video in the report is shown in place of the pictures, at its own pace, and the log
      says how many of its frames differ and which of the pictures are in it. One that
-     cannot be decoded, one in which nothing moves, and a reason in place of a recording:
-     the pictures are shown and "notes" says why. How test/qemu.py takes the recording out
+     cannot be decoded, one in which nothing moves, a reason in place of a recording, and
+     (with a stand-in for the decoder) one whose decoder gives moving frames and then fails,
+     ends inside a frame, or gives another number of frames the second time: the pictures
+     are shown, "notes" says why, nothing of the recording is in the film or in run.json. How test/qemu.py takes the recording out
      of the guest (a made-up guest): a whole one is named in run.json; a recorder that
      died, one that is not there, a copy that is not whole, and the passphrase of the disk
      in what the guest printed each give the reason and leave no file.
@@ -173,6 +175,32 @@ def reddish(c):
 
 def greenish(c):
     return c[1] > 160 and c[0] < 170 and c[1] - c[0] > 50 and c[1] - c[2] > 40
+
+
+# A stand-in for ffmpeg ($STUB_REAL, which does the work): when it decodes a recording into
+# frames of the format $STUB_PIXELS it does as $STUB_HOW says. "exit": all but the last five
+# frames, a lot of words, then exit status 1; "partial": the last frame cut in half, exit 0;
+# "short": one frame fewer, exit 0.
+STUB = """#!{python}
+import os, subprocess, sys
+args, real, how = sys.argv[1:], os.environ["STUB_REAL"], os.environ["STUB_HOW"]
+pixels = os.environ["STUB_PIXELS"]
+if args[-1] != "-" or args[args.index("-pix_fmt") + 1] != pixels:
+    os.execv(real, [real, *args])
+data = subprocess.run([real, *args], stdout=subprocess.PIPE).stdout
+size = {{"gray": 320 * 180, "rgb24": 1280 * 668 * 3}}[pixels]
+assert len(data) == 40 * size, len(data)
+if how == "exit":
+    sys.stderr.write("a word before the frames\\n" * 20000)
+    sys.stderr.flush()
+out = {{"exit": data[: -5 * size], "partial": data[: -size // 2], "short": data[:-size]}}[how]
+sys.stdout.buffer.write(out)
+sys.stdout.flush()
+if how == "exit":
+    path = args[args.index("-i") + 1]
+    sys.stderr.write(f"\\x1b[31m{{path}}: STUB-FAILED at {{os.path.abspath(os.path.dirname(path))}}/x \\x07" + "y" * 900 + "\\n")
+    sys.exit(1)
+"""
 
 
 def test_times(film):
@@ -373,6 +401,7 @@ def test_film(tmp, film, site, keep):
           and frames.count(shot1, (0, 668, 1279, 719), bright) > 100
           and frames.count(shot2, (0, 668, 1279, 719), bright) > frames.count(shot1, (0, 668, 1279, 719), bright),
           f"{frames.px(shot1, *centre)} {frames.px(shot2, *centre)}")
+    pictures_card = frames.count(frames.at(starts[6] + 0.7), whole, lambda c: sum(c) > 200)
     table = frames.at(starts[7] + 1.0)
     check("the table of the results shows the failed test in red and the others in green",
           frames.count(table, (840, 108, 1200, 130), reddish) > 40 and frames.count(table, (840, 108, 940, 130), greenish) == 0
@@ -428,11 +457,22 @@ def test_film(tmp, film, site, keep):
           "recording desktop.mp4: 4.0 s, " in r.stdout and " 40 frames at 10 per second, 1 of them differ" in r.stdout
           and "01-desktop.png is in it at 3.0 s" in r.stdout and "02-browser.png is NOT in it" in r.stdout, r.stdout[:900])
 
-    def pictures_instead(desc, reason, desktop_film):
+    check("desktop_film: the recording's card says more than the card before the pictures",
+          ok and frames.count(frames.at(items2[6]["start"] + 0.7), whole, lambda c: sum(c) > 200) > 1.3 * pictures_card)
+    check("desktop_film: the log says that all of its frames were decoded before they were shown, and what that took",
+          "recording desktop.mp4: all 40 frames decoded for the film in " in r.stdout, r.stdout[:900])
+
+    stub = os.path.join(tmp, "stub-ffmpeg")
+    with open(stub, "w", encoding="utf-8") as f:
+        f.write(STUB.format(python=sys.executable))
+    os.chmod(stub, 0o755)
+
+    def pictures_instead(desc, reason, desktop_film, env=None):
         with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
             json.dump(dict(run, desktop_film=desktop_film), f)
-        r = py("test/ci-film.py", "out/report", cwd=job)
-        made = read_run(report).get("film") or {}
+        r = py("test/ci-film.py", "out/report", cwd=job, env=env)
+        after = read_run(report)
+        made = after.get("film") or {}
         items = made.get("items", [])
         ok = r.returncode == 0 and "error" not in made and len(items) == 8
         inside = frames.at(items[6]["start"] + card + 1.0) if ok else b""
@@ -440,6 +480,31 @@ def test_film(tmp, film, site, keep):
               ok and near(PICTURES[0][1], 40)(frames.px(inside, *centre)) and made.get("desktop") == "pictures"
               and any("video of the graphical session was not used: " in n and reason in n for n in made.get("notes", [])),
               f"{made.get('error')} {made.get('notes')}")
+        length = items[7]["start"] - items[6]["start"] if ok else 0
+        said = " ".join(made.get("notes", []))
+        check(f"desktop_film {desc}: no card and no frame of it is in the film, nothing of it in run.json, "
+              "and the note is one short line without a path",
+              ok and abs(length - card - 2 * film.PICTURE_SECONDS) < 0.01
+              and abs(frames.count(frames.at(items[6]["start"] + 0.7), whole, lambda c: sum(c) > 200) - pictures_card)
+              < 0.05 * pictures_card
+              and "desktop_film" not in after and said.isprintable() and len(max(made["notes"], key=len)) < 450
+              and tmp not in said and tmp not in r.stdout + r.stderr,
+              f"{length} s, {sorted(after)}, {said}")
+
+    moving = {"file": "desktop.mp4", "caption": "CAPTION-OF-THE-SESSION"}
+    for desc, reason, pixels, how in (
+        ("whose decoder fails after moving frames, the first time", "exit status 1: desktop.mp4: STUB-FAILED at (a path) y",
+         "gray", "exit"),
+        ("whose decoder fails after moving frames, only when it decodes them for the film",
+         "exit status 1: desktop.mp4: STUB-FAILED at (a path) y", "rgb24", "exit"),
+        ("whose decoder ends inside a frame, the first time", "ended inside a frame of desktop.mp4: 28800 of 57600", "gray", "partial"),
+        ("whose decoder ends inside a frame, only when it decodes them for the film",
+         "ended inside a frame of desktop.mp4: 1282560 of 2565120", "rgb24", "partial"),
+        ("whose decoder gives one frame fewer the second time",
+         "gave 40 frames of desktop.mp4 the first time and 39 the second", "rgb24", "short"),
+    ):
+        pictures_instead(desc, reason, moving,
+                         {"FILM_FFMPEG": stub, "STUB_REAL": frames.exe, "STUB_PIXELS": pixels, "STUB_HOW": how})
 
     record(((0x30, 0xA0, 0x60), 4))
     pictures_instead("in which nothing moves", "nothing moves in desktop.mp4", {"file": "desktop.mp4"})

@@ -245,7 +245,8 @@ backend and the display of the virtual machine shows nothing of it: a recorder
 (`test/smoke-recorder-guest.sh`, wf-recorder, installed on the test disk only) runs from the
 start of sway to the last view, at 10 frames a second and the lowest priority, for 180 s
 and 6 MiB at most. The boot and the unlocking of the disk, before sway, are not in it. It
-never decides the result of the smoke test: if there is no whole recording, if nothing
+never decides the result of the smoke test: if there is no whole recording, if it cannot be
+decoded to its last frame (all of them are, before the first is shown), if nothing
 moves in it, or if the passphrase of the test disk were in anything the guest printed, the
 film shows the screenshots with their captions instead, and the log says why. The
 recording itself is in the `report` artifact of the workflow run and is not published.
