@@ -10,7 +10,8 @@
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
-//! two names (T05.6, `cnf`), and `ao mise` (T05.7, `mise`).
+//! two names (T05.6, `cnf`), and `ao mise` (T05.7, `mise`). `netstate` is no verb: it
+//! is the service `os-netstate` (T08.2).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -26,6 +27,7 @@ pub mod etcown;
 pub mod json;
 pub mod launcher;
 pub mod mise;
+pub mod netstate;
 pub mod pkg;
 pub mod session;
 mod sha256;
