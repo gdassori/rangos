@@ -10,11 +10,12 @@
 //! again, the same way, when a line is begun and they were read a while ago (a program
 //! installed from another terminal shows without leaving the launcher), and after every
 //! program the launcher ran.
+use crate::ao;
 use crate::cli::{Loaded, Setup};
 use crate::draw::{self, Theme};
 use crate::job::{self, Ended, Tty};
 use crate::session::{self, Opts};
-use crate::state::{Key, Request, State, Step};
+use crate::state::{Key, Request, State, Step, Then};
 use crate::status::{self, Places};
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -116,7 +117,14 @@ fn blank(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()
 /// What is run in the foreground: a new program, or the suspended one again.
 enum Fore {
     Start(Request),
-    Resume(job::Job, String),
+    Resume(Started),
+}
+
+/// A program of the launcher, its argv as it is shown, and what runs after it (`Request`).
+struct Started {
+    job: job::Job,
+    shown: String,
+    then: Option<Then>,
 }
 
 pub fn run(opts: &Opts, setup: &Setup) -> u8 {
@@ -174,7 +182,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     let theme = Theme::default();
     let mut st = State::new(opts.home, opts.dry_run);
     let mut loaded: Option<Loaded> = None;
-    let mut suspended: Option<job::Job> = None;
+    let mut suspended: Option<Started> = None;
     let (mut first_frame, mut rows_frame) = (None, None);
     let code = 'main: loop {
         while let (true, Ok((n, l))) = (reading, rx.try_recv()) {
@@ -216,7 +224,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
         let mut more = true;
         while more {
             let begun = st.text.is_empty();
-            let step = match event::read() {
+            let mut step = match event::read() {
                 Ok(Event::Key(k)) => translate(&k).map_or(Step::Stay, |key| st.key(key, loaded.as_ref())),
                 Ok(_) => Step::Stay,
                 Err(_) => break 'main 3,
@@ -226,14 +234,25 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 reading = true;
                 read(number);
             }
+            if let Step::Ask(then) = step {
+                // A lookup in local files, which `ao` answers at once: the box waits for it.
+                let answer = match &loaded {
+                    Some(l) => ao::ask(&l.index, &then.words[0]),
+                    None => ao::Answer::No("the rows are not there yet".to_string()),
+                };
+                step = st.answered(then, answer);
+            }
             let fore = match step {
-                Step::Stay => None,
+                Step::Stay | Step::Ask(_) => None,
                 Step::Quit => break 'main 0,
                 Step::Run(request) => Some(Fore::Start(request)),
-                Step::Resume => suspended.take().zip(st.job.take()).map(|(j, shown)| Fore::Resume(j, shown)),
+                Step::Resume => {
+                    st.job = None;
+                    suspended.take().map(Fore::Resume)
+                }
                 Step::EndJob => {
-                    if let Some(j) = suspended.take() {
-                        job::end(j);
+                    if let Some(s) = suspended.take() {
+                        job::end(s.job);
                     }
                     st.job = None;
                     st.refresh(loaded.as_ref());
@@ -247,31 +266,44 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 tui_kit::leave(false);
                 boxed.store(false, Ordering::SeqCst);
                 let mut failed = None;
-                let running = match fore {
-                    Fore::Start(request) => {
-                        session::record(setup, &request);
-                        let shown = sanitize::line(&runtime::display(&request.argv));
-                        match job::start(&request.argv, &tty) {
-                            Ok(j) => Some((j, shown, true)),
-                            Err(e) => {
-                                failed = Some(format!("cannot run {shown}: {e}"));
-                                None
+                // One program, or an install and then the command it was for.
+                let mut next = Some(fore);
+                while let Some(fore) = next.take() {
+                    let (mut program, fresh) = match fore {
+                        Fore::Start(request) => {
+                            session::record(setup, &request);
+                            let shown = sanitize::line(&runtime::display(&request.argv));
+                            match job::start(&request.argv, &tty) {
+                                Ok(job) => (Started { job, shown, then: request.then }, true),
+                                Err(e) => {
+                                    failed = Some(format!("cannot run {shown}: {e}"));
+                                    break;
+                                }
                             }
                         }
-                    }
-                    Fore::Resume(mut j, shown) => {
-                        job::resume(&mut j, &tty);
-                        Some((j, shown, false))
-                    }
-                };
-                if let Some((mut j, shown, fresh)) = running {
-                    match job::wait(&mut j, &tty) {
+                        Fore::Resume(mut program) => {
+                            job::resume(&mut program.job, &tty);
+                            (program, false)
+                        }
+                    };
+                    match job::wait(&mut program.job, &tty) {
                         Ended::Stopped => {
-                            st.job = Some(shown);
-                            suspended = Some(j);
+                            st.job = Some(program.shown.clone());
+                            suspended = Some(program);
                         }
                         Ended::Exited(code) => {
-                            if code != 0 || (fresh && j.started.elapsed() < HOLD_UNDER) {
+                            if let (0, Some(then)) = (code, &program.then) {
+                                // Where the command is now: the rows from before do not know.
+                                let index = setup.at_now().index();
+                                match ao::installed(&index, &then.words, &mut |name| ao::ask(&index, name)) {
+                                    Ok(argv) => {
+                                        next = Some(Fore::Start(then.request(argv)));
+                                        continue;
+                                    }
+                                    Err(why) => failed = Some(sanitize::line(&why)),
+                                }
+                            }
+                            if code != 0 || (fresh && program.job.started.elapsed() < HOLD_UNDER) {
                                 hold(code);
                             }
                         }
@@ -297,8 +329,8 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     tui_kit::leave(false);
     tty.restore();
     // A stopped program does not outlive the launcher.
-    if let Some(j) = suspended {
-        job::end(j);
+    if let Some(s) = suspended {
+        job::end(s.job);
     }
     if opts.timings {
         let ms = |d: Option<Duration>| d.map_or("-".to_string(), |d| format!("{:.2}", d.as_secs_f64() * 1000.0));

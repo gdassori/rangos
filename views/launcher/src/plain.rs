@@ -8,12 +8,14 @@
 //!
 //! The input is read one byte at a time and never ahead: what follows a line belongs to
 //! the program that line starts.
+use crate::ao::{self, Answer};
 use crate::cli::{self, Loaded, Setup};
+use crate::index::Index;
 use crate::job::{self, Ended, Tty};
 use crate::query;
 use crate::resolve::{self, Action};
 use crate::session::{self, Opts};
-use crate::state::{self, Request, Verdict};
+use crate::state::{self, Choice, Request, Then, Verdict};
 use std::io::{Read, Write};
 use view_core::{runtime, sanitize};
 
@@ -43,6 +45,10 @@ impl Read for Unbuffered {
 pub trait Runner {
     /// Runs the argv in the foreground and gives its exit status, or why it did not start.
     fn run(&mut self, request: &Request) -> Result<Ended, String>;
+    /// How a command that is not installed gets here.
+    fn ask(&mut self, index: &Index, name: &str) -> Answer {
+        ao::ask(index, name)
+    }
     /// The terminal modes of the prompt, after a program or at the start.
     fn prompt_modes(&mut self) {}
 }
@@ -101,12 +107,36 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
     // A byte sequence being read: the bytes of one character, or what follows ESC.
     let mut pending: Vec<u8> = vec![];
     let mut escape = false;
+    // A question that waits for its key; and, where the input comes in lines, the end of
+    // the line that answered it, which is not an Enter of its own.
+    let mut choice: Option<Choice> = None;
+    let mut answered = false;
     runner.prompt_modes();
     macro_rules! say {
         ($($arg:tt)*) => {
             if write!(out, $($arg)*).and_then(|()| out.flush()).is_err() {
                 return 3;
             }
+        };
+    }
+    // Runs a request and, when that was an install that ended well, the command it was for.
+    macro_rules! go {
+        ($request:expr) => {
+            let mut next = Some($request);
+            while let Some(request) = next.take() {
+                let (done, said) = launch(opts, &request, runner);
+                if let Some(said) = said {
+                    say!("{said}\n");
+                }
+                loaded = load(setup);
+                if let (true, Some(then)) = (done, &request.then) {
+                    match ao::installed(&loaded.index, &then.words, &mut |name| runner.ask(&loaded.index, name)) {
+                        Ok(argv) => next = Some(then.request(argv)),
+                        Err(why) => say!("{}\n", sanitize::line(&why)),
+                    }
+                }
+            }
+            runner.prompt_modes();
         };
     }
     say!("{PROMPT}");
@@ -195,6 +225,31 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
                 }
             }
         };
+        if matches!(got, Got::Nothing) {
+            continue;
+        }
+        if std::mem::take(&mut answered) && matches!(got, Got::Enter) {
+            continue;
+        }
+        if !matches!(got, Got::End) {
+            if let Some(asked) = choice.take() {
+                // Its letter, or nothing: any other key is the end of the question.
+                let typed = if let Got::Char(c) = got { Some(c) } else { None };
+                if let (Some(c), true) = (typed, echo) {
+                    say!("{c}");
+                }
+                say!("\n");
+                match typed.and_then(|c| asked.takes(c).cloned()) {
+                    Some(request) => {
+                        go!(request);
+                    }
+                    None => say!("nothing was run\n"),
+                }
+                answered = !echo && typed.is_some();
+                say!("{PROMPT}");
+                continue;
+            }
+        }
         // The row a key runs: the first of the line's rows, or the one of a number.
         let mut pick: Option<usize> = None;
         match got {
@@ -241,16 +296,11 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
                 if text.trim().is_empty() {
                     match resolve::shell(&loaded.index) {
                         Ok(Action::Run { argv, .. }) => {
-                            let request = Request { argv, kind: "system", key: "shell".to_string(), line: String::new() };
-                            if let Some(said) = launch(opts, &request, runner) {
-                                say!("{said}\n");
-                            }
-                            loaded = load(setup);
+                            go!(Request { argv, kind: "system", key: "shell".to_string(), line: String::new(), then: None });
                         }
                         Ok(_) => {}
                         Err(why) => say!("no shell: {}\n", sanitize::line(&why)),
                     }
-                    runner.prompt_modes();
                     say!("{PROMPT}");
                 } else {
                     pick = Some(0);
@@ -262,20 +312,27 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
             say!("\n");
         }
         let rows = cli::answer(&loaded.index, &text);
+        let q = query::parse(&text);
+        let line = if loaded.record && !q.private && !opts.dry_run { q.line } else { String::new() };
+        let of_row = |hit: &crate::rank::Hit, argv, line| Request { argv, kind: hit.row.kind.as_str(), key: hit.row.key().to_string(), line, then: None };
         match rows.get(i) {
             None if text.trim().is_empty() && i == 0 => {}
             None if rows.is_empty() => say!("no match\n"),
             None => say!("no row {}\n", i + 1),
             Some((hit, action)) => match state::verdict(&hit.row, action, &text) {
                 Verdict::Run(argv) => {
-                    let q = query::parse(&text);
-                    let record = loaded.record && !q.private && !opts.dry_run;
-                    let request = Request { argv, kind: hit.row.kind.as_str(), key: hit.row.key().to_string(), line: if record { q.line } else { String::new() } };
-                    if let Some(said) = launch(opts, &request, runner) {
-                        say!("{said}\n");
+                    go!(of_row(hit, argv, line));
+                }
+                Verdict::Confirm(argv) => choice = Some(Choice::Confirm(of_row(hit, argv, line))),
+                Verdict::Ask(words) => {
+                    let then = Then { words, line };
+                    match runner.ask(&loaded.index, &then.words[0]) {
+                        Answer::Install { install, try_it } => choice = Some(Choice::install(install, try_it, &then)),
+                        Answer::There(path) => {
+                            go!(then.request_at(path));
+                        }
+                        Answer::No(why) => say!("{}\n", sanitize::line(&why)),
                     }
-                    loaded = load(setup);
-                    runner.prompt_modes();
                 }
                 Verdict::Rewrite(line) => {
                     // The line becomes the real name, for the next Enter.
@@ -287,22 +344,26 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
             },
         }
         text.clear();
-        say!("{PROMPT}");
+        match &choice {
+            // `Esc` starts a longer key here: Enter is the key for nothing.
+            Some(asked) => say!("{} ", asked.text().replace("  Esc", "  Enter: nothing")),
+            None => say!("{PROMPT}"),
+        }
     };
     code
 }
 
-/// Run the request, or with `--dry-run` say what would run. Returns what to print after
-/// it, if anything.
-fn launch(opts: &Opts, request: &Request, runner: &mut dyn Runner) -> Option<String> {
+/// Run the request, or with `--dry-run` say what would run. Returns whether it ran and
+/// ended with status 0, and what to print after it, if anything.
+fn launch(opts: &Opts, request: &Request, runner: &mut dyn Runner) -> (bool, Option<String>) {
     let shown = sanitize::line(&runtime::display(&request.argv));
     if opts.dry_run {
-        return Some(format!("would run: {shown}"));
+        return (false, Some(format!("would run: {shown}")));
     }
     match runner.run(request) {
-        Ok(Ended::Exited(0)) => None,
-        Ok(Ended::Exited(code)) => Some(format!("[exit {code}]")),
-        Ok(Ended::Stopped) => Some("[stopped] ended: one program at a time".to_string()),
-        Err(e) => Some(format!("cannot run {shown}: {e}")),
+        Ok(Ended::Exited(0)) => (true, None),
+        Ok(Ended::Exited(code)) => (false, Some(format!("[exit {code}]"))),
+        Ok(Ended::Stopped) => (false, Some("[stopped] ended: one program at a time".to_string())),
+        Err(e) => (false, Some(format!("cannot run {shown}: {e}"))),
     }
 }

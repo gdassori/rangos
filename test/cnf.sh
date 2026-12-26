@@ -315,7 +315,7 @@ one xyzzy 1 "xyzzy: command not found" rang cnf
 one tmux 0 "tmux: installed, /usr/bin/tmux" rang cnf
 rang cnf --json htop > "$tmp/out" 2> "$tmp/err"
 if [ $? -eq 0 ] && [ ! -s "$tmp/err" ] &&
-  [ "$(cat "$tmp/out")" = '{"command":"htop","status":"known","route":"apk","target":"htop","install":"ao htop","description":"Display dynamic real-time information about running processes"}' ]; then
+  [ "$(cat "$tmp/out")" = '{"command":"htop","status":"known","route":"apk","target":"htop","install":"ao htop","install_argv":["/usr/bin/ao","add","--","htop"],"try_argv":["/usr/bin/ao","try","--","htop"],"description":"Display dynamic real-time information about running processes"}' ]; then
   ok "rang cnf --json htop prints one object: $(cat "$tmp/out")"
 else
   bad "rang cnf --json htop prints one object"; cat "$tmp/out" "$tmp/err"
@@ -454,7 +454,7 @@ show
 say a; key Enter
 rang cnf --json whichdemo > "$tmp/json" 2> "$tmp/err"
 if ended whichdemo 127 && printed whichdemo | grep -q '^ao: route core: which$' && printed whichdemo | grep -q '^ao: .*; nothing was changed$' && [ "$(packages)" = "$before" ] &&
-  [ "$(cat "$tmp/json")" = '{"command":"whichdemo","status":"known","route":"apk","target":"which","install":"ao add -- which","description":"Locate a program"}' ]; then
+  [ "$(cat "$tmp/json")" = '{"command":"whichdemo","status":"known","route":"apk","target":"which","install":"ao add -- which","install_argv":["/usr/bin/ao","add","--","which"],"try_argv":["/usr/bin/ao","try","--","which"],"description":"Locate a program"}' ]; then
   ok "an answer of a runs it and reaches ao's add with the package which ('$(printed whichdemo | grep '^ao: route')', then ao's own refusal on this medium); the JSON has the same line: $(cat "$tmp/json")"
 else
   bad "an answer of a runs it and reaches ao's add with the package which; the JSON has the same line"; show; cat "$tmp/json" "$tmp/err"
@@ -476,7 +476,7 @@ rm -f "$mine/demo.cmd"
 # --- F75: the word mise itself, which the image does not have: the line of the route that
 # puts it in the person's home, not the package of that name; nothing is asked or started. ---
 mise_what="Install and manage language toolchains: node, python, go and others"
-mise_json="{\"command\":\"mise\",\"status\":\"known\",\"route\":\"mise\",\"install\":\"ao mise\",\"description\":\"$mise_what\"}"
+mise_json="{\"command\":\"mise\",\"status\":\"known\",\"route\":\"mise\",\"install\":\"ao mise\",\"install_argv\":[\"/usr/bin/ao\",\"mise\"],\"description\":\"$mise_what\"}"
 ao which --json mise < /dev/null > "$tmp/json" 2> "$tmp/err"; got=$?
 ao which mise < /dev/null > "$tmp/out" 2>> "$tmp/err"; got=$got$?
 typed mise mise
@@ -502,7 +502,7 @@ echo "mise \$*" >> $tmp/mise.calls
 echo "2099.1.1 linux-x64 (a stand-in)"
 EOF
 chmod 755 "$HOME/.local/bin/mise"
-node_json='{"command":"node","status":"known","route":"mise","target":"node@lts","install":"ao mise node@lts","description":"JavaScript runtime"}'
+node_json='{"command":"node","status":"known","route":"mise","target":"node@lts","install":"ao mise node@lts","install_argv":["/usr/bin/ao","mise","node@lts"],"description":"JavaScript runtime"}'
 ao which --json node < /dev/null > "$tmp/json" 2> "$tmp/err"; got=$?
 ao which node < /dev/null > "$tmp/out" 2>> "$tmp/err"; got=$got$?
 typed node node

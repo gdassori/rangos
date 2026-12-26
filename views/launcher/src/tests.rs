@@ -1,6 +1,7 @@
 //! The ranking fixtures and the injection table (T08.13), on a made-up system under the
 //! temporary directory (the fixture `Fx`, which the tests of the skins use too). The product id of these paths is a made-up one too: the crate takes
 //! every path from `Sources`.
+use crate::ao::Answer;
 use crate::cli::{self, Setup};
 use crate::history::{History, Settings};
 use crate::index::{Index, Kind, Sources, Target};
@@ -401,10 +402,23 @@ fn system_rows() {
     let system: Vec<&str> = index.rows.iter().filter(|r| r.kind == Kind::System).map(|r| r.name.as_str()).collect();
     assert_eq!(system, ["session", "shell", "agent", "lock", "log out", "suspend", "reboot", "power off", "keys", "display", "network", "update"]);
     let rang = fx.path("usr/bin/rang");
-    assert_eq!(argv(&index, "session", 0), [rang.clone(), "session".into()]);
+    let action = |line: &str| {
+        let q = query::parse(line);
+        resolve::resolve(&index, &rank::rank(&index, &q)[0].row, &q)
+    };
     assert_eq!(argv(&index, "agent", 0), [rang.clone(), "agent".into(), "start".into()]);
-    assert_eq!(argv(&index, "keys", 0), [rang.clone(), "keys".into()]);
-    assert_eq!(argv(&index, "update", 0), [rang.clone(), "update".into()]);
+    // A verb that does nothing yet: the argv is known, and it is not a command to run.
+    for (line, words, confirm) in [("session", &["session"][..], false), ("keys", &["keys"], false), ("update", &["update"], false), ("suspend", &["power", "suspend"], true)] {
+        let argv: Vec<String> = std::iter::once(rang.clone()).chain(words.iter().map(|w| w.to_string())).collect();
+        assert_eq!(action(line), Ok(Action::NotBuilt { argv: argv.clone(), confirm }), "{line}");
+        let out = json::rows(&cli::answer(&index, line)[..1], &mut |_| None);
+        let list = argv.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(",");
+        let want = format!("[{{\"kind\":\"system\",\"name\":\"{line}\",\"argv\":[{list}],\"action\":\"none\",\"confirm\":{confirm},\"error\":\"rang {} does nothing in this version: nothing was run\",", words[0]);
+        assert!(out.starts_with(&want), "{out}");
+    }
+    // The three power rows ask first, and no other row does.
+    let asks: Vec<&str> = index.rows.iter().filter(|r| matches!(r.target, Target::System { confirm: true, .. })).map(|r| r.name.as_str()).collect();
+    assert_eq!(asks, ["suspend", "reboot", "power off"]);
     // The row `shell` is the login shell of the account, whatever its name is.
     assert_eq!(argv(&index, "shell", 0), [fx.path("usr/bin/any-shell"), "-l".into()]);
     assert_eq!(resolve::shell(&index), Ok(Action::Run { argv: vec![fx.path("usr/bin/any-shell"), "-l".into()], terminal: true, confirm: false }));
@@ -412,9 +426,11 @@ fn system_rows() {
     assert_eq!(names(&index, "power off"), ["power off"]);
     assert_eq!(names(&index, "pow"), ["power off"]);
     assert_eq!(names(&index, "log o"), ["log out"]);
+    // Once its verb is built, the same row is a command that asks first.
     let q = query::parse("suspend");
-    let row = &rank::rank(&index, &q)[0].row;
-    assert_eq!(resolve::resolve(&index, row, &q), Ok(Action::Run { argv: vec![rang, "power".into(), "suspend".into()], terminal: true, confirm: true }));
+    let mut row = rank::rank(&index, &q)[0].row.clone();
+    row.target = Target::System { argv: Some(&["rang", "power", "suspend"]), built: true, confirm: true };
+    assert_eq!(resolve::resolve(&index, &row, &q), Ok(Action::Run { argv: vec![rang, "power".into(), "suspend".into()], terminal: true, confirm: true }));
     // A system action takes no arguments: with any, it is not a row.
     assert!(names(&index, "reboot now").is_empty());
     // The rows the design names without a command do not run anything yet.
@@ -465,10 +481,15 @@ fn installable_commands_and_their_layers() {
     // fd is installed: not offered. The lines that do not parse are not rows.
     let install: Vec<&str> = index.rows.iter().filter(|r| r.kind == Kind::Install).map(|r| r.name.as_str()).collect();
     assert_eq!(install, ["htop", "chromium", "code", "node", "fdfind", "apt", "mise", "mine", "dig"]);
-    let out = json::rows(&cli::answer(&index, "htop"));
+    let out = json::rows(&cli::answer(&index, "htop"), &mut |_| None);
     assert!(out.starts_with("[{\"kind\":\"install\",\"name\":\"htop\",\"action\":\"offer\",\"route\":\"apk\",\"package\":\"htop-ng\",\"sandbox\":false,\"then\":[\"htop\"],\"match\":\"exact\""), "{out}");
-    let out = json::rows(&cli::answer(&index, "mise"));
+    let out = json::rows(&cli::answer(&index, "mise"), &mut |_| None);
     assert!(out.starts_with("[{\"kind\":\"install\",\"name\":\"mise\",\"action\":\"offer\",\"route\":\"mise\",\"then\":[\"mise\"],\"match\":\"exact\""), "{out}");
+    // F75: the route itself is offered like any other, with the argv `ao` gives for it.
+    let argv = vec!["/usr/bin/ao".to_string(), "mise".to_string()];
+    let out = json::rows(&cli::answer(&index, "mise ls")[..1], &mut |name| (name == "mise").then(|| Answer::Install { install: argv.clone(), try_it: None }));
+    assert!(out.contains("\"then\":[\"mise\",\"ls\"],\"install_argv\":[\"/usr/bin/ao\",\"mise\"],\"match\"") && !out.contains("try_argv"), "{out}");
+    assert_eq!(cli::footer(&Ok(offer("mise ls"))), "install mise with ao, then run mise ls");
 }
 
 #[test]
@@ -582,7 +603,7 @@ fn injection_a_hostile_file_name_in_path() {
     let got = argv(&index, "esc", 0);
     assert_eq!(got, [fx.path("usr/bin/esc\x1b]0;pwn\x07\u{202e}name")]);
     assert_eq!(fx.run(&got), Vec::<String>::new());
-    let out = json::rows(&cli::answer(&index, "esc"));
+    let out = json::rows(&cli::answer(&index, "esc"), &mut |_| None);
     assert!(out.contains("\"name\":\"esc^[]0;pwn^G\u{fffd}name\""), "{out}");
     assert!(out.contains("esc\\u001b]0;pwn\\u0007\\u202ename\"]"), "{out}");
     assert!(!out.chars().any(|c| c.is_control() && c != '\n') && !out.contains('\u{202e}'), "{out:?}");
@@ -634,7 +655,7 @@ fn injection_a_desktop_exec_with_quotes_and_field_codes() {
     // Words typed after the name follow the entry's own arguments, one element each.
     let got = argv(&index, "quoted 'x; touch pwn'", 0);
     assert_eq!(fx.run(&got), [&want[..], &["x; touch pwn"]].concat());
-    let out = json::rows(&cli::answer(&index, "quoted"));
+    let out = json::rows(&cli::answer(&index, "quoted"), &mut |_| None);
     assert!(out.starts_with("[{\"kind\":\"app\",\"name\":\"Quoted^[[2J\",\"argv\":["), "{out}");
     fx.assert_no_pwn();
 }
@@ -661,7 +682,7 @@ fn injection_a_view_title_with_an_escape_sequence() {
     // Found by its title too, and still the same argv.
     assert_eq!(kinds(&index, "network"), [("network".to_string(), "system"), ("net".to_string(), "view")]);
     assert_eq!(argv_of(&index, "network", Kind::View), got);
-    let out = json::rows(&cli::answer(&index, "net"));
+    let out = json::rows(&cli::answer(&index, "net"), &mut |_| None);
     assert!(!out.chars().any(|c| c.is_control() && c != '\n') && !out.contains('\u{202e}'), "{out:?}");
     fx.assert_no_pwn();
 }
@@ -756,13 +777,13 @@ fn injection_the_other_sources() {
     fx.programs(&["rang"]);
     fx.file("usr/share/prod/commands/a.cmd", "evil; apk x\n$(touch) apk x\nfine apk fine \"a \x1b[2J description; $(touch pwn)\"\nnotice note \"\x1b]0;pwn\x07 text\"\n");
     fx.file("usr/share/prod/commands/alpine.idx", "a;b\tpkg\nok\tpkg; touch pwn\nok2\t$(touch pwn)\n");
-    let history = format!("{NOW}\tprogram\trang; touch pwn\trang; touch pwn\n{NOW}\tsystem\tkeys\t$(touch pwn)\n");
-    let index = fx.index(&history, "pin = program $(touch pwn)\npin = system keys\n");
+    let history = format!("{NOW}\tprogram\trang; touch pwn\trang; touch pwn\n{NOW}\tsystem\tagent\t$(touch pwn)\n");
+    let index = fx.index(&history, "pin = program $(touch pwn)\npin = system agent\n");
     let install: Vec<(&str, &str)> = index.rows.iter().filter(|r| r.kind == Kind::Install).map(|r| (r.name.as_str(), r.description.as_str())).collect();
     assert_eq!(install, [("fine", "a ^[[2J description; $(touch pwn)"), ("notice", "^[]0;pwn^G text")]);
     // A history line and a pin only ever name a row; they add none and change no argv.
-    assert_eq!(names(&index, ""), ["keys"]);
-    assert_eq!(argv(&index, "", 0), [fx.path("usr/bin/rang"), "keys".into()]);
+    assert_eq!(names(&index, ""), ["agent"]);
+    assert_eq!(argv(&index, "", 0), [fx.path("usr/bin/rang"), "agent".into(), "start".into()]);
     fx.assert_no_pwn();
 }
 
@@ -793,6 +814,60 @@ fn query_prints_the_rows_and_runs_nothing() {
     // (`atom` holds the letters t and m in order: a subsequence, the last class.)
     assert_eq!(out, [line("tmate-like"), line("tmux"), line("atom")].concat());
     fx.assert_no_pwn();
+}
+
+/// `query --json` has the argv `ao which --json` answers for a command that is not
+/// installed, as it was given; it asks for the offers alone.
+#[test]
+fn query_json_has_the_argv_of_ao() {
+    let fx = Fx::new("verb-offer");
+    fx.programs(&["fd"]);
+    fx.file("usr/share/prod/commands/apk.cmd", "htop apk htop \"process monitor\"\nhtopx apk htopx @box\nhtopy alias fd\n");
+    // A stand-in for `ao`: it notes its arguments and answers by name.
+    fx.exe("usr/bin/ao");
+    let asked = fx.path("asked");
+    let argv = r#"["/usr/bin/ao","add","--","htop"]"#;
+    let script = format!("#!/bin/sh\necho \"$*\" >> {asked}\ncase $4 in\nhtop) echo '{{\"command\":\"htop\",\"install\":\"ao htop\",\"install_argv\":{argv},\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"htop\"]}}' ;;\nhtopx) echo '{{\"command\":\"htopx\",\"no_install\":\"it belongs in the sandbox\"}}' ;;\nesac\n");
+    std::fs::write(fx.dir.join("usr/bin/ao"), script).unwrap();
+    // (A script just written can be busy for a moment: see `Fx::run`.)
+    let out = loop {
+        let _ = std::fs::remove_file(&asked);
+        let (code, out, err) = run(&fx, &["query", "--json", "htop"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        if !out.contains("Text file busy") {
+            break out;
+        }
+    };
+    let rows: Vec<&str> = out.lines().collect();
+    assert_eq!(rows[0], format!("[{{\"kind\":\"install\",\"name\":\"htop\",\"action\":\"offer\",\"route\":\"apk\",\"package\":\"htop\",\"sandbox\":false,\"then\":[\"htop\"],\"install_argv\":{argv},\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"htop\"],\"match\":\"exact\",\"user\":false,\"pinned\":false,\"description\":\"process monitor\"}},"));
+    assert!(rows[1].contains("\"then\":[\"htopx\"],\"no_install\":\"not installed from here: it belongs in the sandbox\",") && !rows[1].contains("install_argv"), "{out}");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "which --json -- htop\nwhich --json -- htopx\n");
+    // Without --json `ao` is not asked; the text says what Enter offers.
+    let (_, out, _) = run(&fx, &["query", "htop"]);
+    assert!(out.starts_with("install · apk  htop\tinstall htop with ao, then run htop\ninstall · apk  htopx\tnot installed: see whether ao can install htopx\n"), "{out}");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2);
+    // With no `ao` there is nothing to install with, and the row says so.
+    std::fs::remove_file(fx.dir.join("usr/bin/ao")).unwrap();
+    let (_, out, _) = run(&fx, &["query", "--json", "htop"]);
+    assert!(out.contains("\"no_install\":\"ao is not installed: nothing can be installed from here\""), "{out}");
+}
+
+/// After an install: the program of that name in the new rows, else where `ao` finds it,
+/// with the arguments that were typed; a name that is nowhere is not run.
+#[test]
+fn what_runs_after_an_install() {
+    let fx = Fx::new("after-install");
+    fx.programs(&["dig"]);
+    fx.exe("home/shims/node");
+    let index = fx.index("", "");
+    let then = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let mut none = |name: &str| -> Answer { panic!("ao was asked for {name}") };
+    assert_eq!(crate::ao::installed(&index, &then(&["dig", "+short", "a; b"]), &mut none), Ok(then(&[&fx.path("usr/bin/dig"), "+short", "a; b"])));
+    let shim = fx.path("home/shims/node");
+    assert_eq!(crate::ao::installed(&index, &then(&["node", "-v"]), &mut |_| Answer::There(shim.clone())), Ok(then(&[&shim, "-v"])));
+    for answer in [Answer::There(fx.path("home/shims")), Answer::There("/nonexistent/node".into()), Answer::No("no".into()), Answer::Install { install: then(&["/usr/bin/ao", "node"]), try_it: None }] {
+        assert_eq!(crate::ao::installed(&index, &then(&["node"]), &mut |_| answer.clone()), Err("ao is done, and there is still no command node: nothing was run".to_string()));
+    }
 }
 
 #[test]

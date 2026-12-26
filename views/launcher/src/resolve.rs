@@ -22,6 +22,9 @@ pub enum Action {
     /// terminal window on the desktop); otherwise a graphical program, started detached.
     /// `confirm`: ask `y/N` first (the power rows).
     Run { argv: Vec<String>, terminal: bool, confirm: bool },
+    /// A system action whose verb does nothing in this version: this is what the design has
+    /// it run. It is shown and never run.
+    NotBuilt { argv: Vec<String>, confirm: bool },
     /// The command is not installed: nothing runs. The choice `[a] install`, `[t] try` is
     /// offered, the argv of each coming from `ao which --json <name>`; after it, `then`
     /// (the command as typed, with its arguments) runs.
@@ -30,6 +33,16 @@ pub enum Action {
     Alias { command: String },
     /// A note of the commands database: its text is shown, nothing runs.
     Note { text: String },
+}
+
+impl Action {
+    /// Why a system action that is not built runs nothing, as a sentence.
+    pub fn why_not(&self) -> Option<String> {
+        match self {
+            Action::NotBuilt { argv, .. } => Some(format!("rang {} does nothing in this version: nothing was run", argv.get(1).map_or("", String::as_str))),
+            _ => None,
+        }
+    }
 }
 
 /// The argv of a shell, the only one built in this crate. With a typed line (the row `Run
@@ -80,10 +93,14 @@ pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
             Action::Run { argv: argv.iter().cloned().chain(typed()).collect(), terminal: *terminal, confirm: false }
         }
         Target::View => Action::Run { argv: vec![which(index, "vw")?, "run".into(), row.name.clone()], terminal: true, confirm: false },
-        Target::System { argv: Some(command), confirm } => {
+        Target::System { argv: Some(command), built, confirm } => {
             let mut argv = vec![which(index, command[0])?];
             argv.extend(command[1..].iter().map(|s| s.to_string()));
-            Action::Run { argv, terminal: true, confirm: *confirm }
+            if *built {
+                Action::Run { argv, terminal: true, confirm: *confirm }
+            } else {
+                Action::NotBuilt { argv, confirm: *confirm }
+            }
         }
         Target::System { argv: None, .. } => return Err("no command is defined for this row yet".into()),
         Target::Install(commands::Target::Alias { command }) => Action::Alias { command: command.clone() },
