@@ -107,6 +107,7 @@ const PROTECTED: &[&str] = &[
     "e2fsprogs",
     "efi-mkuki",
     "git",
+    "kernel-hooks",
     "linux-lts",
     "mkinitfs",
     "musl",
