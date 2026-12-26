@@ -92,7 +92,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
      mkinitfs says the same `Mounting root: ok` after a key file, so nothing in the running system tells the
      two apart (mkinitfs 3.15.0: the init read, the program by what it imports). The rule therefore holds only
      for what the installer sets up, and any other way to unlock, known to it or not, gets the login screen:
-     - of the words about unlocking the kernel command line has exactly the installer's two, once each,
+     - of the words about unlocking the kernel command line of this boot (`/proc/cmdline`, not the file the
+       next one is made from) has exactly the two the installer writes to `/etc/kernel/cmdline`, once each,
        `cryptroot=UUID=` with the UUID of this volume and `cryptdm=` with its name; any other word with `crypt`,
        `luks`, `key` or `header` in it, and `rdinit=`, is one too many;
      - the LUKS2 header, read from the device the volume is on, has no token: a TPM (T04.9), a security key or

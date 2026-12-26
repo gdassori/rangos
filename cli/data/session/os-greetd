@@ -72,7 +72,7 @@ root_unlocked() {
 		*) why="cryptsetup does not know the volume of the root"; return 1 ;;
 	esac
 	# Who opened it, and how: the boot image, told by the kernel command line. Exactly the two
-	# words of the installer, once each: cryptroot=UUID=<this volume> and cryptdm=<this name>.
+	# words the installer writes to /etc/kernel/cmdline, once each: cryptroot=UUID=<this volume> and cryptdm=<this name>.
 	# Any other word that could be about unlocking (cryptkey, cryptheader, rd.luks.*, a key
 	# file, another init in the boot image) is one too many, known to it or not.
 	words=$(cat /proc/cmdline 2>/dev/null)
