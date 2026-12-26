@@ -18,7 +18,9 @@ What is in the film, in order:
   - per test, in the order they ran: a card (the command, its result, its counts, what it
     took), then the terminal as the test drew it. A bar on top says which test it is, the
     checks counted so far and the time of the run; a green or red mark stands left of each
-    row that starts with `ok` or `FAIL`;
+    row that starts with `ok` or `FAIL`. A test whose recording is missing or was cut
+    (test/ci-list.py bounds them) has its card all the same, which says so, and its
+    entry in the list of the film is marked;
   - the graphical smoke test (test/smoke-desktop.sh): a card, then its pictures, the ones
     run.json lists under "images" (PICTURE_SECONDS each, with the caption run.json gives,
     else the name of the file);
@@ -89,6 +91,7 @@ END_HOLD = 1.0  # the last screen of a test
 TEST_MAX = 90.0
 TESTS_MAX = 360.0
 CARD_SECONDS = 1.5
+CARD_ALONE_SECONDS = 3.0  # the card of a test without a recording: it is all there is of it
 OPENING_SECONDS = 4.0
 PICTURE_SECONDS = 3.0
 RESULTS_SECONDS = 6.0
@@ -655,7 +658,11 @@ def play_test(painter, encoder, number, total, test, cast, steps, end, by, size)
     return broken
 
 
-def test_card(painter, number, total, test, cast, by):
+def card_seconds(part):
+    return CARD_SECONDS if part["steps"] is not None else CARD_ALONE_SECONDS
+
+
+def test_card(painter, number, total, test, cast, by, missing=""):
     passed = test.get("result") == "pass"
     lines = [(f"Test {number} of {total}", 15, False, MUTED), ("", 15, False, FG)]
     lines += [(line, 20, True, FG) for line in wrap(str(test.get("cmd", "?")), 84, 4)]
@@ -666,7 +673,11 @@ def test_card(painter, number, total, test, cast, by):
     lines.append((f"{counts}  \u00b7  {took}", 15, False, FG))
     if by > 1.001:
         lines.append((f"shown {factor(by)} times faster than the other tests: it printed a lot", 15, False, MUTED))
-    if cast and cast.get("cut"):
+    if missing:
+        lines += [("", 15, False, FG), ("Its terminal is not shown: the recording is missing", 20, True, FG)]
+        lines += [(line, 15, False, MUTED) for line in wrap(missing, 110, 2)]
+        lines.append(("the log of the run has its output", 15, False, MUTED))
+    elif cast.get("cut"):
         lines.append(("its recording was cut at the bound; the log has the rest", 15, False, MUTED))
     return painter.card(lines)
 
@@ -817,16 +828,20 @@ def render(report, run, path, notes):
     parts = []
     for i, test in enumerate(tests):
         cast = casts[i] if i < len(casts) and isinstance(casts[i], dict) and casts[i].get("cmd") == test.get("cmd") else None
-        steps, end = None, 0.0
-        if cast:
+        steps, end, missing = None, 0.0, ""
+        if cast and cast.get("missing"):
+            missing = str(cast["missing"])
+        elif cast:
             try:
                 _, events = read_cast(os.path.join(report, "casts", os.path.basename(str(cast.get("file")))))
                 steps, end = timeline(without_host_homes(events), idle_limit, size[0])
             except OSError as e:
-                notes.append(f"test {i + 1} has no recording that can be read: {e.strerror}")
+                missing = f"it cannot be read: {e.strerror}"
         else:
-            notes.append(f"test {i + 1} has no recording")
-        parts.append({"test": test, "cast": cast or {}, "steps": steps, "end": end})
+            missing = "the report does not have it"
+        if missing:
+            notes.append(f"test {i + 1} has no recording: {missing}")
+        parts.append({"test": test, "cast": cast or {}, "steps": steps, "end": end, "missing": missing})
     overall = pace(parts)
     real = sum((p["cast"].get("real_seconds") or p["test"].get("seconds") or 0) for p in parts)
 
@@ -836,7 +851,9 @@ def render(report, run, path, notes):
     for i, p in enumerate(parts):
         items.append({"kind": "test", "index": i, "title": str(p["test"].get("cmd", "?")),
                       "result": "pass" if p["test"].get("result") == "pass" else "fail", "start": at / FPS})
-        at += frames_of(CARD_SECONDS) + (frames_of(p["end"]) if p["steps"] is not None else 0)
+        if p["missing"] or p["cast"].get("cut"):
+            items[-1]["recording"] = "missing" if p["missing"] else "cut"
+        at += frames_of(card_seconds(p)) + (frames_of(p["end"]) if p["steps"] is not None else 0)
 
     exe, encoder_name = find_ffmpeg()
     painter = Painter(notes)
@@ -879,8 +896,8 @@ def frames(report, run, notes, tests, parts, overall, real, items, size, exe, en
     for i, p in enumerate(parts):
         if encoder.frames != round(items[i + 1]["start"] * FPS):
             raise FilmError("the entries of the film do not start where they were planned")
-        card = test_card(painter, i + 1, len(parts), p["test"], p["cast"], p["by"] / overall)
-        encoder.write(card.tobytes(), frames_of(CARD_SECONDS))
+        card = test_card(painter, i + 1, len(parts), p["test"], p["cast"], p["by"] / overall, p["missing"])
+        encoder.write(card.tobytes(), frames_of(card_seconds(p)))
         if p["steps"] is not None:
             broken += play_test(painter, encoder, i + 1, len(parts), p["test"], p["cast"], p["steps"],
                                 p["end"], p["by"], size)
@@ -958,9 +975,9 @@ def main():
             width=info.get("width"), height=info.get("height"),
             render_seconds=round(time.monotonic() - started, 1), notes=notes,
         )
-        problems = sitefilm.file_problems(work, film) + sitefilm.item_problems(run, film)
+        problems = sitefilm.film_problems(run, film, work)
         if problems:
-            raise FilmError(f"the film that was made {problems[0]}")
+            raise FilmError(f"the site would not take the film that was made: {problems[0]}")
         os.replace(work, final)
     except Exception as e:  # whatever it is, the run is published without a film
         if not isinstance(e, FilmError):
@@ -977,7 +994,8 @@ def main():
     run["film"] = film
     replace_json(run_path, run)
     for item in film["items"]:
-        print(f"ci-film: entry {clock(item['start']):>5} ({item['start']:8.3f} s)  {item['kind']:8} {item['title']}")
+        print(f"ci-film: entry {clock(item['start']):>5} ({item['start']:8.3f} s)  {item['kind']:8} {item['title']}"
+              + (f"  ({sitefilm.RECORDING_WORDS[item['recording']]})" if "recording" in item else ""))
     for note in notes:
         print(f"ci-film: note: {note}")
     print(

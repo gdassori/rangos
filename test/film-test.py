@@ -37,6 +37,9 @@ leaves them.
      cannot be decoded is named in "notes" and the pictures are shown.
   5. A film that cannot be made (no fonts): exit 0, no film.mp4, run.json says why and
      keeps the results of the tests.
+  6. A list whose recordings reached the bound of a run: one whole, one cut, one missing.
+     The film has the entry of all three, the last as a card that says that its terminal
+     is not shown; its entries are marked, the notes give the reason, the site takes it.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import importlib.util
@@ -246,8 +249,8 @@ def test_film(tmp, film, site, keep):
     check("its duration is its frames at 10 per second, and what run.json says",
           abs(info["seconds"] - meta["frames"] / 10) < 0.01 and abs(meta["seconds"] - info["seconds"]) < 0.01, str(info))
     check("the site takes it: the recorded size, checksum and duration, within the bound, every test with its entry",
-          site.file_problems(path, meta) == [] and site.item_problems(run, meta) == []
-          and meta["bytes"] <= site.FILM_MAX_BYTES, str(site.file_problems(path, meta) + site.item_problems(run, meta)))
+          site.film_problems(run, meta, path) == [] and meta["bytes"] <= site.FILM_MAX_BYTES,
+          str(site.film_problems(run, meta, path)))
     items = meta.get("items", [])
     starts = [i["start"] for i in items]
     check("the entries: the opening, the five tests in order with their commands and results, the smoke test, the results",
@@ -451,6 +454,58 @@ def test_film(tmp, film, site, keep):
     check("no argument is a usage error", r.returncode == 2 and "usage" in r.stderr)
 
 
+def test_missing(tmp, film, site, keep):
+    """The film of a list whose recordings reached the bound of a run."""
+    job = os.path.join(tmp, "bounded")
+    report = os.path.join(job, "out", "report")
+    os.makedirs(report)
+    shutil.copy(os.path.join(ROOT, "recipe.conf"), job)
+    commands = ["echo 'ok   - whole'", "seq 1 300; echo 'ok   - cut'", "echo 'ok   - missing'; exit 1"]
+    with open(os.path.join(job, "ci.list"), "w", encoding="utf-8") as f:
+        f.write("\n".join(commands) + "\n")
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('ci_list', {os.path.join(HERE, 'ci-list.py')!r})\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "m.RUN_MAX_BYTES = 800\n"
+        "sys.argv = ['ci-list.py', 'ci.list', 'out/ci/ci-tests']\n"
+        "sys.exit(m.main())\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=job, capture_output=True, text=True, check=False,
+                       env={**os.environ, "GITHUB_STEP_SUMMARY": ""})
+    py("test/ci-collect.py", cwd=job)
+    made = py("test/ci-film.py", "out/report", cwd=job)
+    run = read_run(report)
+    meta = run.get("film") or {}
+    items = meta.get("items", [])
+    path = os.path.join(report, "film.mp4")
+    check("recordings that reached the bound of the run: the runner made one whole, one cut, one not at all",
+          "1 cut at the bound, 1 test(s) without one" in r.stdout and "2 of 3 test(s) passed" in r.stdout, r.stdout[-400:])
+    ok = made.returncode == 0 and "error" not in meta and os.path.isfile(path) and len(items) == 5
+    check("the film has the entry of every test, with its result, and marks the cut and the missing one",
+          ok and [(i.get("title"), i.get("result"), i.get("recording")) for i in items[1:4]]
+          == [(commands[0], "pass", None), (commands[1], "pass", "cut"), (commands[2], "fail", "missing")],
+          f"{meta} {made.stderr[-300:]}")
+    check("its notes and the log say that the recording is missing, and why",
+          any(n.startswith("test 3 has no recording: the recordings of the run reached their bound") for n in meta.get("notes", []))
+          and "ci-film: note: test 3 has no recording" in made.stdout and "  (no recording)" in made.stdout
+          and "  (recording cut)" in made.stdout, f"{meta.get('notes')}")
+    check("the site takes this film", ok and site.film_problems(run, meta, path) == [],
+          str(site.film_problems(run, meta, path)) if ok else "no film")
+    if not ok:
+        return
+    frames = Frames(film, path)
+    frame = frames.at(items[3]["start"] + 1.0)
+    check("the missing one is a card of three seconds: its command and result, then lines that say why its terminal is not shown",
+          abs(items[4]["start"] - items[3]["start"] - film.CARD_ALONE_SECONDS) < 0.01
+          and frames.count(frame, (0, 0, 1279, 719), reddish) > 300
+          and frames.count(frame, (96, 380, 1200, 420), bright) > 300, str(items))
+    if keep:
+        frames.save(items[3]["start"] + 1.0, os.path.join(keep, "frame-missing.png"))
+        frames.save(items[2]["start"] + 1.0, os.path.join(keep, "frame-cut-card.png"))
+        frames.save(items[3]["start"] - 0.4, os.path.join(keep, "frame-cut-end.png"))
+
+
 def film_plain(text):
     """text without its escape sequences (the columns of what is drawn)."""
     import re
@@ -474,6 +529,7 @@ def main():
     test_times(film)
     with tempfile.TemporaryDirectory() as tmp:
         test_film(tmp, film, site, keep)
+        test_missing(tmp, film, site, keep)
     if fails:
         print(f"film-test: {fails} check(s) FAILED", file=sys.stderr)
         return 1

@@ -25,7 +25,11 @@ Usage: test/ci-term-test.py
      the limit is that long in the recording and marked with its real length; a
      recording that reaches its bound ends with a line that says so, stays within the
      bound, and what is written afterwards is dropped. A command that prints more than
-     its bound allows still passes with all its output in the log.
+     its bound allows still passes with all its output in the log. The files of one run
+     together never exceed the bound of the run, headers included: with 6000 bytes for
+     seven commands, with none at all, and with every bound up to 2600 for three; every
+     command still runs, its output is in the log byte for byte and its result is kept,
+     and a command without a recording has the reason in the index.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import importlib.util
@@ -227,10 +231,119 @@ def test_bounds(tmp):
           (runner.CAST_MAX_BYTES, runner.RUN_MAX_BYTES, runner.IDLE_LIMIT) == (4 << 20, 16 << 20, 5.0))
 
 
+def run_bounded(tmp, name, lines, bound):
+    """The runner on a list with another bound for the recordings of a run: (the process,
+    the results, the index of the recordings, {file: size} of the recordings)."""
+    top = os.path.join(tmp, name)
+    os.makedirs(top)
+    with open(os.path.join(top, "ci.list"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('ci_list', {RUNNER!r})\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        f"m.RUN_MAX_BYTES = {bound}\n"
+        "sys.argv = ['ci-list.py', 'ci.list', 'res']\n"
+        "sys.exit(m.main())\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=top, capture_output=True, check=False, timeout=60,
+                       env={**os.environ, "GITHUB_STEP_SUMMARY": ""})
+    casts = os.path.join(top, "res-casts")
+    with open(os.path.join(top, "res.json"), encoding="utf-8") as f:
+        results = json.load(f)
+    with open(os.path.join(casts, "index.json"), encoding="utf-8") as f:
+        index = json.load(f)["casts"]
+    return r, results, index, {n: os.path.getsize(os.path.join(casts, n)) for n in os.listdir(casts) if n != "index.json"}
+
+
+def test_run_bound(tmp):
+    def printed(n):
+        return "".join(f"ok   - check {k} of command {n}\n" for k in range(1, 31)).encode()
+
+    seven = [
+        f"for k in $(seq 1 30); do echo \"ok   - check $k of command {n}\"; done" + ("; exit 3" if n == 7 else "")
+        for n in range(1, 8)
+    ]
+
+    def whole(r, results):
+        """Every command ran: its result, its counts, its output in the log."""
+        return (r.returncode == 1 and [x["result"] for x in results] == ["pass"] * 6 + ["fail"]
+                and all(x["ok"] == 30 for x in results)
+                and all(group(r.stdout, cmd) == printed(n) for n, cmd in enumerate(seven, 1)))
+
+    def valid(casts, index):
+        """Every recording there is reads as one, to its exit status."""
+        for c in index:
+            if c["file"]:
+                header, events = read_cast(os.path.join(casts, c["file"]))
+                if header.get("title") != c["cmd"] or not events[-1][2].startswith("exit "):
+                    return False
+                if c["cut"] != any("the recording stops here" in e[2] for e in events):
+                    return False
+        return True
+
+    r, results, index, sizes = run_bounded(tmp, "seven", seven, 6000)
+    # How the bytes of a recording add up depends on the pieces its output came in, so which
+    # commands go without one does too: the rule is checked, not a count.
+    runner = load_runner()
+    left, by_rule = 6000, True
+    for c in index:
+        by_rule = by_rule and bool(c.get("missing")) == (not runner.Recording.fits(c["cmd"], left))
+        left -= c["bytes"]
+    absent = [c for c in index if c.get("missing")]
+    check("a bound of 6000 bytes for the recordings of seven commands: the files together stay within it, headers included",
+          0 < sum(sizes.values()) <= 6000 and sum(c["bytes"] for c in index) == sum(sizes.values()),
+          f"{sum(sizes.values())} {sizes}")
+    check("all seven ran: seven results with their counts, every output in the log byte for byte", whole(r, results),
+          str(results))
+    check("the index has seven entries: the first is whole, not all are; one has no recording exactly when the bytes left "
+          "cannot hold one, and then has the reason and no file",
+          len(index) == 7 and not index[0]["cut"] and not index[0].get("missing")
+          and any(c["cut"] or c.get("missing") for c in index) and by_rule
+          and all(c["file"] is None and c["bytes"] == 0 and "reached their bound" in c["missing"] for c in absent)
+          and sorted(sizes) == [c["file"] for c in index if c["file"]], str(index))
+    check("every recording that is there is a valid file, also the cut one",
+          valid(os.path.join(tmp, "seven", "res-casts"), index))
+    r, results, index, sizes = run_bounded(tmp, "none", seven, 0)
+    check("a bound of 0: no recording at all, which the runner says; seven results, every output in the log",
+          sizes == {} and whole(r, results) and all(c.get("missing") and c["file"] is None for c in index)
+          and b"ci-list: 0 recording(s) in res-casts, 0 bytes, 7 test(s) without one (the bound of the run, 0 bytes, was reached)\n" in r.stdout,
+          f"{sizes} {results} {r.stdout[-300:]!r}")
+
+    # Every bound, on the recorder itself: silences before the output and before the end
+    # make the longest lines there can be.
+    runner_now = [0.0]
+    over, broken, cut, none = [], [], 0, 0
+    for bound in range(0, 2601):
+        left, total = bound, 0
+        for n in range(3):
+            if not runner.Recording.fits("a command", left):
+                none += 1
+                continue
+            path = os.path.join(tmp, "sweep.cast")
+            rec = runner.Recording(path, "a command", left, clock=lambda: runner_now[0])
+            for wait, size in ((0.1, 10), (98765.4, 300), (0.0, 200), (98765.4, 400)):
+                runner_now[0] += wait
+                rec.write(b"x" * size + b"\r\n")
+            runner_now[0] += 98765.4
+            said = rec.close(-15)
+            _, events = read_cast(path)
+            if events[-1][1:] != ["m", "exit -15"] or said["bytes"] != os.path.getsize(path):
+                broken.append((bound, n))
+            cut += said["cut"]
+            left -= said["bytes"]
+            total += said["bytes"]
+        if total > bound:
+            over.append((bound, total))
+    check("every bound from 0 to 2600 bytes for three recordings: never exceeded, and each file ends with its exit status",
+          not over and not broken and cut > 100 and none > 100, f"over {over[:3]} broken {broken[:3]} {cut} {none}")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_terminal(tmp)
         test_bounds(tmp)
+        test_run_bound(tmp)
     if fails:
         print(f"ci-term-test: {fails} check(s) FAILED", file=sys.stderr)
         return 1

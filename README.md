@@ -216,15 +216,19 @@ minutes of film by running all of them a little faster. The cards and the bar on
 terminal say so. The home directory of the runner is shown as `/home/user`.
 
 The page of a run shows its film on top, with the list of the tests under it: an entry
-moves the film to that test. `site/check.py` requires of a run that has a film that the
-file is an MP4 a browser plays, of the recorded duration, size and checksum, within
-10 MiB, and that every test of the table has its entry; a run whose film could not be
-made is published without it and its page says why. Films are kept for the latest 12
-runs; the page of an older run says that its film is no longer kept. The recordings stay
-in the `report` artifact of the workflow run and are not published. What the film needs
-(a terminal emulator, an imaging library and an encoder, each pinned by version and
-sha256 in `test/film-requirements.txt`) is installed by `test/film-setup.sh` into `out/`;
-`test/film-test.py` renders a film from a made-up job and checks its frames, without a VM.
+moves the film to that test. The recordings of one run are bounded (16 MiB together): a
+test whose recording was cut or is missing for that keeps its card and its entry, and both
+say so. `site/check.py` requires of a run that has a film that the file is an MP4 a browser
+plays, of the recorded duration, size and checksum, within 10 MiB, and that every test of
+the table has its entry, with its name and its result, in order and inside the film. A run
+whose film could not be made, or is not one the checker would accept (`site/add_run.py`
+asks the same function), is published without it and its page says why. Films are kept for
+the latest 12 runs; the page of an older run says that its film is no longer kept. The
+recordings stay in the `report` artifact of the workflow run and are not published. What
+the film needs (a terminal emulator, an imaging library and an encoder, each pinned by
+version and sha256 in `test/film-requirements.txt`) is installed by `test/film-setup.sh`
+into `out/`; `test/film-test.py` renders a film from a made-up job and checks its frames,
+without a VM.
 
 A video of the graphical session can take the place of the pictures: when `run.json` of
 the report has `"desktop_film": {"file": "<name>.mp4", "caption": "..."}` and that file is

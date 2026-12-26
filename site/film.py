@@ -19,7 +19,9 @@ format; a run without it was made before there were films and is only named in a
                   start   seconds from the start of the film, in order
                   title   what the list on the page calls it (a test: its command)
                   index   a test: its place in ci.tests, from 0
-                  result  a test: "pass" or "fail"}]}
+                  result  a test: "pass" or "fail", as in ci.tests
+                  recording  a test whose terminal is not shown to its end: "missing" (its
+                          entry is a card only) or "cut"}]}
 or, when the film could not be made, {format: 1, error: "<the reason>"}: the run is
 published without a film and its page says why.
 
@@ -33,6 +35,7 @@ a link to the film file at that second. site/check.py lets through exactly this 
 and no other.
 """
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -53,9 +56,13 @@ FILM_MAX_BYTES = 10 * 1024 * 1024
 # Films are kept for this many of the latest runs: at most FILM_RUNS * FILM_MAX_BYTES
 # (120 MiB) of films in the site as it is served.
 FILM_RUNS = 12
+# The most characters of a reason that a page shows (a reason can quote the report).
+REASON_MAX = 300
 # How far the duration in the file's header may be from the one the renderer recorded.
 SECONDS_TOLERANCE = 0.5
 KINDS = ("title", "test", "desktop", "results")
+# What the list says next to a test by its "recording".
+RECORDING_WORDS = {"missing": "no recording", "cut": "recording cut"}
 
 CSS = """
 .film video { width: 100%; height: auto; max-width: 1280px; display: block; background: #15171c;
@@ -86,7 +93,20 @@ def without_seek_script(content):
 
 
 def is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A number a page can show: no truth value, no infinity, no "not a number" (all of
+    which the JSON of Python can hold), nothing beyond the range of a float."""
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def is_text(value):
+    """A string with something in it that can be written to a page."""
+    try:
+        return isinstance(value, str) and bool(value.strip()) and bool(value.encode("utf-8"))
+    except UnicodeEncodeError:  # half of a surrogate pair, which JSON can hold
+        return False
 
 
 def film_of(run):
@@ -249,16 +269,21 @@ def file_problems(path, film):
 
 
 def item_problems(run, film):
-    """Why the list of the film does not go with the run: an entry without a kind, a title
-    or a start, starts that go back or lie outside the film, a test of the table without
-    its entry, or entries of the tests out of their order."""
+    """Why the list of the film does not go with the run: an entry that is not of a known
+    kind or has no title; a start that is not a number, is negative, goes back or lies
+    outside the film; a test of the table without its entry, entries of the tests out of
+    their order, or one with another name or result than its test."""
+    items = film.get("items")
+    if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+        return ["the film has no list of entries"]
     problems = []
     seconds = film.get("seconds") if is_number(film.get("seconds")) else 0
-    items = items_of(film)
+    tests = lib.dig(run, "ci", "tests")
+    tests = [t for t in tests if isinstance(t, dict)] if isinstance(tests, list) else []
     last = 0.0
     for n, item in enumerate(items, 1):
         start = item.get("start")
-        if item.get("kind") not in KINDS or not isinstance(item.get("title"), str) or not item["title"]:
+        if item.get("kind") not in KINDS or not is_text(item.get("title")):
             problems.append(f"entry {n} of the film has no kind or no title")
         if not is_number(start) or start < last or start >= seconds:
             problems.append(
@@ -266,19 +291,39 @@ def item_problems(run, film):
             )
         else:
             last = start
-    tests = lib.dig(run, "ci", "tests")
-    tests = [t for t in tests if isinstance(t, dict)] if isinstance(tests, list) else []
-    shown = [i.get("index") for i in items if i.get("kind") == "test"]
+        if "recording" in item and (item["recording"] not in tuple(RECORDING_WORDS) or item.get("kind") != "test"):
+            problems.append(f"entry {n} of the film says of a recording {item['recording']!r}")
+        if item.get("kind") != "test" and ("result" in item or "index" in item):
+            problems.append(f"entry {n} of the film has a result or an index and is not a test")
+    entries = [i for i in items if i.get("kind") == "test"]
+    shown = [i.get("index") for i in entries]
     if shown != list(range(len(tests))):
         problems.append(
             f"the film has entries for the tests {shown}, the table of the run has "
             f"{len(tests)} test(s): every test must have its entry, in order"
         )
-    for item in items:
-        if item.get("kind") == "test" and isinstance(item.get("index"), int) and item["index"] < len(tests):
-            if item.get("title") != tests[item["index"]].get("cmd"):
-                problems.append(f"entry {item['index']} of the film is not named after its test")
+        return problems
+    for n, (item, test) in enumerate(zip(entries, tests), 1):
+        if item.get("title") != test.get("cmd"):
+            problems.append(f"the entry of test {n} in the film is not named after its test")
+        result = "pass" if test.get("result") == "pass" else "fail"
+        if item.get("result") != result:
+            problems.append(
+                f"the film says {item.get('result')!r} of test {n}, the table of the run says {result!r}"
+            )
     return problems
+
+
+def film_problems(run, film, path):
+    """Everything that is wrong with the film of a run: what run.json says of it, then the
+    file at path; [] for a film the site takes. The one judge of a film: test/ci-film.py
+    asks it of the film it made, site/add_run.py before it takes one from a report, and
+    site/check.py of the films in the site, so that what the checker would refuse never
+    gets there."""
+    problems = []
+    if film.get("file") != FILM_NAME:
+        problems.append(f"the run names a film file {film.get('file')!r}, not {FILM_NAME}")
+    return problems + item_problems(run, film) + [f"{FILM_NAME} {p}" for p in file_problems(path, film)]
 
 
 # --- site/add_run.py ------------------------------------------------------------------------
@@ -286,22 +331,24 @@ def item_problems(run, film):
 
 def copy_film(run, report_dir, dest):
     """Takes the film of a report into the run's directory. Returns the files taken. A run
-    whose report names a film that is not there, or is not a film, is published without
-    it: its "film" becomes the reason, so that the page says it and the checker sees it."""
+    whose film is not in the report, or is one that site/check.py would refuse
+    (film_problems), is published without it: its "film" becomes the reason, so that the
+    page says it and the checker sees it. The film is optional, the report is not."""
     film = film_of(run)
-    if film is None or film.get("error"):
+    if film is None or is_text(film.get("error")):
         return []
     src = os.path.join(report_dir, FILM_NAME)
-    if film.get("file") != FILM_NAME:
-        reason = f"the report names a film file {film.get('file')!r}, not {FILM_NAME}"
+    if film.get("error"):
+        problems = ["the report says that there is none, without a reason"]
     elif not os.path.isfile(src) or os.path.islink(src):
-        reason = f"the report has no {FILM_NAME}"
+        problems = [f"the report has no {FILM_NAME}"]
     else:
-        problems = file_problems(src, film)
-        reason = f"{FILM_NAME} of the report {problems[0]}" if problems else ""
-    if reason:
-        run["film"] = {"format": film.get("format", FORMAT), "error": f"it did not reach the site: {reason}"}
-        print(f"add_run: no film: {reason}", file=sys.stderr)
+        problems = film_problems(run, film, src)
+    if problems:
+        for problem in problems:
+            print(f"add_run: no film: {problem}", file=sys.stderr)
+        reason = problems[0] if len(problems[0]) <= REASON_MAX else problems[0][:REASON_MAX] + "..."
+        run["film"] = {"format": FORMAT, "error": f"it did not reach the site: {reason}"}
         return []
     shutil.copyfile(src, os.path.join(dest, FILM_NAME))
     return [FILM_NAME]
@@ -374,6 +421,8 @@ def section(site_root, run, rel=""):
         result = ""
         if item.get("result") in ("pass", "fail"):
             result = " " + lib.status_span(item["result"] == "pass")
+        if item.get("recording") in tuple(RECORDING_WORDS):
+            result += f' <span class="muted">({RECORDING_WORDS[item["recording"]]})</span>'
         entries += (
             f'<li><span class="at">{clock(item["start"])}</span><span>'
             f'<a href="{lib.esc(src)}#t={item["start"]:g}" data-film-t="{item["start"]:g}">{title}</a>'
@@ -402,7 +451,7 @@ def check_run(site_root, run, kept, pages, problems):
         if 'id="film"' not in content:
             problems.append(f"{page}: the film of run {rid} has no section")
     if film.get("error"):
-        if not isinstance(film["error"], str) or not film["error"].strip():
+        if not is_text(film["error"]):
             problems.append(f"{where}: run {rid} has no film and gives no reason")
         if os.path.exists(path):
             problems.append(f"{path}: a film of a run that says it has none ({film['error']!r})")
@@ -419,8 +468,7 @@ def check_run(site_root, run, kept, pages, problems):
         return "gone"
     if not kept:
         problems.append(f"{path}: a film kept beyond the latest {FILM_RUNS} runs")
-    problems += [f"{path}: the film of run {rid} {p}" for p in file_problems(path, film)]
-    problems += [f"{where}: run {rid}: {p}" for p in item_problems(run, film)]
+    problems += [f"{where}: run {rid}: {p}" for p in film_problems(run, film, path)]
     for page, content in pages:
         if '<video id="film-video" controls preload="metadata"' not in content:
             problems.append(f"{page}: the film of run {rid} is not shown")

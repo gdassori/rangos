@@ -40,9 +40,11 @@ env), then one `[seconds, "o", text]` line per piece of output. A recording hold
 log holds and nothing else. A silence longer than IDLE_LIMIT seconds is shortened to that
 in the recording and marked with a `[seconds, "m", "idle <its real length>"]` line; the
 last line is `[seconds, "m", "exit <status>"]`. The real duration stays in the results
-(`seconds`). A recording is cut at CAST_MAX_BYTES, and those of one run at RUN_MAX_BYTES
-together: its last output line then says so, the command goes on and its result is what
-it would have been.
+(`seconds`). A recording is cut at CAST_MAX_BYTES, or at what is left of RUN_MAX_BYTES,
+which the files of one run together never exceed: its last output line then says so. When
+too little is left for the header and that line, the command has no recording, and the
+index says why. Either way the command runs, all its output is in the log and its result
+is what it would have been.
 
 Drop-ins: the directory next to <list> named after it with `.d` in place of `.list`
 (test/ci.d for test/ci.list) holds more lists in the same format, one file per task, so
@@ -60,7 +62,8 @@ order they would run, after the same checks.
 Writes <out_prefix>.json (a list of {cmd, result, seconds, ok, fail}) and <out_prefix>.md
 (the same as a table), and <out_prefix>-casts/index.json (the size of the terminal and,
 per command in order, {cmd, file, bytes, events, seconds, real_seconds, cut} of its
-recording: seconds is the length of the recording, real_seconds what the command took);
+recording: seconds is the length of the recording, real_seconds what the command took; a
+command without a recording has file null and the reason as "missing");
 appends the table to $GITHUB_STEP_SUMMARY when that is set. Exits 1
 if any command failed, 0 otherwise, 2 on a usage error or a list error.
 """
@@ -104,6 +107,9 @@ IDLE_LIMIT = 5.0
 # times as much, and stop one that prints without end from filling the report.
 CAST_MAX_BYTES = 4 * 1024 * 1024
 RUN_MAX_BYTES = 16 * 1024 * 1024
+# Kept free in a recording for its end: the mark of a silence and the exit status, which
+# with the longest times and numbers they can have are less than 150 bytes.
+END_ROOM = 200
 
 
 class ListError(Exception):
@@ -179,9 +185,32 @@ class Recording:
         self.events = 0
         self.cut = False
         self.file = open(path, "wb")
+        self.size = self.file.write(self.header(title))
+
+    @staticmethod
+    def header(title):
+        """The first line of the file."""
         header = {"version": 2, "width": TERM_COLS, "height": TERM_ROWS, "title": title,
                   "idle_time_limit": IDLE_LIMIT, "env": {"TERM": TERM_ENV["TERM"]}}
-        self.size = self.file.write(json.dumps(header).encode() + b"\n")
+        return json.dumps(header).encode() + b"\n"
+
+    @staticmethod
+    def note(limit):
+        """The last output of a recording that was cut."""
+        return (
+            f"\r\n[the recording stops here: it reached its bound of {limit} bytes. "
+            "The test went on; its result and the log are not affected.]\r\n"
+        )
+
+    @classmethod
+    def end_size(cls, limit):
+        """The bytes a recording needs to say that it was cut, and to end."""
+        return len(json.dumps([0, "o", cls.note(limit)]).encode()) + 1 + END_ROOM
+
+    @classmethod
+    def fits(cls, title, limit):
+        """Whether limit bytes hold the shortest recording there can be."""
+        return len(cls.header(title)) + cls.end_size(limit) <= limit
 
     def _line(self, kind, text):
         """One event, at the time of the clock now. Returns the encoded line."""
@@ -197,6 +226,9 @@ class Recording:
         return mark + json.dumps([at, kind, text], ensure_ascii=False).encode() + b"\n"
 
     def _put(self, line):
+        if self.size + len(line) > self.limit:  # never, by END_ROOM; the bound holds anyway
+            self.cut = True
+            return
         self.size += self.file.write(line)
         self.events += line.count(b"\n")
         self.file.flush()
@@ -206,16 +238,12 @@ class Recording:
         text = self.decoder.decode(data)
         if self.cut or not text:
             return
+        before = self.last, self.removed
         line = self._line("o", text)
-        note = (
-            f"\r\n[the recording stops here: it reached its bound of {self.limit} bytes. "
-            "The test went on; its result and the log are not affected.]\r\n"
-        )
-        last = json.dumps([0, "o", note]).encode() + b"\n"
-        # Room is kept for the note and for the closing mark (about 100 bytes).
-        if self.size + len(line) + len(last) + 100 > self.limit:
+        if self.size + len(line) + self.end_size(self.limit) > self.limit:
             self.cut = True
-            line = self._line("o", note)
+            self.last, self.removed = before  # the note comes when this output came
+            line = self._line("o", self.note(self.limit))
         self._put(line)
 
     def close(self, status):
@@ -246,14 +274,16 @@ def open_terminal():
 def run_one(cmd, cast_path=None, cast_limit=CAST_MAX_BYTES):
     """Runs one command in the terminal; returns its result and what there is to say of
     its recording. With cast_path, what the terminal received is recorded there, up to
-    cast_limit bytes; without, nothing is recorded and the second value is None."""
+    cast_limit bytes; when they do not hold a recording at all there is no file and the
+    second value says so ("missing"). Without cast_path nothing is recorded and the
+    second value is None."""
     out = sys.stdout.buffer
     out.write(f"::group::{cmd}\n".encode())
     out.flush()
     start = time.monotonic()
     ok = fail = 0
     reader, writer = open_terminal()
-    recording = Recording(cast_path, cmd, cast_limit) if cast_path else None
+    recording = Recording(cast_path, cmd, cast_limit) if cast_path and Recording.fits(cmd, cast_limit) else None
     try:
         proc = subprocess.Popen(
             ["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=writer, stderr=writer,
@@ -312,8 +342,11 @@ def run_one(cmd, cast_path=None, cast_limit=CAST_MAX_BYTES):
     out.flush()
     result = {"cmd": cmd, "result": "pass" if rc == 0 else "fail", "seconds": seconds, "ok": ok, "fail": fail}
     cast = None
-    if recording:
-        cast = {"cmd": cmd, **recording.close(rc), "real_seconds": round(time.monotonic() - start, 3)}
+    if cast_path:
+        cast = {"cmd": cmd, **(recording.close(rc) if recording else {
+            "file": None, "bytes": 0, "events": 0, "seconds": 0.0, "cut": False,
+            "missing": f"the recordings of the run reached their bound, {cast_limit} bytes were left for this one",
+        }), "real_seconds": round(time.monotonic() - start, 3)}
     return result, cast
 
 
@@ -351,9 +384,7 @@ def main():
     recordings = []
     recorded = 0
     for number, (_, _, cmd) in enumerate(todo, 1):
-        # What is left of the bound of the run; a recording always has room for its
-        # header and the line that says it was cut.
-        limit = max(4096, min(CAST_MAX_BYTES, RUN_MAX_BYTES - recorded))
+        limit = min(CAST_MAX_BYTES, RUN_MAX_BYTES - recorded)  # what is left of the bound of the run
         result, cast = run_one(cmd, os.path.join(casts, f"{number:02d}.cast"), limit)
         results.append(result)
         recordings.append(cast)
@@ -376,9 +407,11 @@ def main():
             f.write("### Task tests (test/ci.list)\n\n" + md + "\n")
     failed = [r["cmd"] for r in results if r["result"] != "pass"]
     cut = sum(1 for c in recordings if c["cut"])
+    missing = sum(1 for c in recordings if c.get("missing"))
     print(
-        f"ci-list: {len(recordings)} recording(s) in {casts}, {recorded} bytes"
+        f"ci-list: {len(recordings) - missing} recording(s) in {casts}, {recorded} bytes"
         + (f", {cut} cut at the bound" if cut else "")
+        + (f", {missing} test(s) without one (the bound of the run, {RUN_MAX_BYTES} bytes, was reached)" if missing else "")
     )
     print(f"ci-list: {len(results) - len(failed)} of {len(results)} test(s) passed")
     for cmd in failed:

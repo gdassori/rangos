@@ -10,17 +10,22 @@ as their headers, which is all the site reads of a film.
      the site and its last line names the film.
   2. site/check.py refuses: a film that is missing, cut short, not an MP4, with its index
      after its data, of another codec, of another duration, size or checksum than the run
-     recorded, or over the bound; a test of the table without its entry, entries out of
-     order or outside the film; a film next to a run that says it has none, a run without
+     recorded, or over the bound; every fault of the list of its entries (WRONG_LISTS: a
+     time that is no number, negative, out of order or outside the film, an entry of no
+     known kind or without a name, a test without its entry, or with another name or
+     result than in the table of the run); a film next to a run that says it has none, a run without
      a film that gives no reason; a page with any other script.
   3. A run whose film could not be made is published without it: the page says so with
      the reason and site/check.py accepts it. So is a run whose report names a film that
-     is not in it, or is not a film: site/add_run.py records why.
+     is not in it, or is one site/check.py would refuse, by its file or by its list, each
+     fault of 2 in turn: site/add_run.py records why, the rest of the report is published,
+     site/check.py accepts the site, and the files of the run before it do not change.
   4. A run made before there were films is accepted and named in a note.
   5. Films are kept for the latest FILM_RUNS runs: site/build.py deletes the film of an
      older run, whose page then says that it is no longer kept; site/check.py accepts
      that, names those runs, and refuses a film kept beyond them.
 """
+import html
 import json
 import os
 import shutil
@@ -75,6 +80,57 @@ def meta(data, seconds=20.0):
             {"kind": "results", "title": "Results", "start": 14.0},
         ],
     }
+
+
+def entry(n, **fields):
+    """A change of run["film"]: these fields of the entry in place n."""
+    def change(film):
+        film["items"][n].update(fields)
+    return change
+
+
+def without(n, field):
+    def change(film):
+        del film["items"][n][field]
+    return change
+
+
+def put(field, value):
+    def change(film):
+        film[field] = value
+    return change
+
+
+# What can be wrong with the list of a film whose file is right: (what, the words of the
+# reason, the change of "film" in run.json). The film is 20 seconds long.
+WRONG_LISTS = [
+    ("one time after the end of the film", "entry 5 of the film starts at 20.25: not in order, or outside its 20.0 seconds",
+     entry(4, start=20.25)),
+    ("an entry that starts where the film ends", "entry 5 of the film starts at 20.0", entry(4, start=20.0)),
+    ("entries out of order", "entry 3 of the film starts at 3.0", entry(2, start=3.0)),
+    ("a negative time", "entry 1 of the film starts at -1.0", entry(0, start=-1.0)),
+    ("a time that is text", "entry 2 of the film starts at '4.0'", entry(1, start="4.0")),
+    ("a time that is a truth value", "entry 2 of the film starts at True", entry(1, start=True)),
+    ("a time that is not a number (NaN)", "entry 2 of the film starts at nan", entry(1, start=float("nan"))),
+    ("an entry without a time", "entry 2 of the film starts at None", without(1, "start")),
+    ("an entry of an unknown kind", "entry 4 of the film has no kind or no title", entry(3, kind="advert")),
+    ("an entry whose kind is a list", "entry 4 of the film has no kind or no title", entry(3, kind=["desktop"])),
+    ("an entry without a name", "entry 5 of the film has no kind or no title", entry(4, title=" ")),
+    ("an entry whose name no page can hold", "entry 5 of the film has no kind or no title", entry(4, title="\ud800")),
+    ("a test under another name", "the entry of test 1 in the film is not named after its test",
+     entry(1, title="test/another.sh")),
+    ("a test with another result than in the run", "the film says 'pass' of test 2, the table of the run says 'fail'",
+     entry(2, result="pass")),
+    ("a test without a result", "the film says None of test 1", without(1, "result")),
+    ("a test of the table without its entry", "every test must have its entry", lambda film: film["items"].pop(2)),
+    ("two tests in each other's place", "entries for the tests [1, 0]", lambda film: (
+        film["items"][1].update(index=1), film["items"][2].update(index=0))),
+    ("a result on an entry that is no test", "has a result or an index and is not a test", entry(4, result="pass")),
+    ("an unknown word on a recording", "says of a recording ['cut']", entry(1, recording=["cut"])),
+    ("no list at all", "has no list of entries", put("items", None)),
+    ("a list that holds something else than entries", "has no list of entries", lambda film: film["items"].append("Results")),
+    ("another file name", "names a film file '../film.mp4'", put("file", "../film.mp4")),
+]
 
 
 def make_report(tmp, name, data=None, change=None):
@@ -213,25 +269,19 @@ def run(tmp, check, py):
             after=into_site(mp4(width=640, height=360)))
     refused("a film over the bound", "more than the bound", after=into_site(mp4(padding=film.FILM_MAX_BYTES)))
 
-    def no_entry(run, report):
-        del run["film"]["items"][2]
+    def change_film(change):
+        """Changes "film" of the published run.json: what is wrong is only in the site."""
+        def after(site):
+            path = os.path.join(site, "runs", "600", "run.json")
+            with open(path, encoding="utf-8") as f:
+                run = json.load(f)
+            change(run["film"])
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(run, f)
+        return after
 
-    refused("a test of the table without its entry", "every test must have its entry", change=no_entry)
-
-    def out_of_order(run, report):
-        run["film"]["items"][2]["start"] = 3.0
-
-    refused("entries out of order", "entry 3 of the film starts at 3.0", change=out_of_order)
-
-    def outside(run, report):
-        run["film"]["items"][4]["start"] = 20.0
-
-    refused("an entry that starts outside the film", "entry 5 of the film starts at 20.0", change=outside)
-
-    def renamed(run, report):
-        run["film"]["items"][1]["title"] = "test/another.sh"
-
-    refused("an entry not named after its test", "not named after its test", change=renamed)
+    for what, words, change in WRONG_LISTS:
+        refused(what, words, after=change_film(change))
 
     def says_none(site):
         path = os.path.join(site, "runs", "600", "run.json")
@@ -244,11 +294,16 @@ def run(tmp, check, py):
 
     refused("a film next to a run that says it has none", "a film of a run that says it has none", after=says_none)
 
-    def no_reason(run, report):
+    def no_reason(site):
+        os.remove(os.path.join(site, "runs", "600", "film.mp4"))
+        path = os.path.join(site, "runs", "600", "run.json")
+        with open(path, encoding="utf-8") as f:
+            run = json.load(f)
         run["film"] = {"format": 1, "error": " "}
-        os.remove(os.path.join(report, "film.mp4"))
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(run, f)
 
-    refused("a run without a film that gives no reason", "gives no reason", change=no_reason)
+    refused("a run without a film that gives no reason", "gives no reason", after=no_reason)
 
     def other_script(site):
         path = os.path.join(site, "runs", "600", "index.html")
@@ -274,18 +329,91 @@ def run(tmp, check, py):
           r.returncode == 0 and "0 film(s); run 600 has no film (REASON-OF-THE-RENDERER <no fonts>)" in r.stdout
           and "note: runs published without a film, with the reason: 600" in r.stdout, r.stdout.strip() + r.stderr.strip())
 
-    for what, change in (
-        ("is not in the report", lambda run, report: os.remove(os.path.join(report, "film.mp4"))),
-        ("is not a film", lambda run, report: open(os.path.join(report, "film.mp4"), "wb").write(b"no film\n" * 9)),
-    ):
-        site, added, r = site_of("lost", [("600", make_report(tmp, "lost", change=change))])
-        shutil.rmtree(os.path.join(tmp, "report-lost"))
-        with open(os.path.join(site, "runs", "600", "run.json"), encoding="utf-8") as f:
+    def in_list(change):
+        return lambda run, report: change(run["film"])
+
+    def in_file(data):
+        """The file `data` in the report, with its own size and checksum in run.json."""
+        def change(run, report):
+            run["film"] = meta(data)
+            with open(os.path.join(report, "film.mp4"), "wb") as f:
+                f.write(data)
+        return change
+
+    def no_words(run, report):
+        run["film"] = {"format": 1, "error": " "}
+
+    def longer(run, report):
+        with open(os.path.join(report, "film.mp4"), "ab") as f:
+            f.write(b"\0\0\0\x08free")
+
+    def other_bytes(run, report):
+        with open(os.path.join(report, "film.mp4"), "wb") as f:
+            f.write(mp4()[:-1] + b"\1")
+
+    def snapshot(path):
+        found = {}
+        for rel in files_under(path):
+            with open(os.path.join(path, rel), "rb") as f:
+                found[rel] = f.read()
+        return found
+
+    lost = [
+        ("a film that is not in the report", "the report has no film.mp4",
+         lambda run, report: os.remove(os.path.join(report, "film.mp4"))),
+        ("a film that is not an MP4", "not a playable MP4",
+         lambda run, report: open(os.path.join(report, "film.mp4"), "wb").write(b"no film\n" * 9)),
+        ("a film of another size than the run recorded", "the run recorded", longer),
+        ("a film with other bytes than the run recorded", "does not have the checksum", other_bytes),
+        ("a film that lasts another time than the run recorded", "lasts 31.00 s by its header", in_file(mp4(seconds=31.0))),
+        ("a film of another codec", "is not H.264", in_file(mp4(codec=b"hvc1"))),
+        ("a film over the bound", "more than the bound", in_file(mp4(padding=film.FILM_MAX_BYTES))),
+        ("a report that says that it has none and not why", "without a reason", no_words),
+    ] + [(what, words, in_list(change)) for what, words, change in WRONG_LISTS]
+    for what, words, change in lost:
+        site, added, r = site_of("lost", [("599", report)])
+        before = snapshot(os.path.join(site, "runs", "599"))
+        bad = make_report(tmp, "lost", change=change)
+        add = py("site/add_run.py", site, "600", bad)
+        build = py("site/build.py", site)
+        r = py("site/check.py", site)
+        shutil.rmtree(bad)
+        run_dir = os.path.join(site, "runs", "600")
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as f:
             published = json.load(f)
-        check(f"film: a report whose film {what}: add_run.py publishes the run without it and records why, check.py accepts",
-              r.returncode == 0 and not os.path.exists(os.path.join(site, "runs", "600", "film.mp4"))
-              and "it did not reach the site" in published["film"].get("error", "") and "add_run: no film" in added[0].stderr,
-              str(published.get("film")) + r.stderr.strip())
+        with open(os.path.join(run_dir, "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        reason = published["film"].get("error", "")
+        problems = [
+            name for name, good in (
+                ("add_run.py", add.returncode == 0 and "add_run: no film: " in add.stderr),
+                ("build.py", build.returncode == 0),
+                ("check.py", r.returncode == 0 and "1 film(s); run 600 has no film" in r.stdout),
+                ("the reason", reason.startswith("it did not reach the site: ") and words in reason),
+                ("the page", "<video" not in page and "The film of this run could not be made: "
+                 + html.escape(reason) in page),
+                ("the rest of the report", files_under(run_dir)
+                 == ["index.html", "run.json", "showcase/index.json", "showcase/rang-help.txt"]
+                 and published["ci"]["tests"] == TESTS and "test/showcase.sh" in page),
+                ("the run before it", before == snapshot(os.path.join(site, "runs", "599")) and "film.mp4" in before),
+            ) if not good
+        ]
+        check(f"film: a report with {what}: published without its film, the page says why, check.py accepts, "
+              "the run before it is untouched", not problems,
+              f"wrong: {', '.join(problems)}; {published.get('film')} {add.stderr.strip()[-300:]} {r.stderr.strip()[-300:]}")
+
+    # A test whose recording is missing or was cut keeps its entry, marked.
+    def marked(run, report):
+        run["film"]["items"][1]["recording"] = "missing"
+        run["film"]["items"][2]["recording"] = "cut"
+
+    site, added, r = site_of("marked", [("600", make_report(tmp, "marked", change=marked))])
+    with open(os.path.join(site, "runs", "600", "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    check("film: a test without a recording and one whose recording was cut keep their entries, marked in the list",
+          r.returncode == 0 and page.count("data-film-t=") == 5
+          and page.index("test/showcase.sh</code></a>") < page.index('<span class="muted">(no recording)</span>')
+          < page.index('<span class="muted">(recording cut)</span>'), r.stderr.strip()[-300:])
 
     # 4. A run made before there were films.
     def before_films(run, report):
