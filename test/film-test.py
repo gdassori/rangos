@@ -27,7 +27,13 @@ text.
      before leaving, and none on other pictures; a secret that shows in a picture, on the
      console or on the serial line stops the recording, and its words do not repeat it; the
      parts of the film are each recorded once, in the order of the list.
-  5. test/film-record.sh without the installed disk leaves the reason.
+  5. The secrets: a made-up machine asks for them on its console, and the real recorder types them.
+     Without an echo the film stands still on each question while its secret is typed, and the
+     time goes on. With an echo (of every character; of characters the reader takes for others;
+     of one character; after Enter; a message of the kernel) there is no film, no picture with
+     it is in frames.bin, and nothing of the screen is printed; nor when the entry fails, or
+     when a later part does not come with the console of the entry still there.
+  6. test/film-record.sh without the installed disk leaves the reason.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import base64
@@ -41,6 +47,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -361,6 +369,180 @@ def test_recorder(tmp):
     check("the recorder looks for each part of the film once, in the order of the list", order == [s for s, _ in film_record.STEPS], str(order))
 
 
+PASSPHRASE, PASSWORD = "Wq3-made-up-lamp-Il1", "j6X-other-tree-lIO0l"
+
+
+class Console:
+    """A machine that asks for two secrets on its text console, and the connection to it that
+    film_record.Qmp is: "screendump" and "input-send-event". echo: what it does with the
+    characters of a secret: "" (nothing), "all", "odd" (each a little changed, as a font the
+    reader does not know would), "one" (only the third), "late" (all, once Enter is pressed),
+    "kernel" (no echo, but a message comes after the question). hang: "passphrase" (nothing
+    follows it) or "login" (it does not come)."""
+
+    def __init__(self, echo="", hang=""):
+        self.echo, self.hang = echo, hang
+        self.lock = threading.Lock()
+        self.screen, self.row, self.column = Picture(), 49, 0
+        self.shift, self.typed, self.stage, self.begun = False, "", "passphrase", time.monotonic()
+        self.say("[    1.0] a line of the boot\nPlease enter passphrase for /dev/vda2: ")
+
+    def say(self, text, colour=GREY, odd=False):
+        for c in text:
+            if c == "\n":
+                line = 16 * W * 3
+                self.screen.pixels = self.screen.pixels[line:] + bytes(line)
+                self.column = 0
+                continue
+            x, y = self.column * 8, self.row * 16
+            self.screen.text(x, y, c, colour=colour)
+            if odd and c != " ":  # another letter, or none, to the reader; still ink to an eye
+                self.screen.box(x, y + 2, 8, 5, colour)
+            self.column += 1
+
+    def pressed(self, c):
+        secret = self.stage in ("passphrase", "password")
+        if c != "\n":
+            self.typed += c
+            if not secret:
+                self.say(c)
+            elif self.echo in ("all", "odd") or (self.echo == "one" and len(self.typed) == 3):
+                self.say(c, odd=self.echo == "odd")
+            elif self.echo == "kernel" and len(self.typed) == 3:
+                self.say("[    2.0] usb")
+            return
+        typed, self.typed = self.typed, ""
+        if secret and self.echo == "late":
+            self.say(typed)
+        if self.stage == "passphrase" and self.hang != "passphrase":
+            assert typed == PASSPHRASE
+            self.say("\nmounted\nstarting\n" + ("" if self.hang == "login" else "rangos login: "))
+            self.stage = "login"
+        elif self.stage == "login":
+            self.say("\nPassword: ")
+            self.stage = "password"
+        elif self.stage == "password":
+            assert typed == PASSWORD
+            self.say("\nWelcome\nrangos:~$ ")
+            self.stage = "shell"
+
+    def __call__(self, command, filename="", events=()):
+        with self.lock:
+            if command == "screendump":
+                shown = Picture()
+                shown.pixels[:] = self.screen.pixels
+                if int((time.monotonic() - self.begun) * 5) % 2:  # the cursor blinks
+                    shown.box(self.column * 8, self.row * 16 + 14, 8, 2, GREY)
+                with open(filename, "wb") as f:
+                    f.write(b"P6\n%d %d\n255\n" % (W, H) + shown.pixels)
+            for event in events:
+                key, down = event["data"]["key"]["data"], event["data"]["down"]
+                if key == "shift":
+                    self.shift = down
+                elif down:
+                    names = film_record.SHIFTED if self.shift else film_record.NAMED
+                    self.pressed(next((c for c, name in names.items() if name == key), key))
+
+
+def record(tmp, machine, parts=None):
+    """main of the recorder with that machine, up to the shell: (exit status, what it printed,
+    record.json, every picture that was put into frames.bin). The parts after the login are
+    taken as done, or are what `parts` does."""
+    out = tempfile.mkdtemp(dir=tmp)
+    kept, real = [], zlib.compress
+    names = {"session": parts or (lambda op: None), "terminal": lambda op: None, "layout": lambda op: None,
+             "launcher": lambda op: None, "browser": lambda op: None, "leave": lambda op: op.pause(0.3)}
+    before = {name: getattr(film_record, name, None) for name in names}
+    # Every picture that goes into frames.bin is compressed first, by nothing else.
+    fake = type("zlib", (), {"compress": staticmethod(lambda data, level: kept.append(bytes(data)) or real(data, level)),
+                             "decompress": staticmethod(zlib.decompress)})
+    vm = type("Vm", (), {"text": lambda self: "a boot", "close": lambda self: None})
+    qemu = type("qemu", (), {"Vm": staticmethod(lambda *a, **k: vm()), "run_capture": staticmethod(lambda *a, **k: ("rangos:~$", 0)),
+                             "secret_from": staticmethod({"PASSPHRASE_FILE": PASSPHRASE, "LOGIN_PASS_FILE": PASSWORD}.get)})
+    modules = {"zlib": fake, "qemu": qemu, "Qmp": lambda path: machine, "SLOW": 0.05}
+    before |= {name: getattr(film_record, name) for name in modules}
+    said = io.StringIO()
+    os.environ["LOGIN_USER"] = "user"
+    try:
+        for name, value in {**names, **modules}.items():
+            setattr(film_record, name, value)
+        with contextlib.redirect_stdout(said):
+            rc = film_record.main("none", out)
+    finally:
+        for name, value in before.items():
+            setattr(film_record, name, value)
+    with open(os.path.join(out, "record.json"), encoding="utf-8") as f:
+        made = json.load(f)
+    return rc, said.getvalue(), made, kept, os.listdir(out)
+
+
+def beside(picture, text):
+    """Whether a picture has anything after a question but its cursor (a line of one colour
+    in the cell after the blank). None if the question is not on the picture."""
+    want, end = Picture(len(text) * 8, 16).text(0, 0, text).pixels, len(text) * 24
+    for row in range(H // 16):
+        lines = [picture[y * W * 3 : (y + 1) * W * 3] for y in range(row * 16, row * 16 + 16)]
+        if b"".join(line[:end] for line in lines) == want:
+            return any(any(line[end : end + 24]) or any(line[end + 48 :]) or line[end + 24 : end + 48] != line[end + 24 : end + 27] * 8
+                       for line in lines)
+    return None
+
+
+def test_secrets(tmp):
+    questions = ("Please enter passphrase for /dev/vda2:", "Password:")
+    rc, said, made, kept, _ = record(tmp, Console())
+    check("the secrets: without an echo there is a recording", rc == 0 and "error" not in made, said)
+    if "error" not in made:
+        ends = [f[0] for f in made["frames"]] + [made["seconds"]]
+        still = []
+        for question in questions:
+            # For how long the last picture with nothing below the question stands.
+            alone = [n for n, p in enumerate(kept) if beside(p[-16 * W * 3 :].rjust(len(p), b"\1"), question) is False]
+            still.append(ends[alone[-1] + 1] - ends[alone[-1]] if alone else 0)
+        # 20 characters, each held for 0.02 s and followed by at least as much.
+        check("the film stands still on each question while its secret is typed, and its time goes on",
+              all(s > 0.8 for s in still) and made["seconds"] > sum(still) and ends == sorted(ends), f"{still} {made['seconds']}")
+        check("no recorded picture has anything after a question", all(not beside(p, q) for p in kept for q in questions))
+
+    off = "it could not be shown that the passphrase of the disk stays off the screen"
+    for echo, what in (("all", "every character"), ("odd", "characters the reader takes for others"), ("one", "one character"),
+                       ("late", "every character, once Enter is pressed"), ("kernel", "a message of the kernel, which may be an echo")):
+        rc, said, made, kept, files = record(tmp, Console(echo=echo))
+        check(f"an echo of the passphrase ({what}): no film, and the reason says only that",
+              rc == 1 and made == {"error": off} and files == ["record.json"], str(made)[:300])
+        check(f"an echo of the passphrase ({what}): no such picture was put into frames.bin",
+              kept and not any(beside(p, questions[0]) for p in kept), str(sum(bool(beside(p, questions[0])) for p in kept)))
+        check(f"an echo of the passphrase ({what}): nothing of the screen is printed",
+              "enter passphrase" not in said and "a line of the boot" not in said, said)
+
+    machine = Console()
+    machine.pressed = lambda c, real=machine.pressed: (setattr(machine, "echo", "odd" if machine.stage == "password" else ""), real(c))
+    rc, said, made, kept, files = record(tmp, machine)
+    check("an echo of the password: no film, no such picture, nothing of the screen printed",
+          rc == 1 and made == {"error": off.replace("passphrase of the disk", "password of the user")} and files == ["record.json"]
+          and not any(beside(p, questions[1]) for p in kept) and "rangos" not in said, f"{str(made)[:300]} {said}")
+
+    rc, said, made, _, _ = record(tmp, Console(hang="passphrase"))
+    check("a failure during the entry says which step it was, and prints nothing of the screen",
+          rc == 1 and "the passphrase of the disk" in made["error"] and "asks for its passphrase" in said and "a line of the boot" not in said, said)
+    rc, said, made, _, _ = record(tmp, Console(hang="login"))
+    check("nor does a later one while the console of the entry is on the screen",
+          rc == 1 and "the login did not come" in made["error"] and "a line of the boot" not in said and "mounted" not in said, said)
+
+    def later(op):
+        op.area = [0, 0, W, H]  # it believes to look at a window, but the session has ended
+        raise film_record.Stuck("the terminal did not come")
+
+    rc, said, made, _, _ = record(tmp, Console(), later)
+    check("nor one after the login that finds that console again", rc == 1 and made == {"error": "the terminal did not come"}
+          and "what the screen shows" not in said, said)
+    bad = Console()
+    bad.pressed = lambda c: (_ for _ in ()).throw(RuntimeError(f"no such key: {c}"))
+    rc, said, made, _, _ = record(tmp, bad)
+    check("an error of the machine during the entry does not name the key", made == {"error": "the passphrase of the disk could not be typed"}
+          and "no such key" not in said, said)
+
+
 def test_wrapper(tmp):
     place = os.path.join(tmp, "place")
     os.makedirs(os.path.join(place, "test"))
@@ -390,6 +572,7 @@ def main():
         test_none(tmp, ci_film)
         test_reader()
         test_recorder(tmp)
+        test_secrets(tmp)
         test_wrapper(tmp)
     print(f"film-test: {fails} failure(s)" if fails else "film-test: all checks passed")
     return 1 if fails else 0
