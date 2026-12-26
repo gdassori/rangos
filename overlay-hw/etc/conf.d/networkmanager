@@ -1,0 +1,3 @@
+# After elogind: NetworkManager asks for logind on the bus, and if elogind is not up yet dbus
+# starts a second one, which makes the elogind service fail.
+rc_after="elogind"

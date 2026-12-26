@@ -1,0 +1,4 @@
+# Kernel modules the desktop variant's services ask for on top of the other variants'
+# (D03.1, T03.9). Same format: <glob>  # reason. The drivers of the adapters are not here
+# (finding F76).
+bluetooth           # the bluetooth service: bluetoothd exits without the kernel's Bluetooth core
