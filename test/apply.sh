@@ -475,8 +475,9 @@ sed -i '/apply-test: edited by hand/d' /etc/shells && rm -f /etc/profile.d/their
 st BYHANDCLEAN
 
 # A package whose script makes an account (dbus: messagebus), while somebody edits a line
-# of passwd that stays. passwd is not committed, nor is its backup; group and shadow,
-# where only the script's lines changed, are. No line of an account file is printed.
+# of passwd that stays. passwd is not committed, nor is its backup; group, where only the
+# script's lines changed, is; shadow, where the script adds a line too, never is (X22), and
+# is not named as left. No line of an account file is printed.
 cat > $T/meanwhile <<'MEANWHILE'
 sed -i 's|^nobody:x:65534:65534:nobody:|nobody:x:65534:65534:apply-test edited by hand:|' /etc/passwd
 MEANWHILE
@@ -486,7 +487,7 @@ grep '^rang apply' $T/out | sed 's/^/ACCT-LOG: /' | cut -c1-500
 st ACCT
 lockcmp ACCT
 files=$(g show --format= --name-only HEAD)
-echo "ACCT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow), passwd $(echo "$files" | grep -cx passwd), the backup of passwd $(echo "$files" | grep -cx passwd-)"
+echo "ACCT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), group $(echo "$files" | grep -cx group), shadow in its tree $(g ls-tree -r --name-only HEAD | grep -cE "^g?shadow"), passwd $(echo "$files" | grep -cx passwd), the backup of passwd $(echo "$files" | grep -cx passwd-)"
 echo "ACCT-ON-DISK: the hand edit of passwd $(grep -c 'apply-test edited by hand' /etc/passwd), the account of dbus in passwd $(grep -c '^messagebus:' /etc/passwd), in group $(grep -c '^messagebus:' /etc/group), in shadow $(grep -c '^messagebus:' /etc/shadow)"
 echo "ACCT-PRINTED: lines of an account file $(grep -c -e 'messagebus:' -e 'nobody:' -e '65534' $T/out)"
 sed -i 's|^nobody:x:65534:65534:apply-test edited by hand:|nobody:x:65534:65534:nobody:|' /etc/passwd && rm -f $T/meanwhile.done && g add passwd passwd- &&
@@ -501,7 +502,7 @@ rang apply --commit >$T/out 2>&1; echo "GREETD-RC=$?"
 st GREETD
 lockcmp GREETD
 files=$(g show --format= --name-only HEAD)
-echo "GREETD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow)"
+echo "GREETD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), shadow in its tree $(g ls-tree -r --name-only HEAD | grep -cE "^g?shadow")"
 echo "GREETD-ON-DISK: the account $(grep -c '^greetd:' /etc/passwd), member of video $(grep -c '^video:.*[:,]greetd' /etc/group)"
 echo "GREETD-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
 
@@ -937,19 +938,19 @@ if all "$out" "BYHANDNEXT-RC=1" "BYHANDNEXT-UNCHANGED: yes" "BYHANDNEXT-APK-CALL
 else
 	bad "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
 fi
-if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 16" "ACCT-SUBJECT: apply: +dbus" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow 1, passwd 0, the backup of passwd 0" \
+if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 16" "ACCT-SUBJECT: apply: +dbus" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow in its tree 0, passwd 0, the backup of passwd 0" \
 	"ACCT-ON-DISK: the hand edit of passwd 1, the account of dbus in passwd 1, in group 1, in shadow 1" "ACCT-PRINTED: lines of an account file 0" \
 	"ACCT-STATUS-LINES: 2" "ACCT-STATUS:  M passwd" "ACCT-STATUS:  M passwd-" "ACCT-LOG: $(left 'passwd, passwd-')" \
 	"ACCT-CLEANED=0" "ACCTCLEAN-COMMITS: 17" "ACCTCLEAN-STATUS-LINES: 0" && lock_ok ACCT; then
-	ok "a line of passwd that stays edited by hand while apk installs dbus and its script adds an account: exit 0, the commit (apply: +dbus) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
+	ok "a line of passwd that stays edited by hand while apk installs dbus and its script adds an account: exit 0, the commit (apply: +dbus) holds group, not passwd nor its backup, which are named, and not shadow, which no commit holds (X22), and no line of an account file is printed"
 else
-	bad "a line of passwd that stays edited by hand while apk installs dbus and its script adds an account: exit 0, the commit (apply: +dbus) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
+	bad "a line of passwd that stays edited by hand while apk installs dbus and its script adds an account: exit 0, the commit (apply: +dbus) holds group, not passwd nor its backup, which are named, and not shadow, which no commit holds (X22), and no line of an account file is printed"
 fi
-if all "$out" "GREETD-RC=0" "GREETD-COMMITS: 18" "GREETD-SUBJECT: apply: +greetd" "GREETD-IN-COMMIT: passwd 1, group 1, shadow 1" "GREETD-ON-DISK: the account 1, member of video 1" \
+if all "$out" "GREETD-RC=0" "GREETD-COMMITS: 18" "GREETD-SUBJECT: apply: +greetd" "GREETD-IN-COMMIT: passwd 1, group 1, shadow in its tree 0" "GREETD-ON-DISK: the account 1, member of video 1" \
 	"GREETD-LEFT: 0" "GREETD-STATUS-LINES: 0" && lock_ok GREETD; then
-	ok "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
+	ok "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd and group and, as no commit does (X22), not shadow; nothing is left, /etc is clean"
 else
-	bad "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
+	bad "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd and group and, as no commit does (X22), not shadow; nothing is left, /etc is clean"
 fi
 if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 22" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
 	"CERTSRM-RC=0" "CERTSRM-COMMITS: 23" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
