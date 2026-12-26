@@ -1,0 +1,28 @@
+[7m [1mProcesses[0;7m                                                                               ps: 1s ago
+[0mKernel: Linux 7.3.11-0-virt
+Load: 0.00 0.00 0.00 9/105 1610
+-- Memory available, kB 1811144 --------------------------------------------------------------------
+########
+########
+########
+########
+########
+########
+########
+########
+########
+########
+########
+[1m== Processes 92 rows ===============================================================================
+  pid   user  vsz   command
+[0;7m> 1     root  1644  init
+[0m  2     root  0     kthreadd
+  3     root  0     pool_workqueue_
+  4     root  0     kworker/R-rcu_g
+  5     root  0     kworker/R-sync_
+  6     root  0     kworker/R-kvfre
+  7     root  0     kworker/R-slub_
+  8     root  0     kworker/R-netns
+  9     root  0     kworker/R-quota
+ [ Terminate ]   [ Kill ]
+[7m                                            j/k move  / filter  Tab next  r refresh  ? help  q quit
