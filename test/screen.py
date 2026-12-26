@@ -15,9 +15,11 @@ Cases:
           screen.
 
 Secrets: the passphrase is read from the file $PASSPHRASE_FILE names and typed only when the
-question, which does not echo, is the last line of the screen. Every picture is a file on a
-RAM file system for the time it takes to read it. The text read off a picture is printed only
-if no part of the passphrase is in it.
+question, which does not echo, is the last line of the screen; Enter follows only if the
+screen is then still, pixel for pixel, what it was before. Every picture is a file on a RAM
+file system for the time it takes to read it, and is removed whatever happens. From the first
+key of the passphrase on nothing the screen shows is printed any more, nor the words of an
+error of the keyboard, which may name a key.
 """
 import os
 import re
@@ -55,7 +57,8 @@ class Eyes:
             with open(self.shot, "rb") as f:
                 return self.now(), film_read.parse_ppm(f.read())
         finally:
-            os.remove(self.shot)
+            if os.path.exists(self.shot):
+                os.remove(self.shot)
 
 
 class Case:
@@ -70,10 +73,10 @@ class Case:
         return good
 
     def show(self):
-        _, lines = self.op.lines()
-        if film_read.holds_secret("\n".join(lines), [self.secret]):
-            print("  (the screen holds a part of the passphrase: not shown)")
+        if self.op.typed_secret:
+            print("  (the passphrase has been typed: what the screen shows is not printed)")
             return
+        _, lines = self.op.lines()
         print("\n".join("  | " + line for line in lines if line.strip()) or "  | (nothing on the screen)")
 
     def comes(self, what, pattern, last=False, timeout=60):
@@ -90,7 +93,8 @@ class Case:
         text = self.vm.text()
         started = list(FIRMWARE.finditer(text))
         said = ESCAPE.sub("", text[started[-1].end():]).split() if started else ["(no firmware)"]
-        self.check(what, not said, f"{len(said)} words, the first: {' '.join(said[:8])!r}")
+        words = "" if self.op.typed_secret else f", the first: {' '.join(said[:8])!r}"
+        self.check(what, not said, f"{len(said)} words{words}")
 
 
 def boot(case):
@@ -100,15 +104,27 @@ def boot(case):
         return
     # The drivers of the machine are still being loaded: nothing may push the question away.
     op.pause(5 * SLOW)
-    case.check("five seconds later it is still the last line", re.search(QUESTION + film_record.REST, case.last()))
+    if not case.check("five seconds later it is still the last line", re.search(QUESTION + film_record.REST, case.last())):
+        return
     case.vm.send("\n\n")
     op.pause(2 * SLOW)
-    case.check("the serial line does not answer it: two Enters there change nothing",
-               sum(bool(re.search(QUESTION, line)) for line in op.lines()[1]) == 1)
-    op.type(case.secret + "\n", pace=0.07)
-    case.comes("the passphrase typed on the keyboard starts the system: the login is on the screen", r"\blogin:")
-    case.check("no part of the passphrase is on the screen",
-               not film_read.holds_secret("\n".join(op.lines()[1]), [case.secret]))
+    if not case.check("the serial line does not answer it: two Enters there change nothing",
+                      re.search(QUESTION + film_record.REST, case.last())
+                      and sum(bool(re.search(QUESTION, line)) for line in op.lines()[1]) == 1):
+        return
+    question = film_record.Question(op.camera.latest[1], QUESTION, op.reader, "the passphrase")
+    op.typed_secret = True
+    try:
+        op.type(case.secret, pace=0.07)
+        op.pause(film_record.ECHO * SLOW)
+        same = question.untouched(op.camera.latest[1])
+        if not case.check("the passphrase, typed on the keyboard, changes nothing on the screen (every pixel but the cursor)", same):
+            return
+        op.key("ret")
+    except Exception:
+        case.check("the passphrase can be typed on the keyboard", False)
+        return
+    case.comes("and starts the system: the login is on the screen", r"\blogin:")
     case.silent("the serial line asked nothing and said nothing")
 
 
@@ -117,16 +133,23 @@ def failed(case):
     if not case.comes("the question is on the screen", QUESTION + film_record.REST, last=True):
         return
     gave_up = r"Launching initramfs emergency recovery shell"
+    # Each try is answered before the next one is typed: trying a key takes seconds, and the
+    # question already answered is the last line until then.
+    refused = r"No key available with this passphrase"
     for tries in range(1, 9):
         op.type("not the passphrase\n", pace=0.05)
-        op.pause(2 * SLOW)
         end = time.monotonic() + 60 * SLOW
         while time.monotonic() < end:
             _, lines = op.lines()
-            if any(re.search(gave_up, line) for line in lines) or re.search(QUESTION + film_record.REST, film_read.last_line(lines)):
+            over = any(re.search(gave_up, line) for line in lines)
+            asked = re.search(QUESTION + film_record.REST, film_read.last_line(lines))
+            if over or (asked and sum(bool(re.search(refused, line)) for line in lines) == tries):
                 break
             time.sleep(0.2)
-        if any(re.search(gave_up, line) for line in lines):
+        else:
+            case.check(f"wrong passphrase {tries} is answered on the screen", False)
+            return
+        if over:
             break
     if not case.check(f"the system gives up after {tries} wrong passphrases and says so on the screen",
                       any(re.search(gave_up, line) for line in lines)):
