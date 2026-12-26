@@ -82,6 +82,7 @@ use std::time::{Duration, Instant};
 mod boot;
 mod cache;
 pub mod rollback;
+mod settle;
 
 /// The root half: a link to the `ao` binary, and the only command the installed system's
 /// doas rule permits.
@@ -955,7 +956,16 @@ pub(crate) fn lock_path() -> PathBuf {
 
 /// Takes the lock for one request, or says in one line why not. A request that finds it
 /// held says so and waits, `LOCK_WAIT_SECS` at most, then gives up without having changed
-/// anything.
+/// anything. What an operation that was stopped left of git's index is put right first
+/// (`settle`), or the request ends here with what to type.
+fn lock_settled(io: &mut Io) -> Result<Lock, String> {
+    let held = lock(io)?;
+    settle::settle(io)?;
+    Ok(held)
+}
+
+/// `lock_settled`, without a look at what a stopped operation left: for `rang diff`, which
+/// changes nothing.
 pub(crate) fn lock(io: &mut Io) -> Result<Lock, String> {
     let path = lock_path();
     let taken = Lock::take(&path, Duration::from_secs(LOCK_WAIT_SECS), &mut || {
@@ -975,7 +985,7 @@ pub(crate) fn lock(io: &mut Io) -> Result<Lock, String> {
 /// here to the end: the snapshot of `/etc`, apk, the commit or the rollback, and the try
 /// records all happen under it.
 fn run_request(req: &Request, io: &mut Io) -> u8 {
-    let _lock = match lock(io) {
+    let _lock = match lock_settled(io) {
         Ok(l) => l,
         Err(msg) => {
             io.fail(&msg);
@@ -1035,7 +1045,8 @@ fn boot_json(not_booted: bool) -> &'static str {
 
 /// git on the `/etc` repository. Neither the system's nor a user's git configuration is
 /// read, only the repository's own (the installer keeps the commit identity there), and a
-/// path given to git is that path, never a pattern.
+/// path given to git is that path, never a pattern. A command that only reads takes no lock
+/// to refresh the index: stopped, it would leave one that nothing tells from anybody's.
 fn git() -> Command {
     let mut c = Command::new("git");
     c.env_clear()
@@ -1045,6 +1056,7 @@ fn git() -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(repo_dir());
     c
@@ -1759,18 +1771,26 @@ fn index_lock_in_the_way() -> Option<String> {
 /// with git's own message about it, so nobody stages or commits meanwhile; commands that
 /// only read (`git status`, `git diff`) go on. The lock ends in one of two ways: the file
 /// becomes the index (`becomes`), or it is removed when this value is dropped, on every
-/// other way out.
+/// other way out. A process that is killed leaves it; that it is this program's can be told
+/// then, because it is a link to `index.ao` next to it (module `settle`).
 struct IndexLock {
+    git_dir: PathBuf,
     path: PathBuf,
-    file: Option<std::fs::File>,
+    /// `index.ao`, open, with an flock on it.
+    file: std::fs::File,
 }
 
 impl IndexLock {
     fn take(git_dir: &Path) -> Result<IndexLock, String> {
-        let path = git_dir.join("index.lock");
+        let (path, own) = (git_dir.join("index.lock"), settle::own(git_dir));
+        let failed = |e: std::io::Error| format!("cannot create {}: {e}", own.display());
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&own).map_err(failed)?;
+        // Its owner is the caller of `settle`, or this: nobody else opens it.
+        let held = IndexLock { git_dir: git_dir.to_path_buf(), path: path.clone(), file };
+        held.file.try_lock().map_err(|e| format!("cannot lock {}: {e}", own.display()))?;
         for attempt in 0..INDEX_LOCK_TRIES {
-            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
-                Ok(file) => return Ok(IndexLock { path, file: Some(file) }),
+            match std::fs::hard_link(&own, &path) {
+                Ok(()) => return Ok(held),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     if attempt + 1 < INDEX_LOCK_TRIES {
                         std::thread::sleep(INDEX_LOCK_PAUSE);
@@ -1782,34 +1802,45 @@ impl IndexLock {
         Err(index_lock_held(&path))
     }
 
-    /// Writes the index that is to be into the lock file, as git does before it renames.
-    fn fill(&mut self, bytes: &[u8], like: Option<std::fs::Permissions>) -> Result<(), String> {
-        let wrote = match &mut self.file {
-            Some(file) => file.write_all(bytes).and_then(|()| like.map_or(Ok(()), |mode| file.set_permissions(mode))),
-            None => Ok(()),
-        };
-        wrote.map_err(|e| format!("cannot write {}: {e}", self.path.display()))
+    /// Writes the index that is to be into the lock file, as git does before it renames,
+    /// and then the note of the branch's move from `old` to `new`. Both are on the disk when
+    /// this returns: the branch, which moves next, may be so at any time.
+    fn fill(&mut self, bytes: &[u8], like: Option<std::fs::Permissions>, old: &str, new: &str) -> Result<(), String> {
+        let file = &mut self.file;
+        let wrote = file.write_all(bytes).and_then(|()| like.map_or(Ok(()), |mode| file.set_permissions(mode))).and_then(|()| file.sync_all());
+        wrote.map_err(|e| format!("cannot write {}: {e}", self.path.display()))?;
+        let note = settle::note(&self.git_dir);
+        write_atomic(&note, settle::encode(old, new).as_bytes(), 0o600, None)?;
+        std::fs::File::open(&self.git_dir).and_then(|d| d.sync_all()).map_err(|e| format!("cannot write {}: {e}", note.display()))
+    }
+
+    fn move_branch(&self, message: &str, new: &str, old: &str) -> Result<(), String> {
+        move_branch(&self.file, message, new, old)
     }
 
     /// The lock file becomes the index: one rename, which is the index's update and the
-    /// lock's release at once.
-    fn becomes(mut self, index: &Path) -> Result<(), String> {
-        drop(self.file.take());
-        match std::fs::rename(&self.path, index) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let _ = std::fs::remove_file(&self.path);
-                Err(format!("cannot rename {} to {}: {e}", self.path.display(), index.display()))
-            }
-        }
+    /// lock's release at once. When it fails the lock is still held.
+    fn becomes(&self, index: &Path) -> Result<(), String> {
+        std::fs::rename(&self.path, index).map_err(|e| format!("cannot rename {} to {}: {e}", self.path.display(), index.display()))
     }
+}
+
+/// Moves the branch from `old` to `new`, `message` going to its log. git checks itself that
+/// it still ends at `old`. The command has `own`, which is `index.ao`, open as its standard
+/// input, and with it the flock on it, so that a next run can wait for the command when this
+/// one is killed (`settle`).
+fn move_branch(own: &std::fs::File, message: &str, new: &str, old: &str) -> Result<(), String> {
+    let held = own.try_clone().map_err(|e| format!("cannot run git: {e}"))?;
+    let o = git().args(["update-ref", "-m", message, "HEAD", new, old]).stdin(Stdio::from(held)).output().map_err(|e| format!("cannot run git: {e}"))?;
+    if o.status.success() {
+        return Ok(());
+    }
+    Err(format!("git update-ref: {}", String::from_utf8_lossy(&o.stderr).split_whitespace().collect::<Vec<_>>().join(" ")))
 }
 
 impl Drop for IndexLock {
     fn drop(&mut self) {
-        if self.file.take().is_some() {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        let _ = settle::clear(&self.git_dir);
     }
 }
 
@@ -1911,14 +1942,15 @@ pub fn step(is: Option<&Entry>, was: Option<&Entry>, will: Option<&Entry>) -> St
 ///    entry `new` has, or loses its entry; an entry that is neither was staged by
 ///    somebody: it is left alone and the path remembered. If a staged entry stands where
 ///    the commit has a file or a directory of the same name, nothing is recorded;
-/// 3. the prepared copy is written into the lock file;
+/// 3. the prepared copy is written into the lock file, and a note of the two commits next
+///    to it;
 /// 4. the branch moves, `git update-ref HEAD new old`: git refuses if the last commit is
 ///    no longer `old`. Then the lock file is removed, and the index was never touched;
 /// 5. the lock file is renamed over the index.
 ///
 /// Nothing slow happens inside: three git commands on the index copy and the branch, no
 /// apk, no network, no file of `/etc`. A process that is killed inside leaves the lock
-/// file behind; the next run names it before it changes anything (`before`).
+/// file behind; the next run ends what it had begun before it changes anything (`settle`).
 fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Result<Vec<Vec<u8>>, NotRecorded> {
     let git_dir = git_dir()?;
     let index = git_dir.join("index");
@@ -1975,12 +2007,12 @@ fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Re
     if !records.is_empty() {
         git_index_io(Some(&pending.0), &["update-index", "--add", "-z", "--index-info"], &records)?;
         let bytes = std::fs::read(&pending.0).map_err(|e| format!("cannot read {}: {e}", pending.0.display()))?;
-        lock.fill(&bytes, like)?;
+        lock.fill(&bytes, like, old, new)?;
     }
     drop(pending);
 
     // The branch moves only if it still ends at `old`: git checks that itself.
-    if let Err(e) = git_out(&["update-ref", "-m", &format!("commit: {message}"), "HEAD", new, old]) {
+    if let Err(e) = lock.move_branch(&format!("commit: {message}"), new, old) {
         return Err(moved_on(old).unwrap_or(e).into());
     }
     if records.is_empty() {
@@ -2409,7 +2441,7 @@ struct Applied {
 /// Carries `rang apply` out, as root, and prints the result. The lock is the one of every
 /// package operation, held from here to the end.
 fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
-    let _lock = match lock(io) {
+    let _lock = match lock_settled(io) {
         Ok(l) => l,
         Err(msg) => {
             io.fail(&msg);
@@ -2780,7 +2812,7 @@ fn do_promote(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
 /// (its watcher, when the session has ended); without, everything still being tried
 /// (`ao-priv gc`: the service `os-try-gc`, at boot and on request).
 fn gc(owner: Option<&str>, io: &mut Io) -> u8 {
-    let collected = lock(io).and_then(|_lock| collect(owner, io));
+    let collected = lock_settled(io).and_then(|_lock| collect(owner, io));
     match collected {
         Ok(()) => 0,
         Err(msg) => {
@@ -3245,7 +3277,7 @@ mod tests {
     // few files. These tests need git. Each says on stderr, past the capture of the test
     // harness, whether it ran or was skipped for want of git, so that a log shows which
     // (the build container has no git; test/apply.sh makes these checks on an installed disk).
-    struct Repo {
+    pub(super) struct Repo {
         dir: Scratch,
         root: PathBuf,
         test: &'static str,
@@ -3254,7 +3286,7 @@ mod tests {
         let _ = writeln!(std::io::stderr(), "pkg test {test}: {what}");
     }
     impl Repo {
-        fn new(test: &'static str) -> Option<Repo> {
+        pub(super) fn new(test: &'static str) -> Option<Repo> {
             let dir = Scratch::new(test);
             let root = dir.0.join("etc");
             std::fs::create_dir_all(root.join("apk")).unwrap();
@@ -3274,16 +3306,16 @@ mod tests {
             git_out(&["commit", "-q", "-m", "install"]).unwrap();
             Some(repo)
         }
-        fn at(&self, name: &str) -> PathBuf {
+        pub(super) fn at(&self, name: &str) -> PathBuf {
             self.root.join(name)
         }
-        fn write(&self, name: &str, bytes: &[u8]) {
+        pub(super) fn write(&self, name: &str, bytes: &[u8]) {
             std::fs::write(self.at(name), bytes).unwrap();
         }
-        fn text(&self, args: &[&str]) -> String {
+        pub(super) fn text(&self, args: &[&str]) -> String {
             String::from_utf8(git_out(args).unwrap()).unwrap()
         }
-        fn head(&self) -> String {
+        pub(super) fn head(&self) -> String {
             self.text(&["rev-parse", "HEAD"]).trim().to_string()
         }
         // The object git makes of `bytes`.
@@ -3294,26 +3326,26 @@ mod tests {
         fn entry(&self, path: &str) -> String {
             self.text(&["ls-files", "-s", "--", path])
         }
-        fn index(&self) -> Vec<u8> {
+        pub(super) fn index(&self) -> Vec<u8> {
             std::fs::read(self.at(".git/index")).unwrap()
         }
-        fn hold(&self, names: &[&str]) -> BTreeMap<Vec<u8>, Held> {
+        pub(super) fn hold(&self, names: &[&str]) -> BTreeMap<Vec<u8>, Held> {
             names.iter().map(|p| (p.as_bytes().to_vec(), hold(&self.at(p)).unwrap())).collect()
         }
         // No lock and no index copy are left behind.
-        fn nothing_left(&self) {
-            for name in ["index.lock", "index.pending", "index.pending.lock"] {
+        pub(super) fn nothing_left(&self) {
+            for name in ["index.lock", "index.pending", "index.pending.lock", "index.ao", "index.ao.note"] {
                 assert!(!self.at(".git").join(name).exists(), "{name} was left behind");
             }
         }
         // What `record` does up to the commit, without the branch: the commit as built.
-        fn build(&self, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> (String, String, BTreeSet<Vec<u8>>) {
+        pub(super) fn build(&self, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> (String, String, BTreeSet<Vec<u8>>) {
             let (old, new) = build_commit(&self.dir.0.join("index"), held, world, lock, message).unwrap().unwrap();
             let mut paths: BTreeSet<Vec<u8>> = held.keys().cloned().collect();
             paths.extend([WORLD_REL, LOCK_REL].map(|rel| rel.as_bytes().to_vec()));
             (old, new, paths)
         }
-        fn ran(self) {
+        pub(super) fn ran(self) {
             tell(self.test, "ran, in a scratch repository");
         }
     }
@@ -3362,8 +3394,11 @@ mod tests {
         assert_eq!(seen, [("a b".to_string(), "new", true), ("shells".to_string(), "modified", false)]);
         assert_eq!(repo.index(), index);
         assert_eq!(head_paths().unwrap().len(), 4);
-        // the same look with git's optional lock does write it: the test above can fail
+        // nor does the look of ao and rang apply (F94)
         dirty_paths().unwrap();
+        assert_eq!(repo.index(), index);
+        // the same look with git's optional lock does write it: the test above can fail
+        assert!(git().env("GIT_OPTIONAL_LOCKS", "1").args(["status", "--porcelain"]).output().unwrap().status.success());
         assert_ne!(repo.index(), index);
         repo.ran();
     }

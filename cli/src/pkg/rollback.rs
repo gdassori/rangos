@@ -269,7 +269,9 @@ pub(super) fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write
 
 fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
     // Reading waits too: a list made in the middle of a change would be wrong.
-    let _lock = match lock(io) {
+    // A list can be made whatever a stopped operation left of git's index.
+    let taken = if a.gen.is_some() { lock_settled(io) } else { lock(io) };
+    let _lock = match taken {
         Ok(l) => l,
         Err(msg) => {
             io.fail(&msg);
@@ -355,8 +357,8 @@ impl Halted {
     }
 
     /// The one of this system. A note whose `from` is no longer the last commit is no such
-    /// thing: the commit was made, and what comes after it is done here (`ended`). The lock
-    /// of the package operations is held by the caller.
+    /// thing: the commit was made, and its directory, which is all that is left of it, goes
+    /// here. The lock of the package operations is held by the caller.
     fn here() -> Result<Option<Halted>, String> {
         let note = work_dir().join("note");
         let text = match std::fs::read_to_string(&note) {
@@ -369,26 +371,8 @@ impl Halted {
         if String::from_utf8_lossy(&head).trim() == halted.from {
             return Ok(Some(halted));
         }
-        halted.ended()?;
+        std::fs::remove_dir_all(work_dir()).map_err(|e| format!("cannot remove {}: {e}", work_dir().display()))?;
         Ok(None)
-    }
-
-    /// Ends a rollback that was stopped after its commit: git's index, prepared in its lock
-    /// file, takes its place if that had not happened, and the directory goes. A lock file
-    /// that does not hold exactly the last commit, or a commit that is not the one of this
-    /// rollback, is somebody else's.
-    fn ended(&self) -> Result<(), String> {
-        let last = git_out(&["log", "-1", "--format=%P%n%s"])?;
-        let message = format!("rollback: to {}", &self.to[..7]);
-        let dir = git_dir()?;
-        let prepared = dir.join("index.lock");
-        if String::from_utf8_lossy(&last).split_once('\n').is_some_and(|(parent, subject)| parent == self.from && subject.starts_with(&message)) && prepared.exists() {
-            let holds = git_index_io(Some(&prepared), &["ls-files", "-s", "-z"], b"").map(|o| index_entries(&o));
-            if holds.is_ok_and(|h| tree("HEAD").is_ok_and(|t| h == t)) {
-                std::fs::rename(&prepared, dir.join("index")).map_err(|e| format!("cannot rename {}: {e}", prepared.display()))?;
-            }
-        }
-        std::fs::remove_dir_all(work_dir()).map_err(|e| format!("cannot remove {}: {e}", work_dir().display()))
     }
 
     fn advice(&self) -> String {

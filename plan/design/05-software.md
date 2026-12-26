@@ -231,8 +231,13 @@ design (9, 6); views (7).
   missing is named. apk then runs once, without a repository, each package asked for by checksum.
 - From then until the commit a note stands in that directory: `ao` and `rang apply` refuse, the
   same `rang rollback` goes on, one to the last generation goes back, after a power cut too.
-  Known limit: stopped in the instant git's index is locked, root has to remove
-  `/etc/.git/index.lock` first; the message says so.
+- An operation stopped while it records its change (F94; `cli/src/pkg/settle.rs`): the next
+  `ao`, `rang apply`, `rang rollback` or `os-try-gc` ends it first, under the same lock. A lock
+  on git's index is ours only if it is the same file as `/etc/.git/index.ao`, which we make
+  first and link it to; every other one is left alone and named. If the commit was ready (a
+  note says from which to which), branch and index move to it, with what somebody had staged;
+  if not, only our lock goes. If ours was removed by hand meanwhile, or the branch went
+  elsewhere, nothing is touched and the message says what to type. `rang diff` repairs nothing.
 - `/etc`: every path of the generation is written, but for the files of X22, `.gitignore` and
   what somebody else changed meanwhile (named). In `shadow` and `gshadow` whole lines come
   (locked, and named) or go. git keeps no modes: a file on the disk keeps its own, one that
