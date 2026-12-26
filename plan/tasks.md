@@ -935,7 +935,7 @@ New 2026-12-26 from finding F76: the live medium of `core-hw` and `desktop` has 
 - Done-check: a table in D02.4 gives the measured cost (UKI bytes, ISO bytes, memory at OS-READY, seconds to OS-READY) of the drivers and of the firmware, for each way considered, and names the one chosen; the `core-hw` medium boots in QEMU with each of e1000e, igb, rtl8139, vmxnet3 and a USB network adapter, and each time the card is named, its driver is loaded and it gets an address; a test compares the firmware names the shipped network modules ask for (`modinfo -F firmware`) with the files on the medium and fails on one that is neither there nor in a list of exceptions with a reason; `OS-READY` stays under 5 s; the `core-vm` UKI does not change.
 - Out of scope: the firmware of the installed system (T11.20); graphics and audio firmware; joining a Wi-Fi network on real hardware.
 
-### T02.18 A kernel upgrade rebuilds the boot image of the installed system (F81) [M2]
+### T02.18 A kernel upgrade rebuilds the boot image of the installed system (F81) [M3]
 New 2026-12-26 from finding F81: the boot image follows the kernel at every install, upgrade and removal of `linux-lts`, unsigned until T02.14 and T09.13 add the machine's key. Detail and decisions: `plan/design/02-boot-image.md` (D02.9, D02.10).
 - Status: [~] with a worker since 2026-12-26 (branch task/T02.18, stacked on task/T11.20, pull request 50, under ruling 1.42).
 - Depends: T02.15, T11.20
