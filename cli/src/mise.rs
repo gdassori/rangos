@@ -17,9 +17,10 @@
 //! `ao mise <tool>...` then hands the tools to `mise use -g`, which installs them and
 //! records them in `~/.config/mise/config.toml`.
 //!
-//! Prebuilt toolchains only, never a compile on this machine: `ao mise <tool>...` gives mise
-//! the settings for that itself (`use_command`), whatever the environment it was called
-//! from has. For a mise the person calls, the installer writes the same settings, and the
+//! Prebuilt toolchains only: node, python, ruby and erlang, the four mise can also build
+//! from source, are never compiled by this route. `ao mise <tool>...` gives mise the
+//! settings for that itself (`PREBUILT_ONLY`, `use_command`), whatever the environment it
+//! was called from has. For a mise the person calls, the installer writes the same settings, and the
 //! two directories on the PATH, to `/etc/profile.d/mise.sh`, which every login shell reads.
 use crate::agent::{json_string, one_line};
 use crate::cnf::{command_in, path_dirs};
@@ -56,9 +57,25 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// `mise --version` answers at once; a program that does not is not started again.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Prebuilt toolchains only: the settings of mise that say so, the ones the installer
-/// writes to `/etc/profile.d/mise.sh` (a test compares the two).
-const PREBUILT_ONLY: [(&str, &str); 2] = [("MISE_ALL_COMPILE", "false"), ("MISE_NODE_COMPILE", "false")];
+/// Prebuilt toolchains only: every setting of mise `VERSION` that turns a compile on, off.
+/// They are the ones the installer writes to `/etc/profile.d/mise.sh` (a test compares the
+/// two).
+///
+/// The general setting alone does not do it. mise reads `all_compile` only for a language
+/// that has no setting of its own ("a tool's own setting takes precedence", settings.toml),
+/// and an `all_compile` of false is then the same as none (src/config/settings.rs:
+/// `compile.or_else(|| all_compile.then_some(true))`): mise takes a prebuilt toolchain where
+/// there is one and compiles where there is none, as for ruby and erlang on musl. Only a
+/// language's own false is "fails when none exists". So the four are set, not removed; and a
+/// variable wins over what a config file of mise says. What is built by nature, whatever
+/// these say (a crate with `cargo:`, a Go module with `go:`), is not covered.
+const PREBUILT_ONLY: [(&str, &str); 5] = [
+    ("MISE_ALL_COMPILE", "false"),
+    ("MISE_NODE_COMPILE", "false"),
+    ("MISE_PYTHON_COMPILE", "false"),
+    ("MISE_RUBY_COMPILE", "false"),
+    ("MISE_ERLANG_COMPILE", "false"),
+];
 /// Where there is no bash: mise replaces the npm of a node it installs with a bash script,
 /// and the install of node fails when that cannot run.
 const WITHOUT_BASH: (&str, &str) = ("MISE_NODE_NPM_SHIM", "false");
@@ -324,7 +341,8 @@ fn version_at(program: &Path) -> Option<String> {
 /// `mise use -g <tools>` with the mise at `program`, each tool an argument of its own, in
 /// the environment `caller`. What makes it prebuilt only is set here over what the caller
 /// has: a service, the launcher or an agent has read no login profile, and a caller that
-/// asks for a compile gets none from this route (`mise` itself is there for that).
+/// asks for a compile of a toolchain, of all or of one language, gets none from this route
+/// (`mise` itself is there for that).
 fn use_command(program: &Path, tools: &[String], caller: impl Iterator<Item = (OsString, OsString)>) -> Command {
     let caller: Vec<_> = caller.collect();
     let path = caller.iter().find(|(name, _)| name == OsStr::new("PATH")).map(|(_, dirs)| path_dirs(dirs)).unwrap_or_default();
@@ -786,7 +804,8 @@ mod tests {
             &dir.0.join("home/.local/bin"),
             "mise",
             "{ for a in \"$@\"; do echo \"arg [$a]\"; done\n\
-             echo \"all [${MISE_ALL_COMPILE-unset}] node [${MISE_NODE_COMPILE-unset}] npm [${MISE_NODE_NPM_SHIM-unset}] other [${OTHER-unset}]\"; } > \"$SEEN\"",
+             echo \"all [${MISE_ALL_COMPILE-unset}] node [${MISE_NODE_COMPILE-unset}] python [${MISE_PYTHON_COMPILE-unset}]\"\n\
+             echo \"ruby [${MISE_RUBY_COMPILE-unset}] erlang [${MISE_ERLANG_COMPILE-unset}] npm [${MISE_NODE_NPM_SHIM-unset}] other [${OTHER-unset}]\"; } > \"$SEEN\"",
         );
         script(&dir.0.join("with"), "bash", "exit 1");
         std::fs::create_dir(dir.0.join("without")).unwrap();
@@ -795,9 +814,18 @@ mod tests {
         let tools = args(&["node@22", "npm:prettier", "python@3.13"]);
         let words = "arg [use]\narg [-g]\narg [node@22]\narg [npm:prettier]\narg [python@3.13]\n";
         let none: &[(&str, &str)] = &[];
-        let compile = &[("MISE_ALL_COMPILE", "true"), ("MISE_NODE_COMPILE", "true"), ("MISE_NODE_NPM_SHIM", "true")][..];
+        let compile = &[
+            ("MISE_ALL_COMPILE", "true"),
+            ("MISE_NODE_COMPILE", "true"),
+            ("MISE_PYTHON_COMPILE", "true"),
+            ("MISE_RUBY_COMPILE", "true"),
+            ("MISE_ERLANG_COMPILE", "true"),
+            ("MISE_NODE_NPM_SHIM", "true"),
+        ][..];
+        // One language only: mise would follow it, whatever the general setting says.
+        let python = &[("MISE_PYTHON_COMPILE", "true")][..];
         // (the directory on the PATH, what the caller has set, the npm setting mise gets)
-        for (path, set, npm) in [("without", none, "false"), ("without", compile, "false"), ("with", none, "unset"), ("with", compile, "true")] {
+        for (path, set, npm) in [("without", none, "false"), ("without", compile, "false"), ("with", none, "unset"), ("with", compile, "true"), ("with", python, "unset")] {
             let path_dir = dir.0.join(path);
             let mut caller = env_of(&[("PATH", path_dir.to_str().unwrap()), ("SEEN", seen.to_str().unwrap()), ("OTHER", "kept")]);
             caller.extend(env_of(set));
@@ -805,7 +833,7 @@ mod tests {
             assert!(use_command(&mise, &tools, caller.into_iter()).status().unwrap().success());
             assert_eq!(
                 std::fs::read_to_string(&seen).unwrap(),
-                format!("{words}all [false] node [false] npm [{npm}] other [kept]\n"),
+                format!("{words}all [false] node [false] python [false]\nruby [false] erlang [false] npm [{npm}] other [kept]\n"),
                 "PATH: {path}, the caller has {set:?}"
             );
         }
@@ -824,7 +852,7 @@ mod tests {
         std::fs::write(&file, profile).unwrap();
         script(&dir.0.join("with"), "bash", "exit 1");
         std::fs::create_dir(dir.0.join("without")).unwrap();
-        for (path, count) in [("with", 2), ("without", 3)] {
+        for (path, count) in [("with", 5), ("without", 6)] {
             let caller = env_of(&[("PATH", dir.0.join(path).to_str().unwrap()), ("HOME", dir.0.to_str().unwrap())]);
             let shell = Command::new("/bin/sh").args(["-c", ". \"$1\"; export -p", "sh"]).arg(&file).env_clear().envs(caller.clone()).output().unwrap();
             let mut profile: Vec<(String, String)> = String::from_utf8(shell.stdout)

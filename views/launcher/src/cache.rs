@@ -108,6 +108,8 @@ fn entry_line(out: &mut String, e: &Entry) {
         Target::Apk { package, sandbox } => (package.as_str(), if *sandbox { "box" } else { "" }),
         Target::Deb { package, repo } => (package.as_str(), repo.as_deref().unwrap_or("")),
         Target::Mise { tool, version } => (tool.as_str(), version.as_deref().unwrap_or("")),
+        // The one entry without a target: its line is read back only for the name `mise`.
+        Target::MiseItself => ("", ""),
         Target::Alias { command } => (command.as_str(), ""),
         Target::Note { text } => (text.as_str(), ""),
     };
@@ -118,13 +120,14 @@ fn entry_line(out: &mut String, e: &Entry) {
 fn entry_of(line: &str) -> Option<Entry> {
     let mut f = line.split('\t');
     let (name, route, a, b, description) = (unescape(f.next()?)?, f.next()?, unescape(f.next()?)?, unescape(f.next()?)?, unescape(f.next()?)?);
-    if f.next().is_some() || name.is_empty() || a.is_empty() {
+    if f.next().is_some() || name.is_empty() || (a.is_empty() && (name.as_str(), route, b.as_str()) != ("mise", "mise", "")) {
         return None;
     }
     let some = |s: String| Some(s).filter(|s| !s.is_empty());
     let target = match route {
         "apk" => Target::Apk { package: a, sandbox: b == "box" },
         "deb" => Target::Deb { package: a, repo: some(b) },
+        "mise" if a.is_empty() => Target::MiseItself,
         "mise" => Target::Mise { tool: a, version: some(b) },
         "alias" => Target::Alias { command: a },
         "note" => Target::Note { text: a },
@@ -279,6 +282,7 @@ mod tests {
             Entry { name: "rg".into(), target: Target::Deb { package: "ripgrep".into(), repo: None }, description: None, line: 0 },
             Entry { name: "node".into(), target: Target::Mise { tool: "node".into(), version: Some("lts".into()) }, description: None, line: 0 },
             Entry { name: "x".into(), target: Target::Mise { tool: "aqua:owner/tool".into(), version: None }, description: None, line: 0 },
+            Entry { name: "mise".into(), target: Target::MiseItself, description: Some("toolchains".into()), line: 0 },
             Entry { name: "fdfind".into(), target: Target::Alias { command: "fd".into() }, description: None, line: 0 },
             Entry { name: "apt".into(), target: Target::Note { text: "use: ao <name>\\n".into() }, description: None, line: 0 },
         ];
@@ -287,7 +291,7 @@ mod tests {
             entry_line(&mut line, &e);
             assert_eq!(entry_of(line.trim_end_matches('\n')), Some(e));
         }
-        for bad in ["", "a\tapk", "a\trpm\tb\t\t", "a\tapk\t\t\t", "\tapk\tb\t\t", "a\tapk\tb\t\t\textra"] {
+        for bad in ["", "a\tapk", "a\trpm\tb\t\t", "a\tapk\t\t\t", "a\tmise\t\t\t", "mise\tapk\t\t\t", "mise\tmise\t\t22\t", "\tapk\tb\t\t", "a\tapk\tb\t\t\textra"] {
             assert_eq!(entry_of(bad), None, "{bad:?}");
         }
     }
