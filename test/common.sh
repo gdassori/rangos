@@ -14,7 +14,7 @@
 # DISK_BUS=virtio|nvme (env var, optional, T02.3): the bus of the disk an .efi image is
 # booted from (default virtio).
 # Secrets are passed by file, never as a string (F30): an environment variable given to
-# `docker run -e` is on docker's argv and in the container's metadata. The three variables
+# `docker run -e` is on docker's argv and in the container's metadata. The variables
 # below carry paths only; each file must be inside this repository checkout (in practice
 # out/test, git-ignored), which the container sees as /work.
 # PASSPHRASE_FILE=<file> (env var, optional, T02.15): holds the LUKS passphrase the "diskboot"
@@ -22,6 +22,8 @@
 # "run" mode (T10.11) it is typed when the command runs `cryptsetup` and that asks for it.
 # LOGIN_USER=<name>, LOGIN_PASS_FILE=<file> (env vars, optional, T11.1): with diskboot's
 # optional [cmd] argument, the account qemu.py logs in as before running <cmd>.
+# NEW_PASS_FILE=<file> (env var, optional, T05.13): with diskboot's [cmd], the password that
+# account changes to when <cmd> runs `passwd`; qemu.py types the old one and this one.
 # CONFIRM_PROMPT=<regular expression> (env var, optional, T05.2): with diskboot's [cmd], a
 # question <cmd> asks on the tty that qemu.py answers with "y" each time it appears.
 # GUEST_FILES="<file>:<guest path> ..." (env var, optional, "run" mode): small files (2 KiB
@@ -80,6 +82,11 @@ qemu_py() {
     [ -f "$LOGIN_PASS_FILE" ] || { echo "no such file: $LOGIN_PASS_FILE" >&2; return 1; }
     login_pass_file=$(work_path "$LOGIN_PASS_FILE") || return 1
   fi
+  new_pass_file=""
+  if [ -n "${NEW_PASS_FILE:-}" ]; then
+    [ -f "$NEW_PASS_FILE" ] || { echo "no such file: $NEW_PASS_FILE" >&2; return 1; }
+    new_pass_file=$(work_path "$NEW_PASS_FILE") || return 1
+  fi
   guest_files=""
   for gf in ${GUEST_FILES:-}; do
     gf_src=${gf%%:*}
@@ -106,6 +113,7 @@ qemu_py() {
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \
+    -e NEW_PASS_FILE="$new_pass_file" \
     -e CONFIRM_PROMPT="${CONFIRM_PROMPT:-}" \
     -e GUEST_FILES="$guest_files" \
     -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-60}" -e CMD_TIMEOUT="${CMD_TIMEOUT:-60}" \
@@ -156,6 +164,33 @@ in_time() {
     if (!known) { print "nothing to judge the runner by"; exit 1 }
     if (m + 0 > c + 0) { printf "over %s s it is no measure, the runner or both images are slow\n", c; exit 1 }
     if (s / m > r + 0) { printf "over %s, the image is slow\n", r; exit 1 }
+    printf "up to %s is usual, the runner is slow\n", r
+  }'
+}
+
+# What a network card may add to the time to OS-READY: the boot does not wait for the network
+# (F17). A slow runner stretches that too (F91), so over the margin the ratio is judged. In
+# twelve runs of 2026-12-26 the time with a card was 1.06 to 1.13 times the time without, for
+# core-hw and for desktop alike (mean 1.10, standard deviation 0.02); with 1.5 s more it is
+# 1.22 times or more in every one of them (test/boot-time-test.sh). The ratio alone would let
+# a card hold a long boot by seconds: from CARD_CAP on it is too much whatever the ratio. The
+# most a card added in those runs is 1.5 s, and DHCP in the boot runlevel cost 3.5 s (F17).
+CARD_MARGIN=1.5  # seconds, between the faster of two boots each way
+CARD_RATIO=1.2   # times the time without a card
+CARD_CAP=3       # seconds
+
+# card_in_time <seconds with a card> <seconds without>: prints the verdict with both numbers.
+# Exit status 0 if the card adds less than the margin, or less than the cap in the usual ratio.
+card_in_time() {
+  awk -v w="$1" -v a="$2" -v g="$CARD_MARGIN" -v r="$CARD_RATIO" -v c="$CARD_CAP" 'BEGIN {
+    number = "^[0-9]+([.][0-9]+)?$"
+    if (w !~ number || a !~ number || a + 0 == 0) { print "no time to OS-READY with a card or without"; exit 1 }
+    printf "OS-READY in %s s with it, %s s without, ratio %.2f: ", w, a, w / a
+    more = sprintf("%.1f", w - a) + 0  # the times have one decimal
+    if (more < g + 0) { printf "less than %s s more\n", g; exit 0 }
+    if (more >= c + 0) { printf "%s s more or over, whatever the ratio the card holds the boot\n", c; exit 1 }
+    printf "%s s more or over but less than %s s, and ", g, c
+    if (w / a > r + 0) { printf "over %s, the card holds the boot\n", r; exit 1 }
     printf "up to %s is usual, the runner is slow\n", r
   }'
 }
