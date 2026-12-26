@@ -275,8 +275,9 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
         pattern += "|(?P<confirm>" + confirm + ")"
     if luks_secret:
         pattern += "|(?P<luks>" + LUKS_PROMPT + ")"
-    if new_secret:  # the prompts of busybox `passwd`, in this order
-        pattern += "|(?P<passwd_old>Old password: )|(?P<passwd_new>New password: )|(?P<passwd_again>Retype password: )"
+    if new_secret:  # the prompts of `passwd`, in this order: busybox's, or shadow's through PAM
+        pattern += ("|(?P<passwd_old>(?:Old|Current) password: )|(?P<passwd_new>New password: )"
+                    "|(?P<passwd_again>Retype (?:new )?password: )")
     end = time.time() + timeout
     seen = pos
     answers = 0
