@@ -1,0 +1,5 @@
+# The hardware variants leave every network interface to NetworkManager (D03.5): `nmcli` or
+# `nmtui`. Nothing but the loopback interface may be named here, and the `networking` service,
+# which reads this file, is not enabled: two managers on one interface undo each other's work.
+auto lo
+iface lo inet loopback

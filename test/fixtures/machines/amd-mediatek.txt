@@ -1,0 +1,10 @@
+machine-description 1
+# The machine amd-mediatek of test/firmware-trim.sh: AMD processor and graphics, MediaTek
+# mt7922 wireless and Bluetooth; with parts that need no firmware.
+cpu AuthenticAMD
+device pci:v00001022d000014E8sv000017AAsd000050D9bc06sc00i00 -
+device pci:v00001002d000015BFsv000017AAsd000050D9bc03sc00i00 - amdgpu/gc_11_0_1_pfp.bin amdgpu/psp_13_0_4_toc.bin
+device pci:v000014C3d00000616sv000017AAsd0000E0C6bc02sc80i00 - mediatek/WIFI_RAM_CODE_MT7922_1.bin
+device pci:v0000144Dd0000A80Csv0000144Dsd0000A801bc01sc08i02 nvme
+device usb:v0489pE0D8d0100dcEFdsc02dp01icE0isc01ip01in00 - mediatek/BT_RAM_CODE_MT7922_1_1_hdr.bin
+device usb:v0489pE0D8d0100dcEFdsc02dp01icE0isc01ip01in01 -
