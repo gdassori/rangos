@@ -474,10 +474,11 @@ def browser(op):
     op.pause(2.0 * SLOW)
     op.found("page", op.lines()[0], "", f"its title, {PAGE_TITLE}, is on the window")
     op.move(640, 460)
-    for name, notches in (("wheel-down", 12), ("wheel-up", 4)):
+    # Not far: further down the page has a live feed with the names of people's accounts.
+    for name, notches in (("wheel-down", 4), ("wheel-up", 2)):
         for _ in range(notches):
             op.button(name)
-            op.pause(0.18)
+            op.pause(0.35)
         op.pause(1.0)
 
     op.key("meta_l", "1")
