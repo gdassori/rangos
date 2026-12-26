@@ -149,7 +149,7 @@ def main(image, name):
     scratch = tempfile.mkdtemp(prefix="screen", dir="/dev/shm")
     vm = None
     try:
-        vm = qemu.Vm(image, rawdisk=True, screen=os.path.join(scratch, "qmp"), smbios_cmdline="")
+        vm = qemu.Vm(image, rawdisk=True, screen=os.path.join(scratch, "qmp"))
         qmp = film_record.Qmp(os.path.join(scratch, "qmp"))
         op = film_record.Operator(vm, qmp, Eyes(qmp, os.path.join(scratch, "shot.ppm")))
         case = Case(vm, op, secret)

@@ -12,10 +12,10 @@ guest takes part in it. Every key and every movement of the mouse is an event of
 keyboard and tablet, one at a time, at the pace of a hand; no program is started any other
 way, and nothing is cut or sped up.
 
-Two things of this boot are not as on a machine, both given from outside, not on the disk
-(systemd's stub reads them from the machine's SMBIOS): `console=tty0`, because this disk
-is installed for the tests, which talk to it on the serial line (`serial_console`, T02.19),
-and its question for the passphrase would not be on the screen, and `os.film=1`, which tells the test disk that this is not the smoke test.
+One thing of this boot is not as on a machine: `os.film=1` on the kernel command line, given
+from outside, not on the disk (systemd's stub reads it from the machine's SMBIOS), which
+tells the test disk that this is not the smoke test. The question for the passphrase is on
+the screen because the disk is installed with the defaults (T02.19).
 
 What is on the screen is read off its pictures (film_read.py). The next key is typed when
 the text a person would wait for is there, and each part of the film (STEPS) counts only
@@ -543,7 +543,7 @@ def main(image, outdir):
     scratch = tempfile.mkdtemp(prefix="film", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
     vm = camera = None
     try:
-        vm = qemu.Vm(image, rawdisk=True, net=True, screen=os.path.join(scratch, "qmp"))
+        vm = qemu.Vm(image, rawdisk=True, net=True, screen=os.path.join(scratch, "qmp"), more_cmdline="os.film=1")
         qmp = Qmp(os.path.join(scratch, "qmp"))
         camera = Camera(qmp, frames, os.path.join(scratch, "shot.ppm"))
         camera.start()

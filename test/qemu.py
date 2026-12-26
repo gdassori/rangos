@@ -85,8 +85,7 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, screen="",
-                 smbios_cmdline="console=tty0 os.film=1"):
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, screen="", more_cmdline=""):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
@@ -96,17 +95,18 @@ class Vm:
         # needs that node to come up at all; it renders into it with pixman (no virgl/3D here).
         if gpu:
             args += ["-device", "virtio-gpu-pci"]
-        # screen=<path of a socket> (F80, test/film_record.py): a plain VGA screen of 1280x800
-        # and a USB tablet, driven and photographed from outside through a QMP monitor on that
-        # socket. smbios_cmdline: added from outside to the disk's own kernel command line,
-        # through SMBIOS (systemd's stub appends it): the disk of the film is installed for the
-        # tests that talk to it on the serial line, and must ask on the screen this once.
+        # screen=<path of a socket> (F80, test/film_record.py; T02.19, test/screen.py): a plain
+        # VGA screen of 1280x800 and a USB tablet, driven and photographed from outside through
+        # a QMP monitor on that socket.
         if screen:
             args += ["-vga", "none", "-device", "VGA,edid=on,xres=1280,yres=800",
                      "-device", "qemu-xhci", "-device", "usb-tablet",
                      "-qmp", f"unix:{screen},server=on,wait=off"]
-            if smbios_cmdline:
-                args += ["-smbios", f"type=11,value=io.systemd.stub.kernel-cmdline-extra={smbios_cmdline}"]
+        # more_cmdline: words added from outside to the kernel command line an installed disk
+        # has of its own, through SMBIOS (systemd's stub appends them). In a value of QEMU's a
+        # comma is written twice.
+        if more_cmdline:
+            args += ["-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=" + more_cmdline.replace(",", ",,")]
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
@@ -477,7 +477,9 @@ def desktopboot(image, outdir, net=False):
     the view file)."""
     passphrase = secret_from("PASSPHRASE_FILE")
     os.makedirs(outdir, exist_ok=True)
-    vm = Vm(image, rawdisk=True, net=net, gpu=True)
+    # The disk is installed with the defaults and speaks on its screen (T02.19), which nobody
+    # looks at here: in this boot the serial line is added, last, and is /dev/console.
+    vm = Vm(image, rawdisk=True, net=net, gpu=True, more_cmdline="console=ttyS0,115200")
     try:
         if not vm.wait_for(r"nter passphrase", BOOT_TIMEOUT):
             return fail(vm, "no LUKS passphrase prompt")

@@ -34,8 +34,10 @@
 # PACKAGES_EXTRA="<name> ..." (env var, optional, T10.11): more packages for the installer's
 # packages_extra, for a test that needs one on the built disk from the first boot on.
 # SCREEN_ONLY=1 (T02.19, opt-in): the disk of an install with the defaults, which asks for its
-# passphrase on the screen and leaves the serial line alone (test/screen.sh). Without it the
-# installer is told serial_console = "yes": every other test talks to the disk that way.
+# passphrase on the screen and leaves the serial line alone (test/screen.sh). DESKTOP=1 is
+# such an install too: its film shows the screen, and the smoke test adds the serial line to
+# the kernel command line from outside (test/qemu.py). Without either the installer is told
+# serial_console = "yes": every other test talks to the disk that way.
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
@@ -73,7 +75,7 @@ more_pkgs=""
 [ -z "${PACKAGES_EXTRA:-}" ] || more_pkgs=" $PACKAGES_EXTRA"
 
 serial_answer='serial_console = "yes"'
-[ -z "${SCREEN_ONLY:-}" ] || serial_answer=""
+[ -z "${SCREEN_ONLY:-}${DESKTOP:-}" ] || serial_answer=""
 
 mkdir -p "$ROOT/out/test"
 passf="$ROOT/out/test/mkinstalled.$$.pass"
@@ -201,9 +203,9 @@ cat > /mnt/usr/libexec/os-test-autologin <<'AUTOLOGIN'
 exec /bin/sh -l
 AUTOLOGIN
 chmod +x /mnt/usr/libexec/os-test-autologin
-# installer run (T11.1) already uncommented the plain getty line on ttyS0; replace it with
-# the passwordless test-shell one above - must run after that, not before it.
-sed -i 's#^ttyS0::respawn:/sbin/getty.*#ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-autologin -L ttyS0 115200 vt100#' /mnt/etc/inittab
+# An install with the defaults leaves the line of ttyS0 in /etc/inittab a comment (T02.19); it
+# becomes the passwordless test shell above.
+sed -i 's#^\#*ttyS0::respawn:/sbin/getty.*#ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-autologin -L ttyS0 115200 vt100#' /mnt/etc/inittab
 DESKTOPSETUP
 )
 	# "smoketest" above is a placeholder: the graphical smoke test runs as the installer's own
