@@ -1,0 +1,2 @@
+# T04.6: the disk-full watcher (banner, purge of the caches of apk and mise) on an installed disk, and rang repair on it from the live medium (one disk, four boots).
+test/disk-full.sh

@@ -107,6 +107,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   `os-status` is a shell script (no polling of NM): it reads `/run/os/agent.state` (area 6 writes it; any
   registered agent id, e.g. `claude`, `smith`, or `off`, not a closed enum) and `/run/os/net.state` (written by `os-netstate`, below) and
   `/sys/class/power_supply/BAT*/{capacity,status}`. The field is red under 15 % battery (not while it charges) or with `net:off`.
+  While `os-diskwatch` has a notice (`/run/os/disk.notice`, from 90 % of the disk on, D04.10) there is one field more before the
+  time, `disk:full`, red; the login shows the text.
   tmux expands the output of `#(...)` once more (seen with 3.8a: `#{...}` and `#[...]` take effect, a nested
   `#(...)` is dropped), so `os-status` doubles every `#` that comes out of a file. On a terminal it prints plain text.
   With `--plain` too: that is the line the launcher shows under its box (F98), asked for when a state file or

@@ -334,6 +334,7 @@ if [ "$MODE" = kernel ]; then
 		mkdir -p $OS_STATUS_RUN $OS_STATUS_POWER/AC
 		echo claude > $OS_STATUS_RUN/agent.state
 		[ -z "$3" ] || echo "$3" > $OS_STATUS_RUN/net.state
+		[ -z "${notice+x}" ] || printf '%s' "$notice" > $OS_STATUS_RUN/disk.notice
 		if [ $# -gt 3 ]; then
 			mkdir $OS_STATUS_POWER/BAT0
 			echo "$4" > $OS_STATUS_POWER/BAT0/capacity
@@ -352,7 +353,11 @@ if [ "$MODE" = kernel ]; then
 	fields "no network in red" "agent:claude  ${RED}net:off$END  bat:n/a" off
 	fields "no net.state" "agent:claude  ${RED}net:off$END  bat:n/a" ""
 	fields "a network called off" "agent:claude  net:off 72%  bat:n/a" "off 72%"
-	unset OS_STATUS_RUN OS_STATUS_POWER
+	notice='The disk is 91 % full. #(touch /tmp/pwn)' # of os-diskwatch: its text is for a login shell, not for here
+	fields "the disk is nearly full" "agent:claude  net:eth  bat:n/a  ${RED}disk:full$END" "eth0 up"
+	notice=
+	fields "an empty notice" "agent:claude  net:eth  bat:n/a" "eth0 up"
+	unset notice OS_STATUS_RUN OS_STATUS_POWER
 	is "os-status on this machine" "agent:off  net:eth  bat:n/a  HH:MM" "$($STATUS | sed 's/[0-2][0-9]:[0-5][0-9]$/HH:MM/')"
 
 	# --- a network with a hostile name, through all of it: nmcli, net.state, os-status, tmux ----------------

@@ -2,8 +2,9 @@
 # The right side of tmux's status line (D08.2): `agent:<id|off>  net:<...>  bat:<...>  HH:MM`.
 #   net   <SSID> 72% (Wi-Fi), eth (a cable), portal, off
 #   bat   87%+ (charging), 23%-, n/a (no battery)
+#   disk  full, and only while os-diskwatch has a notice (from 90 % on; a login shows its text)
 # It runs every five seconds: it reads files other services write (agent.state: `rang agent use`;
-# net.state: os-netstate, the lines are described in D08.2) and the battery's, and asks nothing
+# net.state: os-netstate, the lines are described in D08.2; disk.notice: os-diskwatch) and the battery's, and asks nothing
 # of a service. A file that is not there is "off" ("n/a" for the battery).
 # tmux expands what this prints (#{...}, #[...], #(...)), and the name of a Wi-Fi network is
 # anybody's choice. So every # that comes out of a file is doubled, which tmux shows as one #.
@@ -60,5 +61,7 @@ for b in "$power"/BAT*; do
 	break
 done
 field bat "$bat" $alert
+
+[ ! -s "$run/disk.notice" ] || field disk full alert
 
 date +%H:%M
