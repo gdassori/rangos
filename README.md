@@ -75,6 +75,7 @@ lists them in `VARIANTS` and says what each one changes: kernel, packages, servi
 | `desktop` | laptops with a Wayland session: `core-hw` plus the session packages | `linux-lts` |
 
 ```sh
+VARIANT=core-hw ./build.sh all    # out/core-hw/rangos.efi, .iso and .cdx.json (SBOM)
 VARIANT=core-hw ./build.sh efi    # out/core-hw/rangos.efi
 VARIANT=core-hw ./build.sh lock   # recipe/core-hw.lock
 VARIANT=core-hw ./build.sh sbom   # out/core-hw/rangos.cdx.json
@@ -83,8 +84,10 @@ VARIANT=core-hw ./build.sh sbom   # out/core-hw/rangos.cdx.json
 The recipe's own variant builds into `out/`, any other into `out/<variant>/`. `./build.sh check`
 rejects a value that is not in `VARIANTS`, and every build command runs the same checks on the
 recipe before it builds. The image says which variant it is in `VARIANT_ID` of
-`/etc/os-release`. The tests run in `core-vm`; they build `core-hw` and `desktop` and boot each
-once, no more: those two carry no firmware and no hardware module set yet.
+`/etc/os-release`. Most tests run in `core-vm`. `core-hw` and `desktop` are built and booted in
+QEMU, `core-hw` from a virtio and from an NVMe disk (`test/hw-boot.sh`). They have the drivers
+for the storage, the keyboard and the console of a laptop (`recipe/modules-hw.list`); they carry
+no firmware and no drivers for its network cards yet, and were never started on real hardware.
 
 The recipe also carries the version and the channel of the release it builds
 (`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and

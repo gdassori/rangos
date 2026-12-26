@@ -577,12 +577,13 @@ os_verify() {
   echo "built out/bin/os-verify"
 }
 
-# prune_modules <rootfs> <kver>: keep only the modules matching $MODULES_LIST (plus their
-# modules.dep dependencies), store them decompressed, regenerate the module indexes.
+# prune_modules <rootfs> <kver>: keep only the modules matching the globs of the files
+# $MODULES_LIST names (plus their modules.dep dependencies), store them decompressed,
+# regenerate the module indexes.
 prune_modules() {
   md=$1/lib/modules/$2; keepf=$PWD/$OUT/.mod.keep
   # Globs -> awk regexes over the module name ('-' and '_' equivalent).
-  sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' "$MODULES_LIST" \
+  sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' $MODULES_LIST \
     | tr - _ | sed -e 's/[.]/[.]/g' -e 's/[*]/.*/g' -e 's/?/./g' -e 's/^/^(/' -e 's/$/)$/' > "$OUT/.mod.pat"
   total=$(wc -l < "$md/modules.dep")
   awk -v patf="$OUT/.mod.pat" '
@@ -678,6 +679,7 @@ rootfs() {
   mkdir -p "$OUT"
   need_epoch
   verify_alpine_keys
+  for f in $MODULES_LIST; do [ -r "$f" ] || die "no module list $f (MODULES_LIST of $VARIANT)"; done
   stub=$PRODUCT_ID-initramfs-stub
   # The initramfs of an earlier build does not outlive the start of this one: if this one
   # stops, `efi` must not find it and take it for the result.

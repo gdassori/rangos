@@ -1,0 +1,2 @@
+# T02.3: the early module set of the hardware variants; core-hw boots from a virtio and from an NVMe disk in under 5 s, and reads that disk (four boots).
+test/hw-boot.sh

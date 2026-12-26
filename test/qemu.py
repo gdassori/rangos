@@ -53,6 +53,9 @@ disk holds. Without it the firmware chooses, which is only safe while the extra 
 boot loader of its own: an installed disk has one. This is the person choosing the live
 medium in the firmware's boot menu. The device names in the guest stay as they are.
 
+$DISK_BUS (T02.3, optional; .efi images only): the disk the firmware boots the image from,
+"virtio" (the default, /dev/vdX in the guest) or "nvme" (/dev/nvme0n1).
+
 Secrets (F30) never travel on an argv or in an environment variable, only as files:
 $PASSPHRASE_FILE and $LOGIN_PASS_FILE name files whose content is typed at the guest's own
 no-echo prompts (in "run" mode too, T10.11: when <cmd> runs `cryptsetup` and it asks for the
@@ -110,7 +113,11 @@ class Vm:
             esp = tempfile.mkdtemp(prefix="esp")
             os.makedirs(f"{esp}/EFI/BOOT")
             shutil.copyfile(image, f"{esp}/EFI/BOOT/BOOTX64.EFI")
-            if os.environ.get("LIVE_FIRST"):
+            if os.environ.get("DISK_BUS") == "nvme":
+                args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=none,id=live"]
+                live_device = ["-device", "nvme,drive=live,serial=live"
+                               + (",bootindex=0" if os.environ.get("LIVE_FIRST") else "")]
+            elif os.environ.get("LIVE_FIRST"):
                 # Its device is added below, after the extra disk's: the same order as the
                 # device `if=virtio` creates by itself, so the guest's names do not change.
                 args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=none,id=live"]
@@ -721,6 +728,10 @@ def main():
         return client(argv[1], argv[2])
 
     image = argv[1]
+    bus = os.environ.get("DISK_BUS") or "virtio"
+    if bus not in ("virtio", "nvme") or (bus != "virtio" and (direct or not image.endswith(".efi"))):
+        sys.stderr.write(f"FAIL: DISK_BUS={bus}: want virtio or nvme, and nvme only with an .efi image\n")
+        return 1
     if mode != "serve" and (not os.path.isfile(image) or os.path.getsize(image) == 0) and not direct:
         sys.stderr.write(f"FAIL: {image} is not a non-empty file\n")
         return 1
