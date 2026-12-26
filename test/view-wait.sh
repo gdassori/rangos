@@ -8,25 +8,37 @@
 WAIT=${WAIT:-30} # seconds a condition gets, at least (each look at the screen takes a little more)
 esc=$(printf '\033')
 
-# end_terminal: ends the tmux server of $T and returns when its process is gone. The next
-# `new-session` then starts a server of its own. `kill-server` alone returns while the old
-# one is still ending, and a client that reaches it at that moment gets "server exited
-# unexpectedly" and no terminal (F87; test/tmux-restart.sh shows it). No server: nothing to
-# do. Exit status 1, and a line that says so, if it does not end within ten seconds or so.
+# end_terminal: ends the tmux server of $T and returns when its process has ended. No
+# server: nothing to do. Exit status 1, with the reason in $why, if it is still there after
+# END_WAIT looks, 0.05 s apart; the caller reports that. To start another terminal use
+# new_terminal, never `new-session` after this or after a bare `kill-server`.
 end_terminal() {
 	server=$($T display-message -p '#{pid}' 2> /dev/null)
 	$T kill-server 2> /dev/null
 	[ -n "$server" ] || return 0
-	looks=200
+	looks=${END_WAIT:-200}
 	# A zombie (Z) has ended: it has let go of the socket, only its parent has not looked yet.
 	while grep -q '^State:.[^ZX]' "/proc/$server/status" 2> /dev/null; do
 		if [ "$looks" -eq 0 ]; then
-			echo "the tmux server $server has not ended after kill-server"
+			why="the tmux server (process $server) has not ended after kill-server"
 			return 1
 		fi
 		looks=$((looks - 1))
 		sleep 0.05
 	done
+}
+
+# new_terminal <argument of new-session>...: ends the old terminal and starts the new one,
+# detached, on a server of its own. `kill-server` returns while the old server is still
+# ending, and a client that reaches it at that moment gets "server exited unexpectedly" and
+# no terminal (F87; test/tmux-restart.sh shows it): so the new one starts only when the old
+# one has ended. The reason of a failure is in $why; exit status 1 if the old server has not
+# ended (nothing was started), 2 if the new one did not start.
+new_terminal() {
+	end_terminal || return 1
+	why=$($T new-session -d "$@" 2>&1) && return 0
+	why="no new tmux terminal: $why"
+	return 2
 }
 
 # look: the screen now, with its colours and attributes in $shot, as plain text in $plain.
