@@ -16,7 +16,8 @@
 #      - the account's shell is busybox ash; `rang cnf` and `ao which` answer in one line
 #        for htop, fdfind, the typo htpo and xyzzy; a login shell that runs `htop` calls
 #        the lookup and ends with status 127;
-#      - a line the user writes to learned.cmd in the home of the account is read.
+#      - a line the user writes to learned.cmd in the home of the account is read;
+#      - the install line of an entry of the sandbox and of a package named `which`.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; exit codes and values
 # inside the guest are printed as distinct tags, each on its own line, and matched as whole
@@ -119,6 +120,13 @@ mkdir -p "$mine" && echo 'quuxly note "a line of the person"' > "$mine/learned.c
 echo "MINE-FILE: $(stat -c '%U' "$mine/learned.cmd" 2>/dev/null) $HOME"
 got=$(rang cnf quuxly < /dev/null 2>&1); echo "MINE-AFTER: rc=$? [$got]"
 rm -f "$mine/learned.cmd"; echo "MINE-REMOVED=$?"
+# The install line: an entry of the sandbox has none; a package named as a verb of ao.
+printf '%s\n' 'boxdemo apk chromium @box "A browser"' 'whichdemo apk which "Locate a program"' > "$mine/demo.cmd"; echo "DEMO-WRITTEN=$?"
+got=$(rang cnf boxdemo < /dev/null 2>&1); echo "BOX-LINE: rc=$? [$got]"
+got=$(rang cnf --json boxdemo < /dev/null 2>&1); echo "BOX-JSON: rc=$? [$got]"
+got=$(rang cnf whichdemo < /dev/null 2>&1); echo "WHICH-LINE: rc=$? [$got]"
+got=$(rang cnf --json whichdemo < /dev/null 2>&1); echo "WHICH-JSON: rc=$? [$got]"
+rm -f "$mine/demo.cmd"; echo "DEMO-REMOVED=$?"
 sync; echo "SYNCED=$?"
 GUEST
 )
@@ -185,6 +193,15 @@ if all "$out" "MINE-BEFORE: rc=1 [quuxly: command not found]" "MINE-WRITTEN=0" "
 	ok "the person's layer is read from the home of the account: a line written to ~/.local/share/$PRODUCT_ID/commands/learned.cmd by $DEFAULT_USER answers a name that had no answer before"
 else
 	bad "the person's layer is read from the home of the account: a line written to ~/.local/share/$PRODUCT_ID/commands/learned.cmd answers a name that had no answer before"
+fi
+sandbox="the package chromium belongs in the sandbox, and ao has no sandbox route yet (T05.9)"
+if all "$out" "DEMO-WRITTEN=0" "DEMO-REMOVED=0" "BOX-LINE: rc=0 [boxdemo: command not found ($sandbox)]" \
+	"BOX-JSON: rc=0 [{\"command\":\"boxdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"chromium\",\"no_install\":\"$sandbox\",\"description\":\"A browser\"}]" \
+	"WHICH-LINE: rc=0 [whichdemo: command not found (try: ao add -- which)]" \
+	"WHICH-JSON: rc=0 [{\"command\":\"whichdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"which\",\"install\":\"ao add -- which\",\"description\":\"Locate a program\"}]"; then
+	ok "the install line does what it says, in words and as JSON: an entry of the sandbox (@box) has none ($sandbox); a package named which gets 'ao add -- which'"
+else
+	bad "the install line does what it says, in words and as JSON: an entry of the sandbox (@box) has none; a package named which gets 'ao add -- which'"
 fi
 if [ "$leaked" -eq 0 ]; then
 	ok "no generated secret in any captured output or serial log"

@@ -430,6 +430,18 @@ NAME ROUTE TARGET... ["description"]            # a command
 | `mise` | `tool[@version]` | `ao mise <tool>` |
 | `alias` | existing command | "did you mean `fd`?" and run it if the user agrees |
 | `note` | text | print the text, install nothing |
+
+Corrected 2026-12-26, T05.6 (review of pull request 40): the third column is the line the
+lookup prints only where that line does what it says. `ao <pkg>` is printed as
+`ao add -- <pkg>` for a package whose name `ao` reads as a verb, a route or a flag (`which`,
+`mise`, `add`): the names come from `ao`'s own table. An `@box` entry gets no install line
+and no question, with the reason said instead, until `ao` has the sandbox route (T05.9;
+`ao --app` on main is the apps sysroot that route replaces), and so does a `deb` or `mise`
+entry while `ao --deb` or `ao mise` is a stub. `--json` has `install` (the same line) or
+`no_install` (the reason). The lookup reads the `PATH` as the shell does (an empty element
+is the current directory, a relative one is relative to it), and one test says what a
+command is for the exact lookup and for the typo scan: a file with an execute bit, or a
+link to one.
 Rules: `NAME` is `[A-Za-z0-9._+-]+`; a name is defined once per file (later file wins, D05.6 order
 below); `deb` lines naming an undeclared `@REPO` are errors; `check` exits non-zero on error
 and prints one line per error (`file:line: message`). The checker is part of the views crate

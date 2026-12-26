@@ -28,7 +28,9 @@
 # both read, root's, mode 644, and `vw cmd check` accepts it; the one line where no person
 # is asked; what an agent says reaches the terminal with its control characters made
 # harmless (a sequence that would set the title of the terminal does not); an agent that
-# needs the network is never asked by the lookup.
+# needs the network is never asked by the lookup; the install line does what it says (an
+# entry of the sandbox has none, a package named `which` gets `ao add -- which`); the PATH
+# is read as the shell reads it, and a near name is suggested only if it is a command.
 # The scenario runs with a home directory of its own under /tmp: in this boot, which has no
 # data disk, the account cannot write its own home. That a line of learned.cmd in the real
 # home is read is shown on the installed system (test/cnf-installed.sh).
@@ -413,6 +415,75 @@ if ended xyzzy2 127 && [ -z "$(printed xyzzy2)" ] && [ "$(cat "$tmp/typed.err")"
   ok "and that line is on stderr: typed with 2> a file, the screen shows nothing and the file has one line, 'xyzzy: command not found'; status 127"
 else
   bad "and that line is on stderr: typed with 2> a file, the screen shows nothing and the file has one line"; show; cat "$tmp/typed.err"
+fi
+
+# --- The install line is a command that does what it says (the person's layer has two
+# entries for it: one of the sandbox, one for the package `which`, a verb of ao). ---
+sandbox="the package chromium belongs in the sandbox, and ao has no sandbox route yet (T05.9)"
+mkdir -p "$mine"
+printf '%s\n' 'boxdemo apk chromium @box "A browser kept in the sandbox"' 'whichdemo apk which "Locate a program"' > "$mine/demo.cmd"
+typed box boxdemo
+if ended box 127 && vw cmd check "$mine/demo.cmd" > "$tmp/check" 2>&1 &&
+  [ "$(printed box)" = "boxdemo: command not found.
+boxdemo is in the package chromium: A browser kept in the sandbox
+There is no install line: $sandbox." ]; then
+  ok "typing a name whose entry is of the sandbox (@box) shows no line that installs into the core and asks nothing: 'There is no install line: $sandbox.'"
+else
+  bad "typing a name whose entry is of the sandbox (@box) shows no line that installs into the core and asks nothing"; cat "$tmp/check"
+fi
+show
+rang cnf boxdemo < /dev/null > "$tmp/out" 2> "$tmp/err"; got=$?
+rang cnf --json boxdemo > "$tmp/json" 2>> "$tmp/err"; got=$got$?
+if [ "$got" = 00 ] && [ ! -s "$tmp/out" ] && [ "$(cat "$tmp/err")" = "boxdemo: command not found ($sandbox)" ] &&
+  [ "$(cat "$tmp/json")" = "{\"command\":\"boxdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"chromium\",\"no_install\":\"$sandbox\",\"description\":\"A browser kept in the sandbox\"}" ]; then
+  ok "the same without a terminal, in one line, and as JSON, where no_install says why there is no install: $(cat "$tmp/json")"
+else
+  bad "the same without a terminal, in one line, and as JSON, where no_install says why there is no install"; cat "$tmp/out" "$tmp/err" "$tmp/json"
+fi
+question_which="[a] ao add -- which   [t] ao try which (gone when the session ends)   [N] nothing:"
+typed whichdemo whichdemo
+if wait_for 20 "$question_which" && on_screen "whichdemo is in the package which: Locate a program" "Install with: ao add -- which"; then
+  ok "a package named as a verb of ao gets the explicit form: 'Install with: ao add -- which', and the question names the same line: $question_which"
+else
+  bad "a package named as a verb of ao gets the explicit form: 'Install with: ao add -- which'"
+fi
+show
+say a; key Enter
+rang cnf --json whichdemo > "$tmp/json" 2> "$tmp/err"
+if ended whichdemo 127 && printed whichdemo | grep -q '^ao: route core: which$' && printed whichdemo | grep -q '^ao: .*; nothing was changed$' && [ "$(packages)" = "$before" ] &&
+  [ "$(cat "$tmp/json")" = '{"command":"whichdemo","status":"known","route":"apk","target":"which","install":"ao add -- which","description":"Locate a program"}' ]; then
+  ok "an answer of a runs it and reaches ao's add with the package which ('$(printed whichdemo | grep '^ao: route')', then ao's own refusal on this medium); the JSON has the same line: $(cat "$tmp/json")"
+else
+  bad "an answer of a runs it and reaches ao's add with the package which; the JSON has the same line"; show; cat "$tmp/json" "$tmp/err"
+fi
+rm -f "$mine/demo.cmd"
+
+# --- The PATH as the shell reads it, and one test for what a command is. ---
+mkdir -p "$tmp/rel/bin"
+printf '#!/bin/sh\necho demo\n' > "$tmp/rel/bin/rang-demo"; chmod 755 "$tmp/rel/bin/rang-demo"
+in_bin=$(cd "$tmp/rel" && PATH=bin /usr/bin/rang cnf --json rang-demo 2>&1)
+in_dot=$(cd "$tmp/rel/bin" && PATH=:/nonexistent /usr/bin/rang cnf --json rang-demo 2>&1)
+by_shell=$(cd "$tmp/rel" && PATH=bin /bin/sh -c rang-demo 2>&1)
+if [ "$by_shell" = demo ] && [ "$in_bin" = '{"command":"rang-demo","status":"installed","path":"bin/rang-demo"}' ] &&
+  [ "$in_dot" = '{"command":"rang-demo","status":"installed","path":"./rang-demo"}' ]; then
+  ok "a relative and an empty element of the PATH are read as the shell reads them: with PATH=bin, where the shell runs rang-demo, the lookup says $in_bin; with an empty element, $in_dot"
+else
+  bad "a relative and an empty element of the PATH are read as the shell reads them (shell: $by_shell; PATH=bin: $in_bin; empty element: $in_dot)"
+fi
+# Near names of the typo zzqdmeo that are not commands: a file without an execute bit, a
+# directory, a link that leads nowhere.
+printf 'not a program\n' > "$tmp/rel/bin/zzqdemo"; chmod 644 "$tmp/rel/bin/zzqdemo"
+mkdir "$tmp/rel/bin/zzqdemos"
+ln -s "$tmp/rel/nowhere" "$tmp/rel/bin/zzqdmeox"
+not_one=$(cd "$tmp/rel" && PATH=bin /usr/bin/rang cnf --json zzqdmeo 2>&1)
+exact=$(cd "$tmp/rel" && PATH=bin /usr/bin/rang cnf --json zzqdemo 2>&1)
+chmod 755 "$tmp/rel/bin/zzqdemo"
+one=$(cd "$tmp/rel" && PATH=bin /usr/bin/rang cnf --json zzqdmeo 2>&1)
+if [ "$not_one" = '{"command":"zzqdmeo","status":"unknown"}' ] && [ "$exact" = '{"command":"zzqdemo","status":"unknown"}' ] &&
+  [ "$one" = '{"command":"zzqdmeo","status":"similar","similar":["zzqdemo"]}' ]; then
+  ok "a near name on the PATH is suggested only if it is a command, by the test the exact lookup uses: a file without an execute bit, a directory and a dangling link give $not_one; with the execute bit set, $one"
+else
+  bad "a near name on the PATH is suggested only if it is a command (not commands: $not_one; the exact name: $exact; with the execute bit: $one)"
 fi
 
 # --- T06.8's open clause: the stub agent echo-agent is used by rang cnf. ---
