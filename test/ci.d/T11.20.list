@@ -1,0 +1,5 @@
+# The firmware packages the installer picks for described machines, and what it refuses:
+# stand-ins in a container, no virtual machine, no disk, no network (T11.20).
+test/installer-firmware.sh
+# An install for a described machine: the disk has exactly the packages of the plan (T11.20).
+test/installer-firmware-vm.sh

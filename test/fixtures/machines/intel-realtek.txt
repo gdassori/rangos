@@ -1,0 +1,9 @@
+machine-description 1
+# The machine intel-realtek of test/firmware-trim.sh: Intel graphics, Realtek rtw89 wireless
+# and Bluetooth; with parts that need no firmware.
+cpu GenuineIntel
+device pci:v00008086d0000A706sv000017AAsd00003809bc06sc00i00 -
+device pci:v00008086d0000A7A0sv000017AAsd00003809bc03sc00i00 - i915/adlp_guc_70.bin
+device pci:v000010ECd0000B852sv000010ECsd0000B852bc02sc80i00 - rtw89/rtw8852b_fw-1.bin
+device pci:v0000144Dd0000A80Csv0000144Dsd0000A801bc01sc08i02 nvme
+device usb:v0BDAp887Bd0000dcE0dsc01dp01icE0isc01ip01in00 - rtl_bt/rtl8852bu_fw.bin

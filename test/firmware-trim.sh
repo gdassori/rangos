@@ -8,14 +8,14 @@
 # meta-package, which `linux-lts` pulls when no other package provides its firmware
 # dependency.
 #
-# Where the package sets come from. The installer does not detect hardware: it installs
-# `linux-firmware-none` and the packages an answers file names (BASE_PACKAGES and
-# packages_extra of overlay/usr/sbin/installer), and it has no verb that prints a pick for a
-# described machine. The sets of MACHINES below are therefore this file's own, written by
-# hand: one machine description for each wireless family of tiers 1 and 2 of D03.13
-# (03-base-system.md) with one of the two graphics vendors of those tiers, and for each the
-# vendor packages named after its parts. Once the installer picks packages by itself, its
-# pick takes the place of the third field.
+# Where the package sets come from. The sets of MACHINES below were written by hand when they
+# were measured, before the installer picked anything: one machine description for each
+# wireless family of tiers 1 and 2 of D03.13 (03-base-system.md) with one of the two graphics
+# vendors of those tiers, and for each the vendor packages named after its parts. Since
+# T11.20 the installer picks its packages from the devices; test/installer-firmware.sh
+# describes the same four machines to it and compares its pick with the third field, so the
+# numbers are of what the installer picks. The microcode images it adds (intel-ucode,
+# amd-ucode) are not in the sets.
 #
 # The check (the default, what CI runs) guards the property and not the numbers:
 #   - no set of a described machine is a quarter or more of the meta-package's firmware.
@@ -155,7 +155,7 @@ check() {
 	fi
 
 	machines_below_quarter
-	echo "note - the sets are this test's own: the installer picks no firmware by hardware (see the head of test/firmware-trim.sh)"
+	echo "note - that the installer picks these sets for these machines is checked by test/installer-firmware.sh"
 }
 
 # ---------------------------------------------------------------------------
@@ -282,7 +282,7 @@ measure() {
 	done < "$scratch/machines"
 	union=$(echo $(printf '%s\n' $union | sort -u))
 	row all-four "$BASELINE_SET" "$union" "the four sets together (no machine: every family named above)" || true
-	row installer "$installer_base" "" "what the installer installs today: its base set as it is" || true
+	row installer "$installer_base" "" "what the installer installs on a machine that needs no firmware: its base set as it is" || true
 	echo
 	echo "apk's totals are installed sizes, the sum over the packages of the size the index gives; the"
 	echo "firmware columns count the packages of the $META source among those apk would install."
@@ -333,7 +333,7 @@ measure() {
 	else
 		bad "the recorded table (test/fixtures/firmware-trim.table) is what the index of $ALPINE_BRANCH gives today: run NET=1 test/firmware-trim.sh record"
 	fi
-	echo "note - the sets are this test's own: the installer picks no firmware by hardware (see the head of test/firmware-trim.sh)"
+	echo "note - that the installer picks these sets for these machines is checked by test/installer-firmware.sh"
 	echo "=== T02.16 firmware trim END ==="
 }
 
