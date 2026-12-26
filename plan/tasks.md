@@ -496,7 +496,7 @@ No listening sockets. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.4 elogind, doas, power [M3]
 elogind, doas, power. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-26 (branch task/T03.4, together with T04.4).
 - Depends: T03.9, T03.10
 - Done-check: `loginctl list-sessions` shows the greetd session with `XDG_RUNTIME_DIR` set; `loginctl poweroff` in QEMU ends the VM; non-tty `doas -n true` fails, tty `doas true` with `persist` does not prompt twice in one tty; `rang power profile saver --json`, `rang power suspend --json` and `rang brightness --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: suspend on real hardware.
@@ -517,7 +517,7 @@ Firmware trace spike. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T04.4 zram-init and no swap [M3]
 zram-init and no swap. Detail and decisions: `plan/design/04-storage.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-26, together with T03.4 (branch task/T03.4).
 - Depends: T03.9
 - Done-check: `cat /proc/swaps` lists only `/dev/zram0`; `grep -c resume /proc/cmdline` is 0.
 - Out of scope: the disk-full watcher (T04.6); LUKS unlock (T04.2, T04.3).
@@ -559,7 +559,7 @@ Sandbox and injection tests. Detail and decisions: `plan/design/06-agent.md`.
 
 ### T08.2 Status line and `os-netstate` [M3]
 Status line and `os-netstate`. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] with a worker since 2026-12-26 (branch task/T08.2). First CI run 51990836951 on 063eb49 (main merged in) under way. Run 51990836951 red, 49 of 50, on one check of its own (first attempt): `test/netstate-guest.sh` expects a reader to have seen both states during 200 quick changes of the link, and it saw only `off`; no torn line. Back with the worker. Second run 52002256190 on 4bcf293 under way. Second run 52002256190 on 4bcf293 green, 51 of 51, log read by the orchestrator. In review: pull request 63. For T11.21: the link, the init script and the runlevel on the installed system. Left for later: the launcher shows the raw line (`net:eth0 up`); `portal` needs the connectivity check of D03.5. Review of 4bcf293: what NetworkManager changes while the subscription is down is never asked for; back with the worker. Its correction is on the branch: run 52015692277 on 522d9f8 under way. Review of 522d9f8: one case left (a signal in the same read as the header of a new subscription), with the worker. Corrected: run 52017356929 on 7c2740e. Review of 7c2740e: no source blocker left; the merge waits for run 52017356929.
+- Status: [~] with a worker since 2026-12-26 (branch task/T08.2). First CI run 51990836951 on 063eb49 (main merged in) under way. Run 51990836951 red, 49 of 50, on one check of its own (first attempt): `test/netstate-guest.sh` expects a reader to have seen both states during 200 quick changes of the link, and it saw only `off`; no torn line. Back with the worker. Second run 52002256190 on 4bcf293 under way. Second run 52002256190 on 4bcf293 green, 51 of 51, log read by the orchestrator. In review: pull request 63. For T11.21: the link, the init script and the runlevel on the installed system. Left for later: the launcher shows the raw line (`net:eth0 up`); `portal` needs the connectivity check of D03.5. Review of 4bcf293: what NetworkManager changes while the subscription is down is never asked for; back with the worker. Its correction is on the branch: run 52015692277 on 522d9f8 under way. Review of 522d9f8: one case left (a signal in the same read as the header of a new subscription), with the worker. Corrected: run 52017356929 on 7c2740e. Review of 7c2740e: no source blocker left; the merge waits for run 52017356929. T04.6 landed first and conflicts in the dispatch by name; the worker takes main in when run 52017356929 has ended.
 - Depends: T03.9
 - Done-check: `test/run.sh 'cat /run/os/net.state'` prints `eth0 up`; killing the link prints `off` within 2 s; `os-status` prints the three fields; CPU use of `os-netstate` under 0.5 % over 60 s.
 - Out of scope: Wi-Fi hardware.
