@@ -1,26 +1,37 @@
 //! Shared subcommand-table dispatcher for the `rang` and `ao` binaries (T03.10).
 //! Spec: plan/design/03-base-system.md D03.14, plan/design/00-cross-area.md X16.
 //!
-//! The dispatcher owns argv parsing, `--help`, the man page and exit codes only.
+//! The dispatcher owns argv parsing, `--help` (the binary's, and the one line of
+//! `<verb> --help`), the man page and exit codes only.
 //! A verb's real logic belongs to the task named in its `task` field; until that
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
-//! own repository) and `rang agent` (T06.1, `agent`).
+//! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
+//! is defined by) and `rang apply` (T05.11, `pkg`).
 use std::io::Write;
 use std::process::ExitCode;
 
 pub mod agent;
+mod agentfile;
+pub mod apkver;
 pub mod app;
+pub mod audit;
 pub mod backup;
+pub mod etcown;
+pub mod json;
+pub mod launcher;
 pub mod pkg;
 mod sha256;
 mod sub;
 pub mod vendor;
+pub mod worldlock;
 
 /// One row of a dispatch table.
 pub struct Verb {
     pub name: &'static str,
+    /// One of `GROUPS`: where the compact `--help` lists the verb.
+    pub group: &'static str,
     pub summary: &'static str,
     /// Task id that owns this verb's real implementation, e.g. "T05.2".
     pub task: &'static str,
@@ -32,46 +43,60 @@ pub struct Table {
     pub verbs: &'static [Verb],
 }
 
+/// The groups of the compact `--help`, in the order it prints them (D03.14): the areas of
+/// the design a verb belongs to. At most eight, each a lowercase word of at most eight
+/// letters; every row of a table names exactly one.
+pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardware", "data", "network"];
+
+/// The verbs that are built and take no `--help` of their own: `<bin> <verb> --help` prints
+/// their row of the table and stops there. A stub needs no entry. A built verb that is not
+/// listed is handed `--help` like any other word, below its row: it has to answer it.
+const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
+    &[("rang", "apply"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--app")];
+
 pub const RANG: Table = Table {
     bin: "rang",
     verbs: &[
-        Verb { name: "status", summary: "one-line system status (channel, disk, agent)", task: "T03.10" },
-        Verb { name: "doctor", summary: "diagnose common problems and sysroot drift", task: "T03.10" },
-        Verb { name: "hw", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8" },
-        Verb { name: "priv", summary: "run one command with elevated privilege", task: "T06.2" },
-        Verb { name: "backup", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
-        Verb { name: "usb", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
-        Verb { name: "agent", summary: "install, check, log in to and start the agent (Claude Code)", task: "T06.1" },
-        Verb { name: "channel", summary: "switch the update channel (stable/beta)", task: "T11.6" },
-        Verb { name: "update", summary: "check, apply or roll back a signed update", task: "T11.6" },
-        Verb { name: "rebuild", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
-        Verb { name: "repo", summary: "add or remove an external apt repository", task: "T05.8" },
-        Verb { name: "box", summary: "manage podman/distrobox boxes", task: "T05.3" },
-        Verb { name: "sb", summary: "Secure Boot key and revocation management", task: "T11.14" },
-        Verb { name: "theme", summary: "switch or inspect the desktop theme and contrast", task: "T08.6" },
-        Verb { name: "ui", summary: "adjust UI scale", task: "T08.6" },
-        Verb { name: "power", summary: "power profile and suspend control", task: "T03.4" },
-        Verb { name: "brightness", summary: "screen brightness control", task: "T03.4" },
-        Verb { name: "net", summary: "captive-portal network login helper", task: "T08.5" },
-        Verb { name: "clip", summary: "read or write the clipboard", task: "T08.5" },
-        Verb { name: "win", summary: "list or act on windows", task: "T08.5" },
-        Verb { name: "bug", summary: "file a prefilled hardware/bug report issue", task: "T11.16" },
-        Verb { name: "repair", summary: "repair a broken update or ESP", task: "T04.6" },
+        Verb { name: "status", group: "system", summary: "one-line system status (channel, disk, agent)", task: "T03.10" },
+        Verb { name: "doctor", group: "system", summary: "diagnose common problems and sysroot drift", task: "T03.10" },
+        Verb { name: "hw", group: "hardware", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8" },
+        Verb { name: "priv", group: "agent", summary: "run one command with elevated privilege", task: "T06.2" },
+        Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
+        Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
+        Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1" },
+        Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6" },
+        Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6" },
+        Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
+        Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11" },
+        Verb { name: "repo", group: "software", summary: "add or remove an external apt repository", task: "T05.8" },
+        Verb { name: "box", group: "software", summary: "manage podman/distrobox boxes", task: "T05.3" },
+        Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14" },
+        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6" },
+        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6" },
+        Verb { name: "launcher", group: "session", summary: "what the launcher shows for a typed line; its timings", task: "T08.13" },
+        Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4" },
+        Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4" },
+        Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5" },
+        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5" },
+        Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5" },
+        Verb { name: "bug", group: "system", summary: "file a prefilled hardware/bug report issue", task: "T11.16" },
+        Verb { name: "repair", group: "system", summary: "repair a broken update or ESP", task: "T04.6" },
+        Verb { name: "audit", group: "software", summary: "list installed packages with known security fixes pending", task: "T09.6" },
     ],
 };
 
 pub const AO: Table = Table {
     bin: "ao",
     verbs: &[
-        Verb { name: "add", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2" },
-        Verb { name: "try", summary: "install a package until the session ends, not recorded", task: "T05.2" },
-        Verb { name: "rm", summary: "remove a package and record it in /etc", task: "T05.2" },
-        Verb { name: "--deb", summary: "install a .deb into the Debian box", task: "T05.3" },
-        Verb { name: "--app", summary: "install into the /data apps sysroot", task: "T05.9" },
-        Verb { name: "mise", summary: "install a language runtime via mise", task: "T05.7" },
-        Verb { name: "search", summary: "search available packages", task: "T05.2" },
-        Verb { name: "list", summary: "list installed packages", task: "T05.2" },
-        Verb { name: "info", summary: "show package information", task: "T05.2" },
+        Verb { name: "add", group: "software", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2" },
+        Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2" },
+        Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2" },
+        Verb { name: "--deb", group: "software", summary: "install a .deb into the Debian box", task: "T05.3" },
+        Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9" },
+        Verb { name: "mise", group: "software", summary: "install a language runtime via mise", task: "T05.7" },
+        Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2" },
+        Verb { name: "list", group: "software", summary: "list installed packages", task: "T05.2" },
+        Verb { name: "info", group: "software", summary: "show package information", task: "T05.2" },
     ],
 };
 
@@ -112,11 +137,26 @@ fn dispatch(
     let word = args[0].as_str();
     let rest = &args[1..];
     if let Some(v) = table.verbs.iter().find(|v| v.name == word) {
+        // `<bin> <verb> --help` says what the verb does, for every verb: its row of the table
+        // (F73). That line is all there is for a stub and for a verb of NO_HELP_OF_ITS_OWN;
+        // any other verb gets the words as they are and prints its own help below the line.
+        let help = rest.first().map(String::as_str) == Some("--help");
+        if help {
+            let _ = writeln!(out, "{} {}: {}", table.bin, v.name, v.summary);
+            if NO_HELP_OF_ITS_OWN.contains(&(table.bin, v.name)) {
+                return 0;
+            }
+        }
         // Verbs whose owning task has landed run their real implementation (T05.9: `--app`,
         // D05.2; T05.2: `add`, `try`, `rm`, D05.1; T06.1: `rang agent`, D06.1); every other
         // verb is still a stub.
         if table.bin == "rang" && v.name == "agent" {
             return agent::run(rest, out, err);
+        }
+        // T08.13: `rang launcher` is a program of its own (D08.10); the words go to it as they are.
+        // `rang launcher --help` is answered by `launcher::run` itself, without the helper.
+        if table.bin == "rang" && v.name == "launcher" {
+            return launcher::run(rest, out, err);
         }
         if table.bin == "ao" {
             match v.name {
@@ -127,9 +167,21 @@ fn dispatch(
                 _ => {}
             }
         }
-        // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included.
+        // T05.11 (X22): `rang apply`.
+        if table.bin == "rang" && v.name == "apply" {
+            return pkg::run_apply_user(rest, out, err);
+        }
+        // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included
+        // (the dispatcher's line above comes first).
         if table.bin == "rang" && v.name == "backup" {
             return backup::run_live(rest, out, err);
+        }
+        // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
+        if table.bin == "rang" && v.name == "audit" {
+            return audit::run_live(rest, out, err);
+        }
+        if help {
+            return 0;
         }
         return run_stub(table.bin, v, rest, out, err);
     }
@@ -169,14 +221,97 @@ fn run_stub(bin: &str, verb: &Verb, args: &[String], out: &mut dyn Write, err: &
     0
 }
 
-/// `--help` text: at most 25 lines total (usage line plus one per verb).
+/// The most lines `--help` may print (D03.14).
+const HELP_LINES: usize = 25;
+/// The column the compact `--help` wraps the names of a group at.
+const HELP_WRAP: usize = 78;
+
+/// `--help` text: at most 25 lines total, in one of two forms (D03.14, F73). The full
+/// form is the usage line plus one line per verb, name and summary. A table it does not
+/// fit in 25 lines is printed in the compact form: the usage line, then per group of
+/// `GROUPS` the names of its verbs in the table's order, wrapped with a hanging indent,
+/// then one line that says where the summaries are (`<verb> --help`, the man page).
 pub fn help_text(table: &Table) -> String {
-    let mut s = format!("usage: {} <verb> [--json] [args...]\n", table.bin);
-    for v in table.verbs {
-        s += &format!("  {:<10} {}\n", v.name, v.summary);
+    let bin = table.bin;
+    let mut s = format!("usage: {bin} <verb> [--json] [args...]\n");
+    // The usage line and one line per verb: the full form, where that fits.
+    if table.verbs.len() < HELP_LINES {
+        for v in table.verbs {
+            s += &format!("  {:<10} {}\n", v.name, v.summary);
+        }
+        return s;
     }
+    for group in GROUPS {
+        // "  hardware:" and then " name" per verb: the names start in column 13.
+        let mut line = format!("  {:<9}", format!("{group}:"));
+        let indent = line.len();
+        let mut names = 0;
+        for v in table.verbs.iter().filter(|v| v.group == *group) {
+            if line.len() > indent && line.len() + 1 + v.name.len() > HELP_WRAP {
+                s += &line;
+                s.push('\n');
+                line = " ".repeat(indent);
+            }
+            line.push(' ');
+            line += v.name;
+            names += 1;
+        }
+        if names > 0 {
+            s += &line;
+            s.push('\n');
+        }
+    }
+    s += &format!("{bin} <verb> --help says what a verb does; the man page ({bin} --man) lists all.\n");
     s
 }
+
+/// The section of rang(1) on `rang audit` (T09.6, D09.10); `rang audit --help` is the short form.
+const AUDIT_MAN: &str = "\
+.SH AUDIT
+.B rang audit
+[\\-\\-json] [\\-\\-db \\fIdir\\fR|\\fIfile\\fR|\\fIhttps-url\\fR] [\\-\\-sbom \\fIfile\\fR] [\\-\\-branch \\fIbranch\\fR]
+.PP
+Lists the installed packages that are below a version with security fixes. The packages
+and their versions are read from the apk database of this system; the fixed versions from
+the Alpine security database of the installed branch, which names, for each package, the
+versions that fixed a vulnerability and the identifiers (CVE) fixed there. A package is
+affected when its installed version is lower than a listed one, in apk's own version
+ordering. Each affected package is printed with its installed version, the version that
+fixes it and the identifiers, one line per fixed version, then one summary line. The
+database lists fixed vulnerabilities only: one with no fixed package yet is not in it.
+.TP
+.B \\-\\-db \\fIsource\\fR
+The database: a directory holding main.json and community.json, one such file, or the
+https URL of such a directory. Default: https://secdb.alpinelinux.org/\\fIbranch\\fR,
+downloaded with wget, never as root (started by root, the download runs as nobody).
+A download of more than 64 MiB, or one that takes longer than two minutes, is stopped.
+Nothing is kept: with no network, give a copy with \\-\\-db.
+.TP
+.B \\-\\-sbom \\fIfile\\fR
+Check the apk packages of a CycloneDX SBOM (the one published with an image) instead of
+this system's.
+.TP
+.B \\-\\-branch \\fIbranch\\fR
+The Alpine branch of the packages (v3.25, edge), for a system or an SBOM that does not say
+it. The system says it in /etc/apk/repositories or in /etc/os/apps-sysroot.conf, the SBOM
+in its metadata. The branch has to be known with \\-\\-db too: every database file states
+the branch it is for, and one for another branch than the packages' is refused. A branch
+named here that is not the one the system or the SBOM states is refused as well.
+.TP
+.B \\-\\-json
+One JSON object: branch, source, packages (how many were checked), listed (how many have
+an entry in the database), affected (package, installed, origin, fixes: version and ids)
+and uncomparable.
+.PP
+Exit status: 0 no package is affected; 1 at least one is; 2 usage error; 4 no verdict:
+the database or the package list could not be read, downloaded or understood, or the
+branch of the packages is not known, or the database is of another branch, or lists no
+package. A package list with a name or a
+version that is not one is not understood: nothing can be compared with it. On 4 nothing
+is printed on stdout, and one line on stderr says why. A version listed in the database
+that is not a version cannot be compared either: that one is a warning on stderr and is
+counted in the summary, and does not change the exit status.
+";
 
 /// Man page text for `table`: also used by `--man` and to check that the
 /// committed `docs/man/*.1` files are up to date (see the tests below).
@@ -199,6 +334,8 @@ pub fn man_page(table: &Table) -> String {
         s += ".SH PACKAGES\n";
         s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR take one or more package names and the flags \\-\\-yes (do not ask; required where there is no terminal) and \\-\\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \\fBadd\\fR and \\fBrm\\fR record the change as one commit in the /etc git repository (\\(lqadd: htop\\(rq, \\(lqrm: htop\\(rq). \\fBtry\\fR makes no commit: the package is removed when the session that tried it ends (that session's tries only), by the service os\\-try\\-gc at the next boot, or by \\(lqrc\\-service os\\-try\\-gc start\\(rq (everything still being tried); \\(lqao try \\-\\-promote htop\\(rq or \\(lqao htop\\(rq keeps it instead. A package recorded in /etc is never removed by that cleanup, which removes nothing at all when the record cannot be read.\n";
         s += ".PP\n";
+        s += "Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded (a file that cannot be put back is named); a package that is only being tried is never in it (see \\fBrang\\fR(1), APPLY). A lock file that is there and cannot be read as one stops \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR with exit status 1 before anything is changed.\n";
+        s += ".PP\n";
         s += "Requests are carried out one at a time, under one lock held from the first look at /etc to the commit or the undoing of the change. A request made while another one is running says so and waits for it, 120 seconds at most; then it gives up with exit status 1 and has changed nothing. The lock is gone when the process that holds it ends, however it ends.\n";
     }
     if table.bin == "ao" {
@@ -206,25 +343,31 @@ pub fn man_page(table: &Table) -> String {
         s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. bash is installed with it, in the same transaction: the agent runs commands with it, and its package does not depend on it. The line, the key and both names in /etc/apk/world are one commit, \\(lqadd: claude\\-code bash\\(rq; if the install fails, all of it is taken out again: the repositories file gets back its exact bytes, mode and owner, a file that was not there is gone again, and a failure to undo is reported as that. The line is added to the file as it is, byte for byte. The install is refused, before anything is changed, while /etc/apk/repositories or the key's path has changes that are not committed in /etc: the record would otherwise lack them, or take in an edit nobody asked ao to record. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
     }
     if table.bin == "rang" {
-        s += ".SH AGENT\n";
-        s += "\\fBagent\\fR installs, checks, signs in to and starts the coding agent, Claude Code.\n";
-        s += ".TP\n.B rang agent start \\fR[\\-\\-yes] [\\-\\- \\fIarguments\\fR...]\n";
-        s += "Starts the agent. When it is not installed yet, \\(lqao claude\\-code\\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\\-\\-yes: do not ask; required where there is no terminal). What follows \\-\\- is handed to the agent: \\(lqrang agent start \\-\\- \\-\\-version\\(rq.\n";
-        s += ".TP\n.B rang agent check \\fR[\\-\\-json]\n";
-        s += "Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \\(lqrang agent\\(rq is the same.\n";
-        s += ".TP\n.B rang agent login\n";
-        s += "Runs the agent's own sign\\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \\fBcheck\\fR.\n";
-        s += ".PP\n";
-        s += "The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.\n";
+        s += &agent::man();
     }
     if table.bin == "rang" {
+        s += launcher::MAN;
+    }
+    if table.bin == "rang" {
+        s += ".SH APPLY\n";
+        s += "\\fBapply\\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\\(lqapply: +tree \\-htop\\(rq, or \\(lqapply: 1 installed\\(rq when the world file itself was already committed). It takes \\-\\-commit and \\-\\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \\fBao\\fR package operation holds.\n";
+        s += ".PP\n";
+        s += "/etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\\(lq# world: \\(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \\fBao add\\fR and \\fBao rm\\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \\fBapply\\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).\n";
+        s += ".PP\n";
+        s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd, /etc/group or /etc/shadow that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the files a package script is known to write, the certificate bundle and the machine id. Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \\(lqleft uncommitted, cannot tell whose change\\(rq, names the paths (never a line of a file), \\-\\-json lists them as \\(lquncommitted\\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \\fBapply\\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \\(lqleft uncommitted, staged by somebody while this ran and left staged\\(rq names the path, and \\-\\-json lists it. While the commit is entered, \\fBapply\\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \\fBapply\\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
         s += ".SH BACKUP\n";
         s += "\\fBrang backup\\fR \\fIcommand\\fR [\\-\\-root \\fIdir\\fR] [\\-\\-json], run as root, with the restic package installed. Commands: \\fBinit\\fR \\fIrepository\\fR [\\-\\-key\\-file \\fIfile\\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \\fBrun\\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \\fBlist\\fR lists the snapshots. \\fBrestore\\fR \\fIsnapshot\\fR [\\fIpath\\fR...] writes a snapshot (\\(lqlatest\\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \\fBlocal\\fR rules: fstab, crypttab, machine\\-id, SSH host keys) is left as it is unless it is named itself \\- naming a directory above it does not restore it \\- and the command lists what it left. \\fBcheck\\fR verifies the repository. \\fBrules\\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \\fBrang backup \\-\\-help\\fR prints the same in short.\n";
+    }
+    if table.bin == "rang" {
+        s += AUDIT_MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
     s += ".SH EXIT STATUS\n";
     s += "0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.\n";
+    if table.bin == "rang" {
+        s += "\\fBrang audit\\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.\n";
+    }
     s
 }
 
@@ -244,6 +387,247 @@ mod tests {
     fn help_fits_budget() {
         assert!(help_text(&RANG).lines().count() <= 25, "rang --help too long");
         assert!(help_text(&AO).lines().count() <= 25, "ao --help too long");
+    }
+
+    /// A table that is not one of the two real ones. The rows live as long as the test
+    /// binary does: `Table` holds `'static` data, as the real tables do.
+    fn made_up(bin: &'static str, verbs: Vec<Verb>) -> Table {
+        Table { bin, verbs: Vec::leak(verbs) }
+    }
+
+    /// `n` verbs, `v01`, `v02`, ...: one after the other into the groups, in `GROUPS`' order.
+    fn numbered(n: usize) -> Vec<Verb> {
+        (0..n)
+            .map(|i| Verb {
+                name: String::leak(format!("v{:02}", i + 1)),
+                group: GROUPS[i % GROUPS.len()],
+                summary: "does something",
+                task: "T00.0",
+            })
+            .collect()
+    }
+
+    /// The full form, written out here a second time: the usage line and one line per verb.
+    fn full_form(table: &Table) -> String {
+        let mut s = format!("usage: {} <verb> [--json] [args...]\n", table.bin);
+        for v in table.verbs {
+            s += &format!("  {:<10} {}\n", v.name, v.summary);
+        }
+        s
+    }
+
+    /// Whether a help text is in the compact form: its second line starts with a group.
+    fn is_compact(help: &str) -> bool {
+        help.lines().nth(1).and_then(|l| l.split_whitespace().next()).is_some_and(|w| w.ends_with(':'))
+    }
+
+    /// The verbs a help text names, in the order it names them, in either form: the first
+    /// word of every indented line of the full form; in the compact form every word of the
+    /// indented lines but the group's, which ends in a colon.
+    fn named_verbs(help: &str) -> Vec<&str> {
+        let compact = is_compact(help);
+        let mut names = Vec::new();
+        for line in help.lines().skip(1).filter(|l| l.starts_with("  ")) {
+            let mut words = line.split_whitespace();
+            if compact {
+                names.extend(words.filter(|w| !w.ends_with(':')));
+            } else {
+                names.extend(words.next());
+            }
+        }
+        names
+    }
+
+    /// What every help text has to hold, in either form: the budget of D03.14, the width,
+    /// and every verb of the table, once.
+    fn check_help(table: &Table) -> String {
+        let help = help_text(table);
+        let bin = table.bin;
+        assert_eq!(help.lines().next(), Some(format!("usage: {bin} <verb> [--json] [args...]").as_str()));
+        assert!(
+            help.lines().count() <= 25,
+            "{bin} --help is {} lines in the compact form, over the 25 of D03.14: the groups must be \
+             rebalanced (GROUPS and the group of each row), so that fewer lines are left half empty",
+            help.lines().count()
+        );
+        for line in help.lines() {
+            assert!(line.chars().count() <= 80, "{bin} --help: a line of {} columns: {line}", line.chars().count());
+            assert_eq!(line, line.trim_end(), "{bin} --help: a line ends in a blank");
+        }
+        let mut named = named_verbs(&help);
+        let mut verbs: Vec<&str> = table.verbs.iter().map(|v| v.name).collect();
+        if !is_compact(&help) {
+            assert_eq!(named, verbs, "{bin} --help: the full form names the verbs in the table's order");
+        }
+        named.sort_unstable();
+        verbs.sort_unstable();
+        assert_eq!(named, verbs, "{bin} --help does not name every verb of its table exactly once");
+        help
+    }
+
+    #[test]
+    fn groups_are_few_and_every_verb_is_in_one() {
+        assert!(GROUPS.len() <= 8, "more than eight groups");
+        for (i, g) in GROUPS.iter().enumerate() {
+            assert!(!g.is_empty() && g.len() <= 8 && g.bytes().all(|b| b.is_ascii_lowercase()), "group {g}");
+            assert!(!GROUPS[..i].contains(g), "group {g} is listed twice");
+        }
+        for table in [&RANG, &AO] {
+            for v in table.verbs {
+                assert!(GROUPS.contains(&v.group), "{} {}: {} is not one of GROUPS", table.bin, v.name, v.group);
+            }
+        }
+    }
+
+    #[test]
+    fn help_names_every_verb_within_25_lines_of_80_columns() {
+        for table in [&RANG, &AO] {
+            let help = check_help(table);
+            // The compact form exactly when the full one, of one line more than there are
+            // verbs, does not fit.
+            if table.verbs.len() <= 24 {
+                assert_eq!(help, full_form(table), "{} --help fits in the full form", table.bin);
+            } else {
+                assert!(is_compact(&help), "{} --help does not fit in the full form", table.bin);
+            }
+        }
+    }
+
+    #[test]
+    fn help_is_full_up_to_24_verbs_and_compact_from_25() {
+        let t24 = made_up("demo", numbered(24));
+        let help = check_help(&t24);
+        assert_eq!(help, full_form(&t24));
+        assert_eq!(help.lines().count(), 25);
+        assert!(help.contains("\n  v24        does something\n"));
+
+        let t25 = made_up("demo", numbered(25));
+        assert_eq!(full_form(&t25).lines().count(), 26);
+        assert_eq!(
+            check_help(&t25),
+            "usage: demo <verb> [--json] [args...]\n\
+             \x20 system:   v01 v08 v15 v22\n\
+             \x20 software: v02 v09 v16 v23\n\
+             \x20 agent:    v03 v10 v17 v24\n\
+             \x20 session:  v04 v11 v18 v25\n\
+             \x20 hardware: v05 v12 v19\n\
+             \x20 data:     v06 v13 v20\n\
+             \x20 network:  v07 v14 v21\n\
+             demo <verb> --help says what a verb does; the man page (demo --man) lists all.\n"
+        );
+    }
+
+    #[test]
+    fn compact_help_leaves_out_an_empty_group_and_keeps_the_tables_order() {
+        let mut verbs = numbered(25);
+        for v in &mut verbs {
+            v.group = if v.name < "v11" { "network" } else { "system" };
+        }
+        assert_eq!(
+            check_help(&made_up("demo", verbs)),
+            "usage: demo <verb> [--json] [args...]\n\
+             \x20 system:   v11 v12 v13 v14 v15 v16 v17 v18 v19 v20 v21 v22 v23 v24 v25\n\
+             \x20 network:  v01 v02 v03 v04 v05 v06 v07 v08 v09 v10\n\
+             demo <verb> --help says what a verb does; the man page (demo --man) lists all.\n"
+        );
+    }
+
+    #[test]
+    fn compact_help_wraps_at_78_columns_with_a_hanging_indent() {
+        // 60 verbs, 36 of them in one group: its names do not fit on one line.
+        let mut verbs = numbered(60);
+        for v in &mut verbs[28..] {
+            v.group = "system";
+        }
+        let help = check_help(&made_up("demo", verbs));
+        assert!(is_compact(&help));
+        let system: Vec<&str> = help.lines().skip(1).take_while(|l| !l.starts_with("  software:")).collect();
+        assert_eq!(
+            system,
+            [
+                "  system:   v01 v08 v15 v22 v29 v30 v31 v32 v33 v34 v35 v36 v37 v38 v39 v40",
+                "            v41 v42 v43 v44 v45 v46 v47 v48 v49 v50 v51 v52 v53 v54 v55 v56",
+                "            v57 v58 v59 v60",
+            ]
+        );
+        assert!(help.lines().all(|l| l.len() <= 78), "a line is wider than 78 columns");
+        assert_eq!(help.lines().count(), 1 + 3 + 6 + 1);
+
+        // A name that ends in column 78 stays on its line; one column more and it starts the next.
+        let one_group = |sixteenth: &'static str| {
+            let mut verbs = numbered(25);
+            for v in &mut verbs {
+                v.group = "data";
+            }
+            verbs[15].name = sixteenth;
+            check_help(&made_up("demo", verbs))
+        };
+        let help = one_group("v16-78");
+        let lines: Vec<&str> = help.lines().collect();
+        assert_eq!(lines[1].len(), 78);
+        assert!(lines[1].starts_with("  data:     v01 v02 ") && lines[1].ends_with(" v15 v16-78"));
+        assert_eq!(lines[2], "            v17 v18 v19 v20 v21 v22 v23 v24 v25");
+        let help = one_group("v16-079");
+        let lines: Vec<&str> = help.lines().collect();
+        assert!(lines[1].ends_with(" v14 v15"));
+        assert_eq!(lines[2], "            v16-079 v17 v18 v19 v20 v21 v22 v23 v24 v25");
+    }
+
+    // What `rang --help` prints once the table has one verb more than today: shown by
+    // `cargo test rang_with_one_more_verb -- --nocapture`.
+    #[test]
+    fn rang_with_one_more_verb_is_compact_and_names_them_all() {
+        let mut verbs: Vec<Verb> =
+            RANG.verbs.iter().map(|v| Verb { name: v.name, group: v.group, summary: v.summary, task: v.task }).collect();
+        verbs.push(Verb { name: "extra", group: "session", summary: "a verb made up for this test", task: "T00.0" });
+        let n = verbs.len();
+        let help = check_help(&made_up("rang", verbs));
+        assert!(n < 25 || is_compact(&help));
+        println!("{help}");
+    }
+
+    #[test]
+    fn verb_help_prints_the_summary_of_every_verb() {
+        fn own_help(run: fn(&[String], &mut dyn Write, &mut dyn Write) -> u8) -> String {
+            let mut out = Vec::new();
+            assert_eq!(run(&["--help".to_string()], &mut out, &mut Vec::new()), 0);
+            String::from_utf8(out).unwrap()
+        }
+        for (table, pkg_fallback) in [(&RANG, false), (&AO, true)] {
+            for v in table.verbs {
+                let (code, out, err) = run_captured(table, &[v.name, "--help"], pkg_fallback);
+                let line = format!("{} {}: {}\n", table.bin, v.name, v.summary);
+                assert!(line.len() <= 81, "{} {} --help: a line of more than 80 columns", table.bin, v.name);
+                assert_eq!(
+                    (code, err.as_str()),
+                    (0, ""),
+                    "{} {} --help: a built verb either answers --help itself or is in NO_HELP_OF_ITS_OWN",
+                    table.bin,
+                    v.name
+                );
+                // A verb with a longer help of its own prints it below the line, as it is.
+                let below = match (table.bin, v.name) {
+                    ("rang", "agent") => own_help(agent::run),
+                    ("rang", "backup") => own_help(backup::run_live),
+                    ("rang", "audit") => own_help(audit::run_live),
+                    ("rang", "launcher") => own_help(launcher::run),
+                    _ => String::new(),
+                };
+                assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);
+            }
+        }
+        // The list names verbs of the two tables.
+        for (bin, name) in NO_HELP_OF_ITS_OWN {
+            let table = if *bin == "rang" { &RANG } else { &AO };
+            assert!(table.bin == *bin && table.verbs.iter().any(|v| v.name == *name), "{bin} {name} is not a verb");
+        }
+        assert_eq!(own_help(audit::run_live), audit::HELP);
+        assert_eq!(own_help(launcher::run), launcher::HELP);
+        // Only as the first word after the verb: further on it is the verb's own business.
+        let (code, out, err) = run_captured(&RANG, &["status", "--json", "--help"], false);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", "rang: unknown flag: --help\n"));
+        let (code, _, err) = run_captured(&AO, &["add", "htop", "--help"], true);
+        assert_eq!((code, err.as_str()), (2, "ao add: unknown flag: --help\n"));
     }
 
     #[test]
@@ -327,6 +711,59 @@ mod tests {
         let (code, _, err) = run_captured(&AO, &["rm", "--promote", "jq"], true);
         assert_eq!(code, 2);
         assert_eq!(err, "ao rm: unknown flag: --promote\n");
+    }
+
+    // `rang apply` stops at its own argument check (exit 2) before it looks at the system.
+    #[test]
+    fn rang_apply_checks_its_arguments() {
+        let (code, out, err) = run_captured(&RANG, &["apply", "--bogus"], false);
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert_eq!(err, "rang apply: unknown flag: --bogus\n");
+        let (code, _, err) = run_captured(&RANG, &["apply", "htop"], false);
+        assert_eq!(code, 2);
+        assert_eq!(err, "rang apply: unexpected argument: htop (the packages are the ones /etc/apk/world names)\n");
+        let (code, _, err) = run_captured(&RANG, &["apply", "--commit", "--", "x;id"], false);
+        assert_eq!(code, 2);
+        assert_eq!(err, "rang apply: unknown flag: --\n");
+        // ao has no apply: there the word is a package name, for `add`
+        let (code, _, err) = run_captured(&AO, &["apply", "--commit"], true);
+        assert_eq!(code, 2);
+        assert_eq!(err, "ao add: unknown flag: --commit\n");
+    }
+
+    #[test]
+    fn help_and_man_page_name_apply() {
+        // In the help in either of its forms, and with its summary in `rang apply --help`.
+        assert!(named_verbs(&help_text(&RANG)).contains(&"apply"));
+        let (code, out, _) = run_captured(&RANG, &["apply", "--help"], false);
+        assert_eq!((code, out.as_str()), (0, "rang apply: make the installed packages match /etc/apk/world\n"));
+        let man = man_page(&RANG);
+        assert!(man.contains(".B apply\n") && man.contains(".SH APPLY\n") && man.contains("\\-\\-commit"));
+        assert!(man_page(&AO).contains("/etc/apk/world.lock"));
+    }
+
+    #[test]
+    fn audit_is_dispatched_to_its_own_code() {
+        // `rang audit --help` is the verb's usage, not the stub's "unknown flag", below the
+        // line every verb gets from the dispatcher.
+        let (code, out, _) = run_captured(&RANG, &["audit", "--help"], false);
+        assert_eq!(code, 0);
+        assert_eq!(out, format!("rang audit: list installed packages with known security fixes pending\n{}", audit::HELP));
+        let (code, out, err) = run_captured(&RANG, &["audit", "--bogus"], false);
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert!(err.contains("rang audit: unknown flag: --bogus"));
+        // A database that is not there: no verdict (4), never the stub's exit 0.
+        let (code, out, err) = run_captured(&RANG, &["audit", "--db", "/nonexistent/secdb.json"], false);
+        assert_eq!(code, audit::EXIT_NO_VERDICT);
+        assert!(out.is_empty());
+        assert!(err.contains("no verdict"));
+        // The verb is in the help and in the man page, with its exit codes.
+        assert!(named_verbs(&help_text(&RANG)).contains(&"audit"));
+        let man = man_page(&RANG);
+        assert!(man.contains(".SH AUDIT\n") && man.contains("4 no verdict"));
+        assert!(!man_page(&AO).contains("AUDIT"));
     }
 
     #[test]

@@ -1,0 +1,577 @@
+#!/bin/sh
+# Usage: scripts/agent-context render <root>
+#        scripts/agent-context source [--templates <dir>]
+#        scripts/agent-context check [--root <dir>] [--bin <dir>] [--id <product id>]
+#                                    [--owner] [--all-commands] [--absent <tool>]...
+#        scripts/agent-context bound <file>...
+#
+# The OS context an agent reads (T06.6, D06.5 of plan/design/06-agent.md): the system
+# CLAUDE.md and the seven skills. Their sources are templates/agent/; the product name, id
+# and version in them are placeholders (@PRODUCT_NAME@, @PRODUCT_ID@, @PRODUCT_VERSION@),
+# filled in from recipe.conf.
+#
+# render <root>: writes the context into the tree <root> (`./build.sh rootfs` calls it for
+#   the image's root):
+#     <root>/etc/claude-code/CLAUDE.md                       the managed-policy file
+#     <root>/usr/share/<id>/agent/skills/<name>/SKILL.md     the skills
+#     <root>/etc/claude-code/.claude/skills/<name>           a link to each skill's directory
+#   Claude Code reads the first as it is, and skills from `.claude/skills/` in its managed
+#   settings directory, where an entry may be a link to a directory elsewhere (its
+#   documentation: memory, "Managed policy"; skills, "Choose where skills load").
+#
+# source: checks the sources. Fails if a file has the product id or name written out, a
+#   placeholder other than the three above, or a byte that is not printable ASCII.
+#
+# check: checks a rendered context, in <root> (default: the running system), against the
+#   tools it describes: `ao`, `rang` and `vw` in <dir> (default: on PATH). Fails if
+#   - the system file or one of the seven skills is missing, a skill that is not one of
+#     the seven is there, or a link does not lead to its skill;
+#   - a skill has no frontmatter with exactly `name` (its directory's) and `description`,
+#     or the description is not safe as a plain YAML value;
+#   - a placeholder is left, the id is not the one given, a byte is not printable ASCII,
+#     or a file has an address of another machine ("://": the context sends nothing
+#     anywhere, D06.9);
+#   - a file is over its ceiling by the offline bound (below);
+#   - a code span is neither a path (it starts with / or ~) nor a command line;
+#   - a command line of `ao`, `rang` or `vw` names a verb, a second word or a flag that
+#     the tool itself does not list: the verbs are read from `ao --man` and `rang --man`
+#     (the man page names every verb, however many there are; `--help` names them too,
+#     in one of two forms, D03.14) and from the usage `vw` prints, the rest from
+#     `<tool> --help`, `--man` and the verb's own help (`<tool> <verb> --help` below its
+#     first line, the summary every verb has).
+#     Nothing here is a copy of those lists. A package, a file or any other argument is
+#     written as a placeholder in angle brackets, which is not checked;
+#   - a verb that is only a stub (`<tool> <verb> --json` prints {} and exits 0: the
+#     dispatcher's own rule) is named on a line that does not say "not built yet", or a
+#     line that says so names a verb that is built;
+#   - a fenced block marked `view` does not pass `vw check`;
+#   - with --owner: a file is not owned by root, or not readable by everybody;
+#   - with --all-commands: the first word of any other command line is not a command of
+#     the running system (`command -v`). Without it those lines are not checked: the live
+#     medium, where the agent does not run, has no git and no doas;
+#   - with --absent <tool> (ao, rang or vw): the tool is there after all, or no file that
+#     names it says what to do when it "is not found". The command lines of such a tool
+#     are counted and not checked: this is for a system the tool is known not to be on,
+#     and it stops passing the day the tool arrives there.
+#   It prints one line per check, "ok   - ..." or "FAIL - ...", and exits 1 if one failed.
+#   With --id it needs nothing but itself: a test hands this file to a guest.
+#
+# bound <file>...: prints "<bound> <file>" per file. The bound is an upper estimate of the
+#   tokens of the file, computed without a tokenizer; docs/agent-context.md says why it is
+#   one. It is the larger of
+#     - the bytes of the file divided by 2, rounded up;
+#     - its words (runs of letters and digits) plus its other visible characters.
+#   The ceilings (D06.5): 1 500 for the system file, 400 for a skill.
+#
+# Plain POSIX sh + awk: runs on the host, in the build container and in the image.
+set -eu
+LC_ALL=C; export LC_ALL
+
+SKILLS="os-software os-etc-git os-views os-commands os-network os-priv os-troubleshoot"
+SYSTEM_CEILING=1500
+SKILL_CEILING=400
+MARK="not built yet"
+
+die() { echo "agent-context: $*" >&2; exit 2; }
+
+# recipe: PRODUCT_NAME, PRODUCT_ID and PRODUCT_VERSION from the recipe, sourced exactly as
+# build.sh does. Only render and source need it, and check when no --id is given.
+recipe() {
+	here=$(cd "$(dirname "$0")/.." && pwd)
+	conf=${RECIPE_CONF:-$here/recipe.conf}
+	[ -f "$conf" ] || die "no such file: $conf"
+	case $conf in */*) . "$conf" ;; *) . "./$conf" ;; esac
+	[ -n "${PRODUCT_ID:-}" ] && [ -n "${PRODUCT_NAME:-}" ] && [ -n "${PRODUCT_VERSION:-}" ] \
+		|| die "$conf: PRODUCT_ID, PRODUCT_NAME or PRODUCT_VERSION is missing"
+}
+
+# sed_value <text>: the text as the replacement part of a sed s|...|...| command.
+sed_value() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+
+# bound_of <file>: the offline bound of one file.
+bound_of() {
+	awk '
+		{
+			bytes += length($0) + 1
+			line = $0
+			words += gsub(/[A-Za-z0-9]+/, "", line)
+			gsub(/[ \t\r]/, "", line)
+			other += length(line)
+		}
+		END {
+			half = int((bytes + 1) / 2)
+			wide = words + other
+			print (half > wide ? half : wide)
+		}
+	' "$1"
+}
+
+render() {
+	[ $# -eq 1 ] || die "usage: $0 render <root>"
+	root=$1
+	recipe
+	src=$here/templates/agent
+	[ -f "$src/CLAUDE.md.in" ] || die "no such file: $src/CLAUDE.md.in"
+	name=$(sed_value "$PRODUCT_NAME") id=$(sed_value "$PRODUCT_ID") version=$(sed_value "$PRODUCT_VERSION")
+	fill() {
+		sed -e "s|@PRODUCT_NAME@|$name|g" -e "s|@PRODUCT_ID@|$id|g" \
+			-e "s|@PRODUCT_VERSION@|$version|g" "$1" > "$2" && chmod 644 "$2"
+	}
+	managed=$root/etc/claude-code
+	shared=$root/usr/share/$PRODUCT_ID/agent/skills
+	# What an earlier run left is replaced, never added to.
+	rm -rf "$managed/.claude/skills" "$shared"
+	mkdir -p "$managed/.claude/skills" "$shared"
+	chmod 755 "$managed" "$managed/.claude" "$managed/.claude/skills" \
+		"$root/usr/share/$PRODUCT_ID" "$root/usr/share/$PRODUCT_ID/agent" "$shared"
+	fill "$src/CLAUDE.md.in" "$managed/CLAUDE.md"
+	for s in $SKILLS; do
+		[ -f "$src/skills/$s/SKILL.md.in" ] || die "no such file: $src/skills/$s/SKILL.md.in"
+		mkdir -p "$shared/$s"
+		chmod 755 "$shared/$s"
+		fill "$src/skills/$s/SKILL.md.in" "$shared/$s/SKILL.md"
+		ln -s "/usr/share/$PRODUCT_ID/agent/skills/$s" "$managed/.claude/skills/$s"
+	done
+}
+
+# ---------------------------------------------------------------------------
+# reporting, shared by source and check
+# ---------------------------------------------------------------------------
+fail=0
+ok() { echo "ok   - $1"; }
+bad() { echo "FAIL - $1"; fail=1; }
+# verdict <description> <file of findings>: ok if the file is empty; otherwise FAIL, with
+# the findings under it.
+verdict() {
+	if [ -s "$2" ]; then
+		bad "$1"
+		sed 's/^/       /' "$2"
+	else
+		ok "$1"
+	fi
+}
+
+# not_ascii <file>...: the lines that have a byte outside printable ASCII and the tab.
+not_ascii() {
+	awk '/[^ -~\t]/ { print FILENAME ":" FNR ": a byte that is not printable ASCII" }' "$@"
+}
+
+source_check() {
+	templates=
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--templates) [ $# -ge 2 ] || die "--templates needs a directory"; templates=$2; shift 2 ;;
+			*) die "source: unknown argument: $1" ;;
+		esac
+	done
+	recipe
+	src=${templates:-$here/templates/agent}
+	tmp=$(mktemp -d) || die "cannot make a temporary directory"
+	trap 'rm -rf "$tmp"' EXIT
+	files=$tmp/files
+	{
+		echo "$src/CLAUDE.md.in"
+		for s in $SKILLS; do echo "$src/skills/$s/SKILL.md.in"; done
+	} > "$files"
+	: > "$tmp/missing"
+	while IFS= read -r f; do [ -f "$f" ] || echo "$f" >> "$tmp/missing"; done < "$files"
+	verdict "the sources are there: the system file and the seven skills" "$tmp/missing"
+	[ ! -s "$tmp/missing" ] || exit 1
+
+	# The id and the name, in any letter case; what is found is named by place, not repeated.
+	: > "$tmp/literal"
+	while IFS= read -r f; do
+		grep -n -i -F -e "$PRODUCT_ID" -e "$PRODUCT_NAME" "$f" | sed "s|^\([0-9]*\):.*|$f:\1: the product id or name is written out|" >> "$tmp/literal" || true
+	done < "$files"
+	verdict "no source has the product id or name written out (they are placeholders)" "$tmp/literal"
+
+	: > "$tmp/unknown"
+	while IFS= read -r f; do
+		awk '{
+			line = $0
+			while (match(line, /@[A-Z_]+@/)) {
+				p = substr(line, RSTART, RLENGTH)
+				if (p != "@PRODUCT_NAME@" && p != "@PRODUCT_ID@" && p != "@PRODUCT_VERSION@")
+					print FILENAME ":" FNR ": unknown placeholder " p
+				line = substr(line, RSTART + RLENGTH)
+			}
+		}' "$f" >> "$tmp/unknown"
+	done < "$files"
+	verdict "every placeholder in the sources is one the build fills in" "$tmp/unknown"
+
+	grep -q -F '@PRODUCT_ID@' "$src/CLAUDE.md.in" || echo "$src/CLAUDE.md.in: no @PRODUCT_ID@" > "$tmp/noid"
+	[ -e "$tmp/noid" ] || : > "$tmp/noid"
+	verdict "the system file's source names the product id by its placeholder" "$tmp/noid"
+
+	# shellcheck disable=SC2046
+	not_ascii $(cat "$files") > "$tmp/ascii"
+	verdict "the sources are printable ASCII" "$tmp/ascii"
+	exit "$fail"
+}
+
+# ---------------------------------------------------------------------------
+# check
+# ---------------------------------------------------------------------------
+
+# tool <name>: the path of ao, rang or vw: in --bin's directory, else on PATH. Empty if absent.
+tool() {
+	if [ -n "$bindir" ]; then
+		if [ -x "$bindir/$1" ]; then echo "$bindir/$1"; fi
+	else
+		command -v "$1" 2>/dev/null || true
+	fi
+}
+
+# has_word <file> <word>: the file has the word, between characters that cannot be part
+# of a word or a flag.
+has_word() {
+	awk -v w="$2" '
+		{
+			n = split($0, t, /[^A-Za-z0-9_-]+/)
+			for (i = 1; i <= n; i++) if (t[i] == w) found = 1
+		}
+		END { exit !found }
+	' "$1"
+}
+
+# docs <tool>: what the tool says about itself, once, in $tmp: <tool>.help (stdout of
+# --help), <tool>.help.rc, <tool>.man (stdout of --man, with the roff escape of the hyphen
+# undone), <tool>.man.rc, <tool>.verbs (one per line). vw has neither flag: its verbs are
+# read from the usage it prints.
+docs() {
+	[ ! -e "$tmp/$1.verbs" ] || return 0
+	d_path=$(tool "$1")
+	: > "$tmp/$1.help"; : > "$tmp/$1.man"; : > "$tmp/$1.verbs"
+	echo 127 > "$tmp/$1.help.rc"; echo 127 > "$tmp/$1.man.rc"
+	[ -n "$d_path" ] || return 0
+	d_rc=0; "$d_path" --help > "$tmp/$1.help" 2> "$tmp/$1.help.err" < /dev/null || d_rc=$?
+	echo "$d_rc" > "$tmp/$1.help.rc"
+	d_rc=0; "$d_path" --man 2> /dev/null < /dev/null | sed 's/\\-/-/g' > "$tmp/$1.man" || d_rc=$?
+	[ -s "$tmp/$1.man" ] || d_rc=1
+	echo "$d_rc" > "$tmp/$1.man.rc"
+	if [ "$1" = vw ]; then
+		# "usage: vw check <file.view>..." and "       vw run [--once] ...": the word after vw.
+		cat "$tmp/$1.help" "$tmp/$1.help.err" > "$tmp/$1.usage"
+		awk '{ for (i = 1; i < NF; i++) if ($i == "vw") print $(i + 1) }' "$tmp/$1.usage" | sort -u > "$tmp/$1.verbs"
+	elif [ "$(cat "$tmp/$1.man.rc")" = 0 ]; then
+		# The section VERBS of the man page: ".TP", then ".B <verb>", then its summary.
+		awk '
+			/^\.SH / { verbs = ($2 == "VERBS"); next }
+			verbs && tp && /^\.B / { print $2 }
+			{ tp = ($0 == ".TP") }
+		' "$tmp/$1.man" > "$tmp/$1.verbs"
+	fi
+}
+
+# verb_docs <tool> <verb>: `<tool> <verb> --help`, once: $tmp/<tool>.<n>.help and .rc,
+# where <n> is the verb with its hyphens taken out of a file name's way. The first line
+# of ao's and rang's is "<tool> <verb>: <summary>", which the dispatcher prints for every
+# verb, a stub too (D03.14): it is left out of .help, so that a word of a summary is not
+# taken for a second word or a flag the verb has. What is left is the verb's own help.
+verb_docs() {
+	v_file=$tmp/$1.$(printf '%s' "$2" | tr -c 'A-Za-z0-9' _)
+	[ ! -e "$v_file.rc" ] || return 0
+	v_rc=0; "$(tool "$1")" "$2" --help > "$v_file.all" 2> /dev/null < /dev/null || v_rc=$?
+	awk -v first="$1 $2: " 'NR > 1 || index($0, first) != 1' "$v_file.all" > "$v_file.help"
+	echo "$v_rc" > "$v_file.rc"
+}
+
+# is_stub <tool> <verb>: the verb is one the dispatcher only stubs: with --json it prints
+# {} and exits 0 (cli/src/lib.rs, the man pages' JSON section).
+is_stub() {
+	s_out=$("$(tool "$1")" "$2" --json 2> /dev/null < /dev/null) || return 1
+	[ "$s_out" = "{}" ]
+}
+
+# tool_line <where> <marked> <words...>: checks one command line of ao, rang or vw.
+# Prints what is wrong with it, one line per finding.
+tool_line() {
+	where=$1 marked=$2 t=$3
+	shift 3
+	shown=$t${1:+ $*}
+	docs "$t"
+	if [ -z "$(tool "$t")" ]; then
+		echo "$where: \`$shown\`: $t is not there"
+		return 0
+	fi
+	verb=
+	for w in "$@"; do
+		case $w in
+			--) break ;;
+			'<'* | '['*) continue ;;
+		esac
+		if [ -z "$verb" ] && grep -q -x -F -e "$w" "$tmp/$t.verbs"; then
+			verb=$w
+			continue
+		fi
+		case $w in
+			--help | --man)
+				# The tool's own two flags, or a verb's --help: there if it runs.
+				if [ -z "$verb" ]; then
+					[ "$(cat "$tmp/$t.${w#--}.rc")" = 0 ] || echo "$where: \`$shown\`: $t has no $w"
+				else
+					verb_docs "$t" "$verb"
+					[ "$w" = --help ] && [ "$(cat "$v_file.rc")" = 0 ] || echo "$where: \`$shown\`: $t $verb has no $w"
+				fi
+				;;
+			-*)
+				known=0
+				if has_word "$tmp/$t.help" "$w" || has_word "$tmp/$t.man" "$w"; then known=1; fi
+				if [ "$t" = vw ] && has_word "$tmp/$t.usage" "$w"; then known=1; fi
+				if [ "$known" = 0 ] && [ -n "$verb" ]; then
+					verb_docs "$t" "$verb"
+					if [ "$(cat "$v_file.rc")" = 0 ] && has_word "$v_file.help" "$w"; then known=1; fi
+				fi
+				[ "$known" = 1 ] || echo "$where: \`$shown\`: $t does not list the flag $w"
+				;;
+			*)
+				if [ -z "$verb" ]; then
+					echo "$where: \`$shown\`: $w is not a verb of $t"
+					return 0
+				fi
+				# A second word: only a verb that explains itself has any.
+				verb_docs "$t" "$verb"
+				if [ "$(cat "$v_file.rc")" != 0 ] || ! has_word "$v_file.help" "$w"; then
+					echo "$where: \`$shown\`: $t $verb does not list $w (an argument is written in angle brackets)"
+				fi
+				;;
+		esac
+	done
+	# `ao <name>` is `ao add <name>`: the dispatcher's package shorthand.
+	if [ -z "$verb" ] && [ "$t" = ao ]; then
+		case " $* " in *" <"*) verb=add ;; esac
+	fi
+	[ -n "$verb" ] && [ "$t" != vw ] || return 0
+	if is_stub "$t" "$verb"; then
+		[ "$marked" = 1 ] || echo "$where: \`$shown\`: $t $verb is not built yet, and the line does not say \"$MARK\""
+	else
+		[ "$marked" = 0 ] || echo "$where: \`$shown\`: the line says \"$MARK\", and $t $verb is built"
+	fi
+}
+
+check() {
+	root= bindir= id= owner=0 all=0 absent=
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--root) [ $# -ge 2 ] || die "--root needs a directory"; root=${2%/}; shift 2 ;;
+			--bin) [ $# -ge 2 ] || die "--bin needs a directory"; bindir=$2; shift 2 ;;
+			--id) [ $# -ge 2 ] || die "--id needs a product id"; id=$2; shift 2 ;;
+			--owner) owner=1; shift ;;
+			--all-commands) all=1; shift ;;
+			--absent)
+				[ $# -ge 2 ] || die "--absent needs a tool"
+				case $2 in ao | rang | vw) absent="$absent $2" ;; *) die "--absent: not ao, rang or vw: $2" ;; esac
+				shift 2
+				;;
+			*) die "check: unknown argument: $1" ;;
+		esac
+	done
+	if [ -z "$id" ]; then recipe; id=$PRODUCT_ID; fi
+	[ "$all" = 0 ] || [ -z "$root" ] || die "--all-commands is about the running system: it cannot be used with --root"
+	tmp=$(mktemp -d) || die "cannot make a temporary directory"
+	trap 'rm -rf "$tmp"' EXIT
+
+	managed=$root/etc/claude-code
+	shared=$root/usr/share/$id/agent/skills
+	system=$managed/CLAUDE.md
+
+	# --- the files ---
+	: > "$tmp/missing"; : > "$tmp/files"
+	if [ -f "$system" ] && [ ! -L "$system" ]; then echo "$system" >> "$tmp/files"; else echo "$system: missing" >> "$tmp/missing"; fi
+	for s in $SKILLS; do
+		f=$shared/$s/SKILL.md
+		if [ -f "$f" ] && [ ! -L "$f" ]; then echo "$f" >> "$tmp/files"; else echo "$f: missing" >> "$tmp/missing"; fi
+		l=$managed/.claude/skills/$s
+		if [ ! -L "$l" ]; then
+			echo "$l: missing, or not a link"
+		elif [ "$(readlink "$l")" != "/usr/share/$id/agent/skills/$s" ]; then
+			echo "$l: leads to $(readlink "$l"), not to /usr/share/$id/agent/skills/$s"
+		fi >> "$tmp/missing"
+	done
+	for d in "$shared"/* "$managed"/.claude/skills/*; do
+		[ -e "$d" ] || [ -L "$d" ] || continue
+		case " $SKILLS " in *" ${d##*/} "*) ;; *) echo "$d: not one of the seven skills" >> "$tmp/missing" ;; esac
+	done
+	verdict "the system file, the seven skills and their links are where the agent reads them" "$tmp/missing"
+	if [ ! -s "$tmp/files" ]; then exit 1; fi
+	# shellcheck disable=SC2046
+	set -- $(cat "$tmp/files")
+
+	if [ "$owner" = 1 ]; then
+		: > "$tmp/owner"
+		for f in "$managed" "$managed/.claude" "$managed/.claude/skills" "$shared" "$@"; do
+			[ -e "$f" ] || continue
+			st=$(stat -c '%a %u:%g' "$f")
+			case $f in
+				*.md) [ "$st" = "644 0:0" ] || echo "$f: $st, not 644 0:0" >> "$tmp/owner" ;;
+				*) [ "$st" = "755 0:0" ] || echo "$f: $st, not 755 0:0" >> "$tmp/owner" ;;
+			esac
+		done
+		for s in $SKILLS; do
+			[ -e "$shared/$s" ] || continue
+			st=$(stat -c '%a %u:%g' "$shared/$s")
+			[ "$st" = "755 0:0" ] || echo "$shared/$s: $st, not 755 0:0" >> "$tmp/owner"
+			[ ! -L "$managed/.claude/skills/$s" ] || [ "$(stat -c '%u:%g' "$managed/.claude/skills/$s")" = 0:0 ] \
+				|| echo "$managed/.claude/skills/$s: the link is not root's" >> "$tmp/owner"
+		done
+		verdict "every file and directory of the context is root's and readable by everybody" "$tmp/owner"
+	fi
+
+	# --- the text ---
+	: > "$tmp/front"
+	for s in $SKILLS; do
+		f=$shared/$s/SKILL.md
+		[ -f "$f" ] || continue
+		awk -v want="$s" '
+			NR == 1 && $0 != "---" { print FILENAME ":1: the first line is not ---"; quit = 1; exit }
+			NR > 1 && $0 == "---" { closed = 1; exit }
+			NR > 1 {
+				key = $0; sub(/:.*/, "", key)
+				val = $0; sub(/^[^:]*:[ \t]*/, "", val)
+				if ($0 !~ /^[a-z_-]+:/) print FILENAME ":" NR ": not a key: value line"
+				else if (key == "name") { name = val }
+				else if (key == "description") { desc = val }
+				else print FILENAME ":" NR ": a key that is neither name nor description: " key
+			}
+			END {
+				if (quit) exit
+				if (!closed) { print FILENAME ": the frontmatter is not closed by ---"; exit }
+				if (name != want) print FILENAME ": name is \"" name "\", not " want
+				if (desc == "") print FILENAME ": no description"
+				# A plain YAML value: a colon, a hash or a quote in it can end it early or
+				# make the whole frontmatter unreadable, and the skill then loads without it.
+				else if (desc !~ /^[A-Za-z][A-Za-z0-9 ,.()\/-]*$/) print FILENAME ": the description has a character that is not safe in plain YAML (letters, digits, blanks and , . ( ) / - only)"
+			}
+		' "$f" >> "$tmp/front"
+	done
+	verdict "every skill starts with a frontmatter of name (its directory's) and description" "$tmp/front"
+
+	: > "$tmp/index"
+	if [ -f "$system" ]; then
+		for s in $SKILLS; do has_word "$system" "$s" || echo "$system: does not name $s" >> "$tmp/index"; done
+	fi
+	verdict "the system file names each of the seven skills" "$tmp/index"
+
+	: > "$tmp/subst"
+	grep -n '@[A-Z_][A-Z_]*@' "$@" /dev/null | sed 's/^\([^:]*:[0-9]*\):.*/\1: a placeholder is left/' >> "$tmp/subst" || true
+	if [ -f "$system" ]; then
+		grep -q -F "/usr/share/$id/agent/skills/" "$system" || echo "$system: does not name /usr/share/$id/agent/skills/" >> "$tmp/subst"
+		grep -q -F "/etc/$id/secrets" "$system" || echo "$system: does not name /etc/$id/secrets" >> "$tmp/subst"
+	fi
+	verdict "the product id is filled in ($id) and no placeholder is left" "$tmp/subst"
+
+	not_ascii "$@" > "$tmp/ascii"
+	grep -n -F '://' "$@" /dev/null | sed 's/^\([^:]*:[0-9]*\):.*/\1: an address of another machine/' >> "$tmp/ascii" || true
+	verdict "the text is printable ASCII and names no address of another machine" "$tmp/ascii"
+
+	# --- the ceilings ---
+	for f in "$@"; do
+		b=$(bound_of "$f")
+		case $f in "$system") ceiling=$SYSTEM_CEILING ;; *) ceiling=$SKILL_CEILING ;; esac
+		rel=${f#"$root"}
+		if [ "$b" -le "$ceiling" ]; then
+			ok "$rel: at most $b tokens by the offline bound, ceiling $ceiling"
+		else
+			bad "$rel: $b tokens by the offline bound, over the ceiling of $ceiling"
+		fi
+	done
+
+	# --- the commands ---
+	# One line per code span: "T|C|X <file>:<line> <marked> <span>"; one per line of a block
+	# marked view: "V <file> <n> <line>"; "B <file>:<line> ..." for a block of another kind.
+	awk -v mark="$MARK" '
+		FNR == 1 { fence = 0; nblock = 0 }
+		/^```/ {
+			if (!fence) {
+				fence = 1; kind = substr($0, 4)
+				if (kind == "view") nblock++
+				else print "B " FILENAME ":" FNR " 0 a fenced block that is not marked view"
+			} else fence = 0
+			next
+		}
+		fence { if (kind == "view") print "V " FILENAME " " nblock " " $0; next }
+		{
+			marked = index($0, mark) ? 1 : 0
+			n = split($0, part, "`")
+			if (n < 2) next
+			if (n % 2 == 0) { print "X " FILENAME ":" FNR " 0 a backquote without its pair"; next }
+			for (i = 2; i <= n; i += 2) {
+				span = part[i]
+				first = span; sub(/[ \t].*/, "", first)
+				if (span ~ /^[\/~]/) continue
+				if (first == "ao" || first == "rang" || first == "vw") print "T " FILENAME ":" FNR " " marked " " span
+				else if (first ~ /^[a-z][a-z0-9_.+-]*$/) print "C " FILENAME ":" FNR " " marked " " span
+				else print "X " FILENAME ":" FNR " 0 `" span "` is neither a path nor a command line"
+			}
+		}
+	' "$@" > "$tmp/spans"
+
+	: > "$tmp/shape"
+	sed -n 's/^[XB] \([^ ]*\) 0 \(.*\)/\1: \2/p' "$tmp/spans" | sed "s|^$root||" > "$tmp/shape"
+	verdict "every code span is a path or a command line" "$tmp/shape"
+
+	# --absent: the tool is not there, and the text says what to do then. Its lines go
+	# from the list of what is checked below.
+	for t in $absent; do
+		nskip=$(awk -v t="$t" '$1 == "T" && $4 == t' "$tmp/spans" | wc -l)
+		: > "$tmp/absent"
+		[ -z "$(tool "$t")" ] || echo "$t is on this system: $(tool "$t") (its command lines must be checked: drop --absent $t)" >> "$tmp/absent"
+		grep -q -F "\`$t\` is not found" "$@" || echo "no file says what to do when \`$t\` is not found" >> "$tmp/absent"
+		verdict "$t is not on this system and the context says what to do then; its $((nskip)) command lines are not checked here" "$tmp/absent"
+		awk -v t="$t" '!($1 == "T" && $4 == t) && !(t == "vw" && $1 == "V")' "$tmp/spans" > "$tmp/spans.kept"
+		mv "$tmp/spans.kept" "$tmp/spans"
+	done
+
+	: > "$tmp/tools"
+	set -f
+	grep '^T ' "$tmp/spans" > "$tmp/tspans" || true
+	while read -r _kind where marked span; do
+		# shellcheck disable=SC2086
+		tool_line "${where#"$root"}" "$marked" $span >> "$tmp/tools"
+	done < "$tmp/tspans"
+	set +f
+	ntool=$(wc -l < "$tmp/tspans")
+	verdict "the $((ntool)) command lines of ao, rang and vw name only verbs, words and flags the tools list; a stub is named as $MARK" "$tmp/tools"
+
+	if grep -q '^V ' "$tmp/spans"; then
+		: > "$tmp/views"
+		vw=$(tool vw)
+		grep '^V ' "$tmp/spans" | awk '{ print $2 " " $3 }' | sort -u > "$tmp/blocks"
+		nview=$(wc -l < "$tmp/blocks")
+		while read -r file n; do
+			awk -v f="$file" -v n="$n" '$1 == "V" && $2 == f && $3 == n { sub(/^V [^ ]* [0-9]* ?/, ""); print }' "$tmp/spans" > "$tmp/block.view"
+			if [ -z "$vw" ]; then
+				echo "${file#"$root"}: vw is not there to check the view" >> "$tmp/views"
+			elif ! "$vw" check "$tmp/block.view" > "$tmp/vw.out" 2>&1; then
+				sed "s|^$tmp/block.view|${file#"$root"}: view block $n|" "$tmp/vw.out" >> "$tmp/views"
+			fi
+		done < "$tmp/blocks"
+		verdict "each of the $((nview)) view blocks the skills show passes vw check" "$tmp/views"
+	fi
+
+	if [ "$all" = 1 ]; then
+		: > "$tmp/commands"
+		grep '^C ' "$tmp/spans" | awk '{ print $2 " " $4 }' > "$tmp/cspans" || true
+		while read -r where first; do
+			command -v "$first" > /dev/null 2>&1 || echo "$where: \`$first\` is not a command of this system" >> "$tmp/commands"
+		done < "$tmp/cspans"
+		ncmd=$(awk '{ print $2 }' "$tmp/cspans" | sort -u | wc -l)
+		verdict "the $((ncmd)) other commands the context names are commands of this system" "$tmp/commands"
+	fi
+	exit "$fail"
+}
+
+case ${1:-} in
+	render) shift; render "$@" ;;
+	source) shift; source_check "$@" ;;
+	check) shift; check "$@" ;;
+	bound)
+		shift
+		[ $# -ge 1 ] || die "usage: $0 bound <file>..."
+		for f in "$@"; do
+			[ -f "$f" ] || die "no such file: $f"
+			echo "$(bound_of "$f") $f"
+		done
+		;;
+	*) die "usage: $0 {render <root>|source [--templates <dir>]|check [--root <dir>] [--bin <dir>] [--id <id>] [--owner] [--all-commands] [--absent <tool>]...|bound <file>...}" ;;
+esac

@@ -19,6 +19,16 @@
 #   4. boot 3, the same disk again with no network interface (the reboot of the Done-check):
 #      `claude --version` still prints and nothing ran to make it so.
 #
+# Six checks are T06.8's, their lines start "T06.8": the installed system has the shipped
+# definition of the agent (/usr/share/<product id>/agents.d/claude.agent, copied by the
+# installer), and `rang agent` reads it from there; after a boot /run/os/agent.state says
+# `off` and is the user's, written by a service the installer made for that account;
+# `rang agent use` of a stub agent, as the user, changes it and says so (the last thing of
+# boot 1); after the reboot it says `off` again and the choice is still the stub (the first
+# thing of boot 2, which then makes Claude Code the active agent again and removes the
+# stub: the rest of the test is as it was). The rest of T06.8 is tested in the live image
+# (test/agent-plugin.sh).
+#
 # The Done-check of T06.1 is checked clause by clause; those lines start "Done-check". Its
 # last two clauses (a login by hand, and the mode of the credentials file that login
 # writes) need a person and a subscription: this test never logs in, and checks instead
@@ -172,11 +182,24 @@ script1=$(cat <<'GUEST'
 echo "WHOAMI: $(id -un) $(id -u)"
 echo "NET-ADDR: [$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}')]"
 echo "RANG: $(stat -c '%a %U:%G' /usr/bin/rang 2>/dev/null)"
-rang --help | sed -n 's/^  agent  */RANG-HELP-AGENT: /p'
+# The help names the verb in either of its forms (D03.14: one line per verb, or the names
+# by group once there are too many); what the verb does is the first line of its own help.
+rang --help | grep -q -w agent && echo "RANG-HELP-NAMES-AGENT=yes"
+rang agent --help | sed -n '1s/^rang agent: /RANG-HELP-AGENT: /p'
+# T06.8: the definition of the agent is a file of the installed system, and the one read.
+echo "SHIPPED-AGENT: $(stat -c '%a %U:%G' /usr/share/@ID@/agents.d/claude.agent 2>/dev/null)"
+rang agent list; echo "LIST-RC=$?"
+# T06.8: the state of the agent after a boot, and the service of the installer that wrote it.
+echo "STATE-BOOT1: $(stat -c '%a %U' /run/os/agent.state 2>/dev/null) [$(cat /run/os/agent.state 2>/dev/null)]"
+echo "STATE-DIR: $(stat -c '%a %U:%G' /run/os 2>/dev/null)"
+echo "STATE-SERVICE: $(stat -c '%a %U:%G' /etc/init.d/os-agent-state 2>/dev/null) -> $(readlink /etc/runlevels/boot/os-agent-state 2>/dev/null)"
+echo "STATE-SERVICE-OWNER-LINES: $(grep -c "chown $(id -u) /run/os/agent.state " /etc/init.d/os-agent-state 2>/dev/null) of $(grep -c 'chown .*agent.state' /etc/init.d/os-agent-state 2>/dev/null)"
+echo "SHARE-DIRS: $(stat -c '%a %U:%G' /usr/share/@ID@ 2>/dev/null), $(stat -c '%a %U:%G' /usr/share/@ID@/agents.d 2>/dev/null)"
 # From here on the test's own files in /etc are a commit of their own, so that "clean"
 # below means exactly that: git status prints nothing.
 doas sh -s <<'ROOTSH'
 export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+echo "STATE-SERVICE-TRACKED: $(git -C /etc ls-files init.d/os-agent-state runlevels/boot/os-agent-state | grep -c .)"
 # The repositories file as somebody may well have it: a comment in another encoding (apk
 # reads bytes) and a mode that is not the usual one. Both are there for the whole test.
 printf '# caf\351\n' >> /etc/apk/repositories && chmod 664 /etc/apk/repositories; echo "REPO-FILE-SET=$?"
@@ -190,6 +213,19 @@ rang agent start --yes -- --version; echo "OFFLINE-RC=$?"
 ao --yes claude-code; echo "OFFLINE-AO-RC=$?"
 agent OFFLINE
 state OFFLINE
+# T06.8: an agent of the person's, made the active one. Last: what is above is Claude Code's.
+mkdir -p "$HOME/.config/@ID@/agents.d"
+cat > "$HOME/.config/@ID@/agents.d/stub-agent.agent" <<'STUB'
+agent stub-agent
+check /bin/echo stub-agent 1.0
+ask   /bin/echo -- {prompt}
+needs none
+caps  oneshot offline
+perm  own
+STUB
+rang agent use stub-agent; echo "USE-STUB-RC=$?"
+echo "STATE-USED: $(stat -c '%a %U' /run/os/agent.state 2>/dev/null) [$(cat /run/os/agent.state 2>/dev/null)]"
+echo "CHOICE-USED: [$(cat "$HOME/.config/@ID@/agent" 2>/dev/null)]"
 GUEST
 )
 unset NET
@@ -201,10 +237,33 @@ if [ "$rc" -eq 0 ] && all "$out" "WHOAMI: $DEFAULT_USER 1000" "NET-ADDR: []" "SY
 else
 	bad "boot 1: the installed disk boots with no network interface and $DEFAULT_USER logs in"
 fi
-if all "$out" "RANG: 755 root:root" "RANG-HELP-AGENT: install, check, log in to and start the agent (Claude Code)"; then
-	ok "the installed system has rang, and rang --help describes the agent verb as it is"
+if all "$out" "RANG: 755 root:root" "RANG-HELP-NAMES-AGENT=yes" "RANG-HELP-AGENT: list, choose, check, log in to, start and ask the coding agents"; then
+	ok "the installed system has rang: rang --help names the agent verb, and rang agent --help describes it as it is"
 else
-	bad "the installed system has rang, and rang --help describes the agent verb as it is"
+	bad "the installed system has rang: rang --help names the agent verb, and rang agent --help describes it as it is"
+fi
+if all "$out" "SHIPPED-AGENT: 644 root:root" "LIST-RC=0" \
+	"* claude: Claude Code; caps interactive oneshot tools mcp skills cost model; needs net; perm own; /usr/share/$PRODUCT_ID/agents.d/claude.agent"; then
+	ok "T06.8: the installed system has the shipped definition of the agent (root's, mode 644), and rang agent list reads it from there"
+else
+	bad "T06.8: the installed system has the shipped definition of the agent (root's, mode 644), and rang agent list reads it from there"
+fi
+if all "$out" "STATE-BOOT1: 644 $DEFAULT_USER [off]" "STATE-DIR: 755 root:root"; then
+	ok "T06.8: after a boot of the installed system /run/os/agent.state says off, is $DEFAULT_USER's, mode 644, in a directory that is root's"
+else
+	bad "T06.8: after a boot of the installed system /run/os/agent.state says off, is $DEFAULT_USER's, mode 644, in a directory that is root's"
+fi
+if all "$out" "STATE-SERVICE: 755 root:root -> /etc/init.d/os-agent-state" "STATE-SERVICE-OWNER-LINES: 1 of 1" "STATE-SERVICE-TRACKED: 2" \
+	"SHARE-DIRS: 755 root:root, 755 root:root"; then
+	ok "T06.8: the service that writes it is the installer's: root's, in the runlevel boot, in the first commit of /etc, and it names the account by its uid (1000); /usr/share/$PRODUCT_ID and agents.d are root's, mode 755"
+else
+	bad "T06.8: the service that writes it is the installer's: root's, in the runlevel boot, in the first commit of /etc, and it names the account by its uid (1000); /usr/share/$PRODUCT_ID and agents.d are root's, mode 755"
+fi
+if all "$out" "rang agent: stub-agent is the active agent now; /run/os/agent.state says stub-agent" "USE-STUB-RC=0" \
+	"STATE-USED: 644 $DEFAULT_USER [stub-agent]" "CHOICE-USED: [stub-agent]"; then
+	ok "T06.8: rang agent use stub-agent, as $DEFAULT_USER on the installed system, changes /run/os/agent.state to stub-agent and says so in one line"
+else
+	bad "T06.8: rang agent use stub-agent, as $DEFAULT_USER on the installed system, changes /run/os/agent.state to stub-agent and says so in one line"
 fi
 if all "$out" "REPO-FILE-SET=0" "BASE-REPO-FILE: 664 root:root" "SCAFFOLD-RC=0" "BASE-STATE-RC=0" "BASE-COMMITS: 2" "BASE-STATUS-LINES: 0" "BASE-KEY: absent" \
 	"BASE-REPO-LINES: 0 of 3" "BASE-WORLD: claude-code 0, bash 0" "BASE-PACKAGE: [] rc=1" "BASE-BASH: [] rc=1" "BASE-PROGRAM=absent" "BASE-CREDENTIALS=absent"; then
@@ -233,6 +292,14 @@ fi
 
 # --- 3. boot 2, with a network interface: the refusals, then the install. ---
 script2=$(cat <<'GUEST'
+# T06.8: after the reboot the state says off again and the choice is still the stub. Then
+# Claude Code is the active agent again and the stub is gone: from here on, as before.
+echo "STATE-BOOT2: $(stat -c '%a %U' /run/os/agent.state 2>/dev/null) [$(cat /run/os/agent.state 2>/dev/null)]"
+echo "CHOICE-BOOT2: [$(cat "$HOME/.config/@ID@/agent" 2>/dev/null)]"
+rang agent list | sed -n 's/^\* \([a-z0-9-]*\):.*/ACTIVE-BOOT2: \1/p'
+rang agent use claude; echo "USE-CLAUDE-RC=$?"
+rm "$HOME/.config/@ID@/agents.d/stub-agent.agent"; echo "STUB-REMOVED=$?"
+rang agent list | sed 's/^/LIST-RESTORED: /'
 i=0
 until ip -4 addr show eth0 2>/dev/null | grep -q 'inet ' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
 echo "NET-ADDR: [$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}')]"
@@ -355,6 +422,18 @@ if [ "$rc" -eq 0 ] && line "$out" "SYNCED=0" && rline "$out" 'NET-ADDR: \[[0-9]+
 else
 	bad "boot 2: the installed disk boots with a network interface and gets an address"
 fi
+if all "$out" "STATE-BOOT2: 644 $DEFAULT_USER [off]" "CHOICE-BOOT2: [stub-agent]" "ACTIVE-BOOT2: stub-agent"; then
+	ok "T06.8: after a reboot /run/os/agent.state says off again ($DEFAULT_USER's, mode 644), and the recorded choice is still stub-agent"
+else
+	bad "T06.8: after a reboot /run/os/agent.state says off again ($DEFAULT_USER's, mode 644), and the recorded choice is still stub-agent"
+fi
+if all "$out" "rang agent: claude is the active agent now; /run/os/agent.state says off (claude is not installed)" "USE-CLAUDE-RC=0" "STUB-REMOVED=0" \
+	"LIST-RESTORED: * claude: Claude Code; caps interactive oneshot tools mcp skills cost model; needs net; perm own; /usr/share/$PRODUCT_ID/agents.d/claude.agent" &&
+	[ "$(printf '%s\n' "$out" | grep -c '^LIST-RESTORED: ')" -eq 1 ]; then
+	ok "T06.8: rang agent use claude, not installed yet: the state file says off and the line says why; claude is the only agent and the active one again"
+else
+	bad "T06.8: rang agent use claude, not installed yet: the state file says off and the line says why; claude is the only agent and the active one again"
+fi
 if rline "$out" 'NOKEY-APK-RC=[1-9][0-9]*' && rline "$out" 'NOKEY-APK-UNTRUSTED: [1-9][0-9]*'; then
 	ok "apk alone, without the vendor's key, does not trust the repository index (UNTRUSTED signature)"
 else
@@ -428,13 +507,13 @@ else
 	bad "Done-check 3: claude doctor shows Package manager: apk"
 fi
 check "F54: on the installed system bash --noprofile --norc -o pipefail -c 'echo ok' prints ok" line "$out" "BASH-RUN: [ok] rc=0"
-if all "$out" "COMMIT-FILE: apk/keys/$KEY_NAME" "COMMIT-FILE: apk/repositories" "COMMIT-FILE: apk/world" \
+if all "$out" "COMMIT-FILE: apk/keys/$KEY_NAME" "COMMIT-FILE: apk/repositories" "COMMIT-FILE: apk/world" "COMMIT-FILE: apk/world.lock" \
 	"COMMIT-REPO-LINE: 1" "COMMIT-KEY: $KEY_PIN" "COMMIT-WORLD: claude-code 1, bash 1" "COMMIT-WORLD-DIFF: +claude-code" "COMMIT-WORLD-DIFF: +bash" \
 	"INSTALL-SUBJECT: add: claude-code bash" "INSTALL-COMMITS: 3" &&
 	[ "$(printf '%s\n' "$out" | grep -c '^COMMIT-WORLD-DIFF: ')" -eq 2 ]; then
-	ok "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256) and the two world lines, claude-code and bash"
+	ok "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256), the two world lines, claude-code and bash, and the lock file (T05.11)"
 else
-	bad "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256) and the two world lines, claude-code and bash"
+	bad "the install is one commit (add: claude-code bash) holding the repository line, the key (the pinned SHA-256), the two world lines, claude-code and bash, and the lock file (T05.11)"
 fi
 if all "$out" "REPO-BYTES: the old bytes and the line, on disk and in the commit" "REPO-COMMENT: 1" "INSTALL-REPO-FILE: 664 root:root" "RESTORED-REPO-FILE: 664 root:root"; then
 	ok "the repositories file keeps every byte (a comment that is not UTF-8), its mode (664) and its owner; the line is added after them, on disk and in the commit"

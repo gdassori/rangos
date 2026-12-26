@@ -9,10 +9,24 @@ one whose job died early, simply lacks some - every reader here returns None for
 value and the pages show a dash):
   commit, date, pass, reason, workflow_run_url      who/when/what happened
   steps, timings_s, guest_uptime_s, images          the desktop smoke test (qemu.py desktopboot)
+  images: {<name>.png: {bytes,                      its screenshots (null: not taken)
+           caption    what the picture shows
+           view}}     the view file, when the picture is a view that `vw run` draws in a
+                      terminal window in sway
+  smoke_format        2 from the day the smoke test shows views in sway and says so; a run
+                      without it is an older run
+  view_window         the size of that terminal window, in characters ("98x25")
   ci: {branch, event, job_seconds, boot_s,          recorded by test/ci-collect.py
        sizes: {uki, iso, initrd}, steps_s: [[name, s]..],
        tests: [{cmd, result, seconds, ok, fail}]}
-and next to it runs/<id>/showcase/index.json, the captures of test/showcase.sh.
+and next to it runs/<id>/showcase/index.json, the captures of test/showcase.sh:
+  format              2 from the day the captures of `vw run` are taken with their data and
+                      say so; a manifest without it is an older run
+  captures: [{id, title, command, kind ("screen" or "text"), file, exit_status,
+              note    a sentence on what is shown
+              keys    the keys pressed after the command, in order (terminal screens)
+              shows   of a drawn view (`vw run`): "data" (its sources have delivered) or
+                      "empty" (it is shown without data on purpose)}]
 """
 import html
 import json
@@ -68,6 +82,10 @@ td.nowrap { white-space: nowrap; }
   margin: 0.75rem 0; }
 .shots img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 4px;
   display: block; }
+.shots figure { margin: 0; }
+.shots figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 0.3rem; }
+.shots.views { grid-template-columns: 1fr; gap: 1.25rem; }
+.shots.views figcaption { font-size: 0.92rem; color: var(--fg); margin: 0 0 0.35rem; }
 code { background: var(--soft); padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
 figure.cap { margin: 1rem 0 1.5rem; }
@@ -324,17 +342,61 @@ def build_section(run):
     return body
 
 
+def shot_info(value):
+    """What run.json says of one screenshot: a dict (older runs: only its size)."""
+    return value if isinstance(value, dict) else {}
+
+
+def view_shots(run):
+    """The screenshots of a run that are views drawn in sway: [(name, info)], in order."""
+    images = run.get("images") if isinstance(run.get("images"), dict) else {}
+    return [(name, images[name]) for name in sorted(images) if images[name] and shot_info(images[name]).get("view")]
+
+
+def shot_id(name):
+    """The id of a screenshot's figure on a page."""
+    return "shot-" + re.sub(r"\.png$", "", str(name))
+
+
+def shot_figure(name, info, rel, caption_first=False):
+    caption = str(shot_info(info).get("caption") or "")
+    alt = caption or f"screenshot {name}"
+    img = (
+        f'<a href="{rel}{esc(name)}"><img src="{rel}{esc(name)}" alt="{esc(alt)}" '
+        'width="1280" height="720" loading="lazy"></a>'
+    )
+    cap = f"<figcaption>{esc(caption)}</figcaption>" if caption else ""
+    inner = cap + img if caption_first else img + cap
+    return f'<figure id="{esc(shot_id(name))}">{inner}</figure>'
+
+
 def desktop_section(run, rel=""):
+    """The screenshots of the graphical smoke test, small and side by side; then the views
+    `vw run` drew in a terminal window in sway, one to a row at the width of the page, so
+    that their text can be read without opening the picture; then the steps."""
     body = '<h3 id="desktop">Desktop smoke test</h3>'
     images = run.get("images") if isinstance(run.get("images"), dict) else {}
+    views = view_shots(run)
+    view_names = {name for name, _ in views}
     shots = "".join(
-        f'<a href="{rel}{esc(name)}"><img src="{rel}{esc(name)}" alt="screenshot {esc(name)}" '
-        'width="1280" height="720" loading="lazy"></a>'
+        shot_figure(name, images[name], rel)
         for name in sorted(images)
-        if images[name]
+        if images[name] and name not in view_names
     )
     if shots:
         body += f'<div class="shots">{shots}</div>'
+    if views:
+        window = str(run.get("view_window") or "")
+        body += (
+            '<p id="views-in-sway">Views in sway: <code>vw run</code> in a terminal window'
+            + (f" of {esc(window)} characters" if re.fullmatch(r"\d+x\d+", window) else "")
+            + " in the graphical session of this run. Each picture was taken once the data of "
+            "the view was on the screen of that terminal.</p>"
+        )
+        body += '<div class="shots views">' + "".join(
+            shot_figure(name, info, rel, caption_first=True) for name, info in views
+        ) + "</div>"
+        shots = True
     steps = run.get("steps") if isinstance(run.get("steps"), dict) else {}
     rows = [[esc(k), status_span(v == "ok"), DASH] for k, v in sorted(steps.items())]
     for key, label in (("timings_s", "since power-on, host clock"), ("guest_uptime_s", "guest uptime")):
@@ -351,25 +413,83 @@ def showcase_section(captures):
     body = '<h3 id="showcase">Showcase: captured in the booted image</h3>'
     if not captures:
         return body + '<p class="muted">Not recorded by this run.</p>'
+    body += "<p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run"
     if captures[0].get("vw_mode") == "check":
         body += (
-            "<p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run. "
-            "<code>vw</code> can check a view today; drawing it is the work of the views "
-            "runtime, and these captures switch to the drawn views by themselves once "
-            "<code>vw run</code> exists.</p>"
+            ". When this run was taken <code>vw</code> could check a view and not yet draw "
+            "it: its captures here are the check of two example views, not the views "
+            "themselves.</p>"
+        )
+    elif any(cap.get("shows") for cap in captures):
+        body += (
+            ": first the views that <code>vw run</code> draws in a terminal, each with the "
+            "data of that machine and captured once its sources had delivered, then what "
+            "the commands of the system print.</p>"
         )
     else:
-        body += "<p>Taken by <code>test/showcase.sh</code> in the virtual machine of this run.</p>"
+        body += ".</p>"
     for cap in captures:
         kind = "terminal screen" if cap.get("kind") == "screen" else "output"
         text = cap.get("text", "")
         rendered = ansi_to_html(text) if cap.get("kind") == "screen" else esc(strip_ansi(text).rstrip("\n"))
+        caption = f'{esc(cap.get("title", cap["id"]))} <span class="muted">({kind})</span>'
+        if isinstance(cap.get("note"), str) and cap["note"]:
+            caption += f"<br>{esc(cap['note'])}"
+        caption += f'<br><code>$ {esc(cap.get("command", ""))}</code>'
+        keys = cap.get("keys")
+        if isinstance(keys, list) and keys:
+            caption += " then the keys " + " ".join(f"<code>{esc(k)}</code>" for k in keys)
         body += (
-            f'<figure class="cap" id="cap-{esc(cap["id"])}"><figcaption>{esc(cap.get("title", cap["id"]))}'
-            f' <span class="muted">({kind})</span><br><code>$ {esc(cap.get("command", ""))}</code></figcaption>'
+            f'<figure class="cap" id="cap-{esc(cap["id"])}"><figcaption>{caption}</figcaption>'
             f'<pre class="term" tabindex="0">{rendered}</pre></figure>'
         )
     return body
+
+
+# --- a drawn view (`vw run`): is it an empty frame? ----------------------------------------
+
+# The heading of a table, list, chart or log: `== label [what it holds] ====` when the
+# widget has the focus, `-- ... ----` when it does not.
+_VIEW_HEADING_RE = re.compile(r"^(?:==|--) (.*?) ?[=-]*$")
+_VIEW_ROWS_RE = re.compile(r"(?:^| )(\d+)(?:/\d+)? rows(?: |$)")
+_VIEW_BUTTONS_RE = re.compile(r"^(?: *>?\[ [^\]]+ \]<?)+ *$")
+
+
+def view_frame_problems(text):
+    """Why a terminal screen of `vw run` is an empty frame rather than a view with its data;
+    [] when it is not one. text is the capture, with or without its escape sequences. The
+    renderer says itself when a source has not delivered: `no data yet` in the title bar,
+    `loading` at the end of a widget's heading or as `[loading]` after a line of text,
+    `0 rows` in the heading of a table or list. Besides that, a view with data has at least
+    one line between its title bar and its status bar that is neither a heading nor a row
+    of buttons."""
+    lines = [line.rstrip() for line in strip_ansi(text).split("\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    problems = []
+    if any("no data yet" in line for line in lines):
+        problems.append('it says "no data yet"')
+    rows = 0
+    for line in lines[1:-1]:
+        if not line.strip():
+            continue
+        heading = _VIEW_HEADING_RE.match(line)
+        if heading:
+            what = heading.group(1)
+            if what == "loading" or what.endswith(" loading"):
+                problems.append(f'a widget is still loading ("{what}")')
+            count = _VIEW_ROWS_RE.search(what)
+            if count and int(count.group(1)) == 0:
+                problems.append(f'a table or list has no rows ("{what}")')
+            continue
+        if "[loading]" in line:
+            problems.append(f'a line of text is still loading ("{line.strip()}")')
+        if _VIEW_BUTTONS_RE.match(line):
+            continue
+        rows += 1
+    if not rows:
+        problems.append("no line of data between the title bar and the status bar")
+    return problems
 
 
 # --- terminal captures: escape sequences -> HTML ------------------------------------------

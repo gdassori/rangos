@@ -41,11 +41,36 @@
 //! What the vendor's program needs and its package does not depend on (bash, for Claude
 //! Code) is added to the names of the request: the same transaction, commit and rollback.
 //!
+//! T05.11 (ruling 1.32, X22): every such commit also holds `/etc/apk/world.lock`, the exact
+//! installed set (module `worldlock`), written under the same lock and undone with the
+//! change when it cannot be recorded. A try never changes it: what is only being tried is
+//! left out of it. `rang apply` (`run_apply_user`, and `ao-priv apply` in the root half)
+//! makes the installed packages match a world file that was edited by hand or checked out,
+//! rewrites the lock file, and commits both.
+//!
+//! What the commit of an apply holds besides those two files is what is established as the
+//! transaction's (`transaction_paths`, by the rules of module `etcown`): the files of the
+//! packages it installed, removed or replaced, by apk's file lists, and what their scripts
+//! wrote, by its content; never "whatever changed", and never a path somebody staged
+//! meanwhile. What changed and is not established is left as it is and named. Every commit
+//! is built in an index of this program's own (`commit`), from what each of its paths held
+//! when it was read, once (`hold`): the bytes that were judged are the bytes that are
+//! committed, and git is never asked to read a path of `/etc` for a commit. The branch and
+//! the repository's index then move to the commit together, with the repository's index
+//! lock held, which every git command that stages or commits waits for or stops at
+//! (`publish`): the branch moves only if its last commit is still the one the new commit
+//! was built on, and the index changes for the committed paths only, and not for one that
+//! somebody staged meanwhile. So an edit made or staged in `/etc` while this ran is neither
+//! committed nor unstaged nor lost, and a commit somebody else made meanwhile is never
+//! undone: then nothing is recorded and the change is taken back.
+//!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
+use crate::etcown;
 use crate::sub;
 use crate::vendor::{self, KeyState, Vendor};
-use std::collections::BTreeSet;
+use crate::worldlock::{self, Pkg, WorldLock};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -60,6 +85,9 @@ const ETC: &str = "/etc";
 const WORLD: &str = "/etc/apk/world";
 /// `WORLD` as the `/etc` repository names it.
 const WORLD_REL: &str = "apk/world";
+/// The exact installed set, committed with `WORLD` (module `worldlock`).
+const LOCK_FILE: &str = "/etc/apk/world.lock";
+const LOCK_REL: &str = "apk/world.lock";
 /// How long a request waits for the one that holds the lock before it gives up.
 const LOCK_WAIT_SECS: u64 = 120;
 
@@ -326,6 +354,106 @@ pub fn uncommitted(names: &[String], installed: &[&str], recorded: &[&str]) -> V
     names.iter().filter(|n| installed.contains(&n.as_str()) && !recorded.contains(&n.as_str())).cloned().collect()
 }
 
+/// What follows `rang apply`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ApplyArgs {
+    /// Commit an edit of the world file that is not committed yet, together with the result.
+    pub commit: bool,
+    pub json: bool,
+}
+
+/// Parses what follows `apply`: `--commit` and `--json`, and nothing else. No word is a
+/// package name here: what to install is what the world file says.
+pub fn parse_apply(args: &[String]) -> Result<ApplyArgs, String> {
+    let mut a = ApplyArgs::default();
+    for arg in args {
+        match arg.as_str() {
+            "--commit" => a.commit = true,
+            "--json" => a.json = true,
+            _ if arg.starts_with('-') => return Err(format!("unknown flag: {}", printable(arg))),
+            _ => return Err(format!("unexpected argument: {} (the packages are the ones {WORLD} names)", printable(arg))),
+        }
+    }
+    Ok(a)
+}
+
+/// The names that are only being tried: in the world file on disk, with a try record, and
+/// not in `committed` (a world file as a commit has or will have it).
+pub fn tried_extras(tried: &[String], disk: &str, committed: &str) -> Vec<String> {
+    let keep = names_in(committed);
+    let mut extras: Vec<String> = names_in(disk).into_iter().filter(|n| tried.iter().any(|t| t == n) && !keep.contains(n)).map(str::to_string).collect();
+    extras.sort_unstable();
+    extras.dedup();
+    extras
+}
+
+/// The lines of a world file, less those of the packages named in `without`.
+pub fn world_without<'a>(world: &'a str, without: &[String]) -> Vec<&'a str> {
+    world_lines(world).into_iter().filter(|l| !without.iter().any(|n| n == world_name(l))).collect()
+}
+
+/// True if two sets of world lines hold the same lines, whatever their order.
+pub fn same_lines(a: &[&str], b: &[&str]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+/// The first protected package that was asked for by name (`was`: the names of the world
+/// file of the last commit, and of the one the system was last resolved from) and that the
+/// world file to apply (`lines`) no longer lists: `rang apply` removes it no more than
+/// `ao rm` does.
+pub fn dropped_protected<'a>(was: &[&'a str], lines: &[&str]) -> Option<&'a str> {
+    let now: Vec<&str> = lines.iter().map(|l| world_name(l)).collect();
+    was.iter().copied().find(|n| PROTECTED.contains(n) && !now.contains(n))
+}
+
+/// The uncommitted paths of `/etc` that stand in the way of an apply: every path that
+/// differs from the last commit (`dirty`), less what the tries in progress changed
+/// (`try_paths`, and the world file when the tried names are all that differs in it).
+pub fn pending_paths(dirty: &BTreeSet<Vec<u8>>, try_paths: &BTreeSet<Vec<u8>>, world_is_tries_only: bool) -> Vec<Vec<u8>> {
+    dirty.iter().filter(|p| !try_paths.contains(*p) && !(world_is_tries_only && p.as_slice() == WORLD_REL.as_bytes())).cloned().collect()
+}
+
+/// At most three of `paths`, made safe to print, and how many more there are.
+pub fn path_list(paths: &[Vec<u8>]) -> String {
+    let mut shown: Vec<String> = paths.iter().take(3).map(|p| printable(&String::from_utf8_lossy(p))).collect();
+    if paths.len() > 3 {
+        shown.push(format!("and {} more", paths.len() - 3));
+    }
+    shown.join(", ")
+}
+
+/// The message of the commit an apply makes: the names the world file gained and lost
+/// against the last commit; when it names the same packages as before, how many packages
+/// were installed, removed and replaced (`delta`); and the lock file when it is all there
+/// is to commit.
+pub fn apply_message(head: &str, world: &str, delta: (usize, usize, usize)) -> String {
+    let (was, now) = (names_in(head), names_in(world));
+    let mut words: Vec<String> = now.iter().filter(|n| !was.contains(n)).map(|n| format!("+{n}")).collect();
+    words.extend(was.iter().filter(|n| !now.contains(n)).map(|n| format!("-{n}")));
+    match words.len() {
+        0 => {
+            let parts: Vec<String> = [(delta.0, "installed"), (delta.1, "removed"), (delta.2, "replaced")]
+                .iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| format!("{n} {what}"))
+                .collect();
+            if parts.is_empty() {
+                "apply: world.lock".to_string()
+            } else {
+                format!("apply: {}", parts.join(", "))
+            }
+        }
+        1..=12 => format!("apply: {}", words.join(" ")),
+        n => format!("apply: {n} changes to the world file"),
+    }
+}
+
+/// A list of names as a JSON array of strings.
+pub fn json_names(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("\"{}\"", n.chars().flat_map(char::escape_default).collect::<String>())).collect();
+    format!("[{}]", quoted.join(","))
+}
+
 /// The one lock of a package transaction and its record in `/etc`: an exclusive flock(2)
 /// on a file only root can open. The kernel drops it when the file is closed, and so on
 /// every way out of the process that holds it, a kill included; no program started by the
@@ -502,7 +630,42 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if is_root() {
         return run_request(&req, &mut io);
     }
-    elevate(&req, &mut io)
+    let mut words = vec![req.verb.word()];
+    if req.json {
+        words.push("--json");
+    }
+    if req.promote {
+        words.push("--promote");
+    }
+    words.push("--");
+    words.extend(req.names.iter().map(String::as_str));
+    elevate("ao", &words, &mut io)
+}
+
+/// `rang apply [--commit] [--json]` as typed by the user (or by root): makes the installed
+/// packages match the world file, in the root half. Nothing is asked: the request is the
+/// world file itself, and the root half refuses, before it changes anything, whatever in
+/// `/etc` is not committed. Exit codes: D03.14.
+pub fn run_apply_user(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let a = match parse_apply(args) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = writeln!(err, "rang apply: {e}");
+            return 2;
+        }
+    };
+    let mut io = Io { out, err, json: a.json };
+    if is_root() {
+        return apply_request(&a, &mut io);
+    }
+    let mut words = vec!["apply"];
+    if a.commit {
+        words.push("--commit");
+    }
+    if a.json {
+        words.push("--json");
+    }
+    elevate("rang apply", &words, &mut io)
 }
 
 /// Resolves the request without changing anything: `apk add --simulate` (`del` for `rm`).
@@ -620,27 +783,21 @@ fn vendor_preflight(vendors: &[&Vendor], apk: &mut Command) -> Result<Option<Scr
     Ok(Some(scratch))
 }
 
-/// Hands the request to the root half through doas, which asks for the account password
-/// on the terminal. doas takes this process's place (exec), so the exit status is the root
-/// half's own, and doas sees the caller's shell as its parent: that is what its `persist`
-/// keys on, so a password typed for one `ao` holds for the next one in the same shell.
-fn elevate(req: &Request, io: &mut Io) -> u8 {
+/// Hands the request (`words`, what follows the root half's name) to the root half through
+/// doas, which asks for the account password on the terminal. doas takes this process's
+/// place (exec), so the exit status is the root half's own, and doas sees the caller's shell
+/// as its parent: that is what its `persist` keys on, so a password typed for one `ao` holds
+/// for the next one in the same shell. The root half checks every word again.
+fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
     if !Path::new(HELPER).exists() {
-        io.fail(&format!("ao: cannot become root: {HELPER} is not on this system; nothing was changed"));
+        io.fail(&format!("{who}: cannot become root: {HELPER} is not on this system; nothing was changed"));
         return 3;
     }
     let mut c = Command::new("doas");
-    c.arg(HELPER).arg(req.verb.word());
-    if req.json {
-        c.arg("--json");
-    }
-    if req.promote {
-        c.arg("--promote");
-    }
-    c.arg("--").args(&req.names);
+    c.arg(HELPER).args(words);
     let _ = io.out.flush();
     let e = c.exec();
-    io.fail(&format!("ao: cannot become root: doas: {e}; nothing was changed"));
+    io.fail(&format!("{who}: cannot become root: doas: {e}; nothing was changed"));
     3
 }
 
@@ -648,16 +805,19 @@ fn elevate(req: &Request, io: &mut Io) -> u8 {
 // the root half
 // ---------------------------------------------------------------------------
 
-/// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv gc`, and the
-/// internal `ao-priv watch <pid> <starttime>`. Root only.
+/// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
+/// [--json]`, `ao-priv gc`, and the internal `ao-priv watch <pid> <starttime>` and `ao-priv
+/// world-lock` (prints the lock file for the system as it is, for the installer's first
+/// commit; reads only). Root only. Whatever the caller's half checked is checked again here:
+/// the words come through doas from a program the user runs.
 pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let verb = match args.first().map(String::as_str) {
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("gc") | Some("watch") => None,
+        Some("apply") | Some("gc") | Some("watch") | Some("world-lock") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv gc");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv gc");
             return 2;
         }
     };
@@ -671,8 +831,22 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         return 3;
     }
     let Some(verb) = verb else {
+        if args[0] == "apply" {
+            return match parse_apply(&args[1..]) {
+                Ok(a) => apply_request(&a, &mut Io { out, err, json: a.json }),
+                Err(e) => {
+                    let _ = writeln!(err, "ao-priv apply: {e}");
+                    2
+                }
+            };
+        }
         let mut io = Io { out, err, json: false };
-        return if args[0] == "gc" && args.len() == 1 {
+        return if args[0] == "world-lock" && args.len() == 1 {
+            print_lock(&mut io)
+        } else if args[0] == "world-lock" {
+            io.fail("usage: ao-priv world-lock");
+            2
+        } else if args[0] == "gc" && args.len() == 1 {
             gc(None, &mut io)
         } else if args[0] == "watch" && args.len() == 3 {
             watch(&args[1], &args[2], &mut io)
@@ -766,13 +940,39 @@ fn git() -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["-C", ETC]);
+        .arg("-C")
+        .arg(repo_dir());
     c
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A scratch repository that stands in for `/etc` in a unit test of this thread.
+    static TEST_REPO: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The repository git works in: `/etc`. (A unit test may put a scratch repository in its
+/// place for its own thread; that switch is not compiled into the programs.)
+fn repo_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_REPO.with(|repo| repo.borrow().clone()) {
+        return dir;
+    }
+    PathBuf::from(ETC)
 }
 
 /// Runs git, feeding `input` to it; its stdout if it succeeded, its stderr as the error.
 fn git_io(args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut child = git()
+    git_index_io(None, args, input)
+}
+
+/// `git_io`, on the index file `index` instead of the repository's when one is given.
+fn git_index_io(index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    let mut c = git();
+    if let Some(index) = index {
+        c.env("GIT_INDEX_FILE", index);
+    }
+    let mut child = c
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -821,6 +1021,133 @@ fn read_world() -> Result<String, String> {
     std::fs::read_to_string(WORLD).map_err(|e| format!("cannot read {WORLD}: {e}"))
 }
 
+/// The lock file as it is on disk and what it says; `None` when there is none. A lock file
+/// that cannot be read, or that is not what `worldlock::render` writes, is an error.
+fn read_lock() -> Result<Option<(Vec<u8>, WorldLock)>, String> {
+    let bytes = match std::fs::read(LOCK_FILE) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {LOCK_FILE}: {e}")),
+    };
+    let lock = std::str::from_utf8(&bytes).map_err(|_| "it is not text".to_string()).and_then(worldlock::parse).map_err(|e| {
+        format!("{LOCK_FILE} is malformed ({e}): restore it (git -C {ETC} checkout {LOCK_REL}) or delete it, and it is written again")
+    })?;
+    Ok(Some((bytes, lock)))
+}
+
+/// apk's own database of installed packages, as it is now (a file; apk is not run).
+fn installed_db() -> Result<String, String> {
+    for path in worldlock::DB_PATHS {
+        match std::fs::read_to_string(path) {
+            Ok(db) => return Ok(db),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read apk's database of installed packages, {path}: {e}")),
+        }
+    }
+    Err(format!("apk's database of installed packages is not there ({})", worldlock::DB_PATHS[0]))
+}
+
+/// The packages a database of installed packages lists.
+fn pkgs_of(db: &str) -> Result<Vec<Pkg>, String> {
+    worldlock::installed(db).map_err(|e| format!("cannot use apk's database of installed packages ({}): {e}", worldlock::DB_PATHS[0]))
+}
+
+/// The installed packages, read from apk's own database of them.
+fn installed_pkgs() -> Result<Vec<Pkg>, String> {
+    pkgs_of(&installed_db()?)
+}
+
+/// The names of the packages that are installed for the tries alone: what `apk del` of the
+/// tried names (`extras`) would remove, asked with `--simulate`, which changes nothing.
+/// Not run at all when nothing is being tried.
+fn try_only(extras: &[String]) -> Result<BTreeSet<String>, String> {
+    if extras.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let o = Command::new("apk")
+        .args(["del", "--simulate"])
+        .args(extras)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run apk: {e}"))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    if !o.status.success() {
+        let said = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Err(format!("cannot tell which packages are only being tried (apk del --simulate: {})", printable(&said)));
+    }
+    Ok(worldlock::purged(&text))
+}
+
+/// The packages the lock file lists: the installed ones, less those that are installed for
+/// the tries alone (`extras`: the tried names).
+fn locked_pkgs(extras: &[String]) -> Result<Vec<Pkg>, String> {
+    let mut pkgs = installed_pkgs()?;
+    let tried = try_only(extras)?;
+    pkgs.retain(|p| !tried.contains(&p.name));
+    Ok(pkgs)
+}
+
+/// The names the world file on disk (`disk`) holds for a try only, given the world file
+/// being committed. An error if the try records cannot be read: a tried package is never
+/// written into the lock file because its record could not be seen.
+fn extras_now(disk: &str, committed: &str) -> Result<Vec<String>, String> {
+    Ok(tried_extras(&records_of(&try_records()?, None), disk, committed))
+}
+
+/// The lock file to commit with the world file `committed`, the world file on disk being
+/// `disk`: the installed set and the world it was resolved from, both without the tries.
+fn lock_text(disk: &str, committed: &str) -> Result<String, String> {
+    let extras = extras_now(disk, committed)?;
+    Ok(worldlock::render(&worldlock::world_entries(disk, &extras, world_name), &locked_pkgs(&extras)?))
+}
+
+/// Writes a file of `/etc/apk` in one step (a new file, renamed over the old one, the way
+/// apk itself replaces the world file), mode 0644 whatever the umask.
+fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let new = format!("{path}.new");
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(&new)?;
+        f.write_all(bytes)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        f.sync_all()?;
+        std::fs::rename(&new, path)
+    })();
+    written.map_err(|e: std::io::Error| {
+        let _ = std::fs::remove_file(&new);
+        format!("cannot write {path}: {e}")
+    })
+}
+
+/// After a change that could not be recorded: the lock file is again what it was before
+/// (or absent, if there was none). The index of the repository needs nothing: `commit`
+/// changes it only together with the branch, never when the change is not recorded. What
+/// could not be put back is returned, one line each, with the path.
+fn unrecord(b: &Before) -> Vec<String> {
+    let put_back = match &b.lock {
+        Some((bytes, _)) if std::fs::read(LOCK_FILE).ok().as_ref() != Some(bytes) => write_file(LOCK_FILE, bytes),
+        Some(_) => Ok(()),
+        None => match std::fs::remove_file(LOCK_FILE) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot remove {LOCK_FILE}: {e}")),
+            _ => Ok(()),
+        },
+    };
+    put_back.err().map(|e| format!("{LOCK_FILE} is not what it was ({e})")).into_iter().collect()
+}
+
+/// Why a change could not be recorded, and what the attempt left behind that could not be
+/// taken back (nothing, almost always).
+struct NotRecorded {
+    why: String,
+    left: Vec<String>,
+}
+
+impl From<String> for NotRecorded {
+    fn from(why: String) -> NotRecorded {
+        NotRecorded { why, left: Vec::new() }
+    }
+}
+
 /// What `/etc` looked like before an operation, to tell its changes from older ones.
 struct Before {
     repo: bool,
@@ -828,14 +1155,21 @@ struct Before {
     world: String,
     /// The world file of the last commit (empty without a repository).
     head: String,
+    /// The lock file as it was on disk, to put back when a change cannot be recorded, and
+    /// what it says; `None` when there was none (and always without a repository).
+    lock: Option<(Vec<u8>, WorldLock)>,
 }
 
 /// Taken before anything is changed. Refuses when somebody has staged changes in the `/etc`
 /// repository without committing them: they would end up in a commit named after a package.
+/// Refuses as well when the lock file is there and cannot be read as one: what it says is
+/// never guessed, and it is never taken for an empty one. And refuses when the repository's
+/// index lock is there and stays: the change could not be recorded (`publish`), and a lock
+/// that a stopped program left behind is better named before a package is touched.
 fn before() -> Result<Before, String> {
     let world = read_world().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     if !has_repo() {
-        return Ok(Before { repo: false, dirty: BTreeSet::new(), world, head: String::new() });
+        return Ok(Before { repo: false, dirty: BTreeSet::new(), world, head: String::new(), lock: None });
     }
     let staged = git().args(["diff", "--cached", "--quiet"]).status().map_err(|e| format!("ao: cannot run git: {e}"))?;
     match staged.code() {
@@ -843,36 +1177,646 @@ fn before() -> Result<Before, String> {
         Some(1) => return Err(format!("ao: {ETC} has staged changes that are not committed (git -C {ETC} status); commit or unstage them first; nothing was changed")),
         _ => return Err(format!("ao: {ETC} is not a usable git repository (git -C {ETC} status); nothing was changed")),
     }
+    if let Some(held) = index_lock_in_the_way() {
+        return Err(format!("ao: {held}; nothing was changed"));
+    }
     let dirty = dirty_paths().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     let head = head_world().map_err(|e| format!("ao: cannot read the package record of {ETC} ({e}); nothing was changed"))?;
-    Ok(Before { repo: true, dirty, world, head })
+    let lock = read_lock().map_err(|e| format!("ao: {e}; nothing was changed"))?;
+    Ok(Before { repo: true, dirty, world, head, lock })
 }
 
-/// The paths the operation made dirty: dirty now, clean before. The world file is left
-/// out; it is committed by content (world_for_add, world_for_rm).
+/// The paths the operation made dirty: dirty now, clean before. The world file and the lock
+/// file are left out; they are committed by content (world_for_add, world_for_rm, lock_text).
+/// An edit somebody else makes in `/etc` while apk runs is among these paths. `ao add`,
+/// `ao rm` and the record of `ao try` take them all, as they did before the lock file;
+/// `rang apply` takes its own only (`transaction_paths`).
 fn changed_since(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
     let mut now = dirty_paths()?;
-    now.retain(|p| !b.dirty.contains(p) && p.as_slice() != WORLD_REL.as_bytes());
+    now.retain(|p| !b.dirty.contains(p) && p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes());
     Ok(now)
 }
 
-/// Stages `paths` as they are on disk and `world` as given, and commits. `Ok(None)` when
-/// that changes nothing against the last commit.
-fn commit(paths: &BTreeSet<Vec<u8>>, world: &str, message: &str) -> Result<Option<String>, String> {
-    if !paths.is_empty() {
-        let list: Vec<u8> = paths.iter().flat_map(|p| p.iter().copied().chain(std::iter::once(0))).collect();
-        git_io(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], &list)?;
+/// What a path of `/etc` held when it was read for a commit. A path is read once: these
+/// bytes are what is judged (`etcown`) and what is committed (`build_commit`), whatever
+/// the file holds a moment later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// A file: whether its owner may execute it (all git keeps of its mode), its content.
+    File { exec: bool, bytes: Vec<u8> },
+    /// A symbolic link: its target.
+    Link(Vec<u8>),
+    /// Nothing, or a directory: git tracks what stands in one, path by path.
+    Gone,
+}
+
+/// Reads the path `file` once, without following a link. The file that is read is the
+/// file that was looked at: one that was put in its place between the two is an error,
+/// as is anything git does not track (a device, a socket, a pipe).
+pub fn hold(file: &Path) -> Result<Held, String> {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::ffi::OsStrExt;
+    let name = || printable(&file.to_string_lossy());
+    let seen = match std::fs::symlink_metadata(file) {
+        Ok(seen) => seen,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(Held::Gone),
+        Err(e) => return Err(format!("cannot look at {}: {e}", name())),
+    };
+    let kind = seen.file_type();
+    if kind.is_symlink() {
+        return std::fs::read_link(file).map(|target| Held::Link(target.as_os_str().as_bytes().to_vec())).map_err(|e| format!("cannot read the link {}: {e}", name()));
     }
-    let blob = git_io(&["hash-object", "-w", "--stdin"], world.as_bytes())?;
-    let blob = String::from_utf8_lossy(&blob).trim().to_string();
-    git_out(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{WORLD_REL}")])?;
-    let staged = git().args(["diff", "--cached", "--quiet"]).status().map_err(|e| format!("cannot run git: {e}"))?;
-    if staged.code() == Some(0) {
+    if kind.is_dir() {
+        return Ok(Held::Gone);
+    }
+    if !kind.is_file() {
+        return Err(format!("{} is neither a file nor a symbolic link", name()));
+    }
+    let mut opened = std::fs::File::open(file).map_err(|e| format!("cannot read {}: {e}", name()))?;
+    let meta = opened.metadata().map_err(|e| format!("cannot read {}: {e}", name()))?;
+    if !meta.is_file() || (meta.dev(), meta.ino()) != (seen.dev(), seen.ino()) {
+        return Err(format!("{} was replaced while it was read", name()));
+    }
+    let mut bytes = Vec::new();
+    opened.read_to_end(&mut bytes).map_err(|e| format!("cannot read {}: {e}", name()))?;
+    Ok(Held::File { exec: meta.mode() & 0o100 != 0, bytes })
+}
+
+/// The file a path of the `/etc` repository names.
+fn etc_file(path: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    Path::new(ETC).join(std::ffi::OsStr::from_bytes(path))
+}
+
+/// Reads each of `paths` once (`hold`), for a commit of all of them.
+fn hold_paths(paths: &BTreeSet<Vec<u8>>) -> Result<BTreeMap<Vec<u8>, Held>, String> {
+    paths.iter().map(|path| hold(&etc_file(path)).map(|held| (path.clone(), held))).collect()
+}
+
+/// One record of the input of `git update-index -z --index-info`: the path gets the
+/// object `oid` with the mode `mode`; the mode 0 (with an object id of zeros) takes the
+/// path out of the index.
+pub fn index_record(mode: &str, oid: &str, path: &[u8]) -> Vec<u8> {
+    let mut record = format!("{mode} {oid}\t").into_bytes();
+    record.extend_from_slice(path);
+    record.push(0);
+    record
+}
+
+/// apk's store of package scripts: each script (of install, upgrade and removal, and the
+/// trigger) by its entry name, which begins with the package's name and version. Empty
+/// when the store cannot be read: then no script accounts for anything, and what a script
+/// wrote is left uncommitted and named.
+fn script_store() -> Vec<(String, String)> {
+    for path in worldlock::DB_PATHS {
+        let store = Path::new(path).with_file_name("scripts.tar.gz");
+        if store.is_file() {
+            let unpacked = Command::new("gzip")
+                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                .arg("-dc")
+                .arg(&store)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output();
+            return match unpacked {
+                Ok(o) if o.status.success() => worldlock::tar_entries(&o.stdout).into_iter().map(|(name, text)| (name, String::from_utf8_lossy(&text).into_owned())).collect(),
+                _ => Vec::new(),
+            };
+        }
+    }
+    Vec::new()
+}
+
+/// The paths git names in a NUL-separated list.
+fn nul_paths(list: &[u8]) -> BTreeSet<Vec<u8>> {
+    list.split(|c| *c == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect()
+}
+
+/// What an apply holds on to before apk runs, for `transaction_paths`: apk's database and
+/// its package scripts (a removed package is in neither afterwards), and the four files
+/// package scripts edit, as the last commit has them. A path the transaction is asked
+/// about was clean then, so that is what it held; nothing of it is ever printed.
+#[derive(Default)]
+struct Taken {
+    db: String,
+    pkgs: Vec<Pkg>,
+    scripts: Vec<(String, String)>,
+    texts: etcown::Texts,
+}
+
+/// `shells`, `passwd`, `group` and `shadow` as the last commit of `/etc` has them.
+fn head_texts() -> Result<etcown::Texts, String> {
+    let mut texts = etcown::Texts::new();
+    for file in etcown::Accounts::ALL.iter().map(|kind| kind.file()).chain([etcown::SHELLS]) {
+        if !git_out(&["ls-tree", "-z", "HEAD", "--", file])?.is_empty() {
+            texts.insert(file.to_string(), git_out(&["show", &format!("HEAD:{file}")])?);
+        }
+    }
+    Ok(texts)
+}
+
+/// The symbolic links of the last commit of `/etc`, each with its target: what a link was
+/// that a removal script has deleted since.
+fn head_links() -> Result<BTreeMap<String, String>, String> {
+    let tree = git_out(&["ls-tree", "-r", "-z", "HEAD"])?;
+    let mut links: Vec<(String, String)> = Vec::new();
+    for entry in tree.split(|c| *c == 0) {
+        // <mode> <type> <object>\t<path>
+        let Some(tab) = entry.iter().position(|c| *c == b'\t') else { continue };
+        let (Ok(meta), Ok(path)) = (std::str::from_utf8(&entry[..tab]), std::str::from_utf8(&entry[tab + 1..])) else { continue };
+        let mut fields = meta.split(' ');
+        if let (Some("120000"), Some(_), Some(object)) = (fields.next(), fields.next(), fields.next()) {
+            links.push((object.to_string(), path.to_string()));
+        }
+    }
+    if links.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let asked: String = links.iter().map(|(object, _)| format!("{object}\n")).collect();
+    let blobs = git_io(&["cat-file", "--batch"], asked.as_bytes())?;
+    // For each object asked for, in order: "<object> blob <size>\n", the content, "\n".
+    let mut targets = BTreeMap::new();
+    let mut at = 0;
+    for (_, path) in links {
+        let bad = || format!("git cat-file: unexpected answer for the link {}", printable(&path));
+        let header = blobs.get(at..).and_then(|rest| rest.split(|c| *c == b'\n').next()).ok_or_else(bad)?;
+        let size: usize = std::str::from_utf8(header).ok().and_then(|h| h.rsplit(' ').next()).and_then(|n| n.parse().ok()).ok_or_else(bad)?;
+        let start = at + header.len() + 1;
+        let target = start.checked_add(size).and_then(|end| blobs.get(start..end)).ok_or_else(bad)?;
+        targets.insert(path, String::from_utf8_lossy(target).into_owned());
+        at = start + size + 1;
+    }
+    Ok(targets)
+}
+
+/// Sorts the paths of `/etc` that changed while the transaction of an apply ran (clean
+/// when the request looked, `b`; dirty now) into the transaction's own, the conflicts and
+/// the ones nothing establishes as anybody's (`etcown`). The transaction began with what
+/// `taken` holds; what apk's database and the package scripts say now is read here.
+///
+/// Each of those paths is read here, once (`hold`). What is judged is what was read, and
+/// what was read of the transaction's own paths is returned with them: that, and not the
+/// file as it is by then, is what the commit gets. A path that cannot be read is nobody's.
+fn transaction_paths(b: &Before, taken: &Taken) -> Result<(etcown::Sorted, BTreeMap<Vec<u8>, Held>), String> {
+    let changed = changed_since(b)?;
+    if changed.is_empty() {
+        return Ok((etcown::Sorted::default(), BTreeMap::new()));
+    }
+    let now_db = installed_db()?;
+    let now = pkgs_of(&now_db)?;
+    let (added, removed, replaced) = worldlock::delta(&taken.pkgs, &now);
+    let gone: BTreeSet<&str> = removed.iter().chain(&replaced).map(String::as_str).collect();
+    let come: BTreeSet<&str> = added.iter().chain(&replaced).map(String::as_str).collect();
+    let now_scripts = script_store();
+    let mut ev = etcown::Evidence::default();
+    for (names, pkgs, db, scripts) in [(&gone, &taken.pkgs, taken.db.as_str(), &taken.scripts), (&come, &now, now_db.as_str(), &now_scripts)] {
+        // The packages of this side of the transaction by the `name-version` their
+        // scripts are stored under.
+        let versions: BTreeMap<String, &str> = pkgs.iter().filter(|p| names.contains(p.name.as_str())).map(|p| (format!("{}-{}", p.name, p.version), p.name.as_str())).collect();
+        let mut scripted: BTreeSet<&str> = BTreeSet::new();
+        for (entry, text) in scripts {
+            if let Some(name) = worldlock::script_package(entry).and_then(|package| versions.get(package)) {
+                scripted.insert(name);
+                ev.words.extend(etcown::words(text).map(str::to_string));
+            }
+        }
+        ev.packages.extend(names.iter().map(|n| n.to_string()));
+        ev.files.extend(worldlock::owned_paths(db, names));
+        ev.dirs.extend(worldlock::etc_owned(db, &scripted).dirs);
+    }
+    let staged = nul_paths(&git_out(&["diff", "--cached", "--name-only", "-z", "--no-renames"])?);
+    let unstaged = nul_paths(&git_out(&["diff", "--name-only", "-z", "--no-renames"])?);
+    let mut held: BTreeMap<Vec<u8>, Held> = changed.iter().filter_map(|path| hold(&etc_file(path)).ok().map(|held| (path.clone(), held))).collect();
+    // The files whose content decides, as they were read just now.
+    let mut texts = etcown::Texts::new();
+    for file in etcown::Accounts::ALL.iter().flat_map(|kind| [kind.file(), kind.backup()]).chain([etcown::SHELLS, etcown::MACHINE_ID]) {
+        if let Some(Held::File { bytes, .. }) = held.get(file.as_bytes()) {
+            texts.insert(file.to_string(), bytes.clone());
+        }
+    }
+    // A link: as it was read just now; one that is gone, or that did not change, as the
+    // last commit has it.
+    let committed_links = std::cell::OnceCell::new();
+    let link = |path: &str| -> Option<String> {
+        match held.get(path.as_bytes()) {
+            Some(Held::Link(target)) => String::from_utf8(target.clone()).ok(),
+            Some(Held::File { .. }) => None,
+            Some(Held::Gone) | None => committed_links.get_or_init(|| head_links().unwrap_or_default()).get(path).cloned(),
+        }
+    };
+    let ours = |path: &str| held.contains_key(path.as_bytes()) && etcown::established(path, &ev, &taken.texts, &texts, &link);
+    let sorted = etcown::sort_out(&changed, &staged, &unstaged, &ours, &|path| etcown::may_write(path, &ev));
+    held.retain(|path, _| sorted.ours.contains(path));
+    Ok((sorted, held))
+}
+
+/// After an apply: one line for the conflicts, and one for whatever else changed in `/etc`
+/// while it ran and is not established as its own. Neither is committed; all of it is as
+/// it was made. Paths only: never a line of a file.
+fn say_left(sorted: &etcown::Sorted, io: &mut Io) {
+    if !sorted.conflicts.is_empty() {
+        io.say(&format!(
+            "rang apply: conflict: somebody staged changes to {} while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C {ETC} status)",
+            path_list(&sorted.conflicts)
+        ));
+    }
+    if !sorted.left.is_empty() {
+        io.say(&format!(
+            "rang apply: left uncommitted, cannot tell whose change: {}: changed in {ETC} while this ran, and neither apk's database nor a package script accounts for the change; nothing of it was touched. As root, commit it or take it back (git -C {ETC} status): rang apply refuses until then",
+            path_list(&sorted.left)
+        ));
+    }
+}
+
+/// The index file a commit is built in: this program's own, under its lock, never the
+/// repository's.
+fn private_index() -> PathBuf {
+    Path::new("/run").join(product_id()).join("ao.index")
+}
+
+/// Builds, without touching the repository's index or its branch, the commit that is the
+/// last one plus the paths of `held` as they were read and `world` and `lock` as given.
+/// Nothing is read from `/etc` here: every content is handed to git on its standard input
+/// and entered in the index by the name of the object git made of it, so that the commit
+/// holds exactly what was read, and judged, before. The last commit is read once, first:
+/// its tree is what the index starts from, what "nothing changes" is compared with, and it
+/// is the parent. `Ok(None)` when nothing changes; else that last commit and the new one.
+fn build_commit(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<(String, String)>, String> {
+    let run = |args: &[&str], input: &[u8]| git_index_io(Some(index), args, input).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+    let store = |content: &[u8]| run(&["hash-object", "-w", "--stdin"], content);
+    let old = run(&["rev-parse", "--verify", "HEAD^{commit}"], b"")?;
+    run(&["read-tree", &old], b"")?;
+    // What is gone first, so that a file may stand where a directory was and the reverse.
+    let mut records: Vec<u8> = Vec::new();
+    for (path, _) in held.iter().filter(|(_, held)| **held == Held::Gone) {
+        records.extend(index_record("0", &"0".repeat(old.len()), path));
+    }
+    for (path, held) in held {
+        match held {
+            Held::File { exec, bytes } => records.extend(index_record(if *exec { "100755" } else { "100644" }, &store(bytes)?, path)),
+            Held::Link(target) => records.extend(index_record("120000", &store(target)?, path)),
+            Held::Gone => {}
+        }
+    }
+    for (rel, content) in [(WORLD_REL, world), (LOCK_REL, lock)] {
+        records.extend(index_record("100644", &store(content.as_bytes())?, rel.as_bytes()));
+    }
+    run(&["update-index", "--add", "--replace", "-z", "--index-info"], &records)?;
+    let tree = run(&["write-tree"], b"")?;
+    if tree == run(&["rev-parse", "--verify", &format!("{old}^{{tree}}")], b"")? {
         return Ok(None);
     }
-    git_out(&["commit", "-q", "-m", message])?;
-    let sha = git_out(&["rev-parse", "--short", "HEAD"])?;
-    Ok(Some(String::from_utf8_lossy(&sha).trim().to_string()))
+    let new = run(&["commit-tree", &tree, "-p", &old, "-m", message], b"")?;
+    Ok(Some((old, new)))
+}
+
+/// Why nothing is recorded when the last commit of `/etc` is no longer `old`: somebody
+/// else committed while the operation ran, and its commit is not put on top of theirs
+/// (it was built on the one before, and would undo theirs).
+fn moved_on(old: &str) -> Option<String> {
+    let head = git_out(&["rev-parse", "--verify", "HEAD^{commit}"]).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+    match head {
+        Ok(head) if head == old => None,
+        Ok(head) => Some(format!(
+            "somebody else committed to {ETC} while this ran (its last commit was {}, it is {} now), and this change is not put on top of theirs",
+            &old[..old.len().min(7)],
+            &head[..head.len().min(7)]
+        )),
+        Err(e) => Some(format!("the last commit of {ETC} cannot be read any more ({e})")),
+    }
+}
+
+/// A change that was recorded: the commit, and the paths of it that somebody staged while
+/// it was made (`publish`), which are left staged.
+struct Recorded {
+    sha: String,
+    staged: Vec<Vec<u8>>,
+}
+
+/// Commits the paths of `held` as they were read (`hold`) and `world` and `lock` as given,
+/// and nothing else: the world file and the lock file always go into the same commit. The
+/// lock file on disk is written first, so that it is what the commit holds. `Ok(None)` when
+/// all that changes nothing against the last commit. A file that is changed after it was
+/// read keeps that change: the commit does not hold it, and afterwards the path differs
+/// from the commit like any uncommitted edit.
+///
+/// The commit is built in an index of this program's own (`build_commit`), without a look
+/// at the repository's. Then the branch and the repository's index move to it together,
+/// with the repository's index lock held, so that no git command can stage in between
+/// (`publish`): the branch moves only if its last commit is still the one the new commit
+/// was built on, and the index takes the commit's paths as the commit has them, except a
+/// path somebody staged meanwhile, whose entry stays theirs and which is returned. If
+/// somebody else committed meanwhile, nothing is recorded: their commit and the files in
+/// it are left alone, and the index was never touched.
+fn commit(held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<Recorded>, NotRecorded> {
+    if std::fs::read(LOCK_FILE).ok().as_deref() != Some(lock.as_bytes()) {
+        write_file(LOCK_FILE, lock.as_bytes())?;
+    }
+    record(&private_index(), held, world, lock, message)
+}
+
+/// The part of `commit` that is git's: builds the commit in the index file `index`, then
+/// moves the branch and the repository's index to it (`publish`).
+fn record(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<Recorded>, NotRecorded> {
+    let _ = std::fs::remove_file(index);
+    let built = build_commit(index, held, world, lock, message);
+    let _ = std::fs::remove_file(index);
+    let Some((old, new)) = built? else { return Ok(None) };
+    let mut paths: BTreeSet<Vec<u8>> = held.keys().cloned().collect();
+    paths.extend([WORLD_REL, LOCK_REL].map(|rel| rel.as_bytes().to_vec()));
+    let staged = publish(&old, &new, &paths, message)?;
+    let sha = git_out(&["rev-parse", "--short", &new]).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or(new);
+    Ok(Some(Recorded { sha, staged }))
+}
+
+/// How often the repository's index lock is tried, and how long apart, before the change
+/// is given up as not recorded: one second in all. A git command holds that lock for the
+/// moment it writes the index.
+const INDEX_LOCK_TRIES: u32 = 20;
+const INDEX_LOCK_PAUSE: Duration = Duration::from_millis(50);
+
+/// The git directory of the repository (`/etc/.git`), as git names it.
+fn git_dir() -> Result<PathBuf, String> {
+    let out = git_out(&["rev-parse", "--absolute-git-dir"])?;
+    let dir = String::from_utf8_lossy(&out).trim_end_matches('\n').to_string();
+    if dir.is_empty() {
+        return Err(format!("git does not say where the repository of {ETC} is"));
+    }
+    Ok(PathBuf::from(dir))
+}
+
+/// What to say when the repository's index lock is somebody else's and stays.
+fn index_lock_held(lock: &Path) -> String {
+    format!(
+        "{0} exists: another git command is using the repository of {ETC}, or one was stopped and left its lock behind (when no git command runs there any more, as root: rm {0})",
+        lock.display()
+    )
+}
+
+/// Waits a moment for the repository's index lock to go away; what to say if it stays.
+/// Asked before anything is changed: a lock a stopped program left behind (git, or this
+/// one) is named then, with the way out, and no package is touched.
+fn index_lock_in_the_way() -> Option<String> {
+    let lock = git_dir().ok()?.join("index.lock");
+    for _ in 0..INDEX_LOCK_TRIES {
+        if std::fs::symlink_metadata(&lock).is_err() {
+            return None;
+        }
+        std::thread::sleep(INDEX_LOCK_PAUSE);
+    }
+    Some(index_lock_held(&lock))
+}
+
+/// The repository's index lock, held: `<git dir>/index.lock`, created the way git creates
+/// it, exclusively. While the file is there every git command that writes the index stops
+/// with git's own message about it, so nobody stages or commits meanwhile; commands that
+/// only read (`git status`, `git diff`) go on. The lock ends in one of two ways: the file
+/// becomes the index (`becomes`), or it is removed when this value is dropped, on every
+/// other way out.
+struct IndexLock {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+
+impl IndexLock {
+    fn take(git_dir: &Path) -> Result<IndexLock, String> {
+        let path = git_dir.join("index.lock");
+        for attempt in 0..INDEX_LOCK_TRIES {
+            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+                Ok(file) => return Ok(IndexLock { path, file: Some(file) }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if attempt + 1 < INDEX_LOCK_TRIES {
+                        std::thread::sleep(INDEX_LOCK_PAUSE);
+                    }
+                }
+                Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+            }
+        }
+        Err(index_lock_held(&path))
+    }
+
+    /// Writes the index that is to be into the lock file, as git does before it renames.
+    fn fill(&mut self, bytes: &[u8], like: Option<std::fs::Permissions>) -> Result<(), String> {
+        let wrote = match &mut self.file {
+            Some(file) => file.write_all(bytes).and_then(|()| like.map_or(Ok(()), |mode| file.set_permissions(mode))),
+            None => Ok(()),
+        };
+        wrote.map_err(|e| format!("cannot write {}: {e}", self.path.display()))
+    }
+
+    /// The lock file becomes the index: one rename, which is the index's update and the
+    /// lock's release at once.
+    fn becomes(mut self, index: &Path) -> Result<(), String> {
+        drop(self.file.take());
+        match std::fs::rename(&self.path, index) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = std::fs::remove_file(&self.path);
+                Err(format!("cannot rename {} to {}: {e}", self.path.display(), index.display()))
+            }
+        }
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        if self.file.take().is_some() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The copy of the index that `publish` prepares, removed when this value is dropped (and
+/// with it the lock file git makes next to it while it writes it).
+struct Pending(PathBuf);
+
+impl Pending {
+    fn clear(&self) {
+        let _ = std::fs::remove_file(&self.0);
+        let mut lock = self.0.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// The mode and the object of an entry, of a tree or of an index.
+type Entry = (String, String);
+
+/// The files of a commit, from `git ls-tree -r -z`: path to mode and object.
+pub fn tree_entries(listing: &[u8]) -> BTreeMap<Vec<u8>, Entry> {
+    let mut entries = BTreeMap::new();
+    for record in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let Some(tab) = record.iter().position(|&b| b == b'\t') else { continue };
+        let head = String::from_utf8_lossy(&record[..tab]);
+        let mut words = head.split(' ');
+        if let (Some(mode), Some(_kind), Some(oid)) = (words.next(), words.next(), words.next()) {
+            entries.insert(record[tab + 1..].to_vec(), (mode.to_string(), oid.to_string()));
+        }
+    }
+    entries
+}
+
+/// The entries of an index, from `git ls-files -s -z`: path to mode and object. A path
+/// with an unfinished merge has no entry that could equal a tree's: it is listed with the
+/// mode `unmerged`.
+pub fn index_entries(listing: &[u8]) -> BTreeMap<Vec<u8>, Entry> {
+    let mut entries = BTreeMap::new();
+    for record in listing.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let Some(tab) = record.iter().position(|&b| b == b'\t') else { continue };
+        let head = String::from_utf8_lossy(&record[..tab]);
+        let mut words = head.split(' ');
+        if let (Some(mode), Some(oid), Some(stage)) = (words.next(), words.next(), words.next()) {
+            let entry = if stage == "0" { (mode.to_string(), oid.to_string()) } else { ("unmerged".to_string(), String::new()) };
+            entries.insert(record[tab + 1..].to_vec(), entry);
+        }
+    }
+    entries
+}
+
+/// The path of `have` that stands where `add` is to go as a file: a file where `add` needs
+/// a directory, or a file below `add`. git would drop such an entry from the index to make
+/// room; `publish` stops instead.
+pub fn in_the_way<'a>(have: &'a BTreeSet<Vec<u8>>, add: &[u8]) -> Option<&'a [u8]> {
+    let above = add.iter().enumerate().filter(|(_, &b)| b == b'/').find_map(|(i, _)| have.get(&add[..i]));
+    let mut below = add.to_vec();
+    below.push(b'/');
+    above.or_else(|| have.range(below.clone()..).next().filter(|path| path.starts_with(&below))).map(|path| path.as_slice())
+}
+
+/// What `publish` does to the index entry of one path of the commit.
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    /// The entry is what the commit has already.
+    Keep,
+    /// The entry is still the last commit's: it becomes the new commit's (`None`: removed).
+    Set(Option<Entry>),
+    /// Somebody staged the path meanwhile: the entry stays as they made it.
+    Staged,
+}
+
+/// `Step` for a path whose entry is `is` in the index, `was` in the last commit and
+/// `will` be in the new one.
+pub fn step(is: Option<&Entry>, was: Option<&Entry>, will: Option<&Entry>) -> Step {
+    if is == will {
+        Step::Keep
+    } else if is == was {
+        Step::Set(will.cloned())
+    } else {
+        Step::Staged
+    }
+}
+
+/// Moves the branch from the commit `old` to the commit `new`, which was built on it and
+/// differs from it in `paths` at most, and the repository's index with it. The paths that
+/// somebody staged since the last commit are returned: their index entries are left
+/// exactly as they are. The files of `/etc` are neither read nor written.
+///
+/// All of it happens with the repository's index lock held (`IndexLock`), in this order:
+/// 1. the index is copied, next to itself, with its modification time (git tells by that
+///    time which entries it must compare by content);
+/// 2. on the copy, each path of `paths` whose entry is still the one `old` has gets the
+///    entry `new` has, or loses its entry; an entry that is neither was staged by
+///    somebody: it is left alone and the path remembered. If a staged entry stands where
+///    the commit has a file or a directory of the same name, nothing is recorded;
+/// 3. the prepared copy is written into the lock file;
+/// 4. the branch moves, `git update-ref HEAD new old`: git refuses if the last commit is
+///    no longer `old`. Then the lock file is removed, and the index was never touched;
+/// 5. the lock file is renamed over the index.
+///
+/// Nothing slow happens inside: three git commands on the index copy and the branch, no
+/// apk, no network, no file of `/etc`. A process that is killed inside leaves the lock
+/// file behind; the next run names it before it changes anything (`before`).
+fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Result<Vec<Vec<u8>>, NotRecorded> {
+    let git_dir = git_dir()?;
+    let index = git_dir.join("index");
+    let was = tree_entries(&git_out(&["ls-tree", "-r", "-z", old])?);
+    let will = tree_entries(&git_out(&["ls-tree", "-r", "-z", new])?);
+
+    let mut lock = IndexLock::take(&git_dir)?;
+    let pending = Pending(git_dir.join("index.pending"));
+    pending.clear();
+    let like = match std::fs::metadata(&index) {
+        Ok(meta) => {
+            std::fs::copy(&index, &pending.0)
+                .and_then(|_| std::fs::OpenOptions::new().write(true).open(&pending.0))
+                .and_then(|copy| meta.modified().and_then(|at| copy.set_modified(at)))
+                .map_err(|e| format!("cannot copy {} to {}: {e}", index.display(), pending.0.display()))?;
+            Some(meta.permissions())
+        }
+        // No index yet: git takes a missing one for an empty one.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", index.display()).into()),
+    };
+    let is = index_entries(&git_index_io(Some(&pending.0), &["ls-files", "-s", "-z"], b"")?);
+
+    let mut staged = Vec::new();
+    let (mut removals, mut additions) = (Vec::new(), Vec::new());
+    let mut have: BTreeSet<Vec<u8>> = is.keys().cloned().collect();
+    let mut added = Vec::new();
+    for path in paths {
+        match step(is.get(path), was.get(path), will.get(path)) {
+            Step::Keep => {}
+            Step::Staged => staged.push(path.clone()),
+            Step::Set(None) => {
+                removals.extend(index_record("0", &"0".repeat(old.len()), path));
+                have.remove(path);
+            }
+            Step::Set(Some((mode, oid))) => {
+                additions.extend(index_record(&mode, &oid, path));
+                added.push(path);
+            }
+        }
+    }
+    for path in added {
+        if let Some(theirs) = in_the_way(&have, path) {
+            return Err(format!(
+                "somebody staged {} in {ETC} while this ran, where the change has {}: one name cannot be a file and a directory; what they staged is as it was",
+                path_list(&[theirs.to_vec()]),
+                path_list(std::slice::from_ref(path))
+            )
+            .into());
+        }
+    }
+    // What is gone first, so that a file may stand where a directory was and the reverse.
+    let records = [removals, additions].concat();
+    if !records.is_empty() {
+        git_index_io(Some(&pending.0), &["update-index", "--add", "-z", "--index-info"], &records)?;
+        let bytes = std::fs::read(&pending.0).map_err(|e| format!("cannot read {}: {e}", pending.0.display()))?;
+        lock.fill(&bytes, like)?;
+    }
+    drop(pending);
+
+    // The branch moves only if it still ends at `old`: git checks that itself.
+    if let Err(e) = git_out(&["update-ref", "-m", &format!("commit: {message}"), "HEAD", new, old]) {
+        return Err(moved_on(old).unwrap_or(e).into());
+    }
+    if records.is_empty() {
+        return Ok(staged);
+    }
+    if let Err(why) = lock.becomes(&index) {
+        // The branch is ahead of an index that could not follow: the branch goes back.
+        let back = git_out(&["update-ref", "-m", "reset: the index could not be written", "HEAD", old, new]);
+        let left = back.err().map(|e| format!("the last commit of {ETC} is the new one, and its index is not ({e}): git -C {ETC} reset brings the index to it")).into_iter().collect();
+        return Err(NotRecorded { why, left });
+    }
+    Ok(staged)
+}
+
+/// One line for the paths of a commit that somebody staged while it was made: the commit
+/// has them as they were read, and what was staged is still staged. Paths only.
+fn say_staged(who: &str, staged: &[Vec<u8>], io: &mut Io) {
+    if !staged.is_empty() {
+        io.say(&format!(
+            "{who}: left uncommitted, staged by somebody while this ran and left staged: {}: the commit holds each as it was read before that; what they staged is still staged, and their file was not touched. As root, commit it or unstage it (git -C {ETC} status): ao and rang apply refuse until then",
+            path_list(staged)
+        ));
+    }
 }
 
 /// Runs `apk <args> <names>` as root, its output shown as it comes (on stderr with
@@ -1149,7 +2093,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         io.say(&format!("ao: installed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = (|| {
+    let recorded = (|| -> Result<Option<Recorded>, NotRecorded> {
         let mut paths = changed_since(&b)?;
         if !tried.is_empty() {
             // What the try itself changed in /etc was dirty before this operation; it
@@ -1159,23 +2103,30 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
                 paths.extend(try_paths(n).into_iter().filter(|p| now.contains(p)));
             }
         }
-        commit(&paths, &world_for_add(&b.head, &read_world()?, names), &format!("add: {list}"))
+        let after = read_world()?;
+        let world = world_for_add(&b.head, &after, names);
+        commit(&hold_paths(&paths)?, &world, &lock_text(&after, &world)?, &format!("add: {list}"))
     })();
     match recorded {
-        Ok(sha) => {
+        Ok(recorded) => {
             forget(&tried, io);
             try_publish();
-            match &sha {
-                Some(sha) => io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}")),
+            match &recorded {
+                Some(Recorded { sha, staged }) => {
+                    io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}"));
+                    say_staged("ao", staged, io);
+                }
                 None => io.say(&format!("ao: {list}: already installed and recorded; nothing to do")),
             }
-            Ok(sha)
+            Ok(recorded.map(|r| r.sha))
         }
         Err(e) => {
             // D05.1 step 4: the record never lists something that is not installed, and the
             // system never keeps something the record could not take.
-            let _ = git_out(&["reset", "-q"]);
-            Err(after_undo(format!("ao: could not record the change in {ETC}: {e}; {list} was removed again"), &undo(io)))
+            let mut left = e.left;
+            left.extend(unrecord(&b));
+            left.extend(undo(io));
+            Err(after_undo(format!("ao: could not record the change in {ETC}: {}; {list} was removed again", e.why), &left))
         }
     }
 }
@@ -1201,10 +2152,16 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         io.say(&format!("ao: removed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = changed_since(&b).and_then(|paths| commit(&paths, &world_for_rm(&b.head, &read_world()?, names), &format!("rm: {list}")));
+    let recorded = (|| -> Result<Option<Recorded>, NotRecorded> {
+        let paths = changed_since(&b)?;
+        let after = read_world()?;
+        let world = world_for_rm(&b.head, &after, names);
+        commit(&hold_paths(&paths)?, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))
+    })();
     match recorded {
-        Ok(Some(sha)) => {
+        Ok(Some(Recorded { sha, staged })) => {
             io.say(&format!("ao: removed {list}; recorded in {ETC} as {sha} rm: {list}"));
+            say_staged("ao", &staged, io);
             Ok(Some(sha))
         }
         Ok(None) => {
@@ -1212,8 +2169,253 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
             Ok(None)
         }
         Err(e) => {
-            let _ = git_out(&["reset", "-q"]);
-            Err(format!("ao: {list} was removed, but the change could not be recorded in {ETC}: {e} (git -C {ETC} status shows it)"))
+            // The removal stands; what is taken back is the attempt to record it.
+            let mut left = e.left;
+            left.extend(unrecord(&b));
+            let also = if left.is_empty() { String::new() } else { format!("; and {}", left.join("; ")) };
+            Err(format!("ao: {list} was removed, but the change could not be recorded in {ETC}: {} (git -C {ETC} status shows it){also}", e.why))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// apply: make the installed packages match the world file (T05.11, X22)
+// ---------------------------------------------------------------------------
+
+/// `ao-priv world-lock`: the lock file for the system as it is, on stdout. It reads and
+/// writes nothing else, and takes no lock: the installer calls it inside the system it has
+/// just built, right before that system's `/etc` becomes a repository.
+fn print_lock(io: &mut Io) -> u8 {
+    let text = read_world().and_then(|world| {
+        let committed = if has_repo() { head_world()? } else { world.clone() };
+        lock_text(&world, &committed)
+    });
+    match text {
+        Ok(text) => {
+            let _ = write!(io.out, "{text}");
+            0
+        }
+        Err(e) => {
+            io.fail(&format!("ao: {e}"));
+            1
+        }
+    }
+}
+
+/// What an apply did.
+#[derive(Default)]
+struct Applied {
+    installed: Vec<String>,
+    removed: Vec<String>,
+    commit: Option<String>,
+    /// Paths of `/etc` that changed while it ran and are not in the commit.
+    uncommitted: Vec<String>,
+}
+
+/// Carries `rang apply` out, as root, and prints the result. The lock is the one of every
+/// package operation, held from here to the end.
+fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
+    let _lock = match lock(io) {
+        Ok(l) => l,
+        Err(msg) => {
+            io.fail(&msg);
+            return 1;
+        }
+    };
+    match do_apply(a.commit, io) {
+        Ok(done) => {
+            if a.json {
+                let commit = done.commit.map_or("null".to_string(), |c| format!("\"{c}\""));
+                let _ = writeln!(
+                    io.out,
+                    "{{\"ok\":true,\"verb\":\"apply\",\"installed\":{},\"removed\":{},\"commit\":{commit},\"uncommitted\":{}}}",
+                    json_names(&done.installed),
+                    json_names(&done.removed),
+                    json_names(&done.uncommitted)
+                );
+            }
+            0
+        }
+        Err(msg) => {
+            io.fail(&msg);
+            1
+        }
+    }
+}
+
+/// `n` names, the first ten of them spelled out.
+fn count_and_names(names: &[String]) -> String {
+    let shown = names.iter().take(10).cloned().collect::<Vec<_>>().join(" ");
+    format!("{} ({shown}{})", names.len(), if names.len() > 10 { " ..." } else { "" })
+}
+
+/// After an apply that failed: puts the packages back as they were (`was`). apk is given,
+/// for that, the world file the system was last resolved from (`base`), and then the world
+/// file gets back the bytes the request found, so that `/etc` is as it was. Nothing is run
+/// when apk had not changed anything. What could not be put back is returned, one line
+/// each: a world file that could not be written (with the path), packages that are not the
+/// ones of before. Empty when everything is as it was.
+fn undo_apply(io: &Io, b: &Before, base: &str, was: &[Pkg]) -> Vec<String> {
+    let mut left = Vec::new();
+    let same = || installed_pkgs().is_ok_and(|now| worldlock::same_set(&now, was));
+    if !same() {
+        match write_file(WORLD, base.as_bytes()) {
+            Ok(()) => {
+                let _ = apk(io, &["--quiet", "add"], &[]);
+            }
+            Err(e) => left.push(format!("{e}, so apk was not asked to put the packages back")),
+        }
+    }
+    if std::fs::read(WORLD).ok().as_deref() != Some(b.world.as_bytes()) {
+        if let Err(e) = write_file(WORLD, b.world.as_bytes()) {
+            left.push(format!("{WORLD} is not what it was ({e})"));
+        }
+    }
+    if !same() {
+        left.push("the installed packages are not the ones of before (apk info -v; rang apply again once the cause is gone)".to_string());
+    }
+    left
+}
+
+/// The root half of `rang apply`: makes the installed packages match the world file, then
+/// commits the world file and the lock file, and with them what the packages apk installed,
+/// removed or replaced doing so own or made under `/etc` (`transaction_paths`), nothing else:
+/// what somebody edited or staged in `/etc` meanwhile stays as it is, uncommitted, and is
+/// named. When the change cannot be made or recorded it is taken back, and whatever could
+/// not be put back is said with its path (`after_undo`), never "as it was".
+///
+/// Nothing to do, found without running anything and without writing anything: nothing
+/// stands uncommitted, and the lock file - which names the world file it was resolved from
+/// and every package that came of it - names this world file and exactly the packages apk's
+/// database lists. A system in that state is as apk left it. (While something is being
+/// tried, one `apk del --simulate` tells its packages apart; it changes nothing either.)
+///
+/// Uncommitted changes in `/etc` are refused, tries apart. With `--commit`, an edit of the
+/// world file (and of its lock file, which is rewritten anyway) is committed with the
+/// result; any other uncommitted path is still refused, because a commit named after
+/// packages must not carry it and leaving it behind is not what `--commit` says.
+///
+/// apk resolves the world file against the repositories as they are: it keeps what is
+/// installed and takes, for a package it has to install, the version on offer now, which
+/// the rewritten lock file then records. Going back to the versions an older lock file
+/// names needs the package cache of T05.12 (X22) and is not done here.
+fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
+    const UNCHANGED: &str = "nothing was changed";
+    if !has_repo() {
+        return Err(format!("rang apply: {ETC} is not a git repository on this system, so there is no record to apply; {UNCHANGED}"));
+    }
+    let b = before().map_err(|e| e.replacen("ao: ", "rang apply: ", 1))?;
+    let unchanged = |e: String| format!("rang apply: {e}; {UNCHANGED}");
+    let records = try_records().map_err(unchanged)?;
+    let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
+    let lines = world_without(&b.world, &extras);
+    let lock0 = b.lock.as_ref().map(|(_, lock)| lock);
+
+    let mut asked: Vec<&str> = names_in(&b.head);
+    asked.extend(lock0.iter().flat_map(|l| l.world.iter().map(|e| world_name(e))));
+    if let Some(p) = dropped_protected(&asked, &lines) {
+        return Err(format!(
+            "rang apply: {WORLD} no longer lists {p}, which is protected (the system needs it to boot, to install or to record changes); {UNCHANGED}"
+        ));
+    }
+
+    let try_paths: BTreeSet<Vec<u8>> = records.iter().flat_map(|(_, r)| r.paths.iter().cloned()).collect();
+    let tries_only = !extras.is_empty() && same_lines(&lines, &world_lines(&b.head));
+    let pending = pending_paths(&b.dirty, &try_paths, tries_only);
+    if !pending.is_empty() {
+        if !commit_pending {
+            return Err(format!(
+                "rang apply: {ETC} has uncommitted changes ({}): as root, commit them (git -C {ETC} add, then git -C {ETC} commit) or take them back (git -C {ETC} restore; a file that is new is removed), or use --commit when {WORLD_REL} and its lock file are the only ones; {UNCHANGED}",
+                path_list(&pending)
+            ));
+        }
+        let others: Vec<Vec<u8>> = pending.iter().filter(|p| p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes()).cloned().collect();
+        if !others.is_empty() {
+            return Err(format!(
+                "rang apply --commit: {ETC} has uncommitted changes besides {WORLD_REL} ({}): --commit records the world file and its lock file only; as root, commit the others first (git -C {ETC} add, then git -C {ETC} commit) or take them back (git -C {ETC} restore; a file that is new is removed); {UNCHANGED}",
+                path_list(&others)
+            ));
+        }
+    }
+
+    let was_db = installed_db().map_err(unchanged)?;
+    let was = pkgs_of(&was_db).map_err(unchanged)?;
+    let tried = try_only(&extras).map_err(unchanged)?;
+    let current: Vec<Pkg> = was.iter().filter(|p| !tried.contains(&p.name)).cloned().collect();
+    let entries = worldlock::world_entries(&b.world, &extras, world_name);
+    let satisfied = lock0.is_some_and(|l| l.world == entries && worldlock::same_set(&l.pkgs, &current));
+    if satisfied && pending.is_empty() {
+        io.say(&format!("rang apply: nothing to do: the installed packages are the ones {WORLD} and {LOCK_FILE} record"));
+        return Ok(Applied::default());
+    }
+
+    // The world file the system was last resolved from, with the tries: what apk is given
+    // to go back to when this fails half-way.
+    let mut base: Vec<&str> = match lock0 {
+        Some(l) => l.world.iter().map(String::as_str).collect(),
+        None => world_lines(&b.head),
+    };
+    base.extend(world_lines(&b.world).into_iter().filter(|l| extras.iter().any(|n| n == world_name(l))));
+    let base: String = base.iter().map(|l| format!("{l}\n")).collect();
+    // Said when everything was put back; `after_undo` replaces it by what was not.
+    let back = format!("the packages are as they were and {ETC} is as it was");
+
+    // What `transaction_paths` compares with afterwards: taken now, before apk runs.
+    let taken = if satisfied { Taken::default() } else { Taken { texts: head_texts().map_err(unchanged)?, scripts: script_store(), db: was_db, pkgs: was.clone() } };
+    if !satisfied {
+        io.say(&format!("rang apply: making the installed packages match {WORLD}"));
+        if !apk(io, &["--no-progress", "add"], &[]) {
+            let left = undo_apply(io, &b, &base, &was);
+            return Err(after_undo(format!("rang apply: apk could not make the installed packages match {WORLD} (its own messages are above); {back}"), &left));
+        }
+    }
+    let recorded = (|| -> Result<_, NotRecorded> {
+        // Only what is established as this transaction's (`etcown`). An edit somebody
+        // made meanwhile is not this commit's, least of all one they staged.
+        let (mut sorted, held) = transaction_paths(&b, &taken)?;
+        let after = read_world()?;
+        let world = world_content(world_without(&after, &extras), &after);
+        let lock = lock_text(&after, &world)?;
+        let (installed, removed, changed) = worldlock::delta(&was, &installed_pkgs()?);
+        let message = apply_message(&b.head, &world, (installed.len(), removed.len(), changed.len()));
+        let (sha, staged) = match commit(&held, &world, &lock, &message)? {
+            Some(Recorded { sha, staged }) => (Some(sha), staged),
+            None => (None, Vec::new()),
+        };
+        // A path of the commit that differs from it now was changed after it was read:
+        // the commit holds what was read, the later change is nobody's that is known.
+        // (A path somebody staged meanwhile is named for that, by `say_staged`.)
+        if let Ok(dirty) = dirty_paths() {
+            sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
+            sorted.left.sort();
+        }
+        Ok((sha, staged, message, installed, removed, changed, sorted))
+    })();
+    match recorded {
+        Ok((sha, staged, message, installed, removed, changed, sorted)) => {
+            let mut did = Vec::new();
+            for (word, names) in [("installed", &installed), ("removed", &removed), ("replaced by another version", &changed)] {
+                if !names.is_empty() {
+                    did.push(format!("{word} {}", count_and_names(names)));
+                }
+            }
+            let did = if did.is_empty() { "no package installed or removed".to_string() } else { did.join(", ") };
+            match &sha {
+                Some(sha) => io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}")),
+                None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
+            }
+            say_left(&sorted, io);
+            say_staged("rang apply", &staged, io);
+            let uncommitted = sorted.conflicts.iter().chain(&sorted.left).chain(&staged).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+            Ok(Applied { installed, removed, commit: sha, uncommitted })
+        }
+        Err(e) => {
+            let mut left = e.left;
+            left.extend(unrecord(&b));
+            if !satisfied {
+                left.extend(undo_apply(io, &b, &base, &was));
+            }
+            Err(after_undo(format!("rang apply: could not record the change in {ETC}: {}; {back}", e.why), &left))
         }
     }
 }
@@ -1711,6 +2913,547 @@ mod tests {
     }
 
     #[test]
+    fn apply_takes_two_flags_and_no_other_word() {
+        assert_eq!(parse_apply(&args(&[])).unwrap(), ApplyArgs { commit: false, json: false });
+        assert_eq!(parse_apply(&args(&["--commit"])).unwrap(), ApplyArgs { commit: true, json: false });
+        assert_eq!(parse_apply(&args(&["--json", "--commit", "--json"])).unwrap(), ApplyArgs { commit: true, json: true });
+        for bad in ["--yes", "-y", "--", "--promote", "--root=/x", "--commit=1", "-c"] {
+            assert!(parse_apply(&args(&["--commit", bad])).unwrap_err().starts_with("unknown flag"), "{bad}");
+        }
+        for bad in ["htop", "x;id", "/etc/apk/world", "", "a\nb"] {
+            let e = parse_apply(&args(&[bad])).unwrap_err();
+            assert!(e.starts_with("unexpected argument"), "{bad:?}");
+            assert!(!e.contains('\n'), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_tried_name_is_an_extra_until_a_commit_lists_it() {
+        let tried = args(&["jq", "tree", "gone"]);
+        let disk = "alpine-base\ngit\nhtop\njq\ntree\n";
+        assert_eq!(tried_extras(&tried, disk, "alpine-base\ngit\nhtop\n"), ["jq", "tree"]);
+        // tree is being kept by the commit in the making: only jq stays out
+        assert_eq!(tried_extras(&tried, disk, "alpine-base\ngit\nhtop\ntree\n"), ["jq"]);
+        // a name added by hand is not a try
+        assert!(tried_extras(&args(&[]), disk, "alpine-base\ngit\n").is_empty());
+        assert_eq!(world_without(disk, &args(&["jq", "tree"])), ["alpine-base", "git", "htop"]);
+        assert_eq!(world_without("htop>3\njq@edge\n", &args(&["jq"])), ["htop>3"]);
+    }
+
+    #[test]
+    fn world_lines_compare_as_sets() {
+        assert!(same_lines(&["a", "b"], &["b", "a", "a"]));
+        assert!(!same_lines(&["a", "b"], &["a"]));
+        assert!(!same_lines(&["htop"], &["htop>3"]));
+        assert!(same_lines(&[], &[]));
+    }
+
+    #[test]
+    fn apply_never_drops_a_protected_package() {
+        let was = ["alpine-base", "git", "htop", "doas"];
+        assert_eq!(dropped_protected(&was, &["alpine-base", "htop", "doas"]), Some("git"));
+        assert_eq!(dropped_protected(&was, &["git", "doas>1"]), Some("alpine-base"));
+        assert_eq!(dropped_protected(&was, &["alpine-base", "git", "doas", "tree"]), None);
+        // a protected package nobody asked for by name is not the world file's to drop
+        assert_eq!(dropped_protected(&["htop"], &[]), None);
+    }
+
+    #[test]
+    fn what_a_try_changed_is_not_pending() {
+        let set = |v: &[&str]| v.iter().map(|p| p.as_bytes().to_vec()).collect::<BTreeSet<Vec<u8>>>();
+        let dirty = set(&["apk/world", "chrony/chrony.conf", "hostname"]);
+        let tries = set(&["chrony/chrony.conf"]);
+        assert_eq!(pending_paths(&dirty, &tries, true), [b"hostname".to_vec()]);
+        // the world file differs by more than the tried names: it is pending too
+        assert_eq!(pending_paths(&dirty, &tries, false), [b"apk/world".to_vec(), b"hostname".to_vec()]);
+        assert!(pending_paths(&set(&["apk/world"]), &set(&[]), true).is_empty());
+        assert_eq!(pending_paths(&set(&["apk/world.lock"]), &set(&[]), true), [b"apk/world.lock".to_vec()]);
+        assert!(pending_paths(&set(&[]), &tries, false).is_empty());
+    }
+
+    // A scratch directory of one test, removed when the test ends.
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!("ao-{name}-test-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // A path is read once, as what it is: the kind, the mode git keeps, the bytes.
+    #[test]
+    fn a_path_is_held_as_it_was_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Scratch::new("hold");
+        let at = |name: &str| dir.0.join(name);
+        std::fs::write(at("file"), b"content\n").unwrap();
+        std::fs::set_permissions(at("file"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(at("script"), b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(at("script"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir(at("sub")).unwrap();
+        std::os::unix::fs::symlink("/usr/share/x.crt", at("link")).unwrap();
+        std::os::unix::fs::symlink("file", at("link-to-file")).unwrap();
+        std::os::unix::fs::symlink("nowhere", at("dangling")).unwrap();
+        assert_eq!(hold(&at("file")), Ok(Held::File { exec: false, bytes: b"content\n".to_vec() }));
+        assert_eq!(hold(&at("script")), Ok(Held::File { exec: true, bytes: b"#!/bin/sh\n".to_vec() }));
+        // a link is its target, never what it leads to
+        assert_eq!(hold(&at("link")), Ok(Held::Link(b"/usr/share/x.crt".to_vec())));
+        assert_eq!(hold(&at("link-to-file")), Ok(Held::Link(b"file".to_vec())));
+        assert_eq!(hold(&at("dangling")), Ok(Held::Link(b"nowhere".to_vec())));
+        // nothing there, a directory, a path below a file
+        assert_eq!(hold(&at("missing")), Ok(Held::Gone));
+        assert_eq!(hold(&at("sub")), Ok(Held::Gone));
+        assert_eq!(hold(&at("file/below")), Ok(Held::Gone));
+        // what was held does not change with the file
+        let held = hold(&at("file")).unwrap();
+        std::fs::write(at("file"), b"edited later\n").unwrap();
+        assert_eq!(held, Held::File { exec: false, bytes: b"content\n".to_vec() });
+        // what git does not track is refused
+        if Command::new("mkfifo").arg(at("pipe")).status().is_ok_and(|s| s.success()) {
+            assert!(hold(&at("pipe")).unwrap_err().contains("neither a file nor a symbolic link"));
+        }
+    }
+
+    #[test]
+    fn the_records_of_an_index_update() {
+        assert_eq!(index_record("100644", "abc", b"shells"), b"100644 abc\tshells\0");
+        assert_eq!(index_record("120000", "def", b"ssl/certs/a b.0"), b"120000 def\tssl/certs/a b.0\0");
+        assert_eq!(index_record("0", "000", &[0xff, b'/', b'x']), [b"0 000\t".as_slice(), &[0xff, b'/', b'x', 0]].concat());
+    }
+
+    // A scratch repository that stands in for /etc in the test's thread: one commit with a
+    // few files. These tests need git. Each says on stderr, past the capture of the test
+    // harness, whether it ran or was skipped for want of git, so that a log shows which
+    // (the build container has no git; test/apply.sh makes these checks on an installed disk).
+    struct Repo {
+        dir: Scratch,
+        root: PathBuf,
+        test: &'static str,
+    }
+    fn tell(test: &str, what: &str) {
+        let _ = writeln!(std::io::stderr(), "pkg test {test}: {what}");
+    }
+    impl Repo {
+        fn new(test: &'static str) -> Option<Repo> {
+            let dir = Scratch::new(test);
+            let root = dir.0.join("etc");
+            std::fs::create_dir_all(root.join("apk")).unwrap();
+            TEST_REPO.with(|r| *r.borrow_mut() = Some(root.clone()));
+            let repo = Repo { dir, root, test };
+            if git_out(&["init", "-q", "-b", "main"]).is_err() {
+                tell(test, "SKIPPED, no git to make a scratch repository with");
+                return None;
+            }
+            git_out(&["config", "user.name", "test"]).unwrap();
+            git_out(&["config", "user.email", "test.invalid"]).unwrap();
+            repo.write("shells", b"/bin/sh\n");
+            repo.write("old.conf", b"goes with the package\n");
+            repo.write("motd", b"welcome\n");
+            repo.write("apk/world", b"busybox\n");
+            git_out(&["add", "-A"]).unwrap();
+            git_out(&["commit", "-q", "-m", "install"]).unwrap();
+            Some(repo)
+        }
+        fn at(&self, name: &str) -> PathBuf {
+            self.root.join(name)
+        }
+        fn write(&self, name: &str, bytes: &[u8]) {
+            std::fs::write(self.at(name), bytes).unwrap();
+        }
+        fn text(&self, args: &[&str]) -> String {
+            String::from_utf8(git_out(args).unwrap()).unwrap()
+        }
+        fn head(&self) -> String {
+            self.text(&["rev-parse", "HEAD"]).trim().to_string()
+        }
+        // The object git makes of `bytes`.
+        fn oid(&self, bytes: &[u8]) -> String {
+            String::from_utf8(git_io(&["hash-object", "--stdin"], bytes).unwrap()).unwrap().trim().to_string()
+        }
+        // The index entry of a path, as `git ls-files -s` shows it; empty when it has none.
+        fn entry(&self, path: &str) -> String {
+            self.text(&["ls-files", "-s", "--", path])
+        }
+        fn index(&self) -> Vec<u8> {
+            std::fs::read(self.at(".git/index")).unwrap()
+        }
+        fn hold(&self, names: &[&str]) -> BTreeMap<Vec<u8>, Held> {
+            names.iter().map(|p| (p.as_bytes().to_vec(), hold(&self.at(p)).unwrap())).collect()
+        }
+        // No lock and no index copy are left behind.
+        fn nothing_left(&self) {
+            for name in ["index.lock", "index.pending", "index.pending.lock"] {
+                assert!(!self.at(".git").join(name).exists(), "{name} was left behind");
+            }
+        }
+        // What `record` does up to the commit, without the branch: the commit as built.
+        fn build(&self, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> (String, String, BTreeSet<Vec<u8>>) {
+            let (old, new) = build_commit(&self.dir.0.join("index"), held, world, lock, message).unwrap().unwrap();
+            let mut paths: BTreeSet<Vec<u8>> = held.keys().cloned().collect();
+            paths.extend([WORLD_REL, LOCK_REL].map(|rel| rel.as_bytes().to_vec()));
+            (old, new, paths)
+        }
+        fn ran(self) {
+            tell(self.test, "ran, in a scratch repository");
+        }
+    }
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            TEST_REPO.with(|r| *r.borrow_mut() = None);
+        }
+    }
+
+    // Finding of the fourth review of T05.11: the commit holds the bytes that were read and
+    // judged, not what the file holds when the commit is built.
+    #[test]
+    fn the_commit_holds_what_was_read_and_a_later_edit_stays_in_the_file() {
+        let Some(scratch) = Repo::new("the_commit_holds_what_was_read") else { return };
+        let (dir, repo) = (&scratch.dir, scratch.root.clone());
+        std::fs::create_dir_all(repo.join("bash")).unwrap();
+        let at = |name: &str| repo.join(name);
+        let show = |what: &str| git_out(&["show", what]).unwrap();
+        let text = |args: &[&str]| String::from_utf8(git_out(args).unwrap()).unwrap();
+        let first = text(&["rev-parse", "HEAD"]);
+
+        // The transaction: a script adds a shell, a package brings a file, a script and a
+        // link, and takes a file away.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(at("shells"), b"/bin/sh\n/bin/bash\n").unwrap();
+        std::fs::write(at("bash/bashrc"), b"# as the package ships it\n").unwrap();
+        std::fs::write(at("bash/run"), b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(at("bash/run"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("/usr/share/x.crt", at("x.pem")).unwrap();
+        std::fs::remove_file(at("old.conf")).unwrap();
+        // Each path is read, once. This is what gets judged.
+        let paths: BTreeSet<Vec<u8>> = ["shells", "bash/bashrc", "bash/run", "x.pem", "old.conf"].iter().map(|p| p.as_bytes().to_vec()).collect();
+        let held: BTreeMap<Vec<u8>, Held> = paths.iter().map(|p| (p.clone(), hold(&at(std::str::from_utf8(p).unwrap())).unwrap())).collect();
+        assert_eq!(held[b"shells".as_slice()], Held::File { exec: false, bytes: b"/bin/sh\n/bin/bash\n".to_vec() });
+        assert_eq!(held[b"old.conf".as_slice()], Held::Gone);
+        // After the read and before the commit, somebody edits two of those files, makes
+        // the removed one again, and edits a file that is none of the commit's.
+        std::fs::write(at("shells"), b"/bin/sh\n/bin/bash\n# edited after it was read\n").unwrap();
+        std::fs::write(at("bash/bashrc"), b"# as the package ships it\n# edited after it was read\n").unwrap();
+        std::fs::write(at("old.conf"), b"made again after it was read\n").unwrap();
+        std::fs::write(at("motd"), b"welcome\nedited meanwhile\n").unwrap();
+
+        // (apk has written the world file by now, and `commit` the lock file.)
+        std::fs::write(at("apk/world"), b"bash\nbusybox\n").unwrap();
+        std::fs::write(at("apk/world.lock"), b"# world: bash busybox\n").unwrap();
+
+        let Recorded { sha, staged } = record(&dir.0.join("index"), &held, "bash\nbusybox\n", "# world: bash busybox\n", "apply: +bash").map_err(|e| e.why).unwrap().unwrap();
+        assert!(staged.is_empty());
+        scratch.nothing_left();
+        // One commit on top of the first; it holds what was read, byte for byte.
+        assert_eq!(text(&["rev-parse", "HEAD~1"]), first);
+        assert!(text(&["rev-parse", "HEAD"]).starts_with(&sha));
+        assert_eq!(text(&["log", "-1", "--format=%s"]), "apply: +bash\n");
+        assert_eq!(show("HEAD:shells"), b"/bin/sh\n/bin/bash\n");
+        assert_eq!(show("HEAD:bash/bashrc"), b"# as the package ships it\n");
+        assert_eq!(show("HEAD:apk/world"), b"bash\nbusybox\n");
+        assert_eq!(show("HEAD:apk/world.lock"), b"# world: bash busybox\n");
+        let tree = text(&["ls-tree", "-r", "HEAD"]);
+        let entry = |path: &str| tree.lines().find(|l| l.ends_with(&format!("\t{path}"))).map(|l| l[..6].to_string());
+        assert_eq!(entry("bash/run").as_deref(), Some("100755"));
+        assert_eq!(entry("bash/bashrc").as_deref(), Some("100644"));
+        assert_eq!(entry("x.pem").as_deref(), Some("120000"));
+        assert_eq!(show("HEAD:x.pem"), b"/usr/share/x.crt");
+        assert_eq!(entry("old.conf"), None);
+        assert_eq!(show("HEAD:motd"), b"welcome\n");
+        assert_eq!(text(&["show", "--format=", "--name-only", "HEAD"]), "apk/world\napk/world.lock\nbash/bashrc\nbash/run\nold.conf\nshells\nx.pem\n");
+        // The files keep the later edits ...
+        assert_eq!(std::fs::read(at("shells")).unwrap(), b"/bin/sh\n/bin/bash\n# edited after it was read\n");
+        assert_eq!(std::fs::read(at("bash/bashrc")).unwrap(), b"# as the package ships it\n# edited after it was read\n");
+        // ... which show as edits that are not staged: the repository's index is what the
+        // commit is, for the commit's paths, and nothing is staged.
+        assert_eq!(text(&["diff", "--cached", "--name-only"]), "");
+        assert_eq!(text(&["status", "--porcelain", "--untracked-files=all"]), " M bash/bashrc\n M motd\n M shells\n?? old.conf\n");
+
+        // The same content again changes nothing: no commit.
+        let again: BTreeMap<Vec<u8>, Held> = [(b"shells".to_vec(), Held::File { exec: false, bytes: b"/bin/sh\n/bin/bash\n".to_vec() })].into();
+        assert!(matches!(record(&dir.0.join("index"), &again, "bash\nbusybox\n", "# world: bash busybox\n", "apply: nothing").map_err(|e| e.why), Ok(None)));
+        assert!(text(&["rev-parse", "HEAD"]).starts_with(&sha));
+        scratch.ran();
+    }
+
+    // The fifth review of T05.11: what somebody stages between the read and the commit is
+    // never lost. `publish` decides entry by entry.
+    #[test]
+    fn an_index_entry_is_set_only_if_it_is_still_the_last_commits() {
+        let e = |mode: &str, oid: &str| (mode.to_string(), oid.to_string());
+        let (was, will, theirs) = (e("100644", "aaa"), e("100644", "bbb"), e("100644", "ccc"));
+        // nobody staged the path: it takes what the commit has, or goes
+        assert_eq!(step(Some(&was), Some(&was), Some(&will)), Step::Set(Some(will.clone())));
+        assert_eq!(step(None, None, Some(&will)), Step::Set(Some(will.clone())));
+        assert_eq!(step(Some(&was), Some(&was), None), Step::Set(None));
+        // somebody staged another content, a new file, a removal, another mode
+        assert_eq!(step(Some(&theirs), Some(&was), Some(&will)), Step::Staged);
+        assert_eq!(step(Some(&theirs), None, Some(&will)), Step::Staged);
+        assert_eq!(step(None, Some(&was), Some(&will)), Step::Staged);
+        assert_eq!(step(Some(&e("100755", "aaa")), Some(&was), Some(&will)), Step::Staged);
+        assert_eq!(step(Some(&theirs), Some(&was), None), Step::Staged);
+        // the entry is the commit's already
+        assert_eq!(step(Some(&will), Some(&was), Some(&will)), Step::Keep);
+        assert_eq!(step(None, Some(&was), None), Step::Keep);
+        // the listings these come from
+        let tree = tree_entries(b"100644 blob aaa\tshells\x00120000 blob ddd\tssl/certs/a b.0\x00100755 blob eee\tbash/run\0");
+        assert_eq!(tree.get(b"shells".as_slice()), Some(&was));
+        assert_eq!(tree.get(b"ssl/certs/a b.0".as_slice()), Some(&e("120000", "ddd")));
+        assert_eq!(tree.len(), 3);
+        let index = index_entries(b"100644 aaa 0\tshells\x00100644 x1 1\tmotd\x00100644 x2 2\tmotd\x00100644 x3 3\tmotd\0");
+        assert_eq!(index.get(b"shells".as_slice()), Some(&was));
+        // an unfinished merge equals no entry of a tree
+        assert_eq!(step(index.get(b"motd".as_slice()), Some(&e("100644", "x2")), Some(&will)), Step::Staged);
+        // a file and a directory of one name
+        let have: BTreeSet<Vec<u8>> = ["conf", "dir/a", "dir/sub/b", "dirx"].iter().map(|p| p.as_bytes().to_vec()).collect();
+        assert_eq!(in_the_way(&have, b"conf/new"), Some(b"conf".as_slice()));
+        assert_eq!(in_the_way(&have, b"conf/deep/new"), Some(b"conf".as_slice()));
+        assert_eq!(in_the_way(&have, b"dir"), Some(b"dir/a".as_slice()));
+        assert_eq!(in_the_way(&have, b"dir/sub"), Some(b"dir/sub/b".as_slice()));
+        assert_eq!(in_the_way(&have, b"dir/a"), None);
+        assert_eq!(in_the_way(&have, b"dir/c"), None);
+        assert_eq!(in_the_way(&have, b"di"), None);
+        assert_eq!(in_the_way(&have, b"conf.d/new"), None);
+    }
+
+    // Three versions of one file: the one that was read for the commit, one that somebody
+    // staged after that, one they wrote after staging. The commit holds the first, the
+    // index entry stays the second, the file stays the third, and the path is named.
+    #[test]
+    fn what_is_staged_after_the_read_stays_staged_and_is_named() {
+        let Some(repo) = Repo::new("what_is_staged_after_the_read_stays_staged") else { return };
+        let (read, staged, later) = (b"/bin/sh\n/bin/ksh\n".as_slice(), b"/bin/sh\n/bin/ksh\n# staged after the read\n".as_slice(), b"/bin/sh\n# written after staging\n".as_slice());
+        repo.write("shells", read);
+        repo.write("ksh.conf", b"# as the package ships it\n");
+        std::fs::remove_file(repo.at("old.conf")).unwrap();
+        repo.write("apk/world", b"busybox\nloksh\n");
+        repo.write("apk/world.lock", b"# world: busybox loksh\n");
+        let held = repo.hold(&["shells", "ksh.conf", "old.conf"]);
+        let (old, new, paths) = repo.build(&held, "busybox\nloksh\n", "# world: busybox loksh\n", "apply: +loksh");
+        // Somebody, meanwhile: stages their version of a file of the commit, writes on;
+        // stages a file of their own; stages the removal of a file the commit removes too.
+        repo.write("shells", staged);
+        git_out(&["add", "shells"]).unwrap();
+        repo.write("shells", later);
+        repo.write("theirs.conf", b"their own\n");
+        git_out(&["add", "theirs.conf"]).unwrap();
+        git_out(&["rm", "-q", "--cached", "old.conf"]).unwrap();
+        assert_eq!(repo.entry("shells"), format!("100644 {} 0\tshells\n", repo.oid(staged)));
+
+        let left = publish(&old, &new, &paths, "apply: +loksh").map_err(|e| e.why).unwrap();
+        assert_eq!(left, [b"shells".to_vec()]);
+        repo.nothing_left();
+        // the commit is made, on the last one, and holds what was read
+        assert_eq!(repo.head(), new);
+        assert_eq!(repo.text(&["rev-parse", "HEAD~1"]).trim(), old);
+        assert_eq!(git_out(&["show", "HEAD:shells"]).unwrap(), read);
+        assert_eq!(repo.text(&["show", "--format=", "--name-only", "HEAD"]), "apk/world\napk/world.lock\nksh.conf\nold.conf\nshells\n");
+        // their staged blob is still the index entry, their file is the third version
+        assert_eq!(repo.entry("shells"), format!("100644 {} 0\tshells\n", repo.oid(staged)));
+        assert_eq!(std::fs::read(repo.at("shells")).unwrap(), later);
+        assert_eq!(repo.entry("theirs.conf"), format!("100644 {} 0\ttheirs.conf\n", repo.oid(b"their own\n")));
+        // the other paths of the commit are in the index as the commit has them
+        assert_eq!(repo.entry("ksh.conf"), format!("100644 {} 0\tksh.conf\n", repo.oid(b"# as the package ships it\n")));
+        assert_eq!(repo.entry("old.conf"), "");
+        assert_eq!(repo.text(&["diff", "--cached", "--name-only"]), "shells\ntheirs.conf\n");
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "MM shells\nA  theirs.conf\n");
+        // what the person reads: the path, and nothing of the file
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        say_staged("rang apply", &left, &mut Io { out: &mut out, err: &mut err, json: false });
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "rang apply: left uncommitted, staged by somebody while this ran and left staged: shells: the commit holds each as it was read before that; what they staged is still staged, and their file was not touched. As root, commit it or unstage it (git -C /etc status): ao and rang apply refuse until then\n"
+        );
+        repo.ran();
+    }
+
+    // Somebody commits between the read and the commit: nothing is recorded, and the index
+    // is byte for byte what it was, with what they staged since.
+    #[test]
+    fn when_the_branch_has_moved_the_index_is_not_touched() {
+        let Some(repo) = Repo::new("when_the_branch_has_moved") else { return };
+        repo.write("shells", b"/bin/sh\n/bin/ksh\n");
+        let held = repo.hold(&["shells"]);
+        let (old, new, paths) = repo.build(&held, "busybox\nloksh\n", "# world: busybox loksh\n", "apply: +loksh");
+        // Somebody commits a file of their own, then stages a version of a file of ours.
+        repo.write("motd", b"welcome\ntheirs\n");
+        git_out(&["add", "motd"]).unwrap();
+        git_out(&["commit", "-q", "-m", "theirs"]).unwrap();
+        repo.write("shells", b"/bin/sh\n# staged by them\n");
+        git_out(&["add", "shells"]).unwrap();
+        repo.write("shells", b"/bin/sh\n# and written on\n");
+        let (theirs, index) = (repo.head(), repo.index());
+        assert_ne!(theirs, old);
+
+        let Err(e) = publish(&old, &new, &paths, "apply: +loksh") else { panic!("recorded on top of a commit it was not built on") };
+        assert!(e.why.starts_with("somebody else committed to /etc while this ran"), "{}", e.why);
+        assert!(e.left.is_empty());
+        assert_eq!(repo.head(), theirs);
+        assert_eq!(repo.index(), index);
+        repo.nothing_left();
+        assert_eq!(std::fs::read(repo.at("shells")).unwrap(), b"/bin/sh\n# and written on\n");
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "MM shells\n");
+        repo.ran();
+    }
+
+    // The index lock is somebody else's and stays: nothing is recorded, the line names the
+    // lock, nothing changed, and the lock is left to its owner. A lock that goes away in
+    // time is waited for.
+    #[test]
+    fn an_index_lock_somebody_else_holds_is_named_and_left_alone() {
+        let Some(repo) = Repo::new("an_index_lock_somebody_else_holds") else { return };
+        repo.write("shells", b"/bin/sh\n/bin/ksh\n");
+        repo.write("apk/world", b"busybox\nloksh\n");
+        repo.write("apk/world.lock", b"# world: busybox loksh\n");
+        let held = repo.hold(&["shells"]);
+        let (old, new, paths) = repo.build(&held, "busybox\nloksh\n", "# world: busybox loksh\n", "apply: +loksh");
+        let lock = repo.at(".git/index.lock");
+        std::fs::write(&lock, b"theirs").unwrap();
+        let index = repo.index();
+        // git itself stops at that file, with its own words
+        let said = git_out(&["add", "shells"]).unwrap_err();
+        assert!(said.contains("index.lock': File exists"), "{said}");
+        assert_eq!(index_lock_in_the_way(), Some(index_lock_held(&lock)));
+
+        let Err(e) = publish(&old, &new, &paths, "apply: +loksh") else { panic!("recorded past the index lock of somebody else") };
+        assert_eq!(e.why, format!("{0} exists: another git command is using the repository of /etc, or one was stopped and left its lock behind (when no git command runs there any more, as root: rm {0})", lock.display()));
+        assert!(e.left.is_empty());
+        assert_eq!(repo.head(), old);
+        assert_eq!(repo.index(), index);
+        assert_eq!(std::fs::read(&lock).unwrap(), b"theirs");
+        assert!(!repo.at(".git/index.pending").exists());
+
+        // Their git command ends a moment later: the lock is waited for, the change recorded.
+        let theirs = lock.clone();
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::remove_file(theirs).unwrap();
+        });
+        assert_eq!(publish(&old, &new, &paths, "apply: +loksh").map_err(|e| e.why), Ok(Vec::new()));
+        done.join().unwrap();
+        assert_eq!(index_lock_in_the_way(), None);
+        assert_eq!(repo.head(), new);
+        repo.nothing_left();
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "");
+        repo.ran();
+    }
+
+    // Somebody stages a file where the commit has a directory of that name (or the
+    // reverse): git would drop their entry to make room. Nothing is recorded instead.
+    #[test]
+    fn a_staged_file_where_the_commit_has_a_directory_stops_the_record() {
+        let Some(repo) = Repo::new("a_staged_file_where_the_commit_has_a_directory") else { return };
+        // the transaction makes old.conf a directory with a file in it
+        std::fs::remove_file(repo.at("old.conf")).unwrap();
+        std::fs::create_dir(repo.at("old.conf")).unwrap();
+        repo.write("old.conf/part", b"# as the package ships it\n");
+        repo.write("apk/world.lock", b"# world: busybox\n");
+        let held = repo.hold(&["old.conf", "old.conf/part"]);
+        let (old, new, paths) = repo.build(&held, "busybox\n", "# world: busybox\n", "apply: one file became a directory");
+        // somebody stages their version of the file that was there
+        let theirs = git_io(&["hash-object", "-w", "--stdin"], b"their version\n").map(|o| String::from_utf8(o).unwrap().trim().to_string()).unwrap();
+        git_out(&["update-index", "--cacheinfo", &format!("100644,{theirs},old.conf")]).unwrap();
+        let index = repo.index();
+
+        let Err(e) = publish(&old, &new, &paths, "apply: one file became a directory") else { panic!("their staged entry was dropped") };
+        assert_eq!(e.why, "somebody staged old.conf in /etc while this ran, where the change has old.conf/part: one name cannot be a file and a directory; what they staged is as it was");
+        assert_eq!(repo.head(), old);
+        assert_eq!(repo.index(), index);
+        repo.nothing_left();
+        // without their staging the same change is recorded, the directory in place of the file
+        git_out(&["reset", "-q"]).unwrap();
+        assert_eq!(publish(&old, &new, &paths, "apply: one file became a directory").map_err(|e| e.why), Ok(Vec::new()));
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "");
+        repo.ran();
+    }
+
+    // The index features git offers and no installed system of ours turns on: a split
+    // index, index version 4, the untracked cache. The copy of the index is sound with
+    // each: git reads and writes it by the same rules as the index itself.
+    #[test]
+    fn the_index_copy_is_sound_with_a_split_index_version_4_and_the_untracked_cache() {
+        let Some(repo) = Repo::new("the_index_copy_is_sound_with_a_split_index") else { return };
+        for (key, value) in [("core.splitIndex", "true"), ("core.untrackedCache", "true")] {
+            git_out(&["config", key, value]).unwrap();
+        }
+        git_out(&["update-index", "--index-version", "4"]).unwrap();
+        repo.write("motd", b"welcome\nagain\n");
+        git_out(&["add", "motd"]).unwrap();
+        git_out(&["commit", "-q", "-m", "theirs"]).unwrap();
+        git_out(&["status"]).unwrap();
+        assert_ne!(repo.text(&["rev-parse", "--shared-index-path"]), "", "the index of the scratch repository is not split");
+        assert_eq!(repo.index()[4..8], [0, 0, 0, 4]);
+        assert!(repo.index().windows(4).any(|w| w == b"UNTR"), "the index of the scratch repository has no untracked cache");
+
+        repo.write("shells", b"/bin/sh\n/bin/ksh\n");
+        repo.write("ksh.conf", b"# as the package ships it\n");
+        std::fs::remove_file(repo.at("old.conf")).unwrap();
+        repo.write("apk/world", b"busybox\nloksh\n");
+        repo.write("apk/world.lock", b"# world: busybox loksh\n");
+        let held = repo.hold(&["shells", "ksh.conf", "old.conf"]);
+        let (old, new, paths) = repo.build(&held, "busybox\nloksh\n", "# world: busybox loksh\n", "apply: +loksh");
+        repo.write("motd", b"staged by them\n");
+        git_out(&["add", "motd"]).unwrap();
+        assert_eq!(publish(&old, &new, &paths, "apply: +loksh").map_err(|e| e.why), Ok(Vec::new()));
+        repo.nothing_left();
+        assert_eq!(repo.head(), new);
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "M  motd\n");
+        assert_eq!(repo.entry("motd"), format!("100644 {} 0\tmotd\n", repo.oid(b"staged by them\n")));
+        git_out(&["fsck", "--strict"]).unwrap();
+        // git goes on with that index: a commit of theirs, and all is clean
+        git_out(&["commit", "-q", "-m", "theirs again"]).unwrap();
+        assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "");
+        repo.ran();
+    }
+
+    // What could not be put back is said, with the path, in place of "as it was".
+    #[test]
+    fn a_failed_restore_is_reported_in_place_of_as_it_was() {
+        let msg = "rang apply: could not record the change in /etc: git commit-tree: refused; the packages are as they were and /etc is as it was".to_string();
+        assert_eq!(after_undo(msg.clone(), &[]), msg);
+        let left = ["/etc/apk/world.lock is not what it was (cannot write /etc/apk/world.lock: Is a directory (os error 21))".to_string()];
+        let said = after_undo(msg, &left);
+        assert_eq!(
+            said,
+            "rang apply: could not record the change in /etc: git commit-tree: refused; undoing it failed, the system was left changed: /etc/apk/world.lock is not what it was (cannot write /etc/apk/world.lock: Is a directory (os error 21))"
+        );
+        assert!(!said.contains("as it was") && !said.contains("as they were"));
+    }
+
+    #[test]
+    fn a_path_list_is_short_and_printable() {
+        let paths: Vec<Vec<u8>> = ["a", "b\n", "c", "d", "e"].iter().map(|p| p.as_bytes().to_vec()).collect();
+        assert_eq!(path_list(&paths), "a, b\\n, c, and 2 more");
+        assert_eq!(path_list(&paths[..1]), "a");
+        assert!(!path_list(&[vec![0xff, b'\n', 0x1b]]).contains(['\n', '\x1b']));
+    }
+
+    #[test]
+    fn the_apply_commit_is_named_after_the_world_change() {
+        assert_eq!(apply_message("alpine-base\nhtop\n", "alpine-base\ntree\njq\n", (3, 4, 0)), "apply: +tree +jq -htop");
+        assert_eq!(apply_message("alpine-base\nhtop\n", "htop\nalpine-base\n", (0, 0, 0)), "apply: world.lock");
+        assert_eq!(apply_message("htop\n", "htop>3\n", (0, 0, 1)), "apply: 1 replaced");
+        // the world file was committed by hand, or checked out: the packages are what changed
+        assert_eq!(apply_message("htop\n", "htop\n", (4, 2, 0)), "apply: 4 installed, 2 removed");
+        assert_eq!(apply_message("htop\n", "htop\n", (1, 0, 0)), "apply: 1 installed");
+        let many: String = (0..13).map(|i| format!("p{i}\n")).collect();
+        assert_eq!(apply_message("", &many, (13, 0, 0)), "apply: 13 changes to the world file");
+    }
+
+    #[test]
+    fn names_become_a_json_array() {
+        assert_eq!(json_names(&args(&[])), "[]");
+        assert_eq!(json_names(&args(&["tree", "gtk+3.0"])), "[\"tree\",\"gtk+3.0\"]");
+        assert_eq!(json_names(&args(&["a\"b"])), "[\"a\\\"b\"]");
+    }
+
+    #[test]
     fn the_lock_has_one_holder_at_a_time() {
         let dir = std::env::temp_dir().join(format!("ao-lock-test-{}", std::process::id()));
         let path = dir.join("made").join("ao.lock");
@@ -1731,8 +3474,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         drop(first);
         assert!(waiter.join().unwrap());
-        // ... and it is free again once that one is done.
-        assert!(Lock::take(&path, Duration::ZERO, &mut || notices += 1).is_ok());
+        // ... and it is free again once that one is done. Not asked with a zero wait: the
+        // tests are threads of one process, and a child that another test is starting holds
+        // a copy of every open file, this lock's included, from its fork to its exec (the
+        // file is close-on-exec, so it is closed only there). For that instant the lock is
+        // still held although nobody here has it, and a zero-wait request would be refused.
+        // A short bounded wait, with a notice of its own that is not counted.
+        assert!(Lock::take(&path, Duration::from_secs(5), &mut || ()).is_ok());
         assert_eq!(notices, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

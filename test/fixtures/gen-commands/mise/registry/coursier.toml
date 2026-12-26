@@ -1,0 +1,9 @@
+aliases = ["cs-alias"]
+backends = [
+  "aqua:coursier/coursier",
+]
+bins = ["cs"]
+description = "An artifact manager"
+
+[completions]
+cs = "cs completions {shell}"

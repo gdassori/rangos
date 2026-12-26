@@ -16,7 +16,21 @@ Usage: check.py <site_root>
     not pass, need not have one);
   - no capture is empty: every <pre class="term"> has text, and every capture a run's
     showcase/index.json names has a non-empty file and its own figure on the run's page
-    (and on index.html for the latest run).
+    (and on index.html for the latest run);
+  - no drawn view is an empty frame: a terminal screen of `vw run` says what it shows,
+    "data" or "empty" (the capture's "shows"). One that shows "data" must hold some: no
+    `loading`, no `no data yet`, no table with `0 rows`, at least one line that is neither
+    a heading nor a row of buttons (lib.view_frame_problems). Only a capture declared
+    "empty" may be a view without data. A manifest older than "format": 2 does not say
+    what its views show: its `vw run` captures are counted and named in a note, not
+    refused (those runs are already published and stay in the history as they were).
+  - the views in sway (F66): a run whose graphical smoke test says "smoke_format": 2 or
+    more shows the views `vw run` drew in a terminal window. Each picture run.json lists
+    as a view is a PNG file of the run, is not the very file of the bare desktop
+    (01-desktop.png), has a caption, and has its own figure with that caption on the
+    run's page (and on index.html for the latest run); there is one for every view step
+    the run records as ok, and at least two if the run passed. A run with screenshots but
+    without "smoke_format" predates the views: it is named in a note, not refused.
 """
 import glob
 import html
@@ -94,8 +108,14 @@ def showcase_passed(run):
     )
 
 
+def is_view(cap):
+    """A terminal screen of `vw run`: a drawn view."""
+    return cap.get("kind") == "screen" and str(cap.get("command", "")).split()[:2] == ["vw", "run"]
+
+
 def check_showcase(site_root, run, pages, problems):
-    """pages: [(path, content)] that must show every capture of this run."""
+    """pages: [(path, content)] that must show every capture of this run. Returns the
+    number of captures and how many drawn views of an older manifest were not checked."""
     rid = str(run.get("id"))
     base = os.path.join(site_root, "runs", rid, "showcase")
     index_path = os.path.join(base, "index.json")
@@ -105,14 +125,18 @@ def check_showcase(site_root, run, pages, problems):
                 f"{index_path}: missing, although run {rid} records a passing test/showcase.sh "
                 "(the showcase captures did not reach the site)"
             )
-        return 0
+        return 0, 0
     try:
-        captures = json.loads(read(index_path)).get("captures")
+        manifest = json.loads(read(index_path))
+        captures = manifest.get("captures")
     except (ValueError, AttributeError):
-        captures = None
+        manifest, captures = {}, None
     if not isinstance(captures, list) or not captures:
         problems.append(f"{index_path}: the showcase manifest of run {rid} lists no captures")
-        return 0
+        return 0, 0
+    fmt = manifest.get("format")
+    says_what_it_shows = isinstance(fmt, int) and not isinstance(fmt, bool) and fmt >= 2
+    unchecked = 0
     for cap in captures:
         cap_id = cap.get("id") if isinstance(cap, dict) else None
         name = os.path.basename(str(cap.get("file", ""))) if isinstance(cap, dict) else ""
@@ -126,10 +150,83 @@ def check_showcase(site_root, run, pages, problems):
             text = ""
         if not text.strip():
             problems.append(f"{path}: capture {cap_id} is missing or empty")
+        shows = cap.get("shows")
+        if shows is not None and shows not in ("data", "empty"):
+            problems.append(f'{index_path}: capture {cap_id} has "shows": {shows!r}, not "data" or "empty"')
+        elif shows == "data" and text.strip():
+            why = lib.view_frame_problems(text)
+            if why:
+                problems.append(
+                    f"{path}: capture {cap_id} of run {rid} is an empty frame, not a view with "
+                    f"its data: {'; '.join(why)}"
+                )
+        elif shows is None and is_view(cap):
+            if says_what_it_shows:
+                problems.append(
+                    f'{index_path}: capture {cap_id} is a screen of `vw run` without "shows" '
+                    '("data" or "empty"): it cannot be told from an empty frame'
+                )
+            else:
+                unchecked += 1
         for page, content in pages:
             if f'id="cap-{cap_id}"' not in content:
                 problems.append(f"{page}: capture {cap_id} of run {rid} is not shown")
-    return len(captures)
+    return len(captures), unchecked
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MIN_VIEWS = 2  # of a run that passed
+
+
+def file_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def check_views(site_root, run, pages, problems):
+    """The views in sway of one run (see the module docstring). Returns the number of
+    view pictures, or None for a run that predates them (it has screenshots, and no
+    "smoke_format")."""
+    rid = str(run.get("id"))
+    base = os.path.join(site_root, "runs", rid)
+    images = run.get("images") if isinstance(run.get("images"), dict) else {}
+    fmt = run.get("smoke_format")
+    if not (isinstance(fmt, int) and not isinstance(fmt, bool) and fmt >= 2):
+        return None if any(images.values()) else 0
+    views = lib.view_shots(run)
+    steps = run.get("steps") if isinstance(run.get("steps"), dict) else {}
+    ok_steps = sorted(k for k, v in steps.items() if str(k).startswith("view-") and v == "ok")
+    where = os.path.join(base, "run.json")
+    if len(views) < len(ok_steps):
+        problems.append(
+            f"{where}: run {rid} records {len(ok_steps)} view step(s) as ok "
+            f"({', '.join(ok_steps)}) and lists {len(views)} picture(s) of views in sway"
+        )
+    if run.get("pass") and len(views) < MIN_VIEWS:
+        problems.append(
+            f"{where}: run {rid} passed and shows {len(views)} view(s) in sway, fewer than "
+            f"{MIN_VIEWS} (the pictures of `vw run` in a terminal window did not reach the site)"
+        )
+    desktop = file_bytes(os.path.join(base, "01-desktop.png"))
+    for name, info in views:
+        path = os.path.join(base, os.path.basename(str(name)))
+        data = file_bytes(path)
+        caption = str(lib.shot_info(info).get("caption") or "").strip()
+        if not data.startswith(PNG_SIGNATURE):
+            problems.append(f"{path}: the picture of a view in sway of run {rid} is missing or is not a PNG")
+        elif data == desktop:
+            problems.append(f"{path}: the picture of a view in sway of run {rid} is the very file of the bare desktop")
+        if not caption:
+            problems.append(f"{where}: the view in sway {name} of run {rid} has no caption")
+        for page, content in pages:
+            if f'id="{html.escape(lib.shot_id(name))}"' not in content:
+                problems.append(f"{page}: the view in sway {name} of run {rid} is not shown")
+            elif caption and f"<figcaption>{lib.esc(caption)}</figcaption>" not in content:
+                problems.append(f"{page}: the view in sway {name} of run {rid} is shown without its caption")
+    return len(views)
 
 
 def main():
@@ -175,6 +272,9 @@ def main():
             problems.append(f"{history}: {charts} trend chart(s), expected at least 5")
 
     captures = 0
+    views = 0
+    older = []
+    before_views = []
     for i, run in enumerate(runs):
         page = os.path.join(site_root, "runs", str(run.get("id")), "index.html")
         if page not in contents:
@@ -184,8 +284,26 @@ def main():
         pages = [(page, contents[page])]
         if i == 0 and index in contents:
             pages.append((index, contents[index]))
-        captures += check_showcase(site_root, run, pages, problems)
+        count, unchecked = check_showcase(site_root, run, pages, problems)
+        captures += count
+        if unchecked:
+            older.append(f"{run.get('id')} ({unchecked})")
+        count = check_views(site_root, run, pages, problems)
+        if count is None:
+            before_views.append(str(run.get("id")))
+        else:
+            views += count
 
+    if older:
+        print(
+            "check: note: `vw run` captures taken before the captures said what they show "
+            f"(not checked for data), by run: {', '.join(older)}"
+        )
+    if before_views:
+        print(
+            "check: note: graphical smoke tests run before they showed views in sway "
+            f"(no such picture expected), by run: {', '.join(before_views)}"
+        )
     if problems:
         print(f"check: {len(problems)} problem(s):", file=sys.stderr)
         for p in problems:
@@ -193,7 +311,8 @@ def main():
         return 1
     print(
         f"check: ok, {len(html_files)} page(s), {links} local link(s)/image(s), "
-        f"{len(runs)} run(s) in the history, {captures} showcase capture(s)"
+        f"{len(runs)} run(s) in the history, {captures} showcase capture(s), "
+        f"{views} view(s) in sway"
     )
     return 0
 

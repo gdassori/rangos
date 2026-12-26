@@ -47,11 +47,19 @@ in that mode but still required on the command line for a uniform argv shape.
 
 --net (T03.12) gives the guest a user-mode (slirp) virtio-net NIC instead of no NIC at all.
 
+$LIVE_FIRST (T10.11, optional; "boot", "run" and "serve" of an .efi image): the firmware is
+told to boot the live image and nothing else (bootindex 0 on its drive), whatever the extra
+disk holds. Without it the firmware chooses, which is only safe while the extra disk has no
+boot loader of its own: an installed disk has one. This is the person choosing the live
+medium in the firmware's boot menu. The device names in the guest stay as they are.
+
 Secrets (F30) never travel on an argv or in an environment variable, only as files:
 $PASSPHRASE_FILE and $LOGIN_PASS_FILE name files whose content is typed at the guest's own
-no-echo prompts, and $GUEST_FILES ("<path here>:<path in the guest>", blank-separated; "run"
-mode only) names small files copied into the guest before <cmd> runs, over the serial line
-with the tty's echo off - so that neither the serial log nor a process list ever shows them.
+no-echo prompts (in "run" mode too, T10.11: when <cmd> runs `cryptsetup` and it asks for the
+passphrase of a device, the content of $PASSPHRASE_FILE is typed there), and $GUEST_FILES
+("<path here>:<path in the guest>", blank-separated; "run" mode only) names small files
+copied into the guest before <cmd> runs, over the serial line with the tty's echo off - so
+that neither the serial log nor a process list ever shows them.
 """
 import base64, json, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
 
@@ -81,6 +89,7 @@ class Vm:
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
         args += ["-nic", "user,model=virtio-net-pci"] if net else ["-nic", "none"]
+        live_device = []  # $LIVE_FIRST: the live medium's own device, with a boot index
         if direct:
             for p in (KERNEL, INITRD):
                 if not os.path.isfile(p):
@@ -101,7 +110,13 @@ class Vm:
             esp = tempfile.mkdtemp(prefix="esp")
             os.makedirs(f"{esp}/EFI/BOOT")
             shutil.copyfile(image, f"{esp}/EFI/BOOT/BOOTX64.EFI")
-            args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=virtio"]
+            if os.environ.get("LIVE_FIRST"):
+                # Its device is added below, after the extra disk's: the same order as the
+                # device `if=virtio` creates by itself, so the guest's names do not change.
+                args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=none,id=live"]
+                live_device = ["-device", "virtio-blk-pci,drive=live,bootindex=0"]
+            else:
+                args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=virtio"]
         extra_disk = os.environ.get("EXTRA_DISK")
         if extra_disk and not rawdisk:  # extra virtio-blk disk (/dev/vda in the guest; the ESP shifts to vdb), e.g. a FAT test image
             args += ["-drive", f"file={extra_disk},format=raw,if=none,id=extra",
@@ -111,6 +126,7 @@ class Vm:
             if extra_disk2:
                 args += ["-drive", f"file={extra_disk2},format=raw,if=none,id=extra2",
                          "-device", "virtio-blk-pci,drive=extra2"]
+        args += live_device
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         self.log = open(LOG, "wb")
         self.chown()
@@ -192,17 +208,21 @@ def prime(vm):
 
 # The prompt `doas` writes on the tty when it asks for the caller's password.
 DOAS_PROMPT = r"doas \([^)\n]*\) password: "
+# The prompt `cryptsetup` writes on the tty when it asks for the passphrase of a device.
+LUKS_PROMPT = r"Enter passphrase for [^:\n]+: "
 # A <cmd> gets at most this many prompts answered: a loop of prompts must end in a timeout.
 MAX_ANSWERS = 40
 
 
-def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm=""):
+def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret=""):
     """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout.
 
     doas_secret (diskboot only): the logged-in user's password. Whenever <cmd> makes `doas`
     ask for it, it is typed at that no-echo prompt.
     confirm (diskboot only): a regular expression; whenever the output of <cmd> matches it
-    (a yes/no question on the tty), "y" is typed."""
+    (a yes/no question on the tty), "y" is typed.
+    luks_secret (run only, T10.11): the passphrase of a LUKS volume. Whenever <cmd> makes
+    `cryptsetup` ask for one, it is typed at that no-echo prompt."""
     # Unlink the open script before the first command. In particular a logged-in
     # user's script must not appear in the ownership audit or survive a failed run.
     script = 'rm -f "$0" || exit 125\n' + cmd
@@ -222,6 +242,8 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm=""):
         pattern += "|(?P<doas>" + DOAS_PROMPT + ")"
     if confirm:
         pattern += "|(?P<confirm>" + confirm + ")"
+    if luks_secret:
+        pattern += "|(?P<luks>" + LUKS_PROMPT + ")"
     end = time.time() + timeout
     seen = pos
     answers = 0
@@ -233,7 +255,14 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm=""):
             m = None
             break
         answers += 1
-        vm.send((doas_secret if m.group("doas") else "y") + "\n")
+        asked = m.groupdict()
+        if asked.get("doas"):
+            reply = doas_secret
+        elif asked.get("luks"):
+            reply = luks_secret
+        else:
+            reply = "y"
+        vm.send(reply + "\n")
         seen = m.end()
     if not m:
         return None, None
@@ -298,7 +327,7 @@ def run(vm, cmd):
         return fail(vm, "no shell on the serial console")
     if not push_guest_files(vm):
         return fail(vm, "could not copy $GUEST_FILES into the guest")
-    out, rc = run_capture(vm, cmd)
+    out, rc = run_capture(vm, cmd, luks_secret=secret_from("PASSPHRASE_FILE"))
     if out is None:
         return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
     sys.stdout.write(out)
@@ -385,13 +414,40 @@ def pull_file(vm, remote, local):
     return len(raw)
 
 
+# The screenshots of the graphical smoke test, in the order the driver takes them:
+# (picture, what it shows). The report prints the caption under the picture.
+DESKTOP_SHOTS = (
+    ("01-desktop.png", "sway is up: a terminal window (foot) under the bar of the smoke test"),
+    ("02-browser.png", "the browser has just been started"),
+    ("03-github.png", "the browser has loaded a page from the network"),
+)
+# F66: the views `vw run` draws in a terminal window in sway (test/smoke-views-guest.sh):
+# (step, picture, view file, what it shows). The driver takes a picture only once the data
+# of the view is on the screen, and leaves that screen as text next to it (<picture>.txt).
+VIEW_SHOTS = (
+    ("view-services", "04-vw-services.png", "services.view",
+     "vw run services.view in a terminal window in sway: the services of the machine as a table, "
+     "the third one selected with j j"),
+    ("view-processes", "05-vw-processes.png", "processes.view",
+     "vw run processes.view in a terminal window in sway: two lines of text, a chart that gains a "
+     "column a second (the memory available), the process table, two buttons"),
+    ("view-confirm", "06-vw-confirm.png", "disk.view",
+     "vw run disk.view in a terminal window in sway: a file system selected, the Unmount button "
+     "pressed, and the confirmation with the command as it would run (left unanswered)"),
+)
+
+
 def desktopboot(image, outdir, net=False):
     """T10.13: boot an installed DESKTOP=1 disk (T02.15 layout + sway/chromium/the
     smoke-test driver), unlock LUKS, wait for the SMOKE-STEP/SMOKE-DONE markers the driver
     prints on /dev/console, then pull the screenshots + devtools.json/result.txt back out
     over the serial shell (test/mkinstalled.sh's os-test-autologin: a bare root shell on
     ttyS0, no login prompt, same as the live image's own os.test=1 autologin) and write
-    out/report/run.json next to the PNGs. Exit 0 only if every step passed."""
+    out/report/run.json next to the PNGs. Exit 0 only if every step passed.
+    F66: after the browser the driver shows views in a terminal window (VIEW_SHOTS): their
+    steps, pictures and screens-as-text are collected the same way. run.json says
+    "smoke_format": 2 from then on, and each picture carries its caption (and, for a view,
+    the view file)."""
     passphrase = secret_from("PASSPHRASE_FILE")
     os.makedirs(outdir, exist_ok=True)
     vm = Vm(image, rawdisk=True, net=net, gpu=True)
@@ -420,7 +476,8 @@ def desktopboot(image, outdir, net=False):
         # Guest-side, the uptime each SMOKE-STEP line carries: the host only reads those lines
         # after its serial shell is primed, so host clocks here would all read the same value.
         uptime = {}
-        for name, label in (("desktop", "sway"), ("browser", "chromium"), ("page", "page")):
+        smoke_steps = (("desktop", "sway"), ("browser", "chromium"), ("page", "page"))
+        for name, label in smoke_steps + tuple((step, step) for step, _, _, _ in VIEW_SHOTS):
             # No start= offset: each SMOKE-STEP <name> line is unique per run and the driver
             # (running independently inside the guest) can outrun these host-side waits, so
             # len(vm.text()) taken "now" can already be past it - search the whole buffer.
@@ -429,6 +486,8 @@ def desktopboot(image, outdir, net=False):
                 diag, _ = run_capture(vm, "echo ---net-debug---; cat /tmp/smoke-net-debug.txt 2>&1; "
                                        "echo ---sway.log---; cat /tmp/sway.log 2>&1; "
                                        "echo ---chromium.log---; cat /tmp/smoke/chromium.log 2>&1; "
+                                       "echo ---views---; cat /tmp/smoke/tmux.err /tmp/smoke/foot-views.log "
+                                       "/tmp/smoke/swaymsg.err /tmp/smoke/vw-window.txt 2>&1; "
                                        "echo ---ps---; ps aux 2>&1", timeout=20)
                 sys.stderr.write(f"--- diagnostics ---\n{diag or '(no shell response)'}\n")
                 return fail(vm, f"no SMOKE-STEP {name} within {SMOKE_TIMEOUT}s")
@@ -442,9 +501,25 @@ def desktopboot(image, outdir, net=False):
             return fail(vm, "no SMOKE-DONE after the smoke steps")
 
         images = {}
-        for png in ("01-desktop.png", "02-browser.png", "03-github.png"):
+        for png, caption in DESKTOP_SHOTS:
             n = pull_file(vm, f"/tmp/smoke/{png}", os.path.join(outdir, png))
-            images[png] = {"bytes": n} if n else None
+            images[png] = {"bytes": n, "caption": caption} if n else None
+        for step, png, view, caption in VIEW_SHOTS:
+            n = pull_file(vm, f"/tmp/smoke/{png}", os.path.join(outdir, png))
+            images[png] = {"bytes": n, "caption": caption, "view": view} if n else None
+            # The screen as text, as the driver read it right after the picture: checked by
+            # test/smoke-views.py, and printed here so that the log shows what the picture does.
+            txt = os.path.join(outdir, png[:-len(".png")] + ".txt")
+            if pull_file(vm, f"/tmp/smoke/{png[:-len('.png')]}.txt", txt):
+                with open(txt, encoding="utf-8", errors="replace") as f:
+                    screen = f.read().rstrip("\n")
+                print(f"--- {step} ({steps.get(step)}): the terminal when {png} was taken")
+                print("\n".join("    " + line for line in screen.split("\n")))
+        view_window = ""
+        window_path = os.path.join(outdir, "vw-window.txt")
+        if pull_file(vm, "/tmp/smoke/vw-window.txt", window_path):
+            with open(window_path, encoding="utf-8", errors="replace") as f:
+                view_window = f.read().strip()
 
         url, title = "", ""
         result_path = os.path.join(outdir, "result.txt")
@@ -463,6 +538,7 @@ def desktopboot(image, outdir, net=False):
             steps.get("desktop") == "ok"
             and steps.get("browser") == "ok"
             and steps.get("page") == "ok"
+            and all(steps.get(step) == "ok" for step, _, _, _ in VIEW_SHOTS)
             and "github.com" in url
             and "GitHub" in title
             and all(v and v.get("bytes") for v in images.values())
@@ -474,6 +550,8 @@ def desktopboot(image, outdir, net=False):
             "guest_uptime_s": {k: round(v, 1) for k, v in uptime.items()},
             "steps": steps,
             "images": images,
+            "smoke_format": 2,
+            "view_window": view_window,
             "url": url,
             "title": title,
             "pass": ok,

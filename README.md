@@ -4,6 +4,10 @@ Rang OS (codename **Betta**) is a small, agent-first Linux distribution built on
 The design (see `plan/`; being revised, see `plan/tasks.md`):
 
 - A classic Alpine install on an encrypted disk, installed from a live ISO with networking.
+  The installed system has no second copy of itself to fall back to: a damaged package list
+  is repaired from the same live medium, step by step in
+  [`docs/recovery.md`](docs/recovery.md) (`test/recovery.sh` runs that page on an installed
+  disk).
 - A Korn shell login; agents (Claude Code with your own subscription login, or `smith`, a small
   built-in agent for local models and other providers) are programs you start, not the shell.
 - `ao` installs software: Alpine packages, big apps in an apps sysroot on `/data`, `.deb` packages
@@ -21,21 +25,45 @@ Requirements: Docker and `/dev/kvm`. Nothing is installed on the host.
 
 ```sh
 ./build.sh all        # out/rangos.efi (UKI) and out/rangos.iso
+./build.sh verify     # build a second time and compare: "UKI identical" and its SHA-256
 test/boot.sh out/rangos.efi
 ./vm                  # interactive boot, exit with Ctrl-A X
 ```
 
-Alpine packages are installed only with the signing keys pinned in `keys/alpine/` (never the
-build container's own `/etc/apk/keys`), checked against `keys/alpine/SHA256SUMS` before anything
-is fetched. The exact package set is pinned in `recipe.lock`; `./build.sh rootfs` fails if the
-resolved set drifts from it (name, version or sha256). `./build.sh lock` is the only normal way to
-update the lockfile; `LOCK_UPDATE=1 ./build.sh rootfs` regenerates it in place instead of failing.
+The build installs what its lock files name and nothing else: the packages of the image from
+the variant's lock (`recipe.lock` for the default variant), the build tools (the compiler, the
+EFI stub, `ukify`, `cpio`, `xz`, what they depend on, and the packages the container image came
+with) from `recipe/tools.lock`. A line is a package, its version and the SHA-256 of its `.apk`;
+the last line counts with or without a final newline, and a line that is not such a record
+stops the build. After the install the packages of the build container, and those of the image,
+must be exactly their lock's, name and version. A file is used only if it has that hash and
+a signature of one of the Alpine keys pinned in `keys/alpine/` (never the build container's own
+`/etc/apk/keys`; the key files are checked against `keys/alpine/SHA256SUMS` first). A lock that
+names a version the mirror no longer has, or other bytes, stops the build with the name of the
+package. `./build.sh lock` is the only command that writes the lock files. The downloaded
+packages are kept in `out/.cache/apk`.
+
+The build is reproducible: two builds of the same commit give the same UKI and the same ISO,
+byte for byte. The only time in them is `SOURCE_DATE_EPOCH`, by default the time of the commit.
+`./build.sh verify` checks it: it builds a second time, from scratch, into `out/.verify/`, and
+prints `UKI identical` and the SHA-256, or the first section of the UKI that differs
+(`scripts/uki-diff` compares two UKIs).
 
 `./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
 (`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
 package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/` and `views/`.
-The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when it is set.
+The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when the caller
+sets it.
 It describes the image as built: packages installed on a machine afterwards are not in it.
+
+`rang audit` on a running system lists the installed packages that are below a version with
+security fixes, according to the Alpine security database of the installed branch: the package,
+its installed version, the CVE identifiers and the version that fixes them. It exits 1 when a
+package is affected, 0 when none is, and 4 when there is no verdict (the database could not be
+downloaded or read); `rang audit --help` and `docs/man/rang.1` have the options.
+`test/secdb-scan.sh` applies the same comparison to the SBOM of every variant. In CI a package
+it finds against the published database is reported in the log and the job summary and does not
+fail the run; `SECDB_STRICT=1` makes it fail, which is for a release.
 
 The recipe builds one of three variants of the live image, chosen by `VARIANT` (`recipe.conf`
 lists them in `VARIANTS` and says what each one changes: kernel, packages, services, lockfile):
@@ -103,6 +131,68 @@ The wizard takes the account, the hostname and the two secret files from an answ
 never the disk. The Wi-Fi part of step 1 needs `nmcli`, which the image does not carry yet:
 today the install needs a wired network.
 
+## Agents
+
+`rang agent` lists, chooses, checks, signs in to, starts and asks coding agents. The system
+ships the definition of one, Claude Code: on an installed system `rang agent start` installs
+it, after asking, and starts it. Any other command-line agent is added with one small file in
+`~/.config/<product id>/agents.d/`: the commands that check, start and ask it, and what it can
+do. [`docs/agents.md`](docs/agents.md) describes that file and the verbs; `docs/agents/` has
+example definitions for three other tools, tested for their format only.
+
+## Commands database
+
+`tools/gen-commands/run.sh` generates the commands database into `commands/generated/`: one line
+per command (`htop apk htop "..."`) that says how to get a command that is missing, in the DSL
+checked by `vw cmd check`. It reads five public inputs, pinned by checksum in
+`commands/SOURCES.lock`; hand-written entries live in `tools/gen-commands/overrides.cmd`.
+Credits: the command descriptions come from [tldr-pages](https://github.com/tldr-pages/tldr)
+(CC BY 4.0); `commands/ATTRIBUTION` lists every input and its terms.
+
+## Launcher
+
+The launcher is the small text box that starts things. Its core is the crate `views/launcher`:
+the rows (programs of the login `PATH`, `.desktop` applications, views, system actions, and
+the commands that can be installed), their ranking for a typed line, and what a row runs: an
+argv with an absolute program, never a string for a shell (the one exception is the row that
+hands a line with `|`, `>`, `&&`, `;` or `$(` to `bash -lc`, as one argument). It draws nothing
+yet; two commands read it (`rang launcher --help` has their usage, `rang(1)` the details):
+
+```sh
+rang launcher query --json tm   # the rows for a typed line, best first, and their argv
+rang launcher bench             # index and keystroke times on 15 000 made-up rows
+```
+
+`rang launcher` starts `/usr/libexec/os/os-launcher`, built with `vw` by `./build.sh views`.
+`bench` exits 1 over a budget: 30 ms to read the rows warm, 16 ms from a line to its rows.
+
+## CLI catalogue
+
+`vw catalog find <words>` prints the entries of at most five commands that fit the words: a
+one-line summary, the flag for machine-readable output, the main subcommands, a safe sample
+call. It is what an agent reads before it writes a view. The image carries one entry per
+command on its PATH in `/usr/share/<PRODUCT_ID>/catalog/built.cat`, written by
+`vw catalog build` when the image is built, from the hand-reviewed entries of
+[`views/catalog/core.cat`](views/catalog/core.cat), the descriptions of the commands database
+and the descriptions of the installed packages. On a running system `vw catalog build` adds
+the commands installed since to `~/.local/share/<PRODUCT_ID>/catalog/`; there it also reads
+what a command prints for `--help`, run inside a sandbox (no network, its own user namespace,
+every mount read-only, two seconds), and only for commands a package owns. A second build
+skips every command whose file is unchanged and whose entry would be made from the same
+sources (the stamp rule is at the top of `views/vw/src/catalog.rs`).
+`tools/catalog-tokens.py` counts what the entries cost in tokens. Credits: the same tldr-pages descriptions as the commands database;
+the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
+
+## Documentation
+
+- [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.
+- [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
+  by default, and the page lists every field it may carry and what is never collected. Nothing
+  is collected or sent today: the client, the schema and the backend are not written.
+- [`docs/agents.md`](docs/agents.md): the file an agent is defined by, and the verbs of
+  `rang agent`.
+- [`docs/man/`](docs/man/): the man pages of `rang` and `ao`.
+
 ## Plan
 
 The design and the task list live in [`plan/`](plan/): start with
@@ -113,20 +203,32 @@ The design and the task list live in [`plan/`](plan/): start with
 
 Every push and pull request runs `.github/workflows/vm.yml`: it builds the image, boots it
 under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke test
-(`test/smoke-desktop.sh`, sway + a browser against `https://github.com`, three
-screenshots), and every test listed in `test/ci.list` and its drop-ins `test/ci.d/*.list`
-(a new test adds a file there, one per task). Runs on `main` publish their report to
+(`test/smoke-desktop.sh`: sway, a browser against `https://github.com`, then three views
+that `vw run` draws in a terminal window, a screenshot of each), and every test listed in
+`test/ci.list` and its drop-ins `test/ci.d/*.list`
+(a new test adds a file there, one per task). One of them, `test/matrix-test.sh`, runs the
+pull-request tier of the test matrix. Runs on `main` publish their report to
 GitHub Pages:
 
 https://gdassori.github.io/rangos/
 
 The site has the latest run, one page per run and the build history. A run shows its
 result, the table of `test/ci.list` (pass/fail, duration and the number of `ok`/`FAIL`
-checks of each test), a showcase captured in the booted image by `test/showcase.sh` (`vw`
-on the example views as terminal screens, the help of `rang`, `ao` and `installer`, and an
-installer plan for a blank disk), the desktop screenshots, the timings and the sizes of
-the built artifacts. The history lists every published run, newest first, with the trend
+checks of each test), a showcase captured in the booted image by `test/showcase.sh` (what
+`vw run` draws in a terminal for a handful of views, each with the data of that machine
+and the keys that were pressed: a table and its selection, a filter, a chart, a stream and
+a form, the confirmation of an action; then an installer plan for a blank disk and the help
+of `rang`, `ao` and `installer`), the desktop screenshots (the last ones are views in a
+terminal window in sway, each with a caption), the timings and the sizes of
+the built artifacts. A view is captured only once its data is on the screen: one that
+stays empty fails the test, and `site/check.py` refuses a site that shows an empty frame. The history lists every published run, newest first, with the trend
 of the timings and sizes across runs.
+
+The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
+the tier it runs in (every pull request, nightly, weekly, each release candidate).
+`test/matrix list` shows the cells, `test/matrix run --pr` runs those of the pull-request
+tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) and prints a
+table; a failing cell, or one that cannot run on the machine, makes it exit 1.
 
 A run on any other branch only dry-runs the publish step: it generates and checks the
 pages (`site/check.py`; a broken site fails the job) and keeps them as the `site-preview`
