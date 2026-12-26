@@ -381,7 +381,7 @@ impl Places {
 /// The directories of a `PATH`, as the shell reads it: an empty element is the current
 /// directory, a relative element is relative to the current directory, and none is left
 /// out. (With no `PATH` at all there are none: the shell's built-in default is its own.)
-fn path_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
+pub(crate) fn path_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
     std::env::split_paths(path).map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d }).collect()
 }
 
@@ -389,7 +389,7 @@ fn path_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
 /// walks the `PATH`: a regular file, or a link to one, with an execute bit. A directory, a
 /// file nobody may execute and a link that leads nowhere are not commands. The path of the
 /// command if it is one.
-fn command_in(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn command_in(dir: &Path, name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join(name);
     // metadata follows links: a dangling one is an error here.

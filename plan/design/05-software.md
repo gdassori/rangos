@@ -425,6 +425,10 @@ design (9, 6); views (7).
     with a message. It sets `MISE_NODE_NPM_SHIM=false` while bash is not installed: mise
     replaces a new node's npm with a bash script, and `mise use -g node@22` fails on a
     system without bash (exit 127 from that script; reproduced in a container).
+  - `ao mise <tool>` does not count on the profile, which a service, the launcher or an agent
+    has not read: it sets the same three on the mise it starts, the last under the same
+    condition, over whatever its caller has. A person who wants a compile calls mise. A unit
+    test runs the installer's profile and compares the two.
   - `~/.local/bin` and `~/.local/share/mise/shims` go to the end of the PATH, after the
     system's directories: a file in the home never takes the place of a system command.
   - `libstdc++` and `libgcc` are in the installer's base set (2 978 024 bytes of files),

@@ -17,12 +17,15 @@
 //! `ao mise <tool>...` then hands the tools to `mise use -g`, which installs them and
 //! records them in `~/.config/mise/config.toml`.
 //!
-//! The settings mise runs with on this system are not set here: the installer writes them
-//! to `/etc/profile.d/mise.sh` (prebuilt toolchains only, never a compile on this machine,
-//! and the two directories on the PATH), and every login shell reads that file.
+//! Prebuilt toolchains only, never a compile on this machine: `ao mise <tool>...` gives mise
+//! the settings for that itself (`use_command`), whatever the environment it was called
+//! from has. For a mise the person calls, the installer writes the same settings, and the
+//! two directories on the PATH, to `/etc/profile.d/mise.sh`, which every login shell reads.
 use crate::agent::{json_string, one_line};
+use crate::cnf::{command_in, path_dirs};
 use crate::pkg::{self, Io};
 use crate::{sha256, sub};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsFd;
@@ -52,6 +55,13 @@ const WGET_IDLE_SECS: &str = "30";
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// `mise --version` answers at once; a program that does not is not started again.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Prebuilt toolchains only: the settings of mise that say so, the ones the installer
+/// writes to `/etc/profile.d/mise.sh` (a test compares the two).
+const PREBUILT_ONLY: [(&str, &str); 2] = [("MISE_ALL_COMPILE", "false"), ("MISE_NODE_COMPILE", "false")];
+/// Where there is no bash: mise replaces the npm of a node it installs with a bash script,
+/// and the install of node fails when that cannot run.
+const WITHOUT_BASH: (&str, &str) = ("MISE_NODE_NPM_SHIM", "false");
 
 /// The word that names this route.
 pub const ROUTE: &str = "mise";
@@ -311,6 +321,21 @@ fn version_at(program: &Path) -> Option<String> {
     }
 }
 
+/// `mise use -g <tools>` with the mise at `program`, each tool an argument of its own, in
+/// the environment `caller`. What makes it prebuilt only is set here over what the caller
+/// has: a service, the launcher or an agent has read no login profile, and a caller that
+/// asks for a compile gets none from this route (`mise` itself is there for that).
+fn use_command(program: &Path, tools: &[String], caller: impl Iterator<Item = (OsString, OsString)>) -> Command {
+    let caller: Vec<_> = caller.collect();
+    let path = caller.iter().find(|(name, _)| name == OsStr::new("PATH")).map(|(_, dirs)| path_dirs(dirs)).unwrap_or_default();
+    let mut mise = Command::new(program);
+    mise.args(["use", "-g"]).args(tools).env_clear().envs(caller).envs(PREBUILT_ONLY);
+    if !path.iter().any(|dir| command_in(dir, "bash").is_some()) {
+        mise.env(WITHOUT_BASH.0, WITHOUT_BASH.1);
+    }
+    mise
+}
+
 /// What an install put in place.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Installed {
@@ -455,8 +480,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     };
     if !a.tools.is_empty() {
         let _ = io.out.flush();
-        let mut mise = Command::new(&target);
-        mise.args(["use", "-g"]).args(&a.tools);
+        let mut mise = use_command(&target, &a.tools, std::env::vars_os());
         if a.json {
             // stdout carries the JSON line only: what mise prints there goes to stderr.
             match std::io::stderr().as_fd().try_clone_to_owned() {
@@ -737,6 +761,87 @@ mod tests {
         let (got, at_target, _) = installed_from("dead", MEMBER, "exit 1", &listed);
         assert_eq!(got.unwrap_err(), format!("ao mise: the program in {NAME} does not start on this system; refused, nothing was installed"));
         assert_eq!(at_target, None);
+    }
+
+    /// A program at `dir/name`, a script with these lines. The shell writes it, not this
+    /// process: a file that another test's child still holds open cannot be started.
+    fn script(dir: &Path, name: &str, lines: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let to = dir.join(name);
+        let made = Command::new("/bin/sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&to).arg(lines).status().unwrap();
+        assert!(made.success());
+        to
+    }
+
+    fn env_of(l: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        l.iter().map(|(n, v)| (n.into(), v.into())).collect()
+    }
+
+    #[test]
+    fn mise_gets_the_tools_and_the_prebuilt_settings_whatever_the_caller_has() {
+        let dir = TestDir::new("flags");
+        let seen = dir.0.join("seen");
+        // A stand-in for mise: what it was called with, one line each.
+        let mise = script(
+            &dir.0.join("home/.local/bin"),
+            "mise",
+            "{ for a in \"$@\"; do echo \"arg [$a]\"; done\n\
+             echo \"all [${MISE_ALL_COMPILE-unset}] node [${MISE_NODE_COMPILE-unset}] npm [${MISE_NODE_NPM_SHIM-unset}] other [${OTHER-unset}]\"; } > \"$SEEN\"",
+        );
+        script(&dir.0.join("with"), "bash", "exit 1");
+        std::fs::create_dir(dir.0.join("without")).unwrap();
+        // A file named bash that nobody may execute is no bash.
+        std::fs::write(dir.0.join("without/bash"), "").unwrap();
+        let tools = args(&["node@22", "npm:prettier", "python@3.13"]);
+        let words = "arg [use]\narg [-g]\narg [node@22]\narg [npm:prettier]\narg [python@3.13]\n";
+        let none: &[(&str, &str)] = &[];
+        let compile = &[("MISE_ALL_COMPILE", "true"), ("MISE_NODE_COMPILE", "true"), ("MISE_NODE_NPM_SHIM", "true")][..];
+        // (the directory on the PATH, what the caller has set, the npm setting mise gets)
+        for (path, set, npm) in [("without", none, "false"), ("without", compile, "false"), ("with", none, "unset"), ("with", compile, "true")] {
+            let path_dir = dir.0.join(path);
+            let mut caller = env_of(&[("PATH", path_dir.to_str().unwrap()), ("SEEN", seen.to_str().unwrap()), ("OTHER", "kept")]);
+            caller.extend(env_of(set));
+            let _ = std::fs::remove_file(&seen);
+            assert!(use_command(&mise, &tools, caller.into_iter()).status().unwrap().success());
+            assert_eq!(
+                std::fs::read_to_string(&seen).unwrap(),
+                format!("{words}all [false] node [false] npm [{npm}] other [kept]\n"),
+                "PATH: {path}, the caller has {set:?}"
+            );
+        }
+    }
+
+    // The settings are in two places, for two callers: here, and in the profile the installer
+    // writes for a mise the person calls. The profile is run by a shell that has nothing set,
+    // with and without bash, and every MISE_ variable it leaves is compared.
+    #[test]
+    fn the_login_profile_sets_what_ao_mise_sets() {
+        let installer = include_str!("../../overlay/usr/sbin/installer");
+        let (_, rest) = installer.split_once("<<'MISEPROFILE'\n").unwrap();
+        let (profile, _) = rest.split_once("\nMISEPROFILE\n").unwrap();
+        let dir = TestDir::new("profile");
+        let file = dir.0.join("mise.sh");
+        std::fs::write(&file, profile).unwrap();
+        script(&dir.0.join("with"), "bash", "exit 1");
+        std::fs::create_dir(dir.0.join("without")).unwrap();
+        for (path, count) in [("with", 2), ("without", 3)] {
+            let caller = env_of(&[("PATH", dir.0.join(path).to_str().unwrap()), ("HOME", dir.0.to_str().unwrap())]);
+            let shell = Command::new("/bin/sh").args(["-c", ". \"$1\"; export -p", "sh"]).arg(&file).env_clear().envs(caller.clone()).output().unwrap();
+            let mut profile: Vec<(String, String)> = String::from_utf8(shell.stdout)
+                .unwrap()
+                .lines()
+                .filter_map(|l| l.find("MISE_").and_then(|at| l[at..].split_once('=')))
+                .map(|(name, value)| (name.to_string(), value.trim_matches(['"', '\'']).to_string()))
+                .collect();
+            profile.sort();
+            let command = use_command(Path::new("mise"), &[], caller.into_iter());
+            let text = |s: &OsStr| s.to_str().unwrap().to_string();
+            let mut ours: Vec<(String, String)> =
+                command.get_envs().filter_map(|(n, v)| Some((text(n), text(v?)))).filter(|(n, _)| n.starts_with("MISE_")).collect();
+            ours.sort();
+            assert_eq!(profile, ours, "PATH: {path}");
+            assert_eq!(ours.len(), count, "PATH: {path}");
+        }
     }
 
     #[test]

@@ -5,7 +5,8 @@
 #      doas rule, so that the logged-in user can look at what only root can read);
 #   2. boot 1, with a network interface: what the installer left for mise (the settings in
 #      /etc/profile.d/mise.sh as the login shell has them, the two libraries of the base
-#      set, no mise, no node, no compiler), the requests `ao mise` must refuse, then
+#      set, no mise, no node, no compiler), the requests `ao mise` must refuse, what the
+#      mise it starts gets from a caller without the login profile (a stand-in), then
 #      `ao mise` typed at the terminal (qemu.py answers its question), `mise use -g node@22`
 #      and `node --version`; where the data is, what the node binary is linked against,
 #      the word mise after a flag (`ao --yes mise`: the same route, never the package of
@@ -241,6 +242,30 @@ doas ao mise --yes; echo "AS-ROOT-RC=$?"
 echo "REFUSED-LOCAL: [$(ls -A "$HOME/.local" 2>/dev/null | tr '\n' ' ')]"
 doas sh -c 'echo "REFUSED-ROOT-LOCAL: [$(ls -A /root/.local 2>/dev/null | tr "\n" " ")]"'
 
+# `ao mise <tool>` from an environment that has read no login profile: HOME and PATH and
+# nothing else. The home is one made here, whose mise is a stand-in that writes down what it
+# was called with and the settings it got; no network, nothing is installed. Then the same
+# from a caller that asks for a compile.
+stand=$(mktemp -d "$HOME/stand-in.XXXXXX")
+mkdir -p "$stand/.local/bin"
+cat > "$stand/.local/bin/mise" <<'STANDIN'
+#!/bin/sh
+[ "$1" != --version ] || { echo "2099.1.1 linux-x64 (a stand-in)"; exit 0; }
+{
+	for a in "$@"; do printf '<%s>' "$a"; done
+	echo " ALL_COMPILE=[${MISE_ALL_COMPILE-unset}] NODE_COMPILE=[${MISE_NODE_COMPILE-unset}] NODE_NPM_SHIM=[${MISE_NODE_NPM_SHIM-unset}]"
+} >> "$HOME/calls"
+STANDIN
+chmod 755 "$stand/.local/bin/mise"
+clean_env="env -i HOME=$stand PATH=/usr/bin:/bin"
+echo "NOPROFILE-CALLER: $($clean_env sh -c 'echo "[${MISE_ALL_COMPILE-unset}] [${MISE_NODE_COMPILE-unset}] [${MISE_NODE_NPM_SHIM-unset}]"')"
+$clean_env ao mise --yes node@22 python@3.13 </dev/null >/dev/null 2>&1; echo "NOPROFILE-RC=$?"
+echo "NOPROFILE-CHILD: $(cat "$stand/calls")"
+rm -f "$stand/calls"
+$clean_env MISE_ALL_COMPILE=true MISE_NODE_COMPILE=true ao mise --yes node@22 </dev/null >/dev/null 2>&1; echo "ASKS-COMPILE-RC=$?"
+echo "ASKS-COMPILE-CHILD: $(cat "$stand/calls")"
+rm -rf "$stand"
+
 # Done-check: `ao mise`, typed at the terminal: ao shows the plan and asks.
 t0=$(date +%s)
 timeout @AO_MISE_LIMIT@ ao mise; echo "MISE-RC=$?"
@@ -369,6 +394,15 @@ if all "$out" "NOYES-RC=2" "ao: not confirmed: pass --yes where there is no term
 	ok "refused, nothing changed: no terminal and no --yes (exit 2), words that are not tool names (exit 2), root (exit 1)"
 else
 	bad "refused, nothing changed: no terminal and no --yes (exit 2), words that are not tool names (exit 2), root (exit 1)"
+fi
+
+# `ao mise <tool>` gives mise the settings itself.
+quiet="ALL_COMPILE=[false] NODE_COMPILE=[false] NODE_NPM_SHIM=[false]"
+if all "$out" "NOPROFILE-CALLER: [unset] [unset] [unset]" "NOPROFILE-RC=0" "NOPROFILE-CHILD: <use><-g><node@22><python@3.13> $quiet" \
+	"ASKS-COMPILE-RC=0" "ASKS-COMPILE-CHILD: <use><-g><node@22> $quiet"; then
+	ok "\`ao mise node@22 python@3.13\` from an environment with HOME and PATH only (no login profile): the mise it starts gets $quiet, and each tool as an argument of its own; the same from a caller with MISE_ALL_COMPILE=true and MISE_NODE_COMPILE=true"
+else
+	bad "\`ao mise node@22 python@3.13\` from an environment with HOME and PATH only (no login profile): the mise it starts gets $quiet, and each tool as an argument of its own; the same from a caller with MISE_ALL_COMPILE=true and MISE_NODE_COMPILE=true"
 fi
 
 # `ao mise`.
