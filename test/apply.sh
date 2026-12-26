@@ -478,8 +478,9 @@ sed -i '/apply-test: edited by hand/d' /etc/shells && rm -f /etc/zsh/theirs.sh $
 st BYHANDCLEAN
 
 # A package whose script makes an account (dnsmasq: dnsmasq), while somebody edits a line
-# of passwd that stays. passwd is not committed, nor is its backup; group and shadow,
-# where only the script's lines changed, are. No line of an account file is printed.
+# of passwd that stays. passwd is not committed, nor is its backup; group, where only the
+# script's lines changed, is; shadow, where the script adds a line too, never is (X22), and
+# is not named as left. No line of an account file is printed.
 cat > $T/meanwhile <<'MEANWHILE'
 sed -i 's|^nobody:x:65534:65534:nobody:|nobody:x:65534:65534:apply-test edited by hand:|' /etc/passwd
 MEANWHILE
@@ -489,7 +490,7 @@ grep '^rang apply' $T/out | sed 's/^/ACCT-LOG: /' | cut -c1-500
 st ACCT
 lockcmp ACCT
 files=$(g show --format= --name-only HEAD)
-echo "ACCT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow), passwd $(echo "$files" | grep -cx passwd), the backup of passwd $(echo "$files" | grep -cx passwd-)"
+echo "ACCT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), group $(echo "$files" | grep -cx group), shadow in its tree $(g ls-tree -r --name-only HEAD | grep -cE "^g?shadow"), passwd $(echo "$files" | grep -cx passwd), the backup of passwd $(echo "$files" | grep -cx passwd-)"
 echo "ACCT-ON-DISK: the hand edit of passwd $(grep -c 'apply-test edited by hand' /etc/passwd), the account of dnsmasq in passwd $(grep -c '^dnsmasq:' /etc/passwd), in group $(grep -c '^dnsmasq:' /etc/group), in shadow $(grep -c '^dnsmasq:' /etc/shadow)"
 echo "ACCT-PRINTED: lines of an account file $(grep -c -e 'dnsmasq:' -e 'nobody:' -e '65534' $T/out)"
 sed -i 's|^nobody:x:65534:65534:apply-test edited by hand:|nobody:x:65534:65534:nobody:|' /etc/passwd && rm -f $T/meanwhile.done && g add passwd passwd- &&
@@ -504,7 +505,7 @@ rang apply --commit >$T/out 2>&1; echo "LIGHTTPD-RC=$?"
 st LIGHTTPD
 lockcmp LIGHTTPD
 files=$(g show --format= --name-only HEAD)
-echo "LIGHTTPD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow)"
+echo "LIGHTTPD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), shadow in its tree $(g ls-tree -r --name-only HEAD | grep -cE "^g?shadow")"
 echo "LIGHTTPD-ON-DISK: the account $(grep -c '^lighttpd:' /etc/passwd), member of www-data $(grep -c '^www-data:.*[:,]lighttpd' /etc/group)"
 echo "LIGHTTPD-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
 
@@ -942,19 +943,19 @@ if all "$out" "BYHANDNEXT-RC=1" "BYHANDNEXT-UNCHANGED: yes" "BYHANDNEXT-APK-CALL
 else
 	bad "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
 fi
-if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 15" "ACCT-SUBJECT: apply: +dnsmasq" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow 1, passwd 0, the backup of passwd 0" \
+if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 15" "ACCT-SUBJECT: apply: +dnsmasq" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow in its tree 0, passwd 0, the backup of passwd 0" \
 	"ACCT-ON-DISK: the hand edit of passwd 1, the account of dnsmasq in passwd 1, in group 1, in shadow 1" "ACCT-PRINTED: lines of an account file 0" \
 	"ACCT-STATUS-LINES: 2" "ACCT-STATUS:  M passwd" "ACCT-STATUS:  M passwd-" "ACCT-LOG: $(left 'passwd, passwd-')" \
 	"ACCT-CLEANED=0" "ACCTCLEAN-COMMITS: 16" "ACCTCLEAN-STATUS-LINES: 0" && lock_ok ACCT; then
-	ok "a line of passwd that stays edited by hand while apk installs dnsmasq and its script adds an account: exit 0, the commit (apply: +dnsmasq) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
+	ok "a line of passwd that stays edited by hand while apk installs dnsmasq and its script adds an account: exit 0, the commit (apply: +dnsmasq) holds group, not passwd nor its backup, which are named, and not shadow, which no commit holds (X22), and no line of an account file is printed"
 else
-	bad "a line of passwd that stays edited by hand while apk installs dnsmasq and its script adds an account: exit 0, the commit (apply: +dnsmasq) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
+	bad "a line of passwd that stays edited by hand while apk installs dnsmasq and its script adds an account: exit 0, the commit (apply: +dnsmasq) holds group, not passwd nor its backup, which are named, and not shadow, which no commit holds (X22), and no line of an account file is printed"
 fi
-if all "$out" "LIGHTTPD-RC=0" "LIGHTTPD-COMMITS: 17" "LIGHTTPD-SUBJECT: apply: +lighttpd" "LIGHTTPD-IN-COMMIT: passwd 1, group 1, shadow 1" "LIGHTTPD-ON-DISK: the account 1, member of www-data 1" \
+if all "$out" "LIGHTTPD-RC=0" "LIGHTTPD-COMMITS: 17" "LIGHTTPD-SUBJECT: apply: +lighttpd" "LIGHTTPD-IN-COMMIT: passwd 1, group 1, shadow in its tree 0" "LIGHTTPD-ON-DISK: the account 1, member of www-data 1" \
 	"LIGHTTPD-LEFT: 0" "LIGHTTPD-STATUS-LINES: 0" && lock_ok LIGHTTPD; then
-	ok "lighttpd installed, nobody else at work (its script adds an account and a group and makes the account a member of www-data): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
+	ok "lighttpd installed, nobody else at work (its script adds an account and a group and makes the account a member of www-data): one commit holds passwd and group and, as no commit does (X22), not shadow; nothing is left, /etc is clean"
 else
-	bad "lighttpd installed, nobody else at work (its script adds an account and a group and makes the account a member of www-data): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
+	bad "lighttpd installed, nobody else at work (its script adds an account and a group and makes the account a member of www-data): one commit holds passwd and group and, as no commit does (X22), not shadow; nothing is left, /etc is clean"
 fi
 if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 21" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
 	"CERTSRM-RC=0" "CERTSRM-COMMITS: 22" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
