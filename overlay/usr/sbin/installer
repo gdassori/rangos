@@ -367,11 +367,11 @@ firmware_rows() {
 					for (k = 3; k <= n; k++) if (!matches(field[d, k], p[k])) break
 					if (k <= n) continue
 					by[d] = add(by[d], $2)
-					a = substr($3, 1, 1)
-					if (a == "-") none[d, $2] = 1
-					else if (a == "?") maybe[d] = add(maybe[d], $2)
-					else if (a == "!") { absent[d] = add(absent[d], $2); lacks[d] = substr($3, 2) }
-					else if (a == "=") { other[d] = add(other[d], $2); from[d] = substr($3, 2) }
+					mark = substr($3, 1, 1)
+					if (mark == "-") none[d, $2] = 1
+					else if (mark == "?") maybe[d] = add(maybe[d], $2)
+					else if (mark == "!") { absent[d] = add(absent[d], $2); lacks[d] = substr($3, 2) }
+					else if (mark == "=") { other[d] = add(other[d], $2); from[d] = substr($3, 2) }
 					else {
 						takes[d] = add(takes[d], $2)
 						q = split($3, pk, ",")
@@ -625,7 +625,12 @@ install_locked() {
 # against (node is), 2.8 MiB installed; mise itself is not a package of the system. Both
 # are installed anyway, as dependencies of binutils (which efi-mkuki needs): naming them
 # adds no file to the target, it keeps them there whatever becomes of that dependency.
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub git doas libstdc++ libgcc"
+# kernel-hooks (T02.18, D02.9): runs what makes the boot image after every change of the
+# kernel, whoever made it (install_boot_image).
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
+
+# The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
+BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
 
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
@@ -746,6 +751,35 @@ root_locked() {
 		'!'* | '*'*) return 0 ;;
 		*) return 1 ;;
 	esac
+}
+
+# install_boot_image <kernel command line> (T02.18, D02.9): the program that makes the boot
+# image, the link by which kernel-hooks runs it after every change of the kernel, and the
+# first image, made by that same program: there is one way to make it. The command line is
+# kept in /etc/kernel/cmdline and nowhere else; the program reads it there. Run with /dev,
+# /proc and the ESP of the target mounted.
+install_boot_image() {
+	[ -x /usr/libexec/os/boot-image ] || die "no /usr/libexec/os/boot-image on this medium (it is part of the image)"
+	[ -d "$target/etc/kernel-hooks.d" ] || die "no kernel-hooks in $target (it is part of the base package set)"
+	mkdir -p "$target/usr/libexec/os" "$target/etc/kernel"
+	cp /usr/libexec/os/boot-image "$target/usr/libexec/os/boot-image"
+	chown 0:0 "$target/usr/libexec/os/boot-image"
+	chmod 755 "$target/usr/libexec/os/boot-image"
+	ln -sf /usr/libexec/os/boot-image "$target/etc/kernel-hooks.d/50-boot-image.hook"
+	cat > "$target/etc/kernel/cmdline" <<CMDLINE
+# Written by the installer. The kernel command line of this system, on one line. It is part
+# of the boot image: after a change, run /usr/libexec/os/boot-image as root.
+$1
+CMDLINE
+	# The cryptsetup feature opens the root (D02.10). mkinitfs's own trigger is switched off:
+	# it would make a second initramfs, /boot/initramfs-lts, which nothing starts. The one it
+	# has made while the packages were installed goes, with its note beside the modules, which
+	# would otherwise outlive them.
+	sed -i 's/^features="/features="cryptsetup /' "$target/etc/mkinitfs/mkinitfs.conf"
+	echo 'disable_trigger=yes' >> "$target/etc/mkinitfs/mkinitfs.conf"
+	rm -f "$target/boot/initramfs-lts" "$target"/lib/modules/*/initramfs-suffix
+	in_target /usr/libexec/os/boot-image || die "the boot image of $target could not be made"
+	[ -s "$target$BOOT_IMAGE" ] || die "no boot image written"
 }
 
 # install_network (F35): the installed system brings the loopback interface up and asks for
@@ -1206,12 +1240,6 @@ run_install() {
 		sleep 2
 	done
 
-	kver=$(ls "$target/lib/modules")
-	[ -n "$kver" ] || die "no kernel under $target/lib/modules"
-
-	log "initramfs + UKI"
-	sed -i 's/^features="/features="cryptsetup /' "$target/etc/mkinitfs/mkinitfs.conf"
-
 	rootuuid=$(uuid_of "/dev/mapper/$INSTALL_MAP")
 	espuuid=$(uuid_of "$esp")
 	[ -n "$rootuuid" ] || die "no filesystem UUID for /dev/mapper/$INSTALL_MAP"
@@ -1227,23 +1255,11 @@ FSTAB
 	own_mount --bind /dev "$target/dev"
 	own_mount -t proc proc "$target/proc"
 	own_mount -t sysfs sysfs "$target/sys"
-	chroot "$target" /sbin/mkinitfs -q "$kver"
 
+	log "initramfs + UKI"
 	luksuuid=$(uuid_of "$root")
 	[ -n "$luksuuid" ] || die "no LUKS UUID for $root"
-	cmdline="console=ttyS0 cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
-	mkdir -p "$target/boot/efi/Alpine"
-	# The processor's microcode, if a package of it was picked, goes before the initramfs in
-	# the same image: the kernel takes it from there at its very start, and nowhere else.
-	microcode=
-	for u in intel-ucode.img amd-ucode.img; do
-		if [ -f "$target/boot/$u" ]; then microcode="$microcode /boot/$u"; fi
-	done
-	# shellcheck disable=SC2086
-	chroot "$target" /usr/bin/efi-mkuki -c "$cmdline" -k "$kver" \
-		-S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi \
-		/boot/vmlinuz-lts $microcode /boot/initramfs-lts
-	[ -s "$target/boot/efi/Alpine/linux-lts.efi" ] || die "no UKI written"
+	install_boot_image "console=ttyS0 cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
 
 	log "boot loader (systemd-boot)"
 	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
@@ -1257,7 +1273,13 @@ editor no
 LOADERCONF
 	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID.conf" <<ENTRY
 title $PRETTY_NAME
-efi /Alpine/linux-lts.efi
+efi ${BOOT_IMAGE#/boot/efi}
+ENTRY
+	# The image a later kernel replaced (T02.18). There is none yet: the loader leaves out an
+	# entry whose file is missing, and starts this one if the first one's is.
+	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID-previous.conf" <<ENTRY
+title $PRETTY_NAME (previous kernel)
+efi ${BOOT_IMAGE#/boot/efi}.bak
 ENTRY
 
 	log "hostname, runlevels, console"
