@@ -395,6 +395,46 @@ design (9, 6); views (7).
   orchestrator's 2026-12-22 measurement. Registry file format verified: each tool is one TOML
   at https://raw.githubusercontent.com/jdx/mise/main/registry/<tool>.toml, e.g. `ripgrep.toml`
   has `aliases = ["rg"]`, `bins = ["rg"]`, `description = ...` (curl, 2026-12-23).
+- As built (T05.7), where the lines above were silent or still describe the `/data` layout:
+  - The installed system has no `/data` and no bind mount (D04.14): `~/.local/share/mise`,
+    `~/.cache/mise` and `~/.config/mise` are plain directories of the home on the one root
+    filesystem, at mise's own defaults.
+  - `ao mise` installs one release, named in `cli/src/mise.rs` (`VERSION`), from that
+    release's `mise-v<version>-linux-<arch>-musl.tar.gz` on github.com (member
+    `mise/bin/mise`). "Checksum-verified against the release manifest" is: the archive must
+    have the SHA-256 the release's own `SHASUMS256.txt` lists for it, and the program in it
+    must start and report that version; only then is it moved to `~/.local/bin/mise`. Both
+    files come over TLS from the same host: this catches a damaged or swapped download, not
+    a release replaced at its source. A SHA-256 kept in this repository (as `keys/` does
+    for a vendor's key) would; it is not there yet.
+  - Nothing runs as root and `/etc` does not change: mise is no package, so there is no
+    line in `/etc/apk/world` and no commit. The manifest of D05.1 step 3 is not built for
+    this route: what the account chose is in `~/.config/mise/config.toml`, mise's own file.
+    `ao mise <tool>...` installs mise if needed and runs `mise use -g <tool>...`.
+  - Route word or package name (decided in one place, `mise::word`): `mise` as the first
+    word of a request that is not a flag is the route, whatever flags stand before it
+    (`ao --yes mise` is `ao mise --yes`). Where a package name is expected (`ao add mise`,
+    `ao try mise`, `ao htop mise`) it is refused, exit 2, nothing installed. The package of
+    that name is reached only with the route for packages named: `ao --core mise`
+    (`ao try --core mise` to try it). The lookup for a missing command (D05.6) prints
+    these lines, and `ao mise <tool>` for a command of a toolchain, and starts neither.
+  - The profile is `/etc/profile.d/mise.sh`, written by the installer into the install
+    commit; the login shell is `/bin/sh`, which reads it. Beside `MISE_ALL_COMPILE=false` it
+    sets `MISE_NODE_COMPILE=false`: with the first alone mise 2026.12.18 still compiles node
+    when the prebuilt archive for musl is missing (read in its source), with both it fails
+    with a message. It sets `MISE_NODE_NPM_SHIM=false` while bash is not installed: mise
+    replaces a new node's npm with a bash script, and `mise use -g node@22` fails on a
+    system without bash (exit 127 from that script; reproduced in a container).
+  - `ao mise <tool>` does not count on the profile, which a service, the launcher or an agent
+    has not read: it sets the same three on the mise it starts, the last under the same
+    condition, over whatever its caller has. A person who wants a compile calls mise. A unit
+    test runs the installer's profile and compares the two.
+  - `~/.local/bin` and `~/.local/share/mise/shims` go to the end of the PATH, after the
+    system's directories: a file in the home never takes the place of a system command.
+  - `libstdc++` and `libgcc` are in the installer's base set (2 978 024 bytes of files),
+    not in the live image. The installed root did not grow by them: both were installed
+    before, as dependencies of `binutils` (which `efi-mkuki` needs); the base set of 13
+    names installs the same 66 packages as the one of 11. Naming them records the need.
 
 ### D05.5 Flatpak: dropped from v1.0
 
@@ -434,10 +474,13 @@ NAME ROUTE TARGET... ["description"]            # a command
 Corrected 2026-12-26, T05.6 (review of pull request 40): the third column is the line the
 lookup prints only where that line does what it says. `ao <pkg>` is printed as
 `ao add -- <pkg>` for a package whose name `ao` reads as a verb, a route or a flag (`which`,
-`mise`, `add`): the names come from `ao`'s own table. An `@box` entry gets no install line
+`add`): the names come from `ao`'s own table. The package named `mise` is printed as
+`ao --core mise` (T05.7: `ao add mise` is refused, D05.4), and the answers of the question
+run `ao` with `--core` too. An `@box` entry gets no install line
 and no question, with the reason said instead, until `ao` has the sandbox route (T05.9;
-`ao --app` on main is the apps sysroot that route replaces), and so does a `deb` or `mise`
-entry while `ao --deb` or `ao mise` is a stub. `--json` has `install` (the same line) or
+`ao --app` on main is the apps sysroot that route replaces), and so does a `deb`
+entry while `ao --deb` is a stub. A `mise` entry has its line, `ao mise <tool>`, since T05.7;
+whether a route is built is read from `ao`'s table, and the lookup starts no route. `--json` has `install` (the same line) or
 `no_install` (the reason). The lookup reads the `PATH` as the shell does (an empty element
 is the current directory, a relative one is relative to it), and one test says what a
 command is for the exact lookup and for the typo scan: a file with an execute bit, or a
