@@ -2,7 +2,8 @@
 # T02.17 end-to-end: the live medium of the hardware variants reaches the network on real
 # machines (D02.4). Uses the builds test/variants.sh leaves in out/ (each built here if it is
 # missing). Checks:
-#   - core-hw boots from its ISO, as a CD-ROM and as a USB stick, in under 5 s;
+#   - core-hw boots from its ISO, as a CD-ROM and as a USB stick, in under 5 s; on a
+#     slow runner, in the usual ratio to core-vm (`in_time` in test/common.sh, F88);
 #   - booted from the ISO with each of the cards QEMU has (e1000e, igb, rtl8139, vmxnet3 and a
 #     USB adapter), the running system names the card, has its driver loaded and gets an
 #     address; the same from the UKI alone, where there is no network pack;
@@ -17,11 +18,9 @@
 #   - desktop has the same drivers, firmware and pack; the recipe's own variant has none.
 # Not tested, for want of the hardware: that a wireless card works.
 set -u
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
-cd "$ROOT" || exit 1
 unset VARIANT SOURCE_DATE_EPOCH IMAGE EXTRA_DISK DIRECT NET NET_MODEL LIVE_FIRST DISK_BUS ISO_AS_DISK
-. ./recipe.conf
-LIMIT=5
+. "$(dirname "$0")/common.sh"
+cd "$ROOT" || exit 1
 
 fail=0
 ok() { echo "ok   - $*"; }
@@ -71,14 +70,16 @@ else
 fi
 
 echo "== the time to OS-READY from the ISO"
+machine=$(machine_secs)
+echo "core-vm, the measure of this runner: OS-READY after ${machine:-?} s, the faster of two boots"
 for way in CD-ROM USB; do
   case $way in CD-ROM) as= ;; USB) as=1 ;; esac
   out=$(ISO_AS_DISK=$as test/boot.sh "$iso"); rc=$?
   secs=$(printf '%s\n' "$out" | sed -n 's/^OS-READY after \([0-9.]*\)s$/\1/p')
-  if [ "$rc" -eq 0 ] && [ -n "$secs" ] && awk -v s="$secs" -v l="$LIMIT" 'BEGIN { exit !(s < l) }'; then
-    ok "$way: test/boot.sh $iso reaches OS-READY in ${secs} s (under $LIMIT s)"
+  if verdict=$(in_time "$secs" "$machine") && [ "$rc" -eq 0 ]; then
+    ok "$way: test/boot.sh $iso: $verdict"
   else
-    bad "$way: test/boot.sh $iso: exit $rc, OS-READY after '${secs}' s, wanted under $LIMIT s"
+    bad "$way: test/boot.sh $iso: exit $rc, $verdict"
   fi
 done
 
