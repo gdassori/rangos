@@ -170,7 +170,7 @@ left=$(ps -o user,pid,args | awk '$1 == "nobody"')
 [ -z "$left" ] && ok "no process of the user nobody is left after the builds" || bad "left running after the builds: $left"
 
 # --- clause 4: find wifi list returns nmcli in the top 3 ------------------------------------
-# No variant ships NetworkManager yet, so nmcli is not on the PATH of this image. Then a
+# core-vm has no NetworkManager, so nmcli is not on the PATH of the image this runs in. Then a
 # small second root is made here in which the package networkmanager-cli owns
 # /usr/bin/nmcli (an empty file: it is never run, a root that is not the running one has
 # none of its programs run). Its entry is built from the image's reviewed entries into the
@@ -182,7 +182,7 @@ if command -v nmcli > /dev/null; then
 	what="the nmcli of the image"
 	find_path=$PATH
 else
-	what="a stand-in nmcli (no variant ships NetworkManager yet)"
+	what="a stand-in nmcli (this image has no NetworkManager)"
 	fix=$tmp/fix
 	mkdir -p "$fix/usr/bin" "$fix/lib/apk/db"
 	: > "$fix/usr/bin/nmcli" && chmod 755 "$fix/usr/bin/nmcli"

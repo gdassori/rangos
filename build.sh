@@ -65,9 +65,9 @@ verify_alpine_keys() {
 # D02.7 closed key sets. RECIPE_OPTIONAL lists keys 02-boot-image.md reserves but build.sh
 # does not read yet (and LOCK_FILE, which has a default). VARIANT_KEYS are the keys a variant
 # may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
-RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST INITRD_COMPRESS"
+RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST OVERLAYS INITRD_COMPRESS"
 RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
-VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
+VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
 # D01.8, D02.8 (docs/versions.md): the release channels. PRODUCT_VERSION is X.Y.Z, or
 # X.Y.0-beta.N, which only the beta channel may carry.
@@ -598,8 +598,8 @@ has_net_pack() { [ -n "${NET_PACK_PACKAGES:-}" ]; }
 # net_pack <rootfs>: the network pack of the medium (T02.17, D02.4): the wireless drivers
 # prune_modules left in $OUT/net-pack/modules and the firmware the drivers ask for, taken
 # from the packages of NET_PACK_LOCK, as one squashfs image, $OUT/net-pack.img. The root gets
-# what finds and checks it on the medium: the image's name and dm-verity root hash, the
-# script and the udev rule that starts it. scripts/net-pack makes the image.
+# the image's name and dm-verity root hash, with which overlay-hw/usr/libexec/os/net-pack
+# finds and checks it on the medium. scripts/net-pack makes the image.
 net_pack() {
   fwd=$OUT/.net-pack.fw; rm -rf "$fwd"; mkdir -p "$fwd"
   for p in $NET_PACK_PACKAGES; do
@@ -609,12 +609,10 @@ net_pack() {
     tar -xzf "$f" -C "$fwd" lib/firmware || die "cannot unpack $f"
   done
   lock_entries "$NET_PACK_LOCK" > "$fwd/packages" || die "cannot read $NET_PACK_LOCK"
-  mkdir -p "$1/etc/os" "$1/etc/udev/rules.d"
+  mkdir -p "$1/etc/os"
   sh scripts/net-pack "$1" "$fwd" "$OUT/net-pack" "$OUT/net-pack.img" "$PRODUCT_ID" > "$1/etc/os/net-pack.conf" \
     || die "cannot make the network pack"
   rm -rf "$fwd"
-  install -m 755 overlay-hw/usr/libexec/os/net-pack "$1/usr/libexec/os/net-pack" || die "cannot install net-pack"
-  install -m 644 overlay-hw/etc/udev/rules.d/90-net-pack.rules "$1/etc/udev/rules.d/" || die "cannot install the udev rule"
 }
 
 # module_set <module directory> <out-file> <list file>...: the modules matching the globs of
@@ -807,15 +805,17 @@ rootfs() {
   rm -rf "$r/boot"
   prune_modules "$r" "$kver"
 
-  # The overlay, with nothing of the checkout but names and content (D02.6, F15): every
-  # file is root's; mode 755 for a file git marks executable and for a directory the
-  # packages did not make, 644 for any other file. A directory the packages made keeps the
-  # owner and mode they gave it. The checkout's uid, umask and times do not reach the image.
+  # The overlays (OVERLAYS, in order), with nothing of the checkout but names and content
+  # (D02.6, F15): every file is root's; mode 755 for a file git marks executable and for a
+  # directory the packages did not make, 644 for any other file. A directory the packages
+  # made keeps the owner and mode they gave it. The checkout's uid, umask and times do not
+  # reach the image.
   # usr/share/@PRODUCT_ID@ is the product's own directory under /usr/share (the installer's
   # views, T11.3): its name in the image comes from the recipe, never from a path here.
-  (cd overlay && find . -mindepth 1 | LC_ALL=C sort) > "$OUT/.overlay.list" || die "cannot list overlay/"
+  for ov in $OVERLAYS; do
+  (cd "$ov" && find . -mindepth 1 | LC_ALL=C sort) > "$OUT/.overlay.list" || die "cannot list $ov/"
   while IFS= read -r p; do
-    src=overlay/$p; dst=$OUT/rootfs/$p
+    src=$ov/$p; dst=$OUT/rootfs/$p
     case $p in
       ./usr/share/@PRODUCT_ID@ | ./usr/share/@PRODUCT_ID@/*)
         dst=$OUT/rootfs/usr/share/$PRODUCT_ID${p#./usr/share/@PRODUCT_ID@} ;;
@@ -834,6 +834,7 @@ rootfs() {
     fi
     chown -h 0:0 "$dst" || die "cannot chown $dst"
   done < "$OUT/.overlay.list"
+  done
   rm -f "$OUT/.overlay.list"
   if has_net_pack; then net_pack "$OUT/rootfs"; fi
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).

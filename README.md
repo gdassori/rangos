@@ -93,6 +93,13 @@ the running system checks against a hash in the UKI: a UKI started without the I
 `test/net-medium.sh` boots `core-hw` with five network cards of QEMU; no variant was ever started
 on real hardware, and no wireless card was tried.
 
+`core-vm` has a small set of services (mdev, DHCP on `eth0`). On `core-hw` and `desktop` the
+network belongs to NetworkManager, with iwd for Wi-Fi: a wired interface gets its address by
+itself, `nmcli` and `nmtui` do the rest, for any local user. chronyd sets the clock, elogind
+keeps the sessions, and the log is in memory (`logread`). `recipe.conf` names the services of
+each variant (`SERVICES_*`); the files only those two variants have are in `overlay-hw/`.
+Nothing listens on the network (`test/services.sh`).
+
 The recipe also carries the version and the channel of the release it builds
 (`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
 the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.
@@ -140,8 +147,9 @@ installer help                              # every verb, the answers file, the 
 ```
 
 The wizard takes the account, the hostname and the two secret files from an answers file,
-never the disk. The Wi-Fi part of step 1 needs `nmcli`, which the image does not carry yet:
-today the install needs a wired network.
+never the disk. The Wi-Fi part of step 1 needs `nmcli`, which `core-hw` and `desktop` carry, and
+the driver of the wireless card, which no image carries yet: today the install needs a wired
+network.
 
 ## Agents
 
