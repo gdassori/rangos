@@ -1,0 +1,88 @@
+Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
+(os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
+boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
+root account, wired networking, the package front door `ao` with its one doas rule (T05.2),
+the settings mise runs with (T05.7),
+`rang` with the shipped agent definitions and the service that writes the agent state at
+every boot (T06.8), and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
+everything the seven installer views call (T11.3, D11.1): the views hold no logic, every
+check and every refusal is here.
+
+Usage: installer <subcommand> [args...]
+  installer plan --disk <disk> [--dry-run]
+                              prints the erase list and the disk layout; never touches
+                              the disk, with or without --dry-run.
+  installer run --answers <file>
+                              scripted install; see the answers-file format below.
+  installer run --disk <disk> --confirm-name <name> [--passphrase-file <f>] [...]
+                              the same install, options given individually instead of in
+                              an answers file; what is not given comes from the wizard's
+                              answers. --recovery-key-file <f> writes the recovery key to
+                              <f> instead of printing it. --background (the last view):
+                              the same refusals before the disk is touched, then the
+                              install goes on by itself (see `log`, `show install`).
+                              One install at a time, in either mode: a second one is
+                              refused and changes nothing. The passphrase file is one line
+                              without a line break at its end (its bytes are the
+                              passphrase); the password file is one line. Either one
+                              missing, empty or unusable is refused before the disk is
+                              touched. The passphrase can come from stdin
+                              (--passphrase-file -), but not with --background.
+  installer net-state         prints "online" or "offline"; exits 0/1 to match.
+  installer help [step]       usage, or static help text for one wizard step.
+
+The wizard (the views of /usr/share/<product id>/installer, run one after the other by
+/usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
+  installer answers <file>    takes hostname, user, the two secret files, timezone and
+                              packages_extra from an answers file as the wizard's
+                              answers. Never the disk: it is chosen, and its name typed,
+                              in the disk step.
+  installer next              prints the step to show: the one a view asked for with
+                              `step`, else the current one again (the first one on a
+                              fresh system). Status 1 when the wizard is over.
+  installer step <name>       asks for the step <name>. Going forward is refused while a
+                              step on the way lacks an answer.
+  installer disks             the disks a system can be installed onto, one per line
+                              (name, size, model, transport; tab-separated). The medium
+                              this system was booted from is not among them.
+  installer disk --disk <disk> --confirm-name <typed>
+                              chooses the disk; refused unless <typed> is its name.
+  installer luks-set          asks for the disk passphrase on the terminal, twice,
+  installer password-set      without echo (password-set: the account password). A view
+                              has no terminal to ask on: called by one, the question is
+                              left to `ask`.
+  installer ask               asks what a view left to be asked on the terminal, if
+                              anything (run by the wrapper each time a view closes).
+  installer user --name <n> --hostname <h>
+                              records the account name and the hostname; an empty value
+                              keeps what is recorded.
+  installer wifi-list         Wi-Fi networks as signal:ssid lines (none without
+  installer wifi-join --ssid <s>   NetworkManager on the medium), and joining one.
+  installer links             network interfaces: name, state, addresses.
+  installer agent-login       what this version does about the agent and a local model:
+  installer model-plan        both are left for later; nothing is asked or downloaded.
+  installer summary           the chosen disk and account, one tab-separated line.
+  installer show <what>       one line on network, disk, luks, user or install.
+  installer said              the last answer a verb gave a view (a refusal, mostly).
+  installer log               follows the output of the background install.
+  installer recovery-key      the recovery key, once the install has ended well.
+  installer reboot|poweroff   leaves the wizard and restarts or stops the machine.
+  installer get <key>         prints a recorded value (luks: "on" unless recorded).
+  installer set <key> <value> records a value; refused for what has a verb of its own.
+
+Answers file (a flat TOML subset: `key = "value"` lines, `#` comments, no tables, no
+arrays, no escapes inside a value - parseable by a POSIX shell). A `#` inside a quoted
+value is part of the value; a key given twice takes its last value. Keys:
+  disk                 the block device to erase and install onto, e.g. "/dev/sda"
+  confirm_name         must equal the disk's own name (`sda`, not the path) - the D11.1
+                       typed erase confirmation; refuses before touching the disk otherwise
+  passphrase_file      path to a file holding the LUKS passphrase; the passphrase itself
+                       never goes in this answers file or on any argv (D11.1)
+  hostname             the installed system's hostname
+  user                 the one user account's login name
+  user_password_file   path to a file holding that account's password
+  timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
+                       if tzdata is not installed
+  packages_extra       optional; extra apk package names, space-separated
+
+Example: test/answers.toml.

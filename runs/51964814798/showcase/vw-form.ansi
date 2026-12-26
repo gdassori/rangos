@@ -1,0 +1,28 @@
+[7m [1mSystem log[0;7m
+[0m-- messages ----------------------------------------------------------------------------------------
+Dec 26 15:14:53 rangos syslog.info syslogd started: BusyBox v1.38.0
+Dec 26 15:14:53 rangos user.notice showcase: the showcase started the system logger
+Dec 26 15:14:54 rangos user.notice view: sent from the form of this view
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[1mAdd a note:[0m
+[1m  > Message: [0mtyped, not sent[7m_[0m
+[7m [1mAdd a note: ok  (o: output)[0;7m                      Enter submit  Ctrl-u clear  Tab next  Ctrl-c quit
