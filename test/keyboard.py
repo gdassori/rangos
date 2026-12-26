@@ -56,28 +56,27 @@ def press(op, text):
 class Keyboard(screen.Case):
     def run(self, command, timeout=60):
         """What a command prints on the serial line of the test, where a shell of root is."""
-        if not self.op.primed:
-            if not qemu.prime(self.vm):
-                raise film_record.Stuck("the serial line of the test disk does not answer")
-            self.op.primed = True
+        self.op.prime()
         out, status = qemu.run_capture(self.vm, command, timeout=timeout * SLOW)
         return (out or "").replace("\r", "").strip(), status
 
     def secret(self, what, question, secret):
         """Types a secret at its question; Enter only if nothing of it is on the screen."""
-        if not self.comes(f"{what}: it is asked on the screen", question + film_record.REST, last=True, timeout=120):
-            return False
-        self.op.pause(3 * SLOW)
-        asked = film_record.Question(self.op.camera.latest[1], question, self.op.reader, what)
-        self.op.typed_secret = True
+        op = self.op
         try:
-            press(self.op, secret)
-        except Exception:
+            _, asked = op.asked(what, question, what, timeout=120 * SLOW)
+            asked = op.still(asked, question)
+        except film_record.Stuck as e:
+            return self.check(f"{what}: it is asked on the screen", False, str(e))
+        op.typed_secret = True
+        try:
+            press(op, secret)
+        except Exception:  # its words may name a key
             return self.check(f"{what} can be typed", False)
-        self.op.pause(film_record.ECHO * SLOW)
-        if not self.check(f"{what}: what is typed is not shown", asked.untouched(self.op.camera.latest[1])):
+        op.pause(film_record.ECHO * SLOW)
+        if not self.check(f"{what}: nothing typed is shown", asked.untouched(op.camera.latest[1])):
             return False
-        self.op.key("ret")
+        op.key("ret")
         return True
 
     def written(self, where, name):
