@@ -63,7 +63,7 @@ X264 = ["-vf", "scale=out_color_matrix=bt709:out_range=tv", "-c:v", "libx264", "
 # 255 at most, on the average over the frame, in grey. Only the encoder is between them.
 SAME_PICTURE = 3.0
 # The parts --stills prints, as JPEG pictures of this many characters of base64 at most.
-STILLS = ("services", "confirm", "layout", "launcher", "page", "leave")
+STILLS = ("services", "confirm", "layout", "launcher", "page", "leave", "login-again")
 STILL_MAX = 60000
 # In the words of another program: escape sequences and control characters, and the path of a
 # file (which is one of the machine the film was made on).

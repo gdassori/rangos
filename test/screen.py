@@ -10,7 +10,7 @@ silent after the firmware.
 
 Cases:
   boot    the question for the passphrase is on the screen and stays there; the right
-          passphrase, typed on the keyboard, starts the system.
+          passphrase, typed on the keyboard, starts the system, and no other question comes.
   failed  a wrong passphrase is typed until the system gives up: what it says stays on the
           screen.
 
@@ -37,6 +37,9 @@ import qemu
 
 SLOW = film_record.SLOW
 QUESTION = r"[Ee]nter passphrase for \S+:"
+# After it the user is logged in (T08.1): the prompt of the shell, with no question before it.
+PROMPT = r"^\S+:~[$]"
+LOGIN = ("a question for a name or a password", r"\blogin:|[Pp]assword:|Username:")
 # The firmware writes on every console it finds, the serial line too; its last words are that
 # it starts the disk. An escape sequence says nothing to anybody.
 FIRMWARE = re.compile(r"BdsDxe: starting [^\n]*")
@@ -82,9 +85,9 @@ class Case:
         _, lines = self.op.lines()
         print("\n".join("  | " + line for line in lines if line.strip()) or "  | (nothing on the screen)")
 
-    def comes(self, what, pattern, last=False, timeout=60):
+    def comes(self, what, pattern, last=False, timeout=60, never=None):
         try:
-            self.op.wait(what, pattern, timeout=timeout * SLOW, last=last)
+            self.op.wait(what, pattern, timeout=timeout * SLOW, last=last, never=never)
         except film_record.Stuck as e:
             return self.check(what, False, str(e))
         return self.check(what, True)
@@ -131,7 +134,9 @@ def boot(case):
     except Exception:
         case.check("the passphrase can be typed on the keyboard", False)
         return
-    case.comes("and starts the system: the login is on the screen", r"\blogin:")
+    # Anywhere on the screen: what the last services say may come after the prompt (F97).
+    case.comes("and starts the system: the shell of the user is on the screen, and no question for a name or a password came before it",
+               PROMPT, never=LOGIN)
     case.silent("the serial line asked nothing and said nothing")
 
 
