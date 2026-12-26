@@ -122,3 +122,47 @@ qemu_py() {
     -v "$ROOT":/work -v "$(realpath "$img")":/image/"$(basename "$img")"$img_mount $extra_disk_mount \
     $QEMU_IMAGE python3 /work/test/qemu.py "$mode" /image/"$(basename "$img")" "$@" $direct_flag $net_flag
 }
+
+# The bound on the time to OS-READY (T02.3), for every test that judges it (F88). Runners
+# differ by a third and more, so a time over the bound is held against the time core-vm takes
+# on the same runner. A test does:
+#   machine=$(machine_secs)                     # once: two boots of core-vm
+#   if verdict=$(in_time "$secs" "$machine"); then ok "...: $verdict"; else bad "...: $verdict"; fi
+# The numbers, from the six runs of 2026-12-26 that booted both images on one runner since
+# T03.9 (test/boot-time-test.sh has them): core-hw / core-vm is 1.39 to 1.60 without a network
+# card (mean 1.50) and 1.57 to 1.70 with one (mean 1.64, standard deviation 0.05). The limit is
+# that mean, three deviations, and what rounding both times to 0.1 s can add.
+# core-vm itself took 2.3 to 3.2 s in 16 runs. Over MACHINE_LIMIT it is no measure any more:
+# what holds up both images alike would otherwise pass as a slow runner.
+READY_LIMIT=5     # seconds to OS-READY
+RATIO_LIMIT=1.85  # times core-vm's
+MACHINE_LIMIT=4   # seconds, core-vm
+
+# machine_secs: the faster of two boots of core-vm, without a network card, in seconds.
+# Prints nothing, with exit status 1, if one of them does not reach OS-READY.
+machine_secs() {
+  ms_uki=out/core-vm/$PRODUCT_ID.efi
+  [ "$VARIANT" != core-vm ] || ms_uki=out/$PRODUCT_ID.efi
+  for ms_n in 1 2; do
+    env -u NET -u DISK_BUS -u DIRECT -u EXTRA_DISK -u EXTRA_DISK2 -u ISO_AS_DISK -u LIVE_FIRST \
+      "$TESTDIR/boot.sh" "$ROOT/$ms_uki"
+  done | sed -n 's/^OS-READY after \([0-9.]*\)s$/\1/p' | sort -n |
+    awk 'NR == 1 { s = $1 } END { if (NR != 2) exit 1; print s }'
+}
+
+# in_time <seconds to OS-READY> <seconds of machine_secs>: prints the verdict with both
+# numbers. Exit status 0 if the time is under the bound, or over it on a slow runner.
+in_time() {
+  awk -v s="$1" -v m="$2" -v l="$READY_LIMIT" -v r="$RATIO_LIMIT" -v c="$MACHINE_LIMIT" 'BEGIN {
+    number = "^[0-9]+([.][0-9]+)?$"
+    if (s !~ number || s + 0 == 0) { print "no time to OS-READY"; exit 1 }
+    known = m ~ number && m + 0 > 0
+    here = known ? sprintf("core-vm takes %s s on this runner, ratio %.2f", m, s / m) : "core-vm gave no time on this runner"
+    if (s + 0 < l + 0) { printf "OS-READY in %s s (under %s s; %s)\n", s, l, here; exit 0 }
+    printf "OS-READY in %s s, not under %s s; %s: ", s, l, here
+    if (!known) { print "nothing to judge the runner by"; exit 1 }
+    if (m + 0 > c + 0) { printf "over %s s it is no measure, the runner or both images are slow\n", c; exit 1 }
+    if (s / m > r + 0) { printf "over %s, the image is slow\n", r; exit 1 }
+    printf "up to %s is usual, the runner is slow\n", r
+  }'
+}

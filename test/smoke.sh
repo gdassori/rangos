@@ -10,12 +10,13 @@
 #   - the network is up: an IPv4 address from the DHCP server of QEMU's user network on
 #     the Ethernet NIC, and a default route;
 #   - `rang status` exits 0;
+#   - no tmux runs after the boot, and `rang session`, as the user account, starts the
+#     layout: one session with the windows agent and sh (T08.10; more in test/session.sh);
 #   - `vw check` works in the guest (a sound view passes, a view with an F6 error is
 #     refused) and passes on every view the image ships.
 # Items of the suite a later task owns are printed as `skip - <item> (<task>)`, never as
-# `ok`: the Wi-Fi emulation (T10.5), `rang session` (T08.10), and the shipped views while
-# the image ships none (T11.3). Not here, because they belong to the installed cells: the
-# update dry-run, `ao htop` / `apk del htop` across a reboot and the ownership audit.
+# `ok`: the Wi-Fi emulation (T10.5), and the shipped views while the image ships none
+# (T11.3). Not here, because they belong to the installed cells: the update dry-run, `ao htop` / `apk del htop` across a reboot and the ownership audit.
 #
 # --pending net=<task>: the cell declares (in test/matrix.toml) that the network of this
 # image is not there yet and which task owns it. The network checks are still made: while
@@ -88,6 +89,13 @@ grep -q 'inet .* scope global' /tmp/smoke.addr; echo "NET_ADDR_RC=$?"
 grep -q '^default via ' /tmp/smoke.route; echo "NET_ROUTE_RC=$?"
 status=$(rang status 2>&1); echo "RANG_STATUS_RC=$?"
 printf '%s\n' "$status" | sed 's/^/INFO rang status: /'
+echo "TMUX_AT_BOOT=$(echo $(pgrep tmux))"
+cat > /tmp/smoke-session <<'SESSION'
+cd /tmp && rang session > /dev/null 2>&1 < /dev/null; echo "SESSION_RC=$?"
+echo "SESSION_LS=$(echo $(tmux list-sessions -F '#S') $(tmux list-windows -a -F '#I:#W'))"
+tmux kill-server
+SESSION
+su -s /bin/sh "$(awk -F: '$3 == 1000 { print $1 }' /etc/passwd)" -c 'sh /tmp/smoke-session'
 mkdir -p /tmp/smoke-views
 printf 'view "t"\ntable t <- ls | cols a\nbutton "b" -> rm -- {t.a!} confirm\n' > /tmp/smoke-views/sound.view
 printf 'view "t"\ntable t <- ls | cols a\nbutton "b" -> rm {t.a} confirm\n' > /tmp/smoke-views/unsafe.view
@@ -139,8 +147,9 @@ else
 	skip "network up over Ethernet: not on this image yet ($pending_net; the guest's interfaces: $(tagval INTERFACES))"
 fi
 skip "network up over Wi-Fi, mac80211_hwsim in the guest and hostapd beside it (T10.5)"
-skip "'rang session' starts the tmux layout on demand (T08.10: rang has no session verb yet)"
 check "'rang status' exits 0" line "RANG_STATUS_RC=0"
+check "no tmux is running after the boot" line "TMUX_AT_BOOT="
+check "'rang session' starts the tmux layout on demand: $(tagval SESSION_LS)" eval 'line SESSION_RC=0 && line "SESSION_LS=$PRODUCT_ID 0:agent 1:sh"'
 check "'vw check' passes a sound view and refuses one with an F6 error" eval 'line VW_SOUND_RC=0 && line VW_UNSAFE_RC=1'
 shipped=$(tagval VW_SHIPPED)
 case $shipped in

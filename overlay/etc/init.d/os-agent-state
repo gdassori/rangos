@@ -7,7 +7,7 @@
 description="Write the initial agent.state (off: no agent started)"
 
 depend() {
-	before os-session os-ready
+	before os-ready
 }
 
 start() {
