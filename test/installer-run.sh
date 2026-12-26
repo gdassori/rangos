@@ -210,6 +210,32 @@ pid=$!
 wait_until [ -s $F/ppid.mkfs.ext4 ]; kill -TERM $pid; rm -f $F/hold.mkfs.ext4; wait $pid; rc=$?
 if [ $rc -eq 143 ] && released && [ "$(count 'cryptsetup luksClose')" = 1 ]; then ok "os-data-init, stopped with TERM: the mapping it opened is closed (exit status 143)"; else bad "os-data-init, stopped with TERM: the mapping it opened is closed (exit status $rc, $(count 'cryptsetup luksClose') luksClose)"; fi
 
+# --- 3b. Screen or serial line (T02.19): said before the disk is touched. ---
+# consoles <what> <regular expression> <descriptor 0> [<option>]: the first lines of a run.
+consoles() {
+	fresh; good
+	out=$(timeout -k 2 40 installer run --disk /dev/vdq --confirm-name vdq --user tester \
+		--passphrase-file $P --user-password-file $U $4 2>&1 < "$3"); rc=$?
+	if [ "$(printf '%s\n' "$out" | grep -cE "$2")" = "$5" ]; then ok "$1"; else bad "$1"; printf '%s\n' "$out" | head -n 5 | sed 's/^/  | /'; fi
+}
+ONSCREEN='^installer: (the installed system will ask for the passphrase of the disk on its screen$|NOTE: this command runs on the serial line )'
+ONSERIAL='^installer: the installed system will ask for the passphrase of the disk on its serial line ttyS0, not on its screen$'
+# A file of that name is enough: it is the name of the descriptor that is looked at.
+[ -e /dev/ttyS9 ] || : > /dev/ttyS9
+consoles "by default the installed system asks on its screen" "$ONSCREEN" /dev/null "" 1
+consoles "the same install started on a serial line: the default stays, and a note says so" "$ONSCREEN" /dev/ttyS9 "" 2
+consoles "with --serial-console it asks on its serial line" "$ONSERIAL" /dev/ttyS9 --serial-console 1
+consoles "and there is no note" "$ONSCREEN" /dev/ttyS9 --serial-console 0
+fresh; installer set serial_console yes; good; keep=$(cat /run/installer/state)
+out=$(installer set serial_console ttyS0 2>&1); rc=$?
+if [ $rc -eq 1 ] && has "$out" "yes or no, not 'ttyS0'" && [ "$(cat /run/installer/state)" = "$keep" ]; then ok "set serial_console: yes or no, nothing else"; else bad "set serial_console: yes or no, nothing else ($out)"; fi
+run_it synchronous
+if printf '%s\n' "$out" | grep -qE "$ONSERIAL"; then ok "what the wizard recorded counts for the install"; else bad "what the wizard recorded counts for the install"; fi
+fresh; good
+printf '%s\n' 'disk = "/dev/vdq"' 'confirm_name = "vdq"' "passphrase_file = \"$P\"" 'user = "tester"' "user_password_file = \"$U\"" 'serial_console = "maybe"' > $F/answers
+out=$(installer run --answers $F/answers 2>&1 < /dev/null); rc=$?
+if [ $rc -eq 1 ] && has "$out" "serial_console is yes or no, not 'maybe'" && [ ! -s $F/calls ]; then ok "an answers file with another value is refused before the disk is touched"; else bad "an answers file with another value is refused before the disk is touched ($out)"; fi
+
 # --- 4. The installer releases what this run has acquired, and only that. ---
 fresh; good; run_it synchronous
 want='umount /mnt/boot/efi

@@ -30,6 +30,9 @@
 #                               missing, empty or unusable is refused before the disk is
 #                               touched. The passphrase can come from stdin
 #                               (--passphrase-file -), but not with --background.
+#                               The installed system asks for the disk's passphrase, and
+#                               shows its messages, on its screen. --serial-console: on the
+#                               serial line ttyS0 instead, with a login there (T02.19).
 #                               The firmware packages are those `plan` shows; if the
 #                               package index cannot give them the disk is not touched.
 #   plan and run also take --described-machine <file>, for tests only: the firmware is
@@ -41,10 +44,10 @@
 #
 # The wizard (the views of /usr/share/<product id>/installer, run one after the other by
 # /usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
-#   installer answers <file>    takes hostname, user, the two secret files, timezone and
-#                               packages_extra from an answers file as the wizard's
-#                               answers. Never the disk: it is chosen, and its name typed,
-#                               in the disk step.
+#   installer answers <file>    takes hostname, user, the two secret files, timezone,
+#                               packages_extra and serial_console from an answers file as
+#                               the wizard's answers. Never the disk: it is chosen, and
+#                               its name typed, in the disk step.
 #   installer next              prints the step to show: the one a view asked for with
 #                               `step`, else the current one again (the first one on a
 #                               fresh system). Status 1 when the wizard is over.
@@ -92,6 +95,8 @@
 #   timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
 #                        if tzdata is not installed
 #   packages_extra       optional; extra apk package names, space-separated
+#   serial_console       optional; "yes": the installed system asks and answers on its serial
+#                        line ttyS0, not on its screen (--serial-console); "no" is the default
 #
 # Example: test/answers.toml.
 
@@ -1136,6 +1141,7 @@ cmd_run() {
 	recfile=
 	background=
 	described=
+	serial_console=
 
 	# --background first: it makes every refusal below one the views show.
 	for a in "$@"; do
@@ -1156,6 +1162,7 @@ cmd_run() {
 			--user-password-file) [ $# -ge 2 ] || die "--user-password-file needs a file"; userpassfile=$2; shift 2 ;;
 			--timezone) [ $# -ge 2 ] || die "--timezone needs a value"; timezone_val=$2; shift 2 ;;
 			--described-machine) [ $# -ge 2 ] || die "--described-machine needs a file"; described=$2; shift 2 ;;
+			--serial-console) serial_console=yes; shift ;;
 			*) die "run: unknown argument: $1" ;;
 		esac
 	done
@@ -1170,6 +1177,7 @@ cmd_run() {
 		userpassfile=$(toml_get user_password_file "$answers")
 		timezone_val=$(toml_get timezone "$answers")
 		extra_pkgs=$(toml_get packages_extra "$answers")
+		[ -n "$serial_console" ] || serial_console=$(toml_get serial_console "$answers")
 	else
 		# No answers file: what no option gave is what the wizard recorded (T11.3).
 		[ -n "$passfile" ] || passfile=$(state_get passphrase_file)
@@ -1178,7 +1186,10 @@ cmd_run() {
 		[ -n "$userpassfile" ] || userpassfile=$(state_get user_password_file)
 		[ -n "$timezone_val" ] || timezone_val=$(state_get timezone)
 		extra_pkgs=$(state_get packages_extra)
+		[ -n "$serial_console" ] || serial_console=$(state_get serial_console)
 	fi
+	yes_or_no "$serial_console" || die "run: serial_console is yes or no, not '$serial_console'; refusing before touching the disk"
+	run_from=$(serial_line)
 
 	[ -n "$disk" ] || die "run: no disk given (disk= in the answers file, or --disk)"
 	[ -b "$disk" ] || die "run: not a block device: $disk"
@@ -1286,12 +1297,42 @@ lay_out() {
 	return "$lo_rc"
 }
 
+# yes_or_no <value>: yes, no, or nothing given.
+yes_or_no() { case $1 in '' | yes | no) return 0 ;; *) return 1 ;; esac; }
+
+# serial_line: the serial line this command was started on, if any of its three standard
+# descriptors is one. Asked before a background install lets go of them.
+serial_line() {
+	for n in 0 1 2; do
+		l=$(readlink "/proc/$$/fd/$n" 2>/dev/null) || continue
+		case $l in /dev/ttyS* | /dev/ttyUSB* | /dev/ttyAMA* | /dev/hvc*) echo "$l"; return 0 ;; esac
+	done
+}
+
+# console_args: what the kernel command line says about the console (T02.19, D02.10). Every
+# console named gets the messages; the last one is /dev/console, the only one that asks for
+# the passphrase. The screen alone is the default: a serial line is named only on request,
+# because a kernel that finds a port nobody is connected to would ask there.
+# loglevel=4: errors of the kernel are shown, its other messages are not; they would come
+# after the question and push it off the screen. Not `quiet`, which also hides the errors.
+# On a serial line, where the whole boot is read back, everything is shown.
+console_args() {
+	if [ "$serial_console" = yes ]; then echo "console=tty0 console=ttyS0,115200"; else echo "console=tty0 loglevel=4"; fi
+}
+
 # run_install: the install itself, once cmd_run has refused what it must refuse. Everything
 # it needs is in the variables cmd_run has set.
 run_install() {
 	# However this run ends, run_end gives back what it holds by then, and nothing else.
 	trap 'run_end $?' EXIT
 	run_signals
+
+	if [ "$serial_console" = yes ]; then
+		log "the installed system will ask for the passphrase of the disk on its serial line ttyS0, not on its screen"
+	else
+		log "the installed system will ask for the passphrase of the disk on its screen"
+		[ -z "$run_from" ] || log "NOTE: this command runs on the serial line $run_from, and the installed system will not use it: that takes --serial-console (serial_console = \"yes\")"
+	fi
 
 	firmware_pick
 	printf '%s\n' "$fw_text"
@@ -1340,7 +1381,7 @@ FSTAB
 	log "initramfs + UKI"
 	luksuuid=$(uuid_of "$root")
 	[ -n "$luksuuid" ] || die "no LUKS UUID for $root"
-	install_boot_image "console=ttyS0 cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
+	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
 
 	log "boot loader (systemd-boot)"
 	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
@@ -1376,7 +1417,9 @@ ENTRY
 	for s in killprocs mount-ro savecache; do
 		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/shutdown/$s"
 	done
-	sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"
+	# A login on the serial line only where one was asked for: without a port the getty would
+	# end and be started again for ever.
+	if [ "$serial_console" = yes ]; then sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"; fi
 
 	if [ -n "$timezone_val" ] && [ -f "$target/usr/share/zoneinfo/$timezone_val" ]; then
 		ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
@@ -1691,16 +1734,19 @@ cmd_answers() {
 	a_upass=$(toml_get user_password_file "$f")
 	a_tz=$(toml_get timezone "$f")
 	a_extra=$(toml_get packages_extra "$f")
+	a_serial=$(toml_get serial_console "$f")
 	[ -z "$a_host" ] || valid_host "$a_host" || die "answers: not a host name: $a_host"
 	[ -z "$a_user" ] || valid_user "$a_user" || die "answers: not a user name: $a_user"
 	[ -z "$a_pass" ] || [ -s "$a_pass" ] || die "answers: no such passphrase_file: $a_pass"
 	[ -z "$a_upass" ] || [ -s "$a_upass" ] || die "answers: no such user_password_file: $a_upass"
+	yes_or_no "$a_serial" || die "answers: serial_console is yes or no, not '$a_serial'"
 	[ -z "$a_host" ] || state_set hostname "$a_host"
 	[ -z "$a_user" ] || state_set user "$a_user"
 	[ -z "$a_pass" ] || state_set passphrase_file "$a_pass"
 	[ -z "$a_upass" ] || state_set user_password_file "$a_upass"
 	[ -z "$a_tz" ] || state_set timezone "$a_tz"
 	[ -z "$a_extra" ] || state_set packages_extra "$a_extra"
+	[ -z "$a_serial" ] || state_set serial_console "$a_serial"
 	if [ -n "$(toml_get disk "$f")$(toml_get confirm_name "$f")" ]; then
 		log "answers: disk and confirm_name are not taken from $f; the disk step asks for them"
 	fi
@@ -1730,6 +1776,7 @@ cmd_set() {
 				off) die "set luks off: this version always encrypts the disk" ;;
 				*) die "set luks: on or off, not '$2'" ;;
 			esac ;;
+		serial_console) yes_or_no "$2" || die "set serial_console: yes or no, not '$2'" ;;
 		disk | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
 			die "set: $1 has a verb of its own (installer help)" ;;
 	esac

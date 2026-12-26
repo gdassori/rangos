@@ -8,5 +8,8 @@ passphrase_file = "/tmp/installer-pass"
 hostname = "installer-test"
 user = "user"
 user_password_file = "/tmp/installer-user-pass"
+# The tests read the serial line and type on it. Without this line the installed system uses
+# its screen and keyboard (test/screen.sh).
+serial_console = "yes"
 # timezone = "Europe/Rome"
 # packages_extra = ""

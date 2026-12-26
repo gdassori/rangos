@@ -1,9 +1,9 @@
 #!/bin/sh
 # Usage: DESKTOP=1 test/mkinstalled.sh <out.img> [passphrase-out-file]
 # DESKTOP=1 (T10.13, opt-in): also installs sway/grim/chromium/seatd + a test user and the
-# graphical smoke-test driver and the recorder of its session (F68; see desktop_setup/desktop_report_extra below), for
-# test/qemu.py's desktopboot mode / test/smoke-desktop.sh. Off by default: plain T02.15 disks
-# are unaffected.
+# graphical smoke-test driver (see desktop_setup/desktop_report_extra below), for
+# test/qemu.py's desktopboot mode / test/smoke-desktop.sh, and what the film of a run needs
+# (F80, test/film-disk-guest.sh). Off by default: plain T02.15 disks are unaffected.
 # T02.15 test helper (NOT the installer, T11.1): builds a classic installed-system disk
 # image, boot-ready for test/boot-disk.sh. One live-image boot (NET=1, a blank EXTRA_DISK):
 #   1. os-data-init lays out GPT + ESP + LUKS2 root (T04.12) and leaves it mounted at /mnt;
@@ -36,6 +36,11 @@
 # MEDIUM_FILES="<file>:<guest path> ..." and MEDIUM_SETUP=<commands> (env vars, optional,
 # T11.21): files put on the live medium (as GUEST_FILES, test/common.sh) and commands run
 # there as root, both before the install: what a person did on the medium.
+# SCREEN_ONLY=1 (T02.19, opt-in): the disk of an install with the defaults, which asks for its
+# passphrase on the screen and leaves the serial line alone (test/screen.sh). DESKTOP=1 is
+# such an install too: its film shows the screen, and the smoke test adds the serial line to
+# the kernel command line from outside (test/qemu.py). Without either the installer is told
+# serial_console = "yes": every other test talks to the disk that way.
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
@@ -71,6 +76,9 @@ doas_pkgs=""
 [ -z "${DOAS:-}" ] || doas_pkgs=" doas"
 more_pkgs=""
 [ -z "${PACKAGES_EXTRA:-}" ] || more_pkgs=" $PACKAGES_EXTRA"
+
+serial_answer='serial_console = "yes"'
+[ -z "${SCREEN_ONLY:-}${DESKTOP:-}" ] || serial_answer=""
 
 mkdir -p "$ROOT/out/test"
 passf="$ROOT/out/test/mkinstalled.$$.pass"
@@ -128,8 +136,6 @@ xwayland disable
 # swaynag (ships with the sway package) draws a bar with text/buttons, and the driver opens
 # a foot terminal too, so the capture has real content even before chromium opens.
 exec_always swaynag -m 'Rang OS - graphical smoke test' -b 'ok' true
-# F68: the recording of the session, from before the driver's first step.
-exec /usr/local/bin/smoke-recorder.sh start
 exec /usr/local/bin/smoke-driver.sh
 SWAYCFG
 chroot /mnt chown smoketest:smoketest /home/user/.sway-test
@@ -185,23 +191,10 @@ fi
 @SMOKE_VIEWS@
 
 { echo "url=$url"; echo "title=$title"; } > "$OUT/result.txt"
-/usr/local/bin/smoke-recorder.sh stop || true
 chmod -R a+r "$OUT"
 echo SMOKE-DONE > /dev/console
 DRIVERSH
 chmod +x /mnt/usr/local/bin/smoke-driver.sh
-
-# F68: the recorder of the session. The line below is replaced, when this disk is built, by
-# test/smoke-recorder-guest.sh.
-cat > /mnt/usr/local/bin/smoke-recorder.sh <<'RECORDERSH'
-@SMOKE_RECORDER@
-RECORDERSH
-chmod +x /mnt/usr/local/bin/smoke-recorder.sh
-# Its package goes on this disk only, and not through packages_extra: if the mirror cannot
-# give it, the smoke test runs all the same, without a recording. The libraries of the
-# browser are most of what it needs (measured: 14 MiB more).
-timeout 180 apk --root /mnt --keys-dir /etc/apk/keys --no-cache add wf-recorder ||
-	echo "mkinstalled: wf-recorder could not be installed: the smoke test will have no recording"
 
 # Serial-console autologin (test scaffolding only, mirrors the live image's own os.test=1
 # autologin, D08.1 - never on this disk outside DESKTOP=1 test builds): the host harness
@@ -213,9 +206,9 @@ cat > /mnt/usr/libexec/os-test-autologin <<'AUTOLOGIN'
 exec /bin/sh -l
 AUTOLOGIN
 chmod +x /mnt/usr/libexec/os-test-autologin
-# installer run (T11.1) already uncommented the plain getty line on ttyS0; replace it with
-# the passwordless test-shell one above - must run after that, not before it.
-sed -i 's#^ttyS0::respawn:/sbin/getty.*#ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-autologin -L ttyS0 115200 vt100#' /mnt/etc/inittab
+# An install with the defaults leaves the line of ttyS0 in /etc/inittab a comment (T02.19); it
+# becomes the passwordless test shell above.
+sed -i 's#^\#*ttyS0::respawn:/sbin/getty.*#ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-autologin -L ttyS0 115200 vt100#' /mnt/etc/inittab
 DESKTOPSETUP
 )
 	# "smoketest" above is a placeholder: the graphical smoke test runs as the installer's own
@@ -225,12 +218,10 @@ DESKTOPSETUP
 	# and the views they show. The installer puts `vw` on the disk; the live image ships no
 	# view files, so the smoke test brings its own: two of views/examples and the processes
 	# view of the showcase (the example one asks `ps` for a column the base `ps` lacks).
-	desktop_setup=$(printf '%s\n' "$desktop_setup" | awk -v a="$TESTDIR/view-wait.sh" -v b="$TESTDIR/smoke-views-guest.sh" \
-		-v c="$TESTDIR/smoke-recorder-guest.sh" '
+	desktop_setup=$(printf '%s\n' "$desktop_setup" | awk -v a="$TESTDIR/view-wait.sh" -v b="$TESTDIR/smoke-views-guest.sh" '
 		$0 == "@SMOKE_VIEWS@" { while ((getline l < a) > 0) print l; while ((getline l < b) > 0) print l; n++; next }
-		$0 == "@SMOKE_RECORDER@" { while ((getline l < c) > 0) { print l; m++ }; next }
 		{ print }
-		END { exit !(n == 1 && m > 1) }') || { echo "mkinstalled: could not put the view steps and the recorder into the smoke driver" >&2; exit 1; }
+		END { exit n != 1 }') || { echo "mkinstalled: could not put the view steps into the smoke driver" >&2; exit 1; }
 	view_files="mkdir -p /mnt/usr/local/share/smoke-views"
 	for v in "$ROOT/views/examples/services.view" "$ROOT/views/examples/disk.view" \
 		"$TESTDIR/fixtures/showcase/processes.view"; do
@@ -240,8 +231,16 @@ cat > /mnt/usr/local/share/smoke-views/$(basename "$v") <<'SMOKEVIEW'
 $(cat "$v")
 SMOKEVIEW"
 	done
+	# F80: what the film of the run needs besides. Two of the same views go where `vw run`
+	# finds them by name: the views of the user.
 	desktop_setup="$desktop_setup
-$view_files"
+$view_files
+DEFAULT_USER=$DEFAULT_USER
+film_home=/mnt/home/$DEFAULT_USER
+film_views=\$film_home/.local/share/$PRODUCT_ID/views
+$(cat "$TESTDIR/film-disk-guest.sh")
+cp /mnt/usr/local/share/smoke-views/services.view /mnt/usr/local/share/smoke-views/processes.view \"\$film_views/\"
+chroot /mnt chown -R $DEFAULT_USER:$DEFAULT_USER /home/$DEFAULT_USER"
 	desktop_report_extra=$(cat <<'DESKTOPREPORT'
 if [ -x /usr/local/bin/smoke-driver.sh ]; then
 	# The network is the installed system's own (NetworkManager, T11.21; it brings lo up too).
@@ -282,6 +281,9 @@ if [ -x /usr/local/bin/smoke-driver.sh ]; then
 	# ~2 attempts. The virtio-gpu-pci device stays attached (it is otherwise harmless and
 	# unused) so a future retry of the DRM path (virgl, or a from-source qemu build with GL)
 	# has it ready.
+	# F80 found what does work: a plain VGA device (the bochs driver) with sway on the DRM
+	# backend and the pixman renderer, photographed from outside with QEMU's screendump. The
+	# film of a run is made so (test/film_record.py); this test keeps its own way.
 	su smoketest -c 'XDG_RUNTIME_DIR=/run/user/1000 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c /home/user/.sway-test' >/tmp/sway.log 2>&1 &
 fi
 DESKTOPREPORT
@@ -325,6 +327,7 @@ hostname = "\$ID"
 user = "$DEFAULT_USER"
 user_password_file = "/tmp/userpass"
 packages_extra = "$desktop_pkgs$doas_pkgs$more_pkgs"
+$serial_answer
 ANSWERS
 ${MEDIUM_SETUP:-}
 install_start=\$(date +%s)
@@ -349,6 +352,8 @@ $desktop_setup
 $doas_setup
 
 umount /mnt/sys /mnt/proc /mnt/dev
+echo "mkinstalled: cmdline: \$(tail -n 1 /mnt/etc/kernel/cmdline)"
+echo "mkinstalled: login on the serial line: \$(grep -c '^ttyS0:' /mnt/etc/inittab)"
 
 # Test-only boot-report (never the product's init path, T02.15 Done-check): proves the root
 # really is ext4 on /dev/mapper/<PRODUCT_ID>-root before the login prompt. The installer (T11.1) must
@@ -356,6 +361,8 @@ umount /mnt/sys /mnt/proc /mnt/dev
 cat > /mnt/etc/local.d/report.start <<'REPORT'
 #!/bin/sh
 # Test scaffolding only (T02.15), not part of Rang OS: never installed by the real installer.
+# The boot that is filmed (F80) has a screen and prints nothing of the tests on it.
+if grep -qw os.film=1 /proc/cmdline; then exec /usr/local/bin/film-start.sh; fi
 awk '\$2=="/" {print \$1, \$3}' /proc/mounts > /dev/console
 echo ROOT-READY > /dev/console
 $desktop_report_extra
