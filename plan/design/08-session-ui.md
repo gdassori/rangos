@@ -103,6 +103,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
        read: its init uses a key file only when `cryptkey` is on the command line;
      - what cannot be read counts as a no.
      A task that adds a way to unlock (T04.9) gets the login screen from this rule without a change here.
+     The whole rule takes 0.43 s in a fully emulated machine, without KVM; `test/greetd.sh` prints the time
+     of each run.
      The limits: root can make the answer yes (it can also log in as anybody); a boot image with another init
      than the package's is not noticed, which is for Secure Boot to prevent (D02.9); and the one who
      typed the passphrase is taken to be the user of the machine.
