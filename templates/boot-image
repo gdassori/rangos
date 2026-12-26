@@ -104,6 +104,16 @@ in_initramfs() {
 	grep -q "/$1\.ko" "$tmp/files" || grep -q "/$1\.ko" "$MODULES/$ver/modules.builtin"
 }
 
+# remove_pieces: makes room on the ESP. fsck.vfat gives what a power cut left without a name
+# (of a run that was cut short: most of an image) a name of its own, FSCK0000.REC and so on.
+remove_pieces() {
+	rm -f "${IMAGE:?}.new"
+	set -- "$ESP"/FSCK[0-9][0-9][0-9][0-9].REC
+	[ -e "$1" ] || return 1
+	say "there is no room on $ESP: removing the pieces of files that a check of it has found there (FSCK*.REC)"
+	rm -f "${ESP:?}"/FSCK[0-9][0-9][0-9][0-9].REC
+}
+
 # take_back: the image of kernel $now, which this run has renamed to $OLD, gets its name
 # back; $state says how that went. The older image that was $OLD until then is gone.
 take_back() {
@@ -206,7 +216,7 @@ make_image() {
 	mkdir -p "${IMAGE%/*}"
 	mine=1
 	rm -f "$IMAGE.new"
-	if ! cp "$tmp/image" "$IMAGE.new"; then
+	if ! cp "$tmp/image" "$IMAGE.new" && ! { remove_pieces && cp "$tmp/image" "$IMAGE.new"; }; then
 		rm -f "$IMAGE.new"
 		fail "cannot write the image to $ESP: it needs $(($(stat -c %s "$tmp/image") / 1024)) KiB, $(df -k "$ESP" | awk 'END { print $(NF - 2) }') KiB are free"
 	fi
@@ -231,6 +241,8 @@ make_image() {
 		fail "cannot rename the new image to $IMAGE"
 	fi
 	mine=
+	# Copies that a repair of the ESP kept (esp-check) are older than this image.
+	rm -rf /var/lib/boot-image/esp
 	if ! sync -f "$ESP"; then
 		# The new image is in place, as far as the system can tell. Its modules are kept, and
 		# nothing is thrown away: the disk may still have the state before.

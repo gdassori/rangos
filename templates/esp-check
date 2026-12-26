@@ -1,0 +1,132 @@
+#!/bin/sh
+# Checks the file system of the EFI system partition at every boot of the installed system,
+# before it is mounted, and repairs it (F93, D02.9). The service os-esp-check runs it; by hand,
+# as root and without arguments, it does the same while the partition is not mounted.
+#
+# Not the check of /etc/fstab (its line has a 0 there), for one reason: `fsck.vfat -p` alone can
+# lose a boot image that works. After a power cut two names can have the same content, the image
+# in use and the one that is kept; it cuts the one it reads second to 0 bytes, which can be the
+# one the boot loader starts. So:
+#   - nothing is asked, and whatever happens the boot goes on;
+#   - a clean partition costs one look, and nothing is said;
+#   - a repair that touches no file (the mark of a power cut, a wrong count of the free space) is
+#     made at once;
+#   - before any other one, every file that can be read is copied to the disk of the system, and a
+#     file that is missing or shorter afterwards is put back. The copies outlive a power cut in
+#     the middle: the next run goes on with them. Without room for them nothing is repaired;
+#   - a boot image that could not be read is made again (boot-image): without it this start
+#     would have been the last one;
+#   - what was done is said, on the console and in the kernel's log (dmesg).
+# Exit status: 0 the partition is in order; 1 it is not, or could not be checked.
+set -u
+ESP=/boot/efi
+FSTAB=/etc/fstab
+KEEP=/var/lib/boot-image/esp
+LOG=/dev/kmsg
+# The image the boot loader starts, and what makes it.
+IMAGE=./Alpine/linux-lts.efi
+BOOT_IMAGE=/usr/libexec/os/boot-image
+
+say() {
+	echo "esp-check: $*"
+	echo "<5>esp-check: $*" 2>/dev/null >> "$LOG" || true
+}
+fail() { say "$@"; exit 1; }
+# look: what fsck.vfat finds, in $found. Without a change; status 0 if there is nothing.
+look() { found=$(fsck.vfat -n "$dev" 2>&1 < /dev/null); }
+# details: the lines of it that say something, without its first one and its last ones.
+details() {
+	printf '%s\n' "$1" | grep -v -e '^fsck\.fat ' -e '^$' -e '^\*\*\* ' -e '^Writing changes' -e '^Leaving filesystem' -e ' files, [0-9]*/[0-9]* clusters$' |
+		while IFS= read -r l; do say "  $l"; done
+}
+# no_file: true if every line of $found is one of a repair that touches no file. A line that is
+# not known here counts as one that does.
+no_file() {
+	! printf '%s\n' "$found" | grep -qvxE \
+		-e 'fsck\.fat .*' -e '' -e 'Leaving filesystem unchanged\.' -e '.*: [0-9]+ files, [0-9]+/[0-9]+ clusters' \
+		-e 'There are differences between boot sector and its backup\.' -e 'This is mostly harmless\. Differences: .*' \
+		-e '  [0-9]+:[0-9a-f]+/[0-9a-f]+.*' -e '  Not automatically fixing this\.' \
+		-e 'Dirty bit is set\. .*' -e ' Automatically removing dirty bit\.' \
+		-e 'FATs differ but appear to be intact\.' -e '  Using first FAT\.' \
+		-e 'Free cluster summary wrong .*' -e '  Auto-correcting\.' -e 'Reclaimed [0-9]+ unused clusters? .*'
+}
+
+# keep_files: a copy of every file that can be read, in $KEEP. Status 1: no room for them.
+keep_files() {
+	rm -rf "${KEEP:?}.new"
+	mkdir -p "$KEEP.new" || return 1
+	if mount -t vfat -o ro "$dev" "$ESP" 2>/dev/null; then
+		(cd "$ESP" && find . -type f ! -name 'FSCK*') > "$KEEP.new/.list" 2>/dev/null
+		while IFS= read -r f; do
+			mkdir -p "$KEEP.new/${f%/*}"
+			cp "$ESP/$f" "$KEEP.new/$f" 2>/dev/null && continue
+			rm -f "${KEEP:?}.new/${f:?}"
+			# If it can be read, it is the copy that cannot be written.
+			if cat "$ESP/$f" > /dev/null 2>&1; then umount "$ESP"; rm -rf "${KEEP:?}.new"; return 1; fi
+		done < "$KEEP.new/.list"
+		umount "$ESP"
+	else
+		: > "$KEEP.new/.list"
+	fi
+	sync
+	mv "$KEEP.new" "$KEEP" && sync
+}
+
+# put_back: what the repair has cut or lost, and a boot image that was damaged before. A file of the same length with another content is
+# left: fsck.vfat has then found that the first of the two tables was the bad one.
+put_back() {
+	mount -t vfat "$dev" "$ESP" 2>/dev/null || return 1
+	pb=0
+	while IFS= read -r f; do
+		if [ ! -f "$KEEP/$f" ]; then
+			say "${f#./} could not be read any more, and is lost or cut short"
+			continue
+		fi
+		size=$(stat -c %s "$KEEP/$f")
+		if [ -f "$ESP/$f" ] && [ "$(stat -c %s "$ESP/$f")" -ge "$size" ]; then continue; fi
+		mkdir -p "$ESP/${f%/*}"
+		if cp "$KEEP/$f" "$ESP/$f.new" && sync && cmp -s "$KEEP/$f" "$ESP/$f.new" && mv -f "$ESP/$f.new" "$ESP/$f" && sync; then
+			say "put back ${f#./}, which the repair had cut short or removed"
+		else
+			rm -f "${ESP:?}/${f:?}.new"
+			say "ERROR: could not put back ${f#./}, which the repair has cut short or removed; the copy is $KEEP/${f#./}"
+			pb=1
+		fi
+	done < "$KEEP/.list"
+	if [ ! -f "$KEEP/$IMAGE" ] || [ ! -s "$ESP/$IMAGE" ]; then
+		say "there is no boot image that can be read: making it again, which takes a moment"
+		"$BOOT_IMAGE" || pb=1
+	fi
+	umount "$ESP" || pb=1
+	return $pb
+}
+
+dev=$(awk -v m="$ESP" '$1 !~ /^#/ && $2 == m { d = $1 } END { print d }' "$FSTAB" 2>/dev/null)
+[ -n "$dev" ] || exit 0
+if mountpoint -q "$ESP"; then fail "$ESP is mounted: it is checked only while it is not"; fi
+command -v fsck.vfat > /dev/null || fail "$ESP is not checked: there is no fsck.vfat (package dosfstools)"
+case $dev in
+	*=*) dev=$(findfs "$dev" 2>/dev/null) || fail "$ESP is not checked: no partition is what $FSTAB says" ;;
+esac
+
+if look && [ ! -d "$KEEP" ]; then exit 0; fi
+if [ ! -d "$KEEP" ]; then
+	if no_file; then
+		fsck.vfat -p "$dev" > /dev/null 2>&1 < /dev/null
+		look || { say "ERROR: the EFI system partition ($ESP) has errors that cannot be repaired:"; details "$found"; exit 1; }
+		say "the EFI system partition ($ESP) was still in use when the machine last stopped: checked and repaired, no file was touched"
+		exit 0
+	fi
+	say "the EFI system partition ($ESP) is damaged:"
+	details "$found"
+	keep_files || fail "ERROR: not repaired: there is no room under ${KEEP%/*} for a copy of its files, and a repair can lose one"
+fi
+
+# From here on the copies are there, of this run or of one that was cut short.
+fsck.vfat -p "$dev" > /dev/null 2>&1 < /dev/null
+put_back || fail "ERROR: the EFI system partition ($ESP) is not as it was: this machine may not start again. Make its boot image again, as root: /usr/libexec/os/boot-image"
+rm -rf "${KEEP:?}"
+if look; then say "the EFI system partition is repaired"; exit 0; fi
+say "ERROR: it still has errors:"
+details "$found"
+exit 1

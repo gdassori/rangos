@@ -196,6 +196,18 @@ outcome "objcopy fails: the image does not show its initramfs" 1 "$UNTOUCHED" "E
 system; echo "cp 1" > $F/fail; run
 outcome "the copy to the ESP fails" 1 "$UNTOUCHED" "$NOT" "$AGAIN"
 is "and it says how much was needed and how much is free" "$(printf '%s\n' "$out" | grep -cE '^boot-image: ERROR: cannot write the image to /boot/efi: it needs [0-9]+ KiB, [0-9]+ KiB are free$')" 1
+# Pieces of files that a check of the ESP has found there (F93): they go when there is no room, and
+# only then; a person's own files stay.
+system; echo piece > /boot/efi/FSCK0000.REC; run
+outcome "with room for the image" 0 "$NEW" "$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
+is "the pieces of files from a check of the ESP stay" "$(ls /boot/efi)" "Alpine
+FSCK0000.REC"
+system; echo piece > /boot/efi/FSCK0000.REC; echo piece > /boot/efi/FSCK0001.REC; echo mine > /boot/efi/FSCK.txt; echo "cp 1" > $F/fail; run
+outcome "without: they go, it says so, and the image is made" 0 "$NEW" "there is no room on /boot/efi: removing the pieces of files that a check of it has found there (FSCK*.REC)" \
+	"$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
+is "and nothing else goes" "$(ls /boot/efi)" "Alpine
+FSCK.txt"
+rm -f /boot/efi/FSCK.txt
 system; echo "sync 1" > $F/fail; run
 outcome "the sync after the copy fails" 1 "$UNTOUCHED" "ERROR: cannot sync /boot/efi after the new image was written beside the old one" "$NOT" "$AGAIN"
 system; echo "mv 1" > $F/fail; run

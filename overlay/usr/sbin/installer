@@ -627,7 +627,8 @@ install_locked() {
 # adds no file to the target, it keeps them there whatever becomes of that dependency.
 # kernel-hooks (T02.18, D02.9): runs what makes the boot image after every change of the
 # kernel, whoever made it (install_boot_image).
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
+# dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -827,6 +828,47 @@ auto eth0
 iface eth0 inet dhcp
 INTERFACES
 	ln -sf /etc/init.d/networking "$target/etc/runlevels/boot/networking"
+}
+
+# install_login_text (F93): what a text login shows is this medium's own text, not that of the
+# packages alpine-release and alpine-baselayout, which own the two files. An upgrade of theirs
+# leaves a file under /etc that was changed as it is, and puts its own beside it (.apk-new).
+install_login_text() {
+	for t in issue motd; do
+		[ -s "/etc/$t" ] || die "no /etc/$t on this medium (it is part of the image)"
+		cp "/etc/$t" "$target/etc/$t"
+		chown 0:0 "$target/etc/$t"
+		chmod 644 "$target/etc/$t"
+	done
+}
+
+# install_esp_check (F93, D02.9): the check of the ESP before each mount at boot. A service of
+# its own and not the number in /etc/fstab: what it does with a damaged one is in the program.
+install_esp_check() {
+	[ -x /usr/libexec/os/esp-check ] || die "no /usr/libexec/os/esp-check on this medium (it is part of the image)"
+	cp /usr/libexec/os/esp-check "$target/usr/libexec/os/esp-check"
+	cat > "$target/etc/init.d/os-esp-check" <<'ESPCHECK'
+#!/sbin/openrc-run
+# Written by the installer. Checks the EFI system partition before it is mounted. The boot
+# waits for it and goes on whatever it finds: nothing needs this service.
+description="Check the EFI system partition"
+
+depend() {
+	need root
+	after fsck modules
+	before localmount
+	keyword -timeout
+}
+
+start() {
+	ebegin "Checking the EFI system partition"
+	/usr/libexec/os/esp-check
+	eend $?
+}
+ESPCHECK
+	chown 0:0 "$target/usr/libexec/os/esp-check" "$target/etc/init.d/os-esp-check"
+	chmod 755 "$target/usr/libexec/os/esp-check" "$target/etc/init.d/os-esp-check"
+	ln -sf /etc/init.d/os-esp-check "$target/etc/runlevels/boot/os-esp-check"
 }
 
 # install_mise_profile (T05.7, D05.4): the settings mise runs with on the installed system,
@@ -1276,8 +1318,10 @@ run_install() {
 	[ -n "$espuuid" ] || die "no filesystem UUID for $esp"
 	cat > "$target/etc/fstab" <<FSTAB
 UUID=$rootuuid	/		ext4	rw,relatime		0 1
-UUID=$espuuid	/boot/efi	vfat	rw,relatime		0 2
+UUID=$espuuid	/boot/efi	vfat	rw,relatime		0 0
 FSTAB
+	# The 0 at the end of the ESP's line: it is checked by a service of its own
+	# (install_esp_check).
 	# No /etc/crypttab: the LUKS root is unlocked by the initramfs from the kernel command
 	# line baked into the UKI below (cryptroot=/cryptdm=), not from a crypttab entry (D11.1:
 	# "if the boot path uses it" - this one does not).
@@ -1346,6 +1390,8 @@ ENTRY
 	root_locked || die "could not lock the root account of $target"
 
 	log "network at boot, the package front door (ao), the lookup for missing commands, and what an agent reads about this system"
+	install_login_text
+	install_esp_check
 	install_network
 	install_ao
 	install_mise_profile

@@ -112,6 +112,12 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   is not used because Alpine does not ship a dbus-activated NM dispatcher unit (not verified; T08.2).
 - tmux options: `mouse on`, `set-clipboard on` (OSC 52 copy to foot or the terminal), `escape-time 10`,
   `history-limit 50000`, `default-terminal tmux-256color`.
+  Colours (F93, 2026-12-26): the dark palette of D08.7, set by `rang session` before the person's files are read,
+  so `~/.tmux.conf` has the last word. tmux 3.8 draws everything of its own (bar, panes, messages, menus, copy
+  mode) with ten named theme colours; those get the palette on a terminal of 256 colours or more, and the console's
+  own white, cyan and black on one with less (tmux would turn the accent into dark blue, 1.6:1). Every text is
+  7:1 or better. The error colour `#ff6b6b` is 6.5:1 on `#14161b`, too little for text: the alert of `os-status`
+  is black on it (7.6:1), bright white on red (7.7:1) on the console. T08.6 takes these values into the one file.
 - Console font: `os-locale` sets Terminus `ter-v28n` on framebuffers 2000 px wide or more (D03.7).
 - Rejected: screen/zellij (tmux is in the base, D4); a custom TUI shell (views cover it).
 
