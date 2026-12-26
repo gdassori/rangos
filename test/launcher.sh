@@ -55,7 +55,8 @@ fi
 
 # ---- 2. the shell clause ----
 # The Done-check's expression, as written. The one constructor hands the typed line to
-# `bash -lc` (D08.10), which that expression does not match, so it must find nothing.
+# the account's login shell with `-lc` (D08.10, finding F71), which that expression does
+# not match, so it must find nothing.
 found=$(git grep -nE 'sh", *"-c|Command::new\("(sh|bash)"\)' -- views/launcher/src)
 if [ -z "$found" ]; then
   ok "no 'sh -c' and no Command::new of a shell in views/launcher/src"
@@ -63,18 +64,26 @@ else
   bad "a shell is started in views/launcher/src:"; printf '%s\n' "$found" | sed 's/^/  | /'
 fi
 # The wider form that does see the constructor: a shell's name or a -c flag as a string,
-# outside the test module (whose fixtures are programs named like shells). Exactly two
-# lines, both in resolve.rs: the name of the login shell and the argv of the shell row.
+# outside the test module (whose fixtures are programs named like shells). Exactly one
+# line, in resolve.rs: the argv of the shell row. No shell is named: which one runs is
+# read from the account database.
 found=$(git grep -nE '"-l?c"|"(ba|da|a|z|k|c|fi)?sh"' -- views/launcher/src ':!views/launcher/src/tests.rs')
 n=$(printf '%s\n' "$found" | grep -c .)
 other=$(printf '%s\n' "$found" | grep -v '^views/launcher/src/resolve\.rs:')
-if [ "$n" -eq 2 ] && [ -z "$other" ] \
-   && printf '%s\n' "$found" | grep -q 'const LOGIN_SHELL: &str = "bash";' \
-   && printf '%s\n' "$found" | grep -q 'vec!\[shell.to_string(), "-lc".to_string(), typed.line.clone()\]'; then
+if [ "$n" -eq 1 ] && [ -z "$other" ] \
+   && printf '%s\n' "$found" | grep -q 'Some(q) => vec!\[shell, "-lc".to_string(), q.line.clone()\],'; then
   ok "one constructor of a shell argv: resolve.rs, the typed line as one element after -lc"
 else
-  bad "expected the login shell's name and one shell argv, both in resolve.rs; found:"
+  bad "expected one shell argv, in resolve.rs; found:"
   printf '%s\n' "$found" | sed 's/^/  | /'
+fi
+# The path of a shell, or its name as a word, in a string of the crate: none (the tests'
+# fixtures are scripts, which name their interpreter).
+found=$(git grep -nE '"[^"]*(/bin/(ba|da|a|z|k|c|fi)?sh|\bbash)\b[^"]*"' -- views/launcher/src ':!views/launcher/src/tests.rs' | grep -v '#!/bin/sh')
+if [ -z "$found" ]; then
+  ok "no shell is named in views/launcher/src: the login shell comes from the account database"
+else
+  bad "a shell is named in views/launcher/src:"; printf '%s\n' "$found" | sed 's/^/  | /'
 fi
 
 # ---- 3. the image ----
