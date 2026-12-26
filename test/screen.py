@@ -44,7 +44,7 @@ class Eyes:
     """What film_record.Operator looks through: a new picture for each look, none kept."""
 
     def __init__(self, qmp, shot):
-        self.qmp, self.shot, self.error = qmp, shot, ""
+        self.qmp, self.shot, self.error = qmp, shot, None
         self.began = time.monotonic()
 
     def now(self):
@@ -112,7 +112,9 @@ def boot(case):
                       re.search(QUESTION + film_record.REST, case.last())
                       and sum(bool(re.search(QUESTION, line)) for line in op.lines()[1]) == 1):
         return
-    question = film_record.Question(op.camera.latest[1], QUESTION, op.reader, "the passphrase")
+    question = film_record.Question.last_on(op.camera.latest[1], QUESTION, op.reader, "the passphrase")
+    if not case.check("nothing is after the question (every pixel but the cursor)", question):
+        return
     op.typed_secret = True
     try:
         op.type(case.secret, pace=0.07)
