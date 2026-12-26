@@ -56,7 +56,7 @@ input type:pointer natural_scroll disabled
 
 # The launcher, shown and hidden with its key.
 for_window [app_id="os.launcher"] floating enable, move position center
-bindsym $mod+d exec swaymsg '[app_id="os.launcher"] kill' || exec $launcher
+bindsym $mod+d exec swaymsg '[app_id="os.launcher"] kill' >/dev/null 2>&1 || exec $launcher
 # The browser: no key of D08.9 opens it, and the launcher does not start graphical programs
 # yet (T08.18).
 bindsym $mod+i exec chromium >/dev/null 2>&1

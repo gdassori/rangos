@@ -173,7 +173,7 @@ class Recording:
     def shown(self, second):
         """(the picture that was on the screen at a second of the recording, the first frame
         of the film that shows it)"""
-        n = max((i for i, shot in enumerate(self.shots) if shot[0] <= second + 0.005), default=0)
+        n = max((i for i, shot in enumerate(self.shots) if shot[0] <= second), default=0)
         # A picture that was gone before the next frame was due has no frame of its own.
         while n + 1 < len(self.shots) and not self.lengths[n]:
             n += 1

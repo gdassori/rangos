@@ -220,7 +220,7 @@ class Operator:
     def found(self, step, at, text="", note=""):
         """A part of the film is on the screen. text: what ci-film.py looks for in the film."""
         title = dict(STEPS)[step]
-        self.steps.append({"id": step, "title": title, "at": round(at, 2), "font": "terminal" if self.area else "console",
+        self.steps.append({"id": step, "title": title, "at": round(at, 3), "font": "terminal" if self.area else "console",
                            "area": self.area, "text": text})
         print(f"FILM: {at:6.1f} s  {title}" + (f": {note or text}" if note or text else ""), flush=True)
 

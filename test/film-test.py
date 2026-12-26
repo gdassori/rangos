@@ -296,6 +296,10 @@ def test_recorder(tmp):
     check("what is typed goes to the machine key by key", down == ["shift", "a", "b", "minus", "2", "slash", "shift", "backslash", "ret"]
           and len(sent) == 2 * len(down), str(down))
 
+    with contextlib.redirect_stdout(io.StringIO()):
+        op.found("login", 87.41549, "login:")
+    check("a part is kept with the very second of the picture that shows it", op.steps[0]["at"] == round(87.41549, 3), str(op.steps))
+
     bar = Picture(colour=NIGHT)
     bar.box(0, 768, W, 2, ACCENT)
     for x, w in ((1131, 64), (1207, 56)):
