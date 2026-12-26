@@ -468,7 +468,7 @@ Variants in the recipe (`VARIANT`). Detail and decisions: `plan/design/02-boot-i
 
 ### T03.9 core-hw/desktop service overlay [M3]
 core-hw/desktop service overlay. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] with a worker since 2026-12-26, branch task/T03.9 stacked on task/T02.3 (pull request 47) under ruling 1.42.
+- Status: [~] with a worker since 2026-12-26, branch task/T03.9 stacked on task/T02.3 (pull request 47) under ruling 1.42. Pushed 290f6b8, run 51946442015.
 - Depends: T02.1, T02.8
 - Done-check: `./build.sh all` with the packages and services of D03.1 produces an image where `rc-status -a` lists the table's services as started and `nmcli -t device` shows `eth0:ethernet:connected`. One repository, one branch.
 - Out of scope: the Wi-Fi hwsim test (T03.1); the boot-time measurement (T03.2); the desktop pack contents (T03.6).
@@ -836,7 +836,7 @@ Partial-install detection in `installer plan` (R11.8, renumbered from R12). Deta
 
 ### T11.20 Firmware picker in the installer: detect the machine, install its `linux-firmware-<vendor>` packages (F61, X21.4) [M3]
 Added 2026-12-25 from finding F61: the picker that R02.7 and X21.4 attribute to the installer was never a task, and T11.1 was done without it, so an installed system carries no firmware. Detail and decisions: `plan/design/11-distribution.md` (D11.1, the hardware step), `plan/design/02-boot-image.md` (R02.7 and the measured sets of T02.16).
-- Status: [~] with a worker since 2026-12-26 (branch task/T11.20).
+- Status: [~] with a worker since 2026-12-26 (branch task/T11.20). First attempt red: run 51949290577 on 0804984, the map of the packages lay in the directory of the wizard's views, whose test allows the seven views only; back with the worker.
 - Depends: T11.1, T02.16
 - Done-check: in QEMU with a described machine (a fixture of PCI and USB ids and of the firmware names its modules ask for), `installer plan` prints the firmware packages it picked and why, and the installed disk has exactly those packages and no `linux-firmware-none`; with an empty description the pick is empty and `installer plan` says so; a device the map does not know is reported by name and never silently dropped; for each machine set of T02.16 the pick equals the recorded set and stays under T02.16's bound; processor microcode is picked for the detected vendor.
 - Out of scope: firmware not packaged in the pinned branch; a full hardware database; drivers (kernel modules) themselves (D02 module list).
@@ -850,7 +850,7 @@ Live-USB writer layout and persistence creation (shared code with T04.2). Detail
 
 ### T08.10 `rang session` [M3]
 `rang session` (new, X21.8/X21.9: the on-demand replacement for the retired boot-time tmux session, T08.8). Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] with a worker since 2026-12-26 (branch task/T08.10, stacked on task/T08.16, pull request 48, under ruling 1.42).
+- Status: [~] with a worker since 2026-12-26 (branch task/T08.10, stacked on task/T08.16, pull request 48, under ruling 1.42). Pushed b19a42d, run 51947935362.
 - Depends: T03.10 (dispatcher skeleton), T08.1 (bash login shell; the area file's own text names T03.9, but the bash-login-shell behaviour this task needs is T08.1's done-check, not T03.9's core-hw/desktop service overlay; fixed 2026-12-24 to keep the milestone order valid)
 - Done-check: from a fresh `bash -l` login (no tmux running), `rang session` creates the 2-window layout of D08.2 and attaches to it; running it again while attached/detached re-attaches instead of creating a second session (`tmux ls` still shows one session named `PRODUCT_ID`); `rang session --json` exits 0 with the documented fields; nothing starts this automatically at login (`test/run.sh 'pgrep tmux'` after a fresh boot, before any manual `rang session` call, finds nothing).
 - Out of scope: the tmux keybindings and window content themselves (D08.2, already specified).
@@ -1028,7 +1028,7 @@ Dated snapshots of the Alpine packages in the project apk repository (ruling 1.3
 
 ### T05.13 `rang diff`: drift of the system versus `/etc` and the lock [M2]
 `rang diff`: drift of the system versus `/etc` and the lock (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/05-software.md`.
-- Status: [~] with a worker since 2026-12-26 (branch task/T05.13).
+- Status: [~] with a worker since 2026-12-26 (branch task/T05.13). Pushed 7c34138, run 51946746606.
 - Depends: T05.11
 - Done-check: on an installed disk: a clean system prints nothing and exits 0; each of (a) an uncommitted `/etc` edit, (b) a package added with plain `apk add` bypassing `ao`, (c) a modified file under `/usr` is reported in its own section and the exit code is 1; a secret file (`/etc/shadow`, an SSH host key) staged by mistake is reported as an error; the `/etc/.gitignore` of X22 is in place.
 - Out of scope: fixing drift automatically.
