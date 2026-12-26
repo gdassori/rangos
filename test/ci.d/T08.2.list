@@ -1,0 +1,2 @@
+# T08.2: the status line and os-netstate (/run/os/net.state), on core-vm and on core-hw with NetworkManager (three boots with a network card; the CPU time of the service over 60 s, twice).
+test/netstate.sh

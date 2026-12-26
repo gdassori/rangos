@@ -805,6 +805,11 @@ rootfs() {
   # ao-priv (T05.2): the root half of `ao add|try|rm` is the same binary under a second
   # name. The installer copies both onto the installed system.
   ln -sf /usr/bin/ao "$OUT/rootfs/usr/libexec/os/ao-priv" || return 1
+  # os-netstate (T08.2, D08.2): the service that writes /run/os/net.state is rang under a
+  # second name. It and its init script are content of the product, not of the live medium
+  # alone, so the script is not a file of overlay/.
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-netstate" || return 1
+  install -m 755 cli/data/session/os-netstate "$OUT/rootfs/etc/init.d/os-netstate" || return 1
   # The shipped agent definitions (T06.8, D06.4): the files `rang agent` is built with,
   # where it reads them. The installer copies the directory onto the installed system.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1

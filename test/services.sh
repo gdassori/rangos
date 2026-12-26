@@ -45,8 +45,8 @@ done
 echo "== core-vm keeps its own services"
 r=$(dir core-vm)/rootfs
 check "core-vm: networking (DHCP on eth0) is in the boot runlevel" test -L "$r/etc/runlevels/boot/networking"
-check "core-vm: the default runlevel holds os-ready and nothing else" \
-  test "$(ls "$r/etc/runlevels/default" | tr '\n' ' ')" = "os-ready "
+check "core-vm: the default runlevel holds os-netstate and os-ready and nothing else" \
+  test "$(ls "$r/etc/runlevels/default" | tr '\n' ' ')" = "os-netstate os-ready "
 check "core-vm: no NetworkManager, no file of overlay-hw/" eval \
   'no test -e "$r/usr/sbin/NetworkManager" && no test -e "$r/etc/NetworkManager" && no cmp -s overlay-hw/etc/network/interfaces "$r/etc/network/interfaces"'
 
@@ -109,7 +109,7 @@ for v in core-hw desktop; do
   uki=$(dir "$v")/$PRODUCT_ID.efi
   # The table of D03.1; iwd and klogd are in its notes and in D03.8.
   want="devfs dmesg udev udev-trigger modules hostname bootmisc seedrng sysctl os-data
-    dbus networkmanager iwd chronyd syslog klogd elogind os-ready"
+    dbus networkmanager iwd chronyd syslog klogd elogind os-netstate os-ready"
   [ "$v" != desktop ] || want="$want bluetooth"
   for net in '' 1; do
     if [ -n "$net" ]; then with="with a network card"; else with="without a network card"; fi
@@ -165,7 +165,6 @@ done
 
 echo "== in the table of D03.1 and not in the image"
 echo "skip - greetd is not started (T08.1: login)"
-echo "skip - os-netstate (T08.2)"
 echo "skip - os-fwtrace (T03.7 decides whether it can work)"
 echo "skip - os-state (D03.9: no task yet)"
 echo "skip - os-locale: time zone and regulatory domain (no task yet; T04.11 reads the regulatory domain)"
