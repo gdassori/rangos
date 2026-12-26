@@ -1043,7 +1043,7 @@ Dated snapshots of the Alpine packages in the project apk repository (ruling 1.3
 
 ### T05.13 `rang diff`: drift of the system versus `/etc` and the lock [M2]
 `rang diff`: drift of the system versus `/etc` and the lock (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/05-software.md`.
-- Status: [~] in review, pull request 53 (c28401f, contains main's code cd80a70). Run 51953371143 green, log and diff read by the orchestrator: `ci-list: 42 of 42`, `UKI identical`, diff.sh 33 ok, every clause met, the `/etc/.gitignore` of X22 included (F78). Conflicts with pull request 49: the later of the two merges main first.
+- Status: [~] in review, pull request 53 (c28401f, contains main's code cd80a70). Run 51953371143 green, log and diff read by the orchestrator: `ci-list: 42 of 42`, `UKI identical`, diff.sh 35 ok, every clause met, the `/etc/.gitignore` of X22 included (F78). Conflicts with pull request 49: the later of the two merges main first.
 - Depends: T05.11
 - Done-check: on an installed disk: a clean system prints nothing and exits 0; each of (a) an uncommitted `/etc` edit, (b) a package added with plain `apk add` bypassing `ao`, (c) a modified file under `/usr` is reported in its own section and the exit code is 1; a secret file (`/etc/shadow`, an SSH host key) staged by mistake is reported as an error; the `/etc/.gitignore` of X22 is in place.
 - Out of scope: fixing drift automatically.
@@ -1353,6 +1353,7 @@ Open findings:
 - F83 (blocker, CI, A, OPEN 2026-12-26): the job `test` of the workflow `vm` is about to pass its limit of 60 minutes: 58 min 48 s on main (run 51947303038, green, 41 of 41), 52 to 53 min on the branches; every task adds minutes. Largest: variants.sh 629 s, reproducible.sh 289 s, `build.sh all` 255 s, os-data-init.sh 226 s. Task T10.18: first the limit, then jobs in parallel.
 - F84 (installer, A, OPEN 2026-12-26, from T03.9, read in the code): the installed system gets ifupdown-ng and not NetworkManager with iwd, and a Wi-Fi network joined during the installation is not carried over: a laptop without a cable has no network after its first start. To be a task once T11.20 and T03.9 are merged (`installer`, D11.1).
 - F85 (minor, C, OPEN 2026-12-26, from T03.9): the connectivity probe of Q03.1 has no URL and no task; the agent skill `os-network` says that NetworkManager is not installed, wrong on the live core-hw and desktop media once T03.9 is merged (goes with T02.17).
+- F86 (minor, tests, C, OPEN 2026-12-26, from the review of T05.13): the list of secret files of X22 is written twice, in `diff::secret_kind` (cli/src/diff.rs) and in the installer's `write_etc_gitignore`; each has its test, nothing compares them. A unit test that reads the installer's list would do.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
