@@ -412,13 +412,14 @@ console() {
 	echo "console driver as booted: $(console_driver)"
 	echo "keyboard mode of vt1: $(kbd_mode -C $tty 2>&1)"
 	dmesg -n 1
-	# The getty of vt1 would read the keys and redraw its prompt: it is stopped for the
-	# length of the test (the guest is thrown away afterwards).
+	# What reads vt1 (a getty, or the installer's wizard that waits there for Enter, T11.3)
+	# would read the keys and draw on the screen: it is stopped for the length of the test
+	# (the guest is thrown away afterwards).
 	getty=""
-	for pid in $(pidof getty); do
-		case "$(tr '\0' ' ' < /proc/$pid/cmdline)" in *" tty1 "*) getty=$pid ;; esac
+	for proc in /proc/[0-9]*; do
+		[ "$(readlink "$proc/fd/0" 2>/dev/null)" = "$tty" ] && getty="$getty ${proc#/proc/}"
 	done
-	[ -n "$getty" ] && kill -STOP "$getty"
+	[ -n "$getty" ] && kill -STOP $getty
 	saved=$(stty -F $tty -g)
 
 	# 1. The glyphs, as booted.
@@ -550,7 +551,7 @@ console() {
 
 	stty -F $tty "$saved" 2>/dev/null
 	printf '\033]R\033[?25h\033[0m\033[H\033[2J' > $tty
-	[ -n "$getty" ] && kill -CONT "$getty"
+	[ -n "$getty" ] && kill -CONT $getty
 	rm -rf "$fontdir" "$cache" /tmp/launcher-spike-keys /tmp/launcher-spike-eof /tmp/launcher-spike-read /tmp/launcher-spike-showkey
 	echo "=== T08.12 console END ==="
 }

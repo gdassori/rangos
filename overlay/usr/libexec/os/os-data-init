@@ -6,6 +6,7 @@
 #
 # Usage: os-data-init [--yes] [--answers <file>] --passphrase-file <file|->
 #                      [--recovery-key-file <file>] [--target <dir>] <disk>
+#        os-data-init --is-boot-medium <disk>
 #
 #   --yes                    required to actually erase <disk>; without it (and without
 #                            --answers) the erase plan is printed and nothing is touched.
@@ -13,13 +14,23 @@
 #                            the file's content is not read (its presence is the consent).
 #   --passphrase-file <f>    the LUKS passphrase (D04.3 keyslot 0), read from <f>, or from
 #                            stdin if <f> is "-". Required. Never put a passphrase on the
-#                            command line or let it reach a log.
+#                            command line or let it reach a log. One line without a line
+#                            break at its end: the bytes of the file are the passphrase, and
+#                            nobody can type a line break at the prompt of the next start.
 #   --recovery-key-file <f>  write the generated recovery key (D04.3 keyslot 1) to <f>
 #                            instead of printing it to stdout. Written once, never stored
 #                            anywhere else.
 #   --target <dir>           leave the root filesystem mounted at <dir> for the installer to
 #                            continue into. Without it, the volume is unmounted and
 #                            luksClose'd cleanly before exiting.
+#   --is-boot-medium         only answers a question, changes nothing and needs no
+#                            passphrase: exit status 0 if <disk> holds the medium this
+#                            system was booted from, 1 if it does not (T11.3: the installer
+#                            does not list that disk).
+#
+# Who releases: with exit status 0 and --target, the caller owns the mount at <dir> and the
+# mapping /dev/mapper/root. In every other case (a failure, INT, TERM, HUP, at any point)
+# this script has released what it had opened, and only that, before it exits.
 #
 # PRODUCT_ID always comes from /etc/os-release (X21.2) - never hard-coded.
 
@@ -35,6 +46,7 @@ YES=
 PASSFILE=
 RECFILE=
 TARGET=
+QUERY=
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -46,6 +58,7 @@ while [ $# -gt 0 ]; do
 		--passphrase-file) [ $# -ge 2 ] || die "--passphrase-file needs a file"; PASSFILE=$2; shift 2 ;;
 		--recovery-key-file) [ $# -ge 2 ] || die "--recovery-key-file needs a file"; RECFILE=$2; shift 2 ;;
 		--target) [ $# -ge 2 ] || die "--target needs a directory"; TARGET=$2; shift 2 ;;
+		--is-boot-medium) QUERY=1; shift ;;
 		--) shift; break ;;
 		-*) die "unknown option: $1" ;;
 		*) break ;;
@@ -54,8 +67,10 @@ done
 [ $# -eq 1 ] || die "usage: os-data-init [options] <disk>"
 DISK=$1
 [ -b "$DISK" ] || die "not a block device: $DISK"
-[ -n "$PASSFILE" ] || die "--passphrase-file is required"
-[ "$PASSFILE" = - ] || [ -f "$PASSFILE" ] || die "no such passphrase file: $PASSFILE"
+if [ -z "$QUERY" ]; then
+	[ -n "$PASSFILE" ] || die "--passphrase-file is required"
+	[ "$PASSFILE" = - ] || [ -f "$PASSFILE" ] || die "no such passphrase file: $PASSFILE"
+fi
 
 modprobe vfat >/dev/null 2>&1 || true
 
@@ -127,6 +142,11 @@ is_boot_medium() {
 	return 1
 }
 
+if [ -n "$QUERY" ]; then
+	if is_boot_medium "$DISK" 2>/dev/null; then exit 0; fi
+	exit 1
+fi
+
 in_use "$DISK" && die "refusing: $DISK (or a partition of it) is mounted or in use"
 is_boot_medium "$DISK" && die "refusing: $DISK looks like the boot medium"
 
@@ -141,6 +161,51 @@ if [ -z "$YES" ]; then
 	exit 1
 fi
 
+passfile=
+reckeyfile=
+# What this run holds: set when it is acquired, emptied when it is released or handed over.
+mapped=
+mounted=
+cleanup() {
+	# A second signal must not stop the release halfway.
+	trap '' INT TERM HUP
+	if [ -n "$mounted" ]; then
+		umount "$mounted" 2>/dev/null || umount -l "$mounted" 2>/dev/null ||
+			echo "os-data-init: could not unmount $mounted after the failure" >&2
+	fi
+	if [ -n "$mapped" ]; then
+		cryptsetup luksClose root 2>/dev/null ||
+			echo "os-data-init: could not close /dev/mapper/root after the failure" >&2
+	fi
+	[ -z "$reckeyfile" ] || rm -f "$reckeyfile"
+	if [ "$PASSFILE" = - ] && [ -n "$passfile" ]; then rm -f "$passfile"; fi
+	true
+}
+signals() {
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	trap 'exit 129' HUP
+}
+trap cleanup EXIT
+signals
+# acquire <variable> <value> <command...>: runs the command and, if it worked, sets the
+# variable. A signal that comes in between is acted on only after that, so that nothing is
+# ever acquired without being recorded.
+acquire() {
+	a_var=$1 a_val=$2
+	shift 2
+	a_sig=
+	trap 'a_sig=130' INT
+	trap 'a_sig=143' TERM
+	trap 'a_sig=129' HUP
+	a_rc=0
+	"$@" || a_rc=$?
+	[ "$a_rc" -ne 0 ] || eval "$a_var=\$a_val"
+	signals
+	[ -z "$a_sig" ] || exit "$a_sig"
+	return "$a_rc"
+}
+
 # The passphrase, resolved once into a real file (never the command line, never a log): if
 # given on stdin it is drained into a private temp file so it can be reused across the two
 # cryptsetup calls below (luksFormat, then luksAddKey for the recovery key).
@@ -150,9 +215,15 @@ if [ "$PASSFILE" = - ]; then
 else
 	passfile=$PASSFILE
 fi
+# The last check before the first write: what was resolved above is a passphrase that can
+# open the disk again. Whoever calls this script, an unusable one costs no data.
+cat "$passfile" >/dev/null 2>&1 || die "the passphrase file cannot be read; nothing was changed"
+[ -s "$passfile" ] || die "the passphrase is empty; nothing was changed"
+[ "$(tr -dc '\000\r\n' < "$passfile" | wc -c)" -eq 0 ] ||
+	die "the passphrase has a line break or a NUL byte in it, which cannot be typed at the start of the system (write it without a line break at its end); nothing was changed"
+[ "$(wc -c < "$passfile")" -le 512 ] ||
+	die "the passphrase is longer than the 512 characters that can be typed at the start of the system; nothing was changed"
 reckeyfile=$(mktemp); chmod 600 "$reckeyfile"
-cleanup() { rm -f "$reckeyfile"; [ "$PASSFILE" = - ] && rm -f "$passfile"; true; }
-trap cleanup EXIT
 
 # GPT (D04.12): partition 1 the ESP (512 MiB), partition 2 the LUKS2 root (rest of the disk).
 # Partition 2's end is rounded down to a multiple of 8 512-byte sectors (= a multiple of the
@@ -457,7 +528,7 @@ else
 fi
 unset reckey
 
-cryptsetup luksOpen --key-file "$passfile" "$ROOTPART" root
+acquire mapped yes cryptsetup luksOpen --key-file "$passfile" "$ROOTPART" root
 mdev -s >/dev/null 2>&1 || true
 # The same confirmation for the mapping about to be formatted: the partition under it, and
 # /dev/mapper/root being the device the kernel has as the mapping "root" held on it.
@@ -478,16 +549,22 @@ mkfs.ext4 -q -m 1 -L "${PRODUCT_ID}-root" /dev/mapper/root
 # out of scope here.
 if [ -n "$TARGET" ]; then
 	mkdir -p "$TARGET"
-	mount /dev/mapper/root "$TARGET"
+	acquire mounted "$TARGET" mount /dev/mapper/root "$TARGET"
 	mkdir -p "$TARGET/home" "$TARGET/etc" "$TARGET/var"
 	echo "os-data-init: done; root mounted at $TARGET ($ROOTPART via /dev/mapper/root), ESP $ESP formatted and unmounted"
+	# Handed over: from here the caller owns both.
+	trap '' INT TERM HUP
+	mounted=
+	mapped=
 else
 	mnt=$(mktemp -d)
-	mount /dev/mapper/root "$mnt"
+	acquire mounted "$mnt" mount /dev/mapper/root "$mnt"
 	mkdir -p "$mnt/home" "$mnt/etc" "$mnt/var"
 	umount "$mnt"
+	mounted=
 	rmdir "$mnt"
 	cryptsetup luksClose root
+	mapped=
 	echo "os-data-init: done; $ROOTPART closed, ESP $ESP formatted"
 fi
 exit 0

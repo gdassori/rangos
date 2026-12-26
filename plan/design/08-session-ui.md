@@ -610,6 +610,20 @@ Evidence: the spike numbers above (measured); everything about packages and the 
 and says so. Updated 2026-12-25 (T08.12): the package numbers and the console capabilities are now measured
 (CI run 51787757925); the surface skin still is not.
 
+**As built, T08.16 (2026-12-26).**
+- The argv of the choice are the `install_argv` and `try_argv` of `ao which --json`, which has the package as
+  `target` (the field `package` asked for above is not added a second time). `ao` is asked on Enter, never while
+  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. What `ao` cannot
+  install (`@box`, a route that is a stub) has no choice: the footer gives `ao`'s reason, and before Enter it says
+  `see whether ao can install <name>`, not that it will.
+- After an install the command runs from the login `PATH` or, when it is not there, from where `ao which` finds it
+  (the shims of mise). Only `a`, `t` and `Esc` answer the choice; other keys leave it.
+- System rows: `shell` and `agent` run. `session`, `suspend`, `keys` and `update` have a documented verb that does
+  nothing yet: they are listed, say `not available yet`, and are never run; `query --json` has their argv with
+  `"action":"none"`. `lock`, `log out`, `reboot`, `power off`, `display` and `network` have no verb named anywhere:
+  they say so. The `y/N` of the power rows is built and tested on a stand-in, since none of the three verbs is.
+  The table is `views/launcher/src/system.rs`; a test in `cli` fails when a verb is built and its row is not changed.
+
 ## Interfaces
 
 - To 3: greetd + elogind + PAM (D03.3), dbus session path, audio start (D03.10), fonts and console font (D03.7),

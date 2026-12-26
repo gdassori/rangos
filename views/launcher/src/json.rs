@@ -1,4 +1,5 @@
 //! JSON output of `query --json`, written by hand: the crate has no dependency for it.
+use crate::ao::Answer;
 use crate::rank::Hit;
 use crate::resolve::Action;
 use view_core::commands::Target;
@@ -45,8 +46,9 @@ fn field(out: &mut String, key: &str, value: &str) {
 
 /// One row: `kind`, `name` (sanitised for display) and, for a row that runs something,
 /// `argv` come first. Then `action` (`run`, `offer`, `alias`, `note`, `none`) and its own
-/// fields, `match`, `user`, `pinned` and `description`.
-pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>) {
+/// fields, `match`, `user`, `pinned` and `description`. `answer`: what `ao` said of the
+/// command of an offer, when it was asked.
+pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>, answer: Option<&Answer>) {
     let r = &hit.row;
     out.push_str(&format!("{{\"kind\":\"{}\"", r.kind.as_str()));
     field(out, "name", &sanitize::line(&r.name));
@@ -55,6 +57,12 @@ pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>) {
             out.push_str(",\"argv\":");
             strings(out, argv);
             out.push_str(&format!(",\"action\":\"run\",\"terminal\":{terminal},\"confirm\":{confirm}"));
+        }
+        Ok(not_built @ Action::NotBuilt { argv, confirm }) => {
+            out.push_str(",\"argv\":");
+            strings(out, argv);
+            out.push_str(&format!(",\"action\":\"none\",\"confirm\":{confirm}"));
+            field(out, "error", &not_built.why_not().unwrap_or_default());
         }
         Ok(Action::Offer { target, then, .. }) => {
             out.push_str(&format!(",\"action\":\"offer\",\"route\":\"{}\"", target.route()));
@@ -75,10 +83,24 @@ pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>) {
                         field(out, "version", version);
                     }
                 }
-                Target::Alias { .. } | Target::Note { .. } => {}
+                // The route itself: there is no tool to name.
+                Target::MiseItself | Target::Alias { .. } | Target::Note { .. } => {}
             }
             out.push_str(",\"then\":");
             strings(out, then);
+            match answer {
+                Some(Answer::Install { install, try_it }) => {
+                    out.push_str(",\"install_argv\":");
+                    strings(out, install);
+                    if let Some(try_it) = try_it {
+                        out.push_str(",\"try_argv\":");
+                        strings(out, try_it);
+                    }
+                }
+                Some(Answer::There(path)) => field(out, "path", path),
+                Some(Answer::No(why)) => field(out, "no_install", why),
+                None => {}
+            }
         }
         Ok(Action::Alias { command }) => {
             out.push_str(",\"action\":\"alias\",\"route\":\"alias\"");
@@ -102,14 +124,15 @@ pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>) {
     out.push('}');
 }
 
-/// The rows as a JSON array, one row per line.
-pub fn rows(list: &[(Hit, Result<Action, String>)]) -> String {
+/// The rows as a JSON array, one row per line. `ask` is asked for the command of each offer.
+pub fn rows(list: &[(Hit, Result<Action, String>)], ask: &mut dyn FnMut(&str) -> Option<Answer>) -> String {
     let mut out = String::from("[");
     for (i, (hit, action)) in list.iter().enumerate() {
         if i > 0 {
             out.push_str(",\n ");
         }
-        row(&mut out, hit, action);
+        let answer = if let Ok(Action::Offer { name, .. }) = action { ask(name) } else { None };
+        row(&mut out, hit, action, answer.as_ref());
     }
     out.push_str("]\n");
     out

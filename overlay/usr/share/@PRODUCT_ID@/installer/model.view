@@ -1,0 +1,8 @@
+# Installer, step 6 of 7 (D11.1). Optional; nothing is downloaded without a yes, and
+# `installer model-plan` says what this version offers.
+view "Install 6/7: local model"
+text "A local model is optional. Nothing is downloaded unless you say so."
+list plan "Model offer" <- installer model-plan
+text said "Installer" <- installer said  every 2s
+button "Back: agent" -> installer step agent
+button "Next: install" -> installer step install

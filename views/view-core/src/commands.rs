@@ -13,6 +13,7 @@
 //! | `apk` | package, optional `@box` | `htop apk htop "process monitor"` |
 //! | `deb` | package, optional `@REPO` | `code deb code @microsoft` |
 //! | `mise` | `tool[@version]` | `node mise node@lts` |
+//! | `mise` | none, for the command `mise` alone: the route itself installs it | `mise mise "manage toolchains"` |
 //! | `alias` | an existing command | `fdfind alias fd` |
 //! | `note` | one text | `docker note "use podman"` |
 //!
@@ -31,6 +32,8 @@ pub enum Target {
     Apk { package: String, sandbox: bool },
     Deb { package: String, repo: Option<String> },
     Mise { tool: String, version: Option<String> },
+    /// The line `mise mise`: the program mise, which the route itself installs.
+    MiseItself,
     Alias { command: String },
     Note { text: String },
 }
@@ -40,7 +43,7 @@ impl Target {
         match self {
             Target::Apk { .. } => "apk",
             Target::Deb { .. } => "deb",
-            Target::Mise { .. } => "mise",
+            Target::Mise { .. } | Target::MiseItself => "mise",
             Target::Alias { .. } => "alias",
             Target::Note { .. } => "note",
         }
@@ -178,6 +181,9 @@ fn entry_line(ws: &[Word]) -> Result<Entry, Diag> {
     }
     if let Some(w) = args.iter().find(|w| w.quoted) {
         return err(w, "only the description is quoted, and it comes last");
+    }
+    if route == "mise" && name == "mise" && args.is_empty() {
+        return Ok(Entry { name: name.into(), target: Target::MiseItself, description, line: head.line });
     }
     let Some((first, marks)) = args.split_first() else {
         return err(&ws[1], format!("`{route}` needs a target"));
@@ -319,6 +325,12 @@ mod tests {
         assert_eq!(one("rg deb ripgrep").target, Target::Deb { package: "ripgrep".into(), repo: None });
         assert_eq!(one("node mise node@lts 'JavaScript runtime'").target, Target::Mise { tool: "node".into(), version: Some("lts".into()) });
         assert_eq!(one("x mise aqua:owner/tool").target, Target::Mise { tool: "aqua:owner/tool".into(), version: None });
+        // The route itself, for the one command it installs; a tool of that name is a tool.
+        let e = one("mise mise 'manage toolchains' # the route");
+        assert_eq!((e.target.route(), e.target, e.description.as_deref()), ("mise", Target::MiseItself, Some("manage toolchains")));
+        assert_eq!(one("mise mise").target, Target::MiseItself);
+        assert_eq!(one("mise mise mise").target, Target::Mise { tool: "mise".into(), version: None });
+        assert_eq!(one("mise apk mise").target, Target::Apk { package: "mise".into(), sandbox: false });
         assert_eq!(one("fdfind alias fd").target, Target::Alias { command: "fd".into() });
         let e = one("apt note \"use: ao <name> # not a comment\" # a comment");
         assert_eq!(e.target, Target::Note { text: "use: ao <name> # not a comment".into() });
@@ -371,6 +383,10 @@ mod tests {
             ("a apk a @repo", "1: an apk target takes only the mark `@box`"),
             ("a apk -a", "1: bad package name `-a`"),
             ("a mise node@", "1: bad mise target `node@`"),
+            ("a mise", "1: `mise` needs a target"),
+            ("a mise \"only a description\"", "1: `mise` needs a target"),
+            ("mise apk", "1: `apk` needs a target"),
+            ("mise mise 'two' \"texts\"", "1: only the description is quoted"),
             ("a mise node lts", "1: unexpected `lts`"),
             ("a alias a", "1: `a` is an alias of itself"),
             ("a alias b c", "1: unexpected `c`"),

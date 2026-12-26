@@ -128,9 +128,9 @@ jobs:
         run: python3 test/ci-collect.py "$RUNNER_TEMP/ci-marks"
 
       # The film of the run (F69): every test in its terminal, from the recordings of the
-      # list, then the pictures of the desktop smoke test and the table of the results, as
-      # out/report/film.mp4; run.json gets where each test starts in it. Rendered here, not
-      # recorded: it takes about a minute. It never fails the job and never changes the
+      # list, then the recording of the session of the desktop smoke test (F68; its pictures
+      # if there is none) and the table of the results, as out/report/film.mp4; run.json
+      # gets where each test starts in it. It takes about a minute. It never fails the job and never changes the
       # result of the tests: if it cannot be made, run.json says why and the run is
       # published without a film (test/ci-film.py always exits 0; continue-on-error is for
       # what nobody foresaw). The recordings are uploaded with the report and are not

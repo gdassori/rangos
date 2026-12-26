@@ -2,6 +2,7 @@
 //! the selection, and what each key does. It draws nothing and runs nothing: `draw` shows
 //! a `State`, and a key gives back a `Step` for whoever owns the terminal to take. A
 //! function of its inputs, so it is tested without a terminal.
+use crate::ao::Answer;
 use crate::cli::{self, Loaded};
 use crate::index::{Kind, Row, Target};
 use crate::query::{self, Query};
@@ -45,6 +46,66 @@ pub struct Request {
     pub key: String,
     /// The line as typed. Empty: the launch is not recorded.
     pub line: String,
+    /// What is run after it, when it ends with status 0: the command an install was for.
+    pub then: Option<Then>,
+}
+
+/// A command that is not installed, as it was typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Then {
+    /// Its name and its arguments.
+    pub words: Vec<String>,
+    /// The line, for the history (empty: not recorded).
+    pub line: String,
+}
+
+impl Then {
+    /// The launch of the command, once `argv` says where its program is.
+    pub fn request(&self, argv: Vec<String>) -> Request {
+        Request { argv, kind: Kind::Program.as_str(), key: self.words[0].clone(), line: self.line.clone(), then: None }
+    }
+
+    /// The same, for a program found at `path`.
+    pub fn request_at(&self, path: String) -> Request {
+        self.request(std::iter::once(path).chain(self.words[1..].iter().cloned()).collect())
+    }
+}
+
+/// A question in the footer: the next key answers it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Choice {
+    /// `[a] install  [t] try  Esc`: the argv of `ao` for the two, each followed by the
+    /// command that was typed.
+    Install { install: Request, try_it: Option<Request> },
+    /// `y/N` before a power action.
+    Confirm(Request),
+}
+
+impl Choice {
+    pub fn install(install: Vec<String>, try_it: Option<Vec<String>>, then: &Then) -> Choice {
+        // `ao` itself is not a launch of the history: what it was run for is.
+        let ao = |argv| Request { argv, kind: Kind::Install.as_str(), key: then.words[0].clone(), line: String::new(), then: Some(then.clone()) };
+        Choice::Install { install: ao(install), try_it: try_it.map(ao) }
+    }
+
+    /// The question, as the footer says it.
+    pub fn text(&self) -> String {
+        match self {
+            Choice::Install { try_it: Some(_), .. } => "[a] install  [t] try  Esc".to_string(),
+            Choice::Install { try_it: None, .. } => "[a] install  Esc".to_string(),
+            Choice::Confirm(r) => format!("run {}? [y/N]", sanitize::line(&runtime::display(&r.argv))),
+        }
+    }
+
+    /// What a typed character chooses, if anything.
+    pub fn takes(&self, c: char) -> Option<&Request> {
+        match (self, c.to_ascii_lowercase()) {
+            (Choice::Install { install, .. }, 'a') => Some(install),
+            (Choice::Install { try_it, .. }, 't') => try_it.as_ref(),
+            (Choice::Confirm(r), 'y') => Some(r),
+            _ => None,
+        }
+    }
 }
 
 /// What a key asks of whoever owns the terminal.
@@ -52,6 +113,8 @@ pub struct Request {
 pub enum Step {
     Stay,
     Run(Request),
+    /// Ask `ao` how this command gets here, and hand the answer to `State::answered`.
+    Ask(Then),
     /// Bring the suspended program back to the foreground.
     Resume,
     /// End the suspended program.
@@ -63,23 +126,18 @@ pub enum Step {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     Run(Vec<String>),
+    /// Run this, once the answer to `y/N` is yes.
+    Confirm(Vec<String>),
+    /// The command (its name and its arguments) is not installed: ask `ao` for the choice.
+    Ask(Vec<String>),
     /// The line becomes this (the real name of an alias, a directory to look into).
     Rewrite(String),
     /// Nothing runs: a sentence that says why, or the text of a note.
     No(String),
 }
 
-/// A row kind whose action this version does not take yet: the sentence that says so.
-fn not_yet(row: &Row, terminal: bool) -> Option<&'static str> {
-    match (row.kind, &row.target) {
-        (Kind::View, _) => Some("opening a view from the launcher is not available yet"),
-        (Kind::System, Target::LoginShell) => None,
-        (Kind::System, _) => Some("this system action is not available from the launcher yet"),
-        (Kind::Install, _) => Some("installing from the launcher is not available yet"),
-        _ if !terminal => Some("starting a graphical program from the launcher is not available yet"),
-        _ => None,
-    }
-}
+/// The one kind of program this version does not start: the sentence that says so.
+const NOT_GRAPHICAL: &str = "starting a graphical program from the launcher is not available yet";
 
 /// A word as the line's lexer reads it back whole: bare when it is plain, else in quotes.
 /// `None` for a word that cannot be typed (a control character, a bidi override).
@@ -118,11 +176,11 @@ fn replace_first(typed: &str, word: &str, takes_arguments: bool) -> String {
 
 pub fn verdict(row: &Row, action: &Result<Action, String>, typed: &str) -> Verdict {
     match action {
-        Ok(Action::Run { argv, terminal, .. }) => match not_yet(row, *terminal) {
-            Some(why) => Verdict::No(why.to_string()),
-            None => Verdict::Run(argv.clone()),
-        },
-        Ok(Action::Offer { .. }) => Verdict::No(not_yet(row, true).unwrap_or("not available yet").to_string()),
+        Ok(Action::Run { terminal: false, .. }) => Verdict::No(NOT_GRAPHICAL.to_string()),
+        Ok(Action::Run { argv, confirm: true, .. }) => Verdict::Confirm(argv.clone()),
+        Ok(Action::Run { argv, .. }) => Verdict::Run(argv.clone()),
+        Ok(not_built @ Action::NotBuilt { .. }) => Verdict::No(sanitize::line(&not_built.why_not().unwrap_or_default())),
+        Ok(Action::Offer { then, .. }) => Verdict::Ask(then.clone()),
         Ok(Action::Alias { command }) => match requote(command) {
             Some(word) => Verdict::Rewrite(replace_first(typed, &word, true)),
             None => Verdict::No(format!("the same as {}", sanitize::line(command))),
@@ -139,13 +197,8 @@ pub fn verdict(row: &Row, action: &Result<Action, String>, typed: &str) -> Verdi
 /// What Enter would do on a row, for the footer: the argv, quoted for display, or why
 /// nothing runs. It is said before the key is pressed.
 pub fn will(row: &Row, action: &Result<Action, String>) -> String {
-    let argv = |a: &[String]| sanitize::line(&runtime::display(a));
     match action {
-        Ok(Action::Run { argv: a, terminal, .. }) => match not_yet(row, *terminal) {
-            Some(_) => format!("not available yet: run {}", argv(a)),
-            None => cli::footer(action),
-        },
-        Ok(Action::Offer { target, then, .. }) => format!("not available yet: install ({}), then run {}", target.route(), argv(then)),
+        Ok(Action::Run { argv, terminal: false, .. }) => format!("not available yet: run {}", sanitize::line(&runtime::display(argv))),
         Ok(Action::Alias { command }) => format!("use its real name, {}", sanitize::line(command)),
         Err(_) if row.kind == Kind::Directory => "look into this directory".to_string(),
         _ => cli::footer(action),
@@ -192,6 +245,8 @@ pub struct State {
     pub selected: usize,
     /// One sentence in the footer, until the next key: why nothing ran.
     pub note: Option<String>,
+    /// A question in the footer, until it is answered.
+    pub choice: Option<Choice>,
     pub help: bool,
     /// The suspended program, as an argv quoted for display: a row of its own, first.
     pub job: Option<String>,
@@ -231,6 +286,7 @@ impl State {
 
     /// The box after a program came back, or was suspended: empty, on its first row.
     pub fn reset(&mut self, loaded: Option<&Loaded>) {
+        self.choice = None;
         self.text.clear();
         self.edited(loaded);
         self.on_job = self.job.is_some();
@@ -275,6 +331,9 @@ impl State {
 
     /// What the footer says: the note, or what Enter will do.
     pub fn footer(&self) -> String {
+        if let Some(choice) = &self.choice {
+            return choice.text();
+        }
         if let Some(note) = &self.note {
             return note.clone();
         }
@@ -291,25 +350,75 @@ impl State {
         }
     }
 
+    /// The line, as a launch of now writes it to the history: empty when it does not.
+    fn recorded(&self, loaded: Option<&Loaded>) -> String {
+        let q = query::parse(&self.text);
+        if loaded.is_some_and(|l| l.record) && !q.private && !q.is_empty() {
+            q.line
+        } else {
+            String::new()
+        }
+    }
+
+    fn start(&mut self, request: Request) -> Step {
+        if self.dry_run {
+            self.note = Some(format!("would run {}", sanitize::line(&runtime::display(&request.argv))));
+            return Step::Stay;
+        }
+        Step::Run(request)
+    }
+
+    /// What `ao` answered to a `Step::Ask`: the choice is offered; or the command is there
+    /// after all, and runs; or the footer says why it cannot be installed.
+    pub fn answered(&mut self, then: Then, answer: Answer) -> Step {
+        match answer {
+            Answer::Install { install, try_it } => {
+                self.choice = Some(Choice::install(install, try_it, &then));
+                Step::Stay
+            }
+            Answer::There(path) => self.start(then.request_at(path)),
+            Answer::No(why) => {
+                self.note = Some(sanitize::line(&why));
+                Step::Stay
+            }
+        }
+    }
+
+    /// A key while a question is in the footer. The choice of an install takes its letters
+    /// and `Esc`, and waits through any other key; a power action runs on `y` alone, and
+    /// any other key is the `N`.
+    fn choose(&mut self, choice: Choice, key: Key) -> Step {
+        if let Key::Char(c) = key {
+            if let Some(request) = choice.takes(c) {
+                return self.start(request.clone());
+            }
+        }
+        if key != Key::Esc && matches!(choice, Choice::Install { .. }) {
+            self.choice = Some(choice);
+        }
+        Step::Stay
+    }
+
     fn enter(&mut self, loaded: Option<&Loaded>) -> Step {
         if self.on_job {
             return Step::Resume;
         }
         let Some((hit, action)) = self.current().cloned() else { return Step::Stay };
         match verdict(&hit.row, &action, &self.text) {
-            Verdict::Run(_) if self.job.is_some() => {
+            Verdict::Run(_) | Verdict::Confirm(_) | Verdict::Ask(_) if self.job.is_some() => {
                 self.note = Some("one program at a time: resume the suspended one, or end it with Ctrl-k".to_string());
                 Step::Stay
             }
-            Verdict::Run(argv) if self.dry_run => {
-                self.note = Some(format!("would run {}", sanitize::line(&runtime::display(&argv))));
+            Verdict::Run(argv) => {
+                let line = self.recorded(loaded);
+                self.start(Request { argv, kind: hit.row.kind.as_str(), key: hit.row.key().to_string(), line, then: None })
+            }
+            Verdict::Confirm(argv) => {
+                let line = self.recorded(loaded);
+                self.choice = Some(Choice::Confirm(Request { argv, kind: hit.row.kind.as_str(), key: hit.row.key().to_string(), line, then: None }));
                 Step::Stay
             }
-            Verdict::Run(argv) => {
-                let q = query::parse(&self.text);
-                let record = loaded.is_some_and(|l| l.record) && !q.private && !q.is_empty();
-                Step::Run(Request { argv, kind: hit.row.kind.as_str(), key: hit.row.key().to_string(), line: if record { q.line } else { String::new() } })
-            }
+            Verdict::Ask(words) => Step::Ask(Then { words, line: self.recorded(loaded) }),
             Verdict::Rewrite(line) => {
                 self.text = line;
                 self.edited(loaded);
@@ -334,7 +443,7 @@ impl State {
                 self.note = Some(format!("would run {}", sanitize::line(&runtime::display(&argv))));
                 Step::Stay
             }
-            Ok(Action::Run { argv, .. }) => Step::Run(Request { argv, kind: Kind::System.as_str(), key: "shell".to_string(), line: String::new() }),
+            Ok(Action::Run { argv, .. }) => Step::Run(Request { argv, kind: Kind::System.as_str(), key: "shell".to_string(), line: String::new(), then: None }),
             Ok(_) => Step::Stay,
             Err(why) => {
                 self.note = Some(format!("no shell: {}", sanitize::line(&why)));
@@ -385,6 +494,9 @@ impl State {
     /// the first frame on, the rows come when it has.
     pub fn key(&mut self, key: Key, loaded: Option<&Loaded>) -> Step {
         self.note = None;
+        if let Some(choice) = self.choice.take() {
+            return self.choose(choice, key);
+        }
         if self.help {
             self.help = false;
             if matches!(key, Key::Help | Key::Esc | Key::Enter) {

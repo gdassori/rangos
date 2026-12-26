@@ -30,8 +30,8 @@
 # harmless (a sequence that would set the title of the terminal does not); an agent that
 # needs the network is never asked by the lookup; the install line does what it says (an
 # entry of the sandbox has none, a package named `which` gets `ao add -- which`, the one
-# named `mise` `ao --core mise`, a command of a toolchain `ao mise <tool>`, with no mise
-# started by the lookup); the PATH
+# named `mise` `ao --core mise`, the word `mise` itself `ao mise`, a command of a toolchain
+# `ao mise <tool>`, with no mise started by the lookup); the PATH
 # is read as the shell reads it, and a near name is suggested only if it is a command.
 # The scenario runs with a home directory of its own under /tmp: in this boot, which has no
 # data disk, the account cannot write its own home. That a line of learned.cmd in the real
@@ -315,7 +315,7 @@ one xyzzy 1 "xyzzy: command not found" rang cnf
 one tmux 0 "tmux: installed, /usr/bin/tmux" rang cnf
 rang cnf --json htop > "$tmp/out" 2> "$tmp/err"
 if [ $? -eq 0 ] && [ ! -s "$tmp/err" ] &&
-  [ "$(cat "$tmp/out")" = '{"command":"htop","status":"known","route":"apk","target":"htop","install":"ao htop","description":"Display dynamic real-time information about running processes"}' ]; then
+  [ "$(cat "$tmp/out")" = '{"command":"htop","status":"known","route":"apk","target":"htop","install":"ao htop","install_argv":["/usr/bin/ao","add","--","htop"],"try_argv":["/usr/bin/ao","try","--","htop"],"description":"Display dynamic real-time information about running processes"}' ]; then
   ok "rang cnf --json htop prints one object: $(cat "$tmp/out")"
 else
   bad "rang cnf --json htop prints one object"; cat "$tmp/out" "$tmp/err"
@@ -454,7 +454,7 @@ show
 say a; key Enter
 rang cnf --json whichdemo > "$tmp/json" 2> "$tmp/err"
 if ended whichdemo 127 && printed whichdemo | grep -q '^ao: route core: which$' && printed whichdemo | grep -q '^ao: .*; nothing was changed$' && [ "$(packages)" = "$before" ] &&
-  [ "$(cat "$tmp/json")" = '{"command":"whichdemo","status":"known","route":"apk","target":"which","install":"ao add -- which","description":"Locate a program"}' ]; then
+  [ "$(cat "$tmp/json")" = '{"command":"whichdemo","status":"known","route":"apk","target":"which","install":"ao add -- which","install_argv":["/usr/bin/ao","add","--","which"],"try_argv":["/usr/bin/ao","try","--","which"],"description":"Locate a program"}' ]; then
   ok "an answer of a runs it and reaches ao's add with the package which ('$(printed whichdemo | grep '^ao: route')', then ao's own refusal on this medium); the JSON has the same line: $(cat "$tmp/json")"
 else
   bad "an answer of a runs it and reaches ao's add with the package which; the JSON has the same line"; show; cat "$tmp/json" "$tmp/err"
@@ -473,6 +473,24 @@ for a in a t; do
 done
 rm -f "$mine/demo.cmd"
 
+# --- F75: the word mise itself, which the image does not have: the line of the route that
+# puts it in the person's home, not the package of that name; nothing is asked or started. ---
+mise_what="Install and manage language toolchains: node, python, go and others"
+mise_json="{\"command\":\"mise\",\"status\":\"known\",\"route\":\"mise\",\"install\":\"ao mise\",\"install_argv\":[\"/usr/bin/ao\",\"mise\"],\"description\":\"$mise_what\"}"
+ao which --json mise < /dev/null > "$tmp/json" 2> "$tmp/err"; got=$?
+ao which mise < /dev/null > "$tmp/out" 2>> "$tmp/err"; got=$got$?
+typed mise mise
+ended mise 127; got=$got$?
+if [ "$got" = 000 ] && [ "$(cat "$tmp/json")" = "$mise_json" ] && [ ! -s "$tmp/out" ] &&
+  [ "$(cat "$tmp/err")" = "mise: command not found (try: ao mise)" ] &&
+  [ "$(printed mise)" = "mise: command not found.
+mise is installed by the route mise: $mise_what
+Install with: ao mise" ] && [ ! -e "$HOME/.local/bin/mise" ] && [ "$(packages)" = "$before" ]; then
+  ok "typing mise, which the image does not have, prints 'Install with: ao mise', asks nothing and installs nothing; without a terminal one line, '$(cat "$tmp/err")'; the JSON: $(cat "$tmp/json")"
+else
+  bad "typing mise, which the image does not have, prints 'Install with: ao mise', asks nothing and installs nothing (status $got)"; show; cat "$tmp/json" "$tmp/out" "$tmp/err"
+fi
+
 # --- T05.7: a command that comes with a toolchain. The lookup prints the line of the route
 # mise and starts nothing: not `ao mise`, and not the mise of the person, here a program
 # that writes down every call of it. ---
@@ -484,7 +502,7 @@ echo "mise \$*" >> $tmp/mise.calls
 echo "2099.1.1 linux-x64 (a stand-in)"
 EOF
 chmod 755 "$HOME/.local/bin/mise"
-node_json='{"command":"node","status":"known","route":"mise","target":"node@lts","install":"ao mise node@lts","description":"JavaScript runtime"}'
+node_json='{"command":"node","status":"known","route":"mise","target":"node@lts","install":"ao mise node@lts","install_argv":["/usr/bin/ao","mise","node@lts"],"description":"JavaScript runtime"}'
 ao which --json node < /dev/null > "$tmp/json" 2> "$tmp/err"; got=$?
 ao which node < /dev/null > "$tmp/out" 2>> "$tmp/err"; got=$got$?
 typed node node

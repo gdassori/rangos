@@ -1,7 +1,7 @@
 #!/bin/sh
 # Usage: DESKTOP=1 test/mkinstalled.sh <out.img> [passphrase-out-file]
 # DESKTOP=1 (T10.13, opt-in): also installs sway/grim/chromium/seatd + a test user and the
-# graphical smoke-test driver (see desktop_setup/desktop_report_extra below), for
+# graphical smoke-test driver and the recorder of its session (F68; see desktop_setup/desktop_report_extra below), for
 # test/qemu.py's desktopboot mode / test/smoke-desktop.sh. Off by default: plain T02.15 disks
 # are unaffected.
 # T02.15 test helper (NOT the installer, T11.1): builds a classic installed-system disk
@@ -125,6 +125,8 @@ xwayland disable
 # swaynag (ships with the sway package) draws a bar with text/buttons, and the driver opens
 # a foot terminal too, so the capture has real content even before chromium opens.
 exec_always swaynag -m 'Rang OS - graphical smoke test' -b 'ok' true
+# F68: the recording of the session, from before the driver's first step.
+exec /usr/local/bin/smoke-recorder.sh start
 exec /usr/local/bin/smoke-driver.sh
 SWAYCFG
 chroot /mnt chown smoketest:smoketest /home/user/.sway-test
@@ -180,10 +182,23 @@ fi
 @SMOKE_VIEWS@
 
 { echo "url=$url"; echo "title=$title"; } > "$OUT/result.txt"
+/usr/local/bin/smoke-recorder.sh stop || true
 chmod -R a+r "$OUT"
 echo SMOKE-DONE > /dev/console
 DRIVERSH
 chmod +x /mnt/usr/local/bin/smoke-driver.sh
+
+# F68: the recorder of the session. The line below is replaced, when this disk is built, by
+# test/smoke-recorder-guest.sh.
+cat > /mnt/usr/local/bin/smoke-recorder.sh <<'RECORDERSH'
+@SMOKE_RECORDER@
+RECORDERSH
+chmod +x /mnt/usr/local/bin/smoke-recorder.sh
+# Its package goes on this disk only, and not through packages_extra: if the mirror cannot
+# give it, the smoke test runs all the same, without a recording. The libraries of the
+# browser are most of what it needs (measured: 14 MiB more).
+timeout 180 apk --root /mnt --keys-dir /etc/apk/keys --no-cache add wf-recorder ||
+	echo "mkinstalled: wf-recorder could not be installed: the smoke test will have no recording"
 
 # Serial-console autologin (test scaffolding only, mirrors the live image's own os.test=1
 # autologin, D08.1 - never on this disk outside DESKTOP=1 test builds): the host harness
@@ -207,10 +222,12 @@ DESKTOPSETUP
 	# and the views they show. The installer puts `vw` on the disk; the live image ships no
 	# view files, so the smoke test brings its own: two of views/examples and the processes
 	# view of the showcase (the example one asks `ps` for a column the base `ps` lacks).
-	desktop_setup=$(printf '%s\n' "$desktop_setup" | awk -v a="$TESTDIR/view-wait.sh" -v b="$TESTDIR/smoke-views-guest.sh" '
+	desktop_setup=$(printf '%s\n' "$desktop_setup" | awk -v a="$TESTDIR/view-wait.sh" -v b="$TESTDIR/smoke-views-guest.sh" \
+		-v c="$TESTDIR/smoke-recorder-guest.sh" '
 		$0 == "@SMOKE_VIEWS@" { while ((getline l < a) > 0) print l; while ((getline l < b) > 0) print l; n++; next }
+		$0 == "@SMOKE_RECORDER@" { while ((getline l < c) > 0) { print l; m++ }; next }
 		{ print }
-		END { exit n != 1 }') || { echo "mkinstalled: could not put the view steps into the smoke driver" >&2; exit 1; }
+		END { exit !(n == 1 && m > 1) }') || { echo "mkinstalled: could not put the view steps and the recorder into the smoke driver" >&2; exit 1; }
 	view_files="mkdir -p /mnt/usr/local/share/smoke-views"
 	for v in "$ROOT/views/examples/services.view" "$ROOT/views/examples/disk.view" \
 		"$TESTDIR/fixtures/showcase/processes.view"; do

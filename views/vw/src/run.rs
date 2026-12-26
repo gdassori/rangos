@@ -42,14 +42,6 @@ pub fn parse_args(args: &[String]) -> Option<Opts> {
     Some(Opts { once, until, target: target? })
 }
 
-/// The product id of the running system (`ID=` in os-release): the directory name of
-/// the shipped and the saved views (D07.8). Never a constant in this binary.
-fn product_id() -> Option<String> {
-    let text = std::fs::read_to_string("/etc/os-release").ok()?;
-    let id = text.lines().find_map(|l| l.strip_prefix("ID="))?.trim().trim_matches(['"', '\'']).to_string();
-    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))).then_some(id)
-}
-
 /// A file path, or the name of a saved or shipped view. `Err` is the exit code, with
 /// the reason already printed.
 fn resolve(target: &str) -> Result<PathBuf, u8> {
@@ -63,7 +55,9 @@ fn resolve(target: &str) -> Result<PathBuf, u8> {
         return Err(2);
     }
     let mut archived = false;
-    if let Some(id) = product_id() {
+    // The product id is the recipe's, as for `vw catalog`: the installed system's own
+    // os-release does not carry it (F63).
+    if let Some(id) = crate::catalog::product_id(Path::new("/")) {
         let saved =
             std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share").join(&id).join("views"));
         let shipped = Path::new("/usr/share").join(&id).join("views");

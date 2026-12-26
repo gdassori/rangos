@@ -14,7 +14,8 @@ Run from the repository root, whether the earlier steps passed or not:
   - copies into out/report the test table (ci-tests.md/.json), the showcase captures
     (out/ci/showcase) and the recordings of the tests' terminals (out/ci/ci-tests-casts,
     as casts/: what test/ci-list.py passed on to the log, with its timing; test/ci-film.py
-    makes the film of the run from them, the site does not publish them). Sets "film" in
+    makes the film of the run from them, the site does not publish them; the recording of
+    the graphical session, desktop.mkv, is already there: test/smoke-desktop.sh, F68). Sets "film" in
     run.json to the state "not made", with the reason that the step that makes it did not
     finish; test/ci-film.py, run next, replaces it. Nothing of out/test is copied, in particular no serial log: a
     console log is raw output of a VM and can show what a test typed or what the guest
