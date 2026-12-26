@@ -468,7 +468,7 @@ Variants in the recipe (`VARIANT`). Detail and decisions: `plan/design/02-boot-i
 
 ### T03.9 core-hw/desktop service overlay [M3]
 core-hw/desktop service overlay. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [x] done 2026-12-26: pull request 51 squash-merged as f116fa1 (review by the other agent at 7cb12b7: no blocker). Run 51952671545 on 7cb12b7 green (second attempt), log and diff read by the orchestrator: `ci-list: 42 of 42`, `UKI identical`, services.sh 53 ok: on both variants `rc-status -a` has the services of D03.1 that have landed as started, `nmcli -t device shows eth0:ethernet:connected`; core-vm unchanged byte for byte. Not verified: real hardware, Wi-Fi association, NTP synchronisation. The installed system: F84, T11.21.
+- Status: [x] done 2026-12-26: pull request 51 squash-merged as f116fa1 (review by the other agent at 7cb12b7: no blocker). Run 51952671545 on 7cb12b7 green (second attempt), log and diff read by the orchestrator: `ci-list: 42 of 42`, `UKI identical`, services.sh 53 ok: on both variants `rc-status -a` has the services of D03.1 that have landed as started, `nmcli -t device shows eth0:ethernet:connected`; core-vm unchanged byte for byte. Not verified: real hardware, Wi-Fi association, NTP synchronisation. The installed system: F84, T11.21. main at 93bcc69 (with T03.9 and T11.20): run 51964846988 green, 44 of 44, published (35c124c).
 - Depends: T02.1, T02.8
 - Done-check: (amended 2026-12-26: the services that have landed; greetd, `os-netstate` and `os-fwtrace` are checked by T08.1, T08.2 and T03.7, `os-state` and `os-locale` by T04.11; core-vm stays minimal, without the chronyd, syslog, seedrng and sysctl that the table of D03.1 gave it) `./build.sh all` with the packages and services of D03.1 produces an image where `rc-status -a` lists the table's services as started and `nmcli -t device` shows `eth0:ethernet:connected`. One repository, one branch.
 - Out of scope: the Wi-Fi hwsim test (T03.1); the boot-time measurement (T03.2); the desktop pack contents (T03.6).
@@ -559,7 +559,7 @@ Sandbox and injection tests. Detail and decisions: `plan/design/06-agent.md`.
 
 ### T08.2 Status line and `os-netstate` [M3]
 Status line and `os-netstate`. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-26 (branch task/T08.2).
 - Depends: T03.9
 - Done-check: `test/run.sh 'cat /run/os/net.state'` prints `eth0 up`; killing the link prints `off` within 2 s; `os-status` prints the three fields; CPU use of `os-netstate` under 0.5 % over 60 s.
 - Out of scope: Wi-Fi hardware.
@@ -673,7 +673,7 @@ Initrd unlock block (D04.5), locked-mode fallback, keymap. Detail and decisions:
 
 ### T04.6 Disk-full watcher and `rang repair` [M2]
 Disk-full watcher and `rang repair` (D04.10). Detail and decisions: `plan/design/04-storage.md`. **Narrowed by ruling 1.24 (re-design 2026-12-24): the old "update-time ESP check" is retired, no slot-deletion heuristic any more (D04.10 note).**
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-26 (branch task/T04.6).
 - Depends: T04.12 (was T04.2, T02.6, both retired by the re-design; mechanical fix 2026-12-24)
 - Done-check: filling the root filesystem to 96 % triggers a banner and cache purge; `apk info -e e2fsprogs` on the installed image succeeds, and `rang repair` on a root marked dirty runs `fsck.ext4` and returns it to a clean, mountable state.
 - Out of scope: quotas; the old "update-time ESP check" (retired, no slot-deletion heuristic any more, D04.10 note).
