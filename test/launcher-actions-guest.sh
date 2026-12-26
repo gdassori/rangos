@@ -104,7 +104,15 @@ cd "$HOME" || exit 1
 # open_box: the launcher in a new terminal. Each part has its own, so that no wait is met by
 # what an earlier program left on the screen, and doas (persist) asks in each.
 open_box() {
+	# kill-server returns before the server has ended, and a new-session that finds it still
+	# there fails ("server exited unexpectedly").
+	server=$($T display-message -p '#{pid}' 2> /dev/null)
 	$T kill-server 2> /dev/null
+	n=100
+	while [ -n "$server" ] && kill -0 "$server" 2> /dev/null && [ "$n" -gt 0 ]; do
+		sleep 0.05
+		n=$((n - 1))
+	done
 	if ! $T new-session -d -s "$PANE" -x 100 -y 30 "rang launcher; sleep 600"; then
 		bad "a tmux terminal for the launcher"
 		exit 1

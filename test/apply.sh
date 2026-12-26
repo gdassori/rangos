@@ -872,7 +872,9 @@ else
 fi
 
 # --- an older generation, checked out ---
-if all "$out" "BACK-COMMIT-RC=0" "BACK-RC=0" "BACK-INSTALLED: [htop ]" "BACK-STATUS-LINES: 0" "BACK-WORLD: as in that generation" && lock_ok BACK &&
+# No commit of its own: world and lock are committed already, and what htop needs with files in
+# /etc (ncurses-terminfo-base) is in the base set since tmux and bash are (T08.1).
+if all "$out" "BACK-COMMIT-RC=0" "BACK-RC=0" "BACK-COMMITS: 7" "BACK-INSTALLED: [htop ]" "BACK-STATUS-LINES: 0" "BACK-WORLD: as in that generation" && lock_ok BACK &&
 	all "$out" "LAST-RC=0" "LAST-UNCHANGED: yes" "LAST-APK-CALLS: 0"; then
 	ok "the world file and lock file of an older generation (add: htop) checked out: rang apply puts htop back and removes tree and figlet; then nothing to do"
 else
@@ -887,10 +889,10 @@ fi
 # --- somebody else at work in /etc while apk runs (review of T05.11, finding 1) ---
 left() { echo "rang apply: left uncommitted, cannot tell whose change: $1: changed in /etc while this ran, and neither apk's database nor a package script accounts for the change; nothing of it was touched. As root, commit it or take it back (git -C /etc status): rang apply refuses until then"; }
 others=$(left 'apply-test-staged, motd, shells')
-if all "$out" "MEAN-RC=0" "MEAN-DONE: 1" "MEAN-INSTALLED: [pv]" "MEAN-COMMITS: 9" "MEAN-SUBJECT: apply: +pv" "MEAN-COMMIT-FILES: [apk/world apk/world.lock ]" \
+if all "$out" "MEAN-RC=0" "MEAN-DONE: 1" "MEAN-INSTALLED: [pv]" "MEAN-COMMITS: 8" "MEAN-SUBJECT: apply: +pv" "MEAN-COMMIT-FILES: [apk/world apk/world.lock ]" \
 	"MEAN-STATUS-LINES: 3" "MEAN-STATUS:  M motd" "MEAN-STATUS: A  apply-test-staged" "MEAN-STATUS: M  shells" "MEAN-STAGED: [apply-test-staged shells ]" \
 	"MEAN-SHELLS-STAGED: as it was staged" "MEAN-MOTD: [a line added while apk ran] in the commit: 0" "MEAN-LOG: $others" \
-	"MEAN-CLEANED=0" "MEANCLEAN-COMMITS: 9" "MEANCLEAN-STATUS-LINES: 0" && lock_ok MEAN; then
+	"MEAN-CLEANED=0" "MEANCLEAN-COMMITS: 8" "MEANCLEAN-STATUS-LINES: 0" && lock_ok MEAN; then
 	ok "motd edited, a file staged and an edit of shells staged while apk runs for rang apply: the commit (apply: +pv) holds apk/world and apk/world.lock only; the edit stands uncommitted, what was staged stays staged with the same content, all three are named"
 else
 	bad "motd edited, a file staged and an edit of shells staged while apk runs for rang apply: the commit (apply: +pv) holds apk/world and apk/world.lock only; the edit stands uncommitted, what was staged stays staged with the same content, all three are named"
@@ -906,25 +908,25 @@ else
 fi
 conflict='rang apply: conflict: somebody staged changes to shells while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C /etc status)'
 meanwhile=$(left 'zsh/apply-test.sh')
-if all "$out" "CONFLICT-RC=0" "CONFLICT-INSTALLED: [zsh]" "CONFLICT-COMMITS: 10" "CONFLICT-SUBJECT: apply: +zsh" \
+if all "$out" "CONFLICT-RC=0" "CONFLICT-INSTALLED: [zsh]" "CONFLICT-COMMITS: 9" "CONFLICT-SUBJECT: apply: +zsh" \
 	"CONFLICT-IN-COMMIT: world 1, lock 1, zshrc 1, shells 0, the staged file 0" "CONFLICT-STAGED: [shells zsh/apply-test.sh ]" \
 	"CONFLICT-SHELLS-STAGED: as it was staged" "CONFLICT-FILE-STAGED: [# apply-test: an independent file]" \
 	"CONFLICT-SHELLS-ON-DISK: their line 1, the line of the script of zsh 1" "CONFLICT-STATUS-LINES: 2" "CONFLICT-STATUS: MM shells" "CONFLICT-STATUS: A  zsh/apply-test.sh" \
-	"CONFLICT-LOG: $conflict" "CONFLICT-LOG: $meanwhile" "CONFLICT-CLEANED=0" "CONFLICTCLEAN-COMMITS: 11" "CONFLICTCLEAN-STATUS-LINES: 0" && lock_ok CONFLICT; then
+	"CONFLICT-LOG: $conflict" "CONFLICT-LOG: $meanwhile" "CONFLICT-CLEANED=0" "CONFLICTCLEAN-COMMITS: 10" "CONFLICTCLEAN-STATUS-LINES: 0" && lock_ok CONFLICT; then
 	ok "the same two staged while apk runs for that apply, and the script of zsh edits shells after it: the commit (apply: +zsh) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
 else
 	bad "the same two staged while apk runs for that apply, and the script of zsh edits shells after it: the commit (apply: +zsh) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
 fi
 
 # --- what package scripts write, judged by what changed (review, round 3) ---
-if all "$out" "SHELLRM-RC=0" "SHELLRM-COMMITS: 12" "SHELLRM-SUBJECT: apply: -zsh" "SHELLRM-IN-COMMIT: shells 1, zshrc 1" "SHELLRM-SHELLS: the line of zsh 0" "SHELLRM-STATUS-LINES: 0" \
-	"SHELLADD-RC=0" "SHELLADD-COMMITS: 13" "SHELLADD-SUBJECT: apply: +dash" "SHELLADD-COMMIT-FILES: [apk/world apk/world.lock shells ]" "SHELLADD-SHELLS: the line of dash 1" "SHELLADD-STATUS-LINES: 0" &&
+if all "$out" "SHELLRM-RC=0" "SHELLRM-COMMITS: 11" "SHELLRM-SUBJECT: apply: -zsh" "SHELLRM-IN-COMMIT: shells 1, zshrc 1" "SHELLRM-SHELLS: the line of zsh 0" "SHELLRM-STATUS-LINES: 0" \
+	"SHELLADD-RC=0" "SHELLADD-COMMITS: 12" "SHELLADD-SUBJECT: apply: +dash" "SHELLADD-COMMIT-FILES: [apk/world apk/world.lock shells ]" "SHELLADD-SHELLS: the line of dash 1" "SHELLADD-STATUS-LINES: 0" &&
 	lock_ok SHELLRM && lock_ok SHELLADD; then
 	ok "a shell removed (apply: -zsh) and one installed (apply: +dash), nobody else at work: each commit holds the change its script made to shells, /etc is clean"
 else
 	bad "a shell removed (apply: -zsh) and one installed (apply: +dash), nobody else at work: each commit holds the change its script made to shells, /etc is clean"
 fi
-if all "$out" "BYHAND-RC=0" "BYHAND-COMMITS: 14" "BYHAND-SUBJECT: apply: +zsh" "BYHAND-IN-COMMIT: world 1, lock 1, zshrc 1, shells 0, the hand-made file 0" "BYHAND-STAGED: []" \
+if all "$out" "BYHAND-RC=0" "BYHAND-COMMITS: 13" "BYHAND-SUBJECT: apply: +zsh" "BYHAND-IN-COMMIT: world 1, lock 1, zshrc 1, shells 0, the hand-made file 0" "BYHAND-STAGED: []" \
 	"BYHAND-SHELLS-ON-DISK: the hand line 1, the line of the script of zsh 1" "BYHAND-FILE-ON-DISK: [# apply-test: made by hand]" \
 	"BYHAND-STATUS-LINES: 2" "BYHAND-STATUS:  M shells" "BYHAND-STATUS: ?? zsh/theirs.sh" "BYHAND-LOG: $(left 'shells, zsh/theirs.sh')" &&
 	rline "$out" 'BYHAND-LOG: \{"ok":true,"verb":"apply","installed":\[.*"zsh".*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["shells","zsh/theirs.sh"\]\}' && lock_ok BYHAND; then
@@ -934,28 +936,28 @@ else
 fi
 if all "$out" "BYHANDNEXT-RC=1" "BYHANDNEXT-UNCHANGED: yes" "BYHANDNEXT-APK-CALLS: 0" \
 	"BYHANDNEXT-LOG: rang apply: /etc has uncommitted changes (shells, zsh/theirs.sh): as root, commit them (git -C /etc add, then git -C /etc commit) or take them back (git -C /etc restore; a file that is new is removed), or use --commit when apk/world and its lock file are the only ones; nothing was changed" \
-	"BYHAND-CLEANED=0" "BYHANDCLEAN-COMMITS: 15" "BYHANDCLEAN-STATUS-LINES: 0" &&
+	"BYHAND-CLEANED=0" "BYHANDCLEAN-COMMITS: 14" "BYHANDCLEAN-STATUS-LINES: 0" &&
 	[ "$(printf '%s\n' "$out" | grep -c '^BYHANDNEXT-LOG: ')" -eq 1 ]; then
 	ok "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
 else
 	bad "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
 fi
-if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 16" "ACCT-SUBJECT: apply: +dnsmasq" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow 1, passwd 0, the backup of passwd 0" \
+if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 15" "ACCT-SUBJECT: apply: +dnsmasq" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow 1, passwd 0, the backup of passwd 0" \
 	"ACCT-ON-DISK: the hand edit of passwd 1, the account of dnsmasq in passwd 1, in group 1, in shadow 1" "ACCT-PRINTED: lines of an account file 0" \
 	"ACCT-STATUS-LINES: 2" "ACCT-STATUS:  M passwd" "ACCT-STATUS:  M passwd-" "ACCT-LOG: $(left 'passwd, passwd-')" \
-	"ACCT-CLEANED=0" "ACCTCLEAN-COMMITS: 17" "ACCTCLEAN-STATUS-LINES: 0" && lock_ok ACCT; then
+	"ACCT-CLEANED=0" "ACCTCLEAN-COMMITS: 16" "ACCTCLEAN-STATUS-LINES: 0" && lock_ok ACCT; then
 	ok "a line of passwd that stays edited by hand while apk installs dnsmasq and its script adds an account: exit 0, the commit (apply: +dnsmasq) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
 else
 	bad "a line of passwd that stays edited by hand while apk installs dnsmasq and its script adds an account: exit 0, the commit (apply: +dnsmasq) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
 fi
-if all "$out" "LIGHTTPD-RC=0" "LIGHTTPD-COMMITS: 18" "LIGHTTPD-SUBJECT: apply: +lighttpd" "LIGHTTPD-IN-COMMIT: passwd 1, group 1, shadow 1" "LIGHTTPD-ON-DISK: the account 1, member of www-data 1" \
+if all "$out" "LIGHTTPD-RC=0" "LIGHTTPD-COMMITS: 17" "LIGHTTPD-SUBJECT: apply: +lighttpd" "LIGHTTPD-IN-COMMIT: passwd 1, group 1, shadow 1" "LIGHTTPD-ON-DISK: the account 1, member of www-data 1" \
 	"LIGHTTPD-LEFT: 0" "LIGHTTPD-STATUS-LINES: 0" && lock_ok LIGHTTPD; then
 	ok "lighttpd installed, nobody else at work (its script adds an account and a group and makes the account a member of www-data): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
 else
 	bad "lighttpd installed, nobody else at work (its script adds an account and a group and makes the account a member of www-data): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
 fi
-if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 22" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
-	"CERTSRM-RC=0" "CERTSRM-COMMITS: 23" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
+if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 21" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
+	"CERTSRM-RC=0" "CERTSRM-COMMITS: 22" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&
 	rline "$out" 'CERTS-LINKS: on disk ([1-9][0-9]{2,}), in the last commit \1' && lock_ok CERTS && lock_ok CERTSRM; then
 	ok "ca-certificates installed and removed, nobody else at work: the links its trigger makes in the certificate store are all in one commit (apply: +ca-certificates), their removal in another, nothing is left, /etc is clean"
 else
@@ -963,11 +965,11 @@ else
 fi
 
 # --- an edit after the read (review, round 4) ---
-if all "$out" "GITFAIL-SETUP=ok" "AFTERREAD-RC=0" "AFTERREAD-EDIT: 0 left to make" "AFTERREAD-COMMITS: 19" "AFTERREAD-SUBJECT: apply: +mksh" \
+if all "$out" "GITFAIL-SETUP=ok" "AFTERREAD-RC=0" "AFTERREAD-EDIT: 0 left to make" "AFTERREAD-COMMITS: 18" "AFTERREAD-SUBJECT: apply: +mksh" \
 	"AFTERREAD-COMMIT-FILES: [apk/world apk/world.lock shells skel/.mkshrc ]" "AFTERREAD-SHELLS-IN-COMMIT: the one of the commit before, and /bin/mksh" \
 	"AFTERREAD-FILE-IN-COMMIT: the file on disk without its last line" "AFTERREAD-LATER-LINE: in the commit: shells 0, .mkshrc 0; on disk: shells 1, .mkshrc 1" \
 	"AFTERREAD-STAGED: []" "AFTERREAD-STATUS-LINES: 2" "AFTERREAD-STATUS:  M shells" "AFTERREAD-STATUS:  M skel/.mkshrc" "AFTERREAD-LOG: $(left 'shells, skel/.mkshrc')" \
-	"AFTERREAD-CLEANED=0" "AFTERREADCLEAN-COMMITS: 19" "AFTERREADCLEAN-STATUS-LINES: 0" && lock_ok AFTERREAD; then
+	"AFTERREAD-CLEANED=0" "AFTERREADCLEAN-COMMITS: 18" "AFTERREADCLEAN-STATUS-LINES: 0" && lock_ok AFTERREAD; then
 	ok "shells (edited by the script of mksh) and a file of mksh edited after rang apply read them and before it built the commit: the commit (apply: +mksh) holds both as they were read; the files keep the later lines, modified and not staged, and are named"
 else
 	bad "shells (edited by the script of mksh) and a file of mksh edited after rang apply read them and before it built the commit: the commit (apply: +mksh) holds both as they were read; the files keep the later lines, modified and not staged, and are named"
@@ -975,12 +977,12 @@ fi
 
 # --- staged after the read; the index lock (review, round 5) ---
 staged_line="rang apply: left uncommitted, staged by somebody while this ran and left staged: shells: the commit holds each as it was read before that; what they staged is still staged, and their file was not touched. As root, commit it or unstage it (git -C /etc status): ao and rang apply refuse until then"
-if all "$out" "GITFAIL-SETUP=ok" "STAGEDLATE-RC=0" "STAGEDLATE-FLAGS: 0 left" "STAGEDLATE-COMMITS: 20" "STAGEDLATE-SUBJECT: apply: +loksh" \
+if all "$out" "GITFAIL-SETUP=ok" "STAGEDLATE-RC=0" "STAGEDLATE-FLAGS: 0 left" "STAGEDLATE-COMMITS: 19" "STAGEDLATE-SUBJECT: apply: +loksh" \
 	"STAGEDLATE-COMMIT-FILES: [apk/world apk/world.lock shells ]" "STAGEDLATE-IN-COMMIT: the one of the commit before, and /bin/ksh" \
 	"STAGEDLATE-IN-INDEX: the object of the version that was staged" "STAGEDLATE-ON-DISK: the version written after staging" \
 	"STAGEDLATE-STAGED: [shells ]" "STAGEDLATE-STATUS-LINES: 1" "STAGEDLATE-STATUS: MM shells" "STAGEDLATE-LOG: $staged_line" "STAGEDLATE-LEFT-BEHIND: []" \
 	"STAGEDNEXT-RC=1" "STAGEDNEXT-ERR: rang apply: /etc has staged changes that are not committed (git -C /etc status); commit or unstage them first; nothing was changed" \
-	"STAGEDNEXT-UNCHANGED: yes" "STAGEDNEXT-APK-CALLS: 0" "STAGEDLATE-CLEANED=0" "STAGEDLATECLEAN-COMMITS: 20" "STAGEDLATECLEAN-STATUS-LINES: 0" && lock_ok STAGEDLATE &&
+	"STAGEDNEXT-UNCHANGED: yes" "STAGEDNEXT-APK-CALLS: 0" "STAGEDLATE-CLEANED=0" "STAGEDLATECLEAN-COMMITS: 19" "STAGEDLATECLEAN-STATUS-LINES: 0" && lock_ok STAGEDLATE &&
 	rline "$out" 'STAGEDLATE-JSON: \{"ok":true,"verb":"apply","installed":\[[^]]*"loksh"[^]]*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["shells"\]\}' &&
 	! line "$out" "STAGEDLATE-LOG: $(left 'shells')"; then
 	ok "three versions of shells (edited by the script of loksh): the one rang apply read, one somebody staged after that, one they wrote after staging: the commit (apply: +loksh) holds the first, the index entry is the object of the second, the file is the third; one line names shells as staged meanwhile and left staged, --json lists it, no lock and no index copy is left; the next apply refuses the staged change and changes nothing"
@@ -999,7 +1001,7 @@ else
 fi
 held="/etc/.git/index.lock exists: another git command is using the repository of /etc, or one was stopped and left its lock behind (when no git command runs there any more, as root: rm /etc/.git/index.lock)"
 if all "$out" "GITFAIL-SETUP=ok" "HELD-RC=1" "HELD-ERR: rang apply: could not record the change in /etc: $held; the packages are as they were and /etc is as it was" \
-	"HELD-COMMITS: 21" "HELD-INDEX: as before" "HELD-LOCK-FILE: [apply-test: the lock of somebody else] copy left: 0" "HELD-OURS: 0" "HELD-PACKAGES: as before" "HELD-LOCK: as before" \
+	"HELD-COMMITS: 20" "HELD-INDEX: as before" "HELD-LOCK-FILE: [apply-test: the lock of somebody else] copy left: 0" "HELD-OURS: 0" "HELD-PACKAGES: as before" "HELD-LOCK: as before" \
 	"HELD-STATUS-LINES: 1" "HELD-STATUS:  M apk/world"; then
 	ok "the index lock taken by somebody else while rang apply runs, and kept: exit 1 after a second, the message names /etc/.git/index.lock, no commit, the index byte for byte as before, their lock file untouched, the packages and the lock file of the world put back"
 else
@@ -1007,25 +1009,25 @@ else
 fi
 if all "$out" "STALE-RC=1" "STALE-ERR: rang apply: $held; nothing was changed" "STALE-UNCHANGED: yes" "STALE-APK-CALLS: 0" "STALE-GIT-STATUS: rc=0 [ M apk/world ]" \
 	"STALE-GIT-ADD: rc=128 git said: fatal: Unable to create '/etc/.git/index.lock': File exists." \
-	"HELD-CLEANED=0" "HELDCLEAN-COMMITS: 21" "HELDCLEAN-STATUS-LINES: 0"; then
+	"HELD-CLEANED=0" "HELDCLEAN-COMMITS: 20" "HELDCLEAN-STATUS-LINES: 0"; then
 	ok "an index lock left behind (as by a git command that was killed): the next rang apply names it and how root removes it, before apk is run, and changes nothing; git status still answers; git add stops with git's own message about the file"
 else
 	bad "an index lock left behind (as by a git command that was killed): the next rang apply names it and how root removes it, before apk is run, and changes nothing; git status still answers; git add stops with git's own message about the file"
 fi
 
 # --- somebody else commits while the apply runs (review, round 2, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 21" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
+if all "$out" "GITFAIL-SETUP=ok" "MOVED-RC=1" "MOVED-SAYS: 1" "MOVED-COMMITS: 20" "MOVED-SUBJECT: test: somebody else commits motd" "MOVED-COMMIT-FILES: [motd ]" \
 	"MOVED-MOTD: in their commit 1, on disk 1" "MOVED-STAGED: []" "MOVED-OURS: 0" "MOVED-PACKAGES: as before" "MOVED-LOCK: as before" \
-	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 21" "MOVEDCLEAN-STATUS-LINES: 0"; then
+	"MOVED-STATUS-LINES: 1" "MOVED-STATUS:  M apk/world" "MOVED-CLEANED=0" "MOVEDCLEAN-COMMITS: 20" "MOVEDCLEAN-STATUS-LINES: 0"; then
 	ok "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 else
 	bad "somebody else commits motd between the apply's reading of the last commit and its moving the branch: exit 1, the message says so, their commit is the last one and holds motd only, nothing of the apply is recorded or staged, packages and lock file put back"
 fi
 
 # --- a restore that fails is reported (review of T05.11, finding 2) ---
-if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 21" \
+if all "$out" "GITFAIL-SETUP=ok" "LOCKFAIL-RC=1" "LOCKFAIL-REFUSED: 1" "LOCKFAIL-NAMES-LOCK: 1" "LOCKFAIL-SAYS-AS-IT-WAS: 0" "LOCKFAIL-COMMITS: 20" \
 	"LOCKFAIL-PACKAGES: as before" "LOCKFAIL-LOCK: left changed, tree in it: 1" "LOCKFAIL-STATUS-LINES: 2" "LOCKFAIL-STATUS:  M apk/world" "LOCKFAIL-STATUS:  M apk/world.lock" \
-	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 21" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
+	"LOCKFAIL-CLEANED=0" "LOCKFAILCLEAN-COMMITS: 20" "LOCKFAILCLEAN-STATUS-LINES: 0" "END-RC=0" "END-UNCHANGED: yes" "END-APK-CALLS: 0"; then
 	ok "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"
 else
 	bad "a commit that fails and a lock file that cannot be put back (a directory where it is written through): exit 1, the message names /etc/apk/world.lock as left changed and does not say /etc is as it was; packages put back, no commit"

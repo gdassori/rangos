@@ -205,7 +205,7 @@ export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 echo "STATE-SERVICE-TRACKED: $(git -C /etc ls-files init.d/os-agent-state runlevels/boot/os-agent-state | grep -c .)"
 # bash is taken out, and with it the shell of the account: a system installed before bash
 # was in the base set (T08.1). The agent must bring it (F54).
-sed -i 's|:/bin/bash$|:/bin/sh|' /etc/passwd && apk del -q --no-network bash && /usr/libexec/os/ao-priv world-lock > /etc/apk/world.lock; echo "NO-BASH-SET=$?"
+sed -i 's|:/bin/bash$|:/bin/sh|' /etc/passwd && apk del -q --no-progress --no-network bash && /usr/libexec/os/ao-priv world-lock > /etc/apk/world.lock; echo "NO-BASH-SET=$?"
 # The repositories file as somebody may well have it: a comment in another encoding (apk
 # reads bytes) and a mode that is not the usual one. Both are there for the whole test.
 printf '# caf\351\n' >> /etc/apk/repositories && chmod 664 /etc/apk/repositories; echo "REPO-FILE-SET=$?"

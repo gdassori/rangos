@@ -48,7 +48,15 @@ T="tmux -u -L launcher-tui"
 PANE=box
 BOX='┌(─){74}┐'
 start() {
+	# kill-server returns before the server has ended, and a new-session that finds it still
+	# there fails ("server exited unexpectedly").
+	server=$($T display-message -p '#{pid}' 2> /dev/null)
 	$T kill-server 2> /dev/null
+	n=100
+	while [ -n "$server" ] && kill -0 "$server" 2> /dev/null && [ "$n" -gt 0 ]; do
+		sleep 0.05
+		n=$((n - 1))
+	done
 	rm -f "$HOME/left" "$HOME/timings"
 	$T new-session -d -s "$PANE" -x 100 -y 30 "rang launcher --print-timings 2> $HOME/timings; echo \$? > $HOME/left; sleep 600"
 }
