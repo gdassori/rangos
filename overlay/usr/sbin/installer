@@ -2,8 +2,8 @@
 # Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
 # (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
 # boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
-# root account, the network of the live medium with the Wi-Fi joined on it (T11.21), the package front door `ao` with its one doas rule (T05.2),
-# the settings mise runs with (T05.7),
+# root account, the network of the live medium with the Wi-Fi joined on it (T11.21), the
+# package front door `ao` with its one doas rule (T05.2), the settings mise runs with (T05.7),
 # `rang` with the shipped agent definitions and the service that writes the agent state at
 # every boot (T06.8), and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
 # everything the seven installer views call (T11.3, D11.1): the views hold no logic, every
@@ -1307,8 +1307,9 @@ run_install() {
 
 	log "installing packages into $target (apk --root)"
 	i=0
-	# base_packages/NETWORK_PACKAGES/fw_packages/extra_pkgs: deliberately unquoted, one word (package name) per
-	# apk argument - all are space-separated lists, never a single glob-able path.
+	# base_packages/NETWORK_PACKAGES/fw_packages/extra_pkgs: deliberately unquoted, one word
+	# (package name) per apk argument - all are space-separated lists, never a single
+	# glob-able path.
 	# shellcheck disable=SC2086
 	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
