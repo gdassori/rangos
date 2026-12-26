@@ -730,9 +730,9 @@ fn keys_rows_that_are_not_available_yet() {
         let step = st.key(Key::Enter, Some(&loaded));
         (before, step, st.footer(), st.text.clone())
     };
-    let (before, step, after, _) = on("session");
-    assert_eq!(before, format!("Enter  not available yet: run {} session", fx.path("usr/bin/rang")));
-    assert_eq!((step, after.as_str()), (Step::Stay, "rang session does nothing in this version: nothing was run"));
+    let (before, step, after, _) = on("keys");
+    assert_eq!(before, format!("Enter  not available yet: run {} keys", fx.path("usr/bin/rang")));
+    assert_eq!((step, after.as_str()), (Step::Stay, "rang keys does nothing in this version: nothing was run"));
     // A power row whose verb is not built does not get as far as its question.
     let (before, step, after, _) = on("suspend");
     assert_eq!(before, format!("Enter  not available yet: run {} power suspend", fx.path("usr/bin/rang")));
@@ -759,10 +759,25 @@ fn keys_rows_that_are_not_available_yet() {
     assert_eq!(state::kind_text(&st.rows[0].0.row), "program \u{b7} user");
     // The note is gone with the next key.
     let mut st = State::new(false, false);
-    typed(&mut st, &loaded, "session");
+    typed(&mut st, &loaded, "keys");
     st.key(Key::Enter, Some(&loaded));
+    assert!(st.note.is_some());
     st.key(Key::Char('s'), Some(&loaded));
     assert!(st.note.is_none());
+}
+
+/// The row `session` (T08.10): Enter runs its verb in the foreground, and the box is empty
+/// for when the person detaches.
+#[test]
+fn keys_session_runs_its_verb() {
+    let fx = basic("skin-session");
+    let loaded = fx.setup().load();
+    let rang = fx.path("usr/bin/rang");
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "session");
+    assert_eq!(st.footer(), format!("Enter  run {rang} session"));
+    let want = Request { argv: vec![rang, "session".into()], kind: "system", key: "session".into(), line: "session".into(), then: None };
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Run(want));
 }
 
 /// The shell: `Alt+Enter` in an empty box and the row `shell` start the login shell of
@@ -941,8 +956,8 @@ fn plain_enter_runs_the_first_row_and_a_number_another() {
     let (_, out, _) = plain_with(&fx, Opts::default(), b"tmux\n", false, Err("No such file or directory (os error 2)".into()));
     assert_eq!(out, format!("> \ncannot run {tmux}: No such file or directory (os error 2)\n> \n"));
     // Nothing typed, nothing matched, a row that is not available yet, a note.
-    let (_, out, ran) = plain(&fx, b"\nnothing-like-this\nsession\napt\n\t");
-    assert_eq!(out, "> \n> \nno match\n> \nrang session does nothing in this version: nothing was run\n> \nuse: ao <package>\n> \nno match\n> \n");
+    let (_, out, ran) = plain(&fx, b"\nnothing-like-this\nkeys\napt\n\t");
+    assert_eq!(out, "> \n> \nno match\n> \nrang keys does nothing in this version: nothing was run\n> \nuse: ao <package>\n> \nno match\n> \n");
     assert!(ran.is_empty());
     // An alias: the line becomes the real name, and the next Enter runs it.
     let (_, out, ran) = plain(&fx, b"fdfind -e rs\n\n");

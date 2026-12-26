@@ -16,7 +16,7 @@ pub enum Sys {
 
 /// Name, description, command, and whether it asks first (the three power rows).
 pub const SYSTEM: [(&str, &str, Sys, bool); 12] = [
-    ("session", "the tmux layout: agent and shell windows", Sys::Verb { argv: &["rang", "session"], built: false }, false),
+    ("session", "the tmux layout: agent and shell windows", Sys::Verb { argv: &["rang", "session"], built: true }, false),
     ("shell", "a login shell here", Sys::LoginShell, false),
     ("agent", "start the agent", Sys::Verb { argv: &["rang", "agent", "start"], built: true }, false),
     ("lock", "lock the screen", Sys::NotYet, false),

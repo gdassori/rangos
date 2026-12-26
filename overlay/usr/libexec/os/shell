@@ -2,8 +2,7 @@
 # Login shell for the os.test=1 serial autologin (D08.1) and for the second console of the
 # live medium (D11.1: the installer is on the first one). Plain sh, not tmux: the test
 # harness (test/run.sh, test/qemu.py) drives this with raw echo markers and needs a bare
-# shell prompt. The tmux agent/sh session (D08.2) is created separately at boot by the
-# os-session service, so `tmux ls` etc. from here still see it.
+# shell prompt. No tmux runs until `rang session` starts it (D08.2, T08.10).
 # HOME points at the bind-mounted default-user home (T04.10, os-data) so this shell already
 # behaves like the eventual user session, even though it is still root underneath.
 export HOME=/home/@DEFAULT_USER@
