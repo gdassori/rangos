@@ -1,14 +1,15 @@
 #!/bin/sh
-# F88: the judgement of the time to OS-READY (`in_time`, `machine_secs` in test/common.sh) on
-# numbers recorded in CI, and on the same numbers with an image that is held up. No VM.
+# F88, F91: the judgement of the time to OS-READY (`in_time`, `machine_secs`, `card_in_time` in
+# test/common.sh) on numbers recorded in CI, and on the same numbers with an image that is held up. No VM.
 set -u
 . "$(dirname "$0")/common.sh"
 fail=0
 ok() { echo "ok   - $*"; }
 bad() { echo "FAIL - $*"; fail=1; }
-# judged <0|1> <words of the verdict> <seconds> <core-vm's seconds> <what>
+# judged <0|1> <words of the verdict> <seconds> <core-vm's seconds, or those without a card> <what>
+judge=in_time
 judged() {
-  verdict=$(in_time "$3" "$4"); got=$?
+  verdict=$($judge "$3" "$4"); got=$?
   case $verdict in *"$2"*) said=1 ;; *) said=0 ;; esac
   if [ "$got" -eq "$1" ] && [ "$said" -eq 1 ]; then ok "$5: $verdict"; else bad "$5: exit $got, wanted $1 and '$2': $verdict"; fi
 }
@@ -40,6 +41,28 @@ judged 0 "under 5 s" 4.9 "" "under the bound, core-vm did not boot"
 judged 1 "nothing to judge the runner by" 5.1 "" "over the bound, core-vm did not boot"
 judged 1 "no measure" 8.1 6.1 "both images held up by 3 s"
 judged 1 "no time to OS-READY" "" 3.1 "core-hw did not boot"
+
+# Twelve runs of 2026-12-26, with a network card / without (test/services.sh).
+judge=card_in_time
+for v in desktop core-hw; do
+  case $v in
+    desktop) pairs="10.0/8.9 9.7/8.9 10.5/9.4 12.3/11.1 12.3/11.3 12.9/11.7 12.6/11.6 10.4/9.3 10.2/9.1 9.6/8.8 9.2/8.7 13.2/11.7" ;;
+    core-hw) pairs="4.2/3.8 4.1/3.8 4.5/4.0 4.9/4.5 5.1/4.8 5.4/4.8 5.1/4.8 4.4/3.9 4.2/3.8 4.1/3.7 4.0/3.6 5.3/4.7" ;;
+  esac
+  for pair in $pairs; do
+    with=${pair%/*} alone=${pair#*/}
+    judged 0 "ratio" "$with" "$alone" "$v"
+    # 1.5 s, and the 3.5 s that DHCP in the boot runlevel cost (F17).
+    for held in 1.5 3.5; do
+      judged 1 "the card holds the boot" "$(awk -v s="$with" -v h="$held" 'BEGIN { print s + h }')" "$alone" "$v, held up by $held s"
+    done
+  done
+done
+judged 0 "the runner is slow" 13.2 11.7 "desktop in run 51974726202, red before F91"
+judged 0 "less than 1.5 s more" 5.2 3.8 "just under the margin"
+judged 1 "the card holds the boot" 5.3 3.8 "at the margin on a fast runner"
+judged 1 "no time to OS-READY" "" 3.8 "no boot with a card"
+judged 1 "no time to OS-READY" 4.2 "" "no boot without a card"
 
 # machine_secs, with a stand-in for test/boot.sh.
 tmp=$(mktemp -d) || exit 1
