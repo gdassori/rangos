@@ -11,13 +11,10 @@ Run from the repository root, whether the earlier steps passed or not:
     the initrd, whichever exist), steps_s (a list of [step name, seconds] in job order,
     from the marks file: one "<epoch> <step name>" line written at the start of each step) and tests (the results
     test/ci-list.py wrote to out/ci/ci-tests.json); a failed test forces pass: false;
-  - copies into out/report the test table (ci-tests.md/.json), the showcase captures
-    (out/ci/showcase) and the recordings of the tests' terminals (out/ci/ci-tests-casts,
-    as casts/: what test/ci-list.py passed on to the log, with its timing; test/ci-film.py
-    makes the film of the run from them, the site does not publish them; the recording of
-    the graphical session, desktop.mkv, is already there: test/smoke-desktop.sh, F68). Sets "film" in
-    run.json to the state "not made", with the reason that the step that makes it did not
-    finish; test/ci-film.py, run next, replaces it. Nothing of out/test is copied, in particular no serial log: a
+  - copies into out/report the test table (ci-tests.md/.json) and the showcase captures
+    (out/ci/showcase). Sets "film" in run.json to the state "not made", with the reason
+    that the step that makes it did not finish; test/ci-film.py, run after it, replaces
+    that. Nothing of out/test is copied, in particular no serial log: a
     console log is raw output of a VM and can show what a test typed or what the guest
     printed for the user's eyes only, and out/report is uploaded and published.
   - appends a summary to $GITHUB_STEP_SUMMARY when that is set.
@@ -148,7 +145,7 @@ def main():
         run.setdefault("reason", "failed in test/ci.list: " + ", ".join(failed))
 
     # A run of this format always says what became of its film (site/film.py).
-    run["film"] = {"format": 1, "error": "the step that makes the film (test/ci-film.py) did not run to its end"}
+    run["film"] = {"format": 2, "error": "the step that makes the film (test/ci-film.py) did not run to its end"}
 
     replace_file(run_path, json.dumps(run, indent=2, sort_keys=True).encode() + b"\n")
 
@@ -164,11 +161,6 @@ def main():
         dest = os.path.join(report, "showcase")
         shutil.rmtree(dest, ignore_errors=True)
         shutil.copytree(showcase, dest)
-    casts = os.path.join("out", "ci", "ci-tests-casts")
-    if os.path.isfile(os.path.join(casts, "index.json")):
-        dest = os.path.join(report, "casts")
-        shutil.rmtree(dest, ignore_errors=True)
-        shutil.copytree(casts, dest)
 
     mib = {k: round(v / 1048576, 1) for k, v in ci["sizes"].items()}
     lines = [

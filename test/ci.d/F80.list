@@ -1,0 +1,4 @@
+# F80: the film of a run, without a VM: test/ci-film.py on a made-up recording, the reader
+# of the screen and the parts of the recorder that need no machine. What the site does with
+# a film is checked by site/test.py (site/test_film.py).
+test/film-test.py

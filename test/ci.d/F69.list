@@ -1,5 +1,0 @@
-# F69: the terminal test/ci-list.py runs every command in and the recordings it makes;
-# the film of a run that test/ci-film.py makes from them (rendered here from a made-up job).
-# What the site does with a film is checked by site/test.py (site/test_film.py).
-test/ci-term-test.py
-test/film-test.py

@@ -12,10 +12,8 @@
 # it (.txt). Checked here: each picture has the size of the output, is not one colour, is
 # not the picture of the bare desktop nor of the view before it (test/check-png.py), and
 # the text shows the view with its rows (test/smoke-views.py).
-# F68: the session is recorded inside the guest from the start of sway to the last view
-# (test/smoke-recorder-guest.sh): out/report/desktop.mkv, which test/ci-film.py puts into the
-# film of the run in place of the pictures. Nothing here depends on it: without a recording
-# run.json gives the reason and the result is the same.
+# F80: the disk stays in out/ with the passphrase and the password of its user (files next to
+# it): test/film-record.sh boots it once more, after this test, to film the system in use.
 # --no-net: boots the VM with no guest NIC at all (negative control); the browser can
 # then never reach github.com, so the "page" step is expected to fail and this script
 # exits 1 with a clear message, not a bare failure.
@@ -40,9 +38,10 @@ done
 
 img="$ROOT/out/smoke-desktop.img"
 passfile="$img.pass"
-if [ -n "$rebuild" ] || [ ! -s "$img" ] || [ ! -s "$passfile" ]; then
+userpassfile="$img.userpass"
+if [ -n "$rebuild" ] || [ ! -s "$img" ] || [ ! -s "$passfile" ] || [ ! -s "$userpassfile" ]; then
 	echo "smoke-desktop: building $img (DESKTOP=1, this downloads ~450 MiB of packages)..." >&2
-	DESKTOP=1 "$TESTDIR/mkinstalled.sh" "$img" "$passfile"
+	DESKTOP=1 USERPASS_OUT="$userpassfile" "$TESTDIR/mkinstalled.sh" "$img" "$passfile"
 fi
 
 rm -rf "$ROOT/out/report"

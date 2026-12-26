@@ -2,30 +2,34 @@
 site/build.py shows and keeps, what site/check.py requires. Pure python3 stdlib.
 
 test/ci-film.py makes the film at the end of the test job: one MP4 file (H.264) in the
-report, and the object "film" in run.json. A run that has that object is a run of the new
-format; a run without it was made before there were films and is only named in a note.
+report, and the object "film" in run.json. A run without that object was made before there
+were films and is only named in a note.
 
-  film: {format      1
+  film: {format      2 (F80): the installed system in use on its own screen, at real speed
          file        "film.mp4", next to run.json
          bytes, sha256, seconds, width, height, fps
-                     of that file, as the renderer wrote and measured it
-         speed, line_rate, idle_cap_s
-                     how the time of the run became the time of the film: silences are cut
-                     to idle_cap_s seconds, the rest runs speed times faster, and at most
-                     line_rate lines of output appear per second
-         real_seconds  what the tests of the film took in the run
+                     of that file, as the maker wrote and measured it
          render_seconds, encoder, notes
-         desktop     what the film shows of the graphical smoke test: the "recording" of its
-                     session (F68) or its "pictures"; absent when the run has neither
+         items: [{kind "step", id, title (what the list on the page calls it), start
+                  (seconds from the start of the film, in order)}]}
+or, when the film could not be made, {format: 2, error: "<the reason>"}: the run is
+published without a film and its page says why.
+
+Format 1 (F69, F68) was the film of the text tests in their terminals and of the session of
+the smoke test. No run makes it any more; the runs that have one keep it, with its page and
+its checks, until they are too old for a film:
+
+  film: {format 1, file, bytes, sha256, seconds, width, height, fps, render_seconds,
+         encoder, notes as above
+         speed, line_rate, idle_cap_s, real_seconds
+                     how the time of the run became the time of the film
+         desktop     "recording" or "pictures" of the smoke test; may be absent
          items: [{kind    "title", "test", "desktop" or "results"
-                  start   seconds from the start of the film, in order
-                  title   what the list on the page calls it (a test: its command)
+                  start, title as above (a test: its command)
                   index   a test: its place in ci.tests, from 0
                   result  a test: "pass" or "fail", as in ci.tests
-                  recording  a test whose terminal is not shown to its end: "missing" (its
-                          entry is a card only) or "cut"}]}
-or, when the film could not be made, {format: 1, error: "<the reason>"}: the run is
-published without a film and its page says why.
+                  recording  a test whose terminal is not shown to its end: "missing" or
+                          "cut"}]}
 
 The film is kept for the latest FILM_RUNS runs (site/build.py deletes the file of an older
 run; its page then says that the film is no longer kept). The gh-pages branch keeps in its
@@ -48,27 +52,36 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
 
 FILM_NAME = "film.mp4"
-FORMAT = 1
-# The largest film the site takes. Measured on a film made from the log of run 51869683585
-# (30 tests, 31 minutes, 7400 lines): 7 min 20 s at 1280x720 and 10 frames per second are
-# 5.6 MiB. The bound leaves room for a list half as long again; a film over it is encoded
-# again, coarser, by test/ci-film.py, and if that is not enough the run has no film and
-# says so.
-FILM_MAX_BYTES = 10 * 1024 * 1024
+FORMAT = 2
+# The largest film the site takes (F80). A film over it is encoded again, coarser, by
+# test/ci-film.py, and if that is not enough the run has no film and says so.
+FILM_MAX_BYTES = 15 * 1024 * 1024
 # Films are kept for this many of the latest runs: at most FILM_RUNS * FILM_MAX_BYTES
-# (120 MiB) of films in the site as it is served.
+# (180 MiB) of films in the site as it is served.
 FILM_RUNS = 12
 # The most characters of a reason that a page shows (a reason can quote the report).
 REASON_MAX = 300
 # How far the duration in the file's header may be from the one the renderer recorded.
 SECONDS_TOLERANCE = 0.5
-KINDS = ("title", "test", "desktop", "results")
-# What the page calls the part of the graphical smoke test, by the "desktop" of the film.
+# The kinds of entry in the list of a film, by its format.
+KINDS = {1: ("title", "test", "desktop", "results"), 2: ("step",)}
+# What the page says under a film of format 2. The second sentence names everything of it
+# that an install does not bring (test/film-disk-guest.sh, test/qemu.py).
+ABOUT = (
+    "The installed system on its own screen, in one take at real speed: a virtual machine with a screen, a keyboard and "
+    "a mouse, used from outside as a person would, from the passphrase of its disk to the logout. "
+    "The film is not a test and decides nothing."
+)
+FROM_TEST_DISK = (
+    "What an install does not bring yet and is on this test disk: sway with its keys and colours, the terminal, the "
+    "browser, udev, the two views; and the kernel is told from outside to use the screen as its console."
+)
+# Format 1: what the page calls the part of the graphical smoke test, by the "desktop" of the film.
 DESKTOP_WORDS = {
     "pictures": "pictures of the graphical smoke test",
     "recording": "recording of the session of the graphical smoke test, at its own pace,",
 }
-# What the list says next to a test by its "recording".
+# Format 1: what the list says next to a test by its "recording".
 RECORDING_WORDS = {"missing": "no recording", "cut": "recording cut"}
 
 CSS = """
@@ -276,10 +289,14 @@ def file_problems(path, film):
 
 
 def item_problems(run, film):
-    """Why the list of the film does not go with the run: an entry that is not of a known
-    kind or has no title; a start that is not a number, is negative, goes back or lies
-    outside the film; a test of the table without its entry, entries of the tests out of
-    their order, or one with another name or result than its test."""
+    """Why the list of the film does not go with the run: a format that is not known; an
+    entry that is not of a kind of its format or has no title; a start that is not a number,
+    is negative, goes back or lies outside the film. In a film of format 1 also a test of the
+    table without its entry, entries of the tests out of their order, or one with another
+    name or result than its test."""
+    kinds = KINDS.get(film.get("format") if is_number(film.get("format")) else None)
+    if not kinds:
+        return [f"the film is of a format that is not known: {film.get('format')!r}"]
     items = film.get("items")
     if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
         return ["the film has no list of entries"]
@@ -290,7 +307,7 @@ def item_problems(run, film):
     last = 0.0
     for n, item in enumerate(items, 1):
         start = item.get("start")
-        if item.get("kind") not in KINDS or not is_text(item.get("title")):
+        if item.get("kind") not in kinds or not is_text(item.get("title")):
             problems.append(f"entry {n} of the film has no kind or no title")
         if not is_number(start) or start < last or start >= seconds:
             problems.append(
@@ -302,6 +319,8 @@ def item_problems(run, film):
             problems.append(f"entry {n} of the film says of a recording {item['recording']!r}")
         if item.get("kind") != "test" and ("result" in item or "index" in item):
             problems.append(f"entry {n} of the film has a result or an index and is not a test")
+    if "test" not in kinds:
+        return problems
     entries = [i for i in items if i.get("kind") == "test"]
     shown = [i.get("index") for i in entries]
     if shown != list(range(len(tests))):
@@ -378,6 +397,28 @@ def clock(seconds):
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
+def about_tests(film):
+    """What the page says under a film of format 1."""
+    facts = []
+    if is_number(film.get("seconds")):
+        facts.append(f"{lib.fmt_duration(film['seconds'])} of film")
+    if is_number(film.get("real_seconds")):
+        facts.append(f"for {lib.fmt_duration(film['real_seconds'])} of tests")
+    how = []
+    if is_number(film.get("idle_cap_s")):
+        how.append(f"every silence is cut to {film['idle_cap_s']:g}&nbsp;s")
+    if is_number(film.get("speed")):
+        how.append(f"the rest runs {film['speed']:g} times faster")
+    if is_number(film.get("line_rate")):
+        how.append(f"at most {film['line_rate']:g} lines of output appear per second")
+    return (
+        "Every test of the list in the terminal it ran in, as it drew it, then the "
+        f"{DESKTOP_WORDS.get(str(film.get('desktop')), DESKTOP_WORDS['pictures'])} and the table of the results. "
+        f"Not in real time: {' '.join(facts)}{'; ' if facts and how else ''}{', '.join(how)}. "
+        "An entry of the list moves the film to its start."
+    )
+
+
 def section(site_root, run, rel=""):
     """The film of a run for a page; rel is the path from the page to the run's directory.
     "" for a run made before there were films."""
@@ -400,24 +441,7 @@ def section(site_root, run, rel=""):
         f'<video id="film-video" controls preload="metadata" width="{width}" height="{height}" '
         f'src="{lib.esc(src)}"></video>'
     )
-    facts = []
-    if is_number(film.get("seconds")):
-        facts.append(f"{lib.fmt_duration(film['seconds'])} of film")
-    if is_number(film.get("real_seconds")):
-        facts.append(f"for {lib.fmt_duration(film['real_seconds'])} of tests")
-    how = []
-    if is_number(film.get("idle_cap_s")):
-        how.append(f"every silence is cut to {film['idle_cap_s']:g}&nbsp;s")
-    if is_number(film.get("speed")):
-        how.append(f"the rest runs {film['speed']:g} times faster")
-    if is_number(film.get("line_rate")):
-        how.append(f"at most {film['line_rate']:g} lines of output appear per second")
-    body += (
-        "<p>Every test of the list in the terminal it ran in, as it drew it, then the "
-        f"{DESKTOP_WORDS.get(str(film.get('desktop')), DESKTOP_WORDS['pictures'])} and the table of the results. "
-        f"Not in real time: {' '.join(facts)}{'; ' if facts and how else ''}{', '.join(how)}. "
-        "An entry of the list moves the film to its start.</p>"
-    )
+    body += f"<p>{about_tests(film)}</p>" if film.get("format") == 1 else f"<p>{ABOUT} {FROM_TEST_DISK}</p>"
     entries = ""
     for item in items_of(film):
         if not is_number(item.get("start")):

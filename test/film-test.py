@@ -1,52 +1,32 @@
 #!/usr/bin/env python3
-"""Tests of the film of a run (F69): test/ci-list.py -> test/ci-collect.py ->
-test/ci-film.py on a made-up job in a temporary directory, then the frames of the film
-that came out. Needs no VM; needs what test/film-setup.sh installs (it is run first) and
-the DejaVu fonts. Takes about half a minute.
+"""Tests of the film of a run (F80) without a VM: test/ci-film.py on a made-up recording,
+then the frames of the film that came out; the reader of the screen (test/film_read.py); and
+the parts of the recorder (test/film_record.py) that need no machine. Needs the ffmpeg that
+test/film-setup.sh installs (it is run first). Takes a few seconds.
 
-Usage: test/film-test.py [--keep <dir>]
+Usage: test/film-test.py
 
---keep leaves the report (film.mp4, run.json, the recordings) and a few frames of the
-film as PNG files in <dir>, for a person to look at.
+The recording is five pictures drawn here with the glyphs the reader knows: an empty screen;
+a small text screen; the console with a question; a window with a terminal; a picture without
+text.
 
-The job: five commands run by the real runner in its terminal (lines with `ok` and a
-planted `FAIL`; test/fixtures/film/colours.txt, which draws with colours, boxes, blocks
-and escape sequences an emulator may not know; test/fixtures/film/vw-run.txt, the output
-of test/vw-run.sh in a CI run, with a view and its confirmation box as `vw` drew them;
-400 lines at once; a line after a silence), and two pictures as the graphical smoke test
-leaves them.
-
-  1. The film is made: exit 0, film.mp4 in the report, "film" in run.json without an
-     error. The file is what the site requires (site/film.py reads its header: H.264,
-     its index first, 1280x720, the recorded duration, size and checksum, within the
-     bound), and the entries of its list are the opening, the five tests in order with
-     their commands and results, the graphical smoke test and the results.
-  2. The time of the film: a silence is one second, a burst of 400 lines takes 400/30
-     seconds, a `FAIL` line holds the film two seconds; on the functions themselves: the
-     steps of a recording at the base pace, and the bounds of one test and of all. The
-     home directory of whoever ran the tests is not in the text that is drawn.
-  3. The frames, decoded from the film: the card of a failed test shows red and that of a
-     passed one green; the last screen of the first test has a green mark left of each
-     `ok` row and a red one left of the `FAIL` row, and none elsewhere; colours, bold
-     and reverse are drawn; the lines of a box join from cell to cell and from row to
-     row, in the made-up box and in the confirmation box of the real `vw` screen; the
-     line after the unknown escape sequences is drawn where it belongs; the pictures of
-     the graphical smoke test and the table of the results are there.
-  4. The recording of the graphical session (F68): "desktop_film" in run.json naming a
-     video in the report is shown in place of the pictures, at its own pace, and the log
-     says how many of its frames differ and which of the pictures are in it. One that
-     cannot be decoded, one in which nothing moves, a reason in place of a recording, and
-     (with a stand-in for the decoder) one whose decoder gives moving frames and then fails,
-     ends inside a frame, or gives another number of frames the second time: the pictures
-     are shown, "notes" says why, nothing of the recording is in the film or in run.json. How test/qemu.py takes the recording out
-     of the guest (a made-up guest): a whole one is named in run.json; a recorder that
-     died, one that is not there, a copy that is not whole, and the passphrase of the disk
-     in what the guest printed each give the reason and leave no file.
-  5. A film that cannot be made (no fonts): exit 0, no film.mp4, run.json says why and
-     keeps the results of the tests.
-  6. A list whose recordings reached the bound of a run: one whole, one cut, one missing.
-     The film has the entry of all three, the last as a card that says that its terminal
-     is not shown; its entries are marked, the notes give the reason, the site takes it.
+  1. The film is made: exit 0, film.mp4 in the report, "film" in run.json without an error,
+     and the site takes it (site/film.py). It begins with the first picture that is not
+     empty, each picture is shown for as long as it was on the screen, a smaller one stands
+     in the middle, the entries are the parts of the recording at their seconds, and the log
+     says at which second each was found and what was read there.
+  2. No film, exit 0, the reason in run.json, the results of the tests kept and no file left:
+     the recorder gave a reason; it never ran; a part whose text is not in the film (a film
+     that got stuck before it); a part without a text whose picture is another one in the
+     film; a damaged picture; an encoder that fails; a film over the bound.
+  3. The reader: every character of the glyph file, plain and bold, light on dark and dark on
+     light; what is no letter; the last line; a secret in a text, whole, in part, over two
+     rows; PPM pictures, whole and cut short.
+  4. The recorder: the keys of what is typed; the button found on a picture of the question
+     before leaving, and none on other pictures; a secret that shows in a picture, on the
+     console or on the serial line stops the recording, and its words do not repeat it; the
+     parts of the film are each recorded once, in the order of the list.
+  5. test/film-record.sh without the installed disk leaves the reason.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import contextlib
@@ -54,14 +34,23 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-FIXTURES = os.path.join(HERE, "fixtures", "film")
+sys.path[:0] = [HERE, os.path.join(ROOT, "site")]
+import film as sitefilm  # noqa: E402
+import film_read  # noqa: E402
+import film_record  # noqa: E402
+
+W, H, FPS = 1280, 800, 15
+BLACK, GREY, NIGHT, LIGHT, ACCENT = (0, 0, 0), (170, 170, 170), (0x15, 0x17, 0x1C), (0xE8, 0xE8, 0xE8), (0x6F, 0xB1, 0xFF)
+AREA = [212, 110, 800, 525]
 
 fails = 0
 
@@ -75,626 +64,312 @@ def check(desc, cond, detail=""):
         fails += 1
 
 
-def py(script, *args, cwd=None, env=None):
-    return subprocess.run(
-        [sys.executable, os.path.join(ROOT, script), *args],
-        cwd=cwd, env={**os.environ, "GITHUB_STEP_SUMMARY": "", **(env or {})},
-        capture_output=True, text=True, check=False,
-    )
+class Picture:
+    def __init__(self, width=W, height=H, colour=BLACK):
+        self.width, self.height = width, height
+        self.pixels = bytearray(bytes(colour) * (width * height))
+
+    def box(self, x, y, w, h, colour):
+        for row in range(y, y + h):
+            start = (row * self.width + x) * 3
+            self.pixels[start : start + w * 3] = bytes(colour) * w
+
+    def text(self, x, y, text, font="console", colour=GREY, bold=False):
+        w, h = film_read.CELLS[font]
+        for n, c in enumerate(text):
+            bits = GLYPHS[font + ("-bold" if bold else "")].get(c, 0)
+            for i in range(w * h):
+                if bits >> (w * h - 1 - i) & 1:
+                    at = ((y + i // w) * self.width + x + n * w + i % w) * 3
+                    self.pixels[at : at + 3] = bytes(colour)
+        return self
+
+    def get(self):
+        return self.width, self.height, bytes(self.pixels)
 
 
-def load(script, name):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, script))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def read_glyphs():
+    """{font as the file names it: {character: bits}}"""
+    fonts = {}
+    with open(film_read.GLYPHS, encoding="utf-8") as f:
+        for line in f:
+            if line.strip() and not line.startswith("#"):
+                font, code, bits = line.split()
+                fonts.setdefault(font, {})[chr(int(code, 16))] = int(bits, 16)
+    return fonts
 
 
-COMMANDS = [
-    "printf 'first line\\nok   - one\\nok   - two\\nFAIL - planted for the film\\nlast line\\n'; exit 1",
-    f"cat {FIXTURES}/colours.txt",
-    f"cat {FIXTURES}/vw-run.txt",
-    "seq 1 400",
-    "sleep 2.2; echo 'ok   - after a silence'",
+GLYPHS = read_glyphs()
+
+
+def pictures():
+    """[(the second it came, the picture)]"""
+    small = Picture(640, 400).text(0, 16, "a small text screen")
+    console = Picture().text(0, 0, "[  OK  ] a line of the boot").text(0, 32, "Please enter passphrase for /dev/vda2: ")
+    window = Picture(colour=NIGHT)
+    window.box(200, 100, 824, 545, ACCENT)
+    window.box(202, 102, 820, 541, NIGHT)
+    window.text(AREA[0], AREA[1], "~ $ vw run services", "terminal", LIGHT)
+    window.text(AREA[0], AREA[1] + 21, "services 3/40 rows  /net", "terminal", LIGHT, bold=True)
+    plain = Picture(colour=(40, 90, 200))
+    plain.box(300, 200, 500, 300, (240, 240, 240))
+    return [(0.0, Picture()), (0.62, small), (1.4, console), (3.0, window), (5.2, plain)]
+
+
+STEPS = [
+    {"id": "passphrase", "title": "The question", "at": 1.4, "font": "console", "area": None, "text": r"[Ee]nter passphrase for \S+:"},
+    {"id": "filter", "title": "The services", "at": 3.5, "font": "terminal", "area": AREA, "text": r"services \d+/\d+ rows +/net"},
+    {"id": "page", "title": "The page", "at": 5.2, "font": "console", "area": None, "text": ""},
 ]
-PICTURES = (("01-desktop.png", (200, 60, 40)), ("02-browser.png", (40, 90, 200)))
 
 
-def make_job(tmp, film):
-    """A job directory after the list and the graphical smoke test: the recordings of
-    COMMANDS made by the runner, two pictures and a run.json in out/report."""
-    job = os.path.join(tmp, "job")
-    os.makedirs(os.path.join(job, "t"))
-    os.makedirs(os.path.join(job, "out", "report"))
-    shutil.copy(os.path.join(ROOT, "recipe.conf"), job)
-    with open(os.path.join(job, "t", "ci.list"), "w", encoding="utf-8") as f:
-        f.write("\n".join(COMMANDS) + "\n")
-    r = py("test/ci-list.py", "t/ci.list", "out/ci/ci-tests", cwd=job)
-    report = os.path.join(job, "out", "report")
-    from PIL import Image  # installed by test/film-setup.sh, found through test/ci-film.py
-
-    for name, colour in PICTURES:
-        Image.new("RGB", (1280, 720), colour).save(os.path.join(report, name))
-    run = {"commit": "0" * 40, "date": "2026-12-25T10:00:00Z", "pass": True,
-           "steps": {"desktop": "ok", "browser": "ok"},
-           "images": {name: {"bytes": os.path.getsize(os.path.join(report, name))} for name, _ in PICTURES}}
-    run["images"]["02-browser.png"]["caption"] = "CAPTION-OF-THE-BROWSER"
-    with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
-        json.dump(run, f)
-    return job, report, r
+def recording(where, steps=STEPS, end=6.4, damage=False):
+    os.makedirs(where)
+    frames, at = [], 0
+    with open(os.path.join(where, "frames.bin"), "wb") as f:
+        for second, picture in pictures():
+            data = zlib.compress(bytes(picture.pixels), 1)
+            f.write(b"\0" * len(data) if damage and second > 4 else data)
+            frames.append([second, at, len(data), picture.width, picture.height])
+            at += len(data)
+    with open(os.path.join(where, "record.json"), "w", encoding="utf-8") as f:
+        json.dump({"width": W, "height": H, "fps": FPS, "seconds": end, "frames": frames, "steps": steps}, f)
+    return where
 
 
-def read_run(report):
-    with open(os.path.join(report, "run.json"), encoding="utf-8") as f:
-        return json.load(f)
+RUN = {"commit": "0" * 40, "pass": True, "ci": {"tests": [{"cmd": "test/one.sh", "result": "pass"}]}}
 
 
-class Frames:
-    """Frames of a film, decoded by the ffmpeg the film was made with."""
-
-    def __init__(self, film, path):
-        self.exe = film.find_ffmpeg()[0]
-        self.path = path
-        self.width, self.height = film.WIDTH, film.HEIGHT
-
-    def at(self, seconds):
-        r = subprocess.run(
-            [self.exe, "-hide_banner", "-loglevel", "error", "-ss", f"{seconds:.3f}", "-i", self.path,
-             "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-            capture_output=True, check=False,
-        )
-        return r.stdout if len(r.stdout) == self.width * self.height * 3 else b"\0" * (self.width * self.height * 3)
-
-    def save(self, seconds, path):
-        subprocess.run(
-            [self.exe, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{seconds:.3f}", "-i", self.path,
-             "-frames:v", "1", path], capture_output=True, check=False,
-        )
-
-    def px(self, frame, x, y):
-        i = (y * self.width + x) * 3
-        return frame[i], frame[i + 1], frame[i + 2]
-
-    def count(self, frame, box, test):
-        """How many pixels of the box (x0, y0, x1, y1, inclusive) pass the test."""
-        x0, y0, x1, y1 = box
-        return sum(1 for y in range(y0, y1 + 1) for x in range(x0, x1 + 1) if test(self.px(frame, x, y)))
+def report(where):
+    os.makedirs(where)
+    with open(os.path.join(where, "run.json"), "w", encoding="utf-8") as f:
+        json.dump({**RUN, "film": {"format": 2, "error": "not made"}}, f)
+    return where
 
 
-def near(target, tolerance=60):
-    return lambda c: all(abs(a - b) <= tolerance for a, b in zip(c, target))
+def make(ci_film, where, source, env=None):
+    """ci-film.py on a recording: (exit status, what it printed, run.json, the report)."""
+    where = report(where)
+    r = subprocess.run([sys.executable, os.path.join(HERE, "ci-film.py"), where, source], capture_output=True, text=True,
+                       env={**os.environ, "GITHUB_STEP_SUMMARY": "", **(env or {})}, check=False)
+    return r.returncode, r.stdout + r.stderr, ci_film.load_json(os.path.join(where, "run.json"), {}), where
 
 
-def bright(c):
-    return sum(c) > 380
-
-
-def reddish(c):
-    return c[0] > 180 and c[1] < 170 and c[2] < 170 and c[0] - c[1] > 70
-
-
-def greenish(c):
-    return c[1] > 160 and c[0] < 170 and c[1] - c[0] > 50 and c[1] - c[2] > 40
-
-
-# A stand-in for ffmpeg ($STUB_REAL, which does the work): when it decodes a recording into
-# frames of the format $STUB_PIXELS it does as $STUB_HOW says. "exit": all but the last five
-# frames, a lot of words, then exit status 1; "partial": the last frame cut in half, exit 0;
-# "short": one frame fewer, exit 0.
-STUB = """#!{python}
-import os, subprocess, sys
-args, real, how = sys.argv[1:], os.environ["STUB_REAL"], os.environ["STUB_HOW"]
-pixels = os.environ["STUB_PIXELS"]
-if args[-1] != "-" or args[args.index("-pix_fmt") + 1] != pixels:
-    os.execv(real, [real, *args])
-data = subprocess.run([real, *args], stdout=subprocess.PIPE).stdout
-size = {{"gray": 320 * 180, "rgb24": 1280 * 668 * 3}}[pixels]
-assert len(data) == 40 * size, len(data)
-if how == "exit":
-    sys.stderr.write("a word before the frames\\n" * 20000)
-    sys.stderr.flush()
-out = {{"exit": data[: -5 * size], "partial": data[: -size // 2], "short": data[:-size]}}[how]
-sys.stdout.buffer.write(out)
-sys.stdout.flush()
-if how == "exit":
-    path = args[args.index("-i") + 1]
-    sys.stderr.write(f"\\x1b[31m{{path}}: STUB-FAILED at {{os.path.abspath(os.path.dirname(path))}}/x \\x07" + "y" * 900 + "\\n")
-    sys.exit(1)
-"""
-
-
-def test_times(film):
-    saved = (film.TEST_MAX, film.TESTS_MAX)
-    events = [(0.0, "o", "a\r\n"), (0.8, "o", "b\r\n"), (0.8, "m", "idle 60.0"), (5.8, "o", "c\r\nok - d\r\n"),
-              (5.9, "o", "FAIL - e\r\n" + "x" * 250 + "\r\n"), (6.0, "o", "no end"), (6.0, "m", "exit 0")]
-    steps, end = film.timeline(events, 5.0, 120)
-    row = 1 / film.LINE_RATE
-    expected = [
-        (0.0, "a\r\n", 0.0, 0, 0),
-        (0.1, "b\r\n", 0.8, 0, 0),  # 0.8 s, eight times faster
-        (1.1, "c\r\n", 60.8, 0, 0),  # a silence: one second; the run's clock has the 60 s
-        (1.1 + row, "ok - d\r\n", 60.8, 1, 0),
-        (1.1 + 2 * row, "FAIL - e\r\n", 60.9, 1, 1),
-        (3.1 + 2 * row, "x" * 120, 60.9, 1, 1),  # the FAIL line held the film two seconds
-        (3.1 + 3 * row, "x" * 120, 60.9, 1, 1),  # a long line: one step per row of the terminal
-        (3.1 + 4 * row, "x" * 10 + "\r\n", 60.9, 1, 1),
-        (3.1 + 5 * row, "no end", 61.0, 1, 1),
-    ]
-    got = [(round(s[0], 4), s[1], round(s[2], 4), s[3], s[4]) for s in steps]
-    want = [(round(e[0], 4), e[1], round(e[2], 4), e[3], e[4]) for e in expected]
-    check("the steps of a recording: short gaps 8 times faster, a silence one second, a row at a time, "
-          "two seconds after a FAIL line, the clock of the run kept",
-          got == want and abs(end - (3.1 + 5 * row + film.END_HOLD)) < 1e-6, f"{got} end {end}")
-
-    # Made-up names, put into the paths here so that scripts/privacy-check finds none.
-    some, other, hidden = "someone", "other", ".local"
-    events = [(0.0, "o", f"built /home/{some[:4]}"), (0.5, "m", "idle 9.0"),
-              (1.0, "o", f"{some[4:]}/work/x, /home/user/y\r\n"),
-              (2.0, "o", f"/tmp/a/home/{hidden}/z /Users/{other}/ /mnt/home/{other}/b /home/{other}"), (3.0, "o", "/")]
-    got = film.without_host_homes(events)
-    check("a home directory in the output of a test is shown as /home/user, also when it comes in two pieces; "
-          "the timing and every other path stay",
-          got == [(0.0, "o", "built /home/user"), (0.5, "m", "idle 9.0"), (1.0, "o", "/work/x, /home/user/y\r\n"),
-                  (2.0, "o", f"/tmp/a/home/{hidden}/z /home/user/ /mnt/home/user/b /home/user"), (3.0, "o", "/")]
-          and film.without_host_homes(events[1:2]) == events[1:2], str(got))
-
-    def part(rows):
-        steps, end = film.timeline([(0.0, "o", "line\r\n" * rows)], 5.0, 120)
-        return {"steps": steps, "end": end}
-
-    parts = [part(30), part(6000), part(300)]
-    overall = film.pace(parts)
-    check("a test that would last more than TEST_MAX is held to it, the others keep their pace",
-          overall == 1.0 and abs(parts[1]["end"] - film.TEST_MAX) < 1e-6 and parts[1]["by"] > 2
-          and parts[0]["by"] == parts[2]["by"] == 1.0 and abs(parts[1]["steps"][-1][0] - (film.TEST_MAX - film.END_HOLD / parts[1]["by"])) < 0.1,
-          str([(p["by"], p["end"]) for p in parts]))
-    film.TEST_MAX, film.TESTS_MAX = 50.0, 60.0
-    parts = [part(1500), part(1500), part(600)]
-    overall = film.pace(parts)
-    film.TEST_MAX, film.TESTS_MAX = saved
-    check("the tests together are held to TESTS_MAX by running all of them faster",
-          abs(sum(p["end"] for p in parts) - 60.0) < 1e-6 and abs(overall - (50 + 50 + 21) / 60) < 0.01
-          and abs(parts[2]["by"] - overall) < 1e-9, f"{overall} {[(p['by'], p['end']) for p in parts]}")
-
-
-def test_film(tmp, film, site, keep):
-    job, report, r = make_job(tmp, film)
-    check("the runner ran the five commands in its terminal", "ci-list: 4 of 5 test(s) passed" in r.stdout, r.stdout[-300:])
-    r = py("test/ci-collect.py", cwd=job)
-    check("the report is collected, with the recordings",
-          r.returncode == 0 and os.path.isfile(os.path.join(report, "casts", "index.json"))
-          and os.path.isfile(os.path.join(report, "casts", "05.cast")), r.stderr[-300:])
-    before = read_run(report)
-    check('before the film is made, run.json says that there is none and why',
-          isinstance(before.get("film", {}).get("error"), str) and "did not run" in before["film"]["error"],
-          str(before.get("film")))
-    r = py("test/ci-film.py", "out/report", cwd=job)
-    run = read_run(report)
-    meta = run.get("film") or {}
-    path = os.path.join(report, "film.mp4")
-    check("the film is made: exit 0, film.mp4 in the report, no error in run.json",
-          r.returncode == 0 and os.path.isfile(path) and "error" not in meta and meta.get("file") == "film.mp4",
-          r.stdout[-300:] + r.stderr[-600:])
+def test_film(tmp, ci_film):
+    rc, said, run, where = make(ci_film, os.path.join(tmp, "good"), recording(os.path.join(tmp, "rec")))
+    film, path = run.get("film", {}), os.path.join(where, "film.mp4")
+    check("the film is made: exit 0, film.mp4, no error in run.json, the rest of run.json as it was",
+          rc == 0 and os.path.isfile(path) and "error" not in film and {k: v for k, v in run.items() if k != "film"} == RUN, said[-600:])
     if not os.path.isfile(path):
         return
-    info = site.mp4_info(path)
-    check("it is an MP4 with H.264 video of a profile up to High, its index first, 1280x720",
-          info.get("codec") == "avc1" and info.get("profile", 255) <= 100 and info["faststart"]
-          and (info.get("width"), info.get("height")) == (1280, 720), str(info))
-    check("its duration is its frames at 10 per second, and what run.json says",
-          abs(info["seconds"] - meta["frames"] / 10) < 0.01 and abs(meta["seconds"] - info["seconds"]) < 0.01, str(info))
-    check("the site takes it: the recorded size, checksum and duration, within the bound, every test with its entry",
-          site.film_problems(run, meta, path) == [] and meta["bytes"] <= site.FILM_MAX_BYTES,
-          str(site.film_problems(run, meta, path)))
-    items = meta.get("items", [])
-    starts = [i["start"] for i in items]
-    check("the entries: the opening, the five tests in order with their commands and results, the smoke test, the results",
-          [i["kind"] for i in items] == ["title"] + ["test"] * 5 + ["desktop", "results"]
-          and [i["title"] for i in items[1:6]] == COMMANDS
-          and [i.get("result") for i in items[1:6]] == ["fail", "pass", "pass", "pass", "pass"]
-          and starts == sorted(set(starts)) and starts[0] == 0, str(items))
-    check("the log of the renderer names every entry, the pace, and the film with its size and checksum",
-          all(f"{i['start']:8.3f} s)" in r.stdout for i in items) and "ci-film: pace: " in r.stdout
-          and f"sha256 {meta['sha256']}" in r.stdout and f"{meta['bytes']} bytes" in r.stdout, r.stdout[-500:])
-    check("it says how the time was made shorter: 8 times faster, silences of one second, 30 rows a second",
-          (meta.get("speed"), meta.get("idle_cap_s"), meta.get("line_rate")) == (8.0, 1.0, 30.0), str(meta))
-    # The fonts are the runner's: a build of them that is not known is a note, by design
-    # (checked further down with files made up for it), and is no defect of this film.
-    def other_notes(m):
-        return [n for n in m.get("notes", ["no notes"]) if not n.endswith(film.FONT_NOTE)]
+    problems = sitefilm.film_problems(run, film, path)
+    check("the site takes it: H.264, its index first, 1280x800, the recorded size, checksum and duration",
+          problems == [] and (film["width"], film["height"], film["format"]) == (W, H, 2), str(problems))
+    # From 0.62 s, where the first picture that is not empty came, to 6.4 s.
+    check("it lasts as long as the screen was used, from the first picture that is not empty",
+          film["frames"] == 87 and abs(film["seconds"] - 87 / FPS) < 0.05, f"{film['frames']} frames, {film['seconds']} s")
+    # Frame 12 is the first at or after 0.78 s, 36 at or after 2.38 s, 69 at or after 4.58 s.
+    check("its entries are the parts of the recording, at the frames that show them first",
+          [(i["id"], i["kind"], i["start"]) for i in film["items"]] ==
+          [("passphrase", "step", 0.8), ("filter", "step", 2.4), ("page", "step", 4.6)], str(film["items"]))
+    check("the log says at which second each part was found and what was read there",
+          "0.8 s  The question  (read: enter passphrase for /dev/vda2:)" in said
+          and "2.4 s  The services  (read: services 3/40 rows /net)" in said
+          and re.search(r"4\.6 s  The page  \(the picture of the recorder, \d\.\d\d of 255 apart\)", said), said[-900:])
+    exe = ci_film.find_ffmpeg()[0]
+    made = dict((s, p.get()) for s, p in pictures())
+    for number, want, what in ((0, 0.62, "the smaller one in the middle"), (11, 0.62, "it to its end"), (12, 1.4, "the console"),
+                               (35, 1.4, "the console to its end"), (36, 3.0, "the window"), (68, 3.0, "the window to its end"),
+                               (69, 5.2, "the picture without text"), (86, 5.2, "that one to the end")):
+        w, h, pixels = made[want]
+        if (w, h) != (W, H):
+            whole = Picture()
+            for y in range(h):
+                start = ((y + (H - h) // 2) * W + (W - w) // 2) * 3
+                whole.pixels[start : start + w * 3] = pixels[y * w * 3 : (y + 1) * w * 3]
+            pixels = bytes(whole.pixels)
+        seen = ci_film.film_frame(exe, path, number, FPS, (W, H))
+        differs = ci_film.apart(seen, (W, H, pixels))
+        others = min(ci_film.apart(seen, p) for s, p in made.items() if s != want and p[0] == W)
+        check(f"frame {number} of the film shows {what}", differs < 1.5 and differs < others, f"{differs:.2f}, others from {others:.2f}")
+    seen = ci_film.film_frame(exe, path, 80, FPS, (W, H))[2]
+    colours = [tuple(seen[(y * W + x) * 3 :][:3]) for x, y in ((100, 100), (500, 300))]
+    check("the colours are those of the screen", all(abs(a - b) <= 4 for c, want in zip(colours, ((40, 90, 200), (240, 240, 240)))
+                                                      for a, b in zip(c, want)), str(colours))
 
-    check("nothing was left out (no note but one on the build of the fonts)", other_notes(meta) == [], str(meta.get("notes")))
 
-    card = film.CARD_SECONDS
-    length = [b - a for a, b in zip(starts[1:6], starts[2:7])]
-    check("a FAIL line holds the film two seconds (the first test: its card, five rows, the hold, the last screen)",
-          card + 3.1 <= length[0] <= card + 3.4, str(length))
-    check("400 lines at once take 400/30 seconds", card + 14.2 <= length[3] <= card + 14.6, str(length))
-    check("a silence of 2.2 s is one second of film", card + 2.0 <= length[4] <= card + 2.3, str(length))
+def test_none(tmp, ci_film):
+    def none(what, reason, source, env=None):
+        rc, said, run, where = make(ci_film, os.path.join(tmp, "none"), source, env)
+        film = run.get("film", {})
+        check(f"no film: {what}: exit 0, the reason is given, the results are kept, no file is left",
+              rc == 0 and film.get("format") == 2 and set(film) == {"format", "error"} and re.search(reason, film["error"])
+              and {k: v for k, v in run.items() if k != "film"} == RUN and os.listdir(where) == ["run.json"], f"{film} {said[-300:]}")
+        shutil.rmtree(where)
 
-    frames = Frames(film, path)
-    x0, y0, cw, ch = film.TERM_X, film.TERM_Y, film.CELL_W, film.CELL_H
-
-    def marks(frame):
-        """Per row of the terminal: "ok", "FAIL" or "" by the mark left of it."""
-        out = []
-        for row in range(36):
-            box = (x0 - 19, y0 + row * ch + 6, x0 - 13, y0 + row * ch + ch - 7)
-            green, red = frames.count(frame, box, greenish), frames.count(frame, box, reddish)
-            out.append("ok" if green > 20 else "FAIL" if red > 20 else "")
-        return out
-
-    def cells(row, first, last):
-        """The box of the cells first..last of a row."""
-        return (x0 + first * cw, y0 + row * ch, x0 + (last + 1) * cw - 1, y0 + (row + 1) * ch - 1)
-
-    whole = (0, 0, frames.width - 1, frames.height - 1)
-    f = frames.at(starts[1] + 0.7)
-    check("the card of the failed test shows its result in red", frames.count(f, whole, reddish) > 300
-          and frames.count(f, whole, greenish) < 20)
-    f = frames.at(starts[2] + 0.7)
-    check("the card of a passed test shows its result in green", frames.count(f, whole, greenish) > 300
-          and frames.count(f, whole, reddish) < 20)
-
-    last_a = frames.at(starts[2] - 0.4)
-    check("the last screen of the first test: a green mark left of each ok row, a red one left of the FAIL row, no other",
-          marks(last_a) == ["", "ok", "ok", "FAIL", ""] + [""] * 31, str(marks(last_a)))
-    check("its rows hold text, the rows below are empty, the bar on top is written",
-          all(frames.count(last_a, cells(row, 0, 30), bright) > 80 for row in range(5))
-          and frames.count(last_a, cells(6, 0, 119), bright) == 0
-          and frames.count(last_a, (x0, 4, 400, 24), bright) > 100)
-
-    colours = frames.at(starts[3] - 0.4)
-    check("colours are drawn: red, green, the 256 colours, true colour",
-          frames.count(colours, cells(1, 0, 2), reddish) > 15 and frames.count(colours, cells(1, 4, 8), greenish) > 25
-          and frames.count(colours, cells(2, 0, 16), near((255, 135, 0), 70)) > 40
-          and frames.count(colours, cells(2, 18, 28), near((120, 200, 255), 60)) > 30,
-          str([frames.count(colours, cells(1, 0, 2), reddish), frames.count(colours, cells(1, 4, 8), greenish),
-               frames.count(colours, cells(2, 0, 16), near((255, 135, 0), 70)),
-               frames.count(colours, cells(2, 18, 28), near((120, 200, 255), 60))]))
-    line = open(os.path.join(FIXTURES, "colours.txt"), encoding="utf-8").read().split("\n")[1]
-    plain = film_plain(line)
-    bold_at, reverse_at = plain.index("bold"), plain.index(" reverse ")
-    check("bold is heavier than plain text, and reverse swaps the colours",
-          frames.count(colours, cells(1, bold_at, bold_at + 3), bright) > 1.15 * frames.count(colours, cells(1, bold_at - 11, bold_at - 8), bright)
-          and frames.count(colours, cells(1, reverse_at, reverse_at + 8), bright) > 0.6 * 9 * cw * ch,
-          str([frames.count(colours, cells(1, bold_at, bold_at + 3), bright),
-               frames.count(colours, cells(1, bold_at - 11, bold_at - 8), bright),
-               frames.count(colours, cells(1, reverse_at, reverse_at + 8), bright)]))
-    middle_y, middle_x = ch // 2, cw // 2
-    across = [bright(frames.px(colours, x, y0 + 3 * ch + middle_y)) for x in range(x0 + middle_x, x0 + 14 * cw + middle_x + 1)]
-    down = [bright(frames.px(colours, x0 + middle_x, y)) for y in range(y0 + 3 * ch + middle_y, y0 + 6 * ch + middle_y + 1)]
-    check("the lines of a box join: from cell to cell along its top, from row to row down its side",
-          all(across) and all(down), f"{across.count(False)} gap(s) across, {down.count(False)} down")
-    double = [frames.px(colours, x0 + 20 * cw, y0 + 3 * ch + middle_y + dy) for dy in (-2, 0, 2)]
-    check("a double line is two lines with a gap between them",
-          bright(double[0]) and bright(double[2]) and not bright(double[1]), str(double))
-    check("the line after the escape sequences an emulator may not know is drawn, with its mark, and the last one",
-          marks(colours)[9] == "ok" and marks(colours)[11:13] == ["ok", "ok"] and marks(colours).count("ok") == 3,
-          str(marks(colours)))
-
-    screen = frames.at(starts[4] - 0.4)
-    lines = open(os.path.join(FIXTURES, "vw-run.txt"), encoding="utf-8").read().split("\n")[:-1]
-    first = len(lines) - 35  # the last 35 lines are on the screen, the cursor on the row below
-    top = next(i for i, text in enumerate(lines) if "\u250c" in text)
-    bottom = next(i for i, text in enumerate(lines) if "\u2514" in text)
-    left, right = lines[top].index("\u250c"), lines[top].index("\u2510")
-    dash = lines[top].index("\u2500")
-    y = y0 + (top - first) * ch + middle_y
-    across = [bright(frames.px(screen, x, y)) for x in range(x0 + dash * cw, x0 + right * cw + middle_x + 1)]
-    x = x0 + left * cw + middle_x
-    down = [bright(frames.px(screen, x, yy)) for yy in range(y, y0 + (bottom - first) * ch + middle_y + 1)]
-    below = [bright(frames.px(screen, xx, y0 + (bottom - first) * ch + middle_y))
-             for xx in range(x0 + left * cw + middle_x, x0 + right * cw + middle_x + 1)]
-    check("the real vw screen: the confirmation box is closed, its lines join along the top, down the side and along the bottom",
-          all(across) and all(down) and all(below) and bottom - top == 7,
-          f"{across.count(False)} gap(s) on top, {down.count(False)} down, {below.count(False)} below, rows {top}-{bottom}")
-    expected = ["ok" if lines[first + row].startswith("ok ") else "" for row in range(35)] + [""]
-    check("the real vw screen: its rows are where the terminal put them (the marks of its ok lines)",
-          marks(screen) == expected and expected.count("ok") >= 2, str(marks(screen)))
-
-    centre = (frames.width // 2, 300)
-    shot1 = frames.at(starts[6] + card + 1.0)
-    shot2 = frames.at(starts[6] + card + film.PICTURE_SECONDS + 1.0)
-    check("the pictures of the graphical smoke test are shown in order, each with a caption",
-          near(PICTURES[0][1], 40)(frames.px(shot1, *centre)) and near(PICTURES[1][1], 40)(frames.px(shot2, *centre))
-          and frames.count(shot1, (0, 668, 1279, 719), bright) > 100
-          and frames.count(shot2, (0, 668, 1279, 719), bright) > frames.count(shot1, (0, 668, 1279, 719), bright),
-          f"{frames.px(shot1, *centre)} {frames.px(shot2, *centre)}")
-    pictures_card = frames.count(frames.at(starts[6] + 0.7), whole, lambda c: sum(c) > 200)
-    table = frames.at(starts[7] + 1.0)
-    check("the table of the results shows the failed test in red and the others in green",
-          frames.count(table, (840, 108, 1200, 130), reddish) > 40 and frames.count(table, (840, 108, 940, 130), greenish) == 0
-          and all(frames.count(table, (840, 108 + 22 * n, 940, 130 + 22 * n), greenish) > 30 for n in (1, 2, 3, 4)),
-          str([frames.count(table, (840, 108 + 22 * n, 1200, 130 + 22 * n), reddish) for n in range(5)]
-              + [frames.count(table, (840, 108 + 22 * n, 940, 130 + 22 * n), greenish) for n in range(5)]))
-    check("the film ends with the table: six seconds after its entry",
-          abs(meta["seconds"] - starts[7] - film.RESULTS_SECONDS) < 0.11, f"{meta['seconds']} {starts[7]}")
-
-    if keep:
-        os.makedirs(keep, exist_ok=True)
-        for name, seconds in (("frame-card.png", starts[2] + 0.7), ("frame-ok-lines.png", starts[2] - 0.4),
-                              ("frame-colours-boxes.png", starts[3] - 0.4), ("frame-vw-screen.png", starts[4] - 0.4),
-                              ("frame-picture.png", starts[6] + card + film.PICTURE_SECONDS + 1.0),
-                              ("frame-results.png", starts[7] + 1.0), ("frame-opening.png", 1.0)):
-            frames.save(seconds, os.path.join(keep, name))
-        shutil.rmtree(os.path.join(keep, "report"), ignore_errors=True)
-        shutil.copytree(report, os.path.join(keep, "report"))
-
-    # The recording of the graphical session, in place of the pictures: three seconds of
-    # green, then one of the colour of the first picture.
-    video = os.path.join(report, "desktop.mp4")
-
-    def record(*parts):
-        sources = [x for colour, seconds in parts for x in
-                   ("-f", "lavfi", "-i", "color=c=0x%02x%02x%02x:s=640x360:r=25:d=%d" % (*colour, seconds))]
-        subprocess.run(
-            [frames.exe, "-hide_banner", "-loglevel", "error", "-y", *sources,
-             "-filter_complex", f"concat=n={len(parts)}:v=1", "-pix_fmt", "yuv420p", video],
-            capture_output=True, check=False,
-        )
-
-    check('without a recording "desktop" of the film says that the pictures are shown', meta.get("desktop") == "pictures",
-          str(meta.get("desktop")))
-    record(((0x30, 0xA0, 0x60), 3), (PICTURES[0][1], 1))
-    with_video = dict(run, desktop_film={"file": "desktop.mp4", "caption": "CAPTION-OF-THE-SESSION"})
-    with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
-        json.dump(with_video, f)
-    r = py("test/ci-film.py", "out/report", cwd=job)
-    meta2 = read_run(report).get("film") or {}
-    items2 = meta2.get("items", [])
-    ok = r.returncode == 0 and "error" not in meta2 and len(items2) == 8 and other_notes(meta2) == []
-    inside = frames.at(items2[6]["start"] + card + 2.0) if ok else b""
-    check("desktop_film: the video of the session is shown in place of the pictures, at its own pace, with its caption",
-          ok and near((0x30, 0xA0, 0x60), 40)(frames.px(inside, *centre))
-          and abs((items2[7]["start"] - items2[6]["start"]) - (card + 4.0)) < 0.25
-          and frames.count(inside, (0, 668, 1279, 719), bright) > 100 and meta2.get("desktop") == "recording",
-          f"{meta2.get('error')} {meta2.get('notes')} {r.stderr[-300:]}")
-    later = frames.at(items2[6]["start"] + card + 3.5) if ok else b""
-    check("desktop_film: it moves in the film when it moves in the recording",
-          ok and near(PICTURES[0][1], 40)(frames.px(later, *centre)), str(ok and frames.px(later, *centre)))
-    check("desktop_film: the log says its length, its frames, how many differ, and which of the pictures are in it",
-          "recording desktop.mp4: 4.0 s, " in r.stdout and " 40 frames at 10 per second, 1 of them differ" in r.stdout
-          and "01-desktop.png is in it at 3.0 s" in r.stdout and "02-browser.png is NOT in it" in r.stdout, r.stdout[:900])
-
-    check("desktop_film: the recording's card says more than the card before the pictures",
-          ok and frames.count(frames.at(items2[6]["start"] + 0.7), whole, lambda c: sum(c) > 200) > 1.3 * pictures_card)
-    check("desktop_film: the log says that all of its frames were decoded before they were shown, and what that took",
-          "recording desktop.mp4: all 40 frames decoded for the film in " in r.stdout, r.stdout[:900])
-
-    stub = os.path.join(tmp, "stub-ffmpeg")
+    gave = os.path.join(tmp, "gave")
+    os.makedirs(gave)
+    with open(os.path.join(gave, "record.json"), "w", encoding="utf-8") as f:
+        json.dump({"error": "the login did not come on the screen within 60 s"}, f)
+    none("the recorder gave a reason", r"^the login did not come on the screen within 60 s$", gave)
+    none("the recorder never ran", "was not recorded", os.path.join(tmp, "nowhere"))
+    # The parts say that the terminal and the page were there; the film shows the question.
+    stuck = [dict(STEPS[0]), {**STEPS[1], "at": 2.0}, {**STEPS[2], "at": 2.9}]
+    none("it got stuck at the question", "does not show the part 'The services': its text is not in the frame at 0.8 s",
+         recording(os.path.join(tmp, "stuck"), stuck))
+    none("a picture of the recording is damaged", "damaged", recording(os.path.join(tmp, "damaged"), damage=True))
+    none("there is no encoder", "ffmpeg", os.path.join(tmp, "rec"), {"FILM_FFMPEG": "/nonexistent/ffmpeg"})
+    stub = os.path.join(tmp, "stub")
     with open(stub, "w", encoding="utf-8") as f:
-        f.write(STUB.format(python=sys.executable))
+        f.write("#!/bin/sh\ncase \"$*\" in *-version*) echo stub;; *-encoders*) echo libx264;;\n"
+                "*) echo 'no room in /srv/a/directory/film' >&2; exit 3;; esac\n")
     os.chmod(stub, 0o755)
+    none("the encoder fails (and its words name no path of the machine)", r"exit status 3: no room in \(a file\)$",
+         os.path.join(tmp, "rec"), {"FILM_FFMPEG": stub})
 
-    def pictures_instead(desc, reason, desktop_film, env=None):
-        with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
-            json.dump(dict(run, desktop_film=desktop_film), f)
-        r = py("test/ci-film.py", "out/report", cwd=job, env=env)
-        after = read_run(report)
-        made = after.get("film") or {}
-        items = made.get("items", [])
-        ok = r.returncode == 0 and "error" not in made and len(items) == 8
-        inside = frames.at(items[6]["start"] + card + 1.0) if ok else b""
-        check(f"desktop_film {desc}: the pictures are shown and the notes of the film say why",
-              ok and near(PICTURES[0][1], 40)(frames.px(inside, *centre)) and made.get("desktop") == "pictures"
-              and any("video of the graphical session was not used: " in n and reason in n for n in made.get("notes", [])),
-              f"{made.get('error')} {made.get('notes')}")
-        length = items[7]["start"] - items[6]["start"] if ok else 0
-        said = " ".join(made.get("notes", []))
-        check(f"desktop_film {desc}: no card and no frame of it is in the film, nothing of it in run.json, "
-              "and the note is one short line without a path",
-              ok and abs(length - card - 2 * film.PICTURE_SECONDS) < 0.01
-              and abs(frames.count(frames.at(items[6]["start"] + 0.7), whole, lambda c: sum(c) > 200) - pictures_card)
-              < 0.05 * pictures_card
-              and "desktop_film" not in after and said.isprintable() and len(max(made["notes"], key=len)) < 450
-              and tmp not in said and tmp not in r.stdout + r.stderr,
-              f"{length} s, {sorted(after)}, {said}")
-
-    moving = {"file": "desktop.mp4", "caption": "CAPTION-OF-THE-SESSION"}
-    for desc, reason, pixels, how in (
-        ("whose decoder fails after moving frames, the first time", "exit status 1: desktop.mp4: STUB-FAILED at (a path) y",
-         "gray", "exit"),
-        ("whose decoder fails after moving frames, only when it decodes them for the film",
-         "exit status 1: desktop.mp4: STUB-FAILED at (a path) y", "rgb24", "exit"),
-        ("whose decoder ends inside a frame, the first time", "ended inside a frame of desktop.mp4: 28800 of 57600", "gray", "partial"),
-        ("whose decoder ends inside a frame, only when it decodes them for the film",
-         "ended inside a frame of desktop.mp4: 1282560 of 2565120", "rgb24", "partial"),
-        ("whose decoder gives one frame fewer the second time",
-         "gave 40 frames of desktop.mp4 the first time and 39 the second", "rgb24", "short"),
-    ):
-        pictures_instead(desc, reason, moving,
-                         {"FILM_FFMPEG": stub, "STUB_REAL": frames.exe, "STUB_PIXELS": pixels, "STUB_HOW": how})
-
-    record(((0x30, 0xA0, 0x60), 4))
-    pictures_instead("in which nothing moves", "nothing moves in desktop.mp4", {"file": "desktop.mp4"})
-    pictures_instead("that is only a reason", "the recorder ended with status 137", {"error": "the recorder ended with status 137"})
-    with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
-        json.dump(with_video, f)
-    with open(video, "wb") as f:
-        f.write(b"this is not a video\n" * 50)
-    r = py("test/ci-film.py", "out/report", cwd=job)
-    meta3 = read_run(report).get("film") or {}
-    items3 = meta3.get("items", [])
-    ok = r.returncode == 0 and "error" not in meta3 and len(items3) == 8
-    inside = frames.at(items3[6]["start"] + card + 1.0) if ok else b""
-    check("desktop_film that cannot be decoded: the pictures are shown and the notes of the film say why",
-          ok and near(PICTURES[0][1], 40)(frames.px(inside, *centre))
-          and any("video of the graphical session was not used" in n for n in meta3.get("notes", [])),
-          f"{meta3.get('error')} {meta3.get('notes')}")
-    os.remove(video)
-
-    # Fonts of a build that is not known: used all the same, and named.
-    other_fonts = os.path.join(tmp, "other-fonts")
-    os.makedirs(other_fonts)
-    font_dir = os.environ.get("FILM_FONT_DIR") or film.FONT_DIR
-    for name in film.FONT_SHA256:
-        with open(os.path.join(font_dir, name), "rb") as f:
-            data = f.read()
-        with open(os.path.join(other_fonts, name), "wb") as f:
-            f.write(data + b"\0")
-    with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
-        json.dump(run, f)
-    r = py("test/ci-film.py", "out/report", cwd=job, env={"FILM_FONT_DIR": other_fonts})
-    meta4 = read_run(report).get("film") or {}
-    check("fonts of a build that is not known: the film is made with them, and its notes and the log name both files",
-          r.returncode == 0 and "error" not in meta4 and len(meta4.get("items", [])) == 8
-          and sorted(meta4.get("notes", [])) == sorted(f"{name} {film.FONT_NOTE}" for name in film.FONT_SHA256)
-          and all(f"ci-film: note: {name} {film.FONT_NOTE}" in r.stdout for name in film.FONT_SHA256),
-          f"{meta4.get('error')} {meta4.get('notes')} {r.stderr[-300:]}")
-    check("the two builds of the fonts that are known: the one this was made with and the one of the CI runner",
-          all(len(known) == 2 and len(set(known)) == 2 and all(len(h) == 64 for h in known)
-              for known in film.FONT_SHA256.values()))
-
-    # A film that cannot be made.
-    with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
-        json.dump(run, f)
-    r = py("test/ci-film.py", "out/report", cwd=job, env={"FILM_FONT_DIR": os.path.join(tmp, "no-fonts")})
-    after = read_run(report)
-    check("a film that cannot be made (no fonts): exit 0, no film.mp4, run.json says why",
-          r.returncode == 0 and not os.path.exists(path) and not os.path.exists(os.path.join(report, "film.new.mp4"))
-          and sorted(after.get("film", {})) == ["error", "format"] and "font" in after["film"]["error"]
-          and "ci-film: no film: " in r.stderr, f"{r.returncode} {after.get('film')} {r.stderr[-300:]}")
-    check("and the results of the tests are what they were",
-          after.get("ci") == run.get("ci") and after.get("pass") == run.get("pass") and after["pass"] is False)
-    r = py("test/ci-film.py")
-    check("no argument is a usage error", r.returncode == 2 and "usage" in r.stderr)
+    good = ci_film.Recording(os.path.join(tmp, "rec"))
+    exe = ci_film.find_ffmpeg()[0]
+    path = os.path.join(tmp, "other.mp4")
+    ci_film.encode(exe, good, path, ci_film.CRF, [0])
+    good.picture = lambda n: Picture(colour=(200, 60, 40)).get()
+    said = ""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            ci_film.find_parts(exe, path, good, film_read.Reader(film_read.FILM_CONTRAST))
+    except ci_film.FilmError as e:
+        said = str(e)
+    check("no film: a part without a text whose picture is another one in the film", "'The page'" in said and "another picture" in said, said)
+    bound, sitefilm.FILM_MAX_BYTES = sitefilm.FILM_MAX_BYTES, 1000
+    notes = []
+    try:
+        ci_film.render(exe, ci_film.Recording(os.path.join(tmp, "rec")), path, notes)
+        said = "it was made"
+    except ci_film.FilmError as e:
+        said = str(e)
+    finally:
+        sitefilm.FILM_MAX_BYTES = bound
+    check("no film: one over the bound, after two coarser tries", "more than the bound of 1000" in said and len(notes) == 3, f"{said} {notes}")
 
 
-def test_fetch(tmp):
-    """test/qemu.py takes the recording out of the guest, or says why it does not."""
-    qemu = load("test/qemu.py", "qemu_py")
-    data = b"the recording" * 100
-    status = f"0 14.20 34.90 asked\nsize {len(data)}\nlog:\nlast words\n"
-
-    def fetch(answer, printed="ROOT-READY\n~$ \n", pulled=data, screen="a view\n"):
-        out = os.path.join(tmp, "fetched")
-        shutil.rmtree(out, ignore_errors=True)
-        os.makedirs(out)
-        with open(os.path.join(out, "04-vw-services.txt"), "w", encoding="utf-8") as f:
-            f.write(screen)
-
-        class Guest:
-            def text(self):
-                return "before the unlocking: SECRET-WORD\n" + printed
-
-        def pull(_vm, _remote, local):
-            with open(local, "wb") as f:
-                f.write(pulled)
-            return len(pulled)
-
-        qemu.run_capture = lambda *a, **k: (answer, 0 if answer else None)
-        qemu.pull_file = pull
-        said = io.StringIO()
-        with contextlib.redirect_stdout(said):
-            film = qemu.fetch_recording(Guest(), out, "SECRET-WORD", len("before the unlocking: SECRET-WORD\n"))
-        return film, os.path.exists(os.path.join(out, qemu.RECORDING)), said.getvalue()
-
-    film, there, said = fetch(status)
-    check("a whole recording comes out of the guest and is named in run.json, with its caption; the log has its size and length",
-          there and film == {"file": "desktop.mkv", "caption": qemu.RECORDING_CAPTION}
-          and f"desktop.mkv: {len(data)} bytes, " in said and "(20.7 s)" in said, f"{film} {said}")
-    film, there, said = fetch(status.replace("asked", "alone"))
-    check("one that ended before the session did says so in its caption", there and film["caption"].endswith("(cut short)"), str(film))
-    for desc, reason, args in (
-        ("a recorder that died", "ended with status 137 after 20.7 s", {"answer": status.replace("0 14", "137 14", 1)}),
-        ("a recorder that is not there", "ended with status 127", {"answer": "127 14.20 14.20 alone\nsize \nlog:\nno such file\n"}),
-        ("a recorder that left no status", "did not end its file", {"answer": "size 0\nlog:\n"}),
-        ("a guest that does not answer", "did not end its file", {"answer": None}),
-        ("a copy that is not whole", "came out", {"answer": status, "pulled": data[:-1]}),
-        ("the passphrase of the disk on the console after the unlocking", "the passphrase of the disk is in",
-         {"answer": status, "printed": "ROOT-READY\nSECRET-WORD\n"}),
-        ("the passphrase of the disk on a screen of the views", "the passphrase of the disk is in",
-         {"answer": status, "screen": "SECRET-WORD\n"}),
-    ):
-        film, there, said = fetch(**args)
-        check(f"{desc}: no recording is taken, run.json and the log say why",
-              not there and list(film) == ["error"] and reason in film["error"] and film["error"] in said
-              and "SECRET-WORD" not in said, f"{film} {said}")
+def test_reader():
+    reader = film_read.Reader()
+    for font in GLYPHS:
+        base, chars = font.partition("-")[0], "".join(sorted(c for c in GLYPHS[font] if "!" <= c <= "~"))
+        for colour, ground in ((LIGHT, NIGHT), (BLACK, GREY)):
+            picture = Picture(colour=ground).text(0, 0, chars, base, colour, bold=font.endswith("bold"))
+            got = reader.lines(picture.get(), base)[0]
+            check(f"the reader reads the {len(chars)} characters of {font}, {'light on dark' if colour == LIGHT else 'dark on light'}",
+                  len(chars) == 94 and got == chars, got)
+    odd = Picture()
+    odd.box(0, 0, 4, 8, LIGHT)
+    odd.box(4, 8, 4, 8, LIGHT)
+    lines = reader.lines(odd.get())
+    check("what is no letter is not read as one, and a plain row is empty", lines[0] == film_read.UNKNOWN and lines[1] == "", str(lines[:2]))
+    check("the last line is the last with something on it", film_read.last_line(["a", "b", "", " "]) == "b" and film_read.last_line([]) == "")
+    secret = "Zq7-made-up-words-xy"
+    check("a secret is found whole, in part and over two rows, and not where it is not",
+          all(film_read.holds_secret(t, [secret]) for t in (f"a {secret} b", "..made-up-wo..", "... made-up\n-words"))
+          and not film_read.holds_secret("made-up is a word", [secret]) and not film_read.holds_secret("anything", ["", secret]))
+    ppm = b"P6\n4 2\n255\n" + bytes(range(24))
+    refused = 0
+    for bad in (ppm[:-1], ppm[:6], ppm.replace(b"P6", b"P5")):
+        try:
+            film_read.parse_ppm(bad)
+        except ValueError:
+            refused += 1
+    check("a PPM picture is read; one cut short, or of another kind, is refused", film_read.parse_ppm(ppm) == (4, 2, bytes(range(24))) and refused == 3)
 
 
-def test_missing(tmp, film, site, keep):
-    """The film of a list whose recordings reached the bound of a run."""
-    job = os.path.join(tmp, "bounded")
-    report = os.path.join(job, "out", "report")
-    os.makedirs(report)
-    shutil.copy(os.path.join(ROOT, "recipe.conf"), job)
-    commands = ["echo 'ok   - whole'", "seq 1 300; echo 'ok   - cut'", "echo 'ok   - missing'; exit 1"]
-    with open(os.path.join(job, "ci.list"), "w", encoding="utf-8") as f:
-        f.write("\n".join(commands) + "\n")
-    code = (
-        "import importlib.util, sys\n"
-        f"spec = importlib.util.spec_from_file_location('ci_list', {os.path.join(HERE, 'ci-list.py')!r})\n"
-        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
-        "m.RUN_MAX_BYTES = 800\n"
-        "sys.argv = ['ci-list.py', 'ci.list', 'out/ci/ci-tests']\n"
-        "sys.exit(m.main())\n"
-    )
-    r = subprocess.run([sys.executable, "-c", code], cwd=job, capture_output=True, text=True, check=False,
-                       env={**os.environ, "GITHUB_STEP_SUMMARY": ""})
-    py("test/ci-collect.py", cwd=job)
-    made = py("test/ci-film.py", "out/report", cwd=job)
-    run = read_run(report)
-    meta = run.get("film") or {}
-    items = meta.get("items", [])
-    path = os.path.join(report, "film.mp4")
-    check("recordings that reached the bound of the run: the runner made one whole, one cut, one not at all",
-          "1 cut at the bound, 1 test(s) without one" in r.stdout and "2 of 3 test(s) passed" in r.stdout, r.stdout[-400:])
-    ok = made.returncode == 0 and "error" not in meta and os.path.isfile(path) and len(items) == 5
-    check("the film has the entry of every test, with its result, and marks the cut and the missing one",
-          ok and [(i.get("title"), i.get("result"), i.get("recording")) for i in items[1:4]]
-          == [(commands[0], "pass", None), (commands[1], "pass", "cut"), (commands[2], "fail", "missing")],
-          f"{meta} {made.stderr[-300:]}")
-    check("its notes and the log say that the recording is missing, and why",
-          any(n.startswith("test 3 has no recording: the recordings of the run reached their bound") for n in meta.get("notes", []))
-          and "ci-film: note: test 3 has no recording" in made.stdout and "  (no recording)" in made.stdout
-          and "  (recording cut)" in made.stdout, f"{meta.get('notes')}")
-    check("the site takes this film", ok and site.film_problems(run, meta, path) == [],
-          str(site.film_problems(run, meta, path)) if ok else "no film")
-    if not ok:
-        return
-    frames = Frames(film, path)
-    frame = frames.at(items[3]["start"] + 1.0)
-    check("the missing one is a card of three seconds: its command and result, then lines that say why its terminal is not shown",
-          abs(items[4]["start"] - items[3]["start"] - film.CARD_ALONE_SECONDS) < 0.01
-          and frames.count(frame, (0, 0, 1279, 719), reddish) > 300
-          and frames.count(frame, (96, 380, 1200, 420), bright) > 300, str(items))
-    if keep:
-        frames.save(items[3]["start"] + 1.0, os.path.join(keep, "frame-missing.png"))
-        frames.save(items[2]["start"] + 1.0, os.path.join(keep, "frame-cut-card.png"))
-        frames.save(items[3]["start"] - 0.4, os.path.join(keep, "frame-cut-end.png"))
+class FakeVm:
+    def __init__(self, text=""):
+        self.said = text
+
+    def text(self):
+        return self.said
 
 
-def film_plain(text):
-    """text without its escape sequences (the columns of what is drawn)."""
-    import re
+def test_recorder(tmp):
+    sent = []
+    op = film_record.Operator(FakeVm(), lambda command, events: sent.extend(events), None)
+    op.type("Ab-2/|\n", pace=0)
+    down = [e["data"]["key"]["data"] for e in sent if e["data"]["down"]]
+    check("what is typed goes to the machine key by key", down == ["shift", "a", "b", "minus", "2", "slash", "shift", "backslash", "ret"]
+          and len(sent) == 2 * len(down), str(down))
 
-    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+    bar = Picture(colour=NIGHT)
+    bar.box(0, 768, W, 2, ACCENT)
+    for x, w in ((1131, 64), (1207, 56)):
+        bar.box(x, 774, w, 20, ACCENT)
+        bar.box(x + 2, 776, w - 4, 16, NIGHT)
+    found = film_record.find_button(bar.get())
+    check("the first button of the question before leaving is found, on no other picture",
+          found and 1131 < found[0] < 1195 and 774 < found[1] < 794
+          and all(film_record.find_button(p.get()) is None for _, p in pictures() if p.width == W), str(found))
+
+    secret = "k9x2-made-up-words-41"
+    shown, typed = Picture().text(0, 0, f"login: {secret}").get(), Picture().text(0, 0, "login: user").get()
+
+    def kept(picture=typed, console="login: user", serial="a boot", secrets=(secret, "another-secret-of-it")):
+        """What kept_secret says of a recording of one picture: "" if nothing shows."""
+        path = os.path.join(tmp, "one.bin")
+        with open(path, "wb") as f:
+            f.write(zlib.compress(picture[2]))
+        op = film_record.Operator(FakeVm(serial), None, None)
+        with open(path, "rb") as f:
+            op.camera = type("Camera", (), {"file": f, "frames": [[0.0, 0, os.path.getsize(path), W, H]]})
+            capture, film_record.qemu.run_capture = film_record.qemu.run_capture, lambda *a, **k: (console, 0)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    film_record.kept_secret(op, list(secrets))
+            except film_record.Stuck as e:
+                return str(e)
+            finally:
+                film_record.qemu.run_capture = capture
+        return ""
+
+    check("a recording without a secret passes", kept() == "", kept())
+    said = [kept(picture=shown), kept(console=f"x {secret}"), kept(serial=f"x {secret}")]
+    check("a secret on a picture, on the console or on the serial line stops the recording, in words without it",
+          all("a secret of the disk is in" in s and not film_read.holds_secret(s, [secret]) for s in said), str(len([s for s in said if s])))
+    check("no recording either when the secrets are not known or the console cannot be read", kept(secrets=("", "x")) and kept(console=None))
+
+    with open(film_record.__file__, encoding="utf-8") as f:
+        source = f.read()
+    order = re.findall(r'op\.found\("([a-z-]+)"', source)
+    check("the recorder looks for each part of the film once, in the order of the list", order == [s for s, _ in film_record.STEPS], str(order))
+
+
+def test_wrapper(tmp):
+    place = os.path.join(tmp, "place")
+    os.makedirs(os.path.join(place, "test"))
+    shutil.copy(os.path.join(HERE, "film-record.sh"), os.path.join(place, "test"))
+    r = subprocess.run([os.path.join(place, "test", "film-record.sh")], capture_output=True, text=True, check=False)
+    try:
+        with open(os.path.join(place, "out", "film", "record.json"), encoding="utf-8") as f:
+            said = json.load(f)
+    except (OSError, ValueError) as e:
+        said = {"none": str(e)}
+    check("test/film-record.sh without the installed disk: exit 1, and the reason for the page",
+          r.returncode == 1 and "was not built in this run" in said.get("error", ""), f"{said} {r.stderr[-200:]}")
 
 
 def main():
-    keep = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == "--keep" else None
-    if len(sys.argv) != 1 and not keep:
-        print(f"usage: {sys.argv[0]} [--keep <dir>]", file=sys.stderr)
+    if len(sys.argv) != 1:
+        print(f"usage: {sys.argv[0]}", file=sys.stderr)
         return 2
-    r = subprocess.run([os.path.join(HERE, "film-setup.sh")], capture_output=True, text=True, check=False)
-    check("test/film-setup.sh: the pinned packages are installed and the fonts are there",
-          r.returncode == 0 and "film-setup: fonts in " in r.stdout, r.stdout[-300:] + r.stderr[-300:])
-    if r.returncode:
-        print("film-test: nothing else can be checked without them", file=sys.stderr)
-        return 1
-    film = load("test/ci-film.py", "ci_film")
-    site = film.sitefilm
-    test_times(film)
-    with tempfile.TemporaryDirectory() as tmp:
-        test_film(tmp, film, site, keep)
-        test_missing(tmp, film, site, keep)
-        test_fetch(tmp)
-    if fails:
-        print(f"film-test: {fails} check(s) FAILED", file=sys.stderr)
-        return 1
-    print("film-test: all checks passed")
-    return 0
+    r = subprocess.run([os.path.join(HERE, "film-setup.sh")], check=False)
+    check("test/film-setup.sh installs the encoder", r.returncode == 0)
+    spec = importlib.util.spec_from_file_location("ci_film", os.path.join(HERE, "ci-film.py"))
+    ci_film = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ci_film)
+    with tempfile.TemporaryDirectory(prefix="film-test") as tmp:
+        test_film(tmp, ci_film)
+        test_none(tmp, ci_film)
+        test_reader()
+        test_recorder(tmp)
+        test_wrapper(tmp)
+    print(f"film-test: {fails} failure(s)" if fails else "film-test: all checks passed")
+    return 1 if fails else 0
 
 
 if __name__ == "__main__":

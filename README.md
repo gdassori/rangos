@@ -263,45 +263,40 @@ the report are not (`site/test.py` checks this without a VM).
 
 ### The film of a run
 
-`test/ci-list.py` runs every test of the list in a terminal of 120 columns by 36 rows (a
-pseudo-terminal: nothing can be typed into it, a read from it ends at once, `TERM` is
-`dumb` and the pagers are `cat`, so the log holds the same text as before) and records
-what each test prints with its timing, one asciicast file per test. At the end of the test
-job `test/ci-film.py` makes one film of the run from those recordings: per test a card
-with its command, its result and its counts, then its terminal as it drew it; then the
-recording of the graphical smoke test's session; then the table of the results.
-But for that session the film is rendered, not recorded (a terminal emulator replays each recording, the frames
-are drawn and encoded as H.264 in an MP4 of 1280x720), and it is not in real time: every
-silence of two seconds or more is one second of film, the rest runs eight times faster,
-and at most thirty rows of output appear per second; the tests together are held to six
-minutes of film by running all of them a little faster. The cards and the bar on top of the
-terminal say so. The home directory of the runner is shown as `/home/user`.
+After the tests, the job boots the installed disk of the graphical smoke test once more, in a
+virtual machine with a screen, and uses it as a person would: the passphrase, the login, sway,
+a terminal with `vw run services` and `vw run processes` (an action asks before it runs, and is
+answered no), the launcher, the browser and a page, the logout. Every key and every movement of
+the mouse is sent to the machine from outside, and the picture of its screen is taken from
+outside too, fifteen times a second (`test/film-record.sh`, `test/film_record.py`).
+`test/ci-film.py` makes one film of those pictures, H.264 in an MP4 of 1280x800: one take, at
+real speed, with nothing drawn over it. The page of a run shows it on top, with its parts under
+it; a part of the list moves the film to its start.
 
-The page of a run shows its film on top, with the list of the tests under it: an entry
-moves the film to that test. The recordings of one run are bounded (16 MiB together): a
-test whose recording was cut or is missing for that keeps its card and its entry, and both
-say so. `site/check.py` requires of a run that has a film that the file is an MP4 a browser
-plays, of the recorded duration, size and checksum, within 10 MiB, and that every test of
-the table has its entry, with its name and its result, in order and inside the film. A run
-whose film could not be made, or is not one the checker would accept (`site/add_run.py`
-asks the same function), is published without it and its page says why. Films are kept for
-the latest 12 runs; the page of an older run says that its film is no longer kept. The
-recordings stay in the `report` artifact of the workflow run and are not published. What
-the film needs (a terminal emulator, an imaging library and an encoder, each pinned by
-version and sha256 in `test/film-requirements.txt`) is installed by `test/film-setup.sh`
-into `out/`; `test/film-test.py` renders a film from a made-up job and checks its frames,
-without a VM.
+The system in the film is what the installer installs. What an install does not bring yet is on
+the test disk only (`test/film-disk-guest.sh`): sway with the keys and colours of the design, the
+terminal, the browser, udev and the two views. The kernel is told from outside to use the screen
+as its console, because the installed system asks for its passphrase on the serial line only.
+Nothing of this boot is written to the disk.
 
-The graphical session is recorded inside the guest, because sway runs there on its headless
-backend and the display of the virtual machine shows nothing of it: a recorder
-(`test/smoke-recorder-guest.sh`, wf-recorder, installed on the test disk only) runs from the
-start of sway to the last view, at 10 frames a second and the lowest priority, for 180 s
-and 6 MiB at most. The boot and the unlocking of the disk, before sway, are not in it. It
-never decides the result of the smoke test: if there is no whole recording, if it cannot be
-decoded to its last frame (all of them are, before the first is shown), if nothing
-moves in it, or if the passphrase of the test disk were in anything the guest printed, the
-film shows the screenshots with their captions instead, and the log says why. The
-recording itself is in the `report` artifact of the workflow run and is not published.
+A film that got stuck is told from a good one by what is on it: the recorder types the next key
+only when the text a person would wait for stands on the screen, read off its picture
+(`test/film_read.py`), and `test/ci-film.py` looks for each part again in the finished film and
+prints at which second it found it. If a part does not come there is no film, and the page of the
+run says which part it was. The two secrets of the test disk are typed at questions that do not
+echo; every picture of the console, the serial line and the console's own memory are searched for
+them, and a recording that has a piece of one is thrown away. The film decides nothing: it is
+made after the results are collected and never fails the job.
+
+`site/check.py` requires of a run that has a film that the file is an MP4 a browser plays, of the
+recorded duration, size and checksum, within 15 MiB, with a list whose entries are in order and
+inside the film. A run whose film could not be made, or is not one the checker would accept
+(`site/add_run.py` asks the same function), is published without it and its page says why. Films
+are kept for the latest 12 runs; the page of an older run says that its film is no longer kept
+(older runs have a film of the text tests in their terminals, which is no longer made). The
+encoder, pinned by version and sha256 in `test/film-requirements.txt`, is installed by
+`test/film-setup.sh` into `out/`; `test/film-test.py` makes a film of a made-up recording and
+checks its frames, without a VM.
 
 ## Privacy guard
 

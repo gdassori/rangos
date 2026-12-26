@@ -33,14 +33,14 @@ Usage: check.py <site_root>
     run's page (and on index.html for the latest run); there is one for every view step
     the run records as ok, and at least two if the run passed. A run with screenshots but
     without "smoke_format" predates the views: it is named in a note, not refused.
-  - the film of a run (F69; site/film.py has the details): a run whose run.json has
+  - the film of a run (F69, F80; site/film.py has the details): a run whose run.json has
     "film" either has film.mp4 or says why not. The file is an MP4 with one H.264 video
     track that a browser plays from a static site (the boxes of the file are read here;
     no ffprobe), of the size, checksum, duration and frame size the run recorded, within
-    film.FILM_MAX_BYTES; every test of the run's table has its entry in the film's list,
-    in order, starting inside the film; the run's page (and index.html for the latest
-    run) shows the film and lists the entries. Only the latest film.FILM_RUNS runs keep
-    their film. A run without "film" was made before there were films: named in a note.
+    film.FILM_MAX_BYTES; the entries of its list are in order and start inside the film (in
+    a film of the tests, of an older run, every test of the table has its own); the run's
+    page (and index.html for the latest run) shows the film and lists the entries. Only the
+    latest film.FILM_RUNS runs keep their film. A run without "film" was made before there were films: named in a note.
 """
 import glob
 import html
