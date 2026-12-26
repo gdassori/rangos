@@ -580,7 +580,9 @@ holds:
   function the name only, not the arguments, and the status of the command is 127 whatever
   the function returns.
 - bash is not in the core today, and the account's login shell is `/bin/sh`, busybox ash,
-  on the live medium and on the installed system (F71). So the function is defined where
+  on the live medium and on the installed system (F71; since T08.1, 2026-12-26, the
+  installer adds bash and makes it the shell of the account, and `ao rm` protects it; the
+  live medium is as it was). So the function is defined where
   that shell reads it, `/etc/profile.d/cnf.sh`, which `/etc/profile` sources in every
   login shell, bash's included.
 - the bash package does not read `/etc/bash/bashrc.d/`: its `/etc/bash/bashrc` sources

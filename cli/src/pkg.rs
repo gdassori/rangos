@@ -91,13 +91,15 @@ const LOCK_REL: &str = "apk/world.lock";
 /// How long a request waits for the one that holds the lock before it gives up.
 const LOCK_WAIT_SECS: u64 = 120;
 
-/// Packages `ao rm` refuses to remove (D05.1): without them the system does not boot, cannot
-/// install anything, or cannot record what it installs.
+/// Packages `ao rm` refuses to remove (D05.1): without them the system does not boot, lets
+/// nobody log in (bash is the shell of the account, T08.1), cannot install anything, or
+/// cannot record what it installs.
 const PROTECTED: &[&str] = &[
     "alpine-base",
     "alpine-baselayout",
     "alpine-keys",
     "apk-tools",
+    "bash",
     "busybox",
     "claude-code",
     "cryptsetup",
@@ -588,7 +590,7 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     let mut io = Io { out, err, json: req.json };
     if verb == Verb::Rm {
         if let Some(p) = first_protected(&req.names) {
-            io.fail(&format!("ao rm: {p} is protected (the system needs it to boot, to install or to record changes); nothing was changed"));
+            io.fail(&format!("ao rm: {p} is protected (the system needs it to boot, to log in, to install or to record changes); nothing was changed"));
             return 1;
         }
     }
@@ -2147,7 +2149,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
 /// being tried changes nothing against the last commit, and so makes none.
 fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if let Some(p) = first_protected(names) {
-        return Err(format!("ao rm: {p} is protected (the system needs it to boot, to install or to record changes); nothing was changed"));
+        return Err(format!("ao rm: {p} is protected (the system needs it to boot, to log in, to install or to record changes); nothing was changed"));
     }
     let b = before()?;
     let listed = names_in(&b.world);
@@ -2327,7 +2329,7 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     asked.extend(lock0.iter().flat_map(|l| l.world.iter().map(|e| world_name(e))));
     if let Some(p) = dropped_protected(&asked, &lines) {
         return Err(format!(
-            "rang apply: {WORLD} no longer lists {p}, which is protected (the system needs it to boot, to install or to record changes); {UNCHANGED}"
+            "rang apply: {WORLD} no longer lists {p}, which is protected (the system needs it to boot, to log in, to install or to record changes); {UNCHANGED}"
         ));
     }
 

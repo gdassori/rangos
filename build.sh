@@ -832,6 +832,11 @@ rootfs() {
   install -m 755 "$OUT/bin/vw" "$OUT/rootfs/usr/bin/vw" || return 1
   # os-launcher (T08.13, D08.10): what `rang launcher` starts.
   install -m 755 "$OUT/bin/os-launcher" "$OUT/rootfs/usr/libexec/os/os-launcher" || return 1
+  # The login on the first console of the installed system and the status line of
+  # `rang session` (T08.1, T08.10): content of the product, which the installer copies, and
+  # so not files of overlay/ (D02.15). On this medium only os-status is used.
+  install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
+    "$OUT/rootfs/usr/libexec/os/" || return 1
   # The OS context an agent reads (T06.6, D06.5): /etc/claude-code/CLAUDE.md and the seven
   # skills, written from templates/agent/ with the recipe's product name, id and version,
   # then checked against the tools just built. A verb the text names and the tools do not

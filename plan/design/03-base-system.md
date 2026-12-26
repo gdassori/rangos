@@ -74,7 +74,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   bootmisc, seedrng, `os-data`; `default` syslog, klogd (D03.8), dbus, elogind, iwd, networkmanager,
   chronyd, os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
   NetworkManager has the interfaces alone. The wired interface is `eth0`: eudev has no rule that
-  renames network interfaces. Not in the image yet: greetd (T08.1), `os-netstate` (T08.2),
+  renames network interfaces. greetd is on the installed system only (T08.1): the first console of
+  the live medium is the installer's. Not in the image yet: `os-netstate` (T08.2),
   `os-fwtrace` (T03.7), `os-state` and `os-locale` (no task; T04.11 reads the regulatory domain and
   the keymap). core-vm is byte for byte what it was, so it has no chronyd, syslog, seedrng or
   sysctl, which the table gives it.
@@ -117,7 +118,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     7.3.11 config, spike S4), so ACLs work on devtmpfs.
 - Rejected: seatd (no runtime dir, no logind API, no sleep handling: we would rebuild half of
   elogind in shell); polkit (not needed, D03.5).
-- Verified: elogind starts and provides sessions is NOT yet verified here; T03.4.
+- Verified (T08.1, 2026-12-26, `test/greetd.sh`): on the installed system the session greetd opens has
+  `XDG_RUNTIME_DIR`, made by `pam_elogind`. Power key, lid and sleep are T03.4.
 
 ### D03.4 Users and privilege: doas
 - Decision: `DEFAULT_USER` (recipe) is created by the installer: uid 1000, shell `/bin/bash`

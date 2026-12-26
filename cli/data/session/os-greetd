@@ -1,0 +1,229 @@
+#!/bin/sh
+# os-greetd (T08.1, D08.1): the login on the first console of the installed system. The
+# service os-greetd runs it, as root, under a supervisor.
+#
+# Usage: os-greetd start
+#   Writes the configuration of greetd for this start and becomes greetd: the login screen
+#   (tuigreet) on vt1, which asks for the password of the account; or, at most once in a
+#   boot, the session of the account without that question. /etc/conf.d/os-greetd names the
+#   account by its uid (login_uid), what the login screen is headed with (login_title), and
+#   whether the session may start by itself (autologin).
+#   The session starts by itself only when all of this holds; when anything does not, or
+#   cannot be told, the login screen is shown:
+#     - autologin is yes;
+#     - nothing has logged in by itself, or tried to, since the machine was started: the
+#       mark of it is made before greetd starts, so a crash, a restart of the service or a
+#       logout finds it;
+#     - the account exists and has a password that works;
+#     - the root of this system was unlocked with a passphrase in this boot
+#       (root_unlocked below).
+# os-greetd check
+#   Says whether the root was unlocked with a passphrase in this boot, and why not. Changes
+#   nothing. Exit status 0 yes, 1 no.
+# os-greetd greeter
+#   What greetd runs as the login screen, as its own unprivileged account.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+# The one place that names the program a login starts.
+SESSION=/usr/libexec/os/session-tty
+
+# On the RAM filesystem, root's; it is not there after a start of the machine.
+RUN=/run/os-greetd
+
+say() { echo "os-greetd: $*" >&2; }
+
+# root_unlocked: true if the filesystem at / is on a LUKS2 volume that the initramfs of this
+# boot opened by asking for its passphrase. $why says what it was decided on.
+# Nothing here goes by a name, a label or a configuration file: an unencrypted disk can
+# carry any of them.
+root_unlocked() {
+	# The device / is on, by its number, from the kernel. An overlay, a RAM filesystem or a
+	# plain partition has no device-mapper entry under that number.
+	dev=$(awk '$5 == "/" { d = $3 } END { print d }' /proc/self/mountinfo 2>/dev/null)
+	case $dev in
+		'' | *[!0-9:]*) why="the device of / cannot be told"; return 1 ;;
+	esac
+	name=$(cat "/sys/dev/block/$dev/dm/name" 2>/dev/null)
+	uuid=$(cat "/sys/dev/block/$dev/dm/uuid" 2>/dev/null)
+	if [ -z "$name" ] || [ -z "$uuid" ]; then why="the root is not encrypted (device $dev)"; return 1; fi
+	# What cryptsetup calls a volume it opened: CRYPT-LUKS2-<UUID of the header, without
+	# dashes>-<name>.
+	volume=${uuid#CRYPT-LUKS2-}
+	volume=${volume%"-$name"}
+	case $volume in
+		*[!0-9a-f]*) volume= ;;
+	esac
+	if [ "${#volume}" -ne 32 ] || [ "$uuid" != "CRYPT-LUKS2-$volume-$name" ]; then
+		why="the root is on $name, which is not a LUKS2 volume"; return 1
+	fi
+	# cryptsetup reads the mapping back from the kernel and the header from the disk: a
+	# mapping that only has the right name and number is not a volume to it.
+	state=$(cryptsetup status "$name" 2>/dev/null) || state=
+	type=$(printf '%s\n' "$state" | sed -n 's/^ *type: *//p')
+	cipher=$(printf '%s\n' "$state" | sed -n 's/^ *cipher: *//p')
+	case $type:$cipher in
+		LUKS2:*null*) why="the volume of the root is not encrypted (cipher $cipher)"; return 1 ;;
+		LUKS2:?*) ;;
+		*) why="cryptsetup does not know the volume of the root"; return 1 ;;
+	esac
+	# Who opened it: the initramfs, told by the kernel command line, which volume and how.
+	# With a key file (cryptkey) nobody had to type anything; with no cryptroot, or that of
+	# another volume, something else opened this one. The last word counts, as it does there.
+	asked=
+	set -f
+	for word in $(cat /proc/cmdline 2>/dev/null); do
+		case $word in
+			cryptroot=*) asked=${word#cryptroot=} ;;
+			cryptkey | cryptkey=*) set +f; why="the volume of the root is opened with a key file"; return 1 ;;
+		esac
+	done
+	set +f
+	case $asked in
+		UUID=*) asked=$(printf %s "${asked#UUID=}" | tr -d '"-' | tr A-F a-f) ;;
+		*) asked= ;;
+	esac
+	if [ "$asked" != "$volume" ]; then why="the volume of the root is not the one the initramfs asked the passphrase of"; return 1; fi
+	why="the passphrase of the root (LUKS2, $cipher) was typed in this boot"
+}
+
+# usable_account <uid>: $user, the name of that account if it can log in with a password;
+# else empty, and $why.
+usable_account() {
+	user=
+	case $1 in
+		'' | *[!0-9]* | 0) why="no account is set (login_uid in /etc/conf.d/os-greetd)"; return 1 ;;
+	esac
+	name=$(getent passwd "$1" | head -n 1 | cut -d: -f1)
+	case $name in
+		'') why="there is no account with the uid $1"; return 1 ;;
+		*[!A-Za-z0-9._-]*) why="the name of the account with the uid $1 cannot be used"; return 1 ;;
+	esac
+	case $(awk -F: -v n="$name" '$1 == n { print $2; exit }' /etc/shadow 2>/dev/null) in
+		'' | '!'* | '*'*) why="the account $name has no password, or a locked one"; return 1 ;;
+	esac
+	user=$name
+}
+
+# palette: the 16 colours of this console set to the palette of the product (D08.7, D08.10:
+# background, error, warning, accent, foreground, and the line of a box), by the escape
+# sequence of the Linux console. They hold for whatever runs on it afterwards.
+palette() {
+	for c in 014161b 1ff6b6b 3f2c94c 46fb1ff 7d8dee9 8677286 9ff6b6b bf2c94c c6fb1ff fd8dee9; do
+		printf '\033]P%s' "$c"
+	done
+}
+
+# toml <text>: the text as a TOML string, without what would need an escape in it.
+toml() { printf '"%s"' "$(printf %s "$1" | tr -d '\000-\037\177"\\')"; }
+
+start() {
+	first=
+	if mkdir -m 755 "$RUN" 2>/dev/null; then first=1; fi
+	if [ ! -d "$RUN" ] || [ -L "$RUN" ]; then say "cannot make $RUN"; exit 1; fi
+
+	login_uid= login_title= autologin=no
+	[ ! -r /etc/conf.d/os-greetd ] || . /etc/conf.d/os-greetd
+
+	usable_account "$login_uid"
+	auto=
+	if [ -z "$first" ]; then
+		why="the login screen has been started before in this boot"
+	elif [ "$autologin" != yes ]; then
+		why="it is turned off (autologin in /etc/conf.d/os-greetd)"
+	elif [ -n "$user" ] && root_unlocked; then
+		auto=1
+	fi
+
+	umask 022
+	[ -n "$login_title" ] || login_title=$(. /etc/os-release 2>/dev/null; printf %s "${NAME:-}")
+	cat > "$RUN/tuigreet.toml" <<TUIGREET || exit 1
+# Written by os-greetd at each start: the login screen.
+[display]
+greeting = $(toml "$login_title")
+align_greeting = "center"
+show_title = true
+custom_title = $(toml "$(hostname)")
+show_time = true
+issue = false
+
+[layout]
+width = 60
+window_padding = 1
+container_padding = 2
+prompt_padding = 1
+
+[layout.widgets.status_bar]
+show_reset = true
+show_command = false
+show_session = false
+show_power = false
+show_background = false
+show_session_status = false
+show_caps_lock = true
+
+[secret]
+mode = "characters"
+characters = "*"
+
+[session]
+command = $(toml "$SESSION")
+
+[theme]
+container = "black"
+border = "dark-gray"
+title = "gray"
+text = "gray"
+time = "gray"
+greet = "blue"
+prompt = "gray"
+input = "gray"
+action = "gray"
+button = "blue"
+TUIGREET
+	if [ -n "$user" ]; then printf '\n[remember]\ndefault_user = %s\n' "$(toml "$user")" >> "$RUN/tuigreet.toml" || exit 1; fi
+
+	if [ -n "$auto" ]; then said="$user is logged in: $why"; else said="the login screen: $why"; fi
+	{
+		cat <<GREETD
+# Written by os-greetd at each start. This one:
+# $(printf %s "$said" | tr -cd ' -~')
+[terminal]
+vt = 1
+switch = true
+
+[general]
+source_profile = false
+
+[default_session]
+command = "/usr/libexec/os/os-greetd greeter"
+user = "greetd"
+GREETD
+		if [ -n "$auto" ]; then
+			cat <<GREETD
+
+[initial_session]
+command = "$SESSION"
+user = "$user"
+GREETD
+		fi
+	} > "$RUN/greetd.toml" || exit 1
+
+	say "$said"
+	palette 2>/dev/null > /dev/tty1
+	# The sessions are on the console, whatever terminal the services were started from.
+	export TERM=linux
+	exec greetd --config "$RUN/greetd.toml"
+}
+
+case ${1:-} in
+	start) start ;;
+	check)
+		if root_unlocked; then echo "yes: $why"; else echo "no: $why"; exit 1; fi
+		;;
+	greeter)
+		palette
+		exec tuigreet --config "$RUN/tuigreet.toml"
+		;;
+	*) echo "usage: os-greetd start | check | greeter" >&2; exit 2 ;;
+esac

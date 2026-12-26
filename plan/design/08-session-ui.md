@@ -70,6 +70,42 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Evidence: `apk info -s` greetd 625 KiB, tuigreet 2023 KiB; combined greetd+tuigreet root delta +1.16 MB xz (size job).
   Behaviour NOT verified here: T08.1.
 - Q08.1 (below) asks the user to confirm autologin.
+- As built by T08.1 (2026-12-26), on the installed system (the first console of the live medium is the
+  installer's). The installer adds greetd, greetd-tuigreet, elogind, dbus, bash and tmux (`LOGIN_PACKAGES`,
+  `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 and the
+  serial console keep theirs, with the password). Three files of `/usr/libexec/os`, copied from the medium:
+  - `os-greetd start`: what the service `os-greetd` runs, as root, under `supervise-daemon` (greetd ends when its
+    login screen does, and the console must not stay empty). It writes the configuration of greetd for this
+    start to `/run/os-greetd` and becomes greetd. The package's own service `greetd` is not used: its
+    configuration is a fixed file, and the decision below is made at each start.
+  - `session-tty`: the one place that names what a login starts, for the automatic login and for the one with
+    the password alike. Today `exec $SHELL -l`; T08.15 changes this file and nothing else.
+  - `os-status` (D08.2).
+- When the user is logged in without the password. All of this must hold; if anything does not, or cannot be
+  told, the login screen asks for the password:
+  1. The filesystem at `/` is on a LUKS2 volume: the number of the device `/` is mounted from
+     (`/proc/self/mountinfo`) has a device-mapper entry in the kernel (`/sys/dev/block/<number>/dm`), whose
+     identifier is the one cryptsetup gives a LUKS2 volume (`CRYPT-LUKS2-<UUID>-<name>`), and
+     `cryptsetup status` reads it back as LUKS2 with a cipher that is not the null one.
+  2. The initramfs of this boot opened that volume by asking: the kernel command line names it (`cryptroot=UUID=`,
+     the same UUID) and has no key file (`cryptkey`). Any later way to unlock the root without a person
+     (a TPM, T04.9; a key on a stick) must make this answer no.
+  3. It is the first time in this boot: `/run/os-greetd`, on the RAM filesystem and root's, is made before
+     greetd starts and is there from then on. A crash of greetd, a restart of the service, a logout or an
+     automatic login that fails all find it. greetd's own mark (`/run/greetd.run`) is a second one.
+  4. The account, named by its uid in `/etc/conf.d/os-greetd`, exists and has a password that works, and
+     `autologin=` in that file says `yes`.
+  Nothing goes by a name, a label, a crypttab or the command line alone, which an unencrypted disk can carry.
+  `os-greetd check` prints the answer to 1 and 2 with the reason, and the reason of the last start is a comment
+  at the top of `/run/os-greetd/greetd.toml` and a line in the system log. What it does not claim: somebody who
+  can write the disk of an unencrypted system can change these files too; that system has no secret to keep.
+- The login screen: tuigreet with the 16 colours of the console set to the palette of D08.7/D08.10 (background,
+  foreground, line, accent, warning, error); the product's name (`NAME` of `/etc/os-release`), the host name,
+  the time, the name of the account filled in. Printable ASCII and a plain box only, which every console font
+  of D03.7 has. The rows of tuigreet for a command, a session and the power are off: they need polkit or change
+  what the login starts.
+- Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
+  `os.test=1`), with keys typed at the machine's keyboard and the console read back.
 
 ### D08.2 TTY session: `rang session` tmux layout on demand, and the status line (superseded trigger, X21.8/X21.9)
 - Updated by ruling 1.36 (2026-12-25, D08.10): `rang session` keeps its meaning and stays on demand; it is
@@ -91,8 +127,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   layout" command.
 - As built by T08.10 (2026-12-26). The verb starts the session detached (`new-session -d`, then
   `new-window`) and then attaches, so that both windows are there at the first attach; the effect is that of
-  `-A`. The window `sh` is the login shell of the account (F71; the text above says bash, which no variant
-  ships). The window `agent` runs `rang agent start` and, when that ends for any reason (no agent, no network,
+  `-A`. The window `sh` is the login shell of the account (F71): bash on an installed system since T08.1,
+  busybox ash on the live medium. The window `agent` runs `rang agent start` and, when that ends for any reason (no agent, no network,
   the person left it), says so with the exit status and becomes that login shell. When the verb starts the tmux
   server it sets the options below, then reads the files tmux itself reads (`~/.tmux.conf` and the others), so
   the person's own settings win; a server that runs already keeps its options. Inside the session the verb does

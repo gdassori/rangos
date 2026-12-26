@@ -1,0 +1,11 @@
+#!/bin/sh
+# session-tty (T08.1, D08.1): the program a login on the first console starts, whether the
+# login was the automatic one after the disk's passphrase or one with the password
+# (os-greetd names this file, in one place, for both). It runs as the user, with the
+# console as its terminal and the variables of the session (HOME, USER, SHELL,
+# XDG_RUNTIME_DIR, ...) set; when it ends, the login screen comes back.
+# Today: the login shell of the account, as a login shell. The launcher is started here
+# (T08.15).
+[ -x "${SHELL:-}" ] || SHELL=/bin/sh
+export SHELL
+exec "$SHELL" -l
