@@ -694,7 +694,7 @@ Agent rebuilds the OS on request (from old plan 4.4). Detail and decisions: `pla
 
 ### T08.1 greetd login with autologin [M3]
 greetd login with autologin (done-check rewritten: bash, not tmux, is the TTY target, X21.8). Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] with a worker since 2026-12-26 (branch task/T08.1, stacked on task/T03.9 and task/T08.10, pull requests 51 and 49, under ruling 1.42). It also puts tmux and `os-status` on the installed disk, which `rang session` needs there. First attempt red: run 51966674666 (19b6d8d), test/apply.sh; with the worker.
+- Status: [~] with a worker since 2026-12-26 (branch task/T08.1, stacked on task/T03.9 and task/T08.10, pull requests 51 and 49, under ruling 1.42). It also puts tmux and `os-status` on the installed disk, which `rang session` needs there. First attempt red: run 51966674666 (19b6d8d), test/apply.sh; with the worker. Second run 51975184815 on 8c56a58 green, 48 of 48, every clause of the Done-check in `test/greetd.sh`: in review 2026-12-26, pull request 59; merged after pull request 53, whose tests it has to take in.
 - Depends: T03.9 (was T04.3, retired by the re-design; mechanical fix 2026-12-24)
 - Done-check: boot on an installed system with an encrypted root (area 4, X21.2) unlocked by passphrase lands in a plain `bash -l` shell (superseded: was "the tmux session") without a password prompt; `rang session` from that shell starts the tmux layout; logout shows tuigreet; with the root unencrypted tuigreet shows at boot; `os.test=1` absent means no root autologin on ttyS0 (`test/run.sh` fails without the flag).
 - Out of scope: lock screen.
@@ -948,6 +948,13 @@ New 2026-12-26 from finding F81: the boot image follows the kernel at every inst
 - Depends: T02.15, T11.20
 - Done-check: on an installed disk, replacing `linux-lts` by another version through `apk` gives a new boot image without any further command: it boots, `uname -r` is the new version and modules load; the image before it is kept beside it and can be booted; the processor's microcode is still first in the image; a rebuild that fails (no space on the ESP, a broken initramfs) leaves the image that worked and the command says so; the kernel command line is the one the installer wrote, kept in one place.
 - Out of scope: signing (T02.14, T09.13); a menu for the older image beyond an entry of the boot loader.
+
+### T02.19 The installed system speaks on the screen (F92) [M3]
+New 2026-12-26 from finding F92: the kernel command line the installer writes names the screen, and the serial line only where one is wanted. Detail: `plan/design/02-boot-image.md` (D02.10).
+- Status: [ ]
+- Depends: T02.18
+- Done-check: a disk installed with the installer's defaults and booted with a screen shows the question for the passphrase on it (read off a picture of the screen), takes the passphrase from the keyboard and boots; the serial line asks nothing; an installation that asks for the serial console, as the tests do, works over it as today; a failed boot leaves its messages on the screen.
+- Out of scope: a graphical question for the passphrase; the keyboard layout at that question (a finding if it is not the one chosen at the installation).
 
 ### T04.12 `os-data-init` for the classic layout [M2]
 `os-data-init` for the classic layout (D04.12): GPT, LUKS2 (D04.3), `mkfs.ext4` on the LUKS volume, the real tree of D04.14. Detail and decisions: `plan/design/04-storage.md`.
@@ -1366,6 +1373,7 @@ Open findings:
 - F89 (release, B, OPEN 2026-12-26, from T02.17): the packages the network pack of the medium is made from (recipe/net-pack.lock) are not in the SBOM, and the licence of wireless-regdb is on the medium as a notice, not as the original text. Both before a public release (with T01.1).
 - F90 (security updates of the installed system, B, OPEN 2026-12-26, from T02.18): (a) a new `intel-ucode`, `amd-ucode`, `mkinitfs` or `cryptsetup` without a new kernel does not rebuild the boot image, so a microcode fix waits for the next kernel; (b) when a rebuild fails `apk` still ends with status 0 and the message is the only sign, and running it again needs root: `ao` and `rang apply` could look at the image after a transaction, say so with a status of their own and offer the retry. To be placed with T05.12.
 - F91 (test, B, IN WORK 2026-12-26, branch task/F91): `test/services.sh` allows a network card a fixed 1.5 s of boot time; on a slow runner the desktop took 13.2 s with it and 11.7 s without, and run 51974726202 (task/T05.13) was red on that line alone. In twelve runs the ratio is 1.06 to 1.13 for both variants: over the margin it is to be judged by the ratio, as F88 does. In review: pull request 58 (cbd75c4), run 51982450310 under way.
+- F92 (blocker for real hardware, overlay/usr/sbin/installer, A, OPEN 2026-12-26, seen by the workers of T08.1 and F80, confirmed by the orchestrator): the installed system starts with `console=ttyS0` and nothing else, so the question for the disk's passphrase and every message of the boot go to the serial line. On a machine with a screen and no serial line the person sees no question and cannot start the system. Hidden because the tests type on the serial line; the film adds `console=tty0` from outside. Task T02.19.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
