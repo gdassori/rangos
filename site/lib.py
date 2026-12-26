@@ -19,6 +19,9 @@ value and the pages show a dash):
   ci: {branch, event, job_seconds, boot_s,          recorded by test/ci-collect.py
        sizes: {uki, iso, initrd}, steps_s: [[name, s]..],
        tests: [{cmd, result, seconds, ok, fail}]}
+       job_seconds is the time from the start of the first job to the collecting of the
+       report: until T10.18 all of it was one job, since then several at the same time,
+       whose name stands before each step
 and next to it runs/<id>/showcase/index.json, the captures of test/showcase.sh:
   format              2 from the day the captures of `vw run` are taken with their data and
                       say so; a manifest without it is an older run

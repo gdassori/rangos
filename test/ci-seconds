@@ -1,0 +1,51 @@
+# How long each test took, in seconds: what test/ci-parts.py divides the tests of a CI run
+# by, so that its parts end at about the same time. One `<seconds> <command>` line each.
+# Nobody has to edit this for a new test: a command that is not here counts as 100 seconds,
+# and a wrong number makes one part longer than another and nothing else. When the parts
+# have grown apart (the job summary of `test` has their times), write it anew from the
+# run.json of a green run on main (runs/<run id>/run.json of the report site):
+#   python3 test/ci-parts.py seconds run.json > new && mv new test/ci-seconds
+# From run 51959967194 (2026-12-26).
+295 test/reproducible.sh
+210 test/os-data-init.sh
+192 test/installer.sh
+157 test/ao.sh
+144 test/smoke-desktop.sh
+121 test/installer-views.sh
+108 test/recovery.sh
+101 test/backup.sh
+98 test/launcher-actions.sh
+98 test/ownership.sh
+95 test/agent.sh
+89 test/apply.sh
+83 test/mise.sh
+81 test/cnf-installed.sh
+73 test/agent-context.sh
+67 test/cnf.sh
+57 test/film-test.py
+45 test/matrix-test.sh
+44 test/installer-run.sh
+40 test/launcher-spike.sh
+39 test/console.sh
+38 test/variant-outputs.sh
+37 test/variants.sh
+30 test/os-verify.sh
+23 test/launcher-tui.sh
+22 test/showcase.sh
+15 test/hw-boot.sh
+14 test/vw-run.sh
+10 test/secdb-scan.sh
+10 test/vw-catalog.sh
+9 site/test.py
+9 test/sbom.sh
+6 test/ci-parts-test.py
+5 test/agent-plugin.sh
+4 test/launcher.sh
+4 test/version.sh
+2 test/gen-commands.sh
+1 test/ci-list-test.py
+1 test/ci-term-test.py
+0 scripts/test-privacy-check
+0 test/firmware-trim.sh
+0 test/telemetry-doc.sh
+0 test/vw-f6.sh

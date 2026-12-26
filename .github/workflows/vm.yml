@@ -22,72 +22,141 @@ concurrency:
   group: vm-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# Three stages (T10.18, F83): `build` builds the images of every variant, once; the jobs
+# `part` run the tests of the lists on those images at the same time, each a part of them;
+# `test` joins what they report and says whether the run is good. Which test runs in which
+# part, and how many parts there are, is worked out by test/ci-parts.py from the durations in
+# test/ci-seconds: a new test is one file in test/ci.d/ and nothing here.
 jobs:
-  test:
+  build:
     # A branch of this repository already gets a run from its push; the pull_request event
     # would start a second, identical one. It only runs for pull requests from forks (F34).
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ubuntu-latest
-    # The job runs every test one after the other and took 58 min 48 s on main (F83), so 60
-    # minutes were no longer a ceiling for stuck runs but a limit for good ones. 90 until the
-    # job is split into parts (T10.18); a genuinely stuck run still fails loud instead of
-    # burning the whole budget of job minutes.
-    timeout-minutes: 90
+    # The builds take 12 minutes at the same time (14 and a half one after the other). A
+    # stuck one fails loud instead of burning the budget of job minutes.
+    timeout-minutes: 30
+    outputs:
+      parts: ${{ steps.plan.outputs.parts }}
+      images_sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # GitHub-hosted Linux runners that expose /dev/kvm need this udev rule to make it
-      # usable by an unprivileged container (see plan/design/10-quality.md D10.3). A runner
-      # without /dev/kvm at all must fail here, clearly, rather than silently falling back
-      # to a slow TCG boot later (T10.1).
-      - name: Enable /dev/kvm
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
+      # The udev rule that makes /dev/kvm usable, and a clear end without it (T10.1).
       # Step timing (T10.17): each step below that does real work first appends
-      # "<epoch> <name>" to $RUNNER_TEMP/ci-marks; test/ci-collect.py turns the marks into
-      # seconds per step for the job summary and the report.
-      - name: KVM probe (T10.1)
+      # "<epoch> <name>" to $RUNNER_TEMP/ci-marks; test/ci-parts.py turns the marks of all
+      # jobs into seconds per step for the job summary and the report.
+      - name: KVM probe (test/ci-kvm.sh, T10.1)
         run: |
           echo "$(date +%s) setup" >> "$RUNNER_TEMP/ci-marks"
-          if [ ! -e /dev/kvm ]; then
-            echo "::error::/dev/kvm is not present on this runner - no hardware acceleration available; refusing to fall back to a silently slow TCG boot" >&2
-            exit 1
-          fi
-          ls -l /dev/kvm
+          test/ci-kvm.sh
 
-      - name: build.sh check
+      # Before anything is built: a mistake in the lists or in the recipe ends the run here.
+      - name: build.sh check, and the plan of the parts (test/ci-parts.py)
+        id: plan
         run: |
           echo "$(date +%s) build.sh check" >> "$RUNNER_TEMP/ci-marks"
           ./build.sh check
+          python3 test/ci-parts.py plan
 
-      - name: build.sh all
+      - name: build.sh all, every variant (test/build-variants.sh)
         run: |
-          echo "$(date +%s) build.sh all" >> "$RUNNER_TEMP/ci-marks"
-          ./build.sh all
+          echo "$(date +%s) build.sh all, every variant" >> "$RUNNER_TEMP/ci-marks"
+          test/build-variants.sh
+
+      # Before anything runs on the images: what is packed is what was built. An artifact
+      # keeps no modes, owners or times, which out/rootfs is made of, so it is one archive;
+      # its checksum goes to the parts as an output of this job, not next to it.
+      - name: Pack the images (test/ci-images.py)
+        id: pack
+        run: |
+          set -o pipefail
+          echo "$(date +%s) pack the images" >> "$RUNNER_TEMP/ci-marks"
+          sudo python3 test/ci-images.py pack "$RUNNER_TEMP/images.tar" | tee "$RUNNER_TEMP/pack.log"
+          echo "sha256=$(tail -n 1 "$RUNNER_TEMP/pack.log")" >> "$GITHUB_OUTPUT"
 
       - name: Boot test (test/boot.sh)
         # The output is kept (out/ci/boot.log) for its "OS-READY after <n>s" line, the boot
-        # time of the report; pipefail so that tee cannot hide a failed boot.
+        # time of the report; pipefail so that tee cannot hide a failed boot. Here and not
+        # in a part: an image that does not boot is not worth five more runners.
         run: |
           set -o pipefail
           echo "$(date +%s) boot test" >> "$RUNNER_TEMP/ci-marks"
+          . ./recipe.conf
           mkdir -p out/ci
-          test/boot.sh out/rangos.efi | tee out/ci/boot.log
+          test/boot.sh "out/$PRODUCT_ID.efi" | tee out/ci/boot.log
 
       - name: Serial smoke command (test/run.sh)
         run: |
           echo "$(date +%s) serial smoke command" >> "$RUNNER_TEMP/ci-marks"
           test/run.sh 'cat /etc/os-release'
 
+      - name: Upload the images for the parts
+        run: echo "$(date +%s) upload the images" >> "$RUNNER_TEMP/ci-marks"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images
+          path: ${{ runner.temp }}/images.tar
+          if-no-files-found: error
+          compression-level: 0 # compressed already
+          retention-days: 3 # for a part that is run again
+          overwrite: true
+
+      - name: Collect what this job reports (test/ci-parts.py)
+        if: always()
+        run: python3 test/ci-parts.py end build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: part-build
+          path: out/parts/
+          retention-days: 14
+          overwrite: true
+
+  part:
+    name: part ${{ matrix.part }}
+    needs: build
+    runs-on: ubuntu-latest
+    # A part is planned to take about ten minutes; one that is stuck is stopped here, hands
+    # on the results it has, and the run is red.
+    timeout-minutes: 40
+    strategy:
+      # Every test runs even if an earlier one failed, in another part as in this one.
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.build.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: KVM probe (test/ci-kvm.sh, T10.1)
+        run: |
+          echo "$(date +%s) setup" >> "$RUNNER_TEMP/ci-marks"
+          test/ci-kvm.sh
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images
+          path: ${{ runner.temp }}/images
+
+      # Refuses an archive with another checksum than the job `build` gave, and compares
+      # every file unpacked with the list made there: content, mode, owner and time.
+      - name: Unpack the images (test/ci-images.py)
+        env:
+          IMAGES_SHA256: ${{ needs.build.outputs.images_sha256 }}
+        run: |
+          echo "$(date +%s) unpack the images" >> "$RUNNER_TEMP/ci-marks"
+          sudo python3 test/ci-images.py unpack "$RUNNER_TEMP/images/images.tar" "$IMAGES_SHA256"
+          rm "$RUNNER_TEMP/images/images.tar"
+
+      - name: The tests of this part (test/ci-parts.py)
+        id: part
+        run: python3 test/ci-parts.py begin ${{ matrix.part }}
+
       # What the film of the run is made with (F69): the packages of
       # test/film-requirements.txt, each pinned by version and sha256, into out/film-pkgs,
-      # and the DejaVu fonts, which most runner images have. Before the tests because one
-      # of them (test/film-test.py) renders a film; a failure here does not stop the job:
-      # that test then fails and says why, and the run is published without a film.
+      # and the DejaVu fonts, which most runner images have. Before the tests, and in every
+      # part, because one of them (test/film-test.py) renders a film; a failure here does
+      # not stop the job: that test then fails and says why.
       - name: Film tooling (test/film-setup.sh, F69)
         continue-on-error: true
         run: |
@@ -98,35 +167,86 @@ jobs:
           dpkg-query -W -f 'fonts: ${Package} ${Version}\n' fonts-dejavu-core fonts-dejavu-mono 2>/dev/null || true
           test/film-setup.sh
 
-      # Each task adds its own end-to-end test to test/ci.list on its branch (ruling 1.34:
-      # tasks are developed in cloud sessions without KVM, so this job is where their VM
-      # tests run). Every listed command runs even if an earlier one failed; the step fails
-      # if any did. test/ci-list.py records one result per line (pass/fail, seconds, and the
-      # number of `ok`/`FAIL` check lines the test printed) in out/ci/ci-tests.json for the
-      # report, and puts the table in the job summary. out/ci, not out/report:
-      # smoke-desktop.sh recreates out/report; the collect step below copies the results in.
-      # Each command runs in a terminal of fixed size and what it prints is recorded with
-      # its timing (out/ci/ci-tests-casts, F69): the log gets the same bytes as before.
+      # Each task adds its own end-to-end test as a file in test/ci.d/ on its branch (ruling
+      # 1.34: tasks are developed in cloud sessions without KVM, so this is where their VM
+      # tests run). out/ci/part.list holds the lines of the lists that are of this part.
+      # Every listed command runs even if an earlier one failed; the step fails if any did.
+      # test/ci-list.py records one result per line (pass/fail, seconds, and the number of
+      # `ok`/`FAIL` check lines the test printed) in out/ci/ci-tests.json for the report,
+      # and puts the table in the job summary. out/ci, not out/report: smoke-desktop.sh
+      # recreates out/report. Each command runs in a terminal of fixed size and what it
+      # prints is recorded with its timing (out/ci/ci-tests-casts, F69).
+      # VARIANTS_BUILT: test/variants.sh checks the builds of the job `build` instead of
+      # building the variants a second time.
       - name: Task tests (test/ci.list)
+        env:
+          VARIANTS_BUILT: "1"
         run: |
           echo "$(date +%s) task tests (test/ci.list)" >> "$RUNNER_TEMP/ci-marks"
-          python3 test/ci-list.py test/ci.list out/ci/ci-tests
+          python3 test/ci-list.py out/ci/part.list out/ci/ci-tests
 
+      # In one part, whether the tests before it in that part passed or not.
       - name: Graphical desktop smoke test (test/smoke-desktop.sh, T10.13)
+        id: smoke
+        if: ${{ !cancelled() && steps.part.outputs.smoke == 'true' }}
         run: |
           echo "$(date +%s) desktop smoke test" >> "$RUNNER_TEMP/ci-marks"
           test/smoke-desktop.sh
 
-      # Runs even if an earlier step failed, so a build/boot failure still produces a
-      # report: the publish job below is meant to show failed runs too, not just green
-      # ones. If test/smoke-desktop.sh never got to write out/report/run.json, a minimal
-      # one is synthesized so the run still has something to publish. test/ci-collect.py
-      # also adds what the job itself knows (branch, step and boot timings, artifact sizes,
-      # the test/ci.list results), copies the showcase captures and the recordings of the
-      # tests in, and writes the summary.
+      # Also when a test failed or the part ran out of time: the results it has go into the
+      # report, and the job `test` names what is missing.
+      - name: Collect what this part reports (test/ci-parts.py)
+        if: always()
+        env:
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: python3 test/ci-parts.py end ${{ matrix.part }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: part-${{ matrix.part }}
+          path: out/parts/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+  # The verdict of the run, whatever became of the parts: red unless every line of the lists
+  # ran exactly once and passed, on the images that were built (test/ci-parts.py join). It
+  # keeps the name `test`, and the artifact `report` the content, of the one job there was
+  # before. A build that was skipped (F34) skips this too.
+  test:
+    needs: [build, part]
+    if: ${{ always() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Each artifact holds one directory, named after its job. A part that uploaded nothing
+      # is missing here, and the next step says so.
+      - name: Download what the jobs report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: part-*
+          path: ${{ runner.temp }}/parts
+          merge-multiple: true
+
+      - name: Join the parts (test/ci-parts.py)
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          PARTS_RESULT: ${{ needs.part.result }}
+        run: python3 test/ci-parts.py join "$RUNNER_TEMP/parts"
+
+      # Runs even if an earlier step failed, so a red run still produces a report: the
+      # publish job below is meant to show failed runs too, not just green ones. If
+      # test/smoke-desktop.sh never got to write out/report/run.json, a minimal one is
+      # synthesized so the run still has something to publish. test/ci-collect.py also adds
+      # what the jobs know (branch, step and boot timings, artifact sizes, the test/ci.list
+      # results), copies the showcase captures and the recordings of the tests in, and
+      # writes the summary.
       - name: Collect the report
         if: always()
-        run: python3 test/ci-collect.py "$RUNNER_TEMP/ci-marks"
+        run: python3 test/ci-collect.py
 
       # The film of the run (F69): every test in its terminal, from the recordings of the
       # list, then the recording of the session of the desktop smoke test (F68; its pictures

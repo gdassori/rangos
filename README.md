@@ -244,7 +244,11 @@ under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke t
 (`test/smoke-desktop.sh`: sway, a browser against `https://github.com`, then three views
 that `vw run` draws in a terminal window, a screenshot of each), and every test listed in
 `test/ci.list` and its drop-ins `test/ci.d/*.list`
-(a new test adds a file there, one per task). One of them, `test/matrix-test.sh`, runs the
+(a new test adds a file there, one per task). The images of all variants are built once, in
+one job; the tests then run on them in five jobs at the same time, and a last job, `test`,
+joins the results. `test/ci-parts.py` divides the tests by the durations in `test/ci-seconds`
+(`test/ci-parts.py plan` shows who runs what), and the run is red unless every line of the
+lists ran exactly once and passed, on the images that were built. One of the tests, `test/matrix-test.sh`, runs the
 pull-request tier of the test matrix. Runs on `main` publish their report to
 GitHub Pages:
 
@@ -281,8 +285,8 @@ the report are not (`site/test.py` checks this without a VM).
 `test/ci-list.py` runs every test of the list in a terminal of 120 columns by 36 rows (a
 pseudo-terminal: nothing can be typed into it, a read from it ends at once, `TERM` is
 `dumb` and the pagers are `cat`, so the log holds the same text as before) and records
-what each test prints with its timing, one asciicast file per test. At the end of the test
-job `test/ci-film.py` makes one film of the run from those recordings: per test a card
+what each test prints with its timing, one asciicast file per test. In the last job
+`test/ci-film.py` makes one film of the run from those recordings: per test a card
 with its command, its result and its counts, then its terminal as it drew it; then the
 recording of the graphical smoke test's session; then the table of the results.
 But for that session the film is rendered, not recorded (a terminal emulator replays each recording, the frames

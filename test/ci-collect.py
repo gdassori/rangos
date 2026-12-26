@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Completes the report of a CI run (out/report) at the end of the test job.
+"""Completes the report of a CI run (out/report) in the last job of its tests.
 
 Usage: test/ci-collect.py [<marks file>]
 
@@ -21,6 +21,12 @@ Run from the repository root, whether the earlier steps passed or not:
     console log is raw output of a VM and can show what a test typed or what the guest
     printed for the user's eyes only, and out/report is uploaded and published.
   - appends a summary to $GITHUB_STEP_SUMMARY when that is set.
+The tests of a run are spread over several jobs (T10.18). `test/ci-parts.py join`, run before
+this, puts what they handed on where one job would have left it, and out/ci/parts.json next
+to it: "start" (when the first job began; job_seconds is the time from then to now), "steps"
+(taken as steps_s; the marks file is not needed then), "sizes" (the images are not here) and
+"problems" (what keeps the run from being a good one whatever its tests say, for instance a
+part that handed on nothing): any of them forces pass: false and is the reason given.
 A missing input is a missing field, never an error: the site shows a dash for it.
 """
 import json
@@ -58,7 +64,7 @@ def minimal_run():
         "images": {},
         "title": "",
         "url": "",
-        "reason": "a step before the desktop smoke test failed, so it produced no report of its own; see the workflow run logs",
+        "reason": "the desktop smoke test produced no report of its own (it, or what comes before it, failed); see the workflow run logs",
     }
 
 
@@ -126,11 +132,18 @@ def main():
 
     tests = load_json(os.path.join("out", "ci", "ci-tests.json"), None)
     steps, job_seconds = step_seconds(marks_path, now)
+    parts = load_json(os.path.join("out", "ci", "parts.json"), None)
+    parts = parts if isinstance(parts, dict) else {}
+    if parts:
+        steps = parts.get("steps") or []
+        job_seconds = max(0, now - parts["start"]) if parts.get("start") else None
     sizes = {
         "uki": size(os.path.join("out", f"{product_id}.efi")),
         "iso": size(os.path.join("out", f"{product_id}.iso")),
         "initrd": size(os.path.join("out", "initrd.img")),
     }
+    if parts.get("sizes"):
+        sizes = parts["sizes"]
     ci = {
         # A pull request's own branch name, not the synthetic refs/pull/N/merge.
         "branch": os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or None,
@@ -146,6 +159,12 @@ def main():
     if failed:
         run["pass"] = False
         run.setdefault("reason", "failed in test/ci.list: " + ", ".join(failed))
+    problems = parts.get("problems") or []
+    if problems:
+        run["pass"] = False
+        more = [f"and {len(problems) - 3} more, see the workflow run"] if len(problems) > 3 else []
+        why = problems[:3] + more + (["failed in test/ci.list: " + ", ".join(failed)] if failed else [])
+        run["reason"] = "; ".join(why)
 
     # A run of this format always says what became of its film (site/film.py).
     run["film"] = {"format": 1, "error": "the step that makes the film (test/ci-film.py) did not run to its end"}
