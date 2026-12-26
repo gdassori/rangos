@@ -20,11 +20,8 @@
 # "n/a" in the table of D10.2.
 #
 # The smoke suite of D10.2 on a live medium is test/smoke.sh <variant> <efi|iso>. Its
-# `--pending net=<task>` declares one item of the suite as not there yet on that image.
-#
-# The hardware variants (linux-lts, eudev) come up with no network interface for QEMU's
-# virtio NIC, seen on core-hw-qemu-efi; their module set is T02.3's. Declared on the two
-# iso cells too, which share that kernel and those services and have not run yet.
+# `--pending net=<task>` declares one item of the suite as not there yet on that image; no
+# cell needs it since the hardware variants have virtio_pci (T02.3).
 
 # --- core-vm ---
 
@@ -56,14 +53,14 @@ variant = "core-hw"
 target = "qemu"
 medium = "efi"
 tier = "pr"
-run = "test/smoke.sh core-hw efi --pending net=T02.3"
+run = "test/smoke.sh core-hw efi"
 
 [[cell]]
 variant = "core-hw"
 target = "qemu"
 medium = "iso"
 tier = "nightly"
-run = "test/smoke.sh core-hw iso --pending net=T02.3"
+run = "test/smoke.sh core-hw iso"
 
 [[cell]]
 variant = "core-hw"
@@ -107,7 +104,7 @@ variant = "desktop"
 target = "qemu"
 medium = "iso"
 tier = "nightly"
-run = "test/smoke.sh desktop iso --pending net=T02.3"
+run = "test/smoke.sh desktop iso"
 
 [[cell]]
 variant = "desktop"

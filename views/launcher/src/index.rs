@@ -7,7 +7,7 @@
 //! | installed programs | the executables in the directories of the login `PATH` | `program` |
 //! | applications | the `.desktop` files of the applications directories | `app` |
 //! | views | the `.view` files of the shipped and the saved views | `view` |
-//! | system actions | a table in this file | `system` |
+//! | system actions | a table (`system`) | `system` |
 //! | installable commands | the layers of the commands database and `alpine.idx` | `install` |
 //!
 //! A name or a description is data from a file anyone may have written: `name` is kept as
@@ -18,6 +18,7 @@ use crate::cache::{self, Cache};
 use crate::desktop;
 use crate::history::{History, Settings};
 use crate::matcher::{self, Class};
+use crate::system::{Sys, SYSTEM};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -78,8 +79,9 @@ pub enum Target {
     App { argv: Vec<String>, terminal: bool },
     /// The view of the row's name.
     View,
-    /// `argv: None`: the design names the row and not yet the command it runs.
-    System { argv: Option<&'static [&'static str]>, confirm: bool },
+    /// `argv: None`: the design names the row and not yet the command it runs. `built`: the
+    /// verb of that command does something in this version.
+    System { argv: Option<&'static [&'static str]>, built: bool, confirm: bool },
     /// A line of the commands database: the route and what it installs, or an alias, or a note.
     Install(commands::Target),
     /// The typed line, for the login shell of the account to read.
@@ -150,32 +152,6 @@ impl Row {
         }
         class.or_else(|| matcher::description(&self.desc_lower, word).then_some(Class::Description))
     }
-}
-
-/// The system actions (D08.10, source 4): name, description, command, and whether it asks
-/// first (the three power rows). The command is there only where the design names it.
-const SYSTEM: [(&str, &str, Sys, bool); 12] = [
-    ("session", "the tmux layout: agent and shell windows", Sys::Verb(&["rang", "session"]), false),
-    ("shell", "a login shell here", Sys::LoginShell, false),
-    ("agent", "start the agent", Sys::Verb(&["rang", "agent", "start"]), false),
-    ("lock", "lock the screen", Sys::NotYet, false),
-    ("log out", "end this session", Sys::NotYet, false),
-    ("suspend", "suspend the machine", Sys::Verb(&["rang", "power", "suspend"]), true),
-    ("reboot", "restart the machine", Sys::NotYet, true),
-    ("power off", "switch the machine off", Sys::NotYet, true),
-    ("keys", "the key bindings", Sys::Verb(&["rang", "keys"]), false),
-    ("display", "screens and scale", Sys::NotYet, false),
-    ("network", "connections", Sys::NotYet, false),
-    ("update", "check for an update of the system", Sys::Verb(&["rang", "update"]), false),
-];
-
-/// What a system action runs: a command of the system, the login shell of the account
-/// (never a shell named here: `account`), or nothing the design has named yet.
-#[derive(Clone, Copy)]
-enum Sys {
-    Verb(&'static [&'static str]),
-    LoginShell,
-    NotYet,
 }
 
 /// The directories of a login `PATH` on this system (the value its `/etc/profile` sets), not
@@ -505,8 +481,8 @@ impl Index {
 
         for (name, description, runs, confirm) in SYSTEM {
             let target = match runs {
-                Sys::Verb(argv) => Target::System { argv: Some(argv), confirm },
-                Sys::NotYet => Target::System { argv: None, confirm },
+                Sys::Verb { argv, built } => Target::System { argv: Some(argv), built, confirm },
+                Sys::NotYet => Target::System { argv: None, built: false, confirm },
                 Sys::LoginShell => Target::LoginShell,
             };
             rows.push(Row::new(Kind::System, name, description, false, target));

@@ -6,8 +6,8 @@
 # the settings mise runs with (T05.7),
 # `rang` with the shipped agent definitions and the service that writes the agent state at
 # every boot (T06.8), and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
-# the small `vw`-wrapper contract (`next`/`step`/`get`/`set`/`help`) and `net-state`, at
-# skeleton level - the views themselves are T11.3.
+# everything the seven installer views call (T11.3, D11.1): the views hold no logic, every
+# check and every refusal is here.
 #
 # Usage: installer <subcommand> [args...]
 #   installer plan --disk <disk> [--dry-run]
@@ -17,13 +17,59 @@
 #                               scripted install; see the answers-file format below.
 #   installer run --disk <disk> --confirm-name <name> [--passphrase-file <f>] [...]
 #                               the same install, options given individually instead of in
-#                               an answers file (used by the `vw` views, D11.1).
-#   installer next              prints the next wizard step name (skeleton, T11.3 fills it in).
-#   installer step <name>       records <name> as the current wizard step.
-#   installer get <key>         prints a value recorded by `set`.
-#   installer set <key> <value> records a value for later `get`/wizard use.
+#                               an answers file; what is not given comes from the wizard's
+#                               answers. --recovery-key-file <f> writes the recovery key to
+#                               <f> instead of printing it. --background (the last view):
+#                               the same refusals before the disk is touched, then the
+#                               install goes on by itself (see `log`, `show install`).
+#                               One install at a time, in either mode: a second one is
+#                               refused and changes nothing. The passphrase file is one line
+#                               without a line break at its end (its bytes are the
+#                               passphrase); the password file is one line. Either one
+#                               missing, empty or unusable is refused before the disk is
+#                               touched. The passphrase can come from stdin
+#                               (--passphrase-file -), but not with --background.
 #   installer net-state         prints "online" or "offline"; exits 0/1 to match.
 #   installer help [step]       usage, or static help text for one wizard step.
+#
+# The wizard (the views of /usr/share/<product id>/installer, run one after the other by
+# /usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
+#   installer answers <file>    takes hostname, user, the two secret files, timezone and
+#                               packages_extra from an answers file as the wizard's
+#                               answers. Never the disk: it is chosen, and its name typed,
+#                               in the disk step.
+#   installer next              prints the step to show: the one a view asked for with
+#                               `step`, else the current one again (the first one on a
+#                               fresh system). Status 1 when the wizard is over.
+#   installer step <name>       asks for the step <name>. Going forward is refused while a
+#                               step on the way lacks an answer.
+#   installer disks             the disks a system can be installed onto, one per line
+#                               (name, size, model, transport; tab-separated). The medium
+#                               this system was booted from is not among them.
+#   installer disk --disk <disk> --confirm-name <typed>
+#                               chooses the disk; refused unless <typed> is its name.
+#   installer luks-set          asks for the disk passphrase on the terminal, twice,
+#   installer password-set      without echo (password-set: the account password). A view
+#                               has no terminal to ask on: called by one, the question is
+#                               left to `ask`.
+#   installer ask               asks what a view left to be asked on the terminal, if
+#                               anything (run by the wrapper each time a view closes).
+#   installer user --name <n> --hostname <h>
+#                               records the account name and the hostname; an empty value
+#                               keeps what is recorded.
+#   installer wifi-list         Wi-Fi networks as signal:ssid lines (none without
+#   installer wifi-join --ssid <s>   NetworkManager on the medium), and joining one.
+#   installer links             network interfaces: name, state, addresses.
+#   installer agent-login       what this version does about the agent and a local model:
+#   installer model-plan        both are left for later; nothing is asked or downloaded.
+#   installer summary           the chosen disk and account, one tab-separated line.
+#   installer show <what>       one line on network, disk, luks, user or install.
+#   installer said              the last answer a verb gave a view (a refusal, mostly).
+#   installer log               follows the output of the background install.
+#   installer recovery-key      the recovery key, once the install has ended well.
+#   installer reboot|poweroff   leaves the wizard and restarts or stops the machine.
+#   installer get <key>         prints a recorded value (luks: "on" unless recorded).
+#   installer set <key> <value> records a value; refused for what has a verb of its own.
 #
 # Answers file (a flat TOML subset: `key = "value"` lines, `#` comments, no tables, no
 # arrays, no escapes inside a value - parseable by a POSIX shell). A `#` inside a quoted
@@ -44,23 +90,51 @@
 
 set -eu
 
-die() { echo "installer: $*" >&2; exit 1; }
+# WIZARD: set by the verbs a view calls. A refusal is then also recorded as the installer's
+# last answer, which every view shows (`said`): the view itself only knows the exit status.
+WIZARD=
+die() {
+	if [ -n "$WIZARD" ]; then
+		WIZARD=
+		state_set said "refused: $*"
+	fi
+	echo "installer: $*" >&2
+	exit 1
+}
 log() { echo "installer: $*"; }
 
 . /etc/os-release 2>/dev/null || die "cannot read /etc/os-release"
 [ -n "${ID:-}" ] || die "no ID in /etc/os-release"
 PRODUCT_ID=$ID
 
-# INSTALLER_STATE_DIR: an override for tests of the wrapper contract; the default is the one
-# the views use. Only `step`, `set` and `next` ever create it (state_set below).
+# INSTALLER_STATE_DIR: an override for tests of the wizard's verbs; the default is the one
+# the views use (a view passes no such variable on). Created by the first verb that records
+# something (state_set below), never by `plan`, `get`, `disks` or the other read-only ones.
+# What is in it (on the RAM filesystem of the live medium, root only):
+#   state                      key=value lines: the answers, the step, the last message
+#   next                       the file `vw run --until` waits for; a verb creates it, as
+#                              its last act, when the view on screen has to close
+#   passphrase, user-password  the secrets typed at the wizard's own prompts, mode 0600
+#   install.log, install.status, recovery-key
+#                              of the install the last step starts in the background
+#   live/                      which disks hold the medium this system booted from
 STATE_DIR=${INSTALLER_STATE_DIR:-/run/installer}
 STATE_FILE=$STATE_DIR/state
+MARKER=$STATE_DIR/next
 # The device-mapper name the installed system gives its unlocked root (kernel command line,
 # so /dev/mapper/$BOOT_MAP is what `findmnt /` shows there). INSTALL_MAP is the name
 # os-data-init (T04.12) opens the same volume under on the live medium, during the install.
 BOOT_MAP=${PRODUCT_ID}-root
 INSTALL_MAP=root
-STEPS="network disk luks user agent model install done"
+# One install at a time: every install uses the same mount point and the same mapping. The
+# lock is a flock on this file, taken by `run` before it looks at either and held, as an open
+# descriptor (9), by the process that installs until it has released both and ended: the
+# kernel drops it with the process, however that ends, so there is no stale lock. The file
+# itself means nothing and stays. Not under $STATE_DIR: what the lock guards is not either.
+LOCK=/run/installer.lock
+# This process holds the lock.
+locked=
+STEPS="network disk luks user agent model install"
 
 # ---------------------------------------------------------------------------
 # answers-file parsing: `key = "value"` or `key = value`, # comments, blank lines.
@@ -163,30 +237,103 @@ cmd_plan() {
 # that a PARTUUID= or UUID_SUB= on the same blkid line can never be taken for it.
 uuid_of() { blkid "$1" | sed -n 's/^.*[[:space:]]UUID="\([^"]*\)".*$/\1/p' | head -n1; }
 
-# release_target [quiet]: unmounts everything `run` mounted under $target, innermost first,
-# and closes the $INSTALL_MAP mapping. Used at the end of a successful run (any failure is
-# then an error) and, with "quiet", from the EXIT trap of a failed one (best effort: a busy
-# mount is detached lazily, and the exit status of the failure itself is kept).
+# What this run holds: recorded when it is acquired, struck off when it is released, and the
+# only thing release_target releases. $owned_mounts: mount points, the innermost first;
+# $owned_map: not empty if $INSTALL_MAP was opened for this run.
+owned_mounts=
+owned_map=
+
+# own_mount <mount arguments...> <mount point>: mounts, and records the mount point. It is
+# recorded before the mount: a signal in between then finds it, and release_target passes
+# over what is not a mount point.
+own_mount() {
+	for om in "$@"; do :; done
+	om_before=$owned_mounts
+	owned_mounts="$om${owned_mounts:+ $owned_mounts}"
+	mount "$@" && return 0
+	om_rc=$?
+	owned_mounts=$om_before
+	return "$om_rc"
+}
+
+# release_target [quiet]: unmounts what this run mounted, innermost first, and closes the
+# mapping if this run had it opened. Used at the end of a successful run (any failure is
+# then an error) and, with "quiet", when a run ends in any way (best effort: a busy mount is
+# detached lazily, and the exit status of the run itself is kept).
 release_target() {
 	quiet=${1:-}
-	rt_rc=0
-	for m in "$target/sys" "$target/proc" "$target/dev" "$target/boot/efi" "$target"; do
+	rt_left=
+	for m in $owned_mounts; do
 		mountpoint -q "$m" 2>/dev/null || continue
 		if [ -n "$quiet" ]; then
-			umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || rt_rc=1
+			umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || rt_left="${rt_left:+$rt_left }$m"
 		else
-			umount "$m" || rt_rc=1
+			umount "$m" || rt_left="${rt_left:+$rt_left }$m"
 		fi
 	done
-	if [ -e "/dev/mapper/$INSTALL_MAP" ]; then
-		if [ -n "$quiet" ]; then
-			cryptsetup luksClose "$INSTALL_MAP" 2>/dev/null || rt_rc=1
+	owned_mounts=$rt_left
+	if [ -n "$owned_map" ]; then
+		if [ ! -e "/dev/mapper/$INSTALL_MAP" ]; then
+			owned_map=
+		elif [ -n "$quiet" ]; then
+			if cryptsetup luksClose "$INSTALL_MAP" 2>/dev/null; then owned_map=; fi
 		else
-			cryptsetup luksClose "$INSTALL_MAP" || rt_rc=1
+			if cryptsetup luksClose "$INSTALL_MAP"; then owned_map=; fi
 		fi
 	fi
-	[ -z "$quiet" ] || [ "$rt_rc" -eq 0 ] || echo "installer: could not fully release $target / $INSTALL_MAP after the failure" >&2
-	return "$rt_rc"
+	[ -n "$owned_mounts$owned_map" ] || return 0
+	[ -z "$quiet" ] || echo "installer: could not fully release $target / $INSTALL_MAP after the failure" >&2
+	return 1
+}
+
+# secret_fault <file> <passphrase|password>: why the secret in <file> cannot work; nothing
+# when it can. Never a part of the secret.
+# The passphrase is the bytes of the file as they are (cryptsetup --key-file): with a line
+# break, a NUL or more than 512 bytes in it nobody could type it when the system starts. The
+# password is one line for chpasswd, read without the line breaks at its end: a second line
+# would be a second record.
+secret_fault() {
+	if ! cat "$1" >/dev/null 2>&1; then echo "it cannot be read"; return 0; fi
+	if [ ! -s "$1" ]; then echo "it is empty"; return 0; fi
+	if [ "$(tr -d '\000\r\n' < "$1" | wc -c)" -eq 0 ]; then echo "it holds no character, only a line break"; return 0; fi
+	if [ "$2" = passphrase ]; then
+		if [ "$(tr -dc '\000\r\n' < "$1" | wc -c)" -ne 0 ]; then
+			echo "it has a line break or a NUL byte in it, which cannot be typed when the system starts (write it without a line break at its end)"
+		elif [ "$(wc -c < "$1")" -gt 512 ]; then
+			echo "it is longer than the 512 characters that can be typed when the system starts"
+		fi
+		return 0
+	fi
+	sf_text=$(cat "$1" 2>/dev/null)
+	case $sf_text in
+		*'
+'*) echo "it has more than one line" ;;
+		*) if [ "$(tr -dc '\000\r' < "$1" | wc -c)" -ne 0 ]; then echo "it has a carriage return or a NUL byte in it, which cannot be typed"; fi ;;
+	esac
+	sf_text=
+}
+
+# take_lock: this process holds the install lock from here to its end; status 1 if another
+# install has it. Asked again for a second: install_locked below may hold it for the moment
+# it takes to look.
+take_lock() {
+	command -v flock >/dev/null 2>&1 || die "run: no flock on this system; refusing before touching the disk"
+	# Root's alone: whoever can open the file can hold the lock.
+	(umask 077 && : >> "$LOCK") 2>/dev/null || die "run: cannot write $LOCK (only root installs); refusing before touching the disk"
+	exec 9>> "$LOCK"
+	tl=0
+	until flock -n 9; do
+		tl=$((tl + 1))
+		if [ "$tl" -ge 10 ]; then exec 9>&-; return 1; fi
+		sleep 0.1
+	done
+	locked=1
+}
+# install_locked: true while another process installs. It never waits, and it holds the lock
+# (shared) only while it looks.
+install_locked() {
+	[ -z "$locked" ] && [ -r "$LOCK" ] || return 1
+	! flock -n -s 8 8< "$LOCK"
 }
 
 # git (T04.13, D04.14): the installed system keeps /etc under git, so git is part of every
@@ -590,12 +737,22 @@ cmd_run() {
 	userpassfile=
 	timezone_val=
 	extra_pkgs=
+	recfile=
+	background=
 
+	# --background first: it makes every refusal below one the views show.
+	for a in "$@"; do
+		if [ "$a" = --background ]; then background=1; WIZARD=1; fi
+	done
 	while [ $# -gt 0 ]; do
 		case $1 in
+			--background) shift ;;
 			--answers) [ $# -ge 2 ] || die "--answers needs a file"; answers=$2; shift 2 ;;
 			--disk) [ $# -ge 2 ] || die "--disk needs a device"; disk=$2; shift 2 ;;
+			--disk=*) disk=${1#*=}; shift ;;
 			--confirm-name) [ $# -ge 2 ] || die "--confirm-name needs a name"; confirm_name=$2; shift 2 ;;
+			--confirm-name=*) confirm_name=${1#*=}; shift ;;
+			--recovery-key-file) [ $# -ge 2 ] || die "--recovery-key-file needs a file"; recfile=$2; shift 2 ;;
 			--passphrase-file) [ $# -ge 2 ] || die "--passphrase-file needs a file"; passfile=$2; shift 2 ;;
 			--hostname) [ $# -ge 2 ] || die "--hostname needs a value"; hostname_val=$2; shift 2 ;;
 			--user) [ $# -ge 2 ] || die "--user needs a value"; user_val=$2; shift 2 ;;
@@ -615,6 +772,14 @@ cmd_run() {
 		userpassfile=$(toml_get user_password_file "$answers")
 		timezone_val=$(toml_get timezone "$answers")
 		extra_pkgs=$(toml_get packages_extra "$answers")
+	else
+		# No answers file: what no option gave is what the wizard recorded (T11.3).
+		[ -n "$passfile" ] || passfile=$(state_get passphrase_file)
+		[ -n "$hostname_val" ] || hostname_val=$(state_get hostname)
+		[ -n "$user_val" ] || user_val=$(state_get user)
+		[ -n "$userpassfile" ] || userpassfile=$(state_get user_password_file)
+		[ -n "$timezone_val" ] || timezone_val=$(state_get timezone)
+		extra_pkgs=$(state_get packages_extra)
 	fi
 
 	[ -n "$disk" ] || die "run: no disk given (disk= in the answers file, or --disk)"
@@ -623,11 +788,24 @@ cmd_run() {
 	want_name=$(disk_name "$disk")
 	[ "$confirm_name" = "$want_name" ] || die "run: confirm_name '$confirm_name' does not match the disk name '$want_name'; refusing before touching the disk"
 	[ -n "$passfile" ] || die "run: no passphrase_file given; refusing before touching the disk"
-	[ "$passfile" = - ] || [ -f "$passfile" ] || die "run: no such passphrase_file: $passfile; refusing before touching the disk"
+	if [ "$passfile" = - ]; then
+		# os-data-init reads it, and checks it before its first write.
+		[ -z "$background" ] || die "run: --background cannot read the passphrase from stdin; give a passphrase_file; refusing before touching the disk"
+	else
+		[ -f "$passfile" ] || die "run: no such passphrase_file: $passfile; refusing before touching the disk"
+		fault=$(secret_fault "$passfile" passphrase)
+		[ -z "$fault" ] || die "run: unusable passphrase_file $passfile: $fault; refusing before touching the disk"
+	fi
 	[ -n "$hostname_val" ] || hostname_val=$PRODUCT_ID
 	[ -n "$user_val" ] || die "run: no user given"
 	[ -n "$userpassfile" ] || die "run: no user_password_file given"
 	[ -f "$userpassfile" ] || die "run: no such user_password_file: $userpassfile"
+	fault=$(secret_fault "$userpassfile" password)
+	[ -z "$fault" ] || die "run: unusable user_password_file $userpassfile: $fault; refusing before touching the disk"
+
+	# From here to the end of this run no other install gets past this line, in either mode;
+	# the background process below inherits the lock.
+	take_lock || die "run: another install is running; refusing before touching the disk (nothing of it was changed)"
 
 	# os-data-init opens the new LUKS volume as $INSTALL_MAP and mounts it at $target. Both
 	# must be free now: found busy only later, the disk would already be erased.
@@ -639,22 +817,91 @@ cmd_run() {
 
 	mirror_branch
 
-	# From here on this run owns the mounts under $target and the $INSTALL_MAP mapping: if
-	# anything below fails, give both back, so that the machine is not left with a busy disk
-	# and a second run is not refused. The trap is dropped again once the install is complete.
-	trap 'release_target quiet || true' EXIT
+	if [ -n "$background" ]; then
+		# "running" is not possible here: that install would hold the lock.
+		[ "$(install_status)" != "done" ] || die "run: the install is already complete"
+		# Only a disk the disk step lists: never the medium this system runs from (R11.1).
+		disk_rows | cut -f1 | grep -qxF -- "$want_name" || die "run: $disk is not a disk to install onto"
+		net_online || die "run: no network: the package mirror does not answer"
+		state_dir
+		[ -n "$recfile" ] || recfile=$STATE_DIR/recovery-key
+		rm -f "$recfile"
+		(umask 077 && : >> "$STATE_DIR/install.log")
+		echo running > "$STATE_DIR/install.status"
+		state_set said "ok: the install onto $disk has started"
+		# The install goes on after this command has returned to the view (a view waits
+		# 60 s for a command at most). Its result is install.status, not a line of the state
+		# file: that one belongs to the verbs the views call.
+		(
+			WIZARD=
+			trap '' HUP
+			echo "---- install onto $disk ----"
+			run_install 9>&-
+		) >> "$STATE_DIR/install.log" 2>&1 < /dev/null &
+		log "the install onto $disk has started; its output: installer log"
+		exit 0
+	fi
+	# 9>&-: the shell keeps the lock, the programs it starts do not get the descriptor. One
+	# that outlives the install could otherwise keep the lock.
+	run_install 9>&-
+}
+
+# run_signals: a signal ends the run through run_end. Not HUP in the background, where it is
+# ignored: the install goes on when the terminal is gone.
+run_signals() {
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
+	[ -n "$background" ] || trap 'exit 129' HUP
+}
+# run_end <status>: the last thing an install does, still under the lock.
+run_end() {
+	# A second signal must not stop the release halfway.
+	trap '' INT TERM HUP
+	set +e
+	release_target quiet
+	if [ -n "$background" ]; then
+		if [ "$1" -eq 0 ]; then echo "done"; else echo "failed $1"; fi > "$STATE_DIR/install.status.new"
+		mv "$STATE_DIR/install.status.new" "$STATE_DIR/install.status"
+	fi
+	exit "$1"
+}
+# lay_out: os-data-init opens the mapping and mounts the root of the new system. If it ends
+# well both are this run's from then on; if it fails it has released them itself (its header
+# says so), and there is nothing to record here. A signal that comes meanwhile is acted on
+# after the record is made.
+# os-data-init does its own refusals (in use, boot medium): that is this run's "targeting
+# the boot medium refuses" behaviour, not duplicated here.
+lay_out() {
+	lo_sig=
+	trap 'lo_sig=130' INT
+	trap 'lo_sig=143' TERM
+	[ -n "$background" ] || trap 'lo_sig=129' HUP
+	lo_rc=0
+	/usr/libexec/os/os-data-init --yes --passphrase-file "$passfile" \
+		${recfile:+--recovery-key-file "$recfile"} --target "$target" "$disk" || lo_rc=$?
+	if [ "$lo_rc" -eq 0 ]; then
+		owned_map=1
+		owned_mounts=$target
+	fi
+	run_signals
+	[ -z "$lo_sig" ] || exit "$lo_sig"
+	return "$lo_rc"
+}
+
+# run_install: the install itself, once cmd_run has refused what it must refuse. Everything
+# it needs is in the variables cmd_run has set.
+run_install() {
+	# However this run ends, run_end gives back what it holds by then, and nothing else.
+	trap 'run_end $?' EXIT
+	run_signals
 
 	log "laying out $disk (os-data-init, D04.12)"
-	# os-data-init does its own refusals (in use, boot medium): that is this run's "targeting
-	# the boot medium refuses" behaviour, not duplicated here.
-	/usr/libexec/os/os-data-init --yes --passphrase-file "$passfile" --target "$target" "$disk"
+	lay_out
 
 	esp=$(esp_of "$disk")
 	root=$(root_of "$disk")
 	mkdir -p "$target/boot/efi"
-	mount "$esp" "$target/boot/efi"
+	own_mount "$esp" "$target/boot/efi"
 
 	log "installing packages into $target (apk --root)"
 	i=0
@@ -689,9 +936,9 @@ FSTAB
 	# line baked into the UKI below (cryptroot=/cryptdm=), not from a crypttab entry (D11.1:
 	# "if the boot path uses it" - this one does not).
 
-	mount --bind /dev "$target/dev"
-	mount -t proc proc "$target/proc"
-	mount -t sysfs sysfs "$target/sys"
+	own_mount --bind /dev "$target/dev"
+	own_mount -t proc proc "$target/proc"
+	own_mount -t sysfs sysfs "$target/sys"
 	chroot "$target" /sbin/mkinitfs -q "$kver"
 
 	luksuuid=$(uuid_of "$root")
@@ -762,18 +1009,24 @@ ENTRY
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git
 
-	trap - EXIT INT TERM
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
 	log "done; $disk is ready to boot"
 	exit 0
 }
 
 # ---------------------------------------------------------------------------
-# wrapper contract (skeleton, T11.3 fills in the real sequencing): next/step/get/set
+# the wizard's state
 # ---------------------------------------------------------------------------
 
 # Keys are plain words: they are used in a sed/grep pattern below.
 state_key_ok() { case $1 in '' | *[!A-Za-z0-9_]*) return 1 ;; *) return 0 ;; esac; }
+
+# state_dir: makes $STATE_DIR, for root only (it holds the two typed secrets).
+state_dir() {
+	[ -d "$STATE_DIR" ] && return 0
+	mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
+	chmod 700 "$STATE_DIR"
+}
 
 # state_get <key>: prints the recorded value; nothing, and still status 0, when the key or
 # the whole state file does not exist yet (a fresh system: `next` and `get` must work there).
@@ -781,10 +1034,11 @@ state_get() {
 	[ -f "$STATE_FILE" ] || return 0
 	sed -n "s/^$1=//p" "$STATE_FILE" | tail -n1
 }
-# state_set <key> <value>: the only place that creates $STATE_DIR.
+# state_set <key> <value>: the file is replaced in one step, so that a view reading it at
+# the same moment sees the old or the new one, never half of it.
 state_set() {
 	k=$1 v=$2
-	mkdir -p "$STATE_DIR" || die "cannot create $STATE_DIR"
+	state_dir
 	if [ -f "$STATE_FILE" ]; then
 		grep -v "^$k=" "$STATE_FILE" > "$STATE_FILE.tmp" || true
 	else
@@ -794,30 +1048,273 @@ state_set() {
 	mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
+is_step() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+# step_number <name>: its position in $STEPS, from 1.
+step_number() {
+	sn=0
+	for s in $STEPS; do
+		sn=$((sn + 1))
+		if [ "$s" = "$1" ]; then echo "$sn"; return 0; fi
+	done
+	echo 0
+}
+
+# install_status: nothing, "running", "done", "failed" or "killed" - of the install
+# `run --background` started. "killed": the file says running and nobody holds the lock, so
+# the process died without a chance to write how it ended.
+install_status() {
+	[ -f "$STATE_DIR/install.status" ] || return 0
+	# The first word of the first line ("failed 1" is "failed").
+	is=$(sed -n -e '1s/ .*//' -e 1p "$STATE_DIR/install.status")
+	if [ "$is" = running ] && ! install_locked; then is=killed; fi
+	[ -z "$is" ] || echo "$is"
+}
+
+# net_online: a default route, and the package mirror's name resolves.
+net_online() {
+	mirror_branch
+	host=$(echo "$MIRROR" | sed -e 's#^[a-z]*://##' -e 's#/.*##')
+	ip route show default 2>/dev/null | grep -q default || return 1
+	getent hosts "$host" >/dev/null 2>&1 || nslookup "$host" >/dev/null 2>&1
+}
+
+# valid_user/valid_host <name>: a login name adduser takes; one label of a host name.
+valid_user() {
+	case $1 in '' | *[!a-z0-9_-]* | [!a-z_]*) return 1 ;; esac
+	[ ${#1} -le 32 ]
+}
+valid_host() {
+	case $1 in '' | *[!A-Za-z0-9-]* | -* | *-) return 1 ;; esac
+	[ ${#1} -le 63 ]
+}
+# system_account <name>: a name the base system already uses (root, daemon, ...).
+system_account() { awk -F: -v n="$1" '$1 == n && $3 < 1000 { f = 1 } END { exit !f }' /etc/passwd; }
+
+# step_missing <step>: prints what the step still lacks before the wizard may go past it;
+# nothing when it lacks nothing. network, agent and model can be skipped (D11.1).
+step_missing() {
+	case $1 in
+		disk)
+			sm=$(state_get disk)
+			if [ -z "$sm" ]; then
+				echo "no disk is chosen yet"
+			elif [ ! -b "$sm" ]; then
+				echo "the chosen disk $sm is gone"
+			fi ;;
+		luks)
+			sm=$(state_get passphrase_file)
+			if [ -z "$sm" ] || [ ! -s "$sm" ]; then echo "the disk passphrase is not typed yet"; fi ;;
+		user)
+			sm=$(state_get user_password_file)
+			if [ -z "$(state_get user)" ]; then
+				echo "there is no user name yet"
+			elif [ -z "$sm" ] || [ ! -s "$sm" ]; then
+				echo "the account password is not typed yet"
+			fi ;;
+	esac
+}
+
+# ---------------------------------------------------------------------------
+# the wizard: next / step / ask, and the terminal prompts
+# ---------------------------------------------------------------------------
+
 cmd_next() {
-	cur=$(state_get current_step)
-	nxt=
-	if [ -z "$cur" ]; then
-		nxt=$(echo "$STEPS" | awk '{print $1}')
-	else
-		nxt=$(echo "$STEPS" | tr ' ' '\n' | awk -v c="$cur" 'found{print; exit} $0==c{found=1}')
-	fi
-	[ -n "$nxt" ] || exit 1
-	echo "$nxt"
+	[ $# -eq 0 ] || die "next: takes no argument"
+	[ -z "$(state_get finished)" ] || exit 1
+	nxt=$(state_get goto)
+	[ -n "$nxt" ] || nxt=$(state_get current_step)
+	[ -n "$nxt" ] || nxt=${STEPS%% *}
+	is_step "$nxt" || die "next: not a step: $nxt"
 	state_set current_step "$nxt"
+	state_set goto ""
+	rm -f "$MARKER"
+	echo "$nxt"
 	exit 0
 }
 
 cmd_step() {
+	WIZARD=1
 	[ $# -eq 1 ] || die "step: usage: installer step <name>"
-	state_set current_step "$1"
+	is_step "$1" || die "step: unknown step: $1"
+	case $(install_status) in
+		running) die "step: the install is running; the steps before it are closed" ;;
+		done) die "step: the install is complete; restart or stop the machine" ;;
+	esac
+	cur=$(state_get current_step)
+	[ -n "$cur" ] || cur=${STEPS%% *}
+	from=$(step_number "$cur")
+	to=$(step_number "$1")
+	# Forward: every step from the one on screen up to the one before <name> has its answer.
+	n=0
+	for s in $STEPS; do
+		n=$((n + 1))
+		[ "$n" -ge "$from" ] || continue
+		[ "$n" -lt "$to" ] || break
+		why=$(step_missing "$s")
+		[ -z "$why" ] || die "step $1: $why"
+	done
+	state_set goto "$1"
+	state_set said ""
+	: > "$MARKER"
+	exit 0
+}
+
+# read_secret <prompt>: one line from the terminal into $secret. The echo is already off.
+read_secret() {
+	printf '%s: ' "$1"
+	secret=
+	IFS= read -r secret || true
+	printf '\n'
+}
+
+# ask_secret <what> <file> <min length>: asks twice on the terminal, without echo, until
+# both lines are the same and long enough (three tries), then writes the line to <file>,
+# mode 0600. The secret is only ever in this shell's variables and in that file: `printf`,
+# `read` and `[` are parts of the shell itself, so no command line carries it.
+ask_secret() {
+	what=$1 file=$2 min=$3
+	if [ ! -t 0 ] || [ ! -t 1 ]; then die "this is asked on a terminal"; fi
+	state_dir
+	tty_saved=$(stty -g)
+	# Signals ignored by the wrapper stay ignored here; for the others the echo comes back.
+	trap 'stty "$tty_saved" 2>/dev/null; exit 130' INT TERM HUP
+	stty -echo
+	# On a screen of its own: what a view or an earlier question left there is gone.
+	printf '\033[H\033[2J%s. It is not shown while you type it; %s characters or more.\n\n' "$what" "$min"
+	tries=0
+	while :; do
+		read_secret "$what"; s1=$secret
+		read_secret "$what, again"; s2=$secret
+		secret=
+		if [ "$s1" != "$s2" ]; then
+			echo "The two are not the same."
+		elif [ ${#s1} -lt "$min" ]; then
+			echo "Too short."
+		else
+			break
+		fi
+		tries=$((tries + 1))
+		if [ "$tries" -ge 3 ]; then
+			s1= s2=
+			stty "$tty_saved"
+			trap - INT TERM HUP
+			return 1
+		fi
+	done
+	stty "$tty_saved"
+	trap - INT TERM HUP
+	(umask 077 && printf '%s' "$s1" > "$file")
+	s1= s2=
+	return 0
+}
+
+# leave_to_ask <what>: a view has no terminal for a command to ask on (`vw` runs every
+# command without one, so that it cannot draw on the view or read its keys). The question
+# is recorded and the view is closed; the wrapper then runs `installer ask`.
+leave_to_ask() {
+	state_set ask "$1"
+	state_set said ""
+	: > "$MARKER"
+	echo "installer: asked on the terminal as soon as this view has closed"
+}
+
+install_open() {
+	case $(install_status) in
+		running) die "$1: the install is running" ;;
+		done) die "$1: the install is complete" ;;
+	esac
+}
+
+luks_set() {
+	WIZARD=1
+	install_open luks-set
+	if [ -t 0 ] && [ -t 1 ]; then
+		if ask_secret "Disk passphrase" "$STATE_DIR/passphrase" 8; then
+			state_set passphrase_file "$STATE_DIR/passphrase"
+			state_set said "ok: the disk passphrase is recorded"
+		else
+			die "luks-set: no passphrase recorded (three tries)"
+		fi
+	else
+		leave_to_ask passphrase
+	fi
+}
+
+password_set() {
+	WIZARD=1
+	install_open password-set
+	if [ -t 0 ] && [ -t 1 ]; then
+		if ask_secret "Account password" "$STATE_DIR/user-password" 8; then
+			state_set user_password_file "$STATE_DIR/user-password"
+			state_set said "ok: the account password is recorded"
+		else
+			die "password-set: no password recorded (three tries)"
+		fi
+	else
+		leave_to_ask password
+	fi
+}
+
+cmd_ask() {
+	[ $# -eq 0 ] || die "ask: takes no argument"
+	what=$(state_get ask)
+	[ -n "$what" ] || exit 0
+	if [ ! -t 0 ] || [ ! -t 1 ]; then die "ask: not on a terminal"; fi
+	state_set ask ""
+	case $what in
+		passphrase) luks_set ;;
+		password) password_set ;;
+		wifi)
+			WIZARD=1
+			ssid=$(state_get wifi_ssid)
+			# nmcli asks for the network's password itself, on the terminal, without echo.
+			if nmcli --ask device wifi connect "$ssid"; then
+				state_set said "ok: joined $ssid"
+			else
+				die "wifi-join: could not join $ssid"
+			fi ;;
+		*) die "ask: nothing known as '$what'" ;;
+	esac
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# the wizard: answers
+# ---------------------------------------------------------------------------
+
+cmd_answers() {
+	[ $# -eq 1 ] || die "answers: usage: installer answers <file>"
+	f=$1
+	[ -f "$f" ] || die "no such answers file: $f"
+	a_host=$(toml_get hostname "$f")
+	a_user=$(toml_get user "$f")
+	a_pass=$(toml_get passphrase_file "$f")
+	a_upass=$(toml_get user_password_file "$f")
+	a_tz=$(toml_get timezone "$f")
+	a_extra=$(toml_get packages_extra "$f")
+	[ -z "$a_host" ] || valid_host "$a_host" || die "answers: not a host name: $a_host"
+	[ -z "$a_user" ] || valid_user "$a_user" || die "answers: not a user name: $a_user"
+	[ -z "$a_pass" ] || [ -s "$a_pass" ] || die "answers: no such passphrase_file: $a_pass"
+	[ -z "$a_upass" ] || [ -s "$a_upass" ] || die "answers: no such user_password_file: $a_upass"
+	[ -z "$a_host" ] || state_set hostname "$a_host"
+	[ -z "$a_user" ] || state_set user "$a_user"
+	[ -z "$a_pass" ] || state_set passphrase_file "$a_pass"
+	[ -z "$a_upass" ] || state_set user_password_file "$a_upass"
+	[ -z "$a_tz" ] || state_set timezone "$a_tz"
+	[ -z "$a_extra" ] || state_set packages_extra "$a_extra"
+	if [ -n "$(toml_get disk "$f")$(toml_get confirm_name "$f")" ]; then
+		log "answers: disk and confirm_name are not taken from $f; the disk step asks for them"
+	fi
 	exit 0
 }
 
 cmd_get() {
 	[ $# -eq 1 ] || die "get: usage: installer get <key>"
 	state_key_ok "$1" || die "get: not a valid key (letters, digits, _): $1"
-	state_get "$1"
+	v=$(state_get "$1")
+	# The disk is encrypted unless something else was recorded - and nothing else can be.
+	if [ -z "$v" ] && [ "$1" = luks ]; then v=on; fi
+	echo "$v"
 	exit 0
 }
 
@@ -826,24 +1323,315 @@ cmd_set() {
 	state_key_ok "$1" || die "set: not a valid key (letters, digits, _): $1"
 	case $2 in *'
 '*) die "set: a value cannot span lines" ;; esac
+	case $1 in
+		luks)
+			WIZARD=1
+			case $2 in
+				on) state_set said "" ;;
+				off) die "set luks off: this version always encrypts the disk" ;;
+				*) die "set luks: on or off, not '$2'" ;;
+			esac ;;
+		disk | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
+			die "set: $1 has a verb of its own (installer help)" ;;
+	esac
 	state_set "$1" "$2"
 	exit 0
 }
 
+cmd_said() {
+	v=$(state_get said)
+	[ -z "$v" ] || echo "$v"
+	exit 0
+}
+
 # ---------------------------------------------------------------------------
-# net-state
+# the wizard: network
 # ---------------------------------------------------------------------------
 
 cmd_net_state() {
-	mirror_branch
-	host=$(echo "$MIRROR" | sed -e 's#^[a-z]*://##' -e 's#/.*##')
-	if ip route show default 2>/dev/null | grep -q default && \
-		(getent hosts "$host" >/dev/null 2>&1 || nslookup "$host" >/dev/null 2>&1); then
+	if net_online; then
 		echo online
 		exit 0
 	fi
 	echo offline
 	exit 1
+}
+
+cmd_links() {
+	for i in /sys/class/net/*; do
+		[ -e "$i" ] || continue
+		n=${i##*/}
+		[ "$n" != lo ] || continue
+		st=$(cat "$i/operstate" 2>/dev/null || echo unknown)
+		addr=$(ip -o -4 addr show dev "$n" 2>/dev/null | awk '{ printf "%s%s", sep, $4; sep = " " }')
+		printf '%s\t%s\t%s\n' "$n" "$st" "${addr:--}"
+	done
+	exit 0
+}
+
+# Wi-Fi is NetworkManager's (D03.5), which is not on the medium yet: until it is, the list
+# is empty and joining is refused with that reason.
+cmd_wifi_list() {
+	command -v nmcli >/dev/null 2>&1 || exit 0
+	nmcli -t -f signal,ssid device wifi list 2>/dev/null || true
+	exit 0
+}
+
+cmd_wifi_join() {
+	WIZARD=1
+	ssid=
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--ssid) [ $# -ge 2 ] || die "--ssid needs a name"; ssid=$2; shift 2 ;;
+			--ssid=*) ssid=${1#*=}; shift ;;
+			*) die "wifi-join: unknown argument: $1" ;;
+		esac
+	done
+	[ -n "$ssid" ] || die "wifi-join: no network selected"
+	command -v nmcli >/dev/null 2>&1 || die "wifi-join: this medium has no Wi-Fi yet; use a cable"
+	state_set wifi_ssid "$ssid"
+	leave_to_ask wifi
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# the wizard: disk
+# ---------------------------------------------------------------------------
+
+# disk_size <name>: the size of /dev/<name>, for people.
+disk_size() {
+	awk -v s="$(cat "/sys/block/$1/size" 2>/dev/null || echo 0)" 'BEGIN {
+		b = s * 512; n = split("B KiB MiB GiB TiB", u, " "); i = 1
+		while (b >= 1024 && i < n) { b /= 1024; i++ }
+		printf "%.1f %s\n", b, u[i]
+	}'
+}
+
+# live_medium <name>: true if /dev/<name> holds the medium this system was booted from;
+# os-data-init knows how to tell (T04.12) and refuses that disk itself, too. The answer
+# does not change while the disk stays plugged in, and finding it can mean mounting a
+# partition read-only: once the wizard has made $STATE_DIR it is kept there, per disk as
+# the kernel numbers it (diskseq: a disk plugged in again is a new one).
+live_medium() {
+	lm_seq=$(cat "/sys/block/$1/diskseq" 2>/dev/null || true)
+	lm_file=
+	if [ -n "$lm_seq" ] && [ -d "$STATE_DIR" ]; then
+		lm_file=$STATE_DIR/live/$1.$lm_seq
+		if [ -f "$lm_file" ]; then
+			[ "$(cat "$lm_file")" = yes ]
+			return
+		fi
+	fi
+	# While an install runs no disk is opened here: finding the answer reads the disk and can
+	# mount a partition of it, and with a partition open the kernel refuses the new partition
+	# table os-data-init has just written (F64). A disk not known by then is not listed.
+	if install_locked; then return 0; fi
+	if /usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" >/dev/null 2>&1; then lm=yes; else lm=no; fi
+	if [ -n "$lm_file" ] && mkdir -p "$STATE_DIR/live" 2>/dev/null; then
+		echo "$lm" > "$lm_file"
+	fi
+	[ "$lm" = yes ]
+}
+
+# disk_rows: one line per disk a system can be installed onto - name, size, model,
+# transport, tab-separated. Not a disk: loop, RAM and device-mapper devices, optical
+# drives. Not listed either: a read-only disk, an empty card reader, and the live medium
+# (R11.1: the disk this installer runs from can never be picked by mistake).
+disk_rows() {
+	for b in /sys/block/*; do
+		[ -e "$b" ] || continue
+		n=${b##*/}
+		case $n in loop* | ram* | zram* | dm-* | sr* | fd* | nbd* | md*) continue ;; esac
+		[ -b "/dev/$n" ] || continue
+		[ "$(cat "$b/ro" 2>/dev/null || echo 0)" = 0 ] || continue
+		[ "$(cat "$b/size" 2>/dev/null || echo 0)" -gt 0 ] || continue
+		if live_medium "$n"; then continue; fi
+		# The vendor only next to a model: alone it is a bus id (virtio), or says "ATA".
+		model=$(cat "$b/device/model" 2>/dev/null | tr -s ' \t\n' '   ' | sed -e 's/^ //' -e 's/ $//')
+		vendor=$(cat "$b/device/vendor" 2>/dev/null | tr -s ' \t\n' '   ' | sed -e 's/^ //' -e 's/ $//')
+		case $vendor in '' | ATA | 0x*) ;; *) [ -z "$model" ] || model="$vendor $model" ;; esac
+		case $(readlink -f "$b") in
+			*/usb*) tran=usb ;;
+			*/nvme*) tran=nvme ;;
+			*/virtio*) tran=virtio ;;
+			*/ata*) tran=sata ;;
+			*/mmc*) tran=mmc ;;
+			*) tran=- ;;
+		esac
+		printf '%s\t%s\t%s\t%s\n' "$n" "$(disk_size "$n")" "${model:--}" "$tran"
+	done
+}
+
+cmd_disks() {
+	[ $# -eq 0 ] || die "disks: takes no argument"
+	disk_rows
+	exit 0
+}
+
+# cmd_disk: the typed confirmation of D11.1, where the disks are on screen. Refuses unless
+# the typed name is the name of the selected disk, and that disk is one of `disks`. What it
+# records is what the last step puts on the command line of `installer run`, which checks
+# the name against the disk once more before it touches anything.
+cmd_disk() {
+	WIZARD=1
+	d=
+	typed=
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--disk) [ $# -ge 2 ] || die "--disk needs a device"; d=$2; shift 2 ;;
+			--disk=*) d=${1#*=}; shift ;;
+			--confirm-name) [ $# -ge 2 ] || die "--confirm-name needs a name"; typed=$2; shift 2 ;;
+			--confirm-name=*) typed=${1#*=}; shift ;;
+			*) die "disk: unknown argument: $1" ;;
+		esac
+	done
+	install_open disk
+	[ -n "$d" ] || die "disk: no disk selected"
+	name=$(disk_name "$d")
+	if [ "$d" != "/dev/$name" ] || ! disk_rows | cut -f1 | grep -qxF -- "$name"; then
+		die "disk: $d is not a disk to install onto"
+	fi
+	[ -n "$typed" ] || die "disk: no name typed; nothing is recorded"
+	[ "$typed" = "$name" ] || die "disk: '$typed' is not the selected disk's name ($name)"
+	state_set disk "$d"
+	state_set confirm_name "$typed"
+	state_set said "ok: $d is chosen; nothing on it is changed yet"
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# the wizard: user, agent, model
+# ---------------------------------------------------------------------------
+
+cmd_user() {
+	WIZARD=1
+	u_name=
+	u_host=
+	while [ $# -gt 0 ]; do
+		case $1 in
+			--name) [ $# -ge 2 ] || die "--name needs a value"; u_name=$2; shift 2 ;;
+			--name=*) u_name=${1#*=}; shift ;;
+			--hostname) [ $# -ge 2 ] || die "--hostname needs a value"; u_host=$2; shift 2 ;;
+			--hostname=*) u_host=${1#*=}; shift ;;
+			*) die "user: unknown argument: $1" ;;
+		esac
+	done
+	install_open user
+	[ -n "$u_name$u_host" ] || die "user: type a user name, a hostname or both"
+	if [ -n "$u_name" ]; then
+		valid_user "$u_name" || die "user: '$u_name' is not a user name (a-z 0-9 _ -, a letter first)"
+		! system_account "$u_name" || die "user: '$u_name' is an account of the system itself"
+	fi
+	if [ -n "$u_host" ]; then
+		valid_host "$u_host" || die "user: '$u_host' is not a hostname (letters, digits, -)"
+	fi
+	[ -z "$u_name" ] || state_set user "$u_name"
+	[ -z "$u_host" ] || state_set hostname "$u_host"
+	state_set said "ok: recorded"
+	exit 0
+}
+
+# The agent (D11.1 step 5) and the local model (step 6): what installs and offers them is
+# not built yet (areas 5 and 6). Both verbs say so; nothing is asked, sent or downloaded.
+cmd_agent_login() {
+	echo "Later (the default): this installer does not install the agent."
+	echo "On the installed system: rang agent start (it needs the network)."
+	if net_online; then echo "Network now: online."; else echo "Network now: offline."; fi
+	exit 0
+}
+
+cmd_model_plan() {
+	awk '/^MemTotal:/ { printf "Memory of this machine: %.1f GiB\n", $2 / 1048576 }' /proc/meminfo
+	echo "Recommended model: none yet; this version has no model catalogue."
+	echo "Download: later (the default). This installer downloads no model."
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# the wizard: the last step
+# ---------------------------------------------------------------------------
+
+# cmd_summary: the one line the last view builds the command line of `installer run` from:
+# disk name, the name typed in the disk step, size, user, hostname. Nothing while no disk
+# is chosen, so that the view has nothing to run.
+cmd_summary() {
+	d=$(state_get disk)
+	if [ -n "$d" ] && [ -b "$d" ]; then
+		name=$(disk_name "$d")
+		h=$(state_get hostname)
+		printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$(state_get confirm_name)" "$(disk_size "$name")" \
+			"$(state_get user)" "${h:-$PRODUCT_ID}"
+	fi
+	exit 0
+}
+
+cmd_show() {
+	[ $# -eq 1 ] || die "show: usage: installer show network|disk|luks|user|install"
+	case $1 in
+		network)
+			if net_online; then
+				echo "online: the package mirror answers"
+			else
+				echo "offline: the package mirror does not answer (the install needs it)"
+			fi ;;
+		disk)
+			d=$(state_get disk)
+			if [ -z "$d" ]; then
+				echo "none yet"
+			elif [ ! -b "$d" ]; then
+				echo "$d, which is gone: choose again"
+			else
+				echo "$d, $(disk_size "$(disk_name "$d")")"
+			fi ;;
+		luks)
+			if [ -z "$(step_missing luks)" ]; then echo "recorded"; else echo "not typed yet"; fi ;;
+		user)
+			u=$(state_get user)
+			h=$(state_get hostname)
+			f=$(state_get user_password_file)
+			if [ -n "$f" ] && [ -s "$f" ]; then p="password recorded"; else p="password not typed yet"; fi
+			echo "user ${u:-(none yet)}, hostname ${h:-$PRODUCT_ID}, $p" ;;
+		install)
+			case $(install_status) in
+				'') echo "not started" ;;
+				running) echo "running: do not switch the machine off" ;;
+				done) echo "done: take the installation medium out, then restart" ;;
+				failed) echo "failed: the progress above ends with the reason; it can be run again" ;;
+				killed) echo "stopped before its end: its process was killed; restart the machine before another install" ;;
+			esac ;;
+		*) die "show: unknown: $1" ;;
+	esac
+	exit 0
+}
+
+# cmd_log: the output of the background install, from its first line, for as long as the
+# view shows it (a view stops its commands when it closes).
+cmd_log() {
+	while [ ! -f "$STATE_DIR/install.log" ]; do sleep 1; done
+	exec tail -n +1 -f "$STATE_DIR/install.log"
+}
+
+# cmd_recovery_key: the second key of the encrypted disk (D04.3), made by the install and
+# kept nowhere but in $STATE_DIR, which is gone with the next restart: shown only here.
+cmd_recovery_key() {
+	# Only of an install that ended well: the key of a failed one opens nothing worth keeping.
+	if [ "$(install_status)" = "done" ] && [ -s "$STATE_DIR/recovery-key" ]; then
+		cat "$STATE_DIR/recovery-key"
+	else
+		echo "made by the install, shown when it has ended"
+	fi
+	exit 0
+}
+
+# cmd_power <reboot|poweroff>: the wizard is over (`next` says so from now on); the view
+# is closed only after the machine has been told, since a closing view stops its commands.
+cmd_power() {
+	WIZARD=1
+	[ "$(install_status)" != running ] || die "$1: the install is running"
+	state_set finished "$1"
+	"$1"
+	: > "$MARKER"
+	exit 0
 }
 
 # ---------------------------------------------------------------------------
@@ -857,14 +1645,13 @@ cmd_help() {
 		exit 0
 	fi
 	case $1 in
-		network) echo "network: pick Ethernet (automatic) or Wi-Fi (installer net-state to check); skip is allowed, with no agent/updates until reconnected." ;;
-		disk) echo "disk: pick the disk to erase; type its exact name to confirm (installer plan --disk <disk> to preview, nothing is changed)." ;;
-		luks) echo "luks: a disk-encryption passphrase, asked twice; on by default." ;;
-		user) echo "user: the one account's name and password, plus the hostname." ;;
-		agent) echo "agent: optional device-flow login, needs network; can be done later." ;;
-		model) echo "model: optional local model download, needs network; default is later." ;;
-		install) echo "install: installer run performs the install; nothing is undoable past this point." ;;
-		done) echo "done: remove the installation media and reboot." ;;
+		network) echo "network: Ethernet connects by itself; Wi-Fi needs NetworkManager on the medium. The step can be skipped, but the install itself downloads packages (installer net-state to check)." ;;
+		disk) echo "disk: pick the disk to erase; type its exact name to choose it (installer plan --disk <disk> to preview, nothing is changed). The medium this installer runs from is not listed." ;;
+		luks) echo "luks: the disk-encryption passphrase, asked twice on the terminal, never shown; the disk is always encrypted." ;;
+		user) echo "user: the one account's name and password (asked on the terminal), plus the hostname." ;;
+		agent) echo "agent: optional; this version leaves the agent for the installed system." ;;
+		model) echo "model: optional local model; this version downloads none." ;;
+		install) echo "install: installer run erases the chosen disk and installs; nothing is undoable past this point. Afterwards: take the installation medium out and restart." ;;
 		*) die "help: unknown step: $1" ;;
 	esac
 	exit 0
@@ -874,17 +1661,35 @@ cmd_help() {
 # dispatch
 # ---------------------------------------------------------------------------
 
-[ $# -ge 1 ] || die "usage: installer {plan,run,next,step,get,set,net-state,help} ..."
+[ $# -ge 1 ] || die "usage: installer {plan,run,answers,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
 sub=$1
 shift
 case $sub in
 	plan) cmd_plan "$@" ;;
 	run) cmd_run "$@" ;;
+	answers) cmd_answers "$@" ;;
 	next) cmd_next "$@" ;;
 	step) cmd_step "$@" ;;
+	ask) cmd_ask "$@" ;;
 	get) cmd_get "$@" ;;
 	set) cmd_set "$@" ;;
+	said) cmd_said "$@" ;;
 	net-state) cmd_net_state "$@" ;;
+	links) cmd_links "$@" ;;
+	wifi-list) cmd_wifi_list "$@" ;;
+	wifi-join) cmd_wifi_join "$@" ;;
+	disks) cmd_disks "$@" ;;
+	disk) cmd_disk "$@" ;;
+	luks-set) luks_set; exit 0 ;;
+	password-set) password_set; exit 0 ;;
+	user) cmd_user "$@" ;;
+	agent-login) cmd_agent_login "$@" ;;
+	model-plan) cmd_model_plan "$@" ;;
+	summary) cmd_summary "$@" ;;
+	show) cmd_show "$@" ;;
+	log) cmd_log "$@" ;;
+	recovery-key) cmd_recovery_key "$@" ;;
+	reboot | poweroff) cmd_power "$sub" ;;
 	help) cmd_help "$@" ;;
 	*) die "unknown subcommand: $sub" ;;
 esac

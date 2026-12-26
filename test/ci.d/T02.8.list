@@ -1,0 +1,2 @@
+# T02.8: the outputs of `./build.sh all` for every variant (the builds of test/variants.sh), and one boot of each variant's ISO.
+test/variant-outputs.sh

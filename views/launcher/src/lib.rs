@@ -2,7 +2,8 @@
 //!
 //! The core is the index of the sources, the matcher, the ranking and the resolver that
 //! turns the selected row into an action holding an argv. It draws nothing and runs
-//! nothing: `rang launcher query` prints what `rank::rank` and `resolve::resolve` return.
+//! nothing: `rang launcher query` prints what `rank::rank` and `resolve::resolve` return,
+//! and with `--json` what `ao` answers for a command that is not installed.
 //!
 //! - `index`: the rows of the five sources (programs, applications, views, system actions,
 //!   installable commands), read once, and each row's frecency and pin.
@@ -14,6 +15,8 @@
 //! - `matcher`: the match class of a word against a name.
 //! - `rank`: the order of the rows for a line, and the home state.
 //! - `resolve`: the action of a row; the one constructor of a shell's argv.
+//! - `system`: the table of the system actions.
+//! - `ao`: how a command that is not installed gets here, as `ao which --json` says it.
 //! - `json`, `cli`, `bench`: the output and the two verbs of `rang launcher`.
 //!
 //! The text skin and the plain mode (`rang launcher` with no verb) are built on it:
@@ -26,6 +29,7 @@
 //! - `status`: the status fields under the box.
 //! - `session`: the flags, and which of the two modes runs.
 pub mod account;
+pub mod ao;
 pub mod bench;
 pub mod cache;
 pub mod cli;
@@ -43,6 +47,7 @@ pub mod resolve;
 pub mod session;
 pub mod state;
 pub mod status;
+pub mod system;
 pub mod text;
 
 #[cfg(test)]

@@ -4,7 +4,12 @@
 ::sysinit:/sbin/openrc boot
 ::wait:/sbin/openrc default
 
-tty1::respawn:/sbin/getty 38400 tty1
+# The live medium is the installer (D11.1): the first console starts the wizard, which
+# waits for Enter before it does anything; the second one is a shell (Ctrl-Alt-F2). Both
+# run as root without a password, as the installer must: no account of the live medium has
+# one, and whoever starts a machine from this medium decides about its disks anyway.
+tty1::respawn:/sbin/getty -n -l /usr/libexec/os/installer-wizard 38400 tty1 linux
+tty2::respawn:/sbin/getty -n -l /usr/libexec/os/shell 38400 tty2 linux
 
 # Serial console (D08.1): autologin.sh gates the passwordless root shell behind the
 # os.test=1 cmdline flag so the test harness (test/run.sh) can run commands; production

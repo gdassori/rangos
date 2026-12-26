@@ -16,8 +16,8 @@ The design (see `plan/`; being revised, see `plan/tasks.md`):
   UI for a task with very few tokens.
 
 Status: early development. Today `build.sh` produces a ~21 MB live image (UKI + ISO) that boots
-in QEMU in about 2 s, with `rang`, `ao` and `vw`. No installer, no network in the VM image and no
-agent installed yet. The system architecture is being re-designed (classic Alpine on disk).
+in QEMU in about 2 s, with `rang`, `ao`, `vw` and the installer (see "Install" below). No agent
+is installed yet. The system architecture is being re-designed (classic Alpine on disk).
 
 ## Build and run
 
@@ -75,6 +75,7 @@ lists them in `VARIANTS` and says what each one changes: kernel, packages, servi
 | `desktop` | laptops with a Wayland session: `core-hw` plus the session packages | `linux-lts` |
 
 ```sh
+VARIANT=core-hw ./build.sh all    # out/core-hw/rangos.efi, .iso and .cdx.json (SBOM)
 VARIANT=core-hw ./build.sh efi    # out/core-hw/rangos.efi
 VARIANT=core-hw ./build.sh lock   # recipe/core-hw.lock
 VARIANT=core-hw ./build.sh sbom   # out/core-hw/rangos.cdx.json
@@ -83,14 +84,60 @@ VARIANT=core-hw ./build.sh sbom   # out/core-hw/rangos.cdx.json
 The recipe's own variant builds into `out/`, any other into `out/<variant>/`. `./build.sh check`
 rejects a value that is not in `VARIANTS`, and every build command runs the same checks on the
 recipe before it builds. The image says which variant it is in `VARIANT_ID` of
-`/etc/os-release`. The tests run in `core-vm`; they build `core-hw` and `desktop` and boot each
-once, no more: those two carry no firmware and no hardware module set yet.
+`/etc/os-release`. Most tests run in `core-vm`. `core-hw` and `desktop` are built and booted in
+QEMU, `core-hw` from a virtio and from an NVMe disk (`test/hw-boot.sh`). They have the drivers
+for the storage, the keyboard and the console of a laptop (`recipe/modules-hw.list`); they carry
+no firmware and no drivers for its network cards yet, and were never started on real hardware.
 
 The recipe also carries the version and the channel of the release it builds
 (`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
 the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.
 [`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
 the pinned Alpine branch.
+
+## Install
+
+The live image is the installer. Its first console starts the wizard
+(`/usr/libexec/os/installer-wizard`), which waits for Enter before it does anything; the second
+console (Ctrl-Alt-F2) is a root shell. The wizard is seven views, shown one after the other by
+`vw run`, in `/usr/share/<product id>/installer`:
+
+| Step | View | What it asks |
+|---|---|---|
+| 1 | `network.view` | nothing if Ethernet is up; the install needs the network |
+| 2 | `disk.view` | the disk: select it, then type its name. The medium the system runs from is not listed |
+| 3 | `luks.view` | the disk passphrase |
+| 4 | `user.view` | the one account: name, password, hostname |
+| 5 | `agent.view` | nothing yet: the agent is set up on the installed system (`rang agent start`) |
+| 6 | `model.view` | nothing yet: no local model is offered |
+| 7 | `install.view` | a confirmation that shows the exact command, then the install runs |
+
+The views hold no logic: each line of them calls `installer` (`/usr/sbin/installer`), which
+checks every answer and refuses what is wrong, with the reason on the screen. Nothing on any
+disk changes before the confirmation of step 7. The disk is chosen by typing its own name
+while its row is selected; any other name is refused, and the install checks the pair again.
+The disk is always encrypted (LUKS2). The passphrase and the account password are asked on a
+plain screen between two views, twice, without echo: they are never on a command line. The
+recovery key the install makes is shown once, in the last view, and kept nowhere else. The
+answers live in `/run/installer`, in memory: a restart forgets them.
+
+One install runs at a time, from the wizard or from a shell: a second one is refused and
+leaves the first as it is. A passphrase or password file that is missing, empty or could not
+be typed later (a line break at the end of the passphrase, for one) is refused before the disk
+is touched.
+
+Without the wizard, from the shell of the live image:
+
+```sh
+installer plan --disk /dev/vda              # what would be erased and created; changes nothing
+installer run --answers answers.toml        # a scripted install (test/answers.toml is an example)
+installer help                              # every verb, the answers file, the steps
+/usr/libexec/os/installer-wizard answers.toml   # the wizard, with the account taken from a file
+```
+
+The wizard takes the account, the hostname and the two secret files from an answers file,
+never the disk. The Wi-Fi part of step 1 needs `nmcli`, which the image does not carry yet:
+today the install needs a wired network.
 
 ## Agents
 
@@ -123,9 +170,14 @@ one argument).
 a last line that says what Enter will run. Enter runs a program in the foreground and the box
 comes back when it ends; `Tab` completes, `Esc` clears, `M-Enter` is a shell, `F1` lists the
 keys. Where the terminal cannot draw a box (`TERM=dumb`, a pipe) or with `--plain` it is a
-line prompt: `Tab` prints the matches as numbered lines, Enter runs the first. Views, system
-actions and installs are listed but not started from it yet. Two more commands read the core,
-and `rang(1)` has the details:
+line prompt: `Tab` prints the matches as numbered lines, Enter runs the first.
+
+Enter on a view opens it with `vw run`. Enter on a command that is not installed installs
+nothing: the last line becomes the choice `[a] install  [t] try  Esc`; `a` or `t` runs what
+`ao which --json` gives for it, and the command that was typed runs when `ao` has ended well.
+Of the system actions `shell` and `agent` work today; the others are listed, say that they are
+not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
+details:
 
 ```sh
 rang launcher                   # the box, in this terminal
@@ -217,8 +269,8 @@ pseudo-terminal: nothing can be typed into it, a read from it ends at once, `TER
 what each test prints with its timing, one asciicast file per test. At the end of the test
 job `test/ci-film.py` makes one film of the run from those recordings: per test a card
 with its command, its result and its counts, then its terminal as it drew it; then the
-pictures of the graphical smoke test with their captions; then the table of the results.
-The film is rendered, not recorded (a terminal emulator replays each recording, the frames
+recording of the graphical smoke test's session; then the table of the results.
+But for that session the film is rendered, not recorded (a terminal emulator replays each recording, the frames
 are drawn and encoded as H.264 in an MP4 of 1280x720), and it is not in real time: every
 silence of two seconds or more is one second of film, the rest runs eight times faster,
 and at most thirty rows of output appear per second; the tests together are held to six
@@ -240,9 +292,16 @@ version and sha256 in `test/film-requirements.txt`) is installed by `test/film-s
 into `out/`; `test/film-test.py` renders a film from a made-up job and checks its frames,
 without a VM.
 
-A video of the graphical session can take the place of the pictures: when `run.json` of
-the report has `"desktop_film": {"file": "<name>.mp4", "caption": "..."}` and that file is
-in the report, `test/ci-film.py` puts it into the film where the pictures would be.
+The graphical session is recorded inside the guest, because sway runs there on its headless
+backend and the display of the virtual machine shows nothing of it: a recorder
+(`test/smoke-recorder-guest.sh`, wf-recorder, installed on the test disk only) runs from the
+start of sway to the last view, at 10 frames a second and the lowest priority, for 180 s
+and 6 MiB at most. The boot and the unlocking of the disk, before sway, are not in it. It
+never decides the result of the smoke test: if there is no whole recording, if it cannot be
+decoded to its last frame (all of them are, before the first is shown), if nothing
+moves in it, or if the passphrase of the test disk were in anything the guest printed, the
+film shows the screenshots with their captions instead, and the log says why. The
+recording itself is in the `report` artifact of the workflow run and is not published.
 
 ## Privacy guard
 

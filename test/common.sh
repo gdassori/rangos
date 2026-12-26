@@ -2,12 +2,17 @@
 # Usage: qemu_py <image> <mode> [args...]. Needs docker and /dev/kvm; nothing is installed on the host.
 # EXTRA_DISK=<path to raw image> (env var, optional): attaches that file as an extra virtio
 # disk (/dev/vda in the guest; the ESP becomes /dev/vdb), e.g. to test mounting a filesystem other than the rootfs/ESP.
+# EXTRA_DISK2=<path to raw image> (env var, optional, only with EXTRA_DISK; T11.3): a second
+# extra virtio disk, after the first one (the ESP then comes third). Which name each disk
+# gets in the guest is for the test to find out (by size), not to assume.
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
 # needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
 # LIVE_FIRST=1 (env var, optional, T10.11): the firmware boots the live image whatever
 # EXTRA_DISK holds. Needed as soon as that disk has a boot loader of its own (an installed
 # disk): without it the firmware chooses between the two.
+# DISK_BUS=virtio|nvme (env var, optional, T02.3): the bus of the disk an .efi image is
+# booted from (default virtio).
 # Secrets are passed by file, never as a string (F30): an environment variable given to
 # `docker run -e` is on docker's argv and in the container's metadata. The three variables
 # below carry paths only; each file must be inside this repository checkout (in practice
@@ -58,6 +63,12 @@ qemu_py() {
     extra_disk_mount="-v $(realpath "$EXTRA_DISK"):/image/extra-disk.img"
     extra_disk_env="-e EXTRA_DISK=/image/extra-disk.img"
   fi
+  if [ -n "${EXTRA_DISK2:-}" ]; then
+    [ -n "${EXTRA_DISK:-}" ] || { echo "EXTRA_DISK2 needs EXTRA_DISK" >&2; return 1; }
+    [ -e "$EXTRA_DISK2" ] || { echo "no such file: $EXTRA_DISK2" >&2; return 1; }
+    extra_disk_mount="$extra_disk_mount -v $(realpath "$EXTRA_DISK2"):/image/extra-disk2.img"
+    extra_disk_env="$extra_disk_env -e EXTRA_DISK2=/image/extra-disk2.img"
+  fi
   passphrase_file=""
   if [ -n "${PASSPHRASE_FILE:-}" ]; then
     [ -f "$PASSPHRASE_FILE" ] || { echo "no such file: $PASSPHRASE_FILE" >&2; return 1; }
@@ -90,7 +101,7 @@ qemu_py() {
   docker run --rm --name "$name" --device /dev/kvm \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
-    -e LIVE_FIRST="${LIVE_FIRST:-}" \
+    -e LIVE_FIRST="${LIVE_FIRST:-}" -e DISK_BUS="${DISK_BUS:-}" \
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \

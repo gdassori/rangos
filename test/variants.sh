@@ -19,7 +19,8 @@
 #     checks of test/sbom-check.py, the kernel marked is that variant's. Needs python3
 #     (3.11 or newer), like test/sbom.sh, which checks the default variant's document.
 # With /dev/kvm it also boots the two hardware variants once and prints what the guest
-# says. That part is information, never the verdict: their boot is T02.3's Done-check.
+# says. That part is information, never the verdict: test/hw-boot.sh (T02.3) and
+# test/variant-outputs.sh (T02.8) judge their boot.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
@@ -92,10 +93,10 @@ before=$(sha256sum "$(uki "$VARIANT")" 2>/dev/null)
 times=""
 for v in $VARIANTS; do
   [ "$v" != "$VARIANT" ] || continue
-  # From scratch: `efi` alone would reuse a root filesystem left by an earlier run.
+  # From scratch, and every output of the variant (T02.8): UKI, ISO and SBOM.
   rm -rf "out/$v"
   start=$(date +%s)
-  if VARIANT="$v" ./build.sh efi; then ok "VARIANT=$v ./build.sh efi"; else bad "VARIANT=$v ./build.sh efi"; fi
+  if VARIANT="$v" ./build.sh all; then ok "VARIANT=$v ./build.sh all"; else bad "VARIANT=$v ./build.sh all"; fi
   times="$times $v=$(($(date +%s) - start))"
 done
 expect "building the other variants left $(uki "$VARIANT") as it was" test "$before" = "$(sha256sum "$(uki "$VARIANT")" 2>/dev/null)"
