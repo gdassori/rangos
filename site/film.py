@@ -69,7 +69,7 @@ KINDS = {1: ("title", "test", "desktop", "results"), 2: ("step",)}
 # that an install does not bring (test/film-disk-guest.sh, test/qemu.py).
 ABOUT = (
     "The installed system on its own screen, in one take at real speed: a virtual machine with a screen, a keyboard and "
-    "a mouse, used from outside as a person would, from the passphrase of its disk to the logout. "
+    "a mouse, used from outside as a person would, from the passphrase of its disk to the login screen after the logout. "
     "The film is not a test and decides nothing."
 )
 FROM_TEST_DISK = (

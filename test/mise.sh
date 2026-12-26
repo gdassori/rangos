@@ -150,7 +150,7 @@ present() { p_out=$(apk info -e "$2" 2>/dev/null); echo "$1: [$p_out] rc=$?"; }
 # programs <TAG>: which of the programs a build from source needs are on the PATH.
 programs() {
 	p_found=
-	for p in gcc cc g++ c++ clang make cmake ninja python3 bash; do
+	for p in gcc cc g++ c++ clang make cmake ninja python3; do
 		if command -v "$p" >/dev/null 2>&1; then p_found="$p_found$p "; fi
 	done
 	echo "$1: [$p_found]"
@@ -382,18 +382,18 @@ if all "$out" "SCAFFOLD-RC=0" "CLEAN-STATE-RC=0" "CLEAN-COMMITS: 2" "CLEAN-STATU
 else
 	bad "baseline: /etc is clean at 2 commits (the install, the test's scaffolding)"
 fi
-if all "$out" "SHELL-OF-USER: /bin/sh" "ENV-ALL-COMPILE: [false]" "ENV-NODE-COMPILE: [false]" "ENV-OTHER-COMPILE: [false] [false] [false]" "ENV-NPM-SHIM: [false]" \
+if all "$out" "SHELL-OF-USER: /bin/bash" "ENV-ALL-COMPILE: [false]" "ENV-NODE-COMPILE: [false]" "ENV-OTHER-COMPILE: [false] [false] [false]" "ENV-NPM-SHIM: [unset]" \
 	"ENV-PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$home/.local/bin:$home/.local/share/mise/shims"; then
-	ok "the login shell has MISE_ALL_COMPILE=false and the same for node, python, ruby and erlang (MISE_NODE_COMPILE and so on) from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM=false (no bash), and the two directories of the home after the system's on the PATH"
+	ok "the login shell has MISE_ALL_COMPILE=false and the same for node, python, ruby and erlang (MISE_NODE_COMPILE and so on) from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM not set (the shell is bash, which the npm of mise needs), and the two directories of the home after the system's on the PATH"
 else
-	bad "the login shell has MISE_ALL_COMPILE=false and the same for node, python, ruby and erlang (MISE_NODE_COMPILE and so on) from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM=false (no bash), and the two directories of the home after the system's on the PATH"
+	bad "the login shell has MISE_ALL_COMPILE=false and the same for node, python, ruby and erlang (MISE_NODE_COMPILE and so on) from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM not set (the shell is bash, which the npm of mise needs), and the two directories of the home after the system's on the PATH"
 fi
 if all "$out" "BASE-PROGRAMS: []" "BASE-MISE-PACKAGE: [] rc=1" "BASE-MISE: []" "BASE-NODE: []" "BASE-HOME-LOCAL: []" \
 	"BASE-ROOT: /dev/mapper/$PRODUCT_ID-root on /" &&
 	rline "$out" 'BASE-LIBSTDCXX: \[libstdc\+\+\] rc=0' && line "$out" "BASE-LIBGCC: [libgcc] rc=0"; then
-	ok "baseline: libstdc++ and libgcc are installed; no mise (program or package), no node, no compiler, make, python3 or bash, nothing in ~/.local"
+	ok "baseline: libstdc++ and libgcc are installed; no mise (program or package), no node, no compiler, make or python3, nothing in ~/.local"
 else
-	bad "baseline: libstdc++ and libgcc are installed; no mise (program or package), no node, no compiler, make, python3 or bash, nothing in ~/.local"
+	bad "baseline: libstdc++ and libgcc are installed; no mise (program or package), no node, no compiler, make or python3, nothing in ~/.local"
 fi
 
 # Requests that must be refused.
@@ -408,7 +408,7 @@ else
 fi
 
 # `ao mise <tool>` gives mise the settings itself.
-quiet="ALL_COMPILE=[false] NODE_COMPILE=[false] PYTHON_COMPILE=[false] RUBY_COMPILE=[false] ERLANG_COMPILE=[false] NODE_NPM_SHIM=[false]"
+quiet="ALL_COMPILE=[false] NODE_COMPILE=[false] PYTHON_COMPILE=[false] RUBY_COMPILE=[false] ERLANG_COMPILE=[false] NODE_NPM_SHIM=[unset]"
 if all "$out" "NOPROFILE-CALLER: [unset] [unset] [unset]" "NOPROFILE-RC=0" "NOPROFILE-CHILD: <use><-g><node@22><python@3.13> $quiet" \
 	"ASKS-COMPILE-RC=0" "ASKS-COMPILE-CHILD: <use><-g><node@22> $quiet" \
 	"ASKS-LANGUAGE-RC=0" "ASKS-LANGUAGE-CHILD: <use><-g><python@3.13> $quiet"; then
@@ -478,9 +478,9 @@ if rline "$out" 'NODE-LIB: /lib/ld-musl-x86_64\.so\.1' &&
 	line "$out" "NODE-LIB: libstdc++.so.6 => /usr/lib/libstdc++.so.6" && line "$out" "NODE-LIB: libgcc_s.so.1 => /usr/lib/libgcc_s.so.1" &&
 	rline "$out" 'NODE-LIB: libc\.musl-x86_64\.so\.1 => /lib/ld-musl-x86_64\.so\.1' && ! has "$out" "Error loading shared library" &&
 	all "$out" "AFTER-PROGRAMS: []" "OBJECT-FILES: 0"; then
-	ok "nothing was compiled: the node binary is a prebuilt one for musl, linked against the base set's libstdc++ and libgcc; still no compiler, make, python3 or bash, and no object file in the home"
+	ok "nothing was compiled: the node binary is a prebuilt one for musl, linked against the base set's libstdc++ and libgcc; still no compiler, make or python3, and no object file in the home"
 else
-	bad "nothing was compiled: the node binary is a prebuilt one for musl, linked against the base set's libstdc++ and libgcc; still no compiler, make, python3 or bash, and no object file in the home"
+	bad "nothing was compiled: the node binary is a prebuilt one for musl, linked against the base set's libstdc++ and libgcc; still no compiler, make or python3, and no object file in the home"
 fi
 if [ "$mise_ok" -eq 1 ] && [ "$use_ok" -eq 1 ] && [ "$node_ok" -eq 1 ] && all "$out" "ENV-ALL-COMPILE: [false]" "MISE-SETTING-ALL-COMPILE: [false]"; then
 	ok "Done-check 1: \`ao mise\` (mise $MISE_VERSION), then \`mise use -g node@22\` and \`node --version\` ($node_version) print versions with MISE_ALL_COMPILE=false"

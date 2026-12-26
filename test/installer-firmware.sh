@@ -190,7 +190,8 @@ rm -rf $F/sys/bus/*/devices/*
 # --- 5. run: the index first, then the disk, then exactly the pick. ---
 # installed: the packages of the real `apk add`
 installed() { grep '^apk ' $F/calls | grep -v -e --simulate | sed -n 's/^.* add \(.\+\)$/\1/p' | head -n1; }
-base=$(sed -n 's/^BASE_PACKAGES="\(.*\)"$/\1/p' /src/overlay/usr/sbin/installer)
+# The base set, and the packages of the login (T08.1), which the same call installs.
+base="$(sed -n -e 's/^BASE_PACKAGES="\(.*\)"$/\1/p' -e 's/^LOGIN_PACKAGES="\(.*\)"$/\1/p' /src/overlay/usr/sbin/installer | tr '\n' ' ')"
 for id in intel-realtek amd-mediatek; do
 	plan $MACHINES/$id.txt
 	run --described-machine $MACHINES/$id.txt
