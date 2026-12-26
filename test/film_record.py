@@ -13,9 +13,9 @@ keyboard and tablet, one at a time, at the pace of a hand; no program is started
 way, and nothing is cut or sped up.
 
 Two things of this boot are not as on a machine, both given from outside, not on the disk
-(systemd's stub reads them from the machine's SMBIOS): `console=tty0`, because the installed
-system talks on the serial line only and its question for the passphrase would not be on the
-screen, and `os.film=1`, which tells the test disk that this is not the smoke test.
+(systemd's stub reads them from the machine's SMBIOS): `console=tty0`, because this disk
+is installed for the tests, which talk to it on the serial line (`serial_console`, T02.19),
+and its question for the passphrase would not be on the screen, and `os.film=1`, which tells the test disk that this is not the smoke test.
 
 What is on the screen is read off its pictures (film_read.py). The next key is typed when
 the text a person would wait for is there, and each part of the film (STEPS) counts only

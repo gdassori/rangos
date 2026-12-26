@@ -33,6 +33,9 @@
 # in packages_extra, as this still does, changes nothing.
 # PACKAGES_EXTRA="<name> ..." (env var, optional, T10.11): more packages for the installer's
 # packages_extra, for a test that needs one on the built disk from the first boot on.
+# SCREEN_ONLY=1 (T02.19, opt-in): the disk of an install with the defaults, which asks for its
+# passphrase on the screen and leaves the serial line alone (test/screen.sh). Without it the
+# installer is told serial_console = "yes": every other test talks to the disk that way.
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
@@ -68,6 +71,9 @@ doas_pkgs=""
 [ -z "${DOAS:-}" ] || doas_pkgs=" doas"
 more_pkgs=""
 [ -z "${PACKAGES_EXTRA:-}" ] || more_pkgs=" $PACKAGES_EXTRA"
+
+serial_answer='serial_console = "yes"'
+[ -z "${SCREEN_ONLY:-}" ] || serial_answer=""
 
 mkdir -p "$ROOT/out/test"
 passf="$ROOT/out/test/mkinstalled.$$.pass"
@@ -326,6 +332,7 @@ hostname = "\$ID"
 user = "$DEFAULT_USER"
 user_password_file = "/tmp/userpass"
 packages_extra = "$desktop_pkgs$doas_pkgs$more_pkgs"
+$serial_answer
 ANSWERS
 private_install /usr/sbin/installer run --answers /tmp/answers.toml
 
@@ -347,6 +354,8 @@ $desktop_setup
 $doas_setup
 
 umount /mnt/sys /mnt/proc /mnt/dev
+echo "mkinstalled: cmdline: \$(tail -n 1 /mnt/etc/kernel/cmdline)"
+echo "mkinstalled: login on the serial line: \$(grep -c '^ttyS0:' /mnt/etc/inittab)"
 
 # Test-only boot-report (never the product's init path, T02.15 Done-check): proves the root
 # really is ext4 on /dev/mapper/<PRODUCT_ID>-root before the login prompt. The installer (T11.1) must

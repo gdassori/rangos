@@ -1,0 +1,3 @@
+# A disk installed with the defaults asks for its passphrase on the screen, takes it from the
+# keyboard and leaves the serial line alone (one install, two boots) (T02.19).
+test/screen.sh

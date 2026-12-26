@@ -40,6 +40,9 @@
                                              SMOKE_TIMEOUT (default 120s per step) are env
                                              overrides; COMMIT_SHA/RUN_DATE are recorded in
                                              run.json verbatim if set.
+  qemu.py screen <disk.img> <case>          T02.19: boot an installed disk with a screen and
+                                             talk to it there: see test/screen.py.
+                                             $PASSPHRASE_FILE as above.
   qemu.py film <disk.img> <outdir>          F80: boot the same disk with a screen, use it as
                                              a person does and record the screen: see
                                              test/film_record.py. $PASSPHRASE_FILE,
@@ -82,7 +85,8 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, screen=""):
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, screen="",
+                 smbios_cmdline="console=tty0 os.film=1"):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
@@ -94,13 +98,15 @@ class Vm:
             args += ["-device", "virtio-gpu-pci"]
         # screen=<path of a socket> (F80, test/film_record.py): a plain VGA screen of 1280x800
         # and a USB tablet, driven and photographed from outside through a QMP monitor on that
-        # socket; what the disk's own kernel command line lacks for a machine with a screen is
-        # added from outside, through SMBIOS (systemd's stub appends it).
+        # socket. smbios_cmdline: added from outside to the disk's own kernel command line,
+        # through SMBIOS (systemd's stub appends it): the disk of the film is installed for the
+        # tests that talk to it on the serial line, and must ask on the screen this once.
         if screen:
             args += ["-vga", "none", "-device", "VGA,edid=on,xres=1280,yres=800",
                      "-device", "qemu-xhci", "-device", "usb-tablet",
-                     "-qmp", f"unix:{screen},server=on,wait=off",
-                     "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 os.film=1"]
+                     "-qmp", f"unix:{screen},server=on,wait=off"]
+            if smbios_cmdline:
+                args += ["-smbios", f"type=11,value=io.systemd.stub.kernel-cmdline-extra={smbios_cmdline}"]
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
@@ -707,6 +713,11 @@ def main():
         import film_record  # imports this file in its turn, as a module
 
         return film_record.main(image, argv[2])
+
+    if mode == "screen":
+        import screen
+
+        return screen.main(image, argv[2])
 
     vm, rc = boot_vm(image, direct, net)
     if vm is None:
