@@ -104,9 +104,8 @@ cd "$HOME" || exit 1
 # open_box: the launcher in a new terminal. Each part has its own, so that no wait is met by
 # what an earlier program left on the screen, and doas (persist) asks in each.
 open_box() {
-	$T kill-server 2> /dev/null
-	if ! $T new-session -d -s "$PANE" -x 100 -y 30 "rang launcher; sleep 600"; then
-		bad "a tmux terminal for the launcher"
+	if ! new_terminal -s "$PANE" -x 100 -y 30 "rang launcher; sleep 600"; then
+		bad "a tmux terminal for the launcher: $why"
 		exit 1
 	fi
 	steps "wait:1 $BOX"
@@ -213,6 +212,6 @@ steps type:agent 'wait:1 │ █ agent .* system +│' 'wait:1 │ Enter  run /u
 stepped "agent runs rang agent start (no agent is installed and there is no network: it says so and ends)"
 show "rang agent start, from its row"
 
-$T kill-server 2> /dev/null
+end_terminal || bad "$why"
 echo "launcher-actions-guest: the end"
 exit $fail

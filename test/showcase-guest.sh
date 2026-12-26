@@ -30,6 +30,13 @@ text() {
 T="tmux -u -L showcase"
 PANE=showcase
 
+# stuck: the old terminal did not end. Nothing can be captured after that: the reason, and
+# an exit status with which test/showcase.sh fails and prints these last lines.
+stuck() {
+	echo "FAIL - $why"
+	exit 1
+}
+
 # screen <id> <command line> <step>...: types the command line into the shell of a new
 # terminal, then takes the steps in order (`steps`, test/view-wait.sh): wait:<condition>,
 # keys:<key>..., type:<text>. The capture is the screen on which the last `wait` was met.
@@ -39,8 +46,12 @@ screen() {
 	id=$1
 	line=$2
 	shift 2
-	$T kill-server 2>/dev/null
-	$T new-session -d -s showcase -x 100 -y 28 || { echo "@@CAP $id 127@@"; echo "@@END@@"; return 1; }
+	new_terminal -s showcase -x 100 -y 28
+	case $? in
+	0) ;;
+	1) stuck ;;
+	*) echo "@@CAP $id 127@@"; echo "@@END@@"; return 1 ;;
+	esac
 	# The shell's prompt first: keys sent before it would be echoed twice on the screen.
 	i=0
 	while [ $i -lt 40 ] && ! $T capture-pane -p -t showcase | grep -q '[^[:space:]]'; do
@@ -75,7 +86,7 @@ view() {
 		i=$((i + 1))
 	done
 	echo "@@QUIT $id $ended@@"
-	$T kill-server 2>/dev/null
+	end_terminal || stuck
 	pkill -KILL -x vw 2>/dev/null
 }
 
@@ -148,7 +159,7 @@ view vw-confirm /tmp/disk.view \
 # A view with a mistake: the shell's own screen, no view is drawn.
 screen vw-broken 'cat /tmp/unknown-field.view; vw check /tmp/unknown-field.view; echo "exit status $?"' \
 	'wait:1 ^exit status [0-9]'
-$T kill-server 2>/dev/null
+end_terminal || stuck
 
 text rang-help rang --help
 text ao-help ao --help

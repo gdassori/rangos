@@ -48,9 +48,11 @@ T="tmux -u -L launcher-tui"
 PANE=box
 BOX='┌(─){74}┐'
 start() {
-	$T kill-server 2> /dev/null
 	rm -f "$HOME/left" "$HOME/timings"
-	$T new-session -d -s "$PANE" -x 100 -y 30 "rang launcher --print-timings 2> $HOME/timings; echo \$? > $HOME/left; sleep 600"
+	if ! new_terminal -s "$PANE" -x 100 -y 30 "rang launcher --print-timings 2> $HOME/timings; echo \$? > $HOME/left; sleep 600"; then
+		bad "a tmux terminal for the launcher: $why"
+		exit 1
+	fi
 }
 # left: waits for the launcher to end; its exit status is then in $HOME/left.
 left() {
@@ -63,10 +65,7 @@ left() {
 }
 timing() { awk -v name="$1" '$1 == name { print $2 }' "$HOME/timings" 2> /dev/null; }
 
-if ! start; then
-	bad "a tmux terminal for the launcher"
-	exit 1
-fi
+start
 
 # --- the box ---------------------------------------------------------------------------------
 steps "wait:1 ^ {12}$BOX\$" 'wait:1 │ > +│'
@@ -183,5 +182,5 @@ else
 	bad "start to first frame (--print-timings): first_frame_ms '$first', a second start '$again': over 80 ms, or not printed"
 fi
 
-$T kill-server 2> /dev/null
+end_terminal || bad "$why"
 exit $fail

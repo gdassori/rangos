@@ -1,0 +1,2 @@
+# F87: a tmux server is gone before a test starts the next one (one boot).
+test/tmux-restart.sh
