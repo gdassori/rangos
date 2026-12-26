@@ -48,7 +48,7 @@ T="tmux -u -L launcher-tui"
 PANE=box
 BOX='┌(─){74}┐'
 start() {
-	$T kill-server 2> /dev/null
+	end_terminal
 	rm -f "$HOME/left" "$HOME/timings"
 	$T new-session -d -s "$PANE" -x 100 -y 30 "rang launcher --print-timings 2> $HOME/timings; echo \$? > $HOME/left; sleep 600"
 }
@@ -183,5 +183,5 @@ else
 	bad "start to first frame (--print-timings): first_frame_ms '$first', a second start '$again': over 80 ms, or not printed"
 fi
 
-$T kill-server 2> /dev/null
+end_terminal
 exit $fail
