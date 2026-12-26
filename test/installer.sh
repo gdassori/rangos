@@ -386,7 +386,7 @@ vw run --once /tmp/vw-check.view > /tmp/vw-check.out 2>&1
 echo "VW-RUN: rc=$? $(grep -cxF "  $(hostname)" /tmp/vw-check.out)"
 sed 's/^/VW-OUT: /' /tmp/vw-check.out
 # T08.13: the installer copies the launcher's helper too, the program `rang launcher`
-# starts. git is a program of this system: the first row for `gi` is git, with an argv
+# starts. git is a program of this system: the first row for `git` is git, with an argv
 # from an absolute path; nothing typed is not an error; and the cache the query leaves
 # is a file of this user alone.
 echo "LAUNCHER-BINARY: $(stat -c '%a %U:%G' /usr/libexec/os/os-launcher 2>&1)"

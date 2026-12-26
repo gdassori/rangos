@@ -61,6 +61,11 @@ done
 judged 0 "the runner is slow" 13.2 11.7 "desktop in run 51974726202, red before F91"
 judged 0 "less than 1.5 s more" 5.2 3.8 "just under the margin"
 judged 1 "the card holds the boot" 5.3 3.8 "at the margin on a fast runner"
+judged 1 "whatever the ratio" 23.5 20 "a long boot, held up by the 3.5 s of F17"
+judged 1 "whatever the ratio" 23.0 20.0 "at the cap"
+judged 1 "whatever the ratio" 19.3 16.3 "at the cap"
+judged 0 "less than 3 s, and up to 1.2 is usual" 22.9 20.0 "just under the cap in a usual ratio"
+judged 1 "less than 3 s, and over 1.2" 14.6 11.7 "just under the cap, not in a usual ratio"
 judged 1 "no time to OS-READY" "" 3.8 "no boot with a card"
 judged 1 "no time to OS-READY" 4.2 "" "no boot without a card"
 
