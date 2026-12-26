@@ -320,7 +320,10 @@ impl Service {
             return;
         }
         let first = !std::mem::replace(&mut m.listens, true);
-        let signal = m.lines.push(&buf[..n]).or(first.then_some(Signal::Manager));
+        // What came while nobody listened is not known, so a new subscription always leads to a
+        // question, whatever else is in its first piece: a signal of the radio alone may not.
+        let said = m.lines.push(&buf[..n]);
+        let signal = if first { Some(Signal::Manager) } else { said };
         let (Some(signal), Some(link)) = (signal, &self.link) else { return };
         let named = self.written != up(link);
         if let Some(when) = plan(signal, link.wifi, named, Instant::now(), self.asked) {
@@ -732,6 +735,9 @@ mod tests {
         assert_eq!(lines.push(device.as_bytes()), Some(Signal::Radio));
         assert_eq!(lines.push(gone.as_bytes()), Some(Signal::Manager));
         assert_eq!(lines.push(format!("{radio}{manager}{config}{radio}").as_bytes()), Some(Signal::Manager));
+        // The stronger one wins, whichever comes first.
+        assert_eq!(lines.push(format!("{manager}{radio}").as_bytes()), Some(Signal::Manager));
+        assert_eq!(lines.push(format!("{radio}{manager}").as_bytes()), Some(Signal::Manager));
         assert_eq!(lines.push(config.as_bytes()), None);
         assert_eq!(lines.push(&device.as_bytes()[..30]), None);
         assert_eq!(lines.push(&device.as_bytes()[30..]), Some(Signal::Radio));
@@ -756,6 +762,64 @@ mod tests {
         assert_eq!(plan(Signal::Radio, true, true, now, ago(10)), after(20));
         assert_eq!(plan(Signal::Radio, true, true, now, ago(50)), after(1));
         assert_eq!(plan(Signal::Radio, true, false, now, ago(0)), after(2));
+    }
+
+    /// Each new subscription leads to a question soon, whatever is in the first piece that its
+    /// dbus-monitor writes: here a real child process, asked about 0.1 s ago, so that a signal
+    /// of the radio alone would wait for 30 s with a named Wi-Fi network, and for ever by cable.
+    #[test]
+    fn a_new_subscription_always_asks() {
+        const HEADER: &str = "#type\ttimestamp\tserial\tsender\tdestination\tpath\tinterface\tmember\n#\t\t\t\t\tin_reply_to\n";
+        const RADIO: &str = "sig\t1.5\t9\t:1.4\t<none>\t/org/freedesktop/NetworkManager/AccessPoint/7\torg.freedesktop.DBus.Properties\tPropertiesChanged\n";
+        let manager = RADIO.replace("/AccessPoint/7", "");
+        let out = std::env::temp_dir().join(format!("netstate-first-{}", std::process::id()));
+        let mut service = match Service::new(Places { out: out.clone(), ..Places::standard() }) {
+            Err(e) if forbidden(&e) => return skipped("a_new_subscription_always_asks", &e),
+            service => service.unwrap(),
+        };
+        // The pieces come one by one: `cat` writes what it reads, and the next piece is written
+        // only when the one before it has been read here.
+        let mut pieces = |link: Link, line: &str, pieces: &[&str]| -> Vec<Option<Duration>> {
+            let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut to = child.stdin.take().unwrap();
+            service.link = Some(link);
+            service.written = line.into();
+            service.monitor = Some(Monitor { child, lines: Lines::default(), since: Instant::now(), listens: false });
+            let due = pieces
+                .iter()
+                .map(|piece| {
+                    to.write_all(piece.as_bytes()).unwrap();
+                    let now = Instant::now();
+                    service.asked = Some(now - Duration::from_millis(100));
+                    service.due = None;
+                    service.signals();
+                    service.due.map(|due| due - now)
+                })
+                .collect();
+            let mut monitor = service.monitor.take().unwrap();
+            assert!(monitor.listens);
+            drop(to);
+            monitor.child.wait().unwrap();
+            due
+        };
+        let soon = |due: &Option<Duration>| due.is_some_and(|d| d <= ASK_EVERY);
+        let (start, end) = HEADER.split_at(20);
+        for (link, line, radio) in [(wired as fn() -> Link, "eth0 up", false), (wired, "portal", false), (wifi, "home 72%", true)] {
+            for first in [HEADER.to_string(), format!("{HEADER}{RADIO}"), format!("{HEADER}{RADIO}{manager}"), RADIO.to_string()] {
+                let due = pieces(link(), line, &[&first, RADIO, &format!("{RADIO}{manager}"), &format!("{manager}{RADIO}")]);
+                assert!(soon(&due[0]), "{line}, {first:?}: {due:?}");
+                // The control: the same signal later is one of the radio, and waits.
+                assert_eq!(due[1].is_some(), radio, "{line}: {due:?}");
+                assert!(!soon(&due[1]), "{line}: {due:?}");
+                assert!(soon(&due[2]) && soon(&due[3]), "{line}: {due:?}");
+            }
+            // A header in two pieces: the first leads to the question; the second is whole lines
+            // again, with the signal behind it.
+            let due = pieces(link(), line, &[start, &format!("{end}{RADIO}")]);
+            assert!(soon(&due[0]) && !soon(&due[1]), "{line}: {due:?}");
+            assert_eq!(due[1].is_some(), radio, "{line}: {due:?}");
+        }
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     /// A question without an answer: again after growing pauses, with an end, and then the
