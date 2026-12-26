@@ -1015,7 +1015,7 @@ CI report v2 on GitHub Pages. Requested by the user 2026-12-25: "migliora la CI,
 
 ### T10.18 The test job in parallel parts, under 25 minutes (F83) [M2]
 New 2026-12-26 from finding F83. Detail: `plan/design/10-quality.md` (D10.3), `.github/workflows/vm.yml`.
-- Status: [~] with a worker since 2026-12-26 (branch task/T10.18; its first commit, the limit alone, is a pull request of its own).
+- Status: [~] with a worker since 2026-12-26 (branch task/T10.18; the limit alone, 60 to 90 minutes, is pull request 52: merge it first).
 - Depends: T10.14, T10.17
 - Done-check: a run of the workflow executes every line of the test lists exactly once, in parallel jobs that share one build of the images; from the start of the first job to the end of the last test under 25 minutes on a GitHub runner; one red test makes the run red, and a part that was cancelled or never reported too; the published page of the run has the same content as before from all parts; adding a test is still one file in `test/ci.d/`, and no part has to be chosen by hand.
 - Out of scope: fewer tests, or a cache that would let an old image pass for a new one.
