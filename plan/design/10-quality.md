@@ -126,7 +126,15 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   `test` (variant x medium) downloads, enables KVM (udev step), runs `test/vm` suites inside the
   `PRODUCT_ID-qemu` container (published to `ghcr.io/<org>/` and pinned by digest);
   a final job aggregates JUnit-style results. Required status checks = the "every PR" cells.
-- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes.
+- As built (T10.18, 2026-12-26): the job `build` builds all variants at the same time, boots the
+  image once and hands out/ on as one archive (an artifact keeps no modes, owners or times), its
+  SHA-256 as a job output; five jobs `part` unpack it, compare every file with the list made
+  before packing and run the tests; the job `test` joins their results and gives the verdict.
+  The parts come from the durations in `test/ci-seconds`, longest first (`test/ci-parts.py`).
+  Five and not more: about twenty jobs run at once for the repository, and four to six branches
+  are in CI at the same time.
+- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes. T10.18 asks for
+  less than 25 minutes from the start of the first job to the end of the last test.
 - Rejected: self-hosted only (security of PR code on a personal machine); running the matrix
   in Docker without KVM (too slow for installed tests).
 

@@ -1,6 +1,8 @@
-# End-to-end tests the CI workflow runs after `./build.sh all` and the boot test, one shell
-# command per line (ruling 1.34). Keep each line self-contained (it may build its own disk
-# images under out/).
+# End-to-end tests the CI workflow runs after the builds of every variant and the boot test,
+# one shell command per line (ruling 1.34). Keep each line self-contained (it may build its
+# own disk images under out/): in CI the lines run in several parts at the same time, each
+# on a machine of its own (test/ci-parts.py), so a line finds the images there and must not
+# count on what another line leaves.
 # A new test does not go here: a task adds its own file test/ci.d/<task id>.list in this
 # same format (see test/ci.d/README), so that two open branches never edit the same file.
 # test/ci-list.py runs the lines below first, then the files of test/ci.d/ by name.
