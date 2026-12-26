@@ -92,6 +92,15 @@ the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release
 [`docs/versions.md`](docs/versions.md) has the scheme, what the build refuses, and the dates of
 the pinned Alpine branch.
 
+## Agents
+
+`rang agent` lists, chooses, checks, signs in to, starts and asks coding agents. The system
+ships the definition of one, Claude Code: on an installed system `rang agent start` installs
+it, after asking, and starts it. Any other command-line agent is added with one small file in
+`~/.config/<product id>/agents.d/`: the commands that check, start and ask it, and what it can
+do. [`docs/agents.md`](docs/agents.md) describes that file and the verbs; `docs/agents/` has
+example definitions for three other tools, tested for their format only.
+
 ## Commands database
 
 `tools/gen-commands/run.sh` generates the commands database into `commands/generated/`: one line
@@ -100,6 +109,23 @@ checked by `vw cmd check`. It reads five public inputs, pinned by checksum in
 `commands/SOURCES.lock`; hand-written entries live in `tools/gen-commands/overrides.cmd`.
 Credits: the command descriptions come from [tldr-pages](https://github.com/tldr-pages/tldr)
 (CC BY 4.0); `commands/ATTRIBUTION` lists every input and its terms.
+
+## Launcher
+
+The launcher is the small text box that starts things. Its core is the crate `views/launcher`:
+the rows (programs of the login `PATH`, `.desktop` applications, views, system actions, and
+the commands that can be installed), their ranking for a typed line, and what a row runs: an
+argv with an absolute program, never a string for a shell (the one exception is the row that
+hands a line with `|`, `>`, `&&`, `;` or `$(` to `bash -lc`, as one argument). It draws nothing
+yet; two commands read it (`rang launcher --help` has their usage, `rang(1)` the details):
+
+```sh
+rang launcher query --json tm   # the rows for a typed line, best first, and their argv
+rang launcher bench             # index and keystroke times on 15 000 made-up rows
+```
+
+`rang launcher` starts `/usr/libexec/os/os-launcher`, built with `vw` by `./build.sh views`.
+`bench` exits 1 over a budget: 30 ms to read the rows warm, 16 ms from a line to its rows.
 
 ## CLI catalogue
 
@@ -124,6 +150,8 @@ the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
 - [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
   by default, and the page lists every field it may carry and what is never collected. Nothing
   is collected or sent today: the client, the schema and the backend are not written.
+- [`docs/agents.md`](docs/agents.md): the file an agent is defined by, and the verbs of
+  `rang agent`.
 - [`docs/man/`](docs/man/): the man pages of `rang` and `ao`.
 
 ## Plan

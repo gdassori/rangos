@@ -24,7 +24,7 @@ back up and restore user data and /etc (restic) (owned by T04.5).
 write and verify an installer image to a USB disk (owned by T11.7).
 .TP
 .B agent
-install, check, log in to and start the agent (Claude Code) (owned by T06.1).
+list, choose, check, log in to, start and ask the coding agents (owned by T06.1).
 .TP
 .B channel
 switch the update channel (stable/beta) (owned by T11.6).
@@ -34,6 +34,9 @@ check, apply or roll back a signed update (owned by T11.6).
 .TP
 .B rebuild
 rebuild the OS from /data/recipe into a new slot (owned by T02.13).
+.TP
+.B apply
+make the installed packages match /etc/apk/world (owned by T05.11).
 .TP
 .B repo
 add or remove an external apt repository (owned by T05.8).
@@ -49,6 +52,9 @@ switch or inspect the desktop theme and contrast (owned by T08.6).
 .TP
 .B ui
 adjust UI scale (owned by T08.6).
+.TP
+.B launcher
+what the launcher shows for a typed line; its timings (owned by T08.13).
 .TP
 .B power
 power profile and suspend control (owned by T03.4).
@@ -74,18 +80,47 @@ repair a broken update or ESP (owned by T04.6).
 .B audit
 list installed packages with known security fixes pending (owned by T09.6).
 .SH AGENT
-\fBagent\fR installs, checks, signs in to and starts the coding agent, Claude Code.
+\fBagent\fR lists, chooses, checks, signs in to, starts and asks the coding agents. An agent is described by one file, \fIid\fR.agent: the system's are in /usr/share/\fIproduct id\fR/agents.d (one is shipped, \fBclaude\fR, Claude Code), a person's own in ~/.config/\fIproduct id\fR/agents.d. A file there cannot take the id of a shipped agent: it is reported and not used. Where no agent is named, the active one is meant: the one chosen with \fBuse\fR, Claude Code before any choice.
 .TP
-.B rang agent start \fR[\-\-yes] [\-\- \fIarguments\fR...]
-Starts the agent. When it is not installed yet, \(lqao claude\-code\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\-\-yes: do not ask; required where there is no terminal). What follows \-\- is handed to the agent: \(lqrang agent start \-\- \-\-version\(rq.
+.B rang agent list
+Prints one line for each definition: the id (after a * for the active agent), the title, what the definition says of the agent (caps, needs, perm) and the file. A file that is not a definition is named on standard error as \fIfile\fR:\fIline\fR: \fImessage\fR, and the exit status is 1.
 .TP
-.B rang agent check \fR[\-\-json]
-Prints one line: the installed version, and whether somebody is logged in. Exits 0 if the agent is installed and runs, 1 otherwise. Plain \(lqrang agent\(rq is the same.
+.B rang agent use \fIid\fR
+Makes \fIid\fR the active agent: the id is recorded in ~/.config/\fIproduct id\fR/agent, and written to /run/os/agent.state, which the status line shows, if the agent is installed and runs; \(lqoff\(rq is written there if it is not.
 .TP
-.B rang agent login
-Runs the agent's own sign\-in with a Claude subscription, on a terminal: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \fBcheck\fR.
+.B rang agent start \fR[\-\-yes] [\fIid\fR] [\-\- \fIarguments\fR...]
+Starts the agent. When Claude Code is not installed yet, \(lqao claude\-code\(rq is run first (it installs bash with it, which the agent runs commands with): it shows the plan and asks (\-\-yes: do not ask; required where there is no terminal). What follows \-\- is handed to the agent: \(lqrang agent start \-\- \-\-version\(rq. An agent is installed like that only where its definition names a package (\(lqroute apk\(rq); for any other the command to install it is printed.
+.TP
+.B rang agent check \fR[\-\-json] [\fIid\fR | \fIfile\fR.agent]...
+Prints one line for each agent named, for every agent when none is: the version its own check command prints, and for Claude Code whether somebody is logged in. A \fIfile\fR (a name with a / in it, or one that ends in .agent) is only read: one line says that it is a definition, or what is wrong with it, as \fIfile\fR:\fIline\fR: \fImessage\fR on standard error. Exits 0 if every agent named is installed and runs and every file named is a definition; with nothing named, if the active agent is installed and runs and every file of the two directories is a definition. Plain \(lqrang agent\(rq is the same.
+.TP
+.B rang agent login \fR[\fIid\fR]
+Runs the agent's own sign\-in, on a terminal. Claude Code's is with a Claude subscription: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \fBcheck\fR.
+.TP
+.B rang agent ask \fR[\-\-model \fIname\fR] [\fIid\fR]
+Reads one prompt from standard input, without its last newline, hands it to the agent and prints the agent's answer. Only an agent whose definition says \(lqcaps oneshot\(rq is asked; any other is refused. The prompt is one argument of the agent's command, or its standard input, as the definition says: it is never split and never read by a shell. A prompt that starts with \- is refused where the definition's command has no \-\- before it. \-\-model names the model for an agent whose command takes one (Claude Code's does). Exit status: 0 with the answer, 1 if the agent is not installed, fails or has not answered after 300 seconds, 2 if the request is refused.
 .PP
-The agent keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of the agent.
+Claude Code keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of every agent, and so are WAYLAND_DISPLAY, SWAYSOCK, DBUS_SESSION_BUS_ADDRESS and SSH_AUTH_SOCK. docs/agents.md of the sources describes the file an agent is defined by.
+.SH LAUNCHER
+The launcher is the small text box that starts programs. Of it, \fBrang launcher\fR has two commands so far; both only read.
+.TP
+.B rang launcher query \fR[\-\-json] [\-\-] \fItext\fR
+Prints the rows the launcher shows for the typed line \fItext\fR (one argument: put it in quotes), best first, eight at most, and what Enter would do on each. Nothing is run. With an empty text it prints the pinned rows and the five most used ones. A row is a \fBprogram\fR (an executable in the directories of the login PATH: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin, /bin and ~/.local/bin; the PATH of the calling shell is not read), an \fBapp\fR (a .desktop file in /usr/share/applications or ~/.local/share/applications; one with Terminal=false is listed in a graphical session only), a \fBview\fR, a \fBsystem\fR action, or \fBinstall\fR (a command of the commands database that is not installed: Enter installs nothing, it offers the choice). The first word of the line is matched against the names, the other words are the program's arguments. The line is split into words with \(aq..\(aq and \(dq..\(dq and nothing else: no variable, glob, tilde or command substitution, no pipe.
+.IP
+The order: a name equal to the word, then a name starting with it, then a word inside the name starting with it, then a name holding its letters in order, then (from three letters on) a description holding it; inside each of these, programs and apps, then views, then system actions, then what can be installed; then pinned rows, then the rows used most and most recently, then the shorter name. A row from the user's own directories is marked \fBuser\fR and comes after a row of the system with the same name.
+.IP
+What Enter would run is an argv whose first element is an absolute path; every other element is a word of the line or of the row's own command, never a string read by a shell. The one exception is the row \(lqRun in a shell\(rq, shown first when the line holds |, >, &&, ; or $( outside quotes: it hands the line, as one argument, to bash \-lc. With \-\-json the output is an array, one row per line, each with \fBkind\fR, \fBname\fR and, for a row that runs something, \fBargv\fR first; \fBaction\fR is run, offer, alias, note or none (with \fBerror\fR saying why).
+.TP
+.B rang launcher bench \fR[\-\-json]
+Measures the launcher on a made-up system of 15000 rows written under the temporary directory and removed afterwards: \fBindex_ms\fR, the time to read all the rows when they were read before (the 95th percentile of 20 runs; budget 30), and \fBkeystroke_p95_ms\fR, the time from a typed line to its rows (the 95th percentile of 600 lines; budget 16). Exit status 1 when over a budget. It uses no network.
+.PP
+Files of the user: ~/.config/\fIid\fR/launcher (\(lqpin = program tmux\(rq pins a row, one line each; \(lqhistory = off\(rq), ~/.local/state/\fIid\fR/launcher/history.tsv (what was launched, and when) and, under ~/.cache or $XDG_CACHE_HOME, \fIid\fR/launcher/index (the names of the programs of the system's directories and the commands database, read again whenever one of those changes; it is never what decides what a row runs). \fIid\fR is the ID of /etc/os\-release on the live system.
+.SH APPLY
+\fBapply\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\(lqapply: +tree \-htop\(rq, or \(lqapply: 1 installed\(rq when the world file itself was already committed). It takes \-\-commit and \-\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \fBao\fR package operation holds.
+.PP
+/etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\(lq# world: \(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \fBao add\fR and \fBao rm\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \fBapply\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).
+.PP
+\fBapply\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \-\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd, /etc/group or /etc/shadow that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the files a package script is known to write, the certificate bundle and the machine id. Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \(lqleft uncommitted, cannot tell whose change\(rq, names the paths (never a line of a file), \-\-json lists them as \(lquncommitted\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \fBapply\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \(lqleft uncommitted, staged by somebody while this ran and left staged\(rq names the path, and \-\-json lists it. While the commit is entered, \fBapply\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \fBapply\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.
 .SH BACKUP
 \fBrang backup\fR \fIcommand\fR [\-\-root \fIdir\fR] [\-\-json], run as root, with the restic package installed. Commands: \fBinit\fR \fIrepository\fR [\-\-key\-file \fIfile\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \fBrun\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \fBlist\fR lists the snapshots. \fBrestore\fR \fIsnapshot\fR [\fIpath\fR...] writes a snapshot (\(lqlatest\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \fBlocal\fR rules: fstab, crypttab, machine\-id, SSH host keys) is left as it is unless it is named itself \- naming a directory above it does not restore it \- and the command lists what it left. \fBcheck\fR verifies the repository. \fBrules\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \fBrang backup \-\-help\fR prints the same in short.
 .SH AUDIT

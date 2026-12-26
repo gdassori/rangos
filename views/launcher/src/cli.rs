@@ -1,0 +1,165 @@
+//! The verbs of `rang launcher` that the core answers: `query` and `bench`.
+use crate::history::{History, Settings};
+use crate::index::{Index, Sources};
+use crate::rank::Hit;
+use crate::resolve::Action;
+use crate::{bench, json, query, rank, resolve};
+use std::io::Write;
+use std::path::PathBuf;
+use view_core::{runtime, sanitize};
+
+pub const USAGE: &str = "usage: rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
+
+/// The product id of the recipe, handed over by `build.rs`: the name of the product's
+/// directories. Never a constant in a source file.
+pub const PRODUCT_ID: &str = env!("LAUNCHER_PRODUCT_ID");
+
+/// Where one user's launcher reads from, and the time.
+#[derive(Debug, Clone, Default)]
+pub struct Setup {
+    pub sources: Sources,
+    /// `~/.config/PRODUCT_ID/launcher`.
+    pub settings: Option<PathBuf>,
+    /// `~/.local/state/PRODUCT_ID/launcher/history.tsv`.
+    pub history: Option<PathBuf>,
+    /// Seconds since the epoch.
+    pub now: i64,
+}
+
+impl Setup {
+    /// The running system, as the environment of this process describes its user: `HOME`,
+    /// `WAYLAND_DISPLAY` (a graphical session), `XDG_CURRENT_DESKTOP` and `XDG_CACHE_HOME`.
+    /// `PATH` is not read.
+    pub fn standard() -> Setup {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let home = var("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
+        let desktops = var("XDG_CURRENT_DESKTOP").map(|v| v.split(':').map(str::to_string).collect()).unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let xdg_cache = var("XDG_CACHE_HOME").map(PathBuf::from);
+        let cache = crate::cache::default_path(PRODUCT_ID, home.as_deref(), xdg_cache.as_deref());
+        Setup {
+            settings: home.as_ref().map(|h| h.join(".config").join(PRODUCT_ID).join("launcher")),
+            history: home.as_ref().map(|h| h.join(".local/state").join(PRODUCT_ID).join("launcher/history.tsv")),
+            sources: Sources { cache, ..Sources::standard(PRODUCT_ID, home, var("WAYLAND_DISPLAY").is_some(), desktops) },
+            now,
+        }
+    }
+
+    /// The index of this user: the sources, then the history and the pins.
+    pub fn index(&self) -> Index {
+        let read = |p: &Option<PathBuf>| p.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let mut index = Index::build(&self.sources);
+        index.apply(&History::parse(&read(&self.history)), &Settings::parse(&read(&self.settings)), self.now);
+        index
+    }
+}
+
+/// The rows of a typed line and the action of each, in order.
+pub fn answer(index: &Index, text: &str) -> Vec<(Hit, Result<Action, String>)> {
+    let q = query::parse(text);
+    rank::rank(index, &q)
+        .into_iter()
+        .map(|hit| {
+            let action = resolve::resolve(index, &hit.row, &q);
+            (hit, action)
+        })
+        .collect()
+}
+
+/// What Enter would do, as the footer of a skin says it.
+pub fn footer(action: &Result<Action, String>) -> String {
+    let argv = |a: &[String]| sanitize::line(&runtime::display(a));
+    match action {
+        Ok(Action::Run { argv: a, confirm, .. }) => format!("run {}{}", argv(a), if *confirm { "  (asks first)" } else { "" }),
+        Ok(Action::Offer { target, then, .. }) => format!("not installed ({}); then run {}", target.route(), argv(then)),
+        Ok(Action::Alias { command }) => format!("the same as {}", sanitize::line(command)),
+        Ok(Action::Note { text }) => sanitize::line(text),
+        Err(why) => format!("nothing: {}", sanitize::line(why)),
+    }
+}
+
+fn query(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let (mut as_json, mut text, mut flags) = (false, None, true);
+    for a in args {
+        match a.as_str() {
+            "--json" if flags => as_json = true,
+            "--" if flags => flags = false,
+            a if flags && a.starts_with("--") => {
+                let _ = writeln!(err, "rang launcher query: unknown flag: {a}");
+                return 2;
+            }
+            a if text.is_none() => text = Some(a),
+            _ => {
+                let _ = writeln!(err, "rang launcher query: the text is one argument: put it in quotes");
+                return 2;
+            }
+        }
+    }
+    let Some(text) = text else {
+        let _ = write!(err, "{USAGE}");
+        return 2;
+    };
+    let rows = answer(&setup.index(), text);
+    if as_json {
+        let _ = write!(out, "{}", json::rows(&rows));
+    } else {
+        for (hit, action) in &rows {
+            let kind = match &hit.row.target {
+                crate::index::Target::Install(t) => format!("install · {}", t.route()),
+                _ => hit.row.kind.as_str().to_string(),
+            };
+            let tag = if hit.row.user { " [user]" } else { "" };
+            let _ = writeln!(out, "{kind:<14} {}{tag}\t{}", sanitize::line(&hit.row.name), footer(action));
+        }
+    }
+    0
+}
+
+fn bench(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let as_json = match args {
+        [] => false,
+        [a] if a == "--json" => true,
+        _ => {
+            let _ = write!(err, "{USAGE}");
+            return 2;
+        }
+    };
+    match bench::run() {
+        Ok(report) => {
+            let _ = write!(out, "{}", if as_json { report.json() } else { report.text() });
+            if report.within_budget() {
+                0
+            } else {
+                let _ = writeln!(err, "rang launcher bench: over budget");
+                1
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(err, "rang launcher bench: {e}");
+            1
+        }
+    }
+}
+
+/// One invocation; `args` is the argv after the program name. Exit status: 0 done, 1 the
+/// verb's own failure (`bench` over budget), 2 usage error.
+pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    match args.first().map(String::as_str) {
+        Some("query") => query(&args[1..], setup, out, err),
+        Some("bench") => bench(&args[1..], out, err),
+        Some("--help") => {
+            let _ = write!(out, "{USAGE}");
+            0
+        }
+        Some("show" | "hide" | "toggle") | None => {
+            let _ = writeln!(err, "rang launcher: the launcher's own window is not built yet; so far there is `query` and `bench`");
+            let _ = write!(err, "{USAGE}");
+            2
+        }
+        Some(other) => {
+            let _ = writeln!(err, "rang launcher: unknown subcommand: {other}");
+            let _ = write!(err, "{USAGE}");
+            2
+        }
+    }
+}

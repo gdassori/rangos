@@ -1,0 +1,13 @@
+# Claude Code, used with the person's own Claude subscription. This is the definition
+# `rang agent` is built with; the format is described in docs/agents.md of the sources.
+agent   claude
+title   "Claude Code"
+route   apk claude-code
+check   /usr/bin/claude --version
+login   /usr/bin/claude auth login --claudeai
+start   /usr/bin/claude
+ask     /usr/bin/claude -p {prompt} --output-format json --model {model} --max-turns 1
+context CLAUDE.md
+needs   net
+caps    interactive oneshot tools mcp skills cost model
+perm    own

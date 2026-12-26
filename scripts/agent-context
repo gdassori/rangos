@@ -34,8 +34,11 @@
 #   - a file is over its ceiling by the offline bound (below);
 #   - a code span is neither a path (it starts with / or ~) nor a command line;
 #   - a command line of `ao`, `rang` or `vw` names a verb, a second word or a flag that
-#     the tool itself does not list: the verbs are read from `ao --help` and `rang --help`
-#     and from the usage `vw` prints, the rest from `<tool> <verb> --help` and `--man`.
+#     the tool itself does not list: the verbs are read from `ao --man` and `rang --man`
+#     (the man page names every verb, however many there are; `--help` names them too,
+#     in one of two forms, D03.14) and from the usage `vw` prints, the rest from
+#     `<tool> --help`, `--man` and the verb's own help (`<tool> <verb> --help` below its
+#     first line, the summary every verb has).
 #     Nothing here is a copy of those lists. A package, a file or any other argument is
 #     written as a placeholder in angle brackets, which is not checked;
 #   - a verb that is only a stub (`<tool> <verb> --json` prints {} and exits 0: the
@@ -250,18 +253,26 @@ docs() {
 		# "usage: vw check <file.view>..." and "       vw run [--once] ...": the word after vw.
 		cat "$tmp/$1.help" "$tmp/$1.help.err" > "$tmp/$1.usage"
 		awk '{ for (i = 1; i < NF; i++) if ($i == "vw") print $(i + 1) }' "$tmp/$1.usage" | sort -u > "$tmp/$1.verbs"
-	elif [ "$(cat "$tmp/$1.help.rc")" = 0 ]; then
-		# "usage: ..." and then one "  <verb>  <summary>" line per verb.
-		awk 'NR > 1 && /^  [^ ]/ { print $1 }' "$tmp/$1.help" > "$tmp/$1.verbs"
+	elif [ "$(cat "$tmp/$1.man.rc")" = 0 ]; then
+		# The section VERBS of the man page: ".TP", then ".B <verb>", then its summary.
+		awk '
+			/^\.SH / { verbs = ($2 == "VERBS"); next }
+			verbs && tp && /^\.B / { print $2 }
+			{ tp = ($0 == ".TP") }
+		' "$tmp/$1.man" > "$tmp/$1.verbs"
 	fi
 }
 
 # verb_docs <tool> <verb>: `<tool> <verb> --help`, once: $tmp/<tool>.<n>.help and .rc,
-# where <n> is the verb with its hyphens taken out of a file name's way.
+# where <n> is the verb with its hyphens taken out of a file name's way. The first line
+# of ao's and rang's is "<tool> <verb>: <summary>", which the dispatcher prints for every
+# verb, a stub too (D03.14): it is left out of .help, so that a word of a summary is not
+# taken for a second word or a flag the verb has. What is left is the verb's own help.
 verb_docs() {
 	v_file=$tmp/$1.$(printf '%s' "$2" | tr -c 'A-Za-z0-9' _)
 	[ ! -e "$v_file.rc" ] || return 0
-	v_rc=0; "$(tool "$1")" "$2" --help > "$v_file.help" 2> /dev/null < /dev/null || v_rc=$?
+	v_rc=0; "$(tool "$1")" "$2" --help > "$v_file.all" 2> /dev/null < /dev/null || v_rc=$?
+	awk -v first="$1 $2: " 'NR > 1 || index($0, first) != 1' "$v_file.all" > "$v_file.help"
 	echo "$v_rc" > "$v_file.rc"
 }
 

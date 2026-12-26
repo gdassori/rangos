@@ -132,6 +132,10 @@ p7() { add "$p_skills/os-views/SKILL.md" '- Then `vw preview <file.view>`.'; }
 planted "a verb vw does not have" 'preview is not a verb of vw' p7
 p8() { add "$p_skills/os-priv/SKILL.md" '- Then `rang agent frobnicate`.'; }
 planted "a second word a verb does not list" 'rang agent does not list frobnicate' p8
+# `rang status --help` is one line, the summary the dispatcher prints for every verb: a word
+# of it ("... (channel, disk, agent)") is not a second word the verb takes.
+p8b() { add "$p_skills/os-troubleshoot/SKILL.md" '- `rang status channel` is not built yet.'; }
+planted "a second word that is only in a verb's summary" 'rang status does not list channel' p8b
 p9() { add "$p_skills/os-software/SKILL.md" '- Faster: `ao --frobnicate <name>`.'; }
 planted "a flag a tool does not list" 'ao does not list the flag --frobnicate' p9
 p10() { add "$p_skills/os-views/SKILL.md" '- Help: `vw --help`.'; }
