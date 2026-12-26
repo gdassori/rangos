@@ -127,6 +127,9 @@ design (9, 6); views (7).
   (`rang doctor` flags it) rather than silently lost, which is softer than the old
   recipe's "recipe never lists something not installed" invariant but matches how every
   other classic Alpine admin already treats `/etc`.
+- Corrected 2026-12-26 (T05.13): X22 of `00-cross-area.md` wins over this section. No commit holds `shadow`, `gshadow` (nor their copies), SSH host keys, NetworkManager/iwd secrets, `machine-id` or LUKS key files; where the rules below name `shadow` or `machine-id`, they no longer apply.
+- What `rang rebuild` (T11.19) must bring, as the repository has none of it: from `rang backup` or made anew: `shadow`, `gshadow` (a password asked, a locked line for every other account of `passwd`), SSH host keys, network secrets, LUKS key files; made anew only: `machine-id`.
+- What `rang rollback` (T05.12) must bring: it leaves all of these as they are on disk, and adds to or takes from `shadow` the lines of the accounts that the older `passwd` has or lacks.
 - What the commit of a package change holds, and what it leaves and reports (decided
   2026-12-25 by the orchestrator, from the review of pull request 28; T05.11, implemented
   for `rang apply` in `cli/src/etcown.rs`). The commit holds `/etc/apk/world`,

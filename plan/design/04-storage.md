@@ -302,7 +302,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | Path | Owner / mode | Content | Backup class |
   |---|---|---|---|
   | `/home/<user>/` | user 0700 | dotfiles, `~/.claude`, projects, `Pictures/Screenshots/` (08) | include |
-  | `/etc` (whole tree) | root, git repo (09's rule, D02.11/D02.7) | `ao` keeps `/etc/apk/world` and `/etc` under git (ruling 1.29): every `ao`/`apk` change is a commit, so the running config has the same reviewable history the old `recipe/` git clone gave the RAM-root design. **Retired**: `recipe/` as a separate clone — there is no recipe on the installed system. | include |
+  | `/etc` (whole tree) | root, git repo (09's rule, D02.11/D02.7) | `ao` keeps `/etc/apk/world` and `/etc` under git (ruling 1.29): every `ao`/`apk` change is a commit, so the running config has the same reviewable history the old `recipe/` git clone gave the RAM-root design. **Retired**: `recipe/` as a separate clone — there is no recipe on the installed system. Corrected 2026-12-26 (T05.13): not quite the whole tree: X22 of `00-cross-area.md` wins, so `/etc/.gitignore` keeps `shadow`, `gshadow`, SSH host keys, network secrets, `machine-id` and LUKS key files out. | include |
   | `~/.local/share/containers`, distrobox homes | user | podman storage, box images, `deb-home`, `<name>-home` (05) | exclude (re-creatable) |
   | `/var/lib/PRODUCT_ID/models` (was `models/`) | user | GGUF files, `<file>.gguf`, in-progress `<file>.part` (06) | exclude (re-downloadable) |
   | `/etc/PRODUCT_ID/secrets` | root 0700 | local SB keys, NM connection files, SSH host keys, backup repo key, machine id | include (restic encrypted) |

@@ -4,11 +4,14 @@
 #
 #   1. test/mkinstalled.sh builds a disk through `installer run` (DOAS=1: plus a test-only
 #      doas rule, so that the logged-in user can make each drift as root);
-#   2. one boot, with a network interface (one package is installed with plain apk). For each
+#   2. one boot, with a network interface (a few small packages are installed). For each
 #      kind of drift: what `rang diff` prints, its exit status, its JSON, and what `rang
 #      apply` does about the same drift, so that the two cannot say different things. The
 #      clean system is looked at without a network, and everything rang diff reads, or could
-#      write next to, is compared before and after.
+#      write next to, is compared before and after. The user changes their password with
+#      `passwd`, ao installs a package that adds an account, SSH host keys are made: none of
+#      that is drift, and no commit and no object of the /etc repository holds any of it;
+#   3. a second boot: the user logs in with the new password, and nothing differs.
 #
 # The Done-check of T05.13 is checked clause by clause; those lines start "Done-check".
 #
@@ -38,8 +41,9 @@ mkdir -p "$ROOT/out/test"
 img="$ROOT/out/test/diff-disk.img"
 passf="$ROOT/out/test/diff.pass"
 userpassf="$ROOT/out/test/diff.userpass"
+newpassf="$ROOT/out/test/diff.newpass"
 patterns="$ROOT/out/test/diff.patterns"
-cleanup() { rm -f "$img" "$passf" "$userpassf" "$patterns"; }
+cleanup() { rm -f "$img" "$passf" "$userpassf" "$newpassf" "$patterns"; }
 trap cleanup EXIT
 cleanup
 
@@ -60,10 +64,12 @@ set +e
 build=$(DOAS=1 USERPASS_OUT="$userpassf" "$TESTDIR/mkinstalled.sh" "$img" "$passf" 2>&1)
 build_rc=$?
 set -e
-if [ -s "$passf" ] && [ -s "$userpassf" ]; then
+# The password the user changes to, made the way mkinstalled.sh makes the first one.
+(umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$newpassf")
+if [ -s "$passf" ] && [ -s "$userpassf" ] && [ -s "$newpassf" ]; then
 	(
 		umask 077
-		for f in "$passf" "$userpassf"; do
+		for f in "$passf" "$userpassf" "$newpassf"; do
 			cat "$f"; echo
 			base64 -w0 < "$f"; echo
 		done > "$patterns"
@@ -83,7 +89,7 @@ export PASSPHRASE_FILE=$passf
 export LOGIN_USER=$DEFAULT_USER
 export LOGIN_PASS_FILE=$userpassf
 
-# --- 2. the one boot. What the user types, and between those commands blocks run by root
+# --- 2. the first boot. What the user types, and between those commands blocks run by root
 # (`doas sh -s`, the test-only rule; the password is typed by qemu.py). The first block
 # writes the helpers the later ones read (lib.sh, in a root-only directory on /run). ---
 script=$(cat <<'GUEST'
@@ -119,9 +125,15 @@ a() {
 snapshot() {
 	find /etc /lib/apk /usr/lib/apk /usr/bin /usr/libexec /var/lib /var/cache /var/log/apk.log /run/@ID@ /tmp /root -xdev -exec stat -c '%n %s %Y %Z %i' {} + 2>/dev/null | LC_ALL=C sort
 }
+# The password hashes shadow and its backup hold now, added to those seen before.
+hashes() { cat /etc/shadow /etc/shadow- 2>/dev/null | cut -d: -f2 | awk 'length > 8' >> $T/hashes; }
+objects() { g cat-file --batch-all-objects --batch; }
+# The files of X22 (plan/design/00-cross-area.md), as a pattern for a whole line.
+X22='g?shadow[-+]?|machine-id|ssh/ssh_host_.*|dropbear/.*_host_key|NetworkManager/system-connections/.*|iwd/.*\.(psk|8021x)|cryptsetup-keys\.d/.*|[^/]*/secrets/.*'
 LIB
 . /run/diff-test/lib.sh
 : > $T/all
+hashes
 
 echo "GITIGNORE-FILE: $(stat -c '%a %U:%G' /etc/.gitignore)"
 echo "GITIGNORE-COMMITTED: $(g show HEAD:.gitignore | cmp -s - /etc/.gitignore && echo same || echo differs)"
@@ -130,10 +142,14 @@ mkdir -p /etc/@ID@/secrets
 echo x > /etc/@ID@/secrets/diff-test; echo "GITIGNORE-SECRETS-DIR: [$(g check-ignore /etc/@ID@/secrets/diff-test)]"
 rm /etc/@ID@/secrets/diff-test
 rmdir /etc/@ID@/secrets 2>/dev/null; rmdir /etc/@ID@ 2>/dev/null
-for f in shadow machine-id ssh/ssh_host_ed25519_key NetworkManager/system-connections/x; do
-	g check-ignore -q --no-index "$f" && echo "INFO .gitignore covers $f" || echo "INFO .gitignore does not cover $f"
-done
-echo "INFO the last commit holds: $(g ls-tree -r --name-only HEAD | grep -xE 'shadow-?|gshadow-?|machine-id|ssh/.*|NetworkManager/.*' | tr '\n' ' ')"
+echo "GITIGNORE-NOT-COVERED: [$(for f in shadow shadow- shadow+ gshadow gshadow- gshadow+ machine-id ssh/ssh_host_ed25519_key ssh/ssh_host_rsa_key.pub \
+	dropbear/dropbear_ed25519_host_key NetworkManager/system-connections/x.nmconnection iwd/x.psk iwd/x.8021x cryptsetup-keys.d/x.key; do
+	g check-ignore -q --no-index "$f" || printf '%s ' "$f"
+done)]"
+echo "GITIGNORE-KEEPS: [$(for f in passwd passwd- group fstab hostname ssh/sshd_config NetworkManager/NetworkManager.conf iwd/main.conf; do
+	g check-ignore -q --no-index "$f" && printf '%s ' "$f"
+done)]"
+echo "INSTALLED-ACCOUNTS: shadow $(ls /etc/shadow | grep -c .), in the first commit [$(g ls-tree -r --name-only HEAD | grep -xE "$X22" | tr '\n' ' ')]"
 
 d BASE
 g add -A && g commit -q -m 'test: scaffolding'; echo "SCAFFOLD-RC=$?"
@@ -158,6 +174,39 @@ sed 's/^/USER-ERR: /' /tmp/u.err
 rang diff --json 2>/dev/null | sed 's/^/USER-JSON: /'
 rang diff --bogus; echo "USER-FLAG-RC=$?"
 doas /usr/libexec/os/ao-priv diff; echo "USER-ROOT-RC=$?"
+
+# The user changes their password (qemu.py types it at the prompts of passwd). Then ao
+# installs a package whose script adds an account and makes the machine id, and one that
+# makes SSH host keys.
+passwd; echo "PASSWD-CMD-RC=$?"
+doas sh -s <<'ROOTSH'
+. /run/diff-test/lib.sh
+cp $T/hashes $T/hashes.old; hashes
+echo "PASSWD-HASHES: new ones $(($(sort -u $T/hashes | grep -c .) - $(sort -u $T/hashes.old | grep -c .)))"
+d PASSWD
+a PASSWD
+
+ao add --yes dbus </dev/null >$T/add.log 2>&1; echo "AO-DBUS-RC=$?"
+hashes
+files=$(g show --format= --name-only HEAD)
+echo "ACCOUNT-ON-DISK: passwd $(grep -c '^messagebus:' /etc/passwd), group $(grep -c '^messagebus:' /etc/group), shadow $(grep -c '^messagebus:' /etc/shadow), machine id $(grep -cxE '[0-9a-f]{32}' /etc/machine-id)"
+echo "ACCOUNT-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), X22 [$(echo "$files" | grep -xE "$X22" | tr '\n' ' ')]"
+d ACCOUNT
+a ACCOUNT
+
+ao add --yes openssh-keygen </dev/null >$T/add.log 2>&1; echo "AO-KEYGEN-RC=$?"
+mkdir -p /etc/ssh; ssh-keygen -A >/dev/null 2>&1
+echo "HOSTKEYS-MADE: $(ls /etc/ssh/ssh_host_*_key | grep -c .), public $(ls /etc/ssh/ssh_host_*_key.pub | grep -c .)"
+d HOSTKEYS
+a HOSTKEYS
+rm -f /etc/ssh/ssh_host_*
+
+# Everything the repository ever held, before the mistakes the test makes on purpose below.
+echo "EVER: [$(g log --all --format= --name-only | grep -xE "$X22" | tr '\n' ' ')], passwd $(g log --all --format= --name-only | grep -cx passwd)"
+echo "OBJECTS: lines with a hash $(objects | grep -cF -f $T/hashes), with a machine id $(objects | grep -cxF -f /etc/machine-id), lines of passwd $(objects | grep -c '^@USER@:x:')"
+echo "GITDIR: $(stat -c '%a %U:%G' /etc/.git), open to others $(find /etc/.git -exec stat -c %a {} + | grep -vc '00$')"
+ROOTSH
+echo "P-RC=$?"
 
 # B. One drift of each kind, and what `rang apply` does about the same one.
 doas sh -s <<'ROOTSH'
@@ -210,24 +259,39 @@ d RESTORED
 cp -p /etc/shadow $T/shadow
 echo 'difftest:!DIFF-TEST-SECRET:20000:0:99999:7:::' >> /etc/shadow
 d SHADOWEDIT
-g add shadow
+g add shadow >/dev/null 2>&1; echo "SHADOW-GIT-ADD-RC=$?"
+g add -f shadow
 d SHADOW
 a SHADOW
 g reset -q -- shadow; cat $T/shadow > /etc/shadow; rm $T/shadow
 
-had_ssh=$([ -d /etc/ssh ] && echo yes || echo no)
-mkdir -p /etc/ssh
+sed -i '/ssh_host/d' /etc/.gitignore
 echo DIFF-TEST-SECRET > /etc/ssh/ssh_host_ed25519_key; chmod 600 /etc/ssh/ssh_host_ed25519_key
 d KEYNEW
 a KEYNEW
-g add ssh/ssh_host_ed25519_key
+g checkout -q -- .gitignore
+d KEYIGNORED
+g add -f ssh/ssh_host_ed25519_key
 d KEY
 a KEY
 g commit -q -m 'test: a key committed by mistake' -- ssh/ssh_host_ed25519_key
 d KEYIN
 g reset -q --hard HEAD~1
-[ "$had_ssh" = yes ] || rmdir /etc/ssh 2>/dev/null
 d KEYOUT
+
+# shadow and the machine id committed by hand: reported; ao installs another package that
+# adds an account and still commits neither; rang apply refuses; the remedy it names works.
+g add -f shadow machine-id; g commit -q -m 'test: shadow and the machine id committed by mistake'
+d TRACKED
+ao add --yes greetd </dev/null >$T/add.log 2>&1; echo "AO-GREETD-RC=$?"
+files=$(g show --format= --name-only HEAD)
+echo "TRACKEDADD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), X22 [$(echo "$files" | grep -xE "$X22" | tr '\n' ' ')], shadow on disk $(grep -c '^greetd:' /etc/shadow)"
+d TRACKEDADD
+a TRACKEDADD
+g rm -q --cached shadow machine-id; g commit -q -m 'test: taken out again'
+echo "REMEDY-ON-DISK: $(ls /etc/shadow /etc/machine-id | grep -c .)"
+d REMEDY
+a REMEDY
 
 ao try --yes jq </dev/null >$T/try.log 2>&1; echo "AO-TRY-RC=$?"
 echo "TRY-INSTALLED: [$(/sbin/apk info -e jq)]"
@@ -243,7 +307,7 @@ g reset -q --hard HEAD~1
 
 d END
 a END
-echo "SECRETS-PRINTED: $(grep -c DIFF-TEST-SECRET $T/all) of the test's, $(cut -d: -f2 /etc/shadow | awk 'length > 8' > $T/hashes; [ -s $T/hashes ] && grep -cF -f $T/hashes $T/all) of the account's"
+echo "SECRETS-PRINTED: $(grep -c DIFF-TEST-SECRET $T/all) of the test's, $(hashes; [ -s $T/hashes ] && grep -cF -f $T/hashes $T/all) of the account's"
 rm -f $T/hashes
 ROOTSH
 echo "C-RC=$?"
@@ -260,6 +324,7 @@ guest() {
 
 export NET=1
 export CMD_TIMEOUT=900
+export NEW_PASS_FILE=$newpassf
 set +e
 out=$(qemu_py "$img" diskboot "$(guest "$script")")
 rc=$?
@@ -267,6 +332,22 @@ set -e
 scan "$out"
 echo "$out"
 
+# --- 3. the second boot, with the password the user chose. ---
+script2=$(cat <<'GUEST'
+echo "BOOT2-WHOAMI: $(id -un) $(id -u)"
+doas /usr/libexec/os/ao-priv diff >/tmp/b2.out 2>&1; echo "BOOT2-DIFF-RC=$?"
+sed 's/^/BOOT2-DIFF: /' /tmp/b2.out; rm -f /tmp/b2.out
+echo "BOOT2-MACHINE-ID: $(grep -cxE '[0-9a-f]{32}' /etc/machine-id)"
+GUEST
+)
+unset NET NEW_PASS_FILE
+export LOGIN_PASS_FILE=$newpassf
+set +e
+out2=$(qemu_py "$img" diskboot "$(guest "$script2")")
+rc2=$?
+set -e
+scan "$out2"
+echo "$out2"
 
 NOTHING="rang apply: nothing to do: the installed packages are the ones /etc/apk/world and /etc/apk/world.lock record"
 NOPKG='"packages":{"added":[],"removed":[],"changed":[],"world_added":[],"world_removed":[]}'
@@ -274,7 +355,7 @@ CLEAN_JSON="{\"verb\":\"diff\",\"clean\":true,\"complete\":true,\"secrets\":[],\
 # clean <TAG>: nothing printed, exit 0, and the JSON of a system where nothing differs.
 clean() { all "$out" "$1-RC=0" "$1-SECTIONS: []" "$1-JSON-RC=0" "$1-JSON: $CLEAN_JSON" && none "$out" "^$1-(OUT|ERR): "; }
 
-if [ "$rc" -eq 0 ] && all "$out" "WHOAMI: $DEFAULT_USER 1000" "SYNCED=0" "A-RC=0" "B-RC=0" "C-RC=0" &&
+if [ "$rc" -eq 0 ] && all "$out" "WHOAMI: $DEFAULT_USER 1000" "SYNCED=0" "A-RC=0" "P-RC=0" "B-RC=0" "C-RC=0" &&
 	rline "$out" 'NET-ADDR: \[[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+\]'; then
 	ok "the installed disk boots with a network interface, $DEFAULT_USER logs in, every root block ran"
 else
@@ -372,12 +453,12 @@ else
 fi
 
 # --- secrets ---
-if all "$out" "SHADOWEDIT-RC=1" "SHADOWEDIT-SECTIONS: [etc ]" "SHADOW-RC=1" "SHADOW-SECTIONS: [error etc ]" \
+if clean SHADOWEDIT && all "$out" "SHADOW-GIT-ADD-RC=1" "SHADOW-RC=1" "SHADOW-SECTIONS: [error etc ]" \
 	"SHADOW-OUT:   staged    /etc/shadow (password hashes): unstage it (git -C /etc restore --staged), do not commit it" "SHADOW-JSON-RC=1" &&
 	rline "$out" 'SHADOW-JSON: .*"secrets":\[\{"path":"/etc/shadow","kind":"password hashes","state":"staged"\}\].*'; then
-	ok "Done-check 3a: /etc/shadow staged by mistake is reported as an error, exit 1"
+	ok "Done-check 3a: /etc/shadow staged by mistake (git add refuses it, git add -f does not) is reported as an error, exit 1; edited and not staged it is no drift"
 else
-	bad "Done-check 3a: /etc/shadow staged by mistake is reported as an error, exit 1"
+	bad "Done-check 3a: /etc/shadow staged by mistake (git add refuses it, git add -f does not) is reported as an error, exit 1; edited and not staged it is no drift"
 fi
 if all "$out" "KEY-RC=1" "KEY-SECTIONS: [error etc ]" \
 	"KEY-OUT:   staged    /etc/ssh/ssh_host_ed25519_key (an SSH host key): unstage it (git -C /etc restore --staged), do not commit it" "KEY-JSON-RC=1" &&
@@ -386,27 +467,73 @@ if all "$out" "KEY-RC=1" "KEY-SECTIONS: [error etc ]" \
 else
 	bad "Done-check 3b: an SSH host key staged by mistake is reported as an error, exit 1"
 fi
-if all "$out" "KEYNEW-RC=1" "KEYIN-RC=1" "KEYIN-SECTIONS: [error ]" && clean KEYOUT &&
+if all "$out" "KEYNEW-RC=1" "KEYNEW-SECTIONS: [error etc ]" "KEYIN-RC=1" "KEYIN-SECTIONS: [error ]" && clean KEYIGNORED && clean KEYOUT &&
 	rline "$out" 'KEYNEW-OUT:   unignored /etc/ssh/ssh_host_ed25519_key \(an SSH host key\): .*' && rline "$out" 'KEYIN-OUT:   committed /etc/ssh/ssh_host_ed25519_key \(an SSH host key\): .*'; then
-	ok "the same key before it is staged (no ignore rule names it) and after it was committed: an error, exit 1; taken out again, nothing is found"
+	ok "the same key when no ignore rule names it, and after it was committed: an error, exit 1; ignored again, or taken out again, nothing is found"
 else
-	bad "the same key before it is staged (no ignore rule names it) and after it was committed: an error, exit 1; taken out again, nothing is found"
+	bad "the same key when no ignore rule names it, and after it was committed: an error, exit 1; ignored again, or taken out again, nothing is found"
 fi
 if all "$out" "SHADOW-APPLY-RC=1" "KEYNEW-APPLY-RC=1" "KEY-APPLY-RC=1" && rline "$out" 'SHADOW-APPLY: rang apply: .* must not be \(shadow\): unstage it .*' &&
 	rline "$out" 'KEY-APPLY: rang apply: .* must not be \(ssh/ssh_host_ed25519_key\): unstage it .*' &&
-	rline "$out" 'KEYNEW-APPLY: rang apply: .* must not be committed \(ssh/ssh_host_ed25519_key\): as root, name it in /etc/\.gitignore .*'; then
+	rline "$out" 'KEYNEW-APPLY: rang apply: .* must not be committed \(ssh/ssh_host_ed25519_key\): as root, name it in /etc/\.gitignore and, if .*'; then
 	ok "the same three: rang apply refuses, and does not say to commit them"
 else
 	bad "the same three: rang apply refuses, and does not say to commit them"
 fi
+if all "$out" "TRACKED-RC=1" "TRACKED-SECTIONS: [error ]" "TRACKED-JSON-RC=1" &&
+	rline "$out" 'TRACKED-OUT:   committed /etc/shadow \(password hashes\): .* take the file out of the repository \(git -C /etc rm --cached\)' &&
+	rline "$out" 'TRACKED-OUT:   committed /etc/machine-id \(the identity of this machine\): .* take the file out of the repository \(git -C /etc rm --cached\)'; then
+	ok "shadow and the machine id in the last commit: each is an error with the remedy, exit 1"
+else
+	bad "shadow and the machine id in the last commit: each is an error with the remedy, exit 1"
+fi
+if all "$out" "AO-GREETD-RC=0" "TRACKEDADD-IN-COMMIT: passwd 1, X22 [], shadow on disk 1" "TRACKEDADD-RC=1" "TRACKEDADD-SECTIONS: [error etc ]" "TRACKEDADD-OUT:   modified  /etc/shadow" \
+	"TRACKEDADD-APPLY-RC=1" "REMEDY-ON-DISK: 2" "REMEDY-APPLY-RC=0" "REMEDY-APPLY: $NOTHING" && clean REMEDY &&
+	rline "$out" 'TRACKEDADD-APPLY: rang apply: .* must not be committed \(shadow\): as root, .* take it out \(git -C /etc rm --cached\).*'; then
+	ok "while the repository tracks shadow, ao installs a package that adds an account and does not commit shadow; rang apply refuses and names the remedy; after it nothing is found and both files are still there"
+else
+	bad "while the repository tracks shadow, ao installs a package that adds an account and does not commit shadow; rang apply refuses and names the remedy; after it nothing is found and both files are still there"
+fi
 check "no password hash and nothing of a secret file is in any output of rang diff" line "$out" "SECRETS-PRINTED: 0 of the test's, 0 of the account's"
 
-# --- .gitignore ---
-if all "$out" "GITIGNORE-FILE: 644 root:root" "GITIGNORE-COMMITTED: same" "GITIGNORE-ENTRIES: [/resolv.conf /adjtime /$PRODUCT_ID/secrets/ ]" \
+# --- .gitignore, and what the repository holds (X22) ---
+if all "$out" "GITIGNORE-FILE: 644 root:root" "GITIGNORE-COMMITTED: same" "GITIGNORE-NOT-COVERED: []" "GITIGNORE-KEEPS: []" \
+	"GITIGNORE-ENTRIES: [/resolv.conf /adjtime /$PRODUCT_ID/secrets/ /shadow /shadow- /shadow+ /gshadow /gshadow- /gshadow+ /machine-id /ssh/ssh_host_*_key /ssh/ssh_host_*_key.pub /dropbear/dropbear_*_host_key /NetworkManager/system-connections/ /iwd/*.psk /iwd/*.8021x /cryptsetup-keys.d/ ]" \
 	"GITIGNORE-SECRETS-DIR: [/etc/$PRODUCT_ID/secrets/diff-test]"; then
-	ok "/etc/.gitignore is in place, as the installer writes it, committed, and keeps the secrets directory out (which files of X22 it does not name: the INFO lines above)"
+	ok "Done-check 4: the /etc/.gitignore of X22 is in place, committed, root's; it names every file of X22 and no file next to one"
 else
-	bad "/etc/.gitignore is in place, as the installer writes it, committed, and keeps the secrets directory out (which files of X22 it does not name: the INFO lines above)"
+	bad "Done-check 4: the /etc/.gitignore of X22 is in place, committed, root's; it names every file of X22 and no file next to one"
+fi
+if all "$out" "INSTALLED-ACCOUNTS: shadow 1, in the first commit []"; then
+	ok "the commit the installer made holds none of the files of X22"
+else
+	bad "the commit the installer made holds none of the files of X22"
+fi
+if all "$out" "PASSWD-CMD-RC=0" "PASSWD-HASHES: new ones 1" "PASSWD-APPLY-RC=0" "PASSWD-APPLY: $NOTHING" && clean PASSWD; then
+	ok "$DEFAULT_USER changes their password with passwd: rang diff finds nothing, rang apply has nothing to do"
+else
+	bad "$DEFAULT_USER changes their password with passwd: rang diff finds nothing, rang apply has nothing to do"
+fi
+if all "$out" "AO-DBUS-RC=0" "ACCOUNT-ON-DISK: passwd 1, group 1, shadow 1, machine id 1" "ACCOUNT-IN-COMMIT: passwd 1, group 1, X22 []" "ACCOUNT-APPLY-RC=0" "ACCOUNT-APPLY: $NOTHING" && clean ACCOUNT; then
+	ok "ao installs dbus, whose script adds an account and makes the machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
+else
+	bad "ao installs dbus, whose script adds an account and makes the machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
+fi
+if all "$out" "AO-KEYGEN-RC=0" "HOSTKEYS-APPLY-RC=0" "HOSTKEYS-APPLY: $NOTHING" && rline "$out" 'HOSTKEYS-MADE: ([1-9]), public \1' && clean HOSTKEYS; then
+	ok "ssh-keygen -A makes the SSH host keys: rang diff finds nothing"
+else
+	bad "ssh-keygen -A makes the SSH host keys: rang diff finds nothing"
+fi
+if line "$out" "GITDIR: 700 root:root, open to others 0" && rline "$out" 'EVER: \[\], passwd [1-9][0-9]*' &&
+	rline "$out" 'OBJECTS: lines with a hash 0, with a machine id 0, lines of passwd [1-9][0-9]*'; then
+	ok "after all that no commit ever held a file of X22, no object of the repository holds a password hash (the one before the change, the one after) or the machine id, and /etc/.git is root's alone"
+else
+	bad "after all that no commit ever held a file of X22, no object of the repository holds a password hash (the one before the change, the one after) or the machine id, and /etc/.git is root's alone"
+fi
+if [ "$rc2" -eq 0 ] && all "$out2" "BOOT2-WHOAMI: $DEFAULT_USER 1000" "SYNCED=0" "BOOT2-DIFF-RC=0" "BOOT2-MACHINE-ID: 1" && none "$out2" '^BOOT2-DIFF: '; then
+	ok "the machine boots again, $DEFAULT_USER logs in with the new password, and rang diff, as root, finds nothing"
+else
+	bad "the machine boots again, $DEFAULT_USER logs in with the new password, and rang diff, as root, finds nothing"
 fi
 
 # --- a try, a lock file that is none, the end ---

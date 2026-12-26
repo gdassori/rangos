@@ -1282,10 +1282,12 @@ fn before() -> Result<Before, String> {
 /// file are left out; they are committed by content (world_for_add, world_for_rm, lock_text).
 /// An edit somebody else makes in `/etc` while apk runs is among these paths. `ao add`,
 /// `ao rm` and the record of `ao try` take them all, as they did before the lock file;
-/// `rang apply` takes its own only (`transaction_paths`).
+/// `rang apply` takes its own only (`transaction_paths`). A file that no commit may hold
+/// (`diff::never_commit`: account passwords, keys, the machine id) is never among them,
+/// whether the repository tracks it or not; `rang diff` names one that is not ignored.
 fn changed_since(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
     let mut now = dirty_paths()?;
-    now.retain(|p| !b.dirty.contains(p) && p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes());
+    now.retain(|p| !b.dirty.contains(p) && !crate::diff::never_commit(p) && p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes());
     Ok(now)
 }
 
@@ -1385,7 +1387,7 @@ fn nul_paths(list: &[u8]) -> BTreeSet<Vec<u8>> {
 }
 
 /// What an apply holds on to before apk runs, for `transaction_paths`: apk's database and
-/// its package scripts (a removed package is in neither afterwards), and the four files
+/// its package scripts (a removed package is in neither afterwards), and the three files
 /// package scripts edit, as the last commit has them. A path the transaction is asked
 /// about was clean then, so that is what it held; nothing of it is ever printed.
 #[derive(Default)]
@@ -1396,7 +1398,7 @@ struct Taken {
     texts: etcown::Texts,
 }
 
-/// `shells`, `passwd`, `group` and `shadow` as the last commit of `/etc` has them.
+/// `shells`, `passwd` and `group` as the last commit of `/etc` has them.
 fn head_texts() -> Result<etcown::Texts, String> {
     let mut texts = etcown::Texts::new();
     for file in etcown::Accounts::ALL.iter().map(|kind| kind.file()).chain([etcown::SHELLS]) {
@@ -1481,7 +1483,7 @@ fn transaction_paths(b: &Before, taken: &Taken) -> Result<(etcown::Sorted, BTree
     let mut held: BTreeMap<Vec<u8>, Held> = changed.iter().filter_map(|path| hold(&etc_file(path)).ok().map(|held| (path.clone(), held))).collect();
     // The files whose content decides, as they were read just now.
     let mut texts = etcown::Texts::new();
-    for file in etcown::Accounts::ALL.iter().flat_map(|kind| [kind.file(), kind.backup()]).chain([etcown::SHELLS, etcown::MACHINE_ID]) {
+    for file in etcown::Accounts::ALL.iter().flat_map(|kind| [kind.file(), kind.backup()]).chain([etcown::SHELLS]) {
         if let Some(Held::File { bytes, .. }) = held.get(file.as_bytes()) {
             texts.insert(file.to_string(), bytes.clone());
         }
@@ -1533,14 +1535,19 @@ fn private_index() -> PathBuf {
 /// holds exactly what was read, and judged, before. The last commit is read once, first:
 /// its tree is what the index starts from, what "nothing changes" is compared with, and it
 /// is the parent. `Ok(None)` when nothing changes; else that last commit and the new one.
+///
+/// Every commit this program makes is made here, so this is where the rule of X22 holds
+/// whatever the caller hands in: a path no commit may hold (`diff::never_commit`) is
+/// skipped, and not even its object is written.
 fn build_commit(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<(String, String)>, String> {
     let run = |args: &[&str], input: &[u8]| git_index_io(Some(index), args, input).map(|o| String::from_utf8_lossy(&o).trim().to_string());
     let store = |content: &[u8]| run(&["hash-object", "-w", "--stdin"], content);
+    let held: BTreeMap<&Vec<u8>, &Held> = held.iter().filter(|(path, _)| !crate::diff::never_commit(path)).collect();
     let old = run(&["rev-parse", "--verify", "HEAD^{commit}"], b"")?;
     run(&["read-tree", &old], b"")?;
     // What is gone first, so that a file may stand where a directory was and the reverse.
     let mut records: Vec<u8> = Vec::new();
-    for (path, _) in held.iter().filter(|(_, held)| **held == Held::Gone) {
+    for (path, _) in held.iter().filter(|(_, held)| ***held == Held::Gone) {
         records.extend(index_record("0", &"0".repeat(old.len()), path));
     }
     for (path, held) in held {
@@ -2414,10 +2421,10 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     let pending = pending_paths(&b.dirty, &recorded_paths(&records), tries_only(&b.world, &b.head, &extras));
     if !pending.is_empty() {
         // What `rang diff` says of such a path, and nothing else: it is not to be committed.
-        let secret = crate::diff::never_commit(&pending);
+        let secret: Vec<Vec<u8>> = pending.iter().filter(|p| crate::diff::never_commit(p)).cloned().collect();
         if !secret.is_empty() {
             return Err(format!(
-                "rang apply: {ETC} has uncommitted changes ({}), and what is secret among them must not be committed ({}): as root, name it in {ETC}/.gitignore (rang diff lists it); {UNCHANGED}",
+                "rang apply: {ETC} has uncommitted changes ({}), and what is secret among them must not be committed ({}): as root, name it in {ETC}/.gitignore and, if the repository tracks it, take it out (git -C {ETC} rm --cached); rang diff lists it; {UNCHANGED}",
                 path_list(&pending),
                 path_list(&secret)
             ));
@@ -3251,6 +3258,38 @@ mod tests {
         // the same look with git's optional lock does write it: the test above can fail
         dirty_paths().unwrap();
         assert_ne!(repo.index(), index);
+        repo.ran();
+    }
+
+    // X22 (T05.13): whoever asks for it, a commit never holds a password hash, a key or the
+    // machine id, and the object of one is not even written; what stands next to it goes in.
+    #[test]
+    fn no_commit_holds_a_secret_tracked_or_not() {
+        let Some(repo) = Repo::new("no_commit_holds_a_secret") else { return };
+        std::fs::create_dir_all(repo.at("ssh")).unwrap();
+        // shadow is tracked, as on a machine where somebody committed it; the others are not
+        repo.write("shadow", b"user:old-hash:1::::::\n");
+        git_out(&["add", "-A"]).unwrap();
+        git_out(&["commit", "-q", "-m", "a mistake"]).unwrap();
+        repo.write("shadow", b"user:new-hash:1::::::\n");
+        repo.write("shadow-", b"user:old-hash:1::::::\n");
+        repo.write("machine-id", b"0123456789abcdef0123456789abcdef\n");
+        repo.write("ssh/ssh_host_ed25519_key", b"a key\n");
+        repo.write("passwd", b"user:x:1000:1000::/home/user:/bin/sh\n");
+        let before = Before { repo: true, dirty: BTreeSet::new(), world: String::new(), head: String::new(), lock: None };
+        assert_eq!(changed_since(&before).unwrap(), BTreeSet::from([b"passwd".to_vec()]));
+        let secret = ["shadow", "shadow-", "machine-id", "ssh/ssh_host_ed25519_key"];
+        let mut names = secret.to_vec();
+        names.push("passwd");
+        record(&repo.dir.0.join("index"), &repo.hold(&names), "busybox\n", "lock\n", "add: x").map_err(|e| e.why).unwrap().unwrap();
+        assert_eq!(repo.text(&["show", "--format=", "--name-only", "HEAD"]), "apk/world.lock\npasswd\n");
+        for name in secret {
+            let object = repo.oid(&std::fs::read(repo.at(name)).unwrap());
+            // the one hash that is there is the one the mistake put there
+            assert_eq!(git_out(&["cat-file", "-e", &object]).is_ok(), name == "shadow-", "{name}");
+        }
+        assert_eq!(repo.text(&["diff", "--cached", "--name-only"]), "");
+        repo.nothing_left();
         repo.ran();
     }
 

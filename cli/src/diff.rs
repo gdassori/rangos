@@ -88,15 +88,17 @@ pub struct Report {
 }
 
 /// The kind of secret or machine-local file the path (as the `/etc` repository names it) is,
-/// by the list of X22, and whether the record of the installed system holds it all the same
-/// today: the installer commits the whole of `/etc`, account databases included (D04.14),
-/// and a package change commits the lines and the machine id its scripts wrote (D05.1a).
-/// `keys`: the key files `/etc/crypttab` names (`crypttab_keys`).
-pub fn secret_kind(path: &str, product: &str, keys: &[String]) -> Option<(&'static str, bool)> {
+/// by the list of X22. The one list of this program: what `rang diff` reports and what no
+/// commit it makes ever holds (`pkg::build_commit`). The installer writes the same list as
+/// `/etc/.gitignore`. `keys`: the key files `/etc/crypttab` names (`crypttab_keys`), which
+/// no fixed list can name.
+///
+/// `shadow-` is the copy the account tools leave, `shadow+` the new file while they write it.
+pub fn secret_kind(path: &str, product: &str, keys: &[String]) -> Option<&'static str> {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let kind = match (dir, name) {
-        ("", "shadow" | "shadow-" | "gshadow" | "gshadow-") => return Some(("password hashes", true)),
-        ("", "machine-id") => return Some(("the identity of this machine", true)),
+        ("", "shadow" | "shadow-" | "shadow+" | "gshadow" | "gshadow-" | "gshadow+") => "password hashes",
+        ("", "machine-id") => "the identity of this machine",
         ("ssh", n) if n.starts_with("ssh_host_") && n.ends_with("_key") => "an SSH host key",
         ("dropbear", n) if n.starts_with("dropbear_") && n.ends_with("_host_key") => "an SSH host key",
         ("iwd", n) if n.ends_with(".psk") || n.ends_with(".8021x") => "a network secret",
@@ -105,7 +107,7 @@ pub fn secret_kind(path: &str, product: &str, keys: &[String]) -> Option<(&'stat
         _ if path.strip_prefix(product).is_some_and(|rest| rest.starts_with("/secrets/")) => "a secret of this system",
         _ => return None,
     };
-    Some((kind, false))
+    Some(kind)
 }
 
 /// The key files under `/etc` that a crypttab names (its third field), as the repository
@@ -116,24 +118,24 @@ pub fn crypttab_keys(crypttab: &str) -> Vec<String> {
 }
 
 /// `secret_kind` for this system.
-fn kind_here(path: &[u8]) -> Option<(&'static str, bool)> {
+fn kind_here(path: &[u8]) -> Option<&'static str> {
     let keys = crypttab_keys(&std::fs::read_to_string("/etc/crypttab").unwrap_or_default());
     secret_kind(&String::from_utf8_lossy(path), &pkg::product_id(), &keys)
 }
 
-/// Those of `paths` that must not be committed: secrets the record does not hold anyway.
-pub(crate) fn never_commit(paths: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    paths.iter().filter(|p| kind_here(p).is_some_and(|(_, recorded)| !recorded)).cloned().collect()
+/// Whether `path` is a file no commit may hold, tracked or not.
+pub(crate) fn never_commit(path: &[u8]) -> bool {
+    kind_here(path).is_some()
 }
 
 /// The secrets among what is staged.
 pub(crate) fn staged_secrets(status: &[StatusEntry]) -> Vec<Vec<u8>> {
-    status.iter().filter(|e| e.puts_in() && kind_here(&e.path).is_some()).map(|e| e.path.clone()).collect()
+    status.iter().filter(|e| e.puts_in() && never_commit(&e.path)).map(|e| e.path.clone()).collect()
 }
 
 /// What is wrong about secrets: `status` is what differs from the last commit, `committed`
 /// the paths that commit holds, `kind` says what a path is. One entry per path, the worst.
-pub fn secrets(status: &[StatusEntry], committed: &BTreeSet<Vec<u8>>, kind: &dyn Fn(&[u8]) -> Option<(&'static str, bool)>) -> Vec<Secret> {
+pub fn secrets(status: &[StatusEntry], committed: &BTreeSet<Vec<u8>>, kind: &dyn Fn(&[u8]) -> Option<&'static str>) -> Vec<Secret> {
     let mut found: Vec<Secret> = Vec::new();
     let mut add = |path: &[u8], kind, state| {
         let path = etc_name(path);
@@ -142,17 +144,17 @@ pub fn secrets(status: &[StatusEntry], committed: &BTreeSet<Vec<u8>>, kind: &dyn
         }
     };
     for e in status.iter().filter(|e| e.puts_in()) {
-        if let Some((what, _)) = kind(&e.path) {
+        if let Some(what) = kind(&e.path) {
             add(&e.path, what, "staged");
         }
     }
     for path in committed {
-        if let Some((what, false)) = kind(path) {
+        if let Some(what) = kind(path) {
             add(path, what, "committed");
         }
     }
     for e in status.iter().filter(|e| e.untracked()) {
-        if let Some((what, false)) = kind(&e.path) {
+        if let Some(what) = kind(&e.path) {
             add(&e.path, what, "unignored");
         }
     }
@@ -463,7 +465,7 @@ mod tests {
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
-    fn kind(path: &[u8]) -> Option<(&'static str, bool)> {
+    fn kind(path: &[u8]) -> Option<&'static str> {
         secret_kind(std::str::from_utf8(path).unwrap(), "prod", &[])
     }
     fn clean() -> Report {
@@ -475,32 +477,31 @@ mod tests {
         let keys = crypttab_keys("# home /dev/x /etc/commented\nhome /dev/sda3 /etc/keys/home.bin luks\nswap /dev/sda4 /dev/urandom swap\nroot /dev/sda2 none\nshort\n");
         assert_eq!(keys, ["keys/home.bin"]);
         let kind = |path: &str| secret_kind(path, "prod", &keys);
-        for path in ["shadow", "shadow-", "gshadow", "gshadow-"] {
-            assert_eq!(kind(path), Some(("password hashes", true)), "{path}");
+        for path in ["shadow", "shadow-", "shadow+", "gshadow", "gshadow-", "gshadow+"] {
+            assert_eq!(kind(path), Some("password hashes"), "{path}");
         }
-        assert_eq!(kind("machine-id"), Some(("the identity of this machine", true)));
+        assert_eq!(kind("machine-id"), Some("the identity of this machine"));
         for path in ["ssh/ssh_host_ed25519_key", "ssh/ssh_host_rsa_key", "dropbear/dropbear_ed25519_host_key"] {
-            assert_eq!(kind(path), Some(("an SSH host key", false)), "{path}");
+            assert_eq!(kind(path), Some("an SSH host key"), "{path}");
         }
         for path in ["NetworkManager/system-connections/home.nmconnection", "iwd/cafe.psk", "iwd/work.8021x"] {
-            assert_eq!(kind(path), Some(("a network secret", false)), "{path}");
+            assert_eq!(kind(path), Some("a network secret"), "{path}");
         }
         for path in ["cryptsetup-keys.d/home.key", "keys/home.bin"] {
-            assert_eq!(kind(path), Some(("a disk key", false)), "{path}");
+            assert_eq!(kind(path), Some("a disk key"), "{path}");
         }
-        assert_eq!(kind("prod/secrets/db.key"), Some(("a secret of this system", false)));
-        for path in ["passwd", "ssh/ssh_host_rsa_key.pub", "ssh/sshd_config", "ssh/ssh_config", "x/shadow", "prod/secrets.conf", "product/secrets/x", "iwd/main.conf", "keys/other", "NetworkManager/conf.d/10.conf", "motd"] {
+        assert_eq!(kind("prod/secrets/db.key"), Some("a secret of this system"));
+        for path in ["passwd", "passwd-", "shadow.apk-new", "ssh/ssh_host_rsa_key.pub", "ssh/sshd_config", "ssh/ssh_config", "x/shadow", "prod/secrets.conf", "product/secrets/x", "iwd/main.conf", "keys/other", "NetworkManager/conf.d/10.conf", "motd"] {
             assert_eq!(kind(path), None, "{path}");
         }
     }
 
     #[test]
-    fn a_secret_is_reported_once_and_what_the_record_holds_by_design_is_not() {
+    fn a_secret_is_reported_once() {
         let committed: BTreeSet<Vec<u8>> = ["shadow", "machine-id", "motd", "ssh/ssh_host_rsa_key", "ssh/ssh_host_ecdsa_key"].iter().map(|p| p.as_bytes().to_vec()).collect();
-        // as the installer leaves it, and after a password change: nothing about shadow
-        let installed: BTreeSet<Vec<u8>> = [b"shadow".to_vec(), b"passwd".to_vec()].into();
-        assert_eq!(secrets(&[], &installed, &kind), []);
-        assert_eq!(secrets(&[entry(" M", "shadow"), entry("??", "shadow-")], &installed, &kind), []);
+        // as the installer leaves it; shadow is ignored then, and no path of the status
+        let installed: BTreeSet<Vec<u8>> = [b".gitignore".to_vec(), b"passwd".to_vec()].into();
+        assert_eq!(secrets(&[entry(" M", "passwd"), entry("??", "new")], &installed, &kind), []);
         let found = secrets(
             &[entry("M ", "shadow"), entry("A ", "ssh/ssh_host_ed25519_key"), entry("AD", "iwd/a.psk"), entry("??", "iwd/b.psk"), entry("M ", "ssh/ssh_host_rsa_key"), entry("D ", "ssh/ssh_host_ecdsa_key"), entry("A ", "motd2")],
             &committed,
@@ -515,6 +516,7 @@ mod tests {
                 ("/etc/iwd/a.psk", "staged"),
                 ("/etc/ssh/ssh_host_rsa_key", "staged"),
                 // taking it out is no error, that the last commit has it still is
+                ("/etc/machine-id", "committed"),
                 ("/etc/ssh/ssh_host_ecdsa_key", "committed"),
                 ("/etc/iwd/b.psk", "unignored"),
             ]
