@@ -1,4 +1,7 @@
 #!/bin/sh
+# Not used since T08.10: the window `agent` of `rang session` runs `rang agent start`. This
+# file goes with /etc/init.d/os-session, which says why both are still here.
+#
 # Window 0 ("agent") of the tmux session (D08.2). The live medium carries no agent (D06.1:
 # Claude Code is installed on the installed system, by `rang agent start`, T06.1; smith is
 # T06.11), so this is a placeholder that says so, then falls back to a plain shell so the

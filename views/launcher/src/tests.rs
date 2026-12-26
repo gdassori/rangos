@@ -407,8 +407,9 @@ fn system_rows() {
         resolve::resolve(&index, &rank::rank(&index, &q)[0].row, &q)
     };
     assert_eq!(argv(&index, "agent", 0), [rang.clone(), "agent".into(), "start".into()]);
+    assert_eq!(action("session"), Ok(Action::Run { argv: vec![rang.clone(), "session".into()], terminal: true, confirm: false }));
     // A verb that does nothing yet: the argv is known, and it is not a command to run.
-    for (line, words, confirm) in [("session", &["session"][..], false), ("keys", &["keys"], false), ("update", &["update"], false), ("suspend", &["power", "suspend"], true)] {
+    for (line, words, confirm) in [("keys", &["keys"][..], false), ("update", &["update"], false), ("suspend", &["power", "suspend"], true)] {
         let argv: Vec<String> = std::iter::once(rang.clone()).chain(words.iter().map(|w| w.to_string())).collect();
         assert_eq!(action(line), Ok(Action::NotBuilt { argv: argv.clone(), confirm }), "{line}");
         let out = json::rows(&cli::answer(&index, line)[..1], &mut |_| None);
