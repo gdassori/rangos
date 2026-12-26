@@ -34,14 +34,34 @@ Measures the launcher on a made-up system of 15000 rows written under the tempor
 Files of the user: ~/.config/\\fIid\\fR/launcher (\\(lqpin = program tmux\\(rq pins a row, one line each; \\(lqhistory = off\\(rq), ~/.local/state/\\fIid\\fR/launcher/history.tsv (what was launched, and when) and, under ~/.cache or $XDG_CACHE_HOME, \\fIid\\fR/launcher/index (the names of the programs of the system's directories and the commands database, read again whenever one of those changes; it is never what decides what a row runs). \\fIid\\fR is the ID of /etc/os\\-release on the live system.
 ";
 
-/// Starts the launcher in place of this process, with the words after the verb. Returns
-/// only when it could not be started: exit status 1.
-pub fn run(args: &[String], err: &mut dyn Write) -> u8 {
+/// `rang launcher --help`, below the summary line the dispatcher prints for every verb:
+/// the usage of the two commands. It is printed here, not by the helper, so that asking
+/// what the verb does starts nothing and works where the helper is not installed. The
+/// helper prints the same text for `--help`; test/launcher.sh compares the two in the image.
+pub const HELP: &str = "\
+usage: rang launcher query [--json] [--] <text>
+       rang launcher bench [--json]
+";
+
+/// `--help` as the first word prints `HELP` and exits 0. Anything else starts the launcher
+/// in place of this process, with the words after the verb, and returns only when it could
+/// not be started: exit status 1.
+pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if args.first().map(String::as_str) == Some("--help") {
+        let _ = write!(out, "{HELP}");
+        return 0;
+    }
     run_helper(HELPER, args, err)
 }
 
+/// A helper that is not there is reported without trying to start it: a failed `exec`
+/// leaves this process with the signal dispositions it had set up for the new program
+/// (a write to a closed pipe would then kill it), which a caller that goes on must not get.
 fn run_helper(helper: &str, args: &[String], err: &mut dyn Write) -> u8 {
-    let e = Command::new(helper).args(args).exec();
+    let e = match std::fs::metadata(helper) {
+        Err(e) => e,
+        Ok(_) => Command::new(helper).args(args).exec(),
+    };
     let _ = writeln!(err, "rang launcher: cannot run {helper}: {e}");
     1
 }
@@ -56,6 +76,17 @@ mod tests {
         let code = run_helper("/nonexistent/os-launcher", &["query".to_string(), "tm".to_string()], &mut err);
         assert_eq!(code, 1);
         assert!(String::from_utf8(err).unwrap().starts_with("rang launcher: cannot run /nonexistent/os-launcher: "));
+    }
+
+    /// `--help` is answered here. Had the helper been started, this process would have been
+    /// replaced by it, or the call would have returned 1 with a line on the error stream.
+    #[test]
+    fn help_is_printed_without_starting_the_helper() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run(&["--help".to_string()], &mut out, &mut err), 0);
+        assert_eq!(String::from_utf8(out).unwrap(), HELP);
+        assert!(err.is_empty());
+        assert!(HELP.lines().all(|l| l.len() <= 80));
     }
 
     #[test]
