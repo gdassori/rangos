@@ -174,11 +174,7 @@ fn dispatch(
         // that route, not a package of the same name (`mise::word` is where that is decided).
         return match mise::word(args, true) {
             mise::Word::Route(words) => mise::run(&words, out, err),
-            mise::Word::NotAPackage => {
-                let _ = writeln!(err, "{}", mise::NOT_A_PACKAGE);
-                2
-            }
-            mise::Word::Package => pkg::run_user(pkg::Verb::Add, args, out, err),
+            _ => add_or_try(pkg::Verb::Add, args, out, err),
         };
     }
     if word.starts_with('-') {
@@ -189,7 +185,7 @@ fn dispatch(
     2
 }
 
-/// `ao add` and `ao try`. T05.7: `mise` is a route, never a package by a slip: where
+/// `ao add` and `ao try`, and `ao <package>`. T05.7: `mise` is a route, never a package by a slip: where
 /// `mise::word` says so the request is refused, before anything of it is looked at.
 fn add_or_try(verb: pkg::Verb, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     if mise::word(args, false) == mise::Word::NotAPackage {
