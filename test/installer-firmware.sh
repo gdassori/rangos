@@ -214,7 +214,8 @@ check "a pick the index cannot give: refused, with what apk says" refused "linux
 check "a pick the index cannot give: the refusal names the reason" has "$out" "cannot give the firmware packages of this machine"
 check "a pick the index cannot give: the disk is not touched" [ "$(grep -c -e os-data-init -e '^mount ' -e cryptsetup $F/calls)" = 0 ]
 check "a pick the index cannot give: asked once, not three times" [ "$(grep -c -e --simulate $F/calls)" = 1 ]
-echo 'WARNING: temporary error (try again later)' > $F/no-index
+# What apk says without a network: the missing index, then every package as unknown.
+printf 'WARNING: fetching https://mirror.invalid/main: temporary error (try again later)\nERROR: unable to select packages:\n  linux-firmware-xe (no such package)\n' > $F/no-index
 run --described-machine $MACHINES/intel-realtek.txt
 check "a network that fails: tried three times, then refused before the disk is touched" [ "$rc $(grep -c -e --simulate $F/calls) $(grep -c os-data-init $F/calls)" = "1 3 0" ]
 rm $F/no-index

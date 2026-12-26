@@ -493,10 +493,13 @@ firmware_available() {
 	# --simulate makes no database: an empty one comes first. One word per package, like the
 	# install itself.
 	# shellcheck disable=SC2086
-	until fa_out=$(apk "$@" --initdb add 2>&1 && apk "$@" add --simulate $fw_packages 2>&1); do
-		# A transient failure of the network is tried again (F13); a package that is not in
-		# the index stays out of it.
-		case $fa_out in *"unable to select packages"*) fa_try=3 ;; esac
+	until fa_out=$(apk --root "$fa_root" --initdb add 2>&1 && apk "$@" add --simulate $fw_packages 2>&1); do
+		# A failure of the network is tried again (F13). Without an index apk also says that
+		# there is no such package, after a warning; without the warning it is the answer.
+		case $fa_out in
+			*WARNING:*) ;;
+			*"unable to select packages"*) fa_try=3 ;;
+		esac
 		if [ "$fa_try" -ge 3 ]; then
 			rm -rf "$fa_root"
 			printf '%s\n' "$fa_out" >&2
