@@ -1403,12 +1403,13 @@ mod tests {
         let ours = "d".repeat(40);
         std::fs::write(&head, "").unwrap();
         std::fs::write(&branch, format!("{other}\n")).unwrap();
-        free_the_branch(&git, &ours).unwrap();
+        free_the_branch_unless(&git, &ours, &|| false).unwrap();
         assert!(head.exists() && branch.exists());
-        // (other tests run git: then it is not ours to take)
         std::fs::write(&branch, format!("{ours}\n")).unwrap();
-        let freed = (0..30).any(|_| free_the_branch(&git, &ours).is_ok() && !head.exists());
-        assert!(freed && !branch.exists());
+        free_the_branch_unless(&git, &ours, &|| true).unwrap();
+        assert!(head.exists() && branch.exists(), "a git is running");
+        free_the_branch_unless(&git, &ours, &|| false).unwrap();
+        assert!(!head.exists() && !branch.exists());
         assert_eq!((in_history(&other), in_history(&"c".repeat(40))), (Ok(true), Ok(false)));
     }
 

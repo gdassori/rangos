@@ -1756,6 +1756,11 @@ fn git_runs() -> bool {
 /// this program had announced it was moving the branch to (the caller knows that from its own
 /// note), neither holds anything else, no git runs, and both are the same after a second.
 fn free_the_branch(git_dir: &Path, commit: &str) -> Result<(), String> {
+    free_the_branch_unless(git_dir, commit, &git_runs)
+}
+
+/// `free_the_branch`, `git_runs` saying whether a git is running.
+fn free_the_branch_unless(git_dir: &Path, commit: &str, git_runs: &dyn Fn() -> bool) -> Result<(), String> {
     let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
     let mut locks = vec![git_dir.join("HEAD.lock")];
     locks.extend(head.trim().strip_prefix("ref: refs/heads/").map(|b| git_dir.join("refs/heads").join(format!("{b}.lock"))));
