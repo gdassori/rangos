@@ -383,6 +383,10 @@ def boot_vm(image, direct, net=False):
     return vm, 0
 
 
+# Until there is a default route, 30 s at most.
+NET_WAIT = "i=0; until ip route 2>/dev/null | grep -q '^default ' || [ $i -ge 30 ]; do i=$((i + 1)); sleep 1; done"
+
+
 def diskboot(image, cmd=None, net=False):
     """T02.15: boot an installed disk alone, unlock LUKS over the serial console with
     the passphrase in the file $PASSPHRASE_FILE names, then wait for the ROOT-READY test marker and a login prompt. A wrong
@@ -426,6 +430,10 @@ def diskboot(image, cmd=None, net=False):
         vm.send(passwd + "\n")
         if not prime(vm):
             return fail(vm, "no shell after login")
+        # No start waits for the network (T11.21): the login prompt can be there before the
+        # address is. <cmd> starts with it, or after 30 s, and finds out for itself.
+        if net:
+            run_capture(vm, NET_WAIT)
         out, rc = run_capture(vm, cmd, doas_secret=passwd, confirm=os.environ.get("CONFIRM_PROMPT", ""),
                               new_secret=secret_from("NEW_PASS_FILE"))
         if out is None:

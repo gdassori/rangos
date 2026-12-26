@@ -186,7 +186,7 @@ doas /usr/libexec/os/ao-priv diff; echo "USER-ROOT-RC=$?"
 
 # The user changes their password (qemu.py types it at the prompts of passwd). Then ao
 # installs a package whose script adds an account, and one that makes SSH host keys. The
-# machine id is there since the install (the script of dbus made it, T08.1).
+# machine id is there from the install on (dbus, T11.21).
 passwd; echo "PASSWD-CMD-RC=$?"
 doas sh -s <<'ROOTSH'
 . /run/diff-test/lib.sh
@@ -597,9 +597,9 @@ else
 	bad "$DEFAULT_USER changes their password with passwd: rang diff finds nothing, rang apply has nothing to do"
 fi
 if all "$out" "AO-DNSMASQ-RC=0" "ACCOUNT-ON-DISK: passwd 1, group 1, shadow 1, machine id 1" "ACCOUNT-IN-COMMIT: passwd 1, group 1, X22 in its tree []" "ACCOUNT-APPLY-RC=0" "ACCOUNT-APPLY: $NOTHING" && clean ACCOUNT; then
-	ok "ao installs dnsmasq, whose script adds an account: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
+	ok "ao installs dnsmasq, whose script adds an account, on a system with a machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
 else
-	bad "ao installs dnsmasq, whose script adds an account: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
+	bad "ao installs dnsmasq, whose script adds an account, on a system with a machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
 fi
 if all "$out" "AO-KEYGEN-RC=0" "HOSTKEYS-APPLY-RC=0" "HOSTKEYS-APPLY: $NOTHING" && rline "$out" 'HOSTKEYS-MADE: ([1-9]), public \1' && clean HOSTKEYS; then
 	ok "ssh-keygen -A makes the SSH host keys: rang diff finds nothing"
