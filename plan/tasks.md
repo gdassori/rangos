@@ -844,7 +844,7 @@ Added 2026-12-25 from finding F61: the picker that R02.7 and X21.4 attribute to 
 
 ### T11.21 The installed system has the network of the live medium: NetworkManager, iwd, the joined Wi-Fi (F84) [M3]
 New 2026-12-26 from finding F84. Detail and decisions: `plan/design/03-base-system.md` (D03.1, D03.5), `plan/design/11-distribution.md` (D11.1).
-- Status: [~] with a worker since 2026-12-26 (branch task/T11.21).
+- Status: [~] with a worker since 2026-12-26 (branch task/T11.21). First CI run 51997765768 on 83a859c (main with T05.13, T02.18 and F91 merged in) under way; its new test passes locally under emulation, `agent.sh` and the node part of `mise.sh` can only be judged in CI.
 - Depends: T03.9, T11.20
 - Done-check: after `installer run`, the installed disk starts with NetworkManager as the only manager and `nmcli -t device` shows `eth0:ethernet:connected`, without a wait at boot; a Wi-Fi network joined on the live medium is on the installed disk with its passphrase, in a file of mode 0600 owned by root that no commit of `/etc` holds (X22) and that appears in no log and no output; an installation over cable carries nothing over; the time is kept by chronyd and the log by syslog as on the live medium; `rang diff` is clean after the first start.
 - Out of scope: a Wi-Fi association in a test (T03.1); the status line (T08.2).
