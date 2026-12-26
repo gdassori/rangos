@@ -286,7 +286,12 @@ fn draw_flex(buf: &mut Buffer, area: Rect, m: &mut Model, i: usize, now: Instant
                 _ => n,
             }
         }
-        State::Chart(c) => c.back().map(|&v| Scale::of(v, unit).label(v)).unwrap_or_default(),
+        // The value of now, and how many the line is made of.
+        State::Chart(c) => match (c.back(), c.len()) {
+            (None, _) => String::new(),
+            (Some(&v), 1) => Scale::of(v, unit).label(v),
+            (Some(&v), n) => format!("{}  last {n} values", Scale::of(v, unit).label(v)),
+        },
         State::Log(l) if !l.follow => "(scrolled)".to_string(),
         _ => String::new(),
     };
@@ -1196,7 +1201,7 @@ mod tests {
         };
         // A constant value: a flat line in the middle.
         let s = chart("flat", "14043680\n14043680\n14043680\n");
-        assert!(s[0].starts_with("─ Memory available 13.4 GiB ───"), "{}", s.join("\n"));
+        assert!(s[0].starts_with("─ Memory available 13.4 GiB  last 3 values ───"), "{}", s.join("\n"));
         assert!(s[1].starts_with("  14.1 GiB ┤") && s[7].starts_with("  12.7 GiB ┤"), "{}", s.join("\n"));
         assert_eq!(s[4], format!("           │{}", "─".repeat(64)));
         assert!([2, 3, 5, 6].iter().all(|&n| s[n] == "           │"), "{}", s.join("\n"));
@@ -1482,7 +1487,7 @@ mod tests {
         // the second on it is a line over time, the last value at its right end.
         std::fs::write(t.dir.join("n"), "6\n").unwrap();
         let s = inside(&t.keys(&[TAB, Event::ch('r')]));
-        let chart = find(&s, "─ Load 6 ────");
+        let chart = find(&s, "─ Load 6  last ");
         let plot = &s[chart + 1..chart + CHART_ROWS];
         assert!(plot[0].starts_with("  6 ┤") && plot[0].contains('┌') && plot[0].ends_with("─────"), "{}", s.join("\n"));
         assert!(plot[6].starts_with("  3 ┤─────") && plot[6].ends_with('┘'), "{}", s.join("\n"));

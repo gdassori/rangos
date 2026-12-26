@@ -188,28 +188,57 @@ def test_showcase_required(tmp):
 
 
 def frame(heading, rows, age="fs: 2s ago"):
-    """A made-up 60x10 screen in the layout `vw run` draws: the title bar (reverse video)
-    with the age of the data, the heading of a table, its lines, a row of buttons, the
-    status bar."""
+    """A made-up 60x13 screen in the layout `vw run` draws: a frame with the title and the
+    age of the data on its first line, the heading of a table on the second, its lines, a
+    row of buttons, the keys."""
+    def line(text, left="\u2502 ", right=" \u2502", fill=" "):
+        shown = lib.strip_ansi(text)
+        return left + text + fill * (60 - len(left) - len(right) - len(shown)) + right
+
+    rule = line("", "\u251c", "\u2524", "\u2500")
+    heading = "\x1b[94m\u2588\x1b[39m " + heading + " "
+    lines = [line(" Disk ", "\u250c", f" {age} \u2510", "\u2500"), line(heading, "\u251c\u2500", "\u2500\u2524", "\u2500")]
+    lines += [line(row) for row in rows] + [rule, line("  [ Unmount ]  [ Sync ]"), rule]
+    lines += [line("j/k move  ? help  q quit".rjust(56)), line("", "\u2514", "\u2518", "\u2500")]
+    return "\n".join(lines) + "\n"
+
+
+def old_frame(heading, rows, age="fs: 2s ago"):
+    """The same as it was drawn before F98: a title bar and a status bar in reverse video."""
     lines = ["\x1b[7m\x1b[1m Disk\x1b[22m" + age.rjust(54) + " \x1b[0m", f"\x1b[1m== {heading} ".ljust(64, "=") + "\x1b[0m"]
     lines += rows + [""] * (6 - len(rows))
     lines += [" [ Unmount ]   [ Sync ]", "\x1b[7m" + "j/k move  ? help  q quit ".rjust(60) + "\x1b[0m"]
     return "\n".join(lines) + "\n"
 
 
-DATA = frame("fs 2 rows", ["\x1b[1m  dev    size  mnt\x1b[0m", "\x1b[7m> tmpfs  64M   /dev\x1b[0m", "  tmpfs  16M   /run"])
+DATA = frame("fs 2 rows", ["\x1b[2m  dev    size  mnt\x1b[0m", "\u2588\x1b[7m tmpfs  64M   /dev\x1b[0m", "  tmpfs  16M   /run"])
 LOADING = frame("fs 0 rows loading", [], age="fs: no data yet")
 NO_ROWS = frame("fs 0 rows", ["\x1b[1m  dev    size  mnt\x1b[0m"])
 BARE = frame("fs", [])
 FILTERED_OUT = frame("fs 0/2 rows  /zz_", ["\x1b[1m  dev    size  mnt\x1b[0m"])
-TEXT_LOADING = frame("fs 2 rows", ["Kernel:   [loading]", "> tmpfs  64M   /dev"])
+TEXT_LOADING = frame("fs 2 rows", ["  Kernel:   [loading]", "\u2588 tmpfs  64M   /dev"])
+OLD_DATA = old_frame("fs 2 rows", ["\x1b[1m  dev    size  mnt\x1b[0m", "\x1b[7m> tmpfs  64M   /dev\x1b[0m"])
+OLD_LOADING = old_frame("fs 0 rows loading", [], age="fs: no data yet")
+OLD_NO_ROWS = old_frame("fs 0 rows", ["\x1b[1m  dev    size  mnt\x1b[0m"])
+OLD_BARE = old_frame("fs", [])
 
 
 def test_view_frames(tmp):
     check("a view with rows is not an empty frame", lib.view_frame_problems(DATA) == [],
           str(lib.view_frame_problems(DATA)))
+    # The site keeps the captures of older runs, and site/check.py reads them again.
+    check("nor is one of a run before F98", lib.view_frame_problems(OLD_DATA) == [], str(lib.view_frame_problems(OLD_DATA)))
+    focus = DATA.replace("  [ Unmount ]  [ Sync ]", "  \u2588 Unmount    [ Sync ]")
+    check("what a view shows is read without its frame", lib.view_lines(focus) == [
+        " Disk " + "\u2500" * 40 + " fs: 2s ago", "\u2588 fs 2 rows " + "\u2500" * 45, "  dev    size  mnt", "\u2588 tmpfs  64M   /dev",
+        "  tmpfs  16M   /run", "  \u2588 Unmount    [ Sync ]", "j/k move  ? help  q quit".rjust(56), ""], str(lib.view_lines(focus)))
+    bare = BARE.replace("  [ Unmount ]  [ Sync ]", "  \u2588 Unmount    [ Sync ]")
     for name, text, word in (
         ("still loading", LOADING, "loading"),
+        ("with headings and a focused button only", bare, "no line of data"),
+        ("of a run before F98, still loading", OLD_LOADING, "is still loading"),
+        ("of a run before F98, with a table of 0 rows", OLD_NO_ROWS, "no rows"),
+        ("of a run before F98, with headings and buttons only", OLD_BARE, "no line of data"),
         ("still loading", LOADING, "no data yet"),
         ("with a table of 0 rows", NO_ROWS, "no rows"),
         ("whose filter keeps 0 rows", FILTERED_OUT, "no rows"),

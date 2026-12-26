@@ -1,55 +1,43 @@
-//! The status fields (D08.2), drawn on the last row of the screen under the box:
-//! `agent:<id|off>  net:<...|off>  bat:<87%+|23%-|n/a>  HH:MM`. They are read from the
-//! files the system's services write (`/run/os/agent.state`, `/run/os/net.state`) and
-//! from the battery's files; nothing is started and nothing is asked of a service. A file
-//! that is not there gives `off` (`n/a` for the battery), as the status line of the
-//! session does. What a file holds is shown, so it is sanitised and cut short.
-use std::fs;
+//! The status fields (D08.2), drawn on the last row of the screen under the box: the line
+//! of the session's status bar, `agent:<id|off>  net:<...>  bat:<...>  HH:MM`. One program
+//! knows what the state files and the battery's say, `os-status`; it is asked for its plain
+//! text when a state file changes and when the minute does (some milliseconds, for a shell
+//! that reads four files). What it prints comes from files other programs write, so it is
+//! sanitised and cut short here.
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use view_core::sanitize;
 
-/// A field is never longer than this many characters.
-const FIELD_MAX: usize = 32;
+/// The line is never longer than this many characters.
+const LINE_MAX: usize = 120;
 
-/// Where the status is read from. `standard` is the running system; tests point it at
+/// Where the status comes from. `standard` is the running system; tests point it at
 /// fixtures.
 #[derive(Debug, Clone)]
 pub struct Places {
-    /// The directory of the state files (`agent.state`, `net.state`).
+    /// The program that prints the line.
+    pub program: PathBuf,
+    /// The directory of the state files it reads, watched for changes.
     pub state: PathBuf,
-    /// The directory of the power supplies (`BAT*/capacity`, `BAT*/status`).
-    pub power: PathBuf,
 }
 
 impl Places {
     pub fn standard() -> Places {
-        Places { state: PathBuf::from("/run/os"), power: PathBuf::from("/sys/class/power_supply") }
+        Places { program: PathBuf::from("/usr/libexec/os/os-status"), state: PathBuf::from("/run/os") }
     }
 }
 
-/// The first line of a file, for display: sanitised, at most `FIELD_MAX` characters.
-fn field(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+/// What a command prints on its first line, for display.
+fn first_line(command: &mut Command) -> Option<String> {
+    let out = command.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
     let line = sanitize::line(text.lines().next()?.trim());
-    (!line.is_empty()).then(|| line.chars().take(FIELD_MAX).collect())
+    (!line.is_empty()).then(|| line.chars().take(LINE_MAX).collect())
 }
 
-fn battery(power: &Path) -> Option<String> {
-    let mut names: Vec<String> = fs::read_dir(power).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.starts_with("BAT")).collect();
-    names.sort();
-    names.iter().find_map(|n| {
-        let capacity = field(&power.join(n).join("capacity"))?;
-        let charging = field(&power.join(n).join("status")).as_deref() == Some("Charging");
-        Some(format!("{capacity}%{}", if charging { '+' } else { '-' }))
-    })
-}
-
-/// The fields without the clock.
-pub fn fields(places: &Places) -> String {
-    let agent = field(&places.state.join("agent.state")).unwrap_or_else(|| "off".to_string());
-    let net = field(&places.state.join("net.state")).unwrap_or_else(|| "off".to_string());
-    let bat = battery(&places.power).unwrap_or_else(|| "n/a".to_string());
-    format!("agent:{agent}  net:{net}  bat:{bat}")
+/// The line, or only the time when there is no `os-status`.
+pub fn line(places: &Places) -> String {
+    first_line(Command::new(&places.program).arg("--plain")).unwrap_or_else(|| clock().0)
 }
 
 /// The local time as `HH:MM`, and the seconds left in this minute.
@@ -62,11 +50,6 @@ pub fn clock() -> (String, u64) {
         tm
     };
     (format!("{:02}:{:02}", tm.tm_hour, tm.tm_min), (60 - tm.tm_sec.clamp(0, 59)) as u64)
-}
-
-/// The whole line.
-pub fn line(places: &Places) -> String {
-    format!("{}  {}", fields(places), clock().0)
 }
 
 /// Calls `changed` each time a file of `dir` is written, made, renamed or removed: the
@@ -109,39 +92,49 @@ pub fn watch(dir: &Path, changed: impl Fn() + Send + 'static) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    fn fixture(name: &str) -> (PathBuf, Places) {
+    fn fixture(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("launcher-status-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("run")).unwrap();
         fs::create_dir_all(dir.join("power")).unwrap();
-        let places = Places { state: dir.join("run"), power: dir.join("power") };
-        (dir, places)
+        dir
+    }
+
+    /// The line of the image's own `os-status`, on fixtures.
+    fn shown(dir: &Path) -> String {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../overlay/usr/libexec/os/os-status");
+        let mut command = Command::new("sh");
+        command.args([script, "--plain"]).env("OS_STATUS_RUN", dir.join("run")).env("OS_STATUS_POWER", dir.join("power"));
+        first_line(&mut command).unwrap()
     }
 
     #[test]
-    fn the_fields_and_their_defaults() {
-        let (dir, places) = fixture("fields");
-        assert_eq!(fields(&places), "agent:off  net:off  bat:n/a");
-        fs::write(places.state.join("agent.state"), "one\nsecond line\n").unwrap();
-        fs::write(places.state.join("net.state"), "wifi home 72%\n").unwrap();
-        fs::create_dir_all(places.power.join("BAT1")).unwrap();
-        fs::create_dir_all(places.power.join("BAT0")).unwrap();
-        fs::create_dir_all(places.power.join("AC")).unwrap();
-        fs::write(places.power.join("BAT0/capacity"), "87\n").unwrap();
-        fs::write(places.power.join("BAT0/status"), "Charging\n").unwrap();
-        fs::write(places.power.join("BAT1/capacity"), "23\n").unwrap();
-        assert_eq!(fields(&places), "agent:one  net:wifi home 72%  bat:87%+");
-        fs::write(places.power.join("BAT0/status"), "Discharging\n").unwrap();
-        assert_eq!(fields(&places), "agent:one  net:wifi home 72%  bat:87%-");
-        // An empty file is a missing one.
-        fs::write(places.state.join("agent.state"), "\n").unwrap();
-        assert!(fields(&places).starts_with("agent:off  "));
+    fn the_line_is_the_one_of_the_status_bar() {
+        let dir = fixture("fields");
+        assert!(shown(&dir).starts_with("agent:off  net:off  bat:n/a  "), "{}", shown(&dir));
+        for (line, field) in [
+            ("eth0 up", "net:eth"),
+            ("off", "net:off"),
+            ("portal", "net:portal"),
+            ("Cafe #1 72%", "net:Cafe #1 72%"),
+            ("wlan0 up", "net:wlan0"),
+        ] {
+            fs::write(dir.join("run/net.state"), format!("{line}\n")).unwrap();
+            assert!(shown(&dir).contains(&format!("  {field}  ")), "{line}: {}", shown(&dir));
+        }
+        fs::create_dir_all(dir.join("power/BAT0")).unwrap();
+        fs::write(dir.join("power/BAT0/capacity"), "87\n").unwrap();
+        fs::write(dir.join("power/BAT0/status"), "Charging\n").unwrap();
+        fs::write(dir.join("run/agent.state"), "one\nsecond line\n").unwrap();
+        let line = shown(&dir);
+        assert!(line.starts_with("agent:one  net:wlan0  bat:87%+  "), "{line}");
         let (clock, left) = clock();
         assert!(clock.len() == 5 && clock.as_bytes()[2] == b':' && (1..=60).contains(&left), "{clock} {left}");
-        assert_eq!(line(&places).len(), fields(&places).len() + 7);
+        assert_eq!(line.len(), "agent:one  net:wlan0  bat:87%+  ".len() + 5, "it ends with the time: {line}");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -149,33 +142,40 @@ mod tests {
     /// long line is cut.
     #[test]
     fn a_state_file_is_sanitised_and_cut() {
-        let (dir, places) = fixture("hostile");
-        fs::write(places.state.join("agent.state"), "\x1b]0;pwn\x07\x1b[2J\u{202e}x\n").unwrap();
-        fs::write(places.state.join("net.state"), "n".repeat(500)).unwrap();
-        let line = fields(&places);
+        let dir = fixture("hostile");
+        fs::write(dir.join("run/agent.state"), "\x1b]0;pwn\x07\x1b[2J\u{202e}x\n").unwrap();
+        fs::write(dir.join("run/net.state"), "n".repeat(500)).unwrap();
+        let line = shown(&dir);
         assert!(line.starts_with("agent:^[]0;pwn^G^[[2J\u{fffd}x  net:nnn"), "{line:?}");
         assert!(!line.chars().any(|c| c.is_control() || c == '\u{202e}'));
-        assert_eq!(line.chars().count(), "agent:^[]0;pwn^G^[[2J\u{fffd}x  net:".len() - 2 + FIELD_MAX + "  bat:n/a".len());
+        assert_eq!(line.chars().count(), LINE_MAX);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
+    fn without_the_program_there_is_the_time() {
+        let places = Places { program: PathBuf::from("/nonexistent/os-status"), state: PathBuf::from("/nonexistent") };
+        assert_eq!(line(&places).len(), 5);
+    }
+
+    #[test]
     fn a_written_state_file_is_noticed_without_a_timer() {
-        let (dir, places) = fixture("watch");
+        let dir = fixture("watch");
+        let state = dir.join("run");
         let (tx, rx) = mpsc::channel();
-        assert!(watch(&places.state, move || {
+        assert!(watch(&state, move || {
             let _ = tx.send(());
         }));
         // Nothing happens while nothing is written.
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
-        fs::write(places.state.join("agent.state"), "one\n").unwrap();
+        fs::write(state.join("agent.state"), "one\n").unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
         // Replaced by a rename, as a careful writer does it.
         while rx.try_recv().is_ok() {}
         fs::write(dir.join("new"), "smith\n").unwrap();
-        fs::rename(dir.join("new"), places.state.join("agent.state")).unwrap();
+        fs::rename(dir.join("new"), state.join("agent.state")).unwrap();
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
-        assert_eq!(fields(&places), "agent:smith  net:off  bat:n/a");
+        assert!(shown(&dir).starts_with("agent:smith  net:off  bat:n/a  "));
         // A directory that is not there cannot be watched.
         assert!(!watch(&dir.join("nowhere"), || {}));
         let _ = fs::remove_dir_all(&dir);

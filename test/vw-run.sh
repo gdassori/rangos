@@ -45,7 +45,7 @@ command -v tmux >/dev/null || { echo "FAIL - no tmux"; exit 1; }
 echo "scenario as $(id -un) with $(command -v "$VW"), $(tmux -V)"
 
 tmp=$(mktemp -d /tmp/vwrun.XXXXXX)
-T="tmux -L vwrun$$"
+T="tmux -u -L vwrun$$"
 cleanup() { $T kill-server 2>/dev/null; rm -rf "$tmp"; }
 trap cleanup EXIT
 
@@ -104,7 +104,7 @@ if [ "$(title)" = ctl ]; then ok "control: a raw OSC 0 in the pane sets the titl
 
 # 1. The view opens: title bar, both tables, the stream.
 type_cmd "$VW run $tmp/main.view; echo RC1=\$?"
-expect "the view opens (title bar)" 15 " Run test"
+expect "the view opens (title)" 15 "┌ Run test ─"
 expect "the table shows its rows, first one selected" 10 "> a b; touch pwn"
 expect "the stream shows its line" 10 "first log line"
 echo "second log line" >> "$tmp/log"
@@ -115,18 +115,18 @@ expect "the escape sequence is drawn as text" 10 'Esc: ^[]0;x^G'
 if [ "$(title)" = ctl ]; then ok "the title is still '$(title)'"; else bad "the title became '$(title)'"; fi
 
 # 3. Refresh on a timer: the clock table shows a later second.
-clock() { screen | sed -n '/Clock/{n;n;s/^> *\([0-9][0-9]*\) *$/\1/p;}'; }
+clock() { screen | sed -n '/Clock/{n;n;s/^│ █ *\([0-9][0-9]*\) *│$/\1/p;}'; }
 c1=$(clock); sleep 2.4; c2=$(clock)
 if [ -n "$c1" ] && [ -n "$c2" ] && [ "$c2" -gt "$c1" ]; then ok "the clock table refreshed ($c1 -> $c2)"; else bad "the clock table did not refresh ('$c1' -> '$c2')"; show; fi
 
 # 4. Tab to the button, Enter: the confirm modal prints the exact argv, one element quoted.
 argv="rm -- '$tmp/d/a b; touch pwn'"
 key Tab; key Tab
-expect "Tab moves the focus to the button" 5 ">[ Remove ]<"
+expect "Tab moves the focus to the button" 5 "  █ Remove "
 key Enter
 expect "Enter opens the confirm modal" 5 "Confirm: Remove"
 if screen | grep -qF -- " $argv "; then ok "the modal shows the exact argv: $argv"; else bad "the modal does not show: $argv"; show; fi
-expect "the default focus is on No" 5 ">[ No ]<  [ Yes ]"
+expect "the default focus is on No" 5 "█ No    [ Yes ]"
 show
 
 # 4b. The terminal shrinks below 40 columns under the open modal: the view only says so,
@@ -139,7 +139,7 @@ sleep 1
 if [ -e "$tmp/d/a b; touch pwn" ]; then ok "y and Enter on a hidden modal ran nothing"; else bad "the file is gone: the action ran while its confirmation was hidden"; fi
 $T resize-window -t vw -x 100 -y 30
 expect "back at 100 columns the same modal is there" 5 "Confirm: Remove"
-expect "its focus is still on No" 5 ">[ No ]<  [ Yes ]"
+expect "its focus is still on No" 5 "█ No    [ Yes ]"
 
 # 5. n cancels: nothing ran.
 key n

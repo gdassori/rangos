@@ -626,7 +626,9 @@ def terminal(op):
     op.pause(0.8)
 
     op.type("vw run services\n", pace=0.12)
-    row = r"^[> ] \S+ +\[ +(started|stopped) +\]"
+    # The side of the frame, the mark of a state: signs the reader takes for others, or for
+    # none in the finished film.
+    row = r"^\S? +\S+ +(\S )?(started|stopped)( |$)"
     at = op.wait("the services", row)
     op.found("services", at, row, "a row of the table")
     op.pause(1.6)
@@ -645,7 +647,7 @@ def terminal(op):
     op.pause(0.7)
 
     op.type("vw run processes\n", pace=0.12)
-    row = r"^[> ] \d+ +\S+ +[0-9][0-9.]*[kmg]? +\S"
+    row = r"^\S? +(> )?\d+ +[a-z]\S* +[0-9][0-9.]*[kmg]? +\S"
     op.found("processes", op.wait("the processes", row), row, "a row of the table")
     op.pause(2.5)
     op.type("/foot\n", pace=0.2)
