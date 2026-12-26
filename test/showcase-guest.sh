@@ -39,7 +39,7 @@ screen() {
 	id=$1
 	line=$2
 	shift 2
-	$T kill-server 2>/dev/null
+	end_terminal
 	$T new-session -d -s showcase -x 100 -y 28 || { echo "@@CAP $id 127@@"; echo "@@END@@"; return 1; }
 	# The shell's prompt first: keys sent before it would be echoed twice on the screen.
 	i=0
@@ -75,7 +75,7 @@ view() {
 		i=$((i + 1))
 	done
 	echo "@@QUIT $id $ended@@"
-	$T kill-server 2>/dev/null
+	end_terminal
 	pkill -KILL -x vw 2>/dev/null
 }
 
@@ -148,7 +148,7 @@ view vw-confirm /tmp/disk.view \
 # A view with a mistake: the shell's own screen, no view is drawn.
 screen vw-broken 'cat /tmp/unknown-field.view; vw check /tmp/unknown-field.view; echo "exit status $?"' \
 	'wait:1 ^exit status [0-9]'
-$T kill-server 2>/dev/null
+end_terminal
 
 text rang-help rang --help
 text ao-help ao --help
