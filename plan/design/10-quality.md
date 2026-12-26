@@ -211,7 +211,7 @@ Budgets are checked by `test/perf.sh` (also nightly trend). Each is an assertion
 tolerance; a regression above tolerance fails CI; limits are in `test/budgets.toml` and change by PR.
 | Metric | Budget (v1.0) | Today (measured) | How measured |
 |---|---|---|---|
-| `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 22 MB | 20.6 MB | `stat -c %s out/<id>.efi` |
+| `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 25 MB (ruling 1.43; was 22) | 23,613,440 bytes (2026-12-26, run 51947935362) | `stat -c %s out/<id>.efi` |
 | `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | not built | same |
 | pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | not built | `stat` |
 | live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 25 MB / n/a | `stat` |

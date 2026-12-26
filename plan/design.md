@@ -202,6 +202,15 @@ updates this file.
   disproved (rofi's dependency set, fzf's static binary) are corrected in D08.10 when the
   measurements land (pull request 19). "continue, don't stop" also means: do not wait on the
   review queue to start ready tasks.
+- 2026-12-26, 1.43 size of the base image: asked "shall I raise the bound of the base image from 22
+  to 25 MB?", the answer was "ok". The `core-vm` UKI stays at or below 25 MB (25,000,000 bytes);
+  measured the same day: 23,613,440. A test enforces it.
+- 2026-12-26, 1.44 the film is the system in use: "non ha senso fare il video alla sessione di test,
+  volevo i video da sway. login, aprire browser, eseguire VW in term, etc." (it makes no sense to
+  film the test session, I wanted the videos from sway: login, opening the browser, running vw in a
+  terminal, and so on). The one film of a run (ruling of 2026-12-25, "One single video") shows a
+  person using the installed system on its screen, from the login on, at a human pace. The text
+  tests are not in it; their results stay on the page and in the log.
 
 ## Decisions
 
