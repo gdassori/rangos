@@ -1,0 +1,119 @@
+{
+  "product": "Rang OS",
+  "vw_mode": "run",
+  "format": 2,
+  "captures": [
+    {
+      "id": "vw-services",
+      "title": "vw: a table and its selection",
+      "command": "vw run services.view",
+      "kind": "screen",
+      "file": "vw-services.ansi",
+      "exit_status": 0,
+      "note": "The services of this machine (views/examples/services.view: the output of rc-status -s, read again every 5 s). j moves the selection down: the third row is the selected one, and the buttons under the table act on it.",
+      "keys": [
+        "j",
+        "j"
+      ],
+      "shows": "data"
+    },
+    {
+      "id": "vw-filter",
+      "title": "vw: the filter of a table",
+      "command": "vw run packages.view",
+      "kind": "screen",
+      "file": "vw-filter.ansi",
+      "exit_status": 0,
+      "note": "The installed packages (a view written for the showcase: the output of apk list -I). / opens the filter; the rows that contain the text typed after it stay, and the heading counts them against all the rows.",
+      "keys": [
+        "/",
+        "l",
+        "i",
+        "b"
+      ],
+      "shows": "data"
+    },
+    {
+      "id": "vw-processes",
+      "title": "vw: text, a chart, a table and buttons in one view",
+      "command": "vw run processes.view",
+      "kind": "screen",
+      "file": "vw-processes.ansi",
+      "exit_status": 0,
+      "note": "Two lines of text (uname -sr, /proc/loadavg), a chart that gains one column a second (the memory available, flat on an idle machine), the processes, two buttons (a view written for the showcase, with the tools of the base image). No key was pressed.",
+      "shows": "data"
+    },
+    {
+      "id": "vw-form",
+      "title": "vw: a stream and a form",
+      "command": "vw run syslog.view",
+      "kind": "screen",
+      "file": "vw-form.ansi",
+      "exit_status": 0,
+      "note": "views/examples/syslog.view: the system log followed as it grows, and a form whose field becomes the argument of logger. The first note was typed and sent with Enter: it is the last line of the log. The second is typed and not sent. The system logger does not run in the live image: the showcase starts it before opening the view, and says so in the log.",
+      "keys": [
+        "Tab",
+        "sent from the form of this view",
+        "Enter",
+        "typed, not sent"
+      ],
+      "shows": "data"
+    },
+    {
+      "id": "vw-confirm",
+      "title": "vw: an action asks before it runs",
+      "command": "vw run disk.view",
+      "kind": "screen",
+      "file": "vw-confirm.ansi",
+      "exit_status": 0,
+      "note": "views/examples/disk.view: j selects the next file system, Tab goes to the Unmount button, Enter presses it. The confirmation shows the command exactly as it would run, for the selected row, with No in focus. It was left unanswered: nothing was unmounted.",
+      "keys": [
+        "j",
+        "Tab",
+        "Enter"
+      ],
+      "shows": "data"
+    },
+    {
+      "id": "vw-broken",
+      "title": "vw: a view with a mistake is refused, with the place of the mistake",
+      "command": "vw check unknown-field.view",
+      "kind": "screen",
+      "file": "vw-broken.ansi",
+      "exit_status": 0,
+      "note": "The file, then its check: the line and column of the mistake, exit status 1. No view is drawn."
+    },
+    {
+      "id": "installer-plan",
+      "title": "installer: the plan for a blank disk (nothing is changed)",
+      "command": "installer plan --disk /dev/vda --dry-run",
+      "kind": "text",
+      "file": "installer-plan.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "rang-help",
+      "title": "rang: the system command",
+      "command": "rang --help",
+      "kind": "text",
+      "file": "rang-help.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "ao-help",
+      "title": "ao: the package command",
+      "command": "ao --help",
+      "kind": "text",
+      "file": "ao-help.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "installer-help",
+      "title": "installer: usage",
+      "command": "installer help",
+      "kind": "text",
+      "file": "installer-help.txt",
+      "exit_status": 0
+    }
+  ]
+}
