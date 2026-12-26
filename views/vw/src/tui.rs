@@ -596,12 +596,17 @@ fn hints(m: &Model) -> &'static str {
     }
 }
 
-/// A box with a frame and a title over the middle of `over`, inside `area`; returns its
+/// A box with a frame and a title right under the view (`over`) where `area` has the room, so
+/// that the row an action is about stays in sight; else over the middle of it. Returns its
 /// inside. Its frame is the only one with the accent: it is what is in front.
 fn popup(buf: &mut Buffer, area: Rect, over: Rect, w: u16, h: u16, title: &str, t: &Theme) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);
-    let y = (over.y + over.height / 2).saturating_sub(h / 2).clamp(area.y, area.bottom() - h);
+    let y = if area.bottom() - over.bottom().min(area.bottom()) >= h {
+        over.bottom()
+    } else {
+        (over.y + over.height / 2).saturating_sub(h / 2).clamp(area.y, area.bottom() - h)
+    };
     let r = Rect::new(area.x + (area.width - w) / 2, y, w, h);
     Clear.render(r, buf);
     if w < 2 || h < 2 {
@@ -1264,6 +1269,9 @@ mod tests {
         assert!(has(&s, "Confirm: Del") && has(&s, "Run this command?"), "{}", s.join("\n"));
         assert!(has(&s, &format!("│ {argv} ")), "{}", s.join("\n"));
         assert!(has(&s, "█ No    [ Yes ]"), "{}", s.join("\n"));
+        // The view is short: the question stands under it, the row it is about is in sight.
+        let at = |what: &str| s.iter().position(|l| l.contains(what)).unwrap();
+        assert!(at("> x; touch pwn ") < at("└──") && at("└──") < at("┌ Confirm"), "{}", s.join("\n"));
         // Enter with the default focus (No) cancels; so do n and Esc; other keys do nothing.
         for cancel in [ENTER, Event::ch('n'), ESC] {
             let s = t.keys(&[cancel]);

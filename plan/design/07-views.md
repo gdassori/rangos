@@ -57,7 +57,8 @@ The binaries are `vw` and `vw-gui` (X1; closes F7: `view` collides with vim's `/
   - What has the keyboard: `█` in the accent in front of it, its heading or label in bold, the
     selected row or the button reversed. A table without the keyboard keeps `>` and bold on the
     row an action would take. A button is `[ Stop ]`. The confirmation, the help and the output
-    are the only frames with the accent.
+    are the only frames with the accent; they open under the view where there is room, so that the
+    row an action is about stays in sight, else over its middle.
   - A cell that is one word naming a state (`started`, `[ started ]`, `crashed`, `offline`: the
     list is in `look.rs`) is that word without brackets. What is as it should be is quiet: a small
     green `·`, or muted text for what does not run. What needs a look is not: a full `█`, yellow

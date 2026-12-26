@@ -38,7 +38,7 @@ drawn() {
 	done
 	return 1
 }
-# look <what>: starts vw on the console, with the environment given after it.
+# view <NAME=value>: starts vw on the console, with that in its environment.
 view() { env "$@" TERM=linux setsid vw run /tmp/services.view < $vt > $vt 2> /tmp/look.err & }
 # done_with <program>: ends it the way a session does, and waits.
 done_with() {
@@ -51,10 +51,14 @@ done_with() {
 view LOOK=1
 if drawn /tmp/look 'l   [^ ]+ +o started'; then ok "vw run services.view draws the services on the console"; else bad "no service on the console: $(cat /tmp/look.err)"; fi
 text /tmp/look | sed '/^$/d; s/^/  | /'
-want=$(rc-status -s | awk '{ print $1 }' | sort | head -n 8 | tr '\n' ' ')
-missing=
-for s in $want; do text /tmp/look | grep -Eq "^l [M ] $s +" || missing="$missing $s"; done
-[ -n "$want" ] && [ -z "$missing" ] && ok "and they are those of rc-status: $want" || bad "rc-status has '$want', not on the console:$missing"
+# The first ten, name and state, in the order rc-status has them (more than fit a screen).
+rc-status -s | sed 's/[][]//g' | awk '{ print $1, $2 }' | head -n 10 > /tmp/look.want
+text /tmp/look | awk '/^l   name +state/ { on = 1; next } on && /^l / { sub(/^l [M ] /, ""); print $1, ($2 == "o" || $2 == "M" ? $3 : $2) }' | head -n 10 > /tmp/look.got
+if [ "$(wc -l < /tmp/look.want)" -eq 10 ] && cmp -s /tmp/look.want /tmp/look.got; then
+	ok "the first ten are those of rc-status, name and state: $(tr '\n' ',' < /tmp/look.got)"
+else
+	bad "rc-status has '$(tr '\n' ',' < /tmp/look.want)', the console '$(tr '\n' ',' < /tmp/look.got)'"
+fi
 if text /tmp/look | grep -q '\[  *started'; then bad "a state still has the brackets of rc-status"; else ok "a state is its word, without the brackets of rc-status"; fi
 
 others=$(awk '$1 !~ /^00[2-7]/ { print $1 }' /tmp/look | sort -u | tr '\n' ' ')
@@ -76,7 +80,8 @@ else
 	bad "letters in other colours than 07, 0f, 70: $(letters)"
 fi
 marks=$(awk '$1 == "2588" || $1 == "00b7" { print $1 ":" $3 }' /tmp/look | sort -u | tr '\n' ' ')
-case "$marks" in *00b7:0a*2588:0c*) ok "the dot of what runs is green, the mark of the keyboard is the accent: $marks" ;; *) bad "the marks have other colours: $marks" ;; esac
+# In the order of the VGA's colours: a is bright green, 9 bright blue. 70: on the selected row.
+case "$marks" in "00b7:0a 00b7:70 2588:09 " | "00b7:0a 2588:09 ") ok "the dot of what runs is green, the mark of the keyboard is the accent: $marks" ;; *) bad "the marks have other colours: $marks" ;; esac
 done_with vw
 
 # --- NO_COLOR --------------------------------------------------------------------------------
