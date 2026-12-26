@@ -8,6 +8,27 @@
 WAIT=${WAIT:-30} # seconds a condition gets, at least (each look at the screen takes a little more)
 esc=$(printf '\033')
 
+# end_terminal: ends the tmux server of $T and returns when its process is gone. The next
+# `new-session` then starts a server of its own. `kill-server` alone returns while the old
+# one is still ending, and a client that reaches it at that moment gets "server exited
+# unexpectedly" and no terminal (F87; test/tmux-restart.sh shows it). No server: nothing to
+# do. Exit status 1, and a line that says so, if it does not end within ten seconds or so.
+end_terminal() {
+	server=$($T display-message -p '#{pid}' 2> /dev/null)
+	$T kill-server 2> /dev/null
+	[ -n "$server" ] || return 0
+	looks=200
+	# A zombie (Z) has ended: it has let go of the socket, only its parent has not looked yet.
+	while grep -q '^State:.[^ZX]' "/proc/$server/status" 2> /dev/null; do
+		if [ "$looks" -eq 0 ]; then
+			echo "the tmux server $server has not ended after kill-server"
+			return 1
+		fi
+		looks=$((looks - 1))
+		sleep 0.05
+	done
+}
+
 # look: the screen now, with its colours and attributes in $shot, as plain text in $plain.
 look() {
 	shot=$($T capture-pane -e -p -t "$PANE")
