@@ -20,6 +20,7 @@ pub mod audit;
 pub mod backup;
 pub mod etcown;
 pub mod json;
+pub mod launcher;
 pub mod pkg;
 mod sha256;
 mod sub;
@@ -72,6 +73,7 @@ pub const RANG: Table = Table {
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14" },
         Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6" },
         Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6" },
+        Verb { name: "launcher", group: "session", summary: "what the launcher shows for a typed line; its timings", task: "T08.13" },
         Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4" },
         Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4" },
         Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5" },
@@ -150,6 +152,11 @@ fn dispatch(
         // verb is still a stub.
         if table.bin == "rang" && v.name == "agent" {
             return agent::run(rest, out, err);
+        }
+        // T08.13: `rang launcher` is a program of its own (D08.10); the words go to it as they are.
+        // `rang launcher --help` is answered by `launcher::run` itself, without the helper.
+        if table.bin == "rang" && v.name == "launcher" {
+            return launcher::run(rest, out, err);
         }
         if table.bin == "ao" {
             match v.name {
@@ -337,6 +344,9 @@ pub fn man_page(table: &Table) -> String {
     }
     if table.bin == "rang" {
         s += &agent::man();
+    }
+    if table.bin == "rang" {
+        s += launcher::MAN;
     }
     if table.bin == "rang" {
         s += ".SH APPLY\n";
@@ -600,6 +610,7 @@ mod tests {
                     ("rang", "agent") => own_help(agent::run),
                     ("rang", "backup") => own_help(backup::run_live),
                     ("rang", "audit") => own_help(audit::run_live),
+                    ("rang", "launcher") => own_help(launcher::run),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);
@@ -611,6 +622,7 @@ mod tests {
             assert!(table.bin == *bin && table.verbs.iter().any(|v| v.name == *name), "{bin} {name} is not a verb");
         }
         assert_eq!(own_help(audit::run_live), audit::HELP);
+        assert_eq!(own_help(launcher::run), launcher::HELP);
         // Only as the first word after the verb: further on it is the verb's own business.
         let (code, out, err) = run_captured(&RANG, &["status", "--json", "--help"], false);
         assert_eq!((code, out.as_str(), err.as_str()), (2, "", "rang: unknown flag: --help\n"));

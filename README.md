@@ -110,6 +110,23 @@ checked by `vw cmd check`. It reads five public inputs, pinned by checksum in
 Credits: the command descriptions come from [tldr-pages](https://github.com/tldr-pages/tldr)
 (CC BY 4.0); `commands/ATTRIBUTION` lists every input and its terms.
 
+## Launcher
+
+The launcher is the small text box that starts things. Its core is the crate `views/launcher`:
+the rows (programs of the login `PATH`, `.desktop` applications, views, system actions, and
+the commands that can be installed), their ranking for a typed line, and what a row runs: an
+argv with an absolute program, never a string for a shell (the one exception is the row that
+hands a line with `|`, `>`, `&&`, `;` or `$(` to `bash -lc`, as one argument). It draws nothing
+yet; two commands read it (`rang launcher --help` has their usage, `rang(1)` the details):
+
+```sh
+rang launcher query --json tm   # the rows for a typed line, best first, and their argv
+rang launcher bench             # index and keystroke times on 15 000 made-up rows
+```
+
+`rang launcher` starts `/usr/libexec/os/os-launcher`, built with `vw` by `./build.sh views`.
+`bench` exits 1 over a budget: 30 ms to read the rows warm, 16 ms from a line to its rows.
+
 ## CLI catalogue
 
 `vw catalog find <words>` prints the entries of at most five commands that fit the words: a

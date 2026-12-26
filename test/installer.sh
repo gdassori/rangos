@@ -371,6 +371,15 @@ printf 'view "Installed system"\ntext host "Hostname" <- hostname\n' > /tmp/vw-c
 vw run --once /tmp/vw-check.view > /tmp/vw-check.out 2>&1
 echo "VW-RUN: rc=$? $(grep -cxF "  $(hostname)" /tmp/vw-check.out)"
 sed 's/^/VW-OUT: /' /tmp/vw-check.out
+# T08.13: the installer copies the launcher's helper too, the program `rang launcher`
+# starts. git is a program of this system: the first row for `gi` is git, with an argv
+# from an absolute path; nothing typed is not an error; and the cache the query leaves
+# is a file of this user alone.
+echo "LAUNCHER-BINARY: $(stat -c '%a %U:%G' /usr/libexec/os/os-launcher 2>&1)"
+echo "LAUNCHER-QUERY: $(rang launcher query --json gi 2>&1 | head -c 42)"
+rang launcher query --json "" > /tmp/launcher-empty.out 2>&1
+echo "LAUNCHER-EMPTY: rc=$? $(head -c 1 /tmp/launcher-empty.out)"
+echo "LAUNCHER-CACHE: $(stat -c '%a %U' "$HOME"/.cache/*/launcher/index 2>&1)"
 # T04.13: what the root-run boot script recorded about /etc/.git (see 5c above).
 R=/run/etc-git
 echo "GIT-COMMITS: $(wc -l < $R/commits) rc=$(cat $R/commits.rc)"
@@ -443,6 +452,12 @@ while [ "$n" -le 2 ]; do
 	# --- F66: the views runtime is on the installed system ---
 	check "boot $n: /usr/bin/vw is on the installed system, 755 root:root" line "$out" "VW-BINARY: 755 root:root"
 	check "boot $n: vw run --once draws a view there, with the data of its source" line "$out" "VW-RUN: rc=0 1"
+	# --- T08.13: the launcher's helper is on the installed system and answers there ---
+	check "boot $n: /usr/libexec/os/os-launcher is on the installed system, 755 root:root" line "$out" "LAUNCHER-BINARY: 755 root:root"
+	check "boot $n: rang launcher query --json gi: the first row is the program git, argv from an absolute path" \
+		line "$out" 'LAUNCHER-QUERY: [{"kind":"program","name":"git","argv":["/'
+	check "boot $n: rang launcher query with an empty line prints a JSON array and exits 0" line "$out" "LAUNCHER-EMPTY: rc=0 ["
+	check "boot $n: the launcher's cache is a file of $TESTUSER alone (mode 600)" line "$out" "LAUNCHER-CACHE: 600 $TESTUSER"
 	# --- T04.13: /etc is a git repository, seeded by installer run ---
 	check "boot $n: git -C /etc log has exactly one commit" line "$out" "GIT-COMMITS: 1 rc=0"
 	if printf '%s\n' "$out" | grep -qx "GIT-SUBJECT: install: $PRODUCT_ID $PRODUCT_VERSION"; then

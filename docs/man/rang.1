@@ -53,6 +53,9 @@ switch or inspect the desktop theme and contrast (owned by T08.6).
 .B ui
 adjust UI scale (owned by T08.6).
 .TP
+.B launcher
+what the launcher shows for a typed line; its timings (owned by T08.13).
+.TP
 .B power
 power profile and suspend control (owned by T03.4).
 .TP
@@ -98,6 +101,20 @@ Runs the agent's own sign\-in, on a terminal. Claude Code's is with a Claude sub
 Reads one prompt from standard input, without its last newline, hands it to the agent and prints the agent's answer. Only an agent whose definition says \(lqcaps oneshot\(rq is asked; any other is refused. The prompt is one argument of the agent's command, or its standard input, as the definition says: it is never split and never read by a shell. A prompt that starts with \- is refused where the definition's command has no \-\- before it. \-\-model names the model for an agent whose command takes one (Claude Code's does). Exit status: 0 with the answer, 1 if the agent is not installed, fails or has not answered after 300 seconds, 2 if the request is refused.
 .PP
 Claude Code keeps its credentials in ~/.claude/.credentials.json (mode 600); rang never reads them. No API key is used: ANTHROPIC_API_KEY is removed from the environment of every agent, and so are WAYLAND_DISPLAY, SWAYSOCK, DBUS_SESSION_BUS_ADDRESS and SSH_AUTH_SOCK. docs/agents.md of the sources describes the file an agent is defined by.
+.SH LAUNCHER
+The launcher is the small text box that starts programs. Of it, \fBrang launcher\fR has two commands so far; both only read.
+.TP
+.B rang launcher query \fR[\-\-json] [\-\-] \fItext\fR
+Prints the rows the launcher shows for the typed line \fItext\fR (one argument: put it in quotes), best first, eight at most, and what Enter would do on each. Nothing is run. With an empty text it prints the pinned rows and the five most used ones. A row is a \fBprogram\fR (an executable in the directories of the login PATH: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin, /bin and ~/.local/bin; the PATH of the calling shell is not read), an \fBapp\fR (a .desktop file in /usr/share/applications or ~/.local/share/applications; one with Terminal=false is listed in a graphical session only), a \fBview\fR, a \fBsystem\fR action, or \fBinstall\fR (a command of the commands database that is not installed: Enter installs nothing, it offers the choice). The first word of the line is matched against the names, the other words are the program's arguments. The line is split into words with \(aq..\(aq and \(dq..\(dq and nothing else: no variable, glob, tilde or command substitution, no pipe.
+.IP
+The order: a name equal to the word, then a name starting with it, then a word inside the name starting with it, then a name holding its letters in order, then (from three letters on) a description holding it; inside each of these, programs and apps, then views, then system actions, then what can be installed; then pinned rows, then the rows used most and most recently, then the shorter name. A row from the user's own directories is marked \fBuser\fR and comes after a row of the system with the same name.
+.IP
+What Enter would run is an argv whose first element is an absolute path; every other element is a word of the line or of the row's own command, never a string read by a shell. The one exception is the row \(lqRun in a shell\(rq, shown first when the line holds |, >, &&, ; or $( outside quotes: it hands the line, as one argument, to bash \-lc. With \-\-json the output is an array, one row per line, each with \fBkind\fR, \fBname\fR and, for a row that runs something, \fBargv\fR first; \fBaction\fR is run, offer, alias, note or none (with \fBerror\fR saying why).
+.TP
+.B rang launcher bench \fR[\-\-json]
+Measures the launcher on a made-up system of 15000 rows written under the temporary directory and removed afterwards: \fBindex_ms\fR, the time to read all the rows when they were read before (the 95th percentile of 20 runs; budget 30), and \fBkeystroke_p95_ms\fR, the time from a typed line to its rows (the 95th percentile of 600 lines; budget 16). Exit status 1 when over a budget. It uses no network.
+.PP
+Files of the user: ~/.config/\fIid\fR/launcher (\(lqpin = program tmux\(rq pins a row, one line each; \(lqhistory = off\(rq), ~/.local/state/\fIid\fR/launcher/history.tsv (what was launched, and when) and, under ~/.cache or $XDG_CACHE_HOME, \fIid\fR/launcher/index (the names of the programs of the system's directories and the commands database, read again whenever one of those changes; it is never what decides what a row runs). \fIid\fR is the ID of /etc/os\-release on the live system.
 .SH APPLY
 \fBapply\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\(lqapply: +tree \-htop\(rq, or \(lqapply: 1 installed\(rq when the world file itself was already committed). It takes \-\-commit and \-\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \fBao\fR package operation holds.
 .PP
