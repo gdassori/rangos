@@ -1,0 +1,2 @@
+# The launcher in a terminal: the text skin driven with keys in tmux, the plain mode, the box on vt1 (T08.14).
+test/launcher-tui.sh

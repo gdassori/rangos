@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["view-core", "vw", "launcher"]
+members = ["view-core", "tui-kit", "vw", "launcher"]
 
 [profile.release]
 opt-level = "s"

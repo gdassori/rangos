@@ -52,7 +52,7 @@ pub fn stamp(path: &Path) -> Option<String> {
 const UNSETTLED: &str = "unsettled";
 
 /// The uid this process runs as.
-fn me() -> Option<u32> {
+pub(crate) fn me() -> Option<u32> {
     fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 

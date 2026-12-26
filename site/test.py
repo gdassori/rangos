@@ -27,6 +27,8 @@ Usage: site/test.py
      a PNG or is the very file of the bare desktop, or is without caption or not on the
      page; it accepts a current run that failed before its views, and only names in a
      note a run from before the smoke test showed views.
+  The film of a run (F69) has its checks in site/test_film.py, run from here: what of it
+  reaches the site, what the page shows, what site/check.py requires and refuses.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import json
@@ -40,6 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import lib  # noqa: E402
+import test_film  # noqa: E402
 SERIAL_MARK = "SERIAL-LOG-MARKER-5f1c"
 EXTRA_MARK = "EXTRA-FILE-MARKER-9a2e"
 # The 8-byte signature, then enough of a header for a file to be taken as a PNG.
@@ -342,7 +345,9 @@ def test_views_in_sway(tmp):
 
     r = checked()
     check("views in sway: a run with its three views: check.py accepts and counts them",
-          r.returncode == 0 and "3 view(s) in sway" in r.stdout and "note:" not in r.stdout,
+          r.returncode == 0 and "3 view(s) in sway" in r.stdout
+          # the one note there is says that this made-up run has no film (F69), nothing of its views
+          and not [line for line in r.stdout.split("\n") if "note:" in line and "without a film" not in line],
           r.stdout.strip() + r.stderr.strip())
     with open(os.path.join(run_dir, "index.html"), encoding="utf-8") as f:
         page = f.read()
@@ -416,6 +421,7 @@ def test_views_in_sway(tmp):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
+        test_film.run(tmp, check, py)
         test_allow_list(tmp)
         test_showcase_required(tmp)
         test_view_frames(tmp)

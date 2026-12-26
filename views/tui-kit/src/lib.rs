@@ -1,0 +1,103 @@
+//! What the terminal programs of this workspace share (`vw run`, D07.2; the text skin of
+//! the launcher, D08.10): how the full-screen terminal is entered and left, the one way
+//! text reaches a cell, and the styles. Nothing here knows what is drawn.
+//!
+//! The styles are attributes only (bold, reversed, dim), never a colour of their own: the
+//! colours of a terminal are its palette's (D08.7), and text drawn with attributes is
+//! readable on a dark and on a light one.
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
+use ratatui::crossterm::{cursor, execute};
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
+use std::io;
+use view_core::sanitize;
+
+/// Raw mode, the alternate screen, the cursor hidden; with `mouse`, mouse reports.
+pub fn enter(mouse: bool) -> io::Result<()> {
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen, cursor::Hide)?;
+    if mouse {
+        execute!(io::stdout(), EnableMouseCapture)?;
+    }
+    Ok(())
+}
+
+/// The terminal as `enter` found it. Safe to call when `enter` failed half-way, or twice.
+pub fn leave(mouse: bool) {
+    if mouse {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
+    let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
+    let _ = disable_raw_mode();
+}
+
+/// A panic gives the terminal back before its message is printed.
+pub fn leave_on_panic(mouse: bool) {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        leave(mouse);
+        hook(info);
+    }));
+}
+
+/// The width of a string on screen, in cells.
+pub fn width(s: &str) -> u16 {
+    Span::raw(s).width().min(u16::MAX as usize) as u16
+}
+
+/// The only way text reaches the screen: everything is sanitised here (D07.2), whether it
+/// came from a command, a file or its name. At most `max` cells; returns the x after the text.
+pub fn put(buf: &mut Buffer, x: u16, y: u16, max: u16, s: &str, style: Style) -> u16 {
+    let a = buf.area;
+    if y >= a.bottom() || y < a.y || x >= a.right() || x < a.x || max == 0 {
+        return x;
+    }
+    let max = max.min(a.right() - x);
+    buf.set_stringn(x, y, sanitize::line(s), max as usize, style).0
+}
+
+/// Blank cells in a style.
+pub fn fill(buf: &mut Buffer, r: Rect, style: Style) {
+    for y in r.y..r.bottom().min(buf.area.bottom()) {
+        for x in r.x..r.right().min(buf.area.right()) {
+            buf[(x, y)].set_symbol(" ").set_style(style);
+        }
+    }
+}
+
+pub fn bold() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
+}
+pub fn rev() -> Style {
+    Style::new().add_modifier(Modifier::REVERSED)
+}
+pub fn dim() -> Style {
+    Style::new().add_modifier(Modifier::DIM)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn put_sanitises_clips_and_stays_inside_the_buffer() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 2));
+        assert_eq!(put(&mut buf, 0, 0, 10, "a\x1b[2Jb", Style::new()), 7);
+        let row: String = (0..10).map(|x| buf[(x, 0)].symbol()).collect();
+        assert_eq!(row, "a^[[2Jb   ");
+        // At most `max` cells, and never past the right edge.
+        assert_eq!(put(&mut buf, 0, 1, 3, "abcdef", Style::new()), 3);
+        assert_eq!(put(&mut buf, 8, 1, 9, "abcdef", Style::new()), 10);
+        let row: String = (0..10).map(|x| buf[(x, 1)].symbol()).collect();
+        assert_eq!(row, "abc     ab");
+        // Outside: nothing is written, and nothing panics.
+        assert_eq!(put(&mut buf, 3, 2, 5, "x", Style::new()), 3);
+        assert_eq!(put(&mut buf, 10, 0, 5, "x", Style::new()), 10);
+        assert_eq!(put(&mut buf, 0, 0, 0, "x", Style::new()), 0);
+        fill(&mut buf, Rect::new(8, 0, 9, 9), rev());
+        assert_eq!(buf[(9, 1)].symbol(), " ");
+    }
+}

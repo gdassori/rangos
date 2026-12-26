@@ -84,7 +84,7 @@ pub const RANG: Table = Table {
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
         Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: None },
         Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
-        Verb { name: "launcher", group: "session", summary: "what the launcher shows for a typed line; its timings", task: "T08.13", run: Some(launcher::run) },
+        Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
         Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4", run: None },
         Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4", run: None },
         Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5", run: None },
