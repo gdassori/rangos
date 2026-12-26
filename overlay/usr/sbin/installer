@@ -34,6 +34,8 @@
 #                               The installed system asks for the disk's passphrase, and
 #                               shows its messages, on its screen. --serial-console: on the
 #                               serial line ttyS0 instead, with a login there (T02.19).
+#                               --keyboard <name>: the keyboard layout of the installed
+#                               system, from the question for the passphrase on (F95).
 #                               The firmware packages are those `plan` shows; if the
 #                               package index cannot give them the disk is not touched.
 #   plan and run also take --described-machine <file>, for tests only: the firmware is
@@ -46,9 +48,13 @@
 # The wizard (the views of /usr/share/<product id>/installer, run one after the other by
 # /usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
 #   installer answers <file>    takes hostname, user, the two secret files, timezone,
-#                               packages_extra and serial_console from an answers file as
-#                               the wizard's answers. Never the disk: it is chosen, and
+#                               keyboard, packages_extra and serial_console from an answers
+#                               file as the wizard's answers. Never the disk: it is chosen, and
 #                               its name typed, in the disk step.
+#   installer keyboard <name>   the keyboard layout (F95): on the text consoles of this
+#                               machine at once, and on the installed system. Passphrases
+#                               typed before with another layout are asked again.
+#   installer keyboards         the layouts there are: name, a tab, what it is called.
 #   installer next              prints the step to show: the one a view asked for with
 #                               `step`, else the current one again (the first one on a
 #                               fresh system). Status 1 when the wizard is over.
@@ -74,7 +80,7 @@
 #   installer agent-login       what this version does about the agent and a local model:
 #   installer model-plan        both are left for later; nothing is asked or downloaded.
 #   installer summary           the chosen disk and account, one tab-separated line.
-#   installer show <what>       one line on network, disk, luks, user or install.
+#   installer show <what>       one line on keyboard, network, disk, luks, user or install.
 #   installer said              the last answer a verb gave a view (a refusal, mostly).
 #   installer log               follows the output of the background install.
 #   installer recovery-key      the recovery key, once the install has ended well.
@@ -95,6 +101,8 @@
 #   user_password_file   path to a file holding that account's password
 #   timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
 #                        if tzdata is not installed
+#   keyboard             optional; the keyboard layout, one of `installer keyboards`; us if
+#                        absent
 #   packages_extra       optional; extra apk package names, space-separated
 #   serial_console       optional; "yes": the installed system asks and answers on its serial
 #                        line ttyS0, not on its screen (--serial-console); "no" is the default
@@ -1286,6 +1294,7 @@ cmd_run() {
 	background=
 	described=
 	serial_console=
+	keyboard=
 
 	# --background first: it makes every refusal below one the views show.
 	for a in "$@"; do
@@ -1307,6 +1316,8 @@ cmd_run() {
 			--timezone) [ $# -ge 2 ] || die "--timezone needs a value"; timezone_val=$2; shift 2 ;;
 			--described-machine) [ $# -ge 2 ] || die "--described-machine needs a file"; described=$2; shift 2 ;;
 			--serial-console) serial_console=yes; shift ;;
+			--keyboard) [ $# -ge 2 ] || die "--keyboard needs a layout"; keyboard=$2; shift 2 ;;
+			--keyboard=*) keyboard=${1#*=}; shift ;;
 			*) die "run: unknown argument: $1" ;;
 		esac
 	done
@@ -1322,6 +1333,7 @@ cmd_run() {
 		timezone_val=$(toml_get timezone "$answers")
 		extra_pkgs=$(toml_get packages_extra "$answers")
 		[ -n "$serial_console" ] || serial_console=$(toml_get serial_console "$answers")
+		[ -n "$keyboard" ] || keyboard=$(toml_get keyboard "$answers")
 	else
 		# No answers file: what no option gave is what the wizard recorded (T11.3).
 		[ -n "$passfile" ] || passfile=$(state_get passphrase_file)
@@ -1331,7 +1343,10 @@ cmd_run() {
 		[ -n "$timezone_val" ] || timezone_val=$(state_get timezone)
 		extra_pkgs=$(state_get packages_extra)
 		[ -n "$serial_console" ] || serial_console=$(state_get serial_console)
+		[ -n "$keyboard" ] || keyboard=$(state_get keyboard)
 	fi
+	keyboard=${keyboard:-us}
+	keyboard_known "$keyboard" "run: refusing before touching the disk: "
 	yes_or_no "$serial_console" || die "run: serial_console is yes or no, not '$serial_console'; refusing before touching the disk"
 	run_from=$(serial_line)
 
@@ -1441,6 +1456,49 @@ lay_out() {
 	return "$lo_rc"
 }
 
+# keyboard_label <name>: "<what it is called> (<name>)"; status 1 if no layout is called so
+# (F95, D03.15). us is what a machine has when nothing is set, and is always known.
+keyboard_label() {
+	kl=$(/usr/libexec/os/keyboard name "$1" 2>/dev/null) || kl=
+	if [ -n "$kl" ]; then echo "$kl ($1)"; elif [ "$1" = us ]; then echo us; else return 1; fi
+}
+# keyboard_known <name> <words before>: refuses a layout there is not.
+keyboard_known() {
+	keyboard_label "$1" >/dev/null || die "${2}there is no keyboard layout '$1'; installer keyboards lists those there are"
+}
+
+# install_keyboard (F95): the layouts and the program that sets one, copied from this medium,
+# and the layout chosen. Before the boot image is made, which takes the layout from the
+# target's /etc, and before /etc becomes a git repository. Owner and mode are set on what
+# this step makes and on nothing else, as in install_agent_defs.
+install_keyboard() {
+	from=/usr/share/$PRODUCT_ID/keyboard
+	[ -d "$from/maps" ] || die "no $from on this medium (it is part of the image)"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	if [ ! -d "$target/usr/libexec/os" ]; then
+		mkdir -p "$target/usr/libexec/os" || die "cannot create $target/usr/libexec/os"
+		chmod 755 "$target/usr/libexec" "$target/usr/libexec/os"
+	fi
+	if [ ! -d "$target/etc/profile.d" ]; then
+		mkdir -p "$target/etc/profile.d" || die "cannot create $target/etc/profile.d"
+		chmod 755 "$target/etc/profile.d"
+	fi
+	rm -rf "$share/keyboard"
+	cp -R "$from" "$share/keyboard" &&
+		cp /usr/libexec/os/keyboard "$target/usr/libexec/os/keyboard" &&
+		cp /etc/profile.d/keyboard.sh "$target/etc/profile.d/keyboard.sh" || die "cannot copy the keyboard layouts to $target"
+	chown -R 0:0 "$share/keyboard" "$target/usr/libexec/os/keyboard" "$target/etc/profile.d/keyboard.sh"
+	chmod -R u=rwX,go=rX "$share/keyboard"
+	chmod 755 "$target/usr/libexec/os/keyboard"
+	chmod 644 "$target/etc/profile.d/keyboard.sh"
+	/usr/libexec/os/keyboard set --root "$target" "$keyboard" || die "cannot set the keyboard layout $keyboard in $target"
+}
+
 # yes_or_no <value>: yes, no, or nothing given.
 yes_or_no() { case $1 in '' | yes | no) return 0 ;; *) return 1 ;; esac; }
 
@@ -1477,6 +1535,8 @@ run_install() {
 		log "the installed system will ask for the passphrase of the disk on its screen"
 		[ -z "$run_from" ] || log "NOTE: this command runs on the serial line $run_from, and the installed system will not use it: that takes --serial-console (serial_console = \"yes\")"
 	fi
+
+	log "keyboard layout of the installed system: $(keyboard_label "$keyboard")"
 
 	firmware_pick
 	printf '%s\n' "$fw_text"
@@ -1521,6 +1581,8 @@ FSTAB
 	own_mount --bind /dev "$target/dev"
 	own_mount -t proc proc "$target/proc"
 	own_mount -t sysfs sysfs "$target/sys"
+
+	install_keyboard
 
 	log "initramfs + UKI"
 	luksuuid=$(uuid_of "$root")
@@ -1771,7 +1833,8 @@ ask_secret() {
 	trap 'stty "$tty_saved" 2>/dev/null; exit 130' INT TERM HUP
 	stty -echo
 	# On a screen of its own: what a view or an earlier question left there is gone.
-	printf '\033[H\033[2J%s. It is not shown while you type it; %s characters or more.\n\n' "$what" "$min"
+	printf '\033[H\033[2J%s. It is not shown while you type it; %s characters or more.\nKeyboard layout: %s.\n\n' \
+		"$what" "$min" "$(cmd_show keyboard)"
 	tries=0
 	while :; do
 		read_secret "$what"; s1=$secret
@@ -1870,6 +1933,46 @@ cmd_ask() {
 }
 
 # ---------------------------------------------------------------------------
+# the wizard: the keyboard layout (F95, D03.15)
+# ---------------------------------------------------------------------------
+
+# keyboard_use <name>: this medium has it from now on, and the installed system will. What
+# was typed at the wizard's own prompts with another layout may be other characters than the
+# ones meant: it is asked again.
+keyboard_use() {
+	ku_was=$(state_get keyboard)
+	state_set keyboard "$1"
+	/usr/libexec/os/keyboard set "$1" >/dev/null || die "the keyboard layout $1 could not be set"
+	[ "${ku_was:-us}" != "$1" ] || return 0
+	for ku in passphrase:passphrase_file user-password:user_password_file; do
+		[ "$(state_get "${ku#*:}")" = "$STATE_DIR/${ku%:*}" ] || continue
+		rm -f "$STATE_DIR/${ku%:*}"
+		state_set "${ku#*:}" ""
+		log "what was typed with the other layout is forgotten: the ${ku%:*} is asked again"
+	done
+}
+
+cmd_keyboard() {
+	[ $# -eq 1 ] || die "keyboard: usage: installer keyboard <name>"
+	install_open keyboard
+	keyboard_known "$1" "keyboard: "
+	keyboard_use "$1"
+	log "keyboard layout: $(keyboard_label "$1"), on the screen and keyboard of this machine from now on, and on the installed system"
+	kb_tty=$(tty 2>/dev/null) || kb_tty=
+	case $kb_tty in
+		'' | /dev/tty[0-9]* | /dev/console) ;;
+		*) log "NOTE: this terminal ($kb_tty) is not that screen, and keeps the layout it has. A passphrase typed here is the characters that arrive here; the installed system asks for them on its own keyboard, with the layout above" ;;
+	esac
+	exit 0
+}
+
+cmd_keyboards() {
+	[ $# -eq 0 ] || die "keyboards: takes no argument"
+	/usr/libexec/os/keyboard list
+	exit 0
+}
+
+# ---------------------------------------------------------------------------
 # the wizard: answers
 # ---------------------------------------------------------------------------
 
@@ -1884,11 +1987,15 @@ cmd_answers() {
 	a_tz=$(toml_get timezone "$f")
 	a_extra=$(toml_get packages_extra "$f")
 	a_serial=$(toml_get serial_console "$f")
+	a_keyboard=$(toml_get keyboard "$f")
 	[ -z "$a_host" ] || valid_host "$a_host" || die "answers: not a host name: $a_host"
 	[ -z "$a_user" ] || valid_user "$a_user" || die "answers: not a user name: $a_user"
 	[ -z "$a_pass" ] || [ -s "$a_pass" ] || die "answers: no such passphrase_file: $a_pass"
 	[ -z "$a_upass" ] || [ -s "$a_upass" ] || die "answers: no such user_password_file: $a_upass"
 	yes_or_no "$a_serial" || die "answers: serial_console is yes or no, not '$a_serial'"
+	[ -z "$a_keyboard" ] || keyboard_known "$a_keyboard" "answers: "
+	# One chosen on the first screen counts.
+	if [ -n "$a_keyboard" ] && [ -z "$(state_get keyboard)" ]; then keyboard_use "$a_keyboard"; fi
 	[ -z "$a_host" ] || state_set hostname "$a_host"
 	[ -z "$a_user" ] || state_set user "$a_user"
 	[ -z "$a_pass" ] || state_set passphrase_file "$a_pass"
@@ -1926,7 +2033,7 @@ cmd_set() {
 				*) die "set luks: on or off, not '$2'" ;;
 			esac ;;
 		serial_console) yes_or_no "$2" || die "set serial_console: yes or no, not '$2'" ;;
-		disk | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
+		disk | keyboard | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
 			die "set: $1 has a verb of its own (installer help)" ;;
 	esac
 	state_set "$1" "$2"
@@ -2161,8 +2268,11 @@ cmd_summary() {
 }
 
 cmd_show() {
-	[ $# -eq 1 ] || die "show: usage: installer show network|disk|luks|user|install"
+	[ $# -eq 1 ] || die "show: usage: installer show keyboard|network|disk|luks|user|install"
 	case $1 in
+		keyboard)
+			k=$(state_get keyboard)
+			keyboard_label "${k:-us}" ;;
 		network)
 			if net_online; then
 				echo "online: the package mirror answers"
@@ -2256,13 +2366,15 @@ cmd_help() {
 # dispatch
 # ---------------------------------------------------------------------------
 
-[ $# -ge 1 ] || die "usage: installer {plan,run,answers,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
+[ $# -ge 1 ] || die "usage: installer {plan,run,answers,keyboard,keyboards,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
 sub=$1
 shift
 case $sub in
 	plan) cmd_plan "$@" ;;
 	run) cmd_run "$@" ;;
 	answers) cmd_answers "$@" ;;
+	keyboard) cmd_keyboard "$@" ;;
+	keyboards) cmd_keyboards "$@" ;;
 	next) cmd_next "$@" ;;
 	step) cmd_step "$@" ;;
 	ask) cmd_ask "$@" ;;

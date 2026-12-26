@@ -1,0 +1,103 @@
+#!/bin/sh
+# The keyboard layout of this system (F95, D03.15). One file says it: /etc/keymap/<name>.bmap.gz,
+# the console map itself, named after the layout. mkinitfs puts it into the boot image, where
+# it is loaded before the question for the disk's passphrase; the service loadkmap loads it
+# for the consoles; a login shell gives it to the desktop (/etc/profile.d/keyboard.sh). No
+# such file: the layout of the kernel, us.
+#
+#   keyboard list          the layouts there are: name, a tab, what it is called
+#   keyboard show          the name of the layout that is set
+#   keyboard name <name>   what it is called; status 1 if there is none of that name
+#   keyboard load <name>   the text consoles of this machine have it now, until the next start
+#   keyboard set <name>    it is set for good: /etc, the consoles, and the boot image, which is
+#                          made again (as root). The desktop has it from the next login on.
+#   keyboard set --root <directory> <name>
+#                          only /etc below that directory (the installer)
+#   keyboard env           the layout as sway and every other program that uses libxkbcommon
+#                          read it: XKB_DEFAULT_LAYOUT and XKB_DEFAULT_VARIANT, to export
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+say() { echo "keyboard: $*"; }
+die() { say "$*" >&2; exit 1; }
+
+. /etc/os-release || exit 1
+share=/usr/share/$ID/keyboard
+tab=$(printf '\t')
+
+# row <name>: its line of the table, status 1 if there is none.
+row() { awk -F"$tab" -v n="$1" '!/^#/ && $1 == n { print; f = 1 } END { exit !f }' "$share/layouts"; }
+need_row() {
+	[ -n "$1" ] || die "no layout given; there are: keyboard list"
+	row "$1" > /dev/null || die "there is no keyboard layout '$1'; those there are: $(awk -F"$tab" '!/^#/ { printf "%s ", $1 }' "$share/layouts")"
+}
+# current <root>
+current() {
+	for f in "$1"/etc/keymap/*.bmap.gz; do
+		if [ -f "$f" ]; then f=${f##*/}; echo "${f%.bmap.gz}"; return; fi
+	done
+	echo us
+}
+load() { zcat "$share/maps/$1.bmap.gz" | loadkmap; }
+
+# The boot service of busybox, which wants the name of a file: whichever is there.
+write_service_conf() {
+	cat > "$1/etc/conf.d/loadkmap" <<'CONF'
+# Written by /usr/libexec/os/keyboard. The layout is the file in /etc/keymap; it is not named
+# here. To change it: /usr/libexec/os/keyboard set <name>
+KEYMAP=
+for f in /etc/keymap/*.bmap.gz; do
+	if [ -f "$f" ]; then KEYMAP=$f; break; fi
+done
+CONF
+}
+
+set_layout() {
+	root=
+	if [ "${1:-}" = --root ]; then root=${2:-}; [ -d "$root/etc" ] || die "no such directory: $root/etc"; shift 2; fi
+	name=${1:-}
+	need_row "$name"
+	[ -n "$root" ] || [ "$(id -u)" -eq 0 ] || die "only root can set the layout"
+	dir=$root/etc/keymap
+	if [ "$name" = us ]; then
+		rm -f "$dir"/*.bmap.gz "$root/etc/runlevels/boot/loadkmap" || die "cannot remove the layout in $dir"
+		rmdir "$dir" 2>/dev/null
+	else
+		# The new file first, under a name nothing reads, then the old ones go.
+		mkdir -p "$dir" && chmod 755 "$dir" && cp "$share/maps/$name.bmap.gz" "$dir/.new" && chmod 644 "$dir/.new" &&
+			mv "$dir/.new" "$dir/$name.bmap.gz" || die "cannot write to $dir"
+		for f in "$dir"/*.bmap.gz; do
+			[ "$f" = "$dir/$name.bmap.gz" ] || rm -f "$f"
+		done
+		if [ -e "$root/etc/init.d/loadkmap" ]; then
+			write_service_conf "$root" && chmod 644 "$root/etc/conf.d/loadkmap" && ln -sf /etc/init.d/loadkmap "$root/etc/runlevels/boot/loadkmap" ||
+				die "cannot set up the service loadkmap in $root/etc"
+		fi
+	fi
+	[ -z "$root" ] || return 0
+	load "$name" || say "the text consoles do not have it yet: they do from the next start on" >&2
+	# The installed system starts from an image it makes itself; the live medium does not.
+	if [ -s /etc/kernel/cmdline ]; then
+		/usr/libexec/os/boot-image || die "the layout is set, but the boot image is still the one it was: the passphrase of the disk is asked with the layout it had. What failed is above; when that is put right: /usr/libexec/os/boot-image, as root"
+	fi
+	say "$name is set. The desktop has it from the next login on."
+}
+
+[ -r "$share/layouts" ] || die "no $share/layouts"
+sub=${1:-}
+[ $# -eq 0 ] || shift
+case $sub in
+	list) awk -F"$tab" '!/^#/ { print $1 "\t" $5 }' "$share/layouts" ;;
+	show) current "" ;;
+	name) need_row "${1:-}"; row "$1" | cut -f5 ;;
+	load) need_row "${1:-}"; load "$1" ;;
+	set) set_layout "$@" ;;
+	env)
+		# Of a map somebody put there by hand nothing is known: the desktop is left alone.
+		if line=$(row "$(current "")"); then
+			variant=$(printf '%s\n' "$line" | cut -f4)
+			echo "XKB_DEFAULT_LAYOUT=$(printf '%s\n' "$line" | cut -f3)"
+			echo "XKB_DEFAULT_VARIANT=${variant#-}"
+		fi ;;
+	*) sed -n '/^#   keyboard list/,/^set -u/s/^#   //p' "$0" >&2; exit 2 ;;
+esac

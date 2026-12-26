@@ -841,6 +841,18 @@ rootfs() {
   install -d -m 755 "$OUT/rootfs/etc/profile.d" "$OUT/rootfs/etc/bash" || return 1
   install -m 644 cli/data/shell/cnf.sh "$OUT/rootfs/etc/profile.d/cnf.sh" || return 1
   install -m 644 cli/data/shell/cnf-bash.sh "$OUT/rootfs/etc/bash/cnf.sh" || return 1
+  # The keyboard layouts (F95, D03.15): of the package kbd-bkeymaps only the console maps of
+  # the layouts that are offered stay in the image, under the names of the table. The
+  # installer copies all of this onto the installed system.
+  kb=$OUT/rootfs/usr/share/$PRODUCT_ID/keyboard
+  install -d -m 755 "$kb/maps" || return 1
+  install -m 644 cli/data/keyboard/layouts "$kb/layouts" || return 1
+  install -m 755 cli/data/keyboard/keyboard "$OUT/rootfs/usr/libexec/os/keyboard" || return 1
+  install -m 644 cli/data/keyboard/keyboard.sh "$OUT/rootfs/etc/profile.d/keyboard.sh" || return 1
+  grep -v '^#' cli/data/keyboard/layouts | while read -r name map rest; do
+    install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1
+  done || { echo "build.sh: cannot install the console map of a layout of cli/data/keyboard/layouts" >&2; return 1; }
+  rm -rf "$OUT/rootfs/usr/share/bkeymaps"
   # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
   # /data/apps/sysroot from, same as the core's recipe.conf.
   mkdir -p "$OUT/rootfs/etc/os"
