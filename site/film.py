@@ -15,6 +15,8 @@ format; a run without it was made before there were films and is only named in a
                      line_rate lines of output appear per second
          real_seconds  what the tests of the film took in the run
          render_seconds, encoder, notes
+         desktop     what the film shows of the graphical smoke test: the "recording" of its
+                     session (F68) or its "pictures"; absent when the run has neither
          items: [{kind    "title", "test", "desktop" or "results"
                   start   seconds from the start of the film, in order
                   title   what the list on the page calls it (a test: its command)
@@ -61,6 +63,11 @@ REASON_MAX = 300
 # How far the duration in the file's header may be from the one the renderer recorded.
 SECONDS_TOLERANCE = 0.5
 KINDS = ("title", "test", "desktop", "results")
+# What the page calls the part of the graphical smoke test, by the "desktop" of the film.
+DESKTOP_WORDS = {
+    "pictures": "pictures of the graphical smoke test",
+    "recording": "recording of the session of the graphical smoke test, at its own pace,",
+}
 # What the list says next to a test by its "recording".
 RECORDING_WORDS = {"missing": "no recording", "cut": "recording cut"}
 
@@ -407,8 +414,8 @@ def section(site_root, run, rel=""):
         how.append(f"at most {film['line_rate']:g} lines of output appear per second")
     body += (
         "<p>Every test of the list in the terminal it ran in, as it drew it, then the "
-        "pictures of the graphical smoke test and the table of the results. Not in real "
-        f"time: {' '.join(facts)}{'; ' if facts and how else ''}{', '.join(how)}. "
+        f"{DESKTOP_WORDS.get(str(film.get('desktop')), DESKTOP_WORDS['pictures'])} and the table of the results. "
+        f"Not in real time: {' '.join(facts)}{'; ' if facts and how else ''}{', '.join(how)}. "
         "An entry of the list moves the film to its start.</p>"
     )
     entries = ""

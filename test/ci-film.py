@@ -21,9 +21,11 @@ What is in the film, in order:
     row that starts with `ok` or `FAIL`. A test whose recording is missing or was cut
     (test/ci-list.py bounds them) has its card all the same, which says so, and its
     entry in the list of the film is marked;
-  - the graphical smoke test (test/smoke-desktop.sh): a card, then its pictures, the ones
-    run.json lists under "images" (PICTURE_SECONDS each, with the caption run.json gives,
-    else the name of the file);
+  - the graphical smoke test (test/smoke-desktop.sh): a card, then the recording of its
+    session (F68, below), which begins when sway is up: the boot and the unlocking of the
+    disk are on the serial console and are not shown, and the card says so. Without a
+    recording its pictures, the ones run.json lists under "images" (PICTURE_SECONDS each,
+    with the caption run.json gives, else the name of the file);
   - the table of the results.
 
 The time of the film. A run is mostly waiting, and most of its output comes in bursts.
@@ -37,12 +39,19 @@ The time of the film. A run is mostly waiting, and most of its output comes in b
     all of the above faster, and the tests together are held to TESTS_MAX the same way.
     The cards and the bar say the factors, so that nobody takes the film for real time.
 
-The interface for a video of the graphical session (F68). When run.json has
+The recording of the graphical session (F68; test/smoke-recorder-guest.sh makes it inside
+the guest, test/qemu.py names it in run.json). When run.json has
     "desktop_film": {"file": "<name>.mp4", "caption": "<a sentence>"}
 and that file is in <report_dir> (a plain lower-case name ending in .mp4, .webm or .mkv,
 anything ffmpeg decodes), it is shown in place of the pictures: scaled to the frame,
 without sound, at its own pace up to DESKTOP_FILM_MAX seconds and evenly faster beyond.
-If it cannot be decoded the pictures are shown and "notes" of the film says why.
+The pictures are shown instead, and "notes" of the film says why, when it cannot be
+decoded, when nothing moves in it (a recorder that saw a dead screen), or when run.json
+has "desktop_film": {"error": "<why there is none>"}. "desktop" of the film says which of
+the two is shown: "recording" or "pictures". The log says of a recording how long it is,
+how many of its frames differ from the one before, and where in it each of the pictures
+is: the pictures are taken by another program during the same session, so finding them is
+what shows that the recording is of that session, without anybody looking at it.
 
 What is not in the film: the home directory of whoever ran the tests. A path
 /home/<name>/ in the output of a test is shown as /home/user/.
@@ -96,6 +105,13 @@ OPENING_SECONDS = 4.0
 PICTURE_SECONDS = 3.0
 RESULTS_SECONDS = 6.0
 DESKTOP_FILM_MAX = 120.0
+# The recording of the session is looked at in frames of this size, in grey. A picture is in
+# it if a frame differs from it by SAME_PICTURE steps of 255 at most, on the average over the
+# whole frame. Measured on a recording made with the driver of the smoke test: the six
+# pictures are 0.05 to 0.33 from their nearest frame, and 17.5 or more from each other (but
+# the browser's two, which show the same page).
+LOOK_SIZE = (320, 180)
+SAME_PICTURE = 1.0
 CRF = 30
 # What the encoder is told. A terminal that scrolls is a picture that moves up by whole
 # rows: the search for motion must reach as far as a few rows (four of 19 pixels at most
@@ -682,20 +698,16 @@ def test_card(painter, number, total, test, cast, by, missing=""):
     return painter.card(lines)
 
 
-def decode_desktop_film(exe, path, seconds, height):
-    """The frames of a video of the graphical session, as raw bytes of WIDTH x height,
-    at FPS, at its own pace up to DESKTOP_FILM_MAX seconds and evenly faster beyond."""
+def decode_desktop_film(exe, path, seconds, scale, pixels, size):
+    """The frames of a video of the graphical session, as raw bytes (`size` per frame, of
+    the format `pixels`, after the filter `scale`), at FPS, at its own pace up to
+    DESKTOP_FILM_MAX seconds and evenly faster beyond."""
     by = max(1.0, seconds / DESKTOP_FILM_MAX)
-    scale = (
-        f"setpts=PTS/{by:.6f},fps={FPS},scale={WIDTH}:{height}:force_original_aspect_ratio=decrease,"
-        f"pad={WIDTH}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x{BG[0]:02x}{BG[1]:02x}{BG[2]:02x}"
-    )
     proc = subprocess.Popen(
-        [exe, "-hide_banner", "-loglevel", "error", "-i", path, "-an", "-vf", scale,
-         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        [exe, "-hide_banner", "-loglevel", "error", "-i", path, "-an",
+         "-vf", f"setpts=PTS/{by:.6f},fps={FPS},{scale}", "-f", "rawvideo", "-pix_fmt", pixels, "-"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
-    size = WIDTH * height * 3
     try:
         while True:
             frame = proc.stdout.read(size)
@@ -707,9 +719,49 @@ def decode_desktop_film(exe, path, seconds, height):
         proc.wait()
 
 
+def open_desktop_film(painter, exe, report, video, pictures):
+    """Judges the recording of the session before a frame of it goes into the film; returns
+    (its path, its seconds). FilmError with the reason when it is not to be shown."""
+    if video.get("error"):
+        raise FilmError(str(video["error"]))
+    name = str(video.get("file", ""))
+    path = os.path.join(report, name)
+    if not PLAIN_NAME_RE.fullmatch(name) or name.endswith(".png") or not os.path.isfile(path):
+        raise FilmError(f"desktop_film names {name!r}: not a plain video file name of the report")
+    probe = subprocess.run([exe, "-hide_banner", "-i", path], capture_output=True, text=True, check=False)
+    m = re.search(r"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", probe.stderr)
+    if not m:
+        raise FilmError(f"ffmpeg finds no duration in {name}")
+    seconds = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    width, height = LOOK_SIZE
+    looks = list(decode_desktop_film(exe, path, seconds, f"scale={width}:{height}:flags=area", "gray", width * height))
+    if not looks:
+        raise FilmError(f"ffmpeg decodes no frame of {name}")
+    moves = sum(1 for before, after in zip(looks, looks[1:]) if before != after)
+    print(f"ci-film: recording {name}: {seconds:.1f} s, {os.path.getsize(path)} bytes, {len(looks)} frames at "
+          f"{FPS} per second, {moves} of them differ from the one before")
+    if not moves:
+        raise FilmError(f"nothing moves in {name}: all of its {len(looks)} frame(s) are the same")
+    from PIL import ImageChops, ImageStat
+
+    frames_seen = [painter.Image.frombytes("L", LOOK_SIZE, look) for look in looks]
+    for picture, _ in pictures:
+        try:
+            with painter.Image.open(picture) as shot:
+                shot = shot.convert("L").resize(LOOK_SIZE, painter.Image.BOX)
+        except Exception:  # not a picture: said where the pictures are shown
+            continue
+        apart, at = min((ImageStat.Stat(ImageChops.difference(shot, seen)).mean[0], n) for n, seen in enumerate(frames_seen))
+        print(f"ci-film: recording {name}: {os.path.basename(picture)} is "
+              + (f"in it at {at / FPS:.1f} s" if apart <= SAME_PICTURE else "NOT in it")
+              + f" (nearest frame {apart:.2f} of 255 apart)")
+    return path, seconds
+
+
 def desktop_part(painter, encoder, exe, report, run, notes):
-    """The graphical smoke test: a card, then its video (the interface of F68) or its
-    pictures. Returns False when the run has nothing of it."""
+    """The graphical smoke test: a card, then the recording of its session (F68) or its
+    pictures. Returns which of the two, "recording" or "pictures", or "" when the run has
+    nothing of it."""
     images = run.get("images") if isinstance(run.get("images"), dict) else {}
     pictures = []
     for name in sorted(images):
@@ -720,7 +772,13 @@ def desktop_part(painter, encoder, exe, report, run, notes):
     video = run.get("desktop_film") if isinstance(run.get("desktop_film"), dict) else None
     steps = run.get("steps") if isinstance(run.get("steps"), dict) else {}
     if not pictures and not video and not steps:
-        return False
+        return ""
+    recording = None
+    if video:
+        try:
+            recording, seconds = open_desktop_film(painter, exe, report, video, pictures)
+        except FilmError as e:
+            notes.append(f"the video of the graphical session was not used: {e}")
     failed = sorted(k for k, v in steps.items() if v != "ok")
     lines = [
         ("Graphical smoke test", 15, False, MUTED), ("", 15, False, FG),
@@ -732,34 +790,28 @@ def desktop_part(painter, encoder, exe, report, run, notes):
                       + (f"  \u00b7  not ok: {', '.join(failed)}" if failed else ""), 15, False, FG))
     else:
         lines.append(("its steps were not recorded", 15, False, MUTED))
+    if recording:
+        pace_words = "in real time" if seconds <= DESKTOP_FILM_MAX else f"{factor(seconds / DESKTOP_FILM_MAX)} times faster"
+        lines += [("", 15, False, FG),
+                  (f"Its session as it was recorded, {duration_words(seconds)}, {pace_words}.", 15, False, FG),
+                  ("Not shown: the boot and the unlocking of the disk, on the serial console before it.", 15, False, MUTED)]
     encoder.write(painter.card(lines).tobytes(), frames_of(CARD_SECONDS))
-    if video:
-        name = str(video.get("file", ""))
-        path = os.path.join(report, name)
-        try:
-            if not PLAIN_NAME_RE.fullmatch(name) or name.endswith(".png") or not os.path.isfile(path):
-                raise FilmError(f"desktop_film names {name!r}: not a plain video file name of the report")
-            probe = subprocess.run([exe, "-hide_banner", "-i", path], capture_output=True, text=True, check=False)
-            m = re.search(r"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", probe.stderr)
-            if not m:
-                raise FilmError(f"ffmpeg finds no duration in {name}")
-            seconds = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-            band_height = 52
-            band = painter.Image.new("RGB", (WIDTH, band_height), BG)
-            caption = str(video.get("caption") or "The graphical session")
-            if seconds > DESKTOP_FILM_MAX:
-                caption += f" ({factor(seconds / DESKTOP_FILM_MAX)} times faster)"
-            painter.caption(painter.ImageDraw.Draw(band), caption, top=0)
-            band = band.tobytes()
-            count = 0
-            for frame in decode_desktop_film(exe, path, seconds, HEIGHT - band_height):
-                encoder.write(frame + band)
-                count += 1
-            if not count:
-                raise FilmError(f"ffmpeg decodes no frame of {name}")
-            return True
-        except FilmError as e:
-            notes.append(f"the video of the graphical session was not used: {e}")
+    if recording:
+        band_height = 52
+        height = HEIGHT - band_height
+        band = painter.Image.new("RGB", (WIDTH, band_height), BG)
+        caption = str(video.get("caption") or "The graphical session")
+        if seconds > DESKTOP_FILM_MAX:
+            caption += f" ({factor(seconds / DESKTOP_FILM_MAX)} times faster)"
+        painter.caption(painter.ImageDraw.Draw(band), caption, top=0)
+        band = band.tobytes()
+        scale = (
+            f"scale={WIDTH}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={WIDTH}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x{BG[0]:02x}{BG[1]:02x}{BG[2]:02x}"
+        )
+        for frame in decode_desktop_film(exe, recording, seconds, scale, "rgb24", WIDTH * height * 3):
+            encoder.write(frame + band)
+        return "recording"
     for path, caption in pictures:
         try:
             frame = painter.picture(path, caption).tobytes()
@@ -767,7 +819,7 @@ def desktop_part(painter, encoder, exe, report, run, notes):
             notes.append(f"the picture {os.path.basename(path)} was not shown: {e}")
             continue
         encoder.write(frame, frames_of(PICTURE_SECONDS))
-    return True
+    return "pictures"
 
 
 def results_cards(painter, tests, run):
@@ -905,7 +957,8 @@ def frames(report, run, notes, tests, parts, overall, real, items, size, exe, en
         notes.append(f"{broken} piece(s) of output the terminal emulator could not take were left out")
 
     start = encoder.frames / FPS
-    if desktop_part(painter, encoder, exe, report, run, notes):
+    desktop = desktop_part(painter, encoder, exe, report, run, notes)
+    if desktop:
         items.append({"kind": "desktop", "title": "Graphical smoke test (test/smoke-desktop.sh)", "start": start})
     if tests:
         items.append({"kind": "results", "title": "Results", "start": encoder.frames / FPS})
@@ -915,6 +968,7 @@ def frames(report, run, notes, tests, parts, overall, real, items, size, exe, en
     if said:
         raise FilmError(f"ffmpeg failed: {said}")
     return {
+        **({"desktop": desktop} if desktop else {}),
         "format": sitefilm.FORMAT, "file": sitefilm.FILM_NAME, "fps": FPS, "frames": encoder.frames,
         "speed": round(SPEED * overall, 2), "line_rate": round(LINE_RATE * overall, 2),
         "idle_cap_s": round(IDLE_CAP / overall, 3), "real_seconds": round(real, 1),

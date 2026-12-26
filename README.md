@@ -207,8 +207,8 @@ pseudo-terminal: nothing can be typed into it, a read from it ends at once, `TER
 what each test prints with its timing, one asciicast file per test. At the end of the test
 job `test/ci-film.py` makes one film of the run from those recordings: per test a card
 with its command, its result and its counts, then its terminal as it drew it; then the
-pictures of the graphical smoke test with their captions; then the table of the results.
-The film is rendered, not recorded (a terminal emulator replays each recording, the frames
+recording of the graphical smoke test's session; then the table of the results.
+But for that session the film is rendered, not recorded (a terminal emulator replays each recording, the frames
 are drawn and encoded as H.264 in an MP4 of 1280x720), and it is not in real time: every
 silence of two seconds or more is one second of film, the rest runs eight times faster,
 and at most thirty rows of output appear per second; the tests together are held to six
@@ -230,9 +230,15 @@ version and sha256 in `test/film-requirements.txt`) is installed by `test/film-s
 into `out/`; `test/film-test.py` renders a film from a made-up job and checks its frames,
 without a VM.
 
-A video of the graphical session can take the place of the pictures: when `run.json` of
-the report has `"desktop_film": {"file": "<name>.mp4", "caption": "..."}` and that file is
-in the report, `test/ci-film.py` puts it into the film where the pictures would be.
+The graphical session is recorded inside the guest, because sway runs there on its headless
+backend and the display of the virtual machine shows nothing of it: a recorder
+(`test/smoke-recorder-guest.sh`, wf-recorder, installed on the test disk only) runs from the
+start of sway to the last view, at 10 frames a second and the lowest priority, for 180 s
+and 6 MiB at most. The boot and the unlocking of the disk, before sway, are not in it. It
+never decides the result of the smoke test: if there is no whole recording, if nothing
+moves in it, or if the passphrase of the test disk were in anything the guest printed, the
+film shows the screenshots with their captions instead, and the log says why. The
+recording itself is in the `report` artifact of the workflow run and is not published.
 
 ## Privacy guard
 

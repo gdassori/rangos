@@ -432,6 +432,62 @@ VIEW_SHOTS = (
 )
 
 
+# F68: the recording of the session, made in the guest by test/smoke-recorder-guest.sh, and
+# what the film of the run (test/ci-film.py) says under it.
+RECORDING = "desktop.mkv"
+RECORDING_CAPTION = "The session, recorded inside the guest: sway and a terminal, the browser and its page, three views (vw run)"
+
+
+def fetch_recording(vm, outdir, passphrase, session_start):
+    """Pulls the recording into <outdir>; returns the "desktop_film" of run.json:
+    {"file", "caption"}, or {"error": why there is none}. It never raises and never changes
+    the result of the smoke test: called last, once every step is judged.
+
+    No recording is taken if the passphrase of the disk (the one secret of this run; the
+    password of the user is thrown away when the disk is built) is in what the guest wrote
+    on the console after the disk was unlocked (from the offset session_start), or in any of the
+    files pulled out so far: the screens of the views as text, the logs of sway and of the
+    browser."""
+    path = os.path.join(outdir, RECORDING)
+    try:
+        out, _ = run_capture(vm, "cat /tmp/smoke/desktop.status; "
+                             f"echo \"size $({{ wc -c < /tmp/smoke/{RECORDING}; }} 2>/dev/null)\"; "
+                             "echo 'log:'; tail -n 4 /tmp/smoke/recorder.log", timeout=20)
+        m = re.match(r"(\d+) ([0-9.]+) ([0-9.]+) (asked|alone)\nsize *(\d*)\n", out or "")
+        if not m:
+            raise ValueError(f"the recorder did not end its file: {' | '.join((out or 'no answer').split(chr(10)))[:300]}")
+        rc, begun, ended, how, size = int(m[1]), float(m[2]), float(m[3]), m[4], int(m[5] or 0)
+        if rc != 0 or not size:
+            raise ValueError(f"the recorder ended with status {rc} after {ended - begun:.1f} s and left {size} bytes: "
+                             + " | ".join(out[m.end():].split("\n"))[:300])
+        printed = [vm.text()[session_start:]]
+        for name in sorted(os.listdir(outdir)):
+            if name.endswith((".txt", ".log", ".json")):
+                with open(os.path.join(outdir, name), encoding="utf-8", errors="replace") as f:
+                    printed.append(f.read())
+        if not passphrase or any(passphrase in text for text in printed):
+            raise ValueError("the passphrase of the disk is in what the guest printed, or is not known here")
+        t = time.time()
+        got = pull_file(vm, f"/tmp/smoke/{RECORDING}", path)
+        if got != size:
+            raise ValueError(f"{size} bytes in the guest, {got} came out")
+        print(f"RECORDING: {RECORDING}: {size} bytes, from uptime {begun:.1f} s to {ended:.1f} s "
+              f"({ended - begun:.1f} s), ended by {'the driver' if how == 'asked' else 'itself or its bound'}, "
+              f"out of the guest in {time.time() - t:.1f} s")
+        print(f"RECORDING: the passphrase of the disk is in none of the {sum(map(len, printed))} characters the "
+              f"guest printed since it was unlocked ({len(printed) - 1} file(s) of text and the console)")
+        caption = RECORDING_CAPTION
+        if how == "alone":
+            caption += " (cut short)"
+        return {"file": RECORDING, "caption": caption}
+    except Exception as e:  # whatever it is, the run is published with the pictures
+        if os.path.exists(path):
+            os.remove(path)
+        reason = str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
+        print(f"RECORDING: none, the pictures are shown instead: {reason}")
+        return {"error": reason}
+
+
 def desktopboot(image, outdir, net=False):
     """T10.13: boot an installed DESKTOP=1 disk (T02.15 layout + sway/chromium/the
     smoke-test driver), unlock LUKS, wait for the SMOKE-STEP/SMOKE-DONE markers the driver
@@ -442,7 +498,9 @@ def desktopboot(image, outdir, net=False):
     F66: after the browser the driver shows views in a terminal window (VIEW_SHOTS): their
     steps, pictures and screens-as-text are collected the same way. run.json says
     "smoke_format": 2 from then on, and each picture carries its caption (and, for a view,
-    the view file)."""
+    the view file).
+    F68: the recording of the session is pulled out last (fetch_recording) and named in
+    run.json as "desktop_film", for test/ci-film.py; it has no part in "pass"."""
     passphrase = secret_from("PASSPHRASE_FILE")
     os.makedirs(outdir, exist_ok=True)
     vm = Vm(image, rawdisk=True, net=net, gpu=True)
@@ -458,6 +516,7 @@ def desktopboot(image, outdir, net=False):
             sys.stdout.write("DESKTOPBOOT: passphrase rejected, re-prompted\n")
             return 1
         t_root = time.time()
+        session_start = len(vm.text())
 
         if not prime(vm):
             return fail(vm, "no shell on the serial console")
@@ -538,6 +597,8 @@ def desktopboot(image, outdir, net=False):
             and "GitHub" in title
             and all(v and v.get("bytes") for v in images.values())
         )
+        print("DESKTOPBOOT: guest uptime at each step, s: " + ", ".join(f"{k} {v:.2f}" for k, v in uptime.items()))
+        desktop_film = fetch_recording(vm, outdir, passphrase, session_start)
         run = {
             "commit": os.environ.get("COMMIT_SHA", ""),
             "date": os.environ.get("RUN_DATE", ""),
@@ -549,6 +610,7 @@ def desktopboot(image, outdir, net=False):
             "view_window": view_window,
             "url": url,
             "title": title,
+            "desktop_film": desktop_film,
             "pass": ok,
         }
         with open(os.path.join(outdir, "run.json"), "w", encoding="utf-8") as f:
@@ -684,4 +746,5 @@ def main():
         vm.close()
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

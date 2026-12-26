@@ -32,9 +32,14 @@ leaves them.
      row, in the made-up box and in the confirmation box of the real `vw` screen; the
      line after the unknown escape sequences is drawn where it belongs; the pictures of
      the graphical smoke test and the table of the results are there.
-  4. The video of the graphical session (the interface for F68): "desktop_film" in
-     run.json naming a video in the report is shown in place of the pictures; one that
-     cannot be decoded is named in "notes" and the pictures are shown.
+  4. The recording of the graphical session (F68): "desktop_film" in run.json naming a
+     video in the report is shown in place of the pictures, at its own pace, and the log
+     says how many of its frames differ and which of the pictures are in it. One that
+     cannot be decoded, one in which nothing moves, and a reason in place of a recording:
+     the pictures are shown and "notes" says why. How test/qemu.py takes the recording out
+     of the guest (a made-up guest): a whole one is named in run.json; a recorder that
+     died, one that is not there, a copy that is not whole, and the passphrase of the disk
+     in what the guest printed each give the reason and leave no file.
   5. A film that cannot be made (no fonts): exit 0, no film.mp4, run.json says why and
      keeps the results of the tests.
   6. A list whose recordings reached the bound of a run: one whole, one cut, one missing.
@@ -42,7 +47,9 @@ leaves them.
      is not shown; its entries are marked, the notes give the reason, the site takes it.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -385,12 +392,22 @@ def test_film(tmp, film, site, keep):
         shutil.rmtree(os.path.join(keep, "report"), ignore_errors=True)
         shutil.copytree(report, os.path.join(keep, "report"))
 
-    # The video of the graphical session, in place of the pictures.
+    # The recording of the graphical session, in place of the pictures: three seconds of
+    # green, then one of the colour of the first picture.
     video = os.path.join(report, "desktop.mp4")
-    subprocess.run(
-        [frames.exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=0x30a060:s=640x360:r=25:d=4",
-         "-pix_fmt", "yuv420p", video], capture_output=True, check=False,
-    )
+
+    def record(*parts):
+        sources = [x for colour, seconds in parts for x in
+                   ("-f", "lavfi", "-i", "color=c=0x%02x%02x%02x:s=640x360:r=25:d=%d" % (*colour, seconds))]
+        subprocess.run(
+            [frames.exe, "-hide_banner", "-loglevel", "error", "-y", *sources,
+             "-filter_complex", f"concat=n={len(parts)}:v=1", "-pix_fmt", "yuv420p", video],
+            capture_output=True, check=False,
+        )
+
+    check('without a recording "desktop" of the film says that the pictures are shown', meta.get("desktop") == "pictures",
+          str(meta.get("desktop")))
+    record(((0x30, 0xA0, 0x60), 3), (PICTURES[0][1], 1))
     with_video = dict(run, desktop_film={"file": "desktop.mp4", "caption": "CAPTION-OF-THE-SESSION"})
     with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
         json.dump(with_video, f)
@@ -402,8 +419,33 @@ def test_film(tmp, film, site, keep):
     check("desktop_film: the video of the session is shown in place of the pictures, at its own pace, with its caption",
           ok and near((0x30, 0xA0, 0x60), 40)(frames.px(inside, *centre))
           and abs((items2[7]["start"] - items2[6]["start"]) - (card + 4.0)) < 0.25
-          and frames.count(inside, (0, 668, 1279, 719), bright) > 100,
+          and frames.count(inside, (0, 668, 1279, 719), bright) > 100 and meta2.get("desktop") == "recording",
           f"{meta2.get('error')} {meta2.get('notes')} {r.stderr[-300:]}")
+    later = frames.at(items2[6]["start"] + card + 3.5) if ok else b""
+    check("desktop_film: it moves in the film when it moves in the recording",
+          ok and near(PICTURES[0][1], 40)(frames.px(later, *centre)), str(ok and frames.px(later, *centre)))
+    check("desktop_film: the log says its length, its frames, how many differ, and which of the pictures are in it",
+          "recording desktop.mp4: 4.0 s, " in r.stdout and " 40 frames at 10 per second, 1 of them differ" in r.stdout
+          and "01-desktop.png is in it at 3.0 s" in r.stdout and "02-browser.png is NOT in it" in r.stdout, r.stdout[:900])
+
+    def pictures_instead(desc, reason, desktop_film):
+        with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(run, desktop_film=desktop_film), f)
+        r = py("test/ci-film.py", "out/report", cwd=job)
+        made = read_run(report).get("film") or {}
+        items = made.get("items", [])
+        ok = r.returncode == 0 and "error" not in made and len(items) == 8
+        inside = frames.at(items[6]["start"] + card + 1.0) if ok else b""
+        check(f"desktop_film {desc}: the pictures are shown and the notes of the film say why",
+              ok and near(PICTURES[0][1], 40)(frames.px(inside, *centre)) and made.get("desktop") == "pictures"
+              and any("video of the graphical session was not used: " in n and reason in n for n in made.get("notes", [])),
+              f"{made.get('error')} {made.get('notes')}")
+
+    record(((0x30, 0xA0, 0x60), 4))
+    pictures_instead("in which nothing moves", "nothing moves in desktop.mp4", {"file": "desktop.mp4"})
+    pictures_instead("that is only a reason", "the recorder ended with status 137", {"error": "the recorder ended with status 137"})
+    with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
+        json.dump(with_video, f)
     with open(video, "wb") as f:
         f.write(b"this is not a video\n" * 50)
     r = py("test/ci-film.py", "out/report", cwd=job)
@@ -452,6 +494,58 @@ def test_film(tmp, film, site, keep):
           after.get("ci") == run.get("ci") and after.get("pass") == run.get("pass") and after["pass"] is False)
     r = py("test/ci-film.py")
     check("no argument is a usage error", r.returncode == 2 and "usage" in r.stderr)
+
+
+def test_fetch(tmp):
+    """test/qemu.py takes the recording out of the guest, or says why it does not."""
+    qemu = load("test/qemu.py", "qemu_py")
+    data = b"the recording" * 100
+    status = f"0 14.20 34.90 asked\nsize {len(data)}\nlog:\nlast words\n"
+
+    def fetch(answer, printed="ROOT-READY\n~$ \n", pulled=data, screen="a view\n"):
+        out = os.path.join(tmp, "fetched")
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(out)
+        with open(os.path.join(out, "04-vw-services.txt"), "w", encoding="utf-8") as f:
+            f.write(screen)
+
+        class Guest:
+            def text(self):
+                return "before the unlocking: SECRET-WORD\n" + printed
+
+        def pull(_vm, _remote, local):
+            with open(local, "wb") as f:
+                f.write(pulled)
+            return len(pulled)
+
+        qemu.run_capture = lambda *a, **k: (answer, 0 if answer else None)
+        qemu.pull_file = pull
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            film = qemu.fetch_recording(Guest(), out, "SECRET-WORD", len("before the unlocking: SECRET-WORD\n"))
+        return film, os.path.exists(os.path.join(out, qemu.RECORDING)), said.getvalue()
+
+    film, there, said = fetch(status)
+    check("a whole recording comes out of the guest and is named in run.json, with its caption; the log has its size and length",
+          there and film == {"file": "desktop.mkv", "caption": qemu.RECORDING_CAPTION}
+          and f"desktop.mkv: {len(data)} bytes, " in said and "(20.7 s)" in said, f"{film} {said}")
+    film, there, said = fetch(status.replace("asked", "alone"))
+    check("one that ended before the session did says so in its caption", there and film["caption"].endswith("(cut short)"), str(film))
+    for desc, reason, args in (
+        ("a recorder that died", "ended with status 137 after 20.7 s", {"answer": status.replace("0 14", "137 14", 1)}),
+        ("a recorder that is not there", "ended with status 127", {"answer": "127 14.20 14.20 alone\nsize \nlog:\nno such file\n"}),
+        ("a recorder that left no status", "did not end its file", {"answer": "size 0\nlog:\n"}),
+        ("a guest that does not answer", "did not end its file", {"answer": None}),
+        ("a copy that is not whole", "came out", {"answer": status, "pulled": data[:-1]}),
+        ("the passphrase of the disk on the console after the unlocking", "the passphrase of the disk is in",
+         {"answer": status, "printed": "ROOT-READY\nSECRET-WORD\n"}),
+        ("the passphrase of the disk on a screen of the views", "the passphrase of the disk is in",
+         {"answer": status, "screen": "SECRET-WORD\n"}),
+    ):
+        film, there, said = fetch(**args)
+        check(f"{desc}: no recording is taken, run.json and the log say why",
+              not there and list(film) == ["error"] and reason in film["error"] and film["error"] in said
+              and "SECRET-WORD" not in said, f"{film} {said}")
 
 
 def test_missing(tmp, film, site, keep):
@@ -530,6 +624,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_film(tmp, film, site, keep)
         test_missing(tmp, film, site, keep)
+        test_fetch(tmp)
     if fails:
         print(f"film-test: {fails} check(s) FAILED", file=sys.stderr)
         return 1
