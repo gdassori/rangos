@@ -11,7 +11,8 @@
 //!   by `apk audit --system` (contents and absence; apk compares neither mode nor owner
 //!   there);
 //! - `secrets`: a secret or machine-local file (X22) that is staged in the `/etc`
-//!   repository, is in its last commit, or is there and named by no ignore rule.
+//!   repository, is in its last commit or in an older one, or is there and named by no
+//!   ignore rule.
 //!
 //! It only reads. git is told to take no optional lock, so not even its index is refreshed;
 //! apk runs without the network, for an audit and, while something is being tried, for the
@@ -64,7 +65,7 @@ impl Packages {
 pub struct Secret {
     pub path: String,
     pub kind: &'static str,
-    /// `staged`, `committed` or `unignored`.
+    /// `staged`, `committed`, `unignored` or `older` (in a commit before the last one).
     pub state: &'static str,
 }
 
@@ -89,7 +90,7 @@ pub struct Report {
 
 /// The kind of secret or machine-local file the path (as the `/etc` repository names it) is,
 /// by the list of X22. The one list of this program: what `rang diff` reports and what no
-/// commit it makes ever holds (`pkg::build_commit`). The installer writes the same list as
+/// commit it makes ever holds (`pkg::build_commit`). `places` says where all of them are. The installer writes the same list as
 /// `/etc/.gitignore`. `keys`: the key files `/etc/crypttab` names (`crypttab_keys`), which
 /// no fixed list can name.
 ///
@@ -117,25 +118,52 @@ pub fn crypttab_keys(crypttab: &str) -> Vec<String> {
     lines.filter_map(|l| l.split_whitespace().nth(2)?.strip_prefix("/etc/")).map(str::to_string).collect()
 }
 
-/// `secret_kind` for this system.
-fn kind_here(path: &[u8]) -> Option<&'static str> {
-    let keys = crypttab_keys(&std::fs::read_to_string("/etc/crypttab").unwrap_or_default());
-    secret_kind(&String::from_utf8_lossy(path), &pkg::product_id(), &keys)
+/// The files, and the directories, that every path `secret_kind` knows is or is in: what
+/// git is asked about when it looks through all commits, so that it need not read the rest.
+fn places(product: &str, keys: &[String]) -> Vec<String> {
+    let fixed = ["shadow", "shadow-", "shadow+", "gshadow", "gshadow-", "gshadow+", "machine-id", "ssh", "dropbear", "NetworkManager/system-connections", "iwd", "cryptsetup-keys.d"];
+    fixed.iter().map(|p| p.to_string()).chain([format!("{product}/secrets")]).chain(keys.iter().cloned()).collect()
 }
 
-/// Whether `path` is a file no commit may hold, tracked or not.
-pub(crate) fn never_commit(path: &[u8]) -> bool {
-    kind_here(path).is_some()
+/// The key files the crypttab of this system names.
+fn keys_here() -> Vec<String> {
+    crypttab_keys(&std::fs::read_to_string("/etc/crypttab").unwrap_or_default())
+}
+
+/// `secret_kind` for this system.
+fn kinds_here() -> impl Fn(&[u8]) -> Option<&'static str> {
+    let (product, keys) = (pkg::product_id(), keys_here());
+    move |path| secret_kind(&String::from_utf8_lossy(path), &product, &keys)
+}
+
+/// Those of `paths` that no commit may hold, tracked or not.
+pub(crate) fn never_commit<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<Vec<u8>> {
+    let kind = kinds_here();
+    paths.into_iter().filter(|path| kind(path).is_some()).cloned().collect()
 }
 
 /// The secrets among what is staged.
 pub(crate) fn staged_secrets(status: &[StatusEntry]) -> Vec<Vec<u8>> {
-    status.iter().filter(|e| e.puts_in() && never_commit(&e.path)).map(|e| e.path.clone()).collect()
+    never_commit(status.iter().filter(|e| e.puts_in()).map(|e| &e.path))
 }
 
+/// Why nothing is committed on top of a commit that holds `paths`, which no commit may
+/// hold, and what root does about it. (They are not taken out here, unasked: when
+/// somebody then goes to an older commit and back, git deletes the files from the disk.)
+pub(crate) fn no_commit_on_top(paths: &[Vec<u8>]) -> String {
+    format!(
+        "the last commit of /etc holds what no commit may hold ({}), and the next one would hold it too: as root, name it in /etc/.gitignore, take it out (git -C /etc rm --cached; the file stays on the disk) and commit that. {OLDER_KEEP_IT}",
+        pkg::path_list(paths)
+    )
+}
+
+/// What the remedy does not do.
+const OLDER_KEEP_IT: &str = "What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that";
+
 /// What is wrong about secrets: `status` is what differs from the last commit, `committed`
-/// the paths that commit holds, `kind` says what a path is. One entry per path, the worst.
-pub fn secrets(status: &[StatusEntry], committed: &BTreeSet<Vec<u8>>, kind: &dyn Fn(&[u8]) -> Option<&'static str>) -> Vec<Secret> {
+/// the paths that commit holds, `ever` those any commit held (at least the secret ones),
+/// `kind` says what a path is. One entry per path, the most urgent.
+pub fn secrets(status: &[StatusEntry], committed: &BTreeSet<Vec<u8>>, ever: &BTreeSet<Vec<u8>>, kind: &dyn Fn(&[u8]) -> Option<&'static str>) -> Vec<Secret> {
     let mut found: Vec<Secret> = Vec::new();
     let mut add = |path: &[u8], kind, state| {
         let path = etc_name(path);
@@ -156,6 +184,11 @@ pub fn secrets(status: &[StatusEntry], committed: &BTreeSet<Vec<u8>>, kind: &dyn
     for e in status.iter().filter(|e| e.untracked()) {
         if let Some(what) = kind(&e.path) {
             add(&e.path, what, "unignored");
+        }
+    }
+    for path in ever {
+        if let Some(what) = kind(path) {
+            add(path, what, "older");
         }
     }
     found
@@ -255,26 +288,30 @@ impl Report {
     /// where nothing differs prints nothing.
     pub fn text(&self) -> String {
         let mut s = String::new();
-        let mut section = |title: &str, rows: Vec<(&str, String)>| {
+        let section = |s: &mut String, title: &str, rows: Vec<(&str, String)>| {
             if !rows.is_empty() {
-                s += title;
+                *s += title;
                 s.push('\n');
                 for (word, rest) in rows {
-                    s += &format!("  {word:<9} {}\n", shown(&rest));
+                    *s += &format!("  {word:<9} {}\n", shown(&rest));
                 }
             }
         };
         let rows = self.secrets.iter().flatten().map(|x| {
             let advice = match x.state {
                 "staged" => "unstage it (git -C /etc restore --staged), do not commit it",
-                "committed" => "the history of /etc keeps it: replace the secret, and take the file out of the repository (git -C /etc rm --cached)",
+                "committed" => "ao and rang apply refuse until it is out: take the file out of the repository (git -C /etc rm --cached; it stays on the disk) and commit that",
+                "older" => "an older commit of /etc still holds it",
                 _ => "the next git add would take it: name it in /etc/.gitignore, do not commit it",
             };
             (x.state, format!("{} ({}): {advice}", x.path, x.kind))
         });
-        section("error: secrets, which do not belong in the /etc repository:", rows.collect());
+        section(&mut s, "error: secrets, which do not belong in the /etc repository:", rows.collect());
+        if self.secrets.iter().flatten().any(|x| matches!(x.state, "committed" | "older")) {
+            s += &format!("  {OLDER_KEEP_IT}.\n");
+        }
         let rows = self.etc.iter().flatten().map(|e| (e.state, format!("{}{}", e.path, if e.staged { " (staged)" } else { "" })));
-        section("etc: not committed (git -C /etc status):", rows.collect());
+        section(&mut s, "etc: not committed (git -C /etc status):", rows.collect());
         if let Some(p) = &self.packages {
             let mut rows: Vec<(&str, String)> = p.added.iter().map(|x| ("added", format!("{} {}", x.name, x.version))).collect();
             rows.extend(p.removed.iter().map(|x| ("removed", format!("{} {}", x.name, x.version))));
@@ -286,10 +323,10 @@ impl Report {
             if !world.is_empty() {
                 rows.push(("world", format!("{} (/etc/apk/world, against the one the lock was made from)", world.join(" "))));
             }
-            section("packages: installed, against /etc/apk/world.lock:", rows);
+            section(&mut s, "packages: installed, against /etc/apk/world.lock:", rows);
         }
         let rows = self.files.iter().flatten().map(|(path, state)| (*state, path.clone()));
-        section("files: outside /etc, against their packages (rang apply does not put them back):", rows.collect());
+        section(&mut s, "files: outside /etc, against their packages (rang apply does not put them back):", rows.collect());
         s
     }
 
@@ -353,8 +390,9 @@ fn look_at_the_record(r: &mut Report) {
                 _ => status.iter().map(|e| e.path.clone()).collect(),
             };
             r.etc = Some(etc_changes(status, &pending));
-            match pkg::head_paths() {
-                Ok(committed) => r.secrets = Some(secrets(status, &committed, &kind_here)),
+            let ever = || pkg::ever_committed(&places(&pkg::product_id(), &keys_here()));
+            match pkg::head_paths().and_then(|committed| ever().map(|ever| (committed, ever))) {
+                Ok((committed, ever)) => r.secrets = Some(secrets(status, &committed, &ever, &kinds_here())),
                 Err(e) => r.not_checked("secrets", e),
             }
         }
@@ -494,6 +532,14 @@ mod tests {
         for path in ["passwd", "passwd-", "shadow.apk-new", "ssh/ssh_host_rsa_key.pub", "ssh/sshd_config", "ssh/ssh_config", "x/shadow", "prod/secrets.conf", "product/secrets/x", "iwd/main.conf", "keys/other", "NetworkManager/conf.d/10.conf", "motd"] {
             assert_eq!(kind(path), None, "{path}");
         }
+        // git is asked about the places only: every secret is one of them, or in one
+        let places = places("prod", &keys);
+        for path in [
+            "shadow", "shadow-", "shadow+", "gshadow", "gshadow-", "gshadow+", "machine-id", "ssh/ssh_host_rsa_key", "dropbear/dropbear_rsa_host_key",
+            "NetworkManager/system-connections/a.nmconnection", "iwd/a.psk", "cryptsetup-keys.d/a.key", "keys/home.bin", "prod/secrets/db.key",
+        ] {
+            assert!(kind(path).is_some() && places.iter().any(|p| path == p || path.starts_with(&format!("{p}/"))), "{path}");
+        }
     }
 
     #[test]
@@ -501,10 +547,12 @@ mod tests {
         let committed: BTreeSet<Vec<u8>> = ["shadow", "machine-id", "motd", "ssh/ssh_host_rsa_key", "ssh/ssh_host_ecdsa_key"].iter().map(|p| p.as_bytes().to_vec()).collect();
         // as the installer leaves it; shadow is ignored then, and no path of the status
         let installed: BTreeSet<Vec<u8>> = [b".gitignore".to_vec(), b"passwd".to_vec()].into();
-        assert_eq!(secrets(&[entry(" M", "passwd"), entry("??", "new")], &installed, &kind), []);
+        assert_eq!(secrets(&[entry(" M", "passwd"), entry("??", "new")], &installed, &installed, &kind), []);
         let found = secrets(
             &[entry("M ", "shadow"), entry("A ", "ssh/ssh_host_ed25519_key"), entry("AD", "iwd/a.psk"), entry("??", "iwd/b.psk"), entry("M ", "ssh/ssh_host_rsa_key"), entry("D ", "ssh/ssh_host_ecdsa_key"), entry("A ", "motd2")],
             &committed,
+            // any commit: the ones above and two that are out of the last commit
+            &["shadow", "motd", "gshadow", "iwd/b.psk"].iter().map(|p| p.as_bytes().to_vec()).collect(),
             &kind,
         );
         let got: Vec<(&str, &str)> = found.iter().map(|s| (s.path.as_str(), s.state)).collect();
@@ -519,6 +567,7 @@ mod tests {
                 ("/etc/machine-id", "committed"),
                 ("/etc/ssh/ssh_host_ecdsa_key", "committed"),
                 ("/etc/iwd/b.psk", "unignored"),
+                ("/etc/gshadow", "older"),
             ]
         );
     }

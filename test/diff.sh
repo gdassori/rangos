@@ -128,6 +128,15 @@ snapshot() {
 # The password hashes shadow and its backup hold now, added to those seen before.
 hashes() { cat /etc/shadow /etc/shadow- 2>/dev/null | cut -d: -f2 | awk 'length > 8' >> $T/hashes; }
 objects() { g cat-file --batch-all-objects --batch; }
+# The files of X22 in the whole tree of the last commit, whichever commit brought them in.
+tree_x22() { g ls-tree -r --name-only HEAD | grep -xE "$X22" | tr '\n' ' '; }
+# What is on the disk under /etc, its repository left out: names, sizes, times, inodes. Not
+# /etc itself, whose time changes when a new repository takes the place of the old one.
+etc_files() { find /etc -mindepth 1 -path /etc/.git -prune -o -exec stat -c '%n %s %Y %Z %i %a %U:%G' {} + | LC_ALL=C sort; }
+# The system before and after something that has to change nothing.
+state() { g rev-parse HEAD; g status --porcelain; /sbin/apk info -v 2>/dev/null | LC_ALL=C sort; cat /etc/apk/world; etc_files; }
+# ms <command...>: how many milliseconds one of ten runs of it takes.
+ms() { t0=$(cut -d' ' -f1 /proc/uptime | tr -d .); for r in 1 2 3 4 5 6 7 8 9 10; do "$@" >/dev/null 2>&1; done; t1=$(cut -d' ' -f1 /proc/uptime | tr -d .); echo $((t1 - t0)); }
 # The files of X22 (plan/design/00-cross-area.md), as a pattern for a whole line.
 X22='g?shadow[-+]?|machine-id|ssh/ssh_host_.*|dropbear/.*_host_key|NetworkManager/system-connections/.*|iwd/.*\.(psk|8021x)|cryptsetup-keys\.d/.*|[^/]*/secrets/.*'
 LIB
@@ -190,7 +199,7 @@ ao add --yes dbus </dev/null >$T/add.log 2>&1; echo "AO-DBUS-RC=$?"
 hashes
 files=$(g show --format= --name-only HEAD)
 echo "ACCOUNT-ON-DISK: passwd $(grep -c '^messagebus:' /etc/passwd), group $(grep -c '^messagebus:' /etc/group), shadow $(grep -c '^messagebus:' /etc/shadow), machine id $(grep -cxE '[0-9a-f]{32}' /etc/machine-id)"
-echo "ACCOUNT-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), X22 [$(echo "$files" | grep -xE "$X22" | tr '\n' ' ')]"
+echo "ACCOUNT-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), X22 in its tree [$(tree_x22)]"
 d ACCOUNT
 a ACCOUNT
 
@@ -279,19 +288,50 @@ d KEYIN
 g reset -q --hard HEAD~1
 d KEYOUT
 
-# shadow and the machine id committed by hand: reported; ao installs another package that
-# adds an account and still commits neither; rang apply refuses; the remedy it names works.
+# A repository as an older installer made it: the last commit holds shadow and the machine
+# id. What makes a commit refuses, before anything is changed; what makes none goes on.
 g add -f shadow machine-id; g commit -q -m 'test: shadow and the machine id committed by mistake'
+hashes
 d TRACKED
-ao add --yes greetd </dev/null >$T/add.log 2>&1; echo "AO-GREETD-RC=$?"
-files=$(g show --format= --name-only HEAD)
-echo "TRACKEDADD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), X22 [$(echo "$files" | grep -xE "$X22" | tr '\n' ' ')], shadow on disk $(grep -c '^greetd:' /etc/shadow)"
-d TRACKEDADD
-a TRACKEDADD
+state > $T/state.a
+ao add --yes greetd </dev/null >$T/add.log 2>&1; echo "TRACKEDADD-RC=$?"
+grep '^ao: the last commit' $T/add.log | sed 's/^/TRACKEDADD-SAYS: /'
+ao rm --yes dbus </dev/null >$T/add.log 2>&1; echo "TRACKEDRM-RC=$?"
+grep '^ao: the last commit' $T/add.log | sed 's/^/TRACKEDRM-SAYS: /'
+a TRACKED
+state > $T/state.b
+if cmp -s $T/state.a $T/state.b; then echo "TRACKED-UNCHANGED: yes"; else echo "TRACKED-UNCHANGED: no"; diff $T/state.a $T/state.b | head -20; fi
+echo "TRACKED-TREE: [$(tree_x22)]"
+ao try --yes jq </dev/null >$T/try.log 2>&1; echo "TRACKEDTRY-RC=$?"
+ao try --promote --yes jq </dev/null >$T/add.log 2>&1; echo "TRACKEDPROMOTE-RC=$?"
+grep '^ao: the last commit' $T/add.log | sed 's/^/TRACKEDPROMOTE-SAYS: /'
+rc-service os-try-gc start >/dev/null 2>&1; echo "TRACKEDGC-RC=$? [$(/sbin/apk info -e jq)]"
+
+# The remedy that was named: the files stay, ao works again and the whole tree of its
+# commit is clean. The older commit still holds them, and rang diff says so.
+etc_files > $T/etc.a
 g rm -q --cached shadow machine-id; g commit -q -m 'test: taken out again'
-echo "REMEDY-ON-DISK: $(ls /etc/shadow /etc/machine-id | grep -c .)"
+etc_files > $T/etc.b; cmp $T/etc.a $T/etc.b && [ "$(wc -l < $T/etc.a)" -gt 100 ] && echo "REMEDY-FILES: untouched"
 d REMEDY
 a REMEDY
+ao add --yes greetd </dev/null >$T/add.log 2>&1; echo "AO-GREETD-RC=$?"
+echo "AO-GREETD-TREE: X22 [$(tree_x22)], greetd in passwd $(g show HEAD:passwd | grep -c '^greetd:'), shadow on disk $(grep -c '^greetd:' /etc/shadow)"
+echo "OLDER-OBJECTS: $([ "$(objects | grep -cF -f $T/hashes)" -gt 0 ] && echo 'a hash is there' || echo none)"
+
+# A fresh history, by the commands of the manual page, as it prints them.
+rang --man | sed -n '/^\.SH SECRETS IN THE HISTORY$/,/^\.SH BACKUP$/p' | sed -n '/^\.nf$/,/^\.fi$/p' | sed -e '/^\./d' -e 's/\\-/-/g' > $T/fresh.sh
+sed 's/^/FRESH-CMD: /' $T/fresh.sh
+etc_files > $T/etc.a
+sh -e $T/fresh.sh > $T/fresh.out 2>&1; echo "FRESH-SH-RC=$?"
+sed 's/^/FRESH-SAID: /' $T/fresh.out
+etc_files > $T/etc.b; cmp $T/etc.a $T/etc.b && [ "$(wc -l < $T/etc.a)" -gt 100 ] && echo "FRESH-FILES: untouched"
+hashes
+echo "FRESH-REPO: commits $(g rev-list --all --count), X22 [$(tree_x22)], lines with a hash $(objects | grep -cF -f $T/hashes), with a machine id $(objects | grep -cxF -f /etc/machine-id), lines of passwd $(objects | grep -c '^@USER@:x:')"
+echo "FRESH-GITDIR: $(stat -c '%a %U:%G' /etc/.git), open to others $(find /etc/.git -exec stat -c %a {} + | grep -vc '00$'), the old one $(ls -d /root/etc.git.old 2>/dev/null | grep -c .)"
+d FRESH
+a FRESH
+ao rm --yes greetd </dev/null >$T/add.log 2>&1; echo "AO-FRESHRM-RC=$? commits $(g rev-list --all --count), by $(g log -1 --format=%an)"
+d FRESHRM
 
 ao try --yes jq </dev/null >$T/try.log 2>&1; echo "AO-TRY-RC=$?"
 echo "TRY-INSTALLED: [$(/sbin/apk info -e jq)]"
@@ -307,6 +347,17 @@ g reset -q --hard HEAD~1
 
 d END
 a END
+
+# What the look through all generations costs: rang diff with the few there are, and with
+# 500 more.
+few=$(ms rang diff); n=$(g rev-list --all --count)
+i=0; while [ $i -lt 500 ]; do i=$((i + 1)); echo "generation $i" >> /etc/motd; g commit -q -m "test: $i" -- motd; done
+many=$(ms rang diff)
+look=$(ms g log --all --full-history -m --root --format= --name-only -z --no-renames -- shadow shadow- shadow+ gshadow gshadow- gshadow+ machine-id ssh dropbear NetworkManager/system-connections iwd cryptsetup-keys.d @ID@/secrets)
+echo "INFO rang diff takes $few ms with $n generations, $many ms with $(g rev-list --all --count); the look through those alone $look ms"
+echo "HISTORY-GENERATIONS: 500 more $([ "$(g rev-list --all --count)" -eq $((n + 500)) ] && echo yes || echo no)"
+echo "HISTORY-COST: $([ $((many - few)) -lt 500 ] && echo 'under half a second' || echo "$((many - few)) ms")"
+g reset -q --hard HEAD~500
 echo "SECRETS-PRINTED: $(grep -c DIFF-TEST-SECRET $T/all) of the test's, $(hashes; [ -s $T/hashes ] && grep -cF -f $T/hashes $T/all) of the account's"
 rm -f $T/hashes
 ROOTSH
@@ -475,24 +526,55 @@ else
 fi
 if all "$out" "SHADOW-APPLY-RC=1" "KEYNEW-APPLY-RC=1" "KEY-APPLY-RC=1" && rline "$out" 'SHADOW-APPLY: rang apply: .* must not be \(shadow\): unstage it .*' &&
 	rline "$out" 'KEY-APPLY: rang apply: .* must not be \(ssh/ssh_host_ed25519_key\): unstage it .*' &&
-	rline "$out" 'KEYNEW-APPLY: rang apply: .* must not be committed \(ssh/ssh_host_ed25519_key\): as root, name it in /etc/\.gitignore and, if .*'; then
+	rline "$out" 'KEYNEW-APPLY: rang apply: .* must not be committed \(ssh/ssh_host_ed25519_key\): as root, name it in /etc/\.gitignore .*'; then
 	ok "the same three: rang apply refuses, and does not say to commit them"
 else
 	bad "the same three: rang apply refuses, and does not say to commit them"
 fi
-if all "$out" "TRACKED-RC=1" "TRACKED-SECTIONS: [error ]" "TRACKED-JSON-RC=1" &&
-	rline "$out" 'TRACKED-OUT:   committed /etc/shadow \(password hashes\): .* take the file out of the repository \(git -C /etc rm --cached\)' &&
-	rline "$out" 'TRACKED-OUT:   committed /etc/machine-id \(the identity of this machine\): .* take the file out of the repository \(git -C /etc rm --cached\)'; then
-	ok "shadow and the machine id in the last commit: each is an error with the remedy, exit 1"
+SAYS='the last commit of /etc holds what no commit may hold (machine-id, shadow), and the next one would hold it too: as root, name it in /etc/.gitignore, take it out (git -C /etc rm --cached; the file stays on the disk) and commit that. What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that; nothing was changed'
+OLDER='  What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that.'
+if all "$out" "TRACKED-RC=1" "TRACKED-SECTIONS: [error ]" "TRACKED-JSON-RC=1" "TRACKED-OUT: $OLDER" &&
+	rline "$out" 'TRACKED-OUT:   committed /etc/shadow \(password hashes\): .* take the file out of the repository \(git -C /etc rm --cached; .*' &&
+	rline "$out" 'TRACKED-OUT:   committed /etc/machine-id \(the identity of this machine\): .* take the file out of the repository \(git -C /etc rm --cached; .*'; then
+	ok "shadow and the machine id in the last commit: each is an error with the remedy, and what the remedy does not do is said, exit 1"
 else
-	bad "shadow and the machine id in the last commit: each is an error with the remedy, exit 1"
+	bad "shadow and the machine id in the last commit: each is an error with the remedy, and what the remedy does not do is said, exit 1"
 fi
-if all "$out" "AO-GREETD-RC=0" "TRACKEDADD-IN-COMMIT: passwd 1, X22 [], shadow on disk 1" "TRACKEDADD-RC=1" "TRACKEDADD-SECTIONS: [error etc ]" "TRACKEDADD-OUT:   modified  /etc/shadow" \
-	"TRACKEDADD-APPLY-RC=1" "REMEDY-ON-DISK: 2" "REMEDY-APPLY-RC=0" "REMEDY-APPLY: $NOTHING" && clean REMEDY &&
-	rline "$out" 'TRACKEDADD-APPLY: rang apply: .* must not be committed \(shadow\): as root, .* take it out \(git -C /etc rm --cached\).*'; then
-	ok "while the repository tracks shadow, ao installs a package that adds an account and does not commit shadow; rang apply refuses and names the remedy; after it nothing is found and both files are still there"
+if all "$out" "TRACKEDADD-RC=1" "TRACKEDADD-SAYS: ao: $SAYS" "TRACKEDRM-RC=1" "TRACKEDRM-SAYS: ao: $SAYS" "TRACKED-APPLY-RC=1" "TRACKED-APPLY: rang apply: $SAYS" \
+	"TRACKED-TREE: [machine-id shadow ]" "TRACKED-UNCHANGED: yes" "TRACKEDPROMOTE-RC=1" "TRACKEDPROMOTE-SAYS: ao: $SAYS"; then
+	ok "with such a last commit ao add, ao rm, ao try --promote and rang apply refuse, exit 1, name both files and the remedy; no package, no file of /etc and no commit is changed"
 else
-	bad "while the repository tracks shadow, ao installs a package that adds an account and does not commit shadow; rang apply refuses and names the remedy; after it nothing is found and both files are still there"
+	bad "with such a last commit ao add, ao rm, ao try --promote and rang apply refuse, exit 1, name both files and the remedy; no package, no file of /etc and no commit is changed"
+fi
+if all "$out" "TRACKEDTRY-RC=0" "TRACKEDGC-RC=0 []"; then
+	ok "what makes no commit goes on with it: ao try, and the cleanup of what was tried"
+else
+	bad "what makes no commit goes on with it: ao try, and the cleanup of what was tried"
+fi
+if all "$out" "REMEDY-FILES: untouched" "REMEDY-APPLY-RC=0" "REMEDY-APPLY: $NOTHING" "AO-GREETD-RC=0" "AO-GREETD-TREE: X22 [], greetd in passwd 1, shadow on disk 1"; then
+	ok "after the remedy, which leaves the files as they are, ao installs a package that adds an account, and the whole tree of its commit holds no file of X22"
+else
+	bad "after the remedy, which leaves the files as they are, ao installs a package that adds an account, and the whole tree of its commit holds no file of X22"
+fi
+if all "$out" "REMEDY-RC=1" "REMEDY-SECTIONS: [error ]" "REMEDY-OUT:   older     /etc/shadow (password hashes): an older commit of /etc still holds it" \
+	"REMEDY-OUT:   older     /etc/machine-id (the identity of this machine): an older commit of /etc still holds it" "REMEDY-OUT: $OLDER" "OLDER-OBJECTS: a hash is there" &&
+	rline "$out" 'REMEDY-JSON: .*"path":"/etc/shadow","kind":"password hashes","state":"older".*'; then
+	ok "rang diff says that an older generation still holds both, exit 1"
+else
+	bad "rang diff says that an older generation still holds both, exit 1"
+fi
+if all "$out" "FRESH-SH-RC=0" "FRESH-FILES: untouched" \
+	"FRESH-GITDIR: 700 root:root, open to others 0, the old one 0" "FRESH-APPLY-RC=0" "FRESH-APPLY: $NOTHING" "AO-FRESHRM-RC=0 commits 2, by $PRODUCT_ID installer" &&
+	rline "$out" 'FRESH-REPO: commits 1, X22 \[\], lines with a hash 0, with a machine id 0, lines of passwd [1-9][0-9]*' &&
+	[ "$(printf '%s\n' "$out" | grep -c '^FRESH-CMD: ')" -eq 9 ] && none "$out" '^FRESH-SAID: ' && clean FRESH && clean FRESHRM; then
+	ok "the commands of rang(1) for a fresh history, run as the page prints them: no file of /etc is touched, no object holds a hash or the machine id, rang diff finds nothing, ao commits on top of it"
+else
+	bad "the commands of rang(1) for a fresh history, run as the page prints them: no file of /etc is touched, no object holds a hash or the machine id, rang diff finds nothing, ao commits on top of it"
+fi
+if all "$out" "HISTORY-GENERATIONS: 500 more yes" "HISTORY-COST: under half a second"; then
+	ok "500 more generations cost rang diff less than half a second (the times: the INFO line above)"
+else
+	bad "500 more generations cost rang diff less than half a second (the times: the INFO line above)"
 fi
 check "no password hash and nothing of a secret file is in any output of rang diff" line "$out" "SECRETS-PRINTED: 0 of the test's, 0 of the account's"
 
@@ -514,7 +596,7 @@ if all "$out" "PASSWD-CMD-RC=0" "PASSWD-HASHES: new ones 1" "PASSWD-APPLY-RC=0" 
 else
 	bad "$DEFAULT_USER changes their password with passwd: rang diff finds nothing, rang apply has nothing to do"
 fi
-if all "$out" "AO-DBUS-RC=0" "ACCOUNT-ON-DISK: passwd 1, group 1, shadow 1, machine id 1" "ACCOUNT-IN-COMMIT: passwd 1, group 1, X22 []" "ACCOUNT-APPLY-RC=0" "ACCOUNT-APPLY: $NOTHING" && clean ACCOUNT; then
+if all "$out" "AO-DBUS-RC=0" "ACCOUNT-ON-DISK: passwd 1, group 1, shadow 1, machine id 1" "ACCOUNT-IN-COMMIT: passwd 1, group 1, X22 in its tree []" "ACCOUNT-APPLY-RC=0" "ACCOUNT-APPLY: $NOTHING" && clean ACCOUNT; then
 	ok "ao installs dbus, whose script adds an account and makes the machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
 else
 	bad "ao installs dbus, whose script adds an account and makes the machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"

@@ -130,6 +130,7 @@ design (9, 6); views (7).
 - Corrected 2026-12-26 (T05.13): X22 of `00-cross-area.md` wins over this section. No commit holds `shadow`, `gshadow` (nor their copies), SSH host keys, NetworkManager/iwd secrets, `machine-id` or LUKS key files; where the rules below name `shadow` or `machine-id`, they no longer apply.
 - What `rang rebuild` (T11.19) must bring, as the repository has none of it: from `rang backup` or made anew: `shadow`, `gshadow` (a password asked, a locked line for every other account of `passwd`), SSH host keys, network secrets, LUKS key files; made anew only: `machine-id`.
 - What `rang rollback` (T05.12) must bring: it leaves all of these as they are on disk, and adds to or takes from `shadow` the lines of the accounts that the older `passwd` has or lacks.
+- Decided 2026-12-26 (T05.13), for T05.12 and T11.19: a generation can hold such a file all the same (an older installer, a commit by hand). Neither `rang rollback` nor `rang rebuild` takes such a generation without saying so, naming the paths, and a rollback never deletes or replaces a file of that list on the disk. `ao` and `rang apply` make no commit on top of one (`build_commit` in `cli/src/pkg.rs`).
 - What the commit of a package change holds, and what it leaves and reports (decided
   2026-12-25 by the orchestrator, from the review of pull request 28; T05.11, implemented
   for `rang apply` in `cli/src/etcown.rs`). The commit holds `/etc/apk/world`,

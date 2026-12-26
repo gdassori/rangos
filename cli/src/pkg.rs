@@ -1090,6 +1090,15 @@ pub(crate) fn head_paths() -> Result<BTreeSet<Vec<u8>>, String> {
     git_out(&["ls-tree", "-r", "-z", "--name-only", "HEAD"]).map(|o| nul_paths(&o))
 }
 
+/// Those of `places` (files and directories), and of what is in them, that any commit on any
+/// branch or tag held. git compares only these places from commit to commit, and names a
+/// path in the commit that brought it in; a merge is compared with each of its parents.
+pub(crate) fn ever_committed(places: &[String]) -> Result<BTreeSet<Vec<u8>>, String> {
+    let mut args = vec!["--no-optional-locks", "log", "--all", "--full-history", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames", "--"];
+    args.extend(places.iter().map(String::as_str));
+    git_out(&args).map(|o| nul_paths(&o))
+}
+
 /// The world file of the last commit; empty if that commit has none. An error if the
 /// commit cannot be read: "nothing is recorded" must never be concluded from a failure.
 pub(crate) fn head_world() -> Result<String, String> {
@@ -1278,6 +1287,22 @@ fn before() -> Result<Before, String> {
     Ok(Before { repo: true, dirty, world, head, lock })
 }
 
+/// `before`, for an operation that ends in a commit. Refuses as well when the last commit
+/// holds a file no commit may hold (`diff::never_commit`): the new one would hold it too
+/// (`build_commit`, which would refuse it when the packages are changed already). What
+/// makes no commit (`ao try`, its cleanup, `rang diff`) goes on.
+fn before_commit() -> Result<Before, String> {
+    let b = before()?;
+    if b.repo {
+        let committed = head_paths().map_err(|e| format!("ao: cannot read the last commit of {ETC} ({e}); nothing was changed"))?;
+        let secret = crate::diff::never_commit(&committed);
+        if !secret.is_empty() {
+            return Err(format!("ao: {}; nothing was changed", crate::diff::no_commit_on_top(&secret)));
+        }
+    }
+    Ok(b)
+}
+
 /// The paths the operation made dirty: dirty now, clean before. The world file and the lock
 /// file are left out; they are committed by content (world_for_add, world_for_rm, lock_text).
 /// An edit somebody else makes in `/etc` while apk runs is among these paths. `ao add`,
@@ -1287,7 +1312,8 @@ fn before() -> Result<Before, String> {
 /// whether the repository tracks it or not; `rang diff` names one that is not ignored.
 fn changed_since(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
     let mut now = dirty_paths()?;
-    now.retain(|p| !b.dirty.contains(p) && !crate::diff::never_commit(p) && p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes());
+    let secret = crate::diff::never_commit(&now);
+    now.retain(|p| !b.dirty.contains(p) && !secret.contains(p) && p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes());
     Ok(now)
 }
 
@@ -1537,17 +1563,24 @@ fn private_index() -> PathBuf {
 /// is the parent. `Ok(None)` when nothing changes; else that last commit and the new one.
 ///
 /// Every commit this program makes is made here, so this is where the rule of X22 holds
-/// whatever the caller hands in: a path no commit may hold (`diff::never_commit`) is
-/// skipped, and not even its object is written.
+/// whatever the caller has checked: when the tree would have a path no commit may hold
+/// (`diff::never_commit`), out of `held` or out of the last commit, it is an error, and
+/// nothing is written, not even the object of a file.
 fn build_commit(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> Result<Option<(String, String)>, String> {
     let run = |args: &[&str], input: &[u8]| git_index_io(Some(index), args, input).map(|o| String::from_utf8_lossy(&o).trim().to_string());
     let store = |content: &[u8]| run(&["hash-object", "-w", "--stdin"], content);
-    let held: BTreeMap<&Vec<u8>, &Held> = held.iter().filter(|(path, _)| !crate::diff::never_commit(path)).collect();
     let old = run(&["rev-parse", "--verify", "HEAD^{commit}"], b"")?;
+    let mut paths = nul_paths(&git_out(&["ls-tree", "-r", "-z", "--name-only", &old])?);
+    paths.retain(|path| held.get(path) != Some(&Held::Gone));
+    paths.extend(held.iter().filter(|(_, held)| **held != Held::Gone).map(|(path, _)| path.clone()));
+    let secret = crate::diff::never_commit(&paths);
+    if !secret.is_empty() {
+        return Err(format!("the commit would hold what no commit may hold ({}; rang diff says more)", path_list(&secret)));
+    }
     run(&["read-tree", &old], b"")?;
     // What is gone first, so that a file may stand where a directory was and the reverse.
     let mut records: Vec<u8> = Vec::new();
-    for (path, _) in held.iter().filter(|(_, held)| ***held == Held::Gone) {
+    for (path, _) in held.iter().filter(|(_, held)| **held == Held::Gone) {
         records.extend(index_record("0", &"0".repeat(old.len()), path));
     }
     for (path, held) in held {
@@ -2161,7 +2194,7 @@ fn starts(v: &Vendor) -> bool {
 /// `ao <names>`: install, then commit `add: <names>`. A name that is being tried is kept
 /// (promoted) by the same commit.
 fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
-    let b = before()?;
+    let b = before_commit()?;
     let tried: Vec<String> = try_names().into_iter().filter(|n| names.contains(n)).collect();
     let list = names.join(" ");
     let vendors = vendor::of_packages(names);
@@ -2198,8 +2231,9 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
             // What the try itself changed in /etc was dirty before this operation; it
             // belongs to the package now being kept.
             let now = dirty_paths()?;
+            let secret = crate::diff::never_commit(&now);
             for n in &tried {
-                paths.extend(try_paths(n).into_iter().filter(|p| now.contains(p)));
+                paths.extend(try_paths(n).into_iter().filter(|p| now.contains(p) && !secret.contains(p)));
             }
         }
         let after = read_world()?;
@@ -2236,7 +2270,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if let Some(p) = first_protected(names) {
         return Err(format!("ao rm: {p} is protected (the system needs it to boot, to install or to record changes); nothing was changed"));
     }
-    let b = before()?;
+    let b = before_commit()?;
     let listed = names_in(&b.world);
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
         return Err(format!("ao rm: {n} is not in {WORLD} (not installed by name); nothing was changed"));
@@ -2403,7 +2437,7 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     if !has_repo() {
         return Err(format!("rang apply: {ETC} is not a git repository on this system, so there is no record to apply; {UNCHANGED}"));
     }
-    let b = before().map_err(|e| e.replacen("ao: ", "rang apply: ", 1))?;
+    let b = before_commit().map_err(|e| e.replacen("ao: ", "rang apply: ", 1))?;
     let unchanged = |e: String| format!("rang apply: {e}; {UNCHANGED}");
     let records = try_records().map_err(unchanged)?;
     let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
@@ -2421,10 +2455,10 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     let pending = pending_paths(&b.dirty, &recorded_paths(&records), tries_only(&b.world, &b.head, &extras));
     if !pending.is_empty() {
         // What `rang diff` says of such a path, and nothing else: it is not to be committed.
-        let secret: Vec<Vec<u8>> = pending.iter().filter(|p| crate::diff::never_commit(p)).cloned().collect();
+        let secret = crate::diff::never_commit(&pending);
         if !secret.is_empty() {
             return Err(format!(
-                "rang apply: {ETC} has uncommitted changes ({}), and what is secret among them must not be committed ({}): as root, name it in {ETC}/.gitignore and, if the repository tracks it, take it out (git -C {ETC} rm --cached); rang diff lists it; {UNCHANGED}",
+                "rang apply: {ETC} has uncommitted changes ({}), and what is secret among them must not be committed ({}): as root, name it in {ETC}/.gitignore (rang diff lists it); {UNCHANGED}",
                 path_list(&pending),
                 path_list(&secret)
             ));
@@ -3261,34 +3295,60 @@ mod tests {
         repo.ran();
     }
 
-    // X22 (T05.13): whoever asks for it, a commit never holds a password hash, a key or the
-    // machine id, and the object of one is not even written; what stands next to it goes in.
+    // X22 (T05.13): no tree this program writes holds a password hash, a key or the machine
+    // id, whether it is handed in or the last commit has it already: an error, no commit, and
+    // not even an object of the file. What is looked at is the whole tree of a commit.
     #[test]
     fn no_commit_holds_a_secret_tracked_or_not() {
         let Some(repo) = Repo::new("no_commit_holds_a_secret") else { return };
+        let tree = || repo.text(&["ls-tree", "-r", "--name-only", "HEAD"]);
+        let commit = |names: &[&str]| record(&repo.dir.0.join("index"), &repo.hold(names), "busybox\n", "lock\n", "add: x").map(|r| r.is_some()).map_err(|e| e.why);
+        let unwritten = |name: &str| git_out(&["cat-file", "-e", &repo.oid(&std::fs::read(repo.at(name)).unwrap())]).is_err();
         std::fs::create_dir_all(repo.at("ssh")).unwrap();
-        // shadow is tracked, as on a machine where somebody committed it; the others are not
         repo.write("shadow", b"user:old-hash:1::::::\n");
-        git_out(&["add", "-A"]).unwrap();
-        git_out(&["commit", "-q", "-m", "a mistake"]).unwrap();
-        repo.write("shadow", b"user:new-hash:1::::::\n");
-        repo.write("shadow-", b"user:old-hash:1::::::\n");
         repo.write("machine-id", b"0123456789abcdef0123456789abcdef\n");
         repo.write("ssh/ssh_host_ed25519_key", b"a key\n");
         repo.write("passwd", b"user:x:1000:1000::/home/user:/bin/sh\n");
-        let before = Before { repo: true, dirty: BTreeSet::new(), world: String::new(), head: String::new(), lock: None };
-        assert_eq!(changed_since(&before).unwrap(), BTreeSet::from([b"passwd".to_vec()]));
-        let secret = ["shadow", "shadow-", "machine-id", "ssh/ssh_host_ed25519_key"];
-        let mut names = secret.to_vec();
-        names.push("passwd");
-        record(&repo.dir.0.join("index"), &repo.hold(&names), "busybox\n", "lock\n", "add: x").map_err(|e| e.why).unwrap().unwrap();
-        assert_eq!(repo.text(&["show", "--format=", "--name-only", "HEAD"]), "apk/world.lock\npasswd\n");
-        for name in secret {
-            let object = repo.oid(&std::fs::read(repo.at(name)).unwrap());
-            // the one hash that is there is the one the mistake put there
-            assert_eq!(git_out(&["cat-file", "-e", &object]).is_ok(), name == "shadow-", "{name}");
+        let look = Before { repo: true, dirty: BTreeSet::new(), world: String::new(), head: String::new(), lock: None };
+        assert_eq!(changed_since(&look).unwrap(), BTreeSet::from([b"passwd".to_vec()]));
+
+        // handed in: refused by name, nothing written, whatever stands next to it
+        let old = repo.head();
+        for name in ["shadow", "machine-id", "ssh/ssh_host_ed25519_key"] {
+            assert_eq!(commit(&["passwd", name]), Err(format!("the commit would hold what no commit may hold ({name}; rang diff says more)")));
+            assert!(unwritten(name), "{name}");
         }
-        assert_eq!(repo.text(&["diff", "--cached", "--name-only"]), "");
+        assert!(unwritten("passwd") && repo.head() == old);
+
+        // in the last commit, as an older installer left it: refused, although nobody asks
+        // for the file, and the branch does not move
+        git_out(&["add", "-A"]).unwrap();
+        git_out(&["commit", "-q", "-m", "an older installer"]).unwrap();
+        let old = repo.head();
+        repo.write("passwd", b"user:x:1000:1000::/home/user:/bin/ash\n");
+        let why = "the commit would hold what no commit may hold (machine-id, shadow, ssh/ssh_host_ed25519_key; rang diff says more)";
+        assert_eq!(commit(&["passwd"]), Err(why.to_string()));
+        assert!(unwritten("passwd") && repo.head() == old);
+        repo.nothing_left();
+
+        // taken out: the next commit is made, its whole tree is clean, and the older one is
+        // what still holds them
+        let places: Vec<String> = ["shadow", "gshadow", "machine-id", "ssh"].iter().map(|p| p.to_string()).collect();
+        let held: BTreeSet<Vec<u8>> = ["machine-id", "shadow", "ssh/ssh_host_ed25519_key"].iter().map(|p| p.as_bytes().to_vec()).collect();
+        git_out(&["rm", "-q", "--cached", "shadow", "machine-id", "ssh/ssh_host_ed25519_key"]).unwrap();
+        git_out(&["commit", "-q", "-m", "taken out"]).unwrap();
+        assert_eq!(commit(&["passwd"]), Ok(true));
+        assert_eq!(tree(), "apk/world\napk/world.lock\nmotd\nold.conf\npasswd\nshells\n");
+        assert_eq!(ever_committed(&places).unwrap(), held);
+        assert!(repo.at("shadow").exists());
+
+        // one that only another branch holds is seen too
+        git_out(&["checkout", "-q", "-b", "side"]).unwrap();
+        repo.write("gshadow", b"wheel:hash::\n");
+        git_out(&["add", "gshadow"]).unwrap();
+        git_out(&["commit", "-q", "-m", "side"]).unwrap();
+        git_out(&["checkout", "-q", "main"]).unwrap();
+        assert_eq!(ever_committed(&places).unwrap().len(), 4);
         repo.nothing_left();
         repo.ran();
     }

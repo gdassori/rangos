@@ -325,9 +325,11 @@ section per kind; only names are printed, never a line of a file.
 .B error: secrets
 A file that does not belong in the /etc repository (password hashes, SSH host keys,
 network and disk keys, the machine id, what is under the secrets directory of the system)
-and is staged there, is in its last commit, or is there and named by no ignore rule. The
-installer writes the ignore rules (/etc/.gitignore), and neither \\fBao\\fR nor
-\\fBrang apply\\fR commits such a file, so a changed password is no difference.
+and is staged there, is in its last commit (\\(lqcommitted\\(rq) or in one before it
+(\\(lqolder\\(rq, on any branch or tag), or is there and named by no ignore rule
+(\\(lqunignored\\(rq). The installer writes the ignore rules (/etc/.gitignore), and neither
+\\fBao\\fR nor \\fBrang apply\\fR commits such a file, so a changed password is no
+difference. What to do about one that was committed is in SECRETS IN THE HISTORY.
 .TP
 .B etc
 What /etc has that its last commit does not. \\fBrang apply\\fR refuses for the same paths.
@@ -356,6 +358,45 @@ unchecked (section, paths, why). A section that was not looked at is null, not e
 .PP
 Exit status: 0 nothing differs; 1 something does, whatever else could not be looked at;
 2 usage error; 4 nothing was found, but not everything was looked at.
+.SH SECRETS IN THE HISTORY
+A file that does not belong in the /etc repository (the list is in DIFF) and was committed
+there stays in that commit for good. While the last commit holds one, \\fBao add\\fR,
+\\fBao rm\\fR, \\fBao try \\-\\-promote\\fR and \\fBrang apply\\fR refuse, with exit status 1 and
+nothing changed: the next commit would hold it too. They do not take it out unasked: when
+somebody then goes to an older commit and back, git deletes the file from the disk. As root,
+name it in /etc/.gitignore, take it out with \\(lqgit \\-C /etc rm \\-\\-cached
+\\fIfile\\fR\\(rq, which leaves it on the disk, and commit both.
+.PP
+The older commits hold it all the same. Which ones, for shadow, with the one that took it
+out: \\(lqgit \\-C /etc log \\-\\-all \\-\\-oneline \\-\\- shadow\\(rq. Therefore:
+.PP
+Change the passwords of the accounts whose hashes were in it, and replace the keys: host
+keys, network passphrases, disk keys. The machine id opens nothing and can stay.
+.PP
+Until the history was made anew, do not push or export the repository, and do not rebuild
+a machine from it. Do not check out a commit that holds the file: git would put the old
+file in place of the one on the disk, and the way back would delete it.
+.PP
+To make the history anew, as root, with nothing uncommitted (the first command prints
+nothing) and no package operation running:
+.PP
+.nf
+git \\-C /etc status \\-\\-short
+umask 077
+mv /etc/.git /root/etc.git.old
+git init \\-q \\-b main \\-\\-shared=0600 /etc
+cp /root/etc.git.old/config /etc/.git/config
+git \\-C /etc add \\-A
+git \\-C /etc commit \\-q \\-m \"a new history\"
+rang diff
+rm \\-rf /root/etc.git.old
+.fi
+.PP
+The files of /etc are not touched. The new repository has one commit, the state of /etc as
+it is, and the settings of the old one; every older generation is gone with the old
+repository. \\fBrang diff\\fR names nothing under \\(lqerror: secrets\\(rq any more; if it
+does, go no further. A copy of the old repository made before (a clone, a backup) still
+holds what was in it.
 ";
 
 /// Man page text for `table`: also used by `--man` and to check that the
@@ -379,7 +420,7 @@ pub fn man_page(table: &Table) -> String {
         s += ".SH PACKAGES\n";
         s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR take one or more package names and the flags \\-\\-yes (do not ask; required where there is no terminal) and \\-\\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \\fBadd\\fR and \\fBrm\\fR record the change as one commit in the /etc git repository (\\(lqadd: htop\\(rq, \\(lqrm: htop\\(rq). \\fBtry\\fR makes no commit: the package is removed when the session that tried it ends (that session's tries only), by the service os\\-try\\-gc at the next boot, or by \\(lqrc\\-service os\\-try\\-gc start\\(rq (everything still being tried); \\(lqao try \\-\\-promote htop\\(rq or \\(lqao htop\\(rq keeps it instead. A package recorded in /etc is never removed by that cleanup, which removes nothing at all when the record cannot be read.\n";
         s += ".PP\n";
-        s += "Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded (a file that cannot be put back is named); a package that is only being tried is never in it (see \\fBrang\\fR(1), APPLY). A lock file that is there and cannot be read as one stops \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR with exit status 1 before anything is changed.\n";
+        s += "Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded (a file that cannot be put back is named); a package that is only being tried is never in it (see \\fBrang\\fR(1), APPLY). A lock file that is there and cannot be read as one stops \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR with exit status 1 before anything is changed. So does, for \\fBadd\\fR, \\fBrm\\fR and \\fBtry \\-\\-promote\\fR, a last commit of /etc that holds a file no commit may hold (password hashes, keys, the machine id): the message names it and says what to do (see \\fBrang\\fR(1), SECRETS IN THE HISTORY).\n";
         s += ".PP\n";
         s += "Requests are carried out one at a time, under one lock held from the first look at /etc to the commit or the undoing of the change. A request made while another one is running says so and waits for it, 120 seconds at most; then it gives up with exit status 1 and has changed nothing. The lock is gone when the process that holds it ends, however it ends.\n";
     }
@@ -410,7 +451,7 @@ pub fn man_page(table: &Table) -> String {
         s += ".PP\n";
         s += "/etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\\(lq# world: \\(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \\fBao add\\fR and \\fBao rm\\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \\fBapply\\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).\n";
         s += ".PP\n";
-        s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit, tracked or not, is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id (\\fBrang diff\\fR names one that is not ignored). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \\(lqleft uncommitted, cannot tell whose change\\(rq, names the paths (never a line of a file), \\-\\-json lists them as \\(lquncommitted\\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \\fBapply\\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \\(lqleft uncommitted, staged by somebody while this ran and left staged\\(rq names the path, and \\-\\-json lists it. While the commit is entered, \\fBapply\\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \\fBapply\\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
+        s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id. While the last commit holds one, \\fBapply\\fR refuses before it changes anything (see SECRETS IN THE HISTORY). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \\(lqleft uncommitted, cannot tell whose change\\(rq, names the paths (never a line of a file), \\-\\-json lists them as \\(lquncommitted\\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \\fBapply\\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \\(lqleft uncommitted, staged by somebody while this ran and left staged\\(rq names the path, and \\-\\-json lists it. While the commit is entered, \\fBapply\\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \\fBapply\\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
         s += DIFF_MAN;
         s += ".SH BACKUP\n";
         s += "\\fBrang backup\\fR \\fIcommand\\fR [\\-\\-root \\fIdir\\fR] [\\-\\-json], run as root, with the restic package installed. Commands: \\fBinit\\fR \\fIrepository\\fR [\\-\\-key\\-file \\fIfile\\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \\fBrun\\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \\fBlist\\fR lists the snapshots. \\fBrestore\\fR \\fIsnapshot\\fR [\\fIpath\\fR...] writes a snapshot (\\(lqlatest\\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \\fBlocal\\fR rules: fstab, crypttab, machine\\-id, SSH host keys) is left as it is unless it is named itself \\- naming a directory above it does not restore it \\- and the command lists what it left. \\fBcheck\\fR verifies the repository. \\fBrules\\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \\fBrang backup \\-\\-help\\fR prints the same in short.\n";
