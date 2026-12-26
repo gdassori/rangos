@@ -179,7 +179,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     });
     let mut status_line = status::line(&places);
 
-    let theme = Theme::default();
+    let theme = Theme::of_terminal();
     let mut st = State::new(opts.home, opts.dry_run);
     let mut loaded: Option<Loaded> = None;
     let mut suspended: Option<Started> = None;
