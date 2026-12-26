@@ -4,13 +4,17 @@
 //! line: `timestamp<TAB>kind<TAB>key<TAB>line`. The timestamp is in seconds since the epoch,
 //! `kind` and `key` name the row (`program` and the program's name, `app` and the entry's
 //! file name without `.desktop`, `view` and the view's name, `system` and the row's name),
-//! `line` is what was typed. This module only reads it: a launch is recorded by whatever
-//! runs the action.
+//! `line` is what was typed. A launch is recorded by whatever runs the action (`append`):
+//! the text skin and the plain mode, never a query.
 //!
 //! Settings, `~/.config/PRODUCT_ID/launcher`: `key = value` lines, `#` comments.
 //! `history = off` stores nothing; `pin = <kind> <key>` pins a row, one line per pin, in the
 //! order they are shown in.
 use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
 
 /// A launch counts half after this many days (D07.7's formula, so views and programs age alike).
 pub const HALF_LIFE_DAYS: f64 = 10.0;
@@ -63,6 +67,36 @@ impl History {
         }
         out
     }
+}
+
+/// A history file longer than this is cut to its later half when a launch is added.
+const MAX_BYTES: u64 = 256 * 1024;
+
+/// Add one launch to the history file: the directory is made for the user alone (0700),
+/// the file is 0600. A launch whose kind or key would not read back as its own field (a
+/// tab, a line break) is not recorded, and neither is a line with a line break. An error
+/// is the caller's to ignore: a history that cannot be written must not stop a launch.
+pub fn append(path: &Path, launch: &Launch) -> std::io::Result<()> {
+    let field = |s: &str| !s.is_empty() && !s.contains(['\t', '\n', '\r']);
+    if !field(&launch.kind) || !field(&launch.key) || launch.line.contains(['\n', '\r']) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    let mut f = fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
+    writeln!(f, "{}\t{}\t{}\t{}", launch.time, launch.kind, launch.key, launch.line)?;
+    if f.metadata()?.len() > MAX_BYTES {
+        // The later half, from the start of a line, written whole and renamed into place.
+        let text = fs::read_to_string(path)?;
+        let cut = text.len() / 2;
+        let from = text[cut..].find('\n').map_or(text.len(), |i| cut + i + 1);
+        let tmp = path.with_extension("tsv.new");
+        let mut t = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        t.write_all(&text.as_bytes()[from..])?;
+        fs::rename(&tmp, path)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +170,37 @@ mod tests {
     fn a_line_with_tabs_in_it_is_kept_whole() {
         let h = History::parse("5\tprogram\techo\techo a\tb\n");
         assert_eq!(h.launches[0].line, "echo a\tb");
+    }
+
+    #[test]
+    fn append_writes_a_private_file_that_reads_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("launcher-history-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("state/launcher/history.tsv");
+        let launch = |key: &str, line: &str| Launch { time: 7, kind: "program".into(), key: key.into(), line: line.into() };
+        append(&path, &launch("tmux", "tmux a\tb")).unwrap();
+        append(&path, &launch("vi", "vi 'x y'")).unwrap();
+        // Not recorded: a key or a line that would not read back as one field of one line.
+        append(&path, &launch("a\tb", "x")).unwrap();
+        append(&path, &launch("a\nb", "x")).unwrap();
+        append(&path, &launch("", "x")).unwrap();
+        append(&path, &launch("ok", "x\ny")).unwrap();
+        let h = History::parse(&fs::read_to_string(&path).unwrap());
+        assert_eq!(h.launches, [launch("tmux", "tmux a\tb"), launch("vi", "vi 'x y'")]);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        // A long history is cut to its later half, whole lines only.
+        let long = "x".repeat(1000);
+        for i in 0..300 {
+            append(&path, &Launch { time: i, kind: "program".into(), key: "k".into(), line: long.clone() }).unwrap();
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.len() as u64 <= MAX_BYTES && text.len() as u64 > MAX_BYTES / 3);
+        let h = History::parse(&text);
+        assert_eq!(h.launches.len(), text.lines().count());
+        assert_eq!(h.launches.last().unwrap().time, 299);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

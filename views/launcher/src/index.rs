@@ -82,7 +82,10 @@ pub enum Target {
     System { argv: Option<&'static [&'static str]>, confirm: bool },
     /// A line of the commands database: the route and what it installs, or an alias, or a note.
     Install(commands::Target),
+    /// The typed line, for the login shell of the account to read.
     Shell,
+    /// The login shell of the account, by itself: the system action `shell`.
+    LoginShell,
     Directory,
 }
 
@@ -151,20 +154,29 @@ impl Row {
 
 /// The system actions (D08.10, source 4): name, description, command, and whether it asks
 /// first (the three power rows). The command is there only where the design names it.
-const SYSTEM: [(&str, &str, Option<&[&str]>, bool); 12] = [
-    ("session", "the tmux layout: agent and shell windows", Some(&["rang", "session"]), false),
-    ("shell", "a login shell here", Some(&[crate::resolve::LOGIN_SHELL, "-l"]), false),
-    ("agent", "start the agent", Some(&["rang", "agent", "start"]), false),
-    ("lock", "lock the screen", None, false),
-    ("log out", "end this session", None, false),
-    ("suspend", "suspend the machine", Some(&["rang", "power", "suspend"]), true),
-    ("reboot", "restart the machine", None, true),
-    ("power off", "switch the machine off", None, true),
-    ("keys", "the key bindings", Some(&["rang", "keys"]), false),
-    ("display", "screens and scale", None, false),
-    ("network", "connections", None, false),
-    ("update", "check for an update of the system", Some(&["rang", "update"]), false),
+const SYSTEM: [(&str, &str, Sys, bool); 12] = [
+    ("session", "the tmux layout: agent and shell windows", Sys::Verb(&["rang", "session"]), false),
+    ("shell", "a login shell here", Sys::LoginShell, false),
+    ("agent", "start the agent", Sys::Verb(&["rang", "agent", "start"]), false),
+    ("lock", "lock the screen", Sys::NotYet, false),
+    ("log out", "end this session", Sys::NotYet, false),
+    ("suspend", "suspend the machine", Sys::Verb(&["rang", "power", "suspend"]), true),
+    ("reboot", "restart the machine", Sys::NotYet, true),
+    ("power off", "switch the machine off", Sys::NotYet, true),
+    ("keys", "the key bindings", Sys::Verb(&["rang", "keys"]), false),
+    ("display", "screens and scale", Sys::NotYet, false),
+    ("network", "connections", Sys::NotYet, false),
+    ("update", "check for an update of the system", Sys::Verb(&["rang", "update"]), false),
 ];
+
+/// What a system action runs: a command of the system, the login shell of the account
+/// (never a shell named here: `account`), or nothing the design has named yet.
+#[derive(Clone, Copy)]
+enum Sys {
+    Verb(&'static [&'static str]),
+    LoginShell,
+    NotYet,
+}
 
 /// The directories of a login `PATH` on this system (the value its `/etc/profile` sets), not
 /// the caller's: what the launcher lists does not depend on the shell it was called from.
@@ -192,6 +204,9 @@ pub struct Sources {
     pub desktops: Vec<String>,
     /// The cache file (see `cache`), or none.
     pub cache: Option<PathBuf>,
+    /// The account database and the uid of the user: where the login shell is read from.
+    pub passwd: Option<PathBuf>,
+    pub uid: Option<u32>,
 }
 
 impl Sources {
@@ -215,6 +230,8 @@ impl Sources {
             graphical,
             desktops,
             cache: None,
+            passwd: Some(PathBuf::from("/etc/passwd")),
+            uid: cache::me(),
         }
     }
 
@@ -223,7 +240,7 @@ impl Sources {
     }
 }
 
-fn executable_file(path: &Path) -> bool {
+pub(crate) fn executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
@@ -419,6 +436,8 @@ pub struct Index {
     pub rows: Vec<Row>,
     which: HashMap<String, String>,
     pub home: Option<PathBuf>,
+    /// The login shell of the account, as its line of the account database names it.
+    pub shell: Option<String>,
 }
 
 impl Index {
@@ -484,8 +503,13 @@ impl Index {
             rows.push(Row::new(Kind::View, &name, &title, user, Target::View));
         }
 
-        for (name, description, argv, confirm) in SYSTEM {
-            rows.push(Row::new(Kind::System, name, description, false, Target::System { argv, confirm }));
+        for (name, description, runs, confirm) in SYSTEM {
+            let target = match runs {
+                Sys::Verb(argv) => Target::System { argv: Some(argv), confirm },
+                Sys::NotYet => Target::System { argv: None, confirm },
+                Sys::LoginShell => Target::LoginShell,
+            };
+            rows.push(Row::new(Kind::System, name, description, false, target));
         }
 
         // What can be installed, unless a program of that name is installed already.
@@ -510,7 +534,9 @@ impl Index {
             rows.push(row);
         }
 
-        Index { rows, which: programs.which, home: s.home.clone() }
+        let passwd = s.passwd.as_ref().and_then(|p| fs::read_to_string(p).ok());
+        let shell = passwd.zip(s.uid).and_then(|(db, uid)| crate::account::login_shell(&db, uid));
+        Index { rows, which: programs.which, home: s.home.clone(), shell }
     }
 
     /// The absolute path a bare program name means, in the login `PATH`.

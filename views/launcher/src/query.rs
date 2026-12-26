@@ -65,6 +65,18 @@ fn shell_syntax(line: &str) -> bool {
     false
 }
 
+/// What follows the first word of a line (no marks at its start), as it was typed: the
+/// arguments, with their quotes. Empty when there is one word or none. A line that does
+/// not split (a quote is not closed) is cut at its first blank.
+pub fn after_first_word(line: &str) -> &str {
+    let line = line.trim();
+    let from_char = |n: usize| line.char_indices().nth(n).map_or("", |(i, _)| &line[i..]);
+    match lex_line(line, 1) {
+        Ok(words) => words.get(1).map_or("", |w| from_char(w.col - 1)),
+        Err(_) => line.split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim_start()),
+    }
+}
+
 pub fn parse(typed: &str) -> Query {
     let private = typed.starts_with(' ');
     let mut line = typed.trim();
@@ -105,6 +117,18 @@ mod tests {
         assert!(parse("").is_empty() && parse("   ").is_empty());
         assert_eq!(parse("''").first, "");
         assert!(!parse("''").is_empty());
+    }
+
+    #[test]
+    fn what_follows_the_first_word() {
+        assert_eq!(after_first_word("grep -r 'a b'  c"), "-r 'a b'  c");
+        assert_eq!(after_first_word("'my prog' x"), "x");
+        assert_eq!(after_first_word("più  è"), "è");
+        assert_eq!(after_first_word("tmux"), "");
+        assert_eq!(after_first_word("  "), "");
+        assert_eq!(after_first_word("vim \"my file"), "\"my file");
+        // A comment is not an argument.
+        assert_eq!(after_first_word("ls #x"), "");
     }
 
     #[test]

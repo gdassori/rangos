@@ -236,6 +236,8 @@ fn fixture() -> Result<(Fixture, Setup, Vec<String>), String> {
             graphical: true,
             desktops: vec![],
             cache: Some(dir.join("cache/index")),
+            passwd: None,
+            uid: None,
         },
         settings: Some(dir.join("settings")),
         history: Some(dir.join("history.tsv")),
