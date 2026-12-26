@@ -100,6 +100,13 @@ keeps the sessions, and the log is in memory (`logread`). `recipe.conf` names th
 each variant (`SERVICES_*`); the files only those two variants have are in `overlay-hw/`.
 Nothing listens on the network (`test/services.sh`).
 
+`core-vm` has a small set of services (mdev, DHCP on `eth0`). On `core-hw` and `desktop` the
+network belongs to NetworkManager, with iwd for Wi-Fi: a wired interface gets its address by
+itself, `nmcli` and `nmtui` do the rest, for any local user. chronyd sets the clock, elogind
+keeps the sessions, and the log is in memory (`logread`). `recipe.conf` names the services of
+each variant (`SERVICES_*`); the files only those two variants have are in `overlay-hw/`.
+Nothing listens on the network (`test/services.sh`).
+
 The recipe also carries the version and the channel of the release it builds
 (`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
 the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.
@@ -137,10 +144,17 @@ leaves the first as it is. A passphrase or password file that is missing, empty 
 be typed later (a line break at the end of the passphrase, for one) is refused before the disk
 is touched.
 
+The install picks the `linux-firmware-<vendor>` packages and the processor microcode of the
+machine it runs on, by the ids of its PCI and USB devices. `installer plan` (and the disk step)
+lists them with the device that needs each, and names every device it has no answer for; the
+install adds exactly those. If the package index cannot give them, the disk is not touched. The
+map from devices to packages is derived from the kernel and firmware packages of the pinned
+branch by [`scripts/firmware-map`](scripts/firmware-map).
+
 Without the wizard, from the shell of the live image:
 
 ```sh
-installer plan --disk /dev/vda              # what would be erased and created; changes nothing
+installer plan --disk /dev/vda              # what would be erased and created, and the firmware; changes nothing
 installer run --answers answers.toml        # a scripted install (test/answers.toml is an example)
 installer help                              # every verb, the answers file, the steps
 /usr/libexec/os/installer-wizard answers.toml   # the wizard, with the account taken from a file

@@ -39,8 +39,10 @@ has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 
 mkdir -p $F /stub /usr/libexec/os /dev/mapper /etc/os
 printf 'ID=testos\nPRETTY_NAME="Test"\n' > /etc/os-release
-# The two scripts as they are, except that they read a made-up /sys.
-fixture() { sed -e 's#/sys/#/fix/sys/#g' -e 's|#/sys}|#/fix/sys}|g' "$1" > "$2" && chmod 755 "$2"; }
+# The two scripts as they are, except that they read a made-up /sys, and a made-up processor
+# without a name (T11.20: the installer picks its microcode, whatever machine this runs on).
+: > $F/cpuinfo
+fixture() { sed -e 's#/sys/#/fix/sys/#g' -e 's#/proc/cpuinfo#/fix/cpuinfo#g' -e 's|#/sys}|#/fix/sys}|g' "$1" > "$2" && chmod 755 "$2"; }
 fixture /src/usr/sbin/installer /usr/sbin/installer
 fixture /src/usr/libexec/os/os-data-init /usr/libexec/os/os-data-init.real
 
