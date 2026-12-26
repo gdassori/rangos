@@ -8,7 +8,8 @@
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
-//! is defined by) and `rang apply` (T05.11, `pkg`).
+//! is defined by), `rang apply` (T05.11, `pkg`), and `ao which` with `rang cnf`, the same
+//! lookup under two names (T05.6, `cnf`).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -18,6 +19,7 @@ pub mod apkver;
 pub mod app;
 pub mod audit;
 pub mod backup;
+mod cnf;
 pub mod etcown;
 pub mod json;
 pub mod launcher;
@@ -27,6 +29,9 @@ mod sub;
 pub mod vendor;
 pub mod worldlock;
 
+/// What a verb runs: the words after it, stdout, stderr; its exit code.
+pub type Run = fn(&[String], &mut dyn Write, &mut dyn Write) -> u8;
+
 /// One row of a dispatch table.
 pub struct Verb {
     pub name: &'static str,
@@ -35,6 +40,11 @@ pub struct Verb {
     pub summary: &'static str,
     /// Task id that owns this verb's real implementation, e.g. "T05.2".
     pub task: &'static str,
+    /// What the verb runs once its task has landed; `None`: it is still a stub. This is the
+    /// one statement of which verbs are built: the dispatcher runs it or gives the stub's
+    /// answer, and whoever only wants to know (`cnf`) looks whether it is there and calls
+    /// nothing.
+    pub run: Option<Run>,
 }
 
 /// A binary's full subcommand table.
@@ -57,46 +67,49 @@ const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
 pub const RANG: Table = Table {
     bin: "rang",
     verbs: &[
-        Verb { name: "status", group: "system", summary: "one-line system status (channel, disk, agent)", task: "T03.10" },
-        Verb { name: "doctor", group: "system", summary: "diagnose common problems and sysroot drift", task: "T03.10" },
-        Verb { name: "hw", group: "hardware", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8" },
-        Verb { name: "priv", group: "agent", summary: "run one command with elevated privilege", task: "T06.2" },
-        Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5" },
-        Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7" },
-        Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1" },
-        Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6" },
-        Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6" },
-        Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13" },
-        Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11" },
-        Verb { name: "repo", group: "software", summary: "add or remove an external apt repository", task: "T05.8" },
-        Verb { name: "box", group: "software", summary: "manage podman/distrobox boxes", task: "T05.3" },
-        Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14" },
-        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6" },
-        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6" },
-        Verb { name: "launcher", group: "session", summary: "what the launcher shows for a typed line; its timings", task: "T08.13" },
-        Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4" },
-        Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4" },
-        Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5" },
-        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5" },
-        Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5" },
-        Verb { name: "bug", group: "system", summary: "file a prefilled hardware/bug report issue", task: "T11.16" },
-        Verb { name: "repair", group: "system", summary: "repair a broken update or ESP", task: "T04.6" },
-        Verb { name: "audit", group: "software", summary: "list installed packages with known security fixes pending", task: "T09.6" },
+        Verb { name: "status", group: "system", summary: "one-line system status (channel, disk, agent)", task: "T03.10", run: None },
+        Verb { name: "doctor", group: "system", summary: "diagnose common problems and sysroot drift", task: "T03.10", run: None },
+        Verb { name: "hw", group: "hardware", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8", run: None },
+        Verb { name: "priv", group: "agent", summary: "run one command with elevated privilege", task: "T06.2", run: None },
+        Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5", run: Some(backup::run_live) },
+        Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: None },
+        Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
+        Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
+        Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6", run: None },
+        Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13", run: None },
+        Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11", run: Some(pkg::run_apply_user) },
+        Verb { name: "repo", group: "software", summary: "add or remove an external apt repository", task: "T05.8", run: None },
+        Verb { name: "box", group: "software", summary: "manage podman/distrobox boxes", task: "T05.3", run: None },
+        Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
+        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: None },
+        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
+        Verb { name: "launcher", group: "session", summary: "what the launcher shows for a typed line; its timings", task: "T08.13", run: Some(launcher::run) },
+        Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4", run: None },
+        Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4", run: None },
+        Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5", run: None },
+        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: None },
+        Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5", run: None },
+        Verb { name: "bug", group: "system", summary: "file a prefilled hardware/bug report issue", task: "T11.16", run: None },
+        Verb { name: "repair", group: "system", summary: "repair a broken update or ESP", task: "T04.6", run: None },
+        Verb { name: "audit", group: "software", summary: "list installed packages with known security fixes pending", task: "T09.6", run: Some(audit::run_live) },
+        // D05.6: the lookup is `ao which` since ruling 1.27; this is the name it had first.
+        Verb { name: "cnf", group: "software", summary: "the same as ao which: what a command that was not found is", task: "T05.6", run: Some(|args, out, err| cnf::run("rang cnf", args, out, err)) },
     ],
 };
 
 pub const AO: Table = Table {
     bin: "ao",
     verbs: &[
-        Verb { name: "add", group: "software", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2" },
-        Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2" },
-        Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2" },
-        Verb { name: "--deb", group: "software", summary: "install a .deb into the Debian box", task: "T05.3" },
-        Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9" },
-        Verb { name: "mise", group: "software", summary: "install a language runtime via mise", task: "T05.7" },
-        Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2" },
-        Verb { name: "list", group: "software", summary: "list installed packages", task: "T05.2" },
-        Verb { name: "info", group: "software", summary: "show package information", task: "T05.2" },
+        Verb { name: "add", group: "software", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Add, args, out, err)) },
+        Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Try, args, out, err)) },
+        Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Rm, args, out, err)) },
+        Verb { name: "--deb", group: "software", summary: "install a .deb into the Debian box", task: "T05.3", run: None },
+        Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9", run: Some(app::run_live) },
+        Verb { name: "mise", group: "software", summary: "install a language runtime via mise", task: "T05.7", run: None },
+        Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2", run: None },
+        Verb { name: "list", group: "software", summary: "list installed packages", task: "T05.2", run: None },
+        Verb { name: "info", group: "software", summary: "show package information", task: "T05.2", run: None },
+        Verb { name: "which", group: "software", summary: "say what a command that was not found is and how to get it", task: "T05.6", run: Some(|args, out, err| cnf::run("ao which", args, out, err)) },
     ],
 };
 
@@ -147,43 +160,11 @@ fn dispatch(
                 return 0;
             }
         }
-        // Verbs whose owning task has landed run their real implementation (T05.9: `--app`,
-        // D05.2; T05.2: `add`, `try`, `rm`, D05.1; T06.1: `rang agent`, D06.1); every other
-        // verb is still a stub.
-        if table.bin == "rang" && v.name == "agent" {
-            return agent::run(rest, out, err);
-        }
-        // T08.13: `rang launcher` is a program of its own (D08.10); the words go to it as they are.
-        // `rang launcher --help` is answered by `launcher::run` itself, without the helper.
-        if table.bin == "rang" && v.name == "launcher" {
-            return launcher::run(rest, out, err);
-        }
-        if table.bin == "ao" {
-            match v.name {
-                "--app" => return app::run_live(rest, out, err),
-                "add" => return pkg::run_user(pkg::Verb::Add, rest, out, err),
-                "try" => return pkg::run_user(pkg::Verb::Try, rest, out, err),
-                "rm" => return pkg::run_user(pkg::Verb::Rm, rest, out, err),
-                _ => {}
-            }
-        }
-        // T05.11 (X22): `rang apply`.
-        if table.bin == "rang" && v.name == "apply" {
-            return pkg::run_apply_user(rest, out, err);
-        }
-        // T04.5: `rang backup` is real too (D04.11); it parses its own words, `--help` included
-        // (the dispatcher's line above comes first).
-        if table.bin == "rang" && v.name == "backup" {
-            return backup::run_live(rest, out, err);
-        }
-        // T09.6: `rang audit` is real too (D09.10); `rang audit --help` is its own usage.
-        if table.bin == "rang" && v.name == "audit" {
-            return audit::run_live(rest, out, err);
-        }
-        if help {
-            return 0;
-        }
-        return run_stub(table.bin, v, rest, out, err);
+        return match v.run {
+            Some(run) => run(rest, out, err),
+            None if help => 0,
+            None => run_stub(table.bin, v, rest, out, err),
+        };
     }
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
     let add_flag = matches!(word, "--yes" | "-y" | "--json" | "--core" | "--");
@@ -342,6 +323,9 @@ pub fn man_page(table: &Table) -> String {
         s += ".SH VENDOR REPOSITORIES\n";
         s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. bash is installed with it, in the same transaction: the agent runs commands with it, and its package does not depend on it. The line, the key and both names in /etc/apk/world are one commit, \\(lqadd: claude\\-code bash\\(rq; if the install fails, all of it is taken out again: the repositories file gets back its exact bytes, mode and owner, a file that was not there is gone again, and a failure to undo is reported as that. The line is added to the file as it is, byte for byte. The install is refused, before anything is changed, while /etc/apk/repositories or the key's path has changes that are not committed in /etc: the record would otherwise lack them, or take in an edit nobody asked ao to record. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
     }
+    if table.bin == "ao" {
+        s += &cnf::man();
+    }
     if table.bin == "rang" {
         s += &agent::man();
     }
@@ -403,6 +387,7 @@ mod tests {
                 group: GROUPS[i % GROUPS.len()],
                 summary: "does something",
                 task: "T00.0",
+                run: None,
             })
             .collect()
     }
@@ -578,8 +563,8 @@ mod tests {
     #[test]
     fn rang_with_one_more_verb_is_compact_and_names_them_all() {
         let mut verbs: Vec<Verb> =
-            RANG.verbs.iter().map(|v| Verb { name: v.name, group: v.group, summary: v.summary, task: v.task }).collect();
-        verbs.push(Verb { name: "extra", group: "session", summary: "a verb made up for this test", task: "T00.0" });
+            RANG.verbs.iter().map(|v| Verb { name: v.name, group: v.group, summary: v.summary, task: v.task, run: v.run }).collect();
+        verbs.push(Verb { name: "extra", group: "session", summary: "a verb made up for this test", task: "T00.0", run: None });
         let n = verbs.len();
         let help = check_help(&made_up("rang", verbs));
         assert!(n < 25 || is_compact(&help));
@@ -611,6 +596,7 @@ mod tests {
                     ("rang", "backup") => own_help(backup::run_live),
                     ("rang", "audit") => own_help(audit::run_live),
                     ("rang", "launcher") => own_help(launcher::run),
+                    ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);
@@ -655,6 +641,39 @@ mod tests {
         let (code, out, _) = run_captured(&RANG, &["status", "--json"], false);
         assert_eq!(code, 0);
         assert_eq!(out, "{}\n");
+    }
+
+    // The table's `run` is what the dispatcher goes by, for every verb of both tables: a row
+    // without one gives the stub's answer, a row with one runs that and never answers as a
+    // stub. No handler is run here: in the copy of the table each is replaced by one that
+    // only says it was called.
+    #[test]
+    fn a_verb_is_a_stub_exactly_where_its_row_runs_nothing() {
+        fn called(args: &[String], out: &mut dyn Write, _: &mut dyn Write) -> u8 {
+            let _ = write!(out, "called with {}", args.join(" "));
+            7
+        }
+        for (table, pkg_fallback) in [(&RANG, false), (&AO, true)] {
+            let copy = |run: fn(&Verb) -> Option<Run>| {
+                made_up(table.bin, table.verbs.iter().map(|v| Verb { name: v.name, group: v.group, summary: v.summary, task: v.task, run: run(v) }).collect())
+            };
+            let as_it_is = copy(|v| v.run.map(|_| called as Run));
+            // The other way round: what is built is a stub here, and what is a stub is built.
+            let turned = copy(|v| if v.run.is_some() { None } else { Some(called) });
+            for (t, turned) in [(&as_it_is, false), (&turned, true)] {
+                for (v, real) in t.verbs.iter().zip(table.verbs) {
+                    let built = real.run.is_some() != turned;
+                    let expected = if built { (7, "called with --json") } else { (0, "{}\n") };
+                    let (code, out, err) = run_captured(t, &[v.name, "--json"], pkg_fallback);
+                    assert_eq!((code, out.as_str(), err.as_str()), (expected.0, expected.1, ""), "{} {}", t.bin, v.name);
+                }
+            }
+            // The table itself, where nothing acts: its stubs answer as stubs.
+            for v in table.verbs.iter().filter(|v| v.run.is_none()) {
+                let (code, out, err) = run_captured(table, &[v.name, "--json"], pkg_fallback);
+                assert_eq!((code, out.as_str(), err.as_str()), (0, "{}\n", ""), "{} {}", table.bin, v.name);
+            }
+        }
     }
 
     #[test]
@@ -764,6 +783,41 @@ mod tests {
         let man = man_page(&RANG);
         assert!(man.contains(".SH AUDIT\n") && man.contains("4 no verdict"));
         assert!(!man_page(&AO).contains("AUDIT"));
+    }
+
+    #[test]
+    fn rang_cnf_is_ao_which() {
+        // Both names run the same code, each under the name that was typed: the usage error.
+        let (code, out, err) = run_captured(&RANG, &["cnf"], false);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.starts_with("rang cnf: which command?\nusage: ao which [--json] <command>\n"), "{err}");
+        let (code, _, err) = run_captured(&AO, &["which"], true);
+        assert_eq!(code, 2);
+        assert!(err.starts_with("ao which: which command?\n"), "{err}");
+        let (code, _, err) = run_captured(&RANG, &["cnf", "--bogus", "htop"], false);
+        assert_eq!(code, 2);
+        assert!(err.starts_with("rang cnf: unknown flag: --bogus\n"), "{err}");
+        // `--help` of either: its row, then the usage of the lookup.
+        let usage = "usage: ao which [--json] <command>\n       rang cnf [--json] <command>   (the same)\n";
+        let (code, out, _) = run_captured(&AO, &["which", "--help"], true);
+        assert_eq!((code, out), (0, format!("ao which: say what a command that was not found is and how to get it\n{usage}")));
+        let (code, out, _) = run_captured(&RANG, &["cnf", "--help"], false);
+        assert_eq!((code, out), (0, format!("rang cnf: the same as ao which: what a command that was not found is\n{usage}")));
+        // Not a stub: with --json and no command it is a usage error, not `{}`.
+        let (code, out, _) = run_captured(&AO, &["which", "--json"], true);
+        assert_eq!((code, out.as_str()), (2, ""));
+        let (code, out, _) = run_captured(&RANG, &["cnf", "--json"], false);
+        assert_eq!((code, out.as_str()), (2, ""));
+        // The other way round there is nothing: rang has no `which`, and for ao `cnf` is a
+        // package name like any other word.
+        let (code, _, err) = run_captured(&RANG, &["which", "htop"], false);
+        assert_eq!((code, err.as_str()), (2, "rang: unknown subcommand: which\n"));
+        let (code, _, err) = run_captured(&AO, &["cnf", "--bogus"], true);
+        assert_eq!((code, err.as_str()), (2, "ao add: unknown flag: --bogus\n"));
+        // Each is a row of its table, and ao(1) has the section.
+        assert!(help_text(&AO).contains("\n  which      say what a command that was not found is and how to get it\n"));
+        assert!(named_verbs(&help_text(&RANG)).contains(&"cnf"));
+        assert!(man_page(&AO).contains(".SH WHICH\n") && man_page(&RANG).contains(".B cnf\nthe same as ao which"));
     }
 
     #[test]

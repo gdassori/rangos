@@ -1,0 +1,4 @@
+# T05.6: the lookup for a command that is not found (ao which, rang cnf) and the shell's hook, typed into the login shell of the booted image; a second boot installs bash to show which file it reads.
+test/cnf.sh
+# T05.6: the commands database and the hook on an installed disk, as the installer leaves them (one disk, one boot).
+test/cnf-installed.sh
