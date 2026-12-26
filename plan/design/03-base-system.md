@@ -89,10 +89,15 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   asks for is in the file itself: `conf.d/syslog` gives a ring in memory when the root is in
   memory, and `/var/log/messages` (2 MiB, 8 older files) when it is on a disk.
 - Wi-Fi joined on the medium (T11.21): the installer copies NetworkManager's profile
-  (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only if the
-  `/etc` repository ignores that directory (X22). Not iwd's file in `/var/lib/iwd`: NetworkManager
-  holds the passphrase and gives it to iwd, which writes its own. A network that was tried and
-  never joined stays behind (NetworkManager records the time 0 for it), and so do wired profiles.
+  (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only a file that
+  the `/etc` repository ignores (X22), asked of git for each one. Not iwd's file in
+  `/var/lib/iwd`: NetworkManager holds the passphrase and gives it to iwd, which writes its own.
+  Only with proof of a join: a time above 0 for the profile, from NetworkManager itself
+  (`connection.timestamp`; measured with 1.58: set at once when a connection is up, and in the file
+  `/var/lib/NetworkManager/timestamps` at the same moment) or, if it does not answer, from that
+  file. Unknown means no: a mistyped passphrase leaves a profile as well. Wired profiles stay
+  behind. How many are carried over, not carried over or could not be is said, never a name; none
+  of it stops the install, which is complete by then.
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
   modules. The drivers of the network cards are not in the image yet (T02.17), so iwd has no device.
@@ -165,6 +170,22 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Access control: without polkit a non-root `nmcli` is refused ("Not authorized to control
   networking"); with `auth-polkit=false` it works (spike S2b, user `u1`). Any local user may
   change networking: acceptable on a single-user laptop; documented.
+- **Who can read a Wi-Fi passphrase (T11.21, measured 2026-12-26, NetworkManager 1.58).** The
+  profile is mode 0600, root's, but with `auth-polkit=false` NetworkManager answers every local
+  user who asks for it: `nmcli -s -g 802-11-wireless-security.psk connection show <network>`
+  prints it to an account in no special group, on the medium and on the installed system
+  (`test/installed-network.sh` checks that it is so). The mode of the file keeps it from a copy of
+  the disk's files and from the history of `/etc`, not from the programs of a session, an agent
+  that reaches the system bus included. `connection.permissions=user:<other>` does not change it.
+  Ways to close it, none taken: (a) `auth-polkit=root-only`: the user can then no longer change
+  networks at all without `doas`; (b) polkit (`polkit-elogind` and 3 packages it
+  needs, 0.8 MiB beside what is there), one more daemon with rights of root, and rules to write; (c) a policy file for the bus,
+  `/etc/dbus-1/system.d`, of one rule that refuses `GetSecrets` of
+  `org.freedesktop.NetworkManager.Settings.Connection` to everyone but root: no package; tried in a
+  container: the user gets nothing, root does, and the user still connects, disconnects and changes
+  a profile, whose passphrase stays. Its price: `nmcli -s` no longer shows the user a passphrase
+  they typed (`doas` is needed for it), a profile the user clones is without it, and `nmtui` and
+  the desktop's tools have to be tried with it.
 - Ethernet: NM auto-creates "Wired connection 1" with DHCP. Spike S2: `nmcli -t device` shows
   `eth0:ethernet:connected`, `ip -4 addr` shows `10.0.2.15/24`, default route and DNS from NM.
 - Wi-Fi in the live image: `nmcli device wifi connect`, `nmtui`, and the installer's first screen
