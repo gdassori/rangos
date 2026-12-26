@@ -1,0 +1,185 @@
+#!/bin/sh
+# Makes the boot image of the installed system: one EFI file with the kernel, the
+# processor's microcode, the initramfs and the kernel command line (T02.18, D02.9).
+#
+# It is a hook of the package kernel-hooks (/etc/kernel-hooks.d/50-boot-image.hook links
+# here), which apk runs after any change under /lib/modules: whoever installs, upgrades or
+# removes the kernel, `apk`, `ao` or `rang apply`, goes through it. The installer makes the
+# first image with it too. By hand, as root and without arguments: the image is made again
+# for the kernel that is installed.
+#
+# Usage: boot-image [<kernel flavor> [<new version> [<old version>]]]
+#   The arguments are those of kernel-hooks. Only the flavor counts, and only linux-lts is
+#   started by this system: for another one nothing is done. The version is asked of the
+#   installed package.
+#
+# What holds, whatever fails and wherever it is interrupted:
+#   - the new image is written beside the one in use, compared with what was made, and only
+#     then renamed: no step writes into an image that worked. Between the two renames the
+#     name of the image is free for a moment; the boot loader then starts the other entry,
+#     which is the image that was in use until then;
+#   - the image it replaces is kept as <image>.bak, if it is of another kernel, and has an
+#     entry of the boot loader (written by the installer). An image made again for the same
+#     kernel does not push the older kernel out;
+#   - the modules of the kernels of both images stay under /lib/modules. apk removes those
+#     of the kernel it replaces, and an image without them would start a system that can
+#     load no driver: not of the network, nor of the file system of the ESP, which is what
+#     a repair needs. A second set of hard links to them is kept under $KEEP for that.
+# A failure says so and ends with status 1, which kernel-hooks repeats; apk itself ends with
+# status 0 all the same (kernel-hooks never fails a transaction of apk).
+# Nothing secret is read here: the ESP can be read by whoever holds the disk.
+set -u
+set -o pipefail
+
+FLAVOR=lts
+ESP=/boot/efi
+IMAGE=$ESP/Alpine/linux-$FLAVOR.efi
+OLD=$IMAGE.bak
+# The one place of the kernel command line: written by the installer, read here. Lines that
+# start with "#" are left out, the others are joined.
+CMDLINE=/etc/kernel/cmdline
+RELEASE=/usr/share/kernel/$FLAVOR/kernel.release
+STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
+MODULES=/lib/modules
+KEEP=/var/lib/boot-image/modules
+
+say() { echo "boot-image: $*"; }
+tmp=
+now=
+cleanup() {
+	rm -f "$IMAGE.new"
+	[ -z "$tmp" ] || rm -rf "$tmp"
+}
+fail() {
+	{
+		say "ERROR: $*"
+		if [ -n "$now" ]; then
+			say "ERROR: the boot image was NOT replaced: this machine still starts with the image it had, of kernel $now"
+		else
+			say "ERROR: no new boot image was written"
+		fi
+		say "ERROR: when that is put right, run as root: /usr/libexec/os/boot-image"
+	} >&2
+	exit 1
+}
+
+# image_version <image>: the kernel version recorded in it; nothing if there is no such
+# image or it cannot be read. What is printed is used as the name of a directory.
+image_version() {
+	[ -s "$1" ] || return 0
+	rm -f "$tmp/uname"
+	objcopy -O binary --only-section=.uname "$1" "$tmp/uname" 2>/dev/null || return 0
+	iv=$(tr -d '\000\n' < "$tmp/uname" 2>/dev/null) || return 0
+	case $iv in */* | *[[:space:]]*) ;; [0-9]*-"$FLAVOR") echo "$iv" ;; esac
+}
+
+# keep_modules <version>: hard links to its modules in $KEEP, which outlive the package.
+keep_modules() {
+	rm -rf "$KEEP/$1.new"
+	mkdir -p "$KEEP" && cp -al "$MODULES/$1" "$KEEP/$1.new" && rm -rf "${KEEP:?}/$1" && mv "$KEEP/$1.new" "$KEEP/$1" && return 0
+	rm -rf "$KEEP/$1.new"
+	return 1
+}
+
+# restore_modules: puts what is kept back under /lib/modules where it is gone.
+restore_modules() {
+	for d in "$KEEP"/*; do
+		v=${d##*/}
+		if [ ! -d "$d" ] || [ -e "$MODULES/$v/modules.dep" ]; then continue; fi
+		rm -rf "${MODULES:?}/$v"
+		cp -al "$d" "$MODULES/$v" || say "WARNING: cannot put the modules of kernel $v back" >&2
+	done
+}
+
+# in_initramfs <module>: it is among the files of the initramfs, or built into the kernel.
+in_initramfs() {
+	grep -q "/$1\.ko" "$tmp/files" || grep -q "/$1\.ko" "$MODULES/$ver/modules.builtin"
+}
+
+if [ -n "${1:-}" ] && [ "$1" != "$FLAVOR" ]; then
+	say "the kernel linux-$1 is installed beside linux-$FLAVOR; this system starts linux-$FLAVOR, the boot image stays as it is"
+	exit 0
+fi
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+tmp=$(mktemp -d /tmp/boot-image.XXXXXX) || fail "no temporary directory"
+
+# First what apk has just removed: from here on a failure leaves a system that works.
+restore_modules
+
+mountpoint -q "$ESP" || fail "no EFI system partition is mounted at $ESP"
+now=$(image_version "$IMAGE")
+kept=$(image_version "$OLD")
+
+ver=$(cat "$RELEASE" 2>/dev/null) || ver=
+if [ -z "$ver" ]; then
+	say "linux-$FLAVOR is not installed any more; the boot image stays as it is${now:+ (kernel $now)}"
+	exit 0
+fi
+
+grep -q '^[^#]' "$CMDLINE" 2>/dev/null || fail "no kernel command line in $CMDLINE"
+
+say "making the boot image of kernel $ver"
+mkinitfs -q -o "$tmp/initramfs" "$ver" || fail "mkinitfs could not make the initramfs of kernel $ver"
+
+# mkinitfs does not notice everything that goes wrong in it: the archive has to be whole
+# and to hold what opens and mounts the root of this system.
+initfscomp=$(. /etc/mkinitfs/mkinitfs.conf > /dev/null 2>&1; echo "${initfscomp:-gzip}")
+if [ "$initfscomp" = none ]; then unpack="cat"; else unpack="$initfscomp -dc"; fi
+$unpack < "$tmp/initramfs" | cpio -t > "$tmp/files" 2> /dev/null || fail "the initramfs of kernel $ver is damaged"
+missing=
+grep -qx '\(\./\)\?init' "$tmp/files" || missing="$missing init"
+grep -q "/modules/$ver/modules\.dep\$" "$tmp/files" || missing="$missing modules.dep"
+in_initramfs ext4 || missing="$missing ext4"
+if grep -q '^[^#]*cryptroot=' "$CMDLINE"; then
+	grep -q '/cryptsetup$' "$tmp/files" || missing="$missing cryptsetup"
+	in_initramfs dm-crypt || missing="$missing dm-crypt"
+fi
+[ -z "$missing" ] || fail "the initramfs of kernel $ver lacks:$missing"
+
+# The microcode goes before the initramfs: the kernel takes it from there at its very
+# start, and nowhere else.
+microcode=
+for u in /boot/intel-ucode.img /boot/amd-ucode.img; do
+	if [ -f "$u" ]; then microcode="$microcode $u"; fi
+done
+# Without -k: the version is then the one the kernel file itself has, and is compared.
+# shellcheck disable=SC2086
+efi-mkuki -c "$CMDLINE" -S "$STUB" -o "$tmp/image" "/boot/vmlinuz-$FLAVOR" $microcode "$tmp/initramfs" ||
+	fail "efi-mkuki could not make the image of kernel $ver"
+made=$(image_version "$tmp/image")
+[ "$made" = "$ver" ] || fail "/boot/vmlinuz-$FLAVOR is kernel ${made:-unknown}, the modules are of $ver"
+# shellcheck disable=SC2086
+objcopy -O binary --only-section=.initrd "$tmp/image" "$tmp/initrd" &&
+	cat $microcode "$tmp/initramfs" | cmp -s - "$tmp/initrd" || fail "the image of kernel $ver does not hold its initramfs"
+
+# On the ESP: beside, compare, rename.
+mkdir -p "${IMAGE%/*}"
+if ! { cp "$tmp/image" "$IMAGE.new" && sync -f "$ESP" && cmp -s "$tmp/image" "$IMAGE.new"; }; then
+	rm -f "$IMAGE.new"
+	fail "cannot write the image to $ESP: it needs $(($(stat -c %s "$tmp/image") / 1024)) KiB, $(df -k "$ESP" | awk 'END { print $(NF - 2) }') KiB are free"
+fi
+if [ -n "$now" ] && [ "$now" != "$ver" ]; then
+	if ! { mv -f "$IMAGE" "$OLD" && sync -f "$ESP"; }; then
+		if [ ! -e "$IMAGE" ]; then mv -f "$OLD" "$IMAGE"; fi
+		fail "cannot keep the image of kernel $now as $OLD"
+	fi
+	kept=$now
+fi
+if ! { mv -f "$IMAGE.new" "$IMAGE" && sync -f "$ESP"; }; then
+	if [ ! -e "$IMAGE" ]; then mv -f "$OLD" "$IMAGE"; fi
+	fail "cannot rename the new image to $IMAGE"
+fi
+now=$ver
+
+# The modules of the two images, and of no third one.
+keep_modules "$ver" || say "WARNING: cannot keep the modules of kernel $ver for later (is the disk full?)" >&2
+for d in "$KEEP"/*; do
+	v=${d##*/}
+	case $v in "$ver" | "$kept") continue ;; esac
+	rm -rf "$d" "${MODULES:?}/$v"
+done
+say "$IMAGE starts kernel $ver${kept:+; the image of kernel $kept is kept as $OLD}"

@@ -1,0 +1,334 @@
+#!/bin/sh
+# T02.18 end-to-end (finding F81): on an installed disk another version of linux-lts gives a
+# new boot image without any further command, and a rebuild that fails leaves the one there
+# was.
+#
+# The second version is a real one: linux-lts of the Alpine branch before the recipe's
+# (v3.24 when the recipe says v3.25), signed with the same keys, taken from its repository.
+# It is older, so the disk goes back to it first and is then upgraded from it.
+#
+#   1. test/mkinstalled.sh builds a disk through `installer run`, with amd-ucode (the
+#      smallest microcode package) and DOAS=1 (a test-only rule: the logged-in user can look
+#      at what only root can read, and fill the ESP);
+#   2. boot 1, the kernel the installer put there: what the installer left; then the world
+#      file asks for the other version and the user runs `rang apply`;
+#   3. boot 2, the other version: it runs, modules load. `apk upgrade` with no room on the
+#      ESP, and an initramfs without what opens the root: refused, with the image, the one
+#      before it and the modules of the running kernel as they were;
+#   4. boot 3, the entry of the older image, chosen in loader.conf: the first kernel again,
+#      with modules that no installed package holds any more. `apk upgrade`, which works. Then
+#      the boot image is taken away, as if the power went between the two renames;
+#   5. boot 4: the boot loader starts the older image by itself. The kernel is removed: the
+#      image stays.
+#
+# Secrets (F30) are only ever in mode-600 files under out/test; values inside the guest are
+# printed as distinct tags, each on its own line, and matched as whole lines (F29).
+set -eu
+[ $# -eq 0 ] || { echo "usage: $0" >&2; exit 2; }
+TESTDIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$TESTDIR")
+. "$ROOT/recipe.conf"
+. "$TESTDIR/common.sh"
+
+fail=0
+ok() { echo "ok   - $1"; }
+bad() { echo "FAIL - $1"; fail=1; }
+check() { desc=$1; shift; if "$@"; then ok "$desc"; else bad "$desc"; fi; }
+line() { printf '%s\n' "$1" | grep -qxF -- "$2"; }
+has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
+# all <text> <whole line>...: every one of the lines is there.
+all() { a_text=$1; shift; for a_line in "$@"; do line "$a_text" "$a_line" || return 1; done; }
+# tagval <text> <TAG>: what follows "TAG: " on its last line.
+tagval() { printf '%s\n' "$1" | sed -n "s/^$2: //p" | tail -n1; }
+
+mkdir -p "$ROOT/out/test"
+img="$ROOT/out/test/kernel-upgrade-disk.img"
+passf="$ROOT/out/test/kernel-upgrade.pass"
+userpassf="$ROOT/out/test/kernel-upgrade.userpass"
+patterns="$ROOT/out/test/kernel-upgrade.patterns"
+cleanup() { rm -f "$img" "$passf" "$userpassf" "$patterns"; }
+trap cleanup EXIT
+cleanup
+
+minor=${ALPINE_BRANCH#v3.}
+case $minor in '' | *[!0-9]*) echo "kernel-upgrade.sh: no branch before $ALPINE_BRANCH" >&2; exit 1 ;; esac
+older_repo="$ALPINE_MIRROR/v3.$((minor - 1))/main"
+
+# scan <captured output>: neither it nor the serial log may hold a secret.
+scan() {
+	[ -s "$patterns" ] || return 0
+	if printf '%s\n' "$1" | grep -qF -f "$patterns" ||
+		{ [ -f "$ROOT/out/test/serial.log" ] && grep -qaF -f "$patterns" "$ROOT/out/test/serial.log"; }; then
+		echo "FAIL - generated secret detected, output withheld" >&2
+		exit 1
+	fi
+}
+
+# --- 1. the installed disk. Room for two kernels, their packages and what is made of them. ---
+set +e
+build=$(DOAS=1 SIZE_MIB=2560 PACKAGES_EXTRA=amd-ucode USERPASS_OUT="$userpassf" "$TESTDIR/mkinstalled.sh" "$img" "$passf" 2>&1)
+build_rc=$?
+set -e
+if [ -s "$passf" ] && [ -s "$userpassf" ]; then
+	(
+		umask 077
+		for f in "$passf" "$userpassf"; do cat "$f"; echo; base64 -w0 < "$f"; echo; done > "$patterns"
+	)
+fi
+scan "$build"
+printf '%s\n' "$build"
+if [ "$build_rc" -eq 0 ] && line "$build" "mkinstalled: done" && [ -s "$patterns" ]; then
+	ok "a disk is installed through the installer"
+else
+	bad "a disk is installed through the installer"
+	echo "kernel-upgrade.sh: no installed disk, nothing to test" >&2
+	exit 1
+fi
+
+export PASSPHRASE_FILE=$passf LOGIN_USER=$DEFAULT_USER LOGIN_PASS_FILE=$userpassf NET=1
+export CMD_TIMEOUT=${CMD_TIMEOUT:-300}
+
+# boot <guest script>: boots the disk alone and runs it as the user; $out is what it printed.
+boot() {
+	# How far it came is read from its lines, not from its status.
+	out=$(qemu_py "$img" diskboot "$1") || true
+	# common.sh's trap took the place of the one above.
+	trap cleanup EXIT
+	scan "$out"
+	printf '%s\n' "$out"
+}
+
+# What the root blocks of every boot read (written once, on the disk, outside /etc).
+#   facts <TAG>     the running kernel, the versions in the two images, their sums, whether
+#                   the new image's half-written file is left, the versions with modules;
+#   mod <TAG> <m>   whether the module <m> loads into the running kernel.
+lib=$(cat <<'LIB'
+E=/boot/efi/Alpine/linux-lts.efi
+export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+g() { /usr/bin/git -C /etc "$@"; }
+section() { objcopy -O binary --only-section="$1" "$2" /tmp/section 2>/dev/null && cat /tmp/section; rm -f /tmp/section; }
+sum() { if [ -e "$1" ]; then sha256sum < "$1" | cut -c1-16; else echo none; fi; }
+facts() {
+	echo "$1-RUNNING: $(uname -r)"
+	echo "$1-IMAGE: $(section .uname $E | tr -d '\000\n')"
+	echo "$1-BEFORE: $(if [ -e $E.bak ]; then section .uname $E.bak | tr -d '\000\n'; else echo none; fi)"
+	echo "$1-SUM: $(sum $E)"
+	echo "$1-SUM-BEFORE: $(sum $E.bak)"
+	echo "$1-FILES: $(ls /boot/efi/Alpine | tr '\n' ' ')"
+	echo "$1-MODULES: $(for d in /lib/modules/*; do [ ! -s "$d/modules.dep" ] || echo "${d##*/}"; done | LC_ALL=C sort | tr '\n' ' ')"
+	echo "$1-PACKAGE: $(apk list -I linux-lts 2>/dev/null | cut -d' ' -f1)"
+}
+mod() { modprobe "$2" 2>&1; if grep -q "^$2 " /proc/modules; then echo "$1: $2 loaded"; else echo "$1: $2 not loaded"; fi; }
+# image_like_conf <TAG>: the image holds the command line of the one file, and starts its
+# initrd with the microcode, whole, before the initramfs.
+image_like_conf() {
+	grep '^[^#]' /etc/kernel/cmdline > /tmp/line
+	if [ "$(wc -l < /tmp/line)" = 1 ] && [ "$(section .cmdline $E | tr -d '\000\n' | sed 's/ *$//')" = "$(cat /tmp/line)" ]; then echo "$1-CMDLINE: that of /etc/kernel/cmdline"; else echo "$1-CMDLINE: another one"; fi
+	size=$(stat -c %s /boot/amd-ucode.img)
+	section .initrd $E > /tmp/initrd
+	if [ "$size" -gt 0 ] && head -c "$size" /tmp/initrd | cmp -s - /boot/amd-ucode.img && tail -c +$((size + 1)) /tmp/initrd | gzip -t; then echo "$1-MICROCODE: first"; else echo "$1-MICROCODE: not first"; fi
+	rm -f /tmp/initrd /tmp/line
+}
+LIB
+)
+# The user's part of every boot: an address first.
+net=$(cat <<'NET'
+i=0
+until ip -4 addr show eth0 2>/dev/null | grep -q 'inet ' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
+echo "NET: $(ip -4 addr show eth0 2>/dev/null | grep -c 'inet ')"
+NET
+)
+
+# --- 2. boot 1. ---
+boot "$net
+$(cat <<GUEST
+doas sh -s <<'ROOTSH'
+cat > /root/lib.sh <<'LIBFILE'
+$lib
+LIBFILE
+older_repo=$older_repo
+GUEST
+)
+$(cat <<'GUEST'
+. /root/lib.sh
+facts FIRST
+image_like_conf FIRST
+if [ "$(sed 's/ *$//' /proc/cmdline)" = "$(grep '^[^#]' /etc/kernel/cmdline)" ]; then echo "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline"; else echo "FIRST-PROC-CMDLINE: another one"; fi
+echo "FIRST-CMDLINE-FILES: $(find /etc -path /etc/.git -prune -o -type f -exec grep -l 'cryptroot=' {} + | tr '\n' ' ')"
+echo "FIRST-HOOK: $(readlink -f /etc/kernel-hooks.d/50-boot-image.hook) $(stat -Lc '%a %U:%G' /etc/kernel-hooks.d/50-boot-image.hook)"
+echo "FIRST-TRACKED: $(g ls-files kernel kernel-hooks.d/50-boot-image.hook | tr '\n' ' ')"
+echo "FIRST-ETC: $(g status --porcelain --untracked-files=all | tr '\n' ' ')"
+echo "FIRST-OLD-INITRAMFS: $(ls /boot/initramfs* 2>/dev/null | wc -l)"
+
+# The other version: its repository, and the world file asks for it. Packages are kept, so
+# that each kernel is downloaded once. Recorded by hand; what follows is not.
+mkdir -p /var/cache/apk && ln -s /var/cache/apk /etc/apk/cache
+echo "$older_repo" >> /etc/apk/repositories
+apk update >/dev/null 2>&1; echo "UPDATE-RC: $?"
+here=$(apk list -I linux-lts 2>/dev/null | cut -d' ' -f1)
+other=$(apk list -a linux-lts 2>/dev/null | cut -d' ' -f1 | grep -vxF "$here" | head -n1)
+other=${other#linux-lts-}
+echo "$other" > /root/other
+echo "OTHER: $other"
+sed -i "s/^linux-lts\$/linux-lts=$other/" /etc/apk/world
+g add -A && g commit -q -m 'test: scaffolding, and the other kernel in the world file'; echo "COMMIT-RC: $?"
+ROOTSH
+echo "ROOT-RC: $?"
+
+# As the user, and no other command after it.
+rang apply 2>&1; echo "APPLY-RC: $?"
+
+doas sh -s <<'ROOTSH'
+. /root/lib.sh
+facts APPLY
+image_like_conf APPLY
+echo "APPLY-ETC: $(g status --porcelain --untracked-files=all | tr '\n' ' ')"
+mod APPLY-MOD dummy
+sync
+ROOTSH
+GUEST
+)"
+first=$out
+v1=$(tagval "$first" FIRST-RUNNING)
+s1=$(tagval "$first" FIRST-SUM)
+other=$(tagval "$first" OTHER)
+v2="${other%-r*}-${other##*-r}-lts"
+check "boot 1: the installed disk boots the kernel the installer put in the image: $v1" \
+	all "$first" "NET: 1" "ROOT-RC: 0" "FIRST-IMAGE: $v1" "FIRST-MODULES: $v1 "
+check "boot 1: no older image yet" all "$first" "FIRST-BEFORE: none" "FIRST-FILES: linux-lts.efi "
+check "the kernel command line the installer wrote is in one file, /etc/kernel/cmdline: in the image and in /proc/cmdline as there" \
+	all "$first" "FIRST-CMDLINE: that of /etc/kernel/cmdline" "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline" "FIRST-CMDLINE-FILES: /etc/kernel/cmdline "
+check "the image of the installer has the microcode first" line "$first" "FIRST-MICROCODE: first"
+check "what makes the image hangs on the package: a link of /etc/kernel-hooks.d, root's; no second initramfs in /boot" \
+	all "$first" "FIRST-HOOK: /usr/libexec/os/boot-image 755 root:root" "FIRST-OLD-INITRAMFS: 0"
+check "the link and the command line are in the install commit; /etc is clean (but for the test's own two files)" \
+	all "$first" "FIRST-TRACKED: kernel-hooks.d/50-boot-image.hook kernel/cmdline " "FIRST-ETC: ?? doas.d/20-wheel.conf ?? local.d/report.start "
+check "there is another real version of linux-lts ($older_repo): $other" [ -n "$other" ] && [ "$v2" != "$v1" ]
+check "rang apply replaces linux-lts by it" all "$first" "COMMIT-RC: 0" "APPLY-RC: 0" "APPLY-PACKAGE: linux-lts-$other"
+check "Done-check: replacing linux-lts gives a new boot image without any further command: $v1 -> $v2" \
+	all "$first" "APPLY-IMAGE: $v2"
+check "Done-check: the image before it is kept beside it, the same bytes" \
+	all "$first" "APPLY-BEFORE: $v1" "APPLY-SUM-BEFORE: $s1" "APPLY-FILES: linux-lts.efi linux-lts.efi.bak "
+check "Done-check: the processor's microcode is still first in the image" line "$first" "APPLY-MICROCODE: first"
+check "Done-check: the kernel command line is the one the installer wrote" line "$first" "APPLY-CMDLINE: that of /etc/kernel/cmdline"
+both=$(printf '%s\n' "$v1" "$v2" | LC_ALL=C sort | tr '\n' ' ')
+check "the running kernel keeps its modules after its package is gone" all "$first" "APPLY-MODULES: $both" "APPLY-MOD: dummy loaded"
+check "the rebuild leaves /etc as rang apply recorded it" line "$first" "APPLY-ETC: "
+
+# --- 3. boot 2. ---
+boot "$net
+$(cat <<'GUEST'
+doas sh -s <<'ROOTSH'
+. /root/lib.sh
+other=$(cat /root/other)
+facts SECOND
+mod SECOND-MOD dummy
+echo "SECOND-ESP: $(awk '$2=="/boot/efi" {print $3}' /proc/mounts)"
+
+# No room: the new image does not fit in what is left of the ESP.
+sed -i 's/^linux-lts=.*/linux-lts/' /etc/apk/world
+free=$(df -k /boot/efi | awk 'END { print int($(NF - 2) / 1024) }')
+dd if=/dev/zero of=/boot/efi/filler bs=1M count=$((free - 20)) 2>/dev/null; sync
+apk upgrade > /tmp/log 2>&1; echo "FULL-RC: $?"
+sed 's/^/FULL-LOG: /' /tmp/log
+facts FULL
+mod FULL-MOD tun
+rm /boot/efi/filler
+
+# A broken initramfs: mkinitfs ends well, and what it made cannot open the root.
+sed -i 's/cryptsetup //' /etc/mkinitfs/mkinitfs.conf
+apk fix linux-lts > /tmp/log 2>&1; echo "BROKEN-RC: $?"
+sed 's/^/BROKEN-LOG: /' /tmp/log
+facts BROKEN
+g checkout -q -- mkinitfs/mkinitfs.conf
+# And one that ends in the middle.
+cp /sbin/mkinitfs /root/mkinitfs
+printf '#!/bin/sh\n/root/mkinitfs "$@" && truncate -s 3000000 /tmp/boot-image.*/initramfs\n' > /tmp/short
+chmod 755 /tmp/short && mount --bind /tmp/short /sbin/mkinitfs
+/usr/libexec/os/boot-image > /tmp/log 2>&1; echo "SHORT-RC: $?"
+sed 's/^/SHORT-LOG: /' /tmp/log
+umount /sbin/mkinitfs
+facts SHORT
+
+# Back to the version of the image: made again for the same kernel, it does not push the
+# older one out. Then the boot loader is told to start the older one.
+sed -i "s/^linux-lts\$/linux-lts=$other/" /etc/apk/world
+apk add > /tmp/log 2>&1; echo "AGAIN-RC: $?"
+facts AGAIN
+sed -i 's/^default \(.*\)\.conf$/default \1-previous.conf/' /boot/efi/loader/loader.conf
+grep '^default' /boot/efi/loader/loader.conf
+sync
+ROOTSH
+echo "ROOT-RC: $?"
+GUEST
+)"
+second=$out
+s2=$(tagval "$second" SECOND-SUM)
+untouched() { all "$second" "$1-IMAGE: $v2" "$1-SUM: $s2" "$1-BEFORE: $v1" "$1-SUM-BEFORE: $s1" "$1-FILES: linux-lts.efi linux-lts.efi.bak "; }
+check "Done-check: the new image boots, uname -r is the new version: $v2" all "$second" "ROOT-RC: 0" "SECOND-RUNNING: $v2"
+check "Done-check: modules load, by hand and at boot (network, ESP)" all "$second" "SECOND-MOD: dummy loaded" "NET: 1" "SECOND-ESP: vfat"
+check "no space on the ESP: apk upgrade replaced the package" line "$second" "FULL-PACKAGE: linux-lts-${v1%-*-lts}-r$(echo "$v1" | sed 's/.*-\([0-9]*\)-lts$/\1/')"
+check "Done-check: a rebuild that fails, no space on the ESP: the image that worked is as it was, and the one before it" untouched FULL
+if has "$second" "boot-image: ERROR: cannot write the image to /boot/efi" && has "$second" "kernel-hooks: ERROR: hook 50-boot-image.hook failed" &&
+	has "$second" "the boot image was NOT replaced: this machine still starts with the image it had, of kernel $v2"; then
+	ok "Done-check: no space on the ESP: the command says so"
+else
+	bad "Done-check: no space on the ESP: the command says so"
+fi
+echo "note - apk itself ended with status $(tagval "$second" FULL-RC): kernel-hooks never fails a transaction"
+check "no space on the ESP: the running kernel, whose package is gone, still loads modules" line "$second" "FULL-MOD: tun loaded"
+check "Done-check: a rebuild that fails, an initramfs that cannot open the root: the image that worked is as it was" untouched BROKEN
+check "Done-check: a broken initramfs: the command says so" has "$second" "boot-image: ERROR: the initramfs of kernel $v1 lacks: cryptsetup dm-crypt"
+check "an initramfs that ends in the middle: refused, the image is as it was" untouched SHORT
+check "an initramfs that ends in the middle: said, status 1" eval 'line "$second" "SHORT-RC: 1" && has "$second" "SHORT-LOG: boot-image: ERROR: the initramfs of kernel $v1 is damaged"'
+check "made again for the kernel it has, the image does not push the older kernel out" \
+	all "$second" "AGAIN-RC: 0" "AGAIN-IMAGE: $v2" "AGAIN-BEFORE: $v1" "AGAIN-SUM-BEFORE: $s1"
+
+# --- 4. boot 3. ---
+boot "$net
+$(cat <<'GUEST'
+doas sh -s <<'ROOTSH'
+. /root/lib.sh
+facts THIRD
+mod THIRD-MOD dummy
+echo "THIRD-ESP: $(awk '$2=="/boot/efi" {print $3}' /proc/mounts)"
+sed -i 's/^default \(.*\)-previous\.conf$/default \1.conf/' /boot/efi/loader/loader.conf
+sed -i 's/^linux-lts=.*/linux-lts/' /etc/apk/world
+apk upgrade 2>&1 | sed 's/^/UPGRADE-LOG: /'
+facts UPGRADE
+image_like_conf UPGRADE
+echo "UPGRADE-KEPT: $(ls /var/lib/boot-image/modules | wc -l)"
+# The state between the two renames.
+mv $E /boot/efi/taken-away; sync
+ROOTSH
+echo "ROOT-RC: $?"
+GUEST
+)"
+third=$out
+check "Done-check: the image before it can be booted, by its entry of the boot loader: $v1" all "$third" "ROOT-RC: 0" "THIRD-RUNNING: $v1" "THIRD-PACKAGE: linux-lts-$other"
+check "the older image has its modules, which no installed package holds (network, ESP, by hand)" all "$third" "NET: 1" "THIRD-ESP: vfat" "THIRD-MOD: dummy loaded"
+check "apk upgrade to the newer version gives its image, and keeps the one before: $v2 -> $v1" \
+	all "$third" "UPGRADE-IMAGE: $v1" "UPGRADE-BEFORE: $v2" "UPGRADE-MICROCODE: first" "UPGRADE-CMDLINE: that of /etc/kernel/cmdline"
+check "the modules of two kernels are kept, not of more" line "$third" "UPGRADE-KEPT: 2"
+
+# --- 5. boot 4. ---
+boot "$net
+$(cat <<'GUEST'
+doas sh -s <<'ROOTSH'
+. /root/lib.sh
+facts FOURTH
+mv /boot/efi/taken-away $E
+apk del linux-lts 2>&1 | sed 's/^/DEL-LOG: /'
+facts DEL
+ROOTSH
+echo "ROOT-RC: $?"
+GUEST
+)"
+fourth=$out
+check "interrupted between the two renames, the boot loader starts the older image by itself: $v2" \
+	all "$fourth" "ROOT-RC: 0" "FOURTH-RUNNING: $v2" "FOURTH-FILES: linux-lts.efi.bak "
+check "linux-lts removed: the image stays, with the modules of its kernel" \
+	all "$fourth" "DEL-PACKAGE: " "DEL-IMAGE: $v1" "DEL-BEFORE: $v2" "DEL-MODULES: $both"
+
+if [ "$fail" -eq 0 ]; then echo "kernel-upgrade.sh: all checks passed"; else echo "kernel-upgrade.sh: FAILURES above" >&2; fi
+exit "$fail"
