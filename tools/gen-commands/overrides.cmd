@@ -11,6 +11,8 @@ code deb code @microsoft "VS Code"
 node mise node@lts "JavaScript runtime"
 npm mise node@lts "JavaScript package manager, part of node"
 npx mise node@lts "Run a command from an npm package, part of node"
+# mise itself comes from the same route, not from the package of its name (D05.4): `ao mise`.
+mise mise "Install and manage language toolchains: node, python, go and others"
 
 # The same program under another name.
 fdfind alias fd

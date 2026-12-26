@@ -58,6 +58,8 @@ enum Target {
     Deb { package: String, repo: Option<String> },
     /// `tool[@version]`, as it is handed to `ao mise`.
     Mise(String),
+    /// The line `mise mise`: the program mise, which the route itself installs.
+    MiseItself,
     Alias(String),
     Note(String),
 }
@@ -124,6 +126,9 @@ fn entry(ws: &[Word]) -> Result<Entry, String> {
     if args.iter().any(|w| w.quoted) {
         return Err("only the description is quoted, and it comes last".to_string());
     }
+    if route == "mise" && name == mise::ROUTE && args.is_empty() {
+        return Ok(Entry { name, target: Target::MiseItself, description });
+    }
     let Some((first, marks)) = args.split_first() else {
         return Err(format!("`{route}` needs a target"));
     };
@@ -155,6 +160,7 @@ impl Entry {
             Target::Apk { package, sandbox } => format!("{} apk {package}{}", self.name, if *sandbox { " @box" } else { "" }),
             Target::Deb { package, repo } => format!("{} deb {package}{}", self.name, repo.as_ref().map(|r| format!(" @{r}")).unwrap_or_default()),
             Target::Mise(tool) => format!("{} mise {tool}", self.name),
+            Target::MiseItself => format!("{} mise", self.name),
             Target::Alias(command) => format!("{} alias {command}", self.name),
             Target::Note(text) => format!("{} note {}", self.name, quoted(text)),
         };
@@ -168,17 +174,18 @@ impl Entry {
         match self.target {
             Target::Apk { .. } => "apk",
             Target::Deb { .. } => "deb",
-            Target::Mise(_) => "mise",
+            Target::Mise(_) | Target::MiseItself => "mise",
             Target::Alias(_) => "alias",
             Target::Note(_) => "note",
         }
     }
 
-    /// The word after the route.
-    fn target_word(&self) -> &str {
+    /// The word after the route; none where the route itself is what is meant.
+    fn target_word(&self) -> Option<&str> {
         match &self.target {
-            Target::Apk { package, .. } | Target::Deb { package, .. } => package,
-            Target::Mise(t) | Target::Alias(t) | Target::Note(t) => t,
+            Target::Apk { package, .. } | Target::Deb { package, .. } => Some(package),
+            Target::Mise(t) | Target::Alias(t) | Target::Note(t) => Some(t),
+            Target::MiseItself => None,
         }
     }
 
@@ -210,6 +217,7 @@ impl Entry {
             }
             Target::Deb { package, .. } => route_line(ao, "--deb", &[package]),
             Target::Mise(tool) => route_line(ao, "mise", &[tool]),
+            Target::MiseItself => route_line(ao, "mise", &[]),
             Target::Alias(_) | Target::Note(_) => return None,
         })
     }
@@ -632,7 +640,11 @@ fn answer_entry(places: &Places, db: &Database, name: &str, answer: &[u8]) -> Re
     }
     match &e.target {
         Target::Apk { package, sandbox: false } if db.has_package(package) => Ok(Some(e)),
-        Target::Apk { package, sandbox: false } => Err(format!("the commands database knows no package {package}, and what an agent says is not installed unchecked (if the package exists: ao {package})")),
+        Target::Apk { package, sandbox: false } => {
+            let hint = e.hint(places.ao);
+            let line = hint.as_ref().and_then(Hint::line).unwrap_or_default();
+            Err(format!("the commands database knows no package {package}, and what an agent says is not installed unchecked (if the package exists: {line})"))
+        }
         Target::Alias(command) if places.on_path(command).is_some() || db.known(command).is_some() => Ok(Some(e)),
         Target::Alias(command) => Err(format!("{command} is neither installed nor in the commands database")),
         Target::Note(_) => Ok(Some(e)),
@@ -901,7 +913,10 @@ fn lookup_json(places: &Places, name: &str, out: &mut dyn Write) -> u8 {
         Found::Installed(p) => (format!(",\"status\":\"installed\",\"path\":{}", json_string(&shown(&p))), 0),
         Found::Elsewhere(p) => (format!(",\"status\":\"elsewhere\",\"path\":{}", json_string(&shown(&p))), 0),
         Found::Known(e) => {
-            let mut s = format!(",\"status\":\"known\",\"route\":\"{}\",\"target\":{}", e.route(), json_string(&clean(e.target_word())));
+            let mut s = format!(",\"status\":\"known\",\"route\":\"{}\"", e.route());
+            if let Some(target) = e.target_word() {
+                s += &format!(",\"target\":{}", json_string(&clean(target)));
+            }
             // The entry's hint, or for another name the hint of the entry behind it: the
             // line, or why there is none. The same as the lookup says in words.
             let hint = match &e.target {
@@ -988,11 +1003,11 @@ pub fn man() -> String {
     let mut s = String::from(".SH WHICH\n");
     s += "\\fBao which\\fR \\fIcommand\\fR says what a command that was not found is and how to get it. The shell runs it for every command it does not find (/etc/profile.d/cnf.sh defines the function the shell calls then, \\fBcommand_not_found_handle\\fR); \\fBrang cnf\\fR is the same under its earlier name. It looks, in this order and without the network: whether the command is installed after all, on the PATH (read as the shell reads it: an empty element is the current directory, a relative one is relative to it) or in a place that is not on the PATH here (the shims of mise, ~/.local/bin), a command being a file with an execute bit, or a link to one; for its name in the commands database, the last of these first: /usr/share/\\fIproduct id\\fR/commands (shipped), /etc/\\fIproduct id\\fR/commands (the system's own), ~/.local/share/\\fIproduct id\\fR/commands (the person's own, and in it learned.cmd, which wins over all); for its name in alpine.idx of the shipped directory, where that file is there; for a name of the database or a command of the PATH that differs from it by one letter (a name of three or four letters) or two (a longer one), a swap of two neighbours counting as one. The files of the database are text, one command per line: a name, a route (apk, deb, mise, alias, note), a target and a description in quotes; \\(lqvw cmd check\\(rq checks them.\n";
     s += ".PP\n";
-    s += "What it finds it says on stderr. Where standard input, output and error are not all a terminal that is one line, \\(lqhtop: command not found (try: ao htop)\\(rq. On a terminal it prints the package, the description and the line \\(lqInstall with: ao htop\\(rq, and for a package of the system asks: a runs \\(lqao add\\(rq, t runs \\(lqao try\\(rq, anything else nothing. \\fBao\\fR then shows its plan and asks its own question: nothing is installed by the lookup itself. The install line is one that does what it says: \\(lqao \\fIpackage\\fR\\(rq, or \\(lqao add \\-\\- \\fIpackage\\fR\\(rq for a package whose name \\fBao\\fR reads as a verb or a flag (which, add); for the package named mise, which \\fBao\\fR installs only where the route for packages is named, it is \\(lqao \\-\\-core mise\\(rq. Where nothing installs the command today there is no install line and no question, and the reason is said instead: an entry of the sandbox (@box), which \\fBao\\fR has no route for yet, and a route that is still a stub (\\-\\-deb). A command that comes with a language toolchain has the line of its route, \\(lqao mise \\fItool\\fR\\(rq; the lookup prints it and starts neither the route nor mise. For another name of an installed program it says the name it has here; for a similar name it asks \\(lqDid you mean\\(rq and runs nothing.\n";
+    s += "What it finds it says on stderr. Where standard input, output and error are not all a terminal that is one line, \\(lqhtop: command not found (try: ao htop)\\(rq. On a terminal it prints the package, the description and the line \\(lqInstall with: ao htop\\(rq, and for a package of the system asks: a runs \\(lqao add\\(rq, t runs \\(lqao try\\(rq, anything else nothing. \\fBao\\fR then shows its plan and asks its own question: nothing is installed by the lookup itself. The install line is one that does what it says: \\(lqao \\fIpackage\\fR\\(rq, or \\(lqao add \\-\\- \\fIpackage\\fR\\(rq for a package whose name \\fBao\\fR reads as a verb or a flag (which, add); for the package named mise, which \\fBao\\fR installs only where the route for packages is named, it is \\(lqao \\-\\-core mise\\(rq. Where nothing installs the command today there is no install line and no question, and the reason is said instead: an entry of the sandbox (@box), which \\fBao\\fR has no route for yet, and a route that is still a stub (\\-\\-deb). A command that comes with a language toolchain has the line of its route, \\(lqao mise \\fItool\\fR\\(rq, and the command mise the line of the route itself, \\(lqao mise\\(rq; the lookup prints it and starts neither the route nor mise. For another name of an installed program it says the name it has here; for a similar name it asks \\(lqDid you mean\\(rq and runs nothing.\n";
     s += ".PP\n";
     s += "A name that nothing above knows is one line on stderr, and exit status 1. Only on such a terminal, and only if the active agent (\\fBrang\\fR(1), AGENT) answers one prompt on this machine at no cost (\\(lqneeds none\\(rq, \\(lqcaps oneshot\\(rq without \\(lqcost\\(rq, no model to name), that agent is asked first, with a prompt that holds the name and nothing else of the person's. An agent that needs the network or costs something is never asked from here. The answer is shown with its control characters made harmless. It is used only if it is one line of the format above for the name that was typed, of the route apk (a package the database knows), alias (a command that is installed or in the database) or note, and the person answers y: then the line is appended to learned.cmd, written out again from what was read, and the lookup goes on as for any known command. Otherwise nothing is kept and nothing is run. A name the agent did not know is recorded in ~/.cache/\\fIproduct id\\fR/cnf.tsv with the date, and the agent is not asked about it again until that line is removed.\n";
     s += ".PP\n";
-    s += "\\-\\-json prints one object on stdout instead, asks nothing and asks no agent: command, status (installed, elsewhere, known, similar, unknown), and with them path, or route, target, description and either install (the same line), install_argv (the command that does it, as a list of words, the path of \\fBao\\fR first: what a program runs without a shell) and, for a package of the system, try_argv (the same for \\(lqao try\\(rq), or no_install (why there is none), or similar. Exit status: 0 the command is installed or something is known about it, 1 nothing is, 2 usage error; where the person had \\fBao\\fR run, the exit status of \\fBao\\fR.\n";
+    s += "\\-\\-json prints one object on stdout instead, asks nothing and asks no agent: command, status (installed, elsewhere, known, similar, unknown), and with them path, or route, target (none for the command mise), description and either install (the same line), install_argv (the command that does it, as a list of words, the path of \\fBao\\fR first: what a program runs without a shell) and, for a package of the system, try_argv (the same for \\(lqao try\\(rq), or no_install (why there is none), or similar. Exit status: 0 the command is installed or something is known about it, 1 nothing is, 2 usage error; where the person had \\fBao\\fR run, the exit status of \\fBao\\fR.\n";
     s
 }
 
@@ -1101,6 +1116,9 @@ mod tests {
         assert_eq!(entry_of("code deb code @microsoft \"VS Code\"").unwrap().target, Target::Deb { package: "code".into(), repo: Some("microsoft".into()) });
         assert_eq!(entry_of("node mise node@lts 'JavaScript runtime'").unwrap().target, Target::Mise("node@lts".into()));
         assert_eq!(entry_of("x mise aqua:owner/tool").unwrap().target, Target::Mise("aqua:owner/tool".into()));
+        assert_eq!(entry_of("mise mise 'toolchains'"), Ok(Entry { name: "mise".into(), target: Target::MiseItself, description: Some("toolchains".into()) }));
+        assert_eq!(entry_of("mise mise").unwrap().target, Target::MiseItself);
+        assert_eq!(entry_of("mise mise mise").unwrap().target, Target::Mise("mise".into()));
         assert_eq!(entry_of("fdfind alias fd").unwrap().target, Target::Alias("fd".into()));
         assert_eq!(entry_of("apt note \"use: ao <name> # not a comment\" # a comment").unwrap().target, Target::Note("use: ao <name> # not a comment".into()));
         assert_eq!(entry_of("g++ apk g++").unwrap().name, "g++");
@@ -1116,6 +1134,9 @@ mod tests {
             "htop apk htop @other",
             "htop apk \"htop\" \"d\"",
             "htop apk htop \"\"",
+            "x mise",
+            "x mise \"d\"",
+            "mise apk",
             "x mise node@",
             "x mise node@lts extra",
             "fd alias fd",
@@ -1433,7 +1454,8 @@ mod tests {
                 assert_eq!((argv[1].as_str(), tried[1].as_str()), ("add", "try"));
                 let request = parse(Verb::Add, &argv[2..]).unwrap();
                 assert_eq!(parse(Verb::Add, words).unwrap(), request, "{line}");
-                assert_eq!(request.names, [e.target_word()], "{line}");
+                assert_eq!(Some(request.names[0].as_str()), e.target_word(), "{line}");
+                assert_eq!(request.names.len(), 1, "{line}");
                 assert_eq!(tried[2..], argv[2..], "{line}");
                 assert!(!request.yes, "{line}: ao is to ask its own question");
                 packages += 1;
@@ -1443,6 +1465,38 @@ mod tests {
             }
         }
         assert!(packages >= 900 && routes >= 1, "{packages} packages, {routes} other routes");
+    }
+
+    // F75: the word `mise` is the route that puts mise in the home (D05.4), in the database of
+    // the repository; the package of that name is what a person's own entry may still name.
+    #[test]
+    fn the_word_mise_is_the_route_itself() {
+        let d = Dir::new("mise");
+        d.file("home/commands/mine.cmd", "misely apk mise\ntoolman alias mise\n");
+        let p = places(&d);
+        let said = |name: &str, typed: Option<&str>| {
+            let r = ran(&p, name, typed, local(), Err("never asked"));
+            assert!(r.asked.is_empty() && r.ao.is_empty() && r.code == 0, "{name}: an agent or ao was run");
+            r.said
+        };
+        let json = |name: &str| {
+            let mut out = Vec::new();
+            (lookup_json(&p, name, &mut out), String::from_utf8(out).unwrap())
+        };
+        let what = "Install and manage language toolchains: node, python, go and others";
+        assert_eq!(said("mise", None), "mise: command not found (try: ao mise)\n");
+        // Whatever is typed on the terminal: there is no question, and nothing is run.
+        assert_eq!(said("mise", Some("a\n")), format!("mise: command not found.\nmise is installed by the route mise: {what}\nInstall with: ao mise\n"));
+        assert_eq!(json("mise"), (0, format!("{{\"command\":\"mise\",\"status\":\"known\",\"route\":\"mise\",\"install\":\"ao mise\",\"install_argv\":[\"/usr/bin/ao\",\"mise\"],\"description\":\"{what}\"}}\n")));
+        // Through another name and through a typo.
+        assert_eq!(said("toolman", None), "toolman: command not found (it is called mise here; try: ao mise)\n");
+        assert_eq!(said("mies", None), "mies: command not found (did you mean mise? try: ao mise)\n");
+        assert_eq!(said("misely", None), "misely: command not found (try: ao --core mise)\n");
+        // The person's own line for the word itself wins, as for any other.
+        d.file("home/commands/mine.cmd", "mise apk mise\n");
+        assert_eq!(said("mise", None), "mise: command not found (try: ao --core mise)\n");
+        // The line is one `ao` takes as the route.
+        assert_eq!(mise::word(&args(&["mise"]), true), mise::Word::Route(vec![]));
     }
 
     // The explicit form is one `ao` takes for a package of that name, and the bare word is
@@ -1571,26 +1625,26 @@ mod tests {
         let d = Dir::new("layers");
         let p = places(&d);
         let db = |p: &Places| Database::read(p);
-        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "htop");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), Some("htop"));
         d.file("etc/site.cmd", "htop apk htop-system\nonlysystem note \"s\"\n");
-        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "htop-system");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), Some("htop-system"));
         d.file("home/commands/a.cmd", "htop apk from-a\n");
         d.file("home/commands/b.cmd", "# a comment\nhtop apk from-b \"mine\"\nhtopx apk other\n");
-        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "from-b");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), Some("from-b"));
         d.file("home/commands/learned.cmd", "htop apk learned-one\n");
-        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "learned-one");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), Some("learned-one"));
         d.file("home/commands/learned.cmd", "htop apk \"broken\nhtop apk\n");
-        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "from-b");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), Some("from-b"));
         assert_eq!(db(&p).entry("onlysystem").unwrap().route(), "note");
         assert_eq!(db(&p).entry("hto"), None);
         d.file("home/commands/notes.txt", "htop apk not-a-cmd-file\n");
-        assert_eq!(db(&p).entry("htop").unwrap().target_word(), "from-b");
+        assert_eq!(db(&p).entry("htop").unwrap().target_word(), Some("from-b"));
         // alpine.idx, where it is shipped: after the database.
         let q = Places { shipped: d.0.join("shipped"), ..places(&d) };
         d.file("shipped/alpine.idx", "nethack\tnethack\nxyzzy\tcolossal-cave\nbad\t-x\n");
         assert_eq!(find(&q, &db(&q), "xyzzy"), Found::Known(apk("xyzzy", "colossal-cave", None)));
         assert_eq!(find(&q, &db(&q), "bad"), Found::Nothing);
-        assert_eq!(db(&q).entry("htop").unwrap().target_word(), "from-b");
+        assert_eq!(db(&q).entry("htop").unwrap().target_word(), Some("from-b"));
         assert!(db(&q).has_package("colossal-cave") && db(&q).has_package("from-a") && !db(&q).has_package("xyzzy"));
     }
 
@@ -1670,13 +1724,14 @@ mod tests {
         let d = Dir::new("refuse");
         let p = places(&d);
         let learned = d.0.join("home/commands/learned.cmd");
-        let cases: [(&[u8], &str); 13] = [
+        let cases: [(&[u8], &str); 14] = [
             (b"The command `xyzzy` was typed on a Linux system", "it is not a line of the commands format: its second word is not a route (apk, deb, mise, alias, note)"),
             (b"`xyzzy` is in moreutils", "it is not a line of the commands format: it does not start with a command's name"),
             (b"xyzzy apk moreutils\nxyzzy apk other\n", "it is not one line of plain text"),
             (b"xyzzy apk moreutils \"\x1b]0;pwned\x07\"", "it is not one line of plain text"),
             (b"frobnicate apk moreutils", "it is a line for another command, frobnicate"),
             (b"xyzzy apk no-such-package-zz9", "the commands database knows no package no-such-package-zz9, and what an agent says is not installed unchecked (if the package exists: ao no-such-package-zz9)"),
+            (b"xyzzy apk mise", "the commands database knows no package mise, and what an agent says is not installed unchecked (if the package exists: ao --core mise)"),
             (b"xyzzy apk moreutils @box", "an answer of the route `apk` cannot be checked here (the routes taken from an agent: apk, alias, note)"),
             (b"xyzzy deb moreutils", "an answer of the route `deb` cannot be checked here (the routes taken from an agent: apk, alias, note)"),
             (b"xyzzy mise node@lts", "an answer of the route `mise` cannot be checked here (the routes taken from an agent: apk, alias, note)"),

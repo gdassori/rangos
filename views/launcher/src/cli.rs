@@ -109,6 +109,7 @@ pub fn footer(action: &Result<Action, String>) -> String {
             let what = match target {
                 Cmd::Apk { package, sandbox: false } => package,
                 Cmd::Mise { tool, .. } => tool,
+                Cmd::MiseItself => "mise",
                 _ => return format!("not installed: see whether ao can install {}", sanitize::line(name)),
             };
             format!("install {} with ao, then run {}", sanitize::line(what), argv(then))

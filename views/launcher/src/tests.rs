@@ -454,7 +454,7 @@ fn installable_commands_and_their_layers() {
     fx.file("usr/share/prod/commands/apk.cmd", "htop apk htop \"process monitor\"\nfd apk fd \"find files\"\nchromium apk chromium @box\nbroken line here\n");
     fx.file("usr/share/prod/commands/overrides.cmd", &format!("@vendor deb https://example.org/repo stable main {key}\ncode deb code @vendor \"an editor\"\nnode mise node@lts\nfdfind alias fd\napt note \"use: ao <package>\"\nhtop apk htop-ng \"the override wins\"\n"));
     fx.file("etc/prod/commands/learned.cmd", "node mise node@22 \"learned\"\n");
-    fx.file("etc/prod/commands/z.cmd", "node mise node@20\nmine apk mine-pkg\n");
+    fx.file("etc/prod/commands/z.cmd", "node mise node@20\nmise mise \"Toolchains\"\nmine apk mine-pkg\n");
     fx.file("usr/share/prod/commands/alpine.idx", "htop\tignored-the-database-has-it\ndig\tbind-tools\nfd\tfd\nbad name\tx\nx\t-bad\nno-tab\n");
     let index = fx.index("", "");
     let q = query::parse("htop -d 5");
@@ -474,14 +474,22 @@ fn installable_commands_and_their_layers() {
     assert_eq!(offer("code"), Action::Offer { name: "code".into(), target: T::Deb { package: "code".into(), repo: Some("vendor".into()) }, then: vec!["code".into()] });
     // learned.cmd is the last layer, whatever its name sorts as.
     assert_eq!(offer("node"), Action::Offer { name: "node".into(), target: T::Mise { tool: "node".into(), version: Some("22".into()) }, then: vec!["node".into()] });
+    assert_eq!(offer("mise ls"), Action::Offer { name: "mise".into(), target: T::MiseItself, then: vec!["mise".into(), "ls".into()] });
     assert_eq!(offer("dig"), Action::Offer { name: "dig".into(), target: T::Apk { package: "bind-tools".into(), sandbox: false }, then: vec!["dig".into()] });
     assert_eq!(offer("fdfind"), Action::Alias { command: "fd".into() });
     assert_eq!(offer("apt"), Action::Note { text: "use: ao <package>".into() });
     // fd is installed: not offered. The lines that do not parse are not rows.
     let install: Vec<&str> = index.rows.iter().filter(|r| r.kind == Kind::Install).map(|r| r.name.as_str()).collect();
-    assert_eq!(install, ["htop", "chromium", "code", "node", "fdfind", "apt", "mine", "dig"]);
+    assert_eq!(install, ["htop", "chromium", "code", "node", "fdfind", "apt", "mise", "mine", "dig"]);
     let out = json::rows(&cli::answer(&index, "htop"), &mut |_| None);
     assert!(out.starts_with("[{\"kind\":\"install\",\"name\":\"htop\",\"action\":\"offer\",\"route\":\"apk\",\"package\":\"htop-ng\",\"sandbox\":false,\"then\":[\"htop\"],\"match\":\"exact\""), "{out}");
+    let out = json::rows(&cli::answer(&index, "mise"), &mut |_| None);
+    assert!(out.starts_with("[{\"kind\":\"install\",\"name\":\"mise\",\"action\":\"offer\",\"route\":\"mise\",\"then\":[\"mise\"],\"match\":\"exact\""), "{out}");
+    // F75: the route itself is offered like any other, with the argv `ao` gives for it.
+    let argv = vec!["/usr/bin/ao".to_string(), "mise".to_string()];
+    let out = json::rows(&cli::answer(&index, "mise ls")[..1], &mut |name| (name == "mise").then(|| Answer::Install { install: argv.clone(), try_it: None }));
+    assert!(out.contains("\"then\":[\"mise\",\"ls\"],\"install_argv\":[\"/usr/bin/ao\",\"mise\"],\"match\"") && !out.contains("try_argv"), "{out}");
+    assert_eq!(cli::footer(&Ok(offer("mise ls"))), "install mise with ao, then run mise ls");
 }
 
 #[test]

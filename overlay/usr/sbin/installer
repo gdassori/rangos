@@ -347,12 +347,15 @@ install_mise_profile() {
 # which `ao mise` installs for an account, in its home: the program in ~/.local/bin, what
 # it installs in ~/.local/share/mise.
 
-# Prebuilt toolchains only, never a compile on this machine. Left to itself mise builds
-# node from source on a system whose /etc/os-release says alpine, and also when there is
-# no prebuilt node for this system's C library: with these two it fails with a message
-# instead.
+# Prebuilt toolchains only: node, python, ruby and erlang are never compiled on this
+# machine. Left to itself mise builds them from source on a system whose /etc/os-release
+# says alpine, and, with the first of these alone, still where there is no prebuilt one for
+# this system's C library. With a language's own setting it fails with a message instead.
 export MISE_ALL_COMPILE=false
 export MISE_NODE_COMPILE=false
+export MISE_PYTHON_COMPILE=false
+export MISE_RUBY_COMPILE=false
+export MISE_ERLANG_COMPILE=false
 
 # mise replaces the npm of a node it installs with a wrapper, which is a bash script, and
 # an install of node fails when that script cannot run. Without bash, node's own npm stays

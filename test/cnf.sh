@@ -30,8 +30,8 @@
 # harmless (a sequence that would set the title of the terminal does not); an agent that
 # needs the network is never asked by the lookup; the install line does what it says (an
 # entry of the sandbox has none, a package named `which` gets `ao add -- which`, the one
-# named `mise` `ao --core mise`, a command of a toolchain `ao mise <tool>`, with no mise
-# started by the lookup); the PATH
+# named `mise` `ao --core mise`, the word `mise` itself `ao mise`, a command of a toolchain
+# `ao mise <tool>`, with no mise started by the lookup); the PATH
 # is read as the shell reads it, and a near name is suggested only if it is a command.
 # The scenario runs with a home directory of its own under /tmp: in this boot, which has no
 # data disk, the account cannot write its own home. That a line of learned.cmd in the real
@@ -472,6 +472,24 @@ for a in a t; do
   fi
 done
 rm -f "$mine/demo.cmd"
+
+# --- F75: the word mise itself, which the image does not have: the line of the route that
+# puts it in the person's home, not the package of that name; nothing is asked or started. ---
+mise_what="Install and manage language toolchains: node, python, go and others"
+mise_json="{\"command\":\"mise\",\"status\":\"known\",\"route\":\"mise\",\"install\":\"ao mise\",\"install_argv\":[\"/usr/bin/ao\",\"mise\"],\"description\":\"$mise_what\"}"
+ao which --json mise < /dev/null > "$tmp/json" 2> "$tmp/err"; got=$?
+ao which mise < /dev/null > "$tmp/out" 2>> "$tmp/err"; got=$got$?
+typed mise mise
+ended mise 127; got=$got$?
+if [ "$got" = 000 ] && [ "$(cat "$tmp/json")" = "$mise_json" ] && [ ! -s "$tmp/out" ] &&
+  [ "$(cat "$tmp/err")" = "mise: command not found (try: ao mise)" ] &&
+  [ "$(printed mise)" = "mise: command not found.
+mise is installed by the route mise: $mise_what
+Install with: ao mise" ] && [ ! -e "$HOME/.local/bin/mise" ] && [ "$(packages)" = "$before" ]; then
+  ok "typing mise, which the image does not have, prints 'Install with: ao mise', asks nothing and installs nothing; without a terminal one line, '$(cat "$tmp/err")'; the JSON: $(cat "$tmp/json")"
+else
+  bad "typing mise, which the image does not have, prints 'Install with: ao mise', asks nothing and installs nothing (status $got)"; show; cat "$tmp/json" "$tmp/out" "$tmp/err"
+fi
 
 # --- T05.7: a command that comes with a toolchain. The lookup prints the line of the route
 # mise and starts nothing: not `ao mise`, and not the mise of the person, here a program

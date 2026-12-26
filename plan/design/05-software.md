@@ -418,16 +418,26 @@ design (9, 6); views (7).
     that name is reached only with the route for packages named: `ao --core mise`
     (`ao try --core mise` to try it). The lookup for a missing command (D05.6) prints
     these lines, and `ao mise <tool>` for a command of a toolchain, and starts neither.
+    For the word `mise` itself it prints `ao mise` (F75).
   - The profile is `/etc/profile.d/mise.sh`, written by the installer into the install
     commit; the login shell is `/bin/sh`, which reads it. Beside `MISE_ALL_COMPILE=false` it
-    sets `MISE_NODE_COMPILE=false`: with the first alone mise 2026.12.18 still compiles node
-    when the prebuilt archive for musl is missing (read in its source), with both it fails
-    with a message. It sets `MISE_NODE_NPM_SHIM=false` while bash is not installed: mise
+    sets the same for each of the four languages mise can also build from source (F75):
+    `MISE_NODE_COMPILE`, `MISE_PYTHON_COMPILE`, `MISE_RUBY_COMPILE`, `MISE_ERLANG_COMPILE`.
+    In mise 2026.12.18 the setting of a language wins over the general one (`settings.toml`,
+    `all_compile`: "a tool's own setting takes precedence"; `src/config/settings.rs`:
+    `compile.or_else(|| all_compile.then_some(true))`), so a general `false` neither stops a
+    language's `true` nor forbids the compile mise falls back to when a prebuilt archive is
+    missing. A language's own `false` does: the install fails with a message. ruby and
+    erlang have no prebuilt archive for musl today, so they fail; a person who wants one
+    compiled calls mise with that language's setting at `true`. "Never compile" covers these
+    four: what is built from source by its nature (`cargo:` crates, `go:` modules, a
+    plug-in's own build script) has no such setting. It sets `MISE_NODE_NPM_SHIM=false` while bash is not installed: mise
     replaces a new node's npm with a bash script, and `mise use -g node@22` fails on a
     system without bash (exit 127 from that script; reproduced in a container).
   - `ao mise <tool>` does not count on the profile, which a service, the launcher or an agent
-    has not read: it sets the same three on the mise it starts, the last under the same
-    condition, over whatever its caller has. A person who wants a compile calls mise. A unit
+    has not read: it sets the same ones on the mise it starts, the last under the same
+    condition, over whatever its caller has, and an environment variable wins over mise's
+    config files. A person who wants a compile calls mise. A unit
     test runs the installer's profile and compares the two.
   - `~/.local/bin` and `~/.local/share/mise/shims` go to the end of the PATH, after the
     system's directories: a file in the home never takes the place of a system command.
@@ -468,6 +478,7 @@ NAME ROUTE TARGET... ["description"]            # a command
 | `apk` | package, optional `@box` | `ao <pkg>` (route per D05.1; `@box` = `--sandbox`, superseded meaning, was `--app`, D05.2) |
 | `deb` | package, optional `@REPO` | `ao --deb <pkg>`; `@REPO` must be declared |
 | `mise` | `tool[@version]` | `ao mise <tool>` |
+| `mise` | none; only for `NAME` = `mise` (F75) | `ao mise`: the route itself, which installs the program mise |
 | `alias` | existing command | "did you mean `fd`?" and run it if the user agrees |
 | `note` | text | print the text, install nothing |
 
@@ -489,6 +500,11 @@ compares them for every entry of the database. The lookup reads the `PATH` as th
 is the current directory, a relative one is relative to it), and one test says what a
 command is for the exact lookup and for the typo scan: a file with an execute bit, or a
 link to one.
+Added 2026-12-26, F75: the line `mise mise ["description"]`, a `mise` entry with no target. It
+means the route itself, and its line is `ao mise`; any other name without a target is an
+error, since the route installs one program. It is in the hand-written `overrides.cmd`, so the
+generator writes no `apk` line for `mise`, the package D05.4 rejects. `--json` has no
+`target` for it. An entry `NAME apk mise` still means the package: `ao --core mise`.
 Rules: `NAME` is `[A-Za-z0-9._+-]+`; a name is defined once per file (later file wins, D05.6 order
 below); `deb` lines naming an undeclared `@REPO` are errors; `check` exits non-zero on error
 and prints one line per error (`file:line: message`). The checker is part of the views crate

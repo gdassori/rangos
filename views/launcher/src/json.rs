@@ -83,7 +83,8 @@ pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>, answer:
                         field(out, "version", version);
                     }
                 }
-                Target::Alias { .. } | Target::Note { .. } => {}
+                // The route itself: there is no tool to name.
+                Target::MiseItself | Target::Alias { .. } | Target::Note { .. } => {}
             }
             out.push_str(",\"then\":");
             strings(out, then);

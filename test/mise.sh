@@ -211,9 +211,10 @@ state CLEAN
 # The settings, as this login shell has them from /etc/profile.d/mise.sh.
 echo "ENV-ALL-COMPILE: [${MISE_ALL_COMPILE-unset}]"
 echo "ENV-NODE-COMPILE: [${MISE_NODE_COMPILE-unset}]"
+echo "ENV-OTHER-COMPILE: [${MISE_PYTHON_COMPILE-unset}] [${MISE_RUBY_COMPILE-unset}] [${MISE_ERLANG_COMPILE-unset}]"
 echo "ENV-NPM-SHIM: [${MISE_NODE_NPM_SHIM-unset}]"
 echo "ENV-PATH: $PATH"
-echo "PROFILE-SETS: $(grep -cx 'export MISE_ALL_COMPILE=false' /etc/profile.d/mise.sh) $(grep -cx 'export MISE_NODE_COMPILE=false' /etc/profile.d/mise.sh)"
+echo "PROFILE-SETS: $(grep -cx 'export MISE_ALL_COMPILE=false' /etc/profile.d/mise.sh) $(grep -cx 'export MISE_NODE_COMPILE=false' /etc/profile.d/mise.sh) $(grep -cxE 'export MISE_(PYTHON|RUBY|ERLANG)_COMPILE=false' /etc/profile.d/mise.sh)"
 programs BASE-PROGRAMS
 present BASE-LIBSTDCXX libstdc++
 present BASE-LIBGCC libgcc
@@ -255,7 +256,7 @@ cat > "$stand/.local/bin/mise" <<'STANDIN'
 [ "$1" != --version ] || { echo "2099.1.1 linux-x64 (a stand-in)"; exit 0; }
 {
 	for a in "$@"; do printf '<%s>' "$a"; done
-	echo " ALL_COMPILE=[${MISE_ALL_COMPILE-unset}] NODE_COMPILE=[${MISE_NODE_COMPILE-unset}] NODE_NPM_SHIM=[${MISE_NODE_NPM_SHIM-unset}]"
+	echo " ALL_COMPILE=[${MISE_ALL_COMPILE-unset}] NODE_COMPILE=[${MISE_NODE_COMPILE-unset}] PYTHON_COMPILE=[${MISE_PYTHON_COMPILE-unset}] RUBY_COMPILE=[${MISE_RUBY_COMPILE-unset}] ERLANG_COMPILE=[${MISE_ERLANG_COMPILE-unset}] NODE_NPM_SHIM=[${MISE_NODE_NPM_SHIM-unset}]"
 } >> "$HOME/calls"
 STANDIN
 chmod 755 "$stand/.local/bin/mise"
@@ -266,6 +267,9 @@ echo "NOPROFILE-CHILD: $(cat "$stand/calls")"
 rm -f "$stand/calls"
 $clean_env MISE_ALL_COMPILE=true MISE_NODE_COMPILE=true ao mise --yes node@22 </dev/null >/dev/null 2>&1; echo "ASKS-COMPILE-RC=$?"
 echo "ASKS-COMPILE-CHILD: $(cat "$stand/calls")"
+rm -f "$stand/calls"
+$clean_env MISE_PYTHON_COMPILE=true MISE_RUBY_COMPILE=true MISE_ERLANG_COMPILE=true ao mise --yes python@3.13 </dev/null >/dev/null 2>&1; echo "ASKS-LANGUAGE-RC=$?"
+echo "ASKS-LANGUAGE-CHILD: $(cat "$stand/calls")"
 rm -rf "$stand"
 
 # Done-check: `ao mise`, typed at the terminal: ao shows the plan and asks.
@@ -279,6 +283,7 @@ echo "MISE-BIN-DIR: [$(ls -A "$HOME/.local/bin" 2>/dev/null | tr '\n' ' ')]"
 echo "MISE-VERSION: $(m --version | head -n1)"
 echo "MISE-SETTING-ALL-COMPILE: [$(m settings get all_compile)]"
 echo "MISE-SETTING-NODE-COMPILE: [$(m settings get node.compile)]"
+echo "MISE-SETTING-OTHER-COMPILE: [$(m settings get python.compile)] [$(m settings get ruby.compile)] [$(m settings get erlang.compile)]"
 # The host github.com sends a download of a release file to (the address has a signature:
 # only the host is printed).
 echo "ASSET-HOSTS: [github.com $(timeout 60 wget -S --spider -T 20 "https://github.com/jdx/mise/releases/download/v@VERSION@/SHASUMS256.txt" 2>&1 | sed -n 's|^ *[Ll]ocation: https\{0,1\}://\([^/]*\)/.*|\1|p' | sort -u | tr '\n' ' ')]"
@@ -367,7 +372,7 @@ mise_files="ROOT-MISE-FILES: [/etc/profile.d/mise.sh /usr/share/$PRODUCT_ID/comm
 commands_file="COMMANDS-FILE: 644 root:root regular file $(sha256sum < "$ROOT/commands/generated/mise.cmd" | cut -d' ' -f1)"
 home=/home/$DEFAULT_USER
 if all "$out" "BASE-STATE-RC=0" "BASE-COMMITS: 1" "PROFILE-TRACKED=yes" "PROFILE-IN-INSTALL-COMMIT: 1 commit(s), the first of 1" \
-	"PROFILE-FILE: 644 root:root" "PROFILE-SETS: 1 1" "BASE-ETC-MISE: [/etc/profile.d/mise.sh ]" "$mise_files" "$commands_file"; then
+	"PROFILE-FILE: 644 root:root" "PROFILE-SETS: 1 1 3" "BASE-ETC-MISE: [/etc/profile.d/mise.sh ]" "$mise_files" "$commands_file"; then
 	ok "the installer wrote /etc/profile.d/mise.sh (root, 644, in the install commit); the only other file named mise on the installed root is the commands database's /usr/share/$PRODUCT_ID/commands/mise.cmd (root, 644, the bytes of commands/generated/mise.cmd)"
 else
 	bad "the installer wrote /etc/profile.d/mise.sh (root, 644, in the install commit); the only other file named mise on the installed root is the commands database's /usr/share/$PRODUCT_ID/commands/mise.cmd (root, 644, the bytes of commands/generated/mise.cmd)"
@@ -377,11 +382,11 @@ if all "$out" "SCAFFOLD-RC=0" "CLEAN-STATE-RC=0" "CLEAN-COMMITS: 2" "CLEAN-STATU
 else
 	bad "baseline: /etc is clean at 2 commits (the install, the test's scaffolding)"
 fi
-if all "$out" "SHELL-OF-USER: /bin/sh" "ENV-ALL-COMPILE: [false]" "ENV-NODE-COMPILE: [false]" "ENV-NPM-SHIM: [false]" \
+if all "$out" "SHELL-OF-USER: /bin/sh" "ENV-ALL-COMPILE: [false]" "ENV-NODE-COMPILE: [false]" "ENV-OTHER-COMPILE: [false] [false] [false]" "ENV-NPM-SHIM: [false]" \
 	"ENV-PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$home/.local/bin:$home/.local/share/mise/shims"; then
-	ok "the login shell has MISE_ALL_COMPILE=false and MISE_NODE_COMPILE=false from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM=false (no bash), and the two directories of the home after the system's on the PATH"
+	ok "the login shell has MISE_ALL_COMPILE=false and the same for node, python, ruby and erlang (MISE_NODE_COMPILE and so on) from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM=false (no bash), and the two directories of the home after the system's on the PATH"
 else
-	bad "the login shell has MISE_ALL_COMPILE=false and MISE_NODE_COMPILE=false from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM=false (no bash), and the two directories of the home after the system's on the PATH"
+	bad "the login shell has MISE_ALL_COMPILE=false and the same for node, python, ruby and erlang (MISE_NODE_COMPILE and so on) from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM=false (no bash), and the two directories of the home after the system's on the PATH"
 fi
 if all "$out" "BASE-PROGRAMS: []" "BASE-MISE-PACKAGE: [] rc=1" "BASE-MISE: []" "BASE-NODE: []" "BASE-HOME-LOCAL: []" \
 	"BASE-ROOT: /dev/mapper/$PRODUCT_ID-root on /" &&
@@ -403,12 +408,13 @@ else
 fi
 
 # `ao mise <tool>` gives mise the settings itself.
-quiet="ALL_COMPILE=[false] NODE_COMPILE=[false] NODE_NPM_SHIM=[false]"
+quiet="ALL_COMPILE=[false] NODE_COMPILE=[false] PYTHON_COMPILE=[false] RUBY_COMPILE=[false] ERLANG_COMPILE=[false] NODE_NPM_SHIM=[false]"
 if all "$out" "NOPROFILE-CALLER: [unset] [unset] [unset]" "NOPROFILE-RC=0" "NOPROFILE-CHILD: <use><-g><node@22><python@3.13> $quiet" \
-	"ASKS-COMPILE-RC=0" "ASKS-COMPILE-CHILD: <use><-g><node@22> $quiet"; then
-	ok "\`ao mise node@22 python@3.13\` from an environment with HOME and PATH only (no login profile): the mise it starts gets $quiet, and each tool as an argument of its own; the same from a caller with MISE_ALL_COMPILE=true and MISE_NODE_COMPILE=true"
+	"ASKS-COMPILE-RC=0" "ASKS-COMPILE-CHILD: <use><-g><node@22> $quiet" \
+	"ASKS-LANGUAGE-RC=0" "ASKS-LANGUAGE-CHILD: <use><-g><python@3.13> $quiet"; then
+	ok "\`ao mise node@22 python@3.13\` from an environment with HOME and PATH only (no login profile): the mise it starts gets $quiet, and each tool as an argument of its own; the same from a caller with MISE_ALL_COMPILE=true and MISE_NODE_COMPILE=true, and from one with MISE_PYTHON_COMPILE, MISE_RUBY_COMPILE and MISE_ERLANG_COMPILE=true"
 else
-	bad "\`ao mise node@22 python@3.13\` from an environment with HOME and PATH only (no login profile): the mise it starts gets $quiet, and each tool as an argument of its own; the same from a caller with MISE_ALL_COMPILE=true and MISE_NODE_COMPILE=true"
+	bad "\`ao mise node@22 python@3.13\` from an environment with HOME and PATH only (no login profile): the mise it starts gets $quiet, and each tool as an argument of its own; the same from a caller with MISE_ALL_COMPILE=true and MISE_NODE_COMPILE=true, and from one with MISE_PYTHON_COMPILE, MISE_RUBY_COMPILE and MISE_ERLANG_COMPILE=true"
 fi
 
 # `ao mise`.
@@ -426,10 +432,10 @@ else
 	echo "mise.sh: step \`ao mise\` failed (limit ${AO_MISE_LIMIT}s; exit 143 is that limit). It downloads SHASUMS256.txt and $ARCHIVE from github.com, which redirects to its storage host; ao's own message above names the file and what wget said" >&2
 fi
 echo "INFO \`ao mise\`: $(value "$out" MISE-SECONDS) s, the program is $(value "$out" MISE-BYTES) bytes; hosts: $(value "$out" ASSET-HOSTS)"
-if all "$out" "MISE-SETTING-ALL-COMPILE: [false]" "MISE-SETTING-NODE-COMPILE: [false]"; then
-	ok "mise itself reports all_compile=false and node.compile=false"
+if all "$out" "MISE-SETTING-ALL-COMPILE: [false]" "MISE-SETTING-NODE-COMPILE: [false]" "MISE-SETTING-OTHER-COMPILE: [false] [false] [false]"; then
+	ok "mise itself reports all_compile=false, and node.compile, python.compile, ruby.compile and erlang.compile=false"
 else
-	bad "mise itself reports all_compile=false and node.compile=false"
+	bad "mise itself reports all_compile=false, and node.compile, python.compile, ruby.compile and erlang.compile=false"
 fi
 if all "$out" "AGAIN-RC=0" "ao: route mise: mise $MISE_VERSION is installed ($home/.local/bin/mise); nothing to do" \
 	"AGAIN-JSON: {\"ok\":true,\"verb\":\"mise\",\"route\":\"mise\",\"version\":\"$MISE_VERSION\",\"path\":\"$home/.local/bin/mise\",\"installed\":false,\"tools\":[]}"; then

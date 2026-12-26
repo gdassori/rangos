@@ -49,6 +49,17 @@ else
 	bad "install_argv and try_argv of rang launcher query --json htop are not those of ao which --json htop"
 fi
 
+# The word mise (F75): the route itself, an install without a package and without a try.
+which_json=$(ao which --json mise < /dev/null)
+row=$(rang launcher query --json mise | head -n 1)
+echo "rang launcher query --json mise: $row"
+if [ "$(field install_argv "$row")" = '["/usr/bin/ao","mise"]' ] && [ "$(field install_argv "$which_json")" = '["/usr/bin/ao","mise"]' ] &&
+	[ -z "$(field try_argv "$row")$(field try_argv "$which_json")" ]; then
+	ok "rang launcher query --json mise: the install_argv of ao which --json mise, [\"/usr/bin/ao\",\"mise\"], and no try_argv"
+else
+	bad "rang launcher query --json mise: the install_argv of ao which --json mise ($which_json)"
+fi
+
 # The system rows of D08.10: what each one is, up to its match class.
 shell=$(awk -F: -v u="$(id -u)" '$3 == u { print $7 }' /etc/passwd)
 sys() { # <name> <argv and the rest, as JSON, up to the match class>
@@ -188,6 +199,8 @@ open_box
 steps type:boxdemo 'wait:1 │ Enter  not installed: see whether ao can install boxdemo ' keys:Enter 'wait:1 │ not installed from here: the package chromium belongs in the sandbox'
 stepped "an entry of the sandbox: no choice, and the reason ao gives"
 show "boxdemo, Enter"
+steps keys:C-u type:mise 'wait:1 │ Enter  install mise with ao, then run mise ' keys:Enter 'wait:1 │ \[a\] install  Esc +│' keys:Escape 'wait:1 │ Enter  install mise with ao, then run mise '
+stepped "mise: the choice is '[a] install  Esc', with no try, and Esc leaves it"
 steps keys:C-u type:suspend 'wait:1 │ Enter  not available yet: run /usr/bin/rang power suspend ' keys:Enter 'wait:1 │ rang power does nothing in this version: nothing was run '
 stepped "suspend, whose verb is not built: the row says so and runs nothing"
 steps keys:C-u 'type:power off' 'wait:1 │ █ power off .* system +│' 'wait:1 │ Enter  nothing: no command is defined for this row yet ' keys:Enter 'wait:1 │ no command is defined for this row yet '
