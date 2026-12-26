@@ -77,13 +77,13 @@ none='"action":"none","error":"no command is defined for this row yet"'
 sys_bad=
 sys shell "$(runs "\"$shell\",\"-l\"")"
 sys agent "$(runs '"/usr/bin/rang","agent","start"')"
-[ -z "$sys_bad" ] && ok "query --json: shell is $shell -l and agent is rang agent start; both run" || bad "query --json: not as expected:$sys_bad"
+sys session "$(runs '"/usr/bin/rang","session"')"
+[ -z "$sys_bad" ] && ok "query --json: shell is $shell -l, agent is rang agent start and session is rang session; the three run" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
-sys session "$(waits '"session"' false session)"
 sys suspend "$(waits '"power","suspend"' true power)"
 sys keys "$(waits '"keys"' false keys)"
 sys update "$(waits '"update"' false update)"
-[ -z "$sys_bad" ] && ok "query --json: session, suspend, keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
+[ -z "$sys_bad" ] && ok "query --json: suspend, keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
 for name in lock 'log out' reboot 'power off' display network; do sys "$name" "$none"; done
 [ -z "$sys_bad" ] && ok "query --json: lock, log out, reboot, power off, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
