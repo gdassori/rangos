@@ -10,7 +10,10 @@
 #      file system as damaged, and the machine is switched off without a shutdown: the root
 #      is dirty in both ways there are;
 #   3. the live image against that disk: `rang repair`, with the refusals, the damage that
-#      needs an agreement (a directory's inode is cleared with debugfs) and a signal;
+#      needs an agreement (a directory's inode is cleared with debugfs) and a signal; then
+#      a second installed disk next to it, a file in memory behind a loop device: its
+#      recovery key, nodes that lead to another disk than their name says, and a disk or a
+#      mapping that becomes another one while `rang repair` runs;
 #   4. the installed disk again: it starts, and the login shows the banner.
 #
 # The Done-check of T04.6 is checked clause by clause; those lines start "Done-check".
@@ -108,6 +111,10 @@ for a in linkone linktwo; do adduser -D -h /srv/$a $a; done
 plant /srv/linkone/projects/p; mkdir -p /srv/linkone/.cache; ln -s /srv/linkone/projects /srv/linkone/.cache/mise
 ln -s /root/victim /srv/linktwo/.cache; mkdir /root/victim/mise; plant /root/victim/mise/a
 chown -R -h @USER@: $U; for a in linkone linktwo; do chown -R -h $a: /srv/$a; done
+# A directory far down in the cache, and one that another file system is mounted on.
+deep=$(printf 'd/%.0s' $(seq 80)); plant $U/.cache/mise/${deep}deep
+mkdir $U/.cache/mise/mounted; mount -t tmpfs -o mode=777 none $U/.cache/mise/mounted; plant $U/.cache/mise/mounted/a
+chown -R @USER@: $U/.cache/mise
 # A directory of root's in the cache: the account cannot empty it, and root does not either.
 plant $U/.cache/mise/roots/a; chown -R 0:0 $U/.cache/mise/roots; chmod 755 $U/.cache/mise/roots
 list() {
@@ -123,6 +130,9 @@ set -- $(df -P / | tail -n 1)
 dd if=/dev/zero of=/fill bs=1024 count=$((($3 + $4) * 96 / 100 - $3)) 2>/dev/null
 sync
 echo "FILLED: $(df -P / | awk 'END { print $5 }')"
+# Not right after a tick of the real clock: busybox cron notices only at its next look, up
+# to ten seconds later, that a job has ended, and does not start it again before that.
+while [ $(($(date +%s) % 300)) -lt 15 ]; do sleep 1; done
 now=$(date +%s)
 date -s "@$(((now / 300 + 1) * 300 - 3))" > /dev/null
 i=0
@@ -134,6 +144,7 @@ echo "NOTICE-FILE: $(stat -c '%a %U' /run/os/disk.notice)"
 list > /run/after
 # busybox diff: "-<line>" is no longer there, "+<line>" is new.
 diff /run/before /run/after | sed -n 's,^-\(/[^ ]*\) .*,GONE: \1,p; s,^+/,CHANGED: /,p'
+echo "CACHE-DIRS: $(cd $U/.cache/mise && find . -type d | sort | tr '\n' ' ')"
 grep 'os-diskwatch' /var/log/messages | sed 's/^/LOG: /'
 ROOTSH
 echo "ROOT-RC=$?"
@@ -166,6 +177,7 @@ check "the banner says what was done, and nothing else was" \
 check "a shell that nobody types in does not show it" line "$out" "NOT-ASKED-FOR: 0"
 check "the notice is root's, and everybody can read it" line "$out" "NOTICE-FILE: 644 root"
 want_gone="/home/$DEFAULT_USER/.cache/mise/a
+/home/$DEFAULT_USER/.cache/mise/$(printf 'd/%.0s' $(seq 80))deep
 /home/$DEFAULT_USER/.cache/mise/node/b
 /home/$DEFAULT_USER/.cache/mise/node/victim
 /home/$DEFAULT_USER/.cache/mise/projects
@@ -179,6 +191,8 @@ else
 fi
 check "the four links out of the caches were not followed, to the person's files nor to root's" \
 	eval '[ "$(tagged "$out" GONE)" = "$want_gone" ] && line "$out" "PLANTED-LINKS: 4"'
+check "nothing is left of the directories there either, but root's and the one another file system is mounted on" \
+	line "$out" "CACHE-DIRS: . ./mounted ./roots "
 if printf '%s\n' "$out" | grep -q '^LOG: .*emptied the cache of apk and of mise: [0-9]* KiB freed$'; then
 	ok "the system log has the purge and how much came free"
 else
@@ -273,14 +287,79 @@ mkdir -p /mnt/srv/again; echo again > /mnt/srv/again/file; umount /mnt
 debugfs -w -R 'clri /srv/again' /dev/mapper/t046; closed
 repair --yes /dev/$D < /tmp/pass; echo "AGREED-RC=$?"; calls AGREED-CALL; maps AGREED-MAPS
 marks AGREED
+# Ctrl-C at the passphrase.
+: > /run/typed; : > /run/calls
+{ until_there 'Enter passphrase'; printf '\003'; until_there '^RC='; } |
+	PATH=/run/bin:$PATH script -q -f -c "trap : INT; rang repair /dev/$D; echo RC=\$?" /run/typed > /dev/null
+echo "PROMPT-INT: $(tr -d '\r' < /run/typed | grep '^RC=')"; calls PROMPT-INT-CALL; maps PROMPT-INT-MAPS
+
+# A second disk with an installed system, laid out as the installer does it: a file in
+# memory behind a loop device.
+modprobe loop
+dd if=/dev/zero of=/run/second.img bs=1M count=0 seek=1200 2>/dev/null
+losetup -P /dev/loop0 /run/second.img
+(umask 077; tr -dc A-Za-z0-9 < /dev/urandom | head -c 24 > /run/second.pass)
+/usr/libexec/os/os-data-init --yes --recovery-key-file /run/second.key --passphrase-file /run/second.pass /dev/loop0 > /run/second.log 2>&1
+echo "SECOND-RC=$?"; tail -n 1 /run/second.log
+second() { cryptsetup open --type luks --key-file /run/second.pass "$@" /dev/loop0p2 t046b; }
+repair; echo "BOTH-RC=$?"
+repair /dev/loop0 < /run/second.key; echo "RECOVERY-RC=$?"; calls RECOVERY-CALL; maps RECOVERY-MAPS
+
+# A node with the name of one disk and the number of the other; then the same with the
+# partition's node.
+node() { rm -f "$1"; mknod "$1" b $(tr : ' ' < /sys/class/block/$2/dev); }
+mkdir -p /run/node; node /run/node/loop0 $D
+repair /run/node/loop0 < /run/second.key; echo "NODE-RC=$?"; calls NODE-CALL; maps NODE-MAPS
+node /dev/loop0p2 $PART
+repair /dev/loop0 < /tmp/pass; echo "PARTNODE-RC=$?"; calls PARTNODE-CALL; maps PARTNODE-MAPS
+for m in $(ls /dev/mapper | grep -vx control); do cryptsetup close $m; done
+node /dev/loop0p2 loop0p2
+
+# A mapping with the right name on another disk: made by this run's cryptsetup, and there
+# already when it starts.
+cp /run/bin/cryptsetup /run/cryptsetup.saved
+for how in made found; do
+	cat > /run/bin/cryptsetup <<STANDIN
+#!/bin/sh
+echo "cryptsetup \$*" >> /run/calls
+[ "\$1" = open ] || exec /sbin/cryptsetup "\$@"
+/sbin/cryptsetup open --type luks --key-file /tmp/pass /dev/$PART "\$5" || exit 9
+[ $how = made ] || exec /sbin/cryptsetup "\$@"
+STANDIN
+	repair /dev/loop0 < /run/second.key; echo "MAP-$how-RC=$?"; calls MAP-$how-CALL
+	maps MAP-$how-MAPS | sed 's/repair-[0-9]*/repair-N/'
+	for m in $(ls /dev/mapper | grep -vx control); do cryptsetup close $m; done
+done
+cp /run/cryptsetup.saved /run/bin/cryptsetup
+
+# Another disk in the place of the first one, at three moments: right before the disk is
+# opened, before the first fsck.ext4, and while the person reads what is damaged. A disk in
+# use cannot be taken out here, so what the kernel says of it is changed: its diskseq.
+echo 999999 > /run/seq
+seq=$(readlink -f /sys/block/loop0)/diskseq
+swap="mount --bind /run/seq $seq"
+second; mount -t ext4 /dev/mapper/t046b /mnt; mkdir -p /mnt/srv/lost; echo kept > /mnt/srv/lost/file; umount /mnt
+debugfs -w -R 'clri /srv/lost' /dev/mapper/t046b; cryptsetup close t046b
+printf '#!/bin/sh\n%s\n' "$swap" > /run/bin/modprobe; chmod 755 /run/bin/modprobe
+repair --yes /dev/loop0 < /run/second.key; echo "SEQ-OPEN-RC=$?"; calls SEQ-OPEN-CALL; maps SEQ-OPEN-MAPS
+rm /run/bin/modprobe; while umount $seq 2>/dev/null; do :; done
+printf '#!/bin/sh\necho "cryptsetup $*" >> /run/calls\n/sbin/cryptsetup "$@"; rc=$?\n[ "$1" != open ] || %s\nexit $rc\n' "$swap" > /run/bin/cryptsetup
+repair --yes /dev/loop0 < /run/second.key; echo "SEQ-FIRST-RC=$?"; calls SEQ-FIRST-CALL; maps SEQ-FIRST-MAPS
+cp /run/cryptsetup.saved /run/bin/cryptsetup; while umount $seq 2>/dev/null; do :; done
+cp /run/bin/fsck.ext4 /run/fsck.saved
+printf '#!/bin/sh\necho "fsck.ext4 $*" >> /run/calls\n/sbin/fsck.ext4 "$@"; rc=$?\n[ "$2" != -n ] || %s\nexit $rc\n' "$swap" > /run/bin/fsck.ext4
+repair --yes /dev/loop0 < /run/second.key; echo "SEQ-YES-RC=$?"; calls SEQ-YES-CALL; maps SEQ-YES-MAPS
+mv /run/fsck.saved /run/bin/fsck.ext4; while umount $seq 2>/dev/null; do :; done
+repair --yes /dev/loop0 < /run/second.key; echo "SEQ-NONE-RC=$?"; maps SEQ-NONE-MAPS
 rest | cmp - /run/rest && echo "REST: same"
+marks FIRST-DISK
 echo "LIVE-END"
 GUEST
 )
 live=$(printf '%s\n' "$live" | sed "s|@MIRROR@|$ALPINE_MIRROR|; s|@BRANCH@|$ALPINE_BRANCH|")
 rc=0
 out=$(
-	export EXTRA_DISK=$img LIVE_FIRST=1 NET=1 GUEST_FILES="$passf:/tmp/pass" CMD_TIMEOUT=${CMD_TIMEOUT:-300}
+	export EXTRA_DISK=$img LIVE_FIRST=1 NET=1 GUEST_FILES="$passf:/tmp/pass" CMD_TIMEOUT=${CMD_TIMEOUT:-600}
 	"$TESTDIR/run.sh" "$live" 2>&1
 ) || rc=$?
 scan "$out"
@@ -323,6 +402,32 @@ check "at the question, y: exit 5, clean, and the file that lost its name is in 
 	all "$out" "TYPED-YES: RC=5" "TYPED: state=1 journal=0" "FOUND: kept" "TYPED-YES-MAPS: "
 check "with --yes it does not ask: exit 5, and clean" \
 	eval 'all "$out" "AGREED-RC=5" "AGREED: state=1 journal=0" "AGREED-MAPS: " && tagged "$out" AGREED-CALL | grep -q -- " -y "'
+check "Ctrl-C at the passphrase: exit 1, no fsck.ext4, and nothing is left open" \
+	eval 'all "$out" "PROMPT-INT: RC=1" "PROMPT-INT-MAPS: " && ! tagged "$out" PROMPT-INT-CALL | grep -q fsck'
+second_calls="cryptsetup open --type luks /dev/loop0p2 $PRODUCT_ID-repair-N"
+second_close="cryptsetup close $PRODUCT_ID-repair-N"
+# no_fsck <TAG>: that run started no fsck.ext4, and nothing is open after it.
+no_fsck() { ! tagged "$out" "$1-CALL" | grep -q fsck && line "$out" "$1-MAPS: "; }
+check "two disks with an installed system: without a disk both are listed, exit 2" \
+	eval 'all "$out" "SECOND-RC=0" "BOTH-RC=2" && [ "$(printf "%s\n" "$out" | grep -c "^  /dev/\(vda\|loop0\)  ")" -ge 3 ]'
+check "the recovery key of the disk is accepted: exit 0, clean" \
+	eval 'all "$out" "RECOVERY-RC=0" "RECOVERY-MAPS: " && line "$(tagged "$out" RECOVERY-CALL)" "$second_calls"'
+check "a node with the name of one disk and the number of another: exit 1, both are named, nothing is opened" \
+	eval 'line "$out" "NODE-RC=1" && [ -z "$(tagged "$out" NODE-CALL)" ] && line "$out" "rang repair: not checked: /run/node/loop0 has the name of one disk and leads to another, /dev/vda. If that is the one you mean, name it."'
+check "the same with the node of the partition: exit 1, nothing is opened" \
+	eval 'line "$out" "PARTNODE-RC=1" && [ -z "$(tagged "$out" PARTNODE-CALL)" ] && line "$out" "PARTNODE-MAPS: "'
+check "a mapping that this run made on another disk: exit 1, no fsck.ext4, and it is closed" \
+	eval 'line "$out" "MAP-made-RC=1" && no_fsck MAP-made'
+check "a mapping of that name that somebody else has made on another disk: exit 1, no fsck.ext4, and it stays open" \
+	eval 'all "$out" "MAP-found-RC=1" "MAP-found-MAPS: $PRODUCT_ID-repair-N " && [ "$(tagged "$out" MAP-found-CALL)" = "$second_calls" ]'
+check "another disk in its place before it is opened: exit 1, cryptsetup is not started" \
+	eval 'line "$out" "SEQ-OPEN-RC=1" && [ -z "$(tagged "$out" SEQ-OPEN-CALL)" ]'
+check "... before the first fsck.ext4: exit 1, it is not started, and the mapping is closed" \
+	eval 'line "$out" "SEQ-FIRST-RC=1" && no_fsck SEQ-FIRST && line "$(tagged "$out" SEQ-FIRST-CALL)" "$second_close"'
+check "... before fsck.ext4 -y, agreed to with --yes: exit 1, it is not started, and the mapping is closed" \
+	eval 'all "$out" "SEQ-YES-RC=1" "SEQ-YES-MAPS: " && tagged "$out" SEQ-YES-CALL | grep -q -- " -n " && ! tagged "$out" SEQ-YES-CALL | grep -q -- " -y "'
+check "... and with the disk as it was, that repair is made: exit 5" all "$out" "SEQ-NONE-RC=5" "SEQ-NONE-MAPS: "
+check "the first disk is as clean as before all this" line "$out" "FIRST-DISK: state=1 journal=0"
 check "the partition table and the ESP are the same bytes as before" line "$out" "REST: same"
 
 # --- 4. the installed disk again: the next login ---

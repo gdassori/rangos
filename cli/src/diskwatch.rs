@@ -14,8 +14,19 @@
 //! a child process that has the rights of the account and no others (`purge`), which can
 //! delete nothing that the account could not delete itself; and that child does not go
 //! through a link, neither on the way to the cache nor in it, nor onto another file system.
+//!
+//! The cache can change while it is emptied. So the walk holds on to directories, not to
+//! paths: each one is opened from the handle of the one above it, what is checked is the
+//! directory that was opened, and its entries are listed and deleted through that handle.
+//! The way from a handle to a name in it is `/proc/self/fd/<n>/<name>`, which the kernel
+//! resolves from the open directory, as `openat` and `unlinkat` do. This keeps the walk free
+//! of a new dependency and of `unsafe`: std can list a directory by a path only. Without
+//! /proc nothing can be opened that way, and the caches are left as they are.
 use crate::{pkg, sub};
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -86,47 +97,112 @@ fn notice(now: Usage, emptied: &[&str]) -> String {
     s
 }
 
+/// `O_DIRECTORY | O_NOFOLLOW` of open(2): these two have other values on other machines.
+#[cfg(target_arch = "x86_64")]
+const DIRECTORY_ITSELF: i32 = 0o200000 | 0o400000;
+
+/// How many levels below the cache are open at once. A directory deeper than that is moved
+/// up into the cache itself and emptied from there, so that neither the open files nor the
+/// stack of this program depend on how deep a cache is.
+const LEVELS: u32 = 32;
+
+/// The name `name` in the open directory `dir`, wherever that directory is by now.
+fn at(dir: &File, name: &OsStr) -> PathBuf {
+    Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string()).join(name)
+}
+
+/// The directory `name` of `dir`, opened. `None`: there is none, it is a link, or what was
+/// opened is on another file system than `/` (emptying it would free nothing).
+fn open_in(dir: &File, name: &OsStr, root_dev: u64) -> Option<File> {
+    let sub = std::fs::OpenOptions::new().read(true).custom_flags(DIRECTORY_ITSELF).open(at(dir, name)).ok()?;
+    (sub.metadata().ok()?.dev() == root_dev).then_some(sub)
+}
+
 /// Empties the directory `names` lead to from `base`, one name after the other, and leaves
 /// the directory itself. Returns the KiB that came free; `None` if there is no such
-/// directory: one of the names is not there, is a link, or is on another file system than
-/// `/` (emptying it would free nothing).
+/// directory (`open_in`).
 fn purge(base: &Path, names: &[&str], root_dev: u64) -> Option<u64> {
-    let mut dir = base.to_path_buf();
-    if std::fs::metadata(&dir).ok()?.dev() != root_dev {
+    let mut dir = File::open(base).ok()?;
+    if dir.metadata().ok()?.dev() != root_dev {
         return None;
     }
     for name in names {
-        dir.push(name);
-        let m = std::fs::symlink_metadata(&dir).ok()?;
-        if !m.is_dir() || m.dev() != root_dev {
-            return None;
+        moment(Moment::Checked, name.as_ref());
+        dir = open_in(&dir, name.as_ref(), root_dev)?;
+        moment(Moment::Opened, name.as_ref());
+    }
+    let mut walk = Walk { top: &dir, root_dev, blocks: 0, moved: 0 };
+    loop {
+        let before = walk.moved;
+        walk.empty(&dir, LEVELS);
+        // What was moved up is emptied by the next round.
+        if walk.moved == before {
+            return Some(walk.blocks / 2);
         }
     }
-    let mut blocks = 0;
-    empty(&dir, root_dev, &mut blocks);
-    Some(blocks / 2)
 }
 
-/// Deletes what is in `dir`: a link itself, never what it leads to. What cannot be deleted
-/// stays, and the rest goes on. `blocks`: the 512-byte blocks that came free.
-fn empty(dir: &Path, dev: u64, blocks: &mut u64) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
-        if m.dev() != dev {
-            continue;
-        }
-        let gone = if m.is_dir() {
-            empty(&path, dev, blocks);
-            std::fs::remove_dir(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        if gone.is_ok() && (m.is_dir() || m.nlink() == 1) {
-            *blocks += m.blocks();
+struct Walk<'a> {
+    /// The cache.
+    top: &'a File,
+    root_dev: u64,
+    /// The 512-byte blocks that came free.
+    blocks: u64,
+    /// The directories moved up into the cache.
+    moved: u64,
+}
+
+impl Walk<'_> {
+    /// Deletes what is in `dir`: a link itself, never what it leads to. What cannot be
+    /// deleted stays, and the rest goes on. `levels`: how many more may be opened below.
+    fn empty(&mut self, dir: &File, levels: u32) {
+        let names: Vec<OsString> = std::fs::read_dir(at(dir, OsStr::new(""))).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+        for name in names {
+            let path = at(dir, &name);
+            let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
+            if !m.is_dir() {
+                moment(Moment::Delete, &name);
+                // A name in the open directory: this cannot reach anything outside it.
+                if std::fs::remove_file(&path).is_ok() && m.nlink() == 1 {
+                    self.blocks += m.blocks();
+                }
+                continue;
+            }
+            moment(Moment::Checked, &name);
+            let Some(sub) = open_in(dir, &name, self.root_dev) else { continue };
+            moment(Moment::Opened, &name);
+            if levels == 0 {
+                let up = format!(".{NAME}.{}.{}", std::process::id(), self.moved);
+                self.moved += u64::from(std::fs::rename(&path, at(self.top, up.as_ref())).is_ok());
+                continue;
+            }
+            self.empty(&sub, levels - 1);
+            moment(Moment::Delete, &name);
+            // Whatever has this name by now, only an empty directory can go here.
+            if std::fs::remove_dir(&path).is_ok() {
+                self.blocks += m.blocks();
+            }
         }
     }
 }
+
+/// The moments of the walk at which a test changes the cache under it. Nothing happens at
+/// them outside the tests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Moment {
+    /// The name was looked at, or is about to be opened.
+    Checked,
+    /// It is open, and on the right file system.
+    Opened,
+    /// It is about to be deleted.
+    Delete,
+}
+
+#[cfg(not(test))]
+fn moment(_: Moment, _: &OsStr) {}
+
+#[cfg(test)]
+use tests::moment;
 
 fn root_dev() -> Option<u64> {
     std::fs::metadata("/").ok().map(|m| m.dev())
@@ -333,6 +409,148 @@ mod tests {
         assert_eq!(purge(&t.0, &["victim", "mise"], t.dev() + 1), None);
         assert!(victim.exists());
         assert!(t.0.join("one/.cache/mise").is_symlink() && t.0.join("two/.cache").is_symlink());
+    }
+
+    type Hook = Box<dyn FnMut(Moment, &OsStr)>;
+    thread_local! {
+        static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn moment(m: Moment, name: &OsStr) {
+        HOOK.with_borrow_mut(|h| {
+            if let Some(h) = h {
+                h(m, name);
+            }
+        })
+    }
+
+    /// One purge of `~/.cache/mise`, with `change` made the first time the walk is at that
+    /// moment with that name. The change has been made when this returns.
+    fn purge_while(t: &Tmp, when: Moment, name: &'static str, change: impl FnOnce() + 'static) -> Option<u64> {
+        let mut change = Some(change);
+        let made = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = made.clone();
+        HOOK.set(Some(Box::new(move |m, n| {
+            if m == when && n == name {
+                if let Some(change) = change.take() {
+                    change();
+                    seen.set(true);
+                }
+            }
+        })));
+        let freed = purge(&t.0, &[".cache", "mise"], t.dev());
+        HOOK.set(None);
+        assert!(made.get(), "the walk was never at {when:?} {name}");
+        freed
+    }
+
+    /// The person's own directory, with the names that are in the cache too.
+    fn person_and_cache(name: &str) -> (Tmp, Vec<PathBuf>) {
+        let t = Tmp::new(name);
+        for f in ["a", "node/a", "node/deep/a"] {
+            t.file(&format!(".cache/mise/{f}"));
+        }
+        let kept = ["mise/a", "mise/node/a", "mise/node/deep/a", "a", "node/a", "deep/a"].map(|f| t.file(&format!("own/{f}"))).to_vec();
+        (t, kept)
+    }
+
+    /// Every directory of the walk, at every moment there is, becomes a link to a directory
+    /// of the person that has the same names in it.
+    #[test]
+    fn a_directory_swapped_for_a_link_does_not_lead_the_walk_out() {
+        // (the name at that moment, the directory that is swapped, where the link leads)
+        let swaps = [
+            (Moment::Checked, ".cache", ".cache", "own"),
+            (Moment::Opened, ".cache", ".cache", "own"),
+            (Moment::Checked, "mise", ".cache/mise", "own/mise"),
+            (Moment::Opened, "mise", ".cache/mise", "own/mise"),
+            (Moment::Checked, "mise", ".cache", "own"),
+            (Moment::Checked, "node", ".cache/mise/node", "own/node"),
+            (Moment::Opened, "node", ".cache/mise/node", "own/node"),
+            (Moment::Checked, "node", ".cache/mise", "own"),
+            (Moment::Opened, "deep", ".cache/mise", "own"),
+            (Moment::Checked, "deep", ".cache", "own"),
+            (Moment::Delete, "a", ".cache/mise", "own"),
+            (Moment::Delete, "deep", ".cache/mise/node", "own/node"),
+        ];
+        for (i, (when, name, from, to)) in swaps.into_iter().enumerate() {
+            let (t, kept) = person_and_cache(&format!("swap{i}"));
+            let (from, to, aside) = (t.0.join(from), t.0.join(to), t.0.join("aside"));
+            let link = from.clone();
+            purge_while(&t, when, name, move || {
+                std::fs::rename(&from, &aside).unwrap();
+                symlink(&to, &from).unwrap();
+            });
+            assert!(link.is_symlink(), "swap {i}");
+            for p in &kept {
+                assert!(p.exists(), "swap {i}, {when:?} {name}: {} is gone", p.display());
+            }
+        }
+    }
+
+    /// The same, onto another file system: /dev/shm is one.
+    #[test]
+    fn a_directory_swapped_for_one_on_another_file_system_is_left_alone() {
+        for (i, (when, name, from)) in
+            [(Moment::Checked, "mise", ".cache/mise"), (Moment::Opened, "node", ".cache/mise/node"), (Moment::Delete, "a", ".cache/mise")].into_iter().enumerate()
+        {
+            let (t, _) = person_and_cache(&format!("otherfs{i}"));
+            let other = Tmp(Path::new("/dev/shm").join(t.0.file_name().unwrap()));
+            assert_ne!(std::fs::metadata("/dev/shm").unwrap().dev(), t.dev(), "/dev/shm is no other file system here");
+            let kept = ["a", "node/a", "node/deep/a", "deep/a"].map(|f| other.file(f));
+            let (from, aside, to) = (t.0.join(from), t.0.join("aside"), other.0.clone());
+            purge_while(&t, when, name, move || {
+                std::fs::rename(&from, &aside).unwrap();
+                symlink(&to, &from).unwrap();
+            });
+            assert!(kept.iter().all(|p| p.exists()), "swap {i}, {when:?} {name}: a file on the other file system is gone");
+        }
+    }
+
+    /// A directory something is mounted on is no link: what tells it is the device of the
+    /// directory that was opened. /proc is mounted on one of `/`.
+    #[test]
+    fn a_mount_is_told_by_the_directory_that_was_opened() {
+        let top = File::open("/").unwrap();
+        let dev = |p: &str| std::fs::metadata(p).unwrap().dev();
+        assert_ne!(dev("/"), dev("/proc"));
+        assert!(open_in(&top, "proc".as_ref(), dev("/")).is_none());
+        assert!(open_in(&top, "proc".as_ref(), dev("/proc")).is_some());
+    }
+
+    #[test]
+    fn a_deep_cache_is_emptied_with_a_few_open_directories() {
+        let t = Tmp::new("deep");
+        let deep = ["d"; 300].join("/");
+        t.file(&format!(".cache/mise/{deep}/a"));
+        let most = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (seen, top) = (most.clone(), t.0.clone());
+        HOOK.set(Some(Box::new(move |_, _| {
+            let open = std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter(|e| std::fs::read_link(e.path()).is_ok_and(|p| p.starts_with(&top)));
+            seen.set(seen.get().max(open.count()));
+        })));
+        let freed = purge(&t.0, &[".cache", "mise"], t.dev());
+        HOOK.set(None);
+        assert!(freed.unwrap() >= 300 * 4, "{freed:?}");
+        assert_eq!(std::fs::read_dir(t.0.join(".cache/mise")).unwrap().count(), 0);
+        assert!((30..=LEVELS as usize + 3).contains(&most.get()), "{} directories were open at once", most.get());
+    }
+
+    /// Deeper than any path can be written out.
+    #[test]
+    fn a_cache_deeper_than_a_path_is_long_is_emptied() {
+        let t = Tmp::new("long");
+        t.file(".cache/mise/a");
+        let name = "n".repeat(250);
+        let mut dir = File::open(t.0.join(".cache/mise")).unwrap();
+        for _ in 0..100 {
+            std::fs::create_dir(at(&dir, name.as_ref())).unwrap();
+            dir = open_in(&dir, name.as_ref(), t.dev()).unwrap();
+        }
+        std::fs::write(at(&dir, "a".as_ref()), "x").unwrap();
+        drop(dir);
+        purge(&t.0, &[".cache", "mise"], t.dev()).unwrap();
+        assert_eq!(std::fs::read_dir(t.0.join(".cache/mise")).unwrap().count(), 0);
     }
 
     #[test]

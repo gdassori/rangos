@@ -9,16 +9,23 @@
 //! 2. where that is not enough, `-f -n` lists what is left, and the person is asked;
 //! 3. only with that yes (or `--yes`), `-f -y`, and `-f -n` again to see that it is clean.
 //!
+//! A name says little about a disk: a node of any name can lead to any disk, and a disk can
+//! be unplugged and another one put in its place while this runs. So the disk is what the
+//! numbers of the node the person named say (major:minor, looked up in /sys), and is held
+//! to its `diskseq`, which the kernel gives to every disk anew; the partition and the mapping are
+//! compared by number too, once more before every fsck (`Target`).
+//!
 //! Whatever way this ends, the mapping it opened is closed, and no other. The mapping has a
 //! name of its own (with the process id), so the one on the partition under that name is
 //! this run's, also when a signal came between the opening and its report. A signal is
 //! passed on to the program at work and then acted on here.
 use crate::backup::PRODUCT_ID;
 use crate::{agent, pkg};
+use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
-use std::os::unix::fs::{FileExt, FileTypeExt};
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -56,6 +63,8 @@ Checks and repairs the encrypted root file system of the system installed on \\f
 (Ctrl\\-Alt\\-F2). On the installed system it only says so: a file system in use cannot be
 repaired. Without a disk it lists the disks that hold an installed system; it never chooses
 one. It works on one partition of that disk, the root, and only while nothing else uses it.
+A node that has the name of one disk and leads to another is refused, and the command stops
+when another disk is in the place of the first one while it runs.
 .PP
 cryptsetup asks for the passphrase of the disk; the recovery key is accepted too. fsck.ext4
 then repairs what it can repair without a decision. If damage is left, it is listed, and
@@ -214,19 +223,19 @@ fn names_in(dir: impl AsRef<Path>) -> Vec<String> {
     names
 }
 
-/// The partitions of the disk `name` that are called `<product id>-root`.
-fn roots_of(sys: &Path, name: &str) -> Vec<String> {
-    let disk = sys.join("block").join(name);
+/// The partitions that are called `<product id>-root`, of the disk whose directory in /sys
+/// is `disk`.
+fn roots_of(disk: &Path) -> Vec<String> {
     let want = format!("PARTNAME={PRODUCT_ID}-root");
     let is_root = |p: &String| disk.join(p).join("partition").exists() && read(disk.join(p).join("uevent")).lines().any(|l| l == want);
-    names_in(&disk).into_iter().filter(is_root).collect()
+    names_in(disk).into_iter().filter(is_root).collect()
 }
 
 /// One line for each disk with a root of this system on it.
 fn candidates(sys: &Path) -> Vec<String> {
     names_in(sys.join("block"))
         .iter()
-        .filter(|name| !roots_of(sys, name).is_empty())
+        .filter(|name| !roots_of(&sys.join("block").join(name)).is_empty())
         .map(|name| {
             let dir = sys.join("block").join(name);
             let gb = read(dir.join("size")).parse::<u64>().unwrap_or(0) * 512 / 100_000_000;
@@ -235,28 +244,113 @@ fn candidates(sys: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The root partition of the disk `name` (`vda` -> `vda2`), or why there is none to use.
-fn find_root(sys: &Path, name: &str) -> Result<String, String> {
-    if !sys.join("block").join(name).exists() {
-        return Err(match std::fs::canonicalize(sys.join("class/block").join(name)).ok().filter(|p| p.join("partition").exists()) {
-            Some(p) => format!(
-                "/dev/{name} is a partition; name the whole disk: /dev/{}",
-                p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy()
-            ),
-            None => format!("/dev/{name} is not a disk"),
-        });
-    }
-    match roots_of(sys, name).as_slice() {
-        [one] => Ok(one.clone()),
-        [] => Err(format!("/dev/{name} has no partition named {PRODUCT_ID}-root: there is no installed system on it that this command knows")),
-        _ => Err(format!("/dev/{name} has more than one partition named {PRODUCT_ID}-root; this command does not choose between them")),
+/// `major:minor`, as the `dev` files of /sys write it.
+fn number(rdev: u64) -> String {
+    let major = (rdev >> 8 & 0xfff) | (rdev >> 32 & !0xfff);
+    let minor = (rdev & 0xff) | (rdev >> 12 & 0xffff_ff00);
+    format!("{major}:{minor}")
+}
+
+/// A block device's node, opened, and its number. While it is open the kernel gives the
+/// number to no other device.
+fn open_node(path: &Path) -> Result<(File, String), String> {
+    let is_disk = |m: &std::fs::Metadata| m.file_type().is_block_device();
+    // Looked at first: opening something else than a disk can wait for ever.
+    let node = match std::fs::metadata(path) {
+        Ok(m) if is_disk(&m) => File::open(path),
+        Ok(_) => return Err(format!("{} is not a disk", path.display())),
+        Err(e) => Err(e),
+    };
+    let node = node.map_err(|e| format!("{}: {e}", path.display()))?;
+    match node.metadata() {
+        Ok(m) if is_disk(&m) => Ok((node, number(m.rdev()))),
+        _ => Err(format!("{} is not a disk", path.display())),
     }
 }
 
-/// The device-mapper names of what holds the partition open.
-fn held_by(sys: &Path, part: &str) -> Vec<String> {
-    let dir = sys.join("class/block").join(part).join("holders");
-    names_in(&dir).iter().map(|h| Some(read(dir.join(h).join("dm/name"))).filter(|n| !n.is_empty()).unwrap_or_else(|| h.clone())).collect()
+/// The root partition this run works on, by the numbers of the kernel.
+#[derive(Debug)]
+struct Target {
+    sys: PathBuf,
+    /// The names, `vda` and `vda2`: for messages, and to find the nodes, whose numbers are
+    /// then compared with these.
+    disk: String,
+    part: String,
+    disk_no: String,
+    part_no: String,
+    /// The kernel counts the disks it has seen: another disk under the same name and number
+    /// has another `diskseq`.
+    seq: String,
+}
+
+impl Target {
+    /// The disk with the number `no`, which the node `node` has, and the one root on it; or
+    /// why there is none to use.
+    fn find(sys: &Path, node: &Path, no: &str) -> Result<Target, String> {
+        let shown = node.display();
+        let name_of = |p: Option<&Path>| p.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+        let dir = std::fs::canonicalize(sys.join("dev/block").join(no)).map_err(|_| format!("{shown} is not a disk of this machine any more"))?;
+        let disk = name_of(Some(&dir));
+        if dir.join("partition").exists() {
+            return Err(format!("{shown} is a partition; name the whole disk: /dev/{}", name_of(dir.parent())));
+        }
+        if disk != name_of(Some(node)) {
+            return Err(format!("{shown} has the name of one disk and leads to another, /dev/{disk}. If that is the one you mean, name it"));
+        }
+        let part = match roots_of(&dir).as_slice() {
+            [one] => one.clone(),
+            [] => return Err(format!("{shown} has no partition named {PRODUCT_ID}-root: there is no installed system on it that this command knows")),
+            _ => return Err(format!("{shown} has more than one partition named {PRODUCT_ID}-root; this command does not choose between them")),
+        };
+        let (part_no, seq) = (read(dir.join(&part).join("dev")), read(dir.join("diskseq")));
+        if part_no.is_empty() || seq.is_empty() {
+            return Err(format!("the kernel does not say which disk {shown} is (no dev or diskseq in {})", dir.display()));
+        }
+        Ok(Target { sys: sys.into(), disk, part, disk_no: no.into(), part_no, seq })
+    }
+
+    fn dir_of(&self, no: &str) -> PathBuf {
+        self.sys.join("dev/block").join(no)
+    }
+
+    /// What holds the partition open: `(device-mapper name, directory in /sys)`.
+    fn holders(&self) -> Vec<(String, PathBuf)> {
+        let dir = self.dir_of(&self.part_no).join("holders");
+        let named = |h: String| {
+            let of = dir.join(&h);
+            (Some(read(of.join("dm/name"))).filter(|n| !n.is_empty()).unwrap_or(h), of)
+        };
+        names_in(&dir).into_iter().map(named).collect()
+    }
+
+    /// Whether the disk is the one it was at the start.
+    fn same_disk(&self) -> Result<(), String> {
+        let dir = self.dir_of(&self.disk_no);
+        if read(dir.join("diskseq")) == self.seq && read(dir.join(&self.part).join("dev")) == self.part_no {
+            Ok(())
+        } else {
+            Err(format!("/dev/{} is not the disk it was at the start: it was unplugged, or another one is in its place. Nothing more was done to it", self.disk))
+        }
+    }
+
+    /// The number of the mapping `name`, which has to sit on this partition and on nothing
+    /// else.
+    fn mapping(&self, name: &str) -> Result<String, String> {
+        let wrong = || format!("/dev/mapper/{name} does not lead to /dev/{} alone. Nothing more was done to it", self.part);
+        let (_, dir) = self.holders().into_iter().find(|(n, _)| n == name).ok_or_else(wrong)?;
+        let slaves: Vec<String> = names_in(dir.join("slaves")).iter().map(|s| read(dir.join("slaves").join(s).join("dev"))).collect();
+        let no = read(dir.join("dev"));
+        if slaves == [self.part_no.as_str()] && !no.is_empty() { Ok(no) } else { Err(wrong()) }
+    }
+
+    /// All of it, before a program is given the mapping `name`: the same disk, the mapping on
+    /// its root, and the node of the mapping leading to that mapping.
+    fn check(&self, name: &str) -> Result<(), String> {
+        self.same_disk()?;
+        let node = Path::new("/dev/mapper").join(name);
+        let (_, no) = open_node(&node)?;
+        if self.mapping(name)? == no { Ok(()) } else { Err(format!("{} leads to another device than its name says. Nothing more was done to it", node.display())) }
+    }
 }
 
 /// Whether this system runs from a disk: then what `/` is mounted from is a device. The
@@ -324,20 +418,29 @@ impl Drop for Opened {
 }
 
 /// Opens the partition; the person types the passphrase at `cryptsetup`'s own prompt.
-fn open(sys: &Path, part: &str) -> Result<Opened, End> {
+fn open(target: &Target) -> Result<Opened, End> {
     let name = format!("{PRODUCT_ID}-repair-{}", std::process::id());
-    let dev = format!("/dev/{part}");
+    let dev = format!("/dev/{}", target.part);
     // The live medium loads these when they are first needed; asked for here, a failure to
     // do so shows in cryptsetup's own words below.
     for module in ["dm_mod", "dm_crypt", "xts", "aesni_intel"] {
         let _ = Command::new("modprobe").arg(module).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
+    // Open until cryptsetup has opened it itself, so that its number stays its own.
+    let (_node, no) = open_node(Path::new(&dev)).map_err(not_checked)?;
+    if no != target.part_no {
+        return Err(not_checked(format!("{dev} leads to another device than its name says. Nothing was opened")));
+    }
+    target.same_disk().map_err(not_checked)?;
     let status = wait_for(Command::new("cryptsetup").args(["open", "--type", "luks", &dev, &name]).stdout(std::io::stderr()), None);
-    // Asked of the kernel, not of the exit status: opened is what has to be closed.
-    let opened = held_by(sys, part).contains(&name).then(|| Opened { name });
+    // What has to be closed: what cryptsetup says it has made (it refuses a name that is
+    // taken), and, where a signal came before it could say so, what is on the partition
+    // under this run's name. A mapping of this name that is neither is somebody else's.
+    let made = matches!(status, Ok((Some(0), ..))) || target.holders().iter().any(|(n, _)| *n == name);
+    let opened = made.then(|| Opened { name });
     match (status, opened) {
         _ if stopped() => Err(not_checked(INTERRUPTED)),
-        (Ok((Some(0), ..)), Some(o)) => Ok(o),
+        (Ok((Some(0), ..)), Some(o)) => target.check(&o.name).map(|()| o).map_err(not_checked),
         (Ok((Some(2), ..)), _) => Err(not_checked("that is not the passphrase of this disk, nor its recovery key. Nothing was changed")),
         (Err(e), _) => Err(not_checked(e)),
         _ => Err(not_checked(format!("{dev} could not be opened (cryptsetup says why above). Nothing was changed"))),
@@ -350,7 +453,11 @@ const FSCK_LEFT: i32 = 4;
 const FSCK_FAILED: i32 = 8;
 
 struct Repair<'a> {
+    /// The disk as the person named it.
     disk: &'a str,
+    target: &'a Target,
+    /// The mapping, and its node.
+    name: &'a str,
     dev: String,
     yes: bool,
     say: &'a mut dyn Write,
@@ -374,6 +481,8 @@ impl Repair<'_> {
             }
         }
         c.arg(&self.dev);
+        // Minutes can have gone by since the last time, at the question above all.
+        self.target.check(self.name).map_err(not_checked)?;
         let (code, kept, all) = wait_for(&mut c, lines).map_err(not_checked)?;
         match code {
             _ if stopped() => Err(not_checked(INTERRUPTED)),
@@ -459,26 +568,23 @@ impl Repair<'_> {
 
 /// From the name of a disk to the end of its repair.
 fn repair(disk: &str, yes: bool, say: &mut dyn Write) -> Result<End, End> {
-    let sys = Path::new("/sys");
     let path = std::fs::canonicalize(disk).map_err(|e| not_checked(format!("{disk}: {e}")))?;
-    if !std::fs::metadata(&path).is_ok_and(|m| m.file_type().is_block_device()) {
-        return Err(not_checked(format!("{disk} is not a disk")));
-    }
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let part = find_root(sys, &name).map_err(not_checked)?;
-    let held = held_by(sys, &part);
+    let (_node, no) = open_node(&path).map_err(not_checked)?;
+    let target = Target::find(Path::new("/sys"), &path, &no).map_err(not_checked)?;
+    let held: Vec<String> = target.holders().into_iter().map(|(name, _)| name).collect();
     if !held.is_empty() {
         return Err(not_checked(format!(
-            "/dev/{part} is in use (as /dev/mapper/{}). Unmount it and close it first: cryptsetup close {}",
+            "/dev/{} is in use (as /dev/mapper/{}). Unmount it and close it first: cryptsetup close {}",
+            target.part,
             held.join(", /dev/mapper/"),
             held[0]
         )));
     }
-    let _ = writeln!(say, "Checking the root file system on /dev/{part}.");
+    let _ = writeln!(say, "Checking the root file system on /dev/{}.", target.part);
     let _ = say.flush();
     catch_signals();
-    let opened = open(sys, &part)?;
-    let end = Repair { disk, dev: format!("/dev/mapper/{}", opened.name), yes, say }.run();
+    let opened = open(&target)?;
+    let end = Repair { disk, target: &target, name: &opened.name, dev: format!("/dev/mapper/{}", opened.name), yes, say }.run();
     drop(opened);
     end
 }
@@ -601,24 +707,76 @@ mod tests {
     }
 
     /// A made-up /sys: the disks with their partitions, `(disk, [(partition, its name)])`.
-    fn sys(test: &str, disks: &[(&str, &[(&str, &str)])]) -> PathBuf {
-        let top = std::env::temp_dir().join(format!("rang-repair-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&top);
-        std::fs::create_dir_all(top.join("class/block")).unwrap();
-        for (disk, parts) in disks {
-            let d = top.join("block").join(disk);
-            std::fs::create_dir_all(d.join("queue")).unwrap();
-            std::fs::write(d.join("size"), "4000000\n").unwrap();
-            std::os::unix::fs::symlink(&d, top.join("class/block").join(disk)).unwrap();
-            for (part, name) in *parts {
-                let p = d.join(part);
-                std::fs::create_dir_all(p.join("holders")).unwrap();
-                std::fs::write(p.join("partition"), "1\n").unwrap();
-                std::fs::write(p.join("uevent"), format!("DEVTYPE=partition\nPARTNAME={name}\n")).unwrap();
-                std::os::unix::fs::symlink(&p, top.join("class/block").join(part)).unwrap();
+    /// The first disk is 8:0 with the partitions 8:1 and on, the second 8:16.
+    struct Sys(PathBuf);
+    impl Drop for Sys {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    impl Sys {
+        fn new(test: &str, disks: &[(&str, &[(&str, &str)])]) -> Sys {
+            let top = std::env::temp_dir().join(format!("rang-repair-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&top);
+            std::fs::create_dir_all(top.join("dev/block")).unwrap();
+            let t = Sys(top);
+            for (i, (disk, parts)) in disks.iter().enumerate() {
+                let d = format!("block/{disk}");
+                std::fs::create_dir_all(t.0.join(&d).join("queue")).unwrap();
+                t.put(&format!("{d}/size"), "4000000");
+                t.put(&format!("{d}/diskseq"), &(i + 1).to_string());
+                t.device(&d, &format!("8:{}", i * 16));
+                for (j, (part, name)) in parts.iter().enumerate() {
+                    let p = format!("{d}/{part}");
+                    std::fs::create_dir_all(t.0.join(&p).join("holders")).unwrap();
+                    t.put(&format!("{p}/partition"), "1");
+                    t.put(&format!("{p}/uevent"), &format!("DEVTYPE=partition\nPARTNAME={name}"));
+                    t.device(&p, &format!("8:{}", i * 16 + j + 1));
+                }
+            }
+            t
+        }
+        fn put(&self, file: &str, text: &str) {
+            std::fs::write(self.0.join(file), format!("{text}\n")).unwrap();
+        }
+        fn link(&self, to: &str, from: &str) {
+            std::os::unix::fs::symlink(self.0.join(to), self.0.join(from)).unwrap();
+        }
+        fn device(&self, dir: &str, no: &str) {
+            self.put(&format!("{dir}/dev"), no);
+            self.link(dir, &format!("dev/block/{no}"));
+        }
+        /// The mapping `dm-<n>` with the name `name` on these partitions.
+        fn mapping(&self, n: u32, name: &str, on: &[&str]) {
+            let d = format!("block/dm-{n}");
+            std::fs::create_dir_all(self.0.join(&d).join("dm")).unwrap();
+            std::fs::create_dir_all(self.0.join(&d).join("slaves")).unwrap();
+            self.put(&format!("{d}/dm/name"), name);
+            self.device(&d, &format!("252:{n}"));
+            for part in on {
+                self.link(&format!("block/{part}"), &format!("{d}/slaves/{}", part.replace('/', "-")));
+                self.link(&d, &format!("block/{part}/holders/dm-{n}"));
             }
         }
-        top
+        fn find(&self, node: &str, no: &str) -> Result<Target, String> {
+            Target::find(&self.0, Path::new(node), no)
+        }
+    }
+
+    fn two_disks(test: &str) -> Sys {
+        let root = format!("{PRODUCT_ID}-root");
+        Sys::new(test, &[("vda", &[("vda1", "esp"), ("vda2", &root)]), ("vdb", &[("vdb1", &root)])])
+    }
+
+    #[test]
+    fn a_number_is_written_as_sys_writes_it() {
+        assert_eq!((number(0x0801), number(0xfd00)), ("8:1".into(), "253:0".into()));
+        // 259:300, as makedev(3) packs it
+        assert_eq!(number(0x103 << 8 | 300 & 0xff | (300 & !0xff) << 12), "259:300");
+        let null = std::fs::metadata("/dev/null").unwrap().rdev();
+        assert_eq!(number(null), "1:3");
+        assert!(open_node(Path::new("/dev/null")).unwrap_err().ends_with("is not a disk"));
+        assert!(open_node(Path::new("/dev/no-such-disk")).is_err());
     }
 
     #[test]
@@ -626,7 +784,7 @@ mod tests {
         let root = format!("{PRODUCT_ID}-root");
         let esp = format!("{PRODUCT_ID}-esp");
         let near = format!("{PRODUCT_ID}-root2");
-        let t = sys(
+        let t = Sys::new(
             "find",
             &[
                 ("vda", &[("vda1", &esp), ("vda2", &root)]),
@@ -636,19 +794,57 @@ mod tests {
                 ("sdd", &[]),
             ],
         );
-        assert_eq!(find_root(&t, "vda").unwrap(), "vda2");
-        assert_eq!(find_root(&t, "nvme0n1").unwrap(), "nvme0n1p2");
-        assert!(find_root(&t, "sdb").unwrap_err().contains("no partition named"));
-        assert!(find_root(&t, "sdd").unwrap_err().contains("no partition named"));
-        assert!(find_root(&t, "sdc").unwrap_err().contains("does not choose"));
-        assert_eq!(find_root(&t, "vda2").unwrap_err(), "/dev/vda2 is a partition; name the whole disk: /dev/vda");
-        assert_eq!(find_root(&t, "sdz").unwrap_err(), "/dev/sdz is not a disk");
-        assert_eq!(candidates(&t), ["  /dev/nvme0n1  2.0 GB", "  /dev/sdc  2.0 GB", "  /dev/vda  2.0 GB"]);
+        let found = t.find("/dev/vda", "8:0").unwrap();
+        assert_eq!((found.disk.as_str(), found.part.as_str(), found.part_no.as_str(), found.seq.as_str()), ("vda", "vda2", "8:2", "1"));
+        assert_eq!(t.find("/dev/nvme0n1", "8:16").unwrap().part, "nvme0n1p2");
+        assert!(t.find("/dev/sdb", "8:32").unwrap_err().contains("no partition named"));
+        assert!(t.find("/dev/sdd", "8:64").unwrap_err().contains("no partition named"));
+        assert!(t.find("/dev/sdc", "8:48").unwrap_err().contains("does not choose"));
+        assert_eq!(t.find("/dev/vda2", "8:2").unwrap_err(), "/dev/vda2 is a partition; name the whole disk: /dev/vda");
+        assert_eq!(t.find("/dev/sdz", "8:240").unwrap_err(), "/dev/sdz is not a disk of this machine any more");
+        assert_eq!(candidates(&t.0), ["  /dev/nvme0n1  2.0 GB", "  /dev/sdc  2.0 GB", "  /dev/vda  2.0 GB"]);
+    }
 
-        assert!(held_by(&t, "vda2").is_empty());
-        std::fs::create_dir_all(t.join("block/vda/vda2/holders/dm-0/dm")).unwrap();
-        std::fs::write(t.join("block/vda/vda2/holders/dm-0/dm/name"), "x-root\n").unwrap();
-        assert_eq!(held_by(&t, "vda2"), ["x-root"]);
-        std::fs::remove_dir_all(&t).unwrap();
+    #[test]
+    fn a_node_with_the_name_of_one_disk_and_the_number_of_another_is_refused() {
+        let t = two_disks("names");
+        for (node, no, really) in [("/dev/vda", "8:16", "/dev/vdb"), ("/dev/vdb", "8:0", "/dev/vda"), ("/run/x", "8:0", "/dev/vda")] {
+            assert_eq!(t.find(node, no).unwrap_err(), format!("{node} has the name of one disk and leads to another, {really}. If that is the one you mean, name it"));
+        }
+        // the name of a disk, the number of a partition
+        assert_eq!(t.find("/dev/vda", "8:17").unwrap_err(), "/dev/vda is a partition; name the whole disk: /dev/vdb");
+    }
+
+    #[test]
+    fn another_disk_in_the_place_of_the_first_is_noticed() {
+        let t = two_disks("seq");
+        let found = t.find("/dev/vda", "8:0").unwrap();
+        assert_eq!(found.same_disk(), Ok(()));
+        t.put("block/vda/diskseq", "9");
+        assert!(found.same_disk().unwrap_err().contains("is not the disk it was at the start"));
+        t.put("block/vda/diskseq", "1");
+        t.put("block/vda/vda2/dev", "8:3");
+        assert!(found.same_disk().is_err());
+        std::fs::remove_dir_all(t.0.join("block/vda")).unwrap();
+        assert!(found.same_disk().is_err());
+        // a kernel that does not count them: then this cannot be known
+        std::fs::remove_file(t.0.join("block/vdb/diskseq")).unwrap();
+        assert!(t.find("/dev/vdb", "8:16").unwrap_err().contains("does not say which disk"));
+    }
+
+    #[test]
+    fn a_mapping_counts_only_when_it_is_on_that_partition_alone() {
+        let t = two_disks("slaves");
+        let found = t.find("/dev/vda", "8:0").unwrap();
+        assert!(found.holders().is_empty());
+        t.mapping(0, "good", &["vda/vda2"]);
+        t.mapping(1, "elsewhere", &["vdb/vdb1"]);
+        t.mapping(2, "both", &["vda/vda2", "vdb/vdb1"]);
+        t.mapping(3, "none", &[]);
+        assert_eq!(found.holders().into_iter().map(|h| h.0).collect::<Vec<_>>(), ["good", "both"]);
+        assert_eq!(found.mapping("good"), Ok("252:0".into()));
+        for name in ["elsewhere", "both", "none", "not there"] {
+            assert!(found.mapping(name).unwrap_err().contains("does not lead to /dev/vda2 alone"), "{name}");
+        }
     }
 }

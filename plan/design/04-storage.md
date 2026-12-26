@@ -246,11 +246,25 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
     can delete nothing the account could not. It also follows no link, neither on the way to the cache nor in it, and does not
     leave the root file system, because the links of an account may lead to the person's own files. A cache moved elsewhere by
     a link is left alone. Rejected: root with checks of each path (a link can be swapped between the check and the deletion).
+  - **By handles, not by paths**, for both caches, which can change while they are emptied. Each directory is opened from the
+    handle of the one above it with `O_DIRECTORY|O_NOFOLLOW`; what is compared with the device of `/` is the directory that was
+    opened; its entries are listed and deleted as `/proc/self/fd/<n>/<name>`. That is what `openat` and `unlinkat` do, without a new
+    dependency or `unsafe` code (std lists a directory by its path only). Without `/proc` nothing opens, and the caches stay as
+    they are. The name of an emptied directory is the one thing resolved again, in its parent's handle, by `rmdir`: it
+    removes an empty directory or nothing. At most 32 levels are open; a directory below them is moved up into the cache
+    and emptied from there.
   - **`rang repair <disk>`** runs on the live medium only. The kernel has the running root mounted, so there it says what to do
     instead. It never chooses a disk: without one it lists those with a partition named `PRODUCT_ID-root`. It works on that one
     partition, only while nothing holds it, through a mapping named after its process, and closes that mapping and no other on
     every way out, signals included. `cryptsetup` asks for the passphrase itself, so it is never in this program, on an argv or
     in a log.
+  - **Which disk that is** is told by numbers, not by names: the `major:minor` of the opened node, looked up in `/sys/dev/block`. A
+    node with the name of one disk and the number of another is refused, and the message names the disk it leads to. Following it
+    was rejected: the person has said two different things, and this command does not choose. The node of the partition is
+    compared with the partition's `dev` before `cryptsetup` gets it. Right before the opening and before every `fsck.ext4` the
+    `diskseq` of the disk has to be the one from the start, the mapping's only slave that partition, and `/dev/mapper/<name>` that
+    mapping. Anything else ends it with status 1. A mapping is closed if `cryptsetup` said that it made it, or if it is on the
+    partition under this run's name; another one of that name is somebody else's and stays.
   - **What it answers for the person.** `fsck.ext4 -f -p` first: the journal, and what e2fsck itself counts as safe. If damage is
     left, `-n` lists it and the person is asked; `-y` runs only after that yes or with `--yes`. With no terminal the answer is no.
     Exit status: 0 clean, 5 repaired and clean now, 4 damage is left, 1 not checked, 2 usage, 3 not root (D03.14's closed

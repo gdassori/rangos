@@ -201,6 +201,8 @@ Checks and repairs the encrypted root file system of the system installed on \fI
 (Ctrl\-Alt\-F2). On the installed system it only says so: a file system in use cannot be
 repaired. Without a disk it lists the disks that hold an installed system; it never chooses
 one. It works on one partition of that disk, the root, and only while nothing else uses it.
+A node that has the name of one disk and leads to another is refused, and the command stops
+when another disk is in the place of the first one while it runs.
 .PP
 cryptsetup asks for the passphrase of the disk; the recovery key is accepted too. fsck.ext4
 then repairs what it can repair without a decision. If damage is left, it is listed, and
