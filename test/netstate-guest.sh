@@ -110,15 +110,19 @@ fi
 pid=$(service_pid)
 start=$(now)
 before=$(used "$pid")
+changes=0
 for i in 1 2 3 4 5; do
-	sleep 6
+	sleep 5
 	ip link set eth0 down
+	until_is $STATE off 200 && changes=$((changes + 1))
 	sleep 1
 	ip link set eth0 up
+	until_is $STATE "eth0 up" 3000 && changes=$((changes + 1))
 done
 while [ $(($(now) - start)) -lt 6000 ]; do sleep 0.2; done
 ticks=$(($(used "$pid") - before))
 over=$(($(now) - start))
+is "the link went and came back five times in the measured time, and the line followed each time" 10 "$changes"
 hz=$(getconf CLK_TCK)
 share=$(awk -v t="$ticks" -v h="$hz" -v o="$over" 'BEGIN { printf "%.3f", 100 * (t / h) / (o / 100) }')
 if [ "$(service_pid)" = "$pid" ] && awk -v s="$share" 'BEGIN { exit !(s < 0.5) }'; then
@@ -130,27 +134,49 @@ echo "       memory (VmRSS): $(for p in $pid $(children "$pid"); do echo "$(cat 
 
 if [ "$MODE" = kernel ]; then
 	# --- 200 changes: the file is always one whole line, and the memory stays ----------------------------
-	flap() { i=0; while [ "$i" -lt "$1" ]; do ip link set eth0 down; ip link set eth0 up; i=$((i + 1)); done; }
-	flap 20
+	# The address goes and comes back, and each change is waited for before the next: so the file is
+	# known to be replaced each time. (A link that changes faster than once a second is never seen up:
+	# the kernel reports a carrier that is back only that often.)
+	address=$(ip -4 addr show dev eth0 | awk '$1 == "inet" { print $2 }')
+	flap() { # <n>: n times both ways; the changes that were seen in $changes
+		i=0
+		changes=0
+		while [ "$i" -lt "$1" ]; do
+			ip addr del "$address" dev eth0
+			until_is $STATE off 200 && changes=$((changes + 1))
+			ip addr add "$address" dev eth0
+			until_is $STATE "eth0 up" 200 && changes=$((changes + 1))
+			i=$((i + 1))
+		done
+	}
+	flap 10
 	small=$(rss "$pid")
-	rm -f /tmp/stop
-	(while [ ! -e /tmp/stop ]; do line $STATE; done | sort | uniq -c > /tmp/seen) &
+	rm -f /tmp/stop /tmp/seen
+	# What the reader saw: how often it read, how often the line was another one than before, and
+	# the lines that must never be there.
+	(while [ ! -e /tmp/stop ]; do line $STATE; done |
+		awk 'NR > 1 && $0 != last { turns++ } { last = $0 } $0 != "off" && $0 != "eth0 up" { wrong[$0] }
+			END { print NR, turns + 0; for (w in wrong) print "[" w "]" }' > /tmp/seen) &
 	reader=$!
-	flap 200
-	sleep 0.5
+	flap 100
 	touch /tmp/stop
 	wait "$reader"
 	big=$(rss "$pid")
-	is "a reader during 200 changes of the link sees whole lines only" "eth0 up,off," "$(awk '{ $1 = ""; sub(/^ /, ""); print }' /tmp/seen | sort | tr '\n' ',')"
+	read -r reads turns < /tmp/seen
+	is "the file was replaced 200 times" 200 "$changes"
+	if [ "$turns" -ge 10 ]; then ok "meanwhile a reader read it $reads times and saw it change $turns times (at least 10)"
+	else bad "meanwhile a reader read it $reads times and saw it change $turns times (at least 10)"; fi
+	is "what it read other than the whole lines 'off' and 'eth0 up'" "" "$(tail -n +2 /tmp/seen)"
 	if [ $((big - small)) -le 64 ]; then ok "os-netstate does not grow in 200 changes: $small KiB before, $big KiB after"
 	else bad "os-netstate grows in 200 changes: $small KiB before, $big KiB after"; fi
 
-	# --- it is killed --------------------------------------------------------------------------------------
+	# --- it is killed, and what it wrote last is no longer true ---------------------------------------------
+	within "after the last change" $STATE "eth0 up" 300
 	kill -9 "$(service_pid)"
 	ip link set eth0 down
 	within "killed, it is started again by its supervisor" $STATE off 1000
 	ip link set eth0 up
-	within "and goes on" $STATE "eth0 up" 300
+	within "and goes on" $STATE "eth0 up" 1000
 
 	# --- Wi-Fi, a captive portal: a second os-netstate, for which eth0 is a wireless card, with an
 	# nmcli and a dbus-monitor that say what this test wants ----------------------------------------------
@@ -177,6 +203,10 @@ if [ "$MODE" = kernel ]; then
 		mv $N/answer.new $N/answer
 	}
 	event() { printf 'sig\t1.5\t9\t:1.4\t<none>\t/org/freedesktop/NetworkManager\torg.freedesktop.DBus.Properties\tPropertiesChanged\n' >&9; }
+	# The children of the second os-netstate: the source of its events (a `cat`), a question under way.
+	named() { for p in $(children "$second"); do [ "$(cat "/proc/$p/comm" 2> /dev/null)" != "$1" ] || echo "$p"; done; }
+	source_of() { named cat; }
+	asking() { named nmcli; }
 	air 4 72 home
 	/usr/libexec/os/os-netstate --out $N/run --sys $N/sys --nmcli $N/nmcli --monitor $N/monitor &
 	second=$!
@@ -193,12 +223,21 @@ if [ "$MODE" = kernel ]; then
 	: > $N/answer
 	ip link set eth0 down
 	within "Wi-Fi: the link is killed" $N/run/net.state off 200
+	rm -f $N/asked
 	ip link set eth0 up
-	within "NetworkManager says nothing: the interface is named" $N/run/net.state "eth0 up" 300
+	# Only once the question is answered is the line the final one.
+	n=0
+	while [ "$n" -lt 100 ] && { [ ! -e $N/asked ] || [ -n "$(asking)" ]; }; do sleep 0.1; n=$((n + 1)); done
+	if [ -e $N/asked ]; then ok "NetworkManager was asked again"; else bad "NetworkManager was asked again"; fi
+	within "and says nothing: the interface is named" $N/run/net.state "eth0 up" 300
+	old=$(source_of)
 	exec 9>&-
+	n=0
+	until { new=$(source_of) && [ -n "$new" ] && [ "$new" != "$old" ]; } || [ "$n" -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
+	if [ -n "$old" ] && [ -n "$new" ] && [ "$new" != "$old" ]; then ok "the source of the events ended and was started again"
+	else bad "the source of the events ended and was started again ('$old', then '$new')"; fi
 	air 4 50 again
 	exec 9> $N/events
-	within "the source of the events ended and was started again" $N/run/net.state "eth0 up" 300
 	n=0
 	while [ "$n" -lt 40 ] && [ "$(line $N/run/net.state)" != "again 50%" ]; do event; sleep 0.25; n=$((n + 1)); done
 	is "and its signals count" "again 50%" "$(line $N/run/net.state)"
