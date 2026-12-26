@@ -32,6 +32,12 @@
 # repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
 # transaction of apk).
 # Nothing secret is read here: the ESP can be read by whoever holds the disk.
+#
+# One word of the kernel command line is this program's own (T08.1, D08.1): os.unlock=ask. It
+# is put into an image whose initramfs was looked at and can open the root with the typed
+# passphrase and in no other way (only_passphrase), and the login of the first console goes by
+# it. The image says so itself, because what /etc says later is not what an image was made
+# from. The word is never taken from /etc/kernel/cmdline.
 set -u
 set -o pipefail
 
@@ -45,6 +51,14 @@ CMDLINE=/etc/kernel/cmdline
 RELEASE=/usr/share/kernel/$FLAVOR/kernel.release
 STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 MODULES=/lib/modules
+# What of mkinitfs decides how the root is opened.
+INIT=/usr/share/mkinitfs/initramfs-init
+FINDFS=/sbin/nlplug-findfs
+# What the features of the installer bring into an initramfs, without a leading usr/: the
+# files mkinitfs always makes, programs and libraries, modules and firmware, keymaps.
+KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|init'\
+'|media/(cdrom|floppy|usb)|s?bin/[^/]+|lib/[^/]+\.so(\.[0-9.]+)?|lib/(modules|firmware|mdev)(/.*)?'\
+'|etc/(fstab|group|passwd|mdev\.conf|apk|(apk/keys|modprobe\.d|keymap)(/[^/]+)?))$'
 KEEP=/var/lib/boot-image/modules
 LOCK=/run/boot-image.lock
 # Seconds. A run takes some ten; a slow machine a few minutes.
@@ -118,6 +132,27 @@ take_back() {
 	fi
 }
 
+# only_passphrase: whether the initramfs just made can open the root with the passphrase
+# somebody types, and in no other way; $why says what speaks against it. Its init and the
+# program that opens the volume are, byte for byte, those of the package mkinitfs: they take
+# a key file only when the kernel command line names one, which the login looks at (os-greetd).
+# And there is nothing in it that the features of the installer do not bring: no key file, no
+# token plugin of cryptsetup, no file of a feature of somebody's own. The installed files are
+# asked, not apk's database: while apk runs its hooks that is still the one from before.
+only_passphrase() {
+	strange=$(sed 's|^\./||; s|^usr/||' "$tmp/files" | grep -vE "$KNOWN" | head -n 1)
+	if [ -n "$strange" ]; then why="the initramfs has a file of another feature: $strange"; return 1; fi
+	if [ -n "$(sort "$tmp/files" | uniq -d)" ]; then why="the initramfs has a file twice"; return 1; fi
+	names=$(grep -xE "(\./)?(init|(usr/)?${FINDFS#/})" "$tmp/files")
+	mkdir "$tmp/look" || { why="no temporary directory"; return 1; }
+	# shellcheck disable=SC2086
+	$unpack < "$tmp/initramfs" | (cd "$tmp/look" && cpio -id $names) 2> /dev/null
+	for f in "$INIT" "$FINDFS"; do
+		case $f in "$INIT") made=$tmp/look/init ;; *) made=$tmp/look/$(echo "$names" | grep "${FINDFS##*/}") ;; esac
+		if [ ! -f "$made" ] || ! cmp -s "$f" "$made"; then why="its ${made##*/} is not $f"; return 1; fi
+	done
+}
+
 if [ -n "${1:-}" ] && [ "$1" != "$FLAVOR" ]; then
 	say "the kernel linux-$1 is installed beside linux-$FLAVOR; this system starts linux-$FLAVOR, the boot image stays as it is"
 	exit 0
@@ -186,6 +221,18 @@ make_image() {
 	fi
 	[ -z "$missing" ] || fail "the initramfs of kernel $ver lacks:$missing"
 
+	# The command line of the image: that of the file, without a word of ours in it, and the
+	# word if the initramfs has earned it.
+	grep '^[^#]' "$CMDLINE" | sed -E 's/(^|[[:space:]])os\.unlock[^[:space:]]*//g' > "$tmp/cmdline" || fail "cannot read $CMDLINE"
+	if grep -qE '^[^#]*os\.unlock' "$CMDLINE"; then say "os.unlock in $CMDLINE is left out: only this program sets it"; fi
+	if ! grep -q 'cryptroot=' "$tmp/cmdline"; then
+		: # no root to open, nothing to say about it
+	elif only_passphrase; then
+		echo "os.unlock=ask" >> "$tmp/cmdline"
+	else
+		say "WARNING: $why: the first console will ask for the password of the account when this image was started" >&2
+	fi
+
 	# The microcode goes before the initramfs: the kernel takes it from there at its very
 	# start, and nowhere else.
 	microcode=
@@ -194,7 +241,7 @@ make_image() {
 	done
 	# Without -k: the version is then the one the kernel file itself has, and is compared.
 	# shellcheck disable=SC2086
-	efi-mkuki -c "$CMDLINE" -S "$STUB" -o "$tmp/image" "/boot/vmlinuz-$FLAVOR" $microcode "$tmp/initramfs" ||
+	efi-mkuki -c "$tmp/cmdline" -S "$STUB" -o "$tmp/image" "/boot/vmlinuz-$FLAVOR" $microcode "$tmp/initramfs" ||
 		fail "efi-mkuki could not make the image of kernel $ver"
 	made=$(image_version "$tmp/image")
 	[ "$made" = "$ver" ] || fail "/boot/vmlinuz-$FLAVOR is kernel ${made:-unknown}, the modules are of $ver"

@@ -90,24 +90,35 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   2. The boot image opened that volume, and had no other way to than the passphrase. That is a conclusion, not
      a record: `nlplug-findfs`, which asks for the passphrase, writes no file and no log, and the init of
      mkinitfs says the same `Mounting root: ok` after a key file, so nothing in the running system tells the
-     two apart (mkinitfs 3.15.0: the init read, the program by what it imports). The rule therefore holds only
-     for what the installer sets up, and any other way to unlock, known to it or not, gets the login screen:
-     - of the words about unlocking the kernel command line of this boot (`/proc/cmdline`, not the file the
-       next one is made from) has exactly the two the installer writes to `/etc/kernel/cmdline`, once each,
-       `cryptroot=UUID=` with the UUID of this volume and `cryptdm=` with its name; any other word with `crypt`,
-       `luks`, `key` or `header` in it, and `rdinit=`, is one too many;
+     two apart (mkinitfs 3.15.0: the init read, the program by what it imports). So the image says it itself,
+     and the rest is asked of this boot; the files in `/etc` are not asked, because they tell what the next
+     image will be made from, not what this one was:
+     - the image has the word `os.unlock=ask` on its kernel command line, once. `/usr/libexec/os/boot-image`
+       (D02.9) puts it there, and only after it has looked into the initramfs it just made: its `init` and its
+       `nlplug-findfs` are byte for byte those of the package mkinitfs, which take a key file only when the
+       kernel command line names one; and it holds nothing that the features of the installer do not bring: no
+       key file, no token plugin of cryptsetup, no file of a feature of one's own. If that does not hold, the
+       image is made without the word, and the program says why. The word in `/etc/kernel/cmdline` never
+       reaches an image. The image before the one in use has the word of its own build; an image from before
+       this rule, or made by hand, has none and gets the login screen;
+     - of the words about unlocking the kernel command line of this boot (`/proc/cmdline`) has exactly the two
+       the installer writes to `/etc/kernel/cmdline`, once each, `cryptroot=UUID=` with the UUID of this volume
+       and `cryptdm=` with its name; any other word with `crypt`, `luks`, `key` or `header` in it, and
+       `rdinit=`, is one too many;
      - the LUKS2 header, read from the device the volume is on, has no token: a TPM (T04.9), a security key or
        a key in the kernel's keyring would open the volume without a question;
-     - no key file is set up for the boot image: not the feature `cryptkey` in `/etc/mkinitfs/mkinitfs.conf`, no
-       feature file of one's own that names a key, no `/crypto_keyfile.bin`. The content of the initramfs is not
-       read: its init uses a key file only when `cryptkey` is on the command line;
      - what cannot be read counts as a no.
      A task that adds a way to unlock (T04.9) gets the login screen from this rule without a change here.
-     The whole rule takes 0.43 s in a fully emulated machine, without KVM; `test/greetd.sh` prints the time
-     of each run.
-     The limits: root can make the answer yes (it can also log in as anybody); a boot image with another init
-     than the package's is not noticed, which is for Secure Boot to prevent (D02.9); and the one who
-     typed the passphrase is taken to be the user of the machine.
+     The whole rule takes under half a second in a fully emulated machine, without KVM; `test/greetd.sh` prints
+     the time of each run.
+     The limits, written down and not solved:
+     - whoever sits at the machine can edit the kernel command line in the boot loader while Secure Boot is
+       off, and write the word there; that person can as well start any other init;
+     - when the root cannot be mounted, the init of mkinitfs gives a shell; whoever opens the volume there by
+       hand, with a key file or otherwise, and goes on is logged in: the key was in that person's hands;
+     - root can make any image and any answer (it can also log in as anybody). A program of a package that root
+       has replaced is what the comparison goes by; `rang diff` reports it;
+     - the one who typed the passphrase is taken to be the user of the machine.
   3. It is the first time in this boot: `/run/os-greetd`, on the RAM filesystem and root's, is made before
      greetd starts and is there from then on. A crash of greetd, a restart of the service, a logout or an
      automatic login that fails all find it. greetd's own mark (`/run/greetd.run`) is a second one.

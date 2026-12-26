@@ -1,11 +1,12 @@
 """T08.1, D08.1: the login on the first console of an installed disk. Run by test/greetd.sh
 in the QEMU container (test/qemu.py drive /image/<disk> /work/test/login.py).
 
-Three machines, one after the other:
+Three machines, one after the other, the first of them twice:
   1. the installed disk, its root encrypted: the passphrase is typed on the serial line, and
      then nothing else; what the first console shows, `rang session` typed there, a logout,
      the login screen, a wrong and the right password, greetd killed and restarted, what the
-     rule answers when one of its conditions does not hold;
+     rule answers when one of its conditions does not hold; then started again, with a boot
+     image that has a key file in it, of which /etc no longer tells;
   2. a disk with the same system on an unencrypted root, copied by machine 1 onto
      $EXTRA_DISK: the login screen at boot, and what somebody could fake there;
   3. the live image without os.test=1 on its kernel command line: no shell on the serial line.
@@ -253,6 +254,25 @@ sync
 echo CLONED
 """
 
+# The image of the next start has a key file in its initramfs; afterwards /etc, and the root, say
+# nothing about it. section: the kernel command line in the image.
+SECTION = r"""
+section() { objcopy -O binary --only-section=.cmdline /boot/efi/Alpine/linux-lts.efi /run/section && tr -d '\000\n' < /run/section; }
+mountpoint -q /boot/efi || mount /boot/efi
+"""
+KEYED = SECTION + r"""
+(umask 077; head -c 32 /dev/urandom > /crypto_keyfile.bin)
+cp -p /etc/mkinitfs/mkinitfs.conf /run/mkinitfs.conf; cp -p /etc/kernel/cmdline /run/kernel-cmdline
+sed -i 's/^features="/features="cryptkey /' /etc/mkinitfs/mkinitfs.conf
+sed -i '/^[^#]/s/$/ os.unlock=ask/' /etc/kernel/cmdline
+/usr/libexec/os/boot-image 2>&1; echo "KEYED: $?"
+echo "IMAGE: $(section)"
+rm /crypto_keyfile.bin
+cp -p /run/mkinitfs.conf /etc/mkinitfs/mkinitfs.conf; cp -p /run/kernel-cmdline /etc/kernel/cmdline
+echo "BACK: $(git -C /etc diff --name-only | wc -l) $(ls /crypto_keyfile.bin 2>/dev/null)"
+sync
+"""
+
 # As after a start of the machine: no mark of an earlier login, neither ours nor greetd's.
 FRESH = "rc-service os-greetd stop >/dev/null 2>&1; rm -rf /run/os-greetd /run/greetd*.run; "
 START = "rc-service os-greetd start >/dev/null 2>&1\n"
@@ -342,12 +362,21 @@ line SECOND-VOLUME "$real cryptroot=UUID=00000000-0000-4000-8000-000000000000"
 line OTHER-NAME "$(echo "$real" | sed 's/cryptdm=[^ ]*/cryptdm=x/')"
 line NO-CRYPTROOT "root=/dev/mapper/$PRODUCT_ID-root rw"
 line NO-CMDLINE ""
+bare=$(echo "$real" | sed 's/ *os\.unlock=[^ ]*//')
+line SAYS-NOTHING "$bare"
+line SAYS-TWICE "$real os.unlock=ask"
+line SAYS-OTHER "$bare os.unlock=asks"
+line SAYS-AGAIN "$bare os.unlock=ask"
 """)
         words = re.findall(r"^WORD-(\S+): (yes|no): (.*)$", out, re.M)
         check("the rule, asked again: yes; and no with any other word about unlocking on the kernel command line: " + " ".join(w for w, _, _ in words),
               re.search(r"^RULE: yes: ", out, re.M) and len(words) == 11 and all(a == "no" and "another word about unlocking" in why for _, a, why in words), out)
         check("no for a cryptroot of another volume, a second cryptroot, another name, no cryptroot, no command line",
               all(re.search(rf"^{t}: no: ", out, re.M) for t in ("OTHER-VOLUME", "SECOND-VOLUME", "OTHER-NAME", "NO-CRYPTROOT", "NO-CMDLINE")), out)
+        check("no when the image does not say that the passphrase is its only way (an older image, or one made by hand), says it twice or says "
+              "something else; with the word again: yes",
+              all(re.search(rf"^{t}: no: the boot image does not say", out, re.M) for t in ("SAYS-NOTHING", "SAYS-TWICE", "SAYS-OTHER"))
+              and re.search(r"^SAYS-AGAIN: yes: ", out, re.M), out)
         out = m.root(r"""
 rule() { echo "$1: $(/usr/libexec/os/os-greetd check)"; }
 disk=$(cryptsetup status "$PRODUCT_ID-root" | sed -n 's/^ *device: *//p')
@@ -355,25 +384,12 @@ cryptsetup token add --token-id 7 --key-description os-test "$disk"; echo "TOKEN
 rule TOKEN
 cryptsetup token remove --token-id 7 "$disk"; echo "TOKEN-REMOVE=$?"
 rule TOKEN-GONE
-conf=/etc/mkinitfs/mkinitfs.conf
-cp -p $conf /run/conf
-sed -i 's/^features="/features="cryptkey /' $conf; rule KEY-FEATURE
-rm $conf; rule NO-CONF
-cp -p /run/conf $conf
-echo '/etc/keys/root.key' > /etc/mkinitfs/features.d/own.files; rule KEY-OWN-FEATURE; rm /etc/mkinitfs/features.d/own.files
-: > /crypto_keyfile.bin; rule KEY-FILE; rm /crypto_keyfile.bin
-rule ALL-BACK
 t0=$(cut -d' ' -f1 /proc/uptime | tr -d .)
 for i in 1 2 3 4 5 6 7 8 9 10; do /usr/libexec/os/os-greetd check >/dev/null; done
 echo "TIME: $(($(cut -d' ' -f1 /proc/uptime | tr -d .) - t0))"
 """)
-        yes = all(re.search(rf"^{t}: yes: ", out, re.M) for t in ("TOKEN-GONE", "ALL-BACK"))
         check("a token in the header of the volume: no; taken out again: yes",
-              yes and "TOKEN-ADD=0" in out and "TOKEN-REMOVE=0" in out and re.search(r"^TOKEN: no: .* has a token", out, re.M), out)
-        check("a key file set up for the boot image (the feature cryptkey, a feature of one's own that names a key, /crypto_keyfile.bin), or no "
-              "mkinitfs.conf to tell by: no; all as it was: yes",
-              yes and all(re.search(rf"^{t}: no: .*key file", out, re.M) for t in ("KEY-FEATURE", "KEY-OWN-FEATURE", "KEY-FILE"))
-              and re.search(r"^NO-CONF: no: .*cannot be told", out, re.M), out)
+              re.search(r"^TOKEN-GONE: yes: ", out, re.M) and "TOKEN-ADD=0" in out and "TOKEN-REMOVE=0" in out and re.search(r"^TOKEN: no: .* has a token", out, re.M), out)
         print("INFO the whole rule takes %s ms (the mean of ten)" % (re.search(r"^TIME: (\d+)$", out, re.M) or ["", "?"])[1])
         out = m.root(FRESH + "sed -i 's/^autologin=.*/autologin=no/' /etc/conf.d/os-greetd\n" + START
                      + "await login %d; decision; sed -i 's/^autologin=.*/autologin=yes/' /etc/conf.d/os-greetd" % (20 * SLOW), 90)
@@ -384,7 +400,37 @@ echo "TIME: $(($(cut -d' ' -f1 /proc/uptime | tr -d .) - t0))"
 
         out = m.root(CLONE, 120)
         check("the system is copied to a disk with an unencrypted root", re.search(r"^CLONED$", out, re.M), out)
+        out = m.root(KEYED, 120)
+        check("an image is made with a key file in it and the word os.unlock=ask written by hand into /etc/kernel/cmdline: the word does not "
+              "reach the image, and it is said why", re.search(r"^KEYED: 0$", out, re.M) and re.search(r"^IMAGE: .*cryptroot=", out, re.M)
+              and not re.search(r"^IMAGE: .*os\.unlock", out, re.M) and "is left out" in out and "another feature: crypto_keyfile.bin" in out, out)
+        check("then /etc is put back as it was, without a new image: nothing there tells of the key file any more",
+              re.search(r"^BACK: 0 $", out, re.M), out)
         check("no secret in what machine 1 wrote", not leaked(m.vm, [m.password, q.secret_from("PASSPHRASE_FILE")]))
+    finally:
+        m.close()
+
+
+def keyed(q, disk):
+    """Machine 1 started again, with the image that has a key file in it."""
+    m = Machine(q, disk)
+    try:
+        if not check("machine 1 again, with the image that has a key file: it asks for the passphrase", m.vm.wait_for(r"[Pp]assphrase.*:", 60 * SLOW)):
+            return
+        m.vm.send(q.secret_from("PASSPHRASE_FILE") + "\n")
+        if not check("it boots, and the serial line asks for a login", m.vm.wait_for(r"ROOT-READY", 60 * SLOW) and m.login()):
+            return
+        good, out = m.await_state("login", 20, "echo \"CMDLINE: $(cat /proc/cmdline)\"")
+        check("a key file in the image that was started, none in /etc or on the root: the login screen, and it says why",
+              good and re.search(r"^DECISION: the login screen: the boot image does not say that the passphrase is its only way", out, re.M), out)
+        out = m.root(SECTION + r"""
+/usr/libexec/os/boot-image 2>&1; echo "AGAIN: $?"
+section > /run/cmdline
+mount --bind /run/cmdline /proc/cmdline; echo "RULE: $(/usr/libexec/os/os-greetd check)"; umount /proc/cmdline
+""", 120)
+        check("an image made again without the key file has the word: with its kernel command line the answer is yes",
+              re.search(r"^AGAIN: 0$", out, re.M) and re.search(r"^RULE: yes: ", out, re.M), out)
+        check("no secret in what this start wrote", not leaked(m.vm, [m.password, q.secret_from("PASSPHRASE_FILE")]))
     finally:
         m.close()
 
@@ -415,13 +461,13 @@ cryptsetup luksOpen --key-file /run/volume.key /run/volume "$PRODUCT_ID-root"
 echo "FAKE: $(cryptsetup status "$PRODUCT_ID-root" | sed -n 's/^ *type: *//p') $(ls /dev/mapper | tr '\n' ' ')"
 uuid=$(cryptsetup luksUUID /run/volume)
 echo "$PRODUCT_ID-root UUID=$uuid none luks" > /etc/crypttab
-echo "console=ttyS0 cryptroot=UUID=$uuid cryptdm=$PRODUCT_ID-root root=/dev/mapper/$PRODUCT_ID-root rw" > /run/cmdline
+echo "console=ttyS0 cryptroot=UUID=$uuid cryptdm=$PRODUCT_ID-root root=/dev/mapper/$PRODUCT_ID-root rw os.unlock=ask" > /run/cmdline
 mount --bind /run/cmdline /proc/cmdline
 set +e
 echo "RULE: $(/usr/libexec/os/os-greetd check)"
 """ + FRESH + START + "await login %d; decision; echo \"CMDLINE: $(cat /proc/cmdline)\"" % (20 * SLOW), 120)
-        check("faked on the unencrypted system (an open LUKS2 volume with the name of an installed root, its UUID as cryptroot= on the "
-              "kernel command line, a crypttab, the marks of this boot removed): still the login screen",
+        check("faked on the unencrypted system (an open LUKS2 volume with the name of an installed root, its UUID as cryptroot= and the word "
+              "of an image on the kernel command line, a crypttab, the marks of this boot removed): still the login screen",
               re.search(r"^FAKE: LUKS2 .*-root", out, re.M) and re.search(r"^CMDLINE: .*cryptroot=UUID=\S+", out, re.M)
               and re.search(r"^RULE: no: the root is not encrypted", out, re.M) and "STATE: login" in out, out)
         check("no secret in what machine 2 wrote", not leaked(m.vm, [m.password]))
@@ -449,6 +495,7 @@ def live(q):
 
 def main(q, image):
     encrypted(q, image, "/image/extra-disk.img")
+    keyed(q, image)
     unencrypted(q, "/image/extra-disk.img")
     live(q)
     print("login.py: the end", flush=True)

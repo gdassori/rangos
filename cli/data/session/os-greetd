@@ -36,9 +36,11 @@ say() { echo "os-greetd: $*" >&2; }
 # root_unlocked: true if the filesystem at / is on a LUKS2 volume that the boot image opened,
 # and the passphrase was its only way to. $why says what was found.
 # It is a conclusion, not a record: the program that asks (nlplug-findfs of mkinitfs) leaves
-# nothing behind that tells a typed passphrase from a key file. So this holds only for what
-# the installer sets up: the two words it writes on the kernel command line and no other
-# about unlocking, no token in the header, no key file set up for the boot image.
+# nothing behind that tells a typed passphrase from a key file. So all of it is asked of this
+# boot: the image says that its initramfs was looked at when it was made (os.unlock=ask, from
+# /usr/libexec/os/boot-image), the kernel command line has the two words of the installer about
+# unlocking and no other, and the header has no token. What /etc says now about the next image
+# does not count.
 # Nothing here goes by a name, a label or a configuration file alone: an unencrypted disk can
 # carry any of them.
 root_unlocked() {
@@ -71,17 +73,20 @@ root_unlocked() {
 		LUKS2:?*) ;;
 		*) why="cryptsetup does not know the volume of the root"; return 1 ;;
 	esac
-	# Who opened it, and how: the boot image, told by the kernel command line. Exactly the two
-	# words the installer writes to /etc/kernel/cmdline, once each: cryptroot=UUID=<this volume> and cryptdm=<this name>.
+	# Who opened it, and how: the boot image, told by its kernel command line. Exactly the two
+	# words the installer writes to /etc/kernel/cmdline, once each, cryptroot=UUID=<this volume>
+	# and cryptdm=<this name>, and once the word by which the image says that it can open the
+	# volume with the typed passphrase only.
 	# Any other word that could be about unlocking (cryptkey, cryptheader, rd.luks.*, a key
 	# file, another init in the boot image) is one too many, known to it or not.
 	words=$(cat /proc/cmdline 2>/dev/null)
-	asked= named= other=
+	asked= named= says= other=
 	set -f
 	for word in $words; do
 		case $word in
 			cryptroot=UUID=*) asked="$asked ${word#cryptroot=UUID=}" ;;
 			cryptdm=*) named="$named ${word#cryptdm=}" ;;
+			os.unlock*) says="$says ${word#os.unlock}" ;;
 			*[Cc][Rr][Yy][Pp][Tt]* | *[Ll][Uu][Kk][Ss]* | *[Kk][Ee][Yy]* | *[Hh][Ee][Aa][Dd][Ee][Rr]* | rdinit=*)
 				other=${word%%=*} ;;
 		esac
@@ -90,6 +95,9 @@ root_unlocked() {
 	if [ -n "$other" ]; then why="the kernel command line has another word about unlocking ($other)"; return 1; fi
 	if [ "$(printf %s "$asked" | tr -d -)" != " $volume" ] || [ "$named" != " $name" ]; then
 		why="the volume of the root is not the one the boot image was told to open"; return 1
+	fi
+	if [ "$says" != " =ask" ]; then
+		why="the boot image does not say that the passphrase is its only way to open the root (os.unlock)"; return 1
 	fi
 	# A token in the header (a TPM, a security key, a key in the kernel's keyring) can open the
 	# volume with no question. The header is that of the device the volume is on: one that is
@@ -103,26 +111,6 @@ root_unlocked() {
 		*'"tokens":{'*) why="the header of the root's volume has a token, which can open it without the passphrase"; return 1 ;;
 		*) why="the header of the root's volume cannot be read"; return 1 ;;
 	esac
-	# A key file for the boot image: the feature cryptkey of mkinitfs, a feature file of
-	# somebody's own that names a key (cryptkey.files and keymap.files are the package's), or
-	# the key file itself. The boot image uses one only with cryptkey on the command line; it
-	# is looked for all the same.
-	features=$(sed 's/#.*//' /etc/mkinitfs/mkinitfs.conf 2>/dev/null)
-	case $features in
-		*[Kk][Ee][Yy][Ff][Ii][Ll][Ee]* | *cryptkey*) why="a key file is set up for the boot image (/etc/mkinitfs/mkinitfs.conf)"; return 1 ;;
-		*features=*) ;;
-		*) why="what is in the boot image cannot be told (/etc/mkinitfs/mkinitfs.conf)"; return 1 ;;
-	esac
-	if [ -e /crypto_keyfile.bin ]; then why="there is a key file for the boot image (/crypto_keyfile.bin)"; return 1; fi
-	for f in /etc/mkinitfs/features.d/*.files; do
-		case $f in */cryptkey.files | */keymap.files) continue ;; esac
-		grep -qi key "$f" 2>/dev/null
-		case $? in
-			1) ;;
-			0) why="a key file is set up for the boot image ($f)"; return 1 ;;
-			*) why="what is in the boot image cannot be told ($f)"; return 1 ;;
-		esac
-	done
 	why="the root (LUKS2, $cipher) was opened by the boot image, which has no other way than the passphrase"
 }
 
