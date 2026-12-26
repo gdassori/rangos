@@ -33,6 +33,9 @@
 # in packages_extra, as this still does, changes nothing.
 # PACKAGES_EXTRA="<name> ..." (env var, optional, T10.11): more packages for the installer's
 # packages_extra, for a test that needs one on the built disk from the first boot on.
+# MEDIUM_FILES="<file>:<guest path> ..." and MEDIUM_SETUP=<commands> (env vars, optional,
+# T11.21): files put on the live medium (as GUEST_FILES, test/common.sh) and commands run
+# there as root, both before the install: what a person did on the medium.
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
@@ -78,7 +81,7 @@ gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-
 gen_secret "$passf"
 gen_secret "$userpassf"
 [ -s "$passf" ] && [ -s "$userpassf" ] || { echo "could not generate the test secrets" >&2; exit 1; }
-export GUEST_FILES="$passf:/tmp/pass $userpassf:/tmp/userpass"
+export GUEST_FILES="$passf:/tmp/pass $userpassf:/tmp/userpass${MEDIUM_FILES:+ $MEDIUM_FILES}"
 
 export EXTRA_DISK=$out
 export NET=1
@@ -241,29 +244,19 @@ SMOKEVIEW"
 $view_files"
 	desktop_report_extra=$(cat <<'DESKTOPREPORT'
 if [ -x /usr/local/bin/smoke-driver.sh ]; then
-	# No networking service is set up on this otherwise-offline T02.15 disk: bring the NIC
-	# (NET=1's virtio-net-pci) up by hand with busybox's own udhcpc, one-shot, so chromium has
-	# a route to the internet at all.
+	# The network is the installed system's own (NetworkManager, T11.21; it brings lo up too).
+	# This script is run by the service "local", which waits for no network: up to 20 s here
+	# for a route, so that chromium has one when the driver starts it.
 	ifname=$(ls /sys/class/net 2>/dev/null | grep -v '^lo$' | head -n1)
-	# ip link up: the NIC starts administratively down; busybox udhcpc does not always bring
-	# it up on its own. timeout: udhcpc must never be able to stall the boot (it blocks the
-	# "local" openrc service, and with it this whole report.start script, including the
-	# serial autologin that depends on the same runlevel) if the lease is ever slow/missing.
-	# No networking/loopback init script runs on this minimal disk either: lo stays DOWN,
-	# which makes chromium's own 127.0.0.1:9222 DevTools bind fail (EADDRNOTAVAIL) even once
-	# eth0 has a real route out.
-	ip link set lo up 2>/tmp/udhcpc.log
-	if [ -n "$ifname" ]; then
-		ip link set "$ifname" up 2>>/tmp/udhcpc.log
-		timeout 10 udhcpc -i "$ifname" -n -q >>/tmp/udhcpc.log 2>&1
-	fi
+	i=0
+	until ip route 2>/dev/null | grep -q '^default ' || [ "$i" -ge 20 ]; do i=$((i + 1)); sleep 1; done
 	{
 		echo "ifname=$ifname"
 		ip addr show 2>&1
 		echo "---resolv.conf---"
 		cat /etc/resolv.conf 2>&1
-		echo "---udhcpc.log---"
-		cat /tmp/udhcpc.log 2>&1
+		echo "---nmcli---"
+		nmcli -t device 2>&1
 		echo "---wget-test---"
 		wget -q -T 5 -O- http://example.com 2>&1 | head -c 200
 		echo
@@ -333,7 +326,10 @@ user = "$DEFAULT_USER"
 user_password_file = "/tmp/userpass"
 packages_extra = "$desktop_pkgs$doas_pkgs$more_pkgs"
 ANSWERS
+${MEDIUM_SETUP:-}
+install_start=\$(date +%s)
 private_install /usr/sbin/installer run --answers /tmp/answers.toml
+echo "mkinstalled: installer run took \$((\$(date +%s) - install_start)) s"
 
 # --- test-only extras around the real install: reopen what installer run closed, so this
 # script can add the DESKTOP=1 smoke-test scaffolding, the serial-console boot-report, and

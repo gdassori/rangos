@@ -2,7 +2,7 @@
 # Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
 # (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
 # boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
-# root account, wired networking, the package front door `ao` with its one doas rule (T05.2),
+# root account, the network of the live medium with the Wi-Fi joined on it (T11.21), the package front door `ao` with its one doas rule (T05.2),
 # the settings mise runs with (T05.7),
 # `rang` with the shipped agent definitions and the service that writes the agent state at
 # every boot (T06.8), and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
@@ -627,6 +627,12 @@ install_locked() {
 # adds no file to the target, it keeps them there whatever becomes of that dependency.
 BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub git doas libstdc++ libgcc"
 
+# The network, the time and the log (T11.21, D03.1, D03.5, D03.6; install_network below): what
+# recipe.conf gives the hardware variants for them (PACKAGES_core_hw).
+NETWORK_PACKAGES="eudev dbus elogind networkmanager networkmanager-wifi networkmanager-cli networkmanager-tui iwd wireless-regdb iproute2 chrony"
+# Their configuration, as the tree it is on the installed system.
+INSTALLED_FILES=/usr/share/os/installed
+
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
 
@@ -748,21 +754,65 @@ root_locked() {
 	esac
 }
 
-# install_network (F35): the installed system brings the loopback interface up and asks for
-# an address on the first wired interface, at boot, the way the live medium does (D03.2).
-# With no such interface, or no cable, boot goes on without one. Wi-Fi and NetworkManager
-# (D03.5) come with the service set of a later task.
+# install_network (T11.21, F84, D03.1, D03.5): the network, time and log services of the
+# hardware variants of the live medium, on every installed system, also on one installed from
+# core-vm, whose own small set is for tests. NetworkManager is the only manager of the
+# interfaces: `networking` is not enabled, and no boot waits for an address. It needs udev,
+# so the device manager is eudev here (D03.2), not mdev.
+# Their configuration is $INSTALLED_FILES, which build.sh fills from overlay-hw/: the medium
+# and the disk have the same files, and none is written here.
 install_network() {
-	[ -e "$target/etc/init.d/networking" ] || die "no networking service in $target (it is part of the base package set)"
-	cat > "$target/etc/network/interfaces" <<'INTERFACES'
-# Written by the installer. Loopback, and DHCP on the first wired interface when there is one.
-auto lo
-iface lo inet loopback
+	[ -d "$INSTALLED_FILES/etc" ] || die "no $INSTALLED_FILES on this medium (it is part of the image)"
+	(cd "$INSTALLED_FILES" && find . -type f) | while IFS= read -r in_f; do
+		in_f=${in_f#./}
+		mkdir -p "$target/${in_f%/*}" && cp "$INSTALLED_FILES/$in_f" "$target/$in_f" &&
+			chown 0:0 "$target/$in_f" && chmod 644 "$target/$in_f" || exit 1
+	done || die "cannot copy $INSTALLED_FILES to $target"
+	for s in udev udev-trigger; do
+		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
+		ln -sf "/etc/init.d/$s" "$target/etc/runlevels/sysinit/$s"
+	done
+	for s in syslog klogd dbus elogind iwd networkmanager chronyd; do
+		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
+		ln -sf "/etc/init.d/$s" "$target/etc/runlevels/default/$s"
+	done
+}
 
-auto eth0
-iface eth0 inet dhcp
-INTERFACES
-	ln -sf /etc/init.d/networking "$target/etc/runlevels/boot/networking"
+# wifi_joined <file>: a NetworkManager profile of a Wi-Fi network this medium has joined.
+# Not one it has tried and never joined (a mistyped passphrase leaves one): NetworkManager
+# records the time 0 for that. Reads no other line of the file than these two.
+wifi_joined() {
+	wj=$(awk -F= '/^\[/ { s = $0 }
+		s == "[connection]" && ($1 == "type" || $1 == "uuid") { v[$1] = $2 }
+		END { print v["type"], v["uuid"] }' "$1") || return 1
+	case $wj in 'wifi '?* | '802-11-wireless '?*) ;; *) return 1 ;; esac
+	! grep -qxF "${wj#* }=0" /var/lib/NetworkManager/timestamps 2>/dev/null
+}
+
+# carry_wifi (T11.21): the Wi-Fi networks joined on this medium, with their passphrases, so
+# that a laptop without a cable has a network at its first start. The files are
+# NetworkManager's own (/etc/NetworkManager/system-connections), copied as they are, mode
+# 0600. Not iwd's /var/lib/iwd: NetworkManager decides which network is joined and gives iwd
+# the passphrase; iwd then writes its file by itself.
+# A passphrase never goes into the history of /etc (X22). So this runs after the install
+# commit, and only if the repository ignores the directory: asked of git, before the first
+# file is written. Nothing of a profile is printed, not even the name of the network.
+carry_wifi() {
+	cw_dir=/etc/NetworkManager/system-connections
+	cw_n=0
+	for f in "$cw_dir"/*; do
+		[ -f "$f" ] && [ ! -L "$f" ] && wifi_joined "$f" || continue
+		if [ "$cw_n" -eq 0 ]; then
+			etc_git check-ignore -q "${cw_dir#/etc/}/profile" ||
+				die "the repository of $target/etc does not ignore $cw_dir: no Wi-Fi network is carried over"
+			mkdir -p "$target$cw_dir" || die "cannot create $target$cw_dir"
+		fi
+		cw_to=$target$cw_dir/${f##*/}
+		(umask 077 && cp "$f" "$cw_to") && chown 0:0 "$cw_to" && chmod 600 "$cw_to" ||
+			die "cannot carry a Wi-Fi network over to $target"
+		cw_n=$((cw_n + 1))
+	done
+	[ "$cw_n" -eq 0 ] || log "Wi-Fi networks joined on this medium and carried over: $cw_n"
 }
 
 # install_mise_profile (T05.7, D05.4): the settings mise runs with on the installed system,
@@ -1193,12 +1243,12 @@ run_install() {
 
 	log "installing packages into $target (apk --root)"
 	i=0
-	# base_packages/fw_packages/extra_pkgs: deliberately unquoted, one word (package name) per
+	# base_packages/NETWORK_PACKAGES/fw_packages/extra_pkgs: deliberately unquoted, one word (package name) per
 	# apk argument - all are space-separated lists, never a single glob-able path.
 	# shellcheck disable=SC2086
 	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
-		add $(base_packages) $fw_packages $extra_pkgs
+		add $(base_packages) $NETWORK_PACKAGES $fw_packages $extra_pkgs
 	do
 		i=$((i + 1))
 		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"
@@ -1263,10 +1313,10 @@ ENTRY
 	log "hostname, runlevels, console"
 	echo "$hostname_val" > "$target/etc/hostname"
 
-	for s in devfs dmesg mdev hwdrivers; do
+	for s in devfs dmesg; do
 		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/sysinit/$s"
 	done
-	for s in modules sysctl hostname bootmisc syslog seedrng hwclock; do
+	for s in modules sysctl hostname bootmisc seedrng hwclock; do
 		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/boot/$s"
 	done
 	ln -sf /etc/init.d/local "$target/etc/runlevels/default/local"
@@ -1303,6 +1353,7 @@ ENTRY
 
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git
+	carry_wifi
 
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
 	log "done; $disk is ready to boot"
@@ -1664,8 +1715,8 @@ cmd_links() {
 	exit 0
 }
 
-# Wi-Fi is NetworkManager's (D03.5), which is not on the medium yet: until it is, the list
-# is empty and joining is refused with that reason.
+# Wi-Fi is NetworkManager's (D03.5). On core-vm, which has none, the list is empty and joining
+# is refused with that reason. A network joined here is carried over to the disk (carry_wifi).
 cmd_wifi_list() {
 	command -v nmcli >/dev/null 2>&1 || exit 0
 	nmcli -t -f signal,ssid device wifi list 2>/dev/null || true

@@ -96,6 +96,11 @@ keeps the sessions, and the log is in memory (`logread`). `recipe.conf` names th
 each variant (`SERVICES_*`); the files only those two variants have are in `overlay-hw/`.
 Nothing listens on the network (`test/services.sh`).
 
+An installed system has the same network, whichever variant installed it, with the same files
+(`test/installed-network.sh`); its log is in `/var/log/messages`. A Wi-Fi network joined on the
+live medium comes along with its passphrase, in a file only root can read and which the history
+of `/etc` leaves out.
+
 The recipe also carries the version and the channel of the release it builds
 (`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
 the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.

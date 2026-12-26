@@ -772,6 +772,15 @@ rootfs() {
   done < "$OUT/.overlay.list"
   done
   rm -f "$OUT/.overlay.list"
+  # What the installed system has in common with the hardware variants (T11.21): the installer
+  # copies it to the disk from here, whichever variant it runs on. Any other file of
+  # overlay-hw/ is for the medium only.
+  for p in etc/NetworkManager etc/conf.d etc/network; do
+    mkdir -p "$OUT/rootfs/usr/share/os/installed/$p" &&
+      cp -R "overlay-hw/$p/." "$OUT/rootfs/usr/share/os/installed/$p/" || die "cannot copy overlay-hw/$p"
+  done
+  chown -R 0:0 "$OUT/rootfs/usr/share/os/installed" &&
+    chmod -R u=rwX,go=rX "$OUT/rootfs/usr/share/os/installed" || die "cannot set the modes of usr/share/os/installed"
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
   sed -i "s|@DEFAULT_USER@|$DEFAULT_USER|g" "$OUT/rootfs/etc/init.d/os-data" \
     "$OUT/rootfs/etc/init.d/os-session" "$OUT/rootfs/etc/init.d/os-agent-state" \
