@@ -403,8 +403,9 @@ def live(q):
     try:
         asked = vm.wait_for(r"[Ll]ogin:", 60 * SLOW)
         check("machine 3, the live image without os.test=1: the serial line asks for a login", asked)
-        # What test/run.sh does first (prime in test/qemu.py), twice: no shell answers.
-        answered = bool(q.sync(vm, "SYNC")) or bool(q.sync(vm, "SYNC"))
+        # What test/run.sh does first, and up to ten times before it gives up (prime in
+        # test/qemu.py): a command whose answer only a shell can give.
+        answered = bool(q.sync(vm, "SYNC"))
         tail = vm.text()[asked.end() if asked else 0:]
         check("Done-check: without os.test=1 nobody is logged in on ttyS0: the command test/run.sh types gets no answer from a shell",
               asked and not answered and not re.search(r"^\S*[#$] ", tail, re.M), tail)

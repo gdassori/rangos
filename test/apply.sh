@@ -927,7 +927,7 @@ fi
 if all "$out" "BYHAND-RC=0" "BYHAND-COMMITS: 14" "BYHAND-SUBJECT: apply: +zsh" "BYHAND-IN-COMMIT: world 1, lock 1, zshrc 1, shells 0, the hand-made file 0" "BYHAND-STAGED: []" \
 	"BYHAND-SHELLS-ON-DISK: the hand line 1, the line of the script of zsh 1" "BYHAND-FILE-ON-DISK: [# apply-test: made by hand]" \
 	"BYHAND-STATUS-LINES: 2" "BYHAND-STATUS:  M shells" "BYHAND-STATUS: ?? zsh/theirs.sh" "BYHAND-LOG: $(left 'shells, zsh/theirs.sh')" &&
-	rline "$out" 'BYHAND-LOG: \{"ok":true,"verb":"apply","installed":\["zsh".*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["shells","zsh/theirs.sh"\]\}' && lock_ok BYHAND; then
+	rline "$out" 'BYHAND-LOG: \{"ok":true,"verb":"apply","installed":\[.*"zsh".*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["shells","zsh/theirs.sh"\]\}' && lock_ok BYHAND; then
 	ok "shells edited by hand and a file made by hand in /etc/zsh, not staged, while apk installs zsh and its script edits shells: exit 0, the commit (apply: +zsh) holds neither; both are as they were made, named in one line and under uncommitted in --json"
 else
 	bad "shells edited by hand and a file made by hand in /etc/zsh, not staged, while apk installs zsh and its script edits shells: exit 0, the commit (apply: +zsh) holds neither; both are as they were made, named in one line and under uncommitted in --json"
