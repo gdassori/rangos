@@ -195,9 +195,44 @@ A run on any other branch only dry-runs the publish step: it generates and check
 pages (`site/check.py`; a broken site fails the job) and keeps them as the `site-preview`
 artifact of the workflow run, but never writes to the published site. The generator lives
 in [`site/`](site/), keeps at most the latest 50 runs, and writes pages that load nothing
-from any other site. Of a run's report only `run.json`, the screenshots it lists and the
-showcase captures are published; console logs and anything else in the report are not
-(`site/test.py` checks this without a VM).
+from any other site. Of a run's report only `run.json`, the screenshots it lists, the
+showcase captures and the film of the run are published; console logs and anything else in
+the report are not (`site/test.py` checks this without a VM).
+
+### The film of a run
+
+`test/ci-list.py` runs every test of the list in a terminal of 120 columns by 36 rows (a
+pseudo-terminal: nothing can be typed into it, a read from it ends at once, `TERM` is
+`dumb` and the pagers are `cat`, so the log holds the same text as before) and records
+what each test prints with its timing, one asciicast file per test. At the end of the test
+job `test/ci-film.py` makes one film of the run from those recordings: per test a card
+with its command, its result and its counts, then its terminal as it drew it; then the
+pictures of the graphical smoke test with their captions; then the table of the results.
+The film is rendered, not recorded (a terminal emulator replays each recording, the frames
+are drawn and encoded as H.264 in an MP4 of 1280x720), and it is not in real time: every
+silence of two seconds or more is one second of film, the rest runs eight times faster,
+and at most thirty rows of output appear per second; the tests together are held to six
+minutes of film by running all of them a little faster. The cards and the bar on top of the
+terminal say so. The home directory of the runner is shown as `/home/user`.
+
+The page of a run shows its film on top, with the list of the tests under it: an entry
+moves the film to that test. The recordings of one run are bounded (16 MiB together): a
+test whose recording was cut or is missing for that keeps its card and its entry, and both
+say so. `site/check.py` requires of a run that has a film that the file is an MP4 a browser
+plays, of the recorded duration, size and checksum, within 10 MiB, and that every test of
+the table has its entry, with its name and its result, in order and inside the film. A run
+whose film could not be made, or is not one the checker would accept (`site/add_run.py`
+asks the same function), is published without it and its page says why. Films are kept for
+the latest 12 runs; the page of an older run says that its film is no longer kept. The
+recordings stay in the `report` artifact of the workflow run and are not published. What
+the film needs (a terminal emulator, an imaging library and an encoder, each pinned by
+version and sha256 in `test/film-requirements.txt`) is installed by `test/film-setup.sh`
+into `out/`; `test/film-test.py` renders a film from a made-up job and checks its frames,
+without a VM.
+
+A video of the graphical session can take the place of the pictures: when `run.json` of
+the report has `"desktop_film": {"file": "<name>.mp4", "caption": "..."}` and that file is
+in the report, `test/ci-film.py` puts it into the film where the pictures would be.
 
 ## Privacy guard
 

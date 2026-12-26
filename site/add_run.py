@@ -15,6 +15,9 @@ explicit list of files is taken from it, whether the run passed or failed:
   showcase/index.json          rewritten here with the known fields only (site/lib.py
                                lists them)
   showcase/<id>.txt|.ansi      the captures that manifest lists
+  film.mp4                     the film of the run, if run.json records one and the file is
+                               that film (site/film.py); the recordings it was made from
+                               (casts/) stay in the report
 
 Anything else in <report_dir> (logs of any kind, files a later change of a test or of the
 workflow may leave there) is ignored and named on stderr. Run site/build.py afterwards to
@@ -25,6 +28,9 @@ import os
 import re
 import shutil
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import film  # noqa: E402
 
 
 PNG_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.png")
@@ -124,14 +130,20 @@ def main():
     taken = ["run.json"]
     taken += copy_screenshots(run, report_dir, dest)
     taken += copy_showcase(os.path.join(report_dir, "showcase"), os.path.join(dest, "showcase"))
+    taken += film.copy_film(run, report_dir, dest)
 
     with open(os.path.join(dest, "run.json"), "w", encoding="utf-8") as f:
         json.dump(run, f, indent=2, sort_keys=True)
         f.write("\n")
 
     print(f"add_run: added run {run_id} to {dest}: {', '.join(taken)}")
-    for rel in ignored_files(report_dir, taken):
-        print(f"add_run: not published (not in the list of report files): {rel}", file=sys.stderr)
+    ignored = ignored_files(report_dir, taken)
+    recordings = [rel for rel in ignored if rel.startswith("casts/")]
+    if recordings:
+        print(f"add_run: not published: the {len(recordings)} file(s) of casts/ (the recordings the film is made from)")
+    for rel in ignored:
+        if rel not in recordings:
+            print(f"add_run: not published (not in the list of report files): {rel}", file=sys.stderr)
     return 0
 
 
