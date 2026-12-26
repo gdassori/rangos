@@ -6,6 +6,7 @@
 //! sanitised and cut short here.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use view_core::sanitize;
 
 /// The line is never longer than this many characters.
@@ -38,6 +39,23 @@ fn first_line(command: &mut Command) -> Option<String> {
 /// The line, or only the time when there is no `os-status`.
 pub fn line(places: &Places) -> String {
     first_line(Command::new(&places.program).arg("--plain")).unwrap_or_else(|| clock().0)
+}
+
+/// A thread that reads the line each time it is asked and calls `there` when it has one.
+/// Questions that came meanwhile are one question. It ends when nobody asks any more.
+pub fn reader(places: Places, there: impl Fn() + Send + 'static) -> (Sender<()>, Receiver<String>) {
+    let (ask, asked) = channel();
+    let (tell, told) = channel();
+    std::thread::spawn(move || {
+        while asked.recv().is_ok() {
+            while asked.try_recv().is_ok() {}
+            if tell.send(line(&places)).is_err() {
+                break;
+            }
+            there();
+        }
+    });
+    (ask, told)
 }
 
 /// The local time as `HH:MM`, and the seconds left in this minute.
@@ -107,8 +125,8 @@ mod tests {
     /// The line of the image's own `os-status`, on fixtures.
     fn shown(dir: &Path) -> String {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../overlay/usr/libexec/os/os-status");
-        let mut command = Command::new("sh");
-        command.args([script, "--plain"]).env("OS_STATUS_RUN", dir.join("run")).env("OS_STATUS_POWER", dir.join("power"));
+        let mut command = Command::new(script);
+        command.arg("--plain").env("OS_STATUS_RUN", dir.join("run")).env("OS_STATUS_POWER", dir.join("power"));
         first_line(&mut command).unwrap()
     }
 
@@ -156,6 +174,14 @@ mod tests {
     fn without_the_program_there_is_the_time() {
         let places = Places { program: PathBuf::from("/nonexistent/os-status"), state: PathBuf::from("/nonexistent") };
         assert_eq!(line(&places).len(), 5);
+        // The same through the thread: each question has an answer, and is announced.
+        let (tx, there) = mpsc::channel();
+        let (ask, told) = reader(places, move || tx.send(()).unwrap());
+        for _ in 0..2 {
+            ask.send(()).unwrap();
+            there.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(told.try_recv().unwrap().len(), 5);
+        }
     }
 
     #[test]
