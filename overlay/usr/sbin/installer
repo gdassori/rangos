@@ -11,8 +11,9 @@
 #
 # Usage: installer <subcommand> [args...]
 #   installer plan --disk <disk> [--dry-run]
-#                               prints the erase list and the disk layout; never touches
-#                               the disk, with or without --dry-run.
+#                               prints the erase list, the disk layout, and the firmware
+#                               packages picked for this machine with the reason for each;
+#                               never touches the disk, with or without --dry-run.
 #   installer run --answers <file>
 #                               scripted install; see the answers-file format below.
 #   installer run --disk <disk> --confirm-name <name> [--passphrase-file <f>] [...]
@@ -29,6 +30,12 @@
 #                               missing, empty or unusable is refused before the disk is
 #                               touched. The passphrase can come from stdin
 #                               (--passphrase-file -), but not with --background.
+#                               The firmware packages are those `plan` shows; if the
+#                               package index cannot give them the disk is not touched.
+#   plan and run also take --described-machine <file>, for tests only: the firmware is
+#                               picked for the machine the file describes, not for this one.
+#                               Refused unless the kernel command line has os.test=1; `plan`
+#                               and the output of `run` say so.
 #   installer net-state         prints "online" or "offline"; exits 0/1 to match.
 #   installer help [step]       usage, or static help text for one wizard step.
 #
@@ -207,10 +214,12 @@ mirror_branch() {
 
 cmd_plan() {
 	disk=
+	described=
 	while [ $# -gt 0 ]; do
 		case $1 in
 			--disk) [ $# -ge 2 ] || die "--disk needs a device"; disk=$2; shift 2 ;;
 			--dry-run) shift ;; # plan never changes anything, with or without this flag
+			--described-machine) [ $# -ge 2 ] || die "--described-machine needs a file"; described=$2; shift 2 ;;
 			*) die "plan: unknown argument: $1" ;;
 		esac
 	done
@@ -226,7 +235,280 @@ cmd_plan() {
 	echo "  new layout (GPT, D04.12):"
 	echo "    1  $esp   512 MiB  EFI System Partition (vfat, label ${PRODUCT_ID}-esp)"
 	echo "    2  $root  rest     LUKS2, ext4 inside (label ${PRODUCT_ID}-root)"
+	firmware_pick
+	printf '%s\n' "$fw_text"
 	exit 0
+}
+
+# ---------------------------------------------------------------------------
+# firmware (T11.20, D11.1, R02.7): the packages this machine needs
+# ---------------------------------------------------------------------------
+
+# The map: which driver of the installed kernel takes which PCI or USB device, and which
+# package has the firmware that driver asks for. Derived from the packages themselves by
+# scripts/firmware-map, whose head has the format.
+FIRMWARE_MAP=/usr/share/os/firmware.map
+# The first line of a machine description. The others, blank-separated:
+#   cpu <vendor id of /proc/cpuinfo> [virtual]
+#   device <modalias> [<driver bound to it, or -> [<firmware file it asks for>...]]
+MACHINE_HEAD="machine-description 1"
+
+# describe_machine: this machine, in that form. Ids only: no serial number, no hardware
+# address, no name a device gives itself.
+# Devices by their ids and not by the modules loaded: the installed kernel loads a driver
+# for each of them at its first start, and this medium may not carry that driver.
+describe_machine() {
+	echo "$MACHINE_HEAD"
+	awk -F '[ \t]*:[ \t]*' '
+		$1 == "vendor_id" && v == "" { v = $2 }
+		$1 == "flags" && (" " $2 " ") ~ / hypervisor / { h = " virtual" }
+		END { if (v != "") print "cpu " v h }' /proc/cpuinfo
+	for dm in /sys/bus/pci/devices/*/modalias /sys/bus/usb/devices/*/modalias; do
+		[ -r "$dm" ] || continue
+		dm_driver=- dm_files=
+		if [ -e "${dm%/modalias}/driver/module" ]; then
+			dm_driver=$(basename "$(readlink -f "${dm%/modalias}/driver/module")")
+			dm_files=$(modinfo -F firmware "$dm_driver" 2>/dev/null | tr '\n' ' ') || dm_files=
+		fi
+		printf 'device %s %s %s\n' "$(cat "$dm")" "$dm_driver" "$dm_files"
+	done
+}
+
+# firmware_rows <map>: reads a machine description on stdin and prints what `plan` shows,
+# then one line "= <package>...", the pick. Every device ends up in what is shown: with its
+# packages, among those that need none, or by its ids when the map has no answer for it.
+firmware_rows() {
+	awk -v head="$MACHINE_HEAD" '
+		function add(list, item) { return index(" " list " ", " " item " ") ? list : (list == "" ? item : list " " item) }
+		function pick(p,   a, n, i) { n = split(p, a, " "); for (i = 1; i <= n; i++) picked = add(picked, a[i]) }
+		# parse <modalias>: its n fields in F, n as the result; 0 if it is not a PCI or USB one.
+		function parse(m,   n, i, k, keys, at, w, widths) {
+			if (substr(m, 1, 4) == "pci:") {
+				n = split("v d sv sd bc sc i", keys, " "); split("8 8 8 8 2 2 2", widths, " ")
+			} else if (substr(m, 1, 4) == "usb:") {
+				n = split("v p d dc dsc dp ic isc ip in", keys, " "); split("4 4 4 2 2 2 2 2 2 2", widths, " ")
+			} else return 0
+			at = 5
+			for (i = 1; i <= n; i++) {
+				k = length(keys[i])
+				if (substr(m, at, k) != keys[i]) return 0
+				w = substr(m, at + k, widths[i])
+				if (length(w) != widths[i] || w ~ /[^0-9A-F]/) return 0
+				if (widths[i] == 8 && substr(w, 1, 4) == "0000") w = substr(w, 5)
+				F[i] = w
+				at += k + widths[i]
+			}
+			return at == length(m) + 1 ? n : 0
+		}
+		function kind(bus, c, s, d) {
+			if (bus == "usb") {
+				if (c == "E0" && s == "01") return "Bluetooth"
+				if (c == "01") return "audio"
+				if (c == "02" || c == "0A") return "network"
+				if (c == "03") return "input"
+				if (c == "08") return "storage"
+				if (c == "0E") return "camera"
+				return "device"
+			}
+			if (c == "01") return "storage"
+			if (c == "02") return s == "80" ? "wireless network" : "network"
+			if (c == "03") return "graphics"
+			if (c == "04") return s == "00" || s == "80" ? "multimedia" : "audio"
+			if (c == "0D") return s == "11" ? "Bluetooth" : "wireless"
+			if (c == "12") return "accelerator"
+			return "device"
+		}
+		function matches(value, pat) {
+			if (pat == "*" || pat == value) return 1
+			if (pat !~ /[*[]/) return 0
+			gsub(/\*/, ".*", pat)
+			return value ~ ("^" pat "$")
+		}
+		# ---- the description
+		NR == FNR {
+			if (FNR == 1) {
+				if ($0 != head) { bad = "its first line is not \"" head "\""; exit }
+			} else if ($1 == "cpu" && (NF == 2 || (NF == 3 && $3 == "virtual"))) {
+				cpu = $2; virtual = NF == 3
+			} else if ($1 == "device" && NF >= 2) {
+				if (count[$2]++) next
+				id[++nd] = $2
+				driver[nd] = NF > 2 && $3 != "-" ? $3 : ""
+				for (i = 4; i <= NF; i++) files[nd] = files[nd] " " $i
+				n = parse($2)
+				if (!n) { name[nd] = "device " $2; next }
+				bus[nd] = substr($2, 1, 3); fields[nd] = n
+				for (i = 1; i <= n; i++) field[nd, i] = F[i]
+				c = bus[nd] == "pci" ? 5 : 7
+				name[nd] = kind(bus[nd], F[c], F[c + 1]) " " toupper(bus[nd]) " " F[1] ":" F[2]
+				# Bridges, memory and the parts of the platform, and hubs: taken by the kernel
+				# itself, or by nothing; there is no firmware for them.
+				if (bus[nd] == "pci" ? F[5] ~ /^0[568]$/ : F[7] == "09") plain[nd] = 1
+				b = bus[nd]
+				cand[b, F[1] ":" F[2]] = cand[b, F[1] ":" F[2]] " " nd
+				cand[b, F[1] ":*"] = cand[b, F[1] ":*"] " " nd
+				cand[b, "*:*"] = cand[b, "*:*"] " " nd
+			} else if (NF && substr($1, 1, 1) != "#") {
+				bad = "line " FNR " is not understood"; exit
+			}
+			next
+		}
+		# ---- the map
+		/^# branch=/ { for (i = 2; i <= NF; i++) if (sub(/^kernel=/, "", $i)) kernel = $i; next }
+		$1 == "file" { for (i = 3; i <= NF; i++) owner[$i] = $2; next }
+		$1 == "pci" || $1 == "usb" {
+			for (i = 4; i <= NF; i++) {
+				n = split($i, p, ":")
+				key = p[1] ":" (n > 1 ? p[2] : "*")
+				if (!(($1, key) in cand)) continue
+				m = split(cand[$1, key], who, " ")
+				for (j = 1; j <= m; j++) {
+					d = who[j]
+					for (k = 3; k <= n; k++) if (!matches(field[d, k], p[k])) break
+					if (k <= n) continue
+					by[d] = add(by[d], $2)
+					a = substr($3, 1, 1)
+					if (a == "-") none[d, $2] = 1
+					else if (a == "?") maybe[d] = add(maybe[d], $2)
+					else if (a == "!") { absent[d] = add(absent[d], $2); lacks[d] = substr($3, 2) }
+					else if (a == "=") { other[d] = add(other[d], $2); from[d] = substr($3, 2) }
+					else {
+						takes[d] = add(takes[d], $2)
+						q = split($3, pk, ",")
+						for (k = 1; k <= q; k++) packs[d] = add(packs[d], pk[k])
+					}
+				}
+			}
+		}
+		# by_name <device>: the packages of the files its driver on this medium asks for.
+		function by_name(d,   a, n, i, len, got) {
+			n = split(files[d], a, " ")
+			for (i = 1; i <= n; i++)
+				for (len = length(a[i]); len > 3; len--)
+					if (substr(a[i], 1, len) in owner) { got = add(got, owner[substr(a[i], 1, len)]); break }
+			return got
+		}
+		function times(d) { return count[id[d]] > 1 ? " (" count[id[d]] " of them)" : "" }
+		# Two interfaces of one adapter give the same line: once is enough.
+		function say(line) { if (!said[line]++) rows = rows "    " line "\n" }
+		function tell(line) { if (!said[line]++) named = named "    " line "\n" }
+		function either(list) { gsub(/ /, " or ", list); return list }
+		END {
+			if (bad != "") { print "! " bad; exit }
+			for (d = 1; d <= nd; d++) {
+				if (packs[d] != "") {
+					pick(packs[d]); say(name[d] times(d) ", driver " either(takes[d]) ": " packs[d]); continue
+				}
+				if (other[d] != "") {
+					tell("not picked: " name[d] times(d) ", driver " either(other[d]) ", can use " from[d] ", which is not a linux-firmware package"); continue
+				}
+				if (absent[d] != "") {
+					tell("no package: " name[d] times(d) ", driver " either(absent[d]) ", asks for " lacks[d] ", which no linux-firmware package has"); continue
+				}
+				n = split(maybe[d], a, " "); open = ""
+				for (i = 1; i <= n; i++) if (!((d, a[i]) in none)) open = add(open, a[i])
+				if (open == "" && (by[d] != "" || plain[d])) {
+					idle += count[id[d]]; n = split(by[d], a, " ")
+					for (i = 1; i <= n; i++) drivers = add(drivers, a[i])
+					continue
+				}
+				# The map has no answer: what the driver of this medium asks for, if there is one.
+				got = by_name(d)
+				if (got != "") {
+					pick(got); say(name[d] times(d) ", not in the map, driver " driver[d] " of this medium asks for its files: " got)
+				} else {
+					split(files[d], a, " ")
+					tell("not known: " name[d] times(d) \
+						(open != "" ? ", driver " either(open) ", loads firmware the map cannot name" : ", no driver of linux-lts " kernel " takes it") \
+						(a[1] != "" ? "; driver " driver[d] " of this medium asks for " a[1] : ""))
+				}
+			}
+			if (virtual) say("processor " cpu ", in a virtual machine: no microcode, its host loads it")
+			else if (cpu == "GenuineIntel") { micro = "intel-ucode"; say("processor " cpu ": " micro " (microcode)") }
+			else if (cpu == "AuthenticAMD") { micro = "linux-firmware-amd-ucode amd-ucode"; say("processor " cpu ": " micro " (microcode)") }
+			else if (cpu != "") tell("not known: processor " cpu ", no microcode package for it")
+			else if (nd) tell("not known: the processor, which the description does not name")
+			pick(micro)
+			n = split(picked, a, " ")
+			for (i = 2; i <= n; i++) for (j = i; j > 1 && a[j] < a[j - 1]; j--) { t = a[j]; a[j] = a[j - 1]; a[j - 1] = t }
+			picked = ""
+			for (i = 1; i <= n; i++) picked = add(picked, a[i])
+			if (picked != "") print "  firmware packages: " picked
+			else if (!nd && cpu == "") print "  firmware packages: none, the description of the machine is empty"
+			else print "  firmware packages: none, nothing in this machine is known to need one"
+			printf "%s%s", rows, named
+			if (idle) { gsub(/ /, ", ", drivers); print "    no firmware needed: " idle " devices" (drivers != "" ? " (drivers " drivers ")" : "") }
+			print "= " picked
+		}' - "$1"
+}
+
+# firmware_pick: $fw_packages, the pick for this machine; $fw_text, what is shown of it. With
+# --described-machine ($described) for the machine that file describes: a test's fixture. No
+# answers file, environment variable or step of the wizard can name one, and it is refused
+# on a system that was not started for tests.
+firmware_pick() {
+	fw_note=
+	if [ -n "$described" ]; then
+		grep -qw 'os.test=1' /proc/cmdline 2>/dev/null ||
+			die "--described-machine is for tests only: this system was not started with os.test=1"
+		[ -f "$described" ] || die "no such machine description: $described"
+		fw_machine=$(cat "$described")
+		fw_note="  TEST: the firmware below is for the machine described in $described, NOT FOR THIS ONE"
+	else
+		fw_machine=$(describe_machine) || die "cannot read the devices of this machine"
+	fi
+	fw_map=/dev/null
+	if printf '%s\n' "$fw_machine" | grep -q '^device '; then
+		fw_map=$FIRMWARE_MAP
+		[ -r "$fw_map" ] || die "no $fw_map on this medium (it is part of the image)"
+	fi
+	fw_text=$(printf '%s\n' "$fw_machine" | firmware_rows "$fw_map") || die "cannot pick the firmware packages"
+	case $fw_text in
+		'! '*) die "the machine description ${described:-of this machine}: ${fw_text#! }" ;;
+	esac
+	fw_packages=$(printf '%s\n' "$fw_text" | sed -n 's/^= //p')
+	fw_text=${fw_note:+$fw_note
+}$(printf '%s\n' "$fw_text" | grep -v '^= ')
+}
+
+# base_packages: BASE_PACKAGES without linux-firmware-none once a linux-firmware package is
+# picked. One of the two has to be there: with neither, linux-lts pulls every firmware
+# package there is (R02.7).
+base_packages() {
+	case " $fw_packages" in
+		*" linux-firmware-"*) printf '%s\n' $BASE_PACKAGES | grep -vx linux-firmware-none | tr '\n' ' ' ;;
+		*) echo "$BASE_PACKAGES" ;;
+	esac
+}
+
+# firmware_available: refuses, before the first write to the disk, a pick the package index
+# cannot give. Asked of apk itself, with the index the install uses, on an empty root in
+# memory; nothing is installed there.
+firmware_available() {
+	[ -n "$fw_packages" ] || return 0
+	fa_root=$(mktemp -d) || die "run: no temporary directory; refusing before touching the disk"
+	set -- --root "$fa_root" --keys-dir /etc/apk/keys --no-cache \
+		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community"
+	fa_try=1
+	# --simulate makes no database: an empty one comes first. One word per package, like the
+	# install itself.
+	# shellcheck disable=SC2086
+	until fa_out=$(apk --root "$fa_root" --initdb add 2>&1 && apk "$@" add --simulate $fw_packages 2>&1); do
+		# A failure of the network is tried again (F13). Without an index apk also says that
+		# there is no such package, after a warning; without the warning it is the answer.
+		case $fa_out in
+			*WARNING:*) ;;
+			*"unable to select packages"*) fa_try=3 ;;
+		esac
+		if [ "$fa_try" -ge 3 ]; then
+			rm -rf "$fa_root"
+			printf '%s\n' "$fa_out" >&2
+			die "run: the package index of $BRANCH cannot give the firmware packages of this machine ($fw_packages); refusing before touching the disk"
+		fi
+		fa_try=$((fa_try + 1))
+		sleep 2
+	done
+	rm -rf "$fa_root"
 }
 
 # ---------------------------------------------------------------------------
@@ -739,6 +1021,7 @@ cmd_run() {
 	extra_pkgs=
 	recfile=
 	background=
+	described=
 
 	# --background first: it makes every refusal below one the views show.
 	for a in "$@"; do
@@ -758,6 +1041,7 @@ cmd_run() {
 			--user) [ $# -ge 2 ] || die "--user needs a value"; user_val=$2; shift 2 ;;
 			--user-password-file) [ $# -ge 2 ] || die "--user-password-file needs a file"; userpassfile=$2; shift 2 ;;
 			--timezone) [ $# -ge 2 ] || die "--timezone needs a value"; timezone_val=$2; shift 2 ;;
+			--described-machine) [ $# -ge 2 ] || die "--described-machine needs a file"; described=$2; shift 2 ;;
 			*) die "run: unknown argument: $1" ;;
 		esac
 	done
@@ -895,6 +1179,10 @@ run_install() {
 	trap 'run_end $?' EXIT
 	run_signals
 
+	firmware_pick
+	printf '%s\n' "$fw_text"
+	firmware_available
+
 	log "laying out $disk (os-data-init, D04.12)"
 	lay_out
 
@@ -905,12 +1193,12 @@ run_install() {
 
 	log "installing packages into $target (apk --root)"
 	i=0
-	# BASE_PACKAGES/extra_pkgs: deliberately unquoted, one word (package name) per apk
-	# argument - both are space-separated lists, never a single glob-able path.
+	# base_packages/fw_packages/extra_pkgs: deliberately unquoted, one word (package name) per
+	# apk argument - all are space-separated lists, never a single glob-able path.
 	# shellcheck disable=SC2086
 	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
-		add $BASE_PACKAGES $extra_pkgs
+		add $(base_packages) $fw_packages $extra_pkgs
 	do
 		i=$((i + 1))
 		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"
@@ -945,9 +1233,16 @@ FSTAB
 	[ -n "$luksuuid" ] || die "no LUKS UUID for $root"
 	cmdline="console=ttyS0 cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
 	mkdir -p "$target/boot/efi/Alpine"
+	# The processor's microcode, if a package of it was picked, goes before the initramfs in
+	# the same image: the kernel takes it from there at its very start, and nowhere else.
+	microcode=
+	for u in intel-ucode.img amd-ucode.img; do
+		if [ -f "$target/boot/$u" ]; then microcode="$microcode /boot/$u"; fi
+	done
+	# shellcheck disable=SC2086
 	chroot "$target" /usr/bin/efi-mkuki -c "$cmdline" -k "$kver" \
 		-S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi \
-		/boot/vmlinuz-lts /boot/initramfs-lts
+		/boot/vmlinuz-lts $microcode /boot/initramfs-lts
 	[ -s "$target/boot/efi/Alpine/linux-lts.efi" ] || die "no UKI written"
 
 	log "boot loader (systemd-boot)"
@@ -1646,7 +1941,7 @@ cmd_help() {
 	fi
 	case $1 in
 		network) echo "network: Ethernet connects by itself; Wi-Fi needs NetworkManager on the medium. The step can be skipped, but the install itself downloads packages (installer net-state to check)." ;;
-		disk) echo "disk: pick the disk to erase; type its exact name to choose it (installer plan --disk <disk> to preview, nothing is changed). The medium this installer runs from is not listed." ;;
+		disk) echo "disk: pick the disk to erase; type its exact name to choose it (installer plan --disk <disk> to preview, with the firmware picked for this machine; nothing is changed). The medium this installer runs from is not listed." ;;
 		luks) echo "luks: the disk-encryption passphrase, asked twice on the terminal, never shown; the disk is always encrypted." ;;
 		user) echo "user: the one account's name and password (asked on the terminal), plus the hostname." ;;
 		agent) echo "agent: optional; this version leaves the agent for the installed system." ;;

@@ -1,0 +1,9 @@
+machine-description 1
+# The machine amd-qualcomm of test/firmware-trim.sh: AMD processor and graphics, Qualcomm
+# ath12k wireless and Bluetooth; with parts that need no firmware.
+cpu AuthenticAMD
+device pci:v00001022d00001507sv000017AAsd00005130bc06sc00i00 -
+device pci:v00001002d0000150Esv000017AAsd00005130bc03sc80i00 - amdgpu/gc_11_5_0_pfp.bin
+device pci:v000017CBd00001107sv000017AAsd0000E0E9bc02sc80i00 - ath12k/WCN7850/hw2.0/*
+device pci:v0000144Dd0000A80Csv0000144Dsd0000A801bc01sc08i02 nvme
+device usb:v0489pE10Dd0001dcE0dsc01dp01icE0isc01ip01in00 -
