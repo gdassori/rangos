@@ -1064,7 +1064,7 @@ Dated snapshots of the Alpine packages in the project apk repository (ruling 1.3
 
 ### T05.12 Generations: `rang generations`, `rang rollback <gen>`, package cache of the last N [M2]
 Generations: `rang generations`, `rang rollback <gen>`, package cache of the last N (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-26 (branch task/T05.12), with part (b) of F90.
 - Depends: T05.11
 - Done-check: on an installed disk: three `ao` changes give three generations in `rang generations` (commit, date, summary of the package delta); `rang rollback <first>` with the NIC off restores the first package set exactly (`apk info -v` equals that generation's lock) and creates a new generation (history is never rewritten); the cache holds the packages of the last N=3 generations and `apk cache` stays within them after a fourth change; a rollback to a generation older than N without network fails with a message naming the missing packages.
 - Out of scope: boot entries per generation (X22: none), user data.
