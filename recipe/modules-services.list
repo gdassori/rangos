@@ -1,7 +1,7 @@
 # Kernel modules the services of the hardware variants ask for (D03.1, T03.9), on top of
 # recipe/modules.list and recipe/modules-hw.list. Same format: <glob>  # reason.
 # Not here: the drivers of the network cards themselves, wired and wireless, and their
-# firmware (finding F76). Without a wireless driver iwd runs and has no device.
+# firmware (T02.17). Without a wireless driver iwd runs and has no device.
 
 # iwd (D03.5): it does its cryptography in the kernel, through AF_ALG, and exits at start
 # when a cipher is missing. The rest of what it asks for is built into linux-lts.

@@ -80,7 +80,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   sysctl, which the table gives it.
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
-  modules. The drivers of the network cards are not in the image (F76), so iwd has no device yet.
+  modules. The drivers of the network cards are not in the image yet (T02.17), so iwd has no device.
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
   differ by kernel, firmware and packages, not by init logic.
 - Rejected: s6/dinit (Alpine and OpenRC are ruled in D1); a separate `live` runlevel (the live
