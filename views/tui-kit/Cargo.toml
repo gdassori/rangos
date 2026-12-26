@@ -1,0 +1,14 @@
+[package]
+name = "tui-kit"
+version = "0.1.0"
+edition = "2021"
+description = "What the terminal programs of this workspace share: entering and leaving the full-screen terminal, and the one way text reaches a cell (sanitised)"
+license = "MIT"
+
+[lib]
+name = "tui_kit"
+path = "src/lib.rs"
+
+[dependencies]
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+view-core = { path = "../view-core" }

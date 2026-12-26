@@ -4,11 +4,7 @@
 //! 4 view archived or unknown name, 5 a source failed (`--once`), 130 `Ctrl-c`.
 use crate::tui;
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
-use ratatui::crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
-};
-use ratatui::crossterm::{cursor, execute};
+use ratatui::crossterm::event;
 use ratatui::Terminal;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
@@ -87,14 +83,13 @@ fn resolve(target: &str) -> Result<PathBuf, u8> {
     Err(4)
 }
 
+/// The terminal of a view: full screen (`tui_kit`), with the mouse.
 fn restore_terminal() {
-    let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
-    let _ = disable_raw_mode();
+    tui_kit::leave(true);
 }
 
 fn init_terminal() -> io::Result<()> {
-    enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, cursor::Hide)
+    tui_kit::enter(true)
 }
 
 pub fn run(o: &Opts) -> u8 {
@@ -140,11 +135,7 @@ pub fn run(o: &Opts) -> u8 {
 
 fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
     // A panic restores the terminal before its message is printed.
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        restore_terminal();
-        hook(info);
-    }));
+    tui_kit::leave_on_panic(true);
     // SIGTERM, SIGHUP and a SIGINT sent from outside end the view cleanly; SIGTSTP stops
     // it and SIGCONT redraws. Raw mode turns the keys for these off: no key suspends.
     let got = Arc::new(AtomicUsize::new(0));

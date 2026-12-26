@@ -40,7 +40,7 @@ fn order(ca: Class, a: &Row, cb: Class, b: &Row) -> Ordering {
 /// The row of a line that holds shell syntax. It is built from nothing but the fact that
 /// such a line was typed; what it runs is `resolve::shell_argv`.
 fn shell_row() -> Row {
-    Row::new(Kind::Shell, "Run in a shell", "the line as typed, by bash", false, Target::Shell)
+    Row::new(Kind::Shell, "Run in a shell", "the line, by the login shell", false, Target::Shell)
 }
 
 fn is_path(word: &str) -> bool {

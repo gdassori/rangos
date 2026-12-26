@@ -219,7 +219,7 @@ not applied here: it is Q08.5.
 
 | Action | Desktop (sway) | TTY (tmux) |
 |---|---|---|
-| Terminal | `Mod+Return` (foot) | `M-Enter` (in tmux: new shell window; in the launcher on vt1, empty box: `bash -l`, D08.10) |
+| Terminal | `Mod+Return` (foot) | `M-Enter` (in tmux: new shell window; in the launcher on vt1, empty box: the account's login shell with `-l`, D08.10) |
 | Agent window (scratchpad, toggle) | `Mod+Space` (Q08.5 proposes `Mod+a`, as on the TTY) | `M-a` |
 | Launcher (superseded 2026-12-25: was "view in a floating foot"; now the launcher of D08.10) | `Mod+d` (Q08.5 proposes `Mod+Space`, keeping `Mod+d` as a second binding) | home screen of vt1; `M-Space` popup in tmux; `rang launcher` from a shell |
 | Run the selected row in a terminal (inside the launcher) | `Alt+Enter` | `M-Enter` |
@@ -440,12 +440,13 @@ for display as in D07.2's confirm modal.
 | `system` | The `rang` verb of the row. `session` attaches the tmux layout; `shell` is the terminal (below); `agent` is `rang agent start`. |
 | `install · <route>` | Nothing is installed by the first Enter. The footer becomes a choice, D05.6's own: `[a] install`, `[t] try`, `Esc`. On `a` or `t` the launcher runs the argv that `ao which --json <name>` returns for that choice, as a text program (so `ao`'s own output, its password or broker prompt and its failure are in front of the user), and on exit 0 runs the command that was typed, with its arguments. `note` rows print their text; `alias` rows offer the real name. |
 | `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start -- <text>`, the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id of `/run/os/agent.state`); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
-| Text with shell syntax (`\|`, `>`, `&&`, `;`, `$(`) | Not interpreted. A row `Run in a shell` appears; Enter opens the terminal and runs `bash -lc <the typed line>` there, the line as one argv element. Only text the user typed can reach this row, never text from a source. |
+| Text with shell syntax (`\|`, `>`, `&&`, `;`, `$(`) | Not interpreted. A row `Run in a shell` appears; Enter opens the terminal and runs `<the account's login shell> -lc <the typed line>` there, the line as one argv element. The shell is the one the account database names for the current user (the seventh field of the user's line in `/etc/passwd`, looked up by uid; never a name written in the launcher, never `$SHELL`); when that field is empty, or names a file that is not there or cannot be run, the row says so and Enter runs nothing. Only text the user typed can reach this row, never text from a source. (Decided 2026-12-25 by the orchestrator, finding F71: this sentence said `bash -lc`, and no variant ships bash.) |
 | Nothing typed | Enter runs the selected home row. |
 
 **The terminal, one keystroke away.** Desktop: `Mod+Return` opens foot, unchanged (D08.9). TTY variants:
-`M-Enter` in the launcher with an empty box starts `bash -l` on the console (the same key tmux uses for a new
-shell window in D08.9); `exit` or `Ctrl-d` returns to the launcher. `shell` typed in the box does the same.
+`M-Enter` in the launcher with an empty box starts the account's login shell with `-l` on the console (the
+same shell as the row `Run in a shell`, and the same rule when it cannot be run: decided 2026-12-25 by the
+orchestrator, finding F71; the same key tmux uses for a new shell window in D08.9); `exit` or `Ctrl-d` returns to the launcher. `shell` typed in the box does the same.
 From a shell, `rang launcher` is the way back in place.
 
 **`rang session`** keeps its meaning (D08.2): the tmux layout, started on demand, `agent` and `sh` windows,
@@ -571,7 +572,8 @@ user).
 
 - argv, never a shell. The launcher starts every program with `execvp` on an argv it built from tokens. No
   source's text is ever joined into a string that a shell reads. The one shell row passes the user's own
-  typed line as a single element to `bash -lc`, and only on that explicit row.
+  typed line as a single element to the account's login shell with `-lc` (decided 2026-12-25 by the
+  orchestrator, finding F71), and only on that explicit row.
 - `.desktop` `Exec` lines are parsed by the Desktop Entry rules into an argv (quoting, `%%`); field codes
   (`%f %u %F %U %i %c %k`) are dropped since the launcher passes no files; an `Exec` that does not parse is
   not listed. No `sh -c` is added around it.

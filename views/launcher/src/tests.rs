@@ -1,5 +1,5 @@
 //! The ranking fixtures and the injection table (T08.13), on a made-up system under the
-//! temporary directory. The product id of these paths is a made-up one too: the crate takes
+//! temporary directory (the fixture `Fx`, which the tests of the skins use too). The product id of these paths is a made-up one too: the crate takes
 //! every path from `Sources`.
 use crate::cli::{self, Setup};
 use crate::history::{History, Settings};
@@ -11,19 +11,21 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The uid of the user of the fixtures.
+pub(crate) const FX_UID: u32 = 4242;
 const DAY: i64 = 86400;
-const NOW: i64 = 20_000 * DAY;
+pub(crate) const NOW: i64 = 20_000 * DAY;
 
 /// A program of the fixtures: it writes its arguments, one per line, to `ran` in the
 /// directory it is started in. Nothing but a test ever runs it.
 const RECORDER: &str = "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > ran\n";
 
-struct Fx {
-    dir: PathBuf,
+pub(crate) struct Fx {
+    pub(crate) dir: PathBuf,
 }
 
 impl Fx {
-    fn new(name: &str) -> Fx {
+    pub(crate) fn new(name: &str) -> Fx {
         let dir = std::env::temp_dir().join(format!("launcher-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -34,28 +36,28 @@ impl Fx {
         fx
     }
 
-    fn path(&self, rel: &str) -> String {
+    pub(crate) fn path(&self, rel: &str) -> String {
         self.dir.join(rel).to_str().unwrap().to_string()
     }
 
-    fn file(&self, rel: &str, content: &str) {
+    pub(crate) fn file(&self, rel: &str, content: &str) {
         let p = self.dir.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, content).unwrap();
     }
 
-    fn exe(&self, rel: &str) {
+    pub(crate) fn exe(&self, rel: &str) {
         self.file(rel, RECORDER);
         std::fs::set_permissions(self.dir.join(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn programs(&self, names: &[&str]) {
+    pub(crate) fn programs(&self, names: &[&str]) {
         for n in names {
             self.exe(&format!("usr/bin/{n}"));
         }
     }
 
-    fn sources(&self, graphical: bool) -> Sources {
+    pub(crate) fn sources(&self, graphical: bool) -> Sources {
         let d = &self.dir;
         Sources {
             path: vec![d.join("usr/bin"), d.join("home/.local/bin")],
@@ -67,10 +69,19 @@ impl Fx {
             graphical,
             desktops: vec![],
             cache: None,
+            passwd: Some(d.join("etc/passwd")),
+            uid: Some(FX_UID),
         }
     }
 
-    fn setup(&self) -> Setup {
+    /// The account database of the fixture: the user's line names this program as the
+    /// login shell (a path under the fixture, or any other text).
+    pub(crate) fn login_shell(&self, shell: &str) {
+        let shell = if shell.starts_with("usr/") { self.path(shell) } else { shell.to_string() };
+        self.file("etc/passwd", &format!("root:x:0:0:root:/root:/nonexistent/root-shell\nuser:x:{FX_UID}:{FX_UID}::/home/user:{shell}\n"));
+    }
+
+    pub(crate) fn setup(&self) -> Setup {
         Setup {
             sources: self.sources(false),
             settings: Some(self.dir.join("home/.config/prod/launcher")),
@@ -80,7 +91,7 @@ impl Fx {
     }
 
     /// The index of a console session, with a history and settings given as text.
-    fn index(&self, history: &str, settings: &str) -> Index {
+    pub(crate) fn index(&self, history: &str, settings: &str) -> Index {
         let mut index = Index::build(&self.sources(false));
         index.apply(&History::parse(history), &Settings::parse(settings), NOW);
         index
@@ -88,16 +99,23 @@ impl Fx {
 
     /// Run an argv the way a launcher would: the program by its path, each element one
     /// argument, no shell. Returns the arguments the program saw.
-    fn run(&self, argv: &[String]) -> Vec<String> {
+    pub(crate) fn run(&self, argv: &[String]) -> Vec<String> {
         let cwd = self.dir.join("cwd");
         let _ = std::fs::remove_file(cwd.join("ran"));
-        let status = Command::new(&argv[0]).args(&argv[1..]).current_dir(&cwd).status().unwrap();
+        // A script just written can be "busy" for a moment when another test's thread
+        // forked while it was open: that is the tests' doing, so they try again.
+        let status = loop {
+            match Command::new(&argv[0]).args(&argv[1..]).current_dir(&cwd).status() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                other => break other.unwrap(),
+            }
+        };
         assert!(status.success(), "{argv:?}");
         std::fs::read_to_string(cwd.join("ran")).unwrap().lines().map(str::to_string).collect()
     }
 
     /// No file named `pwn` anywhere in the fixture.
-    fn assert_no_pwn(&self) {
+    pub(crate) fn assert_no_pwn(&self) {
         fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 if e.file_name() == "pwn" {
@@ -144,7 +162,7 @@ fn argv_of(index: &Index, line: &str, kind: Kind) -> Vec<String> {
     argv(index, line, at)
 }
 
-fn desktop(name: &str, exec: &str, more: &str) -> String {
+pub(crate) fn desktop(name: &str, exec: &str, more: &str) -> String {
     format!("[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\n{more}")
 }
 
@@ -377,7 +395,8 @@ fn views_and_their_titles() {
 #[test]
 fn system_rows() {
     let fx = Fx::new("system");
-    fx.programs(&["rang", "bash"]);
+    fx.programs(&["rang", "any-shell"]);
+    fx.login_shell("usr/bin/any-shell");
     let index = fx.index("", "");
     let system: Vec<&str> = index.rows.iter().filter(|r| r.kind == Kind::System).map(|r| r.name.as_str()).collect();
     assert_eq!(system, ["session", "shell", "agent", "lock", "log out", "suspend", "reboot", "power off", "keys", "display", "network", "update"]);
@@ -386,7 +405,9 @@ fn system_rows() {
     assert_eq!(argv(&index, "agent", 0), [rang.clone(), "agent".into(), "start".into()]);
     assert_eq!(argv(&index, "keys", 0), [rang.clone(), "keys".into()]);
     assert_eq!(argv(&index, "update", 0), [rang.clone(), "update".into()]);
-    assert_eq!(argv(&index, "shell", 0), [fx.path("usr/bin/bash"), "-l".into()]);
+    // The row `shell` is the login shell of the account, whatever its name is.
+    assert_eq!(argv(&index, "shell", 0), [fx.path("usr/bin/any-shell"), "-l".into()]);
+    assert_eq!(resolve::shell(&index), Ok(Action::Run { argv: vec![fx.path("usr/bin/any-shell"), "-l".into()], terminal: true, confirm: false }));
     // A name of two words is matched against the whole line; the power rows ask first.
     assert_eq!(names(&index, "power off"), ["power off"]);
     assert_eq!(names(&index, "pow"), ["power off"]);
@@ -491,6 +512,8 @@ fn sources_that_are_not_there_are_empty_not_errors() {
         graphical: false,
         desktops: vec![],
         cache: Some(gone.join("cache/index")),
+        passwd: Some(gone.join("passwd")),
+        uid: Some(FX_UID),
     };
     let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
     let index = setup.index();
@@ -644,7 +667,10 @@ fn injection_a_view_title_with_an_escape_sequence() {
 #[test]
 fn injection_the_typed_line_with_shell_syntax() {
     let fx = Fx::new("inj-line");
-    fx.programs(&["ls", "bash", "touch"]);
+    // The account's login shell is a program called `any-shell`; programs with the names
+    // of well-known shells are in `PATH` too, and none of them is ever chosen.
+    fx.programs(&["ls", "bash", "sh", "touch", "any-shell"]);
+    fx.login_shell("usr/bin/any-shell");
     let index = fx.index("", "");
     // `ls;` is not the name of anything: the only row is the explicit shell row, and its
     // argv holds the line as one element. Nothing was run to find that out.
@@ -653,8 +679,12 @@ fn injection_the_typed_line_with_shell_syntax() {
     assert_eq!(hits.iter().map(|h| h.row.kind).collect::<Vec<_>>(), [Kind::Shell]);
     assert_eq!(
         resolve::resolve(&index, &hits[0].row, &q),
-        Ok(Action::Run { argv: vec![fx.path("usr/bin/bash"), "-lc".into(), "ls; touch pwn".into()], terminal: true, confirm: false })
+        Ok(Action::Run { argv: vec![fx.path("usr/bin/any-shell"), "-lc".into(), "ls; touch pwn".into()], terminal: true, confirm: false })
     );
+    // Run as a launcher would: the shell sees `-lc` and the whole line as ONE argument
+    // (the fixture's shell records its arguments, it reads nothing).
+    let Ok(Action::Run { argv: shell_argv, .. }) = resolve::resolve(&index, &hits[0].row, &q) else { panic!() };
+    assert_eq!(fx.run(&shell_argv), ["-lc", "ls; touch pwn"]);
     // With a blank before the `;` the program row is there as well, after the shell row.
     // It is not a shell: `;`, `touch` and `pwn` are three arguments of ls.
     assert_eq!(kinds(&index, "ls ; touch pwn"), [("Run in a shell".to_string(), "shell"), ("ls".to_string(), "program")]);
@@ -676,11 +706,33 @@ fn injection_the_typed_line_with_shell_syntax() {
     assert_eq!(kinds(&index, "ls 'a; touch pwn'"), [("ls".to_string(), "program")]);
     // The agent's text is not offered to a shell.
     assert!(!kinds(&index, "?why; touch pwn").iter().any(|(_, k)| *k == "shell"));
-    // Without bash the row says so.
+    // The shell is the one of the account database and nothing else: `$SHELL` is not read.
+    assert!(!index.shell.as_deref().unwrap().ends_with("/bash"));
+    // Without a login shell the row says so and runs nothing: no account database, no
+    // line for the user, a line that names no shell, a shell that is not there, one that
+    // cannot be run, one that is not an absolute path. A `bash` in `PATH` changes nothing.
     let bare = Fx::new("inj-line-bare");
-    let index = bare.index("", "");
-    let hits = rank::rank(&index, &q);
-    assert_eq!(resolve::resolve(&index, &hits[0].row, &q), Err("bash is not installed".to_string()));
+    bare.programs(&["bash"]);
+    let refused = |why: &str| {
+        let index = bare.index("", "");
+        let hits = rank::rank(&index, &q);
+        assert_eq!(hits[0].row.kind, Kind::Shell);
+        assert_eq!(resolve::resolve(&index, &hits[0].row, &q), Err(why.to_string()));
+        assert_eq!(resolve::shell(&index), Err(why.to_string()));
+        let shell_row = index.rows.iter().find(|r| r.target == Target::LoginShell).unwrap();
+        assert_eq!(resolve::resolve(&index, shell_row, &query::parse("shell")), Err(why.to_string()));
+    };
+    refused("the account database names no login shell for this user");
+    bare.file("etc/passwd", "root:x:0:0:root:/root:/bin/any\n");
+    refused("the account database names no login shell for this user");
+    bare.file("etc/passwd", &format!("user:x:{FX_UID}:{FX_UID}::/home/user:\n"));
+    refused("the account database names no login shell for this user");
+    bare.login_shell("usr/bin/gone");
+    refused(&format!("{}: the login shell of the account is not there or cannot be run", bare.path("usr/bin/gone")));
+    bare.file("usr/bin/gone", "not executable");
+    refused(&format!("{}: the login shell of the account is not there or cannot be run", bare.path("usr/bin/gone")));
+    bare.login_shell("bash");
+    refused("bash: the login shell of the account is not an absolute path");
     // A line that does not split runs nothing at all.
     let fx2 = Fx::new("inj-line-quote");
     fx2.programs(&["ls"]);
@@ -764,14 +816,17 @@ fn query_with_nothing_typed_and_usage_errors() {
     // A text that starts with dashes goes after `--`.
     assert_eq!(run(&fx, &["query", "--json", "--", "--json"]).0, 0);
     for (args, message) in [
-        (&["query"][..], "usage: rang launcher query"),
-        (&["query", "--json"][..], "usage: rang launcher query"),
+        (&["query"][..], "usage: rang launcher [--plain]"),
+        (&["query", "--json"][..], "usage: rang launcher [--plain]"),
         (&["query", "--bogus", "x"][..], "rang launcher query: unknown flag: --bogus"),
         (&["query", "a", "b"][..], "rang launcher query: the text is one argument"),
-        (&["bench", "x"][..], "usage: rang launcher query"),
+        (&["bench", "x"][..], "usage: rang launcher [--plain]"),
         (&["nosuch"][..], "rang launcher: unknown subcommand: nosuch"),
-        (&[][..], "rang launcher: the launcher's own window is not built yet"),
-        (&["show"][..], "rang launcher: the launcher's own window is not built yet"),
+        // The launcher itself takes flags only: the line is typed.
+        (&["--bogus"][..], "rang launcher: unknown flag: --bogus"),
+        (&["--plain", "tm"][..], "rang launcher: unexpected argument: tm"),
+        (&["show"][..], "rang launcher: the launcher's window on the desktop is not built yet"),
+        (&["toggle"][..], "rang launcher: the launcher's window on the desktop is not built yet"),
     ] {
         let (code, out, err) = run(&fx, args);
         assert_eq!((code, out.as_str()), (2, ""), "{args:?}");
