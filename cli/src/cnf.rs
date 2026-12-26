@@ -32,7 +32,7 @@
 //! `--json` prints one object on stdout instead, asks nothing and asks no agent.
 use crate::agent::{self, json_string, Asked};
 use crate::agentfile::{lex_line, Word};
-use crate::Table;
+use crate::{mise, Table};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -188,12 +188,19 @@ impl Entry {
     /// of `ao`: it is read, and nothing in it is run.
     fn hint(&self, ao: &Table) -> Option<Hint> {
         Some(match &self.target {
+            // T05.7: a word `ao` refuses as a package name unless the route for packages is
+            // named (`ao add mise`), by its own test for it.
+            Target::Apk { package, sandbox: false } if mise::word(&["--".to_string(), package.clone()], false) == mise::Word::NotAPackage => Hint::Package {
+                add: format!("ao --core {package}"),
+                try_it: format!("ao try --core {package}"),
+                words: vec!["--core".to_string(), "--".to_string(), package.clone()],
+            },
             Target::Apk { package, sandbox: false } => Hint::Package {
                 // `ao <package>` is short for `ao add <package>` only for a word that `ao`
                 // does not read as something else.
                 add: if reserved(ao, package) { format!("ao add -- {package}") } else { format!("ao {package}") },
                 try_it: format!("ao try {package}"),
-                package: package.clone(),
+                words: vec!["--".to_string(), package.clone()],
             },
             // D05.6: `@box` is the sandbox route (D05.2). `ao` has none today: `ao --app` is
             // the apps sysroot on /data that the sandbox replaces, and a line that installs
@@ -211,8 +218,9 @@ impl Entry {
 /// What to type for an entry, or why there is nothing to type.
 #[derive(Debug, PartialEq, Eq)]
 enum Hint {
-    /// A package of the system: the line that installs it, and the one that tries it.
-    Package { add: String, try_it: String, package: String },
+    /// A package of the system: the line that installs it, and the one that tries it; and
+    /// what follows `add` or `try` where the lookup itself runs `ao` for one of the two.
+    Package { add: String, try_it: String, words: Vec<String> },
     /// Another route: its line. The lookup does not run it.
     Line(String),
     /// Nothing installs it today, and why.
@@ -373,7 +381,7 @@ impl Places {
 /// The directories of a `PATH`, as the shell reads it: an empty element is the current
 /// directory, a relative element is relative to the current directory, and none is left
 /// out. (With no `PATH` at all there are none: the shell's built-in default is its own.)
-fn path_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
+pub(crate) fn path_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
     std::env::split_paths(path).map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d }).collect()
 }
 
@@ -381,7 +389,7 @@ fn path_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
 /// walks the `PATH`: a regular file, or a link to one, with an execute bit. A directory, a
 /// file nobody may execute and a link that leads nowhere are not commands. The path of the
 /// command if it is one.
-fn command_in(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn command_in(dir: &Path, name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join(name);
     // metadata follows links: a dangling one is an error here.
@@ -725,11 +733,12 @@ fn brought_by(e: &Entry) -> String {
 fn install(w: &mut World, command: &str, e: &Entry, ao: &Table) -> u8 {
     w.say(&format!("{command} {}", brought_by(e)));
     match e.hint(ao) {
-        Some(Hint::Package { add, try_it, package }) => {
+        Some(Hint::Package { add, try_it, words }) => {
+            let run = |verb| std::iter::once(verb).chain(words.iter().map(String::as_str)).collect::<Vec<_>>();
             w.say(&format!("Install with: {add}"));
             match w.question(&format!("[a] {add}   [t] {try_it} (gone when the session ends)   [N] nothing:")).as_str() {
-                "a" => (w.ao)(&["add", "--", &package]),
-                "t" => (w.ao)(&["try", "--", &package]),
+                "a" => (w.ao)(&run("add")),
+                "t" => (w.ao)(&run("try")),
                 _ => 0,
             }
         }
@@ -945,7 +954,7 @@ pub fn man() -> String {
     let mut s = String::from(".SH WHICH\n");
     s += "\\fBao which\\fR \\fIcommand\\fR says what a command that was not found is and how to get it. The shell runs it for every command it does not find (/etc/profile.d/cnf.sh defines the function the shell calls then, \\fBcommand_not_found_handle\\fR); \\fBrang cnf\\fR is the same under its earlier name. It looks, in this order and without the network: whether the command is installed after all, on the PATH (read as the shell reads it: an empty element is the current directory, a relative one is relative to it) or in a place that is not on the PATH here (the shims of mise, ~/.local/bin), a command being a file with an execute bit, or a link to one; for its name in the commands database, the last of these first: /usr/share/\\fIproduct id\\fR/commands (shipped), /etc/\\fIproduct id\\fR/commands (the system's own), ~/.local/share/\\fIproduct id\\fR/commands (the person's own, and in it learned.cmd, which wins over all); for its name in alpine.idx of the shipped directory, where that file is there; for a name of the database or a command of the PATH that differs from it by one letter (a name of three or four letters) or two (a longer one), a swap of two neighbours counting as one. The files of the database are text, one command per line: a name, a route (apk, deb, mise, alias, note), a target and a description in quotes; \\(lqvw cmd check\\(rq checks them.\n";
     s += ".PP\n";
-    s += "What it finds it says on stderr. Where standard input, output and error are not all a terminal that is one line, \\(lqhtop: command not found (try: ao htop)\\(rq. On a terminal it prints the package, the description and the line \\(lqInstall with: ao htop\\(rq, and for a package of the system asks: a runs \\(lqao add\\(rq, t runs \\(lqao try\\(rq, anything else nothing. \\fBao\\fR then shows its plan and asks its own question: nothing is installed by the lookup itself. The install line is one that does what it says: \\(lqao \\fIpackage\\fR\\(rq, or \\(lqao add \\-\\- \\fIpackage\\fR\\(rq for a package whose name \\fBao\\fR reads as a verb or a flag (which, mise, add). Where nothing installs the command today there is no install line and no question, and the reason is said instead: an entry of the sandbox (@box), which \\fBao\\fR has no route for yet, and a route that is still a stub (\\-\\-deb, mise). For another name of an installed program it says the name it has here; for a similar name it asks \\(lqDid you mean\\(rq and runs nothing.\n";
+    s += "What it finds it says on stderr. Where standard input, output and error are not all a terminal that is one line, \\(lqhtop: command not found (try: ao htop)\\(rq. On a terminal it prints the package, the description and the line \\(lqInstall with: ao htop\\(rq, and for a package of the system asks: a runs \\(lqao add\\(rq, t runs \\(lqao try\\(rq, anything else nothing. \\fBao\\fR then shows its plan and asks its own question: nothing is installed by the lookup itself. The install line is one that does what it says: \\(lqao \\fIpackage\\fR\\(rq, or \\(lqao add \\-\\- \\fIpackage\\fR\\(rq for a package whose name \\fBao\\fR reads as a verb or a flag (which, add); for the package named mise, which \\fBao\\fR installs only where the route for packages is named, it is \\(lqao \\-\\-core mise\\(rq. Where nothing installs the command today there is no install line and no question, and the reason is said instead: an entry of the sandbox (@box), which \\fBao\\fR has no route for yet, and a route that is still a stub (\\-\\-deb). A command that comes with a language toolchain has the line of its route, \\(lqao mise \\fItool\\fR\\(rq; the lookup prints it and starts neither the route nor mise. For another name of an installed program it says the name it has here; for a similar name it asks \\(lqDid you mean\\(rq and runs nothing.\n";
     s += ".PP\n";
     s += "A name that nothing above knows is one line on stderr, and exit status 1. Only on such a terminal, and only if the active agent (\\fBrang\\fR(1), AGENT) answers one prompt on this machine at no cost (\\(lqneeds none\\(rq, \\(lqcaps oneshot\\(rq without \\(lqcost\\(rq, no model to name), that agent is asked first, with a prompt that holds the name and nothing else of the person's. An agent that needs the network or costs something is never asked from here. The answer is shown with its control characters made harmless. It is used only if it is one line of the format above for the name that was typed, of the route apk (a package the database knows), alias (a command that is installed or in the database) or note, and the person answers y: then the line is appended to learned.cmd, written out again from what was read, and the lookup goes on as for any known command. Otherwise nothing is kept and nothing is run. A name the agent did not know is recorded in ~/.cache/\\fIproduct id\\fR/cnf.tsv with the date, and the agent is not asked about it again until that line is removed.\n";
     s += ".PP\n";
@@ -957,6 +966,10 @@ pub fn man() -> String {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
 
     /// The words of a line.
     fn entry_of(line: &str) -> Result<Entry, String> {
@@ -1152,9 +1165,10 @@ mod tests {
         assert_eq!(line("fdfind"), (0, "fdfind: command not found (it is called fd here; try: ao fd)\n".to_string()));
         assert_eq!(line("htpo"), (0, "htpo: command not found (did you mean htop? try: ao htop)\n".to_string()));
         assert_eq!(line("xyzzy"), (1, "xyzzy: command not found\n".to_string()));
-        // The routes `ao` has only as stubs today: no line that would install nothing.
+        // The route `ao` has only as a stub today: no line that would install nothing. The
+        // route mise is built: its line.
         assert_eq!(line("code"), (0, "code: command not found (the route `ao --deb` installs it, and that route is not built yet (T05.3))\n".to_string()));
-        assert_eq!(line("node"), (0, "node: command not found (the route `ao mise` installs it, and that route is not built yet (T05.7))\n".to_string()));
+        assert_eq!(line("node"), (0, "node: command not found (try: ao mise node@lts)\n".to_string()));
         assert_eq!(line("docker"), (0, "docker: command not found (use podman: ao podman)\n".to_string()));
         assert_eq!(line("a;b\x1b"), (1, "a;b^[: command not found\n".to_string()));
         // fd installed: the other name is all there is to say.
@@ -1186,9 +1200,13 @@ mod tests {
         let r = ran(&p, "htpo", Some("a\n"), local(), Err("never asked"));
         assert_eq!(r.said, "htpo: command not found. Did you mean htop?\nhtop is not installed: it is in the package htop: Display dynamic real-time information about running processes. Install with: ao htop\n");
         assert!(r.ao.is_empty() && r.asked.is_empty() && r.code == 0);
-        // The routes ao has only as stubs today: why there is no line, and no question.
+        // The route ao has only as a stub today: why there is no line, and no question.
         let r = ran(&p, "code", Some("a\n"), local(), Err("never asked"));
         assert_eq!(r.said, "code: command not found.\ncode is installed by the route deb: VS Code\nThere is no install line: the route `ao --deb` installs it, and that route is not built yet (T05.3).\n");
+        assert!(r.ao.is_empty());
+        // The route mise: its line, and no question: the lookup does not run it.
+        let r = ran(&p, "node", Some("a\n"), local(), Err("never asked"));
+        assert_eq!((r.code, r.said.as_str()), (0, "node: command not found.\nnode is installed by the route mise: JavaScript runtime\nInstall with: ao mise node@lts\n"));
         assert!(r.ao.is_empty());
         let r = ran(&p, "apt", Some("a\n"), local(), Err("never asked"));
         assert_eq!(r.said, "apt: command not found. use: ao <package>, or ao --deb <package> for a .deb\n");
@@ -1213,11 +1231,13 @@ mod tests {
         let p = own_places(&d);
         let db = Database::read(&p);
         let hint = |name: &str| db.entry(name).and_then(|e| e.hint(p.ao));
-        let package = |add: &str, package: &str| Some(Hint::Package { add: add.to_string(), try_it: format!("ao try {package}"), package: package.to_string() });
+        let package = |add: &str, package: &str| Some(Hint::Package { add: add.to_string(), try_it: format!("ao try {package}"), words: vec!["--".to_string(), package.to_string()] });
         assert_eq!(hint("plainly"), package("ao htop", "htop"));
-        // `ao which`, `ao mise` and `ao add` are verbs of ao: the bare word would run them.
+        // `ao which` and `ao add` are verbs of ao: the bare word would run them.
         assert_eq!(hint("whichly"), package("ao add -- which", "which"));
-        assert_eq!(hint("misely"), package("ao add -- mise", "mise"));
+        // `ao mise` is a route and `ao add mise` is refused: the route for packages is named.
+        let core = Hint::Package { add: "ao --core mise".to_string(), try_it: "ao try --core mise".to_string(), words: args(&["--core", "--", "mise"]) };
+        assert_eq!(hint("misely"), Some(core));
         assert_eq!(hint("addly"), package("ao add -- add", "add"));
         // Every verb of ao's table is reserved, and nothing else that is a plain word.
         for v in crate::AO.verbs {
@@ -1237,7 +1257,7 @@ mod tests {
             (r.code, r.said)
         };
         assert_eq!(line("whichly"), (0, "whichly: command not found (try: ao add -- which)\n".to_string()));
-        assert_eq!(line("misely"), (0, "misely: command not found (try: ao add -- mise)\n".to_string()));
+        assert_eq!(line("misely"), (0, "misely: command not found (try: ao --core mise)\n".to_string()));
         assert_eq!(line("addly"), (0, "addly: command not found (try: ao add -- add)\n".to_string()));
         assert_eq!(line("boxly"), (0, format!("boxly: command not found ({sandbox})\n")));
         // Through another name and through a typo: the same hint.
@@ -1256,8 +1276,14 @@ mod tests {
         );
         assert_eq!(r.ao, ["add -- which"]);
         let r = ran(&p, "misely", Some("t\n"), local(), Err("never asked"));
-        assert!(r.said.ends_with("Install with: ao add -- mise\n[a] ao add -- mise   [t] ao try mise (gone when the session ends)   [N] nothing: "), "{}", r.said);
-        assert_eq!(r.ao, ["try -- mise"]);
+        assert_eq!(
+            r.said,
+            "misely: command not found.\nmisely is in the package mise\nInstall with: ao --core mise\n\
+             [a] ao --core mise   [t] ao try --core mise (gone when the session ends)   [N] nothing: "
+        );
+        assert_eq!(r.ao, ["try --core -- mise"]);
+        let r = ran(&p, "misely", Some("a\n"), local(), Err("never asked"));
+        assert_eq!(r.ao, ["add --core -- mise"]);
         let r = ran(&p, "addly", Some("a\n"), local(), Err("never asked"));
         assert!(r.said.contains("\nInstall with: ao add -- add\n[a] ao add -- add   [t] ao try add "), "{}", r.said);
         assert_eq!(r.ao, ["add -- add"]);
@@ -1279,7 +1305,7 @@ mod tests {
             (lookup_json(&p, name, &mut out), String::from_utf8(out).unwrap())
         };
         assert_eq!(json("whichly"), (0, "{\"command\":\"whichly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"which\",\"install\":\"ao add -- which\",\"description\":\"Locate a program\"}\n".to_string()));
-        assert_eq!(json("misely"), (0, "{\"command\":\"misely\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"mise\",\"install\":\"ao add -- mise\"}\n".to_string()));
+        assert_eq!(json("misely"), (0, "{\"command\":\"misely\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"mise\",\"install\":\"ao --core mise\"}\n".to_string()));
         assert_eq!(json("addly"), (0, "{\"command\":\"addly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"add\",\"install\":\"ao add -- add\"}\n".to_string()));
         assert_eq!(json("whichalias"), (0, "{\"command\":\"whichalias\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"whichly\",\"install\":\"ao add -- which\"}\n".to_string()));
         assert_eq!(json("boxalias"), (0, format!("{{\"command\":\"boxalias\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"boxly\",\"no_install\":\"{sandbox}\"}}\n")));
@@ -1361,6 +1387,49 @@ mod tests {
         // `--bogus` makes `add` stop at its own parsing: the words got there.
         let (code, err) = run(&["add", "--bogus", "--", "which"]);
         assert_eq!((code, err.as_str()), (2, "ao add: unknown flag: --bogus\n"));
+    }
+
+    // What the hint of a package prints and what the answers a and t run are requests `ao`
+    // takes, for that package and that verb, whatever the package is called: neither is
+    // refused as a word of ao, and both are the same request.
+    #[test]
+    fn what_the_answers_run_is_what_the_lines_say() {
+        // The request `ao` reads from its words, as the dispatcher tells one verb, the
+        // shorthand and the word mise apart.
+        let request = |words: &[String]| {
+            let (verb, rest) = match words[0].as_str() {
+                "add" => (crate::pkg::Verb::Add, &words[1..]),
+                "try" => (crate::pkg::Verb::Try, &words[1..]),
+                w => {
+                    assert!(w == "--core" || !reserved(&crate::AO, w), "{words:?} is not the shorthand");
+                    assert_eq!(mise::word(words, true), mise::Word::Package, "{words:?}");
+                    (crate::pkg::Verb::Add, words)
+                }
+            };
+            assert_eq!(mise::word(rest, false), mise::Word::Package, "{words:?} is refused");
+            // `--bogus` stops the real `ao` at the parsing of that verb, before anything else.
+            let mut stopped = words.to_vec();
+            stopped.insert(words.len() - rest.len(), "--bogus".to_string());
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            // In first place a flag that `ao` does not know is not the shorthand: `--core` first.
+            if stopped[0] == "--bogus" {
+                stopped.insert(0, "--core".to_string());
+            }
+            assert_eq!(crate::dispatch(&crate::AO, &stopped, true, &mut out, &mut err), 2);
+            assert_eq!(String::from_utf8(err).unwrap(), format!("ao {}: unknown flag: --bogus\n", verb.word()), "{stopped:?}");
+            crate::pkg::parse(verb, rest).unwrap()
+        };
+        for package in ["htop", "which", "add", "try", "mise"] {
+            let e = apk("x", package, None);
+            let Some(Hint::Package { add, try_it, words }) = e.hint(&crate::AO) else { panic!("{package}: no hint") };
+            for (line, verb) in [(&add, "add"), (&try_it, "try")] {
+                let line: Vec<String> = line.split(' ').skip(1).map(str::to_string).collect();
+                let run: Vec<String> = std::iter::once(verb.to_string()).chain(words.iter().cloned()).collect();
+                let asked = request(&line);
+                assert_eq!((asked.verb.word(), asked.names.as_slice()), (verb, [package.to_string()].as_slice()), "{line:?}");
+                assert_eq!(asked, request(&run), "{line:?} and {run:?}");
+            }
+        }
     }
 
     // The PATH as the shell reads it, and one test for what a command is.

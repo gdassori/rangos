@@ -5,15 +5,15 @@
 //! first element is an absolute path; every other element is either a word the user typed
 //! (after quote removal, nothing expanded) or an element of the row's own command. No text
 //! of a source is ever joined into a string that a shell reads. The one exception the
-//! design allows is the row `Run in a shell`: `shell_argv` below is its only constructor,
-//! and it takes the typed line, never a row.
-use crate::index::{Index, Kind, Row, Target};
+//! design allows is the row `Run in a shell`: `shell_argv` below is the only constructor
+//! of an argv for a shell, and the line it takes is the typed one, never a row.
+//!
+//! Which shell: the login shell of the account, read from the account database for the
+//! user the launcher runs as (finding F71; `account`). No shell is named in this crate.
+use crate::index::{self, Index, Kind, Row, Target};
 use crate::query::Query;
+use std::path::Path;
 use view_core::commands;
-
-/// The login shell (ruling 1.25/1.26): what the `shell` row starts and what the row
-/// `Run in a shell` hands the typed line to.
-pub const LOGIN_SHELL: &str = "bash";
 
 /// What Enter on a row does.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,10 +32,33 @@ pub enum Action {
     Note { text: String },
 }
 
-/// The argv of the row `Run in a shell`: the line the user typed, as ONE element, for the
-/// login shell to read. This is the only place in the crate where a string reaches a shell.
-fn shell_argv(shell: &str, typed: &Query) -> Vec<String> {
-    vec![shell.to_string(), "-lc".to_string(), typed.line.clone()]
+/// The argv of a shell, the only one built in this crate. With a typed line (the row `Run
+/// in a shell`): the line as ONE element, for the shell to read. Without: a login shell
+/// by itself (the system action `shell`, `M-Enter` in an empty box).
+fn shell_argv(shell: String, typed: Option<&Query>) -> Vec<String> {
+    match typed {
+        Some(q) => vec![shell, "-lc".to_string(), q.line.clone()],
+        None => vec![shell, "-l".to_string()],
+    }
+}
+
+/// The login shell of the account, or why the shell rows run nothing.
+fn login_shell(index: &Index) -> Result<String, String> {
+    let Some(shell) = index.shell.as_deref() else {
+        return Err("the account database names no login shell for this user".to_string());
+    };
+    if !shell.starts_with('/') {
+        return Err(format!("{shell}: the login shell of the account is not an absolute path"));
+    }
+    if !index::executable_file(Path::new(shell)) {
+        return Err(format!("{shell}: the login shell of the account is not there or cannot be run"));
+    }
+    Ok(shell.to_string())
+}
+
+/// A login shell by itself, as an action: what `M-Enter` starts in an empty box.
+pub fn shell(index: &Index) -> Result<Action, String> {
+    Ok(Action::Run { argv: shell_argv(login_shell(index)?, None), terminal: true, confirm: false })
 }
 
 fn which(index: &Index, name: &str) -> Result<String, String> {
@@ -68,7 +91,8 @@ pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
         Target::Install(target) => {
             Action::Offer { name: row.name.clone(), target: target.clone(), then: std::iter::once(row.name.clone()).chain(typed()).collect() }
         }
-        Target::Shell => Action::Run { argv: shell_argv(&which(index, LOGIN_SHELL)?, q), terminal: true, confirm: false },
+        Target::Shell => Action::Run { argv: shell_argv(login_shell(index)?, Some(q)), terminal: true, confirm: false },
+        Target::LoginShell => shell(index)?,
         Target::Directory => return Err("a directory".into()),
     };
     if let Action::Run { argv, .. } = &action {

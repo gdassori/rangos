@@ -1,8 +1,8 @@
 name: vm
 
 # Builds the image, boots it in QEMU under KVM, runs the smoke tests (serial + the
-# graphical desktop smoke test, T10.13) and publishes the report (run.json + screenshots)
-# to the gh-pages branch. Folds in T10.1 (the KVM probe).
+# graphical desktop smoke test, T10.13) and publishes the report (run.json + screenshots
+# + the film of the run, F69) to the gh-pages branch. Folds in T10.1 (the KVM probe).
 
 # A commit that only touches the plan does not boot anything: no run.
 on:
@@ -82,6 +82,21 @@ jobs:
           echo "$(date +%s) serial smoke command" >> "$RUNNER_TEMP/ci-marks"
           test/run.sh 'cat /etc/os-release'
 
+      # What the film of the run is made with (F69): the packages of
+      # test/film-requirements.txt, each pinned by version and sha256, into out/film-pkgs,
+      # and the DejaVu fonts, which most runner images have. Before the tests because one
+      # of them (test/film-test.py) renders a film; a failure here does not stop the job:
+      # that test then fails and says why, and the run is published without a film.
+      - name: Film tooling (test/film-setup.sh, F69)
+        continue-on-error: true
+        run: |
+          echo "$(date +%s) film tooling" >> "$RUNNER_TEMP/ci-marks"
+          if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf ]; then
+            sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          fi
+          dpkg-query -W -f 'fonts: ${Package} ${Version}\n' fonts-dejavu-core fonts-dejavu-mono 2>/dev/null || true
+          test/film-setup.sh
+
       # Each task adds its own end-to-end test to test/ci.list on its branch (ruling 1.34:
       # tasks are developed in cloud sessions without KVM, so this job is where their VM
       # tests run). Every listed command runs even if an earlier one failed; the step fails
@@ -89,6 +104,8 @@ jobs:
       # number of `ok`/`FAIL` check lines the test printed) in out/ci/ci-tests.json for the
       # report, and puts the table in the job summary. out/ci, not out/report:
       # smoke-desktop.sh recreates out/report; the collect step below copies the results in.
+      # Each command runs in a terminal of fixed size and what it prints is recorded with
+      # its timing (out/ci/ci-tests-casts, F69): the log gets the same bytes as before.
       - name: Task tests (test/ci.list)
         run: |
           echo "$(date +%s) task tests (test/ci.list)" >> "$RUNNER_TEMP/ci-marks"
@@ -104,10 +121,26 @@ jobs:
       # ones. If test/smoke-desktop.sh never got to write out/report/run.json, a minimal
       # one is synthesized so the run still has something to publish. test/ci-collect.py
       # also adds what the job itself knows (branch, step and boot timings, artifact sizes,
-      # the test/ci.list results), copies the showcase captures in, and writes the summary.
+      # the test/ci.list results), copies the showcase captures and the recordings of the
+      # tests in, and writes the summary.
       - name: Collect the report
         if: always()
         run: python3 test/ci-collect.py "$RUNNER_TEMP/ci-marks"
+
+      # The film of the run (F69): every test in its terminal, from the recordings of the
+      # list, then the pictures of the desktop smoke test and the table of the results, as
+      # out/report/film.mp4; run.json gets where each test starts in it. Rendered here, not
+      # recorded: it takes about a minute. It never fails the job and never changes the
+      # result of the tests: if it cannot be made, run.json says why and the run is
+      # published without a film (test/ci-film.py always exits 0; continue-on-error is for
+      # what nobody foresaw). The recordings are uploaded with the report and are not
+      # published.
+      - name: Film of the run (test/ci-film.py, F69)
+        if: always()
+        continue-on-error: true
+        run: |
+          test/film-setup.sh || echo "::warning::test/film-setup.sh failed: the film cannot be made"
+          python3 test/ci-film.py out/report
 
       - name: Upload the report
         if: always()

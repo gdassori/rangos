@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use view_core::{runtime, sanitize};
 
-pub const USAGE: &str = "usage: rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
+pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n       rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
 
 /// The product id of the recipe, handed over by `build.rs`: the name of the product's
 /// directories. Never a constant in a source file.
@@ -34,7 +34,7 @@ impl Setup {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let home = var("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
         let desktops = var("XDG_CURRENT_DESKTOP").map(|v| v.split(':').map(str::to_string).collect()).unwrap_or_default();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let now = now();
         let xdg_cache = var("XDG_CACHE_HOME").map(PathBuf::from);
         let cache = crate::cache::default_path(PRODUCT_ID, home.as_deref(), xdg_cache.as_deref());
         Setup {
@@ -47,11 +47,41 @@ impl Setup {
 
     /// The index of this user: the sources, then the history and the pins.
     pub fn index(&self) -> Index {
-        let read = |p: &Option<PathBuf>| p.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let mut index = Index::build(&self.sources);
-        index.apply(&History::parse(&read(&self.history)), &Settings::parse(&read(&self.settings)), self.now);
-        index
+        self.load().index
     }
+
+    /// What a skin works from: the index, the lines `Up` recalls, and whether launches
+    /// are recorded.
+    pub fn load(&self) -> Loaded {
+        let read = |p: &Option<PathBuf>| p.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let (history, settings) = (History::parse(&read(&self.history)), Settings::parse(&read(&self.settings)));
+        let mut index = Index::build(&self.sources);
+        index.apply(&history, &settings, self.now);
+        // A line of the history file is recalled only if it could have been typed.
+        let typable = |l: &&str| sanitize::line(l) == **l;
+        let lines = history.lines().into_iter().filter(typable).map(str::to_string).collect();
+        Loaded { index, lines, record: settings.history }
+    }
+
+    /// The same places, read at the time it is now.
+    pub fn at_now(&self) -> Setup {
+        Setup { now: now(), ..self.clone() }
+    }
+}
+
+/// Seconds since the epoch.
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// What `Setup::load` read.
+#[derive(Debug, Clone, Default)]
+pub struct Loaded {
+    pub index: Index,
+    /// The typed lines of the history, latest first, each one once.
+    pub lines: Vec<String>,
+    /// Launches are written to the history (`history = off` in the settings stops it).
+    pub record: bool,
 }
 
 /// The rows of a typed line and the action of each, in order.
@@ -142,7 +172,8 @@ fn bench(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 }
 
 /// One invocation; `args` is the argv after the program name. Exit status: 0 done, 1 the
-/// verb's own failure (`bench` over budget), 2 usage error.
+/// verb's own failure (`bench` over budget), 2 usage error; of the launcher itself (no
+/// verb), see `session`.
 pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     match args.first().map(String::as_str) {
         Some("query") => query(&args[1..], setup, out, err),
@@ -151,11 +182,14 @@ pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Wr
             let _ = write!(out, "{USAGE}");
             0
         }
-        Some("show" | "hide" | "toggle") | None => {
-            let _ = writeln!(err, "rang launcher: the launcher's own window is not built yet; so far there is `query` and `bench`");
+        Some("show" | "hide" | "toggle") => {
+            let _ = writeln!(err, "rang launcher: the launcher's window on the desktop is not built yet; `rang launcher` by itself is the text box");
             let _ = write!(err, "{USAGE}");
             2
         }
+        // No verb: the launcher itself, in this terminal.
+        None => crate::session::run(&[], setup, err),
+        Some(flag) if flag.starts_with("--") => crate::session::run(args, setup, err),
         Some(other) => {
             let _ = writeln!(err, "rang launcher: unknown subcommand: {other}");
             let _ = write!(err, "{USAGE}");

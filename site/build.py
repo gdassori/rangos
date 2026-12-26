@@ -3,10 +3,11 @@
 
 Usage: build.py <site_root>
 
-Writes index.html (the latest run: its numbers, tests, showcase captures and screenshots),
+Writes index.html (the latest run: its film, numbers, tests, showcase captures and screenshots),
 history.html (every kept run, newest first, with the trend of the timings and sizes across
 runs as inline SVG charts) and runs/<id>/index.html (one page per run). Deletes the
-directory of any run beyond the latest lib.MAX_RUNS so the branch does not grow without
+directory of any run beyond the latest lib.MAX_RUNS, and the film of any run beyond the
+latest film.FILM_RUNS (site/film.py), so the site as it is served does not grow without
 bound. A run that lacks a field (an older run, a job that died early) shows a dash there.
 Pure python3 stdlib: no network, no CDN, no remote fonts or scripts.
 """
@@ -16,6 +17,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
+import film  # noqa: E402
+
+lib.PAGE_CSS += film.CSS
 
 
 def repo_url():
@@ -46,6 +50,7 @@ def run_body(site_root, run, repo, rel, heading):
     body += "</p>"
     if run.get("reason"):
         body += f"<p>{lib.esc(run['reason'])}</p>"
+    body += film.section(site_root, run, rel)
     body += lib.run_facts(run)
     body += lib.tests_section(run)
     body += lib.showcase_section(lib.load_showcase(site_root, run))
@@ -151,6 +156,7 @@ def main():
     site_root = sys.argv[1]
     repo = repo_url()
     runs = prune(site_root, lib.load_runs(site_root))
+    film.prune(site_root, runs)
     for run in runs:
         write_run_page(site_root, run, repo)
     write_index(site_root, runs, repo)

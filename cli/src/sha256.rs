@@ -1,6 +1,7 @@
 //! SHA-256 (FIPS 180-4), for comparing a downloaded signing key with its pinned hash
-//! (`vendor`). The crate has no dependencies, and the root half of `ao` should not have to
-//! trust the output of another program for this one comparison.
+//! (`vendor`) and a downloaded release archive with the checksum its release lists (`mise`).
+//! The crate has no dependencies, and `ao` should not have to trust the output of another
+//! program for these comparisons.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -50,22 +51,54 @@ pub fn hex(data: &[u8]) -> String {
     for block in &mut blocks {
         compress(&mut state, block);
     }
-    // The last block or two: the rest of the data, 0x80, zeros, the length in bits.
-    let mut tail = blocks.remainder().to_vec();
+    finish(state, blocks.remainder(), data.len() as u64)
+}
+
+/// The last block or two (the rest of the data, 0x80, zeros, the length in bits), and the
+/// digest as text.
+fn finish(mut state: [u32; 8], rest: &[u8], len: u64) -> String {
+    let mut tail = rest.to_vec();
     tail.push(0x80);
     while tail.len() % 64 != 56 {
         tail.push(0);
     }
-    tail.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
+    tail.extend_from_slice(&len.wrapping_mul(8).to_be_bytes());
     for block in tail.chunks_exact(64) {
         compress(&mut state, block);
     }
     state.iter().map(|w| format!("{w:08x}")).collect()
 }
 
+/// The SHA-256 of everything `from` gives until its end, as `hex` writes it, and how many
+/// bytes that was. The data is never held as a whole: a release archive is tens of MiB.
+pub fn hex_of(from: &mut dyn std::io::Read) -> std::io::Result<(String, u64)> {
+    let mut state: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut buf = vec![0u8; 64 * 1024];
+    // `held` bytes at the start of `buf` are not hashed yet: less than one block.
+    let mut held = 0;
+    let mut len = 0u64;
+    loop {
+        let n = match from.read(&mut buf[held..]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        len += n as u64;
+        let have = held + n;
+        let whole = have - have % 64;
+        for block in buf[..whole].chunks_exact(64) {
+            compress(&mut state, block);
+        }
+        buf.copy_within(whole..have, 0);
+        held = have - whole;
+    }
+    Ok((finish(state, &buf[..held], len), len))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::hex;
+    use super::{hex, hex_of};
 
     // The vectors of FIPS 180-4 / NIST's example values, and the lengths around a block edge.
     #[test]
@@ -85,5 +118,42 @@ mod tests {
         assert_eq!(hex(&[b'a'; 55]), "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318");
         assert_eq!(hex(&[b'a'; 56]), "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a");
         assert_eq!(hex(&[b'a'; 64]), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
+    }
+
+    /// A reader that gives its data in pieces of the given sizes, over and over.
+    struct Pieces<'a>(&'a [u8], &'a [usize], usize);
+
+    impl std::io::Read for Pieces<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let want = self.1[self.2 % self.1.len()];
+            self.2 += 1;
+            let n = want.min(buf.len()).min(self.0.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_stream_hashes_as_the_same_bytes_in_one_piece() {
+        let data: Vec<u8> = (0..200_003u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        for len in [0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 1000, 65_535, 65_536, 65_537, 200_003] {
+            for pieces in [&[1usize][..], &[63, 1, 64, 65], &[7, 4096, 3], &[1 << 20]] {
+                let got = hex_of(&mut Pieces(&data[..len], pieces, 0)).unwrap();
+                assert_eq!(got, (hex(&data[..len]), len as u64), "{len} bytes in pieces of {pieces:?}");
+            }
+        }
+        assert_eq!(hex_of(&mut &b"abc"[..]).unwrap().0, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn a_stream_that_fails_gives_the_error_and_no_digest() {
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("gone"))
+            }
+        }
+        assert!(hex_of(&mut Broken).is_err());
     }
 }

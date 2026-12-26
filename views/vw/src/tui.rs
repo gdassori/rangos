@@ -7,10 +7,10 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
 use ratatui::widgets::{Block, Clear, Widget};
 use ratatui::Frame;
 use std::time::Instant;
+use tui_kit::{bold, dim, fill, put, rev, width};
 use view_core::model::{Event, Grid, Key, Modal, Model, Reading, State};
 use view_core::{runtime, sanitize, Kind};
 
@@ -67,39 +67,6 @@ enum Item {
     Buttons(Vec<(usize, u16, usize, u16)>),
     /// A table, list, log or chart.
     Flex(usize),
-}
-
-fn width(s: &str) -> u16 {
-    Span::raw(s).width().min(u16::MAX as usize) as u16
-}
-
-/// The only way text reaches the screen: everything is sanitised here (D07.2), whether
-/// it came from a command or from the view file. Returns the x after the text.
-fn put(buf: &mut Buffer, x: u16, y: u16, max: u16, s: &str, style: Style) -> u16 {
-    let a = buf.area;
-    if y >= a.bottom() || y < a.y || x >= a.right() || max == 0 {
-        return x;
-    }
-    let max = max.min(a.right() - x);
-    buf.set_stringn(x, y, sanitize::line(s), max as usize, style).0
-}
-
-fn fill(buf: &mut Buffer, r: Rect, style: Style) {
-    for y in r.y..r.bottom().min(buf.area.bottom()) {
-        for x in r.x..r.right().min(buf.area.right()) {
-            buf[(x, y)].set_symbol(" ").set_style(style);
-        }
-    }
-}
-
-fn bold() -> Style {
-    Style::new().add_modifier(Modifier::BOLD)
-}
-fn rev() -> Style {
-    Style::new().add_modifier(Modifier::REVERSED)
-}
-fn dim() -> Style {
-    Style::new().add_modifier(Modifier::DIM)
 }
 
 fn button_text(label: &str, focused: bool) -> String {

@@ -2,7 +2,7 @@
 name = "launcher"
 version = "0.1.0"
 edition = "2021"
-description = "Launcher core: the index of its sources, the matcher, the ranking and the row-to-argv resolver (no drawing code)"
+description = "Launcher: the core (index of the sources, matcher, ranking, row-to-argv resolver), the text skin and the plain mode"
 license = "MIT"
 build = "build.rs"
 
@@ -15,4 +15,8 @@ name = "os-launcher"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+signal-hook = "0.3"
+tui-kit = { path = "../tui-kit" }
 view-core = { path = "../view-core" }

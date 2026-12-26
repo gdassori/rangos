@@ -133,7 +133,7 @@ The files of release 0.1.0, as rendered:
 | File | Bytes | Offline bound | Ceiling | At 2.7 characters per token |
 |---|---|---|---|---|
 | `/etc/claude-code/CLAUDE.md` | 2505 | 1253 | 1500 | 928 |
-| `os-software` | 796 | 398 | 400 | 295 |
+| `os-software` | 800 | 400 | 400 | 296 |
 | `os-etc-git` | 780 | 390 | 400 | 289 |
 | `os-views` | 798 | 399 | 400 | 296 |
 | `os-commands` | 711 | 356 | 400 | 263 |

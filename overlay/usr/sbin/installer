@@ -3,6 +3,7 @@
 # (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
 # boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
 # root account, wired networking, the package front door `ao` with its one doas rule (T05.2),
+# the settings mise runs with (T05.7),
 # `rang` with the shipped agent definitions and the service that writes the agent state at
 # every boot (T06.8), and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
 # everything the seven installer views call (T11.3, D11.1): the views hold no logic, every
@@ -250,7 +251,11 @@ release_target() {
 # git (T04.13, D04.14): the installed system keeps /etc under git, so git is part of every
 # install - of the target only; the live medium does not carry it (seed_etc_git below).
 # doas (T05.2, D03.4): how the one user reaches root, and only for what install_ao permits.
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub git doas"
+# libstdc++, libgcc (T05.7, D05.4): what the prebuilt toolchains mise downloads are linked
+# against (node is), 2.8 MiB installed; mise itself is not a package of the system. Both
+# are installed anyway, as dependencies of binutils (which efi-mkuki needs): naming them
+# adds no file to the target, it keeps them there whatever becomes of that dependency.
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub git doas libstdc++ libgcc"
 
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
@@ -388,6 +393,46 @@ auto eth0
 iface eth0 inet dhcp
 INTERFACES
 	ln -sf /etc/init.d/networking "$target/etc/runlevels/boot/networking"
+}
+
+# install_mise_profile (T05.7, D05.4): the settings mise runs with on the installed system,
+# in a file every login shell reads. mise itself is not installed here: `ao mise` puts it
+# into the home of the account that asks for it. Written before /etc becomes a git
+# repository, so the first commit holds the file.
+install_mise_profile() {
+	[ -d "$target/etc/profile.d" ] || die "no /etc/profile.d in $target (it is part of the base package set)"
+	cat > "$target/etc/profile.d/mise.sh" <<'MISEPROFILE'
+# Written by the installer. Language toolchains (node, python, go, ...) come from mise,
+# which `ao mise` installs for an account, in its home: the program in ~/.local/bin, what
+# it installs in ~/.local/share/mise.
+
+# Prebuilt toolchains only, never a compile on this machine. Left to itself mise builds
+# node from source on a system whose /etc/os-release says alpine, and also when there is
+# no prebuilt node for this system's C library: with these two it fails with a message
+# instead.
+export MISE_ALL_COMPILE=false
+export MISE_NODE_COMPILE=false
+
+# mise replaces the npm of a node it installs with a wrapper, which is a bash script, and
+# an install of node fails when that script cannot run. Without bash, node's own npm stays
+# as it is (run `mise reshim` after `npm install -g`).
+command -v bash >/dev/null 2>&1 || export MISE_NODE_NPM_SHIM=false
+
+# mise, and the tools it installs, after the directories of the system: a file in the home
+# never takes the place of a command of the system.
+if [ -n "${HOME:-}" ]; then
+	for mise_dir in "$HOME/.local/bin" "$HOME/.local/share/mise/shims"; do
+		case ":$PATH:" in
+			*":$mise_dir:"*) ;;
+			*) PATH="$PATH:$mise_dir" ;;
+		esac
+	done
+	unset mise_dir
+	export PATH
+fi
+MISEPROFILE
+	chown 0:0 "$target/etc/profile.d/mise.sh"
+	chmod 644 "$target/etc/profile.d/mise.sh"
 }
 
 # install_agent_defs (T06.8): the shipped agent definitions `rang agent` reads, copied from
@@ -821,6 +866,7 @@ ENTRY
 	log "network at boot, the package front door (ao), the lookup for missing commands, and what an agent reads about this system"
 	install_network
 	install_ao
+	install_mise_profile
 	install_commands
 	install_agent_state
 	install_agent_context

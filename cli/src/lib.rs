@@ -8,8 +8,8 @@
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
-//! is defined by), `rang apply` (T05.11, `pkg`), and `ao which` with `rang cnf`, the same
-//! lookup under two names (T05.6, `cnf`).
+//! is defined by), `rang apply` (T05.11, `pkg`), `ao which` with `rang cnf`, the same
+//! lookup under two names (T05.6, `cnf`), and `ao mise` (T05.7, `mise`).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -23,6 +23,7 @@ mod cnf;
 pub mod etcown;
 pub mod json;
 pub mod launcher;
+pub mod mise;
 pub mod pkg;
 mod sha256;
 mod sub;
@@ -62,7 +63,7 @@ pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardwar
 /// their row of the table and stops there. A stub needs no entry. A built verb that is not
 /// listed is handed `--help` like any other word, below its row: it has to answer it.
 const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
-    &[("rang", "apply"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--app")];
+    &[("rang", "apply"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--app"), ("ao", "mise")];
 
 pub const RANG: Table = Table {
     bin: "rang",
@@ -83,7 +84,7 @@ pub const RANG: Table = Table {
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
         Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: None },
         Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
-        Verb { name: "launcher", group: "session", summary: "what the launcher shows for a typed line; its timings", task: "T08.13", run: Some(launcher::run) },
+        Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
         Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4", run: None },
         Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4", run: None },
         Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5", run: None },
@@ -100,12 +101,12 @@ pub const RANG: Table = Table {
 pub const AO: Table = Table {
     bin: "ao",
     verbs: &[
-        Verb { name: "add", group: "software", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Add, args, out, err)) },
-        Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Try, args, out, err)) },
+        Verb { name: "add", group: "software", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2", run: Some(|args, out, err| add_or_try(pkg::Verb::Add, args, out, err)) },
+        Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2", run: Some(|args, out, err| add_or_try(pkg::Verb::Try, args, out, err)) },
         Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Rm, args, out, err)) },
         Verb { name: "--deb", group: "software", summary: "install a .deb into the Debian box", task: "T05.3", run: None },
         Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9", run: Some(app::run_live) },
-        Verb { name: "mise", group: "software", summary: "install a language runtime via mise", task: "T05.7", run: None },
+        Verb { name: "mise", group: "software", summary: "install mise, and language toolchains through it", task: "T05.7", run: Some(mise::run) },
         Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2", run: None },
         Verb { name: "list", group: "software", summary: "list installed packages", task: "T05.2", run: None },
         Verb { name: "info", group: "software", summary: "show package information", task: "T05.2", run: None },
@@ -169,7 +170,12 @@ fn dispatch(
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
     let add_flag = matches!(word, "--yes" | "-y" | "--json" | "--core" | "--");
     if pkg_fallback && (add_flag || !word.starts_with('-')) {
-        return pkg::run_user(pkg::Verb::Add, args, out, err);
+        // T05.7: `ao --yes mise` is `ao mise --yes`: the word of a route after the flags is
+        // that route, not a package of the same name (`mise::word` is where that is decided).
+        return match mise::word(args, true) {
+            mise::Word::Route(words) => mise::run(&words, out, err),
+            _ => add_or_try(pkg::Verb::Add, args, out, err),
+        };
     }
     if word.starts_with('-') {
         let _ = writeln!(err, "{}: unknown flag: {word}", table.bin);
@@ -177,6 +183,16 @@ fn dispatch(
     }
     let _ = writeln!(err, "{}: unknown subcommand: {word}", table.bin);
     2
+}
+
+/// `ao add` and `ao try`, and `ao <package>`. T05.7: `mise` is a route, never a package by a slip: where
+/// `mise::word` says so the request is refused, before anything of it is looked at.
+fn add_or_try(verb: pkg::Verb, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if mise::word(args, false) == mise::Word::NotAPackage {
+        let _ = writeln!(err, "{}", mise::NOT_A_PACKAGE);
+        return 2;
+    }
+    pkg::run_user(verb, args, out, err)
 }
 
 /// Runs one verb as a stub: `--json` prints `{}`, anything else prints a
@@ -324,6 +340,14 @@ pub fn man_page(table: &Table) -> String {
         s += "\\(lqao claude\\-code\\(rq installs Claude Code from its vendor's own apk repository. Before the install the root half adds the line of that repository to /etc/apk/repositories and its signing key to /etc/apk/keys/claude\\-code.rsa.pub. The key is downloaded without privileges and written only if its SHA\\-256 is the one pinned in ao; a key already at that path with another SHA\\-256 is refused, and nothing is changed. bash is installed with it, in the same transaction: the agent runs commands with it, and its package does not depend on it. The line, the key and both names in /etc/apk/world are one commit, \\(lqadd: claude\\-code bash\\(rq; if the install fails, all of it is taken out again: the repositories file gets back its exact bytes, mode and owner, a file that was not there is gone again, and a failure to undo is reported as that. The line is added to the file as it is, byte for byte. The install is refused, before anything is changed, while /etc/apk/repositories or the key's path has changes that are not committed in /etc: the record would otherwise lack them, or take in an edit nobody asked ao to record. Such a package is installed, not tried: \\fBao try\\fR refuses it.\n";
     }
     if table.bin == "ao" {
+        s += ".SH MISE\n";
+        s += &format!("\\(lqao mise\\(rq installs mise, the tool that installs language toolchains (node, python, go and others), for the account that runs it: the program goes to ~/.local/bin/mise, and what mise installs later to ~/.local/share/mise. It is release {} of mise, the build for musl, downloaded from github.com; it is put in place only if the archive has the SHA\\-256 that the release's own SHASUMS256.txt lists for it and the program in it starts and reports that release. Nothing runs as root, nothing is written outside the home, and /etc does not change. A mise that is already there and starts is left as it is: \\(lqmise self\\-update\\(rq updates it. It takes \\-\\-yes and \\-\\-json like \\fBadd\\fR, shows the plan and asks.\n", mise::VERSION);
+        s += ".PP\n";
+        s += "\\(lqao mise node@22\\(rq installs mise when it is missing and then runs \\(lqmise use \\-g node@22\\(rq, which installs the tool and records it in ~/.config/mise/config.toml; so does typing that command.\n";
+        s += ".PP\n";
+        s += "The word mise is always this route when it is the first word of a request that is not a flag: \\(lqao \\-\\-yes mise\\(rq, \\(lqao \\-y mise node@22\\(rq and \\(lqao \\-\\-json mise\\(rq are \\(lqao mise\\(rq with those flags. Where a package name is expected the word is refused, with exit status 2 and nothing installed: \\(lqao add mise\\(rq, \\(lqao try mise\\(rq, \\(lqao htop mise\\(rq. The package repositories have a package of that name; it is not what this system takes its toolchains from, and the one way to ask ao for it is to name the route for packages: \\(lqao \\-\\-core mise\\(rq.\n";
+        s += ".PP\n";
+        s += "The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false and MISE_NODE_COMPILE=false (prebuilt toolchains only: nothing is compiled on this machine, and a tool with no prebuilt build for musl fails with a message instead), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \\(lqmise reshim\\(rq after \\(lqnpm install \\-g\\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system. \\(lqao mise \\fItool\\fR\\(rq gives mise these MISE_ settings itself, whatever the environment it is called from has (a service has read no login profile); for a compile, call mise.\n";
         s += &cnf::man();
     }
     if table.bin == "rang" {
@@ -371,6 +395,29 @@ mod tests {
     fn help_fits_budget() {
         assert!(help_text(&RANG).lines().count() <= 25, "rang --help too long");
         assert!(help_text(&AO).lines().count() <= 25, "ao --help too long");
+    }
+
+    // T05.7: the word of the route mise, with flags before it, never becomes a package
+    // request. What is checked here ends before anything is done: a word the route refuses
+    // is the route's own usage error, and a package request for it is refused by ao.
+    #[test]
+    fn mise_after_flags_is_the_route_and_never_a_package_by_a_slip() {
+        for flags in [&["--yes"][..], &["-y"], &["--json"], &["--json", "--yes"], &["--"]] {
+            let mut words = flags.to_vec();
+            words.extend(["mise", "node;id"]);
+            let (code, out, err) = run_captured(&AO, &words, true);
+            assert_eq!((code, out.as_str(), err.as_str()), (2, "", "ao mise: not a tool name: node;id\n"), "{words:?}");
+        }
+        let (code, out, err) = run_captured(&AO, &["--yes", "--promote", "mise"], true);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", "ao mise: unknown flag: --promote\n"));
+        for words in [&["add", "mise"][..], &["add", "--yes", "mise"], &["try", "mise"], &["add", "htop", "mise"], &["htop", "mise"], &["--yes", "htop", "mise"], &["--json", "htop", "--", "mise"]] {
+            let (code, out, err) = run_captured(&AO, words, true);
+            assert_eq!((code, out.as_str()), (2, ""), "{words:?}");
+            assert_eq!(err, format!("{}\n", mise::NOT_A_PACKAGE), "{words:?}");
+        }
+        // rang has no such route: there the word is what it was
+        let (code, _, err) = run_captured(&RANG, &["mise"], false);
+        assert_eq!((code, err.as_str()), (2, "rang: unknown subcommand: mise\n"));
     }
 
     /// A table that is not one of the two real ones. The rows live as long as the test

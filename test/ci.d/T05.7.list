@@ -1,0 +1,2 @@
+# T05.7: `ao mise`, then node 22 through mise, on an installed disk (one disk, two boots; the first downloads from github.com, mise-versions.jdx.dev and unofficial-builds.nodejs.org).
+test/mise.sh
