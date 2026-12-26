@@ -137,6 +137,9 @@ if [ "$MODE" = kernel ]; then
 	# The address goes and comes back, and each change is waited for before the next: so the file is
 	# known to be replaced each time. (A link that changes faster than once a second is never seen up:
 	# the kernel reports a carrier that is back only that often.)
+	# QEMU's network gives an IPv6 address as well, with which eth0 is still connected: not here.
+	six=/proc/sys/net/ipv6/conf/eth0/disable_ipv6
+	[ ! -e $six ] || echo 1 > $six
 	address=$(ip -4 addr show dev eth0 | awk '$1 == "inet" { print $2 }')
 	flap() { # <n>: n times both ways; the changes that were seen in $changes
 		i=0
@@ -162,6 +165,7 @@ if [ "$MODE" = kernel ]; then
 	touch /tmp/stop
 	wait "$reader"
 	big=$(rss "$pid")
+	[ ! -e $six ] || echo 0 > $six
 	read -r reads turns < /tmp/seen
 	is "the file was replaced 200 times" 200 "$changes"
 	if [ "$turns" -ge 10 ]; then ok "meanwhile a reader read it $reads times and saw it change $turns times (at least 10)"
