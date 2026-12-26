@@ -35,11 +35,12 @@ Files of the user: ~/.config/\\fIid\\fR/launcher (\\(lqpin = program tmux\\(rq p
 ";
 
 /// `rang launcher --help`, below the summary line the dispatcher prints for every verb:
-/// the usage of the two commands. It is printed here, not by the helper, so that asking
+/// the usage. It is printed here, not by the helper, so that asking
 /// what the verb does starts nothing and works where the helper is not installed. The
 /// helper prints the same text for `--help`; test/launcher.sh compares the two in the image.
 pub const HELP: &str = "\
-usage: rang launcher query [--json] [--] <text>
+usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]
+       rang launcher query [--json] [--] <text>
        rang launcher bench [--json]
 ";
 
