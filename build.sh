@@ -810,6 +810,10 @@ rootfs() {
   # alone, so the script is not a file of overlay/.
   ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-netstate" || return 1
   install -m 755 cli/data/session/os-netstate "$OUT/rootfs/etc/init.d/os-netstate" || return 1
+  # What makes the boot image of the installed system (T02.18, D02.9): the installer copies
+  # it there and runs it; nothing on the live medium calls it. Not a file of overlay/, which
+  # is what the live medium alone has (D02.15).
+  install -m 755 templates/boot-image "$OUT/rootfs/usr/libexec/os/boot-image" || return 1
   # The shipped agent definitions (T06.8, D06.4): the files `rang agent` is built with,
   # where it reads them. The installer copies the directory onto the installed system.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1
