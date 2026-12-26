@@ -142,6 +142,13 @@ pub(crate) fn never_commit<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> 
     paths.into_iter().filter(|path| kind(path).is_some()).cloned().collect()
 }
 
+/// The same for the paths of an older commit, whose crypttab may name other key files.
+pub(crate) fn never_commit_with<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>, crypttab: &str) -> Vec<Vec<u8>> {
+    let kind = kinds_here();
+    let (product, keys) = (pkg::product_id(), crypttab_keys(crypttab));
+    paths.into_iter().filter(|path| kind(path).is_some() || secret_kind(&String::from_utf8_lossy(path), &product, &keys).is_some()).cloned().collect()
+}
+
 /// The secrets among what is staged.
 pub(crate) fn staged_secrets(status: &[StatusEntry]) -> Vec<Vec<u8>> {
     never_commit(status.iter().filter(|e| e.puts_in()).map(|e| &e.path))
@@ -278,6 +285,35 @@ impl Report {
     /// Everything was looked at. A missing section counts, reason given or not.
     fn complete(&self) -> bool {
         self.unchecked.is_empty() && self.secrets.is_some() && self.etc.is_some() && self.packages.is_some() && self.files.is_some()
+    }
+
+    /// One line on what differs, or on what could not be looked at; `None` when nothing does.
+    fn drift(&self) -> Option<String> {
+        let few = |mut names: Vec<String>| {
+            let more = names.len().saturating_sub(3);
+            names.truncate(3);
+            shown(&format!("{}{}", names.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }))
+        };
+        let mut parts = Vec::new();
+        let mut part = |what: &str, names: Vec<String>| {
+            if !names.is_empty() {
+                parts.push(format!("{what}: {}", few(names)));
+            }
+        };
+        part("secrets in the repository", self.secrets.iter().flatten().map(|s| s.path.clone()).collect());
+        part("not committed", self.etc.iter().flatten().map(|e| e.path.clone()).collect());
+        if let Some(p) = &self.packages {
+            let names = |mark: &str, set: &[Pkg]| set.iter().map(|p| format!("{mark}{}", p.name)).collect::<Vec<_>>();
+            let changed: Vec<Pkg> = p.changed.iter().map(|(is, _)| is.clone()).collect();
+            part("packages", [names("+", &p.added), names("-", &p.removed), names("~", &changed)].concat());
+            part("/etc/apk/world", p.world_added.iter().map(|e| format!("+{e}")).chain(p.world_removed.iter().map(|e| format!("-{e}"))).collect());
+        }
+        part("files", self.files.iter().flatten().map(|(path, state)| format!("{path} ({state})")).collect());
+        if !parts.is_empty() {
+            return Some(format!("the system is not what its last commit says ({}): rang diff says more; settle that first", parts.join("; ")));
+        }
+        let unchecked: Vec<String> = self.unchecked.iter().map(|u| format!("{}: {}", u.section, u.why)).collect();
+        (!self.complete()).then(|| format!("cannot tell whether the system is what its last commit says ({})", shown(&unchecked.join("; "))))
     }
 
     fn not_checked(&mut self, section: &'static str, why: impl Into<String>) {
@@ -444,6 +480,19 @@ fn look_at_the_files(r: &mut Report) {
     }
 }
 
+/// For `rang rollback`, which goes from one recorded state to another: an error, one line, when
+/// the system is not what its record says, by everything `rang diff` looks at. What an older
+/// commit holds is no such difference. The lock is held by the caller.
+pub(crate) fn drift() -> Result<(), String> {
+    let mut r = Report::default();
+    look_at_the_record(&mut r);
+    look_at_the_files(&mut r);
+    if let Some(secrets) = &mut r.secrets {
+        secrets.retain(|s| s.state != "older");
+    }
+    r.drift().map_or(Ok(()), Err)
+}
+
 /// `rang diff [--json]`, and `ao-priv diff [--json]` as root. Exit status: 0 nothing differs,
 /// 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -508,6 +557,22 @@ mod tests {
     }
     fn clean() -> Report {
         Report { secrets: Some(vec![]), etc: Some(vec![]), packages: Some(Packages::default()), files: Some(vec![]), unchecked: vec![] }
+    }
+
+    #[test]
+    fn one_line_says_what_stands_in_the_way_of_a_rollback() {
+        let p = |n: &str| Pkg { name: n.to_string(), version: "1".to_string(), checksum: "Q1".to_string() };
+        let looked = || Report { secrets: Some(Vec::new()), etc: Some(Vec::new()), packages: Some(Packages::default()), files: Some(Vec::new()), ..Report::default() };
+        assert_eq!(looked().drift(), None);
+        let mut r = looked();
+        r.packages = Some(Packages { added: vec![p("a")], removed: vec![p("b"), p("c"), p("d")], ..Packages::default() });
+        r.files = Some(vec![("/usr/bin/x".to_string(), "modified")]);
+        assert_eq!(r.drift().unwrap(), "the system is not what its last commit says (packages: +a, -b, -c and 1 more; files: /usr/bin/x (modified)): rang diff says more; settle that first");
+        // what was not looked at is not taken for clean
+        let mut r = looked();
+        r.files = None;
+        r.not_checked("files", "no apk");
+        assert_eq!(r.drift().unwrap(), "cannot tell whether the system is what its last commit says (files: no apk)");
     }
 
     #[test]

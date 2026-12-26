@@ -160,9 +160,8 @@ echo "FIRST-TRACKED: $(g ls-files kernel kernel-hooks.d/50-boot-image.hook | tr 
 echo "FIRST-ETC: $(g status --porcelain --untracked-files=all | tr '\n' ' ')"
 echo "FIRST-OLD-INITRAMFS: $(ls /boot/initramfs* 2>/dev/null | wc -l)"
 
-# The other version: its repository, and the world file asks for it. Packages are kept, so
-# that each kernel is downloaded once. Recorded by hand; what follows is not.
-mkdir -p /var/cache/apk && ln -s /var/cache/apk /etc/apk/cache
+# The other version: its repository, and the world file asks for it. Recorded by hand; what
+# follows is not.
 echo "$older_repo" >> /etc/apk/repositories
 apk update >/dev/null 2>&1; echo "UPDATE-RC: $?"
 here=$(apk list -I linux-lts 2>/dev/null | cut -d' ' -f1)

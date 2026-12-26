@@ -217,6 +217,40 @@ design (9, 6); views (7).
 - Rejected: keeping a separate `/data/recipe` manifest alongside the real `/etc` (two sources
   of truth that can drift).
 
+### D05.12 Generations, `rang rollback` and the packages it needs (T05.12, 2026-12-26)
+
+- A generation is a commit of `/etc` on the first-parent line of its history; it is named by
+  its id only. A rollback makes a new commit, `rollback: to <id> (<subject>)`: history is only
+  added to, so another rollback takes it back, and nothing is asked.
+- It runs under the lock of `ao` and `rang apply`. Before anything is changed it refuses: on
+  what `rang diff` reports (secrets in older commits aside) or could not look at; while a
+  package is being tried; for a generation without a lock file, or lacking a protected package;
+  when nobody could log in as root or as a member of wheel afterwards; when a package is missing.
+- Packages: each is checked by signature and checksum first, then hard-linked into
+  `/var/lib/PRODUCT_ID/rollback`. What is not kept is asked of the repositories; what is still
+  missing is named. apk then runs once, without a repository, each package asked for by checksum.
+- From then until the commit a note stands in that directory: `ao` and `rang apply` refuse, the
+  same `rang rollback` goes on, one to the last generation goes back, after a power cut too.
+  Known limit: stopped in the instant git's index is locked, root has to remove
+  `/etc/.git/index.lock` first; the message says so.
+- `/etc`: every path of the generation is written, but for the files of X22, `.gitignore` and
+  what somebody else changed meanwhile (named). In `shadow` and `gshadow` whole lines come
+  (locked, and named) or go. git keeps no modes: a file on the disk keeps its own, one that
+  returns gets its package's, one of no package becomes 0600 and is named.
+- Cache: `/var/cache/apk`, apk's own, linked from `/etc/apk/cache`; filled from the install on.
+  After each operation only the packages of the installed system and of the last N=3 package
+  sets stay. N counts sets that differ: a commit that edits a file pushes nothing out. Bound
+  2 GiB (`APK_CACHE_MAX`), a set that does not fit is dropped whole, and that is said. This
+  replaces the pruning by `rang gc` and by a job in D05.1.
+- The watcher of a full disk (T04.6) may empty that directory. Nothing refills it unasked:
+  `rang generations` marks what needs the network, `rang rollback` names the packages.
+- Finding F90 (b): apk ends with 0 when the boot image could not be made. `ao`, `rang apply` and
+  `rang rollback` compare the kernel in the image with the installed one afterwards; exit status
+  5 means "done and recorded, but the machine still starts the kernel it had". `rang apply`
+  makes the image again.
+- Rejected: a boot entry per generation (X22); undoing a half-done rollback automatically (the
+  cause, such as a full disk, would stop that too); refilling an emptied cache in the background.
+
 ### D05.2 Apps sysroot: retired as the big-app route, repurposed as an optional sandbox (X21.6, X21.9 T05.9)
 
 - Superseded by ruling 1.24/X21.6: "the apps sysroot and the `agent` pack are obsolete.

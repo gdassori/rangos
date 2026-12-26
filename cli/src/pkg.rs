@@ -67,6 +67,7 @@
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
 use crate::etcown;
+use crate::json::quote;
 use crate::sub;
 use crate::vendor::{self, KeyState, Vendor};
 use crate::worldlock::{self, Pkg, WorldLock};
@@ -77,6 +78,10 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+mod boot;
+mod cache;
+pub mod rollback;
 
 /// The root half: a link to the `ao` binary, and the only command the installed system's
 /// doas rule permits.
@@ -874,7 +879,8 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 // ---------------------------------------------------------------------------
 
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
-/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv gc`, and the
+/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv generations` and
+/// `ao-priv rollback` (module `rollback`), `ao-priv gc`, and the
 /// internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
 /// for the system as it is, for the installer's first commit; reads only). Root only.
 /// Whatever the caller's half checked is checked again here: the words come through doas
@@ -884,9 +890,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") => None,
+        Some("apply" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv gc");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv gc");
             return 2;
         }
     };
@@ -902,6 +908,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let Some(verb) = verb else {
         if args[0] == "diff" {
             return crate::diff::run(&args[1..], out, err);
+        }
+        if matches!(args[0].as_str(), "generations" | "rollback") {
+            return rollback::run_priv(args, out, err);
         }
         if args[0] == "apply" {
             return match parse_apply(&args[1..]) {
@@ -973,30 +982,54 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
             return 1;
         }
     };
+    let (kernel, was) = (boot::kernel(), installed_pkgs().unwrap_or_default());
     let result = match req.verb {
         Verb::Add => do_add(&req.names, io),
         Verb::Try if req.promote => do_promote(&req.names, io),
         Verb::Try => do_try(&req.names, io),
         Verb::Rm => do_rm(&req.names, io),
     };
+    let not_booted = boot::look("ao", &kernel, io);
     match result {
         Ok(commit) => {
+            if has_repo() {
+                cache::keep(&was, io);
+            }
             if req.json {
                 let pkgs: Vec<String> = req.names.iter().map(|n| format!("\"{n}\"")).collect();
                 let commit = commit.map_or("null".to_string(), |c| format!("\"{c}\""));
                 let _ = writeln!(
                     io.out,
-                    "{{\"ok\":true,\"verb\":\"{}\",\"route\":\"core\",\"packages\":[{}],\"commit\":{commit}}}",
+                    "{{\"ok\":true,\"verb\":\"{}\",\"route\":\"core\",\"packages\":[{}],\"commit\":{commit}{}}}",
                     req.verb.word(),
-                    pkgs.join(",")
+                    pkgs.join(","),
+                    boot_json(not_booted)
                 );
             }
-            0
+            boot_status(not_booted)
         }
         Err(msg) => {
             io.fail(&msg);
             1
         }
+    }
+}
+
+/// The exit status of an operation that is done and recorded.
+fn boot_status(not_booted: bool) -> u8 {
+    if not_booted {
+        boot::EXIT_BOOT_IMAGE
+    } else {
+        0
+    }
+}
+
+/// What the JSON line of such an operation says about it: nothing, unless it failed.
+fn boot_json(not_booted: bool) -> &'static str {
+    if not_booted {
+        ",\"boot_image_failed\":true"
+    } else {
+        ""
     }
 }
 
@@ -1259,7 +1292,17 @@ struct Before {
 /// never guessed, and it is never taken for an empty one. And refuses when the repository's
 /// index lock is there and stays: the change could not be recorded (`publish`), and a lock
 /// that a stopped program left behind is better named before a package is touched.
+///
+/// Refuses as well while a rollback is not finished (`rollback::unfinished`).
 fn before() -> Result<Before, String> {
+    if has_repo() {
+        rollback::unfinished().map_err(|e| format!("ao: {e}; nothing was changed"))?;
+    }
+    look()
+}
+
+/// `before`, without the question whether a rollback is under way.
+fn look() -> Result<Before, String> {
     let world = read_world().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     if !has_repo() {
         return Ok(Before { repo: false, dirty: BTreeSet::new(), world, head: String::new(), lock: None });
@@ -1293,7 +1336,13 @@ fn before() -> Result<Before, String> {
 /// (`build_commit`, which would refuse it when the packages are changed already). What
 /// makes no commit (`ao try`, its cleanup, `rang diff`) goes on.
 fn before_commit() -> Result<Before, String> {
-    let b = before()?;
+    before()?;
+    look_commit()
+}
+
+/// `before_commit`, without the question whether a rollback is under way.
+fn look_commit() -> Result<Before, String> {
+    let b = look()?;
     if b.repo {
         let committed = head_paths().map_err(|e| format!("ao: cannot read the last commit of {ETC} ({e}); nothing was changed"))?;
         let secret = crate::diff::never_commit(&committed);
@@ -1389,23 +1438,17 @@ pub fn index_record(mode: &str, oid: &str, path: &[u8]) -> Vec<u8> {
 /// when the store cannot be read: then no script accounts for anything, and what a script
 /// wrote is left uncommitted and named.
 fn script_store() -> Vec<(String, String)> {
-    for path in worldlock::DB_PATHS {
-        let store = Path::new(path).with_file_name("scripts.tar.gz");
-        if store.is_file() {
-            let unpacked = Command::new("gzip")
-                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-                .arg("-dc")
-                .arg(&store)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output();
-            return match unpacked {
-                Ok(o) if o.status.success() => worldlock::tar_entries(&o.stdout).into_iter().map(|(name, text)| (name, String::from_utf8_lossy(&text).into_owned())).collect(),
-                _ => Vec::new(),
-            };
-        }
+    let stores = worldlock::DB_PATHS.iter().map(|path| Path::new(path).with_file_name("scripts.tar.gz"));
+    stores.into_iter().find(|store| store.is_file()).map(|store| scripts_in(&store)).unwrap_or_default()
+}
+
+/// The scripts in the store `store`, or in a copy of it.
+fn scripts_in(store: &Path) -> Vec<(String, String)> {
+    let unpacked = Command::new("gzip").env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin").arg("-dc").arg(store).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    match unpacked {
+        Ok(o) if o.status.success() => worldlock::tar_entries(&o.stdout).into_iter().map(|(name, text)| (name, String::from_utf8_lossy(&text).into_owned())).collect(),
+        _ => Vec::new(),
     }
-    Vec::new()
 }
 
 /// The paths git names in a NUL-separated list.
@@ -1491,20 +1534,31 @@ fn transaction_paths(b: &Before, taken: &Taken) -> Result<(etcown::Sorted, BTree
     let now_scripts = script_store();
     let mut ev = etcown::Evidence::default();
     for (names, pkgs, db, scripts) in [(&gone, &taken.pkgs, taken.db.as_str(), &taken.scripts), (&come, &now, now_db.as_str(), &now_scripts)] {
-        // The packages of this side of the transaction by the `name-version` their
-        // scripts are stored under.
-        let versions: BTreeMap<String, &str> = pkgs.iter().filter(|p| names.contains(p.name.as_str())).map(|p| (format!("{}-{}", p.name, p.version), p.name.as_str())).collect();
-        let mut scripted: BTreeSet<&str> = BTreeSet::new();
-        for (entry, text) in scripts {
-            if let Some(name) = worldlock::script_package(entry).and_then(|package| versions.get(package)) {
-                scripted.insert(name);
-                ev.words.extend(etcown::words(text).map(str::to_string));
-            }
-        }
-        ev.packages.extend(names.iter().map(|n| n.to_string()));
-        ev.files.extend(worldlock::owned_paths(db, names));
-        ev.dirs.extend(worldlock::etc_owned(db, &scripted).dirs);
+        add_evidence(&mut ev, names, pkgs, db, scripts);
     }
+    sort_changes(&changed, &ev, &taken.texts)
+}
+
+/// Adds to `ev` what one side of a transaction, before or after it, says of its packages
+/// `names`: `pkgs` and `db` are apk's database then, `scripts` its package scripts.
+fn add_evidence(ev: &mut etcown::Evidence, names: &BTreeSet<&str>, pkgs: &[Pkg], db: &str, scripts: &[(String, String)]) {
+    // The packages by the `name-version` their scripts are stored under.
+    let versions: BTreeMap<String, &str> = pkgs.iter().filter(|p| names.contains(p.name.as_str())).map(|p| (format!("{}-{}", p.name, p.version), p.name.as_str())).collect();
+    let mut scripted: BTreeSet<&str> = BTreeSet::new();
+    for (entry, text) in scripts {
+        if let Some(name) = worldlock::script_package(entry).and_then(|package| versions.get(package)) {
+            scripted.insert(name);
+            ev.words.extend(etcown::words(text).map(str::to_string));
+        }
+    }
+    ev.packages.extend(names.iter().map(|n| n.to_string()));
+    ev.files.extend(worldlock::owned_paths(db, names));
+    ev.dirs.extend(worldlock::etc_owned(db, &scripted).dirs);
+}
+
+/// The second half of `transaction_paths`: reads the paths `changed` and sorts them by the
+/// evidence `ev`. `before`: the files package scripts edit, as the last commit has them.
+fn sort_changes(changed: &BTreeSet<Vec<u8>>, ev: &etcown::Evidence, before: &etcown::Texts) -> Result<(etcown::Sorted, BTreeMap<Vec<u8>, Held>), String> {
     let staged = nul_paths(&git_out(&["diff", "--cached", "--name-only", "-z", "--no-renames"])?);
     let unstaged = nul_paths(&git_out(&["diff", "--name-only", "-z", "--no-renames"])?);
     let mut held: BTreeMap<Vec<u8>, Held> = changed.iter().filter_map(|path| hold(&etc_file(path)).ok().map(|held| (path.clone(), held))).collect();
@@ -1525,8 +1579,8 @@ fn transaction_paths(b: &Before, taken: &Taken) -> Result<(etcown::Sorted, BTree
             Some(Held::Gone) | None => committed_links.get_or_init(|| head_links().unwrap_or_default()).get(path).cloned(),
         }
     };
-    let ours = |path: &str| held.contains_key(path.as_bytes()) && etcown::established(path, &ev, &taken.texts, &texts, &link);
-    let sorted = etcown::sort_out(&changed, &staged, &unstaged, &ours, &|path| etcown::may_write(path, &ev));
+    let ours = |path: &str| held.contains_key(path.as_bytes()) && etcown::established(path, ev, before, &texts, &link);
+    let sorted = etcown::sort_out(changed, &staged, &unstaged, &ours, &|path| etcown::may_write(path, ev));
     held.retain(|path, _| sorted.ours.contains(path));
     Ok((sorted, held))
 }
@@ -1954,10 +2008,16 @@ fn say_staged(who: &str, staged: &[Vec<u8>], io: &mut Io) {
 
 /// Runs `apk <args> <names>` as root, its output shown as it comes (on stderr with
 /// `--json`): one line per package, no progress bar. `--wait`: another apk may hold the
-/// database lock for a moment.
+/// database lock for a moment. What it downloads is kept for `rang rollback`
+/// (`cache`): the installer's link `/etc/apk/cache` does that, or else the option. The live
+/// medium records nothing, and keeps nothing.
 fn apk(io: &Io, args: &[&str], names: &[String]) -> bool {
     let mut c = Command::new("apk");
-    c.args(["--wait", "60"]).args(args).args(names).stdin(Stdio::null());
+    c.args(["--wait", "60"]);
+    if has_repo() && !Path::new("/etc/apk/cache").exists() {
+        c.arg("--cache-packages");
+    }
+    c.args(args).args(names).stdin(Stdio::null());
     if io.json {
         c.stdout(Stdio::from(std::io::stderr()));
     }
@@ -2356,19 +2416,30 @@ fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
             return 1;
         }
     };
-    match do_apply(a.commit, io) {
+    let (kernel, was) = (boot::kernel(), installed_pkgs().unwrap_or_default());
+    let result = do_apply(a.commit, io);
+    // A boot image that was not of this kernel before: this is the command that makes it.
+    let again = result.is_ok() && boot::stale().is_some_and(|k| kernel == Some(k));
+    if again {
+        io.say("rang apply: the boot image is not the one of the installed kernel: making it again");
+        boot::make(io);
+    }
+    let not_booted = boot::look("rang apply", &kernel, io) || again && boot::stale().is_some();
+    match result {
         Ok(done) => {
+            cache::keep(&was, io);
             if a.json {
                 let commit = done.commit.map_or("null".to_string(), |c| format!("\"{c}\""));
                 let _ = writeln!(
                     io.out,
-                    "{{\"ok\":true,\"verb\":\"apply\",\"installed\":{},\"removed\":{},\"commit\":{commit},\"uncommitted\":{}}}",
+                    "{{\"ok\":true,\"verb\":\"apply\",\"installed\":{},\"removed\":{},\"commit\":{commit},\"uncommitted\":{}{}}}",
                     json_names(&done.installed),
                     json_names(&done.removed),
-                    json_names(&done.uncommitted)
+                    json_names(&done.uncommitted),
+                    boot_json(not_booted)
                 );
             }
-            0
+            boot_status(not_booted)
         }
         Err(msg) => {
             io.fail(&msg);
@@ -2432,7 +2503,7 @@ fn undo_apply(io: &Io, b: &Before, base: &str, was: &[Pkg]) -> Vec<String> {
 /// apk resolves the world file against the repositories as they are: it keeps what is
 /// installed and takes, for a package it has to install, the version on offer now, which
 /// the rewritten lock file then records. Going back to the versions an older lock file
-/// names needs the package cache of T05.12 (X22) and is not done here.
+/// names is `rang rollback` (module `rollback`).
 fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     const UNCHANGED: &str = "nothing was changed";
     if !has_repo() {
@@ -2745,6 +2816,7 @@ fn collect(owner: Option<&str>, io: &mut Io) -> Result<(), String> {
     let left: Vec<String> = names.iter().filter_map(|n| try_forget(n).err()).collect();
     try_publish();
     if !del.is_empty() {
+        cache::keep(&installed_pkgs().unwrap_or_default(), io);
         io.say(&format!("ao: removed after the try: {}", del.join(" ")));
     }
     if left.is_empty() {

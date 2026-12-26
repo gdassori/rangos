@@ -631,6 +631,8 @@ BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2f
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
+# Where the installed system keeps the packages of its last generations: apk's own cache.
+APK_CACHE=/var/cache/apk
 
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
@@ -688,6 +690,29 @@ write_etc_gitignore() {
 # added here by hand; "rang diff" reports it until then.
 /cryptsetup-keys.d/
 GITIGNORE
+}
+
+# keep_empty_packages (T05.12): a package that holds no file is installed from the index
+# alone, and apk downloads nothing: these few are fetched for the cache by themselves, under
+# the names apk gives its files there. Then the link that makes apk keep what it downloads on
+# the installed system, whoever runs it; the indexes of this run are not left behind.
+# Without these packages the system is whole, and `rang generations` says what is missing:
+# no reason to end an install.
+keep_empty_packages() {
+	db=$target/lib/apk/db/installed
+	[ -f "$db" ] || db=$target/usr/lib/apk/db/installed
+	empty=$(awk -F: '
+		/^P:/ { name = $2 } /^V:/ { version = $2 } /^I:/ { size = $2 }
+		/^$/ { if (name != "" && size + 0 == 0) print name "=" version; name = ""; size = 0 }' "$db")
+	if [ -n "$empty" ]; then
+		# shellcheck disable=SC2016,SC2086  # the specification is apk's; one word per package
+		apk --quiet --root "$target" --keys-dir /etc/apk/keys --cache-dir "$target$APK_CACHE" \
+			-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
+			fetch --pkgname-spec '${name}-${version}.${hash:8}.apk' --output "$target$APK_CACHE" $empty ||
+			log "WARNING: not kept for a later rang rollback without a network:" $empty
+	fi
+	rm -f "$target$APK_CACHE"/APKINDEX.*
+	ln -sfn "$APK_CACHE" "$target/etc/apk/cache"
 }
 
 # seed_etc_git: makes the target's /etc a git repository with exactly one commit, whose
@@ -1260,7 +1285,10 @@ run_install() {
 	# base_packages/fw_packages/extra_pkgs: deliberately unquoted, one word (package name) per
 	# apk argument - all are space-separated lists, never a single glob-able path.
 	# shellcheck disable=SC2086
-	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
+	# The packages stay in the new system's cache: they are what `rang rollback` goes back to
+	# without a network (T05.12).
+	mkdir -p "$target$APK_CACHE"
+	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --cache-packages --cache-dir "$target$APK_CACHE" \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
 		add $(base_packages) $fw_packages $extra_pkgs
 	do
@@ -1269,6 +1297,7 @@ run_install() {
 		log "apk add into $target failed, retrying (F13: transient mirror DNS)"
 		sleep 2
 	done
+	keep_empty_packages
 
 	rootuuid=$(uuid_of "/dev/mapper/$INSTALL_MAP")
 	espuuid=$(uuid_of "$esp")
