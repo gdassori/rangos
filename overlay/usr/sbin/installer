@@ -22,6 +22,13 @@
 #                               <f> instead of printing it. --background (the last view):
 #                               the same refusals before the disk is touched, then the
 #                               install goes on by itself (see `log`, `show install`).
+#                               One install at a time, in either mode: a second one is
+#                               refused and changes nothing. The passphrase file is one line
+#                               without a line break at its end (its bytes are the
+#                               passphrase); the password file is one line. Either one
+#                               missing, empty or unusable is refused before the disk is
+#                               touched. The passphrase can come from stdin
+#                               (--passphrase-file -), but not with --background.
 #   installer net-state         prints "online" or "offline"; exits 0/1 to match.
 #   installer help [step]       usage, or static help text for one wizard step.
 #
@@ -119,6 +126,14 @@ MARKER=$STATE_DIR/next
 # os-data-init (T04.12) opens the same volume under on the live medium, during the install.
 BOOT_MAP=${PRODUCT_ID}-root
 INSTALL_MAP=root
+# One install at a time: every install uses the same mount point and the same mapping. The
+# lock is a flock on this file, taken by `run` before it looks at either and held, as an open
+# descriptor (9), by the process that installs until it has released both and ended: the
+# kernel drops it with the process, however that ends, so there is no stale lock. The file
+# itself means nothing and stays. Not under $STATE_DIR: what the lock guards is not either.
+LOCK=/run/installer.lock
+# This process holds the lock.
+locked=
 STEPS="network disk luks user agent model install"
 
 # ---------------------------------------------------------------------------
@@ -222,30 +237,103 @@ cmd_plan() {
 # that a PARTUUID= or UUID_SUB= on the same blkid line can never be taken for it.
 uuid_of() { blkid "$1" | sed -n 's/^.*[[:space:]]UUID="\([^"]*\)".*$/\1/p' | head -n1; }
 
-# release_target [quiet]: unmounts everything `run` mounted under $target, innermost first,
-# and closes the $INSTALL_MAP mapping. Used at the end of a successful run (any failure is
-# then an error) and, with "quiet", from the EXIT trap of a failed one (best effort: a busy
-# mount is detached lazily, and the exit status of the failure itself is kept).
+# What this run holds: recorded when it is acquired, struck off when it is released, and the
+# only thing release_target releases. $owned_mounts: mount points, the innermost first;
+# $owned_map: not empty if $INSTALL_MAP was opened for this run.
+owned_mounts=
+owned_map=
+
+# own_mount <mount arguments...> <mount point>: mounts, and records the mount point. It is
+# recorded before the mount: a signal in between then finds it, and release_target passes
+# over what is not a mount point.
+own_mount() {
+	for om in "$@"; do :; done
+	om_before=$owned_mounts
+	owned_mounts="$om${owned_mounts:+ $owned_mounts}"
+	mount "$@" && return 0
+	om_rc=$?
+	owned_mounts=$om_before
+	return "$om_rc"
+}
+
+# release_target [quiet]: unmounts what this run mounted, innermost first, and closes the
+# mapping if this run had it opened. Used at the end of a successful run (any failure is
+# then an error) and, with "quiet", when a run ends in any way (best effort: a busy mount is
+# detached lazily, and the exit status of the run itself is kept).
 release_target() {
 	quiet=${1:-}
-	rt_rc=0
-	for m in "$target/sys" "$target/proc" "$target/dev" "$target/boot/efi" "$target"; do
+	rt_left=
+	for m in $owned_mounts; do
 		mountpoint -q "$m" 2>/dev/null || continue
 		if [ -n "$quiet" ]; then
-			umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || rt_rc=1
+			umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || rt_left="${rt_left:+$rt_left }$m"
 		else
-			umount "$m" || rt_rc=1
+			umount "$m" || rt_left="${rt_left:+$rt_left }$m"
 		fi
 	done
-	if [ -e "/dev/mapper/$INSTALL_MAP" ]; then
-		if [ -n "$quiet" ]; then
-			cryptsetup luksClose "$INSTALL_MAP" 2>/dev/null || rt_rc=1
+	owned_mounts=$rt_left
+	if [ -n "$owned_map" ]; then
+		if [ ! -e "/dev/mapper/$INSTALL_MAP" ]; then
+			owned_map=
+		elif [ -n "$quiet" ]; then
+			if cryptsetup luksClose "$INSTALL_MAP" 2>/dev/null; then owned_map=; fi
 		else
-			cryptsetup luksClose "$INSTALL_MAP" || rt_rc=1
+			if cryptsetup luksClose "$INSTALL_MAP"; then owned_map=; fi
 		fi
 	fi
-	[ -z "$quiet" ] || [ "$rt_rc" -eq 0 ] || echo "installer: could not fully release $target / $INSTALL_MAP after the failure" >&2
-	return "$rt_rc"
+	[ -n "$owned_mounts$owned_map" ] || return 0
+	[ -z "$quiet" ] || echo "installer: could not fully release $target / $INSTALL_MAP after the failure" >&2
+	return 1
+}
+
+# secret_fault <file> <passphrase|password>: why the secret in <file> cannot work; nothing
+# when it can. Never a part of the secret.
+# The passphrase is the bytes of the file as they are (cryptsetup --key-file): with a line
+# break, a NUL or more than 512 bytes in it nobody could type it when the system starts. The
+# password is one line for chpasswd, read without the line breaks at its end: a second line
+# would be a second record.
+secret_fault() {
+	if ! cat "$1" >/dev/null 2>&1; then echo "it cannot be read"; return 0; fi
+	if [ ! -s "$1" ]; then echo "it is empty"; return 0; fi
+	if [ "$(tr -d '\000\r\n' < "$1" | wc -c)" -eq 0 ]; then echo "it holds no character, only a line break"; return 0; fi
+	if [ "$2" = passphrase ]; then
+		if [ "$(tr -dc '\000\r\n' < "$1" | wc -c)" -ne 0 ]; then
+			echo "it has a line break or a NUL byte in it, which cannot be typed when the system starts (write it without a line break at its end)"
+		elif [ "$(wc -c < "$1")" -gt 512 ]; then
+			echo "it is longer than the 512 characters that can be typed when the system starts"
+		fi
+		return 0
+	fi
+	sf_text=$(cat "$1" 2>/dev/null)
+	case $sf_text in
+		*'
+'*) echo "it has more than one line" ;;
+		*) if [ "$(tr -dc '\000\r' < "$1" | wc -c)" -ne 0 ]; then echo "it has a carriage return or a NUL byte in it, which cannot be typed"; fi ;;
+	esac
+	sf_text=
+}
+
+# take_lock: this process holds the install lock from here to its end; status 1 if another
+# install has it. Asked again for a second: install_locked below may hold it for the moment
+# it takes to look.
+take_lock() {
+	command -v flock >/dev/null 2>&1 || die "run: no flock on this system; refusing before touching the disk"
+	# Root's alone: whoever can open the file can hold the lock.
+	(umask 077 && : >> "$LOCK") 2>/dev/null || die "run: cannot write $LOCK (only root installs); refusing before touching the disk"
+	exec 9>> "$LOCK"
+	tl=0
+	until flock -n 9; do
+		tl=$((tl + 1))
+		if [ "$tl" -ge 10 ]; then exec 9>&-; return 1; fi
+		sleep 0.1
+	done
+	locked=1
+}
+# install_locked: true while another process installs. It never waits, and it holds the lock
+# (shared) only while it looks.
+install_locked() {
+	[ -z "$locked" ] && [ -r "$LOCK" ] || return 1
+	! flock -n -s 8 8< "$LOCK"
 }
 
 # git (T04.13, D04.14): the installed system keeps /etc under git, so git is part of every
@@ -697,11 +785,24 @@ cmd_run() {
 	want_name=$(disk_name "$disk")
 	[ "$confirm_name" = "$want_name" ] || die "run: confirm_name '$confirm_name' does not match the disk name '$want_name'; refusing before touching the disk"
 	[ -n "$passfile" ] || die "run: no passphrase_file given; refusing before touching the disk"
-	[ "$passfile" = - ] || [ -f "$passfile" ] || die "run: no such passphrase_file: $passfile; refusing before touching the disk"
+	if [ "$passfile" = - ]; then
+		# os-data-init reads it, and checks it before its first write.
+		[ -z "$background" ] || die "run: --background cannot read the passphrase from stdin; give a passphrase_file; refusing before touching the disk"
+	else
+		[ -f "$passfile" ] || die "run: no such passphrase_file: $passfile; refusing before touching the disk"
+		fault=$(secret_fault "$passfile" passphrase)
+		[ -z "$fault" ] || die "run: unusable passphrase_file $passfile: $fault; refusing before touching the disk"
+	fi
 	[ -n "$hostname_val" ] || hostname_val=$PRODUCT_ID
 	[ -n "$user_val" ] || die "run: no user given"
 	[ -n "$userpassfile" ] || die "run: no user_password_file given"
 	[ -f "$userpassfile" ] || die "run: no such user_password_file: $userpassfile"
+	fault=$(secret_fault "$userpassfile" password)
+	[ -z "$fault" ] || die "run: unusable user_password_file $userpassfile: $fault; refusing before touching the disk"
+
+	# From here to the end of this run no other install gets past this line, in either mode;
+	# the background process below inherits the lock.
+	take_lock || die "run: another install is running; refusing before touching the disk (nothing of it was changed)"
 
 	# os-data-init opens the new LUKS volume as $INSTALL_MAP and mounts it at $target. Both
 	# must be free now: found busy only later, the disk would already be erased.
@@ -714,10 +815,8 @@ cmd_run() {
 	mirror_branch
 
 	if [ -n "$background" ]; then
-		case $(install_status) in
-			running) die "run: an install is already running" ;;
-			done) die "run: the install is already complete" ;;
-		esac
+		# "running" is not possible here: that install would hold the lock.
+		[ "$(install_status)" != "done" ] || die "run: the install is already complete"
 		# Only a disk the disk step lists: never the medium this system runs from (R11.1).
 		disk_rows | cut -f1 | grep -qxF -- "$want_name" || die "run: $disk is not a disk to install onto"
 		net_online || die "run: no network: the package mirror does not answer"
@@ -733,40 +832,73 @@ cmd_run() {
 		(
 			WIZARD=
 			trap '' HUP
-			set +e
 			echo "---- install onto $disk ----"
-			# Not `( ... ) || rc=$?`: that would switch errexit off inside.
-			(set -e; run_install)
-			rc=$?
-			if [ "$rc" -eq 0 ]; then echo "done"; else echo "failed $rc"; fi > "$STATE_DIR/install.status.new"
-			mv "$STATE_DIR/install.status.new" "$STATE_DIR/install.status"
+			run_install 9>&-
 		) >> "$STATE_DIR/install.log" 2>&1 < /dev/null &
 		log "the install onto $disk has started; its output: installer log"
 		exit 0
 	fi
-	run_install
+	# 9>&-: the shell keeps the lock, the programs it starts do not get the descriptor. One
+	# that outlives the install could otherwise keep the lock.
+	run_install 9>&-
+}
+
+# run_signals: a signal ends the run through run_end. Not HUP in the background, where it is
+# ignored: the install goes on when the terminal is gone.
+run_signals() {
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	[ -n "$background" ] || trap 'exit 129' HUP
+}
+# run_end <status>: the last thing an install does, still under the lock.
+run_end() {
+	# A second signal must not stop the release halfway.
+	trap '' INT TERM HUP
+	set +e
+	release_target quiet
+	if [ -n "$background" ]; then
+		if [ "$1" -eq 0 ]; then echo "done"; else echo "failed $1"; fi > "$STATE_DIR/install.status.new"
+		mv "$STATE_DIR/install.status.new" "$STATE_DIR/install.status"
+	fi
+	exit "$1"
+}
+# lay_out: os-data-init opens the mapping and mounts the root of the new system. If it ends
+# well both are this run's from then on; if it fails it has released them itself (its header
+# says so), and there is nothing to record here. A signal that comes meanwhile is acted on
+# after the record is made.
+# os-data-init does its own refusals (in use, boot medium): that is this run's "targeting
+# the boot medium refuses" behaviour, not duplicated here.
+lay_out() {
+	lo_sig=
+	trap 'lo_sig=130' INT
+	trap 'lo_sig=143' TERM
+	[ -n "$background" ] || trap 'lo_sig=129' HUP
+	lo_rc=0
+	/usr/libexec/os/os-data-init --yes --passphrase-file "$passfile" \
+		${recfile:+--recovery-key-file "$recfile"} --target "$target" "$disk" || lo_rc=$?
+	if [ "$lo_rc" -eq 0 ]; then
+		owned_map=1
+		owned_mounts=$target
+	fi
+	run_signals
+	[ -z "$lo_sig" ] || exit "$lo_sig"
+	return "$lo_rc"
 }
 
 # run_install: the install itself, once cmd_run has refused what it must refuse. Everything
 # it needs is in the variables cmd_run has set.
 run_install() {
-	# From here on this run owns the mounts under $target and the $INSTALL_MAP mapping: if
-	# anything below fails, give both back, so that the machine is not left with a busy disk
-	# and a second run is not refused. The trap is dropped again once the install is complete.
-	trap 'release_target quiet || true' EXIT
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
+	# However this run ends, run_end gives back what it holds by then, and nothing else.
+	trap 'run_end $?' EXIT
+	run_signals
 
 	log "laying out $disk (os-data-init, D04.12)"
-	# os-data-init does its own refusals (in use, boot medium): that is this run's "targeting
-	# the boot medium refuses" behaviour, not duplicated here.
-	/usr/libexec/os/os-data-init --yes --passphrase-file "$passfile" \
-		${recfile:+--recovery-key-file "$recfile"} --target "$target" "$disk"
+	lay_out
 
 	esp=$(esp_of "$disk")
 	root=$(root_of "$disk")
 	mkdir -p "$target/boot/efi"
-	mount "$esp" "$target/boot/efi"
+	own_mount "$esp" "$target/boot/efi"
 
 	log "installing packages into $target (apk --root)"
 	i=0
@@ -801,9 +933,9 @@ FSTAB
 	# line baked into the UKI below (cryptroot=/cryptdm=), not from a crypttab entry (D11.1:
 	# "if the boot path uses it" - this one does not).
 
-	mount --bind /dev "$target/dev"
-	mount -t proc proc "$target/proc"
-	mount -t sysfs sysfs "$target/sys"
+	own_mount --bind /dev "$target/dev"
+	own_mount -t proc proc "$target/proc"
+	own_mount -t sysfs sysfs "$target/sys"
 	chroot "$target" /sbin/mkinitfs -q "$kver"
 
 	luksuuid=$(uuid_of "$root")
@@ -874,7 +1006,6 @@ ENTRY
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git
 
-	trap - EXIT INT TERM
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
 	log "done; $disk is ready to boot"
 	exit 0
@@ -925,12 +1056,15 @@ step_number() {
 	echo 0
 }
 
-# install_status: nothing, "running", "done" or "failed" - of the install `run --background`
-# started.
+# install_status: nothing, "running", "done", "failed" or "killed" - of the install
+# `run --background` started. "killed": the file says running and nobody holds the lock, so
+# the process died without a chance to write how it ended.
 install_status() {
 	[ -f "$STATE_DIR/install.status" ] || return 0
 	# The first word of the first line ("failed 1" is "failed").
-	sed -n -e '1s/ .*//' -e 1p "$STATE_DIR/install.status"
+	is=$(sed -n -e '1s/ .*//' -e 1p "$STATE_DIR/install.status")
+	if [ "$is" = running ] && ! install_locked; then is=killed; fi
+	[ -z "$is" ] || echo "$is"
 }
 
 # net_online: a default route, and the package mirror's name resolves.
@@ -1288,7 +1422,7 @@ live_medium() {
 	# While an install runs no disk is opened here: finding the answer reads the disk and can
 	# mount a partition of it, and with a partition open the kernel refuses the new partition
 	# table os-data-init has just written (F64). A disk not known by then is not listed.
-	[ "$(install_status)" != running ] || return 0
+	if install_locked; then return 0; fi
 	if /usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" >/dev/null 2>&1; then lm=yes; else lm=no; fi
 	if [ -n "$lm_file" ] && mkdir -p "$STATE_DIR/live" 2>/dev/null; then
 		echo "$lm" > "$lm_file"
@@ -1460,6 +1594,7 @@ cmd_show() {
 				running) echo "running: do not switch the machine off" ;;
 				done) echo "done: take the installation medium out, then restart" ;;
 				failed) echo "failed: the progress above ends with the reason; it can be run again" ;;
+				killed) echo "stopped before its end: its process was killed; restart the machine before another install" ;;
 			esac ;;
 		*) die "show: unknown: $1" ;;
 	esac

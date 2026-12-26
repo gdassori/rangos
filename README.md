@@ -118,6 +118,11 @@ plain screen between two views, twice, without echo: they are never on a command
 recovery key the install makes is shown once, in the last view, and kept nowhere else. The
 answers live in `/run/installer`, in memory: a restart forgets them.
 
+One install runs at a time, from the wizard or from a shell: a second one is refused and
+leaves the first as it is. A passphrase or password file that is missing, empty or could not
+be typed later (a line break at the end of the passphrase, for one) is refused before the disk
+is touched.
+
 Without the wizard, from the shell of the live image:
 
 ```sh
