@@ -1,0 +1,6 @@
+# Another linux-lts through rang apply and apk on an installed disk: the new boot image, the
+# one before it, and a rebuild that fails (one disk, four boots) (T02.18).
+test/kernel-upgrade.sh
+# The program that makes the boot image, in a container: one run at a time, and what it says
+# and leaves on the ESP when a step fails (T02.18).
+test/boot-image.sh
