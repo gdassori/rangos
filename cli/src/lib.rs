@@ -372,7 +372,15 @@ made readable for root only, and named.
 When it is stopped in the middle, by a power cut too, or fails after it began to change
 packages, the system is between two generations. \fBao\fR and \fBrang apply\fR then refuse,
 and say the two ways out: the same \fBrang rollback\fR goes on, and \fBrang rollback\fR to
-the last generation goes back. Neither needs the network.
+the generation it came from goes back. Neither needs the network. A commit made in /etc
+meanwhile ends nothing: both ways undo what it changed, and it stays in the history. After
+a power cut the packages in question are installed again, because their files may be
+damaged. A file of /etc in which the two generations differ gets what the chosen one has;
+if it held something else, that is kept, and the command to read it is printed.
+.PP
+What this relies on is a disk that keeps what it reports as written. And a power cut while
+a package is replaced without which the machine does not start (the C library, busybox) can
+leave a machine that does not start, as with any other way to change packages.
 .TP
 .B \-\-json
 One JSON object: to, commit (null: there was nothing to record), installed, removed,

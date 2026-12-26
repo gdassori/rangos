@@ -86,7 +86,9 @@ pub(super) fn settle(io: &mut Io) -> Result<(), String> {
     if !repo_dir().join(".git").is_dir() {
         return Ok(());
     }
-    let git_dir = git_dir().map_err(|e| format!("ao: {e}; nothing was changed"))?;
+    // A repository that cannot be read is not this function's to report: each operation
+    // looks at it next, and says what that means for it.
+    let Ok(git_dir) = git_dir() else { return Ok(()) };
     if let Some(done) = settle_in(&git_dir, Duration::from_secs(10)).map_err(|e| format!("ao: {e}; nothing was changed"))? {
         io.say(&format!("ao: {done}"));
     }
@@ -117,7 +119,9 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
     let by_hand = format!("As root, look at git -C {ETC} log and git -C {ETC} status, then: rm -f {} {}", note.display(), if locked { lock.display().to_string() } else { String::new() });
     let by_hand = by_hand.trim_end();
     let (old, new) = decode(&text).ok_or_else(|| format!("{} is malformed. {by_hand}", note.display()))?;
-    let head = String::from_utf8_lossy(&git_out(&["rev-parse", "--verify", "HEAD^{commit}"])?).trim().to_string();
+    let Ok(head) = git_out(&["rev-parse", "--verify", "HEAD^{commit}"]) else { return Ok(None) };
+    let head = String::from_utf8_lossy(&head).trim().to_string();
+    free_the_branch(git_dir, &new)?;
     let commit = || git_out(&["log", "-1", "--format=%h (%s)", &new]).map_or_else(|_| new[..7].to_string(), |o| String::from_utf8_lossy(&o).trim().chars().filter(|c| !c.is_control()).collect());
 
     if locked {

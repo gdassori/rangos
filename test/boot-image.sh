@@ -73,6 +73,9 @@ cat > /stub/step <<'STUB'
 #!/bin/sh
 me=${0##*/}
 case "$me $*" in
+	"sync -f /lib/modules")
+		echo modules >> /fix/calls
+		if [ -e /fix/fail.modules ]; then echo "sync: stand-in: fails" >&2; exit 1; fi ;;
 	*/boot/efi*)
 		echo "$me" >> /fix/calls
 		n=$(grep -c "^$me$" /fix/calls)
@@ -133,7 +136,7 @@ DONE="$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
 # --- 1. Nothing fails. ---
 system; run
 outcome "control: the new image is in place and the one before it is kept" 0 "$NEW" "$DONE"
-is "control: the ESP is synced after the copy and after each rename" "$(tr '\n' ' ' < $F/calls)" "cp sync mv sync mv sync "
+is "control: the modules are synced before the image is copied, the ESP after the copy and after each rename" "$(tr '\n' ' ' < $F/calls)" "modules cp sync mv sync mv sync "
 is "control: the modules of the two images are there, no others, and no temporary directory" \
 	"$(mods /lib/modules)$(mods $KEEP)$(ls -d /tmp/boot-image.* 2>/dev/null)" "$B $C $B $C "
 is "the lock is a file of root alone" "$(stat -c '%a %U' $LOCK 2>&1)" "600 root"
@@ -196,6 +199,8 @@ outcome "objcopy fails: the image does not show its initramfs" 1 "$UNTOUCHED" "E
 system; echo "cp 1" > $F/fail; run
 outcome "the copy to the ESP fails" 1 "$UNTOUCHED" "$NOT" "$AGAIN"
 is "and it says how much was needed and how much is free" "$(printf '%s\n' "$out" | grep -cE '^boot-image: ERROR: cannot write the image to /boot/efi: it needs [0-9]+ KiB, [0-9]+ KiB are free$')" 1
+system; : > $F/fail.modules; run
+outcome "the modules cannot be synced: no image is written" 1 "$UNTOUCHED" "ERROR: cannot sync /lib/modules before the new image is written" "$NOT" "$AGAIN"
 system; echo "sync 1" > $F/fail; run
 outcome "the sync after the copy fails" 1 "$UNTOUCHED" "ERROR: cannot sync /boot/efi after the new image was written beside the old one" "$NOT" "$AGAIN"
 system; echo "mv 1" > $F/fail; run

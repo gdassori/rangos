@@ -230,9 +230,23 @@ design (9, 6); views (7).
   `/var/lib/PRODUCT_ID/rollback`. What is not kept is asked of the repositories; what is still
   missing is named. apk then runs once, without a repository, each package asked for by checksum.
 - From then until the commit a note stands in that directory: `ao` and `rang apply` refuse, the
-  same `rang rollback` goes on, one to the last generation goes back, after a power cut too.
+  same `rang rollback` goes on, one to the generation it came from goes back.
+- The note ends only by the rollback's own commit: its id is written there before the branch
+  moves, and looked for in the whole history. Any other commit made meanwhile stands on
+  neither generation, so both ways undo what it changed, like any rollback, on top of it; it
+  is named, and stays in the history. Going "back" to it was rejected: it may hold half a change.
+- Power cut: apk syncs nothing, so its database may name packages whose files are empty. The
+  order of what is synced is in the head of `cli/src/pkg/rollback.rs`. After another start of
+  the machine, and until the packages were synced, all in question are installed again. A
+  file of `/etc` in which the two generations differ is put right even if it holds something
+  else; what it held is kept in git's store and named. git's objects are synced (`core.fsync`).
+- The boot image is made again when any file that feeds it differs between the generations a
+  resumed run is between, not only when this run changed one; `boot-image` syncs the modules first.
+- Shown: `test/rollback-cut.sh` cuts an ext4 off at many points (its shutdown ioctl), and
+  `test/rollback.sh` a VM, once. Not shown: a disk that loses what it reported as written; a cut
+  while musl or busybox is replaced, after which the machine may not start.
 - An operation stopped while it records its change (F94; `cli/src/pkg/settle.rs`): the next
-  `ao`, `rang apply`, `rang rollback` or `os-try-gc` ends it first, under the same lock. A lock
+  `ao`, `rang apply`, `rang rollback`, `rang generations` or `os-try-gc` ends it first. A lock
   on git's index is ours only if it is the same file as `/etc/.git/index.ao`, which we make
   first and link it to; every other one is left alone and named. If the commit was ready (a
   note says from which to which), branch and index move to it, with what somebody had staged;

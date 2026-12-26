@@ -16,7 +16,12 @@
 #      not kept any more; then back over the change of kernel, first with no room on the ESP
 #      for the boot image, which is F90 (b), then `rang apply` makes the image;
 #   6. boot 5, without a network card: the first kernel runs. A generation that holds a
-#      password file.
+#      password file. A rollback that is killed when it has made the boot image, between two
+#      generations of one kernel with other command lines, and back. Then one to the other
+#      kernel, and the power goes when apk has done its part: qemu.py kills QEMU when the
+#      command of a boot has ended, and what the guest has not synced is lost;
+#   7. boot 6, without a network card: what the power cut left, and back.
+#   (test/rollback-cut.sh cuts at many more points, without a VM.)
 #
 # The Done-check of T05.12 is checked clause by clause; those lines start "Done-check".
 #
@@ -352,6 +357,7 @@ tail -n 3 /tmp/log.user | sed 's/^/APPLY-LOG: /'
 doas sh -s <<'ROOTSH'
 . /root/lib.sh
 facts APPLY
+head1 > /root/gen.other
 cache FIFTH
 echo "FIFTH-TREE: $(ls /var/cache/apk | grep -c '^tree-')"
 sync
@@ -430,6 +436,49 @@ echo "SECRET-SHADOW: $(sha256sum -c /tmp/shadow.sum 2>&1)"
 echo "SECRET-COMMITTED: [$(g ls-tree -r --name-only HEAD | grep -E '^g?shadow' | tr '\n' ' ')]"
 echo "SECRET-MOTD: $(grep -c 'a word' /etc/motd)"
 echo "SECRET-ETC: [$(g status --porcelain | tr '\n' ' ')]"
+
+# The same kernel, two command lines.
+cat >> /root/lib.sh <<'LIB'
+# imageline <TAG>: the command line in the image, against /etc/kernel/cmdline.
+imageline() {
+	has=$(objcopy -O binary --only-section=.cmdline $E /tmp/section 2>/dev/null; tr -d '\000\n' < /tmp/section | sed 's/ *$//')
+	want=$(grep '^[^#]' /etc/kernel/cmdline | tr '\n' ' ' | sed 's/ *$//')
+	if [ "$has" = "$want" ]; then echo "$1-LINE: that of /etc/kernel/cmdline"; else echo "$1-LINE: another one"; fi
+	echo "$1-LINE-NEW: image $(echo "$has" | grep -c 'rollback[.]test=1'), file $(echo "$want" | grep -c 'rollback[.]test=1')"
+}
+LIB
+. /root/lib.sh
+echo "rollback.test=1" >> /etc/kernel/cmdline
+/usr/libexec/os/boot-image > /tmp/log 2>&1; echo "LINE-IMAGE-RC: $?"
+g commit -q -a -m 'test: another command line'; head1 > /root/gen.line
+imageline LINE-FIRST
+# git first stores what the commit will hold: by then the image is made.
+cat > /usr/sbin/git <<'WRAP'
+#!/bin/sh
+case " $* " in *" hash-object "*) kill -9 $PPID; exit 1 ;; esac
+exec /usr/bin/git "$@"
+WRAP
+chmod 755 /usr/sbin/git
+rang rollback "$(g rev-parse --short HEAD~1)" > /tmp/log 2>&1; echo "LINE-KILLED-RC: $?"
+rm /usr/sbin/git
+imageline LINE-KILLED
+echo "a word" >> /etc/motd; g commit -q -m 'test: a commit in between' motd; echo "LINE-COMMIT-RC: $?"
+ao rm --yes figlet > /tmp/log 2>&1; echo "LINE-AO-RC: $?"; sed 's/^/LINE-AO: /' /tmp/log
+rang rollback "$(id_of line)" > /tmp/log 2>&1; echo "LINE-BACK-RC: $?"; sed 's/^/LINE-LOG: /' /tmp/log
+imageline LINE-BACK
+is LINE "$(id_of line)"
+
+# The power cut, on the way to the other kernel. One file is synced, and the journal of the
+# file system with it: it then knows of the files of apk, but not yet what is in them.
+apk audit --system | sort > /root/audit
+cat > /root/kill/apk <<'KILL'
+#!/bin/sh
+/sbin/apk "$@"; rc=$?
+case " $* " in *" /dev/null "*" add "*) echo "apk ended with $rc" > /root/cut; sync /root/cut; kill -9 $PPID ;; esac
+exit $rc
+KILL
+g rev-parse HEAD > /root/head; sync
+PATH=/root/kill:$PATH rang rollback "$(id_of other)" > /tmp/log 2>&1; echo "CUT-RC: $?"
 ROOTSH
 echo "B5-END"
 GUEST
@@ -440,6 +489,41 @@ check "the machine boots with the kernel of the generation it went back to: $v1"
 	all "$five" "LAST-RUNNING: $v1" "LAST-IMAGE: $v1" "LAST-PACKAGES: those of the generation" "LAST-DIFF-RC: 0" "LAST-MODULE: 1" "B5-END"
 check "a generation that holds a password file: said, not taken, and the file on the disk stays" \
 	eval 'all "$five" "SECRET-RC: 0" "SECRET-SHADOW: /etc/shadow: OK" "SECRET-COMMITTED: []" "SECRET-MOTD: 0" "SECRET-ETC: []" && rline "$five" "SECRET-LOG: .*holds what no commit may hold \(shadow\).*" && rline "$five" "SECRET-JSON: .*\"not_taken\":\[\"shadow\"\].*"'
+
+check "one kernel, two command lines, killed when the image is made, and a commit in between: ao refuses, and says what was found and the two ways" \
+	eval 'all "$five" "LINE-IMAGE-RC: 0" "LINE-FIRST-LINE-NEW: image 1, file 1" "LINE-KILLED-LINE-NEW: image 0, file 0" "LINE-COMMIT-RC: 0" "LINE-AO-RC: 1" && ! line "$five" "LINE-KILLED-RC: 0" && rline "$five" "LINE-AO: ao: a rollback to [0-9a-f]{7} was not finished.*\(test: a commit in between\), which is not of that rollback: rang rollback [0-9a-f]{7} goes on, rang rollback [0-9a-f]{7} goes back; .*"'
+check "back from there: the boot image has the command line of /etc/kernel/cmdline again, and the system is all of that generation" \
+	all "$five" "LINE-BACK-RC: 0" "LINE-BACK-LINE: that of /etc/kernel/cmdline" "LINE-BACK-LINE-NEW: image 1, file 1" "LINE-PACKAGES: those of the generation" "LINE-LOCK: that of the generation" "LINE-ETC: []"
+
+# --- 7. boot 6, after the power cut. ---
+script6=$(cat <<'GUEST'
+doas sh -s <<'ROOTSH'
+. /root/lib.sh
+echo "POWER-CUT: $(cat /root/cut)"
+facts POWER
+echo "POWER-ESP: $(mountpoint -q /boot/efi && echo mounted)"
+echo "INFO POWER: $(apk audit --system | sort | diff - /root/audit | grep -c '^[<>]') files are not what apk's database says"
+ao rm --yes figlet > /tmp/log 2>&1; echo "POWER-AO-RC: $?"; sed 's/^/POWER-AO: /' /tmp/log
+rang rollback "$(cut -c1-12 /root/head)" > /tmp/log 2>&1; echo "POWER-BACK-RC: $?"; sed 's/^/POWER-LOG: /' /tmp/log
+if g rev-parse HEAD | cmp -s - /root/head; then echo "POWER-HEAD: same"; else echo "POWER-HEAD: moved"; fi
+is POWER HEAD
+facts BACK
+imageline POWER
+apk audit --system | sort > /tmp/audit
+if cmp -s /tmp/audit /root/audit; then echo "POWER-FILES: whole"; else echo "POWER-FILES: others"; diff /tmp/audit /root/audit | head -n 5; fi
+g fsck --strict > /dev/null 2>&1; echo "POWER-FSCK-RC: $?"
+owned POWER
+sync
+ROOTSH
+echo "B6-END"
+GUEST
+)
+boot "$script6"
+six=$out
+check "the power goes when apk has changed the kernel: the machine starts, and ao refuses" \
+	eval 'all "$six" "POWER-CUT: apk ended with 0" "POWER-RUNNING: $v2" "POWER-ESP: mounted" "POWER-AO-RC: 1" "B6-END" && rline "$six" "POWER-AO: ao: a rollback to [0-9a-f]{7} was not finished.*"'
+check "back from there, without a network: the packages, every file of theirs, /etc, the boot image and the history are those of before" \
+	all "$six" "POWER-BACK-RC: 0" "POWER-HEAD: same" "POWER-PACKAGES: those of the generation" "POWER-LOCK: that of the generation" "POWER-ETC: []" "BACK-IMAGE: $v1" "BACK-KERNEL: $k1" "POWER-LINE: that of /etc/kernel/cmdline" "POWER-FILES: whole" "POWER-FSCK-RC: 0" "POWER-OWN: as it was"
 
 if [ "$fail" -eq 0 ]; then echo "rollback.sh: all checks passed"; else echo "rollback.sh: FAILURES above" >&2; fi
 exit "$fail"

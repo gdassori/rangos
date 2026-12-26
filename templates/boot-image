@@ -202,6 +202,11 @@ make_image() {
 	objcopy -O binary --only-section=.initrd "$tmp/image" "$tmp/initrd" &&
 		cat $microcode "$tmp/initramfs" | cmp -s - "$tmp/initrd" || fail "the image of kernel $ver does not hold its initramfs"
 
+	# The new image needs the modules of its kernel, which apk may have written a moment ago
+	# and has not synced: on the disk before the image is, or a power cut leaves a kernel
+	# without its drivers.
+	sync -f "$MODULES" || fail "cannot sync $MODULES before the new image is written"
+
 	# On the ESP: beside, compare, rename.
 	mkdir -p "${IMAGE%/*}"
 	mine=1

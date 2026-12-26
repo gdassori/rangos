@@ -1,3 +1,6 @@
 # T05.12: rang generations and rang rollback on an installed disk, over a change of kernel, with
-# and without a network card (one disk, five boots); F90 (b).
+# and without a network card (one disk, six boots); F90 (b).
 test/rollback.sh
+# ... and rollbacks cut off by a kill or a loss of power, at many points: an ext4 in a file, in a
+# container, no VM.
+test/rollback-cut.sh
