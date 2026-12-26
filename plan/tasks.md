@@ -468,9 +468,9 @@ Variants in the recipe (`VARIANT`). Detail and decisions: `plan/design/02-boot-i
 
 ### T03.9 core-hw/desktop service overlay [M3]
 core-hw/desktop service overlay. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] with a worker since 2026-12-26, branch task/T03.9 stacked on task/T02.3 (pull request 47) under ruling 1.42. Pushed 290f6b8, run 51946442015. First attempt red: 38 of 39, services.sh only: `nothing listens on the network (ss -lntu)` fails on both variants with and without a card; the services start, eth0 is connected. Back with the worker.
+- Status: [~] in review, pull request 51 (7cb12b7). Second attempt, run 51952671545 green, log and diff read by the orchestrator: `ci-list: 42 of 42`, `UKI identical`, services.sh 53 ok; core-vm unchanged byte for byte. First attempt red (51946442015: chronyd's DNS socket taken for a listener). OS-READY core-hw 4.1 s, desktop 9.7 s. Not verified: real hardware, Wi-Fi association, NTP synchronisation.
 - Depends: T02.1, T02.8
-- Done-check: `./build.sh all` with the packages and services of D03.1 produces an image where `rc-status -a` lists the table's services as started and `nmcli -t device` shows `eth0:ethernet:connected`. One repository, one branch.
+- Done-check: (amended 2026-12-26: the services that have landed; greetd, `os-netstate` and `os-fwtrace` are checked by T08.1, T08.2 and T03.7, `os-state` and `os-locale` by T04.11; core-vm stays minimal, without the chronyd, syslog, seedrng and sysctl that the table of D03.1 gave it) `./build.sh all` with the packages and services of D03.1 produces an image where `rc-status -a` lists the table's services as started and `nmcli -t device` shows `eth0:ethernet:connected`. One repository, one branch.
 - Out of scope: the Wi-Fi hwsim test (T03.1); the boot-time measurement (T03.2); the desktop pack contents (T03.6).
 
 ### T03.1 Wi-Fi test with mac80211_hwsim [M3]
@@ -694,7 +694,7 @@ Agent rebuilds the OS on request (from old plan 4.4). Detail and decisions: `pla
 
 ### T08.1 greetd login with autologin [M3]
 greetd login with autologin (done-check rewritten: bash, not tmux, is the TTY target, X21.8). Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-26 (branch task/T08.1, stacked on task/T03.9 and task/T08.10, pull requests 51 and 49, under ruling 1.42). It also puts tmux and `os-status` on the installed disk, which `rang session` needs there.
 - Depends: T03.9 (was T04.3, retired by the re-design; mechanical fix 2026-12-24)
 - Done-check: boot on an installed system with an encrypted root (area 4, X21.2) unlocked by passphrase lands in a plain `bash -l` shell (superseded: was "the tmux session") without a password prompt; `rang session` from that shell starts the tmux layout; logout shows tuigreet; with the root unencrypted tuigreet shows at boot; `os.test=1` absent means no root autologin on ttyS0 (`test/run.sh` fails without the flag).
 - Out of scope: lock screen.
@@ -1012,6 +1012,13 @@ CI report v2 on GitHub Pages. Requested by the user 2026-12-25: "migliora la CI,
 - Depends: T10.14
 - Done-check: on a run of `main`, the published site shows (1) a history page listing every published run, newest first, with date, commit (linked), branch, pass/fail, job duration, boot and desktop timings and artifact sizes, and a trend of the timings and sizes across runs; (2) per run, the table of `test/ci.list` lines with pass/fail and duration and the count of `ok`/`FAIL` checks of each; (3) a showcase section per run with captures taken in the booted VM by a script in `test/` listed in `test/ci.list`: `vw` rendering at least two of the example views (terminal screenshot or faithful HTML render of the screen), plus `rang help`, `ao` help and `installer plan --dry-run` output; `site/check.py` validates the generated site and CI fails on a broken one; the orchestrator opens the live pages and looks at the captures.
 - Out of scope: release artifacts (T11.5), the product website and docs (M6), performance budgets and gates (T10.7), rewriting older runs' data beyond what they recorded.
+
+### T10.18 The test job in parallel parts, under 25 minutes (F83) [M2]
+New 2026-12-26 from finding F83. Detail: `plan/design/10-quality.md` (D10.3), `.github/workflows/vm.yml`.
+- Status: [~] with a worker since 2026-12-26 (branch task/T10.18; its first commit, the limit alone, is a pull request of its own).
+- Depends: T10.14, T10.17
+- Done-check: a run of the workflow executes every line of the test lists exactly once, in parallel jobs that share one build of the images; from the start of the first job to the end of the last test under 25 minutes on a GitHub runner; one red test makes the run red, and a part that was cancelled or never reported too; the published page of the run has the same content as before from all parts; adding a test is still one file in `test/ci.d/`, and no part has to be chosen by hand.
+- Out of scope: fewer tests, or a cache that would let an old image pass for a new one.
 
 ### T10.15 Repeatability test: machine A changed, machine B rebuilt from it, compared [M4]
 Repeatability test: machine A changed, machine B rebuilt from it, compared (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/10-quality.md`.
@@ -1343,6 +1350,9 @@ Open findings:
 - F80 (CI report, A, OPEN 2026-12-26, ruling 1.44): the film of a run shows the text tests for seven minutes and 20 s of a test session (a sway with no screen, a red test bar, no login, windows that open by script). The owner wants the installed system in use: the login, sway, the browser, `vw` typed in a terminal, the launcher. To do: one film of one to two minutes of the screen of the installed system, driven through its keyboard and mouse; no text test and no card of results in it. With a worker since 2026-12-26 (branch task/F80).
 - F81 (blocker for daily use, overlay/usr/sbin/installer and the plan, A, OPEN 2026-12-26, found by the orchestrator in the review of T11.20): nothing on the installed system rebuilds the boot image after a kernel upgrade. The installer writes `/boot/efi/Alpine/linux-lts.efi` once; `secureboot-hook`, which D02.9 gives that work, is not installed and comes with Secure Boot in M4 (T02.14, T09.13). An `apk upgrade` with a new linux-lts replaces `/lib/modules` and leaves the old kernel in the boot image, without its modules. Read in the code and the package list, not reproduced. Rebuilding does not need signing: task T02.18.
 - F82 (minor, installer, B, OPEN 2026-12-26, from T11.20): `sof-firmware`, which the sound of many laptops needs, is named by `installer plan` and not picked, because it is not a linux-firmware package. Decided by the orchestrator: it is picked where the map names it, together with the sound of the desktop set (T03.6, T08.3), since the base system plays no sound.
+- F83 (blocker, CI, A, OPEN 2026-12-26): the job `test` of the workflow `vm` is about to pass its limit of 60 minutes: 58 min 48 s on main (run 51947303038, green, 41 of 41), 52 to 53 min on the branches; every task adds minutes. Largest: variants.sh 629 s, reproducible.sh 289 s, `build.sh all` 255 s, os-data-init.sh 226 s. Task T10.18: first the limit, then jobs in parallel.
+- F84 (installer, A, OPEN 2026-12-26, from T03.9, read in the code): the installed system gets ifupdown-ng and not NetworkManager with iwd, and a Wi-Fi network joined during the installation is not carried over: a laptop without a cable has no network after its first start. To be a task once T11.20 and T03.9 are merged (`installer`, D11.1).
+- F85 (minor, C, OPEN 2026-12-26, from T03.9): the connectivity probe of Q03.1 has no URL and no task; the agent skill `os-network` says that NetworkManager is not installed, wrong on the live core-hw and desktop media once T03.9 is merged (goes with T02.17).
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
