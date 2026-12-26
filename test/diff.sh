@@ -185,8 +185,8 @@ rang diff --bogus; echo "USER-FLAG-RC=$?"
 doas /usr/libexec/os/ao-priv diff; echo "USER-ROOT-RC=$?"
 
 # The user changes their password (qemu.py types it at the prompts of passwd). Then ao
-# installs a package whose script adds an account and makes the machine id, and one that
-# makes SSH host keys.
+# installs a package whose script adds an account, and one that makes SSH host keys. The
+# machine id is there from the install on (dbus, T11.21).
 passwd; echo "PASSWD-CMD-RC=$?"
 doas sh -s <<'ROOTSH'
 . /run/diff-test/lib.sh
@@ -195,10 +195,10 @@ echo "PASSWD-HASHES: new ones $(($(sort -u $T/hashes | grep -c .) - $(sort -u $T
 d PASSWD
 a PASSWD
 
-ao add --yes dbus </dev/null >$T/add.log 2>&1; echo "AO-DBUS-RC=$?"
+ao add --yes dnsmasq </dev/null >$T/add.log 2>&1; echo "AO-DNSMASQ-RC=$?"
 hashes
 files=$(g show --format= --name-only HEAD)
-echo "ACCOUNT-ON-DISK: passwd $(grep -c '^messagebus:' /etc/passwd), group $(grep -c '^messagebus:' /etc/group), shadow $(grep -c '^messagebus:' /etc/shadow), machine id $(grep -cxE '[0-9a-f]{32}' /etc/machine-id)"
+echo "ACCOUNT-ON-DISK: passwd $(grep -c '^dnsmasq:' /etc/passwd), group $(grep -c '^dnsmasq:' /etc/group), shadow $(grep -c '^dnsmasq:' /etc/shadow), machine id $(grep -cxE '[0-9a-f]{32}' /etc/machine-id)"
 echo "ACCOUNT-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), X22 in its tree [$(tree_x22)]"
 d ACCOUNT
 a ACCOUNT
@@ -296,7 +296,7 @@ d TRACKED
 state > $T/state.a
 ao add --yes greetd </dev/null >$T/add.log 2>&1; echo "TRACKEDADD-RC=$?"
 grep '^ao: the last commit' $T/add.log | sed 's/^/TRACKEDADD-SAYS: /'
-ao rm --yes dbus </dev/null >$T/add.log 2>&1; echo "TRACKEDRM-RC=$?"
+ao rm --yes dnsmasq </dev/null >$T/add.log 2>&1; echo "TRACKEDRM-RC=$?"
 grep '^ao: the last commit' $T/add.log | sed 's/^/TRACKEDRM-SAYS: /'
 a TRACKED
 state > $T/state.b
@@ -596,10 +596,10 @@ if all "$out" "PASSWD-CMD-RC=0" "PASSWD-HASHES: new ones 1" "PASSWD-APPLY-RC=0" 
 else
 	bad "$DEFAULT_USER changes their password with passwd: rang diff finds nothing, rang apply has nothing to do"
 fi
-if all "$out" "AO-DBUS-RC=0" "ACCOUNT-ON-DISK: passwd 1, group 1, shadow 1, machine id 1" "ACCOUNT-IN-COMMIT: passwd 1, group 1, X22 in its tree []" "ACCOUNT-APPLY-RC=0" "ACCOUNT-APPLY: $NOTHING" && clean ACCOUNT; then
-	ok "ao installs dbus, whose script adds an account and makes the machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
+if all "$out" "AO-DNSMASQ-RC=0" "ACCOUNT-ON-DISK: passwd 1, group 1, shadow 1, machine id 1" "ACCOUNT-IN-COMMIT: passwd 1, group 1, X22 in its tree []" "ACCOUNT-APPLY-RC=0" "ACCOUNT-APPLY: $NOTHING" && clean ACCOUNT; then
+	ok "ao installs dnsmasq, whose script adds an account, on a system with a machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
 else
-	bad "ao installs dbus, whose script adds an account and makes the machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
+	bad "ao installs dnsmasq, whose script adds an account, on a system with a machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
 fi
 if all "$out" "AO-KEYGEN-RC=0" "HOSTKEYS-APPLY-RC=0" "HOSTKEYS-APPLY: $NOTHING" && rline "$out" 'HOSTKEYS-MADE: ([1-9]), public \1' && clean HOSTKEYS; then
 	ok "ssh-keygen -A makes the SSH host keys: rang diff finds nothing"

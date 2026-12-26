@@ -79,6 +79,20 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `os-fwtrace` (T03.7), `os-state` and `os-locale` (no task; T04.11 reads the regulatory domain and
   the keymap). core-vm is byte for byte what it was, so it has no chronyd, syslog, seedrng or
   sysctl, which the table gives it.
+- **As built (T11.21), installed system.** The paragraph "Installed system" above decides, not the
+  medium: an install from core-vm gives the same system as one from core-hw. `sysinit` devfs,
+  dmesg, udev, udev-trigger (eudev, D03.2: NetworkManager needs it; no mdev, no hwdrivers); `boot`
+  modules, sysctl, hostname, bootmisc, seedrng, hwclock; `default` syslog, klogd, dbus, elogind,
+  iwd, networkmanager, chronyd. `networking` is not enabled. The configuration is
+  `overlay-hw/etc/{NetworkManager,conf.d,network}`: build.sh puts it in every variant's image
+  under `/usr/share/os/installed`, the installer copies it from there. The one difference D03.8
+  asks for is in the file itself: `conf.d/syslog` gives a ring in memory when the root is in
+  memory, and `/var/log/messages` (2 MiB, 8 older files) when it is on a disk.
+- Wi-Fi joined on the medium (T11.21): the installer copies NetworkManager's profile
+  (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only if the
+  `/etc` repository ignores that directory (X22). Not iwd's file in `/var/lib/iwd`: NetworkManager
+  holds the passphrase and gives it to iwd, which writes its own. A network that was tried and
+  never joined stays behind (NetworkManager records the time 0 for it), and so do wired profiles.
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
   modules. The drivers of the network cards are not in the image yet (T02.17), so iwd has no device.

@@ -1,0 +1,254 @@
+#!/bin/sh
+# T11.21 end-to-end: the installed system has the network of the live medium (F84, D03.1,
+# D03.5), and the Wi-Fi network joined on the medium with its passphrase.
+#   1. the lists the installer has for it are those of recipe.conf (no container, no VM);
+#   2. the function that carries a Wi-Fi network over, in a container: the profile of a joined
+#      network and no other, and nothing at all when the repository of /etc would keep it;
+#   3. one install, from a medium with four made-up NetworkManager profiles (joined, tried and
+#      never joined, wired, a link); no test has a radio (an association is T03.1);
+#   4. that disk started with a network card: the services, `nmcli -t device`, the one manager,
+#      the files of overlay-hw/, the profile and who may read it, no commit and no log with
+#      the passphrase, and `rang diff`;
+#   5. started again without the card: it takes no longer with it than without.
+# That an install over cable carries nothing over is checked in test/ao.sh, whose disk is one.
+#
+# The passphrase is made up for each run and only ever in files of mode 600 (F30).
+set -u
+TESTDIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$TESTDIR")
+. "$ROOT/recipe.conf"
+
+fail=0
+ok() { echo "ok   - $*"; }
+bad() { echo "FAIL - $*"; fail=1; }
+check() { desc=$1; shift; if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; fi; }
+no() { ! "$@"; }
+
+# ---- 2, in the container ----
+if [ "${1:-}" = in-container ]; then
+	set -e
+	installer=$ROOT/overlay/usr/sbin/installer
+	sed -n '/^wifi_joined() {/,/^}/p; /^carry_wifi() {/,/^}/p' "$installer" > /tmp/functions
+	die() { echo "die: $*"; exit 1; }
+	log() { echo "log: $*"; }
+	# git, for the one question asked of it.
+	etc_git() { [ "$1 $2 $3" = "check-ignore -q NetworkManager/system-connections/profile" ] && [ -e /tmp/ignored ]; }
+	. /tmp/functions
+	from=/etc/NetworkManager/system-connections
+	carry() { target=/tmp/target; rm -rf $target; mkdir $target; rc=0; out=$(carry_wifi 2>&1) || rc=$?; got=$(cd $target && find . ! -type d | sort); }
+	profile() { printf '[connection]\nid=%s\nuuid=%s\ntype=%s\n\n[wifi-security]\npsk=made-up-phrase\n' "$1" "$2" "$3" > "$from/$4"; chmod 600 "$from/$4"; }
+	set +e
+
+	: > /tmp/ignored
+	carry
+	check "carry_wifi: a medium without NetworkManager: nothing carried, nothing said" [ "$rc:$out:$got" = "0::" ]
+	mkdir -p $from /var/lib/NetworkManager
+	profile Cable u1 ethernet cable.nmconnection
+	profile Mistyped u2 wifi mistyped.nmconnection
+	printf '[timestamps]\nu1=1798000000\nu2=0\n' > /var/lib/NetworkManager/timestamps
+	carry
+	check "carry_wifi: over cable, and a Wi-Fi network never joined: nothing carried, nothing said" [ "$rc:$out:$got" = "0::" ]
+	profile "Home Net" u3 wifi "Home Net.nmconnection"
+	profile "Old Name" u4 802-11-wireless old
+	echo u3=1798000001 >> /var/lib/NetworkManager/timestamps
+	ln -s "Home Net.nmconnection" $from/link.nmconnection
+	rm /tmp/ignored
+	carry
+	check "carry_wifi: the repository of /etc does not ignore the directory: refused, nothing written" \
+		eval '[ "$rc" = 1 ] && [ -z "$got" ] && [ "${out#die: the repository of }" != "$out" ]'
+	: > /tmp/ignored
+	carry
+	want=$(printf './etc/NetworkManager/system-connections/%s\n' "Home Net.nmconnection" old)
+	check "carry_wifi: it does: the two joined networks, not the link, not the others" [ "$rc:$got" = "0:$want" ]
+	check "carry_wifi: the copies are the files, mode 600, root's" eval \
+		'cmp "$from/Home Net.nmconnection" "$target$from/Home Net.nmconnection" && cmp $from/old $target$from/old &&
+		[ "$(stat -c "%a %u:%g" $target$from/* | sort -u)" = "600 0:0" ]'
+	check "carry_wifi: it says how many, and neither the names nor the passphrase" \
+		[ "$out" = "log: Wi-Fi networks joined on this medium and carried over: 2" ]
+	exit $fail
+fi
+
+. "$TESTDIR/common.sh"
+line() { printf '%s\n' "$out" | grep -qxF -- "$1"; }
+started() { printf '%s\n' "$out" | grep -qE "^ $1 +\[ +started( [^]]*)? *\]$"; }
+
+# ---- 1. one set of packages, services and files for the medium and the disk ----
+installer=$ROOT/overlay/usr/sbin/installer
+packages=$(sed -n 's/^NETWORK_PACKAGES="\(.*\)"$/\1/p' "$installer")
+services=$(sed -n '/^install_network() {/,/^}/s/^	for s in \(.* networkmanager .*\); do$/\1/p' "$installer")
+missing=
+for p in $packages; do case " $PACKAGES_core_hw " in *" $p "*) ;; *) missing="$missing $p" ;; esac; done
+check "the installer's NETWORK_PACKAGES are all in PACKAGES_core_hw of recipe.conf (not:${missing:- none})" \
+	eval '[ -n "$packages" ] && [ -z "$missing" ]'
+missing=
+for s in $services; do case " $SERVICES_DEFAULT_core_hw " in *" $s "*) ;; *) missing="$missing $s" ;; esac; done
+check "its services are all in SERVICES_DEFAULT_core_hw: $services (not:${missing:- none})" \
+	eval '[ -n "$services" ] && [ -z "$missing" ]'
+
+docker run --rm --network none -v "$ROOT":/src:ro "alpine:${ALPINE_BRANCH#v}" \
+	sh /src/test/installed-network.sh in-container || bad "the carry-over of a Wi-Fi network, in a container"
+
+# ---- 3. the install ----
+d=$ROOT/out/test
+img=$d/net-disk.img passf=$d/net.pass userpassf=$d/net.userpass
+psk=$d/net.psk joined=$d/net.joined other=$d/net.other stamps=$d/net.stamps patterns=$d/net.patterns
+cleanup() { rm -f "$img" "$passf" "$userpassf" "$psk" "$joined" "$other" "$stamps" "$patterns"; }
+trap cleanup EXIT
+mkdir -p "$d"
+cleanup
+name="made-up $(head -c 32 /dev/urandom | base64 | tr -dc a-z | head -c 6)"
+(
+	umask 077
+	head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$psk"
+	# As `nmcli device wifi connect` writes it (NetworkManager 1.58).
+	cat > "$joined" <<PROFILE
+[connection]
+id=$name
+uuid=05697530-0c79-436c-8a47-4549f83379f7
+type=wifi
+
+[wifi]
+mode=infrastructure
+ssid=$name
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=$(cat "$psk")
+
+[ipv4]
+method=auto
+
+[ipv6]
+addr-gen-mode=default
+method=auto
+
+[proxy]
+PROFILE
+	sed -e 's/^type=wifi$/type=ethernet/' -e 's/05697530/15697530/' "$joined" > "$other"
+	# The second one: tried, never joined. NetworkManager records the time 0 for it.
+	printf '[timestamps]\n05697530-0c79-436c-8a47-4549f83379f7=1798000000\n25697530-0c79-436c-8a47-4549f83379f7=0\n' > "$stamps"
+	{ cat "$psk"; echo; base64 -w0 < "$psk" | tr -d '='; echo; } > "$patterns"
+)
+[ "$(wc -c < "$psk")" -eq 24 ] || { echo "installed-network.sh: no passphrase" >&2; exit 1; }
+medium=$(cat <<'SETUP'
+c=/etc/NetworkManager/system-connections
+mkdir -p $c /var/lib/NetworkManager
+mv /tmp/net.joined $c/joined.nmconnection; mv /tmp/net.other $c/wired.nmconnection
+sed 's/05697530/25697530/' $c/joined.nmconnection > $c/mistyped.nmconnection; chmod 600 $c/*
+ln -s joined.nmconnection $c/link.nmconnection
+mv /tmp/net.stamps /var/lib/NetworkManager/timestamps
+SETUP
+)
+build=$(DOAS=1 USERPASS_OUT="$userpassf" MEDIUM_SETUP="${MEDIUM_SETUP:-}
+$medium" MEDIUM_FILES="$joined:/tmp/net.joined $other:/tmp/net.other $stamps:/tmp/net.stamps${MEDIUM_FILES:+ $MEDIUM_FILES}" \
+	"$TESTDIR/mkinstalled.sh" "$img" "$passf" 2>&1)
+# scan <text>: neither it nor the serial log has the passphrase; the log has no line of it.
+scan() {
+	no grep -qF -f "$patterns" <<SCAN && no grep -qaF -f "$patterns" "$d/serial.log"
+$1
+SCAN
+}
+if scan "$build"; then scanned=ok; echo "$build"; else scanned=; echo "(the output of the install has the passphrase: withheld)"; fi
+if ! printf '%s\n' "$build" | grep -qx 'mkinstalled: done' || [ ! -s "$img" ]; then
+	bad "a disk is installed from a medium that has joined a Wi-Fi network"
+	echo "FAIL - installed-network"; exit 1
+fi
+ok "a disk is installed from a medium that has joined a Wi-Fi network"
+check "the output of the install and the console have no passphrase" [ -n "$scanned" ]
+check "the output of the install says one network is carried over, not which" eval \
+	'printf "%s\n" "$build" | grep -qx "installer: Wi-Fi networks joined on this medium and carried over: 1" &&
+	! printf "%s\n" "$build" | grep -qF -- "$name"'
+
+# ---- 4. the first start ----
+sum() { sha256sum | cut -d' ' -f1; }
+files=$(cd "$ROOT/overlay-hw/etc" && find NetworkManager conf.d network -type f | LC_ALL=C sort)
+guest=$(cat <<'GUEST'
+i=0
+until nmcli -t device | grep -q '^eth0:ethernet:connected:' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
+echo "waited $i s for eth0 after the login"
+echo '$ nmcli -t device'; nmcli -t device | cat
+echo "USER-READS: $(cat /etc/NetworkManager/system-connections/* 2>/dev/null | wc -c)"
+doas sh -s <<'ROOTSH'
+export EINFO_COLOR=NO NO_COLOR=1 TERM=dumb HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+echo '$ rc-status -a'; rc-status -a | cat
+echo "NETWORKING-ENABLED: $(ls /etc/runlevels/*/networking /etc/runlevels/*/mdev /etc/runlevels/*/hwdrivers 2>/dev/null | wc -l)"
+echo "DHCP-CLIENTS: $(ps -o args | grep -c -E '^[^ ]*(udhcpc|dhcpcd|dhclient)( |$)')"
+echo "KERNEL-ADDR: $(ip -4 -o addr show dev eth0 | awk '{ print $4 }' | tr '\n' ' ')"
+echo "NM-ADDR: $(nmcli -g IP4.ADDRESS device show eth0 | tr '\n' ' ')"
+echo "RESOLV: $(grep -c '^# Generated by NetworkManager' /etc/resolv.conf)"
+for f in @FILES@; do echo "FILE $f $(sha256sum < /etc/$f | cut -d' ' -f1)"; done
+c=/etc/NetworkManager/system-connections
+echo "PROFILES: [$(ls $c | tr '\n' ' ')]"
+echo "PROFILE: $(stat -c '%a %U:%G %F' $c/joined.nmconnection) $(sha256sum < $c/joined.nmconnection | cut -d' ' -f1)"
+echo "NM-TYPE: $(nmcli -g connection.type connection show uuid 05697530-0c79-436c-8a47-4549f83379f7)"
+echo "NM-PSK: $(nmcli -s -g 802-11-wireless-security.psk connection show uuid 05697530-0c79-436c-8a47-4549f83379f7 | sha256sum | cut -d' ' -f1)"
+# The passphrase, in a file only root reads, to look for: in every object of the repository
+# and in every file of the disk (its own profile is the one that has it).
+umask 077
+sed -n 's/^psk=//p' $c/joined.nmconnection > /run/psk
+echo "GIT-PATHS: $(git -C /etc log --all --format= --name-only | grep -c system-connections)"
+echo "GIT-OBJECTS: $(git -C /etc cat-file --batch-all-objects --batch | grep -acF -f /run/psk)"
+echo "GIT-LOOKED: $(git -C /etc cat-file --batch-all-objects --batch | grep -acF 'wifi.backend=iwd')"
+echo "ON-DISK: [$(find /etc /var /root /home /usr/libexec /usr/share/os /boot -xdev -type f -exec grep -alF -f /run/psk {} + 2>/dev/null | tr '\n' ' ')]"
+rm /run/psk
+logger -t net-test "a line of the test"
+sleep 1
+echo "LOG-FILE: $(grep -c 'net-test: a line of the test' /var/log/messages)"
+echo "LOG-KERNEL: $([ "$(grep -c 'kern.* kernel: ' /var/log/messages)" -gt 0 ] && echo yes)"
+echo "LOG-OPTIONS: $(ps -o args | sed -n 's/^[^ ]*syslogd //p')"
+echo "CHRONY: $(chronyc -n activity >/dev/null 2>&1; echo $?) $(ps -o args | grep -c '^[^ ]*chronyd ')"
+git -C /etc status --porcelain --untracked-files=all | sed 's/^/STATUS: /'
+# The test's own two files become a commit, so that a clean `rang diff` means just that.
+git -C /etc add -A && git -C /etc commit -q -m 'test: scaffolding'
+rang diff; echo "DIFF-RC=$?"
+echo ROOT-END=1
+ROOTSH
+echo GUEST-END=1
+GUEST
+)
+guest=$(printf '%s\n' "$guest" | sed "s|@FILES@|$(echo $files)|")
+export PASSPHRASE_FILE=$passf LOGIN_USER=$DEFAULT_USER LOGIN_PASS_FILE=$userpassf
+out=$(NET=1 CMD_TIMEOUT=180 qemu_py "$img" diskboot "$guest" 2>&1)
+if scan "$out"; then ok "the first start: the console has no passphrase"; echo "$out"; else bad "the first start: the console has the passphrase (withheld)"; fi
+with=$(printf '%s\n' "$out" | sed -n 's/^DISKBOOT: ROOT-READY \([0-9.]*\)s after the passphrase.*/\1/p')
+
+check "the checks in the guest ran to their end" eval 'line GUEST-END=1 && line ROOT-END=1'
+missing=
+for s in devfs dmesg udev udev-trigger modules hwclock hostname sysctl bootmisc seedrng $services; do
+	started "$s" || missing="$missing $s"
+done
+check "rc-status -a has the services of the live medium as started (not:${missing:- none})" [ -z "$missing" ]
+check "no service crashed" no eval 'printf "%s\n" "$out" | grep -qE "\[ +(crashed|unsupervised|inactive) "'
+check "nmcli -t device shows eth0:ethernet:connected" eval 'printf "%s\n" "$out" | grep -q "^eth0:ethernet:connected:"'
+addr=$(printf '%s\n' "$out" | sed -n 's/^KERNEL-ADDR: //p')
+check "NetworkManager is the only manager: networking and mdev not enabled, no DHCP client, its one address on eth0 ($addr), its resolv.conf" eval \
+	'no started networking && line "NETWORKING-ENABLED: 0" && line "DHCP-CLIENTS: 0" && [ "$(echo $addr | wc -w)" -eq 1 ] && line "NM-ADDR: $addr" && line "RESOLV: 1"'
+missing=
+for f in $files; do line "FILE $f $(sum < "$ROOT/overlay-hw/etc/$f")" || missing="$missing $f"; done
+check "the files of overlay-hw/etc are on the disk, byte for byte: $(echo $files) (not:${missing:- none})" eval '[ -n "$files" ] && [ -z "$missing" ]'
+check "one profile is on the disk: not the wired one, not the network never joined, not the link" line "PROFILES: [joined.nmconnection ]"
+check "it is the medium's file, mode 600, root's" line "PROFILE: 600 root:root regular file $(sum < "$joined")"
+check "$DEFAULT_USER cannot read it" line "USER-READS: 0"
+check "NetworkManager has it as a Wi-Fi network, with the passphrase" eval \
+	'line "NM-TYPE: 802-11-wireless" && line "NM-PSK: $({ cat "$psk"; echo; } | sum)"'
+check "no commit of /etc holds the file or the passphrase (X22)" eval \
+	'line "GIT-PATHS: 0" && line "GIT-OBJECTS: 0" && printf "%s\n" "$out" | grep -qxE "GIT-LOOKED: [1-9][0-9]*"'
+check "no other file of the disk holds the passphrase, no log either" line "ON-DISK: [/etc/NetworkManager/system-connections/joined.nmconnection ]"
+check "chronyd runs and answers" eval 'printf "%s\n" "$out" | grep -qxE "CHRONY: 0 [1-9]"'
+check "syslog and klogd write /var/log/messages, at most 9 files of 2 MiB (D03.8)" eval \
+	'line "LOG-FILE: 1" && line "LOG-KERNEL: yes" && line "LOG-OPTIONS: -t -s 2048 -b 8 -n"'
+check "git status in /etc: the test's own two files, nothing else" eval \
+	'[ "$(printf "%s\n" "$out" | grep "^STATUS: ")" = "STATUS: ?? doas.d/20-wheel.conf
+STATUS: ?? local.d/report.start" ]'
+check "rang diff is clean" line DIFF-RC=0
+
+# ---- 5. no wait for the network ----
+out=$(qemu_py "$img" diskboot 2>&1)
+without=$(printf '%s\n' "$out" | sed -n 's/^DISKBOOT: ROOT-READY \([0-9.]*\)s after the passphrase.*/\1/p')
+# DHCP in the boot runlevel cost 3.5 s (F17), and more where nothing answers. Judged as on the
+# live medium (card_in_time, F91); its "OS-READY" is here the last service of the disk.
+desc="the start does not wait for the network, from the passphrase to the last service"
+if verdict=$(card_in_time "$with" "$without"); then ok "$desc: $verdict"; else bad "$desc: $verdict"; fi
+
+[ "$fail" -eq 0 ] && echo "PASS - installed-network" || echo "FAIL - installed-network"
+exit $fail
