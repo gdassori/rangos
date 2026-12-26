@@ -1,0 +1,8 @@
+# Installer, step 5 of 7 (D11.1). Optional; `installer agent-login` says what this version
+# does about it.
+view "Install 5/7: agent"
+text "The agent (Claude Code, with your own login) is optional."
+list plan "Agent login" <- installer agent-login
+text said "Installer" <- installer said  every 2s
+button "Back: user" -> installer step user
+button "Next: local model" -> installer step model
