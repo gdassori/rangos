@@ -893,7 +893,7 @@ greetd starts `session-tty` on vt1; it runs the launcher, falls back to `bash -l
 
 ### T08.16 Launcher actions: install offer through `ao`, views, system rows (D08.10) [M3]
 Enter on a command `ao` knows and that is not installed offers the install and runs the command after it; Enter on a view opens it; the system rows run their `rang` verbs (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
-- Status: [ ] Note 2026-12-26 (reviewer, pull request 40): `ao which --json` gives the install line as text; this task needs a structured argv and adds it.
+- Status: [~] with a worker since 2026-12-26 (branch task/T08.16). Note 2026-12-26 (reviewer, pull request 40): `ao which --json` gives the install line as text; this task needs a structured argv and adds it.
 - Depends: T08.14, T05.6
 - Done-check: on an installed disk with the network up, with `htop` absent: `rang launcher query --json htop` has a first row `"kind":"install"` with the `install_argv` that `ao which --json htop` returns; driven through tmux, typing `htop` and Enter shows the choice line `[a] install  [t] try  Esc` and `apk info -e htop` still fails; `a` runs `ao`, after which `apk info -e htop` succeeds and `capture-pane` shows htop running; `Esc` at the choice installs nothing. Typing the name of a shipped view and Enter leaves `vw run <name>` in the foreground (`pgrep -a vw`). `rang launcher query --json lock` and the same for each system row of D08.10 print the documented `rang` argv; the three power rows need a `y`.
 - Out of scope: the agent row (T08.17); choosing or changing a route (area 5); `vw-gui` (T07.7).
