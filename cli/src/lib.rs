@@ -8,8 +8,9 @@
 //! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
-//! is defined by), `rang apply` (T05.11, `pkg`), `ao which` with `rang cnf`, the same
-//! lookup under two names (T05.6, `cnf`), and `ao mise` (T05.7, `mise`).
+//! is defined by), `rang apply` (T05.11, `pkg`), `rang session` (T08.10, `session`),
+//! `ao which` with `rang cnf`, the same lookup under two names (T05.6, `cnf`), and
+//! `ao mise` (T05.7, `mise`).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -25,6 +26,7 @@ pub mod json;
 pub mod launcher;
 pub mod mise;
 pub mod pkg;
+pub mod session;
 mod sha256;
 mod sub;
 pub mod vendor;
@@ -84,6 +86,7 @@ pub const RANG: Table = Table {
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
         Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: None },
         Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
+        Verb { name: "session", group: "session", summary: "the tmux layout, the agent and a shell: start or go back to it", task: "T08.10", run: Some(session::run) },
         Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
         Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4", run: None },
         Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4", run: None },
@@ -355,6 +358,7 @@ pub fn man_page(table: &Table) -> String {
     }
     if table.bin == "rang" {
         s += launcher::MAN;
+        s += &session::man();
     }
     if table.bin == "rang" {
         s += ".SH APPLY\n";
@@ -643,6 +647,7 @@ mod tests {
                     ("rang", "backup") => own_help(backup::run_live),
                     ("rang", "audit") => own_help(audit::run_live),
                     ("rang", "launcher") => own_help(launcher::run),
+                    ("rang", "session") => own_help(session::run),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
                     _ => String::new(),
                 };

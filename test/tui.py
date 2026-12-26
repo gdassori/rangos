@@ -31,7 +31,7 @@ def recipe_var(name, default):
 
 
 PRODUCT_ID = recipe_var("PRODUCT_ID", None) or sys.exit("tui.py: PRODUCT_ID missing in recipe.conf")
-SESSION = PRODUCT_ID  # os-session names the tmux session $ID (= PRODUCT_ID)
+SESSION = PRODUCT_ID  # the name `rang session` gives the tmux session (T08.10)
 
 
 def vm_run(cmd, timeout=30):
@@ -70,6 +70,12 @@ def main():
         rc, out = vm_run(f"echo {b64} | base64 -d > {VIEW_GUEST}")
         if rc != 0:
             print(f"FAIL: could not write the fixture view into the guest:\n{out}")
+            return 1
+
+        # Nothing starts the session at boot: with no terminal the verb starts it, detached.
+        rc, out = tmux("cd /tmp && rang session --json")
+        if rc != 0:
+            print(f"FAIL: rang session did not start the tmux session:\n{out}")
             return 1
 
         rc, out = vm_run("command -v vw")
