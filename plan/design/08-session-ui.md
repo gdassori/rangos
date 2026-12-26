@@ -109,8 +109,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
        a key in the kernel's keyring would open the volume without a question;
      - what cannot be read counts as a no.
      A task that adds a way to unlock (T04.9) gets the login screen from this rule without a change here.
-     The whole rule takes under half a second in a fully emulated machine, without KVM; `test/greetd.sh` prints
-     the time of each run.
+     The whole rule takes about 30 ms on a machine with KVM (0.4 s in a fully emulated one); `test/greetd.sh`
+     prints the time of each run.
      The limits, written down and not solved:
      - whoever sits at the machine can edit the kernel command line in the boot loader while Secure Boot is
        off, and write the word there; that person can as well start any other init;

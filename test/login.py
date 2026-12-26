@@ -258,7 +258,6 @@ echo CLONED
 # nothing about it. section: the kernel command line in the image.
 SECTION = r"""
 section() { objcopy -O binary --only-section=.cmdline /boot/efi/Alpine/linux-lts.efi /run/section && tr -d '\000\n' < /run/section; }
-mountpoint -q /boot/efi || mount /boot/efi
 """
 KEYED = SECTION + r"""
 (umask 077; head -c 32 /dev/urandom > /crypto_keyfile.bin)
@@ -398,14 +397,15 @@ echo "TIME: $(($(cut -d' ' -f1 /proc/uptime | tr -d .) - t0))"
         check("control: with yes, and the marks removed, the same start logs the user in (so the refusals above and on machine 2 are the rule's)",
               "STATE: shell" in out, out)
 
-        out = m.root(CLONE, 120)
-        check("the system is copied to a disk with an unencrypted root", re.search(r"^CLONED$", out, re.M), out)
+        # Before the copy: that has an ESP with the same UUID, and /etc/fstab goes by it.
         out = m.root(KEYED, 120)
         check("an image is made with a key file in it and the word os.unlock=ask written by hand into /etc/kernel/cmdline: the word does not "
               "reach the image, and it is said why", re.search(r"^KEYED: 0$", out, re.M) and re.search(r"^IMAGE: .*cryptroot=", out, re.M)
               and not re.search(r"^IMAGE: .*os\.unlock", out, re.M) and "is left out" in out and "another feature: crypto_keyfile.bin" in out, out)
         check("then /etc is put back as it was, without a new image: nothing there tells of the key file any more",
               re.search(r"^BACK: 0 $", out, re.M), out)
+        out = m.root(CLONE, 120)
+        check("the system is copied to a disk with an unencrypted root", re.search(r"^CLONED$", out, re.M), out)
         check("no secret in what machine 1 wrote", not leaked(m.vm, [m.password, q.secret_from("PASSPHRASE_FILE")]))
     finally:
         m.close()
@@ -422,7 +422,7 @@ def keyed(q, disk):
             return
         good, out = m.await_state("login", 20, "echo \"CMDLINE: $(cat /proc/cmdline)\"")
         check("a key file in the image that was started, none in /etc or on the root: the login screen, and it says why",
-              good and re.search(r"^DECISION: the login screen: the boot image does not say that the passphrase is its only way", out, re.M), out)
+              good and "os.unlock" not in (re.search(r"^CMDLINE: (.*)$", out, re.M) or ["", "os.unlock"])[1] and re.search(r"^DECISION: the login screen: the boot image does not say that the passphrase is its only way", out, re.M), out)
         out = m.root(SECTION + r"""
 /usr/libexec/os/boot-image 2>&1; echo "AGAIN: $?"
 section > /run/cmdline
