@@ -23,7 +23,8 @@ leaves them.
      their commands and results, the graphical smoke test and the results.
   2. The time of the film: a silence is one second, a burst of 400 lines takes 400/30
      seconds, a `FAIL` line holds the film two seconds; on the functions themselves: the
-     steps of a recording at the base pace, and the bounds of one test and of all.
+     steps of a recording at the base pace, and the bounds of one test and of all. The
+     home directory of whoever ran the tests is not in the text that is drawn.
   3. The frames, decoded from the film: the card of a failed test shows red and that of a
      passed one green; the last screen of the first test has a green mark left of each
      `ok` row and a red one left of the `FAIL` row, and none elsewhere; colours, bold
@@ -186,6 +187,18 @@ def test_times(film):
     check("the steps of a recording: short gaps 8 times faster, a silence one second, a row at a time, "
           "two seconds after a FAIL line, the clock of the run kept",
           got == want and abs(end - (3.1 + 5 * row + film.END_HOLD)) < 1e-6, f"{got} end {end}")
+
+    # Made-up names, put into the paths here so that scripts/privacy-check finds none.
+    some, other, hidden = "someone", "other", ".local"
+    events = [(0.0, "o", f"built /home/{some[:4]}"), (0.5, "m", "idle 9.0"),
+              (1.0, "o", f"{some[4:]}/work/x, /home/user/y\r\n"),
+              (2.0, "o", f"/tmp/a/home/{hidden}/z /Users/{other}/ /mnt/home/{other}/b /home/{other}"), (3.0, "o", "/")]
+    got = film.without_host_homes(events)
+    check("a home directory in the output of a test is shown as /home/user, also when it comes in two pieces; "
+          "the timing and every other path stay",
+          got == [(0.0, "o", "built /home/user"), (0.5, "m", "idle 9.0"), (1.0, "o", "/work/x, /home/user/y\r\n"),
+                  (2.0, "o", f"/tmp/a/home/{hidden}/z /home/user/ /mnt/home/user/b /home/user"), (3.0, "o", "/")]
+          and film.without_host_homes(events[1:2]) == events[1:2], str(got))
 
     def part(rows):
         steps, end = film.timeline([(0.0, "o", "line\r\n" * rows)], 5.0, 120)

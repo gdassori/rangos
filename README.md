@@ -211,8 +211,9 @@ pictures of the graphical smoke test with their captions; then the table of the 
 The film is rendered, not recorded (a terminal emulator replays each recording, the frames
 are drawn and encoded as H.264 in an MP4 of 1280x720), and it is not in real time: every
 silence of two seconds or more is one second of film, the rest runs eight times faster,
-and at most thirty rows of output appear per second, so that a run of twenty minutes is a
-film of about five. The cards and the bar on top of the terminal say so.
+and at most thirty rows of output appear per second; the tests together are held to six
+minutes of film by running all of them a little faster. The cards and the bar on top of the
+terminal say so. The home directory of the runner is shown as `/home/user`.
 
 The page of a run shows its film on top, with the list of the tests under it: an entry
 moves the film to that test. `site/check.py` requires of a run that has a film that the

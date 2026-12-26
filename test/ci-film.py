@@ -42,6 +42,9 @@ anything ffmpeg decodes), it is shown in place of the pictures: scaled to the fr
 without sound, at its own pace up to DESKTOP_FILM_MAX seconds and evenly faster beyond.
 If it cannot be decoded the pictures are shown and "notes" of the film says why.
 
+What is not in the film: the home directory of whoever ran the tests. A path
+/home/<name>/ in the output of a test is shown as /home/user/.
+
 A film that cannot be made never fails the job and never hides the result of the tests:
 this script then writes "film": {"format": 1, "error": "<the reason>"} to run.json, says
 the reason on stderr and still exits 0. Exit 2 is a usage error.
@@ -95,9 +98,19 @@ CRF = 30
 # rows: the search for motion must reach as far as a few rows (four of 19 pixels at most
 # between two frames; x264 looks 16 pixels far unless told), and frames predicted from
 # both sides only cost here. Measured on the film of run 51827767019: 40.7 MiB with the
-# defaults, 12 with the wider search, 6.8 with this (at quality 28; 30 is what is used).
-X264 = ["-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-pix_fmt", "yuv420p",
-        "-x264-params", "me=umh:merange=96:bframes=0", "-g", str(FPS * 10)]
+# defaults, 12 with the wider search, 6.8 with both (at quality 28; 30 is what is used).
+# A key frame holds a whole screen of text, and x264 puts one at every sudden change of the
+# picture, which a burst of output is all the time: they were half of the file. So only
+# where an entry of the film starts, and every KEY_SECONDS within one. Measured on a film
+# made from the log of run 51869683585 (30 tests, 7 min 20 s): 9.9 MiB with a key frame
+# every ten seconds and at every sudden change, 5.6 with this, as close to the frames drawn.
+# The colours get finer steps than the encoder would give them (chroma_qp_offset): a word
+# in green is a few thin strokes, and without key frames it stays as pale as it was first
+# encoded.
+KEY_SECONDS = 30
+X264 = ["-c:v", "libx264", "-preset", "slow", "-profile:v", "high", "-pix_fmt", "yuv420p",
+        "-x264-params", "me=umh:merange=96:bframes=0:scenecut=0:chroma_qp_offset=-6",
+        "-g", str(FPS * KEY_SECONDS)]
 
 FONT_DIR = "/usr/share/fonts/truetype/dejavu"
 # DejaVu 2.37, the files of the fonts-dejavu packages. The packages build the fonts from
@@ -123,6 +136,9 @@ PIECE_RE = re.compile(r"[^\n]*\n|[^\n]+")
 # Strings a terminal takes and does not show (device control, application command, privacy
 # message, start of string), which the emulator would print as text.
 HIDDEN_RE = re.compile(r"\x1b[PX^_].*?(?:\x1b\\|\x07)", re.S)
+# The home directory of whoever ran the tests (the checkout of a CI runner is under one):
+# the film shows it as /home/user (the classes of scripts/privacy-check).
+HOST_HOME_RE = re.compile(r"/(?:home|Users)/(?!user/)[A-Za-z0-9_][\w.-]*(?=/)", re.A)
 PLAIN_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.(png|mp4|webm|mkv)")
 
 BG = (0x15, 0x17, 0x1C)
@@ -212,6 +228,31 @@ def read_cast(path):
                   and isinstance(value[1], str) and isinstance(value[2], str)):
                 events.append((float(value[0]), value[1], value[2]))
     return header, events
+
+
+def without_host_homes(events):
+    """The events with every /home/<name>/ of their output as /home/user/. A path may
+    begin in one event and end in a later one: the whole output is searched, and what
+    replaces a path goes where the path begins."""
+    output = "".join(text for _, kind, text in events if kind == "o")
+    found = [m.span() for m in HOST_HOME_RE.finditer(output)]
+    if not found:
+        return events
+    changed = []
+    start = 0  # of the text of this event in the output
+    for seconds, kind, text in events:
+        if kind == "o":
+            end = start + len(text)
+            kept, at = "", start
+            for a, b in found:
+                if b <= start or a >= end:
+                    continue
+                kept += output[at : max(at, a)] + ("/home/user" if a >= start else "")
+                at = min(b, end)
+            text = kept + output[at:end]
+            start = end
+        changed.append((seconds, kind, text))
+    return changed
 
 
 # --- the time of the film -------------------------------------------------------------------
@@ -780,7 +821,7 @@ def render(report, run, path, notes):
         if cast:
             try:
                 _, events = read_cast(os.path.join(report, "casts", os.path.basename(str(cast.get("file")))))
-                steps, end = timeline(events, idle_limit, size[0])
+                steps, end = timeline(without_host_homes(events), idle_limit, size[0])
             except OSError as e:
                 notes.append(f"test {i + 1} has no recording that can be read: {e.strerror}")
         else:
@@ -872,7 +913,8 @@ def shrink(exe, path, notes):
         smaller = path + ".smaller.mp4"
         r = subprocess.run(
             [exe, "-hide_banner", "-loglevel", "error", "-y", "-i", path, "-an", *X264, "-crf", str(crf),
-             "-movflags", "+faststart", "-map_metadata", "-1", "-fflags", "+bitexact", "-f", "mp4", smaller],
+             "-force_key_frames", "source", "-movflags", "+faststart", "-map_metadata", "-1",
+             "-fflags", "+bitexact", "-f", "mp4", smaller],
             capture_output=True, text=True, check=False,
         )
         if r.returncode:
