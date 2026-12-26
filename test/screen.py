@@ -19,7 +19,10 @@ question, which does not echo, is the last line of the screen; Enter follows onl
 screen is then still, pixel for pixel, what it was before. Every picture is a file on a RAM
 file system for the time it takes to read it, and is removed whatever happens. From the first
 key of the passphrase on nothing the screen shows is printed any more, nor the words of an
-error of the keyboard, which may name a key.
+error of the keyboard, which may name a key. What comes on the serial line is held in memory
+only, in both cases and however they end: it is in no file (out/test/serial.log is not
+written), and of what it should not have said only the amount is told. test/screen-test.py
+checks this without a VM.
 """
 import os
 import re
@@ -92,9 +95,11 @@ class Case:
     def silent(self, what):
         text = self.vm.text()
         started = list(FIRMWARE.finditer(text))
-        said = ESCAPE.sub("", text[started[-1].end():]).split() if started else ["(no firmware)"]
-        words = "" if self.op.typed_secret else f", the first: {' '.join(said[:8])!r}"
-        self.check(what, not said, f"{len(said)} words{words}")
+        if not started:
+            self.check(what, False, "the firmware did not say that it starts the disk")
+            return
+        said = ESCAPE.sub("", text[started[-1].end():])
+        self.check(what, not said.split(), f"{len(said.split())} words, {len(said)} characters: not printed, not kept")
 
 
 def boot(case):
@@ -174,7 +179,7 @@ def main(image, name):
     scratch = tempfile.mkdtemp(prefix="screen", dir="/dev/shm")
     vm = None
     try:
-        vm = qemu.Vm(image, rawdisk=True, screen=os.path.join(scratch, "qmp"))
+        vm = qemu.Vm(image, rawdisk=True, screen=os.path.join(scratch, "qmp"), serial_log=False)
         qmp = film_record.Qmp(os.path.join(scratch, "qmp"))
         op = film_record.Operator(vm, qmp, Eyes(qmp, os.path.join(scratch, "shot.ppm")))
         case = Case(vm, op, secret)

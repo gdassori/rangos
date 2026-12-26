@@ -86,7 +86,7 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, screen="", more_cmdline=""):
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, screen="", more_cmdline="", serial_log=True):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
@@ -155,9 +155,16 @@ class Vm:
                 args += ["-drive", f"file={extra_disk2},format=raw,if=none,id=extra2",
                          "-device", "virtio-blk-pci,drive=extra2"]
         args += live_device
-        os.makedirs(os.path.dirname(LOG), exist_ok=True)
-        self.log = open(LOG, "wb")
-        self.chown()
+        # serial_log=False (T02.19, test/screen.py): what comes on the serial line is held in
+        # memory (text()) and written nowhere. The log of an earlier machine goes, as it does
+        # when a new one is written: it would pass for this one's.
+        self.log = None
+        if serial_log:
+            os.makedirs(os.path.dirname(LOG), exist_ok=True)
+            self.log = open(LOG, "wb")
+            self.chown()
+        elif os.path.exists(LOG):
+            os.remove(LOG)
         self.buf = b""
         self.lock = threading.Lock()
         self.t0 = time.time()
@@ -180,8 +187,9 @@ class Vm:
                 return
             with self.lock:
                 self.buf += b
-                self.log.write(b)
-                self.log.flush()
+                if self.log:
+                    self.log.write(b)
+                    self.log.flush()
 
     def text(self):
         with self.lock:
