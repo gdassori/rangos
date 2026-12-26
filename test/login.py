@@ -246,8 +246,8 @@ mount "/dev/${other}1" /run/clone/to/boot/efi
 mount --bind /dev /run/clone/to/dev
 mount -t proc proc /run/clone/to/proc
 mount -t sysfs sysfs /run/clone/to/sys
-chroot /run/clone/to /usr/bin/efi-mkuki -c "console=ttyS0 cryptdm=$PRODUCT_ID-root root=UUID=$new rw" -k "$(uname -r)" \
-	-S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi /boot/vmlinuz-lts /boot/initramfs-lts
+echo "console=ttyS0 cryptdm=$PRODUCT_ID-root root=UUID=$new rw" > /run/clone/to/etc/kernel/cmdline
+chroot /run/clone/to /usr/libexec/os/boot-image
 umount /run/clone/to/sys /run/clone/to/proc /run/clone/to/dev /run/clone/to/boot/efi /run/clone/to
 sync
 echo CLONED
