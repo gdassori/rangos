@@ -69,6 +69,18 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - `hwdrivers`, `udev-settle` and `acpid` are not enabled (D03.2, D03.7); `mdev` runs on core-vm only.
 - iwd is started by its own init script (`iwd` in `default`); on core-vm it exits because linux-virt
   has no cfg80211 (measured, spike S2: `iwd [stopped]`, harmless, disabled on core-vm).
+- **As built (T03.9), core-hw and desktop, live medium.** Started: `sysinit` devfs, dmesg, udev,
+  udev-trigger; `boot` modules, hwclock (D03.6; syslog needs a clock service), hostname, sysctl,
+  bootmisc, seedrng, `os-data`; `default` syslog, klogd (D03.8), dbus, elogind, iwd, networkmanager,
+  chronyd, os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
+  NetworkManager has the interfaces alone. The wired interface is `eth0`: eudev has no rule that
+  renames network interfaces. Not in the image yet: greetd (T08.1), `os-netstate` (T08.2),
+  `os-fwtrace` (T03.7), `os-state` and `os-locale` (no task; T04.11 reads the regulatory domain and
+  the keymap). core-vm is byte for byte what it was, so it has no chronyd, syslog, seedrng or
+  sysctl, which the table gives it.
+- iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
+  the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
+  modules. The drivers of the network cards are not in the image (F76), so iwd has no device yet.
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
   differ by kernel, firmware and packages, not by init logic.
 - Rejected: s6/dinit (Alpine and OpenRC are ruled in D1); a separate `live` runlevel (the live
