@@ -3,9 +3,10 @@ use crate::history::{History, Settings};
 use crate::index::{Index, Sources};
 use crate::rank::Hit;
 use crate::resolve::Action;
-use crate::{bench, json, query, rank, resolve};
+use crate::{ao, bench, json, query, rank, resolve};
 use std::io::Write;
 use std::path::PathBuf;
+use view_core::commands::Target as Cmd;
 use view_core::{runtime, sanitize};
 
 pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n       rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
@@ -101,7 +102,17 @@ pub fn footer(action: &Result<Action, String>) -> String {
     let argv = |a: &[String]| sanitize::line(&runtime::display(a));
     match action {
         Ok(Action::Run { argv: a, confirm, .. }) => format!("run {}{}", argv(a), if *confirm { "  (asks first)" } else { "" }),
-        Ok(Action::Offer { target, then, .. }) => format!("not installed ({}); then run {}", target.route(), argv(then)),
+        Ok(Action::NotBuilt { argv: a, .. }) => format!("not available yet: run {}", argv(a)),
+        Ok(Action::Offer { name, target, then }) => {
+            // What the entry names, where `ao` has a route for it. For the others (the
+            // sandbox, an external package) `ao` knows whether it has one: it is asked on Enter.
+            let what = match target {
+                Cmd::Apk { package, sandbox: false } => package,
+                Cmd::Mise { tool, .. } => tool,
+                _ => return format!("not installed: see whether ao can install {}", sanitize::line(name)),
+            };
+            format!("install {} with ao, then run {}", sanitize::line(what), argv(then))
+        }
         Ok(Action::Alias { command }) => format!("the same as {}", sanitize::line(command)),
         Ok(Action::Note { text }) => sanitize::line(text),
         Err(why) => format!("nothing: {}", sanitize::line(why)),
@@ -129,9 +140,10 @@ fn query(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Writ
         let _ = write!(err, "{USAGE}");
         return 2;
     };
-    let rows = answer(&setup.index(), text);
+    let index = setup.index();
+    let rows = answer(&index, text);
     if as_json {
-        let _ = write!(out, "{}", json::rows(&rows));
+        let _ = write!(out, "{}", json::rows(&rows, &mut |name| Some(ao::ask(&index, name))));
     } else {
         for (hit, action) in &rows {
             let kind = match &hit.row.target {

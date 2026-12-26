@@ -198,7 +198,7 @@ sandbox="the package chromium belongs in the sandbox, and ao has no sandbox rout
 if all "$out" "DEMO-WRITTEN=0" "DEMO-REMOVED=0" "BOX-LINE: rc=0 [boxdemo: command not found ($sandbox)]" \
 	"BOX-JSON: rc=0 [{\"command\":\"boxdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"chromium\",\"no_install\":\"$sandbox\",\"description\":\"A browser\"}]" \
 	"WHICH-LINE: rc=0 [whichdemo: command not found (try: ao add -- which)]" \
-	"WHICH-JSON: rc=0 [{\"command\":\"whichdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"which\",\"install\":\"ao add -- which\",\"description\":\"Locate a program\"}]"; then
+	"WHICH-JSON: rc=0 [{\"command\":\"whichdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"which\",\"install\":\"ao add -- which\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"which\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"which\"],\"description\":\"Locate a program\"}]"; then
 	ok "the install line does what it says, in words and as JSON: an entry of the sandbox (@box) has none ($sandbox); a package named which gets 'ao add -- which'"
 else
 	bad "the install line does what it says, in words and as JSON: an entry of the sandbox (@box) has none; a package named which gets 'ao add -- which'"

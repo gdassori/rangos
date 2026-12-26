@@ -123,9 +123,14 @@ one argument).
 a last line that says what Enter will run. Enter runs a program in the foreground and the box
 comes back when it ends; `Tab` completes, `Esc` clears, `M-Enter` is a shell, `F1` lists the
 keys. Where the terminal cannot draw a box (`TERM=dumb`, a pipe) or with `--plain` it is a
-line prompt: `Tab` prints the matches as numbered lines, Enter runs the first. Views, system
-actions and installs are listed but not started from it yet. Two more commands read the core,
-and `rang(1)` has the details:
+line prompt: `Tab` prints the matches as numbered lines, Enter runs the first.
+
+Enter on a view opens it with `vw run`. Enter on a command that is not installed installs
+nothing: the last line becomes the choice `[a] install  [t] try  Esc`; `a` or `t` runs what
+`ao which --json` gives for it, and the command that was typed runs when `ao` has ended well.
+Of the system actions `shell` and `agent` work today; the others are listed, say that they are
+not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
+details:
 
 ```sh
 rang launcher                   # the box, in this terminal

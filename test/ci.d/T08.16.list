@@ -1,0 +1,2 @@
+# The launcher's actions on an installed disk: the install offer through ao, a view, the system rows (T08.16).
+test/launcher-actions.sh

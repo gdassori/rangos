@@ -208,8 +208,8 @@ impl Entry {
             Target::Apk { package, sandbox: true } => {
                 Hint::No(format!("the package {package} belongs in the sandbox, and ao has no sandbox route yet ({})", task_of(ao, "--app")))
             }
-            Target::Deb { package, .. } => route_line(ao, "--deb", format!("ao --deb {package}")),
-            Target::Mise(tool) => route_line(ao, "mise", format!("ao mise {tool}")),
+            Target::Deb { package, .. } => route_line(ao, "--deb", &[package]),
+            Target::Mise(tool) => route_line(ao, "mise", &[tool]),
             Target::Alias(_) | Target::Note(_) => return None,
         })
     }
@@ -221,19 +221,39 @@ enum Hint {
     /// A package of the system: the line that installs it, and the one that tries it; and
     /// what follows `add` or `try` where the lookup itself runs `ao` for one of the two.
     Package { add: String, try_it: String, words: Vec<String> },
-    /// Another route: its line. The lookup does not run it.
-    Line(String),
+    /// Another route: the words of its line that follow `ao`. The lookup does not run it.
+    Line(Vec<String>),
     /// Nothing installs it today, and why.
     No(String),
 }
 
 impl Hint {
     /// The line to type, where there is one.
-    fn line(&self) -> Option<&str> {
+    fn line(&self) -> Option<String> {
         match self {
-            Hint::Package { add, .. } => Some(add),
-            Hint::Line(line) => Some(line),
+            Hint::Package { add, .. } => Some(add.clone()),
+            Hint::Line(words) => Some(format!("ao {}", words.join(" "))),
             Hint::No(_) => None,
+        }
+    }
+
+    /// The command that installs it, as an argv: the program by its path, then one word an
+    /// element. It does what `line` does; it is what this lookup runs on `a`, and what
+    /// `--json` gives another program to run (D08.10: the launcher), which then has no
+    /// text to split.
+    fn install_argv(&self) -> Option<Vec<String>> {
+        match self {
+            Hint::Package { words, .. } => Some(argv_of("add", words)),
+            Hint::Line(words) => words.split_first().map(|(route, rest)| argv_of(route, rest)),
+            Hint::No(_) => None,
+        }
+    }
+
+    /// The same for `t`: only a package of the system can be tried.
+    fn try_argv(&self) -> Option<Vec<String>> {
+        match self {
+            Hint::Package { words, .. } => Some(argv_of("try", words)),
+            Hint::Line(_) | Hint::No(_) => None,
         }
     }
 
@@ -244,6 +264,10 @@ impl Hint {
             _ => format!("try: {}", self.line().unwrap_or_default()),
         }
     }
+}
+
+fn argv_of(verb: &str, rest: &[String]) -> Vec<String> {
+    [AO, verb].into_iter().map(str::to_string).chain(rest.iter().cloned()).collect()
 }
 
 /// Whether `ao` reads `word`, in the first place, as something other than a package to
@@ -257,13 +281,13 @@ fn task_of(ao: &Table, verb: &str) -> &'static str {
     ao.verbs.iter().find(|v| v.name == verb).map(|v| v.task).unwrap_or("no task")
 }
 
-/// The line of a route of `ao`, if that route is built: a verb that is still a stub
+/// The line of a route of `ao` (its verb and the words after it), if that route is built: a verb that is still a stub
 /// installs nothing, and a line that only prints a notice is not a way to get the command.
 /// Which it is, its row says (`Verb::run`, what the dispatcher goes by too): the route is
 /// never started to find out, since a lookup starts nothing.
-fn route_line(ao: &Table, verb: &str, line: String) -> Hint {
+fn route_line(ao: &Table, verb: &str, rest: &[&str]) -> Hint {
     if ao.verbs.iter().any(|v| v.name == verb && v.run.is_some()) {
-        Hint::Line(line)
+        Hint::Line(std::iter::once(verb).chain(rest.iter().copied()).map(str::to_string).collect())
     } else {
         Hint::No(format!("the route `ao {verb}` installs it, and that route is not built yet ({})", task_of(ao, verb)))
     }
@@ -732,18 +756,20 @@ fn brought_by(e: &Entry) -> String {
 /// person's `a` or `t`, and asks its own question after its plan.
 fn install(w: &mut World, command: &str, e: &Entry, ao: &Table) -> u8 {
     w.say(&format!("{command} {}", brought_by(e)));
-    match e.hint(ao) {
-        Some(Hint::Package { add, try_it, words }) => {
-            let run = |verb| std::iter::once(verb).chain(words.iter().map(String::as_str)).collect::<Vec<_>>();
+    let hint = e.hint(ao);
+    // What follows `ao` in the argv of a choice.
+    let words = |argv: Option<Vec<String>>| argv.unwrap_or_default().split_off(1);
+    match &hint {
+        Some(h @ Hint::Package { add, try_it, .. }) => {
             w.say(&format!("Install with: {add}"));
             match w.question(&format!("[a] {add}   [t] {try_it} (gone when the session ends)   [N] nothing:")).as_str() {
-                "a" => (w.ao)(&run("add")),
-                "t" => (w.ao)(&run("try")),
+                "a" => (w.ao)(&words(h.install_argv()).iter().map(String::as_str).collect::<Vec<_>>()),
+                "t" => (w.ao)(&words(h.try_argv()).iter().map(String::as_str).collect::<Vec<_>>()),
                 _ => 0,
             }
         }
-        Some(Hint::Line(line)) => {
-            w.say(&format!("Install with: {line}"));
+        Some(h @ Hint::Line(_)) => {
+            w.say(&format!("Install with: {}", h.line().unwrap_or_default()));
             0
         }
         Some(Hint::No(why)) => {
@@ -884,7 +910,15 @@ fn lookup_json(places: &Places, name: &str, out: &mut dyn Write) -> u8 {
             };
             match hint {
                 Some(Hint::No(why)) => s += &format!(",\"no_install\":{}", json_string(&why)),
-                Some(h) => s += &format!(",\"install\":{}", json_string(h.line().unwrap_or_default())),
+                Some(h) => {
+                    s += &format!(",\"install\":{}", json_string(&h.line().unwrap_or_default()));
+                    let list = |argv: Vec<String>| argv.iter().map(|w| json_string(w)).collect::<Vec<_>>().join(",");
+                    for (field, argv) in [("install_argv", h.install_argv()), ("try_argv", h.try_argv())] {
+                        if let Some(argv) = argv {
+                            s += &format!(",\"{field}\":[{}]", list(argv));
+                        }
+                    }
+                }
                 None => {}
             }
             if let Some(d) = &e.description {
@@ -958,7 +992,7 @@ pub fn man() -> String {
     s += ".PP\n";
     s += "A name that nothing above knows is one line on stderr, and exit status 1. Only on such a terminal, and only if the active agent (\\fBrang\\fR(1), AGENT) answers one prompt on this machine at no cost (\\(lqneeds none\\(rq, \\(lqcaps oneshot\\(rq without \\(lqcost\\(rq, no model to name), that agent is asked first, with a prompt that holds the name and nothing else of the person's. An agent that needs the network or costs something is never asked from here. The answer is shown with its control characters made harmless. It is used only if it is one line of the format above for the name that was typed, of the route apk (a package the database knows), alias (a command that is installed or in the database) or note, and the person answers y: then the line is appended to learned.cmd, written out again from what was read, and the lookup goes on as for any known command. Otherwise nothing is kept and nothing is run. A name the agent did not know is recorded in ~/.cache/\\fIproduct id\\fR/cnf.tsv with the date, and the agent is not asked about it again until that line is removed.\n";
     s += ".PP\n";
-    s += "\\-\\-json prints one object on stdout instead, asks nothing and asks no agent: command, status (installed, elsewhere, known, similar, unknown), and with them path, or route, target, description and either install (the same line) or no_install (why there is none), or similar. Exit status: 0 the command is installed or something is known about it, 1 nothing is, 2 usage error; where the person had \\fBao\\fR run, the exit status of \\fBao\\fR.\n";
+    s += "\\-\\-json prints one object on stdout instead, asks nothing and asks no agent: command, status (installed, elsewhere, known, similar, unknown), and with them path, or route, target, description and either install (the same line), install_argv (the command that does it, as a list of words, the path of \\fBao\\fR first: what a program runs without a shell) and, for a package of the system, try_argv (the same for \\(lqao try\\(rq), or no_install (why there is none), or similar. Exit status: 0 the command is installed or something is known about it, 1 nothing is, 2 usage error; where the person had \\fBao\\fR run, the exit status of \\fBao\\fR.\n";
     s
 }
 
@@ -1304,17 +1338,17 @@ mod tests {
             let mut out = Vec::new();
             (lookup_json(&p, name, &mut out), String::from_utf8(out).unwrap())
         };
-        assert_eq!(json("whichly"), (0, "{\"command\":\"whichly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"which\",\"install\":\"ao add -- which\",\"description\":\"Locate a program\"}\n".to_string()));
-        assert_eq!(json("misely"), (0, "{\"command\":\"misely\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"mise\",\"install\":\"ao --core mise\"}\n".to_string()));
-        assert_eq!(json("addly"), (0, "{\"command\":\"addly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"add\",\"install\":\"ao add -- add\"}\n".to_string()));
-        assert_eq!(json("whichalias"), (0, "{\"command\":\"whichalias\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"whichly\",\"install\":\"ao add -- which\"}\n".to_string()));
+        assert_eq!(json("whichly"), (0, "{\"command\":\"whichly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"which\",\"install\":\"ao add -- which\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"which\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"which\"],\"description\":\"Locate a program\"}\n".to_string()));
+        assert_eq!(json("misely"), (0, "{\"command\":\"misely\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"mise\",\"install\":\"ao --core mise\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--core\",\"--\",\"mise\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--core\",\"--\",\"mise\"]}\n".to_string()));
+        assert_eq!(json("addly"), (0, "{\"command\":\"addly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"add\",\"install\":\"ao add -- add\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"add\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"add\"]}\n".to_string()));
+        assert_eq!(json("whichalias"), (0, "{\"command\":\"whichalias\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"whichly\",\"install\":\"ao add -- which\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"which\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"which\"]}\n".to_string()));
         assert_eq!(json("boxalias"), (0, format!("{{\"command\":\"boxalias\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"boxly\",\"no_install\":\"{sandbox}\"}}\n")));
         assert_eq!(json("boxly"), (0, format!("{{\"command\":\"boxly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"jq\",\"no_install\":\"{sandbox}\",\"description\":\"A JSON processor\"}}\n")));
         // The database of the repository: its line for the package `which` is not `ao which`.
         let repo = places(&d);
         let mut out = Vec::new();
         lookup_json(&repo, "which", &mut out);
-        assert!(String::from_utf8(out).unwrap().contains("\"install\":\"ao add -- which\""));
+        assert!(String::from_utf8(out).unwrap().contains("\"install\":\"ao add -- which\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"which\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"which\"]"));
     }
 
     // A lookup starts no route: whether `ao mise` and `ao --deb` are built is read from their
@@ -1338,20 +1372,20 @@ mod tests {
                 "nodely",
                 "(try: ao mise node@22)",
                 "nodely: command not found.\nnodely is installed by the route mise: JavaScript runtime\nInstall with: ao mise node@22\n",
-                "\"status\":\"known\",\"route\":\"mise\",\"target\":\"node@22\",\"install\":\"ao mise node@22\",\"description\":\"JavaScript runtime\"",
+                "\"status\":\"known\",\"route\":\"mise\",\"target\":\"node@22\",\"install\":\"ao mise node@22\",\"install_argv\":[\"/usr/bin/ao\",\"mise\",\"node@22\"],\"description\":\"JavaScript runtime\"",
             ),
             (
                 "codely",
                 "(try: ao --deb code)",
                 "codely: command not found.\ncodely is installed by the route deb\nInstall with: ao --deb code\n",
-                "\"status\":\"known\",\"route\":\"deb\",\"target\":\"code\",\"install\":\"ao --deb code\"",
+                "\"status\":\"known\",\"route\":\"deb\",\"target\":\"code\",\"install\":\"ao --deb code\",\"install_argv\":[\"/usr/bin/ao\",\"--deb\",\"code\"]",
             ),
             (
                 "nodalias",
                 "(it is called nodely here; try: ao mise node@22)",
                 "nodalias: command not found. The same program is called nodely here, and nodely is not installed.\n\
                  nodely is installed by the route mise: JavaScript runtime\nInstall with: ao mise node@22\n",
-                "\"status\":\"known\",\"route\":\"alias\",\"target\":\"nodely\",\"install\":\"ao mise node@22\"",
+                "\"status\":\"known\",\"route\":\"alias\",\"target\":\"nodely\",\"install\":\"ao mise node@22\",\"install_argv\":[\"/usr/bin/ao\",\"mise\",\"node@22\"]",
             ),
             (
                 "nodelx",
@@ -1370,6 +1404,45 @@ mod tests {
             assert!(r.asked.is_empty() && r.ao.is_empty(), "{name}");
             assert_eq!(json(name), (0, format!("{{\"command\":\"{name}\",{object}}}\n")));
         }
+    }
+
+    // The line and the argv of a hint ask `ao` for the same thing, for every entry of the
+    // database of the repository: the line's words, read as `ao` reads them, are the request
+    // the argv makes.
+    #[test]
+    fn the_line_and_the_argv_are_the_same_request() {
+        use crate::pkg::{parse, Verb};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../commands/generated");
+        let (mut packages, mut routes) = (0, 0);
+        let extra = "misely apk mise\nwhichly apk which\naddly apk add\n".to_string();
+        let files = ["apk.cmd", "deb.cmd", "mise.cmd", "overrides.cmd"].map(|f| std::fs::read_to_string(dir.join(f)).unwrap());
+        for line in files.iter().chain([&extra]).flat_map(|t| t.lines()) {
+            let Some(e) = lex_line(line).ok().and_then(|ws| entry(&ws).ok()) else { continue };
+            let Some(hint) = e.hint(&crate::AO) else { continue };
+            let Some(line) = hint.line() else {
+                assert_eq!((hint.install_argv(), hint.try_argv()), (None, None), "{line}");
+                continue;
+            };
+            let said = args(&line.split(' ').collect::<Vec<_>>());
+            let argv = hint.install_argv().unwrap();
+            assert_eq!((said[0].as_str(), argv[0].as_str()), ("ao", AO), "{line}");
+            if let Some(tried) = hint.try_argv() {
+                // `ao <package>` is short for `ao add <package>`.
+                let words = if said[1] == "add" { &said[2..] } else { &said[1..] };
+                assert!(!reserved(&crate::AO, &words[0]) || words[0].starts_with("--"), "{line}");
+                assert_eq!((argv[1].as_str(), tried[1].as_str()), ("add", "try"));
+                let request = parse(Verb::Add, &argv[2..]).unwrap();
+                assert_eq!(parse(Verb::Add, words).unwrap(), request, "{line}");
+                assert_eq!(request.names, [e.target_word()], "{line}");
+                assert_eq!(tried[2..], argv[2..], "{line}");
+                assert!(!request.yes, "{line}: ao is to ask its own question");
+                packages += 1;
+            } else {
+                assert_eq!(said[1..], argv[1..], "{line}");
+                routes += 1;
+            }
+        }
+        assert!(packages >= 900 && routes >= 1, "{packages} packages, {routes} other routes");
     }
 
     // The explicit form is one `ao` takes for a package of that name, and the bare word is
@@ -1652,9 +1725,9 @@ mod tests {
         };
         assert_eq!(
             json("htop"),
-            (0, "{\"command\":\"htop\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"htop\",\"install\":\"ao htop\",\"description\":\"Display dynamic real-time information about running processes\"}\n".to_string())
+            (0, "{\"command\":\"htop\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"htop\",\"install\":\"ao htop\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"htop\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"htop\"],\"description\":\"Display dynamic real-time information about running processes\"}\n".to_string())
         );
-        assert_eq!(json("fdfind"), (0, "{\"command\":\"fdfind\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"fd\",\"install\":\"ao fd\"}\n".to_string()));
+        assert_eq!(json("fdfind"), (0, "{\"command\":\"fdfind\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"fd\",\"install\":\"ao fd\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"fd\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"fd\"]}\n".to_string()));
         assert_eq!(json("htpo"), (0, "{\"command\":\"htpo\",\"status\":\"similar\",\"similar\":[\"htop\"]}\n".to_string()));
         assert_eq!(json("xyzzy"), (1, "{\"command\":\"xyzzy\",\"status\":\"unknown\"}\n".to_string()));
         assert_eq!(json("a\"b\x1b"), (1, "{\"command\":\"a\\\"b^[\",\"status\":\"unknown\"}\n".to_string()));

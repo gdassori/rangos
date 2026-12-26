@@ -254,7 +254,12 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
     let inner = w - 2;
 
     // What the footer says: beside the keys when it fits there, else on lines of its own.
-    let keys = if st.on_job { KEYS_JOB } else { KEYS };
+    let keys = match (&st.choice, st.on_job) {
+        // The keys that answer a question are in its own text.
+        (Some(_), _) => "",
+        (None, true) => KEYS_JOB,
+        (None, false) => KEYS,
+    };
     let said = safe(&st.footer());
     let room = inner.saturating_sub(2);
     let beside = room.saturating_sub(width(keys) + 2);
@@ -313,7 +318,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
     f.rule(buf, foot - 1, "\u{251c}", "\u{2524}", t.line);
     for (i, line) in said.iter().enumerate() {
         let y = foot + i as u16;
-        put(buf, f.x + 2, y, room, line, if st.note.is_some() { t.note } else { t.text });
+        put(buf, f.x + 2, y, room, line, if st.note.is_some() || st.choice.is_some() { t.note } else { t.text });
         f.sides(buf, y, t.line);
     }
     if show_keys {

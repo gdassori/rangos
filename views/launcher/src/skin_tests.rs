@@ -1,16 +1,17 @@
 //! The text skin and the plain mode (T08.14) on a buffer and on bytes, never on a real
 //! terminal: the box as cells (ratatui's `TestBackend`), the keys as steps, the plain
 //! prompt as the text it writes. The made-up system is the fixture of `tests` (`Fx`).
+use crate::ao::Answer;
 use crate::cli::{Loaded, Setup};
 use crate::draw::{self, Theme, MARK, WIDTH};
-use crate::index::{Kind, Row, Sources, Target};
+use crate::index::{Index, Kind, Row, Sources, Target};
 use crate::job::Ended;
 use crate::matcher::Class;
 use crate::plain::{self, Runner};
 use crate::rank::Hit;
 use crate::resolve::Action;
 use crate::session::Opts;
-use crate::state::{self, Key, Request, State, Step};
+use crate::state::{self, Choice, Key, Request, State, Step, Then};
 use crate::tests::{desktop, Fx, FX_UID, NOW};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -78,7 +79,7 @@ fn picture() -> State {
     st.rows = vec![
         (hit(Row::new(Kind::Program, "diff", "Compare files line by line", false, Target::Program { path: "/usr/bin/diff".into() })), run(&["/usr/bin/diff"])),
         (hit(Row::new(Kind::View, "disk", "Usage per filesystem", false, Target::View)), run(&["/usr/bin/vw", "run", "disk"])),
-        (hit(Row::new(Kind::System, "display", "Scale and brightness", false, Target::System { argv: None, confirm: false })), Err("no command is defined for this row yet".to_string())),
+        (hit(Row::new(Kind::System, "display", "Scale and brightness", false, Target::System { argv: None, built: false, confirm: false })), Err("no command is defined for this row yet".to_string())),
         install("dig", "bind-tools", "DNS lookup utility"),
         install("difftastic", "difftastic", "Structural diff that understands syntax"),
     ];
@@ -198,7 +199,7 @@ fn buffer_the_selected_row() {
     assert_eq!(marks(&buf), [9]);
     assert_eq!(reversed(&buf, 9), (15..=85).collect::<Vec<u16>>());
     assert!(reversed(&buf, 8).is_empty());
-    assert!(lines(&buf)[15].contains("Enter  not available yet: run /usr/bin/vw run disk"));
+    assert!(lines(&buf)[15].contains("Enter  run /usr/bin/vw run disk"));
     for _ in 0..9 {
         st.key(Key::Down, None);
     }
@@ -420,7 +421,7 @@ fn keys_typing_filters_and_enter_runs_the_row() {
     assert_eq!((st.selected, st.ghost().as_str()), (0, "ux"));
     assert_eq!(state::kind_text(&st.rows[0].0.row), "program");
     let tmux = fx.path("usr/bin/tmux");
-    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Run(Request { argv: vec![tmux.clone()], kind: "program", key: "tmux".into(), line: "tm".into() }));
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Run(Request { argv: vec![tmux.clone()], kind: "program", key: "tmux".into(), line: "tm".into(), then: None }));
     // The words after the name are the arguments, as typed.
     typed(&mut st, &loaded, "ux new -s 'a b'");
     assert_eq!(st.ghost(), "");
@@ -605,6 +606,118 @@ fn keys_esc_clears_the_box_and_up_recalls_lines() {
     assert_eq!(st.text, "tmux -V");
 }
 
+fn words(w: &[&str]) -> Vec<String> {
+    w.iter().map(|s| s.to_string()).collect()
+}
+
+/// What `ao which --json` answers for a package of the system.
+fn package(name: &str) -> Answer {
+    Answer::Install { install: words(&["/usr/bin/ao", "add", "--", name]), try_it: Some(words(&["/usr/bin/ao", "try", "--", name])) }
+}
+
+/// Enter on a view opens it: `vw run <name>`, in the foreground.
+#[test]
+fn keys_enter_on_a_view_opens_it() {
+    let fx = basic("skin-view");
+    let loaded = fx.setup().load();
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "disk");
+    assert_eq!(st.footer(), format!("Enter  run {} run disk", fx.path("usr/bin/vw")));
+    let argv = vec![fx.path("usr/bin/vw"), "run".into(), "disk".into()];
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Run(Request { argv, kind: "view", key: "disk".into(), line: "disk".into(), then: None }));
+}
+
+/// Enter on a command that is not installed runs nothing: `ao` is asked, and the footer
+/// becomes the choice. `a` and `t` run the argv `ao` answered, and the typed command after
+/// it; `Esc` installs nothing, and the typed line stays.
+#[test]
+fn keys_the_choice_of_an_install() {
+    let fx = basic("skin-install");
+    let loaded = fx.setup().load();
+    let line = "dig +short 'a; b'";
+    let then = Then { words: words(&["dig", "+short", "a; b"]), line: line.into() };
+    let offered = || {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, line);
+        assert_eq!(st.footer(), "Enter  install bind-tools with ao, then run dig +short 'a; b'");
+        assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Ask(then.clone()));
+        assert!(st.choice.is_none());
+        assert_eq!(st.answered(then.clone(), package("bind-tools")), Step::Stay);
+        st
+    };
+    let mut st = offered();
+    let got = screen(&st, 100, 30);
+    let foot = got.iter().find(|l| l.contains("[a] install")).unwrap();
+    assert_eq!(foot.trim(), format!("\u{2502} {:<72} \u{2502}", "[a] install  [t] try  Esc"));
+    // Any other key leaves the question where it is: also Enter, pressed twice.
+    for key in [Key::Enter, Key::Char('x'), Key::Down, Key::Tab, Key::Pick(0), Key::Backspace, Key::AltEnter, Key::Help] {
+        assert_eq!(st.key(key, Some(&loaded)), Step::Stay, "{key:?}");
+        assert_eq!((st.footer().as_str(), st.text.as_str()), ("[a] install  [t] try  Esc", line), "{key:?}");
+    }
+    assert_eq!(st.key(Key::Esc, Some(&loaded)), Step::Stay);
+    assert!(st.choice.is_none() && st.text == line && st.footer().starts_with("Enter  install bind-tools"));
+    // `ao` is not a launch of the history; the command it is run for is.
+    let ao = |verb: &str| Request { argv: words(&["/usr/bin/ao", verb, "--", "bind-tools"]), kind: "install", key: "dig".into(), line: String::new(), then: Some(then.clone()) };
+    assert_eq!(offered().key(Key::Char('a'), Some(&loaded)), Step::Run(ao("add")));
+    assert_eq!(offered().key(Key::Char('t'), Some(&loaded)), Step::Run(ao("try")));
+    assert_eq!(
+        then.request(words(&["/usr/bin/dig", "+short", "a; b"])),
+        Request { argv: words(&["/usr/bin/dig", "+short", "a; b"]), kind: "program", key: "dig".into(), line: line.into(), then: None }
+    );
+    // A route that cannot be tried has no `t`.
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "dig");
+    let then = Then { words: words(&["dig"]), line: "dig".into() };
+    st.answered(then.clone(), Answer::Install { install: words(&["/usr/bin/ao", "mise", "dig"]), try_it: None });
+    assert_eq!(st.footer(), "[a] install  Esc");
+    assert_eq!(st.key(Key::Char('t'), Some(&loaded)), Step::Stay);
+    assert!(st.choice.is_some());
+    // What cannot be installed: the footer says why, sanitised, and there is no question.
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "dig");
+    assert_eq!(st.answered(then.clone(), Answer::No("not installed from here: no \x1b[2Jroute".into())), Step::Stay);
+    assert!(st.choice.is_none() && st.footer().starts_with("not installed from here: no ") && !st.footer().contains('\x1b'));
+    // What is there after all runs from where it is.
+    assert!(matches!(st.answered(then.clone(), Answer::There("/opt/x/dig".into())), Step::Run(r) if r.argv == ["/opt/x/dig"] && r.kind == "program"));
+    // With --dry-run the choice says what would run; with a suspended program there is none.
+    let mut dry = State::new(false, true);
+    typed(&mut dry, &loaded, "dig");
+    dry.answered(then, package("bind-tools"));
+    assert_eq!(dry.key(Key::Char('a'), Some(&loaded)), Step::Stay);
+    assert_eq!(dry.footer(), "would run /usr/bin/ao add -- bind-tools");
+    let mut busy = State::new(false, false);
+    busy.job = Some("/usr/bin/vi".into());
+    typed(&mut busy, &loaded, "dig");
+    assert_eq!(busy.key(Key::Enter, Some(&loaded)), Step::Stay);
+    assert!(busy.footer().starts_with("one program at a time"));
+}
+
+/// A power action runs on `y` alone; any other key, Enter included, is no.
+#[test]
+fn keys_a_power_action_needs_a_y() {
+    let fx = basic("skin-power");
+    let loaded = fx.setup().load();
+    let argv = words(&["/usr/bin/rang", "power", "suspend"]);
+    let asked = || {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, "suspend");
+        // As the row is once its verb is built.
+        st.rows[0].1 = Ok(Action::Run { argv: argv.clone(), terminal: true, confirm: true });
+        assert_eq!(st.footer(), "Enter  run /usr/bin/rang power suspend  (asks first)");
+        assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
+        assert_eq!(st.footer(), "run /usr/bin/rang power suspend? [y/N]");
+        st
+    };
+    for key in [Key::Enter, Key::Char('n'), Key::Char('a'), Key::Esc, Key::Pick(0), Key::AltEnter] {
+        let mut st = asked();
+        assert_eq!(st.key(key, Some(&loaded)), Step::Stay, "{key:?}");
+        assert!(st.choice.is_none() && st.text == "suspend", "{key:?}");
+    }
+    let request = Request { argv: argv.clone(), kind: "system", key: "suspend".into(), line: "suspend".into(), then: None };
+    assert_eq!(asked().key(Key::Char('y'), Some(&loaded)), Step::Run(request.clone()));
+    assert_eq!(Choice::Confirm(request).text(), "run /usr/bin/rang power suspend? [y/N]");
+}
+
 /// The rows whose action this version does not take say so, before Enter and after it.
 #[test]
 fn keys_rows_that_are_not_available_yet() {
@@ -617,15 +730,13 @@ fn keys_rows_that_are_not_available_yet() {
         let step = st.key(Key::Enter, Some(&loaded));
         (before, step, st.footer(), st.text.clone())
     };
-    let (before, step, after, _) = on("disk");
-    assert_eq!(before, format!("Enter  not available yet: run {} run disk", fx.path("usr/bin/vw")));
-    assert_eq!((step, after.as_str()), (Step::Stay, "opening a view from the launcher is not available yet"));
     let (before, step, after, _) = on("session");
     assert_eq!(before, format!("Enter  not available yet: run {} session", fx.path("usr/bin/rang")));
-    assert_eq!((step, after.as_str()), (Step::Stay, "this system action is not available from the launcher yet"));
-    let (before, step, after, _) = on("dig +short example.org");
-    assert_eq!(before, "Enter  not available yet: install (apk), then run dig +short example.org");
-    assert_eq!((step, after.as_str()), (Step::Stay, "installing from the launcher is not available yet"));
+    assert_eq!((step, after.as_str()), (Step::Stay, "rang session does nothing in this version: nothing was run"));
+    // A power row whose verb is not built does not get as far as its question.
+    let (before, step, after, _) = on("suspend");
+    assert_eq!(before, format!("Enter  not available yet: run {} power suspend", fx.path("usr/bin/rang")));
+    assert_eq!((step, after.as_str()), (Step::Stay, "rang power does nothing in this version: nothing was run"));
     let (before, step, after, _) = on("reboot");
     assert_eq!(before, "Enter  nothing: no command is defined for this row yet");
     assert_eq!((step, after.as_str()), (Step::Stay, "no command is defined for this row yet"));
@@ -648,7 +759,7 @@ fn keys_rows_that_are_not_available_yet() {
     assert_eq!(state::kind_text(&st.rows[0].0.row), "program \u{b7} user");
     // The note is gone with the next key.
     let mut st = State::new(false, false);
-    typed(&mut st, &loaded, "disk");
+    typed(&mut st, &loaded, "session");
     st.key(Key::Enter, Some(&loaded));
     st.key(Key::Char('s'), Some(&loaded));
     assert!(st.note.is_none());
@@ -663,7 +774,7 @@ fn keys_the_shell_is_the_login_shell_of_the_account() {
     let shell = fx.path("usr/bin/any-shell");
     let mut st = State::new(false, false);
     st.refresh(Some(&loaded));
-    assert_eq!(st.key(Key::AltEnter, Some(&loaded)), Step::Run(Request { argv: vec![shell.clone(), "-l".into()], kind: "system", key: "shell".into(), line: String::new() }));
+    assert_eq!(st.key(Key::AltEnter, Some(&loaded)), Step::Run(Request { argv: vec![shell.clone(), "-l".into()], kind: "system", key: "shell".into(), line: String::new(), then: None }));
     typed(&mut st, &loaded, "shell");
     assert_eq!(st.footer(), format!("Enter  run {shell} -l"));
     let Step::Run(request) = st.key(Key::Enter, Some(&loaded)) else { panic!() };
@@ -772,6 +883,15 @@ impl Runner for Stub {
         self.ran.push(request.clone());
         self.ends.clone()
     }
+
+    fn ask(&mut self, _: &Index, name: &str) -> Answer {
+        // The first question is the offer; after an install the command is somewhere.
+        if self.ran.is_empty() {
+            package(name)
+        } else {
+            Answer::There("/bin/true".to_string())
+        }
+    }
 }
 
 fn plain_with(fx: &Fx, opts: Opts, input: &[u8], echo: bool, ends: Result<Ended, String>) -> (u8, String, Vec<Request>) {
@@ -798,7 +918,7 @@ fn plain_tab_lists_the_matches_and_enter_says_what_would_run() {
     // The kinds are ASCII here: a terminal that cannot draw a box may not have more.
     fx.exe("home/.local/bin/tmine");
     let (_, out, _) = plain(&fx, b"dig\t\x15tmi\t");
-    assert!(out.contains(" 1  dig  install, apk     not available yet: install (apk), then run dig\n"), "{out}");
+    assert!(out.contains(" 1  dig  install, apk     install bind-tools with ao, then run dig\n"), "{out}");
     assert!(out.contains(" 1  tmine  program, user    run "), "{out}");
     assert!(out.is_ascii());
 }
@@ -810,7 +930,7 @@ fn plain_enter_runs_the_first_row_and_a_number_another() {
     // Enter: the first row, with the arguments as typed. The launch is for the history.
     let (code, out, ran) = plain(&fx, b"tm new -s 'a b'\n");
     assert_eq!((code, out.as_str()), (0, "> \n> \n"));
-    assert_eq!(ran, [Request { argv: vec![tmux.clone(), "new".into(), "-s".into(), "a b".into()], kind: "program", key: "tmux".into(), line: "tm new -s 'a b'".into() }]);
+    assert_eq!(ran, [Request { argv: vec![tmux.clone(), "new".into(), "-s".into(), "a b".into()], kind: "program", key: "tmux".into(), line: "tm new -s 'a b'".into(), then: None }]);
     // Alt+2 (ESC 2): the second row of the line. A number with no row says so.
     let (_, out, ran) = plain(&fx, b"tm\x1b2tm\x1b7");
     assert_eq!(ran.iter().map(|r| r.argv[0].clone()).collect::<Vec<_>>(), [fx.path("usr/bin/tmate")]);
@@ -821,8 +941,8 @@ fn plain_enter_runs_the_first_row_and_a_number_another() {
     let (_, out, _) = plain_with(&fx, Opts::default(), b"tmux\n", false, Err("No such file or directory (os error 2)".into()));
     assert_eq!(out, format!("> \ncannot run {tmux}: No such file or directory (os error 2)\n> \n"));
     // Nothing typed, nothing matched, a row that is not available yet, a note.
-    let (_, out, ran) = plain(&fx, b"\nnothing-like-this\ndisk\napt\n\t");
-    assert_eq!(out, "> \n> \nno match\n> \nopening a view from the launcher is not available yet\n> \nuse: ao <package>\n> \nno match\n> \n");
+    let (_, out, ran) = plain(&fx, b"\nnothing-like-this\nsession\napt\n\t");
+    assert_eq!(out, "> \n> \nno match\n> \nrang session does nothing in this version: nothing was run\n> \nuse: ao <package>\n> \nno match\n> \n");
     assert!(ran.is_empty());
     // An alias: the line becomes the real name, and the next Enter runs it.
     let (_, out, ran) = plain(&fx, b"fdfind -e rs\n\n");
@@ -836,6 +956,38 @@ fn plain_enter_runs_the_first_row_and_a_number_another() {
     let (_, _, ran) = plain(&fx, b" tmux\n");
     assert_eq!((ran[0].argv.clone(), ran[0].line.as_str()), (vec![tmux.clone()], ""));
     fx.assert_no_pwn();
+}
+
+/// The choice in the plain mode: a letter runs the argv of `ao` and then the command, any
+/// other key nothing. In an input of lines the end of the letter's line is not an Enter.
+#[test]
+fn plain_the_choice_of_an_install() {
+    let fx = basic("plain-install");
+    let ask = "[a] install  [t] try  Enter: nothing ";
+    let (code, out, ran) = plain(&fx, b"dig -v\na\n");
+    assert_eq!((code, out.as_str()), (0, format!("> \n{ask}\n> \n").as_str()));
+    let argvs = |ran: &[Request]| ran.iter().map(|r| r.argv.join(" ")).collect::<Vec<_>>();
+    assert_eq!(argvs(&ran), ["/usr/bin/ao add -- dig", "/bin/true -v"]);
+    assert_eq!((ran[0].line.as_str(), ran[1].line.as_str()), ("", "dig -v"));
+    let (_, _, ran) = plain(&fx, b"dig\nt\n");
+    assert_eq!(argvs(&ran), ["/usr/bin/ao try -- dig", "/bin/true"]);
+    // An install that failed or was refused: the command is not run.
+    let (_, out, ran) = plain_with(&fx, Opts::default(), b"dig\na\n", false, Ok(Ended::Exited(1)));
+    assert_eq!((argvs(&ran).len(), out.as_str()), (1, format!("> \n{ask}\n[exit 1]\n> \n").as_str()));
+    // Nothing: Enter, another letter, Ctrl-c, the end of the input.
+    for keys in [&b"dig\n\n"[..], b"dig\nx\n", b"dig\n\x03"] {
+        let (_, out, ran) = plain(&fx, keys);
+        assert_eq!((ran.len(), out.as_str()), (0, format!("> \n{ask}\nnothing was run\n> \n").as_str()), "{keys:?}");
+    }
+    let (_, out, ran) = plain(&fx, b"dig\n");
+    assert_eq!((ran.len(), out.as_str()), (0, format!("> \n{ask}\n").as_str()));
+    // On a terminal the letter is shown, and the next Enter is one.
+    let (_, out, ran) = plain_with(&fx, Opts::default(), b"dig\na\ntmux\n", true, Ok(Ended::Exited(0)));
+    assert!(out.starts_with(&format!("> dig\n{ask}a\n> ")), "{out}");
+    assert_eq!(ran.last().unwrap().argv, [fx.path("usr/bin/tmux")]);
+    let dry = Opts { dry_run: true, ..Opts::default() };
+    let (_, out, ran) = plain_with(&fx, dry, b"dig\na\n", false, Ok(Ended::Exited(0)));
+    assert!(ran.is_empty() && out.contains("\nwould run: /usr/bin/ao add -- dig\n"), "{out}");
 }
 
 #[test]

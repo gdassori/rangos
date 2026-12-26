@@ -481,7 +481,11 @@ and no question, with the reason said instead, until `ao` has the sandbox route 
 `ao --app` on main is the apps sysroot that route replaces), and so does a `deb`
 entry while `ao --deb` is a stub. A `mise` entry has its line, `ao mise <tool>`, since T05.7;
 whether a route is built is read from `ao`'s table, and the lookup starts no route. `--json` has `install` (the same line) or
-`no_install` (the reason). The lookup reads the `PATH` as the shell does (an empty element
+`no_install` (the reason). Added 2026-12-26, T08.16: with `install` come `install_argv` and,
+for a package of the system, `try_argv`: the command as a list of words, `/usr/bin/ao` first
+(`["/usr/bin/ao","add","--","htop"]`), for a program that runs it without a shell. The line,
+the question on the terminal and the two lists are made from the entry's one hint, and a test
+compares them for every entry of the database. The lookup reads the `PATH` as the shell does (an empty element
 is the current directory, a relative one is relative to it), and one test says what a
 command is for the exact lookup and for the typo scan: a file with an execute bit, or a
 link to one.
