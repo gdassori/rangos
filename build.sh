@@ -804,6 +804,20 @@ rootfs() {
   # where it reads them. The installer copies the directory onto the installed system.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1
   install -m 644 cli/data/agents.d/*.agent "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d/" || return 1
+  # The commands database (T05.5, D05.6) where `ao which` reads it (T05.6) and where
+  # `vw catalog build` looks for it on the running system (F67), with the attribution of
+  # the tldr-pages text in its descriptions (CC BY 4.0). The installer copies the
+  # directory onto the installed system.
+  install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/commands" || return 1
+  install -m 644 commands/generated/*.cmd commands/ATTRIBUTION "$OUT/rootfs/usr/share/$PRODUCT_ID/commands/" || return 1
+  # The function a shell calls for a command it does not find (T05.6): /etc/profile.d/cnf.sh
+  # for login shells, /etc/bash/cnf.sh for a bash that is installed later. Like the
+  # definitions above they are content of the product, the same on the live medium and on
+  # the installed system (the installer copies them), and so not files of overlay/, which
+  # is what the live medium alone has (D02.15).
+  install -d -m 755 "$OUT/rootfs/etc/profile.d" "$OUT/rootfs/etc/bash" || return 1
+  install -m 644 cli/data/shell/cnf.sh "$OUT/rootfs/etc/profile.d/cnf.sh" || return 1
+  install -m 644 cli/data/shell/cnf-bash.sh "$OUT/rootfs/etc/bash/cnf.sh" || return 1
   # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
   # /data/apps/sysroot from, same as the core's recipe.conf.
   mkdir -p "$OUT/rootfs/etc/os"
