@@ -8,6 +8,8 @@
 # LIVE_FIRST=1 (env var, optional, T10.11): the firmware boots the live image whatever
 # EXTRA_DISK holds. Needed as soon as that disk has a boot loader of its own (an installed
 # disk): without it the firmware chooses between the two.
+# DISK_BUS=virtio|nvme (env var, optional, T02.3): the bus of the disk an .efi image is
+# booted from (default virtio).
 # Secrets are passed by file, never as a string (F30): an environment variable given to
 # `docker run -e` is on docker's argv and in the container's metadata. The three variables
 # below carry paths only; each file must be inside this repository checkout (in practice
@@ -90,7 +92,7 @@ qemu_py() {
   docker run --rm --name "$name" --device /dev/kvm \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
-    -e LIVE_FIRST="${LIVE_FIRST:-}" \
+    -e LIVE_FIRST="${LIVE_FIRST:-}" -e DISK_BUS="${DISK_BUS:-}" \
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \
