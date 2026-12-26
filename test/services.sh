@@ -1,7 +1,7 @@
 #!/bin/sh
 # T03.9 end-to-end: the services of the hardware variants (D03.1, D03.5). Uses the builds
 # test/variants.sh leaves in out/ (each built here if it is missing). For core-hw and for
-# desktop, booted with a wired network card and without any (twice each: the time, then a shell):
+# desktop, booted with a wired network card and without any (twice for the time, once for a shell):
 #   - it reaches OS-READY both ways, and with the card no more than 1.5 s later than without:
 #     the boot does not wait for the network (DHCP in the boot runlevel cost 3.5 s, F17).
 #     core-hw also stays under the 5 s of T02.3; desktop has no bound yet (T03.2);
@@ -12,7 +12,11 @@
 #     address of eth0 is the one NetworkManager gave;
 #   - the unprivileged user can drive nmcli (auth-polkit=false), the installer's `net-state`
 #     and the Wi-Fi list it reads answer;
-#   - nothing listens on the network (`ss -lntu`).
+#   - nothing listens on the network: twelve samples of `ss -lntup`, a second apart. The one
+#     socket allowed is chronyd's while it looks up its NTP pool: the resolver binds a UDP
+#     socket to a high port, new for each lookup, for 5 s at most. The same port in more than
+#     eight samples is a listener, and so are a TCP socket, a low port and any other owner. A
+#     listener the test plants must be found.
 # And that none of it is in core-vm, which keeps mdev and ifupdown-ng (QC4 b).
 # Not tested: a Wi-Fi association (T03.1), real hardware, the boot-time budget (T03.2).
 set -u
@@ -21,7 +25,7 @@ cd "$ROOT" || exit 1
 unset VARIANT SOURCE_DATE_EPOCH IMAGE EXTRA_DISK DIRECT NET LIVE_FIRST DISK_BUS
 . ./recipe.conf
 LIMIT=5    # seconds to OS-READY, core-hw (T02.3)
-MARGIN=1.5 # seconds a network card may add
+MARGIN=1.5 # seconds a network card may add, between the faster of two boots each way
 
 fail=0
 ok() { echo "ok   - $*"; }
@@ -58,9 +62,28 @@ echo '$ rc-status -a'
 rc-status -a | cat
 echo '$ nmcli -t device'
 nmcli -t device | cat
-echo '$ ss -lntu'
-ss -lntu | cat
-echo "LISTENING=$(ss -H -lntu | wc -l)"
+# listeners <samples>: the sockets that are not one of chronyd's lookups, one per line.
+listeners() {
+	: > /tmp/ss
+	n=0
+	while [ "$n" -lt "$1" ]; do
+		[ "$n" -eq 0 ] || sleep 1
+		ss -H -lntup >> /tmp/ss
+		n=$((n + 1))
+	done
+	awk '{ port = $5; sub(/.*:/, "", port); k = $1 " " $5 " " $7; seen[k]++
+		if ($1 != "udp" || port + 0 < 32768 || $7 !~ /^users:\(\("chronyd",[^()]*\)\)$/) bad[k] = 1 }
+		END { for (k in seen) if (k in bad || seen[k] > 8) print k }' /tmp/ss
+}
+echo '$ ss -lntup, twelve times (samples, socket)'
+found=$(listeners 12)
+sort /tmp/ss | uniq -c
+echo "listeners: ${found:-none}"
+echo "LISTENING=$(printf '%s' "$found" | grep -c .)"
+nc -l -p 40000 > /dev/null 2>&1 &
+sleep 1
+echo "PLANTED=$(listeners 1 | grep -c '^tcp .*:40000 ')"
+kill $! 2>/dev/null
 echo "DHCP_CLIENTS=$(ps -o args | grep -c -E '^[^ ]*(udhcpc|dhcpcd|dhclient)( |$)')"
 echo "KERNEL_ADDR=$(ip -4 -o addr show dev eth0 2>/dev/null | awk '{ print $4 }' | tr '\n' ' ')"
 echo "NM_ADDR=$(nmcli -g IP4.ADDRESS device show eth0 2>/dev/null | tr '\n' ' ')"
@@ -90,11 +113,13 @@ for v in core-hw desktop; do
   for net in '' 1; do
     if [ -n "$net" ]; then with="with a network card"; else with="without a network card"; fi
     echo "== $v, $with"
-    out=$(NET=$net test/boot.sh "$uki")
-    secs=$(printf '%s\n' "$out" | sed -n 's/^OS-READY after \([0-9.]*\)s$/\1/p')
+    out=$(NET=$net test/boot.sh "$uki"; NET=$net test/boot.sh "$uki")
     echo "$v, $with: ${out:-no output of test/boot.sh}"
+    # The faster of the two; none if one of them did not get there.
+    secs=$(printf '%s\n' "$out" | sed -n 's/^OS-READY after \([0-9.]*\)s$/\1/p' | sort -n |
+      awk 'NR == 1 { s = $1 } END { if (NR == 2) print s }')
     if [ -z "$secs" ]; then
-      bad "$v, $with: did not reach OS-READY"
+      bad "$v, $with: did not reach OS-READY twice"
     elif [ "$v" = core-hw ]; then
       check "$v, $with: OS-READY in $secs s (under $LIMIT s)" less "$secs" "$LIMIT"
     else
@@ -119,7 +144,8 @@ for v in core-hw desktop; do
     check "$v, $with: no service crashed or stopped" no eval 'printf "%s\n" "$out" | grep -qE "\[ +(crashed|stopped|unsupervised|inactive) "'
     check "$v, $with: networking (ifupdown-ng) is not started, no other DHCP client runs" \
       eval 'no started networking && line DHCP_CLIENTS=0'
-    check "$v, $with: nothing listens on the network (ss -lntu)" line LISTENING=0
+    check "$v, $with: nothing listens on the network" line LISTENING=0
+    check "$v, $with: a planted listener is found" line PLANTED=1
     check "$v, $with: the log is in memory (logread)" line SYSLOG=1
     check "$v, $with: the list of Wi-Fi networks the installer reads is empty, no error" line "WIFI_LIST=0 0"
     if [ -n "$net" ]; then

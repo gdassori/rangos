@@ -81,6 +81,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
   modules. The drivers of the network cards are not in the image yet (T02.17), so iwd has no device.
+- Nothing listens on the network. chronyd holds a UDP socket on a random port while it looks up its
+  NTP pool, 5 s at most and again at each retry without a network; it serves no time (no `allow`).
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
   differ by kernel, firmware and packages, not by init logic.
 - Rejected: s6/dinit (Alpine and OpenRC are ruled in D1); a separate `live` runlevel (the live
