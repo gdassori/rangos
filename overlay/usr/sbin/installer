@@ -367,11 +367,11 @@ firmware_rows() {
 					for (k = 3; k <= n; k++) if (!matches(field[d, k], p[k])) break
 					if (k <= n) continue
 					by[d] = add(by[d], $2)
-					a = substr($3, 1, 1)
-					if (a == "-") none[d, $2] = 1
-					else if (a == "?") maybe[d] = add(maybe[d], $2)
-					else if (a == "!") { absent[d] = add(absent[d], $2); lacks[d] = substr($3, 2) }
-					else if (a == "=") { other[d] = add(other[d], $2); from[d] = substr($3, 2) }
+					mark = substr($3, 1, 1)
+					if (mark == "-") none[d, $2] = 1
+					else if (mark == "?") maybe[d] = add(maybe[d], $2)
+					else if (mark == "!") { absent[d] = add(absent[d], $2); lacks[d] = substr($3, 2) }
+					else if (mark == "=") { other[d] = add(other[d], $2); from[d] = substr($3, 2) }
 					else {
 						takes[d] = add(takes[d], $2)
 						q = split($3, pk, ",")
