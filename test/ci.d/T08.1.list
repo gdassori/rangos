@@ -1,0 +1,2 @@
+# T08.1: the login on the first console of an installed disk: logged in after the passphrase, the login screen after a logout, a crash and on an unencrypted root; no serial login without os.test=1 (one install, three boots).
+test/greetd.sh

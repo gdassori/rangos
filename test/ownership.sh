@@ -34,6 +34,8 @@ ROOT=$(dirname "$TESTDIR")
 # no directories standing for their content. Anything else the audit prints fails the test.
 # Empty: nothing on the installed system needs it so far.
 ALLOWED=$(cat <<'LIST'
+/var/cache/tuigreet|package greetd-tuigreet: the cache of the login screen, which runs as the account greetd (T08.1)
+/var/lib/greetd|package greetd: the home of the account greetd (T08.1)
 LIST
 )
 

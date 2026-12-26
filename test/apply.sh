@@ -386,15 +386,16 @@ g reset -q && g checkout -q -- motd shells && rm -f /etc/apply-test-staged $T/me
 st MEANCLEAN
 
 # The same two kinds of edit, staged BEFORE the apply, in places a script of this
-# transaction may write (bash has one: it adds itself to shells, and profile.d is a
+# transaction may write (zsh has one: it adds itself to shells, and zsh is a
 # directory of its): the apply refuses before it changes anything.
 stage_theirs() {
 	echo "# apply-test: an independent edit" >> /etc/shells
-	echo "# apply-test: an independent file" > /etc/profile.d/apply-test.sh
-	/usr/bin/git -C /etc add shells profile.d/apply-test.sh
+	mkdir -p /etc/zsh
+	echo "# apply-test: an independent file" > /etc/zsh/apply-test.sh
+	/usr/bin/git -C /etc add shells zsh/apply-test.sh
 	cp /etc/shells /run/apply-test/shells.staged
 }
-echo bash >> /etc/apk/world
+echo zsh >> /etc/apk/world
 stage_theirs
 snap stagedbefore
 rang apply --commit >$T/out 2>&1; echo "STAGEDBEFORE-RC=$?"
@@ -402,16 +403,17 @@ sed 's/^/STAGEDBEFORE-LOG: /' $T/out | cut -c1-300
 unchanged STAGEDBEFORE stagedbefore
 echo "STAGEDBEFORE-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
 if g show :shells | cmp -s - $T/shells.staged; then echo "STAGEDBEFORE-SHELLS-STAGED: as it was staged"; else echo "STAGEDBEFORE-SHELLS-STAGED: differs"; fi
-g reset -q && g checkout -q -- shells && rm -f /etc/profile.d/apply-test.sh; echo "STAGEDBEFORE-CLEANED=$?"
+g reset -q && g checkout -q -- shells && rm -r /etc/zsh; echo "STAGEDBEFORE-CLEANED=$?"
 
-# And staged while apk runs for that apply. The script of bash then adds its line to
+# And staged while apk runs for that apply. The script of zsh then adds its line to
 # shells: two changes of one file, one staged by somebody. The commit holds neither that
 # file nor the staged new one; both stay staged exactly as they were staged, shells is
 # named as a conflict, the other as a change made meanwhile.
 cat > $T/meanwhile <<'MEANWHILE'
 echo "# apply-test: an independent edit" >> /etc/shells
-echo "# apply-test: an independent file" > /etc/profile.d/apply-test.sh
-/usr/bin/git -C /etc add shells profile.d/apply-test.sh
+mkdir -p /etc/zsh
+echo "# apply-test: an independent file" > /etc/zsh/apply-test.sh
+/usr/bin/git -C /etc add shells zsh/apply-test.sh
 cp /etc/shells /run/apply-test/shells.staged
 MEANWHILE
 rang apply --commit >$T/out 2>&1; echo "CONFLICT-RC=$?"
@@ -419,26 +421,26 @@ sed 's/^/CONFLICT-LOG: /' $T/out | cut -c1-500
 st CONFLICT
 lockcmp CONFLICT
 files=$(g show --format= --name-only HEAD)
-echo "CONFLICT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), bashrc $(echo "$files" | grep -cx bash/bashrc), shells $(echo "$files" | grep -cx shells), the staged file $(echo "$files" | grep -cx profile.d/apply-test.sh)"
+echo "CONFLICT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), zshrc $(echo "$files" | grep -cx zsh/zshrc), shells $(echo "$files" | grep -cx shells), the staged file $(echo "$files" | grep -cx zsh/apply-test.sh)"
 echo "CONFLICT-STAGED: [$(g diff --cached --name-only | LC_ALL=C sort | tr '\n' ' ')]"
 if g show :shells | cmp -s - $T/shells.staged; then echo "CONFLICT-SHELLS-STAGED: as it was staged"; else echo "CONFLICT-SHELLS-STAGED: differs"; fi
-echo "CONFLICT-FILE-STAGED: [$(g show :profile.d/apply-test.sh)]"
-echo "CONFLICT-SHELLS-ON-DISK: their line $(grep -c 'apply-test: an independent edit' /etc/shells), the line of the script of bash $(grep -cx /bin/bash /etc/shells)"
-echo "CONFLICT-INSTALLED: [$(/sbin/apk info -e bash 2>/dev/null)]"
+echo "CONFLICT-FILE-STAGED: [$(g show :zsh/apply-test.sh)]"
+echo "CONFLICT-SHELLS-ON-DISK: their line $(grep -c 'apply-test: an independent edit' /etc/shells), the line of the script of zsh $(grep -cx /bin/zsh /etc/shells)"
+echo "CONFLICT-INSTALLED: [$(/sbin/apk info -e zsh 2>/dev/null)]"
 # What is left is committed by hand, without their edits.
-sed -i '/apply-test: an independent edit/d' /etc/shells && rm -f /etc/profile.d/apply-test.sh $T/meanwhile.done && g reset -q &&
-	g add shells && g commit -q -m 'test: the line the script of bash added to shells'; echo "CONFLICT-CLEANED=$?"
+sed -i '/apply-test: an independent edit/d' /etc/shells && rm -f /etc/zsh/apply-test.sh $T/meanwhile.done && g reset -q &&
+	g add shells && g commit -q -m 'test: the line the script of zsh added to shells'; echo "CONFLICT-CLEANED=$?"
 st CONFLICTCLEAN
 
 # What package scripts write is judged by what changed, not by where (review, round 3).
 # A shell taken out and one put in: remove-shell and add-shell change whole lines of
 # shells, each the path of a file of the package. One commit each, /etc clean after it.
-sed -i '/^bash$/d' /etc/apk/world
+sed -i '/^zsh$/d' /etc/apk/world
 rang apply --commit >$T/out 2>&1; echo "SHELLRM-RC=$?"
 st SHELLRM
 lockcmp SHELLRM
-echo "SHELLRM-IN-COMMIT: shells $(g show --format= --name-only HEAD | grep -cx shells), bashrc $(g show --format= --name-only HEAD | grep -cx bash/bashrc)"
-echo "SHELLRM-SHELLS: the line of bash $(grep -cx /bin/bash /etc/shells)"
+echo "SHELLRM-IN-COMMIT: shells $(g show --format= --name-only HEAD | grep -cx shells), zshrc $(g show --format= --name-only HEAD | grep -cx zsh/zshrc)"
+echo "SHELLRM-SHELLS: the line of zsh $(grep -cx /bin/zsh /etc/shells)"
 echo dash >> /etc/apk/world
 rang apply --commit >$T/out 2>&1; echo "SHELLADD-RC=$?"
 st SHELLADD
@@ -446,64 +448,65 @@ lockcmp SHELLADD
 echo "SHELLADD-COMMIT-FILES: [$(g show --format= --name-only HEAD | LC_ALL=C sort | tr '\n' ' ')]"
 echo "SHELLADD-SHELLS: the line of dash $(grep -cx /usr/bin/dash /etc/shells)"
 
-# bash again, with somebody at work by hand while apk runs, and nothing staged: a line
-# added to shells (the script of bash adds its own to the same file) and a file made in
-# profile.d, a directory of bash. Nothing tells the hand edit of shells from the script's,
+# zsh again, with somebody at work by hand while apk runs, and nothing staged: a line
+# added to shells (the script of zsh adds its own to the same file) and a file made in
+# /etc/zsh, a directory of zsh. Nothing tells the hand edit of shells from the script's,
 # and nothing accounts for the file: neither is committed, both are left as they are and
 # named, the exit status is 0 (the packages are recorded). The next apply refuses, names
 # them and says how to settle.
 cat > $T/meanwhile <<'MEANWHILE'
 echo "# apply-test: edited by hand" >> /etc/shells
-echo "# apply-test: made by hand" > /etc/profile.d/theirs.sh
+mkdir -p /etc/zsh
+echo "# apply-test: made by hand" > /etc/zsh/theirs.sh
 MEANWHILE
-echo bash >> /etc/apk/world
+echo zsh >> /etc/apk/world
 rang apply --commit --json >$T/out 2>&1; echo "BYHAND-RC=$?"
 grep -e '^rang apply' -e '^{' $T/out | sed 's/^/BYHAND-LOG: /' | cut -c1-500
 st BYHAND
 lockcmp BYHAND
 files=$(g show --format= --name-only HEAD)
-echo "BYHAND-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), bashrc $(echo "$files" | grep -cx bash/bashrc), shells $(echo "$files" | grep -cx shells), the hand-made file $(echo "$files" | grep -cx profile.d/theirs.sh)"
+echo "BYHAND-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), zshrc $(echo "$files" | grep -cx zsh/zshrc), shells $(echo "$files" | grep -cx shells), the hand-made file $(echo "$files" | grep -cx zsh/theirs.sh)"
 echo "BYHAND-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
-echo "BYHAND-SHELLS-ON-DISK: the hand line $(grep -c 'apply-test: edited by hand' /etc/shells), the line of the script of bash $(grep -cx /bin/bash /etc/shells)"
-echo "BYHAND-FILE-ON-DISK: [$(cat /etc/profile.d/theirs.sh)]"
+echo "BYHAND-SHELLS-ON-DISK: the hand line $(grep -c 'apply-test: edited by hand' /etc/shells), the line of the script of zsh $(grep -cx /bin/zsh /etc/shells)"
+echo "BYHAND-FILE-ON-DISK: [$(cat /etc/zsh/theirs.sh)]"
 snap handnext
 rang apply >$T/out 2>&1; echo "BYHANDNEXT-RC=$?"
 sed 's/^/BYHANDNEXT-LOG: /' $T/out | cut -c1-500
 unchanged BYHANDNEXT handnext
-sed -i '/apply-test: edited by hand/d' /etc/shells && rm -f /etc/profile.d/theirs.sh $T/meanwhile.done && g add shells &&
-	g commit -q -m 'test: the line the script of bash added to shells, again'; echo "BYHAND-CLEANED=$?"
+sed -i '/apply-test: edited by hand/d' /etc/shells && rm -f /etc/zsh/theirs.sh $T/meanwhile.done && g add shells &&
+	g commit -q -m 'test: the line the script of zsh added to shells, again'; echo "BYHAND-CLEANED=$?"
 st BYHANDCLEAN
 
-# A package whose script makes an account (dbus: messagebus), while somebody edits a line
+# A package whose script makes an account (dnsmasq: dnsmasq), while somebody edits a line
 # of passwd that stays. passwd is not committed, nor is its backup; group and shadow,
 # where only the script's lines changed, are. No line of an account file is printed.
 cat > $T/meanwhile <<'MEANWHILE'
 sed -i 's|^nobody:x:65534:65534:nobody:|nobody:x:65534:65534:apply-test edited by hand:|' /etc/passwd
 MEANWHILE
-echo dbus >> /etc/apk/world
+echo dnsmasq >> /etc/apk/world
 rang apply --commit >$T/out 2>&1; echo "ACCT-RC=$?"
 grep '^rang apply' $T/out | sed 's/^/ACCT-LOG: /' | cut -c1-500
 st ACCT
 lockcmp ACCT
 files=$(g show --format= --name-only HEAD)
 echo "ACCT-IN-COMMIT: world $(echo "$files" | grep -cx apk/world), lock $(echo "$files" | grep -cx apk/world.lock), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow), passwd $(echo "$files" | grep -cx passwd), the backup of passwd $(echo "$files" | grep -cx passwd-)"
-echo "ACCT-ON-DISK: the hand edit of passwd $(grep -c 'apply-test edited by hand' /etc/passwd), the account of dbus in passwd $(grep -c '^messagebus:' /etc/passwd), in group $(grep -c '^messagebus:' /etc/group), in shadow $(grep -c '^messagebus:' /etc/shadow)"
-echo "ACCT-PRINTED: lines of an account file $(grep -c -e 'messagebus:' -e 'nobody:' -e '65534' $T/out)"
+echo "ACCT-ON-DISK: the hand edit of passwd $(grep -c 'apply-test edited by hand' /etc/passwd), the account of dnsmasq in passwd $(grep -c '^dnsmasq:' /etc/passwd), in group $(grep -c '^dnsmasq:' /etc/group), in shadow $(grep -c '^dnsmasq:' /etc/shadow)"
+echo "ACCT-PRINTED: lines of an account file $(grep -c -e 'dnsmasq:' -e 'nobody:' -e '65534' $T/out)"
 sed -i 's|^nobody:x:65534:65534:apply-test edited by hand:|nobody:x:65534:65534:nobody:|' /etc/passwd && rm -f $T/meanwhile.done && g add passwd passwd- &&
-	g commit -q -m 'test: the account the script of dbus added to passwd'; echo "ACCT-CLEANED=$?"
+	g commit -q -m 'test: the account the script of dnsmasq added to passwd'; echo "ACCT-CLEANED=$?"
 st ACCTCLEAN
 
 # The same kinds of change with nobody else at work: one commit each, /etc clean after it.
-# greetd: its script makes an account and a group and makes the account a member of video,
+# lighttpd: its script makes an account and a group and makes the account a member of www-data,
 # a line of group that stays.
-echo greetd >> /etc/apk/world
-rang apply --commit >$T/out 2>&1; echo "GREETD-RC=$?"
-st GREETD
-lockcmp GREETD
+echo lighttpd >> /etc/apk/world
+rang apply --commit >$T/out 2>&1; echo "LIGHTTPD-RC=$?"
+st LIGHTTPD
+lockcmp LIGHTTPD
 files=$(g show --format= --name-only HEAD)
-echo "GREETD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow)"
-echo "GREETD-ON-DISK: the account $(grep -c '^greetd:' /etc/passwd), member of video $(grep -c '^video:.*[:,]greetd' /etc/group)"
-echo "GREETD-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
+echo "LIGHTTPD-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), shadow $(echo "$files" | grep -cx shadow)"
+echo "LIGHTTPD-ON-DISK: the account $(grep -c '^lighttpd:' /etc/passwd), member of www-data $(grep -c '^www-data:.*[:,]lighttpd' /etc/group)"
+echo "LIGHTTPD-LEFT: $(grep -c -e 'left uncommitted' -e 'conflict' $T/out)"
 
 # Three things the stand-in for git does (it is first on the PATH the root half gives
 # git), each once. The first, "git-edit", at the first object an apply hands to git, that
@@ -895,61 +898,61 @@ fi
 
 # --- staged by somebody where a script of the transaction may write (review, round 2, finding 1) ---
 if all "$out" "STAGEDBEFORE-RC=1" "STAGEDBEFORE-LOG: rang apply: /etc has staged changes that are not committed (git -C /etc status); commit or unstage them first; nothing was changed" \
-	"STAGEDBEFORE-UNCHANGED: yes" "STAGEDBEFORE-APK-CALLS: 0" "STAGEDBEFORE-STAGED: [profile.d/apply-test.sh shells ]" "STAGEDBEFORE-SHELLS-STAGED: as it was staged" "STAGEDBEFORE-CLEANED=0" &&
+	"STAGEDBEFORE-UNCHANGED: yes" "STAGEDBEFORE-APK-CALLS: 0" "STAGEDBEFORE-STAGED: [shells zsh/apply-test.sh ]" "STAGEDBEFORE-SHELLS-STAGED: as it was staged" "STAGEDBEFORE-CLEANED=0" &&
 	[ "$(printf '%s\n' "$out" | grep -c '^STAGEDBEFORE-LOG: ')" -eq 1 ]; then
-	ok "an edit of shells and a new file in profile.d staged before rang apply --commit (bash added to world): refused in one line, exit 1, nothing changed, both still staged with the same content"
+	ok "an edit of shells and a new file in /etc/zsh staged before rang apply --commit (zsh added to world): refused in one line, exit 1, nothing changed, both still staged with the same content"
 else
-	bad "an edit of shells and a new file in profile.d staged before rang apply --commit (bash added to world): refused in one line, exit 1, nothing changed, both still staged with the same content"
+	bad "an edit of shells and a new file in /etc/zsh staged before rang apply --commit (zsh added to world): refused in one line, exit 1, nothing changed, both still staged with the same content"
 fi
 conflict='rang apply: conflict: somebody staged changes to shells while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C /etc status)'
-meanwhile=$(left 'profile.d/apply-test.sh')
-if all "$out" "CONFLICT-RC=0" "CONFLICT-INSTALLED: [bash]" "CONFLICT-COMMITS: 10" "CONFLICT-SUBJECT: apply: +bash" \
-	"CONFLICT-IN-COMMIT: world 1, lock 1, bashrc 1, shells 0, the staged file 0" "CONFLICT-STAGED: [profile.d/apply-test.sh shells ]" \
+meanwhile=$(left 'zsh/apply-test.sh')
+if all "$out" "CONFLICT-RC=0" "CONFLICT-INSTALLED: [zsh]" "CONFLICT-COMMITS: 10" "CONFLICT-SUBJECT: apply: +zsh" \
+	"CONFLICT-IN-COMMIT: world 1, lock 1, zshrc 1, shells 0, the staged file 0" "CONFLICT-STAGED: [shells zsh/apply-test.sh ]" \
 	"CONFLICT-SHELLS-STAGED: as it was staged" "CONFLICT-FILE-STAGED: [# apply-test: an independent file]" \
-	"CONFLICT-SHELLS-ON-DISK: their line 1, the line of the script of bash 1" "CONFLICT-STATUS-LINES: 2" "CONFLICT-STATUS: MM shells" "CONFLICT-STATUS: A  profile.d/apply-test.sh" \
+	"CONFLICT-SHELLS-ON-DISK: their line 1, the line of the script of zsh 1" "CONFLICT-STATUS-LINES: 2" "CONFLICT-STATUS: MM shells" "CONFLICT-STATUS: A  zsh/apply-test.sh" \
 	"CONFLICT-LOG: $conflict" "CONFLICT-LOG: $meanwhile" "CONFLICT-CLEANED=0" "CONFLICTCLEAN-COMMITS: 11" "CONFLICTCLEAN-STATUS-LINES: 0" && lock_ok CONFLICT; then
-	ok "the same two staged while apk runs for that apply, and the script of bash edits shells after it: the commit (apply: +bash) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
+	ok "the same two staged while apk runs for that apply, and the script of zsh edits shells after it: the commit (apply: +zsh) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
 else
-	bad "the same two staged while apk runs for that apply, and the script of bash edits shells after it: the commit (apply: +bash) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
+	bad "the same two staged while apk runs for that apply, and the script of zsh edits shells after it: the commit (apply: +zsh) holds neither; both are still staged with the same content; shells is named as a conflict, the new file as a change made meanwhile"
 fi
 
 # --- what package scripts write, judged by what changed (review, round 3) ---
-if all "$out" "SHELLRM-RC=0" "SHELLRM-COMMITS: 12" "SHELLRM-SUBJECT: apply: -bash" "SHELLRM-IN-COMMIT: shells 1, bashrc 1" "SHELLRM-SHELLS: the line of bash 0" "SHELLRM-STATUS-LINES: 0" \
+if all "$out" "SHELLRM-RC=0" "SHELLRM-COMMITS: 12" "SHELLRM-SUBJECT: apply: -zsh" "SHELLRM-IN-COMMIT: shells 1, zshrc 1" "SHELLRM-SHELLS: the line of zsh 0" "SHELLRM-STATUS-LINES: 0" \
 	"SHELLADD-RC=0" "SHELLADD-COMMITS: 13" "SHELLADD-SUBJECT: apply: +dash" "SHELLADD-COMMIT-FILES: [apk/world apk/world.lock shells ]" "SHELLADD-SHELLS: the line of dash 1" "SHELLADD-STATUS-LINES: 0" &&
 	lock_ok SHELLRM && lock_ok SHELLADD; then
-	ok "a shell removed (apply: -bash) and one installed (apply: +dash), nobody else at work: each commit holds the change its script made to shells, /etc is clean"
+	ok "a shell removed (apply: -zsh) and one installed (apply: +dash), nobody else at work: each commit holds the change its script made to shells, /etc is clean"
 else
-	bad "a shell removed (apply: -bash) and one installed (apply: +dash), nobody else at work: each commit holds the change its script made to shells, /etc is clean"
+	bad "a shell removed (apply: -zsh) and one installed (apply: +dash), nobody else at work: each commit holds the change its script made to shells, /etc is clean"
 fi
-if all "$out" "BYHAND-RC=0" "BYHAND-COMMITS: 14" "BYHAND-SUBJECT: apply: +bash" "BYHAND-IN-COMMIT: world 1, lock 1, bashrc 1, shells 0, the hand-made file 0" "BYHAND-STAGED: []" \
-	"BYHAND-SHELLS-ON-DISK: the hand line 1, the line of the script of bash 1" "BYHAND-FILE-ON-DISK: [# apply-test: made by hand]" \
-	"BYHAND-STATUS-LINES: 2" "BYHAND-STATUS:  M shells" "BYHAND-STATUS: ?? profile.d/theirs.sh" "BYHAND-LOG: $(left 'profile.d/theirs.sh, shells')" &&
-	rline "$out" 'BYHAND-LOG: \{"ok":true,"verb":"apply","installed":\["bash".*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["profile.d/theirs.sh","shells"\]\}' && lock_ok BYHAND; then
-	ok "shells edited by hand and a file made by hand in profile.d, not staged, while apk installs bash and its script edits shells: exit 0, the commit (apply: +bash) holds neither; both are as they were made, named in one line and under uncommitted in --json"
+if all "$out" "BYHAND-RC=0" "BYHAND-COMMITS: 14" "BYHAND-SUBJECT: apply: +zsh" "BYHAND-IN-COMMIT: world 1, lock 1, zshrc 1, shells 0, the hand-made file 0" "BYHAND-STAGED: []" \
+	"BYHAND-SHELLS-ON-DISK: the hand line 1, the line of the script of zsh 1" "BYHAND-FILE-ON-DISK: [# apply-test: made by hand]" \
+	"BYHAND-STATUS-LINES: 2" "BYHAND-STATUS:  M shells" "BYHAND-STATUS: ?? zsh/theirs.sh" "BYHAND-LOG: $(left 'shells, zsh/theirs.sh')" &&
+	rline "$out" 'BYHAND-LOG: \{"ok":true,"verb":"apply","installed":\["zsh".*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["shells","zsh/theirs.sh"\]\}' && lock_ok BYHAND; then
+	ok "shells edited by hand and a file made by hand in /etc/zsh, not staged, while apk installs zsh and its script edits shells: exit 0, the commit (apply: +zsh) holds neither; both are as they were made, named in one line and under uncommitted in --json"
 else
-	bad "shells edited by hand and a file made by hand in profile.d, not staged, while apk installs bash and its script edits shells: exit 0, the commit (apply: +bash) holds neither; both are as they were made, named in one line and under uncommitted in --json"
+	bad "shells edited by hand and a file made by hand in /etc/zsh, not staged, while apk installs zsh and its script edits shells: exit 0, the commit (apply: +zsh) holds neither; both are as they were made, named in one line and under uncommitted in --json"
 fi
 if all "$out" "BYHANDNEXT-RC=1" "BYHANDNEXT-UNCHANGED: yes" "BYHANDNEXT-APK-CALLS: 0" \
-	"BYHANDNEXT-LOG: rang apply: /etc has uncommitted changes (profile.d/theirs.sh, shells): as root, commit them (git -C /etc add, then git -C /etc commit) or take them back (git -C /etc restore; a file that is new is removed), or use --commit when apk/world and its lock file are the only ones; nothing was changed" \
+	"BYHANDNEXT-LOG: rang apply: /etc has uncommitted changes (shells, zsh/theirs.sh): as root, commit them (git -C /etc add, then git -C /etc commit) or take them back (git -C /etc restore; a file that is new is removed), or use --commit when apk/world and its lock file are the only ones; nothing was changed" \
 	"BYHAND-CLEANED=0" "BYHANDCLEAN-COMMITS: 15" "BYHANDCLEAN-STATUS-LINES: 0" &&
 	[ "$(printf '%s\n' "$out" | grep -c '^BYHANDNEXT-LOG: ')" -eq 1 ]; then
 	ok "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
 else
 	bad "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
 fi
-if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 16" "ACCT-SUBJECT: apply: +dbus" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow 1, passwd 0, the backup of passwd 0" \
-	"ACCT-ON-DISK: the hand edit of passwd 1, the account of dbus in passwd 1, in group 1, in shadow 1" "ACCT-PRINTED: lines of an account file 0" \
+if all "$out" "ACCT-RC=0" "ACCT-COMMITS: 16" "ACCT-SUBJECT: apply: +dnsmasq" "ACCT-IN-COMMIT: world 1, lock 1, group 1, shadow 1, passwd 0, the backup of passwd 0" \
+	"ACCT-ON-DISK: the hand edit of passwd 1, the account of dnsmasq in passwd 1, in group 1, in shadow 1" "ACCT-PRINTED: lines of an account file 0" \
 	"ACCT-STATUS-LINES: 2" "ACCT-STATUS:  M passwd" "ACCT-STATUS:  M passwd-" "ACCT-LOG: $(left 'passwd, passwd-')" \
 	"ACCT-CLEANED=0" "ACCTCLEAN-COMMITS: 17" "ACCTCLEAN-STATUS-LINES: 0" && lock_ok ACCT; then
-	ok "a line of passwd that stays edited by hand while apk installs dbus and its script adds an account: exit 0, the commit (apply: +dbus) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
+	ok "a line of passwd that stays edited by hand while apk installs dnsmasq and its script adds an account: exit 0, the commit (apply: +dnsmasq) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
 else
-	bad "a line of passwd that stays edited by hand while apk installs dbus and its script adds an account: exit 0, the commit (apply: +dbus) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
+	bad "a line of passwd that stays edited by hand while apk installs dnsmasq and its script adds an account: exit 0, the commit (apply: +dnsmasq) holds group and shadow, not passwd nor its backup; both are named, and no line of an account file is printed"
 fi
-if all "$out" "GREETD-RC=0" "GREETD-COMMITS: 18" "GREETD-SUBJECT: apply: +greetd" "GREETD-IN-COMMIT: passwd 1, group 1, shadow 1" "GREETD-ON-DISK: the account 1, member of video 1" \
-	"GREETD-LEFT: 0" "GREETD-STATUS-LINES: 0" && lock_ok GREETD; then
-	ok "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
+if all "$out" "LIGHTTPD-RC=0" "LIGHTTPD-COMMITS: 18" "LIGHTTPD-SUBJECT: apply: +lighttpd" "LIGHTTPD-IN-COMMIT: passwd 1, group 1, shadow 1" "LIGHTTPD-ON-DISK: the account 1, member of www-data 1" \
+	"LIGHTTPD-LEFT: 0" "LIGHTTPD-STATUS-LINES: 0" && lock_ok LIGHTTPD; then
+	ok "lighttpd installed, nobody else at work (its script adds an account and a group and makes the account a member of www-data): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
 else
-	bad "greetd installed, nobody else at work (its script adds an account and a group and makes the account a member of video): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
+	bad "lighttpd installed, nobody else at work (its script adds an account and a group and makes the account a member of www-data): one commit holds passwd, group and shadow, nothing is left, /etc is clean"
 fi
 if all "$out" "CERTS-RC=0" "CERTS-COMMITS: 22" "CERTS-SUBJECT: apply: +ca-certificates" "CERTS-LEFT: 0" "CERTS-STATUS-LINES: 0" \
 	"CERTSRM-RC=0" "CERTSRM-COMMITS: 23" "CERTSRM-SUBJECT: apply: -ca-certificates" "CERTSRM-LEFT: 0" "CERTSRM-STATUS-LINES: 0" "CERTSRM-LINKS: on disk 0, in the last commit 0" &&

@@ -2,7 +2,7 @@
 # T05.6 on an installed disk: what the installer's step install_commands leaves there, and
 # the lookup for a command that is not found (`ao which`, `rang cnf`; D05.6) on the
 # installed system. The lookup itself, typed into a shell, is tested in the live image
-# (test/cnf.sh); the installed system has no tmux to type into.
+# (test/cnf.sh).
 #
 #   1. test/mkinstalled.sh builds a disk through `installer run` (DOAS=1: plus a test-only
 #      doas rule, so that the logged-in user can look at the repository of /etc, which is
@@ -13,9 +13,9 @@
 #        and nothing else, each root's, mode 644, the same bytes;
 #      - /etc/profile.d/cnf.sh and /etc/bash/cnf.sh are root's, mode 644, and are files of
 #        the first commit of /etc, with no change pending on them;
-#      - the account's shell is busybox ash; `rang cnf` and `ao which` answer in one line
-#        for htop, fdfind, the typo htpo and xyzzy; a login shell that runs `htop` calls
-#        the lookup and ends with status 127;
+#      - the account's shell is bash and /bin/sh is busybox ash; `rang cnf` and `ao which` answer in one line
+#        for htop, fdfind, the typo htpo and xyzzy; a login shell of either that runs
+#        `htop` calls the lookup and ends with status 127;
 #      - a line the user writes to learned.cmd in the home of the account is read;
 #      - the install line of an entry of the sandbox and of a package named `which`.
 #
@@ -112,6 +112,7 @@ for name in htop fdfind htpo xyzzy; do
 done
 got=$(ao which htop < /dev/null 2>&1); echo "WHICH-htop: rc=$? [$got]"
 got=$(sh -lc 'htop' < /dev/null 2>&1); echo "LOGIN-SHELL-htop: rc=$? [$got]"
+got=$(bash -lc 'htop' < /dev/null 2>&1); echo "LOGIN-BASH-htop: rc=$? [$got]"
 got=$(sh -c 'htop' < /dev/null 2>&1); echo "PLAIN-SHELL-htop: rc=$? [$got]"
 # The person's layer, in the home of the account: a line of learned.cmd is read.
 mine=$HOME/.local/share/@ID@/commands
@@ -172,19 +173,19 @@ if all "$out" "HOOK: 644 root:root, 644 root:root, 755 root:root" "HOOK-SUMS: $s
 else
 	bad "/etc/profile.d/cnf.sh and /etc/bash/cnf.sh are there, root's, mode 644, the bytes of cli/data/shell; both are files of the first commit of /etc and nothing is pending on them"
 fi
-if all "$out" "SHELL: /bin/sh -> /bin/busybox" \
+if all "$out" "SHELL: /bin/bash -> /bin/busybox" \
 	"CNF-htop: rc=0 [htop: command not found (try: ao htop)]" \
 	"WHICH-htop: rc=0 [htop: command not found (try: ao htop)]" \
 	"CNF-fdfind: rc=0 [fdfind: command not found (it is called fd here; try: ao fd)]" \
 	"CNF-htpo: rc=0 [htpo: command not found (did you mean htop? try: ao htop)]" \
 	"CNF-xyzzy: rc=1 [xyzzy: command not found]"; then
-	ok "on the installed system, whose account shell is busybox ash, rang cnf and ao which answer in one line: htop (try: ao htop), fdfind (it is called fd here), htpo (did you mean htop?), xyzzy (nothing, exit 1)"
+	ok "on the installed system, whose account shell is bash and whose /bin/sh is busybox ash, rang cnf and ao which answer in one line: htop (try: ao htop), fdfind (it is called fd here), htpo (did you mean htop?), xyzzy (nothing, exit 1)"
 else
 	bad "on the installed system rang cnf and ao which answer in one line for htop, fdfind, htpo and xyzzy"
 fi
 plain=$(printf '%s\n' "$out" | sed -n 's/^PLAIN-SHELL-htop: rc=127 \[\(sh: .*htop: not found\)\]$/\1/p')
-if line "$out" "LOGIN-SHELL-htop: rc=127 [htop: command not found (try: ao htop)]" && [ -n "$plain" ]; then
-	ok "a login shell of the installed system calls the lookup for a command it does not find (sh -lc htop: the lookup's line, status 127); a shell that reads no profile says its own '$plain'"
+if all "$out" "LOGIN-SHELL-htop: rc=127 [htop: command not found (try: ao htop)]" "LOGIN-BASH-htop: rc=127 [htop: command not found (try: ao htop)]" && [ -n "$plain" ]; then
+	ok "a login shell of the installed system calls the lookup for a command it does not find (sh -lc htop and bash -lc htop: the lookup's line, status 127); a shell that reads no profile says its own '$plain'"
 else
 	bad "a login shell of the installed system calls the lookup for a command it does not find; a shell that reads no profile says its own line"
 fi

@@ -19,6 +19,9 @@
 #   4. boot 3, the same disk again with no network interface (the reboot of the Done-check):
 #      `claude --version` still prints and nothing ran to make it so.
 #
+# The disk is one from before bash was in the base set of the installer (T08.1): boot 1 takes
+# bash out first, so that what brings it is the install of the agent.
+#
 # Six checks are T06.8's, their lines start "T06.8": the installed system has the shipped
 # definition of the agent (/usr/share/<product id>/agents.d/claude.agent, copied by the
 # installer), and `rang agent` reads it from there; after a boot /run/os/agent.state says
@@ -200,6 +203,9 @@ echo "SHARE-DIRS: $(stat -c '%a %U:%G' /usr/share/@ID@ 2>/dev/null), $(stat -c '
 doas sh -s <<'ROOTSH'
 export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 echo "STATE-SERVICE-TRACKED: $(git -C /etc ls-files init.d/os-agent-state runlevels/boot/os-agent-state | grep -c .)"
+# bash is taken out, and with it the shell of the account: a system installed before bash
+# was in the base set (T08.1). The agent must bring it (F54).
+sed -i 's|:/bin/bash$|:/bin/sh|' /etc/passwd && apk del -q --no-network bash && /usr/libexec/os/ao-priv world-lock > /etc/apk/world.lock; echo "NO-BASH-SET=$?"
 # The repositories file as somebody may well have it: a comment in another encoding (apk
 # reads bytes) and a mode that is not the usual one. Both are there for the whole test.
 printf '# caf\351\n' >> /etc/apk/repositories && chmod 664 /etc/apk/repositories; echo "REPO-FILE-SET=$?"
@@ -265,7 +271,7 @@ if all "$out" "rang agent: stub-agent is the active agent now; /run/os/agent.sta
 else
 	bad "T06.8: rang agent use stub-agent, as $DEFAULT_USER on the installed system, changes /run/os/agent.state to stub-agent and says so in one line"
 fi
-if all "$out" "REPO-FILE-SET=0" "BASE-REPO-FILE: 664 root:root" "SCAFFOLD-RC=0" "BASE-STATE-RC=0" "BASE-COMMITS: 2" "BASE-STATUS-LINES: 0" "BASE-KEY: absent" \
+if all "$out" "NO-BASH-SET=0" "REPO-FILE-SET=0" "BASE-REPO-FILE: 664 root:root" "SCAFFOLD-RC=0" "BASE-STATE-RC=0" "BASE-COMMITS: 2" "BASE-STATUS-LINES: 0" "BASE-KEY: absent" \
 	"BASE-REPO-LINES: 0 of 3" "BASE-WORLD: claude-code 0, bash 0" "BASE-PACKAGE: [] rc=1" "BASE-BASH: [] rc=1" "BASE-PROGRAM=absent" "BASE-CREDENTIALS=absent"; then
 	ok "baseline: /etc clean, no agent, no bash, no vendor repository line, no vendor key, no credentials"
 else

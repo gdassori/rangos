@@ -1,0 +1,420 @@
+"""T08.1, D08.1: the login on the first console of an installed disk. Run by test/greetd.sh
+in the QEMU container (test/qemu.py drive /image/<disk> /work/test/login.py).
+
+Three machines, one after the other:
+  1. the installed disk, its root encrypted: the passphrase is typed on the serial line, and
+     then nothing else; what the first console shows, `rang session` typed there, a logout,
+     the login screen, a wrong and the right password, greetd killed and restarted, what the
+     rule answers when one of its conditions does not hold;
+  2. a disk with the same system on an unencrypted root, copied by machine 1 onto
+     $EXTRA_DISK: the login screen at boot, and what somebody could fake there;
+  3. the live image without os.test=1 on its kernel command line: no shell on the serial line.
+
+Keys go to the guest's own keyboard and the pictures come from its own screen (QMP). What
+runs on the console and what it shows is read over a login on the serial line, where the
+user types the password (the shell of that login is not part of what is tested).
+Secrets come from files ($PASSPHRASE_FILE, $LOGIN_PASS_FILE) and are never printed; the
+output of every machine is searched for them at the end.
+"""
+import base64
+import json
+import os
+import re
+import socket
+import struct
+import time
+import zlib
+
+SLOW = float(os.environ.get("CMD_TIMEOUT", "60")) / 60  # the limits below, for a slower machine
+QMP = "/tmp/qmp.sock"
+OUT = "/work/out/test"
+# What the login screen may show: printable ASCII and the six pieces of a plain box, which
+# every console font has (D03.7).
+GLYPHS = set(range(0x20, 0x7F)) | {0x2500, 0x2502, 0x250C, 0x2510, 0x2514, 0x2518}
+BACKGROUND = (0x14, 0x16, 0x1B)  # D08.7
+
+fails = 0
+
+
+def recipe(name):
+    with open("/work/recipe.conf", encoding="utf-8") as f:
+        return re.search(rf'^{name}="?([^"\n#]*)"?', f.read(), re.M).group(1).strip()
+
+
+def check(desc, cond, why=""):
+    global fails
+    print(("ok   - " if cond else "FAIL - ") + desc, flush=True)
+    if not cond:
+        fails += 1
+        if why:
+            print("\n".join("  | " + line for line in str(why).split("\n")), flush=True)
+    return bool(cond)
+
+
+# Shell functions for root in the guest.
+HELPERS = r"""
+export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+PRODUCT_ID=@ID@
+# on_tty1: "<pid> <user> <command line>" of every process whose terminal is tty1 (4:1).
+on_tty1() {
+	for d in /proc/[0-9]*; do
+		stat=$(cat "$d/stat" 2>/dev/null) || continue
+		set -- ${stat##*) }
+		[ "${5:-}" = 1025 ] || continue
+		echo "${d#/proc/} $(stat -c %U "$d" 2>/dev/null) $(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
+	done
+}
+# now: what the first console has: session (tmux), shell (a login bash of the account),
+# login (the login screen), or nothing of these.
+now() {
+	list=$(on_tty1)
+	if echo "$list" | grep -q "^[0-9]* @USER@ .*tmux"; then echo session
+	elif echo "$list" | grep -q '^[0-9]* greetd tuigreet '; then
+		if echo "$list" | grep -q '^[0-9]* @USER@ '; then echo both; else echo login; fi
+	elif echo "$list" | grep -q '^[0-9]* @USER@ /bin/bash -l $'; then echo shell
+	else echo none; fi
+}
+# await <state> <seconds>: until the console has it, and still has it a second later.
+await() {
+	n=0
+	while [ "$n" -lt "$2" ]; do
+		if [ "$(now)" = "$1" ]; then sleep 1; [ "$(now)" != "$1" ] || break; fi
+		n=$((n + 1)); sleep 1
+	done
+	echo "STATE: $(now)"
+}
+# shell_of: the login bash on tty1: its variables, and the directory of its session.
+shell_of() {
+	p=$(on_tty1 | sed -n 's/^\([0-9]*\) @USER@ \/bin\/bash -l $/\1/p' | head -n 1)
+	[ -n "$p" ] || { echo "SHELL: none"; return; }
+	dir=$(tr '\0' '\n' < "/proc/$p/environ" | sed -n 's/^XDG_RUNTIME_DIR=//p')
+	echo "SHELL: $(readlink "/proc/$p/exe") in $(readlink "/proc/$p/cwd")"
+	echo "RUNTIME: [$dir] $(stat -c '%F %a %U' "$dir" 2>&1)"
+	echo "SHELL-PID: $p"
+}
+screen() { echo "SCREEN: $(stty -F /dev/tty1 size) $(base64 < /dev/vcsu1 | tr -d '\n')"; }
+decision() { sed -n '2s/^# /DECISION: /p' /run/os-greetd/greetd.toml; }
+"""
+
+
+class Machine:
+    """One booted disk with a login of the user on its serial line."""
+
+    def __init__(self, q, disk, extra_disk=None):
+        self.q = q
+        self.user = os.environ["LOGIN_USER"]
+        self.password = q.secret_from("LOGIN_PASS_FILE")
+        if os.path.exists(QMP):
+            os.unlink(QMP)
+        extra = ["-qmp", f"unix:{QMP},server=on,wait=off"]
+        if extra_disk:
+            extra += ["-drive", f"file={extra_disk},format=raw,if=none,id=second", "-device", "virtio-blk-pci,drive=second"]
+        self.vm = q.Vm(disk, rawdisk=True, extra=extra)
+        self.qmp = None
+
+    def close(self):
+        self.vm.close()
+
+    def login(self):
+        """The user on the serial line. The console is not touched."""
+        pos = 0
+        if not self.vm.wait_for(r"[Ll]ogin:", 60 * SLOW):
+            return False
+        pos = len(self.vm.text())
+        self.vm.send(self.user + "\n")
+        if not self.vm.wait_for(r"assword:", 20 * SLOW, pos):
+            return False
+        self.vm.send(self.password + "\n")
+        return self.q.prime(self.vm)
+
+    def root(self, script, timeout=60):
+        """<script> as root, after HELPERS; its output."""
+        cmd = "doas sh -s <<'@@ROOT@@'\n" + (HELPERS + script).replace("@USER@", self.user).replace("@ID@", recipe("PRODUCT_ID")) + "\n@@ROOT@@"
+        out, _ = self.q.run_capture(self.vm, cmd, timeout=timeout * SLOW, doas_secret=self.password)
+        if out is None:
+            return "(no answer in time)"
+        return re.sub(self.q.DOAS_PROMPT + r"\n?", "", out)
+
+    def await_state(self, state, seconds=20, then=""):
+        out = self.root(f"await {state} {int(seconds * SLOW)}\ndecision\n{then}", timeout=seconds * 3 + 30)
+        return f"STATE: {state}" in out.split("\n"), out
+
+    # --- the keyboard and the screen ---
+
+    def _qmp(self, command, **arguments):
+        if self.qmp is None:
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(QMP)
+            self.qmp = s.makefile("rw")
+            self.qmp.readline()
+            self._qmp("qmp_capabilities")
+        self.qmp.write(json.dumps({"execute": command, "arguments": arguments}) + "\n")
+        self.qmp.flush()
+        while True:
+            answer = json.loads(self.qmp.readline())
+            if "error" in answer:
+                raise RuntimeError(f"QMP {command}: {answer['error'].get('desc')}")
+            if "return" in answer:
+                return answer["return"]
+
+    def key(self, *names):
+        self._qmp("send-key", keys=[{"type": "qcode", "data": n} for n in names], **{"hold-time": 20})
+        time.sleep(0.06 * SLOW)
+
+    def type(self, text):
+        special = {" ": "spc", "\n": "ret", "-": "minus"}
+        for c in text:
+            name = special.get(c, c.lower())
+            self.key(*(["shift", name] if c.isupper() else [name]))
+
+    def picture(self, name):
+        """The screen, as out/test/<name>.png. Returns its commonest colour."""
+        ppm = "/tmp/screen.ppm"
+        self._qmp("screendump", filename=ppm)
+        with open(ppm, "rb") as f:
+            data = f.read()
+        m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+        w, h = int(m.group(1)), int(m.group(2))
+        rgb = data[m.end():]
+        rows = b"".join(b"\0" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+
+        def chunk(kind, body):
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+        path = f"{OUT}/{name}.png"
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        give(path)
+        count = {}
+        for i in range(0, len(rgb) - 2, 3 * 7):
+            c = rgb[i:i + 3]
+            count[c] = count.get(c, 0) + 1
+        return tuple(max(count, key=count.get))
+
+
+def give(path):
+    try:
+        os.chown(path, int(os.environ["HOST_UID"]), int(os.environ["HOST_GID"]))
+    except (KeyError, OSError):
+        pass
+
+
+def screen_of(out):
+    """The lines of the first console and the set of its characters, from a SCREEN: line."""
+    m = re.search(r"^SCREEN: (\d+) (\d+) (\S+)$", out, re.M)
+    if not m:
+        return [], set()
+    cols = int(m.group(2))
+    raw = base64.b64decode(m.group(3))
+    cells = struct.unpack(f"<{len(raw) // 4}I", raw[: len(raw) // 4 * 4])
+    text = "".join(chr(c) if c >= 0x20 else " " for c in cells)
+    return [text[i:i + cols].rstrip() for i in range(0, len(text), cols)], {c for c in cells if c}
+
+
+def leaked(vm, secrets):
+    """Whether a secret is in what the machine wrote, plain or in base64."""
+    text = vm.text()
+    return any(s in text or base64.b64encode(s.encode()).decode().rstrip("=") in text for s in secrets)
+
+
+# A system on an unencrypted root, on the second disk: the first bytes of this one (its
+# partition table and its ESP), a plain ext4 with a copy of the files, and a kernel command
+# line that names that filesystem. It keeps the word cryptdm= and every file of /etc.
+CLONE = r"""
+set -e
+echo "RULE-HERE: $(/usr/libexec/os/os-greetd check)"
+me=$(cryptsetup status "$PRODUCT_ID-root" | sed -n 's|^ *device: */dev/\(vd[ab]\)2$|\1|p')
+case $me in vda) other=vdb ;; vdb) other=vda ;; *) echo "which disk?"; exit 1 ;; esac
+start=$(($(cat "/sys/class/block/${me}2/start") / 2048))
+[ $((start * 2048)) = "$(cat "/sys/class/block/${me}2/start")" ]
+umount /boot/efi 2>/dev/null || true
+sync
+dd if="/dev/$me" of="/dev/$other" bs=1M count="$start" 2>/dev/null
+blockdev --rereadpt "/dev/$other"
+i=0; until [ -b "/dev/${other}2" ] || [ "$i" -ge 20 ]; do i=$((i + 1)); sleep 1; done
+mkfs.ext4 -q -F -L "$PRODUCT_ID-root" "/dev/${other}2"
+mkdir -p /run/clone/from /run/clone/to
+mount --bind / /run/clone/from
+mount "/dev/${other}2" /run/clone/to
+cp -a /run/clone/from/. /run/clone/to/
+umount /run/clone/from
+new=$(blkid "/dev/${other}2" | sed -n 's/.* UUID="\([^"]*\)".*/\1/p')
+[ -n "$new" ]
+sed -i "s|^UUID=[^[:space:]]*\([[:space:]]*/[[:space:]]\)|UUID=$new\1|" /run/clone/to/etc/fstab
+mount "/dev/${other}1" /run/clone/to/boot/efi
+mount --bind /dev /run/clone/to/dev
+mount -t proc proc /run/clone/to/proc
+mount -t sysfs sysfs /run/clone/to/sys
+chroot /run/clone/to /usr/bin/efi-mkuki -c "console=ttyS0 cryptdm=$PRODUCT_ID-root root=UUID=$new rw" -k "$(uname -r)" \
+	-S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi /boot/vmlinuz-lts /boot/initramfs-lts
+umount /run/clone/to/sys /run/clone/to/proc /run/clone/to/dev /run/clone/to/boot/efi /run/clone/to
+sync
+echo CLONED
+"""
+
+# As after a start of the machine: no mark of an earlier login, neither ours nor greetd's.
+FRESH = "rc-service os-greetd stop >/dev/null 2>&1; rm -rf /run/os-greetd /run/greetd*.run; "
+START = "rc-service os-greetd start >/dev/null 2>&1\n"
+
+
+def encrypted(q, disk, second):
+    m = Machine(q, disk, second)
+    try:
+        if not check("machine 1, encrypted root: it asks for the passphrase", m.vm.wait_for(r"[Pp]assphrase.*:", 60 * SLOW)):
+            return
+        m.vm.send(q.secret_from("PASSPHRASE_FILE") + "\n")
+        if not check("machine 1: the passphrase is taken, and the system boots", m.vm.wait_for(r"ROOT-READY", 60 * SLOW)):
+            return
+        if not check("machine 1: the serial line asks for a login (the test logs in there to look at the first console)", m.login()):
+            return
+
+        good, out = m.await_state("shell", 20, "shell_of\nscreen\ngit -C /etc status --porcelain --untracked-files=all | sed 's/^/ETC: /'\n"
+                                  "pgrep tmux | sed 's/^/TMUX: /'\nps -o user,args | grep '[t]uigreet' | sed 's/^/GREETER: /'")
+        lines, _ = screen_of(out)
+        shown = re.sub(r"^SCREEN: .*\n?", "", out, flags=re.M)
+        good = good and "SHELL: /bin/bash in /home/" + m.user in out and "TMUX: " not in out and "GREETER: " not in out
+        check("Done-check: unlocked by passphrase, the first console lands in a plain `bash -l` of the user, without a password prompt "
+              "(no login screen ran, no tmux)", good, shown + "\n".join(lines))
+        check("the session has XDG_RUNTIME_DIR, a directory of the user, mode 700", re.search(rf"^RUNTIME: \[/run/user/\d+\] directory 700 {m.user}$", out, re.M), shown)
+        check("the reason is recorded: " + (re.search(r"^DECISION: (.*)$", out, re.M) or ["", "none"])[1],
+              re.search(rf"^DECISION: {m.user} is logged in: the passphrase of the root \(LUKS2, \S+\) was typed in this boot$", out, re.M), shown)
+        check("/etc has nothing uncommitted after the login but what the test itself put there",
+              not [x for x in re.findall(r"^ETC: .. (.*)$", out, re.M) if x not in ("local.d/report.start", "doas.d/20-wheel.conf", "doas.d/")], shown)
+
+        m.type("rang session\n")
+        good, out = m.await_state("session", 20, "screen\nsu @USER@ -s /bin/sh -c 'tmux list-windows -a -F \"WINDOW: #{window_name}\"; tmux list-clients -F \"CLIENT: #{client_tty}\"' 2>&1")
+        lines, _ = screen_of(out)
+        check("Done-check: `rang session` typed in that shell starts the tmux layout on the console",
+              good or re.search(r"^CLIENT: /dev/tty1$", out, re.M), out)
+        print("\n".join("INFO " + x for x in re.findall(r"^(?:WINDOW|CLIENT): .*$", out, re.M)))
+        m.key("ctrl", "spc")
+        m.key("d")
+        good, out = m.await_state("shell", 10)
+        check("detached (Ctrl-Space d), the console is back in the shell", good, out)
+
+        m.type("exit\n")
+        good, out = m.await_state("login", 20, "screen")
+        lines, chars = screen_of(out)
+        name = recipe("PRODUCT_NAME")
+        check("Done-check: a logout shows the login screen (tuigreet)", good and any("Username:" in x for x in lines), out)
+        check(f"it shows the product's name ({name}) and the name of the account, and nothing the fonts of the console lack",
+              any(name in x for x in lines) and any(re.search(rf"Username: {m.user}\b", x) for x in lines) and chars <= GLYPHS,
+              "\n".join(lines) + "\n" + " ".join(f"U+{c:04X}" for c in sorted(chars - GLYPHS)))
+        colour = m.picture("login")
+        check("its background is that of the product's palette (#%02x%02x%02x)" % BACKGROUND, colour == BACKGROUND, "#%02x%02x%02x" % colour)
+        while lines and not lines[-1]:
+            lines.pop()
+        with open(f"{OUT}/login.txt", "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        give(f"{OUT}/login.txt")
+        print("\n".join("    " + x for x in lines))
+
+        m.type("\n")
+        time.sleep(1 * SLOW)
+        m.type("wrong-password\n")
+        time.sleep(4 * SLOW)
+        good, out = m.await_state("login", 10, "screen")
+        lines, _ = screen_of(out)
+        check("a wrong password is refused, and it asks again", good and any("failed" in x.lower() for x in lines), "\n".join(lines))
+        m.type(m.password + "\n")
+        good, out = m.await_state("shell", 20, "shell_of")
+        check("the password of the account logs in: a `bash -l` with its XDG_RUNTIME_DIR",
+              good and re.search(rf"^RUNTIME: \[/run/user/\d+\] directory 700 {m.user}$", out, re.M), out)
+
+        good, out = m.await_state("shell", 5, "kill -9 $(pidof greetd); sleep 3; await login 20")
+        check("greetd killed (a crash): the login screen comes back, nobody is logged in", out.rstrip().endswith("STATE: login"), out)
+        out = m.root("rc-service os-greetd restart >/dev/null 2>&1; await login %d; decision" % (20 * SLOW), 90)
+        check("the service restarted: the login screen, nobody is logged in; it says why",
+              "STATE: login" in out and "DECISION: the login screen: the login screen has been started before in this boot" in out, out)
+
+        # The rule, one condition at a time, and the control: with all of them it logs in.
+        out = m.root(r"""
+rule() { echo "$1: $(/usr/libexec/os/os-greetd check)"; }
+line() { printf '%s\n' "$1" > /run/cmdline; mount --bind /run/cmdline /proc/cmdline; }
+real=$(cat /proc/cmdline)
+rule RULE
+line "$real cryptkey"; rule KEY-FILE; umount /proc/cmdline
+line "$real cryptkey=/dev/sda1:ext4:/key"; rule KEY-DEVICE; umount /proc/cmdline
+line "$real cryptroot=UUID=00000000-0000-4000-8000-000000000000"; rule OTHER-VOLUME; umount /proc/cmdline
+line "root=/dev/mapper/$PRODUCT_ID-root rw"; rule NO-CRYPTROOT; umount /proc/cmdline
+""")
+        check("the rule, asked again: yes; and no when the command line has a key file or a key on a device, another volume, or no cryptroot",
+              re.search(r"^RULE: yes: ", out, re.M) and all(re.search(rf"^{t}: no: ", out, re.M) for t in ("KEY-FILE", "KEY-DEVICE", "OTHER-VOLUME", "NO-CRYPTROOT")), out)
+        out = m.root(FRESH + "sed -i 's/^autologin=.*/autologin=no/' /etc/conf.d/os-greetd\n" + START
+                     + "await login %d; decision; sed -i 's/^autologin=.*/autologin=yes/' /etc/conf.d/os-greetd" % (20 * SLOW), 90)
+        check("autologin=no in /etc/conf.d/os-greetd, the marks of this boot removed: the login screen", "STATE: login" in out and "it is turned off" in out, out)
+        out = m.root(FRESH + START + "await shell %d; decision" % (20 * SLOW), 90)
+        check("control: with yes, and the marks removed, the same start logs the user in (so the refusals above and on machine 2 are the rule's)",
+              "STATE: shell" in out, out)
+
+        out = m.root(CLONE, 120)
+        check("the system is copied to a disk with an unencrypted root", re.search(r"^CLONED$", out, re.M), out)
+        check("no secret in what machine 1 wrote", not leaked(m.vm, [m.password, q.secret_from("PASSPHRASE_FILE")]))
+    finally:
+        m.close()
+
+
+def unencrypted(q, disk):
+    m = Machine(q, disk)
+    try:
+        booted = m.vm.wait_for(r"ROOT-READY|[Pp]assphrase.*:", 60 * SLOW)
+        if not check("machine 2, unencrypted root: it boots without asking for a passphrase", booted and booted.group(0) == "ROOT-READY"):
+            return
+        if not check("machine 2: the serial line asks for a login", m.login()):
+            return
+        good, out = m.await_state("login", 20, "echo \"ROOT-ON: $(awk '$2 == \"/\" { print $1, $3 }' /proc/mounts | tail -n 1)\"\npgrep -u @USER@ -t tty1 bash | sed 's/^/BASH: /'\nscreen")
+        lines, _ = screen_of(out)
+        check("Done-check: with the root unencrypted the login screen shows at boot, and nobody is logged in on the console",
+              good and re.search(r"^ROOT-ON: /dev/(vda2|root) ext4$", out, re.M) and any("Username:" in x for x in lines), re.sub(r"SCREEN: .*", "", out))
+        check("it says why: the root is not encrypted", re.search(r"^DECISION: the login screen: the root is not encrypted", out, re.M), out)
+
+        # Everything a disk or a running system can carry without its root being encrypted: a
+        # real LUKS2 volume, open, under the name the root of an installed system has, its
+        # UUID on the kernel command line, a crypttab, no mark of an earlier login.
+        out = m.root(r"""
+set -e
+dd if=/dev/zero of=/run/volume bs=1M count=32 2>/dev/null
+head -c 32 /dev/urandom > /run/volume.key
+cryptsetup luksFormat -q --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 /run/volume /run/volume.key
+cryptsetup luksOpen --key-file /run/volume.key /run/volume "$PRODUCT_ID-root"
+echo "FAKE: $(cryptsetup status "$PRODUCT_ID-root" | sed -n 's/^ *type: *//p') $(ls /dev/mapper | tr '\n' ' ')"
+uuid=$(cryptsetup luksUUID /run/volume)
+echo "$PRODUCT_ID-root UUID=$uuid none luks" > /etc/crypttab
+echo "console=ttyS0 cryptroot=UUID=$uuid cryptdm=$PRODUCT_ID-root root=/dev/mapper/$PRODUCT_ID-root rw" > /run/cmdline
+mount --bind /run/cmdline /proc/cmdline
+set +e
+echo "RULE: $(/usr/libexec/os/os-greetd check)"
+""" + FRESH + START + "await login %d; decision; echo \"CMDLINE: $(cat /proc/cmdline)\"" % (20 * SLOW), 120)
+        check("faked on the unencrypted system (an open LUKS2 volume with the name of an installed root, its UUID as cryptroot= on the "
+              "kernel command line, a crypttab, the marks of this boot removed): still the login screen",
+              re.search(r"^FAKE: LUKS2 .*-root", out, re.M) and re.search(r"^CMDLINE: .*cryptroot=UUID=\S+", out, re.M)
+              and re.search(r"^RULE: no: the root is not encrypted", out, re.M) and "STATE: login" in out, out)
+        check("no secret in what machine 2 wrote", not leaked(m.vm, [m.password]))
+    finally:
+        m.close()
+
+
+def live(q):
+    if not check("the kernel command line of the live image has os.test=1 in the tests", "os.test=1" in q.CMDLINE.split()):
+        return
+    q.CMDLINE = " ".join(w for w in q.CMDLINE.split() if w != "os.test=1")
+    vm = q.Vm("", direct=True)
+    try:
+        asked = vm.wait_for(r"[Ll]ogin:", 60 * SLOW)
+        check("machine 3, the live image without os.test=1: the serial line asks for a login", asked)
+        # What test/run.sh does first (prime in test/qemu.py), twice: no shell answers.
+        answered = bool(q.sync(vm, "SYNC")) or bool(q.sync(vm, "SYNC"))
+        tail = vm.text()[asked.end() if asked else 0:]
+        check("Done-check: without os.test=1 nobody is logged in on ttyS0: the command test/run.sh types gets no answer from a shell",
+              asked and not answered and not re.search(r"^\S*[#$] ", tail, re.M), tail)
+    finally:
+        vm.close()
+
+
+def main(q, image):
+    encrypted(q, image, "/image/extra-disk.img")
+    unencrypted(q, "/image/extra-disk.img")
+    live(q)
+    print("login.py: the end", flush=True)
+    return 1 if fails else 0
