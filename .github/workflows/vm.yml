@@ -65,6 +65,7 @@ jobs:
           ./build.sh check
 
       - name: build.sh all
+        id: build
         run: |
           echo "$(date +%s) build.sh all" >> "$RUNNER_TEMP/ci-marks"
           ./build.sh all
@@ -106,10 +107,26 @@ jobs:
           echo "$(date +%s) task tests (test/ci.list)" >> "$RUNNER_TEMP/ci-marks"
           python3 test/ci-list.py test/ci.list out/ci/ci-tests
 
+      # Whether the tests before it passed or not (F80): a test that fails keeps the job red,
+      # and must not cost the run its pictures and its film.
       - name: Graphical desktop smoke test (test/smoke-desktop.sh, T10.13)
+        id: smoke
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           echo "$(date +%s) desktop smoke test" >> "$RUNNER_TEMP/ci-marks"
           test/smoke-desktop.sh
+
+      # The installed disk of the smoke test is booted once more, with a screen, and used from
+      # outside with a keyboard and a mouse, from its passphrase to the logout: out/film has the
+      # pictures of that screen, or the reason why there are none (the recorder then exits 1;
+      # that and whatever nobody foresaw never fail the job). About three minutes.
+      - name: Record the installed system in use (test/film-record.sh, F80)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 7
+        run: |
+          echo "$(date +%s) recording of the film" >> "$RUNNER_TEMP/ci-marks"
+          test/film-record.sh || echo "::warning::no film of this run, see the line FILM above"
 
       # Runs even if an earlier step failed, so a build/boot failure still produces a
       # report: the publish job below is meant to show failed runs too, not just green
@@ -121,27 +138,20 @@ jobs:
         if: always()
         run: python3 test/ci-collect.py "$RUNNER_TEMP/ci-marks"
 
-      # The film of the run (F80): the installed disk of the desktop smoke test is booted once
-      # more, with a screen, and used from outside with a keyboard and a mouse, from its
-      # passphrase to the logout (test/film-record.sh); test/ci-film.py makes the pictures
-      # of that screen into out/report/film.mp4, looks for each part of it in the finished
-      # film and says in the log at which second it is. After the report is collected, so
-      # that it can change nothing in it but "film": if the film cannot be made, run.json
-      # says why and the run is published without one (the recorder may exit 1,
-      # test/ci-film.py always exits 0; continue-on-error is for what nobody foresaw).
-      # About three minutes; a recording that hangs is ended by the limit.
-      - name: Record the installed system in use (test/film-record.sh, F80)
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 7
-        run: time test/film-record.sh || echo "::warning::no film of this run, see the line FILM above"
-
+      # The film of the run (F80): test/ci-film.py makes the pictures of the recording above
+      # (out/film) into out/report/film.mp4, looks for each part of it in the finished film
+      # and says in the log at which second it is. After the report is collected, so that it
+      # can change nothing in it but "film": if the film cannot be made, run.json says why and
+      # the run is published without one (test/ci-film.py always exits 0; continue-on-error is
+      # for what nobody foresaw). Where nothing is published, some stills go to the log.
       - name: Film of the run (test/ci-film.py, F80)
         if: always()
         continue-on-error: true
+        env:
+          STILLS: ${{ github.ref != 'refs/heads/main' && '--stills' || '' }}
         run: |
           test/film-setup.sh || echo "::warning::test/film-setup.sh failed: the film cannot be made"
-          time python3 test/ci-film.py out/report
+          time python3 test/ci-film.py $STILLS out/report
 
       - name: Upload the report
         if: always()

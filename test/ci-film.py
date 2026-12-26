@@ -3,7 +3,7 @@
 one MP4 file that shows the installed system in use, from the boot to the logout, in one
 take at real speed.
 
-Usage: test/ci-film.py <report_dir> [<recording_dir>]
+Usage: test/ci-film.py [--stills] <report_dir> [<recording_dir>]
 
 <report_dir> is the report of the run after test/ci-collect.py (out/report); the recording
 is out/film (frames.bin and record.json, described in test/film_record.py). Writes
@@ -18,6 +18,11 @@ or, for the parts without a text that can be read (the browser, the question bef
 leaving), the frame is compared with the picture the recorder took. The log says for each
 part at which second it was found and what was read. A part that is not there means no film.
 
+--stills prints pictures of the finished film into the log, as base64 (STILLS: which parts, and
+how large one may be), for a run whose pages are not published. The parts where a secret is
+typed are not among them. To see one, take the lines "ci-film: still <part>" of the log, keep
+their last word, join them and decode that.
+
 A film that cannot be made never fails the job and never hides the result of the tests:
 this script then writes "film": {"format": 2, "error": "<the reason>"} to run.json, says
 the reason on stderr and still exits 0. Exit 2 is a usage error.
@@ -26,6 +31,7 @@ Needs an ffmpeg with libx264: test/film-setup.sh installs a pinned one into out/
 where this script looks first ($FILM_PACKAGES names another directory, $FILM_FFMPEG another
 ffmpeg). With $GITHUB_STEP_SUMMARY set, a line about the film is appended to it.
 """
+import base64
 import json
 import os
 import re
@@ -56,6 +62,9 @@ X264 = ["-vf", "scale=out_color_matrix=bt709:out_range=tv", "-c:v", "libx264", "
 # A frame of the film is the picture the recorder took if they differ by this many steps of
 # 255 at most, on the average over the frame, in grey. Only the encoder is between them.
 SAME_PICTURE = 3.0
+# The parts --stills prints, as JPEG pictures of this many characters of base64 at most.
+STILLS = ("services", "confirm", "layout", "launcher", "page", "leave")
+STILL_MAX = 60000
 # In the words of another program: escape sequences and control characters, and the path of a
 # file (which is one of the machine the film was made on).
 CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f]+")
@@ -276,6 +285,25 @@ def render(exe, recording, path, notes):
     return count, find_parts(exe, path, recording, reader)
 
 
+def print_stills(exe, path, film):
+    """Prints pictures of the film as base64: a reader of the log can look at them."""
+    for item in film["items"]:
+        if item["id"] not in STILLS:
+            continue
+        # From fine to coarse, then smaller: the first that is small enough.
+        for width, quality in ((film["width"], 3), (film["width"], 7), (960, 5), (960, 12), (640, 12)):
+            r = subprocess.run(
+                [exe, "-hide_banner", "-loglevel", "error", "-ss", f"{item['start']:.3f}", "-i", path, "-frames:v", "1",
+                 "-vf", f"scale={width}:-2", "-q:v", str(quality), "-f", "image2pipe", "-c:v", "mjpeg", "-"],
+                capture_output=True, check=False,
+            )
+            text = base64.b64encode(r.stdout).decode()
+            if 0 < len(text) <= STILL_MAX:
+                for i in range(0, len(text), 4000):
+                    print(f"ci-film: still {item['id']} {text[i : i + 4000]}")
+                break
+
+
 def summarise(text):
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -284,11 +312,14 @@ def summarise(text):
 
 
 def main():
-    if len(sys.argv) not in (2, 3) or sys.argv[1].startswith("-"):
-        print(f"usage: {sys.argv[0]} <report_dir> [<recording_dir>]", file=sys.stderr)
+    args = sys.argv[1:]
+    stills = args[:1] == ["--stills"]
+    args = args[1:] if stills else args
+    if len(args) not in (1, 2) or args[0].startswith("-"):
+        print(f"usage: {sys.argv[0]} [--stills] <report_dir> [<recording_dir>]", file=sys.stderr)
         return 2
-    report = sys.argv[1]
-    source = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "out", "film")
+    report = args[0]
+    source = args[1] if len(args) > 1 else os.path.join(ROOT, "out", "film")
     run_path = os.path.join(report, "run.json")
     run = load_json(run_path)
     if not isinstance(run, dict):
@@ -334,6 +365,8 @@ def main():
         f"({sum(1 for n in recording.lengths if n)} different pictures), {film['width']}x{film['height']}, {film['bytes']} bytes "
         f"({film['bytes'] / 1048576:.2f} MiB), sha256 {film['sha256']}, made in {film['render_seconds']} s with {encoder_name}"
     )
+    if stills:
+        print_stills(exe, final, film)
     summarise(f"{film['seconds']:.0f} s, {film['bytes'] / 1048576:.2f} MiB, {len(items)} parts, made in {film['render_seconds']} s")
     return 0
 

@@ -15,6 +15,7 @@ text.
      empty, each picture is shown for as long as it was on the screen, a smaller one stands
      in the middle, the entries are the parts of the recording at their seconds, and the log
      says at which second each was found and what was read there.
+     --stills prints pictures of the film, and none of a question for a secret.
   2. No film, exit 0, the reason in run.json, the results of the tests kept and no file left:
      the recorder gave a reason; it never ran; a part whose text is not in the film (a film
      that got stuck before it); a part without a text whose picture is another one in the
@@ -29,6 +30,7 @@ text.
   5. test/film-record.sh without the installed disk leaves the reason.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
+import base64
 import contextlib
 import importlib.util
 import io
@@ -196,6 +198,22 @@ def test_film(tmp, ci_film):
     colours = [tuple(seen[(y * W + x) * 3 :][:3]) for x, y in ((100, 100), (500, 300))]
     check("the colours are those of the screen", all(abs(a - b) <= 4 for c, want in zip(colours, ((40, 90, 200), (240, 240, 240)))
                                                       for a, b in zip(c, want)), str(colours))
+
+
+def test_stills(tmp, ci_film):
+    """--stills: the parts of the list, each within its size, and never the question for a secret."""
+    where = report(os.path.join(tmp, "stills"))
+    steps = [STEPS[0], {**STEPS[1], "id": "services"}, STEPS[2]]
+    r = subprocess.run([sys.executable, os.path.join(HERE, "ci-film.py"), "--stills", where, recording(os.path.join(tmp, "rec2"), steps)],
+                       capture_output=True, text=True, env={**os.environ, "GITHUB_STEP_SUMMARY": ""}, check=False)
+    found = {}
+    for part, text in re.findall(r"^ci-film: still (\S+) (\S+)$", r.stdout, re.M):
+        found[part] = found.get(part, "") + text
+    good = all(len(t) <= ci_film.STILL_MAX and base64.b64decode(t)[:2] == b"\xff\xd8" for t in found.values())
+    check("--stills prints a JPEG picture of the parts it is for, and none of a question for a secret",
+          r.returncode == 0 and list(found) == ["services", "page"] and good, f"{list(found)} {r.stderr[-300:]}")
+    check("the parts it is for are parts of the film, without the logins and the passphrase",
+          set(ci_film.STILLS) <= {s for s, _ in film_record.STEPS} - {"passphrase", "login", "login-again"} and len(ci_film.STILLS) <= 6)
 
 
 def test_none(tmp, ci_film):
@@ -368,6 +386,7 @@ def main():
     spec.loader.exec_module(ci_film)
     with tempfile.TemporaryDirectory(prefix="film-test") as tmp:
         test_film(tmp, ci_film)
+        test_stills(tmp, ci_film)
         test_none(tmp, ci_film)
         test_reader()
         test_recorder(tmp)

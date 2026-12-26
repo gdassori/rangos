@@ -72,6 +72,7 @@ STEPS = (
     ("filter", "The services, filtered"),
     ("processes", "vw run processes"),
     ("confirm", "An action asks first, and is answered no"),
+    ("layout", "rang session: the agent and a shell in one terminal"),
     ("launcher", "The launcher completes a few letters"),
     ("program", "A program started by the launcher"),
     ("browser", "The browser"),
@@ -411,6 +412,27 @@ def terminal(op):
     op.pause(0.7)
 
 
+def layout(op):
+    """The tmux layout (D08.2). Its first window offers to install the agent: that is left
+    unanswered here, the other window is looked at, and the terminal detaches."""
+    prompt = r"^\S+:\S+[$] ?\S?$"
+    op.type("rang session\n", pace=0.12)
+    windows = r"^\[\S+\] +0:agent\* +1:sh"
+    op.found("layout", op.wait("the layout of rang session", windows), windows)
+    op.pause(3.0)
+    op.key("ctrl", "spc")
+    op.pause(0.2)
+    op.type("1")
+    op.wait("the second window of the layout", r" 0:agent- +1:sh\*")
+    op.pause(1.2)
+    op.key("ctrl", "spc")
+    op.pause(0.2)
+    op.type("d")
+    op.wait("the end of rang session", r"^\[detached \(from session \S+\)\]")
+    op.wait("the prompt after it", prompt)
+    op.pause(1.0)
+
+
 def launcher(op):
     here = op.area
     op.key("meta_l", "d")
@@ -530,6 +552,7 @@ def main(image, outdir):
             login(op, os.environ.get("LOGIN_USER", ""), secrets[1])
             session(op)
             terminal(op)
+            layout(op)
             launcher(op)
             browser(op)
             leave(op)

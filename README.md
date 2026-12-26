@@ -281,7 +281,7 @@ the report are not (`site/test.py` checks this without a VM).
 After the tests, the job boots the installed disk of the graphical smoke test once more, in a
 virtual machine with a screen, and uses it as a person would: the passphrase, the login, sway,
 a terminal with `vw run services` and `vw run processes` (an action asks before it runs, and is
-answered no), the launcher, the browser and a page, the logout. Every key and every movement of
+answered no) and `rang session`, the launcher, the browser and a page, the logout. Every key and every movement of
 the mouse is sent to the machine from outside, and the picture of its screen is taken from
 outside too, fifteen times a second (`test/film-record.sh`, `test/film_record.py`).
 `test/ci-film.py` makes one film of those pictures, H.264 in an MP4 of 1280x800: one take, at
