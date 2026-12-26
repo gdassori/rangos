@@ -1,0 +1,33 @@
+# The licence of each firmware file the live medium carries (T02.17), as WHENCE of
+# linux-firmware 20261124 gives it. Format: <glob under /lib/firmware, without .zst>
+# <licence file>... ; the first line that matches a file counts. See README.
+ath10k/*                           LICENSE.QualcommAtheros_ath10k
+ath11k/*                           LICENSE.QualcommAtheros_ath10k
+ath12k/*                           LICENSE.QualcommAtheros_ath10k
+ath9k_htc/*                        LICENCE.open-ath9k-htc-firmware
+brcm/*.txt                         GPL-2.0
+brcm/bcm43xx*-0.fw                 LICENCE.broadcom_bcm43xx
+brcm/brcmfmac43012-sdio.*          LICENCE.cypress
+brcm/brcmfmac43340-sdio.bin        LICENCE.cypress
+brcm/brcmfmac43362-sdio.bin        LICENCE.cypress
+brcm/brcmfmac4339-sdio.bin         LICENCE.cypress
+brcm/brcmfmac43430-sdio.*          LICENCE.cypress
+brcm/brcmfmac43455-sdio.*          LICENCE.cypress
+brcm/brcmfmac4354-sdio.*           LICENCE.cypress
+brcm/brcmfmac4356-*                LICENCE.cypress
+brcm/brcmfmac43570-pcie.*          LICENCE.cypress
+brcm/brcmfmac4373*                 LICENCE.cypress
+brcm/brcmfmac54591-pcie.*          LICENCE.cypress
+brcm/brcmfmac*                     LICENCE.broadcom_bcm43xx
+iwlwifi-*                          LICENCE.iwlwifi_firmware
+mediatek/*                         LICENCE.mediatek
+# mt76* LICENCE.ralink_a_mediatek_company_firmware: no text yet, see firmware-net.except
+rt28*                              LICENCE.ralink-firmware.txt
+rt3*                               LICENCE.ralink-firmware.txt
+rtl_nic/rtl815*                    LICENCE.rtlwifi_firmware.txt
+rtl_nic/*                          LICENSE.r8169
+rtlwifi/*                          LICENCE.rtlwifi_firmware.txt
+rtw88/*                            LICENCE.rtlwifi_firmware.txt
+rtw89/*                            LICENCE.rtlwifi_firmware.txt
+tigon/*                            LICENCE.tigon
+regulatory.db*                     NOTICE.wireless-regdb

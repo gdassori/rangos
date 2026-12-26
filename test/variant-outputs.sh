@@ -6,9 +6,8 @@
 #     out/<variant>/ for another;
 #   - the ISO, booted as a CD-ROM, reaches a shell in a system that says it is that variant
 #     and runs that variant's kernel (test/variants.sh boots the UKIs of core-hw and desktop).
-# It prints the size of each output. The size of the core-vm UKI against the 22 MB of the
-# Done-check is printed and not judged: it is over since T01.3 (finding F47), and what the
-# budget is to be is an open decision.
+# It prints the size of each output, and fails if the core-vm UKI is larger than the bound
+# of the base image, 25 MB (25,000,000 bytes, ruling 1.43). The other variants have no bound.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
@@ -44,8 +43,13 @@ $(cat "$d/kernel/version")" ]; then
   fi
 done
 
+MAX_CORE_VM=25000000
 size=$(stat -c %s "$(dir core-vm)/$PRODUCT_ID.efi" 2>/dev/null || echo 0)
-echo "not judged: core-vm UKI $size bytes, $((size - 22000000)) over 22 MB (22,000,000 bytes), $((size - 23068672)) over 22 MiB (F47)"
+if [ "$size" -gt 0 ] && [ "$size" -le "$MAX_CORE_VM" ]; then
+  ok "core-vm: the UKI is $size bytes, $((MAX_CORE_VM - size)) under the bound of $MAX_CORE_VM (ruling 1.43)"
+else
+  bad "core-vm: the UKI is $size bytes, the bound is $MAX_CORE_VM (ruling 1.43)"
+fi
 
 [ "$fail" -eq 0 ] && echo "PASS - variant-outputs" || echo "FAIL - variant-outputs"
 exit $fail

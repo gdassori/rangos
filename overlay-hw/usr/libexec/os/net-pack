@@ -1,0 +1,67 @@
+#!/bin/sh
+# Usage: net-pack <block device name>
+# Started by udev (90-net-pack.rules) for each ISO 9660 file system it sees. If that is the
+# medium this image came with, mounts the network pack on it, the wireless drivers and their
+# firmware (T02.17, D02.4), and has the kernel look at the devices without a driver again.
+#
+# The pack is not in the image, so nothing of it is trusted: the image holds its dm-verity
+# root hash (/etc/os/net-pack.conf, written by the build), the kernel checks every block
+# against it as it is read, and a block that does not match is an I/O error, not data. The
+# pack's file name carries the hash too: the pack of another build is not even opened.
+#
+# The boot does not wait for this: it returns at once and works in the background (udev holds
+# back the events of a device while its rule runs). What it did is in /run/net-pack/log;
+# /run/net-pack/ready exists once the drivers can be loaded. Started from a UKI alone, with no
+# medium, nothing calls it: there is the wired network, and no wireless one.
+set -u
+RUN=/run/net-pack
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+if [ "${1:-}" != --mount ]; then
+	[ $# -eq 1 ] || { echo "usage: net-pack <block device name>" >&2; exit 2; }
+	mkdir -p "$RUN"
+	setsid "$0" --mount "$1" </dev/null >>"$RUN/log" 2>&1 &
+	exit 0
+fi
+
+dev=/dev/$2
+FILE='' ROOT_HASH='' HASH_OFFSET=''
+while IFS='=' read -r k v; do
+	case $k in FILE) FILE=$v ;; ROOT_HASH) ROOT_HASH=$v ;; HASH_OFFSET) HASH_OFFSET=$v ;; esac
+done < /etc/os/net-pack.conf
+[ -n "$FILE" ] && [ -n "$ROOT_HASH" ] && [ -n "$HASH_OFFSET" ] || { echo "no usable /etc/os/net-pack.conf"; exit 1; }
+
+# One at a time: two media may turn up together.
+exec 9>"$RUN/lock"
+flock 9
+[ ! -e "$RUN/ready" ] || exit 0
+
+loop=''
+give_up() {
+	echo "$dev: $1"
+	umount "$RUN/fs" 2>/dev/null
+	veritysetup close net-pack 2>/dev/null
+	[ -z "$loop" ] || losetup -d "$loop"
+	umount "$RUN/medium" 2>/dev/null
+	exit 1
+}
+
+mkdir -p "$RUN/medium" "$RUN/fs"
+modprobe -a loop dm_mod dm_verity 2>/dev/null
+mount -t iso9660 -o ro,nodev,nosuid,noexec "$dev" "$RUN/medium" || give_up "cannot mount it"
+[ -f "$RUN/medium/$FILE" ] || give_up "no $FILE on it"
+loop=$(losetup -f) && losetup -r "$loop" "$RUN/medium/$FILE" || { loop=''; give_up "no loop device for $FILE"; }
+veritysetup open "$loop" net-pack "$loop" "$ROOT_HASH" --hash-offset="$HASH_OFFSET" \
+	|| give_up "$FILE is not the pack of this image"
+mount -t squashfs -o ro,nodev,nosuid,noexec /dev/mapper/net-pack "$RUN/fs" \
+	|| give_up "$FILE is damaged or is not the pack of this image"
+
+# /lib/modules/<version>/pack is a link to fs/modules, and the module indexes name what is
+# there; the firmware directory is one more place the kernel looks in.
+printf %s "$RUN/fs/firmware" > /sys/module/firmware_class/parameters/path || give_up "no firmware path"
+: > "$RUN/ready"
+echo "$dev: $FILE mounted"
+for d in /sys/bus/pci/devices/* /sys/bus/usb/devices/* /sys/bus/sdio/devices/*; do
+	[ ! -e "$d/modalias" ] || [ -e "$d/driver" ] || echo add > "$d/uevent"
+done

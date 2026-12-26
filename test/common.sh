@@ -8,6 +8,8 @@
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
 # needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
+# NET_MODEL=<QEMU's name of a card> (env var, optional, with NET=1, T02.17): e1000e, igb,
+# rtl8139, vmxnet3 or usb-net (a USB adapter) instead of virtio-net.
 # LIVE_FIRST=1 (env var, optional, T10.11): the firmware boots the live image whatever
 # EXTRA_DISK holds. Needed as soon as that disk has a boot loader of its own (an installed
 # disk): without it the firmware chooses between the two.
@@ -100,7 +102,7 @@ qemu_py() {
   # lets QEMU's slirp NIC (NET=1) reach the host's network / the internet.
   docker run --rm --name "$name" --device /dev/kvm \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
-    -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
+    -e ISO_AS_DISK="${ISO_AS_DISK:-}" -e NET_MODEL="${NET_MODEL:-}" \
     -e LIVE_FIRST="${LIVE_FIRST:-}" -e DISK_BUS="${DISK_BUS:-}" \
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \

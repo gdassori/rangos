@@ -1,0 +1,58 @@
+# Kernel modules of the wireless cards of laptops and of USB sticks (T02.17, D02.4). Same
+# format as recipe/modules.list. They are not in the UKI: build.sh puts them, their
+# dependencies the UKI does not have and the firmware they ask for into the medium's network
+# pack (recipe/firmware-net.*, scripts/net-pack).
+# Not here: SDIO variants of cards (tablets) but brcmfmac's, which is one module for every
+# bus; cards older than UEFI; Marvell (mwifiex: 81 MB of packages for two cards); the drivers
+# whose firmware no package has (b43, ipw2x00).
+
+# Intel
+iwlwifi             # every Intel card since 2008
+iwldvm              # its operation mode for the cards up to the 6000 series
+iwlmvm              # the 7000 series to Wi-Fi 6E
+iwlmld              # Wi-Fi 7 (BE200, BE201, BE211)
+
+# Realtek
+rtw88_*[ceu]        # Wi-Fi 5, PCIe and USB
+rtw89_*             # Wi-Fi 6 and 7, PCIe and USB
+rtl8188ee           # Wi-Fi 4 and first Wi-Fi 5 cards, PCIe
+rtl8192ce           # the same
+rtl8192de           # the same
+rtl8192ee           # the same
+rtl8192se           # the same
+rtl8723ae           # the same
+rtl8723be           # the same
+rtl8821ae           # the same
+rtl8xxxu            # Wi-Fi 4 USB sticks
+
+# MediaTek and Ralink
+mt7921e             # MT7921, MT7922 (also sold as AMD RZ608, RZ616), MT7902
+mt7921u             # the same on USB
+mt7925e             # MT7925, MT7927
+mt7925u             # the same on USB
+mt76x0u             # MT7610 USB sticks
+mt76x2e             # MT7612 PCIe
+mt76x2u             # MT7612 USB sticks
+mt7601u             # MT7601 USB sticks
+rt2800pci           # RT3090, RT3290, RT5390
+rt2800usb           # RT2870 to RT5572 USB sticks
+
+# Qualcomm Atheros
+ath9k               # AR9xxx, needs no firmware
+ath9k_htc           # AR9271, AR7010 USB sticks
+ath10k_pci          # QCA6174, QCA9377
+ath11k_pci          # QCA6390, WCN6855, QCA2066
+ath12k_wifi7        # WCN7850
+
+# Broadcom
+brcmfmac            # BCM43xx FullMAC
+brcmfmac_*          # its parts per vendor of the firmware
+brcmsmac            # BCM43224, BCM4313
+
+# what the drivers above ask the kernel for at run time: no module depends on it by name
+ccm                 # mac80211: WPA2 and WPA3 frames, when the card does not do them
+gcm                 # mac80211: the same with GCMP
+cmac                # mac80211: protected management frames
+ctr                 # part of ccm and gcm
+qrtr                # ath11k, ath12k: the messages to the card's own processor
+qrtr_mhi            # the same, over PCIe
