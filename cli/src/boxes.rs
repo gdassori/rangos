@@ -12,16 +12,24 @@
 //!   by package name: the file a person gave is usually gone when the box is made again;
 //! - `~/.local/share/PRODUCT_ID/export/bin`: one small script per command of those packages, at
 //!   the end of the PATH (`/etc/profile.d/boxes.sh`, by the installer);
+//! - `~/.local/share/PRODUCT_ID/boxes/deb.state`: which container is the box, and its commands
+//!   (`State`);
 //! - `~/.config/PRODUCT_ID/deb.list`: what was asked for, one package per line. It is what
 //!   `rang box reset` puts back, and the only one of these a backup needs.
 //!
 //! A box is a convenience and no protection: it sees the whole home, at its own path, and
 //! what is installed in it runs as the account. The plan says so before the box is made.
 //!
+//! Which container is ours, its label says, not its name: one without the label is never
+//! touched, and stops the request (`look`). A name does not say either that a box is complete:
+//! the state file has the id of the one that is.
+//!
 //! `rang box reset deb` makes the box anew. The old one is set aside under another name until
-//! the new one has everything the list names, and comes back if anything fails; an interrupted
-//! reset is undone by the next request (`recover`). It deletes the container and its image, and no
-//! file of the home: the box's own home stays too.
+//! the new one has everything the list names and its commands are exported. Then the state file
+//! is replaced, in one step, and only then the old one is removed. Wherever a reset stops, that
+//! file tells the next request what to do, after its question (`settle`): with the id of the old
+//! box in it, the reset is undone; with that of the new one, it is finished. It deletes the
+//! container and its image, and no file of the home: the box's own home stays too.
 use crate::agent::json_string;
 use crate::pkg::{self, Io, Lock, LockError};
 use crate::sub;
@@ -44,8 +52,12 @@ const ROOM_MIB: u64 = 1536;
 /// A download on a slow line, or a large package, may take this long.
 const LONG: Duration = Duration::from_secs(3 * 3600);
 const SHORT: Duration = Duration::from_secs(300);
+/// More than any answer of podman that is read here has.
+const OUTPUT: usize = 16 << 20;
 /// The package lists of the box are fetched again when they are older (D05.3: once a day).
 const LISTS_AGE: Duration = Duration::from_secs(24 * 3600);
+/// Every package that is installed in the box, one per line, with its state.
+const INSTALLED: &[&str] = &["exec", BOX, "dpkg-query", "-W", "-f", "${db:Status-Status} ${Package}\\n"];
 /// How the second line of an exported command starts: only such a file is ever replaced or
 /// removed in the export directory.
 const MARK: &str = "# Written by ao --deb";
@@ -74,7 +86,9 @@ pub fn man_box() -> String {
     let mut s = String::from(".SH BOXES\n");
     s += "\\fBrang box list\\fR prints the boxes of this account, their state and their image, and what \\fBao \\-\\-deb\\fR installed (see \\fBao\\fR(1), DEB PACKAGES).\n";
     s += ".PP\n";
-    s += "\\fBrang box reset deb\\fR makes the box of \\fBao \\-\\-deb\\fR anew, with the newest image. It says what goes and asks first: the box with everything that was installed or changed in it by hand, and the programs that run in it. It puts back the packages of ~/.config/\\fIproduct id\\fR/deb.list, and their commands. It touches no file of the home, and the box's own home, with the settings of its programs, stays as well: delete ~/.local/share/\\fIproduct id\\fR/boxes/deb\\-home yourself if you want it empty. It needs the network. The old box is kept until the new one is complete, and is put back when anything fails.\n";
+    s += "\\fBrang box reset deb\\fR makes the box of \\fBao \\-\\-deb\\fR anew, with the newest image. It says what goes and asks first: the box with everything that was installed or changed in it by hand, and the programs that run in it. It puts back the packages of ~/.config/\\fIproduct id\\fR/deb.list, and their commands. It touches no file of the home, and the box's own home, with the settings of its programs, stays as well: delete ~/.local/share/\\fIproduct id\\fR/boxes/deb\\-home yourself if you want it empty. It needs the network. The old box is kept until the new one is complete and its commands are exported, and is put back, with its commands, when anything before that fails. When a reset is interrupted, by a power cut too, the next \\fBao \\-\\-deb\\fR or \\fBrang box reset deb\\fR says so and asks; then it undoes the reset, or finishes it if the new box was complete.\n";
+    s += ".PP\n";
+    s += "Both commands know their box by a label it has from the start (\\fIproduct id\\fR.box), not by its name. A container that somebody made with the name deb or deb.before\\-reset is never touched: both commands then refuse, until it has another name (\\fBpodman rename\\fR).\n";
     s
 }
 
@@ -182,13 +196,73 @@ fn commands_in(files: &str) -> BTreeMap<String, String> {
 }
 
 /// The script of an exported command. distrobox would offer to make a box that is missing,
-/// from an image of its own choice: that is looked at first.
-fn script(name: &str, path: &str) -> String {
+/// from an image of its own choice, and would enter one that is not ours: that is looked at
+/// first.
+fn script(name: &str, path: &str, label: &str) -> String {
     format!(
         "#!/bin/sh\n{MARK}: {path} of the box {BOX}. rang box reset {BOX} writes it again.\n\
-         podman container exists {BOX} || {{ echo \"{name}: the box {BOX} is not there: rang box reset {BOX} makes it again\" >&2; exit 127; }}\n\
+         [ -n \"$(podman ps -aq --filter 'name=^{BOX}$' --filter 'label={label}')\" ] || {{ echo \"{name}: the box {BOX} is not there: rang box reset {BOX} makes it again\" >&2; exit 127; }}\n\
          exec distrobox enter --name {BOX} -- {path} \"$@\"\n"
     )
+}
+
+/// The path in the box of an exported command, if the file is a script of ours.
+fn ours(file: &Path) -> Option<String> {
+    if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let text = std::fs::read_to_string(file).ok()?;
+    text.lines().nth(1)?.strip_prefix(MARK)?.strip_prefix(": ")?.split(' ').next().map(str::to_string)
+}
+
+/// Exported commands: name, and path in the box.
+type Commands = BTreeMap<String, String>;
+
+/// What the state file says. It is written in one step, so it is always whole.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct State {
+    /// The id of the container that is the complete box; empty before there is one.
+    id: String,
+    commands: Commands,
+}
+
+impl State {
+    /// The id in the first line, then the path of each command.
+    fn parse(text: &str) -> State {
+        let (id, paths) = text.split_once('\n').unwrap_or((text, ""));
+        State { id: id.trim().to_string(), commands: commands_in(paths) }
+    }
+    fn text(&self) -> String {
+        std::iter::once(&self.id).chain(self.commands.values()).map(|l| format!("{l}\n")).collect()
+    }
+}
+
+/// What is there: our containers under the two names, by their ids, and the state.
+#[derive(Debug, Default)]
+struct Found {
+    new: Option<String>,
+    old: Option<String>,
+    state: Option<State>,
+}
+
+impl Found {
+    /// The complete box: the one the state names. Without a state file (deleted by hand: it is
+    /// there before a box is), the one that was set aside, or else the only one.
+    fn good(&self) -> Option<&String> {
+        match &self.state {
+            Some(s) => [&self.new, &self.old].into_iter().flatten().find(|c| **c == s.id).or(self.old.as_ref()),
+            None => self.old.as_ref().or(self.new.as_ref()),
+        }
+    }
+    /// What an interrupted request left to do, for the plan and as done; `None`: nothing.
+    fn left(&self) -> Option<(&'static str, &'static str)> {
+        match (self.good(), &self.new, &self.old) {
+            (None, Some(_), _) => Some(("the box an interrupted request left half made goes first", "the half made box was removed")),
+            (Some(g), _, Some(old)) if g == old => Some(("a reset was interrupted: it is undone first; the box it had set aside comes back, and a half made new one goes", "the interrupted reset was undone")),
+            (Some(_), _, Some(_)) => Some(("a reset was interrupted at its end: it is finished first; the old box it had set aside goes", "the interrupted reset was finished")),
+            _ => None,
+        }
+    }
 }
 
 /// The free MiB in the output of `df -Pk <directory>`: the field before the percentage.
@@ -222,6 +296,8 @@ struct Boxes {
     list: PathBuf,
     podman: PathBuf,
     distrobox: PathBuf,
+    /// The label our box has from its creation on, whatever its name.
+    label: String,
 }
 
 impl Boxes {
@@ -240,7 +316,7 @@ impl Boxes {
     }
 
     fn at(home: PathBuf, id: &str, podman: PathBuf, distrobox: PathBuf) -> Boxes {
-        Boxes { data: home.join(".local/share").join(id), list: home.join(".config").join(id).join("deb.list"), home, podman, distrobox }
+        Boxes { data: home.join(".local/share").join(id), list: home.join(".config").join(id).join("deb.list"), label: format!("{id}.box={BOX}"), home, podman, distrobox }
     }
 
     fn box_home(&self) -> PathBuf {
@@ -251,6 +327,9 @@ impl Boxes {
     }
     fn exports(&self) -> PathBuf {
         self.data.join("export/bin")
+    }
+    fn state_file(&self) -> PathBuf {
+        self.data.join("boxes/deb.state")
     }
     /// Its time is that of the last `apt-get update` in the box.
     fn lists_stamp(&self) -> PathBuf {
@@ -287,41 +366,77 @@ impl Boxes {
     fn podman(&self, args: &[&str]) -> bool {
         self.run(&self.podman, args, LONG)
     }
-    /// What a podman command prints, if it succeeds.
+    /// What a podman command prints, all of it, if it succeeds.
     fn ask(&self, args: &[&str]) -> Option<String> {
         let mut c = Command::new(&self.podman);
         c.args(args).current_dir(&self.home).stdin(Stdio::null()).stderr(Stdio::null());
-        sub::capture(&mut c, 4 << 20, SHORT).filter(|(ok, _)| *ok).map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
+        sub::capture(&mut c, OUTPUT, SHORT).filter(|(ok, out)| *ok && out.len() <= OUTPUT).map(|(_, out)| String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// The names of the containers of the account.
-    fn names(&self) -> Result<Vec<String>, String> {
+    /// Looks at what is there, and changes nothing. A container that has one of the two names
+    /// and not our label is somebody's own: the request ends there.
+    fn look(&self) -> Result<Found, String> {
         let mut c = Command::new(&self.podman);
-        c.args(["ps", "-a", "--format", "{{.Names}}"]).current_dir(&self.home).stdin(Stdio::null());
-        match sub::capture(&mut c, 1 << 20, SHORT) {
-            Some((true, out)) => Ok(String::from_utf8_lossy(&out).lines().map(|l| l.trim().to_string()).collect()),
-            _ => Err("podman does not work for this account (what it says is above)".to_string()),
+        let key = self.label.split('=').next().unwrap_or("");
+        c.args(["ps", "-a", "--no-trunc", "--format", &format!("{{{{.ID}}}} {{{{.Names}}}} {{{{.Label \"{key}\"}}}}")]).current_dir(&self.home).stdin(Stdio::null());
+        let Some((true, out)) = sub::capture(&mut c, OUTPUT, SHORT) else {
+            return Err("podman does not work for this account (what it says is above); nothing was changed".to_string());
+        };
+        let mut found = Found::default();
+        for line in String::from_utf8_lossy(&out).lines() {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let place = match w.get(1) {
+                Some(&BOX) => &mut found.new,
+                Some(&OLD) => &mut found.old,
+                _ => continue,
+            };
+            if w.get(2) != Some(&BOX) {
+                return Err(format!("the container {} was not made by ao, and is left alone: give it another name (podman rename {} <name>), and ask again; nothing was changed", w[1], w[1]));
+            }
+            *place = Some(w[0].to_string());
         }
+        found.state = match std::fs::read_to_string(self.state_file()) {
+            Ok(t) => Some(State::parse(&t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("cannot read {}: {e}; nothing was changed", self.state_file().display())),
+        };
+        // The commands that will be written again: a file of somebody's own is found now.
+        self.foreign(&found.state.clone().unwrap_or_default().commands).map_err(|e| format!("{e}; nothing was changed"))?;
+        Ok(found)
     }
 
-    /// Undoes a reset that was interrupted: while the old box is still set aside, it is the one
-    /// that is complete. Returns whether there is a box then.
-    fn recover(&self) -> Result<bool, String> {
-        let names = self.names()?;
-        let there = |n: &str| names.iter().any(|x| x == n);
-        if !there(OLD) {
-            return Ok(there(BOX));
+    /// Brings what `look` found to the plain case, one complete box called `deb` that the state
+    /// names, or none; and returns the state. The request was agreed to. It goes by ids, and each
+    /// step leaves something this can go on from.
+    fn settle(&self, found: &Found) -> Result<State, String> {
+        let state = State { id: found.good().cloned().unwrap_or_default(), commands: found.state.clone().map_or_else(|| self.exported(), |s| s.commands) };
+        if found.left().is_some() || found.state.as_ref() != Some(&state) {
+            self.publish(&state.commands)?;
+            write(&self.state_file(), state.text().as_bytes(), 0o600)?;
         }
-        if (!there(BOX) || self.remove(BOX)) && self.podman(&["rename", OLD, BOX]) {
-            return Ok(true);
+        let good = found.good();
+        for id in [&found.new, &found.old].into_iter().flatten().filter(|c| Some(*c) != good) {
+            self.remove(id)?;
         }
-        Err(format!("the box set aside by an interrupted reset cannot be put back: podman rename {OLD} {BOX}"))
+        if good.is_some() && good == found.old.as_ref() && !self.podman(&["rename", &state.id, BOX]) {
+            return Err(format!("the box set aside by a reset cannot get its name back: podman rename {OLD} {BOX}"));
+        }
+        Ok(state)
     }
 
-    /// Removes a container, with the unnamed volumes that are only its own. A directory of the
-    /// home that it saw is no part of it.
-    fn remove(&self, name: &str) -> bool {
-        self.podman(&["rm", "--force", "--volumes", "--time", "2", name])
+    /// Removes a container, with the unnamed volumes that are only its own, and its image if a
+    /// newer one took its name and nothing else uses it: podman refuses then. A directory of the
+    /// home that the container saw is no part of it.
+    fn remove(&self, id: &str) -> Result<(), String> {
+        let image = self.ask(&["container", "inspect", "--format", "{{.Image}}", id]).map(|i| i.trim().to_string());
+        if !self.podman(&["rm", "--force", "--volumes", "--time", "2", id]) {
+            return Err(format!("the container {} cannot be removed (podman says why above); the next request tries again", id.get(..12).unwrap_or(id)));
+        }
+        let nameless = self.ask(&["images", "--quiet", "--no-trunc", "--filter", "dangling=true"]).unwrap_or_default();
+        if let Some(image) = image.filter(|i| !i.is_empty() && nameless.lines().any(|l| l.ends_with(i.as_str()))) {
+            self.ask(&["rmi", &image]);
+        }
+        Ok(())
     }
 
     fn room(&self) -> Result<(), String> {
@@ -333,12 +448,13 @@ impl Boxes {
         }
     }
 
-    /// Gets the image, the first thing that needs the network and before anything changes.
-    fn pull(&self) -> Result<(), String> {
+    /// Gets the image, the first thing that needs the network and before anything new is made.
+    /// `done`: what `settle` had to do before.
+    fn pull(&self, done: Option<&str>) -> Result<(), String> {
         if self.podman(&["pull", IMAGE]) {
             return Ok(());
         }
-        Err(format!("{IMAGE} cannot be downloaded (podman says why above): a new box needs the network; nothing was changed"))
+        Err(format!("{IMAGE} cannot be downloaded (podman says why above): a new box needs the network; {}", done.map_or("nothing was changed".to_string(), |d| format!("{d}, and nothing else was changed"))))
     }
 
     /// Makes the box and has distrobox set it up, which installs what it needs in there.
@@ -347,7 +463,7 @@ impl Boxes {
         std::fs::create_dir_all(&home).map_err(|e| format!("cannot make {}: {e}", home.display()))?;
         let home = home.to_string_lossy();
         let _ = std::fs::remove_file(self.lists_stamp());
-        if !self.run(&self.distrobox, &["create", "--yes", "--no-entry", "--name", BOX, "--image", IMAGE, "--home", &home], LONG) {
+        if !self.run(&self.distrobox, &["create", "--yes", "--no-entry", "--name", BOX, "--image", IMAGE, "--home", &home, "--additional-flags", &format!("--label {}", self.label)], LONG) {
             return Err("distrobox cannot make the box (what it says is above)".to_string());
         }
         self.start()
@@ -390,33 +506,89 @@ impl Boxes {
         Err(format!("apt-get cannot install {} in the box (what it says is above)", words.iter().map(|w| w.rsplit('/').next().unwrap_or(w)).collect::<Vec<_>>().join(" ")))
     }
 
-    /// Makes the export directory hold the commands of the packages in `list`, and no other
-    /// script of ours. Returns the commands of `of`.
-    fn export(&self, list: &List, of: &[String]) -> Result<Vec<String>, String> {
-        let dir = self.exports();
-        let mut all = BTreeMap::new();
-        let mut asked = Vec::new();
-        for name in list.keys() {
-            let commands = self.ask(&["exec", BOX, "dpkg-query", "-L", name]).map(|f| commands_in(&f)).unwrap_or_default();
-            if of.contains(name) {
-                asked.extend(commands.keys().cloned());
-            }
-            all.extend(commands);
+    /// The scripts of ours that are in the export directory.
+    fn exported(&self) -> Commands {
+        let files = std::fs::read_dir(self.exports()).into_iter().flatten().flatten();
+        files.filter_map(|e| Some((e.file_name().into_string().ok()?, ours(&e.path())?))).collect()
+    }
+
+    /// `Err` if a file that is not ours has the name of one of the commands.
+    fn foreign(&self, commands: &Commands) -> Result<(), String> {
+        match commands.keys().map(|n| self.exports().join(n)).find(|f| f.symlink_metadata().is_ok() && ours(f).is_none()) {
+            Some(f) => Err(format!("{} was not written by ao and has the name of a command of the box: move it away, and ask again", f.display())),
+            None => Ok(()),
         }
-        let ours = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_file()) && std::fs::read_to_string(p).is_ok_and(|t| t.lines().nth(1).is_some_and(|l| l.starts_with(MARK)));
-        for (name, path) in &all {
-            let to = dir.join(name);
-            if to.symlink_metadata().is_ok() && !ours(&to) {
-                return Err(format!("{} is there and was not written by ao: move it away", to.display()));
-            }
-            write(&to, script(name, path).as_bytes(), 0o755)?;
+    }
+
+    /// The commands of the packages in `list` that are in the box, by package. One that is not
+    /// (its file was missing at a reset, or it was removed by hand) has none: the list of
+    /// everything that is installed says so. A question the box does not answer is an error.
+    fn commands(&self, list: &List) -> Result<BTreeMap<String, Commands>, String> {
+        let failed = |what: &str| format!("the box does not say {what} (dpkg-query failed)");
+        let all = self.ask(INSTALLED).ok_or_else(|| failed("which packages it has"))?;
+        let there = |n: &String| all.lines().any(|l| l.strip_prefix("installed ") == Some(n));
+        list.keys().filter(|n| there(n)).map(|n| Ok((n.clone(), commands_in(&self.ask(&["exec", BOX, "dpkg-query", "-L", n]).ok_or_else(|| failed(&format!("which files {n} has")))?)))).collect()
+    }
+
+    /// Makes the export directory hold the scripts of `commands` and no other of ours.
+    fn publish(&self, commands: &Commands) -> Result<(), String> {
+        self.foreign(commands)?;
+        for (name, path) in commands {
+            write(&self.exports().join(name), script(name, path, &self.label).as_bytes(), 0o755)?;
         }
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if !e.file_name().to_str().is_some_and(|n| all.contains_key(n)) && ours(&e.path()) {
-                let _ = std::fs::remove_file(e.path());
-            }
+        for name in self.exported().into_keys().filter(|n| !commands.contains_key(n)) {
+            let file = self.exports().join(name);
+            std::fs::remove_file(&file).map_err(|e| format!("cannot remove {}: {e}", file.display()))?;
         }
-        Ok(asked)
+        Ok(())
+    }
+
+    /// Publishes the commands of `list`, and makes `id` the box: the last thing that can fail.
+    /// Returns the new state, and the commands of the packages `of`. When it fails, the scripts
+    /// are those of `was` again.
+    fn commit(&self, id: &str, list: &List, of: &[String], was: &State) -> Result<(State, Vec<String>), String> {
+        let by_package = self.commands(list)?;
+        let asked = of.iter().filter_map(|n| by_package.get(n)).flat_map(|c| c.keys().cloned()).collect();
+        let state = State { id: id.to_string(), commands: by_package.into_values().flatten().collect() };
+        let done = self.publish(&state.commands).and_then(|_| write(&self.state_file(), state.text().as_bytes(), 0o600));
+        if let Err(e) = done {
+            return Err(match self.publish(&was.commands) {
+                Ok(()) => e,
+                Err(e2) => format!("{e}; and the commands are not as they were: {e2}"),
+            });
+        }
+        Ok((state, asked))
+    }
+
+    /// Makes a new box with `words` in it and the commands of `list`, in place of the one `was`
+    /// names, if any. When it fails that one is back, with its commands. It is removed last.
+    fn replace(&self, was: &State, words: &[String], list: &List, io: &mut Io) -> Result<(State, Vec<String>), String> {
+        let old = !was.id.is_empty();
+        let names: Vec<String> = list.keys().cloned().collect();
+        let done = (|| {
+            if old && !(self.podman(&["stop", "--time", "2", &was.id]) && self.podman(&["rename", &was.id, OLD])) {
+                return Err("the old box cannot be set aside (podman says why above)".to_string());
+            }
+            self.make()?;
+            self.install(words, io)?;
+            let id = self.look()?.new.ok_or("the new box is gone")?;
+            self.commit(&id, list, &names, was)
+        })();
+        let new = match done {
+            Ok(new) => new,
+            Err(e) => {
+                let after = match self.look().and_then(|f| self.settle(&f)) {
+                    Ok(_) if old => "the old box is back, as it was".to_string(),
+                    Ok(_) => "the new box was removed again".to_string(),
+                    Err(e) => format!("and what is left is not in order: {e}"),
+                };
+                return Err(format!("{e}; {after}"));
+            }
+        };
+        if old {
+            self.remove(&was.id).map_err(|e| format!("the new box is ready, but {e}"))?;
+        }
+        Ok(new)
     }
 
     /// What `apt-get install` gets to put a list back, and the names of the packages whose file
@@ -437,10 +609,14 @@ impl Boxes {
     /// `ao --deb`, once it is parsed and the files are looked at.
     fn deb(&self, a: &Args, io: &mut Io) -> Result<(), Failed> {
         let _lock = self.lock("ao --deb", io)?;
-        let there = self.recover()?;
+        let found = self.look()?;
+        let there = found.good().is_some();
         let mut list = self.read_list()?;
         let asked: Vec<&str> = a.names.iter().chain(&a.files).map(String::as_str).collect();
         io.say(&format!("ao: route deb: {}", asked.join(" ")));
+        if let Some((plan, _)) = found.left() {
+            io.say(&format!("ao: plan: {plan}"));
+        }
         let mut back = Vec::new();
         if there {
             io.say(&format!("ao: plan: install in the box {BOX}"));
@@ -456,15 +632,12 @@ impl Boxes {
             self.say_missing(&missing, io);
         }
         io.confirm(a.yes).map_err(Failed::Said)?;
+        let mut state = self.settle(&found)?;
         if there {
             self.start()?;
         } else {
-            self.pull()?;
-            if let Err(e) = self.make().and_then(|_| self.install(&back, io)) {
-                // A box that is not complete would be taken for one the next time.
-                self.remove(BOX);
-                return Err(format!("{e}; the new box was removed again").into());
-            }
+            self.pull(found.left().map(|(_, done)| done))?;
+            state = self.replace(&state, &back, &list, io)?.0;
         }
         // The files, copied to where the box and the next reset find them; under their
         // package's name once they are installed.
@@ -482,22 +655,24 @@ impl Boxes {
             }
             self.install(&words, io)
         })();
-        if let Err(e) = done {
-            for (copy, _) in &new {
-                let _ = std::fs::remove_file(copy);
-            }
-            return Err(e.into());
-        }
-        let mut names = a.names.clone();
-        for (copy, name) in new {
-            std::fs::rename(&copy, self.file_of(&name)).map_err(|e| format!("cannot keep the file of {name}: {e}"))?;
-            names.push(name);
-        }
+        let names: Vec<String> = a.names.iter().chain(new.iter().map(|(_, name)| name)).cloned().collect();
         for (i, name) in names.iter().enumerate() {
             list.insert(name.clone(), i >= a.names.len());
         }
+        let done = done.and_then(|_| self.commit(&state.id, &list, &names, &state).map_err(|e| format!("installed in the box, but not recorded, and its commands are not exported: {e}")));
+        let commands = match done {
+            Ok((_, commands)) => commands,
+            Err(e) => {
+                for (copy, _) in &new {
+                    let _ = std::fs::remove_file(copy);
+                }
+                return Err(e.into());
+            }
+        };
+        for (copy, name) in new {
+            std::fs::rename(&copy, self.file_of(&name)).map_err(|e| format!("cannot keep the file of {name}: {e}"))?;
+        }
         write(&self.list, list_text(&list).as_bytes(), 0o644)?;
-        let commands = self.export(&list, &names)?;
         io.say(&format!("ao: installed in the box {BOX}: {}", names.join(" ")));
         if commands.is_empty() {
             io.say(&format!("ao: no command came with it; a shell in the box: distrobox enter {BOX}"));
@@ -535,12 +710,16 @@ impl Boxes {
     /// `rang box reset deb`.
     fn reset(&self, yes: bool, io: &mut Io) -> Result<(), Failed> {
         let _lock = self.lock("rang box reset", io)?;
-        let there = self.recover()?;
+        let found = self.look()?;
+        let there = found.good().is_some();
         let list = self.read_list()?;
         if !there && list.is_empty() {
             return Err(format!("there is no box {BOX}; ao --deb makes it").into());
         }
         let (words, missing) = self.words(&list);
+        if let Some((plan, _)) = found.left() {
+            io.say(plan);
+        }
         if there {
             io.say(&format!("goes: the box {BOX}, with everything that was installed or changed in it by hand; programs that run in it are ended"));
         }
@@ -550,28 +729,9 @@ impl Boxes {
         io.say(&format!("stays: every file of your home, and the settings of the box's programs in {}", self.box_home().display()));
         self.room()?;
         io.confirm_as("rang box", yes).map_err(Failed::Said)?;
-        let image = self.ask(&["container", "inspect", "--format", "{{.Image}}", BOX]).map(|i| i.trim().to_string());
-        self.pull()?;
-        if there && !(self.podman(&["stop", "--time", "2", BOX]) && self.podman(&["rename", BOX, OLD])) {
-            return Err(format!("the box cannot be set aside; the next request puts it back ({OLD})").into());
-        }
-        if let Err(e) = self.make().and_then(|_| self.install(&words, io)) {
-            self.remove(BOX);
-            let after = match there {
-                true if self.podman(&["rename", OLD, BOX]) => "the old box is back, as it was".to_string(),
-                true => format!("the old box is there, as {OLD}, and the next request puts it back"),
-                false => "the new box was removed again".to_string(),
-            };
-            return Err(format!("{e}; {after}").into());
-        }
-        if there && !self.remove(OLD) {
-            return Err(format!("the new box is ready, and the old one cannot be removed: podman rm --force {OLD}").into());
-        }
-        // The old image, unless it is still the one in use: podman keeps that one.
-        if let Some(image) = image {
-            self.ask(&["rmi", &image]);
-        }
-        let commands = self.export(&list, &list.keys().cloned().collect::<Vec<_>>())?;
+        let state = self.settle(&found)?;
+        self.pull(found.left().map(|(_, done)| done))?;
+        let (_, commands) = self.replace(&state, &words, &list, io)?;
         io.say(&format!("rang box: the box {BOX} is new; its commands: {}", if commands.is_empty() { "none".to_string() } else { commands.join(" ") }));
         if io.json {
             let _ = writeln!(io.out, "{{\"ok\":true,\"verb\":\"reset\",\"box\":\"{BOX}\",\"packages\":[{}],\"missing\":{},\"commands\":{}}}", names.iter().map(|n| json_string(n)).collect::<Vec<_>>().join(","), pkg::json_names(&missing), pkg::json_names(&commands));
@@ -581,14 +741,14 @@ impl Boxes {
 
     /// `rang box list`: the boxes distrobox made for this account, and ours with its packages.
     fn show(&self, io: &mut Io) -> Result<(), Failed> {
-        self.names()?;
-        let rows = self.ask(&["ps", "-a", "--filter", "label=manager=distrobox", "--format", "{{.Names}}\t{{.Status}}\t{{.Image}}"]).unwrap_or_default();
+        let ours = self.look().map(|f| f.new.is_some());
+        let rows = self.ask(&["ps", "-a", "--filter", "label=manager=distrobox", "--format", "{{.Names}}\t{{.Status}}\t{{.Image}}"]).ok_or("podman does not work for this account: podman ps says why".to_string())?;
         let packages: Vec<String> = self.read_list()?.into_keys().collect();
         let mut objects = Vec::new();
         for row in rows.lines() {
             let mut f = row.split('\t').map(str::trim);
             let (name, status, image) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
-            let own: &[String] = if name == BOX { &packages } else { &[] };
+            let own: &[String] = if name == BOX && ours == Ok(true) { &packages } else { &[] };
             if io.json {
                 objects.push(format!("{{\"name\":{},\"status\":{},\"image\":{},\"packages\":{}}}", json_string(name), json_string(status), json_string(image), pkg::json_names(own)));
             } else {
@@ -722,7 +882,7 @@ mod tests {
     }
 
     /// A home with a podman and a distrobox that only keep a list of containers and write down
-    /// what they are asked. A program fails when the file `fail` holds the start of its words.
+    /// what they are asked.
     struct Fake {
         dir: PathBuf,
         b: Boxes,
@@ -737,17 +897,23 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("boxes-{test}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("home")).unwrap();
-            std::fs::write(dir.join("names"), "").unwrap();
+            std::fs::write(dir.join("containers"), "").unwrap();
+            // `containers` has a line per container: id, name, label. `full` has the ids of those a
+            // package was installed in. A program fails when `fail` holds the start of its words,
+            // or when it is the call `dead` or a later one (what a kill leaves behind).
             let head = format!(
-                "#!/bin/sh\ncd '{}'\nn=${{0##*/}}\necho \"$n $*\" >> log\n\
+                "#!/bin/sh\ncd '{}'\nn=${{0##*/}}\necho \"$n $*\" >> log; echo >> calls\n\
                  if [ -s fail ]; then f=$(cat fail); case \"$n $*\" in \"$f\"*) exit 1 ;; esac; fi\n\
-                 gone() {{ grep -vx \"$1\" names > new; mv new names; }}\n",
+                 if [ -s dead ] && [ $(wc -l < calls) -ge $(cat dead) ]; then exit 1; fi\n",
                 dir.display()
             );
-            let podman = "case $1 in ps) cat names ;; rm) for l; do :; done; gone \"$l\" ;; rename) gone \"$2\"; echo \"$3\" >> names ;;\n\
+            let podman = "case $1 in ps) cat containers ;; images) echo sha256:old-image ;;\n\
+                          rm) for l; do :; done; awk -v c=\"$l\" '$1 != c && $2 != c' containers > new; mv new containers ;;\n\
+                          rename) awk -v c=\"$2\" -v n=\"$3\" '$1 == c || $2 == c { $2 = n } 1' containers > new; mv new containers ;;\n\
                           container) echo old-image ;;\n\
-                          exec) case \"$*\" in *dpkg-deb*) sed -n 's/^Package: //p' \"$5\" ;; *'-L hello') echo /usr/bin/hello ;; *'-L tool') echo /usr/bin/tool ;; esac ;; esac\n";
-            let distrobox = "[ $1 != create ] || echo deb >> names\n";
+                          exec) case \"$*\" in *dpkg-deb*) sed -n 's/^Package: //p' \"$5\" ;; *'dpkg-query -W'*) echo installed hello; echo installed tool; echo config-files left ;;\n\
+                          *'-L hello') echo /usr/bin/hello ;; *'-L tool') echo /usr/bin/tool ;; *' install -- '*) awk '$2 == \"deb\" { print $1 }' containers >> full ;; esac ;; esac\n";
+            let distrobox = "[ $1 != create ] || { echo >> made; l=; case \"$*\" in *'--additional-flags --label pid.box=deb') l=deb ;; esac; echo \"box$(wc -l < made | tr -d ' ') deb $l\" >> containers; }\n";
             for (name, body) in [("podman", podman), ("distrobox", distrobox)] {
                 // `cp` writes the file that is run: a file this process had open for writing may be
                 // busy, by the child of another test (as with the lock, in `call`).
@@ -761,8 +927,21 @@ mod tests {
         fn fail(&self, words: &str) {
             std::fs::write(self.dir.join("fail"), words).unwrap();
         }
+        /// From which call on, counted from now, every program fails; 0: none does.
+        fn dies_at(&self, call: usize) {
+            let _ = std::fs::remove_file(self.dir.join("calls"));
+            std::fs::write(self.dir.join("dead"), if call == 0 { String::new() } else { call.to_string() }).unwrap();
+        }
+        /// The containers: `<id> <name> <label>` each.
         fn names(&self) -> String {
-            std::fs::read_to_string(self.dir.join("names")).unwrap()
+            std::fs::read_to_string(self.dir.join("containers")).unwrap()
+        }
+        fn put(&self, containers: &str) {
+            std::fs::write(self.dir.join("containers"), containers).unwrap();
+        }
+        /// Whether the packages of the list were installed in the container `id`.
+        fn full(&self, id: &str) -> bool {
+            std::fs::read_to_string(self.dir.join("full")).is_ok_and(|t| t.lines().any(|l| l == id))
         }
         fn log(&self) -> String {
             let l = std::fs::read_to_string(self.dir.join("log")).unwrap_or_default();
@@ -805,9 +984,9 @@ mod tests {
         assert!(!f.log().contains("pull") && !f.b.list.exists());
 
         let (code, out, err) = f.call(&["hello"], true);
-        assert_eq!((code, err.as_str(), f.names().as_str()), (0, "", "deb\n"));
+        assert_eq!((code, err.as_str(), f.names().as_str()), (0, "", "box1 deb deb\n"));
         assert!(out.ends_with("log in again\n") && out.contains("its commands: hello\n"), "{out}");
-        assert!(f.log().contains(&format!("distrobox create --yes --no-entry --name deb --image {IMAGE} --home {}", f.b.box_home().display())));
+        assert!(f.log().contains(&format!("distrobox create --yes --no-entry --name deb --image {IMAGE} --home {} --additional-flags --label pid.box=deb\n", f.b.box_home().display())));
 
         // A file: its copy is what is installed, and stays under the name of its package.
         let deb = f.dir.join("home/x.deb");
@@ -861,7 +1040,7 @@ mod tests {
         }
         std::os::unix::fs::symlink(f.b.exports().join("hello"), &own[3]).unwrap();
         // An exported command of a package that is no longer listed goes.
-        write(&f.b.exports().join("stale"), script("stale", "/usr/bin/stale").as_bytes(), 0o755).unwrap();
+        write(&f.b.exports().join("stale"), script("stale", "/usr/bin/stale", &f.b.label).as_bytes(), 0o755).unwrap();
         // A file the backup did not bring back.
         std::fs::write(&f.b.list, "hello\ngone file\n").unwrap();
         f.log();
@@ -870,51 +1049,172 @@ mod tests {
         assert_eq!(code, 2);
         assert!(out.contains("goes: the box deb") && out.contains("not here any more: gone") && out.contains("stays: every file of your home"), "{out}");
         assert!(err.starts_with("rang box: not confirmed"), "{err}");
-        assert_eq!(f.log(), "podman ps -a --format {{.Names}}\n");
+        assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
 
         let (code, out, err) = f.call(&[], true);
-        assert_eq!((code, err.as_str(), f.names().as_str()), (0, "", "deb\n"));
+        assert_eq!((code, err.as_str(), f.names().as_str()), (0, "", "box2 deb deb\n"));
         assert!(out.ends_with("the box deb is new; its commands: hello\n"), "{out}");
         assert!(own.iter().all(|p| p.symlink_metadata().is_ok()));
         assert_eq!(f.exports(), ["hello", "link", "mine"]);
-        // The old box went last, after the packages were put back.
+        // The old box went last, after the packages were put back and the commands were asked for.
         let log = f.log();
         let at = |w: &str| log.find(w).unwrap_or_else(|| panic!("no {w} in {log}"));
-        assert!(at("pull") < at("rename deb ") && at("rename deb ") < at("create") && at("install -- hello") < at("rm --force"), "{log}");
+        assert!(at("pull") < at("rename box1 ") && at("rename box1 ") < at("create") && at("install -- hello") < at("-L hello") && at("-L hello") < at("rm --force"), "{log}");
+        assert!(log.contains("rm --force --volumes --time 2 box1\n") && log.ends_with("podman rmi old-image\n"), "{log}");
     }
 
     #[test]
-    fn a_reset_that_fails_or_was_interrupted_gives_the_old_box_back() {
+    fn a_reset_that_fails_gives_the_old_box_and_its_commands_back() {
         let f = Fake::new("undo");
         assert_eq!(f.call(&["hello"], true).0, 0);
         f.log();
         f.fail("podman pull");
         let (code, _, err) = f.call(&[], true);
         assert!(code == 1 && err.contains("nothing was changed") && !f.log().contains("rename"), "{err}");
-        for step in ["distrobox create", "distrobox enter"] {
+        let hello = std::fs::read(f.b.exports().join("hello")).unwrap();
+        for step in ["podman rename", "distrobox create", "distrobox enter", "podman exec --user root --env DEBIAN_FRONTEND=noninteractive deb apt-get -y -o Dpkg::Options::=--force-confold install", "podman exec deb dpkg-query -W", "podman exec deb dpkg-query -L hello"] {
             f.fail(step);
             let (code, _, err) = f.call(&[], true);
-            assert!(code == 1 && err.contains("the old box is back, as it was"), "{err}");
-            assert_eq!(f.names(), "deb\n", "{step}");
+            assert!(code == 1 && err.contains("; the old box is back, as it was"), "{step}: {err}");
+            assert_eq!(f.names(), "box1 deb deb\n", "{step}");
+            assert_eq!(std::fs::read(f.b.exports().join("hello")).unwrap(), hello);
         }
-        assert_eq!(f.exports(), ["hello"]);
-        // Cut off while the new box was being made, and before it was.
+        // The new box is complete then, and stays; the next request removes the old one.
+        f.fail("podman rm");
+        let (code, _, err) = f.call(&[], true);
+        assert!(code == 1 && err.contains("the new box is ready, but the container box1 cannot be removed"), "{err}");
         f.fail("");
-        for names in ["deb.before-reset\ndeb\n", "deb.before-reset\n"] {
-            std::fs::write(f.dir.join("names"), names).unwrap();
-            assert_eq!(f.b.recover(), Ok(true));
-            assert_eq!(f.names(), "deb\n");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        assert!(f.names().lines().count() == 1 && !f.names().contains("box1"), "{}", f.names());
+    }
+
+    /// Runs `first` once for each call of a program it makes, dead from that call on, and looks at
+    /// what the next request finds and does.
+    fn stopped_at_each_call(test: &str, prepare: fn(&Fake), first: &[&str]) {
+        let (mut undone, mut finished) = (0, 0);
+        for call in 1.. {
+            assert!(call < 60, "it never ends");
+            let f = Fake::new(&format!("{test}-{call}"));
+            prepare(&f);
+            let had_box = !f.names().is_empty();
+            f.dies_at(call);
+            let code = f.call(first, true).0;
+            let calls = std::fs::read_to_string(f.dir.join("calls")).unwrap().lines().count();
+            f.dies_at(0);
+            if code == 0 && calls < call {
+                assert!(!had_box || undone > 0 && finished > 0, "undone {undone}, finished {finished}");
+                return;
+            }
+            // Without a yes the next request looks, says what is left to do, and changes nothing.
+            let before = f.names();
+            f.log();
+            let left = f.b.look().unwrap().left();
+            let (code, out, err) = f.call(&["hello"], false);
+            assert!(code == 2 && err.contains("nothing was changed") && f.names() == before, "call {call}: {err}");
+            assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
+            assert!(left.is_none_or(|(plan, _)| out.contains(&format!("ao: plan: {plan}\n"))), "call {call}: {out}");
+            // With it: the complete box, or none; never a half made one.
+            let state = f.b.settle(&f.b.look().unwrap()).unwrap();
+            let after = f.names();
+            assert!(f.b.look().unwrap().left().is_none());
+            if had_box || !after.is_empty() {
+                assert_eq!(after, format!("{} deb deb\n", state.id), "call {call}, before: {before}");
+                assert!(f.full(&state.id), "call {call}: {after} is not complete");
+                assert_eq!(f.exports(), ["hello"]);
+            }
+            match left {
+                Some((_, "the interrupted reset was undone")) => undone += 1,
+                Some((_, "the interrupted reset was finished")) => finished += 1,
+                _ => {}
+            }
+            assert_eq!(f.call(&["hello"], true).0, 0, "call {call}");
+            assert_eq!(f.names().lines().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_reset_stopped_at_any_call_is_undone_or_finished_by_the_next_request() {
+        stopped_at_each_call("stop-reset", |f| assert_eq!(f.call(&["hello"], true).0, 0), &[]);
+    }
+
+    #[test]
+    fn a_first_request_stopped_at_any_call_leaves_no_box_that_passes_for_a_complete_one() {
+        // The list of a backup: what makes the difference between a box and a complete one.
+        stopped_at_each_call("stop-first", |f| write(&f.b.list, b"hello\n", 0o644).unwrap(), &["hello"]);
+    }
+
+    #[test]
+    fn a_reset_stopped_while_the_commands_were_written_is_undone_with_them() {
+        let f = Fake::new("scripts");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        f.put("box1 deb.before-reset deb\nbox2 deb deb\n");
+        std::fs::remove_file(f.b.exports().join("hello")).unwrap();
+        write(&f.b.exports().join("newer"), script("newer", "/usr/bin/newer", &f.b.label).as_bytes(), 0o755).unwrap();
+        f.b.settle(&f.b.look().unwrap()).unwrap();
+        assert_eq!((f.names().as_str(), f.exports()), ("box1 deb deb\n", vec!["hello".to_string()]));
+        // The state file is gone, by hand: the box and its commands are taken as they are.
+        std::fs::remove_file(f.b.state_file()).unwrap();
+        let state = f.b.settle(&f.b.look().unwrap()).unwrap();
+        assert_eq!(state, State { id: "box1".to_string(), commands: commands_in("/usr/bin/hello") });
+        assert_eq!(State::parse(&state.text()), state);
+        assert_eq!((f.names().as_str(), f.exports()), ("box1 deb deb\n", vec!["hello".to_string()]));
+    }
+
+    #[test]
+    fn a_container_that_is_not_ours_is_never_touched() {
+        for (containers, name) in [("x1 deb.before-reset\nx2 deb\n", BOX), ("x2 deb\n", BOX), ("x1 deb.before-reset\n", OLD), ("x1 deb.before-reset\nbox1 deb deb\n", OLD), ("x1 deb\nbox1 deb.before-reset deb\n", BOX), ("x1 deb other\n", BOX)] {
+            let f = Fake::new("foreign-box");
+            assert_eq!(f.call(&["hello"], true).0, 0);
+            f.put(containers);
+            f.log();
+            for (words, yes) in [(&["hello"][..], false), (&["hello"], true), (&[], false), (&[], true)] {
+                let (code, _, err) = f.call(words, yes);
+                assert_eq!(code, 1, "{containers}");
+                assert!(containers.lines().count() == 2 || err.contains(&format!("the container {name} was not made by ao, and is left alone")), "{err}");
+                assert!(err.contains("was not made by ao") && err.contains("podman rename ") && err.ends_with("nothing was changed\n"), "{err}");
+            }
+            assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
+            assert_eq!((f.names().as_str(), f.exports()), (containers, vec!["hello".to_string()]));
         }
     }
 
     #[test]
     fn a_foreign_file_with_the_name_of_a_command_is_left_alone() {
+        // One the box never had: found when its files are known, and the new box goes again.
         let f = Fake::new("foreign");
         std::fs::create_dir_all(f.b.exports()).unwrap();
-        std::fs::write(f.b.exports().join("hello"), "mine").unwrap();
-        let (code, _, err) = f.call(&["hello"], true);
-        assert!(code == 1 && err.contains("was not written by ao"), "{err}");
-        assert_eq!(std::fs::read_to_string(f.b.exports().join("hello")).unwrap(), "mine");
+        let file = f.b.exports().join("hello");
+        std::fs::write(&file, "mine").unwrap();
+        std::fs::create_dir_all(f.b.list.parent().unwrap()).unwrap();
+        std::fs::write(&f.b.list, "hello\n").unwrap();
+        let (code, _, err) = f.call(&["tool"], true);
+        assert!(code == 1 && err.contains("was not written by ao") && err.contains("the new box was removed again"), "{err}");
+        assert_eq!((f.names().as_str(), std::fs::read_to_string(&file).unwrap().as_str()), ("", "mine"));
+        // One that took the place of a script: found before anything starts.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        let there = f.names();
+        std::fs::write(&file, "mine").unwrap();
+        f.log();
+        for words in [&["hello"][..], &[]] {
+            let (code, _, err) = f.call(words, true);
+            assert!(code == 1 && err.contains("move it away, and ask again; nothing was changed"), "{err}");
+        }
+        assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
+        assert_eq!((f.names(), std::fs::read_to_string(&file).unwrap().as_str()), (there, "mine"));
+    }
+
+    #[test]
+    fn a_box_that_does_not_answer_is_no_package_without_commands() {
+        let f = Fake::new("query");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        for step in ["podman exec deb dpkg-query -L hello", "podman exec deb dpkg-query -W"] {
+            f.fail(step);
+            let (code, out, err) = f.call(&["hello"], true);
+            assert!(code == 1 && err.contains("dpkg-query failed") && !out.contains("no command came with it"), "{step}: {out}{err}");
+            let (code, _, _) = f.call(&["tool"], true);
+            assert_eq!((code, f.exports(), f.b.read_list().unwrap().len()), (1, vec!["hello".to_string()], 1), "{step}");
+        }
     }
 
     #[test]

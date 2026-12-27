@@ -6,7 +6,8 @@
 #      doas rule, so that the logged-in user can look at what only root can read);
 #   2. boot 1, with a network interface: what the installer left for boxes, `podman run`, the
 #      requests that must be refused, `ao --deb ./test.deb` and `rang box reset deb` typed at
-#      the terminal (qemu.py answers their questions), and what a reset may not touch;
+#      the terminal (qemu.py answers their questions), what a reset may not touch, and one
+#      that is killed half way;
 #   3. boot 2, the same disk with no network interface: the exported command still answers,
 #      from a box that has to start first; what needs the network says so and changes nothing.
 #
@@ -128,6 +129,7 @@ echo "LIST: $(rang box list | tr -s ' ')"
 echo "WHERE: $(command -v t053-hello)"
 t053-hello 'a b' '$x' </dev/null; echo "HELLO-RC=$?"
 echo "CREATED: $(podman container inspect --format '{{.Id}}' deb)" > /tmp/id1
+echo "LABEL: $(podman container inspect --format '{{index .Config.Labels "@ID@.box"}}' deb)"
 etc ETC-AFTER
 
 # A package of the archive, and what the box is to the home: reachable, but not its HOME.
@@ -149,6 +151,21 @@ echo "CONTAINERS: [$(podman ps -a --format '{{.Names}}' | tr '\n' ' ')]"
 t053-hello again </dev/null; echo "HELLO2-RC=$?"
 hello </dev/null; echo "APT2-RC=$?"
 echo "KEPT: $(cat "$HOME/mine" "$data/boxes/deb-home/mine" "$data/export/bin/mine" | tr '\n' ' ')"
+echo "LABEL2: $(podman container inspect --format '{{index .Config.Labels "@ID@.box"}}' deb)"
+
+# A reset that is killed while the new box is made: the next request undoes it, after a yes.
+podman exec --user root deb touch /by-hand
+old=$(podman container inspect --format '{{.Id}}' deb)
+rang box reset deb --yes >/dev/null 2>&1 &
+i=0; until podman container exists deb.before-reset && podman container exists deb || [ "$i" -ge 900 ]; do i=$((i + 1)); sleep 1; done
+kill -9 $!; echo "KILLED=$?"
+names() { podman ps -a --format '{{.Names}}' | sort | tr '\n' ' '; }
+echo "HALF: [$(names)]"
+ao --deb hello </dev/null; echo "HALF-NOYES-RC=$?"
+echo "HALF-STILL: [$(names)]"
+ao --deb --yes hello >/dev/null; echo "UNDO-RC=$?"
+echo "UNDONE: [$(names)]"
+echo "OLD-BACK: $([ "$(podman container inspect --format '{{.Id}}' deb)" = "$old" ]; echo $?) $(podman exec deb test -e /by-hand; echo $?)"
 echo "INFO the box and its image: $(podman system df 2>/dev/null | tr -s ' ' | tr '\n' ';')"
 GUEST
 )
@@ -177,6 +194,10 @@ check "rang box reset deb says what goes and changes nothing without an answer" 
 	"goes: the box deb, with everything that was installed or changed in it by hand; programs that run in it are ended"
 check "Done-check: rang box reset deb makes it again, with its packages, and removes the old one" all "$out" "RESET-RC=0" "NEW: 1" "BY-HAND-LEFT: 1" \
 	"CONTAINERS: [deb ]" "HELLO: debian $DEFAULT_USER 1 [again]" "HELLO2-RC=7" "APT2-RC=0"
+check "the box has our label after it is made and after a reset" all "$out" "LABEL: deb" "LABEL2: deb"
+check "a killed reset is undone by the next request, after a yes and not before: the old box is back" all "$out" "KILLED=0" \
+	"HALF: [deb deb.before-reset ]" "HALF-NOYES-RC=2" "HALF-STILL: [deb deb.before-reset ]" "UNDO-RC=0" "UNDONE: [deb ]" "OLD-BACK: 0 0" \
+	"ao: plan: a reset was interrupted: it is undone first; the box it had set aside comes back, and a half made new one goes"
 check "a reset touches no file of the user" all "$out" "KEPT: mine mine mine "
 
 # --- 3. boot 2, with no network interface. ---

@@ -407,9 +407,18 @@ design (9, 6); views (7).
     `ao --deb` says before it makes the box that this is no protection. Software that is not trusted does not belong in it.
     Root in the box is the account outside: it cannot read `/etc/shadow`.
   - *`rang box reset deb`* says what goes (the container with everything changed in it by hand), what comes back and what stays,
-    and asks. It fetches the image first, keeps the old box under another name until the new one is complete, and puts it back
-    if anything fails; an interrupted reset is undone by the next request. It deletes no file of the home, the box's own home
-    included. It needs the network and refuses without. Only the box `deb` can be reset: of others nobody recorded the content.
+    and asks. It fetches the image first and keeps the old box under another name until the new one has its packages and its
+    commands are exported. Everything that can fail comes before the old one is removed, and a failure puts back the box and
+    the scripts. The commit point is one file replaced in one step, `~/.local/share/PRODUCT_ID/boxes/deb.state`: the id of the
+    complete box, and its commands. After an interruption, at whatever step, it says what to do: with the old id in it the
+    reset is undone, with the new id it is finished, and a box whose id it does not have is half made and goes. The next request
+    says which, and does it after the yes, not before. It deletes no file of the home, the box's own home included.
+  - *Which box is ours, a label says* (`PRODUCT_ID.box=deb`, from its creation on), never its name. A container somebody made
+    with the name `deb` or `deb.before-reset` is not touched, with `--yes` neither: the request is refused, with the command to
+    rename it. So is a request when a file of the person has the name of an exported command.
+  - *A box that does not answer is not an empty one*: when `dpkg-query` fails, the request fails and no script is removed. A
+    package of the list that is not in the box (its file was missing at a reset) is known from the list of all packages.
+  - A reset needs the network and is refused without. Only the box `deb` can be reset: of others nobody recorded the content.
     `rang box list` shows them; there is no `--box` or `--image` yet, `distrobox create` does that.
   - *1.5 GiB have to be free* before a box is made (the block on new boxes that D04.10 left to this task). Nothing here runs
     `podman system prune`.
