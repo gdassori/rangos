@@ -68,6 +68,8 @@ class Keyboard(screen.Case):
         """Waits until the account is logged in, then for a shell of it: its prompt is the last
         thing on the screen."""
         if self.comes(what, film_record.BOX, timeout=120, never=never):
+            # As a person does, not in the moment it is drawn (F110: that key can stay unread).
+            self.op.pause(1 * SLOW)
             self.op.key("alt", "ret")
             if self.comes("Alt+Enter in the launcher gives a shell", PROMPT + film_record.REST, last=True):
                 return True
@@ -82,6 +84,7 @@ class Keyboard(screen.Case):
     def logout(self):
         press(self.op, "exit\n")
         if self.comes("`exit` brings the launcher back", film_record.BOX):
+            self.op.pause(1 * SLOW)
             press(self.op, "log out\n")
 
     def answers(self, what, question, secret):
