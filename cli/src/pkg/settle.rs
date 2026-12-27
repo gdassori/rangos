@@ -13,13 +13,15 @@
 //!   operation found, with whatever somebody had staged in it, and that is in `index.ao` too;
 //! - `index.ao.note` says between which two commits the branch was to move. It is written
 //!   when `index.ao` is complete and on the disk, before the branch moves;
-//! - the git command that moves the branch may outlive this program for a moment. It holds
-//!   `index.ao` open, with the flock on it, and is waited for.
+//! - the git command that moves the branch may outlive this program for a moment. It is
+//!   waited for, and what is left of its own locks goes, before all of this
+//!   (`branch::settle`: the same rule, a lock is ours if it is the same file as our name).
 //!
 //! With the note there and the branch not moved yet, the branch is moved now: the change was
 //! made, and only its record is missing.
 //!
 //! Where that does not tell, nothing is touched, and the message says what to type.
+use super::branch::{move_branch, one_file, remove};
 use super::*;
 
 /// What `IndexLock` keeps next to git's index, by its git directory.
@@ -28,14 +30,6 @@ pub(super) fn own(git_dir: &Path) -> PathBuf {
 }
 pub(super) fn note(git_dir: &Path) -> PathBuf {
     git_dir.join("index.ao.note")
-}
-
-/// Whether two paths are one file. False when either is missing.
-fn one_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
-        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
-        _ => false,
-    }
 }
 
 /// The note: the last commit before, and the one the branch was to move to.
@@ -47,14 +41,6 @@ fn decode(note: &str) -> Option<(String, String)> {
     let id = |s: &str| s.len() >= 40 && s.bytes().all(|c| c.is_ascii_hexdigit());
     let (old, new) = note.strip_prefix("from ")?.strip_suffix('\n')?.split_once("\nto ")?;
     (id(old) && id(new)).then(|| (old.to_string(), new.to_string()))
-}
-
-/// Removes a file that may be gone already.
-pub(super) fn remove(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("cannot remove {}: {e}", path.display())),
-        _ => Ok(()),
-    }
 }
 
 /// Takes away what `IndexLock` keeps. git's lock, if it is ours, goes first and `index.ao`,
@@ -89,7 +75,7 @@ pub(super) fn settle(io: &mut Io) -> Result<(), String> {
     // A repository that cannot be read is not this function's to report: each operation
     // looks at it next, and says what that means for it.
     let Ok(git_dir) = git_dir() else { return Ok(()) };
-    if let Some(done) = settle_in(&git_dir, Duration::from_secs(10)).map_err(|e| format!("ao: {e}; nothing was changed"))? {
+    if let Some(done) = settle_in(&git_dir, branch::WAIT).map_err(|e| format!("ao: {e}; nothing was changed"))? {
         io.say(&format!("ao: {done}"));
     }
     Ok(())
@@ -97,15 +83,12 @@ pub(super) fn settle(io: &mut Io) -> Result<(), String> {
 
 fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
     let (own, note, lock, index) = (own(git_dir), note(git_dir), git_dir.join("index.lock"), git_dir.join("index"));
+    branch::settle(git_dir, wait)?;
     if std::fs::symlink_metadata(&own).is_err() {
         // The note goes before that file and comes after it: alone it says nothing.
+        Pending(git_dir.join("index.pending")).clear();
         return remove(&note).map(|()| None);
     }
-    // Free once the git command that moves the branch has ended, if it was left running.
-    let ended = Lock::take(&own, wait, &mut || {}).map_err(|e| match e {
-        LockError::Busy => format!("a git command that moves the branch of {ETC} was left running by an operation that was stopped, and does not end: run this again when it has"),
-        LockError::Failed(e) => format!("cannot look at what a stopped operation left in {}: {e}", git_dir.display()),
-    })?;
     let locked = one_file(&lock, &own);
     let text = match std::fs::read_to_string(&note) {
         Ok(text) => text,
@@ -121,7 +104,6 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
     let (old, new) = decode(&text).ok_or_else(|| format!("{} is malformed. {by_hand}", note.display()))?;
     let Ok(head) = git_out(&["rev-parse", "--verify", "HEAD^{commit}"]) else { return Ok(None) };
     let head = String::from_utf8_lossy(&head).trim().to_string();
-    free_the_branch(git_dir, &new)?;
     let commit = || git_out(&["log", "-1", "--format=%h (%s)", &new]).map_or_else(|_| new[..7].to_string(), |o| String::from_utf8_lossy(&o).trim().chars().filter(|c| !c.is_control()).collect());
 
     if locked {
@@ -136,7 +118,7 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
             // Everything was ready, and git's index lock has been ours since: the branch
             // goes where it was to go. Until then what was done would be left unrecorded.
             let subject = git_out(&["log", "-1", "--format=%s", &new])?;
-            move_branch(&ended._file, &format!("commit: {}", String::from_utf8_lossy(&subject).trim()), &new, &old).map_err(|e| format!("cannot record in {ETC} what a stopped operation did: {e}"))?;
+            move_branch(git_dir, &format!("commit: {}", String::from_utf8_lossy(&subject).trim()), &new, &old).map_err(|e| format!("cannot record in {ETC} what a stopped operation did: {e}"))?;
         }
         std::fs::rename(&lock, &index).map_err(|e| format!("cannot rename {} to {}: {e}", lock.display(), index.display()))?;
         let _ = std::fs::File::open(git_dir).and_then(|d| d.sync_all());
@@ -214,13 +196,12 @@ mod tests {
             std::fs::remove_file(&made).unwrap();
         }
         if matches!(at, At::Moved | At::Renamed) {
-            lock.move_branch("commit: add: ksh", &new, &old).unwrap();
+            move_branch(&git_dir, "commit: add: ksh", &new, &old).unwrap();
         }
         if at == At::Renamed {
             lock.becomes(&git_dir.join("index")).unwrap();
         }
-        // Killed: nothing is cleaned up, and the kernel drops the flock.
-        lock.file.unlock().unwrap();
+        // Killed: nothing is cleaned up.
         std::mem::forget(lock);
         Some(Stopped { repo, old, new, before })
     }
@@ -295,7 +276,8 @@ mod tests {
     #[test]
     fn a_git_that_still_moves_the_branch_is_waited_for() {
         let Some(s) = stopped("a_git_that_still_moves_the_branch", At::Ready) else { return };
-        let file = std::fs::File::open(s.repo.at(".git/index.ao")).unwrap();
+        // (What it holds, and what it is told: the tests of `branch`.)
+        let file = std::fs::File::create(s.repo.at(".git/branch.ao")).unwrap();
         file.try_lock().unwrap();
         let e = settle_in(&s.repo.at(".git"), Duration::ZERO).unwrap_err();
         assert!(e.contains("was left running"), "{e}");

@@ -116,6 +116,20 @@ SYNC
 cat > $M/usr/sbin/git <<'GIT'
 #!/bin/sh
 at=$(cat /root/at/cut 2>/dev/null)
+# Between the two halves of a move of the branch: git has both its locks, and is told to go on.
+case "$at $* " in "locked "*" update-ref "*)
+	rm -f /tmp/words; mkfifo /tmp/words; how=$(cat /root/at/how)
+	/usr/bin/git "$@" < /tmp/words & git=$!
+	exec 3> /tmp/words
+	while read -r word; do
+		if [ "$word" = commit ]; then
+			[ "$how" != kill ] || kill -9 $git
+			/root/at/cut-now $PPID; kill -9 $git; exit 1
+		fi
+		echo "$word" >&3
+	done
+	exec 3>&-; wait $git; exit ;;
+esac
 case "$at $* " in "image "*" hash-object "* | "ready "*" update-ref "*) /root/at/cut-now $PPID; exit 1 ;; esac
 /usr/bin/git "$@"; rc=$?
 case "$at $* " in "recorded "*" update-ref "*) /root/at/cut-now $PPID ;; esac
@@ -152,19 +166,30 @@ is() {
 	in_it rang diff >/tmp/apk 2>&1 || not "rang diff: $(head -n 3 /tmp/apk)"
 	tail -c +513 $M/boot/efi/Alpine/linux-lts.efi | tail -n +2 | cmp -s - $M/etc/kernel/cmdline || not "the boot image has the command line [$(tail -c +513 $M/boot/efi/Alpine/linux-lts.efi | tail -n +2)]"
 	[ "$(cut -d: -f1 $M/etc/passwd | sort)" = "$(cut -d: -f1 $M/etc/shadow | sort)" ] || not "accounts in shadow"
-	[ -z "$(find $M/etc -name '*.ao-tmp' -o -name '*+' -o -name '.apk.*' -o -name 'index.lock' -o -name 'index.ao*' -o -name 'HEAD.lock' -o -name '*.new')" ] || not "files left in /etc"
+	left_in_etc=$(find $M/etc -name '*.ao-tmp' -o -name '*+' -o -name '.apk.*' -o -name '*.lock' -path '*/.git/*' -o -name '*.ao' -o -name '*.new')
+	[ -z "$left_in_etc" ] || not "files left in /etc: $(echo "$left_in_etc" | tr '\n' ' ')"
 	[ ! -e "$WORK" ] || not "$WORK is left"
 	g fsck --strict >/tmp/apk 2>&1 || not "git fsck: $(head -n 3 /tmp/apk)"
 	[ ! -s /tmp/not ] || { sed 's/^/     ! /' /tmp/not; return 1; }
+}
+# told <words>: runs that; when it refuses for a lock of git's, that is removed as it says
+# a person has to, and it runs again. by_hand: those locks.
+told() {
+	run "$@"
+	while [ $rc = 1 ] && l=$(sed -n 's/.*as root: rm \(\/etc\/\.git\/[^)]*\.lock\)).*/\1/p' /tmp/log) && [ -n "$l" ] && [ -e "$M$l" ]; do
+		by_hand="$by_hand ${l#/etc/.git/}"; rm "$M$l"; run "$@"
+	done
 }
 # at <point> <kill|power> <generation>: a rollback to it that is cut there.
 at() {
 	echo "$1" > $M/root/at/cut; echo "$2" > $M/root/at/how; sync -f $M
 	P=/root/at: run rang rollback "$3"
-	if [ "$2" = power ]; then unmounted; mounted; fi
+	if [ "$2" = power ]; then unmounted; mounted; else reaped; fi
 	rm -f $M/root/at/cut $M/root/at/how
 	damaged=$(in_it apk audit --system | wc -l)
 }
+# What the killed one had started ends.
+reaped() { tries=0; while [ $tries -lt 50 ] && ps -o comm,args | grep -q '^git .*update-ref'; do tries=$((tries + 1)); sleep 0.1; done; }
 halted() { [ -e "$WORK/note" ]; }
 is "$B" && ok "the system to begin with is B" || bad "the system to begin with is B"
 unmounted; cp --sparse=always /disk.img /disk.b; mounted
@@ -212,18 +237,41 @@ for how in kill power; do
 	check "$how right after the commit, and one of somebody on top of it: done all the same, and ao goes on" \
 		eval '[ $left$rc = 10 ] && ! halted && [ "$(g log -3 --format=%s | cut -c1-12 | tr "\n" ,)" = "rm: mksh,a motd,rollback: to," ]'
 done
-# What a git that was moving the branch leaves when the power goes in it: its locks, one with
-# the id of the commit. (Rare in the cuts below, so it is made here.)
-fresh
-at ready power "$A"
-id=$(sed -n 's/^commit //p' "$WORK/note"); : > $M/etc/.git/HEAD.lock; echo "$id" > $M/etc/.git/refs/heads/main.lock
-run rang rollback "$A"
-check "power while git moves the branch, its locks left: they are taken away, and it ends" eval '[ -n "$id" ] && [ $rc = 0 ] && is "$A" && [ ! -e $M/etc/.git/HEAD.lock ]'
-fresh
-at ready power "$A"
-: > $M/etc/.git/HEAD.lock; echo "0123456789012345678901234567890123456789" > $M/etc/.git/refs/heads/main.lock
-run ao rm --yes mksh
-check "a lock of the branch with another commit in it is left alone" eval '[ $rc = 1 ] && [ -e $M/etc/.git/HEAD.lock ] && [ -e $M/etc/.git/refs/heads/main.lock ]'
+# All was ready for git to move the branch.
+for how in kill power; do
+	fresh
+	at ready $how "$A"
+	halted && [ "$(g rev-parse --short HEAD)" = "$B" ] && left=1 || left=0
+	by_hand=""; told rang rollback "$A"
+	check "$how before git moves the branch: nothing has to be removed by hand, and it ends" \
+		eval '[ $left$rc = 10 ] && [ -z "$by_hand" ] && is "$A"'
+done
+# While git moves the branch: its locks are there, and were given a name of ours.
+for how in kill power; do
+	fresh
+	at locked $how "$A"
+	halted && [ -e $M/etc/.git/HEAD.lock ] && [ -s $M/etc/.git/refs/heads/main.lock ] && left=1 || left=0
+	by_hand=""; told rang rollback "$A"
+	check "$how while git moves the branch: the locks it leaves are taken away, none by hand, and it ends" \
+		eval '[ $left$rc = 10 ] && [ -z "$by_hand" ] && is "$A"'
+done
+# The locks of somebody else, who lives, whatever is in them and whatever its name is.
+for theirs in "HEAD.lock refs/heads/main.lock" HEAD.lock refs/heads/main.lock; do
+	for how in kill power; do
+		fresh
+		at image $how "$A"
+		: > /tmp/end
+		( cd $M/etc/.git && for l in $theirs; do : > $l; done; while [ -e /tmp/end ]; do sleep 0.1; done; for l in $theirs; do mv $l /tmp/theirs || touch /tmp/lost; done ) & owner=$!
+		sleep 0.3; rm -f /tmp/lost
+		run rang rollback "$A"; r1=$rc; says "^rang rollback: /etc/.git/${theirs%% *} exists: .*nothing was changed" && s1=1 || s1=0
+		run ao rm --yes mksh; r2=$rc
+		for l in $theirs; do [ -e "$M/etc/.git/$l" ] || touch /tmp/lost; done
+		rm /tmp/end; wait $owner
+		run rang rollback "$A"
+		check "$how, then somebody else holds $theirs, empty: named and left alone, and when they are done it goes on" \
+			eval '[ $r1$r2$s1$rc = 1110 ] && [ ! -e /tmp/lost ] && is "$A"'
+	done
+done
 # The run that goes on after a power cut is stopped too, before it has put the packages
 # right: the next one has to know still that they are not to be believed.
 fresh
@@ -239,7 +287,7 @@ run rang rollback "$A"; run rang rollback "$B"
 begin=$(now); run rang rollback "$A"; took=$(($(now) - begin))
 echo "INFO a rollback takes $took ms here"
 rm -f /tmp/locks; touch /tmp/locks
-n=0 before=0 half=0 after=0 wrong=0
+n=0 by_hand="" before=0 half=0 after=0 wrong=0
 while [ $n -lt "$CUTS" ]; do
 	n=$((n + 1))
 	from=$(g rev-parse --short HEAD)
@@ -258,16 +306,17 @@ while [ $n -lt "$CUTS" ]; do
 	fi
 	[ $((n % 3)) != 0 ] || [ "$where" = "after" ] && end=$to || end=$from
 	# (While a lock is there git lets nobody commit.)
-	if [ $((n % 4)) = 0 ] && [ $where = half ] && [ ! -e $M/etc/.git/index.lock ] && [ ! -e $M/etc/.git/HEAD.lock ]; then 
+	if [ $((n % 4)) = 0 ] && [ $where = half ] && [ -z "$(find $M/etc/.git -name '*.lock')" ]; then
 		echo "cut $n" > $M/etc/motd; g commit -q -m "a motd" motd >/tmp/log 2>&1 || true; where="half, then a commit"
 	fi
-	run rang rollback "$end"
+	told rang rollback "$end"
 	if [ $rc != 0 ] || ! is "$end"; then
 		wrong=$((wrong + 1)); echo "     cut $n of $CUTS ($where), then to $end: status $rc"; sed 's/^/     | /' /tmp/log
 		fresh
 	fi
 done
-echo "INFO $n power cuts, the locks of git found after them:$(sort /tmp/locks | uniq -c | sed 's/  */ /g' | tr '\n' ','); $half between the generations, $((before + after)) before anything was changed or when all was"
+echo "INFO $n power cuts, the locks of git found after them:$(sort /tmp/locks | uniq -c | sed 's/  */ /g' | tr '\n' ','); $half between the generations, $((before + after)) before anything was changed or when all was; removed by hand, as told:${by_hand:- none}"
+check "F94: git's index lock had never to be removed by hand" eval 'case $by_hand in *index*) false ;; esac'
 check "Done-check: after each of $n power cuts the next command leads to all of one generation or the other, as asked" \
 	eval '[ $wrong = 0 ] && [ $half -ge 5 ]'
 
