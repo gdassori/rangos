@@ -1,0 +1,707 @@
+{
+  "ci": {
+    "boot_s": 3.0,
+    "branch": "main",
+    "event": "push",
+    "job_seconds": 6091,
+    "sizes": {
+      "initrd": 10201592,
+      "iso": 28688384,
+      "uki": 23857664
+    },
+    "steps_s": [
+      [
+        "setup",
+        0
+      ],
+      [
+        "build.sh check",
+        0
+      ],
+      [
+        "build.sh all",
+        259
+      ],
+      [
+        "boot test",
+        12
+      ],
+      [
+        "serial smoke command",
+        3
+      ],
+      [
+        "film tooling",
+        3
+      ],
+      [
+        "task tests (test/ci.list)",
+        5594
+      ],
+      [
+        "desktop smoke test",
+        116
+      ],
+      [
+        "recording of the film",
+        104
+      ]
+    ],
+    "tests": [
+      {
+        "cmd": "scripts/test-privacy-check",
+        "fail": 0,
+        "ok": 0,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/os-data-init.sh",
+        "fail": 0,
+        "ok": 35,
+        "result": "pass",
+        "seconds": 201
+      },
+      {
+        "cmd": "test/installer.sh",
+        "fail": 0,
+        "ok": 70,
+        "result": "pass",
+        "seconds": 202
+      },
+      {
+        "cmd": "test/vw-f6.sh",
+        "fail": 0,
+        "ok": 5,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/ownership.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 70
+      },
+      {
+        "cmd": "test/ao.sh",
+        "fail": 0,
+        "ok": 49,
+        "result": "pass",
+        "seconds": 156
+      },
+      {
+        "cmd": "test/showcase.sh",
+        "fail": 0,
+        "ok": 90,
+        "result": "pass",
+        "seconds": 23
+      },
+      {
+        "cmd": "site/test.py",
+        "fail": 0,
+        "ok": 193,
+        "result": "pass",
+        "seconds": 18
+      },
+      {
+        "cmd": "test/sbom.sh",
+        "fail": 0,
+        "ok": 105,
+        "result": "pass",
+        "seconds": 8
+      },
+      {
+        "cmd": "test/variants.sh",
+        "fail": 0,
+        "ok": 118,
+        "result": "pass",
+        "seconds": 737
+      },
+      {
+        "cmd": "test/smoke-terminal-test.py",
+        "fail": 0,
+        "ok": 16,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/console.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 42
+      },
+      {
+        "cmd": "test/ci-list-test.py",
+        "fail": 0,
+        "ok": 82,
+        "result": "pass",
+        "seconds": 1
+      },
+      {
+        "cmd": "test/film-test.py",
+        "fail": 0,
+        "ok": 99,
+        "result": "pass",
+        "seconds": 110
+      },
+      {
+        "cmd": "test/tmux-restart.sh",
+        "fail": 0,
+        "ok": 7,
+        "result": "pass",
+        "seconds": 14
+      },
+      {
+        "cmd": "test/boot-time-test.sh",
+        "fail": 0,
+        "ok": 139,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/esp-boot.sh",
+        "fail": 0,
+        "ok": 33,
+        "result": "pass",
+        "seconds": 136
+      },
+      {
+        "cmd": "test/esp-check.sh",
+        "fail": 0,
+        "ok": 54,
+        "result": "pass",
+        "seconds": 5
+      },
+      {
+        "cmd": "test/login-text.sh",
+        "fail": 0,
+        "ok": 14,
+        "result": "pass",
+        "seconds": 20
+      },
+      {
+        "cmd": "test/keyboard-table.sh",
+        "fail": 0,
+        "ok": 111,
+        "result": "pass",
+        "seconds": 5
+      },
+      {
+        "cmd": "test/keyboard.sh",
+        "fail": 0,
+        "ok": 35,
+        "result": "pass",
+        "seconds": 173
+      },
+      {
+        "cmd": "test/login-screen-test.py",
+        "fail": 0,
+        "ok": 19,
+        "result": "pass",
+        "seconds": 75
+      },
+      {
+        "cmd": "test/vw-look.sh",
+        "fail": 0,
+        "ok": 10,
+        "result": "pass",
+        "seconds": 11
+      },
+      {
+        "cmd": "test/version.sh",
+        "fail": 0,
+        "ok": 58,
+        "result": "pass",
+        "seconds": 4
+      },
+      {
+        "cmd": "test/telemetry-doc.sh",
+        "fail": 0,
+        "ok": 14,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/firmware-trim.sh",
+        "fail": 0,
+        "ok": 11,
+        "result": "pass",
+        "seconds": 0
+      },
+      {
+        "cmd": "test/kernel-upgrade.sh",
+        "fail": 0,
+        "ok": 37,
+        "result": "pass",
+        "seconds": 194
+      },
+      {
+        "cmd": "test/boot-image.sh",
+        "fail": 0,
+        "ok": 82,
+        "result": "pass",
+        "seconds": 13
+      },
+      {
+        "cmd": "test/screen.sh",
+        "fail": 0,
+        "ok": 16,
+        "result": "pass",
+        "seconds": 119
+      },
+      {
+        "cmd": "test/screen-test.py",
+        "fail": 0,
+        "ok": 9,
+        "result": "pass",
+        "seconds": 9
+      },
+      {
+        "cmd": "test/reproducible.sh",
+        "fail": 0,
+        "ok": 23,
+        "result": "pass",
+        "seconds": 297
+      },
+      {
+        "cmd": "test/hw-boot.sh",
+        "fail": 0,
+        "ok": 9,
+        "result": "pass",
+        "seconds": 29
+      },
+      {
+        "cmd": "test/variant-outputs.sh",
+        "fail": 0,
+        "ok": 12,
+        "result": "pass",
+        "seconds": 19
+      },
+      {
+        "cmd": "test/sockets.sh",
+        "fail": 0,
+        "ok": 20,
+        "result": "pass",
+        "seconds": 21
+      },
+      {
+        "cmd": "test/power.sh",
+        "fail": 0,
+        "ok": 58,
+        "result": "pass",
+        "seconds": 142
+      },
+      {
+        "cmd": "test/clock.sh",
+        "fail": 0,
+        "ok": 24,
+        "result": "pass",
+        "seconds": 215
+      },
+      {
+        "cmd": "test/services.sh",
+        "fail": 0,
+        "ok": 53,
+        "result": "pass",
+        "seconds": 174
+      },
+      {
+        "cmd": "test/backup.sh",
+        "fail": 0,
+        "ok": 50,
+        "result": "pass",
+        "seconds": 101
+      },
+      {
+        "cmd": "test/disk-full.sh",
+        "fail": 0,
+        "ok": 51,
+        "result": "pass",
+        "seconds": 243
+      },
+      {
+        "cmd": "test/apply.sh",
+        "fail": 0,
+        "ok": 43,
+        "result": "pass",
+        "seconds": 94
+      },
+      {
+        "cmd": "test/diff.sh",
+        "fail": 0,
+        "ok": 40,
+        "result": "pass",
+        "seconds": 119
+      },
+      {
+        "cmd": "test/gen-commands.sh",
+        "fail": 0,
+        "ok": 56,
+        "result": "pass",
+        "seconds": 2
+      },
+      {
+        "cmd": "test/cnf.sh",
+        "fail": 0,
+        "ok": 54,
+        "result": "pass",
+        "seconds": 47
+      },
+      {
+        "cmd": "test/cnf-installed.sh",
+        "fail": 0,
+        "ok": 9,
+        "result": "pass",
+        "seconds": 69
+      },
+      {
+        "cmd": "test/mise.sh",
+        "fail": 0,
+        "ok": 27,
+        "result": "pass",
+        "seconds": 91
+      },
+      {
+        "cmd": "test/agent.sh",
+        "fail": 0,
+        "ok": 38,
+        "result": "pass",
+        "seconds": 105
+      },
+      {
+        "cmd": "test/agent-context.sh",
+        "fail": 0,
+        "ok": 98,
+        "result": "pass",
+        "seconds": 79
+      },
+      {
+        "cmd": "test/agent-plugin.sh",
+        "fail": 0,
+        "ok": 44,
+        "result": "pass",
+        "seconds": 6
+      },
+      {
+        "cmd": "test/vw-run.sh",
+        "fail": 0,
+        "ok": 43,
+        "result": "pass",
+        "seconds": 14
+      },
+      {
+        "cmd": "test/vw-catalog.sh",
+        "fail": 0,
+        "ok": 24,
+        "result": "pass",
+        "seconds": 10
+      },
+      {
+        "cmd": "test/greetd.sh",
+        "fail": 0,
+        "ok": 66,
+        "result": "pass",
+        "seconds": 272
+      },
+      {
+        "cmd": "test/session.sh",
+        "fail": 0,
+        "ok": 49,
+        "result": "pass",
+        "seconds": 68
+      },
+      {
+        "cmd": "test/launcher-spike.sh",
+        "fail": 0,
+        "ok": 15,
+        "result": "pass",
+        "seconds": 41
+      },
+      {
+        "cmd": "test/launcher.sh",
+        "fail": 0,
+        "ok": 21,
+        "result": "pass",
+        "seconds": 5
+      },
+      {
+        "cmd": "test/launcher-tui.sh",
+        "fail": 0,
+        "ok": 36,
+        "result": "pass",
+        "seconds": 24
+      },
+      {
+        "cmd": "test/launcher-actions.sh",
+        "fail": 0,
+        "ok": 34,
+        "result": "pass",
+        "seconds": 102
+      },
+      {
+        "cmd": "test/launcher-agent.sh",
+        "fail": 0,
+        "ok": 40,
+        "result": "pass",
+        "seconds": 49
+      },
+      {
+        "cmd": "test/netstate.sh",
+        "fail": 0,
+        "ok": 91,
+        "result": "pass",
+        "seconds": 264
+      },
+      {
+        "cmd": "python3 test/wallpaper.py",
+        "fail": 0,
+        "ok": 0,
+        "result": "pass",
+        "seconds": 7
+      },
+      {
+        "cmd": "test/os-verify.sh",
+        "fail": 0,
+        "ok": 25,
+        "result": "pass",
+        "seconds": 33
+      },
+      {
+        "cmd": "test/secdb-scan.sh",
+        "fail": 0,
+        "ok": 29,
+        "result": "pass",
+        "seconds": 11
+      },
+      {
+        "cmd": "test/recovery.sh",
+        "fail": 0,
+        "ok": 45,
+        "result": "pass",
+        "seconds": 97
+      },
+      {
+        "cmd": "test/matrix-test.sh",
+        "fail": 0,
+        "ok": 94,
+        "result": "pass",
+        "seconds": 23
+      },
+      {
+        "cmd": "test/installer-firmware.sh",
+        "fail": 0,
+        "ok": 76,
+        "result": "pass",
+        "seconds": 3
+      },
+      {
+        "cmd": "test/installer-firmware-vm.sh",
+        "fail": 0,
+        "ok": 14,
+        "result": "pass",
+        "seconds": 82
+      },
+      {
+        "cmd": "test/installed-network.sh",
+        "fail": 0,
+        "ok": 80,
+        "result": "pass",
+        "seconds": 95
+      },
+      {
+        "cmd": "test/installer-run.sh",
+        "fail": 0,
+        "ok": 66,
+        "result": "pass",
+        "seconds": 63
+      },
+      {
+        "cmd": "test/installer-views.sh",
+        "fail": 0,
+        "ok": 95,
+        "result": "pass",
+        "seconds": 129
+      }
+    ]
+  },
+  "commit": "bd8f866d078c47be747833e55717f8e450253350",
+  "date": "2026-12-27T21:58:55Z",
+  "film": {
+    "bytes": 1574901,
+    "encoder": "ffmpeg version n9.0.2-17-g2a571b6068-20260930",
+    "file": "film.mp4",
+    "format": 2,
+    "fps": 15,
+    "frames": 1284,
+    "height": 800,
+    "items": [
+      {
+        "id": "passphrase",
+        "kind": "step",
+        "start": 2.6,
+        "title": "The disk asks for its passphrase"
+      },
+      {
+        "id": "login",
+        "kind": "step",
+        "start": 10.533,
+        "title": "Logged in, with no second question"
+      },
+      {
+        "id": "session",
+        "kind": "step",
+        "start": 14.733,
+        "title": "sway is up, with the launcher"
+      },
+      {
+        "id": "terminal",
+        "kind": "step",
+        "start": 18.333,
+        "title": "A terminal, with its key"
+      },
+      {
+        "id": "services",
+        "kind": "step",
+        "start": 21.6,
+        "title": "vw run services"
+      },
+      {
+        "id": "filter",
+        "kind": "step",
+        "start": 25.733,
+        "title": "The services, filtered"
+      },
+      {
+        "id": "processes",
+        "kind": "step",
+        "start": 31.0,
+        "title": "vw run processes"
+      },
+      {
+        "id": "confirm",
+        "kind": "step",
+        "start": 36.467,
+        "title": "An action asks first, and is answered no"
+      },
+      {
+        "id": "layout",
+        "kind": "step",
+        "start": 42.533,
+        "title": "rang session: the agent and a shell in one terminal"
+      },
+      {
+        "id": "launcher",
+        "kind": "step",
+        "start": 50.333,
+        "title": "The launcher completes a few letters"
+      },
+      {
+        "id": "program",
+        "kind": "step",
+        "start": 52.933,
+        "title": "A program started by the launcher"
+      },
+      {
+        "id": "browser",
+        "kind": "step",
+        "start": 62.133,
+        "title": "The browser"
+      },
+      {
+        "id": "page",
+        "kind": "step",
+        "start": 67.4,
+        "title": "A page, loaded and scrolled"
+      },
+      {
+        "id": "switch",
+        "kind": "step",
+        "start": 72.933,
+        "title": "Between the windows"
+      },
+      {
+        "id": "leave",
+        "kind": "step",
+        "start": 76.6,
+        "title": "The way out"
+      },
+      {
+        "id": "login-again",
+        "kind": "step",
+        "start": 82.067,
+        "title": "After the logout: the login screen"
+      }
+    ],
+    "notes": [],
+    "poster": {
+      "bytes": 54541,
+      "file": "film-poster.png",
+      "part": "launcher",
+      "sha256": "38d5e4ad384fb61d4da0f49f3bcf16f26236787794e2cfc501fb7779682817c1"
+    },
+    "render_seconds": 9.1,
+    "seconds": 85.6,
+    "sha256": "5e4ad25f1dfeb227d09b099013fd0500d8bc288c16e5fe701c0a15e7e0832215",
+    "width": 1280
+  },
+  "guest_uptime_s": {
+    "chromium": 14.3,
+    "page": 14.4,
+    "sway": 11.3,
+    "terminal": 15.0,
+    "view-confirm": 26.2,
+    "view-processes": 24.4,
+    "view-services": 16.6
+  },
+  "id": "52164089319",
+  "images": {
+    "01-desktop.png": {
+      "bytes": 11265,
+      "caption": "sway is up: a terminal window (foot) under the bar of the smoke test"
+    },
+    "02-browser.png": {
+      "bytes": 65795,
+      "caption": "the browser has just been started"
+    },
+    "03-github.png": {
+      "bytes": 65675,
+      "caption": "the browser has loaded a page from the network"
+    },
+    "04-vw-services.png": {
+      "bytes": 73127,
+      "caption": "vw run services.view in a terminal window in sway: the services of the machine as a table, the third one selected with j j",
+      "view": "services.view"
+    },
+    "05-vw-processes.png": {
+      "bytes": 67357,
+      "caption": "vw run processes.view in a terminal window in sway: two lines of text, a chart that gains a value a second (the memory available), the process table, two buttons",
+      "view": "processes.view"
+    },
+    "06-vw-confirm.png": {
+      "bytes": 73676,
+      "caption": "vw run disk.view in a terminal window in sway: a file system selected, the Unmount button pressed, and the confirmation with the command as it would run (left unanswered)",
+      "view": "disk.view"
+    }
+  },
+  "pass": true,
+  "smoke_format": 2,
+  "steps": {
+    "browser": "ok",
+    "desktop": "ok",
+    "page": "ok",
+    "terminal": "ok",
+    "view-confirm": "ok",
+    "view-processes": "ok",
+    "view-services": "ok"
+  },
+  "timings_s": {
+    "luks_prompt": 3.1,
+    "root_ready": 6.3
+  },
+  "title": "GitHub \u00b7 Change is constant. GitHub keeps you ahead. \u00b7 GitHub \u00b7 GitHub",
+  "url": "https://github.com/",
+  "view_window": "96x24",
+  "workflow_run_url": "https://github.com/gdassori/rangos/actions/runs/52164089319"
+}

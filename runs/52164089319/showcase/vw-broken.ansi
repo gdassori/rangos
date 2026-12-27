@@ -1,0 +1,10 @@
+rangos:~# cat /tmp/unknown-field.view; vw check /tmp/unknown-field.view; echo "exit status $?"
+view "X"
+table networks <- nmcli -t -f signal,ssid dev wifi | sep : | cols signal,ssid
+button "Connect" -> nmcli dev wifi connect {networks.name}
+/tmp/unknown-field.view:3:44: error: field `name` is not in cols of `networks` (signal,ssid)
+/tmp/unknown-field.view:3:44: warning: F6: {networks.name} may start with '-' and be read as an opti
+on; the renderer will refuse such values; use a literal prefix (--name={networks.name}) or '-- {netw
+orks.name!}'
+exit status 1
+rangos:~#
