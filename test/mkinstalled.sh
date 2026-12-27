@@ -387,6 +387,12 @@ done
 IFS=\$oldifs
 [ "\$found" -eq 0 ] && echo "mkinstalled: no overlay/ file content leaked onto the installed root ($noverlay checked)"
 
+# What the test put on the disk has not taken a service away: each one of a runlevel has its script.
+for s in /mnt/etc/runlevels/*/*; do
+	[ -x "/mnt/etc/init.d/\${s##*/}" ] || { echo "mkinstalled: FAIL: \${s#/mnt} is there, and /etc/init.d/\${s##*/} is not" >&2; exit 1; }
+done
+echo "mkinstalled: device manager: \$(ls /mnt/etc/runlevels/sysinit | grep -E '^(mdev|hwdrivers|udev|udev-trigger)\$' | tr '\n' ' ')"
+
 echo "mkinstalled: ESP contents size: \$(du -sh /mnt/boot/efi | tail -1 | cut -f1)"
 umount /mnt/boot/efi
 echo "mkinstalled: installed root size (ESP excluded): \$(du -sh /mnt | tail -1 | cut -f1)"

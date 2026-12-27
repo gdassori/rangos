@@ -297,7 +297,7 @@ it; a part of the list moves the film to its start.
 
 The system in the film is what the installer installs. What an install does not bring yet is on
 the test disk only (`test/film-disk-guest.sh`): sway with the keys and colours of the design, the
-terminal, the browser, udev and the two views. The kernel is told from outside to use the screen
+terminal, the browser and the two views. The kernel is told from outside to use the screen
 as its console, because the installed system asks for its passphrase on the serial line only, and
 to show there only its errors: it is still finding devices when that question comes, and would
 write about them over it.

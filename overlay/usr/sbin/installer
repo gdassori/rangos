@@ -634,11 +634,6 @@ BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2f
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
 
-# The login on the first console (T08.1, D08.1, D03.3; install_login below): greetd and its
-# login screen; elogind, whose PAM module gives the session its XDG_RUNTIME_DIR (and dbus,
-# which it talks over); bash, the shell of the account (ruling 1.26, D03.4); tmux, for
-# `rang session` (T08.10).
-LOGIN_PACKAGES="greetd greetd-tuigreet elogind dbus bash tmux"
 # The network, the time and the log (T11.21, D03.1, D03.5, D03.6; install_network below): what
 # recipe.conf gives the hardware variants for them (PACKAGES_core_hw).
 NETWORK_PACKAGES="eudev dbus elogind networkmanager networkmanager-wifi networkmanager-cli networkmanager-tui iwd wireless-regdb iproute2 chrony"
@@ -646,6 +641,11 @@ NETWORK_PACKAGES="eudev dbus elogind networkmanager networkmanager-wifi networkm
 DOAS_PACKAGES="doas-sudo-shim"
 # The configuration of all of them, as the tree it is on the installed system.
 INSTALLED_FILES=/usr/share/os/installed
+# The login on the first console (T08.1, D08.1, D03.3; install_login below): greetd and its
+# login screen; elogind, whose PAM module gives the session its XDG_RUNTIME_DIR (and dbus,
+# which it talks over); bash, the shell of the account (ruling 1.26, D03.4); tmux, for
+# `rang session` (T08.10).
+LOGIN_PACKAGES="greetd greetd-tuigreet elogind dbus bash tmux"
 
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
@@ -874,6 +874,25 @@ wifi_joined() {
 	return 1
 }
 
+# put_wifi <file>: copies one profile of the medium to the disk ($cw_dir), if the repository
+# of /etc ignores it there. What is there already, or a link on the way, is not touched: the
+# copy is made in a new file of our own, which `ln` puts in place without overwriting. Its
+# name begins with a dot, so NetworkManager would not read it.
+put_wifi() {
+	for cw_d in "$target/etc" "$target${cw_dir%/*}" "$target$cw_dir"; do
+		[ ! -L "$cw_d" ] || return 1
+	done
+	cw_to=$target$cw_dir/${1##*/}
+	[ ! -e "$cw_to" ] && [ ! -L "$cw_to" ] || return 1
+	etc_git check-ignore -q -- "${cw_dir#/etc/}/${1##*/}" && mkdir -p "$target$cw_dir" || return 1
+	cw_tmp=$(umask 077 && mktemp "$target$cw_dir/.wifi-XXXXXX") || return 1
+	cw_rc=0
+	etc_git check-ignore -q -- "${cw_dir#/etc/}/${cw_tmp##*/}" && cp "$1" "$cw_tmp" &&
+		chown 0:0 "$cw_tmp" && chmod 600 "$cw_tmp" && ln -T "$cw_tmp" "$cw_to" || cw_rc=1
+	rm -f "$cw_tmp"
+	return $cw_rc
+}
+
 # carry_wifi (T11.21): the Wi-Fi networks joined on this medium, with their passphrases, so
 # that a laptop without a cable has a network at its first start. The files are
 # NetworkManager's own (/etc/NetworkManager/system-connections), copied as they are, mode
@@ -891,14 +910,9 @@ carry_wifi() {
 		[ -f "$f" ] && [ ! -L "$f" ] && wifi_uuid "$f" || continue
 		if ! wifi_joined "$wu"; then
 			cw_unknown=$((cw_unknown + 1))
-			continue
-		fi
-		cw_to=$target$cw_dir/${f##*/}
-		if etc_git check-ignore -q -- "${cw_dir#/etc/}/${f##*/}" 2>/dev/null &&
-			{ mkdir -p "$target$cw_dir" && (umask 077 && cp "$f" "$cw_to") && chown 0:0 "$cw_to" && chmod 600 "$cw_to"; } 2>/dev/null; then
+		elif put_wifi "$f" 2>/dev/null; then
 			cw_n=$((cw_n + 1))
 		else
-			rm -f "$cw_to" 2>/dev/null
 			cw_failed=$((cw_failed + 1))
 		fi
 	done
@@ -1471,7 +1485,7 @@ run_install() {
 	i=0
 	# base_packages/NETWORK_PACKAGES/DOAS_PACKAGES/LOGIN_PACKAGES/fw_packages/extra_pkgs: deliberately
 	# unquoted, one word (package name) per apk argument - all are space-separated lists, never a single
-	# glob-able path.
+	# glob-able path. What two of the lists name is installed once.
 	# shellcheck disable=SC2086
 	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \

@@ -74,7 +74,7 @@ ABOUT = (
 )
 FROM_TEST_DISK = (
     "What an install does not bring yet and is on this test disk: sway with its keys and colours, the terminal, the "
-    "browser, udev, the two views; and the kernel is told from outside to use the screen as its console, for its errors only."
+    "browser, the two views; and the kernel is told from outside to use the screen as its console, for its errors only."
 )
 # Format 1: what the page calls the part of the graphical smoke test, by the "desktop" of the film.
 DESKTOP_WORDS = {

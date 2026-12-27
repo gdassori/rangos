@@ -66,7 +66,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `networkmanager`, `chronyd`, `syslog`, `elogind`, `greetd`, `os-netstate`, `os-ready`); there
   is no `os-data`/`os-state` step (D03.9, superseded) because `/etc` and `/var` are already
   the persistent root, not a RAM overlay needing bind mounts from `/data`. `zram` swap is
-  started in `boot` (`zram-init`, X21.2); no hibernation, no resume cmdline.
+  started in `boot` (`os-zram`, D04.6); no hibernation, no resume cmdline.
 - `hwdrivers`, `udev-settle` and `acpid` are not enabled (D03.2, D03.7); `mdev` runs on core-vm only.
 - iwd is started by its own init script (`iwd` in `default`); on core-vm it exits because linux-virt
   has no cfg80211 (measured, spike S2: `iwd [stopped]`, harmless, disabled on core-vm).
@@ -91,7 +91,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   memory, and `/var/log/messages` (2 MiB, 8 older files) when it is on a disk.
 - Wi-Fi joined on the medium (T11.21): the installer copies NetworkManager's profile
   (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only a file that
-  the `/etc` repository ignores (X22), asked of git for each one. Not iwd's file in
+  the `/etc` repository ignores (X22), asked of git for each one. What is at the destination
+  already, or a link on the way, is left as it is and counted as not carried over. Not iwd's file in
   `/var/lib/iwd`: NetworkManager holds the passphrase and gives it to iwd, which writes its own.
   Only with proof of a join: a time above 0 for the profile, from NetworkManager itself
   (`connection.timestamp`; measured with 1.58: set at once when a connection is up, and in the file
@@ -102,6 +103,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
   modules. The drivers of the network cards are not in the image yet (T02.17), so iwd has no device.
+- None of these services waits for a connection before it returns, so the login that comes after them does
+  not either (measured: networkmanager 0.1 s, chronyd 0.01 s, also with a connection on which nothing
+  answers; `test/installed-network.sh` compares a start with a card and one without). One that fails has its
+  line in `/var/log/messages`. `XDG_RUNTIME_DIR` comes from `pam_elogind` alone; the other module
+  `base-session` would take, `pam_rundir`, is not installed.
 - Nothing listens on the network. chronyd holds a UDP socket on a random port while it looks up its
   NTP pool, 5 s at most and again at each retry without a network; it serves no time (no `allow`).
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
@@ -139,7 +145,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Rejected: seatd (no runtime dir, no logind API, no sleep handling: we would rebuild half of
   elogind in shell); polkit (not needed, D03.5).
 - Verified (T08.1, 2026-12-26, `test/greetd.sh`): on the installed system the session greetd opens has
-  `XDG_RUNTIME_DIR`, made by `pam_elogind`. Power key, lid and sleep are T03.4.
+  `XDG_RUNTIME_DIR`, made by `pam_elogind`.
+- Verified (T03.4, `test/power.sh`, installed disk in QEMU): `loginctl list-sessions` has that session;
+  `loginctl poweroff` and the power key end the machine, so `acpid` stays out (R03.3 did not happen); sleep and
+  waking work. The lid and a real laptop are not verified. Without polkit elogind refuses `loginctl suspend`,
+  `reboot` and `poweroff` to the user ("Access denied"): the user's way is `rang power` (D03.7).
 
 ### D03.4 Users and privilege: doas
 - Decision: `DEFAULT_USER` (recipe) is created by the installer: uid 1000, shell `/bin/bash`
@@ -161,7 +171,18 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Honest limit: the agent has the same uid as the user, so doas stops silent escalation, not a
   malicious same-uid process. The sandbox (6) is the boundary for that.
 - Rejected: sudo (size, sudoers surface); polkit (python/glib weight, JS rules); `su` only (no audit trail).
-- Verified: not yet. T03.4 checks per-tty `persist` behaviour on Alpine doas 6.8.2.
+- As built (T03.4, doas 6.8.2, measured). The rules are files the installer writes in `/etc/doas.d`:
+  `10-wheel.conf` (`permit persist :wheel`), `ao.conf` (D05.1), `power.conf` (D03.7). The account is in `wheel`
+  only; the other groups come with what needs them.
+  - `persist` is narrower than a tty: it belongs to one shell process on one terminal, for five minutes. A script
+    or a second shell on the same terminal is asked again. `doas -n` fails while a password would be needed, even
+    in those five minutes.
+  - A program without a terminal is refused ("a tty is required") and cannot give the password on stdin.
+  - Hole: for those five minutes a program of the same account that reaches the tmux socket can type
+    `doas <command>` into the shell that has the timestamp (`tmux send-keys`) and is root. The sandbox of an agent
+    (T06.5) must not have the tmux socket. The other way to type into a terminal, TIOCSTI, is off for everyone
+    (`dev.tty.legacy_tiocsti=0`).
+  - `priv-run` is in the image and on the disk; nothing calls it before T06.2.
 
 ### D03.5 Networking: NetworkManager + iwd, iproute2
 - Packages: networkmanager, networkmanager-wifi, networkmanager-cli, networkmanager-tui (nmtui,
@@ -257,6 +278,21 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   to do; `acpid` is 86 KiB but a second owner of the same events. If T03.4 shows elogind cannot
   power off cleanly under OpenRC, acpid is the fallback (core-vm only needs the QEMU power button).
 - Rejected: tlp, power-profiles-daemon (dependencies above); `s2idle` forced off (no evidence).
+- As built (T03.4); this replaces what differs above.
+  - Verbs: `rang power [profile <saver|balanced|performance>|suspend|off|reboot]` and
+    `rang brightness [--keyboard] [<n>%|+<n>%|-<n>%]`. Sleep is `rang power suspend`; there is no `rang suspend`.
+  - What the machine does not have is an answer, not an error: exit 0, `"available":false` and a `reason` in words
+    (`rang power --json` has `null` for it, `suspend` false). Failing at something the machine has is an error. A
+    caller reads `done` or `available`, not the exit status alone.
+  - Root: `/usr/libexec/os/power-priv` behind `permit nopass`, because the keys of the machine do the same without a
+    password. It knows these words and nothing else. So any program of the account can turn the machine off, an
+    agent too, until its sandbox (T06.5: no new privileges) stops doas; the text for agents says not to.
+  - The udev rule runs `rang power auto`: it sets a profile only when the source of the power changes, so the
+    choice of the person stays until then.
+  - No `brightnessctl`: `rang` writes the value itself, needs no group `video`, and never sets a screen below its
+    lowest step.
+  - Not built: the notice at 10 % and the sleep at 4 % (`os-battery`, no task has it), and a lock when the machine
+    wakes on the console.
 
 ### D03.8 Logs
 - Decision: busybox `syslogd` + `klogd` (Alpine `syslog` service). Live medium (X21.1):

@@ -154,6 +154,10 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 - Why. A RAM root makes resume-from-disk a design of its own (the root would have to be restored with the swap
   image, requiring an encrypted swap partition sized above RAM and an initrd resume path before the root is built). The
   ruling set (RAM OS, developers) does not ask for it, and the secret-leak argument favours none.
+- As built (T04.4): the service `os-zram` in `boot`, on the installed disk and on the hardware variants of the live
+  medium, not on core-vm. Not the package `zram-init`: it is 12 KiB but brings `util-linux-misc`, `e2fsprogs-extra`
+  and others, 3.3 MiB, and wants the service `swap`, which this system does not have. Verified: `test/power.sh` (disk),
+  `test/services.sh` (medium).
 - Rejected: encrypted swap partition + resume (deferred to a post-1.0 task with its own spike); swap file on `/data`
   (leaks plaintext pages if the volume is unlocked while hibernated; mixes with LUKS state).
 

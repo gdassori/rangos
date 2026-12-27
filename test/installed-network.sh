@@ -29,11 +29,19 @@ no() { ! "$@"; }
 if [ "${1:-}" = in-container ]; then
 	set -e
 	installer=$ROOT/overlay/usr/sbin/installer
-	sed -n '/^wifi_uuid() {/,/^}/p; /^wifi_joined() {/,/^}/p; /^carry_wifi() {/,/^}/p' "$installer" > /tmp/functions
+	sed -n '/^wifi_uuid() {/,/^}/p; /^wifi_joined() {/,/^}/p; /^put_wifi() {/,/^}/p; /^carry_wifi() {/,/^}/p' "$installer" > /tmp/functions
 	die() { echo "die: $*"; exit 1; }
 	log() { echo "log: $*"; }
-	# git, for the one question asked of it: one path, one line of /tmp/ignored.
-	etc_git() { [ "$1 $2 $3 $#" = "check-ignore -q -- 4" ] && grep -qxF -- "$4" /tmp/ignored; }
+	# git, for the one question asked of it: one path, one line of /tmp/ignored; the file the
+	# copy is made in has a name of its own each time ($temporary: ignored, yes or no).
+	temporary=yes
+	etc_git() {
+		[ "$1 $2 $3 $#" = "check-ignore -q -- 4" ] || return 1
+		case $4 in
+		NetworkManager/system-connections/.wifi-??????) [ $temporary = yes ] ;;
+		*) grep -qxF -- "$4" /tmp/ignored ;;
+		esac
+	}
 	. /tmp/functions
 	from=/etc/NetworkManager/system-connections stamps=/var/lib/NetworkManager/timestamps
 	empty() { target=/tmp/target; rm -rf $target; mkdir $target; }
@@ -117,10 +125,32 @@ $could 1$again:./etc/NetworkManager/system-connections/old" ]
 	target=/small; carry; failed "no space on the target"
 	empty; mkdir -p $target/etc; : > $target/etc/NetworkManager
 	carry; failed "the directory cannot be made" ./etc/NetworkManager
-	for c in cp chown chmod; do
+	temporary=no; empty; carry; failed "the repository does not ignore the file the copy is made in"
+	temporary=yes
+	for c in mktemp cp chown chmod ln; do
 		eval "$c() { for last; do :; done; echo \"$c: \$last: Read-only file system\" >&2; return 1; }"
 		empty; carry; failed "$c fails"
 		unset -f $c
+	done
+	# What is there already is not ours: not written, not removed, and what a link points to
+	# neither. All of it is compared, names, kinds, links and contents.
+	there() { find $target /tmp/other -exec stat -c '%n %F %a %N' {} + | sort; find $target /tmp/other -type f -exec cksum {} + | sort; }
+	stays() {
+		before=$(there); carry
+		check "carry_wifi: $1: stays as it was, one general line, nothing left there" [ "$rc:$out" = "0:$could 1$again" -a "$(there)" = "$before" ]
+	}
+	kept() { empty; rm -rf /tmp/other; mkdir -p $target$from /tmp/other; echo other > /tmp/other/file; to="$target$from/Home Net.nmconnection"; }
+	for i in ignored committed; do
+		[ $i = ignored ] || : > /tmp/ignored
+		kept; echo theirs > "$to"; stays "a file there already, $i"
+		kept; ln -s /tmp/other/file "$to"; stays "a link there already, $i"
+		kept; ln -s /tmp/other/none "$to"; stays "a dangling link there already, $i"
+		kept; mkdir "$to"; stays "a directory there already, $i"
+		kept; ln -s /tmp/other "$to"; stays "a link to a directory there already, $i"
+	done
+	echo "NetworkManager/system-connections/Home Net.nmconnection" > /tmp/ignored
+	for d in $from ${from%/*} /etc; do
+		kept; rm -rf $target$d; ln -s /tmp/other $target$d; stays "$d is a link"
 	done
 	exit $fail
 fi
@@ -230,6 +260,8 @@ echo "USER-NM-PSK: $(nmcli -s -g 802-11-wireless-security.psk connection show uu
 doas sh -s <<'ROOTSH'
 export EINFO_COLOR=NO NO_COLOR=1 TERM=dumb HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 echo '$ rc-status -a'; rc-status -a | cat
+# The two modules /usr/lib/pam.d/base-session can take that directory from.
+echo "RUNTIME-DIR: $(cd /usr/lib/security && ls | grep -E '^pam_(rundir|elogind)[.]so$' | tr '\n' ' ')"
 echo "NETWORKING-ENABLED: $(ls /etc/runlevels/*/networking /etc/runlevels/*/mdev /etc/runlevels/*/hwdrivers 2>/dev/null | wc -l)"
 echo "DHCP-CLIENTS: $(ps -o args | grep -c -E '^[^ ]*(udhcpc|dhcpcd|dhclient)( |$)')"
 echo "KERNEL-ADDR: $(ip -4 -o addr show dev eth0 | awk '{ print $4 }' | tr '\n' ' ')"
@@ -296,6 +328,7 @@ check "NetworkManager has it as a Wi-Fi network, with the passphrase" eval \
 check "no commit of /etc holds the file or the passphrase (X22)" eval \
 	'line "GIT-PATHS: 0" && line "GIT-OBJECTS: 0" && printf "%s\n" "$out" | grep -qxE "GIT-LOOKED: [1-9][0-9]*"'
 check "no other file of the disk holds the passphrase, no log either" line "ON-DISK: [/etc/NetworkManager/system-connections/joined.nmconnection ]"
+check "XDG_RUNTIME_DIR comes from one place, elogind: no pam_rundir on the disk" line "RUNTIME-DIR: pam_elogind.so "
 check "chronyd runs and answers" eval 'printf "%s\n" "$out" | grep -qxE "CHRONY: 0 [1-9]"'
 check "syslog and klogd write /var/log/messages, at most 9 files of 2 MiB (D03.8)" eval \
 	'line "LOG-FILE: 1" && line "LOG-KERNEL: yes" && line "LOG-OPTIONS: -t -s 2048 -b 8 -n"'

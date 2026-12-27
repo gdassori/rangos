@@ -33,10 +33,10 @@ ROOT=$(dirname "$TESTDIR")
 # design. One per line, "<absolute path>|<reason>"; matched as whole paths, no patterns,
 # no directories standing for their content. Anything else the audit prints fails the test.
 ALLOWED=$(cat <<'LIST'
-/var/cache/tuigreet|package greetd-tuigreet: the cache of the login screen, which runs as the account greetd (T08.1)
-/var/lib/greetd|package greetd: the home of the account greetd (T08.1)
 /var/lib/chrony|package chrony: the drift file of the clock; chronyd gives root up and runs as the account chrony (T11.21)
 /var/log/chrony|package chrony: the statistics chronyd can write, as the same account (T11.21)
+/var/cache/tuigreet|package greetd-tuigreet: the cache of the login screen, which runs as the account greetd (T08.1)
+/var/lib/greetd|package greetd: the home of the account greetd (T08.1)
 LIST
 )
 

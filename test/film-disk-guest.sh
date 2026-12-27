@@ -12,17 +12,12 @@
 #   - the environment sway needs from a login on the console, but for XDG_RUNTIME_DIR, which
 #     the login gives (the script `session-sway` will give the rest, D08.3);
 #   - two views in the directory of the user's views, copied there by test/mkinstalled.sh:
-#     the system ships none yet;
-#   - eudev, which tells sway of the keyboard and the mouse (T03.9 brings it with its
-#     services). Here film-start.sh starts it, and only in the boot that is filmed: its
-#     service files stay off the disk, so the boot of the smoke test is as it was.
+#     the system ships none yet.
+# eudev, which tells sway of the keyboard and the mouse, is the installer's own (T11.21).
 # The login is the installer's own (T08.1), and it gives a shell. When it starts the session
 # itself, the profile script below goes, and so does the typed `sway` in test/film_record.py
 # (login).
 
-# If the mirror cannot give the package, the smoke test runs all the same; there is no film.
-timeout 180 apk --root /mnt --keys-dir /etc/apk/keys --no-cache add eudev '!udev-init-scripts-openrc' ||
-	echo "mkinstalled: eudev could not be installed: there will be no film of this disk"
 # seatd gives the screen and the input devices to the members of its group.
 chroot /mnt addgroup "$DEFAULT_USER" seat
 
@@ -147,8 +142,6 @@ cat > /mnt/usr/local/bin/film-start.sh <<'FILMSTART'
 # the kernel command line). Prints nothing on the screen; /run/film-ready is there when it is
 # done, and test/film_record.py starts sway after that.
 exec >/dev/null 2>&1
-udevd --daemon
-udevadm trigger --action=add
 udevadm settle --timeout=10
 : > /run/film-ready
 FILMSTART
