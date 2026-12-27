@@ -237,11 +237,11 @@ def fail(vm, why):
     return 1
 
 
-def sync(vm, tag):
+def sync(vm, tag, timeout=20):
     """Send an echo whose output differs from its echoed input; wait for it."""
     pos = len(vm.text())
     vm.send(f"echo {tag}$((6*7))\n")
-    return vm.wait_for(rf"{tag}42", 20, pos)
+    return vm.wait_for(rf"{tag}42", timeout, pos)
 
 
 def prime(vm):
@@ -263,8 +263,64 @@ LUKS_PROMPT = r"Enter passphrase for [^:\n]+: "
 MAX_ANSWERS = 40
 
 
-def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret="", new_secret=""):
-    """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout.
+# What is sent to the guest over the serial line can lose characters (F123): the kernel of a
+# machine that wakes sets the serial port up again, and what arrives meanwhile is gone, up to
+# eleven characters in a row, without a word in its log (it is no overrun). So nothing sent is
+# run before the guest has said what arrived, and it is sent this many times at most.
+SENDS = 3
+# The seconds an answer that says what arrived may take, at least.
+ANSWER = 20.0
+# What is sent becomes this file in the guest, with .b64 and .sh after it.
+CMD = "/tmp/cmd"
+
+
+def cksum(data):
+    """What `cksum` prints for these bytes (POSIX): "<CRC> <size>"."""
+    crc, n = 0, len(data)
+    for byte in data + n.to_bytes((n.bit_length() + 7) // 8, "little"):
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = (crc << 1 ^ (0x04C11DB7 if crc & 0x80000000 else 0)) & 0xFFFFFFFF
+    return f"{crc ^ 0xFFFFFFFF} {n}"
+
+
+def damaged(vm, what, n, answered):
+    """Says that attempt <n> of sending <what> went wrong. Without an answer the shell may still
+    wait for the end of a line that came damaged (an open quote, say): Ctrl-C ends that, and with
+    it what the shell has read by then; so a moment later it is asked until it answers."""
+    sys.stderr.write(f"qemu.py: {what} did not arrive in the guest as it was sent (attempt {n} of {SENDS})\n")
+    if not answered:
+        vm.send("\x03")
+        time.sleep(0.3)
+        any(sync(vm, "AGAIN", ANSWER) for _ in range(3))
+
+
+def deliver(vm, script, wait):
+    """Writes <script> (bytes) to CMD.sh in the guest; True once it is there, whole. <wait>:
+    the seconds for the answer to one attempt."""
+    b64 = base64.b64encode(script).decode()
+    for n in range(1, SENDS + 1):
+        pos = len(vm.text())
+        # A single serial line is capped by the guest tty's canonical line discipline (Linux
+        # N_TTY, ~4096 bytes): a long <cmd> (e.g. T02.15's mkinstalled.sh) must be fed to the
+        # guest in chunks, appended into one file, never sent as one oversized line.
+        vm.send(f"rm -f {CMD}.b64\n")
+        chunk = 2048
+        for i in range(0, len(b64), chunk):
+            vm.send(f"printf %s {b64[i:i + chunk]} >> {CMD}.b64\n")
+        vm.send(f"base64 -d {CMD}.b64 > {CMD}.sh; rm -f {CMD}.b64; echo @@C$((6*7)) {n} $(cksum < {CMD}.sh)@@\n")
+        m = vm.wait_for(rf"@@C42 {n} (.*)@@", wait, pos)
+        if m and m.group(1) == cksum(script):
+            return True
+        damaged(vm, "a command", n, m)
+    return False
+
+
+def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret="", new_secret="", data=""):
+    """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout, or
+    if <cmd> did not reach the guest whole (F123): then nothing of it was run, and stderr says so.
+    It is never run twice. The answers to prompts are typed as a person does, unchecked: a wrong
+    one is refused by whoever asked.
 
     doas_secret (diskboot only): the logged-in user's password. Whenever <cmd> makes `doas`
     ask for it, it is typed at that no-echo prompt.
@@ -274,21 +330,28 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     `cryptsetup` ask for one, it is typed at that no-echo prompt.
     new_secret (diskboot only, T05.13): the password the logged-in user changes to. When
     <cmd> runs `passwd`, the one of now and this one are typed at its no-echo prompts; from
-    then on it is the one `doas` gets."""
-    # Unlink the open script before the first command. In particular a logged-in
-    # user's script must not appear in the ownership audit or survive a failed run.
-    script = 'rm -f "$0" || exit 125\n' + cmd
-    b64 = base64.b64encode(script.encode()).decode()
+    then on it is the one `doas` gets.
+    data: a line that is typed whenever <cmd> prints @@P42@@ (push_file)."""
+    # The first line of the script is for the shell on the serial line, which reads it with `.`:
+    # so what starts <cmd> and marks its output has arrived whole too, and a damaged line that
+    # should start it does nothing. Then `sh` runs the script, which unlinks itself before the
+    # first command: it cannot run a second time, and a logged-in user's script does not appear
+    # in the ownership audit or survive a failed run.
+    script = (f"[ \"${{1:-}}\" = run ] || {{ echo @@B42@@; sh {CMD}.sh run 2>&1; printf '\\n@@E%s@@\\n' $?; return; }}; "
+              'shift; rm -f "$0" || exit 125\n' + cmd)
+    wait = max(ANSWER, timeout / 3)
+    if not deliver(vm, script.encode(), wait):
+        sys.stderr.write(f"FAIL: a command did not reach the guest whole in {SENDS} attempts: it was not run\n")
+        return None, None
     pos = len(vm.text())
-    # A single serial line is capped by the guest tty's canonical line discipline (Linux
-    # N_TTY, ~4096 bytes): a long <cmd> (e.g. T02.15's mkinstalled.sh) must be fed to the
-    # guest in chunks, appended into one file, never sent as one oversized line.
-    vm.send("rm -f /tmp/cmd.b64\n")
-    chunk = 2048
-    for i in range(0, len(b64), chunk):
-        vm.send(f"printf %s '{b64[i:i + chunk]}' >> /tmp/cmd.b64\n")
-    vm.send("base64 -d /tmp/cmd.b64 > /tmp/cmd.sh; rm -f /tmp/cmd.b64; echo @@B$((6*7))@@; "
-            "sh /tmp/cmd.sh 2>&1; printf '\\n@@E%s@@\\n' $?\n")
+    for n in range(1, SENDS + 1):
+        vm.send(f". {CMD}.sh\n")
+        if vm.wait_for(r"@@B42@@\n", wait, pos):
+            break
+        damaged(vm, "the start of a command", n, None)
+    else:
+        sys.stderr.write(f"FAIL: a command did not start in the guest in {SENDS} attempts\n")
+        return None, None
     pattern = r"@@E(?P<rc>\d+)@@"
     if doas_secret:
         pattern += "|(?P<doas>" + DOAS_PROMPT + ")"
@@ -299,6 +362,8 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     if new_secret:  # the prompts of `passwd`, in this order: busybox's, or shadow's through PAM
         pattern += ("|(?P<passwd_old>(?:Old|Current) password: )|(?P<passwd_new>New password: )"
                     "|(?P<passwd_again>Retype (?:new )?password: )")
+    if data:
+        pattern += "|(?P<data>@@P42@@)"
     end = time.time() + timeout
     seen = pos
     answers = 0
@@ -321,6 +386,8 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
             reply = new_secret
         elif asked.get("passwd_again"):
             reply = doas_secret = new_secret
+        elif asked.get("data"):
+            reply = data
         else:
             reply = "y"
         vm.send(reply + "\n")
@@ -328,7 +395,7 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     if not m:
         return None, None
     t = vm.text()
-    out = t[t.index("@@B42@@", pos) + len("@@B42@@\n"):m.start() - 1]
+    out = t[t.index("@@B42@@\n", pos) + len("@@B42@@\n"):m.start() - 1]
     out = out if out.endswith("\n") or not out else out + "\n"
     return out, int(m.group("rc"))
 
@@ -370,20 +437,23 @@ def push_file(vm, src, dst):
     already-primed serial shell, without its content ever reaching the serial log: the guest
     turns the tty's echo off and only then asks for the data (the @@P marker), which a
     foreground `head` reads straight from the tty - nothing echoes it and no command line
-    carries it. Returns True/False."""
+    carries it. The guest compares its checksum; if it came damaged it is sent again (F123).
+    Returns True/False."""
     with open(src, "rb") as f:
         data = f.read()
     if len(data) > PUSH_MAX:
         sys.stderr.write(f"FAIL: {src} is larger than {PUSH_MAX} bytes\n")
         return False
-    pos = len(vm.text())
-    vm.send(f"(stty -echo; umask 077; echo @@P$((6*7))@@; head -n 1 | base64 -d > '{dst}'; "
-            "echo @@Q$?@@)\n")
-    if not vm.wait_for(r"@@P42@@", 20, pos):
-        return False
-    vm.send(base64.b64encode(data).decode() + "\n")
-    m = vm.wait_for(r"@@Q(\d+)@@", 20, pos)
-    return bool(m) and m.group(1) == "0"
+    # The checksum and not the content is in the command: whatever happens to the line with the
+    # data, only `head` reads it.
+    take = (f"stty -echo; umask 077; rm -f '{dst}'; echo @@P$((6*7))@@; head -n 1 | base64 -d > '{dst}'; "
+            f"[ \"$(cksum < '{dst}')\" = '{cksum(data)}' ]")
+    for n in range(1, SENDS + 1):
+        _, rc = run_capture(vm, take, timeout=ANSWER, data=base64.b64encode(data).decode())
+        if rc == 0:
+            return True
+        damaged(vm, f"a file for {dst}", n, rc is not None)
+    return False
 
 
 def push_guest_files(vm):
