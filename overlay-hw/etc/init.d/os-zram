@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+# The only swap of this system (T04.4, D04.6): compressed, in memory, never on a disk. Half as
+# large as the memory, 8 GiB at most; it takes memory only for what is in it.
+description="Swap in compressed memory (zram)"
+
+z=/sys/block/zram0
+
+depend() {
+	after modules
+}
+
+start() {
+	# The first line of the file is MemTotal, in KiB.
+	read -r _ size _ < /proc/meminfo
+	size=$((size / 2048))
+	[ "$size" -le 8192 ] || size=8192
+	ebegin "Setting up $size MiB of swap in compressed memory"
+	{ [ -d "$z" ] || modprobe zram; } &&
+		echo zstd > "$z/comp_algorithm" &&
+		echo "${size}M" > "$z/disksize" &&
+		mkswap /dev/zram0 > /dev/null &&
+		swapon -p 100 /dev/zram0
+	eend $? "There is no swap; the system works without it"
+}
+
+stop() {
+	# When the machine goes down there is nothing to put back into memory first.
+	yesno "${RC_GOINGDOWN:-NO}" && return 0
+	ebegin "Taking the swap in compressed memory away"
+	swapoff /dev/zram0 && echo 1 > "$z/reset"
+	eend $?
+}

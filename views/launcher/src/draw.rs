@@ -31,7 +31,8 @@ use tui_kit::{fill, put, width};
 
 /// The width of the box, in columns.
 pub const WIDTH: u16 = 76;
-/// The rows a list holds at most (the eight of the ranking, and a suspended program).
+/// The rows a list holds, as a rule (the eight of the ranking and the agent's; a suspended
+/// program is one more).
 const LIST_MAX: u16 = 9;
 const NAME_MIN: u16 = 13;
 const NAME_MAX: u16 = 28;
@@ -226,11 +227,14 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
         // Narrow boxes give the description up first.
         let name_w = name_w.min(inner.saturating_sub(4 + 1 + KIND + 2));
         let mut y = first;
-        if let Some(job) = &st.job {
+        // With less room than rows, the last ones shown end with the selected one.
+        let above = usize::from(st.job.is_some());
+        let skip = if st.on_job { 0 } else { (st.selected + above + 1).saturating_sub(lines as usize) };
+        if let (Some(job), 0) = (&st.job, skip) {
             row(buf, &f, y, inner.saturating_sub(4 + 1 + KIND + 2), &Line { selected: st.on_job, name: job, marked: &[], description: "", kind: "suspended" }, t);
             y += 1;
         }
-        for (i, (hit, _)) in st.rows.iter().enumerate() {
+        for (i, (hit, _)) in st.rows.iter().enumerate().skip(skip.saturating_sub(above)) {
             if y >= first + lines {
                 break;
             }

@@ -238,6 +238,7 @@ fn fixture() -> Result<(Fixture, Setup, Vec<String>), String> {
             cache: Some(dir.join("cache/index")),
             passwd: None,
             uid: None,
+            agent: vec![],
         },
         settings: Some(dir.join("settings")),
         history: Some(dir.join("history.tsv")),

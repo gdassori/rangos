@@ -1,0 +1,22 @@
+#!/bin/sh
+# priv-run [--] <program> [<argument>...] (T03.4, D03.4): runs one program as root and writes
+# to the system log (facility authpriv) what was run and how it ended. For the daemon of
+# `rang priv` (T06.2, D06.8), which has asked the person before. It asks nobody and decides
+# nothing: whoever starts it has to be root already.
+# Exit status: the program's own; 2 without a program; 3 not root.
+[ "${1:-}" != -- ] || shift
+[ $# -gt 0 ] || { echo "usage: priv-run [--] <program> [<argument>...]" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "priv-run: must be run as root" >&2; exit 3; }
+# One line for the log: each word in quotes, control characters as ?, so that no argument
+# can look like a second line or like two words.
+line=
+for word; do
+	word=$(printf '%s' "$word" | tr '\000-\037\177' '?' | sed "s/'/'\\\\''/g")
+	line="$line '$word'"
+done
+note() { logger -t priv-run -p "authpriv.$1" -- "$2"; }
+note notice "run:$line"
+"$@"
+status=$?
+note notice "exit $status:$line"
+exit "$status"

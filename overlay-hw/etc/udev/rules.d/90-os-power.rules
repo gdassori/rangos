@@ -1,0 +1,3 @@
+# On mains power the profile is balanced, on a battery below 30 % saver (D03.7). rang looks at
+# what has changed, and leaves a profile alone that was chosen since.
+SUBSYSTEM=="power_supply", ACTION=="add|change", RUN+="/usr/bin/rang power auto"

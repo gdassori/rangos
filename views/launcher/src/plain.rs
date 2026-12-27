@@ -2,15 +2,16 @@
 //! (`TERM=dumb`, the serial console), for a braille display or a screen reader on the
 //! console, and for input that is not a terminal at all. `> ` and the typed line; `Tab`
 //! prints the matches as numbered lines; Enter runs the first, `Alt+1`..`9` the one of
-//! that number. Nothing it writes is an escape sequence: every name goes through the
-//! sanitiser, and the only control characters are the line break and, on a terminal, the
-//! backspace that takes a typed character back.
+//! that number; a line goes to the agent only when it starts with `?`. Nothing it writes
+//! is an escape sequence: every name goes through the sanitiser, and the only control
+//! characters are the line break and, on a terminal, the backspace that takes a typed
+//! character back.
 //!
 //! The input is read one byte at a time and never ahead: what follows a line belongs to
 //! the program that line starts.
 use crate::ao::{self, Answer};
 use crate::cli::{self, Loaded, Setup};
-use crate::index::Index;
+use crate::index::{Index, Kind};
 use crate::job::{self, Ended, Tty};
 use crate::query;
 use crate::resolve::{self, Action};
@@ -324,6 +325,12 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
             None if rows.is_empty() => say!("no match\n"),
             None => say!("no row {}\n", i + 1),
             Some((hit, _)) if state::leaves(&hit.row, opts.home) => break 0,
+            // Nothing here showed what Enter would do before it was pressed: the agent gets a
+            // line only when that line says so.
+            Some((hit, _)) if hit.row.kind == Kind::Agent && !q.ask_agent => {
+                say!("{}a line for the agent starts with ?\n", if i == 0 { "no match; " } else { "" })
+            }
+            Some((hit, _)) if hit.row.kind == Kind::Agent && !matches!(got, Got::Enter) => say!("{}\n", state::ENTER_ONLY),
             Some((hit, action)) => match state::verdict(&hit.row, action, &text) {
                 Verdict::Run(argv) => {
                     go!(of_row(hit, argv, line));

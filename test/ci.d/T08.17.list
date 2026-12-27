@@ -1,0 +1,2 @@
+# The launcher's row of the agent (the typed line as one argument, after Enter alone), and the launcher in the popup of `rang session` (T08.17).
+test/launcher-agent.sh
