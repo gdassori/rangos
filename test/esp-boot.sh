@@ -53,18 +53,18 @@ scan() {
 
 # What the two files have to hold, from the image's own os-release.
 pretty=$(. "$ROOT/out/os-release" && echo "$PRETTY_NAME")
-texts="ISSUE: $pretty on \\n (\\l)
-ISSUE: 
-MOTD: $pretty
-MOTD: \"rang --help\" lists what the system can do.
-MOTD: "
-show_texts='sed "s/^/ISSUE: /" /etc/issue; sed "s/^/MOTD: /" /etc/motd'
+texts="ISSUE:$pretty on \\n (\\l)
+ISSUE:
+MOTD:$pretty
+MOTD:\"rang --help\" lists what the system can do.
+MOTD:"
+show_texts='sed "s/^/ISSUE:/" /etc/issue; sed "s/^/MOTD:/" /etc/motd'
 
 # --- 0. the live medium ---
 live=$("$TESTDIR/run.sh" "$show_texts") || true
 trap cleanup EXIT
 printf '%s\n' "$live"
-if [ "$(printf '%s\n' "$live" | grep -E '^(ISSUE|MOTD): ')" = "$texts" ]; then ok "the live medium shows the product's own text at a login: $pretty"; else bad "the live medium shows the product's own text at a login: $pretty"; fi
+if [ "$(printf '%s\n' "$live" | grep -E '^(ISSUE|MOTD):')" = "$texts" ]; then ok "the live medium shows the product's own text at a login: $pretty"; else bad "the live medium shows the product's own text at a login: $pretty"; fi
 
 # --- the installed disk ---
 set +e
@@ -132,7 +132,7 @@ echo "ETC-CHANGED: $(g status --porcelain | grep -c -e issue -e motd -e esp-chec
 g add -A && g commit -q -m "test: scaffolding"
 rang diff > /tmp/diff 2>&1; echo "DIFF-RC: $?"; sed "s/^/DIFF: /" /tmp/diff')"
 first=$out
-check "an installed system's files hold the product's own text" [ "$(printf '%s\n' "$first" | grep -E '^(ISSUE|MOTD): ')" = "$texts" ]
+check "an installed system's files hold the product's own text" [ "$(printf '%s\n' "$first" | grep -E '^(ISSUE|MOTD):')" = "$texts" ]
 check "a login on the console shows them: before the question" line "$serial" "$pretty on $PRODUCT_ID (/dev/ttyS0)"
 check "and after it" all "$serial" "$pretty" '"rang --help" lists what the system can do.'
 check "no advice for the setup tool of the base distribution, and not its banner" [ "$(printf '%s\n' "$serial" | grep -ciE 'setup-alpine|Welcome to')" = 0 ]
@@ -174,7 +174,7 @@ check "the second image too" [ "$(printf '%s\n' "$third" | grep -c "^FILE: ${ima
 # --- 4. boot 4 ---
 boot "$(root_block 'facts
 echo "RUNNING: $(uname -r)"
-rm -f /boot/efi/Alpine/linux-lts.efi && umount /boot/efi && mkdir -p /var/lib/boot-image/esp && : > /var/lib/boot-image/esp/.list
+rm -f /boot/efi/Alpine/linux-lts.efi && umount /boot/efi && mkdir -p /var/lib/boot-image/esp && : > /var/lib/boot-image/esp/finished
 /usr/libexec/os/esp-check 2>&1 | sed "s/^/AGAIN: /"
 mount /boot/efi && echo "AGAIN-FILES: $(ls /boot/efi/Alpine | tr "\n" " ")"
 objcopy -O binary --only-section=.uname /boot/efi/Alpine/linux-lts.efi /tmp/uname && echo "AGAIN-IMAGE: $(tr -d "\000\n" < /tmp/uname)"

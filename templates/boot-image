@@ -241,8 +241,6 @@ make_image() {
 		fail "cannot rename the new image to $IMAGE"
 	fi
 	mine=
-	# Copies that a repair of the ESP kept (esp-check) are older than this image.
-	rm -rf /var/lib/boot-image/esp
 	if ! sync -f "$ESP"; then
 		# The new image is in place, as far as the system can tell. Its modules are kept, and
 		# nothing is thrown away: the disk may still have the state before.
