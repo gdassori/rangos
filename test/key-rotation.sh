@@ -17,7 +17,10 @@ fi
 [ -x "$bin" ] || { echo "FAIL - os-verify build left no executable" >&2; exit 1; }
 # The signing drill itself runs in a mount-private, ephemeral filesystem. No
 # checkout write access, private key copied to host, or Build/CI secret mounted.
-docker run --rm --tmpfs /drill:rw,nosuid,nodev,noexec,mode=0700 \
+# Keep stdin attached: without -i, sh -s receives no script and exits zero.
+# Require both the exit status and the exact final marker from the drill.
+rc=0
+out=$(docker run --rm -i --tmpfs /drill:rw,nosuid,nodev,noexec,mode=0700 \
     -e ID="$PRODUCT_ID" -v "$bin:/os-verify:ro" \
     "alpine:${ALPINE_BRANCH#v}" sh -eu -s <<'DRILL'
 set -o pipefail
@@ -200,3 +203,13 @@ apk_case new old no
 apk_case new new yes
 ok "disposable ISO and APK rotation drill complete"
 DRILL
+) || rc=$?
+printf '%s\n' "$out"
+if [ "$rc" -ne 0 ]; then
+    echo "FAIL - key rotation container exited $rc" >&2
+    exit 1
+fi
+[ "$(printf '%s\n' "$out" | tail -n 1)" = 'ok   - disposable ISO and APK rotation drill complete' ] || {
+    echo 'FAIL - key rotation drill did not report completion' >&2
+    exit 1
+}

@@ -1,2 +1,3 @@
 # T09.7: isolated ISO root/subkey rotation and APK repository pin overlap/removal.
+python3 test/key-rotation-wrapper-test.py
 test/key-rotation.sh
