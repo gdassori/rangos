@@ -249,7 +249,7 @@ check "the output of the install says one network is carried over and one is not
 
 # ---- 4. the first start ----
 sum() { sha256sum | cut -d' ' -f1; }
-files=$(cd "$ROOT/overlay-hw/etc" && find NetworkManager conf.d network -type f | LC_ALL=C sort)
+files=$(cd "$ROOT/overlay-hw/etc" && find NetworkManager conf.d network elogind init.d sysctl.d udev -type f | LC_ALL=C sort)
 guest=$(cat <<'GUEST'
 i=0
 until nmcli -t device | grep -q '^eth0:ethernet:connected:' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done

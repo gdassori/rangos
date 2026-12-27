@@ -785,7 +785,7 @@ rootfs() {
   # What the installed system has in common with the hardware variants (T11.21): the installer
   # copies it to the disk from here, whichever variant it runs on. Any other file of
   # overlay-hw/ is for the medium only.
-  for p in etc/NetworkManager etc/conf.d etc/network; do
+  for p in etc/NetworkManager etc/conf.d etc/network etc/elogind etc/init.d etc/sysctl.d etc/udev; do
     mkdir -p "$OUT/rootfs/usr/share/os/installed/$p" &&
       cp -R "overlay-hw/$p/." "$OUT/rootfs/usr/share/os/installed/$p/" || die "cannot copy overlay-hw/$p"
   done
@@ -867,6 +867,9 @@ rootfs() {
   # so not files of overlay/ (D02.15). On this medium only os-status is used.
   install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
     "$OUT/rootfs/usr/libexec/os/" || return 1
+  # What the daemon of `rang priv` runs an approved command with, on the installed system
+  # (T03.4, D03.4); the installer copies it.
+  install -m 755 cli/data/priv/priv-run "$OUT/rootfs/usr/libexec/os/priv-run" || return 1
   # The OS context an agent reads (T06.6, D06.5): /etc/claude-code/CLAUDE.md and the seven
   # skills, written from templates/agent/ with the recipe's product name, id and version,
   # then checked against the tools just built. A verb the text names and the tools do not
