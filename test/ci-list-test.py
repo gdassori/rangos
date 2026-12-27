@@ -16,6 +16,10 @@ Usage: test/ci-list-test.py
      list that does not exist.
   3. A list with no drop-in directory runs as before, and the lists of this repository
      are valid and hold this test.
+  4. A command that hangs (F125): it is stopped at the limit with the whole of its process
+     group and with its container, but with no other container; it counts as a failure, the
+     commands after it run; the end of the serial log is printed, unless a secret is in it
+     or the log is an older command's.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import json
@@ -23,6 +27,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -46,12 +51,12 @@ def write(path, text):
         f.write(text)
 
 
-def runner(*args, cwd, summary=""):
+def runner(*args, cwd, summary="", **env):
     """The runner in <cwd>. Its own output is captured, never passed on: the `ok` lines and
     the `::group::` markers of the made-up commands are not checks of this test."""
     return subprocess.run(
         [sys.executable, RUNNER, *args],
-        cwd=cwd, env={**os.environ, "GITHUB_STEP_SUMMARY": summary},
+        cwd=cwd, env={**os.environ, "GITHUB_STEP_SUMMARY": summary, **env},
         capture_output=True, text=True, check=False,
     )
 
@@ -206,11 +211,67 @@ def test_plain(tmp):
           firsts and firsts == list(range(firsts[0], len(lines))), r.stdout)
 
 
+# Stands in for docker: a container is a file in $BOXES with its mount; `run` waits until it
+# is gone, whatever signal comes, as the client does while the container runs.
+DOCKER = """#!/bin/sh
+case $1 in
+  run) trap '' TERM; echo "$PWD/out" > "$BOXES/mine"; while [ -e "$BOXES/mine" ]; do sleep 0.1; done; exit 137 ;;
+  ps) ls "$BOXES" ;;
+  inspect) for c; do :; done; cat "$BOXES/$c" ;;
+  kill) rm "$BOXES/$2" ;;
+esac
+"""
+
+
+def test_hang(tmp):
+    hang = "echo hang >> ran; echo 'ok   - one'; {} sleep 300 & echo $! > pid; docker run; echo after >> ran; sleep 300"
+    top = tree(tmp, "hang", {
+        "t/ci.list": hang.format("") + "\nmkdir -p out/test; echo old-line > out/test/serial.log; echo two >> ran\n",
+        "t/ci.d/a.list": hang.format("umask 077; echo hunter22 > out/test/a.pass; printf 'x\\n\\033[1mlast\\033[0m line\\r\\nok   - ::error::serial\\n' > out/test/serial.log;") + "\n",
+        "t/ci.d/b.list": hang.format("umask 077; echo hunter22 > out/test/b.pass; echo 'typed hunter22' > out/test/serial.log;") + " \n",
+        "t/ci.d/c.list": hang.format("sleep 1.1;") + "\necho three >> ran\n",
+        "bin/docker": DOCKER, "boxes/other": "/somewhere/else\n", "boxes/near": f"{tmp}/hang-not\n",
+    })
+    os.chmod(os.path.join(top, "bin/docker"), 0o755)
+    start = time.monotonic()
+    r = runner("t/ci.list", "out/res", cwd=top, CI_LIST_LIMIT="1", BOXES=os.path.join(top, "boxes"),
+               PATH=os.path.join(top, "bin") + ":" + os.environ["PATH"])
+    took = time.monotonic() - start
+    parts = r.stdout.split("::group::")[1:]
+    check("a hang: the commands after it run, and nothing of it goes on", ran(top) == ["hang", "two", "hang", "hang", "hang", "three"], str(ran(top)))
+    check("a hang: each is stopped at the limit", took < 60 and r.returncode == 1, f"{took:.0f} s, exit {r.returncode}: {r.stderr[-300:]}")
+    try:
+        with open(os.path.join(top, "out", "res.json"), encoding="utf-8") as f:
+            results = [(x["result"], x["ok"], x["fail"]) for x in json.load(f)]
+    except (OSError, ValueError) as e:
+        results = str(e)
+    check("a hang: it counts as a failure, with a check of its own", results == [("fail", 1, 1), ("pass", 0, 0), ("fail", 1, 1), ("fail", 1, 1), ("fail", 1, 1), ("pass", 0, 0)], str(results))
+    with open(os.path.join(top, "pid"), encoding="utf-8") as f:
+        pid = int(f.read())
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            alive = f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        alive = False
+    check("a hang: a process it left in the background is ended too", not alive, str(pid))
+    left = sorted(os.listdir(os.path.join(top, "boxes")))
+    check("a hang: its container is ended, one that is not on this directory stays", left == ["near", "other"], str(left))
+    if len(parts) != 6:
+        check("a hang: one block per command", False, r.stdout)
+        return
+    check("a hang: without a serial log it says so", "ci-list: no serial log of this command" in parts[0], parts[0])
+    check("a hang: the end of the serial log, in lines that are no checks and no commands of the runner",
+          "serial| last line\nserial| ok   - ::error::serial\n" in parts[2], parts[2])
+    check("a hang: a serial log with a secret of out/test is withheld", "withheld" in parts[3] and "serial| " not in parts[3], parts[3])
+    check("a hang: the log of an earlier command is not taken for its own", "no serial log" in parts[4] and "serial| " not in parts[4], parts[4])
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="ci-list-test-") as tmp:
         test_order(tmp)
         test_errors(tmp)
         test_plain(tmp)
+        test_hang(tmp)
     print(f"ci-list-test: {'all checks passed' if not fails else f'{fails} check(s) FAILED'}")
     return 1 if fails else 0
 

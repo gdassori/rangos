@@ -22,6 +22,11 @@ order, each file's lines in order. Nothing runs, and the exit status is 2, if:
   - the directory holds anything not named `*.list`, except the file `README`.
 A directory that does not exist is no drop-ins.
 
+A command that has not ended after LIMIT seconds, output and all, has failed (F125): it is
+ended with every process of its group and every container it started on a directory below
+this one, its last lines on the guest's serial line are printed, and the next command runs.
+Those lines go by the rule of the tests (F30): if a secret of out/test is in them, none is.
+
 `--list` runs nothing: it prints one `<file>:<line>: <command>` line per command, in the
 order they would run, after the same checks.
 
@@ -32,12 +37,21 @@ if any command failed, 0 otherwise, 2 on a usage error or a list error.
 import json
 import os
 import re
+import signal
+import stat
 import subprocess
 import sys
+import threading
 import time
 
 OK_RE = re.compile(rb"^ok\s")
 FAIL_RE = re.compile(rb"^FAIL\b")
+# Seconds a command may take: four times the slowest one under KVM (test/ci-seconds), and
+# half of what the job has (timeout-minutes of `part` in vm.yml). Longer without KVM.
+LIMIT = float(os.environ.get("CI_LIST_LIMIT", "1200"))
+GRACE = 10  # seconds a command has to end by itself after SIGTERM
+SERIAL = "out/test/serial.log"
+SERIAL_LINES = 60
 
 
 class ListError(Exception):
@@ -96,27 +110,120 @@ def entries(list_path):
     return found
 
 
+def secrets():
+    """The lines of every small file below out/test that only its owner can read: how the
+    tests keep a passphrase or a password. None if one of them cannot be read."""
+    found = set()
+    for directory, _, names in os.walk(os.path.dirname(SERIAL)):
+        for name in names:
+            path = os.path.join(directory, name)
+            try:
+                st = os.lstat(path)
+                if stat.S_ISREG(st.st_mode) and not st.st_mode & 0o077 and st.st_size <= 4096:
+                    with open(path, "rb") as f:
+                        found.update(line.strip() for line in f if line.strip())
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return None
+    return found
+
+
+def serial_tail(since, hidden):
+    """The last lines of the serial log, if it was written after <since>, as text to print."""
+    try:
+        if os.stat(SERIAL).st_mtime < since:
+            return "ci-list: no serial log of this command\n"
+        with open(SERIAL, "rb") as f:
+            log = f.read()
+    except OSError:
+        return "ci-list: no serial log of this command\n"
+    if hidden is None or any(h in log for h in hidden):
+        return f"ci-list: a secret of out/test is in {SERIAL}, or could not be looked for: withheld\n"
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", log.decode("utf-8", "replace"))
+    lines = ["".join(c for c in line if c.isprintable())[:200] for line in re.split(r"[\r\n]+", text)]
+    lines = [line for line in lines if line.strip()][-SERIAL_LINES:]
+    return f"ci-list: the last {len(lines)} lines of {SERIAL}:\n" + "".join(f"serial| {line}\n" for line in lines)
+
+
+def docker(*args):
+    """What a docker command prints; "" if there is no docker, or it does not answer."""
+    try:
+        return subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def end_containers(before):
+    """Kills the containers that are not in <before> and have a file or a directory below the
+    current one mounted: on a machine with other work, those of others stay."""
+    here = os.path.realpath(".")
+    for name in set(docker("ps", "-q", "--no-trunc").split()) - before:
+        mounts = docker("inspect", "--format", "{{range .Mounts}}{{println .Source}}{{end}}", name).splitlines()
+        if any(m == here or m.startswith(here + "/") for m in mounts):
+            docker("kill", name)
+
+
+def end(proc, before):
+    """Ends the command <proc>, the processes of its group and its containers. The client of
+    docker does not end by a signal while its container runs: the container goes too, and
+    once more after the last process that could have started another."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        end_containers(before)
+        try:
+            proc.wait(GRACE)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def run_one(cmd):
     out = sys.stdout.buffer
     out.write(f"::group::{cmd}\n".encode())
     out.flush()
-    start = time.monotonic()
-    ok = fail = 0
+    before = set(docker("ps", "-q", "--no-trunc").split())
+    start, since = time.monotonic(), time.time()
+    count = {"ok": 0, "fail": 0}
     proc = subprocess.Popen(
-        ["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        ["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
     )
-    for line in proc.stdout:
-        out.write(line)
-        out.flush()
-        if OK_RE.match(line):
-            ok += 1
-        elif FAIL_RE.match(line):
-            fail += 1
-    rc = proc.wait()
+
+    def read():
+        for line in proc.stdout:
+            out.write(line)
+            out.flush()
+            if OK_RE.match(line):
+                count["ok"] += 1
+            elif FAIL_RE.match(line):
+                count["fail"] += 1
+
+    reader = threading.Thread(target=read, daemon=True)
+    try:
+        reader.start()
+        reader.join(LIMIT)
+        hung = reader.is_alive()
+        if not hung:
+            try:
+                proc.wait(max(1, start + LIMIT - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                hung = True
+        if hung:
+            # Before the command ends: it takes its secret files with it.
+            tail = serial_tail(since, secrets())
+            end(proc, before)
+            reader.join(GRACE)
+            count["fail"] += 1
+            out.write(f"\n{tail}FAIL - ci-list: `{cmd}` had not ended after {LIMIT:g} s and was stopped\n".encode())
+    except KeyboardInterrupt:  # the command has a process group of its own: ^C did not reach it
+        end(proc, before)
+        raise
     seconds = round(time.monotonic() - start)
     out.write(b"::endgroup::\n")
     out.flush()
-    return {"cmd": cmd, "result": "pass" if rc == 0 else "fail", "seconds": seconds, "ok": ok, "fail": fail}
+    return {"cmd": cmd, "result": "fail" if hung or proc.returncode else "pass", "seconds": seconds, **count}
 
 
 def table(results):
