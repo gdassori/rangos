@@ -138,7 +138,7 @@ boot() {
 # --- 2. boot 1, with a network interface. ---
 script1=$(cat <<'GUEST'
 echo "WHOAMI: $(id -un) $(id -u)"
-# F35: the installed system's own networking service, nothing done by hand here.
+# F35: the installed system's own network (NetworkManager, T11.21), nothing done by hand here.
 i=0
 until ip -4 addr show eth0 2>/dev/null | grep -q 'inet ' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
 echo "NET-ADDR: [$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}')]"
@@ -153,12 +153,15 @@ doas sh -s <<'ROOTSH'
 export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 # F39: the root account is locked.
 awk -F: '$1=="root" {print "ROOT-SHADOW: " ($2=="" ? "empty" : ($2 ~ /^[!*]/ ? "locked" : "set"))}' /etc/shadow
-for f in doas.d/ao.conf init.d/os-try-gc runlevels/default/os-try-gc runlevels/boot/networking apk/repositories network/interfaces; do
+for f in doas.d/ao.conf init.d/os-try-gc runlevels/default/os-try-gc runlevels/default/networkmanager apk/repositories network/interfaces; do
 	if git -C /etc ls-files --error-unmatch "$f" >/dev/null 2>&1; then echo "TRACKED: $f"; fi
 done
+# T11.21: this disk was installed over cable.
+echo "WIFI-CARRIED: $(ls -A /etc/NetworkManager/system-connections | wc -l)"
 echo "DOAS-D: [$(ls /etc/doas.d | tr '\n' ' ')]"
 echo "DOAS-CONF-PERMITS: $(grep -c '^[[:space:]]*permit' /etc/doas.conf)"
 sed -n 's/^[[:space:]]*permit/AO-RULE: permit/p' /etc/doas.d/ao.conf
+for f in /etc/doas.d/10-wheel.conf /etc/doas.d/power.conf; do sed -n "s/^[[:space:]]*permit/OTHER-RULE: permit/p" $f; done
 echo "AO-RULE-FILE: $(stat -c '%a %U:%G' /etc/doas.d/ao.conf)"
 echo "AO-BINARY: $(stat -c '%a %U:%G' /usr/bin/ao)"
 echo "TRY-GC-STATUS-RC: $(rc-service os-try-gc status >/dev/null 2>&1; echo $?)"
@@ -228,11 +231,12 @@ else
 	bad "first boot, network up: one commit, git status reports only the test's own two files"
 fi
 if all "$out" "TRACKED: doas.d/ao.conf" "TRACKED: init.d/os-try-gc" "TRACKED: runlevels/default/os-try-gc" \
-	"TRACKED: runlevels/boot/networking" "TRACKED: apk/repositories" "TRACKED: network/interfaces"; then
+	"TRACKED: runlevels/default/networkmanager" "TRACKED: apk/repositories" "TRACKED: network/interfaces"; then
 	ok "the install commit holds the doas rule, os-try-gc, the repositories and the network setup"
 else
 	bad "the install commit holds the doas rule, os-try-gc, the repositories and the network setup"
 fi
+check "T11.21: an install over cable carries no network connection over" line "$out" "WIFI-CARRIED: 0"
 check "F39: root's password field in /etc/shadow is locked (starts with ! or *)" line "$out" "ROOT-SHADOW: locked"
 if all "$out" "SU-NULL-RC=1" "SU-NULL-ROOT: 0"; then
 	ok "F39: su -c ... root </dev/null as $DEFAULT_USER is refused (no uid 0)"
@@ -245,17 +249,19 @@ else
 	bad "F39: su to root on the login console asks for a password and refuses a wrong one (no uid 0)"
 fi
 if all "$out" "AO-RULE: permit persist :wheel as root cmd /usr/libexec/os/ao-priv" "AO-RULE-FILE: 600 root:root" \
-	"DOAS-CONF-PERMITS: 0" "DOAS-D: [20-wheel.conf ao.conf ]" "AO-PRIV: /usr/bin/ao" "AO-BINARY: 755 root:root" &&
-	[ "$(printf '%s\n' "$out" | grep -c '^AO-RULE: ')" -eq 1 ]; then
-	ok "the installer's doas rule is the one line for ao's root half, root-only, and the only rule"
+	"DOAS-CONF-PERMITS: 0" "DOAS-D: [10-wheel.conf 20-wheel.conf ao.conf power.conf ]" "AO-PRIV: /usr/bin/ao" "AO-BINARY: 755 root:root" &&
+	[ "$(printf '%s\n' "$out" | grep -c '^AO-RULE: ')" -eq 1 ] &&
+	[ "$(printf '%s\n' "$out" | grep '^OTHER-RULE: ')" = "OTHER-RULE: permit persist :wheel
+OTHER-RULE: permit nopass nolog :wheel as root cmd /usr/libexec/os/power-priv" ]; then
+	ok "the installer's doas rules are the line for ao's root half, root-only, the general one, which asks for the password, and the one for power-priv (T03.4)"
 else
-	bad "the installer's doas rule is the one line for ao's root half, root-only, and the only rule"
+	bad "the installer's doas rules are the line for ao's root half, root-only, the general one, which asks for the password, and the one for power-priv (T03.4)"
 fi
-if all "$out" "ONLY-AO-APK: [doas: Operation not permitted ]" "ONLY-AO-SH: [doas: Operation not permitted ]" \
-	"ONLY-AO-AO: [doas: Operation not permitted ]" "ONLY-AO-HELPER: [doas: Authentication required ]"; then
-	ok "with that rule alone $DEFAULT_USER may run ao's root half (password required) and nothing else"
+if all "$out" "ONLY-AO-APK: [doas: Authentication required ]" "ONLY-AO-SH: [doas: Authentication required ]" \
+	"ONLY-AO-AO: [doas: Authentication required ]" "ONLY-AO-HELPER: [doas: Authentication required ]"; then
+	ok "with those rules alone $DEFAULT_USER runs none of apk, sh, ao and ao's root half as root without the password"
 else
-	bad "with that rule alone $DEFAULT_USER may run ao's root half (password required) and nothing else"
+	bad "with those rules alone $DEFAULT_USER runs none of apk, sh, ao and ao's root half as root without the password"
 fi
 check "os-try-gc is not left started after boot (it can be started again)" line "$out" "TRY-GC-STATUS-RC: 3"
 if all "$out" "SCAFFOLD-RC=0" "CLEAN-STATE-RC=0" "CLEAN-COMMITS: 2" "CLEAN-STATUS-LINES: 0"; then

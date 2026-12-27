@@ -126,15 +126,22 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   `test` (variant x medium) downloads, enables KVM (udev step), runs `test/vm` suites inside the
   `PRODUCT_ID-qemu` container (published to `ghcr.io/<org>/` and pinned by digest);
   a final job aggregates JUnit-style results. Required status checks = the "every PR" cells.
-- As built (T10.18, 2026-12-26): the job `build` builds all variants at the same time, boots the
+- As built (T10.18, 2026-12-27): the job `build` builds all variants at the same time, boots the
   image once and hands out/ on as one archive (an artifact keeps no modes, owners or times), its
-  SHA-256 as a job output; five jobs `part` unpack it, compare every file with the list made
+  SHA-256 as a job output; ten jobs `part` unpack it, compare every file with the list made
   before packing and run the tests; the job `test` joins their results and gives the verdict.
   The parts come from the durations in `test/ci-seconds`, longest first (`test/ci-parts.py`).
-  Five and not more: about twenty jobs run at once for the repository, and four to six branches
-  are in CI at the same time.
+  What a test leaves for the report goes to out/ci and is joined there: no test reads what
+  another one left. The part of the graphical smoke test records the film (F80), because the
+  disk and its passphrase leave no machine; the job `test` makes it.
 - Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes. T10.18 asks for
-  less than 25 minutes from the start of the first job to the end of the last test.
+  less than 25 minutes from the start of the first job to the end of the last test. With 76
+  minutes of tests (the lists, the smoke test and the film; 2026-12-27) that takes ten parts:
+  about 19 minutes, 24 on a slow day. The floor is 15 to 20, whatever the number of parts: the
+  build (9 to 13), what a part needs before its first test (1 to 2 and a half) and the longest
+  test (smoke test and film 5, `test/greetd.sh` 4 and a half). Not more parts than ten: twenty
+  jobs run at once for the repository, and several branches are in CI at the same time; a run
+  that waits for its turn takes longer, and no number of parts changes that.
 - Rejected: self-hosted only (security of PR code on a personal machine); running the matrix
   in Docker without KVM (too slow for installed tests).
 

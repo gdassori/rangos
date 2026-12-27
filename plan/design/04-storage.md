@@ -154,6 +154,10 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 - Why. A RAM root makes resume-from-disk a design of its own (the root would have to be restored with the swap
   image, requiring an encrypted swap partition sized above RAM and an initrd resume path before the root is built). The
   ruling set (RAM OS, developers) does not ask for it, and the secret-leak argument favours none.
+- As built (T04.4): the service `os-zram` in `boot`, on the installed disk and on the hardware variants of the live
+  medium, not on core-vm. Not the package `zram-init`: it is 12 KiB but brings `util-linux-misc`, `e2fsprogs-extra`
+  and others, 3.3 MiB, and wants the service `swap`, which this system does not have. Verified: `test/power.sh` (disk),
+  `test/services.sh` (medium).
 - Rejected: encrypted swap partition + resume (deferred to a post-1.0 task with its own spike); swap file on `/data`
   (leaks plaintext pages if the volume is unlocked while hibernated; mixes with LUKS state).
 
@@ -233,6 +237,49 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | RAM root full (live medium only) | tmpfs limits and OOM policy are area 03; not applicable to the installed system (no RAM root, D04.13). |
 
 - Why. Developers fill disks with caches and models; the first thing to protect is the ability to boot, update and back up.
+- Settled by T04.6 (2026-12-26); where it differs from the table above, this holds.
+  - **The watcher.** `os-diskwatch`, a second name of the `rang` binary, started by busybox cron as root at every boot (`@reboot`)
+    and every five minutes. Nothing that already runs on the installed system has a timer, and D04.11's weekly backup wants cron
+    too; a run takes milliseconds. `crond` gets `-l 9`, or each start would be a line in the system log.
+  - **What it does.** The percentage is `df`'s. From 90 %: the notice `/run/os/disk.notice` (in memory: it can be written when the
+    disk is full), which `/etc/profile.d/diskwatch.sh` shows in an interactive login shell, and the launcher on the first console above its box (T08.15). From 95 %: empties `/var/cache/apk`
+    (not while apk holds its lock) and `~/.cache/mise` of every account with a uid from 1000, and nothing else. From 98 %: the notice
+    says that programs are about to fail. Under 90 % the notice goes. A purge is one line in the system log.
+  - **Whose rights.** `~/.cache` belongs to the account and may hold any link, while the watcher is root. So the cache of an account
+    is emptied by a child with that account's uid and gid and no other group: whatever the path is made to lead to, the child
+    can delete nothing the account could not. It also follows no link, neither on the way to the cache nor in it, and does not
+    leave the root file system, because the links of an account may lead to the person's own files. A cache moved elsewhere by
+    a link is left alone. Rejected: root with checks of each path (a link can be swapped between the check and the deletion).
+  - **By handles, not by paths**, for both caches, which can change while they are emptied. Each directory is opened from the
+    handle of the one above it with `O_DIRECTORY|O_NOFOLLOW`; what is compared with the device of `/` is the directory that was
+    opened; its entries are listed and deleted as `/proc/self/fd/<n>/<name>`. That is what `openat` and `unlinkat` do, without a new
+    dependency or `unsafe` code (std lists a directory by its path only). Without `/proc` nothing opens, and the caches stay as
+    they are. The name of an emptied directory is the one thing resolved again, in its parent's handle, by `rmdir`: it
+    removes an empty directory or nothing. At most 32 levels are open; a directory below them is moved up into the cache
+    and emptied from there.
+  - **What cannot be opened or deleted**, for whatever reason, stays, and the rest goes on; the next run finds it. What came free
+    is counted for what was deleted only. Whether the cache is empty is looked up at the end: if anything is left, the notice says
+    "emptied only in part".
+  - **`rang repair <disk>`** runs on the live medium only. The kernel has the running root mounted, so there it says what to do
+    instead. It never chooses a disk: without one it lists those with a partition named `PRODUCT_ID-root`. It works on that one
+    partition, only while nothing holds it, through a mapping named after its process, and closes that mapping and no other on
+    every way out, signals included. `cryptsetup` asks for the passphrase itself, so it is never in this program, on an argv or
+    in a log.
+  - **Which disk that is** is told by numbers, not by names: the `major:minor` of the opened node, looked up in `/sys/dev/block`. A
+    node with the name of one disk and the number of another is refused, and the message names the disk it leads to. Following it
+    was rejected: the person has said two different things, and this command does not choose. The node of the partition is
+    compared with the partition's `dev` before `cryptsetup` gets it. Right before the opening and before every `fsck.ext4` the
+    `diskseq` of the disk has to be the one from the start, the mapping's only slave that partition, and `/dev/mapper/<name>` that
+    mapping. Anything else ends it with status 1. A mapping is closed if `cryptsetup` said that it made it, or if it is on the
+    partition under this run's name; another one of that name is somebody else's and stays.
+  - **What it answers for the person.** `fsck.ext4 -f -p` first: the journal, and what e2fsck itself counts as safe. If damage is
+    left, `-n` lists it and the person is asked; `-y` runs only after that yes or with `--yes`. With no terminal the answer is no.
+    Exit status: 0 clean, 5 repaired and clean now, 4 damage is left, 1 not checked, 2 usage, 3 not root (D03.14's closed
+    codes, and two more, because "repaired" and "not repairable" have to be told apart).
+  - **Left out, for want of what they act on**: the question before `podman system prune` and the block on new boxes (T05.3), the
+    block on model downloads (T06.4), the line in `rang status` (still a stub), the agent's status line and a desktop
+    notification (the installed system has neither yet), the 20 MB cap on `logs/` (nothing rotates logs there but busybox
+    syslogd, at 200 KB).
 - Rejected: a hard quota per directory (ext4 project quotas add setup and surprising failures); auto-deleting boxes or models.
 
 ### D04.11 Backup and restore: restic
@@ -302,7 +349,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | Path | Owner / mode | Content | Backup class |
   |---|---|---|---|
   | `/home/<user>/` | user 0700 | dotfiles, `~/.claude`, projects, `Pictures/Screenshots/` (08) | include |
-  | `/etc` (whole tree) | root, git repo (09's rule, D02.11/D02.7) | `ao` keeps `/etc/apk/world` and `/etc` under git (ruling 1.29): every `ao`/`apk` change is a commit, so the running config has the same reviewable history the old `recipe/` git clone gave the RAM-root design. **Retired**: `recipe/` as a separate clone — there is no recipe on the installed system. | include |
+  | `/etc` (whole tree) | root, git repo (09's rule, D02.11/D02.7) | `ao` keeps `/etc/apk/world` and `/etc` under git (ruling 1.29): every `ao`/`apk` change is a commit, so the running config has the same reviewable history the old `recipe/` git clone gave the RAM-root design. **Retired**: `recipe/` as a separate clone — there is no recipe on the installed system. Corrected 2026-12-26 (T05.13): not quite the whole tree: X22 of `00-cross-area.md` wins, so `/etc/.gitignore` keeps `shadow`, `gshadow`, SSH host keys, network secrets, `machine-id` and LUKS key files out. | include |
   | `~/.local/share/containers`, distrobox homes | user | podman storage, box images, `deb-home`, `<name>-home` (05) | exclude (re-creatable) |
   | `/var/lib/PRODUCT_ID/models` (was `models/`) | user | GGUF files, `<file>.gguf`, in-progress `<file>.part` (06) | exclude (re-downloadable) |
   | `/etc/PRODUCT_ID/secrets` | root 0700 | local SB keys, NM connection files, SSH host keys, backup repo key, machine id | include (restic encrypted) |
@@ -342,7 +389,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 ## Risks
 - R04.1: LUKS passphrase lost. Likelihood medium, impact high (data loss). Mitigation: recovery key slot, header backup, restic backup. Unaffected; the stakes are higher now (the LUKS volume is the whole system, not just `/data`), noted for emphasis.
 - R04.2: 1 GiB argon2id on a 4 GiB machine fails or swaps. Likelihood medium, impact medium. Mitigation: installer lowers pbkdf memory (D04.3). "With a RAM root" dropped (no RAM root competes for memory at unlock time any more; if anything this risk is slightly lower now).
-- R04.3: Superseded by ruling 1.24 for the installed system: there is no "pack first, UKI rename last" sequence to interrupt (D02.9's hook writes to a temp dir and renames once); ESP corruption on power loss is now bounded by having only the loader + one UKI + its `.bak` to lose, with the previous good UKI the recovery path (plus the live USB, ruling 1.28). `fsck.vfat` at boot and live USB repair are unaffected.
+- R04.3: Superseded by ruling 1.24 for the installed system: there is no "pack first, UKI rename last" sequence to interrupt (D02.9's hook writes to a temp dir and renames once); ESP corruption on power loss is now bounded by having only the loader + one UKI + its `.bak` to lose, with the previous good UKI the recovery path (plus the live USB, ruling 1.28). `esp-check` looks at the ESP at boot (D02.9, F93), repairs only what touches no file and says the rest; the repair of that is by hand from the live USB (`docs/recovery.md`).
 - R04.4: `--allow-discards` leaks free-space pattern. Likelihood certain, impact low. Mitigation: documented; option to disable. Unaffected.
 - R04.5: keyboard not working at the passphrase prompt. Likelihood medium, impact high. Mitigation: mkinitfs's stock early module set (not our own D02.4 list any more, 02 D02.10), serial fallback, recovery doc.
 - R04.6: Superseded by ruling 1.24 (no desktop-pack ESP budget to get wrong, D04.12's 512 MiB headroom is generous against a single UKI pair).

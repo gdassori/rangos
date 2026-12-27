@@ -1,0 +1,6 @@
+# A disk installed with the defaults asks for its passphrase on the screen, takes it from the
+# keyboard and leaves the serial line alone (one install, two boots) (T02.19).
+test/screen.sh
+# What that test leaves behind: a passphrase that came on the serial line is in no file and is
+# not printed (no VM, seconds) (T02.19).
+test/screen-test.py

@@ -103,6 +103,16 @@ render_os_release() {
     templates/os-release.in > "$OUT/os-release"
 }
 
+# login_text <etc>: what a text login shows (F93), before it asks (issue; \n is the name of the
+# machine and \l the terminal, for getty) and after it (motd). In place of the texts of the
+# base packages, whose advice does not hold here. The installer copies both files.
+login_text() {
+  pretty=$(. "$OUT/os-release" && printf %s "$PRETTY_NAME") && [ -n "$pretty" ] || return 1
+  printf '%s on \\n (\\l)\n\n' "$pretty" > "$1/issue" &&
+    printf '%s\n"rang --help" lists what the system can do.\n\n' "$pretty" > "$1/motd" &&
+    chmod 644 "$1/issue" "$1/motd"
+}
+
 # check_file <path> <required-keys> <optional-keys> <variant-keys> <VARIANT override>: parse
 # <path> as plain KEY=value lines (comments, quotes; never sourced as shell, never executed)
 # and enforce the D02.7 closed key set. Exits 2 naming the offending key/line on an unknown
@@ -772,10 +782,19 @@ rootfs() {
   done < "$OUT/.overlay.list"
   done
   rm -f "$OUT/.overlay.list"
+  # What the installed system has in common with the hardware variants (T11.21): the installer
+  # copies it to the disk from here, whichever variant it runs on. Any other file of
+  # overlay-hw/ is for the medium only.
+  for p in etc/NetworkManager etc/conf.d etc/network etc/elogind etc/init.d etc/sysctl.d etc/udev; do
+    mkdir -p "$OUT/rootfs/usr/share/os/installed/$p" &&
+      cp -R "overlay-hw/$p/." "$OUT/rootfs/usr/share/os/installed/$p/" || die "cannot copy overlay-hw/$p"
+  done
+  chown -R 0:0 "$OUT/rootfs/usr/share/os/installed" &&
+    chmod -R u=rwX,go=rX "$OUT/rootfs/usr/share/os/installed" || die "cannot set the modes of usr/share/os/installed"
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
   sed -i "s|@DEFAULT_USER@|$DEFAULT_USER|g" "$OUT/rootfs/etc/init.d/os-data" \
-    "$OUT/rootfs/etc/init.d/os-session" "$OUT/rootfs/etc/init.d/os-agent-state" \
-    "$OUT/rootfs/usr/libexec/os/shell" "$OUT/rootfs/usr/libexec/os/agent-placeholder"
+    "$OUT/rootfs/etc/init.d/os-agent-state" \
+    "$OUT/rootfs/usr/libexec/os/shell"
 
   # DEFAULT_USER account (D03.4, T08.8): uid 1000, shell /bin/sh, home /home/$DEFAULT_USER,
   # groups wheel/audio/video/render/netdev (no "input": D03.4). No installer exists yet to
@@ -805,6 +824,17 @@ rootfs() {
   # ao-priv (T05.2): the root half of `ao add|try|rm` is the same binary under a second
   # name. The installer copies both onto the installed system.
   ln -sf /usr/bin/ao "$OUT/rootfs/usr/libexec/os/ao-priv" || return 1
+  # os-netstate (T08.2, D08.2): the service that writes /run/os/net.state is rang under a
+  # second name. It and its init script are content of the product, not of the live medium
+  # alone, so the script is not a file of overlay/.
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-netstate" || return 1
+  install -m 755 cli/data/session/os-netstate "$OUT/rootfs/etc/init.d/os-netstate" || return 1
+  # What makes the boot image of the installed system (T02.18, D02.9): the installer copies
+  # it there and runs it; nothing on the live medium calls it. Not a file of overlay/, which
+  # is what the live medium alone has (D02.15).
+  install -m 755 templates/boot-image "$OUT/rootfs/usr/libexec/os/boot-image" || return 1
+  # The check of the ESP at the boot of the installed system (F93, D02.9): the same way.
+  install -m 755 templates/esp-check "$OUT/rootfs/usr/libexec/os/esp-check" || return 1
   # The shipped agent definitions (T06.8, D06.4): the files `rang agent` is built with,
   # where it reads them. The installer copies the directory onto the installed system.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1
@@ -832,6 +862,14 @@ rootfs() {
   install -m 755 "$OUT/bin/vw" "$OUT/rootfs/usr/bin/vw" || return 1
   # os-launcher (T08.13, D08.10): what `rang launcher` starts.
   install -m 755 "$OUT/bin/os-launcher" "$OUT/rootfs/usr/libexec/os/os-launcher" || return 1
+  # The login on the first console of the installed system and the status line of
+  # `rang session` (T08.1, T08.10): content of the product, which the installer copies, and
+  # so not files of overlay/ (D02.15). On this medium only os-status is used.
+  install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
+    "$OUT/rootfs/usr/libexec/os/" || return 1
+  # What the daemon of `rang priv` runs an approved command with, on the installed system
+  # (T03.4, D03.4); the installer copies it.
+  install -m 755 cli/data/priv/priv-run "$OUT/rootfs/usr/libexec/os/priv-run" || return 1
   # The OS context an agent reads (T06.6, D06.5): /etc/claude-code/CLAUDE.md and the seven
   # skills, written from templates/agent/ with the recipe's product name, id and version,
   # then checked against the tools just built. A verb the text names and the tools do not
@@ -844,6 +882,7 @@ rootfs() {
   render_os_release
   printf '%s\n' "$HOSTNAME" > "$OUT/rootfs/etc/hostname"
   cp "$OUT/os-release" "$OUT/rootfs/etc/os-release"
+  login_text "$OUT/rootfs/etc" || return 1
   ln -sf /bin/busybox "$OUT/rootfs/sbin/init" 2>/dev/null || true
   chmod 755 "$OUT/rootfs/init"
   # OpenRC: the services of each runlevel come from the recipe (per variant, D03.1).
@@ -970,7 +1009,7 @@ if ! in_alpine; then
   # SOURCE_DATE_EPOCH passes through when it is set; BUILD_EPOCH is the commit time the
   # build falls back to (need_epoch), read here because the container has no git.
   BUILD_EPOCH=$(git log -1 --format=%ct 2>/dev/null) || BUILD_EPOCH=
-  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" \
+  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" -e CI \
     -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_VERIFY="${BUILD_VERIFY:-}" \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi

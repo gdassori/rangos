@@ -96,6 +96,11 @@ keeps the sessions, and the log is in memory (`logread`). `recipe.conf` names th
 each variant (`SERVICES_*`); the files only those two variants have are in `overlay-hw/`.
 Nothing listens on the network (`test/services.sh`).
 
+An installed system has the same network, whichever variant installed it, with the same files
+(`test/installed-network.sh`); its log is in `/var/log/messages`. A Wi-Fi network joined on the
+live medium comes along with its passphrase, in a file only root can read and which the history
+of `/etc` leaves out.
+
 The recipe also carries the version and the channel of the release it builds
 (`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
 the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.
@@ -187,11 +192,21 @@ comes back when it ends; `Tab` completes, `Esc` clears, `M-Enter` is a shell, `F
 keys. Where the terminal cannot draw a box (`TERM=dumb`, a pipe) or with `--plain` it is a
 line prompt: `Tab` prints the matches as numbered lines, Enter runs the first.
 
+The last row, `Ask <agent>`, hands the typed line to the active agent, as one argument and only
+on Enter there; start the line with `?` to have that row first. With no agent chosen the row is
+`Set up an agent`. Inside `rang session`, `M-Space` opens the launcher in a popup, and what is
+chosen there is a new tmux window named after it.
+
 Enter on a view opens it with `vw run`. Enter on a command that is not installed installs
 nothing: the last line becomes the choice `[a] install  [t] try  Esc`; `a` or `t` runs what
 `ao which --json` gives for it, and the command that was typed runs when `ao` has ended well.
-Of the system actions `shell` and `agent` work today; the others are listed, say that they are
-not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
+On an installed system without a desktop the launcher is what the first console shows after the
+login. `M-Enter` gives a shell there and `exit` comes back; the row `log out` ends the session. If
+the launcher ends in any other way there is a shell in its place, and a line that says so
+(`/usr/libexec/os/session-tty`). The login shell of the account is not changed.
+
+Of the system actions `session`, `shell`, `agent`, `log out`, `suspend`, `reboot` and `power off` work
+today, the last three after a `y`; the others are listed, say that they are not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
 details:
 
 ```sh
@@ -245,12 +260,12 @@ under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke t
 that `vw run` draws in a terminal window, a screenshot of each), and every test listed in
 `test/ci.list` and its drop-ins `test/ci.d/*.list`
 (a new test adds a file there, one per task). The images of all variants are built once, in
-one job; the tests then run on them in five jobs at the same time, and a last job, `test`,
+one job; the tests then run on them in ten jobs at the same time, and a last job, `test`,
 joins the results. `test/ci-parts.py` divides the tests by the durations in `test/ci-seconds`
 (`test/ci-parts.py plan` shows who runs what), and the run is red unless every line of the
-lists ran exactly once and passed, on the images that were built. One of the tests, `test/matrix-test.sh`, runs the
-pull-request tier of the test matrix. Runs on `main` publish their report to
-GitHub Pages:
+lists ran exactly once and passed, on the images that were built. One of the tests,
+`test/matrix-test.sh`, runs the pull-request tier of the test matrix. Runs on `main` publish
+their report to GitHub Pages:
 
 https://gdassori.github.io/rangos/
 
@@ -273,8 +288,11 @@ tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) a
 table; a failing cell, or one that cannot run on the machine, makes it exit 1.
 
 A run on any other branch only dry-runs the publish step: it generates and checks the
-pages (`site/check.py`; a broken site fails the job) and keeps them as the `site-preview`
-artifact of the workflow run, but never writes to the published site. The generator lives
+pages (`site/check.py`) and keeps them as the `site-preview` artifact of the workflow run, but
+never writes to the published site. There the job fails on what is wrong with the page and the
+files of its own run, or with the two pages all runs share; faults of other runs are only noted,
+because the branch may be older than what main publishes. On main any fault fails the job. The
+generator lives
 in [`site/`](site/), keeps at most the latest 50 runs, and writes pages that load nothing
 from any other site. Of a run's report only `run.json`, the screenshots it lists, the
 showcase captures and the film of the run are published; console logs and anything else in
@@ -282,45 +300,53 @@ the report are not (`site/test.py` checks this without a VM).
 
 ### The film of a run
 
-`test/ci-list.py` runs every test of the list in a terminal of 120 columns by 36 rows (a
-pseudo-terminal: nothing can be typed into it, a read from it ends at once, `TERM` is
-`dumb` and the pagers are `cat`, so the log holds the same text as before) and records
-what each test prints with its timing, one asciicast file per test. In the last job
-`test/ci-film.py` makes one film of the run from those recordings: per test a card
-with its command, its result and its counts, then its terminal as it drew it; then the
-recording of the graphical smoke test's session; then the table of the results.
-But for that session the film is rendered, not recorded (a terminal emulator replays each recording, the frames
-are drawn and encoded as H.264 in an MP4 of 1280x720), and it is not in real time: every
-silence of two seconds or more is one second of film, the rest runs eight times faster,
-and at most thirty rows of output appear per second; the tests together are held to six
-minutes of film by running all of them a little faster. The cards and the bar on top of the
-terminal say so. The home directory of the runner is shown as `/home/user`.
+After the graphical smoke test, its job boots the disk that test installed once more, in a
+virtual machine with a screen, and uses it as a person would: the passphrase (the only question of the login), sway,
+a terminal with `vw run services` and `vw run processes` (an action asks before it runs, and is
+answered no) and `rang session`, the launcher, the browser and a page, the logout and the login
+screen after it. Every key
+and every movement of the mouse is sent to the machine from outside, and the picture of its
+screen is taken from outside too, fifteen times a second (`test/film-record.sh`,
+`test/film_record.py`).
+`test/ci-film.py` makes one film of those pictures, H.264 in an MP4 of 1280x800: one take, at
+real speed, with nothing drawn over it. The page of a run shows it on top, with its parts under
+it; a part of the list moves the film to its start. The film begins with the first picture the
+machine draws itself. Until it is played the page shows a picture of the session in use from it
+(`film-poster.png`: the launcher, or a view in the terminal); if there is none, the first frame.
 
-The page of a run shows its film on top, with the list of the tests under it: an entry
-moves the film to that test. The recordings of one run are bounded (16 MiB together): a
-test whose recording was cut or is missing for that keeps its card and its entry, and both
-say so. `site/check.py` requires of a run that has a film that the file is an MP4 a browser
-plays, of the recorded duration, size and checksum, within 10 MiB, and that every test of
-the table has its entry, with its name and its result, in order and inside the film. A run
-whose film could not be made, or is not one the checker would accept (`site/add_run.py`
-asks the same function), is published without it and its page says why. Films are kept for
-the latest 12 runs; the page of an older run says that its film is no longer kept. The
-recordings stay in the `report` artifact of the workflow run and are not published. What
-the film needs (a terminal emulator, an imaging library and an encoder, each pinned by
-version and sha256 in `test/film-requirements.txt`) is installed by `test/film-setup.sh`
-into `out/`; `test/film-test.py` renders a film from a made-up job and checks its frames,
-without a VM.
+The system in the film is what the installer installs. What an install does not bring yet is on
+the test disk only (`test/film-disk-guest.sh`): sway with the keys and colours of the design, the
+terminal, the browser and the two views. Nothing of this boot is written to the disk.
 
-The graphical session is recorded inside the guest, because sway runs there on its headless
-backend and the display of the virtual machine shows nothing of it: a recorder
-(`test/smoke-recorder-guest.sh`, wf-recorder, installed on the test disk only) runs from the
-start of sway to the last view, at 10 frames a second and the lowest priority, for 180 s
-and 6 MiB at most. The boot and the unlocking of the disk, before sway, are not in it. It
-never decides the result of the smoke test: if there is no whole recording, if it cannot be
-decoded to its last frame (all of them are, before the first is shown), if nothing
-moves in it, or if the passphrase of the test disk were in anything the guest printed, the
-film shows the screenshots with their captions instead, and the log says why. The
-recording itself is in the `report` artifact of the workflow run and is not published.
+A film that got stuck is told from a good one by what is on it: the recorder types the next key
+only when the text a person would wait for stands on the screen, read off its picture
+(`test/film_read.py`), and `test/ci-film.py` looks for each part again in the finished film and
+prints at which second it found it. If a part does not come there is no film, and the page of the
+run says which part it was. The film decides nothing: it is made after the
+results are collected and never fails the job.
+
+The passphrase of the test disk is typed at a question that does not echo (the password of its
+user is not typed at all), and the film does not trust that. While it is typed nothing is recorded: the film stands still on the question, and its
+time goes on. The screen is looked at meanwhile, by its pixels: if the line of the question is not
+seen empty after it, before and after Enter, or if anything stands there in a later picture, there
+is no film. As a second look, the text of the serial line and of the console, and what can be
+read on the pictures, are searched for both secrets; that finds an echo but does not prove there is
+none.
+
+A message that comes on the screen at this question cannot be told from an echo. So the
+secret is typed only when the screen has been still for a while, and if something comes even then
+the machine is started again and the film begins anew, three times at most. The log says in
+numbers what differed, and nothing of what was on the screen.
+
+`site/check.py` requires of a run that has a film that the file is an MP4 a browser plays, of the
+recorded duration, size and checksum, within 15 MiB, with a list whose entries are in order and
+inside the film. A run whose film could not be made, or is not one the checker would accept
+(`site/add_run.py` asks the same function), is published without it and its page says why. Films
+are kept for the latest 12 runs; the page of an older run says that its film is no longer kept
+(older runs have a film of the text tests in their terminals, which is no longer made). The
+encoder, pinned by version and sha256 in `test/film-requirements.txt`, is installed by
+`test/film-setup.sh` into `out/`; `test/film-test.py` makes a film of a made-up recording and
+checks its frames, without a VM.
 
 ## Privacy guard
 

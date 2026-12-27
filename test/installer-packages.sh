@@ -4,7 +4,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-sed -n '/^write_etc_gitignore() {$/,/^}$/p; /^seed_etc_git() {$/,/^}$/p' \
+sed -n '/^etc_git() {$/,/^}$/p; /^write_etc_gitignore() {$/,/^}$/p; /^seed_etc_git() {$/,/^}$/p' \
 	"$root/overlay/usr/sbin/installer" > "$tmp/functions"
 . "$tmp/functions"
 
@@ -19,9 +19,23 @@ ln -s "$(command -v git)" "$target/usr/bin/git"
 chmod 755 "$target/usr/bin/ao"
 die() { echo "$*" >&2; exit 1; }
 chown() { :; }
-etc_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$target/etc" "$@"; }
+# in_tree <command...>: the command of the installer's own etc_git, on this tree: the
+# directory after -C is the target's, and HOME one that whoever runs this can read.
+in_tree() {
+	left=$# before=
+	while [ "$left" -gt 0 ]; do
+		word=$1
+		shift
+		[ "$before" != -C ] || word=$target$word
+		case $word in HOME=*) word=HOME=$tmp ;; esac
+		set -- "$@" "$word"
+		before=$word left=$((left - 1))
+	done
+	"$@"
+}
 in_target() {
 	case "$*" in
+		"env "*" git "*) in_tree "$@" ;;
 		"apk info -v")
 			[ "$mode" != empty ] || return 0
 			printf 'z-1\na-2\n'
@@ -51,10 +65,42 @@ for mode in partial empty nolock shortlock; do
 	esac
 done
 mode=valid
+# T05.13: the secrets and machine-local files of X22 (plan/design/00-cross-area.md) are not
+# in the first commit, nor is the object of one; what stands next to them is.
+etc=$target/etc
+mkdir -p "$etc/ssh" "$etc/dropbear" "$etc/NetworkManager/system-connections" "$etc/iwd" "$etc/cryptsetup-keys.d" "$etc/$PRODUCT_ID/secrets"
+x22="shadow shadow- shadow+ gshadow gshadow- gshadow+ machine-id ssh/ssh_host_ed25519_key ssh/ssh_host_ed25519_key.pub
+	ssh/ssh_host_rsa_key dropbear/dropbear_ed25519_host_key NetworkManager/system-connections/home.nmconnection
+	iwd/cafe.psk iwd/work.8021x cryptsetup-keys.d/home.key $PRODUCT_ID/secrets/db.key"
+for f in $x22; do echo "X22-SECRET $f" > "$etc/$f"; done
+for f in passwd group ssh/sshd_config NetworkManager/NetworkManager.conf iwd/main.conf; do echo "kept $f" > "$etc/$f"; done
+# F109: what the installer's git starts, by git's own trace.
+GIT_TRACE=$tmp/trace
+export GIT_TRACE
 seed_etc_git
+unset GIT_TRACE
+[ "$(etc_git ls-tree -r --name-only HEAD | tr '\n' ' ')" = ".gitignore NetworkManager/NetworkManager.conf apk/world.lock group iwd/main.conf passwd ssh/sshd_config " ]
+[ "$(etc_git cat-file --batch-all-objects --batch | grep -c 'X22-SECRET')" = 0 ]
+[ "$(etc_git cat-file --batch-all-objects --batch | grep -c '^kept ')" = 5 ]
+[ "$(stat -c %a "$etc/.git")" = 700 ]
+[ -z "$(find "$etc/.git" -type f -perm /077)" ]
 [ "$(etc_git rev-list --count HEAD)" = 1 ]
 [ -z "$(etc_git status --porcelain)" ]
 [ "$(etc_git log -1 --format=%B | sed -n '/^Installed packages/,$p')" = "$(printf 'Installed packages (2):\na-2\nz-1')" ]
 [ "$(etc_git show HEAD:apk/world.lock)" = "$(printf '# world: a z\na=2 Q1aaaa=\nz=1 Q1zzzz=')" ]
 [ "$(stat -c %a "$target/etc/apk/world.lock")" = 644 ]
-echo "PASS: installer package list (partial, empty, sorted) and package lock (unwritable, incomplete, committed)"
+# F109: git commit starts git's maintenance by itself, which newer versions of git leave
+# running in the background; no git of the installer may start a program that outlives it.
+started() { grep -E 'run_command: |exec: |start_command: ' "$1" || :; }
+grep -q 'git commit' "$tmp/trace" || die "git's trace does not show the installer's commit"
+[ -z "$(started "$tmp/trace")" ] || die "the installer's git starts another program: $(started "$tmp/trace")"
+# The trace would show it: a commit in the same repository without the installer's options.
+GIT_TRACE=$tmp/trace.plain GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME=$tmp \
+	git -C "$etc" commit -q --allow-empty -m plain
+started "$tmp/trace.plain" | grep -q maintenance ||
+	die "a plain git commit shows no maintenance in its trace: the check above proves nothing with this git"
+# And it stays the installer's matter: the repository of the installed system has no such setting.
+if git -C "$etc" config --local --get-regexp '^(maintenance|gc)[.]'; then
+	die "the installer turned git's maintenance off in the repository itself"
+fi
+echo "PASS: installer package list (partial, empty, sorted) and package lock (unwritable, incomplete, committed); no secret or machine-local file in the first commit; no maintenance by git"

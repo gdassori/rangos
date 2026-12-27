@@ -1,0 +1,2 @@
+# T11.21: the installed system has the network of the live medium and the Wi-Fi joined on it (one install, two starts).
+test/installed-network.sh

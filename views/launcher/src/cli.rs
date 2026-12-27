@@ -3,13 +3,13 @@ use crate::history::{History, Settings};
 use crate::index::{Index, Sources};
 use crate::rank::Hit;
 use crate::resolve::Action;
-use crate::{ao, bench, json, query, rank, resolve};
+use crate::{ao, bench, json, query, rank, resolve, window};
 use std::io::Write;
 use std::path::PathBuf;
 use view_core::commands::Target as Cmd;
 use view_core::{runtime, sanitize};
 
-pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n       rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
+pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n                     [--popup] [--notice <file>]\n       rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
 
 /// The product id of the recipe, handed over by `build.rs`: the name of the product's
 /// directories. Never a constant in a source file.
@@ -191,6 +191,8 @@ pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Wr
     match args.first().map(String::as_str) {
         Some("query") => query(&args[1..], setup, out, err),
         Some("bench") => bench(&args[1..], out, err),
+        // What a window opened from the popup runs; not a verb for a person.
+        Some("run") => window::run(&args[1..], err),
         Some("--help") => {
             let _ = write!(out, "{USAGE}");
             0

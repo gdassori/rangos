@@ -10,11 +10,15 @@
 //! - apk's file list: the path is a file of a package the transaction installed, removed
 //!   or replaced (or the `.apk-new` apk writes next to one);
 //! - the content of the change, for the files package scripts edit with the system's
-//!   tools: `shells` (`shells_change`), `passwd`, `group`, `shadow` and the backups the
-//!   account tools leave (`accounts_change`, `accounts_backup`);
+//!   tools: `shells` (`shells_change`), `passwd`, `group` and the backups the account
+//!   tools leave (`accounts_change`, `accounts_backup`);
 //! - a symbolic link, in a directory of a package of the transaction that has a script,
 //!   that leads to a file of such a package (`link_to_owned`);
 //! - a short table of files a package script is known to write (`SCRIPT_WRITES`).
+//!
+//! The files no commit may hold (X22 of plan/design/00-cross-area.md, `diff::secret_kind`)
+//! never get here, although package scripts write some of them: the line of a new account in
+//! `shadow`, the machine id of dbus.
 //!
 //! Everything else is left out of the commit, exactly as it is on disk and in the index,
 //! and named (`sort_out`). Nothing here reads a file or runs a program: the caller hands
@@ -25,21 +29,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The file that lists the login shells; `add-shell` and `remove-shell` edit it.
 pub const SHELLS: &str = "shells";
-/// The file `dbus-uuidgen --ensure` writes.
-pub const MACHINE_ID: &str = "machine-id";
 
 /// Files that a package script is known to write and that the other rules cannot
 /// establish, each with the package whose script writes it. Found by installing the
 /// packages of the three variants, of the installer and of the test suite into an empty
 /// root and listing what stood under `/etc` afterwards that no package lists, or differed
 /// from what its package ships (2026-12-25): the account files and their backups and
-/// `shells` (content rules), the links of the certificate store (link rule), and these two.
-pub const SCRIPT_WRITES: [(&str, &str); 2] = [
+/// `shells` (content rules), the links of the certificate store (link rule), this one, and
+/// `machine-id` (dbus), which no commit holds.
+pub const SCRIPT_WRITES: [(&str, &str); 1] = [
     // update-ca-certificates, which the trigger of ca-certificates runs, writes the bundle
     // again; the file is in the file list of ca-certificates-bundle.
     ("ssl/certs/ca-certificates.crt", "ca-certificates"),
-    // The post-install script of dbus: dbus-uuidgen --ensure=/etc/machine-id.
-    (MACHINE_ID, "dbus"),
 ];
 
 /// What apk's database and the package scripts say about one transaction: the packages it
@@ -62,23 +63,22 @@ pub struct Evidence {
 /// not there is not in the map.
 pub type Texts = BTreeMap<String, Vec<u8>>;
 
-/// The account files package scripts edit with `adduser`, `addgroup` and their kin.
+/// The account files package scripts edit with `adduser`, `addgroup` and their kin and that
+/// a commit may hold: not `shadow`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Accounts {
     Passwd,
     Group,
-    Shadow,
 }
 
 impl Accounts {
-    pub const ALL: [Accounts; 3] = [Accounts::Passwd, Accounts::Group, Accounts::Shadow];
+    pub const ALL: [Accounts; 2] = [Accounts::Passwd, Accounts::Group];
 
     /// The file, as the repository names it.
     pub fn file(self) -> &'static str {
         match self {
             Accounts::Passwd => "passwd",
             Accounts::Group => "group",
-            Accounts::Shadow => "shadow",
         }
     }
 
@@ -88,7 +88,6 @@ impl Accounts {
         match self {
             Accounts::Passwd => "passwd-",
             Accounts::Group => "group-",
-            Accounts::Shadow => "shadow-",
         }
     }
 
@@ -149,15 +148,14 @@ pub fn shells_change(before: &str, after: &str, files: &BTreeSet<String>) -> boo
 /// True if `line`, added to an account file or removed from it, is one a script of the
 /// transaction accounts for: the account or group it names is a word of those scripts
 /// (`words`), and it is not a line no package script writes - in `passwd` an account with
-/// the user id of root or with a password of its own in that file, in `shadow` an account
-/// that is not locked, in `group` a member that is not such a word.
+/// the user id of root or with a password of its own in that file, in `group` a member that
+/// is not such a word.
 fn account_line(kind: Accounts, line: &str, words: &BTreeSet<String>) -> bool {
     let fields: Vec<&str> = line.split(':').collect();
     let locked = |password: &str| password.starts_with('!') || password.starts_with('*');
     match kind {
         Accounts::Passwd => fields.len() == 7 && words.contains(fields[0]) && (fields[1] == "x" || locked(fields[1])) && fields[2] != "0",
         Accounts::Group => fields.len() == 4 && words.contains(fields[0]) && fields[3].split(',').filter(|m| !m.is_empty()).all(|m| words.contains(m)),
-        Accounts::Shadow => fields.len() == 9 && words.contains(fields[0]) && locked(fields[1]),
     }
 }
 
@@ -215,11 +213,6 @@ pub fn accounts_backup(kind: Accounts, before: &str, backup: &str, words: &BTree
     backup == before || accounts_change(kind, before, backup, words)
 }
 
-/// True if `id` is what `dbus-uuidgen` writes: 32 hexadecimal digits and a line feed.
-fn machine_id(id: &[u8]) -> bool {
-    id.len() == 33 && id[32] == b'\n' && id[..32].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-}
-
 /// Where the symbolic link `path` (as the repository names it) with the target `target`
 /// leads, as a path below `/` without the leading slash; `None` when that is above `/` or
 /// `/` itself. By the names alone: nothing is read.
@@ -264,9 +257,9 @@ pub fn link_to_owned(path: &str, files: &BTreeSet<String>, link: &dyn Fn(&str) -
 
 /// True if the transaction changed `path`, by something other than "it changed while the
 /// transaction ran" (the rules are at the top of this file). `before` holds `shells`,
-/// `passwd`, `group` and `shadow` as the last commit had them when the transaction began
-/// (the path was clean then), `now` those files, their backups and the machine id as they
-/// are; `link` is the one of `link_to_owned`.
+/// `passwd` and `group` as the last commit had them when the transaction began (the path was
+/// clean then), `now` those files and their backups as they are; `link` is the one of
+/// `link_to_owned`.
 pub fn established(path: &str, ev: &Evidence, before: &Texts, now: &Texts, link: &dyn Fn(&str) -> Option<String>) -> bool {
     fn text<'a>(texts: &'a Texts, path: &str) -> Option<&'a str> {
         texts.get(path).and_then(|bytes| std::str::from_utf8(bytes).ok())
@@ -287,7 +280,7 @@ pub fn established(path: &str, ev: &Evidence, before: &Texts, now: &Texts, link:
         return true;
     }
     if let Some((_, writer)) = SCRIPT_WRITES.iter().find(|(written, _)| *written == path) {
-        return ev.packages.contains(*writer) && (path != MACHINE_ID || now.get(path).is_some_and(|id| machine_id(id)));
+        return ev.packages.contains(*writer);
     }
     path.rsplit_once('/').is_some_and(|(dir, _)| ev.dirs.contains(dir)) && link_to_owned(path, &ev.files, link)
 }
@@ -403,22 +396,18 @@ mod tests {
 
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/sbin/nologin\nuser:x:1000:1000::/home/user:/bin/sh\n";
     const GROUP: &str = "root:x:0:root\nvideo:x:27:root\nwheel:x:10:root,user\nnobody:x:65534:\n";
-    const SHADOW: &str = "root:*::0:::::\nnobody:!::0:::::\nuser:$6$salt$hash:20000:0:99999:7:::\n";
 
     #[test]
     fn an_account_a_script_adds_is_established_by_its_name() {
         let w = script_words(&[GREETD, DBUS]);
         let passwd = format!("{PASSWD}messagebus:x:100:101:messagebus:/dev/null:/sbin/nologin\ngreetd:x:101:102:greetd:/var/lib/greetd:/sbin/nologin\n");
         let group = format!("{}messagebus:x:101:messagebus\ngreetd:x:102:greetd\n", GROUP.replace("video:x:27:root\n", "video:x:27:root,greetd\n"));
-        let shadow = format!("{SHADOW}messagebus:!:20447:0:99999:7:::\ngreetd:!:20447:0:99999:7:::\n");
         assert!(accounts_change(Accounts::Passwd, PASSWD, &passwd, &w));
         // the group file: two lines added, and greetd made a member of video
         assert!(accounts_change(Accounts::Group, GROUP, &group, &w));
-        assert!(accounts_change(Accounts::Shadow, SHADOW, &shadow, &w));
         // and taken out again
         assert!(accounts_change(Accounts::Passwd, &passwd, PASSWD, &w));
         assert!(accounts_change(Accounts::Group, &group, GROUP, &w));
-        assert!(accounts_change(Accounts::Shadow, &shadow, SHADOW, &w));
         // a group with no member (pipewire's)
         assert!(accounts_change(Accounts::Group, GROUP, &format!("{GROUP}pipewire:x:104:\n"), &script_words(&["addgroup -S pipewire 2>/dev/null\n"])));
         // nothing changed
@@ -449,10 +438,6 @@ mod tests {
         assert!(!accounts_change(Accounts::Passwd, PASSWD, &format!("{PASSWD}{added}{added}"), &w));
         // the last line feed
         assert!(!accounts_change(Accounts::Passwd, PASSWD, PASSWD.trim_end(), &w));
-        // shadow: an account that is not locked, under a script's name; a password changed
-        assert!(!accounts_change(Accounts::Shadow, SHADOW, &format!("{SHADOW}greetd:$6$salt$hash:20447:0:99999:7:::\n"), &w));
-        assert!(!accounts_change(Accounts::Shadow, SHADOW, &format!("{SHADOW}greetd::20447:0:99999:7:::\n"), &w));
-        assert!(!accounts_change(Accounts::Shadow, SHADOW, &SHADOW.replace("$6$salt$hash", "$6$salt$other"), &w));
         // group: a member the scripts do not name; the id of a group changed; a member
         // the scripts do name, but with the group's id changed too
         assert!(!accounts_change(Accounts::Group, GROUP, &GROUP.replace("wheel:x:10:root,user", "wheel:x:10:root,user,stranger"), &w));
@@ -524,7 +509,7 @@ mod tests {
     #[test]
     fn what_the_transaction_changed_and_what_it_cannot_be_shown_to_have() {
         let ev = evidence();
-        let before = texts(&[("shells", "/bin/sh\n"), ("passwd", PASSWD), ("group", GROUP), ("shadow", SHADOW)]);
+        let before = texts(&[("shells", "/bin/sh\n"), ("passwd", PASSWD), ("group", GROUP)]);
         let passwd = format!("{PASSWD}greetd:x:101:102:greetd:/var/lib/greetd:/sbin/nologin\n");
         let group = format!("{GROUP}greetd:x:102:greetd\n");
         let now = texts(&[
@@ -533,9 +518,6 @@ mod tests {
             ("passwd-", PASSWD),
             ("group", &group),
             ("group-", GROUP),
-            ("shadow", &format!("{SHADOW}greetd:!:20447:0:99999:7:::\n")),
-            ("shadow-", SHADOW),
-            ("machine-id", "0123456789abcdef0123456789abcdef\n"),
         ]);
         let link = |path: &str| match path {
             "ssl/certs/ca-cert-X.pem" => Some("/usr/share/ca-certificates/mozilla/X.crt".to_string()),
@@ -554,9 +536,6 @@ mod tests {
             "passwd-",
             "group",
             "group-",
-            "shadow",
-            "shadow-",
-            "machine-id",
             "ssl/certs/ca-certificates.crt",
             "ssl/certs/ca-cert-X.pem",
             "ssl/certs/002c0b4f.0",
@@ -589,21 +568,18 @@ mod tests {
         assert!(!established("group-", &ev, &before, &alone, &link));
         let other = texts(&[("group", &group), ("group-", &format!("{GROUP}stranger:x:1001:\n"))]);
         assert!(established("group", &ev, &before, &other, &link) && !established("group-", &ev, &before, &other, &link));
-        // A machine id that is not one.
-        let id = texts(&[("machine-id", "not an id\n")]);
-        assert!(!established("machine-id", &ev, &before, &id, &link));
 
         // The table counts only when the package that writes the file is in the
         // transaction; shells, even when a package of the transaction lists it, by its
         // content only.
         let mut plain = Evidence { packages: set(&["pv"]), files: set(&["usr/bin/pv", "etc/shells"]), ..Evidence::default() };
         let ours = |path: &str| established(path, &plain, &before, &hand, &link);
-        assert!(!ours("machine-id") && !ours("ssl/certs/ca-certificates.crt") && !ours("shells") && !ours("passwd") && !ours("ssl/certs/002c0b4f.0"));
+        assert!(!ours("ssl/certs/ca-certificates.crt") && !ours("shells") && !ours("passwd") && !ours("ssl/certs/002c0b4f.0"));
         plain.files.insert("etc/pv.conf".to_string());
         assert!(established("pv.conf", &plain, &before, &hand, &link));
         // Nothing installed, removed or replaced: nothing is the transaction's.
         let none = Evidence::default();
-        for path in ["shells", "passwd", "group-", "machine-id", "bash/bashrc", "ssl/certs/002c0b4f.0", "motd"] {
+        for path in ["shells", "passwd", "group-", "bash/bashrc", "ssl/certs/002c0b4f.0", "motd"] {
             assert!(!established(path, &none, &before, &now, &link), "{path}");
         }
     }
@@ -629,13 +605,13 @@ mod tests {
         assert_eq!(sorted.conflicts, [b"shells".to_vec()]);
         assert_eq!(sorted.left, [b"motd".to_vec(), b"profile.d/theirs.sh".to_vec(), b"ssl/certs/mine.crt".to_vec(), b"staged-new".to_vec()]);
         // places the transaction may write to
-        for path in ["bash/bashrc", "shells", "passwd", "group-", "machine-id", "ssl/certs/ca-certificates.crt", "profile.d/theirs.sh", "ssl/certs/anything"] {
+        for path in ["bash/bashrc", "shells", "passwd", "group-", "ssl/certs/ca-certificates.crt", "profile.d/theirs.sh", "ssl/certs/anything"] {
             assert!(may(path), "{path}");
         }
         for path in ["motd", "hostname", "ssl/certs/deeper/new"] {
             assert!(!may(path), "{path}");
         }
         let plain = Evidence { packages: set(&["pv"]), files: set(&["usr/bin/pv"]), ..Evidence::default() };
-        assert!(!may_write("shells", &plain) && !may_write("passwd", &plain) && !may_write("machine-id", &plain));
+        assert!(!may_write("shells", &plain) && !may_write("passwd", &plain));
     }
 }

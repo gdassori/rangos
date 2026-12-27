@@ -12,7 +12,7 @@ pub struct Query {
     pub first: String,
     /// The other words, each one argument, as typed (after quote removal).
     pub args: Vec<String>,
-    /// A leading `?`: the agent row comes first (the row itself is not built by this crate yet).
+    /// A leading `?`: the agent row comes first.
     pub ask_agent: bool,
     /// A leading space: the line is kept out of the history.
     pub private: bool,

@@ -43,10 +43,42 @@ The binaries are `vw` and `vw-gui` (X1; closes F7: `view` collides with vim's `/
 ### D07.2 TUI renderer (ratatui)
 - **Layout model.** Widgets stack vertically in file order inside a scroll region; no manual
   coordinates. Consecutive `button`s share one row. `table`/`list`/`log`/`chart` are flexible:
-  they split the remaining height equally (minimum 3 rows); `text`, `field`, `toggle`, `slider`
-  take 1 row. `form` draws its fields as a block. Title bar on top (view title, time since last
-  refresh of the focused widget), status bar at the bottom (last action result, key hints).
+  each is as high as what it holds; when that is more than the screen has they share the
+  remaining height equally, and what one does not need is the others' (minimum 3 rows, or fewer
+  if it holds fewer). `text`, `field`, `toggle`, `slider`
+  take 1 row. `form` draws its fields as a block. The title is on top (view title, time since last
+  refresh of the focused widget), the last action's result and the key hints below the view.
   Below 40x10 the view shows "terminal too small" and keeps running.
+- **Look (F98, 2026-12-26).** The launcher's (D08.10); the styles, the frame and the marks are in
+  `tui-kit` (`look.rs`), once for both programs.
+  - One thin frame around the view, closed under its last row; a line of the frame, with the
+    label and what is in it (`services 32 rows`), over each flexible widget. Below 60x16 there is
+    no frame and every cell is the view's; the headings stay.
+  - What has the keyboard: `█` in the accent in front of it, its heading or label in bold, the
+    selected row or the button reversed. A table without the keyboard keeps `>` and bold on the
+    row an action would take. A button is `[ Stop ]`. The confirmation, the help and the output
+    are the only frames with the accent; they open under the view where there is room, so that the
+    row an action is about stays in sight, else over its middle.
+  - A cell that is one word naming a state (`started`, `[ started ]`, `crashed`, `offline`: the
+    list is in `look.rs`) is that word without brackets. What is as it should be is quiet: a small
+    green `·`, or muted text for what does not run. What needs a look is not: a full `█`, yellow
+    (`starting`) or red with the word in bold (`crashed`). The colour is on the mark, never on the
+    word, which is readable on any palette. The value an action gets is the cell as it came.
+  - A chart with one value is a bar on a scale from 0 to 100 for `%`, to the next 1, 2 or 5 times a
+    power of ten for the rest (at least to 1 without a unit). From two values on it is a line over
+    the whole width, 7 rows high. Its scale is from the least to the greatest value, both written at
+    its left, but never less than a tenth of the greatest: 2 % is a fifth of the height, a value
+    that does not change is a line in the middle (0 is at the bottom of 0 to 1). Without a unit it
+    is never less than 1 wide either, and does not go past 0: a load of 0.01 or 0.02 is a line at
+    the bottom of 0 to 1, which says "idle" at a glance; an axis from 0.0095 to 0.0105 would say
+    that something moves.
+  - Numbers of a chart have at most four digits. The unit is the end of the label (`"Load (%)"`,
+    `"Memory available, kB"`; the language has nothing for it): bytes are told in KiB,
+    MiB, GiB, a number without a unit gets `k`, `M`, `G`. What is not 0 never reads as 0, and the
+    ends of an axis that differ never read the same: a small number gets the digits that takes
+    (`0.001`, `0.0095 %`, below 0.0001 `1e-5`), or its own multiple of the unit (`100 B`). `--once`
+    prints what came.
+  - Glyphs: ASCII and the ten measured by T08.12. `NO_COLOR` (not empty): no colour, the same marks.
 - **Focus and keys.** Tab / Shift-Tab and `Ctrl-n`/`Ctrl-p` cycle focusable widgets
   (table, list, field, toggle, slider, button, log). In a table/list: Up/Down or `j`/`k`, PgUp/PgDn,
   `g`/`G`, `/` filters rows (substring, esc clears). Enter activates a button or submits a form;

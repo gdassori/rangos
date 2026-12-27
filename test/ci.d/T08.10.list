@@ -1,0 +1,2 @@
+# `rang session`: the tmux layout on demand, attach and re-attach, the launcher's row (T08.10).
+test/session.sh

@@ -1,0 +1,2 @@
+# T03.4 and T04.4 on an installed disk (one install, five starts): the session of elogind, sleep, power off, restart and the power key; doas on a terminal and without one; rang power and rang brightness with and without the hardware; zram as the only swap. The hardware variants of the live medium: test/services.sh.
+test/power.sh

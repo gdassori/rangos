@@ -40,6 +40,18 @@
                                              SMOKE_TIMEOUT (default 120s per step) are env
                                              overrides; COMMIT_SHA/RUN_DATE are recorded in
                                              run.json verbatim if set.
+  qemu.py screen <disk.img> <case>          T02.19: boot an installed disk with a screen and
+                                             talk to it there: see test/screen.py.
+                                             $PASSPHRASE_FILE as above.
+  qemu.py drive <image> <script.py>        T08.1: a test that needs more than one command and
+                                             one answer (keys typed at the guest's keyboard, a
+                                             picture of its screen). main(<this module>,
+                                             <image>) of the script boots what it wants with
+                                             Vm and returns the exit status.
+  qemu.py film <disk.img> <outdir>          F80: boot the same disk with a screen, use it as
+                                             a person does and record the screen: see
+                                             test/film_record.py. $PASSPHRASE_FILE,
+                                             $LOGIN_USER and $LOGIN_PASS_FILE as above.
 
 --direct skips OVMF/UEFI: boots $KERNEL/$INITRD directly with -kernel/-initrd (T10.2, D10.1
 step 2b). Needs out/kernel/vmlinuz and out/initrd.img (built by rootfs()); <image> is ignored
@@ -59,12 +71,13 @@ $DISK_BUS (T02.3, optional; .efi images only): the disk the firmware boots the i
 Secrets (F30) never travel on an argv or in an environment variable, only as files:
 $PASSPHRASE_FILE and $LOGIN_PASS_FILE name files whose content is typed at the guest's own
 no-echo prompts (in "run" mode too, T10.11: when <cmd> runs `cryptsetup` and it asks for the
-passphrase of a device, the content of $PASSPHRASE_FILE is typed there), and $GUEST_FILES
+passphrase of a device, the content of $PASSPHRASE_FILE is typed there; with diskboot, when
+<cmd> runs `passwd`, the content of $NEW_PASS_FILE is the new password), and $GUEST_FILES
 ("<path here>:<path in the guest>", blank-separated; "run" mode only) names small files
 copied into the guest before <cmd> runs, over the serial line with the tty's echo off - so
 that neither the serial log nor a process list ever shows them.
 """
-import base64, json, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
+import base64, importlib.util, json, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", "60"))
 CMD_TIMEOUT = int(os.environ.get("CMD_TIMEOUT", "60"))
@@ -78,7 +91,7 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False):
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, extra=(), screen="", more_cmdline="", serial_log=True):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
@@ -88,6 +101,18 @@ class Vm:
         # needs that node to come up at all; it renders into it with pixman (no virgl/3D here).
         if gpu:
             args += ["-device", "virtio-gpu-pci"]
+        # screen=<path of a socket> (F80, test/film_record.py; T02.19, test/screen.py): a plain
+        # VGA screen of 1280x800 and a USB tablet, driven and photographed from outside through
+        # a QMP monitor on that socket.
+        if screen:
+            args += ["-vga", "none", "-device", "VGA,edid=on,xres=1280,yres=800",
+                     "-device", "qemu-xhci", "-device", "usb-tablet",
+                     "-qmp", f"unix:{screen},server=on,wait=off"]
+        # more_cmdline: words added from outside to the kernel command line an installed disk
+        # has of its own, through SMBIOS (systemd's stub appends them). In a value of QEMU's a
+        # comma is written twice.
+        if more_cmdline:
+            args += ["-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=" + more_cmdline.replace(",", ",,")]
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
@@ -102,7 +127,8 @@ class Vm:
             # diskboot (T02.15): <image> is already a whole, GPT-partitioned disk with its own
             # ESP (systemd-boot at \EFI\BOOT\BOOTX64.EFI) - attach it as-is, no vvfat wrapper,
             # no live medium, no EXTRA_DISK.
-            args += ["-bios", FW, "-drive", f"file={image},format=raw,if=virtio"]
+            # With a screen nothing of this boot is written to it (snapshot).
+            args += ["-bios", FW, "-drive", f"file={image},format=raw,if=virtio" + (",snapshot=on" if screen else "")]
         elif image.endswith(".iso") and os.environ.get("ISO_AS_DISK"):  # hybrid check: ISO as a raw USB stick
             args += ["-bios", FW, "-device", "qemu-xhci",
                      "-drive", f"file={image},format=raw,if=none,id=usb,readonly=on",
@@ -134,9 +160,17 @@ class Vm:
                 args += ["-drive", f"file={extra_disk2},format=raw,if=none,id=extra2",
                          "-device", "virtio-blk-pci,drive=extra2"]
         args += live_device
-        os.makedirs(os.path.dirname(LOG), exist_ok=True)
-        self.log = open(LOG, "wb")
-        self.chown()
+        args += extra  # more arguments of QEMU, for a script of the "drive" mode (T08.1)
+        # serial_log=False (T02.19, test/screen.py): what comes on the serial line is held in
+        # memory (text()) and written nowhere. The log of an earlier machine goes, as it does
+        # when a new one is written: it would pass for this one's.
+        self.log = None
+        if serial_log:
+            os.makedirs(os.path.dirname(LOG), exist_ok=True)
+            self.log = open(LOG, "wb")
+            self.chown()
+        elif os.path.exists(LOG):
+            os.remove(LOG)
         self.buf = b""
         self.lock = threading.Lock()
         self.t0 = time.time()
@@ -159,8 +193,9 @@ class Vm:
                 return
             with self.lock:
                 self.buf += b
-                self.log.write(b)
-                self.log.flush()
+                if self.log:
+                    self.log.write(b)
+                    self.log.flush()
 
     def text(self):
         with self.lock:
@@ -221,7 +256,7 @@ LUKS_PROMPT = r"Enter passphrase for [^:\n]+: "
 MAX_ANSWERS = 40
 
 
-def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret=""):
+def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret="", new_secret=""):
     """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout.
 
     doas_secret (diskboot only): the logged-in user's password. Whenever <cmd> makes `doas`
@@ -229,7 +264,10 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     confirm (diskboot only): a regular expression; whenever the output of <cmd> matches it
     (a yes/no question on the tty), "y" is typed.
     luks_secret (run only, T10.11): the passphrase of a LUKS volume. Whenever <cmd> makes
-    `cryptsetup` ask for one, it is typed at that no-echo prompt."""
+    `cryptsetup` ask for one, it is typed at that no-echo prompt.
+    new_secret (diskboot only, T05.13): the password the logged-in user changes to. When
+    <cmd> runs `passwd`, the one of now and this one are typed at its no-echo prompts; from
+    then on it is the one `doas` gets."""
     # Unlink the open script before the first command. In particular a logged-in
     # user's script must not appear in the ownership audit or survive a failed run.
     script = 'rm -f "$0" || exit 125\n' + cmd
@@ -251,6 +289,9 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
         pattern += "|(?P<confirm>" + confirm + ")"
     if luks_secret:
         pattern += "|(?P<luks>" + LUKS_PROMPT + ")"
+    if new_secret:  # the prompts of `passwd`, in this order: busybox's, or shadow's through PAM
+        pattern += ("|(?P<passwd_old>(?:Old|Current) password: )|(?P<passwd_new>New password: )"
+                    "|(?P<passwd_again>Retype (?:new )?password: )")
     end = time.time() + timeout
     seen = pos
     answers = 0
@@ -267,6 +308,12 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
             reply = doas_secret
         elif asked.get("luks"):
             reply = luks_secret
+        elif asked.get("passwd_old"):
+            reply = doas_secret
+        elif asked.get("passwd_new"):
+            reply = new_secret
+        elif asked.get("passwd_again"):
+            reply = doas_secret = new_secret
         else:
             reply = "y"
         vm.send(reply + "\n")
@@ -277,6 +324,23 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     out = t[t.index("@@B42@@", pos) + len("@@B42@@\n"):m.start() - 1]
     out = out if out.endswith("\n") or not out else out + "\n"
     return out, int(m.group("rc"))
+
+
+def gpu_fault(vm, timeout=CMD_TIMEOUT):
+    """What is wrong with the nodes of the graphics card, "" if nothing is: each device of
+    /sys/class/drm has its node in /dev, and it is that device's (F107: the initramfs took the
+    node of the card away, for good). For a machine that has a card; <vm> has an answering shell."""
+    out, _ = run_capture(vm, r"""
+for d in /sys/class/drm/*/dev; do
+	[ -e "$d" ] || { echo "GPU: the kernel has no graphics card"; break; }
+	n=$(sed -n 's/^DEVNAME=//p' "${d%dev}uevent"); want=$(cat "$d")
+	if have=$(stat -c '%t 0x%T' "/dev/$n" 2>/dev/null); then have=$((0x${have% *})):$((${have#* })); else have=none; fi
+	[ "$have" = "$want" ] || echo "GPU: /dev/$n: it should be $want, it is $have"
+done
+echo GPU-LOOKED""", timeout=timeout)
+    if "GPU-LOOKED" not in (out or ""):
+        return "the nodes of the graphics card could not be looked at"
+    return "; ".join(re.findall(r"(?m)^GPU: (.*?)\r?$", out))
 
 
 def secret_from(var):
@@ -350,6 +414,10 @@ def boot_vm(image, direct, net=False):
     return vm, 0
 
 
+# Until there is a default route, 30 s at most.
+NET_WAIT = "i=0; until ip route 2>/dev/null | grep -q '^default ' || [ $i -ge 30 ]; do i=$((i + 1)); sleep 1; done"
+
+
 def diskboot(image, cmd=None, net=False):
     """T02.15: boot an installed disk alone, unlock LUKS over the serial console with
     the passphrase in the file $PASSPHRASE_FILE names, then wait for the ROOT-READY test marker and a login prompt. A wrong
@@ -393,7 +461,12 @@ def diskboot(image, cmd=None, net=False):
         vm.send(passwd + "\n")
         if not prime(vm):
             return fail(vm, "no shell after login")
-        out, rc = run_capture(vm, cmd, doas_secret=passwd, confirm=os.environ.get("CONFIRM_PROMPT", ""))
+        # No start waits for the network (T11.21): the login prompt can be there before the
+        # address is. <cmd> starts with it, or after 30 s, and finds out for itself.
+        if net:
+            run_capture(vm, NET_WAIT)
+        out, rc = run_capture(vm, cmd, doas_secret=passwd, confirm=os.environ.get("CONFIRM_PROMPT", ""),
+                              new_secret=secret_from("NEW_PASS_FILE"))
         if out is None:
             return fail(vm, f"command did not finish within {CMD_TIMEOUT}s")
         sys.stdout.write(out)
@@ -437,67 +510,61 @@ VIEW_SHOTS = (
      "the third one selected with j j"),
     ("view-processes", "05-vw-processes.png", "processes.view",
      "vw run processes.view in a terminal window in sway: two lines of text, a chart that gains a "
-     "column a second (the memory available), the process table, two buttons"),
+     "value a second (the memory available), the process table, two buttons"),
     ("view-confirm", "06-vw-confirm.png", "disk.view",
      "vw run disk.view in a terminal window in sway: a file system selected, the Unmount button "
      "pressed, and the confirmation with the command as it would run (left unanswered)"),
 )
 
 
-# F68: the recording of the session, made in the guest by test/smoke-recorder-guest.sh, and
-# what the film of the run (test/ci-film.py) says under it.
-RECORDING = "desktop.mkv"
-RECORDING_CAPTION = "The session, recorded inside the guest: sway and a terminal, the browser and its page, three views (vw run)"
-
-
-def fetch_recording(vm, outdir, passphrase, session_start):
-    """Pulls the recording into <outdir>; returns the "desktop_film" of run.json:
-    {"file", "caption"}, or {"error": why there is none}. It never raises and never changes
-    the result of the smoke test: called last, once every step is judged.
-
-    No recording is taken if the passphrase of the disk (the one secret of this run; the
-    password of the user is thrown away when the disk is built) is in what the guest wrote
-    on the console after the disk was unlocked (from the offset session_start), or in any of the
-    files pulled out so far: the screens of the views as text, the logs of sway and of the
-    browser."""
-    path = os.path.join(outdir, RECORDING)
+def sway_tree_text(raw):
+    """The outputs, workspaces and windows of `swaymsg -r -t get_tree`, a line each: what it is,
+    its program, its place and size in pixels, on the screen or not. No title of a window: that
+    is the text of whoever wrote the page or typed the command. "(no tree)" for anything else."""
     try:
-        out, _ = run_capture(vm, "cat /tmp/smoke/desktop.status; "
-                             f"echo \"size $({{ wc -c < /tmp/smoke/{RECORDING}; }} 2>/dev/null)\"; "
-                             "echo 'log:'; tail -n 4 /tmp/smoke/recorder.log", timeout=20)
-        m = re.match(r"(\d+) ([0-9.]+) ([0-9.]+) (asked|alone)\nsize *(\d*)\n", out or "")
-        if not m:
-            raise ValueError(f"the recorder did not end its file: {' | '.join((out or 'no answer').split(chr(10)))[:300]}")
-        rc, begun, ended, how, size = int(m[1]), float(m[2]), float(m[3]), m[4], int(m[5] or 0)
-        if rc != 0 or not size:
-            raise ValueError(f"the recorder ended with status {rc} after {ended - begun:.1f} s and left {size} bytes: "
-                             + " | ".join(out[m.end():].split("\n"))[:300])
-        printed = [vm.text()[session_start:]]
-        for name in sorted(os.listdir(outdir)):
-            if name.endswith((".txt", ".log", ".json")):
-                with open(os.path.join(outdir, name), encoding="utf-8", errors="replace") as f:
-                    printed.append(f.read())
-        if not passphrase or any(passphrase in text for text in printed):
-            raise ValueError("the passphrase of the disk is in what the guest printed, or is not known here")
-        t = time.time()
-        got = pull_file(vm, f"/tmp/smoke/{RECORDING}", path)
-        if got != size:
-            raise ValueError(f"{size} bytes in the guest, {got} came out")
-        print(f"RECORDING: {RECORDING}: {size} bytes, from uptime {begun:.1f} s to {ended:.1f} s "
-              f"({ended - begun:.1f} s), ended by {'the driver' if how == 'asked' else 'itself or its bound'}, "
-              f"out of the guest in {time.time() - t:.1f} s")
-        print(f"RECORDING: the passphrase of the disk is in none of the {sum(map(len, printed))} characters the "
-              f"guest printed since it was unlocked ({len(printed) - 1} file(s) of text and the console)")
-        caption = RECORDING_CAPTION
-        if how == "alone":
-            caption += " (cut short)"
-        return {"file": RECORDING, "caption": caption}
-    except Exception as e:  # whatever it is, the run is published with the pictures
-        if os.path.exists(path):
-            os.remove(path)
-        reason = str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
-        print(f"RECORDING: none, the pictures are shown instead: {reason}")
-        return {"error": reason}
+        root = json.loads(raw)
+    except (ValueError, RecursionError):
+        root = None
+    lines = []
+
+    def children(node, key):
+        found = node.get(key)
+        return [child for child in found if isinstance(child, dict)] if isinstance(found, list) else []
+
+    def add(node, depth, floating):
+        if node.get("type") in ("output", "workspace") or node.get("pid"):
+            r = node.get("rect") if isinstance(node.get("rect"), dict) else {}
+            what = "window" if node.get("pid") else node["type"]
+            name = node.get("app_id") if node.get("pid") else node.get("name")
+            lines.append("  " * depth + f"{what} {name} {r.get('width')}x{r.get('height')} at {r.get('x')},{r.get('y')}"
+                         + (" floating" if floating else "") + (" not on the screen" if node.get("visible") is False else ""))
+            depth += 1
+        for child in children(node, "nodes"):
+            add(child, depth, False)
+        for child in children(node, "floating_nodes"):
+            add(child, depth, True)
+
+    if isinstance(root, dict):
+        add(root, 0, False)
+    return "\n".join(lines) or "(no tree)"
+
+
+def terminal_fault(vm):
+    """Prints why the terminal of the views has no size a view fits in (F108), from what the
+    driver left in the guest. None of it goes into the report, which is published: the tree of
+    sway has the titles of the windows, and is only read here."""
+    why = {}
+    with tempfile.TemporaryDirectory() as place:
+        for name in ("window.txt", "tree.json", "foot-views.log", "sway.log"):
+            path = os.path.join(place, name)
+            if pull_file(vm, "/tmp/sway.log" if name == "sway.log" else f"/tmp/smoke/{name}", path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    why[name] = f.read()
+    print("--- the terminal of the views has no size a view fits in: " + why.get("window.txt", "it did not say more").strip())
+    for name, text in (("the windows of sway", sway_tree_text(why.get("tree.json", ""))),
+                       ("the end of sway's log", why.get("sway.log", "")[-3000:]),
+                       ("what foot said", why.get("foot-views.log", "")[-2000:])):
+        print(f"--- {name}\n" + "\n".join("    " + line for line in text.strip().split("\n")))
 
 
 def desktopboot(image, outdir, net=False):
@@ -507,15 +574,16 @@ def desktopboot(image, outdir, net=False):
     over the serial shell (test/mkinstalled.sh's os-test-autologin: a bare root shell on
     ttyS0, no login prompt, same as the live image's own os.test=1 autologin) and write
     out/report/run.json next to the PNGs. Exit 0 only if every step passed.
-    F66: after the browser the driver shows views in a terminal window (VIEW_SHOTS): their
+    F66: after the browser the driver opens a terminal window (step "terminal": it has a size a
+    view fits in, F108) and shows views in it (VIEW_SHOTS): their
     steps, pictures and screens-as-text are collected the same way. run.json says
     "smoke_format": 2 from then on, and each picture carries its caption (and, for a view,
-    the view file).
-    F68: the recording of the session is pulled out last (fetch_recording) and named in
-    run.json as "desktop_film", for test/ci-film.py; it has no part in "pass"."""
+    the view file)."""
     passphrase = secret_from("PASSPHRASE_FILE")
     os.makedirs(outdir, exist_ok=True)
-    vm = Vm(image, rawdisk=True, net=net, gpu=True)
+    # The disk is installed with the defaults and speaks on its screen (T02.19), which nobody
+    # looks at here: in this boot the serial line is added, last, and is /dev/console.
+    vm = Vm(image, rawdisk=True, net=net, gpu=True, more_cmdline="console=ttyS0,115200")
     try:
         if not vm.wait_for(r"nter passphrase", BOOT_TIMEOUT):
             return fail(vm, "no LUKS passphrase prompt")
@@ -528,10 +596,12 @@ def desktopboot(image, outdir, net=False):
             sys.stdout.write("DESKTOPBOOT: passphrase rejected, re-prompted\n")
             return 1
         t_root = time.time()
-        session_start = len(vm.text())
 
         if not prime(vm):
             return fail(vm, "no shell on the serial console")
+        fault = gpu_fault(vm)
+        if fault:
+            return fail(vm, f"no desktop can start on the graphics card (F107): {fault}")
 
         steps = {}
         # Host-side, seconds since QEMU started (includes the firmware and the typed passphrase).
@@ -542,7 +612,7 @@ def desktopboot(image, outdir, net=False):
         # Guest-side, the uptime each SMOKE-STEP line carries: the host only reads those lines
         # after its serial shell is primed, so host clocks here would all read the same value.
         uptime = {}
-        smoke_steps = (("desktop", "sway"), ("browser", "chromium"), ("page", "page"))
+        smoke_steps = (("desktop", "sway"), ("browser", "chromium"), ("page", "page"), ("terminal", "terminal"))
         for name, label in smoke_steps + tuple((step, step) for step, _, _, _ in VIEW_SHOTS):
             # No start= offset: each SMOKE-STEP <name> line is unique per run and the driver
             # (running independently inside the guest) can outrun these host-side waits, so
@@ -587,6 +657,9 @@ def desktopboot(image, outdir, net=False):
             with open(window_path, encoding="utf-8", errors="replace") as f:
                 view_window = f.read().strip()
 
+        if steps.get("terminal") != "ok":
+            terminal_fault(vm)
+
         url, title = "", ""
         result_path = os.path.join(outdir, "result.txt")
         if pull_file(vm, "/tmp/smoke/result.txt", result_path):
@@ -604,13 +677,13 @@ def desktopboot(image, outdir, net=False):
             steps.get("desktop") == "ok"
             and steps.get("browser") == "ok"
             and steps.get("page") == "ok"
+            and steps.get("terminal") == "ok"
             and all(steps.get(step) == "ok" for step, _, _, _ in VIEW_SHOTS)
             and "github.com" in url
             and "GitHub" in title
             and all(v and v.get("bytes") for v in images.values())
         )
         print("DESKTOPBOOT: guest uptime at each step, s: " + ", ".join(f"{k} {v:.2f}" for k, v in uptime.items()))
-        desktop_film = fetch_recording(vm, outdir, passphrase, session_start)
         run = {
             "commit": os.environ.get("COMMIT_SHA", ""),
             "date": os.environ.get("RUN_DATE", ""),
@@ -622,7 +695,6 @@ def desktopboot(image, outdir, net=False):
             "view_window": view_window,
             "url": url,
             "title": title,
-            "desktop_film": desktop_film,
             "pass": ok,
         }
         with open(os.path.join(outdir, "run.json"), "w", encoding="utf-8") as f:
@@ -741,6 +813,12 @@ def main():
         sys.stderr.write(f"FAIL: {image} is not a non-empty file\n")
         return 1
 
+    if mode == "drive":
+        spec = importlib.util.spec_from_file_location("drive_script", argv[2])
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        return script.main(sys.modules[__name__], image)
+
     if mode == "serve":
         return serve(image, argv[2], direct, net)
 
@@ -749,6 +827,16 @@ def main():
 
     if mode == "desktopboot":
         return desktopboot(image, argv[2], net=net)
+
+    if mode == "film":
+        import film_record  # imports this file in its turn, as a module
+
+        return film_record.main(image, argv[2])
+
+    if mode == "screen":
+        import screen
+
+        return screen.main(image, argv[2])
 
     vm, rc = boot_vm(image, direct, net)
     if vm is None:

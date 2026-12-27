@@ -451,22 +451,43 @@ def showcase_section(captures):
 
 # --- a drawn view (`vw run`): is it an empty frame? ----------------------------------------
 
-# The heading of a table, list, chart or log: `== label [what it holds] ====` when the
-# widget has the focus, `-- ... ----` when it does not.
-_VIEW_HEADING_RE = re.compile(r"^(?:==|--) (.*?) ?[=-]*$")
+# The heading of a table, list, chart or log: `█ label [what it holds] ────` when the
+# widget has the focus, `─ ... ────` when it does not. Runs before F98 have `==` and `--`.
+_VIEW_HEADING_RE = re.compile(r"^(?:(?:==|--) (.*?) ?[=-]*|[█─] (.*?) ─+)$")
 _VIEW_ROWS_RE = re.compile(r"(?:^| )(\d+)(?:/\d+)? rows(?: |$)")
-_VIEW_BUTTONS_RE = re.compile(r"^(?: *>?\[ [^\]]+ \]<?)+ *$")
+# A row of buttons: `[ X ]`, and the one with the focus `█ X `, or `>[ X ]<` before F98.
+_VIEW_BUTTONS_RE = re.compile(r"^(?:(?: *>?\[ [^\]]+ \]<?)+| +(?:\[ [^\]]+ \] +)*█ [^\[]+(?:\[ [^\]]+ \] *)*) *$")
+_VIEW_RULE_RE = re.compile(r"^[├└]─+[┤┘]$")
+
+
+def view_lines(text):
+    """The lines of a screen of `vw run` without the frame around the view: the title, what
+    the view shows (its headings start in the first column), the keys. A screen without a
+    frame (a small one, or one of a run before F98) comes back as it is."""
+    lines = [line.rstrip() for line in strip_ansi(text).split("\n")]
+    if not lines[0].startswith("┌ "):
+        return lines
+    out = []
+    for line in lines:
+        if _VIEW_RULE_RE.match(line):
+            continue
+        for left, right in (("│ ", "│"), ("├─", "┤"), ("┌", "┐")):
+            if line.startswith(left) and line.endswith(right):
+                line = line[len(left) : -len(right)].rstrip()
+                break
+        out.append(line)
+    return out
 
 
 def view_frame_problems(text):
     """Why a terminal screen of `vw run` is an empty frame rather than a view with its data;
     [] when it is not one. text is the capture, with or without its escape sequences. The
-    renderer says itself when a source has not delivered: `no data yet` in the title bar,
+    renderer says itself when a source has not delivered: `no data yet` beside the title,
     `loading` at the end of a widget's heading or as `[loading]` after a line of text,
     `0 rows` in the heading of a table or list. Besides that, a view with data has at least
-    one line between its title bar and its status bar that is neither a heading nor a row
+    one line between its title and its keys that is neither a heading nor a row
     of buttons."""
-    lines = [line.rstrip() for line in strip_ansi(text).split("\n")]
+    lines = view_lines(text)
     while lines and not lines[-1]:
         lines.pop()
     problems = []
@@ -478,7 +499,7 @@ def view_frame_problems(text):
             continue
         heading = _VIEW_HEADING_RE.match(line)
         if heading:
-            what = heading.group(1)
+            what = heading.group(1) or heading.group(2) or ""
             if what == "loading" or what.endswith(" loading"):
                 problems.append(f'a widget is still loading ("{what}")')
             count = _VIEW_ROWS_RE.search(what)

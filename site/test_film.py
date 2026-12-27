@@ -1,10 +1,13 @@
-"""The checks of site/test.py on the film of a run (F69): site/add_run.py -> site/build.py
+"""The checks of site/test.py on the film of a run (F69, F80): site/add_run.py -> site/build.py
 -> site/check.py on made-up reports. Run by site/test.py (run(tmp, check, py)); needs no
 VM, no encoder and no player: the films here are MP4 files written box by box, as large
 as their headers, which is all the site reads of a film.
 
-  1. A report with a film: film.mp4 reaches the run's directory and the recordings it was
-     made from (casts/) do not; the page of the run, and index.html for the latest run,
+Checks 1 to 5 run on a film of format 1, which the site has of older runs and has the longer
+list; what it is made of besides that list is the same in both.
+
+  1. A report with a film: film.mp4 reaches the run's directory and a file the report has
+     besides (casts/) does not; the page of the run, and index.html for the latest run,
      show the film in a <video controls preload="metadata"> served from the site, with
      the list of its entries, each a link that carries its second; site/check.py accepts
      the site and its last line names the film.
@@ -24,12 +27,22 @@ as their headers, which is all the site reads of a film.
   5. Films are kept for the latest FILM_RUNS runs: site/build.py deletes the film of an
      older run, whose page then says that it is no longer kept; site/check.py accepts
      that, names those runs, and refuses a film kept beyond them.
+  6. A film of format 2, the installed system in use: it stands on the page before
+     everything else of the run, with its parts as links; the page says that it is at real
+     speed and what of it an install does not bring; site/check.py accepts it next to a film
+     of format 1 of the run before, and refuses faults of its list and a format it does not
+     know.
+  7. The poster of a film (F100) is published and shown with it; one that is wrong is left
+     out and the film is published all the same; site/check.py refuses a site whose poster
+     is missing, is another file, comes from elsewhere or belongs to no film.
 """
+import hashlib
 import html
 import json
 import os
 import shutil
 import struct
+import zlib
 
 import film
 
@@ -56,6 +69,19 @@ def mp4(seconds=20.0, width=1280, height=720, codec=b"avc1", profile=100, fastst
     ftyp = box(b"ftyp", b"isom", struct.pack(">I", 512), b"isomiso2avc1mp41")
     mdat = box(b"mdat", b"\0" * padding)
     return ftyp + (moov + mdat if faststart else mdat + moov)
+
+
+def chunk(kind, data=b""):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(width=1280, height=720, rows=None, form=(8, 2, 0, 0, 0), parts=1):
+    """A whole PNG file, dark all over; rows: other data in place of its picture; parts: in so
+    many chunks."""
+    data = zlib.compress(b"\0" * (height * (1 + width * 3)) if rows is None else rows)
+    step = -(-len(data) // parts)
+    return (film.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">II", width, height) + bytes(form))
+            + b"".join(chunk(b"IDAT", data[i : i + step]) for i in range(0, len(data), step)) + chunk(b"IEND"))
 
 
 TESTS = [
@@ -193,8 +219,8 @@ def run(tmp, check, py):
     run_dir = os.path.join(site, "runs", "600")
     check("film: film.mp4 reaches the run's directory, the recordings do not",
           files_under(run_dir) == ["film.mp4", "index.html", "run.json", "showcase/index.json", "showcase/rang-help.txt"]
-          and "film.mp4" in added[0].stdout and "not published: the 3 file(s) of casts/" in added[0].stdout,
-          str(files_under(run_dir)) + added[0].stdout)
+          and "film.mp4" in added[0].stdout and "not published (not in the list of report files): casts/01.cast" in added[0].stderr,
+          str(files_under(run_dir)) + added[0].stdout + added[0].stderr)
     hits = [rel for rel in files_under(site) if RECORDING_MARK.encode() in open(os.path.join(site, rel), "rb").read()]
     check("film: nothing of a recording is in any file of the site", hits == [], str(hits))
     with open(os.path.join(run_dir, "index.html"), encoding="utf-8") as f:
@@ -462,5 +488,161 @@ def run(tmp, check, py):
     r = py("site/check.py", site)
     check("film: a film kept beyond them: check.py refuses",
           r.returncode == 1 and f"a film kept beyond the latest {film.FILM_RUNS} runs" in r.stderr, r.stderr.strip()[-300:])
-    check("film: the bounds: 10 MiB a film, the latest 12 runs",
-          (film.FILM_MAX_BYTES, film.FILM_RUNS) == (10 * 1024 * 1024, 12))
+    check("film: the bounds: 15 MiB a film, the latest 12 runs",
+          (film.FILM_MAX_BYTES, film.FILM_RUNS) == (15 * 1024 * 1024, 12))
+
+    # The poster (F100): what the page shows before the film is played.
+    def with_poster(data=None, **fields):
+        def change(run, report):
+            still = png() if data is None else data
+            run["film"]["items"][3]["id"] = "launcher"
+            run["film"]["poster"] = {"file": "film-poster.png", "part": "launcher", "bytes": len(still),
+                                     "sha256": hashlib.sha256(still).hexdigest(), **fields}
+            with open(os.path.join(report, "film-poster.png"), "wb") as f:
+                f.write(still)
+        return change
+
+    good = make_report(tmp, "poster", change=with_poster())
+    site, added, r = site_of("poster", [("600", good)])
+    shown = []
+    for page in ("index.html", os.path.join("runs", "600", "index.html")):
+        with open(os.path.join(site, page), encoding="utf-8") as f:
+            shown.append(f.read())
+    check("film: its poster is published next to it, and the video names it on the page of the run and on index.html",
+          "film-poster.png" in files_under(os.path.join(site, "runs", "600")) and ' poster="runs/600/film-poster.png"></video>' in shown[0]
+          and ' poster="film-poster.png"></video>' in shown[1] and r.returncode == 0, r.stderr.strip()[-300:])
+    check("film: a film without a poster is shown without one", " poster=" not in index and " poster=" not in oldest)
+
+    def no_file(run, report):
+        with_poster()(run, report)
+        os.remove(os.path.join(report, "film-poster.png"))
+
+    for what, words, change in (
+        ("is not in the report", "is missing", no_file),
+        ("is no PNG", "is not a PNG", with_poster(b"a picture\n" * 9)),
+        ("is cut short", "is cut short", with_poster(png()[:-6])),
+        ("has a header and an end and nothing between them", "not a PNG of a header, a picture and an end",
+         with_poster(film.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", 1280, 720, 8, 2, 0, 0, 0)) + chunk(b"IEND"))),
+        ("is of another size than the film", "not of the size", with_poster(png(640, 400))),
+        ("is not the file the run recorded", "not the file the run recorded", with_poster(sha256="0" * 64)),
+        ("has another name", "names no poster file", with_poster(file="../film-poster.png")),
+        ("is of a part the film does not have", "a part that the film does not have", with_poster(part="a part")),
+        ("is over the bound", "more than the bound", with_poster(png() + b"\0" * film.POSTER_MAX_BYTES)),
+        ("is only a word", "names no poster file", lambda run, report: put("poster", "yes")(run["film"])),
+    ):
+        site, added, r = site_of("poster-bad", [("600", make_report(tmp, "poster-bad", change=change))])
+        shutil.rmtree(os.path.join(tmp, "report-poster-bad"))
+        with open(os.path.join(site, "runs", "600", "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        check(f"film: a poster that {what}: the film is published without it, check.py accepts",
+              "add_run: no poster of the film: " in added[0].stderr and words in added[0].stderr and "<video" in page and " poster=" not in page
+              and "film-poster.png" not in files_under(os.path.join(site, "runs", "600")) and r.returncode == 0,
+              added[0].stderr.strip()[-300:] + r.stderr.strip()[-300:])
+
+    # The data of a PNG, on a small one: 3 x 2, two rows of 1 + 3 * 3 bytes.
+    whole = png(3, 2)
+    start = whole.index(b"IDAT")
+    wrong = {
+        "a byte of its picture changed": whole[: start + 9] + bytes([whole[start + 9] ^ 1]) + whole[start + 10 :],
+        "a chunk longer than the file": whole[: start - 4] + struct.pack(">I", 1 << 30) + whole[start:],
+        "nothing after its picture": whole[: -12],
+        "something after its end": whole + b"\0",
+        "another chunk after its end": whole + chunk(b"IDAT", b"x"),
+        "text in it": whole[:-12] + chunk(b"tEXt", b"Comment\0words") + whole[-12:],
+        "a row too few": png(3, 2, rows=b"\0" * 10),
+        "a byte too many": png(3, 2, rows=b"\0" * 21),
+        "far more than its picture": png(3, 2, rows=b"\0" * 50_000_000),
+        "rows of no known filter": png(3, 2, rows=b"\0" * 10 + b"\5" + b"\0" * 9),
+        "data that does not inflate": film.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0)) + chunk(b"IDAT", b"not deflate")
+        + chunk(b"IEND"),
+        "its data without the end": film.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\0" * 20)[:-3]) + chunk(b"IEND"),
+        "16 bits a colour": png(3, 2, form=(16, 2, 0, 0, 0)),
+        "its columns and rows exchanged": png(2, 3),
+    }
+    passed = [what for what, data in wrong.items() if not film.png_problem(data, 3, 2)]
+    check("film: a whole PNG is taken for a poster, also in several chunks",
+          film.png_problem(whole, 3, 2) == film.png_problem(png(3, 2, parts=3), 3, 2) == "")
+    check(f"film: and none with any of {len(wrong)} faults of its chunks or of its data", passed == [], str(passed))
+    check("film: nor one whose picture is over the bound, whatever the file weighs",
+          "more than the bound" in film.png_problem(png(8000, 1000), 8000, 1000))
+
+    def poster_gone(site):
+        os.remove(os.path.join(site, "runs", "600", "film-poster.png"))
+
+    def poster_other(site):
+        with open(os.path.join(site, "runs", "600", "film-poster.png"), "ab") as f:
+            f.write(b"\0")
+
+    def poster_elsewhere(site):
+        path = os.path.join(site, "runs", "600", "index.html")
+        with open(path, encoding="utf-8") as f:
+            page = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(page.replace(' poster="', ' poster="https://elsewhere.invalid/'))
+
+    def poster_alone(site):
+        with open(os.path.join(site, "runs", "600", "film-poster.png"), "wb") as f:
+            f.write(png())
+
+    refused("a poster that is missing", "film-poster.png is missing", "broken local link", change=with_poster(), after=poster_gone)
+    refused("a poster with other bytes than the run recorded", "not the file the run recorded", change=with_poster(), after=poster_other)
+    refused("a poster from another site", "src points at another site: https://elsewhere.invalid/", change=with_poster(), after=poster_elsewhere)
+    refused("a poster the run does not record", "a poster of a film that is not there", after=poster_alone)
+    site, added, r = site_of("poster-many", [(run_id, good) for run_id in ids])
+    kept = [run_id for run_id in ids if os.path.isfile(os.path.join(site, "runs", run_id, "film-poster.png"))]
+    check("film: a poster is kept as long as its film", kept == ids[2:] and r.returncode == 0, str(kept) + r.stderr.strip()[-300:])
+
+    # 6. The installed system in use.
+    def in_use(run, report):
+        run["film"] = {
+            **{k: v for k, v in run["film"].items() if k not in ("speed", "line_rate", "idle_cap_s", "real_seconds")},
+            "format": 2, "fps": 15, "items": [
+                {"kind": "step", "id": "login", "title": "The login", "start": 3.2},
+                {"kind": "step", "id": "services", "title": "vw run services <all>", "start": 7.933},
+                {"kind": "step", "id": "leave", "title": "The way out", "start": 18.0}]}
+
+    site, added, r = site_of("use", [("600", report), ("601", make_report(tmp, "use", change=in_use))])
+    with open(os.path.join(site, "runs", "601", "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    with open(os.path.join(site, "index.html"), encoding="utf-8") as f:
+        index = f.read()
+    with open(os.path.join(site, "runs", "600", "index.html"), encoding="utf-8") as f:
+        older = f.read()
+    check("film: the installed system in use: the film stands before everything else of the run, on its page and on index.html",
+          all(0 < p.index("<video") < min(p.index(x) for x in ('class="facts"', "<table", "<h3 id=\"showcase")) and
+              p.index("<h3") == p.index('<h3 id="film"') for p in (page, index)), page[:1500])
+    check("film: its parts are listed with their times, as links that carry their seconds",
+          'src="film.mp4#t=' not in page and '<a href="film.mp4#t=7.933" data-film-t="7.933">vw run services &lt;all&gt;</a>' in page
+          and page.count("data-film-t=") == 3 and '<span class="at">0:07</span>' in page, page[page.find("<ol>"):][:500])
+    check("film: the page says that it is at real speed and names what of it an install does not bring; the page of a film of the "
+          "tests says what it said", film.ABOUT in page and film.FROM_TEST_DISK in page and "Not in real time" not in page
+          and "Not in real time" in older and film.ABOUT not in older)
+    check("film: check.py accepts both, and its last line names the film of the latest",
+          r.returncode == 0 and "2 film(s); film of run 601: 20.0 s, " in r.stdout and "3 entries" in r.stdout,
+          r.stdout.strip()[-300:] + r.stderr.strip()[-300:])
+
+    def then(change):
+        def both(run, report):
+            in_use(run, report)
+            change(run["film"])
+        return both
+
+    for what, words, change in (
+        ("an entry of the film of the tests", "entry 2 of the film has no kind or no title", entry(1, kind="test")),
+        ("entries out of order", "entry 3 of the film starts at 1.0", entry(2, start=1.0)),
+        ("an entry after its end", "entry 3 of the film starts at 21.0", entry(2, start=21.0)),
+        ("a format that is not known", "the film is of a format that is not known: 3", put("format", 3)),
+        ("no format", "the film is of a format that is not known: None", put("format", None)),
+        ("a format that is a list", "the film is of a format that is not known: [2]", put("format", [2])),
+    ):
+        bad = make_report(tmp, "use-bad", change=then(change))
+        with open(os.path.join(bad, "run.json"), encoding="utf-8") as f:
+            stated = json.load(f)
+        add = py("site/add_run.py", os.path.join(tmp, "film-site-use"), "602", bad)
+        with open(os.path.join(tmp, "film-site-use", "runs", "602", "run.json"), encoding="utf-8") as f:
+            published = json.load(f)
+        check(f"film: the installed system in use, with {what}: refused, and published without it",
+              any(words in p for p in film.film_problems(stated, stated["film"], os.path.join(bad, "film.mp4")))
+              and add.returncode == 0 and words in published["film"].get("error", ""), str(published.get("film")))
+        shutil.rmtree(bad)

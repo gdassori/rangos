@@ -10,7 +10,8 @@
 # it: the picture lies between two screens that both held the data. The screen is kept as
 # text next to the picture (<name>.txt), for test/smoke-views.py on the host. A view
 # whose data does not come within $WAIT seconds is a failed step and leaves no picture.
-# One line per view on the console: SMOKE-STEP view-<name> ok|fail <uptime>.
+# On the console: SMOKE-STEP terminal ok|fail <uptime> for the size of the window, then one
+# line per view, SMOKE-STEP view-<name> ok|fail <uptime>.
 VIEWS=/usr/local/share/smoke-views
 T="tmux -u -L smoke -f /dev/null"
 PANE=views
@@ -26,17 +27,43 @@ swaymsg workspace 2 >/dev/null 2>"$OUT/swaymsg.err"
 $T new-session -d -s "$PANE" -x 100 -y 28 2>"$OUT/tmux.err"
 $T set-option -g status off 2>>"$OUT/tmux.err"
 foot --font="$VIEW_FONT" --title="vw run" tmux -u -L smoke attach -t "$PANE" >"$OUT/foot-views.log" 2>&1 &
-# The window is there once tmux has a client, and has its size once two looks agree.
+# The size of the window (F108). foot starts tmux in a terminal of 80x24 with no size in
+# pixels, makes that 52x18 (its own first window, 700x500), and sway then gives the window the
+# whole output. A tmux that finds no size in pixels asks the terminal for its size (ESC [ 18 t),
+# and when it reads the answer, "52x18", after it has heard of the last change, it believes the
+# answer: it stays at 52x18 in the corner of a window that is full size. So at each look tmux
+# is told to take the size again (SIGWINCH to its client); by now there is one in pixels, and it
+# asks nothing.
+# Good is a size that a view fits in (MIN_COLUMNS, MIN_LINES in test/smoke-views.py) and that
+# two looks agree on. Without it no view is tried: a step of its own has failed, and
+# window.txt and tree.json are for whoever asks why.
 i=0
 size=
+seen=none
 while [ $i -lt 80 ]; do
-	now=$($T list-clients -F '#{client_width}x#{client_height}' 2>/dev/null | head -n 1)
-	[ -n "$now" ] && [ "$now" = "$size" ] && break
-	size=$now
+	client=$($T list-clients -F '#{client_width} #{client_height} #{client_pid} #{client_tty}' 2>/dev/null | head -n 1)
+	if [ -n "$client" ]; then
+		# shellcheck disable=SC2086 # four words
+		set -- $client
+		if [ "$1x$2" = "$seen" ] && [ "$1" -ge 80 ] && [ "$2" -ge 20 ]; then
+			size=$seen
+			break
+		fi
+		seen=$1x$2
+		kill -WINCH "$3" 2>/dev/null
+	fi
 	sleep 0.25
 	i=$((i + 1))
 done
-echo "${size:-none}" > "$OUT/vw-window.txt"
+echo "$seen" > "$OUT/vw-window.txt"
+if [ -n "$size" ]; then
+	mark terminal ok
+else
+	# stty says "<lines> <columns>".
+	echo "tmux says $seen, its terminal $([ -z "$client" ] || stty size < "$4" 2>&1) (lines, columns), $i looks" > "$OUT/window.txt"
+	swaymsg -r -t get_tree > "$OUT/tree.json" 2>>"$OUT/swaymsg.err"
+	mark terminal fail
+fi
 
 # shot_view <name> <picture> <file.view> <step>...: `vw run` on the file, the steps of
 # test/view-wait.sh, the picture, the second look; then Ctrl-c, which ends `vw run` from
@@ -69,21 +96,21 @@ shot_view() {
 
 # A table and its selection: the services of the machine, the third one selected.
 shot_view services 04-vw-services.png services.view \
-	'wait:5 ^[> ] [^ ]+ +\[ +[a-z]+ +\]' \
+	'wait:5 ^│ (█|>| ) [^ ]+ +(· started|stopped|█ [a-z]+) +│$' \
 	'keys:j j' \
-	'wait:awk /^  name +state/ { h = NR } h && NR == h + 3 && /^> / { ok = 1 } END { exit !ok }'
+	'wait:awk /^│   name +state/ { h = NR } h && NR == h + 3 && /^│ █ / { ok = 1 } END { exit !ok }'
 
-# Text, a chart with at least eight of its one-a-second columns, a table, buttons.
+# Text, a chart of at least eight values, one a second, a table, buttons.
 shot_view processes 05-vw-processes.png processes.view \
-	'wait:5 ^[> ] [0-9]+ +[^ ]+ +[0-9][0-9.]*[kmg]? +[^ ]' \
-	'wait:1 ^[#.]{8,} *$'
+	'wait:5 ^│ (█|>| ) [0-9]+ +[^ ]+ +[0-9][0-9.]*[kmg]? +[^ ]' \
+	'wait:1 last ([89]|[1-9][0-9]) values '
 
 # An action about to run: the next file system selected, Tab to the Unmount button, Enter.
 # The confirmation shows the argv and is left unanswered: nothing is unmounted.
 shot_view confirm 06-vw-confirm.png disk.view \
-	'wait:1 ^[> ] [^ ]+ +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9]+% +/' \
+	'wait:1 ^│ (█|>| ) [^ ]+ +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9]+% +/' \
 	'keys:j Tab Enter' \
-	'wait:awk /Confirm: Unmount/ { a = 1 } /umount -- \// { b = 1 } /\[ No \]/ { c = 1 } END { exit !(a && b && c) }'
+	'wait:awk /Confirm: Unmount/ { a = 1 } /umount -- \// { b = 1 } /█ No +\[ Yes \]/ { c = 1 } END { exit !(a && b && c) }'
 
 $T kill-server 2>/dev/null
 set +f

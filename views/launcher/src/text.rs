@@ -1,7 +1,7 @@
 //! The text skin on a real terminal (D08.10): the loop that owns it. It draws the `State`
 //! (`draw`), maps the terminal's keys to the box's (`state::Key`), and takes the steps a
 //! key asks for: a program in the foreground of this terminal (`job`), and the box again
-//! when it ends.
+//! when it ends. In a popup of tmux the program is a window instead (`window`).
 //!
 //! The first frame is drawn before anything is read: the sources are read by a thread
 //! and the rows arrive behind the frame; typing is taken from the first frame on. Once
@@ -17,6 +17,7 @@ use crate::job::{self, Ended, Tty};
 use crate::session::{self, Opts};
 use crate::state::{Key, Request, State, Step, Then};
 use crate::status::{self, Places};
+use crate::window;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, size, Clear, ClearType};
@@ -33,10 +34,43 @@ pub static STARTED: OnceLock<Instant> = OnceLock::new();
 
 /// A program that ran for less than this, or that failed, keeps its output on screen
 /// until a key is pressed.
-const HOLD_UNDER: Duration = Duration::from_millis(1500);
+pub(crate) const HOLD_UNDER: Duration = Duration::from_millis(1500);
 
 /// The sources are read again when a line is begun and they were read longer ago than this.
 const READ_AGAIN_AFTER: Duration = Duration::from_secs(5);
+
+/// The console of the kernel sends Alt with a key as two characters, `ESC` and the key, and
+/// hands them over one by one: the first can be read before the second is there, and is then
+/// the key Esc. What follows an Esc within this time was pressed with Alt.
+const ESCAPE: Duration = Duration::from_millis(50);
+
+/// The key that was pressed with Alt, when `next` came right after an Esc: one of those that
+/// mean something to the box with it. Anything else is a key of its own.
+fn with_alt(next: &Event) -> Option<Event> {
+    match next {
+        Event::Key(k) if k.modifiers.is_empty() && matches!(k.code, KeyCode::Enter | KeyCode::Char('1'..='9')) => {
+            Some(Event::Key(KeyEvent::new(k.code, KeyModifiers::ALT)))
+        }
+        _ => None,
+    }
+}
+
+/// The next event of the terminal; `waiting` holds one that was read ahead.
+fn next_event(waiting: &mut Option<Event>) -> io::Result<Event> {
+    let got = match waiting.take() {
+        Some(e) => e,
+        None => event::read()?,
+    };
+    let escape = matches!(&got, Event::Key(k) if k.code == KeyCode::Esc && k.modifiers.is_empty());
+    if escape && tui_kit::poll(ESCAPE)? {
+        let next = event::read()?;
+        if let Some(chord) = with_alt(&next) {
+            return Ok(chord);
+        }
+        *waiting = Some(next);
+    }
+    Ok(got)
+}
 
 /// The terminal's key as a key of the box.
 pub fn translate(k: &KeyEvent) -> Option<Key> {
@@ -54,7 +88,8 @@ pub fn translate(k: &KeyEvent) -> Option<Key> {
             'k' => Key::EndJob,
             'h' => Key::Backspace,
             'i' => Key::Tab,
-            // A line feed, as a raw terminal gives it, is Enter too.
+            // A line feed, as a raw terminal gives it, is Enter too, and with Alt it is Alt+Enter.
+            'j' | 'm' if alt => Key::AltEnter,
             'j' | 'm' => Key::Enter,
             _ => return None,
         },
@@ -73,9 +108,21 @@ pub fn translate(k: &KeyEvent) -> Option<Key> {
     })
 }
 
+/// Whether a program's output is held. `short`: it ran for less than `HOLD_UNDER`. A shell
+/// that was used ends with the status of its last command, and one left at once with 0:
+/// only both together are a shell that did not come up.
+pub(crate) fn holds(code: i32, short: bool, shell: bool) -> bool {
+    if shell {
+        code != 0 && short
+    } else {
+        code != 0 || short
+    }
+}
+
 /// The line that holds a program's output: `[exit N] press a key`, on the screen the
-/// program wrote to, until any key.
-fn hold(code: i32) {
+/// program wrote to, until any key. A pasted text is none: what follows its first character
+/// would go into the box, line ends and all.
+pub(crate) fn hold(code: i32) {
     let _ = enable_raw_mode();
     // On a line of its own, whether or not the program ended its last one, and without
     // asking the terminal where its cursor is (the answer is input, which may never
@@ -86,6 +133,7 @@ fn hold(code: i32) {
         _ => "\r\n".to_string(),
     };
     let mut out = io::stdout();
+    let _ = tui_kit::mark_pastes(true);
     let _ = write!(out, "{start}[exit {code}] press a key");
     let _ = out.flush();
     loop {
@@ -96,8 +144,14 @@ fn hold(code: i32) {
         }
     }
     let _ = write!(out, "\r\n");
-    let _ = out.flush();
+    let _ = tui_kit::mark_pastes(false);
     let _ = disable_raw_mode();
+}
+
+/// The terminal is the box's.
+fn enter() -> io::Result<()> {
+    tui_kit::enter(false)?;
+    tui_kit::mark_pastes(true)
 }
 
 /// The screen blank, the cursor at its top, and nothing remembered of the last frame: the
@@ -123,8 +177,15 @@ enum Fore {
 /// A program of the launcher, its argv as it is shown, and what runs after it (`Request`).
 struct Started {
     job: job::Job,
+    /// A shell by itself: its status is that of the last command typed in it.
+    shell: bool,
     shown: String,
     then: Option<Then>,
+}
+
+/// The program in a window of tmux, and the launch in the history.
+fn in_window(setup: &Setup, request: &Request) -> Result<(), String> {
+    window::open(request).map(|()| session::record(setup, request))
 }
 
 pub fn run(opts: &Opts, setup: &Setup) -> u8 {
@@ -139,6 +200,9 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
         if on_screen.load(Ordering::SeqCst) {
             let _ = execute!(io::stdout(), Clear(ClearType::All), cursor::MoveTo(0, 0));
             tui_kit::leave(false);
+        } else {
+            // It may be the line that holds a program's output.
+            let _ = tui_kit::mark_pastes(false);
         }
     });
 
@@ -155,7 +219,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     read(number);
 
     tui_kit::leave_on_panic(false);
-    let entered = tui_kit::enter(false).and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout()))).and_then(|mut t| blank(&mut t).map(|()| t));
+    let entered = enter().and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout()))).and_then(|mut t| blank(&mut t).map(|()| t));
     let mut terminal = match entered {
         Ok(t) => t,
         Err(e) => {
@@ -166,21 +230,26 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     };
     boxed.store(true, Ordering::SeqCst);
 
-    // The status fields: read now, when a state file changes, and when the minute does.
-    // A change wakes the loop the one way the terminal's event source can be woken from
-    // another thread: the signal it already listens to for a new size.
+    // The status fields: asked for now, when a state file changes, and when the minute does,
+    // by a thread, so that neither the first frame nor a key waits for them. An answer wakes
+    // the loop the one way the terminal's event source can be woken from another thread: the
+    // signal it already listens to for a new size, from the first poll on.
+    let _ = tui_kit::poll(Duration::ZERO);
     let places = Places::standard();
-    let stale = Arc::new(AtomicBool::new(false));
-    let flag = stale.clone();
-    status::watch(&places.state, move || {
-        flag.store(true, Ordering::SeqCst);
+    let (ask, told) = status::reader(places.clone(), || {
         // SAFETY: a signal to this process, handled by the terminal's event source.
         unsafe { libc::kill(libc::getpid(), libc::SIGWINCH) };
     });
-    let mut status_line = status::line(&places);
+    let _ = ask.send(());
+    let changed = ask.clone();
+    status::watch(&places.state, move || {
+        let _ = changed.send(());
+    });
+    let mut status_line = String::new();
 
-    let theme = Theme::default();
+    let theme = Theme::of_terminal();
     let mut st = State::new(opts.home, opts.dry_run);
+    st.notices = status::notices(&opts.notices);
     let mut loaded: Option<Loaded> = None;
     let mut suspended: Option<Started> = None;
     let (mut first_frame, mut rows_frame) = (None, None);
@@ -191,12 +260,16 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 (loaded, reading, read_at) = (Some(l), false, Instant::now());
             }
         }
-        if stale.swap(false, Ordering::SeqCst) {
-            status_line = status::line(&places);
+        if let Some(line) = told.try_iter().last() {
+            status_line = line;
+            // Asked for after a change in the directory that has the notice of the disk too.
+            st.notices = status::notices(&opts.notices);
         }
         let drawn = terminal.draw(|f| {
             let area = f.area();
-            let cursor = draw::draw(f.buffer_mut(), area, &st, &status_line, &theme);
+            // Under a popup the status line of tmux has the same fields.
+            let status_line = if opts.popup { "" } else { &status_line };
+            let cursor = draw::draw(f.buffer_mut(), area, &st, status_line, &theme);
             f.set_cursor_position(cursor);
         });
         if drawn.is_err() {
@@ -209,23 +282,27 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
         // Sleep until a key. While the sources are being read: a moment, they are on
         // their way.
         let wait = if reading { Duration::from_millis(2) } else { Duration::from_millis(status::clock().1 * 1000 + 50) };
-        match event::poll(wait) {
+        match tui_kit::poll(wait) {
             Ok(true) => {}
             Ok(false) => {
                 // The minute changed (or the sources are still being read).
                 if !reading {
-                    stale.store(true, Ordering::SeqCst);
+                    let _ = ask.send(());
                 }
                 continue;
             }
             Err(_) => break 3,
         }
         // Everything that is there, then one frame.
-        let mut more = true;
+        let (mut more, mut waiting) = (true, None);
         while more {
             let begun = st.text.is_empty();
-            let mut step = match event::read() {
+            let mut step = match next_event(&mut waiting) {
                 Ok(Event::Key(k)) => translate(&k).map_or(Step::Stay, |key| st.key(key, loaded.as_ref())),
+                Ok(Event::Paste(text)) => {
+                    st.paste(&text, loaded.as_ref());
+                    Step::Stay
+                }
                 Ok(_) => Step::Stay,
                 Err(_) => break 'main 3,
             };
@@ -245,6 +322,15 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             let fore = match step {
                 Step::Stay | Step::Ask(_) => None,
                 Step::Quit => break 'main 0,
+                // In a popup a program is a window of its own, and the popup is over. (`ao`,
+                // asked to install what was typed, stays in the popup: it has questions.)
+                Step::Run(request) if opts.popup && request.then.is_none() => match in_window(setup, &request) {
+                    Ok(()) => break 'main 0,
+                    Err(why) => {
+                        st.note = Some(why);
+                        None
+                    }
+                },
                 Step::Run(request) => Some(Fore::Start(request)),
                 Step::Resume => {
                     st.job = None;
@@ -274,7 +360,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                             session::record(setup, &request);
                             let shown = sanitize::line(&runtime::display(&request.argv));
                             match job::start(&request.argv, &tty) {
-                                Ok(job) => (Started { job, shown, then: request.then }, true),
+                                Ok(job) => (Started { job, shell: request.is_shell(), shown, then: request.then }, true),
                                 Err(e) => {
                                     failed = Some(format!("cannot run {shown}: {e}"));
                                     break;
@@ -296,6 +382,10 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                                 // Where the command is now: the rows from before do not know.
                                 let index = setup.at_now().index();
                                 match ao::installed(&index, &then.words, &mut |name| ao::ask(&index, name)) {
+                                    Ok(argv) if opts.popup => match in_window(setup, &then.request(argv)) {
+                                        Ok(()) => break 'main 0,
+                                        Err(why) => failed = Some(why),
+                                    },
                                     Ok(argv) => {
                                         next = Some(Fore::Start(then.request(argv)));
                                         continue;
@@ -303,7 +393,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                                     Err(why) => failed = Some(sanitize::line(&why)),
                                 }
                             }
-                            if code != 0 || (fresh && program.job.started.elapsed() < HOLD_UNDER) {
+                            if holds(code, fresh && program.job.started.elapsed() < HOLD_UNDER, program.shell) {
                                 hold(code);
                             }
                         }
@@ -315,14 +405,14 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 (loaded, reading, read_at) = (Some(setup.at_now().load()), false, Instant::now());
                 st.reset(loaded.as_ref());
                 st.note = failed;
-                if tui_kit::enter(false).is_err() || blank(&mut terminal).is_err() {
+                if enter().is_err() || blank(&mut terminal).is_err() {
                     break 'main 3;
                 }
                 boxed.store(true, Ordering::SeqCst);
-                stale.store(true, Ordering::SeqCst);
+                let _ = ask.send(());
                 break;
             }
-            more = matches!(event::poll(Duration::ZERO), Ok(true));
+            more = waiting.is_some() || matches!(tui_kit::poll(Duration::ZERO), Ok(true));
         }
     };
     let _ = blank(&mut terminal);
@@ -345,6 +435,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_key_right_after_an_escape_was_pressed_with_alt() {
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let becomes = |code| match with_alt(&key(code)) {
+            Some(Event::Key(k)) => translate(&k),
+            _ => None,
+        };
+        assert_eq!((becomes(KeyCode::Enter), becomes(KeyCode::Char('2'))), (Some(Key::AltEnter), Some(Key::Pick(1))));
+        // Typed after an Esc, and quickly: keys of their own.
+        assert_eq!((becomes(KeyCode::Char('t')), becomes(KeyCode::Esc), becomes(KeyCode::Up)), (None, None, None));
+        // What was read ahead comes next.
+        let mut waiting = Some(key(KeyCode::Up));
+        assert_eq!((next_event(&mut waiting).unwrap(), waiting), (key(KeyCode::Up), None));
+    }
+
+    #[test]
+    fn what_is_held_on_the_screen() {
+        // (status, short, a shell)
+        assert!(holds(0, true, false) && holds(3, false, false) && holds(3, true, false) && !holds(0, false, false));
+        assert!(holds(3, true, true) && !holds(3, false, true) && !holds(0, true, true) && !holds(0, false, true));
+    }
+
+    #[test]
     fn the_keys_of_the_terminal() {
         let key = |code, mods| translate(&KeyEvent::new(code, mods));
         let (none, ctrl, alt) = (KeyModifiers::NONE, KeyModifiers::CONTROL, KeyModifiers::ALT);
@@ -362,6 +474,7 @@ mod tests {
         assert_eq!(key(KeyCode::Char('p'), ctrl), Some(Key::Up));
         assert_eq!(key(KeyCode::Char('n'), ctrl), Some(Key::Down));
         assert_eq!(key(KeyCode::Char('j'), ctrl), Some(Key::Enter));
+        assert_eq!(key(KeyCode::Char('j'), ctrl | alt), Some(Key::AltEnter));
         assert_eq!(key(KeyCode::Char('z'), ctrl), None);
         assert_eq!(key(KeyCode::F(1), none), Some(Key::Help));
         assert_eq!(key(KeyCode::F(2), none), None);

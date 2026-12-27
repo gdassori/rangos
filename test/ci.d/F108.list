@@ -1,0 +1,2 @@
+# F108: when the terminal of the graphical smoke test has no size a view fits in, the log says why, and no title of a window is in the report, which is published (no VM, a second).
+test/smoke-terminal-test.py

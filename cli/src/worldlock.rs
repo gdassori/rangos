@@ -50,6 +50,14 @@ pub struct WorldLock {
     pub pkgs: Vec<Pkg>,
 }
 
+impl WorldLock {
+    /// The lock file records exactly this world file (its entries, as `world_entries` gives
+    /// them) and these packages: the system is as apk left it.
+    pub fn records(&self, world: &[String], pkgs: &[Pkg]) -> bool {
+        self.world == world && same_set(&self.pkgs, pkgs)
+    }
+}
+
 fn name_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-'))
 }

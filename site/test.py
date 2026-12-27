@@ -27,6 +27,11 @@ Usage: site/test.py
      a PNG or is the very file of the bare desktop, or is without caption or not on the
      page; it accepts a current run that failed before its views, and only names in a
      note a run from before the smoke test showed views.
+  5. On a branch (site/check.py --only-run <id>, F101) only what its own run adds decides:
+     what is wrong with the page, the files or the film of another run is said in notes, also
+     when that is the run index.html shows, and so is a page the branch does not know. Its own
+     faults, a history.html that is not made, or a run that is not in the site still fail.
+     Without the option each of these fails.
   The film of a run (F69) has its checks in site/test_film.py, run from here: what of it
   reaches the site, what the page shows, what site/check.py requires and refuses.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
@@ -188,28 +193,57 @@ def test_showcase_required(tmp):
 
 
 def frame(heading, rows, age="fs: 2s ago"):
-    """A made-up 60x10 screen in the layout `vw run` draws: the title bar (reverse video)
-    with the age of the data, the heading of a table, its lines, a row of buttons, the
-    status bar."""
+    """A made-up 60x13 screen in the layout `vw run` draws: a frame with the title and the
+    age of the data on its first line, the heading of a table on the second, its lines, a
+    row of buttons, the keys."""
+    def line(text, left="\u2502 ", right=" \u2502", fill=" "):
+        shown = lib.strip_ansi(text)
+        return left + text + fill * (60 - len(left) - len(right) - len(shown)) + right
+
+    rule = line("", "\u251c", "\u2524", "\u2500")
+    heading = "\x1b[94m\u2588\x1b[39m " + heading + " "
+    lines = [line(" Disk ", "\u250c", f" {age} \u2510", "\u2500"), line(heading, "\u251c\u2500", "\u2500\u2524", "\u2500")]
+    lines += [line(row) for row in rows] + [rule, line("  [ Unmount ]  [ Sync ]"), rule]
+    lines += [line("j/k move  ? help  q quit".rjust(56)), line("", "\u2514", "\u2518", "\u2500")]
+    return "\n".join(lines) + "\n"
+
+
+def old_frame(heading, rows, age="fs: 2s ago"):
+    """The same as it was drawn before F98: a title bar and a status bar in reverse video."""
     lines = ["\x1b[7m\x1b[1m Disk\x1b[22m" + age.rjust(54) + " \x1b[0m", f"\x1b[1m== {heading} ".ljust(64, "=") + "\x1b[0m"]
     lines += rows + [""] * (6 - len(rows))
     lines += [" [ Unmount ]   [ Sync ]", "\x1b[7m" + "j/k move  ? help  q quit ".rjust(60) + "\x1b[0m"]
     return "\n".join(lines) + "\n"
 
 
-DATA = frame("fs 2 rows", ["\x1b[1m  dev    size  mnt\x1b[0m", "\x1b[7m> tmpfs  64M   /dev\x1b[0m", "  tmpfs  16M   /run"])
+DATA = frame("fs 2 rows", ["\x1b[2m  dev    size  mnt\x1b[0m", "\u2588\x1b[7m tmpfs  64M   /dev\x1b[0m", "  tmpfs  16M   /run"])
 LOADING = frame("fs 0 rows loading", [], age="fs: no data yet")
 NO_ROWS = frame("fs 0 rows", ["\x1b[1m  dev    size  mnt\x1b[0m"])
 BARE = frame("fs", [])
 FILTERED_OUT = frame("fs 0/2 rows  /zz_", ["\x1b[1m  dev    size  mnt\x1b[0m"])
-TEXT_LOADING = frame("fs 2 rows", ["Kernel:   [loading]", "> tmpfs  64M   /dev"])
+TEXT_LOADING = frame("fs 2 rows", ["  Kernel:   [loading]", "\u2588 tmpfs  64M   /dev"])
+OLD_DATA = old_frame("fs 2 rows", ["\x1b[1m  dev    size  mnt\x1b[0m", "\x1b[7m> tmpfs  64M   /dev\x1b[0m"])
+OLD_LOADING = old_frame("fs 0 rows loading", [], age="fs: no data yet")
+OLD_NO_ROWS = old_frame("fs 0 rows", ["\x1b[1m  dev    size  mnt\x1b[0m"])
+OLD_BARE = old_frame("fs", [])
 
 
 def test_view_frames(tmp):
     check("a view with rows is not an empty frame", lib.view_frame_problems(DATA) == [],
           str(lib.view_frame_problems(DATA)))
+    # The site keeps the captures of older runs, and site/check.py reads them again.
+    check("nor is one of a run before F98", lib.view_frame_problems(OLD_DATA) == [], str(lib.view_frame_problems(OLD_DATA)))
+    focus = DATA.replace("  [ Unmount ]  [ Sync ]", "  \u2588 Unmount    [ Sync ]")
+    check("what a view shows is read without its frame", lib.view_lines(focus) == [
+        " Disk " + "\u2500" * 40 + " fs: 2s ago", "\u2588 fs 2 rows " + "\u2500" * 45, "  dev    size  mnt", "\u2588 tmpfs  64M   /dev",
+        "  tmpfs  16M   /run", "  \u2588 Unmount    [ Sync ]", "j/k move  ? help  q quit".rjust(56), ""], str(lib.view_lines(focus)))
+    bare = BARE.replace("  [ Unmount ]  [ Sync ]", "  \u2588 Unmount    [ Sync ]")
     for name, text, word in (
         ("still loading", LOADING, "loading"),
+        ("with headings and a focused button only", bare, "no line of data"),
+        ("of a run before F98, still loading", OLD_LOADING, "is still loading"),
+        ("of a run before F98, with a table of 0 rows", OLD_NO_ROWS, "no rows"),
+        ("of a run before F98, with headings and buttons only", OLD_BARE, "no line of data"),
         ("still loading", LOADING, "no data yet"),
         ("with a table of 0 rows", NO_ROWS, "no rows"),
         ("whose filter keeps 0 rows", FILTERED_OUT, "no rows"),
@@ -419,9 +453,100 @@ def test_views_in_sway(tmp):
           and "by run: 500" in r.stdout, r.stdout.strip() + r.stderr.strip())
 
 
+def test_only_run(tmp):
+    """Two runs, 600 the latest. Each fault below: (what, what it does to the site, the runs
+    whose branch it fails)."""
+    base = os.path.join(tmp, "site-only")
+    os.makedirs(base)
+
+    def picture(run, report):
+        run["images"] = {"01-desktop.png": 9}
+        with open(os.path.join(report, "01-desktop.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n1")
+
+    for run_id in ("599", "600"):
+        py("site/add_run.py", base, run_id, test_film.make_report(tmp, f"only-{run_id}", change=picture))
+    py("site/build.py", base)
+
+    def remove(*path):
+        return lambda site: os.remove(os.path.join(site, *path))
+
+    def edit(*path, change):
+        def after(site):
+            name = os.path.join(site, *path)
+            with open(name, encoding="utf-8") as f:
+                text = f.read()
+            with open(name, "w", encoding="utf-8") as f:
+                f.write(change(text))
+        return after
+
+    def another_form(run_id):
+        """The film of that run is of a form this checker does not know, as if main were ahead;
+        the pages are built by the branch."""
+        def after(site):
+            edit("runs", run_id, "run.json", change=lambda text: json.dumps({**json.loads(text), "film": {
+                **json.loads(text)["film"], "format": 3}}))(site)
+            py("site/build.py", site)
+        return after
+
+    def blank_capture(site):
+        edit("runs", "600", "showcase", "rang-help.txt", change=lambda text: " \n")(site)
+        py("site/build.py", site)
+
+    def index_with(more):
+        return edit("index.html", change=lambda text: text.replace("</main>", more + "</main>"))
+
+    def new_page(site):
+        with open(os.path.join(site, "films.html"), "w", encoding="utf-8") as f:
+            f.write("<script>1</script>")
+
+    for what, after, fails_for in (
+        ("nothing", lambda site: None, ()),
+        ("the film of run 599 in a form the checker does not know", another_form("599"), ("599",)),
+        ("the film of run 600 likewise, which index.html shows", another_form("600"), ("600",)),
+        ("the film of run 599 gone", remove("runs", "599", "film.mp4"), ("599",)),
+        # The generator makes every page, and history.html leads to each.
+        ("the page of run 600 gone", remove("runs", "600", "index.html"), ("599", "600")),
+        ("a script on the page of run 599", edit("runs", "599", "index.html", change=lambda t: t + "<script>1</script>"), ("599",)),
+        ("a capture of run 600 gone", remove("runs", "600", "showcase", "rang-help.txt"), ("600",)),
+        ("a page the checker does not know, with a script", new_page, ()),
+        ("no history.html", remove("history.html"), ("599", "600")),
+        ("a run missing in history.html", edit("history.html", change=lambda t: t.replace('<tr data-run="599">', "<tr>")), ("599", "600")),
+        ("no index.html", remove("index.html"), ("599", "600")),
+        # index.html shows run 600, and the branch of run 599 made it.
+        ("a script in index.html", index_with("<script>1</script>"), ("599", "600")),
+        ("a script in history.html", edit("history.html", change=lambda t: t + "<script>1</script>"), ("599", "600")),
+        ("a picture of another site in index.html", index_with('<img src="https://example.org/a.png">'), ("599", "600")),
+        ("a link in index.html to a page nobody makes", index_with('<a href="other.html">x</a>'), ("599", "600")),
+        ("a picture in index.html run 600 does not name", index_with('<img src="runs/600/02-browser.png">'), ("599", "600")),
+        ("a picture of run 600 gone, which index.html shows", remove("runs", "600", "01-desktop.png"), ("600",)),
+        ("the text of a capture lost in index.html",
+         edit("index.html", change=lambda t: t.replace("usage: rang &lt;verb&gt;", "")), ("599", "600")),
+        ("a capture of run 600 without text, which index.html shows", blank_capture, ("600",)),
+        ("a section missing in index.html", edit("index.html", change=lambda t: t.replace('id="build"', "")), ("599", "600")),
+    ):
+        site = os.path.join(tmp, "site-only-bad")
+        shutil.copytree(base, site)
+        after(site)
+        whole = py("site/check.py", site)
+        of = {run_id: py("site/check.py", "--only-run", run_id, site) for run_id in ("599", "600")}
+        shutil.rmtree(site)
+        noted = all("not judged for run" in r.stdout for run_id, r in of.items() if run_id not in fails_for) if what != "nothing" else True
+        check(f"on a branch, with {what}: fails for {' and '.join(fails_for) or 'none'}, else a note says it; on main it "
+              + ("passes" if what == "nothing" else "fails"),
+              whole.returncode == (what != "nothing") and "not judged" not in whole.stdout and noted
+              and all(r.returncode == (run_id in fails_for) for run_id, r in of.items()),
+              f"{whole.returncode} {[(k, r.returncode, r.stdout[-300:], r.stderr[-300:]) for k, r in of.items()]}")
+    r = py("site/check.py", "--only-run", "601", base)
+    check("on a branch whose run did not reach the site: fails", r.returncode == 1 and "run 601 is not in the site" in r.stderr, r.stderr)
+    check("--only-run without its run, or without the site, is a usage error",
+          all(py("site/check.py", *args).returncode == 2 for args in ((), ("--only-run",), ("--only-run", "600"), ("--only-run", "", base))))
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_film.run(tmp, check, py)
+        test_only_run(tmp)
         test_allow_list(tmp)
         test_showcase_required(tmp)
         test_view_frames(tmp)

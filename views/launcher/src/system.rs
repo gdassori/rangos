@@ -11,19 +11,21 @@ pub enum Sys {
     /// version, or is not there at all; the row says so and is never run.
     Verb { argv: &'static [&'static str], built: bool },
     LoginShell,
+    /// The end of the session, for the launcher a login started (`--home`): it is left.
+    LogOut,
     NotYet,
 }
 
 /// Name, description, command, and whether it asks first (the three power rows).
 pub const SYSTEM: [(&str, &str, Sys, bool); 12] = [
-    ("session", "the tmux layout: agent and shell windows", Sys::Verb { argv: &["rang", "session"], built: false }, false),
+    ("session", "the tmux layout: agent and shell windows", Sys::Verb { argv: &["rang", "session"], built: true }, false),
     ("shell", "a login shell here", Sys::LoginShell, false),
     ("agent", "start the agent", Sys::Verb { argv: &["rang", "agent", "start"], built: true }, false),
     ("lock", "lock the screen", Sys::NotYet, false),
-    ("log out", "end this session", Sys::NotYet, false),
-    ("suspend", "suspend the machine", Sys::Verb { argv: &["rang", "power", "suspend"], built: false }, true),
-    ("reboot", "restart the machine", Sys::NotYet, true),
-    ("power off", "switch the machine off", Sys::NotYet, true),
+    ("log out", "end this session", Sys::LogOut, false),
+    ("suspend", "suspend the machine", Sys::Verb { argv: &["rang", "power", "suspend"], built: true }, true),
+    ("reboot", "restart the machine", Sys::Verb { argv: &["rang", "power", "reboot"], built: true }, true),
+    ("power off", "switch the machine off", Sys::Verb { argv: &["rang", "power", "off"], built: true }, true),
     ("keys", "the key bindings", Sys::Verb { argv: &["rang", "keys"], built: false }, false),
     ("display", "screens and scale", Sys::NotYet, false),
     ("network", "connections", Sys::NotYet, false),

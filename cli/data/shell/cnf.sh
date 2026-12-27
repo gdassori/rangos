@@ -1,7 +1,7 @@
 # /etc/profile.d/cnf.sh (the build puts it there, the installer copies it).
 # What the shell does with a command it does not find (T05.6, D05.6): it calls the
 # function below, if there is one, in place of printing "not found". The shells that do:
-# busybox ash, which is /bin/sh and the login shell here, and bash once it is installed.
+# busybox ash, which is /bin/sh, and bash, the login shell of an installed system.
 # /etc/profile reads this file in a login shell; /etc/bash/cnf.sh reads it for a bash that
 # is interactive without being a login shell.
 #

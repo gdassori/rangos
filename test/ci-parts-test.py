@@ -12,11 +12,14 @@ Usage: test/ci-parts-test.py
      plan, ends no part because another failed, and joins whatever became of them.
   2. A whole run, part by part, with the real runner (test/ci-list.py): the joined results
      are those of one job that runs the list, and the report has the results, the
-     showcase, the recordings, the pictures, the boot time and the sizes.
+     showcase with the captures of two tests from two parts, what else a test left in
+     out/ci, the pictures, the recording for the film, the boot time and the sizes. A
+     recording that failed hands on its reason and no picture, and one that never ended
+     nothing; neither makes the run red.
   3. What must make a run red, each with its reason in the report: a failed command, a part
      that handed on nothing, a part that was cancelled half-way, jobs that ended with
      `cancelled` and say nothing else, a command with two results, one that is not in the
-     list, other images, a smoke test that failed or did not run, a build that failed.
+     list, two parts that left different things under one name, other images, a smoke test that failed or did not run, a build that failed.
   4. The images on their way (test/ci-images.py): modes, times and links arrive as they were
      packed; an archive with another checksum, an archive whose content is not that of its
      list, and an out/ that is not empty are refused.
@@ -99,6 +102,15 @@ def test_split():
     plan = parts.plan()
     check(f"the lists of this repository: {len(listed)} command(s) and the smoke test, each in one of {parts.PARTS} parts",
           sorted(sum(plan, [])) == sorted(listed + [parts.SMOKE]) and len(plan) == parts.PARTS)
+    check("no part is without a command of the lists", all(set(p) - {parts.SMOKE} for p in plan))
+    known = parts.known_seconds()
+    load = [sum(known.get(c, parts.DEFAULT_SECONDS) for c in p) for p in plan]
+    longest = max(known.get(c, parts.DEFAULT_SECONDS) for c in listed + [parts.SMOKE])
+    # The planning of the longest first is never worse than this.
+    check(f"no part is planned much longer than the even share or the longest test ({load})",
+          max(load) <= max(sum(load) / parts.PARTS + longest, longest))
+    check("no command of the lists reads out/ci: it is only for the report, and another part may have made it",
+          not [c for c in listed if re.search(r"out/ci/(?!part)", c)])
     workflow = read(os.path.join(ROOT, ".github", "workflows", "vm.yml"))
     uses = re.findall(r"uses:\s*(\S+)", workflow)
     check("the workflow: every action is pinned by its commit", uses and all(re.fullmatch(r"actions/[a-z-]+@[0-9a-f]{40}", u) for u in uses), str(uses))
@@ -108,6 +120,20 @@ def test_split():
     check("the workflow: the joining job needs all the others and runs whatever became of them",
           "needs: [build, part]" in test and "if: ${{ always() && needs.build.result != 'skipped' }}" in test
           and "BUILD_RESULT: ${{ needs.build.result }}" in test and "PARTS_RESULT: ${{ needs.part.result }}" in test)
+    steps = {m.group(1): m.group(0) for m in re.finditer(r"      - name: (.*)\n(?:(?!      - ).*\n)*", part)}
+    only = "if: ${{ !cancelled() && steps.part.outputs.smoke == 'true' }}"
+    order = list(steps)
+    smoke = next((n for n in steps if parts.SMOKE in n), None)
+    record = next((n for n in steps if "test/film-record.sh" in n), None)
+    collect = next((n for n in steps if "test/ci-parts.py)" in n and "Collect" in n), None)
+    check("the workflow: the film is recorded in the part of the smoke test, after it, and handed on after that",
+          None not in (smoke, record, collect) and only in steps[smoke] and only in steps[record]
+          and order.index(smoke) < order.index(record) < order.index(collect), str(order))
+    check("the workflow: a film that is not there does not make the part red", "continue-on-error: true" in steps.get(record, ""))
+    check("the workflow: the two steps have the names test/ci-seconds counts them by",
+          all(f'echo "$(date +%s) {mark}" >>' in part for mark in parts.SMOKE_STEPS), str(parts.SMOKE_STEPS))
+    check("the workflow: the film is made after the join and the report",
+          -1 < test.find("test/ci-parts.py join") < test.find("run: python3 test/ci-collect.py") < test.find("python3 test/ci-film.py"))
     check("the workflow: publishing needs the joining job", re.search(r"\n  publish:\n    needs: test\n", workflow) is not None)
 
 
@@ -115,13 +141,31 @@ def test_split():
 
 COMMANDS = [
     "echo 'ok   - one'; echo 'ok   - two'",
-    "mkdir -p out/ci/showcase && cp show.json out/ci/showcase/index.json && echo 'ok   - showcase'",
+    "test/showcase.sh",
     "echo three",
     "test ! -e plant-failure || { echo 'FAIL - planted'; exit 1; }",
-    "echo five",
-    "echo six",
-    "echo seven",
+    "test/login-screen.sh",
+    "mkdir -p out/ci && echo times > out/ci/times.md",
+    *(f"echo more {i}" for i in range(2 * parts.PARTS)),  # so that every part has some
 ]
+
+
+# As test/showcase.sh and test/greetd.sh: the second adds its capture to those of the first, or
+# writes an index of its own where the first did not run.
+MAKES_SHOWCASE = """#!/bin/sh
+rm -rf out/ci/showcase && mkdir -p out/ci/showcase && echo view > out/ci/showcase/x.txt &&
+echo '{"format": 2, "product": "Some OS", "captures": [{"id": "x", "file": "x.txt"}]}' > out/ci/showcase/index.json
+"""
+ADDS_CAPTURE = """#!/usr/bin/env python3
+import json, os
+os.makedirs("out/ci/showcase", exist_ok=True)
+index = {"format": 2, "captures": []}
+if os.path.exists("out/ci/showcase/index.json"):
+    index = json.load(open("out/ci/showcase/index.json"))
+index["captures"].append({"id": "login", "file": "login.txt"})
+json.dump(index, open("out/ci/showcase/index.json", "w"))
+open("out/ci/showcase/login.txt", "w").write("Username:\\n")
+"""
 
 
 def make_repository(top):
@@ -129,12 +173,16 @@ def make_repository(top):
     write(os.path.join(top, "test", "ci.list"), "# the list\n" + "\n".join(COMMANDS[:4]) + "\n")
     write(os.path.join(top, "test", "ci.d", "T1.list"), "\n".join(COMMANDS[4:]) + "\n")
     write(os.path.join(top, "test", "ci-seconds"), f"# head\n50 {COMMANDS[2]}\n3 {COMMANDS[0]}\n9 test/smoke-desktop.sh\n7 a test that is gone\n")
-    write(os.path.join(top, "show.json"), json.dumps({"captures": [{"file": "x.txt"}]}))
+    write(os.path.join(top, "test", "showcase.sh"), MAKES_SHOWCASE, 0o755)
+    write(os.path.join(top, "test", "login-screen.sh"), ADDS_CAPTURE, 0o755)
     for name in ("someos.efi", "someos.iso", "initrd.img", "big/someos.efi", "big/someos.iso"):
         write(os.path.join(top, "out", name), f"built {name}\n")
 
 
-def run_parts(tmp, name, plant=False, smoke="success"):
+RECORDED = {"width": 1, "height": 1, "fps": 15, "seconds": 1, "frames": [[0, 0, 1, 1, 1]], "steps": [{"id": "x"}]}
+
+
+def run_parts(tmp, name, plant=False, smoke="success", record=RECORDED):
     """Every job of a run but the last, each in a directory of its own; returns the
     directory with what they handed on."""
     handed = os.path.join(tmp, name, "handed")
@@ -160,6 +208,10 @@ def run_parts(tmp, name, plant=False, smoke="success"):
                 write(os.path.join(top, "out", "report", "run.json"), json.dumps(
                     {"commit": "0" * 40, "date": "2026-12-26T10:00:00Z", "pass": True, "steps": {"desktop": "ok"},
                      "images": {"01-desktop.png": {"bytes": len(PNG)}}}))
+                write(os.path.join(top, "out", "smoke-desktop.img.pass"), "secret\n")
+                write(os.path.join(top, "out", "film", "frames.bin"), b"\0pictures")
+                if record is not None:
+                    write(os.path.join(top, "out", "film", "record.json"), json.dumps(record))
             write(os.path.join(top, "out", "test", "serial.log"), "not for the report\n")
         r = py("ci-parts.py", "end", job, cwd=top, **env)
         if r.returncode != 0:
@@ -197,13 +249,30 @@ def test_run(tmp):
     check("the report has the boot time and the sizes of the build", ci["boot_s"] == 3.5 and ci["sizes"]["uki"] == len("built someos.efi\n"), str(ci))
     check("the report has the steps of every job", ["build: setup", 10] in ci["steps_s"] and ["part 5: setup", 10] in ci["steps_s"], str(ci["steps_s"]))
     out = os.path.join(top, "out", "report")
-    index = json.loads(read(os.path.join(out, "casts", "index.json")))
-    check("the report has the picture, the showcase and one recording per test, in the order of the list",
-          os.path.isfile(os.path.join(out, "01-desktop.png")) and os.path.isfile(os.path.join(out, "showcase", "index.json"))
-          and [(c["cmd"], c["file"]) for c in index["casts"]] == [(c, f"{i:02d}.cast") for i, c in enumerate(COMMANDS, 1)]
-          and all(json.loads(read(os.path.join(out, "casts", c["file"])).split("\n")[0])["title"] == c["cmd"] for c in index["casts"]))
+    part_of = {cmd: k for k, cmds in enumerate(parts_plan(top), 1) for cmd in cmds}
+    check("the report has the picture", os.path.isfile(os.path.join(out, "01-desktop.png")))
+    check("the two tests that make the showcase ran in two parts", part_of[COMMANDS[1]] != part_of[COMMANDS[4]], str(part_of))
+    py("ci-collect.py", cwd=single)
+    show, whole = os.path.join(out, "showcase"), os.path.join(single, "out", "report", "showcase")
+    check("the showcase of the report is that of one job, in its order: the captures of both",
+          sorted(os.listdir(show)) == sorted(os.listdir(whole)) == ["index.json", "login.txt", "x.txt"]
+          and json.loads(read(os.path.join(show, "index.json"))) == json.loads(read(os.path.join(whole, "index.json"))),
+          str(os.listdir(show)) + read(os.path.join(show, "index.json")))
+    check("what else a test left in out/ci arrives there", read(os.path.join(top, "out/ci/times.md")) == "times\n")
+    check("the recording for the film arrives as it was made", read(os.path.join(top, "out/film/frames.bin")) == "\0pictures"
+          and json.loads(read(os.path.join(top, "out/film/record.json"))) == RECORDED)
     names = [n for _, _, files in os.walk(handed) for n in files]
-    check("no console log is handed on", names and "serial.log" not in names, str(names))
+    check("no console log is handed on, and no secret of the smoke test's disk", names and not {"serial.log", "smoke-desktop.img.pass"} & set(names), str(names))
+
+    for name, record in (("a recording that failed", {"error": "the screen went dark"}), ("a recording that was cut off", None)):
+        handed_on = run_parts(tmp, name, record=record)
+        r, report, joined = join(tmp, name, handed_on)
+        names = [n for _, _, files in os.walk(handed_on) for n in files]
+        check(f"{name}: no picture leaves the part, and the run is not red for it",
+              r.returncode == 0 and report["pass"] is True and "frames.bin" not in names, r.stdout + str(names))
+        py("ci-film.py", os.path.join(joined, "out", "report"), os.path.join(joined, "out", "film"), cwd=joined)
+        said = json.loads(read(os.path.join(joined, "out", "report", "run.json")))["film"].get("error") or ""
+        check(f"{name}: the report says why there is no film", (record["error"] if record else "the screen was not recorded") in said, said)
 
     def red(name, want, change=None, source=handed, **results):
         """A run with one thing wrong: the join must fail, and the report must say so."""
@@ -216,12 +285,11 @@ def test_run(tmp):
               r.returncode == 1 and report["pass"] is False and want in report["reason"], f"exit {r.returncode}, {report.get('reason')!r}")
         return r, report, top
 
-    part_of = {cmd: k for k, cmds in enumerate(parts_plan(top), 1) for cmd in cmds}
     first = part_of[COMMANDS[0]]
     smoke = part_of[parts.SMOKE]
 
     r, report, _ = red("a failed command", "failed in test/ci.list: " + COMMANDS[3], source=run_parts(tmp, "failed", plant=True), result="failure")
-    check("a failed command: its own checks are in the table", [t["fail"] for t in report["ci"]["tests"]] == [0, 0, 0, 1, 0, 0, 0], str(report["ci"]))
+    check("a failed command: its own checks are in the table", [t["fail"] for t in report["ci"]["tests"]] == [int(c == COMMANDS[3]) for c in COMMANDS], str(report["ci"]))
     red("a failed command in a part that calls itself good", "failed in test/ci.list: " + COMMANDS[3], source=os.path.join(tmp, "failed", "handed"))
     r, report, _ = red("a part without a report", f"part {first} handed on no report", lambda d: shutil.rmtree(os.path.join(d, f"part-{first}")))
     check("a part without a report: its commands are in the table, as failed",
@@ -250,6 +318,11 @@ def test_run(tmp):
         write(path, json.dumps(json.loads(read(path)) + [{"cmd": "echo stranger", "result": "pass", "seconds": 1, "ok": 0, "fail": 0}]))
     red("a command that is not in the list", "ran `echo stranger`, which is not in the list", stranger)
 
+    def left(d, name, text):
+        write(os.path.join(d, f"part-{part_of[COMMANDS[0]]}", "ci", name), text)
+    red("two parts with the same capture", "have the same capture in the showcase", lambda d: left(d, "showcase/index.json", json.dumps({"captures": [{"id": "x"}]})))
+    red("two parts with another file under one name", "left another out/ci/times.md each", lambda d: left(d, "times.md", "other times\n"))
+
     def other_images(d):
         path = os.path.join(d, "part-2", "part.json")
         part = json.loads(read(path))
@@ -267,7 +340,13 @@ def test_run(tmp):
     r = py("ci-parts.py", "plan", cwd=duplicate)
     check("a command listed twice: there is no plan, and both places are named",
           r.returncode == 2 and "T2.list:1" in r.stderr and "ci.list:2" in r.stderr, r.stderr)
-    r = py("ci-parts.py", "seconds", os.path.join(top, "out", "report", "run.json"), cwd=top)
+    ran = os.path.join(top, "out", "report", "run.json")
+    timed = json.loads(read(ran))
+    for branch, want in (("task/T1", 45), ("main", 45 + parts.MORE_STARTS_SECONDS)):
+        timed["ci"].update(branch=branch, steps_s=[["part 2: desktop smoke test", 40], ["part 2: recording of the film", 5]])
+        write(ran, json.dumps(timed))
+        r = py("ci-parts.py", "seconds", ran, cwd=top)
+        check(f"the smoke test counts with the recording of the film, as long as on a branch (a run of {branch})", f"\n{want} {parts.SMOKE}\n" in r.stdout, r.stdout)
     check("new durations from a report: every command of the list, no other, the head kept",
           r.stdout.startswith("# head\n") and sorted(line.partition(" ")[2] for line in r.stdout.splitlines()[1:]) == sorted(COMMANDS + [parts.SMOKE]),
           r.stdout + r.stderr)

@@ -293,9 +293,7 @@ fi
 #    The same script, which runs as root at the end of every boot of the installed disk,
 #    also records what only root can read there - the state of the /etc git repository
 #    (T04.13; /etc/.git is mode 0700) - into /run/etc-git, for the logged-in test user to
-#    print (checks 6/7). The installed system has no way for that user to become root (the
-#    root account is locked, and the one doas rule there is permits `ao`'s root half only,
-#    T05.2), and the test adds none.
+#    print (checks 6/7).
 #    The script itself is a file in /etc that the install commit cannot contain, so it is
 #    the one path `git status` is allowed, and required, to report.
 # All of it must stay inside this one boot: once installer run leaves a genuinely bootable
@@ -328,6 +326,15 @@ git -C /etc log --format=%B > body 2>&1
 git -C /etc log --format='%an <%ae> / %cn <%ce>' > ident 2>&1
 git -C /etc status --porcelain --untracked-files=all > status 2>&1; echo "\$?" > status.rc
 git -C /etc ls-files > files 2>&1
+# T05.13: every path any commit ever held; and, of the password hashes in shadow, how many
+# there are and how many lines of the objects of the repository hold one (and, to show that
+# such a look finds what is there, the user's line of passwd). The hashes stay in a
+# root-only file that is removed again.
+git -C /etc log --all --format= --name-only > ever 2>&1
+( umask 077; cat /etc/shadow /etc/shadow- 2>/dev/null | cut -d: -f2 | awk 'length > 8' > hashes )
+objects() { git -C /etc cat-file --batch-all-objects --batch; }
+echo "hashes \$(grep -c . hashes), lines with one \$(objects | grep -cF -f hashes), lines of passwd \$(objects | grep -c '^$TESTUSER:x:')" > objects 2>&1
+rm hashes
 stat -c '%a %U:%G' /etc/.git > gitdir 2>&1
 find /etc/.git -exec stat -c %a {} + | grep -vc '00\$' > loose 2>&1
 apk info 2>/dev/null | sort > apk-info
@@ -377,11 +384,11 @@ vw run --once /tmp/vw-check.view > /tmp/vw-check.out 2>&1
 echo "VW-RUN: rc=$? $(grep -cxF "  $(hostname)" /tmp/vw-check.out)"
 sed 's/^/VW-OUT: /' /tmp/vw-check.out
 # T08.13: the installer copies the launcher's helper too, the program `rang launcher`
-# starts. git is a program of this system: the first row for `gi` is git, with an argv
+# starts. git is a program of this system: the first row for `git` is git, with an argv
 # from an absolute path; nothing typed is not an error; and the cache the query leaves
 # is a file of this user alone.
 echo "LAUNCHER-BINARY: $(stat -c '%a %U:%G' /usr/libexec/os/os-launcher 2>&1)"
-echo "LAUNCHER-QUERY: $(rang launcher query --json gi 2>&1 | head -c 42)"
+echo "LAUNCHER-QUERY: $(rang launcher query --json git 2>&1 | head -c 42)"
 rang launcher query --json "" > /tmp/launcher-empty.out 2>&1
 echo "LAUNCHER-EMPTY: rc=$? $(head -c 1 /tmp/launcher-empty.out)"
 echo "LAUNCHER-CACHE: $(stat -c '%a %U' "$HOME"/.cache/*/launcher/index 2>&1)"
@@ -395,9 +402,13 @@ echo "GIT-STATUS-LINES: $(wc -l < $R/status)"
 sed 's/^/GIT-STATUS: /' $R/status
 echo "GIT-DIR: $(cat $R/gitdir)"
 echo "GIT-LOOSE: $(cat $R/loose)"
-for f in .gitignore shadow passwd apk/world hostname fstab; do
+for f in .gitignore passwd group apk/world hostname fstab; do
 	if grep -qxF "$f" $R/files; then echo "GIT-TRACKED: $f"; fi
 done
+# T05.13: the files of X22 (plan/design/00-cross-area.md) that any commit ever held: none.
+echo "GIT-SECRETS: [$(grep -xE 'g?shadow[-+]?|machine-id|ssh/ssh_host_.*|dropbear/.*_host_key|NetworkManager/system-connections/.*|iwd/.*\.(psk|8021x)|cryptsetup-keys\.d/.*|[^/]*/secrets/.*' $R/ever | tr '\n' ' ')]"
+echo "GIT-EVER: passwd $(grep -cx passwd $R/ever)"
+echo "GIT-OBJECTS: $(cat $R/objects)"
 if grep -qxF local.d/report.start $R/files; then echo GIT-SCAFFOLD=tracked; else echo GIT-SCAFFOLD=untracked; fi
 # The package list: the lines after the "Installed packages (N):" heading, up to the first
 # blank line. N, the number of lines, and `apk info` of the running system must agree.
@@ -448,6 +459,12 @@ while [ "$n" -le 2 ]; do
 	else
 		bad "boot $n: kernel command line names the ${PRODUCT_ID}-root mapping"
 	fi
+	# --- T02.19: test/answers.toml says serial_console = "yes" ---
+	if has "$out" "CMDLINE: console=tty0 console=ttyS0,115200 cryptroot="; then
+		ok "boot $n: installed with the serial option: the serial line is the last console, and asked for the passphrase"
+	else
+		bad "boot $n: installed with the serial option: the serial line is the last console, and asked for the passphrase"
+	fi
 	check "boot $n: hostname is the one from the answers file" line "$out" "HOSTNAME: $TESTHOST"
 	if printf '%s\n' "$out" | grep -q "^ID: uid=[0-9]*($TESTUSER) .*(wheel)"; then
 		ok "boot $n: $TESTUSER is a member of wheel"
@@ -459,7 +476,7 @@ while [ "$n" -le 2 ]; do
 	check "boot $n: vw run --once draws a view there, with the data of its source" line "$out" "VW-RUN: rc=0 1"
 	# --- T08.13: the launcher's helper is on the installed system and answers there ---
 	check "boot $n: /usr/libexec/os/os-launcher is on the installed system, 755 root:root" line "$out" "LAUNCHER-BINARY: 755 root:root"
-	check "boot $n: rang launcher query --json gi: the first row is the program git, argv from an absolute path" \
+	check "boot $n: rang launcher query --json git: the first row is the program git, argv from an absolute path" \
 		line "$out" 'LAUNCHER-QUERY: [{"kind":"program","name":"git","argv":["/'
 	check "boot $n: rang launcher query with an empty line prints a JSON array and exits 0" line "$out" "LAUNCHER-EMPTY: rc=0 ["
 	check "boot $n: the launcher's cache is a file of $TESTUSER alone (mode 600)" line "$out" "LAUNCHER-CACHE: 600 $TESTUSER"
@@ -493,11 +510,17 @@ while [ "$n" -le 2 ]; do
 	else
 		bad "boot $n: git -C /etc status is clean (only the test's own boot script is reported)"
 	fi
-	if line "$out" "GIT-TRACKED: .gitignore" && line "$out" "GIT-TRACKED: shadow" && line "$out" "GIT-TRACKED: passwd" &&
+	if line "$out" "GIT-TRACKED: .gitignore" && line "$out" "GIT-TRACKED: group" && line "$out" "GIT-TRACKED: passwd" &&
 		line "$out" "GIT-TRACKED: apk/world" && line "$out" "GIT-TRACKED: hostname" && line "$out" "GIT-TRACKED: fstab"; then
-		ok "boot $n: the commit holds .gitignore, shadow, passwd, apk/world, hostname, fstab"
+		ok "boot $n: the commit holds .gitignore, passwd, group, apk/world, hostname, fstab"
 	else
-		bad "boot $n: the commit holds .gitignore, shadow, passwd, apk/world, hostname, fstab"
+		bad "boot $n: the commit holds .gitignore, passwd, group, apk/world, hostname, fstab"
+	fi
+	if line "$out" "GIT-SECRETS: []" && line "$out" "GIT-EVER: passwd 1" &&
+		printf '%s\n' "$out" | grep -qxE 'GIT-OBJECTS: hashes [1-9][0-9]*, lines with one 0, lines of passwd [1-9][0-9]*'; then
+		ok "boot $n: no commit holds a password hash, a host or disk key, a network secret or the machine id (X22), and no object of the repository holds a hash of shadow"
+	else
+		bad "boot $n: no commit holds a password hash, a host or disk key, a network secret or the machine id (X22), and no object of the repository holds a hash of shadow"
 	fi
 	if line "$out" "GIT-DIR: 700 root:root" && line "$out" "GIT-LOOSE: 0"; then
 		ok "boot $n: /etc/.git is root:root, mode 0700, nothing in it open to group or others"
