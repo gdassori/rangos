@@ -1,0 +1,28 @@
+[2m┌[0;1m OpenRC services [0;2m─────────────────────────────────────────────────────────────── services: 1s ago ┐
+├─[0;1m[38;5;12m█[0m [1mservices[0m [2m57 rows[0m [2m──────────────────────────────────────────────────────────────────────────────┤
+│[0m   [2mname[0m                 [2mstate[0m                                                                     [2m│
+│[0m   sysfs              [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   devfs              [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m [1m[38;5;12m█[0;7m dmesg              · started                                                                  [0m [2m│
+│[0m   mdev               [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   modules            [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   hwdrivers          [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   watchdog             [2mstopped[0m                                                                   [2m│
+│[0m   user                 [2mstopped[0m                                                                   [2m│
+│[0m   termencoding         [2mstopped[0m                                                                   [2m│
+│[0m   sysv-initctl         [2mstopped[0m                                                                   [2m│
+│[0m   hwclock              [2mstopped[0m                                                                   [2m│
+│[0m   hostname           [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   fsck               [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   root               [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   localmount         [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   bootmisc           [1m[38;5;10m·[0m started                                                                   [2m│
+│[0m   syslog               [2mstopped[0m                                                                   [2m│
+│[0m   sysfsconf            [2mstopped[0m                                                                   [2m│
+│[0m   sysctl               [2mstopped[0m                                                                   [2m│
+│[0m   swclock              [2mstopped[0m                                                                   [2m│
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│[0m   [ Start ]  [ Stop ]  [ Restart ]                                                               [2m│
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│[0m                                          [2mj/k move  / filter  Tab next  r refresh  ? help  q quit[0m [2m│
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
