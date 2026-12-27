@@ -9,6 +9,12 @@ ok() { echo "ok   - $1"; }
 bad() { echo "FAIL - $1"; fail=1; }
 stepped() { if [ "$failed" = 0 ]; then ok "$1"; else bad "$1 (step $failed was not met)"; show "the screen then"; fi; }
 is() { if [ "$2" = "$3" ]; then ok "$1: $3"; else bad "$1: '$3', not '$2'"; fi; }
+# on_the_row <what>: as `stepped`, and the end if the row was not selected: Enter on another
+# one would run the text.
+on_the_row() {
+	stepped "$1"
+	[ "$failed" = 0 ] || exit 1
+}
 show() {
 	echo "--- $1"
 	printf '%s\n' "$plain" | grep '[^ ]' | sed 's/^/  | /'
@@ -94,8 +100,9 @@ else
 fi
 wget -q -T 2 -O /dev/null http://10.0.2.2:1/ 2> /dev/null
 if [ "$(calls)" != "$after" ]; then ok "(a connection does change that count: $(echo $(calls)))"; else bad "a connection does not change the count"; fi
-steps keys:Down 'wait:1 │ █ Ask stub .* agent +│' "wait:1 │ Enter  run /usr/bin/rang agent start stub -- 'how"
-stepped "Down selects the agent's row, and the last line says what Enter runs"
+# (Down stops at the last row.)
+steps "keys:Down Down Down Down Down Down Down Down Down" 'wait:1 │ █ Ask stub .* agent +│' "wait:1 │ Enter  run /usr/bin/rang agent start stub -- 'how"
+on_the_row "Down selects the agent's row, and the last line says what Enter runs"
 show "the agent's row, selected"
 sleep 1
 if [ ! -e args ] && [ ! -e runs ] && [ -z "$(pgrep -P "$(pgrep os-launcher)")" ]; then
@@ -111,8 +118,9 @@ stepped "when the agent ends the box is back, empty"
 is "the agent was started once" 1 "$(wc -l < runs)"
 is "what was sent is not in the history" 0 "$(cat "$HOME/.local/state/$PRODUCT_ID/launcher/history.tsv" 2> /dev/null | grep -c 'rm -rf')"
 rm args
-steps "type:?$TEXT" 'wait:1 │ █ Ask stub .* agent +│'
-is "a line that starts with ? has the agent's row selected, and before Enter nothing ran" "0 1" "$failed $(wc -l < runs)"
+steps "type:?$TEXT" 'wait:1 │ > \?how do I; ' 'wait:1 │ █ Ask stub .* agent +│'
+on_the_row "a line that starts with ? has the agent's row selected"
+is "and before Enter nothing ran" 1 "$(wc -l < runs)"
 steps keys:Enter
 until_file args
 is "after Enter the agent has the text without the ?" "1 $TEXT" "$(wc -l < args) $(cat args)"
@@ -133,23 +141,26 @@ STATUS="^\\[$PRODUCT_ID\\] *0:agent.* 1:sh"
 steps 'wait:1 [$] *$' 'type:rang session' keys:Enter "wait:1 $STATUS" keys:C-Space keys:1 "wait:1 1:sh\\*" "type:cd 'a dir'" keys:Enter 'wait:1 [$] *$' keys:M-Space "wait:1 $BOX" 'wait:1 │ > +│' "wait:1 $STATUS"
 stepped "inside rang session M-Space opens the launcher in a popup over the window"
 show "the popup"
-# Every program of that name, with its arguments.
-for p in $(pgrep os-launcher); do tr '\0' ' ' < "/proc/$p/cmdline"; echo; done > running
-echo "pgrep -a os-launcher: $(pgrep -a os-launcher)"
-is "the program in it" "/usr/libexec/os/os-launcher --popup " "$(cat running)"
+# (pgrep -a of busybox prints no arguments.)
+launchers() { for p in $(pgrep os-launcher); do tr '\0' ' ' < "/proc/$p/cmdline"; echo; done; }
+is "the program in it" "/usr/libexec/os/os-launcher --popup " "$(launchers)"
+# The window agent has started the stub as well, with nothing to say.
+until_file args && rm args
+runs=$(wc -l < runs)
 steps keys:C-u "type:fx-window 'a b' 'c;'" 'wait:1 │ █ fx-window .* program' "wait:1 │ Enter  run .*/fx-window 'a b' 'c;'" keys:Enter
 until_file window
 is "a program chosen there is a tmux window named after it" "agent sh fx-window" "$(until_window fx-window)"
 is "in the directory of the window under the popup, with its arguments as they were typed" "$HOME/a dir|a b|c;" "$(paste -sd'|' window)"
-is "and the popup is closed" "" "$(pgrep -f 'os-launcher --popup')"
+is "and the popup is closed" "" "$(launchers | grep -e --popup)"
 steps keys:M-Space "wait:1 $BOX" type:fx-three 'wait:1 │ █ fx-three ' keys:Enter 'wait:1 ^fx-three is about to fail' 'wait:1 ^\[exit 3\] press a key' "wait:1 fx-three\\*"
 stepped "the output of a program that fails stays in its window until a key is pressed"
 steps keys:q 'wait:awk /fx-three/ { still = 1 } END { exit still }'
 is "then the window is gone" "0 agent sh fx-window" "$failed $(windows)"
-steps keys:M-Space "wait:1 $BOX" 'type:?why; $(id);' 'wait:1 │ █ Ask stub .* agent +│' keys:Enter
+# (The \ is for the tmux of the test: it takes a ; at the end of what it is to type for its own.)
+steps keys:M-Space "wait:1 $BOX" 'type:?why; $(id)\;' 'wait:1 │ > \?why; \$\(id\); +│' 'wait:1 │ █ Ask stub .* agent +│' keys:Enter
 until_file args
 is "the agent's row there: the text is one argument, a ; at its end too" "1 why; \$(id);" "$(wc -l < args) $(cat args)"
-is "it was started once more" 3 "$(wc -l < runs)"
+is "it was started once more" $((runs + 1)) "$(wc -l < runs)"
 sleep 3 # the window of the stub ends by itself
 steps keys:M-Space "wait:1 $BOX" keys:M-Enter 'wait:1 shell\*' "wait:awk /$BOX/ { box = 1 } END { exit box }"
 is "M-Enter in the empty box is a window with the login shell" "0 ${SHELL_OF##*/}" "$failed $(tmux display-message -p -t "=$PRODUCT_ID:shell" '#{pane_current_command}')"
