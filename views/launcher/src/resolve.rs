@@ -78,9 +78,29 @@ fn which(index: &Index, name: &str) -> Result<String, String> {
     index.which(name).map(str::to_string).ok_or_else(|| format!("{name} is not installed"))
 }
 
+/// The row of the agent: `rang agent start <id> -- <the line>`, the line as ONE element, which
+/// `rang` hands to the agent as one argument. The id is the one the row names, so that the
+/// text goes nowhere else if another agent is chosen meanwhile. The line is not split: it is
+/// prose, and an apostrophe in it is not an open quote. With no agent the line goes nowhere.
+fn agent(index: &Index, q: &Query) -> Result<Action, String> {
+    let mut argv = vec![which(index, "rang")?, "agent".to_string()];
+    match &index.agent {
+        None => argv.push("login".to_string()),
+        // `rang agent start` puts it after the words of the agent's own command (D06.4).
+        Some(_) if q.line.starts_with('-') => return Err("the agent would read a text that starts with - as an option".to_string()),
+        Some(id) => {
+            argv.extend(["start".to_string(), id.clone()]);
+            if !q.is_empty() {
+                argv.extend(["--".to_string(), q.line.clone()]);
+            }
+        }
+    }
+    Ok(Action::Run { argv, terminal: true, confirm: false })
+}
+
 /// The action of `row` for the line `q`. `Err` is why the row cannot run, as a sentence.
 pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
-    if let Some(e) = &q.error {
+    if let (Some(e), false) = (&q.error, row.target == Target::Agent) {
         return Err(format!("the line does not split into words: {e}"));
     }
     // Words typed after the name are the arguments, each one element, of a row that takes any.
@@ -113,6 +133,7 @@ pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
         // The launcher a login started is left instead (`state::leaves`): there is no argv.
         Target::LogOut => return Err("only the launcher that a login started can end the session".into()),
         Target::Directory => return Err("a directory".into()),
+        Target::Agent => agent(index, q)?,
     };
     if let Action::Run { argv, .. } = &action {
         if !argv[0].starts_with('/') {

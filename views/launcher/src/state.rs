@@ -13,6 +13,11 @@ use view_core::{runtime, sanitize};
 /// The typed line is never longer than this many characters.
 const MAX_TEXT: usize = 1024;
 
+/// A character that can be in the line: it is on the screen what it is.
+fn typable(c: char) -> bool {
+    sanitize::line(&c.to_string()) == c.to_string()
+}
+
 /// A key, as the box understands it. The text skin maps the terminal's keys to these.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Key {
@@ -232,6 +237,9 @@ pub fn kind_text(row: &Row) -> String {
     }
 }
 
+/// What any other key that runs a row says on that of the agent.
+pub const ENTER_ONLY: &str = "only Enter runs the row of the agent";
+
 /// The keys, for `F1`. `home`: the launcher is the first screen: `Esc` does not leave it.
 pub fn help(home: bool) -> Vec<(&'static str, &'static str)> {
     vec![
@@ -239,7 +247,7 @@ pub fn help(home: bool) -> Vec<(&'static str, &'static str)> {
         ("Up, Down", "move (also Ctrl-p, Ctrl-n)"),
         ("Up", "in an empty box: the lines typed before"),
         ("Enter", "what the last line of the box says"),
-        ("M-Enter", "the same; in an empty box: a shell"),
+        ("M-Enter", "the same (no agent); in an empty box: a shell"),
         ("M-1 .. M-9", "run that row"),
         ("Ctrl-u, Ctrl-w", "clear the box; delete a word"),
         ("Esc, Ctrl-c", if home { "clear the box" } else { "clear the box; in an empty box: leave" }),
@@ -290,9 +298,16 @@ impl State {
     }
 
     /// The rows of the line, again: after an edit, when the index arrives, after a launch.
+    /// They can be other rows than before: the selection stays on the agent's row when it was
+    /// there, and never comes to it by itself while there is another one.
     pub fn refresh(&mut self, loaded: Option<&Loaded>) {
+        let chosen = self.selected > 0 && self.on_agent();
         self.rows = loaded.map(|l| cli::answer(&l.index, self.shown())).unwrap_or_default();
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        if chosen || self.on_agent() {
+            let place = self.rows.iter().position(|(h, _)| h.row.kind == Kind::Agent);
+            self.selected = place.filter(|_| chosen).unwrap_or(0);
+        }
         if self.job.is_none() {
             self.on_job = false;
         }
@@ -306,7 +321,23 @@ impl State {
         self.on_job = self.job.is_some();
     }
 
+    /// The agent's row is the selected one.
+    fn on_agent(&self) -> bool {
+        self.rows.get(self.selected).is_some_and(|(h, _)| h.row.kind == Kind::Agent)
+    }
+
+    /// The selection goes to this row. The agent gets the line as it was typed: that is what
+    /// the box shows then, not what `Tab` made of it.
+    fn select(&mut self, i: usize) {
+        self.selected = i;
+        self.on_job = false;
+        if let (true, Some(typed)) = (self.on_agent(), &self.shown_for) {
+            self.text = typed.clone();
+        }
+    }
+
     fn edited(&mut self, loaded: Option<&Loaded>) {
+        self.rows.clear();
         self.shown_for = None;
         self.recall = None;
         self.selected = 0;
@@ -328,7 +359,7 @@ impl State {
     pub fn ghost(&self) -> String {
         let Some((hit, _)) = self.current() else { return String::new() };
         let typed = &self.text;
-        if typed.is_empty() || self.shown_for.is_some() || typed.contains(|c: char| c.is_whitespace() || "'\"?#".contains(c)) {
+        if typed.is_empty() || self.on_agent() || self.shown_for.is_some() || typed.contains(|c: char| c.is_whitespace() || "'\"?#".contains(c)) {
             return String::new();
         }
         let name = &hit.row.name;
@@ -480,7 +511,7 @@ impl State {
         let line_of = |st: &State, i: usize| {
             let row = &st.rows[i].0.row;
             match row.kind {
-                Kind::Shell => None,
+                Kind::Shell | Kind::Agent => None,
                 // A directory is a word of the line, and nothing follows it yet.
                 Kind::Directory => requote(&row.name).map(|w| replace_first(st.shown(), &w, false)),
                 _ => requote(&row.name).map(|w| replace_first(st.shown(), if row.kind.takes_arguments() { &w } else { &row.name }, row.kind.takes_arguments())),
@@ -496,16 +527,41 @@ impl State {
         }
         let here = line_of(self, self.selected);
         let cycling = self.shown_for.is_some();
-        // A name that cannot be typed (and the shell's row, which has none): Enter runs
-        // the row, Tab has nothing to write.
+        // A name that cannot be typed (and the shell's row and the agent's, which have none):
+        // Enter runs the row, Tab has nothing to write.
         let Some(here) = here.or(cycling.then(String::new)) else { return };
         if cycling || here.trim_end() == self.text.trim_end() {
             self.selected = (self.selected + 1) % self.rows.len();
+            // The agent's row has no name to complete: Tab passes over it.
+            if self.on_agent() {
+                self.selected = (self.selected + 1) % self.rows.len();
+            }
         }
         let typed = self.shown().to_string();
         // On a row whose name cannot be typed the line is what was typed.
         self.text = line_of(self, self.selected).unwrap_or_else(|| typed.clone());
         self.shown_for = Some(typed);
+    }
+
+    /// A pasted text goes into the line as text and runs nothing: a line end or a tab is a
+    /// blank, the line ends after the last word and what cannot be typed are left out. Only
+    /// a key answers a question.
+    pub fn paste(&mut self, pasted: &str, loaded: Option<&Loaded>) {
+        if self.choice.is_some() {
+            return;
+        }
+        (self.help, self.note) = (false, None);
+        let line = pasted.trim_end_matches(['\r', '\n']).replace("\r\n", " ");
+        let mut chars = line.chars().map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c }).filter(|c| typable(*c));
+        let before = self.text.len();
+        let room = MAX_TEXT.saturating_sub(self.text.chars().count());
+        self.text.extend(chars.by_ref().take(room));
+        if self.text.len() > before {
+            self.edited(loaded);
+        }
+        if chars.next().is_some() {
+            self.note = Some(format!("the pasted text was cut: a line has {MAX_TEXT} characters at most"));
+        }
     }
 
     /// One key. `loaded` is `None` until the index has been read: typing is taken from
@@ -523,8 +579,7 @@ impl State {
         }
         match key {
             Key::Char(c) => {
-                let typable = sanitize::line(&c.to_string()) == c.to_string();
-                if typable && self.text.chars().count() < MAX_TEXT {
+                if typable(c) && self.text.chars().count() < MAX_TEXT {
                     self.text.push(c);
                     self.edited(loaded);
                 }
@@ -565,7 +620,7 @@ impl State {
                         self.recall = Some(next);
                     }
                 } else if self.selected > 0 && !self.on_job {
-                    self.selected -= 1;
+                    self.select(self.selected - 1);
                 } else if self.job.is_some() {
                     self.on_job = true;
                 }
@@ -580,20 +635,23 @@ impl State {
                 } else if self.on_job {
                     self.on_job = self.rows.is_empty();
                 } else if self.selected + 1 < self.rows.len() {
-                    self.selected += 1;
+                    self.select(self.selected + 1);
                 }
             }
             Key::Pick(i) => {
                 if i < self.rows.len() {
-                    self.selected = i;
-                    self.on_job = false;
-                    return self.enter(loaded);
+                    self.select(i);
+                    // What is typed goes to the agent on Enter alone.
+                    if !self.on_agent() {
+                        return self.enter(loaded);
+                    }
                 }
             }
             Key::Enter => return self.enter(loaded),
-            Key::AltEnter => {
-                return if self.text.trim().is_empty() && !self.on_job { self.shell(loaded) } else { self.enter(loaded) };
-            }
+            Key::AltEnter if self.on_job => return Step::Resume,
+            Key::AltEnter if self.text.trim().is_empty() => return self.shell(loaded),
+            Key::AltEnter if self.on_agent() => self.note = Some(ENTER_ONLY.to_string()),
+            Key::AltEnter => return self.enter(loaded),
             Key::EndJob => {
                 if self.job.is_some() {
                     return Step::EndJob;
