@@ -785,6 +785,10 @@ fn keys_log_out_leaves_the_launcher_of_a_login() {
     assert_eq!((code, ran.len()), (0, 0));
     let (_, out, ran) = plain(&fx, b"log out\ntmux\n");
     assert!(out.contains("only the launcher that a login started") && ran.len() == 1, "{out}");
+    // What a login has to be told comes before its first prompt.
+    fx.file("notice", "The disk is full.\n");
+    let told = Opts { home: true, notices: vec![fx.path("notice").into(), fx.path("gone").into()], ..Opts::default() };
+    assert_eq!(plain_with(&fx, told, b"", false, Ok(Ended::Exited(0))).1.lines().collect::<Vec<_>>(), ["The disk is full.", "> "]);
 }
 
 /// What the system has to say stands above the box, which keeps the room it needs.

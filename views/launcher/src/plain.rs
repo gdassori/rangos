@@ -16,6 +16,7 @@ use crate::query;
 use crate::resolve::{self, Action};
 use crate::session::{self, Opts};
 use crate::state::{self, Choice, Request, Then, Verdict};
+use crate::status;
 use std::io::{Read, Write};
 use view_core::{runtime, sanitize};
 
@@ -138,6 +139,9 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
             }
             runner.prompt_modes();
         };
+    }
+    for line in status::notices(&opts.notices) {
+        say!("{line}\n");
     }
     say!("{PROMPT}");
     let code = loop {
