@@ -517,6 +517,56 @@ VIEW_SHOTS = (
 )
 
 
+def sway_tree_text(raw):
+    """The outputs, workspaces and windows of `swaymsg -r -t get_tree`, a line each: what it is,
+    its program, its place and size in pixels, on the screen or not. No title of a window: that
+    is the text of whoever wrote the page or typed the command. "(no tree)" for anything else."""
+    try:
+        root = json.loads(raw)
+    except (ValueError, RecursionError):
+        root = None
+    lines = []
+
+    def children(node, key):
+        found = node.get(key)
+        return [child for child in found if isinstance(child, dict)] if isinstance(found, list) else []
+
+    def add(node, depth, floating):
+        if node.get("type") in ("output", "workspace") or node.get("pid"):
+            r = node.get("rect") if isinstance(node.get("rect"), dict) else {}
+            what = "window" if node.get("pid") else node["type"]
+            name = node.get("app_id") if node.get("pid") else node.get("name")
+            lines.append("  " * depth + f"{what} {name} {r.get('width')}x{r.get('height')} at {r.get('x')},{r.get('y')}"
+                         + (" floating" if floating else "") + (" not on the screen" if node.get("visible") is False else ""))
+            depth += 1
+        for child in children(node, "nodes"):
+            add(child, depth, False)
+        for child in children(node, "floating_nodes"):
+            add(child, depth, True)
+
+    if isinstance(root, dict):
+        add(root, 0, False)
+    return "\n".join(lines) or "(no tree)"
+
+
+def terminal_fault(vm):
+    """Prints why the terminal of the views has no size a view fits in (F108), from what the
+    driver left in the guest. None of it goes into the report, which is published: the tree of
+    sway has the titles of the windows, and is only read here."""
+    why = {}
+    with tempfile.TemporaryDirectory() as place:
+        for name in ("window.txt", "tree.json", "foot-views.log", "sway.log"):
+            path = os.path.join(place, name)
+            if pull_file(vm, "/tmp/sway.log" if name == "sway.log" else f"/tmp/smoke/{name}", path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    why[name] = f.read()
+    print("--- the terminal of the views has no size a view fits in: " + why.get("window.txt", "it did not say more").strip())
+    for name, text in (("the windows of sway", sway_tree_text(why.get("tree.json", ""))),
+                       ("the end of sway's log", why.get("sway.log", "")[-3000:]),
+                       ("what foot said", why.get("foot-views.log", "")[-2000:])):
+        print(f"--- {name}\n" + "\n".join("    " + line for line in text.strip().split("\n")))
+
+
 def desktopboot(image, outdir, net=False):
     """T10.13: boot an installed DESKTOP=1 disk (T02.15 layout + sway/chromium/the
     smoke-test driver), unlock LUKS, wait for the SMOKE-STEP/SMOKE-DONE markers the driver
@@ -524,7 +574,8 @@ def desktopboot(image, outdir, net=False):
     over the serial shell (test/mkinstalled.sh's os-test-autologin: a bare root shell on
     ttyS0, no login prompt, same as the live image's own os.test=1 autologin) and write
     out/report/run.json next to the PNGs. Exit 0 only if every step passed.
-    F66: after the browser the driver shows views in a terminal window (VIEW_SHOTS): their
+    F66: after the browser the driver opens a terminal window (step "terminal": it has a size a
+    view fits in, F108) and shows views in it (VIEW_SHOTS): their
     steps, pictures and screens-as-text are collected the same way. run.json says
     "smoke_format": 2 from then on, and each picture carries its caption (and, for a view,
     the view file)."""
@@ -561,7 +612,7 @@ def desktopboot(image, outdir, net=False):
         # Guest-side, the uptime each SMOKE-STEP line carries: the host only reads those lines
         # after its serial shell is primed, so host clocks here would all read the same value.
         uptime = {}
-        smoke_steps = (("desktop", "sway"), ("browser", "chromium"), ("page", "page"))
+        smoke_steps = (("desktop", "sway"), ("browser", "chromium"), ("page", "page"), ("terminal", "terminal"))
         for name, label in smoke_steps + tuple((step, step) for step, _, _, _ in VIEW_SHOTS):
             # No start= offset: each SMOKE-STEP <name> line is unique per run and the driver
             # (running independently inside the guest) can outrun these host-side waits, so
@@ -606,6 +657,9 @@ def desktopboot(image, outdir, net=False):
             with open(window_path, encoding="utf-8", errors="replace") as f:
                 view_window = f.read().strip()
 
+        if steps.get("terminal") != "ok":
+            terminal_fault(vm)
+
         url, title = "", ""
         result_path = os.path.join(outdir, "result.txt")
         if pull_file(vm, "/tmp/smoke/result.txt", result_path):
@@ -623,6 +677,7 @@ def desktopboot(image, outdir, net=False):
             steps.get("desktop") == "ok"
             and steps.get("browser") == "ok"
             and steps.get("page") == "ok"
+            and steps.get("terminal") == "ok"
             and all(steps.get(step) == "ok" for step, _, _, _ in VIEW_SHOTS)
             and "github.com" in url
             and "GitHub" in title
