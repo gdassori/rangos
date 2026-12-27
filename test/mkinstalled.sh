@@ -115,6 +115,15 @@ if [ -n "${DESKTOP:-}" ]; then
 # home /home/user; the graphical smoke test runs as that same account (never a separate
 # "smoketest" user - that would collide on uid 1000).
 chroot /mnt chown smoketest:smoketest /home/user
+# The session of the smoke test is started by hand (/etc/local.d/report.start), with a
+# directory of its own at /run/user/1000: the login on the first console (T08.1) must not
+# mount another one over it. test/greetd.sh tests that login. The boot that is filmed (F80,
+# os.film=1) has it as the installer wrote it.
+cat >> /mnt/etc/conf.d/os-greetd <<'FILMLOGIN'
+
+# Test disk only (test/mkinstalled.sh).
+grep -qw os.film=1 /proc/cmdline || autologin=no
+FILMLOGIN
 [ -e /mnt/etc/init.d/seatd ] && ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
 
 # Fixed output size (headless backend, no real GPU/monitor - see the DRM-backend deviation

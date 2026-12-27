@@ -9,19 +9,15 @@
 #     D08.9 (only the rows the film uses, and their neighbours), the palette of D08.7 and
 #     D08.10, the launcher in a floating terminal as D08.4 has it until it has a window of
 #     its own;
-#   - the environment sway needs from a login on the console (elogind and the script
-#     `session-sway` will give it, D08.3);
+#   - the environment sway needs from a login on the console, but for XDG_RUNTIME_DIR, which
+#     the login gives (the script `session-sway` will give the rest, D08.3);
 #   - two views in the directory of the user's views, copied there by test/mkinstalled.sh:
-#     the system ships none yet;
-#   - eudev, which tells sway of the keyboard and the mouse (T03.9 brings it with its
-#     services). Here film-start.sh starts it, and only in the boot that is filmed: its
-#     service files stay off the disk, so the boot of the smoke test is as it was.
-# The login is the text console's own. When greetd brings the session (T08.1), the profile
-# script below goes, and so does the typed `sway` in test/film_record.py (login).
+#     the system ships none yet.
+# eudev, which tells sway of the keyboard and the mouse, is the installer's own (T11.21).
+# The login is the installer's own (T08.1), and it gives a shell. When it starts the session
+# itself, the profile script below goes, and so does the typed `sway` in test/film_record.py
+# (login).
 
-# If the mirror cannot give the package, the smoke test runs all the same; there is no film.
-timeout 180 apk --root /mnt --keys-dir /etc/apk/keys --no-cache add eudev '!udev-init-scripts-openrc' ||
-	echo "mkinstalled: eudev could not be installed: there will be no film of this disk"
 # seatd gives the screen and the input devices to the members of its group.
 chroot /mnt addgroup "$DEFAULT_USER" seat
 
@@ -118,12 +114,22 @@ FILMFOOT
 
 cat > /mnt/etc/profile.d/film-session.sh <<'FILMPROFILE'
 # Test disk only (test/film-disk-guest.sh): what a login on the console needs to start sway.
-if [ "$(tty)" = /dev/tty1 ] && [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-	export XDG_RUNTIME_DIR=/run/user/$(id -u)
+if [ "$(tty)" = /dev/tty1 ]; then
 	export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
 	export WLR_RENDERER=pixman # no 3D in the virtual machine: drawn in software
 fi
 FILMPROFILE
+
+# The shell of the login is on the screen before the last services have started, and with the
+# console on the screen, which only this boot has (test/qemu.py, screen), what those say would
+# be written over its prompt. T02.19 puts the console of an install there and has to settle it.
+for s in klogd iwd networkmanager chronyd seatd local; do
+	cat >> "/mnt/etc/conf.d/$s" <<'FILMQUIET'
+
+# Test disk only (test/film-disk-guest.sh).
+if grep -qw os.film=1 /proc/cmdline; then export EINFO_QUIET=yes; fi
+FILMQUIET
+done
 
 mkdir -p /mnt/etc/chromium
 # No first-run page and no question about the default browser.
@@ -133,13 +139,10 @@ echo 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland --no-first-run --
 cat > /mnt/usr/local/bin/film-start.sh <<'FILMSTART'
 #!/bin/sh
 # Test disk only: run by /etc/local.d/report.start in the boot that is filmed (os.film=1 on
-# the kernel command line). Prints nothing on the screen.
+# the kernel command line). Prints nothing on the screen; /run/film-ready is there when it is
+# done, and test/film_record.py starts sway after that.
 exec >/dev/null 2>&1
-udevd --daemon
-udevadm trigger --action=add
 udevadm settle --timeout=10
-mkdir -p /run/user/1000
-chown 1000:1000 /run/user/1000
-chmod 700 /run/user/1000
+: > /run/film-ready
 FILMSTART
 chmod +x /mnt/usr/local/bin/film-start.sh

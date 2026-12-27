@@ -260,6 +260,13 @@ echo "USER-NM-PSK: $(nmcli -s -g 802-11-wireless-security.psk connection show uu
 doas sh -s <<'ROOTSH'
 export EINFO_COLOR=NO NO_COLOR=1 TERM=dumb HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 echo '$ rc-status -a'; rc-status -a | cat
+# started <service>: when its supervisor was started, in hundredths of a second since the boot.
+started() { for p in $(pgrep -f "^supervise-daemon $1 "); do cut -d' ' -f22 "/proc/$p/stat"; done | sort -n | head -n 1; }
+login=$(started os-greetd) network=$(started networkmanager)
+echo "STARTED-AT: login $login, network $network"
+echo "LOGIN-FIRST: $([ "$login" -lt "$network" ] && echo yes)"
+# The two modules /usr/lib/pam.d/base-session can take that directory from.
+echo "RUNTIME-DIR: $(cd /usr/lib/security && ls | grep -E '^pam_(rundir|elogind)[.]so$' | tr '\n' ' ')"
 echo "NETWORKING-ENABLED: $(ls /etc/runlevels/*/networking /etc/runlevels/*/mdev /etc/runlevels/*/hwdrivers 2>/dev/null | wc -l)"
 echo "DHCP-CLIENTS: $(ps -o args | grep -c -E '^[^ ]*(udhcpc|dhcpcd|dhclient)( |$)')"
 echo "KERNEL-ADDR: $(ip -4 -o addr show dev eth0 | awk '{ print $4 }' | tr '\n' ' ')"
@@ -326,6 +333,8 @@ check "NetworkManager has it as a Wi-Fi network, with the passphrase" eval \
 check "no commit of /etc holds the file or the passphrase (X22)" eval \
 	'line "GIT-PATHS: 0" && line "GIT-OBJECTS: 0" && printf "%s\n" "$out" | grep -qxE "GIT-LOOKED: [1-9][0-9]*"'
 check "no other file of the disk holds the passphrase, no log either" line "ON-DISK: [/etc/NetworkManager/system-connections/joined.nmconnection ]"
+check "the login is started before the network ($(printf '%s\n' "$out" | sed -n 's/^STARTED-AT: //p'), in 1/100 s)" line "LOGIN-FIRST: yes"
+check "XDG_RUNTIME_DIR comes from one place, elogind: no pam_rundir on the disk" line "RUNTIME-DIR: pam_elogind.so "
 check "chronyd runs and answers" eval 'printf "%s\n" "$out" | grep -qxE "CHRONY: 0 [1-9]"'
 check "syslog and klogd write /var/log/messages, at most 9 files of 2 MiB (D03.8)" eval \
 	'line "LOG-FILE: 1" && line "LOG-KERNEL: yes" && line "LOG-OPTIONS: -t -s 2048 -b 8 -n"'

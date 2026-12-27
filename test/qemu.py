@@ -40,6 +40,11 @@
                                              SMOKE_TIMEOUT (default 120s per step) are env
                                              overrides; COMMIT_SHA/RUN_DATE are recorded in
                                              run.json verbatim if set.
+  qemu.py drive <image> <script.py>        T08.1: a test that needs more than one command and
+                                             one answer (keys typed at the guest's keyboard, a
+                                             picture of its screen). main(<this module>,
+                                             <image>) of the script boots what it wants with
+                                             Vm and returns the exit status.
   qemu.py film <disk.img> <outdir>          F80: boot the same disk with a screen, use it as
                                              a person does and record the screen: see
                                              test/film_record.py. $PASSPHRASE_FILE,
@@ -69,7 +74,7 @@ passphrase of a device, the content of $PASSPHRASE_FILE is typed there; with dis
 copied into the guest before <cmd> runs, over the serial line with the tty's echo off - so
 that neither the serial log nor a process list ever shows them.
 """
-import base64, json, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
+import base64, importlib.util, json, os, shutil, signal, socket, subprocess, sys, threading, time, re, tempfile
 
 BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", "60"))
 CMD_TIMEOUT = int(os.environ.get("CMD_TIMEOUT", "60"))
@@ -83,7 +88,7 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, screen=""):
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, extra=(), screen=""):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
@@ -149,6 +154,7 @@ class Vm:
                 args += ["-drive", f"file={extra_disk2},format=raw,if=none,id=extra2",
                          "-device", "virtio-blk-pci,drive=extra2"]
         args += live_device
+        args += extra  # more arguments of QEMU, for a script of the "drive" mode (T08.1)
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         self.log = open(LOG, "wb")
         self.chown()
@@ -269,8 +275,9 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
         pattern += "|(?P<confirm>" + confirm + ")"
     if luks_secret:
         pattern += "|(?P<luks>" + LUKS_PROMPT + ")"
-    if new_secret:  # the prompts of `passwd` (busybox, or shadow, which elogind brings), in this order
-        pattern += "|(?P<passwd_old>(?:Old|Current) password: )|(?P<passwd_new>New password: )|(?P<passwd_again>Retype (?:new )?password: )"
+    if new_secret:  # the prompts of `passwd`, in this order: busybox's, or shadow's through PAM
+        pattern += ("|(?P<passwd_old>(?:Old|Current) password: )|(?P<passwd_new>New password: )"
+                    "|(?P<passwd_again>Retype (?:new )?password: )")
     end = time.time() + timeout
     seen = pos
     answers = 0
@@ -714,6 +721,12 @@ def main():
     if mode != "serve" and (not os.path.isfile(image) or os.path.getsize(image) == 0) and not direct:
         sys.stderr.write(f"FAIL: {image} is not a non-empty file\n")
         return 1
+
+    if mode == "drive":
+        spec = importlib.util.spec_from_file_location("drive_script", argv[2])
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        return script.main(sys.modules[__name__], image)
 
     if mode == "serve":
         return serve(image, argv[2], direct, net)
