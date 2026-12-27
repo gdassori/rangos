@@ -488,8 +488,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   machine or program in front of them. The installer sets the layout all the same, for the console and the
   installed system, and says so in a NOTE.
 - The live medium stays US until the installer's first screen; T04.11 (a file on the ESP) is another matter.
-- After the installation: `/usr/libexec/os/keyboard set <name>`, as root; it makes the boot image again. No
-  `rang` verb yet, and `doas` does not allow it. The previous kernel's image keeps the layout it was made with.
+- After the installation: `/usr/libexec/os/keyboard set <name>`, as root (`doas`, D03.4); it makes the boot image again. No
+  `rang` verb yet. The previous kernel's image keeps the layout it was made with.
   Then it looks into the image the system starts from: `boot-image` can fail after the image was replaced, and end
   well without having made one. Unless the image has the layout and `boot-image` ended well, it ends with status 1
   and names both layouts the passphrase may be asked with, and the command to type again. Looking in was chosen
