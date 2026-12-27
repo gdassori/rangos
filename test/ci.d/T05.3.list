@@ -1,0 +1,2 @@
+# T05.3: rootless podman, ao --deb and rang box on an installed disk (one disk, two boots; the first downloads from docker.io and deb.debian.org, some 500 MB).
+test/boxes.sh
