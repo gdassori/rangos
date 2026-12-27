@@ -1151,6 +1151,33 @@ TRYGC
 	ln -sf /etc/init.d/os-try-gc "$target/etc/runlevels/default/os-try-gc"
 }
 
+# install_diskwatch (T04.6, D04.10): the watcher that says when the disk is nearly full and
+# empties the download caches of apk and mise. It is `rang` under a second name, started by
+# cron as root, at every boot and every five minutes; what it has to say is a file on /run,
+# which a login shell shows.
+install_diskwatch() {
+	[ -e "$target/etc/init.d/crond" ] || die "no crond service in $target (it is part of the base package set)"
+	mkdir -p "$target/usr/libexec/os"
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/os-diskwatch"
+	cat >> "$target/etc/crontabs/root" <<'DISKCRON'
+
+# Written by the installer. How full the disk is; see DISK FULL in rang(1).
+@reboot	/usr/libexec/os/os-diskwatch
+*/5	*	*	*	*	/usr/libexec/os/os-diskwatch
+DISKCRON
+	# Without this, cron writes a line in the system log for every start of the above.
+	sed -i 's|^CRON_OPTS="-c /etc/crontabs"$|CRON_OPTS="-c /etc/crontabs -l 9"|' "$target/etc/conf.d/crond"
+	ln -sf /etc/init.d/crond "$target/etc/runlevels/default/crond"
+	cat > "$target/etc/profile.d/diskwatch.sh" <<'DISKPROFILE'
+# Written by the installer. What os-diskwatch has to say while the disk is nearly full.
+case $- in
+	*i*) if [ -s /run/os/disk.notice ]; then cat /run/os/disk.notice; fi ;;
+esac
+DISKPROFILE
+	chown 0:0 "$target/etc/profile.d/diskwatch.sh"
+	chmod 644 "$target/etc/profile.d/diskwatch.sh"
+}
+
 cmd_run() {
 	answers=
 	disk=
@@ -1468,6 +1495,7 @@ ENTRY
 	install_network
 	install_ao
 	install_mise_profile
+	install_diskwatch
 	install_commands
 	install_agent_state
 	install_agent_context
