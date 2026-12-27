@@ -886,6 +886,13 @@ rootfs() {
   for sv in $SERVICES_SYSINIT; do enable sysinit "$sv"; done
   for sv in $SERVICES_BOOT; do enable boot "$sv"; done
   for sv in $SERVICES_DEFAULT; do enable default "$sv"; done
+  # OpenRC's cache of what every service depends on, where it looks for one at boot. Without it
+  # each boot reads all the scripts in /etc/init.d first, longer than any service takes to start
+  # (T03.2). OpenRC makes a new one by itself when a file it was made from is newer.
+  chroot "$r" /usr/libexec/rc/bin/rc-depend -u >/dev/null && [ -s "$r/run/openrc/deptree" ] \
+    || die "OpenRC cannot read the dependencies of its services"
+  mkdir -p "$r/var/cache/rc" && mv "$r/run/openrc/deptree" "$r/run/openrc/depconfig" "$r/var/cache/rc/" \
+    && rm -rf "$r/run/openrc" || die "cannot write $r/var/cache/rc"
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
   # Left by the installation above, and no part of the image (D02.6): apk.log is apk's
   # record of it (the build's command line, paths and clock); /etc/machine-id is a random

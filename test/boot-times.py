@@ -5,7 +5,8 @@ Boots the live medium of every variant BOOTS times as it is, and those with udev
 more with `udev-settle` in the sysinit runlevel, in turn. The image is the one that was built:
 a line added from outside to the kernel command line starts a shell before /init, which leaves
 one file for OpenRC (/etc/rc.conf.d, read by every service) and then runs /init. That file
-notes the uptime at the start and at the end of each service.
+notes the uptime at the start and at the end of each service, and when OpenRC reads a script
+for its dependencies: the image brings those (build.sh), so no boot has to.
 
 Two clocks. "from power on" is this machine's: from the start of QEMU to OS-READY on the serial
 line, as test/boot.sh counts it. "from the kernel" is the guest's uptime at that moment. The
@@ -17,10 +18,11 @@ BOOTS = 3
 MARKS = "/run/boot-times"
 # In the kernel command line a double quote ends the word, so the shell gets along without one.
 HOOK = (r"bt() { read -r bt_t _ </proc/uptime; echo $1 $RC_SVCNAME $bt_t >>" + MARKS + r"; }; "
-        r"[ ! -e /run/openrc/starting/$RC_SVCNAME ] || { bt start; trap bt\ end 0; }")
+        r"if [ -e /run/openrc/starting/$RC_SVCNAME ]; then bt start; trap bt\ end 0; else bt depend; fi")
 SETTLE = "ln -s /etc/init.d/udev-settle /etc/runlevels/sysinit/udev-settle; "
 READ = (f"cat {MARKS}; dmesg | sed -n 's/^\\[ *\\([0-9.]*\\)\\] Run .* as init process$/start init \\1/p; "
-        r"s/^\[ *\([0-9.]*\)\] Freeing initrd memory.*/end initrd \1/p'")
+        r"s/^\[ *\([0-9.]*\)\] Freeing initrd memory.*/end initrd \1/p'; "
+        "/usr/libexec/rc/bin/rc-depend -u >/dev/null; cmp /var/cache/rc/deptree /run/openrc/deptree && echo same dependencies")
 # The services whose cost X10 asks for; "between" is OpenRC itself, between two services.
 GROUPS = (("udev", ("udev", "udev-trigger", "udev-settle")),
           ("dbus, elogind, NetworkManager", ("dbus", "elogind", "networkmanager")))
@@ -30,6 +32,7 @@ UNKNOWN = float("nan")
 def cmdline(settle):
     """What is added to the kernel command line: the words after -- are the shell's own."""
     return ("rdinit=/bin/sh -- -c \"mkdir -p /etc/rc.conf.d; echo '" + HOOK + "' >/etc/rc.conf.d/boot-times.conf; "
+            "touch -d @0 /etc/rc.conf.d/boot-times.conf /etc/rc.conf.d; "  # older than OpenRC's cache
             + (SETTLE if settle else "") + "exec /init\"")
 
 
@@ -50,6 +53,7 @@ def phases(total, marks):
     found["other services"] = sum(took.values()) - sum(found[name] for name, _ in GROUPS)
     found["between"] = ready - init - sum(took.values())
     found["services"] = took
+    found["cache"] = "same dependencies" in marks and not re.search(r"(?m)^depend \S+ [0-9.]+$", marks)
     return found
 
 
@@ -79,7 +83,7 @@ def median(boots, phase):
 
 def tables(runs):
     """The markdown of the report: `runs` is [(variant and case, [the boots])]."""
-    head = [k for k in runs[0][1][0] if k != "services"]
+    head = [k for k in runs[0][1][0] if k not in ("services", "cache")]
     lines = ["### Boot times of the live medium (T03.2)", "",
              f"Seconds, the median of {BOOTS} boots, without a network card.", "",
              "| image | each boot, from power on | each boot, from the kernel | " + " | ".join(head) + " |",
@@ -120,6 +124,11 @@ def main(q, image):
             print(f"ok   - {name}: {BOOTS} boots to OS-READY with the times of their services")
         if None in boots[variant]:
             continue
+        if all(b["cache"] for b in boots[variant]):
+            print(f"ok   - {variant}: OpenRC starts with the dependencies the image brings, and they are the ones it finds itself")
+        else:
+            fail = 1
+            print(f"FAIL - {variant}: OpenRC reads the dependencies of its services at boot, or the image brings others")
         got, limit = median(boots[variant], "from the kernel"), budgets["boot"].get(variant)
         said = f"{variant}: OS-READY {got:.2f} s after the start of the kernel, the median of {BOOTS} boots"
         if limit is None:
