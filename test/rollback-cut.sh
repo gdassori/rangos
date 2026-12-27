@@ -280,6 +280,25 @@ at packages kill "$A"
 run rang rollback "$A"
 check "power at the packages, the run that goes on killed there, then on: every file of the packages is whole" eval '[ $rc = 0 ] && is "$A"'
 
+# --- the watcher of a full disk (T04.6) empties the cache a rollback installs from. ---
+fresh
+ln -s rang $M/usr/bin/os-diskwatch
+kib() { df -k -P $M | awk -v c="$1" 'NR == 2 { print $c }'; }
+fill() { fallocate -l "$(($(kib 3) + $(kib 4) - ($(kib 3) + $(kib 4)) * 4 / 100 - $(kib 3)))K" $M/root/full; }
+purged() { [ -s $M/run/os/disk.notice ] && [ -z "$(ls -A $M/var/cache/apk)" ]; }
+fill; run os-diskwatch; r=$rc
+run rang rollback "$A"
+check "the disk is full and the cache of apk was emptied, no network: refused, the packages are named, nothing changed" \
+	eval '[ $r$rc = 01 ] && purged && says "figlet" && says "nothing was changed" && ! halted && [ "$(g rev-parse --short HEAD)" = "$B" ] && [ -z "$(g status --porcelain)" ]'
+rm $M/root/full; online rang rollback "$A" >/tmp/log 2>&1 && rc=0 || rc=$?
+check "with room and a network again: the packages are downloaded, and it ends" eval '[ $rc = 0 ] && is "$A"'
+fresh
+ln -s rang $M/usr/bin/os-diskwatch
+at packages kill "$A"
+fill; run os-diskwatch; r=$rc; purged || r=2
+rm $M/root/full; run rang rollback "$B"
+check "emptied while a rollback is under way: what it needs, on or back, is in its own directory; back, without a network" eval '[ $r$rc = 00 ] && is "$B"'
+
 # --- 2. power cuts, spread over a rollback. ---
 fresh
 now() { awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime; }

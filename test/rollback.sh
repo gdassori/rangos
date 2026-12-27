@@ -439,11 +439,12 @@ echo "SECRET-ETC: [$(g status --porcelain | tr '\n' ' ')]"
 
 # The same kernel, two command lines.
 cat >> /root/lib.sh <<'LIB'
-# imageline <TAG>: the command line in the image, against /etc/kernel/cmdline.
+# imageline <TAG>: the command line in the image, against /etc/kernel/cmdline and the word
+# that boot-image adds to it (os.unlock=ask, D08.1).
 imageline() {
 	has=$(objcopy -O binary --only-section=.cmdline $E /tmp/section 2>/dev/null; tr -d '\000\n' < /tmp/section | sed 's/ *$//')
 	want=$(grep '^[^#]' /etc/kernel/cmdline | tr '\n' ' ' | sed 's/ *$//')
-	if [ "$has" = "$want" ]; then echo "$1-LINE: that of /etc/kernel/cmdline"; else echo "$1-LINE: another one"; fi
+	if [ "$has" = "$want os.unlock=ask" ]; then echo "$1-LINE: that of /etc/kernel/cmdline"; else echo "$1-LINE: another one"; fi
 	echo "$1-LINE-NEW: image $(echo "$has" | grep -c 'rollback[.]test=1'), file $(echo "$want" | grep -c 'rollback[.]test=1')"
 }
 LIB

@@ -158,7 +158,7 @@ done)]"
 echo "GITIGNORE-KEEPS: [$(for f in passwd passwd- group fstab hostname ssh/sshd_config NetworkManager/NetworkManager.conf iwd/main.conf; do
 	g check-ignore -q --no-index "$f" && printf '%s ' "$f"
 done)]"
-echo "INSTALLED-ACCOUNTS: shadow $(ls /etc/shadow | grep -c .), in the first commit [$(g ls-tree -r --name-only HEAD | grep -xE "$X22" | tr '\n' ' ')]"
+echo "INSTALLED-ACCOUNTS: shadow $(ls /etc/shadow | grep -c .), machine id $(grep -cxE '[0-9a-f]{32}' /etc/machine-id), commits $(g rev-list --all --count), objects with that id $(objects | grep -cxF -f /etc/machine-id), in the first commit [$(g ls-tree -r --name-only HEAD | grep -xE "$X22" | tr '\n' ' ')]"
 
 d BASE
 g add -A && g commit -q -m 'test: scaffolding'; echo "SCAFFOLD-RC=$?"
@@ -185,8 +185,8 @@ rang diff --bogus; echo "USER-FLAG-RC=$?"
 doas /usr/libexec/os/ao-priv diff; echo "USER-ROOT-RC=$?"
 
 # The user changes their password (qemu.py types it at the prompts of passwd). Then ao
-# installs a package whose script adds an account and makes the machine id, and one that
-# makes SSH host keys.
+# installs a package whose script adds an account, and one that makes SSH host keys. The
+# machine id is there since the install (the script of dbus made it, T08.1).
 passwd; echo "PASSWD-CMD-RC=$?"
 doas sh -s <<'ROOTSH'
 . /run/diff-test/lib.sh
@@ -195,10 +195,10 @@ echo "PASSWD-HASHES: new ones $(($(sort -u $T/hashes | grep -c .) - $(sort -u $T
 d PASSWD
 a PASSWD
 
-ao add --yes dbus </dev/null >$T/add.log 2>&1; echo "AO-DBUS-RC=$?"
+ao add --yes dnsmasq </dev/null >$T/add.log 2>&1; echo "AO-DNSMASQ-RC=$?"
 hashes
 files=$(g show --format= --name-only HEAD)
-echo "ACCOUNT-ON-DISK: passwd $(grep -c '^messagebus:' /etc/passwd), group $(grep -c '^messagebus:' /etc/group), shadow $(grep -c '^messagebus:' /etc/shadow), machine id $(grep -cxE '[0-9a-f]{32}' /etc/machine-id)"
+echo "ACCOUNT-ON-DISK: passwd $(grep -c '^dnsmasq:' /etc/passwd), group $(grep -c '^dnsmasq:' /etc/group), shadow $(grep -c '^dnsmasq:' /etc/shadow), machine id $(grep -cxE '[0-9a-f]{32}' /etc/machine-id)"
 echo "ACCOUNT-IN-COMMIT: passwd $(echo "$files" | grep -cx passwd), group $(echo "$files" | grep -cx group), X22 in its tree [$(tree_x22)]"
 d ACCOUNT
 a ACCOUNT
@@ -294,9 +294,9 @@ g add -f shadow machine-id; g commit -q -m 'test: shadow and the machine id comm
 hashes
 d TRACKED
 state > $T/state.a
-ao add --yes greetd </dev/null >$T/add.log 2>&1; echo "TRACKEDADD-RC=$?"
+ao add --yes lighttpd </dev/null >$T/add.log 2>&1; echo "TRACKEDADD-RC=$?"
 grep '^ao: the last commit' $T/add.log | sed 's/^/TRACKEDADD-SAYS: /'
-ao rm --yes dbus </dev/null >$T/add.log 2>&1; echo "TRACKEDRM-RC=$?"
+ao rm --yes dnsmasq </dev/null >$T/add.log 2>&1; echo "TRACKEDRM-RC=$?"
 grep '^ao: the last commit' $T/add.log | sed 's/^/TRACKEDRM-SAYS: /'
 a TRACKED
 state > $T/state.b
@@ -314,8 +314,8 @@ g rm -q --cached shadow machine-id; g commit -q -m 'test: taken out again'
 etc_files > $T/etc.b; cmp $T/etc.a $T/etc.b && [ "$(wc -l < $T/etc.a)" -gt 100 ] && echo "REMEDY-FILES: untouched"
 d REMEDY
 a REMEDY
-ao add --yes greetd </dev/null >$T/add.log 2>&1; echo "AO-GREETD-RC=$?"
-echo "AO-GREETD-TREE: X22 [$(tree_x22)], greetd in passwd $(g show HEAD:passwd | grep -c '^greetd:'), shadow on disk $(grep -c '^greetd:' /etc/shadow)"
+ao add --yes lighttpd </dev/null >$T/add.log 2>&1; echo "AO-LIGHTTPD-RC=$?"
+echo "AO-LIGHTTPD-TREE: X22 [$(tree_x22)], lighttpd in passwd $(g show HEAD:passwd | grep -c '^lighttpd:'), shadow on disk $(grep -c '^lighttpd:' /etc/shadow)"
 echo "OLDER-OBJECTS: $([ "$(objects | grep -cF -f $T/hashes)" -gt 0 ] && echo 'a hash is there' || echo none)"
 
 # A fresh history, by the commands of the manual page, as it prints them.
@@ -330,7 +330,7 @@ echo "FRESH-REPO: commits $(g rev-list --all --count), X22 [$(tree_x22)], lines 
 echo "FRESH-GITDIR: $(stat -c '%a %U:%G' /etc/.git), open to others $(find /etc/.git -exec stat -c %a {} + | grep -vc '00$'), the old one $(ls -d /root/etc.git.old 2>/dev/null | grep -c .)"
 d FRESH
 a FRESH
-ao rm --yes greetd </dev/null >$T/add.log 2>&1; echo "AO-FRESHRM-RC=$? commits $(g rev-list --all --count), by $(g log -1 --format=%an)"
+ao rm --yes lighttpd </dev/null >$T/add.log 2>&1; echo "AO-FRESHRM-RC=$? commits $(g rev-list --all --count), by $(g log -1 --format=%an)"
 d FRESHRM
 
 ao try --yes jq </dev/null >$T/try.log 2>&1; echo "AO-TRY-RC=$?"
@@ -551,7 +551,7 @@ if all "$out" "TRACKEDTRY-RC=0" "TRACKEDGC-RC=0 []"; then
 else
 	bad "what makes no commit goes on with it: ao try, and the cleanup of what was tried"
 fi
-if all "$out" "REMEDY-FILES: untouched" "REMEDY-APPLY-RC=0" "REMEDY-APPLY: $NOTHING" "AO-GREETD-RC=0" "AO-GREETD-TREE: X22 [], greetd in passwd 1, shadow on disk 1"; then
+if all "$out" "REMEDY-FILES: untouched" "REMEDY-APPLY-RC=0" "REMEDY-APPLY: $NOTHING" "AO-LIGHTTPD-RC=0" "AO-LIGHTTPD-TREE: X22 [], lighttpd in passwd 1, shadow on disk 1"; then
 	ok "after the remedy, which leaves the files as they are, ao installs a package that adds an account, and the whole tree of its commit holds no file of X22"
 else
 	bad "after the remedy, which leaves the files as they are, ao installs a package that adds an account, and the whole tree of its commit holds no file of X22"
@@ -586,20 +586,20 @@ if all "$out" "GITIGNORE-FILE: 644 root:root" "GITIGNORE-COMMITTED: same" "GITIG
 else
 	bad "Done-check 4: the /etc/.gitignore of X22 is in place, committed, root's; it names every file of X22 and no file next to one"
 fi
-if all "$out" "INSTALLED-ACCOUNTS: shadow 1, in the first commit []"; then
-	ok "the commit the installer made holds none of the files of X22"
+if all "$out" "INSTALLED-ACCOUNTS: shadow 1, machine id 1, commits 1, objects with that id 0, in the first commit []"; then
+	ok "the commit the installer made holds none of the files of X22: shadow and the machine id are on the disk, and in no object of the repository"
 else
-	bad "the commit the installer made holds none of the files of X22"
+	bad "the commit the installer made holds none of the files of X22: shadow and the machine id are on the disk, and in no object of the repository"
 fi
 if all "$out" "PASSWD-CMD-RC=0" "PASSWD-HASHES: new ones 1" "PASSWD-APPLY-RC=0" "PASSWD-APPLY: $NOTHING" && clean PASSWD; then
 	ok "$DEFAULT_USER changes their password with passwd: rang diff finds nothing, rang apply has nothing to do"
 else
 	bad "$DEFAULT_USER changes their password with passwd: rang diff finds nothing, rang apply has nothing to do"
 fi
-if all "$out" "AO-DBUS-RC=0" "ACCOUNT-ON-DISK: passwd 1, group 1, shadow 1, machine id 1" "ACCOUNT-IN-COMMIT: passwd 1, group 1, X22 in its tree []" "ACCOUNT-APPLY-RC=0" "ACCOUNT-APPLY: $NOTHING" && clean ACCOUNT; then
-	ok "ao installs dbus, whose script adds an account and makes the machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
+if all "$out" "AO-DNSMASQ-RC=0" "ACCOUNT-ON-DISK: passwd 1, group 1, shadow 1, machine id 1" "ACCOUNT-IN-COMMIT: passwd 1, group 1, X22 in its tree []" "ACCOUNT-APPLY-RC=0" "ACCOUNT-APPLY: $NOTHING" && clean ACCOUNT; then
+	ok "ao installs dnsmasq, whose script adds an account: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
 else
-	bad "ao installs dbus, whose script adds an account and makes the machine id: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
+	bad "ao installs dnsmasq, whose script adds an account: the commit holds passwd and group, not shadow and not the machine id, and rang diff finds nothing"
 fi
 if all "$out" "AO-KEYGEN-RC=0" "HOSTKEYS-APPLY-RC=0" "HOSTKEYS-APPLY: $NOTHING" && rline "$out" 'HOSTKEYS-MADE: ([1-9]), public \1' && clean HOSTKEYS; then
 	ok "ssh-keygen -A makes the SSH host keys: rang diff finds nothing"

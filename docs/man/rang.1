@@ -87,7 +87,7 @@ list or act on windows (owned by T08.5).
 file a prefilled hardware/bug report issue (owned by T11.16).
 .TP
 .B repair
-repair a broken update or ESP (owned by T04.6).
+check and repair an installed system's disk, from the live medium (owned by T04.6).
 .TP
 .B audit
 list installed packages with known security fixes pending (owned by T09.6).
@@ -357,10 +357,34 @@ version that is not one is not understood: nothing can be compared with it. On 4
 is printed on stdout, and one line on stderr says why. A version listed in the database
 that is not a version cannot be compared either: that one is a warning on stderr and is
 counted in the summary, and does not change the exit status.
+.SH REPAIR
+.B rang repair
+[\-\-yes] [\-\-json] \fIdisk\fR
+.PP
+Checks and repairs the encrypted root file system of the system installed on \fIdisk\fR
+(/dev/sda, /dev/nvme0n1). It is run from the live medium, in the shell on the second console
+(Ctrl\-Alt\-F2). On the installed system it only says so: a file system in use cannot be
+repaired. Without a disk it lists the disks that hold an installed system; it never chooses
+one. It works on one partition of that disk, the root, and only while nothing else uses it.
+A node that has the name of one disk and leads to another is refused, and the command stops
+when another disk is in the place of the first one while it runs.
+.PP
+cryptsetup asks for the passphrase of the disk; the recovery key is accepted too. fsck.ext4
+then repairs what it can repair without a decision. If damage is left, it is listed, and
+nothing of it is repaired before you agree at the question or with \-\-yes: such a repair can
+discard damaged files. What only lost its name goes to /lost+found of that system. Where
+there is no terminal to ask on, the damage stays. The disk is closed again however this ends.
+.SH DISK FULL
+On the installed system cron measures the root file system at every boot and every five
+minutes. From 90 % on, a login shell shows a notice (/run/os/disk.notice). From 95 % on, the
+download caches of apk (/var/cache/apk) and of mise (~/.cache/mise of every account) are
+emptied, and nothing else is ever deleted. From 98 % on, the notice says that programs are
+about to fail. A cache directory that is a link, or on another file system, is left alone.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
 0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.
 \fBrang apply\fR, \fBrang rollback\fR: 5 done and recorded, but the boot image is not the one of the installed kernel: the machine still starts the kernel it had.
+\fBrang repair\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.
 \fBrang audit\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.
 \fBrang diff\fR: 0 nothing differs, 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.

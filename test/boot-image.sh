@@ -1,6 +1,7 @@
 #!/bin/sh
 # T02.18 (review of pull request 57): templates/boot-image, one run at a time, and what it
-# says and leaves on the ESP when a step fails. No virtual machine: it runs in a container of
+# says and leaves on the ESP when a step fails; and T08.1, for which initramfs it puts its
+# word, os.unlock=ask, on the kernel command line of the image. No virtual machine: it runs in a container of
 # the image's own Alpine branch (the same busybox), with a tmpfs as the ESP and stand-ins for
 # mkinitfs, efi-mkuki and objcopy; mv, sync and cp are the real ones behind a stand-in that
 # fails where a check asks for it. The real packages, a real ESP and a boot of what is made
@@ -35,13 +36,16 @@ LOCK=/run/boot-image.lock
 mkdir -p $F /stub /etc/kernel /etc/mkinitfs /usr/share/kernel/lts /lib/modules $D
 echo 'cryptroot=UUID=x root=/dev/mapper/x' > /etc/kernel/cmdline
 : > /etc/mkinitfs/mkinitfs.conf
+mkdir -p /usr/share/mkinitfs; echo init > /usr/share/mkinitfs/initramfs-init; echo findfs > /sbin/nlplug-findfs
 # The script as it is, but for the time it waits: seconds, not minutes.
 sed 's/^LOCK_WAIT=.*/LOCK_WAIT=3/' /boot-image > /bi && chmod 755 /bi
 
 # The stand-ins. An image is its kernel's version on the first line, then its initrd.
 # $F/calls: each call of mv, sync and cp that concerns the ESP. $F/fail: those to fail, one
 # per line, "<name> <number of the call>". $F/hold: mkinitfs waits until it is gone, 20 seconds
-# at most.
+# at most. $F/extra: paths of more files in the initramfs, one per line; $F/init and $F/findfs:
+# others in place of its init and its nlplug-findfs. $F/second: a second archive with a key file
+# after the first one. $F/cmdline: the kernel command line of the last image.
 cat > /stub/mkinitfs <<'STUB'
 #!/bin/sh
 echo "$PPID" >> /fix/mkinitfs.runs
@@ -51,14 +55,21 @@ while [ -e /fix/hold ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
 for v in "$@"; do :; done
 t=$(mktemp -d) || exit 1
 mkdir -p "$t/lib/modules/$v" "$t/sbin"; cd "$t" || exit 1
-touch init sbin/cryptsetup "lib/modules/$v/modules.dep" "lib/modules/$v/ext4.ko" "lib/modules/$v/dm-crypt.ko"
-find . | cpio -o -H newc 2>/dev/null | gzip > "$3"
+for f in $(cat /fix/extra 2>/dev/null); do mkdir -p "./${f%/*}" && echo extra > "./$f"; done
+cp /usr/share/mkinitfs/initramfs-init init; cp /sbin/nlplug-findfs sbin/nlplug-findfs
+[ ! -e /fix/init ] || cp /fix/init init
+[ ! -e /fix/findfs ] || cp /fix/findfs sbin/nlplug-findfs
+touch sbin/cryptsetup "lib/modules/$v/modules.dep" "lib/modules/$v/ext4.ko" "lib/modules/$v/dm-crypt.ko"
+{
+	find . | cpio -o -H newc 2>/dev/null
+	if [ -e /fix/second ]; then mkdir second; cd second; echo key > crypto_keyfile.bin; find . | cpio -o -H newc 2>/dev/null; fi
+} | gzip > "$3"
 rm -rf "${t:?}"
 STUB
 cat > /stub/efi-mkuki <<'STUB'
 #!/bin/sh
 [ ! -e /fix/fail.efi-mkuki ] || exit 1
-while getopts c:S:o: o; do [ "$o" != o ] || out=$OPTARG; done
+while getopts c:S:o: o; do case $o in o) out=$OPTARG ;; c) cp "$OPTARG" /fix/cmdline ;; esac; done
 shift $((OPTIND - 1))
 cat "$@" > "$out"
 STUB
@@ -83,8 +94,31 @@ case "$me $*" in
 esac
 exec busybox "$me" "$@"
 STUB
+# The tools that boot-image looks into the initramfs with. $F/break: "<how> <tool> <text>",
+# for the call of that tool that has the text in its arguments, which end in "$" here: "late" does all of its work
+# and then fails, "empty" says nothing and ends well.
+cat > /stub/look <<'STUB'
+#!/bin/sh
+me=${0##*/}
+if read -r how tool text 2>/dev/null < /fix/break && [ "$me" = "$tool" ]; then
+	case " $*\$" in *"$text"*)
+		if [ "$how" = empty ]; then exit 0; fi
+		busybox "$me" "$@"; exit 2 ;;
+	esac
+fi
+exec busybox "$me" "$@"
+STUB
+# A decompressor: $F/gzip.late: the number of the call that writes everything and then fails.
+cat > /stub/gzip <<'STUB'
+#!/bin/sh
+[ "$1" = -dc ] || exec busybox gzip "$@"
+echo x >> /fix/gzip.calls
+if [ "$(wc -l < /fix/gzip.calls)" = "$(cat /fix/gzip.late 2>/dev/null)" ]; then busybox gzip "$@"; exit 1; fi
+exec busybox gzip "$@"
+STUB
 chmod 755 /stub/*
 for n in mv sync cp; do ln -s step /stub/$n; done
+for n in cpio sed grep sort uniq mkdir cmp tr wc; do ln -s look /stub/$n; done
 export PATH=/stub:/usr/sbin:/usr/bin:/sbin:/bin
 
 modules() { mkdir -p "/lib/modules/$1"; echo "$1" > "/lib/modules/$1/modules.dep"; : > "/lib/modules/$1/modules.builtin"; }
@@ -95,7 +129,7 @@ installed() {
 }
 # system: the image of B is in use, that of A is the one before it, C has just been installed.
 system() {
-	rm -f /fix/fail /fix/fail.* /fix/hold /fix/mkinitfs.runs /run/boot-image.lock
+	rm -f /fix/fail /fix/fail.* /fix/hold /fix/mkinitfs.runs /fix/extra /fix/init /fix/findfs /fix/cmdline /fix/second /fix/break /fix/gzip.calls /fix/gzip.late /run/boot-image.lock
 	rm -f "/boot/efi/Alpine/$N" "/boot/efi/Alpine/$N.bak" "/boot/efi/Alpine/$N.new"
 	rm -rf /var/lib/boot-image /tmp/boot-image.*
 	mkdir -p $KEEP
@@ -236,6 +270,65 @@ is "and nothing else was renamed" "$(grep -c '^mv$' $F/calls)" 1
 system; rm -f "/boot/efi/Alpine/$N"; echo "mv 1" > $F/fail; run
 outcome "no image under its name, and the rename fails: the older one stays where it is" 1 "$N.bak=$A " "$NOMV2" \
 	"ERROR: no new boot image was written: there is no $D/$N, the boot loader starts $D/$N.bak, of kernel $A" "$AGAIN"
+
+# --- 4. The word of the image, os.unlock=ask (T08.1). ---
+# word <what> <kernel command line of the file> <what the image has> <line it says, or "">
+word() {
+	printf '# a comment with os.unlock=ask\n%s\n' "$2" > /etc/kernel/cmdline; run
+	is "$1" "$rc [$(tr -s ' \n' ' ' < $F/cmdline | sed 's/^ //; s/ $//')] $(printf '%s\n' "$out" | grep -E 'os\.unlock|WARNING' | sed 's/: the first console will ask.*//')" "0 [$3] $4"
+}
+LINE='cryptroot=UUID=x root=/dev/mapper/x'
+LEFT="boot-image: os.unlock in /etc/kernel/cmdline is left out: only this program sets it"
+OTHER="boot-image: WARNING: the initramfs has a file of another feature"
+system; word "an initramfs with what the installer's features bring: the image has the word, once" "$LINE" "$LINE os.unlock=ask" ""
+system; word "the word written by hand, three times: the image has its own, once, and it says so" "os.unlock=ask $LINE os.unlock=yes os.unlock" "$LINE os.unlock=ask" "$LEFT"
+for f in crypto_keyfile.bin etc/keys/root.key root.key usr/lib/cryptsetup/libcryptsetup-token-x.so; do
+	system; echo $f > $F/extra
+	n=$f; case $f in etc/*) n=etc/keys ;; usr/*) n=lib/cryptsetup ;; esac
+	word "$f in the initramfs, the word written by hand: the image is made, without the word" "$LINE os.unlock=ask" "$LINE" "$LEFT
+$OTHER: $n"
+	is "... and is in place" "$(esp)" "$NEW"
+done
+system; echo mine > $F/init; word "another init: no word" "$LINE" "$LINE" "boot-image: WARNING: its init is not /usr/share/mkinitfs/initramfs-init"
+system; echo mine > $F/findfs; word "another nlplug-findfs: no word" "$LINE" "$LINE" "boot-image: WARNING: its nlplug-findfs is not /sbin/nlplug-findfs"
+W="boot-image: WARNING:"
+system; : > $F/second; word "a second archive after the first, with a key file, which cpio does not list and the kernel unpacks: no word" "$LINE" "$LINE" \
+	"$W the initramfs cannot be unpacked to look into it, or has something after its end"
+# A step that fails after it has written everything: right files prove nothing then. The image
+# is made all the same.
+system; echo 2 > $F/gzip.late
+word "the decompressor writes everything and fails, when the two files are taken out: no word" "$LINE" "$LINE" \
+	"$W the initramfs cannot be unpacked to look into it, or has something after its end"
+is "... and the image is in place" "$(esp)" "$NEW"
+while IFS='|' read -r how why; do
+	system; echo "$how" > $F/break; run; rm -f /fix/break
+	is "$how: no word, and the image is in place" "$rc $(esp)[$(tr -s ' \n' ' ' < $F/cmdline)] $(printf '%s\n' "$out" | grep -F WARNING | sed 's/: the first console will ask.*//')" \
+		"0 $NEW[$LINE ] $W $why"
+done <<'STEPS'
+late cpio -id|the initramfs cannot be unpacked to look into it, or has something after its end
+late tr -d \000$|the initramfs cannot be unpacked to look into it, or has something after its end
+empty wc -c|the initramfs cannot be unpacked to look into it, or has something after its end
+late sed ^usr/|the list of the initramfs cannot be read
+late sort /files|the list of the initramfs cannot be read
+late grep -vE|the list of the initramfs cannot be read
+late uniq -d|the list of the initramfs cannot be read
+empty grep -xE (\./)?init|the initramfs does not have one init and one nlplug-findfs
+empty grep nlplug-findfs|the initramfs does not have one init and one nlplug-findfs
+late grep nlplug-findfs|the initramfs does not have one init and one nlplug-findfs
+late mkdir /look|no temporary directory
+late cmp /initramfs-init|its init is not /usr/share/mkinitfs/initramfs-init
+late cmp nlplug-findfs|its nlplug-findfs is not /sbin/nlplug-findfs
+STEPS
+# The list itself: the whole initramfs counts as damaged then, and there is no new image.
+for how in "1:the decompressor" ":cpio -t"; do
+	system; rm -f /fix/gzip.late
+	if [ -n "${how%%:*}" ]; then echo "${how%%:*}" > $F/gzip.late; else echo "late ${how#*:}" > $F/break; fi
+	run; rm -f /fix/break
+	outcome "the list is written whole and then ${how#*:} fails: no image, the one in use stays" 1 "$UNTOUCHED" \
+		"ERROR: the initramfs of kernel $C is damaged" "$NOT"
+done
+system; word "control, after all that: the word" "$LINE" "$LINE os.unlock=ask" ""
+system; word "no encrypted root to open: no word" "root=UUID=y os.unlock=ask" "root=UUID=y" "$LEFT"
 
 if [ $fail -eq 0 ]; then echo "boot-image.sh: all checks passed"; else echo "boot-image.sh: FAILURES above"; fi
 exit $fail
