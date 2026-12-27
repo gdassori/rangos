@@ -131,7 +131,19 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     (4.1), desktop 7.9 to 11.8 (9.5). The first line of OpenRC on the console came 1.4 to 2.2 s
     (1.8) after the start of the kernel on core-hw and 5.4 to 8.1 s (6.5) on desktop: two thirds
     of the boot of desktop were over before any service.
-  - By phase, in emulation, where the guest's clock counts instructions (1 = 10^9) and is the
+  - Since T03.2, seconds under KVM, the median of three boots without a network card. One run of
+    CI (52129815725), so no more than a first look; the runner was neither fast nor slow (core-vm
+    2.7 s from power on). `test/services.sh` has core-hw at 2.8 s and desktop at 4.2 s from power
+    on in the same run, 3.3 and 5.3 s with a card.
+
+    | image | from power on | kernel to `OS-READY` | of it, up to init | udev, udev-trigger | dbus, elogind, NetworkManager | other services | OpenRC between them |
+    |---|---|---|---|---|---|---|---|
+    | core-vm | 2.70 | 1.37 | 1.01 | - | - | 0.28 | 0.07 |
+    | core-hw | 2.81 | 1.27 | 0.54 | 0.01 | 0.04 | 0.57 | 0.09 |
+    | core-hw with `udev-settle` | 3.06 | 1.56 | 0.54 | 0.60 | 0.02 | 0.29 | 0.10 |
+    | desktop | 4.16 | 1.79 | 1.05 | 0.02 | 0.02 | 0.58 | 0.10 |
+    | desktop with `udev-settle` | 4.46 | 2.09 | 1.06 | 0.63 | 0.03 | 0.28 | 0.10 |
+  - By phase, before and after, in emulation, where the guest's clock counts instructions (1 = 10^9) and is the
     same on a busy machine. Not seconds: only the proportions hold, and a wait costs nothing.
 
     | image | kernel to `OS-READY` | of it, up to init | udev, udev-trigger | dbus, elogind, NetworkManager | other services | OpenRC between them |
@@ -144,17 +156,16 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     | desktop before | 40.95 | 37.16 | 0.15 | 0.20 | 1.95 | 1.49 |
     | desktop | 11.90 | 8.49 | 0.18 | 0.16 | 2.03 | 1.04 |
     | desktop with `udev-settle` | 12.41 | 8.49 | 1.07 | 0.16 | 1.66 | 1.03 |
-  - So neither udev nor NetworkManager is where the time goes: both start in the background, and
-    nothing waits for them. `udev-settle` is not enabled and stays so: it would add 0.6 to
-    core-hw and 0.5 to desktop.
-  - The time went into unpacking the image from xz: core-vm holds 43 MB, core-hw 92 MB, desktop
+  - So neither udev nor NetworkManager is where the time goes: both go on in the
+    background. `udev-settle` is not enabled and stays so: it would add 0.3 s to both variants.
+@OSDATA@  - The time went into unpacking the image from xz: core-vm holds 43 MB, core-hw 92 MB, desktop
     401 MB. The hardware variants are packed with zstd since T03.2 (D02.6).
   - OpenRC read the 58 (core-vm) to 69 scripts of `/etc/init.d` for their dependencies at each
     boot, a tenth of what follows the kernel. The build now does it once and leaves the result
     where OpenRC looks for it (`/var/cache/rc`, what its own `savecache` does on an installed
     system); OpenRC makes a new one when a script is newer.
-  - Not done: `rc_parallel`. All that it could shorten is what the services take after init, half
-    of the boot of core-hw and a quarter of desktop's, on two or more processors; it mixes their
+  - Not done: `rc_parallel`. All that it could shorten is what the services take after init, 0.7 s of
+    the 1.3 of core-hw and of the 1.8 of desktop, on two or more processors; it mixes their
     messages on the console and shows every order that is missing between two services. Not
     measured.
 - X10 / QC4 (b), decided 2026-12-24 (ruling 1.23): eudev and elogind in core-hw and desktop; `core-vm` keeps the minimal stack (mdev, udhcpc) to hold the 2.0 s boot gate (X8); CI faithfulness comes from the core-hw tests, not from running the full stack in the fast CI variant. T03.2 measured where eudev+dbus+NM spend their 1.6 s on core-hw and desktop: above.
