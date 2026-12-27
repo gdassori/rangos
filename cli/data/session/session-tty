@@ -12,10 +12,12 @@
 # again, so one that always fails is run once in a login and never in a loop.
 #
 # The launcher shows what the system has to say above its box, from files (--notice): the
-# notice of a full disk (rang disk-watch; a login shell shows it by itself), and the line
-# about the services that did not start (F97).
+# notice of a full disk (rang disk-watch), that of the partition the machine starts from
+# (esp-check), and the line about the services that did not start (F97). A login shell shows
+# the first two by itself: /etc/profile.d/diskwatch.sh of the installer names them too.
 LAUNCHER=/usr/libexec/os/os-launcher
 DISK=/run/os/disk.notice
+ESP=/run/os/esp.notice
 
 not_started() {
 	[ -d /run/openrc/started ] || return
@@ -44,7 +46,7 @@ fi
 # terminal comes back here when the launcher is killed while a program of its has it.
 terminal=$(stty -g)
 set -m
-"$SHELL" -lc "exec $LAUNCHER --home --notice $DISK${said:+ --notice $said}"
+"$SHELL" -lc "exec $LAUNCHER --home --notice $DISK --notice $ESP${said:+ --notice $said}"
 status=$?
 set +m
 [ -z "$said" ] || rm -f "$said"

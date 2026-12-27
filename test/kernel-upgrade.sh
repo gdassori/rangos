@@ -128,7 +128,11 @@ image_like_conf() {
 	size=$(stat -c %s /boot/amd-ucode.img)
 	section .initrd $E > /tmp/initrd
 	if [ "$size" -gt 0 ] && head -c "$size" /tmp/initrd | cmp -s - /boot/amd-ucode.img && tail -c +$((size + 1)) /tmp/initrd | gzip -t; then echo "$1-MICROCODE: first"; else echo "$1-MICROCODE: not first"; fi
-	rm -f /tmp/initrd /tmp/line
+	mkdir -p /tmp/initramfs
+	(cd /tmp/initramfs && tail -c +$((size + 1)) /tmp/initrd | gzip -dc | cpio -id etc/mdev.conf) 2>/dev/null
+	# F107: a rule without "!" lets mdev take away a node that by then is another device's.
+	if cmp -s /tmp/initramfs/etc/mdev.conf /etc/mkinitfs/mdev.conf && ! grep -v '^#' /tmp/initramfs/etc/mdev.conf | grep -qvE '0660 !( |$)'; then echo "$1-MDEV: leaves the nodes to the kernel"; else echo "$1-MDEV: makes and removes nodes"; fi
+	rm -rf /tmp/initrd /tmp/line /tmp/initramfs
 }
 # login <TAG>: what the first console did in this boot (T08.1).
 login() {
@@ -215,6 +219,7 @@ check "boot 1: no older image yet" all "$first" "FIRST-BEFORE: none" "FIRST-FILE
 check "the kernel command line the installer wrote is in one file, /etc/kernel/cmdline: in the image and in /proc/cmdline as there" \
 	all "$first" "FIRST-CMDLINE: that of /etc/kernel/cmdline" "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline" "FIRST-CMDLINE-FILES: /etc/kernel/cmdline "
 check "the image of the installer has the microcode first" line "$first" "FIRST-MICROCODE: first"
+check "in its initramfs mdev leaves the nodes in /dev to the kernel (F107)" line "$first" "FIRST-MDEV: leaves the nodes to the kernel"
 check "what makes the image hangs on the package: a link of /etc/kernel-hooks.d, root's; no second initramfs in /boot" \
 	all "$first" "FIRST-HOOK: /usr/libexec/os/boot-image 755 root:root" "FIRST-OLD-INITRAMFS: 0"
 check "the link and the command line are in the install commit; /etc is clean (but for the test's own two files)" \
@@ -226,6 +231,7 @@ check "Done-check: replacing linux-lts gives a new boot image without any furthe
 check "Done-check: the image before it is kept beside it, the same bytes" \
 	all "$first" "APPLY-BEFORE: $v1" "APPLY-SUM-BEFORE: $s1" "APPLY-FILES: linux-lts.efi linux-lts.efi.bak "
 check "Done-check: the processor's microcode is still first in the image" line "$first" "APPLY-MICROCODE: first"
+check "and mdev leaves the nodes to the kernel in the new one too (F107)" line "$first" "APPLY-MDEV: leaves the nodes to the kernel"
 check "Done-check: the kernel command line is the one the installer wrote" line "$first" "APPLY-CMDLINE: that of /etc/kernel/cmdline"
 both=$(printf '%s\n' "$v1" "$v2" | LC_ALL=C sort | tr '\n' ' ')
 check "the running kernel keeps its modules after its package is gone" all "$first" "APPLY-MODULES: $both" "APPLY-MOD: dummy loaded"
