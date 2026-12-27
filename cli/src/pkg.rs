@@ -80,6 +80,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 mod boot;
+mod branch;
 mod cache;
 pub mod rollback;
 
@@ -1326,7 +1327,7 @@ fn look() -> Result<Before, String> {
         }
         _ => return Err(format!("ao: {ETC} is not a usable git repository (git -C {ETC} status); nothing was changed")),
     }
-    if let Some(held) = index_lock_in_the_way() {
+    if let Some(held) = git_lock_in_the_way() {
         return Err(format!("ao: {held}; nothing was changed"));
     }
     let dirty = dirty_paths().map_err(|e| format!("ao: {e}; nothing was changed"))?;
@@ -1743,45 +1744,8 @@ fn git_dir() -> Result<PathBuf, String> {
     Ok(PathBuf::from(dir))
 }
 
-/// Whether a git command is running anywhere on this system.
-fn git_runs() -> bool {
-    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-    all.into_iter().any(|p| std::fs::read(p.path().join("comm")).is_ok_and(|name| name.starts_with(b"git")))
-}
-
-/// Removes the locks a `git update-ref` of this program left when the power went, or it was
-/// killed, while it moved the branch to `commit`: `HEAD.lock`, which is empty, and the lock
-/// of the branch, which holds that id once it is written. Git itself never removes them, and
-/// nobody could commit any more. They are ours only if all of this is so: `commit` is one
-/// this program had announced it was moving the branch to (the caller knows that from its own
-/// note), neither holds anything else, no git runs, and both are the same after a second.
-fn free_the_branch(git_dir: &Path, commit: &str) -> Result<(), String> {
-    free_the_branch_unless(git_dir, commit, &git_runs)
-}
-
-/// `free_the_branch`, `git_runs` saying whether a git is running.
-fn free_the_branch_unless(git_dir: &Path, commit: &str, git_runs: &dyn Fn() -> bool) -> Result<(), String> {
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
-    let mut locks = vec![git_dir.join("HEAD.lock")];
-    locks.extend(head.trim().strip_prefix("ref: refs/heads/").map(|b| git_dir.join("refs/heads").join(format!("{b}.lock"))));
-    let look = || -> Vec<Option<(u64, Vec<u8>)>> { locks.iter().map(|l| Some((std::fs::symlink_metadata(l).ok()?.ino(), std::fs::read(l).ok()?))).collect() };
-    let first = look();
-    let ours = |held: &[u8]| held.is_empty() || held == format!("{commit}\n").as_bytes();
-    if first.iter().all(Option::is_none) || !first.iter().flatten().all(|(_, held)| ours(held)) {
-        return Ok(());
-    }
-    std::thread::sleep(INDEX_LOCK_PAUSE * INDEX_LOCK_TRIES);
-    if git_runs() || look() != first {
-        return Ok(());
-    }
-    for (lock, _) in locks.iter().zip(&first).filter(|(_, there)| there.is_some()) {
-        std::fs::remove_file(lock).map_err(|e| format!("cannot remove {}: {e}", lock.display()))?;
-    }
-    Ok(())
-}
-
 /// What to say when the repository's index lock is somebody else's and stays.
-fn index_lock_held(lock: &Path) -> String {
+fn git_lock_held(lock: &Path) -> String {
     format!(
         "{0} exists: another git command is using the repository of {ETC}, or one was stopped and left its lock behind (when no git command runs there any more, as root: rm {0})",
         lock.display()
@@ -1791,15 +1755,15 @@ fn index_lock_held(lock: &Path) -> String {
 /// Waits a moment for the repository's index lock to go away; what to say if it stays.
 /// Asked before anything is changed: a lock a stopped program left behind (git, or this
 /// one) is named then, with the way out, and no package is touched.
-fn index_lock_in_the_way() -> Option<String> {
-    let lock = git_dir().ok()?.join("index.lock");
+fn git_lock_in_the_way() -> Option<String> {
+    let git_dir = git_dir().ok()?;
+    let locks: Vec<PathBuf> = std::iter::once(git_dir.join("index.lock")).chain(branch::lock_paths(&git_dir)).collect();
+    let held = || locks.iter().find(|l| std::fs::symlink_metadata(l).is_ok());
     for _ in 0..INDEX_LOCK_TRIES {
-        if std::fs::symlink_metadata(&lock).is_err() {
-            return None;
-        }
+        held()?;
         std::thread::sleep(INDEX_LOCK_PAUSE);
     }
-    Some(index_lock_held(&lock))
+    held().map(|l| git_lock_held(l))
 }
 
 /// The repository's index lock, held: `<git dir>/index.lock`, created the way git creates
@@ -1827,7 +1791,7 @@ impl IndexLock {
                 Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
             }
         }
-        Err(index_lock_held(&path))
+        Err(git_lock_held(&path))
     }
 
     /// Writes the index that is to be into the lock file, as git does before it renames.
@@ -1960,7 +1924,7 @@ pub fn step(is: Option<&Entry>, was: Option<&Entry>, will: Option<&Entry>) -> St
 ///    somebody: it is left alone and the path remembered. If a staged entry stands where
 ///    the commit has a file or a directory of the same name, nothing is recorded;
 /// 3. the prepared copy is written into the lock file;
-/// 4. the branch moves, `git update-ref HEAD new old`: git refuses if the last commit is
+/// 4. the branch moves (`branch::move_branch`): git refuses if the last commit is
 ///    no longer `old`. Then the lock file is removed, and the index was never touched;
 /// 5. the lock file is renamed over the index.
 ///
@@ -2028,7 +1992,7 @@ fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Re
     drop(pending);
 
     // The branch moves only if it still ends at `old`: git checks that itself.
-    if let Err(e) = git_out(&["update-ref", "-m", &format!("commit: {message}"), "HEAD", new, old]) {
+    if let Err(e) = branch::move_branch(&git_dir, &format!("commit: {message}"), new, old) {
         return Err(moved_on(old).unwrap_or(e).into());
     }
     if records.is_empty() {
@@ -2036,7 +2000,7 @@ fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Re
     }
     if let Err(why) = lock.becomes(&index) {
         // The branch is ahead of an index that could not follow: the branch goes back.
-        let back = git_out(&["update-ref", "-m", "reset: the index could not be written", "HEAD", old, new]);
+        let back = branch::move_branch(&git_dir, "reset: the index could not be written", old, new);
         let left = back.err().map(|e| format!("the last commit of {ETC} is the new one, and its index is not ({e}): git -C {ETC} reset brings the index to it")).into_iter().collect();
         return Err(NotRecorded { why, left });
     }
@@ -3686,7 +3650,7 @@ mod tests {
         // git itself stops at that file, with its own words
         let said = git_out(&["add", "shells"]).unwrap_err();
         assert!(said.contains("index.lock': File exists"), "{said}");
-        assert_eq!(index_lock_in_the_way(), Some(index_lock_held(&lock)));
+        assert_eq!(git_lock_in_the_way(), Some(git_lock_held(&lock)));
 
         let Err(e) = publish(&old, &new, &paths, "apply: +loksh") else { panic!("recorded past the index lock of somebody else") };
         assert_eq!(e.why, format!("{0} exists: another git command is using the repository of /etc, or one was stopped and left its lock behind (when no git command runs there any more, as root: rm {0})", lock.display()));
@@ -3704,7 +3668,7 @@ mod tests {
         });
         assert_eq!(publish(&old, &new, &paths, "apply: +loksh").map_err(|e| e.why), Ok(Vec::new()));
         done.join().unwrap();
-        assert_eq!(index_lock_in_the_way(), None);
+        assert_eq!(git_lock_in_the_way(), None);
         assert_eq!(repo.head(), new);
         repo.nothing_left();
         assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "");

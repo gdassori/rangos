@@ -242,6 +242,13 @@ design (9, 6); views (7).
   else; what it held is kept in git's store and named. git's objects are synced (`core.fsync`).
 - The boot image is made again when any file that feeds it differs between the generations a
   resumed run is between, not only when this run changed one; `boot-image` syncs the modules first.
+- git's locks on the branch, left by a move that was stopped (`cli/src/pkg/branch.rs`): ours
+  only if the same file as a second name (`.git/*.ao`) we gave it while our git, told to
+  prepare the move, held it; no name is given up before the git that inherited our flock has
+  ended. Then the next run removes it. Anything else stays and is named, with what to type:
+  also ours, if the power went in the instant before it had its name. Rejected: content (an
+  empty lock says nothing), what runs, and the time of the lock against that of the start (the
+  clock may be wrong). The rule is that of the index lock (F94).
 - Shown: `test/rollback-cut.sh` cuts an ext4 off at many points (its shutdown ioctl), and
   `test/rollback.sh` a VM, once. Not shown: a disk that loses what it reported as written; a cut
   while musl or busybox is replaced, after which the machine may not start.

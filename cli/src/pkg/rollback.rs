@@ -404,7 +404,13 @@ impl Halted {
     /// The one of this system. When the commit it names is in the history, wherever, the
     /// rollback was stopped after it was done: what is left of it is ended here. Any other
     /// commit says nothing about it. The lock of the package operations is held by the caller.
+    /// What a stopped operation, of whatever kind, left of git's locks on the branch goes first.
     fn here() -> Result<Option<Halted>, String> {
+        // (Without a repository, or with one that cannot be read, the caller says so.)
+        if let Some(git_dir) = has_repo().then(git_dir).and_then(Result::ok) {
+            branch::settle(&git_dir, branch::WAIT)?;
+            Pending(git_dir.join("index.pending")).clear();
+        }
         let note = work_dir().join("note");
         let text = match std::fs::read_to_string(&note) {
             Ok(t) => t,
@@ -417,7 +423,6 @@ impl Halted {
         };
         let halted = Halted::decode(&text).ok_or_else(|| format!("{} is malformed: rang diff says what differs; delete it when the system is as it should be", note.display()))?;
         if let Some(commit) = &halted.commit {
-            free_the_branch(&git_dir()?, commit)?;
             if in_history(commit)? {
                 ended(commit)?;
                 return Ok(None);
@@ -1397,19 +1402,6 @@ mod tests {
         let other = commit("rollback: to aaaaaaa (x)");
         assert!(h.advice().contains(&format!("The last commit of /etc is {} (rollback: to aaaaaaa (x)), which is not of that rollback: rang rollback aaaaaaa goes on", &other[..7])), "{}", h.advice());
         commit("on top");
-        // git's locks on the branch: with our commit in it, or empty; and another git's
-        let git = etc.join(".git");
-        let (head, branch) = (git.join("HEAD.lock"), git.join("refs/heads/main.lock"));
-        let ours = "d".repeat(40);
-        std::fs::write(&head, "").unwrap();
-        std::fs::write(&branch, format!("{other}\n")).unwrap();
-        free_the_branch_unless(&git, &ours, &|| false).unwrap();
-        assert!(head.exists() && branch.exists());
-        std::fs::write(&branch, format!("{ours}\n")).unwrap();
-        free_the_branch_unless(&git, &ours, &|| true).unwrap();
-        assert!(head.exists() && branch.exists(), "a git is running");
-        free_the_branch_unless(&git, &ours, &|| false).unwrap();
-        assert!(!head.exists() && !branch.exists());
         assert_eq!((in_history(&other), in_history(&"c".repeat(40))), (Ok(true), Ok(false)));
     }
 
