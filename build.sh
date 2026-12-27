@@ -867,9 +867,14 @@ rootfs() {
   # so not files of overlay/ (D02.15). On this medium only os-status is used.
   install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
     "$OUT/rootfs/usr/libexec/os/" || return 1
-  # What the daemon of `rang priv` runs an approved command with, on the installed system
-  # (T03.4, D03.4); the installer copies it.
+  # `rang priv` on the installed system (T06.2, D06.8), which the installer copies: its daemon
+  # and the question on console 12, two more names of rang, the service, the rules as shipped,
+  # and what an approved command is run with (T03.4, D03.4). No runlevel of this medium has it.
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-privd" || return 1
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-priv-prompt" || return 1
   install -m 755 cli/data/priv/priv-run "$OUT/rootfs/usr/libexec/os/priv-run" || return 1
+  install -m 755 cli/data/priv/os-privd "$OUT/rootfs/etc/init.d/os-privd" || return 1
+  install -m 644 cli/data/priv/priv.policy "$OUT/rootfs/usr/share/$PRODUCT_ID/priv.policy" || return 1
   # The OS context an agent reads (T06.6, D06.5): /etc/claude-code/CLAUDE.md and the seven
   # skills, written from templates/agent/ with the recipe's product name, id and version,
   # then checked against the tools just built. A verb the text names and the tools do not

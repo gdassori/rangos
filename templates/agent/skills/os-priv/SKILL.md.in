@@ -5,7 +5,7 @@ description: What needs root on this system and what to do then. Use when a comm
 
 - You run as the user's account. The root account is locked and has no password.
 - `rang power` needs no password: suspend, restart or turn off only when asked.
-- Else only the root step of `ao` is root, through doas, which asks the person for the password on the terminal. You never see it and never type it.
-- `rang priv`, which will ask the person to approve other root actions, is not built yet: it prints a notice and does nothing.
-- For anything else that needs root (a file in /etc, a service, a mount): say what is needed and why, show the exact command, and stop.
+- For the rest ask the person: `rang priv --reason <text> <request>`. They approve it on console 12 with the password; you never type it.
+- Requests: `pkg-add <package>`, `pkg-del <package>`, `service restart <service>`, `exec -- <program> <args>`; more in `rang priv --help`.
+- Exit 3: refused, or no answer in 120 s. Do not ask again: say what is needed and why, and stop.
 - Do not try `doas`, `su` or any other way around this.

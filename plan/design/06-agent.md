@@ -413,9 +413,9 @@ by itself and the document says so.
     default so a human notices an out-of-band edit), and the escape verb `exec -- argv...`
     (arbitrary root command, always asks, never allowlistable by pattern, only by exact argv).
   - **Policy**, `/etc/PRODUCT_ID/priv.policy` (image-owned, read-only to the user) plus the
-    growing allowlist `/etc/PRODUCT_ID/priv-allow.list` (superseded path, was
-    `/data/state/priv-allow.list`; root-owned 0600, outside the user-editable `/etc` git repo
-    of area 5 D05.1a even though it lives under `/etc/PRODUCT_ID`). Lines, views-lexer syntax:
+    growing allowlist `/var/lib/PRODUCT_ID/priv/allow.list` (superseded paths: `/etc/PRODUCT_ID/priv-allow.list`,
+    `/data/state/priv-allow.list`; root-owned 0600, and outside `/etc` so that no commit has it and
+    `rang diff` does not show it). Lines, as first sketched:
     ```
     ask    pkg-add  *                                        # every package (ruling 1.46)
     ask    service restart os-llm
@@ -498,6 +498,40 @@ by itself and the document says so.
   user's sway session (an agent with the Wayland socket could click it; D08.5 withholds the socket,
   but the VT does not depend on that); approving by key press without a password.
 - Evidence: cited docs; area 3's `doas` and `priv-run`; the broker itself is a design. T06.2 builds it.
+- **As built (T06.2).** It wins over the text above where they differ. `cli/src/privd.rs` is the daemon,
+  `privtty.rs` the question, `privcmd.rs` the client: three names of `rang`, no new crate, no dependency.
+  - Built: `pkg-add`, `pkg-del`, `service start|stop|restart`, `etc-commit`, `exec`, and `forget`; `rules` and
+    `audit` only read. `pkg-upgrade`, `rollback`, `net`, `mount`, `repo-trust` and `key-use` answer "not built yet" with
+    their task. Packages and `/etc` go through `ao-priv`, so with the lock, the commit and the records of `ao`.
+  - What stands against each attack of a program that has the uid of the account:
+
+    | It could | What is done | What remains |
+    |---|---|---|
+    | draw a question of its own and read the password | the real one shows three words of this machine, which only root can read; the installer shows them at its end, no command does | who never noted them cannot tell a first false question from a real one; the way to read them again is the installation medium. The password typed to `doas` in a terminal such a program owns is given away as well (D03.4) |
+    | answer the question | console 12 is root's; the account must be in `wheel` and in none of `input`, `tty`, `video`; a yes needs the password; keys of the first second are thrown away | a program with root needs no question |
+    | switch the console away under the password, or draw over it | `VT_LOCKSWITCH` as long as the question stands; the question is the DRM master of every card, else refused with words | |
+    | hide what it asks | every character that is not printable ASCII is written out, one word has one writing; exact argv, wrapped, never cut: too long for the console is refused; the reason stands last, "nobody has checked it" | the person has to read |
+    | change what was approved | the daemon keeps the argv; the program's whole path, links included, must be root's alone; fixed environment, `/`, no input | files among the arguments that the account can change are named in the question, not frozen |
+    | lie about who asks | uid and pid from the kernel, the files of the processes from `/proc`; names a program gives itself are not used | a chain can be hidden (a parent that ended, an interpreter for a script, a pid used again); it is information, nothing is decided by it |
+    | wear the person down | one question at a time, 3 more wait, 20 a minute; after a no the account waits 5 s, doubled up to 10 min, a yes ends it | one bad program keeps a good one of the same account from asking; the message and `rang priv rules` name who caused it |
+    | wait for the person to be away, kill, or sleep | 120 s, then no; asker or daemon gone, machine asleep, console resized: no | |
+
+  - The lock of the console never outlives the question: the question gives it back, the daemon does when the question
+    has ended in whatever way, and so does the service at its start and stop. `test/priv.sh` kills each with `kill -9`.
+  - The password is checked with linux-pam's own `unix_chkpwd <account> nonull` (password on stdin), since a static program
+    cannot load PAM. It checks the password and nothing else of the stack: not the expiry of the account, not
+    `pam_nologin`, and no keyring is opened. The disk has no other module that decides about a password. One added later
+    (a second factor) is not asked here.
+  - Rules: `priv.policy` has `allow|ask|deny <verb> <words>` with a bare `*` for all the rest, and `timeout`. A deny comes
+    first, then the list, then the first line that fits, then ask. A line that is not understood refuses everything. `[A]`
+    writes the exact argv; not offered for `etc-commit`, `forget` and a package that brings a vendor's signing key, nor
+    can a policy allow these. No `unless=`: there is nothing for it to name.
+  - Log: a line is on the disk before the act, or there is no act; a second one has its exit status. `prev` is the hash of the line
+    before; the last hash and the count are kept in `priv/log.head`, so a cut-off end is found too, and the
+    hash of each line is in the system log. Root can write all of them anew: it is evidence against accidents and careless changes. No
+    rotation yet.
+  - Serial console only, or a console under 80x24: refused, never asked elsewhere (R06.3 wanted it there; not built).
+  - The managed settings of Claude Code above are not part of T06.2 as built; nothing here depends on them.
 
 ### D06.9 Privacy: what leaves the machine
 
@@ -598,8 +632,7 @@ bash +2 MiB, podman set +94 MiB) are in `05-software.md`.
   `git`, `libstdc++`, `libgcc` in the core; no `input` group; no listening service (the local model
   binds loopback only and is stopped when idle).
 - Area 4 (superseded paths, ruling 1.24/X21.2): `/var/lib/PRODUCT_ID/models` (was
-  `/data/models`), `/etc/priv-allow.list` (was `/data/state/priv-allow.list`, under the `/etc`
-  git repo, area 5 D05.1a), `/var/lib/PRODUCT_ID/local-model` (was `/data/state/local-model`),
+  `/data/models`), `/var/lib/PRODUCT_ID/priv/allow.list` (was `/data/state/priv-allow.list`), `/var/lib/PRODUCT_ID/local-model` (was `/data/state/local-model`),
   `/var/log/{priv.log,agent-usage.jsonl,agent-tools.jsonl}` (was `/data/logs/...`), `~/.claude`
   in home; backup excludes `~/.claude/.credentials.json`.
 - Area 5 (superseded, ruling 1.24/X21.6): `claude-code` and `llama-server` are plain `core`

@@ -10,7 +10,8 @@
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
-//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), and `rang repair` (T04.6, `repair`).
+//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`), and
+//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -32,6 +33,9 @@ pub mod mise;
 pub mod netstate;
 pub mod pkg;
 pub mod power;
+pub mod privd;
+pub mod privcmd;
+pub mod privtty;
 pub mod repair;
 pub mod session;
 mod sha256;
@@ -80,7 +84,7 @@ pub const RANG: Table = Table {
         Verb { name: "status", group: "system", summary: "one-line system status (channel, disk, agent)", task: "T03.10", run: None },
         Verb { name: "doctor", group: "system", summary: "diagnose common problems and sysroot drift", task: "T03.10", run: None },
         Verb { name: "hw", group: "hardware", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8", run: None },
-        Verb { name: "priv", group: "agent", summary: "run one command with elevated privilege", task: "T06.2", run: None },
+        Verb { name: "priv", group: "agent", summary: "ask the person at the machine for one action as root", task: "T06.2", run: Some(privcmd::run) },
         Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5", run: Some(backup::run_live) },
         Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: None },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
@@ -470,6 +474,7 @@ pub fn man_page(table: &Table) -> String {
         s += AUDIT_MAN;
         s += repair::MAN;
         s += power::MAN;
+        s += privcmd::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
@@ -749,6 +754,7 @@ mod tests {
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),
+                    ("rang", "priv") => privcmd::HELP.to_string(),
                     ("rang", "power") => power::USAGE.to_string(),
                     ("rang", "brightness") => power::BRIGHTNESS_USAGE.to_string(),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),

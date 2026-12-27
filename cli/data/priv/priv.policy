@@ -1,0 +1,7 @@
+# What happens to a request of a program that wants something done as root (`rang priv`).
+#   allow|ask|deny <verb> <arguments>   the first line that fits decides, but a deny anywhere
+#                                       comes first; a * at the end stands for all the rest
+#   timeout <seconds>                   for the answer, 120 at most
+# etc-commit, forget, and exec with a * can only be asked or denied. With a line in here that
+# is not understood every request is refused. More: man rang, PRIV.
+ask *

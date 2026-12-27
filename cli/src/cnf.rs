@@ -595,7 +595,7 @@ fn remember(places: &Places, name: &str, today: &str, value: &str) {
 }
 
 /// The date of `secs` after the epoch, as `YYYY-MM-DD` (UTC).
-fn date(secs: u64) -> String {
+pub(crate) fn date(secs: u64) -> String {
     // Days to a civil date, the era being 400 years (146097 days) from 0000-03-01.
     let z = secs / 86400 + 719_468;
     let (era, doe) = (z / 146_097, z % 146_097);
