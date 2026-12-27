@@ -11,8 +11,9 @@
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang generations` and `rang rollback` (T05.12, `pkg::rollback`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
-//! two names (T05.6, `cnf`), and `ao mise` (T05.7, `mise`).
-//! `rang repair` too (T04.6, `repair`; `diskwatch` is the watcher cron runs).
+//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), and `rang repair` (T04.6, `repair`).
+//! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
+//! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -29,6 +30,7 @@ pub mod etcown;
 pub mod json;
 pub mod launcher;
 pub mod mise;
+pub mod netstate;
 pub mod pkg;
 pub mod repair;
 pub mod session;
