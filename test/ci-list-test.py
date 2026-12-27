@@ -264,7 +264,7 @@ def test_hang(tmp):
         "t/ci.list": hang.format("") + "\nmkdir -p out/test; echo old-line > out/test/serial.log; " + says("two") + "\n",
         "t/ci.d/a.list": hang.format("umask 077; echo hunter22 > out/test/a.pass; printf 'x\\n\\033[1mlast\\033[0m line\\r\\nok   - ::error::serial\\n' > out/test/serial.log;") + "\n",
         "t/ci.d/b.list": hang.format("umask 077; echo hunter22 > out/test/b.pass; echo 'typed hunter22' > out/test/serial.log;") + " \n",
-        "t/ci.d/c.list": hang.format("") + "\n" + says("three") + "\n",
+        "t/ci.d/c.list": hang.format(":;") + "\n" + says("three") + "\n",
         "bin/docker": DOCKER, "boxes/other": "/somewhere/else\n", "boxes/near": f"{tmp}/hang-not\n",
     })
     os.chmod(os.path.join(top, "bin/docker"), 0o755)
