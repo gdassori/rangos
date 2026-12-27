@@ -257,7 +257,17 @@ until nmcli -t device | grep -q '^eth0:ethernet:connected:' || [ "$i" -ge 30 ]; 
 echo "waited $i s for eth0 after the login"
 echo '$ nmcli -t device'; nmcli -t device | cat
 echo "USER-READS: $(cat /etc/NetworkManager/system-connections/* 2>/dev/null | wc -c)"
-echo "USER-NM-PSK: $(nmcli -s -g 802-11-wireless-security.psk connection show uuid 05697530-0c79-436c-8a47-4549f83379f7 | sha256sum | cut -d' ' -f1)"
+# The passphrase NetworkManager has, asked over D-Bus by whoever runs this. Not with nmcli: about
+# one answer in fifty of its `connection show` lacks the secret, with exit status 0 (F115).
+cat > /tmp/nm-psk <<'ASK'
+nm=org.freedesktop.NetworkManager
+ask() { dbus-send --system --print-reply --dest=$nm "$@"; }
+profile=$(ask /org/freedesktop/NetworkManager/Settings $nm.Settings.GetConnectionByUuid \
+	string:05697530-0c79-436c-8a47-4549f83379f7 | sed -n 's/^ *object path "\(.*\)"$/\1/p')
+ask "$profile" $nm.Settings.Connection.GetSecrets string:802-11-wireless-security |
+	sed -n '/^ *string "psk"$/{n;s/^ *variant *string "\(.*\)"$/\1/p;}'
+ASK
+echo "USER-NM-PSK: $(sh /tmp/nm-psk | sha256sum | cut -d' ' -f1)"
 doas sh -s <<'ROOTSH'
 export EINFO_COLOR=NO NO_COLOR=1 TERM=dumb HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 echo '$ rc-status -a'; rc-status -a | cat
@@ -273,7 +283,7 @@ c=/etc/NetworkManager/system-connections
 echo "PROFILES: [$(ls $c | tr '\n' ' ')]"
 echo "PROFILE: $(stat -c '%a %U:%G %F' $c/joined.nmconnection) $(sha256sum < $c/joined.nmconnection | cut -d' ' -f1)"
 echo "NM-TYPE: $(nmcli -g connection.type connection show uuid 05697530-0c79-436c-8a47-4549f83379f7)"
-echo "NM-PSK: $(nmcli -s -g 802-11-wireless-security.psk connection show uuid 05697530-0c79-436c-8a47-4549f83379f7 | sha256sum | cut -d' ' -f1)"
+echo "NM-PSK: $(sh /tmp/nm-psk | sha256sum | cut -d' ' -f1)"
 # The passphrase, in a file only root reads, to look for: in every object of the repository
 # and in every file of the disk (its own profile is the one that has it).
 umask 077
@@ -325,7 +335,7 @@ check "one profile is on the disk: not the wired one, not the network never join
 check "it is the medium's file, mode 600, root's" line "PROFILE: 600 root:root regular file $(sum < "$joined")"
 check "$DEFAULT_USER cannot read it" line "USER-READS: 0"
 # As it is, not as it has to be: when this changes, D03.5 says something else.
-check "but NetworkManager tells $DEFAULT_USER the passphrase when asked (nmcli -s; auth-polkit=false, D03.5)" \
+check "but NetworkManager tells $DEFAULT_USER the passphrase when asked (GetSecrets; auth-polkit=false, D03.5)" \
 	line "USER-NM-PSK: $({ cat "$psk"; echo; } | sum)"
 check "NetworkManager has it as a Wi-Fi network, with the passphrase" eval \
 	'line "NM-TYPE: 802-11-wireless" && line "NM-PSK: $({ cat "$psk"; echo; } | sum)"'
