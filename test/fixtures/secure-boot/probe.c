@@ -1,6 +1,7 @@
 /*
  * T09.4 test-only EFI application. The firmware must return the actual
- * EFI_SECURITY_VIOLATION status from LoadImage, not merely fail to boot.
+ * EFI_ACCESS_DENIED status from LoadImage (OVMF refuses to load the
+ * image), not merely fail to boot.
  * Set a volatile proof variable only after that result, then start the
  * signed copy of the exact same UKI from the same ESP.
  */
@@ -31,8 +32,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *table)
     FreePool(path);
     if (child != NULL)
         uefi_call_wrapper(BS->UnloadImage, 1, child);
-    if (status != EFI_SECURITY_VIOLATION) {
-        Print(L"T09.4: unsigned LoadImage returned %r, expected EFI_SECURITY_VIOLATION\r\n",
+    if (status != EFI_ACCESS_DENIED) {
+        Print(L"T09.4: unsigned LoadImage returned %r, expected EFI_ACCESS_DENIED\r\n",
               status);
         return EFI_ABORTED;
     }

@@ -74,7 +74,8 @@ gcc -I/usr/include/efi -I/usr/include/efi/x86_64 -ffreestanding -fpic \
     -Wall -Wextra -Werror -c /tests/fixtures/secure-boot/probe.c -o probe.o
 ld -nostdlib -znocombreloc -T "$lds" -shared -Bsymbolic "$crt" probe.o \
     -L "$(dirname "$lib")" -lefi -lgnuefi -o probe.so
-objcopy -j .text -j .sdata -j .data -j .dynamic -j .dynsym -j .rel \
+# Keep the wide-string paths and variable name in .rodata as well.
+objcopy -j .text -j .sdata -j .data -j .rodata -j .dynamic -j .dynsym -j .rel \
     -j .rela -j .reloc --target=efi-app-x86_64 probe.so probe.efi
 sbsign --key release.key --cert release.crt --output probe-signed.efi probe.efi
 sbverify --cert release.crt probe-signed.efi

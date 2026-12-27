@@ -25,7 +25,9 @@ grep -q ' efivarfs ' /proc/mounts || mount -t efivarfs efivarfs "$d"
 value() {{
     [ "$(wc -c < "$d/$2")" -eq 5 ]
     printf '%s=' "$1"
-    od -An -tu1 -j4 -N1 "$d/$2" | tr -d ' '
+    # BusyBox od in the image does not honor -j; the five-byte check
+    # above makes the last byte unambiguously the variable payload.
+    tail -c 1 "$d/$2" | od -An -tu1 | tr -d ' '
 }}
 value SecureBoot SecureBoot-{EFI_GLOBAL}
 value SetupMode SetupMode-{EFI_GLOBAL}
@@ -130,7 +132,7 @@ def main(work):
     # Reuse the same enrolled VARS, with a different ESP payload whose
     # signed probe invokes firmware LoadImage for both copies.
     with_vm(work / "negative.img", flash, lambda vm: check_guest(vm, (1, 0), probe=True))
-    print("ok   - firmware LoadImage rejected unsigned UKI with EFI_SECURITY_VIOLATION; signed UKI started")
+    print("ok   - firmware LoadImage rejected unsigned UKI with EFI_ACCESS_DENIED; signed UKI started")
 
 
 if __name__ == "__main__":
