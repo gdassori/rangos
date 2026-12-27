@@ -1,0 +1,12 @@
+# The limits of the performance budgets that a test holds (D10.8). A change is a pull request
+# that says why.
+
+# A test fails over the budget times this: the machines of CI are shared and not alike.
+[tolerance]
+times = 1.15
+
+# Live medium: seconds from the start of the kernel to OS-READY, the median of three boots under
+# KVM, for each variant (X8). Read by test/boot-times.py. A variant that is not here is measured
+# and not judged; how it gets its number is in D10.8.
+[boot]
+core-vm = 2.0

@@ -1,0 +1,2 @@
+# T03.2: where the time of a boot goes, for each variant, with and without udev-settle (fifteen boots of the live medium), and the budget of core-vm (test/budgets.toml).
+test/boot-times.sh
