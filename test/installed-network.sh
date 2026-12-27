@@ -268,6 +268,49 @@ NMCLI
 	asked "others made meanwhile, of another network and of a cable, stay" "a1 a2 a3 b2 b3 " "$short"
 	attempt 0 "$wifi b1; $wifi b2"; asked "two could be the one it made" "a1 a2 a3 b1 b2 " "$long"
 	attempt 0 :; asked "it made none" "a1 a2 a3 " "$long"
+	# Nothing of this stand-in is left for what follows.
+	rm -f /usr/bin/nmcli
+	unset -f made attempt asked
+
+	# The two lines of the first start that ask NetworkManager for the passphrase (F115), and the
+	# script they run, with a stand-in for dbus-send: rows and exit status of each question.
+	sed -n "/^cat > .tmp.nm-psk <<'ASK'\$/,/^ASK\$/p; /^echo \"\(USER-\)*NM-PSK: /p" "$0" > /tmp/questions
+	cat > /usr/bin/dbus-send <<'STANDIN'
+#!/bin/sh
+nm=org.freedesktop.NetworkManager at=/org/freedesktop/NetworkManager/Settings
+case "$*" in
+"--system --print-reply --dest=$nm $at $nm.Settings.GetConnectionByUuid string:05697530-0c79-436c-8a47-4549f83379f7")
+	printf "$PATHS"; exit $PATHS_RC ;;
+"--system --print-reply --dest=$nm $at/7 $nm.Settings.Connection.GetSecrets string:802-11-wireless-security")
+	printf "$ROWS"; exit $ROWS_RC ;;
+esac
+exit 9
+STANDIN
+	chmod 755 /usr/bin/dbus-send
+	path='   object path "/org/freedesktop/NetworkManager/Settings/7"\n'
+	rows='            dict entry(\n               string "psk"\n               variant                   string "made-up-phrase"\n            )\n'
+	want=$(echo made-up-phrase | sha256sum | cut -d' ' -f1)
+	# answers <paths> <exit status> <rows> <exit status>
+	answers() { got=$(PATHS=$1 PATHS_RC=$2 ROWS=$3 ROWS_RC=$4 sh /tmp/questions 2>&1); }
+	refused() {
+		desc="the passphrase asked over D-Bus: $1: refused, as the user and as root"; shift
+		answers "$@"
+		check "$desc" eval '[ "$(echo "$got" | grep -cE "^(USER-)?NM-PSK: [0-9a-f]{64}$")" -eq 2 ] && no grep -q "$want" <<GOT
+$got
+GOT'
+	}
+	answers "$path" 0 "$rows" 0
+	check "the passphrase asked over D-Bus: the right one is accepted, as the user and as root" \
+		[ "$got" = "USER-NM-PSK: $want
+NM-PSK: $want" ]
+	refused "a wrong one" "$path" 0 "$(echo "$rows" | sed s/made-up/other/)" 0
+	refused "no profile in the reply" "" 0 "$rows" 0
+	refused "two profiles in the reply" "$path$path" 0 "$rows" 0
+	refused "no passphrase in the reply" "$path" 0 "" 0
+	refused "no profile, and an error" "" 1 "$rows" 0
+	refused "no passphrase, and an error" "$path" 0 "" 1
+	refused "the profile, then an error" "$path" 1 "$rows" 0
+	refused "the passphrase, then an error" "$path" 0 "$rows" 1
 	exit $fail
 fi
 
@@ -378,7 +421,21 @@ until nmcli -t device | grep -q '^eth0:ethernet:connected:' || [ "$i" -ge 30 ]; 
 echo "waited $i s for eth0 after the login"
 echo '$ nmcli -t device'; nmcli -t device | cat
 echo "USER-READS: $(cat /etc/NetworkManager/system-connections/* 2>/dev/null | wc -c)"
-echo "USER-NM-PSK: $(nmcli -s -g 802-11-wireless-security.psk connection show uuid 05697530-0c79-436c-8a47-4549f83379f7 | sha256sum | cut -d' ' -f1)"
+# The passphrase NetworkManager has, asked over D-Bus by whoever runs this. Not with nmcli: about
+# one answer in fifty of its `connection show` lacks the secret, with exit status 0 (F115).
+cat > /tmp/nm-psk <<'ASK'
+nm=org.freedesktop.NetworkManager
+ask() { dbus-send --system --print-reply --dest=$nm "$@"; }
+# A reply counts only if its command succeeded, and the profile has to be one path; else nothing
+# is printed, and the checksum of nothing is not that of the passphrase.
+reply=$(ask /org/freedesktop/NetworkManager/Settings $nm.Settings.GetConnectionByUuid \
+	string:05697530-0c79-436c-8a47-4549f83379f7) || exit 1
+profile=$(printf '%s\n' "$reply" | sed -n 's/^ *object path "\(.*\)"$/\1/p')
+case ${profile#/org/freedesktop/NetworkManager/Settings/} in "" | *[!0-9]*) exit 1 ;; esac
+reply=$(ask "$profile" $nm.Settings.Connection.GetSecrets string:802-11-wireless-security) || exit 1
+printf '%s\n' "$reply" | sed -n '/^ *string "psk"$/{n;s/^ *variant *string "\(.*\)"$/\1/p;}'
+ASK
+echo "USER-NM-PSK: $(sh /tmp/nm-psk | sha256sum | cut -d' ' -f1)"
 doas sh -s <<'ROOTSH'
 export EINFO_COLOR=NO NO_COLOR=1 TERM=dumb HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 echo '$ rc-status -a'; rc-status -a | cat
@@ -395,7 +452,7 @@ echo "PROFILES: [$(ls $c | tr '\n' ' ')]"
 echo "PROFILE: $(stat -c '%a %U:%G %F' $c/joined.nmconnection) $(sha256sum < $c/joined.nmconnection | cut -d' ' -f1)"
 echo "IWD: [$(cd /var/lib/iwd && stat -c '%n %a %U:%G' *.psk)]"
 echo "NM-TYPE: $(nmcli -g connection.type connection show uuid 05697530-0c79-436c-8a47-4549f83379f7)"
-echo "NM-PSK: $(nmcli -s -g 802-11-wireless-security.psk connection show uuid 05697530-0c79-436c-8a47-4549f83379f7 | sha256sum | cut -d' ' -f1)"
+echo "NM-PSK: $(sh /tmp/nm-psk | sha256sum | cut -d' ' -f1)"
 # The passphrase, in a file only root reads, to look for: in every object of the repository
 # and in every file of the disk (its own profile and iwd's file are the ones that have it).
 umask 077
@@ -448,7 +505,7 @@ check "it is the medium's file, mode 600, root's" line "PROFILE: 600 root:root r
 check "iwd's file of it is there, and no other, mode 600, root's" line "IWD: [$name.psk 600 root:root]"
 check "$DEFAULT_USER cannot read it" line "USER-READS: 0"
 # As it is, not as it has to be: when this changes, D03.5 says something else.
-check "but NetworkManager tells $DEFAULT_USER the passphrase when asked (nmcli -s; auth-polkit=false, D03.5)" \
+check "but NetworkManager tells $DEFAULT_USER the passphrase when asked (GetSecrets; auth-polkit=false, D03.5)" \
 	line "USER-NM-PSK: $({ cat "$psk"; echo; } | sum)"
 check "NetworkManager has it as a Wi-Fi network, with the passphrase" eval \
 	'line "NM-TYPE: 802-11-wireless" && line "NM-PSK: $({ cat "$psk"; echo; } | sum)"'
