@@ -451,7 +451,7 @@ def test_recorder(tmp):
     # The cursor of a field with a frame around it: there in one picture, gone in the next.
     field = [Picture(colour=NIGHT).text(400, 320, "|  Username: user" + cursor, colour=LIGHT).text(800, 320, "|", colour=LIGHT) for cursor in ("", "_")]
     field.append(Picture(colour=NIGHT).text(400, 320, "|  Username: user", colour=LIGHT).text(800, 320, "|", colour=LIGHT))
-    field[2].box(528, 334, 8, 2, LIGHT)
+    field[2].box(536, 334, 8, 2, LIGHT)
     op, seen = film_record.Operator(FakeVm(), None, None), []
     for picture in field:
         op.lines = lambda picture=picture: (0, film_read.Reader().lines(picture.get()))
