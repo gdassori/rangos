@@ -115,10 +115,10 @@ if [ "${1:-}" = guest ]; then
 
 	echo "== out of range and back"
 	# lose <seconds>: out of range for 5 s, then so long at most until it has joined again; $n is
-	# how long that took.
+	# how long that took. 2: the link was not lost at all, so nothing is known.
 	lose() {
 		echo 2 > "$range"
-		within 60 no connected "$net" || echo "the connection did not go"
+		within 60 no connected "$net" || { echo 1 > "$range"; n=; return 2; }
 		sleep 5
 		echo 1 > "$range"
 		t=$(date +%s)
@@ -129,16 +129,19 @@ if [ "${1:-}" = guest ]; then
 	# What the kernel saw in a scan it forgets after 30 s.
 	sleep 35
 	check "a link lost 35 s after a scan: back in range it joins again by itself" lose 180
-	echo "after $n s"
+	if [ -z "$n" ]; then echo "the link was not lost"; else echo "after $n s"; fi
 	# Until then iwd tries the access point that has just gone, and mostly nothing joins after
 	# that: an open defect (F116, D03.5). Measured here, not judged.
 	nmcli device wifi list --rescan yes >/dev/null
-	if lose 100; then
-		echo "F116  - a link lost right after a scan: joined again by itself after $n s"
-	else
+	lose 100; rc=$?
+	case $rc in
+	0) echo "F116  - a link lost right after a scan: joined again by itself after $n s" ;;
+	2) echo "F116  - a link lost right after a scan: not measured, the link was not lost" ;;
+	*)
 		echo "F116  - a link lost right after a scan: not joined again in $n s"
 		timeout 60 nmcli connection up "$net" >/dev/null 2>&1
-	fi
+		;;
+	esac
 
 	echo "== the installer's wizard"
 	nmcli connection delete "$net" >/dev/null
