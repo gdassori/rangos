@@ -179,7 +179,7 @@ st BASE
 lockcmp BASE
 head -n 4 /etc/apk/world.lock | cut -c1-150 | sed 's/^/INFO lock file: /'
 
-# No new doas rule: the installer's one rule, for ao's root half, is what `rang apply` uses.
+# No doas rule of its own: the installer's rule for ao's root half is what `rang apply` uses.
 echo "DOAS-D: [$(ls /etc/doas.d | tr '\n' ' ')]"
 echo "DOAS-PERMITS: $(cat /etc/doas.conf /etc/doas.d/ao.conf | grep -c '^[[:space:]]*permit')"
 sed -n 's/^[[:space:]]*permit/AO-RULE: permit/p' /etc/doas.d/ao.conf
@@ -757,11 +757,11 @@ if all "$out" "RANG: [/usr/bin/rang]" "BASE-RANG-BINARY: 755 root:root"; then
 else
 	bad "the installed system has rang (/usr/bin/rang, root's)"
 fi
-if all "$out" "DOAS-D: [20-wheel.conf ao.conf ]" "DOAS-PERMITS: 1" "AO-RULE: permit persist :wheel as root cmd /usr/libexec/os/ao-priv" \
-	"ONLY-AO-APPLY: [doas: Authentication required ]" "ONLY-AO-RANG: [doas: Operation not permitted ]"; then
-	ok "no new doas rule: with the installer's one rule alone, $DEFAULT_USER reaches ao-priv apply (password required) and nothing else"
+if all "$out" "DOAS-D: [10-wheel.conf 20-wheel.conf ao.conf power.conf ]" "DOAS-PERMITS: 1" "AO-RULE: permit persist :wheel as root cmd /usr/libexec/os/ao-priv" \
+	"ONLY-AO-APPLY: [doas: Authentication required ]" "ONLY-AO-RANG: [doas: Authentication required ]"; then
+	ok "no doas rule of its own: with the installer's rules alone $DEFAULT_USER reaches ao-priv apply with the password, and nothing without it"
 else
-	bad "no new doas rule: with the installer's one rule alone, $DEFAULT_USER reaches ao-priv apply (password required) and nothing else"
+	bad "no doas rule of its own: with the installer's rules alone $DEFAULT_USER reaches ao-priv apply with the password, and nothing without it"
 fi
 if all "$out" "SCAFFOLD-RC=0" "CLEAN-COMMITS: 2" "CLEAN-STATUS-LINES: 0" "FRESH-RC=0" "FRESH-UNCHANGED: yes" "FRESH-APK-CALLS: 0" && line "$out" "$NOTHING"; then
 	ok "fresh install: rang apply says nothing to do (no commit, no file touched, apk not run)"

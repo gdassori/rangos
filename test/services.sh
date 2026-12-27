@@ -9,6 +9,7 @@
 #     core-vm (`in_time` in test/common.sh, F88); desktop has no bound yet (T03.2);
 #   - every service of D03.1's table that has landed is started (`rc-status -a`). Those another
 #     task owns are listed as `skip` with that task, never as `ok`;
+#   - the only swap is the one in memory, and the kernel has nothing to resume from (T04.4);
 #   - `nmcli -t device` shows eth0:ethernet:connected, and NetworkManager is alone on the
 #     interface: `networking` is not started, no DHCP client runs beside it, and the one IPv4
 #     address of eth0 is the one NetworkManager gave;
@@ -88,6 +89,8 @@ echo "KERNEL_ADDR=$(ip -4 -o addr show dev eth0 2>/dev/null | awk '{ print $4 }'
 echo "NM_ADDR=$(nmcli -g IP4.ADDRESS device show eth0 2>/dev/null | tr '\n' ' ')"
 echo "NET_STATE=$(installer net-state)"
 nmcli -t -f signal,ssid device wifi list > /tmp/wifi.list 2>&1; echo "WIFI_LIST=$? $(wc -c < /tmp/wifi.list)"
+echo "SWAPS=$(awk 'NR > 1 { print $1, $5 }' /proc/swaps | tr '\n' ' ')"
+echo "RESUME=$(grep -c resume /proc/cmdline) SWAPPINESS=$(cat /proc/sys/vm/swappiness)"
 echo "SYSLOG=$(logread | grep -c 'syslogd started')"
 if [ -e /sys/class/net/eth0 ]; then
 	su -s /bin/sh @USER@ -c 'nmcli device disconnect eth0 && nmcli device connect eth0'
@@ -106,7 +109,7 @@ echo "core-vm, the measure of this runner: OS-READY after ${machine:-?} s, the f
 for v in core-hw desktop; do
   uki=$(dir "$v")/$PRODUCT_ID.efi
   # The table of D03.1; iwd and klogd are in its notes and in D03.8.
-  want="devfs dmesg udev udev-trigger modules hostname bootmisc seedrng sysctl os-data
+  want="devfs dmesg udev udev-trigger modules hostname bootmisc seedrng sysctl os-zram os-data
     dbus networkmanager iwd chronyd syslog klogd elogind os-netstate os-ready"
   [ "$v" != desktop ] || want="$want bluetooth"
   for net in '' 1; do
@@ -145,6 +148,8 @@ for v in core-hw desktop; do
       eval 'no started networking && line DHCP_CLIENTS=0'
     check "$v, $with: nothing listens on the network" line LISTENING=0
     check "$v, $with: a planted listener is found" line PLANTED=1
+    check "$v, $with: Done-check T04.4: /proc/swaps lists only /dev/zram0, grep -c resume /proc/cmdline is 0" \
+      eval 'line "SWAPS=/dev/zram0 100 " && line "RESUME=0 SWAPPINESS=100"'
     check "$v, $with: the log is in memory (logread)" line SYSLOG=1
     check "$v, $with: the list of Wi-Fi networks the installer reads is empty, no error" line "WIFI_LIST=0 0"
     if [ -n "$net" ]; then

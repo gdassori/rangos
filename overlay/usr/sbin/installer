@@ -3,7 +3,8 @@
 # (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
 # boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
 # root account, the network of the live medium with the Wi-Fi joined on it (T11.21), the
-# package front door `ao` with its one doas rule (T05.2), the settings mise runs with (T05.7),
+# package front door `ao` with its doas rule (T05.2), the settings mise runs with (T05.7),
+# the way from the user to root (doas), power and the swap in memory (T03.4, T04.4),
 # `rang` with the shipped agent definitions and the service that writes the agent state at
 # every boot (T06.8), the login on the first console with the shell and tmux it needs (T08.1),
 # and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
@@ -652,7 +653,9 @@ BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
 # The network, the time and the log (T11.21, D03.1, D03.5, D03.6; install_network below): what
 # recipe.conf gives the hardware variants for them (PACKAGES_core_hw).
 NETWORK_PACKAGES="eudev dbus elogind networkmanager networkmanager-wifi networkmanager-cli networkmanager-tui iwd wireless-regdb iproute2 chrony"
-# Their configuration, as the tree it is on the installed system.
+# Becoming root under the name scripts use, sudo (T03.4, D03.4; install_doas below).
+DOAS_PACKAGES="doas-sudo-shim"
+# The configuration of all of them, as the tree it is on the installed system.
 INSTALLED_FILES=/usr/share/os/installed
 # The login on the first console (T08.1, D08.1, D03.3; install_login below): greetd and its
 # login screen; elogind, whose PAM module gives the session its XDG_RUNTIME_DIR (and dbus,
@@ -875,7 +878,7 @@ install_network() {
 	(cd "$INSTALLED_FILES" && find . -type f) | while IFS= read -r in_f; do
 		in_f=${in_f#./}
 		mkdir -p "$target/${in_f%/*}" && cp "$INSTALLED_FILES/$in_f" "$target/$in_f" &&
-			chown 0:0 "$target/$in_f" && chmod 644 "$target/$in_f" || exit 1
+			chown 0:0 "$target/$in_f" && chmod "$(stat -c %a "$INSTALLED_FILES/$in_f")" "$target/$in_f" || exit 1
 	done || die "cannot copy $INSTALLED_FILES to $target"
 	for s in udev udev-trigger; do
 		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
@@ -1219,6 +1222,49 @@ LOGINCONF
 		|| die "/etc/inittab of $target is not as expected: no login on the first console"
 }
 
+# install_doas (T03.4, D03.4): how the person at the terminal becomes root: `doas <command>`,
+# with the password of the account; root itself has none. After it was typed once, the same
+# shell on the same terminal is not asked again for five minutes; a program without a terminal
+# is refused. `priv-run` is for the daemon of `rang priv` (T06.2), which is not there yet.
+# The rule comes first by its name: in doas the last rule that fits decides.
+install_doas() {
+	mkdir -p "$target/etc/doas.d" "$target/usr/libexec/os"
+	cat > "$target/etc/doas.d/10-wheel.conf" <<'WHEELRULE'
+# Written by the installer. The accounts of the group wheel may run any command as root, after
+# typing their own password. The same shell is not asked again for five minutes.
+permit persist :wheel
+WHEELRULE
+	chown 0:0 "$target/etc/doas.d/10-wheel.conf"
+	chmod 644 "$target/etc/doas.d/10-wheel.conf"
+	in_target doas -C /etc/doas.d/10-wheel.conf || die "the doas rule written to $target does not parse"
+	[ -x /usr/libexec/os/priv-run ] || die "no /usr/libexec/os/priv-run on this medium (it is part of the image)"
+	cp /usr/libexec/os/priv-run "$target/usr/libexec/os/priv-run"
+	chown 0:0 "$target/usr/libexec/os/priv-run"
+	chmod 755 "$target/usr/libexec/os/priv-run"
+}
+
+# install_power (T03.4, T04.4, D03.7, D04.6): the root half of `rang power` and `rang
+# brightness`, a second name of `rang`, with the doas rule for it, and the swap in memory. The
+# service of the swap and the configuration of elogind and of the change of the power profile
+# came with $INSTALLED_FILES.
+# The rule asks for no password: that program can put the machine to sleep, turn it off,
+# restart it, choose a power profile and set a brightness, and nothing else, all of which
+# whoever holds the machine does with its keys.
+install_power() {
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/power-priv"
+	cat > "$target/etc/doas.d/power.conf" <<'POWERRULE'
+# Written by the installer. The root half of `rang power` and `rang brightness`: it suspends,
+# turns off or restarts the machine, chooses a power profile and sets a brightness, and does
+# nothing else. The keys of the machine do the same without a password.
+permit nopass nolog :wheel as root cmd /usr/libexec/os/power-priv
+POWERRULE
+	chown 0:0 "$target/etc/doas.d/power.conf"
+	chmod 644 "$target/etc/doas.d/power.conf"
+	in_target doas -C /etc/doas.d/power.conf || die "the doas rule written to $target does not parse"
+	[ -x "$target/etc/init.d/os-zram" ] || die "no service os-zram in $target"
+	ln -sf /etc/init.d/os-zram "$target/etc/runlevels/boot/os-zram"
+}
+
 # install_netstate (T08.2, D08.2): the service that writes /run/os/net.state, which os-status
 # (install_login) reads: `rang` under a second name, and the service file of this medium.
 install_netstate() {
@@ -1240,11 +1286,11 @@ install_netstate() {
 #   starts by that path;
 # - /etc/apk/repositories: the branch this medium was built from; without it `apk` on the
 #   installed system knows no repository at all;
-# - the one doas rule of the system (D03.4: doas is for the person at the terminal, who types
-#   the account password): a member of wheel may run ao's root half as root, and nothing
-#   else - that program only installs, tries and removes packages by name, makes the
-#   installed packages match /etc/apk/world (`rang apply`, T05.11) and records the change
-#   in /etc. There is no other way from the user account to root;
+# - a doas rule (D03.4: doas is for the person at the terminal, who types the account
+#   password): a member of wheel may run ao's root half as root - that program only installs,
+#   tries and removes packages by name, makes the installed packages match /etc/apk/world
+#   (`rang apply`, T05.11) and records the change in /etc. It says no more than the general
+#   rule (install_doas) does, and is what is left when somebody takes that one away;
 # - the service `os-try-gc`: removes what `ao try` installed and nobody kept, at every boot
 #   and when started by hand. It never stays "started", so it can be started again.
 install_ao() {
@@ -1271,10 +1317,9 @@ install_ao() {
 
 	mkdir -p "$target/etc/doas.d"
 	cat > "$target/etc/doas.d/ao.conf" <<'DOASRULE'
-# Written by the installer. The only thing the user account may run as root, after typing
-# its own password: the root half of `ao`, which installs, tries and removes packages by
-# name, makes the installed packages match /etc/apk/world (`rang apply`), and records the
-# change in /etc. Nothing else is permitted.
+# Written by the installer. The user account may run this as root, after typing its own
+# password: the root half of `ao`, which installs, tries and removes packages by name, makes
+# the installed packages match /etc/apk/world (`rang apply`), and records the change in /etc.
 permit persist :wheel as root cmd /usr/libexec/os/ao-priv
 DOASRULE
 	chown 0:0 "$target/etc/doas.d/ao.conf"
@@ -1613,13 +1658,13 @@ run_install() {
 
 	log "installing packages into $target (apk --root)"
 	i=0
-	# base_packages/NETWORK_PACKAGES/LOGIN_PACKAGES/fw_packages/extra_pkgs: deliberately
-	# unquoted, one word (package name) per apk argument - all are space-separated lists, never
-	# a single glob-able path. What two of the lists name is installed once.
+	# base_packages/NETWORK_PACKAGES/DOAS_PACKAGES/LOGIN_PACKAGES/fw_packages/extra_pkgs: deliberately
+	# unquoted, one word (package name) per apk argument - all are space-separated lists, never a single
+	# glob-able path. What two of the lists name is installed once.
 	# shellcheck disable=SC2086
 	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
-		add $(base_packages) $NETWORK_PACKAGES $LOGIN_PACKAGES $fw_packages $extra_pkgs
+		add $(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $fw_packages $extra_pkgs
 	do
 		i=$((i + 1))
 		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"
@@ -1717,6 +1762,8 @@ ENTRY
 	install_esp_check
 	install_network
 	install_ao
+	install_doas
+	install_power
 	install_mise_profile
 	install_diskwatch
 	install_commands
