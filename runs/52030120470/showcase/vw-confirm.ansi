@@ -1,0 +1,28 @@
+[7m [1mDisk[0;7m
+[0m-- fs 4 rows ---------------------------------------------------------------------------------------
+[1m  dev       size    used   free    pct  mnt
+[0m  devtmpfs  10.0M   0      10.0M   0%   /dev
+[1m> tmpfs     985.7M  44.0K  985.6M  0%   /run
+[0m  shm       985.7M  0      985.7M  0%   /dev/shm
+  efivarfs  255.9K  6.7K   244.2K  3%   /sys/firmware/efi/efivars
+
+
+
+                               ┌ Confirm: Unmount ──────────────────┐
+                               │ Run this command?                  │
+                               │                                    │
+                               │ [1mumount -- /run[0m                     │
+                               │                                    │
+                               │ [7m>[ No ]<[0m  [ Yes ]                  │
+                               │ [2my run  n/Esc cancel[0m                │
+                               └────────────────────────────────────┘
+
+
+
+
+
+
+
+
+[1;7m>[ Unmount ]<[0m  [ Sync ]
+[7m                                                     Enter run  Tab next  r refresh  ? help  q quit
