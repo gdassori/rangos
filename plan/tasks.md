@@ -496,7 +496,7 @@ No listening sockets. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.4 elogind, doas, power [M3]
 elogind, doas, power. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] with a worker since 2026-12-26 (branch task/T03.4, together with T04.4). Pushed at 3f7ad47 with T04.4 (on top of T11.21); run 52044142966. Conflicts with T08.2; takes main in once T11.21 has landed. Run 52044142966 on 3f7ad47 green, 55 of 55 (log read by the orchestrator): suspend and wake, reboot, power off, the power key and the battery's profile in QEMU. The push with main in it follows, then the pull request. Report and diff read by the orchestrator 2026-12-27: `rang power` without a password is accepted (a closed list of words, what the keys of the machine do as well). Now goes on top of F97 with one push, which proves both; then the pull request.
+- Status: [~] with a worker since 2026-12-26 (branch task/T03.4, together with T04.4). Pushed at 3f7ad47 with T04.4 (on top of T11.21); run 52044142966. Conflicts with T08.2; takes main in once T11.21 has landed. Run 52044142966 on 3f7ad47 green, 55 of 55 (log read by the orchestrator): suspend and wake, reboot, power off, the power key and the battery's profile in QEMU. The push with main in it follows, then the pull request. Report and diff read by the orchestrator 2026-12-27: `rang power` without a password is accepted (a closed list of words, what the keys of the machine do as well). Now goes on top of F97 with one push, which proves both; then the pull request. [Pull request 71](https://github.com/gdassori/rangos/pull/71) at f813418, on top of F97's b19f54b, the merge read by the orchestrator; run 52053991669, review asked.
 - Depends: T03.9, T03.10
 - Done-check: `loginctl list-sessions` shows the greetd session with `XDG_RUNTIME_DIR` set; `loginctl poweroff` in QEMU ends the VM; non-tty `doas -n true` fails, tty `doas true` with `persist` does not prompt twice in one tty; `rang power profile saver --json`, `rang power suspend --json` and `rang brightness --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: suspend on real hardware.
@@ -517,7 +517,7 @@ Firmware trace spike. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T04.4 zram-init and no swap [M3]
 zram-init and no swap. Detail and decisions: `plan/design/04-storage.md`.
-- Status: [~] with a worker since 2026-12-26, together with T03.4 (branch task/T03.4).
+- Status: [~] with a worker since 2026-12-26, together with T03.4 (branch task/T03.4). With T03.4 in pull request 71.
 - Depends: T03.9
 - Done-check: `cat /proc/swaps` lists only `/dev/zram0`; `grep -c resume /proc/cmdline` is 0.
 - Out of scope: the disk-full watcher (T04.6); LUKS unlock (T04.2, T04.3).
