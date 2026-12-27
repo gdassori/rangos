@@ -1,6 +1,6 @@
 # Written for test/showcase.sh (the example views/examples/processes.view asks `ps` for a
 # column the `ps` of the base image does not have). Several widgets in one view: two lines
-# of text, a chart that gains a column every second, a table, two buttons.
+# of text, a chart that gains a value every second, a table, two buttons.
 view "Processes"
 text kernel "Kernel" <- uname -sr
 text load "Load" <- cat /proc/loadavg

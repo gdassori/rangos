@@ -39,8 +39,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   `session-tty`, which starts the launcher's text skin on vt1 and falls back to `/bin/bash -l` on the same
   console if the launcher exits abnormally; on the desktop `session-sway` is unchanged and sway shows the
   launcher. The account's login shell stays bash (ruling 1.26), so ssh, `su` and the serial console are as
-  below. Whether the TTY variants take the launcher or keep the bare `bash -l` of this decision is Q08.4;
-  until it is answered the text below is what T08.1 builds, and T08.15 makes the switch. Mechanism
+  below. The TTY variants take the launcher (Q08.4, decided (a)); T08.15 made the switch. Mechanism
   (greetd, autologin after the LUKS passphrase, tuigreet after logout) unchanged.
 - Superseded in part by ruling 1.24/1.25/X21.8: on the installed system there is no `/data`
   partition to test for (root itself is the one encrypted LUKS2 volume, area 4 X21.2) and the
@@ -74,12 +73,14 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   installer's). The installer adds greetd, greetd-tuigreet, elogind, dbus, bash and tmux (`LOGIN_PACKAGES`,
   `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 keep
   theirs, with the password, and so does the serial line where the installation asked for one, D02.10). Three files of `/usr/libexec/os`, copied from the medium:
-  - `os-greetd start`: what the service `os-greetd` runs, as root, under `supervise-daemon` (greetd ends when its
-    login screen does, and the console must not stay empty). It writes the configuration of greetd for this
-    start to `/run/os-greetd` and becomes greetd. The package's own service `greetd` is not used: its
+  - `os-greetd start`: what init runs, as root, in place of the getty of the first console (the line
+    `::respawn:` of `/etc/inittab`), and again whenever it ends (greetd ends when its login screen does, and the
+    console must not stay empty). It writes the configuration of greetd for this start to `/run/os-greetd` and
+    becomes greetd; what both say goes to the system log. The package's own service `greetd` is not used: its
     configuration is a fixed file, and the decision below is made at each start.
   - `session-tty`: the one place that names what a login starts, for the automatic login and for the one with
-    the password alike. Today `exec $SHELL -l`; T08.15 changes this file and nothing else.
+    the password alike: the launcher, and the login shell when it fails (T08.15, D08.10, "On the first
+    console").
   - `os-status` (D08.2).
 - When the user is logged in without the password. All of this must hold; if anything does not, or cannot be
   told, the login screen asks for the password:
@@ -121,7 +122,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
        has replaced is what the comparison goes by; `rang diff` reports it;
      - the one who typed the passphrase is taken to be the user of the machine.
   3. It is the first time in this boot: `/run/os-greetd`, on the RAM filesystem and root's, is made before
-     greetd starts and is there from then on. A crash of greetd, a restart of the service, a logout or an
+     greetd starts and is there from then on. A crash of greetd, a new start of it, a logout or an
      automatic login that fails all find it. greetd's own mark (`/run/greetd.run`) is a second one.
   4. The account, named by its uid in `/etc/conf.d/os-greetd`, exists and has a password that works, and
      `autologin=` in that file says `yes`.
@@ -134,6 +135,23 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   the time, the name of the account filled in. Printable ASCII and a plain box only, which every console font
   of D03.7 has. The rows of tuigreet for a command, a session and the power are off: they need polkit or change
   what the login starts.
+- The login comes after the services (F97, 2026-12-26). Until then `os-greetd` was a service of the runlevel
+  `default`, and the services after it wrote their lines over the prompt. No order inside the runlevel cures
+  that: `local` declares `after *` and is started last whatever another service declares. So init starts the
+  login, as it does every getty, once `openrc default` has ended: nothing of the runlevel is left to write.
+  - Up to that moment the screen has the messages of the start, as they come; then the login clears it.
+  - A service that did not start is named in a line above the launcher's box (above the prompt when the launcher
+    fails), by `session-tty`, after either way to log in: `Did not start: <names> (see /var/log/messages)`. It compares the runlevels `sysinit`, `boot` and
+    `default` with what OpenRC has as started; the reason is in the system log, which the account can read
+    (group `wheel`). A service of ours that runs once and is over says so (`service_set_value done yes`,
+    `os-try-gc`). The login screen itself does not say it;
+    a daemon that starts and ends later is not told.
+  - The login waits until the services of `default` have been started, in whatever order they are, and not for
+    the network: iwd, NetworkManager and chronyd (T11.21) go to the background without one (their scripts read;
+    chronyd without a network measured, 10 ms), and a service that waits for a connection does not belong in that
+    runlevel. Whatever is slow there is waited for, and a
+    service that never comes back keeps every login away, on this console as on the others, whose gettys have
+    always been started in the same way.
 - Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
   `os.test=1`), with keys typed at the machine's keyboard and the console read back.
 
@@ -177,6 +195,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   time, `disk:full`, red; the login shows the text.
   tmux expands the output of `#(...)` once more (seen with 3.8a: `#{...}` and `#[...]` take effect, a nested
   `#(...)` is dropped), so `os-status` doubles every `#` that comes out of a file. On a terminal it prints plain text.
+  With `--plain` too: that is the line the launcher shows under its box (F98), asked for when a state file or
+  the minute changes, so what `net.state` means is known in one place.
 - **`/run/os/net.state`, the interface (T08.2).** One line, mode 644, replaced by a rename; no file means `off`.
   Its last word says how to read it:
 
@@ -189,8 +209,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 
   The SSID is one line without control, invisible or reordering characters (each is a `?`), at most 20
   characters (a longer one ends in `~`). It is not escaped for tmux or a shell: that is the reader's part.
-- `os-netstate` (OpenRC service, `supervise-daemon`, every variant and the installed system; before the login screen,
-  and not after what brings the network up, or the login would wait for that): `rang` under a second name
+- `os-netstate` (OpenRC service, `supervise-daemon`, every variant and the installed system; the login comes after
+  every service, F97; this one does not wait for what brings the network up): `rang` under a second name
   (`cli/src/netstate.rs`), one process with two sources, asleep until one of them has something:
   - the kernel, through a netlink socket: links and addresses. It alone decides between `off` and connected.
     NetworkManager cannot: it goes on saying "connected" for 6 s after a carrier is lost (seen with 1.58.1), and says nothing
@@ -210,6 +230,12 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - The dispatcher of NetworkManager is in the image but not used: it knows nothing of the strength or of the carrier.
 - tmux options: `mouse on`, `set-clipboard on` (OSC 52 copy to foot or the terminal), `escape-time 10`,
   `history-limit 50000`, `default-terminal tmux-256color`.
+  Colours (F93, 2026-12-26): the dark palette of D08.7, set by `rang session` before the person's files are read,
+  so `~/.tmux.conf` has the last word. tmux 3.8 draws everything of its own (bar, panes, messages, menus, copy
+  mode) with ten named theme colours; those get the palette on a terminal of 256 colours or more, and the console's
+  own white, cyan and black on one with less (tmux would turn the accent into dark blue, 1.6:1). Every text is
+  7:1 or better. The error colour `#ff6b6b` is 6.5:1 on `#14161b`, too little for text: the alert of `os-status`
+  is black on it (7.6:1), bright white on red (7.7:1) on the console. T08.6 takes these values into the one file.
 - Console font: `os-locale` sets Terminus `ter-v28n` on framebuffers 2000 px wide or more (D03.7).
 - Rejected: screen/zellij (tmux is in the base, D4); a custom TUI shell (views cover it).
 
@@ -297,6 +323,9 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   foreground `#d8dee9` (contrast about 13:1, estimate from the luminance formula; T08.6 checks all pairs at 7:1 or better).
   Accent `#6fb1ff`, warning `#f2c94c`, error `#ff6b6b`; none of the status colours is the only signal (text
   labels accompany colour).
+  For T08.6 (F98, 2026-12-26): foot draws `dim` text at 5.9:1 on this ground by itself. Its `dim7` has to be the
+  muted text of D08.10 (`#a9b4c6`, 8.6:1, seen on a picture) and its `regular7` the foreground, or foot does not
+  apply it. The film's test disk has both; no file of the product configures foot yet.
 - Accessibility v1: keyboard-only operation for everything in the table below; font and UI scale
   (`rang ui scale <1.0-2.5>` sets sway output scale and foot font size); high-contrast variant of the palette
   (`rang theme contrast`); 32 px cursor option; no flashing animations (sway has none). Screen readers
@@ -405,9 +434,35 @@ rendered to `plan/notes/launcher-{desktop,tty}-{dark,light}.png`.
 
 The process on vt1 is supervised by `session-tty`, a short script: it runs the launcher, and when the launcher
 exits with a status other than "log out" it starts `bash -l` on the same console and prints one line saying
-so. A broken launcher can therefore never leave a console with nothing on it. This is the one design decision
-left to the user for the TTY variants (Q08.4): the alternative is to keep D08.1's bare `bash -l` there and
-make the launcher desktop-only.
+so. A broken launcher can therefore never leave a console with nothing on it. (Q08.4, decided 2026-12-25: (a),
+the TTY variants have it as well as the desktop.)
+
+**On the first console** (T08.15, 2026-12-27; `cli/data/session/session-tty`, tested by `test/login.py`).
+- The launcher runs with `--home` and is left in one way, the system row `log out`: status 0, `session-tty` ends,
+  and the login screen comes back. `Esc` does not leave it. In a launcher started by hand the row says that only the
+  one a login started can end the session; it needs no verb of `rang`.
+- Every other status (3, a signal, a program that is not there) gives the login shell of the account on the same
+  console, blank but for `The launcher ended (status N). This is a shell: exit logs out.`; the status is in the
+  system log too. The launcher is not started again in that login, so the bound on a launcher that always fails is
+  one start for each login, and a login after the first of a boot needs the password.
+- `session-tty` starts it with job control, so that the console comes back to it when the launcher is killed
+  while a program has it, and puts the modes of the terminal back: a killed launcher cannot.
+- It starts it through the login shell (`$SHELL -lc "exec os-launcher ..."`, fixed words only). No shell comes first any more, and what
+  `/etc/profile`, `/etc/profile.d` and the user's own files set (the settings of mise, the PATH) has to hold
+  for the programs started from the box. A file of the user that ends the shell, or that starts something else in
+  its place on this console, does so here as it did in the shell of D08.1.
+- What a login has to be told stands above the box, a line each, from files named by `--notice`: the notice of a
+  full disk (`/run/os/disk.notice`, T04.6), that of the partition the machine starts from
+  (`/run/os/esp.notice`, F93) and the services that did not start (F97). The files are read when the
+  launcher starts, each time a file in `/run/os` changes and with the clock, so a disk that fills up while the box
+  is on the screen is told at once; a login shell alone tells it only when it starts. On a console of 25 rows the
+  box moves down to make room and keeps the ten rows it needs.
+- The console of the kernel sends `M-Enter` as `ESC` and Enter, one after the other, and the launcher could read the
+  first alone: it was then the keys Esc and Enter, by chance. An Enter or a digit that comes within 50 ms of an
+  Esc is now the key with Alt.
+- `exit` in the shell of `M-Enter` brings the box back at once, whatever the last command's status was. The screen is held
+  (`[exit N] press a key`) for a shell only when it failed within 1.5 s, which is a shell that did not come up.
+- The login shell in `/etc/passwd` stays what it is; ssh, `su` and the serial console are unchanged.
 
 **Candidates considered.** The package mirror was not reachable from the design session (the proxy refused
 it) and there was no container daemon there, so the design was written with no package size measured:
@@ -591,6 +646,11 @@ adds tokens to it rather than colours of its own.
   neither console font of D03.7, so on the console the selected-row mark is a glyph both fonts hold (U+2588
   `█` is measured present); the launcher task picks it from the measured set and its test asserts that it is
   stored on vt1.
+- Text styles (F98, 2026-12-26; `views/tui-kit/src/look.rs`, the launcher's and `vw run`'s). On the text console
+  `dim` and `reversed with bold` both give the dark grey of entry 8: 2.8:1 on black, 3.2:1 on the grey of a
+  reversed cell (seen on a picture of vt, kernel 7.3.11). So on the console (`TERM=linux`) muted text is plain
+  text, and nothing anywhere is reversed and bold; `dim` is for lines and for what cannot be used. Not solved:
+  inside tmux on the console a program does not know where it is, and `dim` is expected to stay dark there (not tried).
 - Shape. Desktop card: 680 px wide, 14 px corner radius, 1 px hairline, a soft shadow drawn by the client
   (sway draws none), rows 42 px. Text skin: 76 columns, square corners, one blank row above and below the list.
 - Motion. Desktop only: the card fades in and rises 8 px over 120 ms; the selection bar slides 80 ms; hiding
@@ -758,7 +818,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 - R08.4: Wayland offers no isolation between same-uid apps (certain, medium). Mitigation: sandbox boundary (D08.5), honesty in docs.
 - R08.5: no screen reader at v1.0 (certain, medium for blind developers). Mitigation: Q08.3; TTY keyboard-only operation.
 - R08.6: tmux prefix `C-Space` collides with an editor binding (low, low). Mitigation: configurable in `~/.tmux.conf.local` (superseded path, was `/data/home/.tmux.conf.local`). <!-- privacy-check: allow: tmux dotfile suffix, not a hostname -->
-- R08.7: the launcher on vt1 fails and leaves a console nobody can use (low, high). Mitigation: `session-tty` falls back to `bash -l` on any abnormal exit (D08.10, T08.15 tests it by killing the launcher).
+- R08.7: the launcher on vt1 fails and leaves a console nobody can use (low, high). Mitigation: `session-tty` falls back to `bash -l` on any abnormal exit (D08.10, "On the first console"; `test/login.py` kills it, by itself and under a program, and makes it fail at every start).
 - R08.8: the surface skin (layer surface, software drawing) misses its size or latency budget (medium, low). Mitigation: the text skin in a floating foot ships first and stays as the fallback (D08.10, T08.18, T08.19; precedent Q07.1).
 - R08.9: a same-uid process plants a look-alike `.desktop` file or a program in `~/.local/bin` (low, medium). Mitigation: `user` tag, system rows rank first, the footer shows the real argv (D08.10 Security).
 - R08.10: a user who wanted a shell prompt meets a box (certain for some, low). Mitigation: one keystroke to a shell (`M-Enter`, `Mod+Return`), Q08.4 lets the user keep bash on the TTY variants.
@@ -768,7 +828,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 - Q08.1: Decided 2026-12-24 (ruling 1.23): (a) yes, autologin when the root is encrypted (superseded: was "`/data`"), else no.
 - Q08.2: Decided 2026-12-24 (ruling 1.23): (a) v1.0 if T08.4 shows the delta under 15 MB xz; otherwise (b) v1.1.
 - Q08.3: Decided 2026-12-24 (ruling 1.23): (a) none for v1.0; (b) TTY only (`espeakup`) as a v1.1 milestone; say so on the website.
-- Q08.4 (open, ruling 1.36): is the launcher also what vt1 shows after login on the TTY variants (`core-hw`, `core-vm`)? (a) yes: `session-tty` starts the launcher, falls back to `bash -l` if it fails, the account's shell stays bash; (b) no: the TTY variants keep the bare `bash -l` of D08.1 and the launcher is desktop-only plus `rang launcher`. Recommendation: (a), the ruling says "default of the OS", not of the desktop. Blocks T08.15.
+- Q08.4: Decided 2026-12-25 (ruling 1.38): (a). The question was: is the launcher also what vt1 shows after login on the TTY variants (`core-hw`, `core-vm`)? (a) yes: `session-tty` starts the launcher, falls back to `bash -l` if it fails, the account's shell stays bash; (b) no: the TTY variants keep the bare `bash -l` of D08.1 and the launcher is desktop-only plus `rang launcher`. Recommendation: (a), the ruling says "default of the OS", not of the desktop. Built by T08.15.
 - Q08.5 (open, ruling 1.36): the launcher's key on the desktop. (a) `Mod+Space` for the launcher (as `M-Space` on the TTY), the agent window moves to `Mod+a` (as `M-a`), `Mod+d` stays as a second launcher binding; (b) keep D08.9 as approved: launcher `Mod+d`, agent `Mod+Space`. Recommendation: (a). Blocks T08.18 (the binding only).
 - Q08.6 (open, ruling 1.36): the launcher's name. (a) no name of its own: `rang launcher`, binary `os-launcher`; (b) a short name of the user's choosing, in the line of `ao` and `smith`, with a collision check like T05.10 before it is used. Recommendation: (a) until the user gives one; a rename later touches one binary and one verb. Blocks nothing.
 

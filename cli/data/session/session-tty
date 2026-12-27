@@ -4,8 +4,58 @@
 # (os-greetd names this file, in one place, for both). It runs as the user, with the
 # console as its terminal and the variables of the session (HOME, USER, SHELL,
 # XDG_RUNTIME_DIR, ...) set; when it ends, the login screen comes back.
-# Today: the login shell of the account, as a login shell. The launcher is started here
-# (T08.15).
+#
+# It runs the launcher (T08.15, D08.10). Alt+Enter there gives a shell, and `exit` brings the
+# launcher back. The launcher ends with status 0 for one reason, `log out`: then the session
+# ends. Any other end (it cannot use the terminal, it was killed, it is not there) gives the
+# login shell of the account in its place, after a line that says so. It is not started
+# again, so one that always fails is run once in a login and never in a loop.
+#
+# The launcher shows what the system has to say above its box, from files (--notice): the
+# notice of a full disk (rang disk-watch), that of the partition the machine starts from
+# (esp-check), and the line about the services that did not start (F97). A login shell shows
+# the first two by itself: /etc/profile.d/diskwatch.sh of the installer names them too.
+LAUNCHER=/usr/libexec/os/os-launcher
+DISK=/run/os/disk.notice
+ESP=/run/os/esp.notice
+
+not_started() {
+	[ -d /run/openrc/started ] || return
+	for link in /etc/runlevels/sysinit/* /etc/runlevels/boot/* /etc/runlevels/default/*; do
+		name=${link##*/}
+		[ -L "$link" ] || continue
+		# done: a service of ours that runs once and is over (os-try-gc).
+		for mark in "started/$name" "inactive/$name" "starting/$name" "options/$name/done"; do
+			[ ! -L "/run/openrc/$mark" ] && [ ! -e "/run/openrc/$mark" ] || continue 2
+		done
+		printf ' %s' "$name"
+	done
+}
 [ -x "${SHELL:-}" ] || SHELL=/bin/sh
 export SHELL
+
+failed=$(not_started)
+[ -z "$failed" ] || failed="Did not start:$failed (see /var/log/messages)"
+said=
+if [ -n "$failed" ]; then
+	said=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/os-login.XXXXXX") && printf '%s\n' "$failed" > "$said"
+fi
+
+# Through the login shell, which becomes the launcher: what a login sets (/etc/profile, the
+# files of the user) holds for the programs started from it. With job control, so that the
+# terminal comes back here when the launcher is killed while a program of its has it.
+terminal=$(stty -g)
+set -m
+"$SHELL" -lc "exec $LAUNCHER --home --notice $DISK --notice $ESP${said:+ --notice $said}"
+status=$?
+set +m
+[ -z "$said" ] || rm -f "$said"
+[ "$status" -ne 0 ] || exit 0
+
+logger -t session-tty "the launcher ended with status $status: a shell in its place" 2>/dev/null
+# A killed launcher leaves its box on the screen and the terminal as it had it.
+stty "$terminal"
+printf '\033[m\033[?25h\033[2J\033[H'
+[ -z "$failed" ] || echo "$failed"
+echo "The launcher ended (status $status). This is a shell: exit logs out."
 exec "$SHELL" -l

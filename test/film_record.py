@@ -78,6 +78,7 @@ WAIT = 30 * SLOW
 FRAMES_MAX_BYTES = 700 * 1024 * 1024
 # What may stand after a question of the console: nothing, or its cursor, which is like no letter.
 REST = rf"[\s_{film_read.UNKNOWN}]*$"
+BOX = r"Tab +M-Enter shell"  # the footer of the launcher's box, whatever is in it
 # From the last character of a secret to the picture that must not show it.
 ECHO = 0.5
 # A secret is typed when nothing but the cursor has changed for STILL seconds, waited for as
@@ -589,38 +590,36 @@ def unlock(op, passphrase):
     op.asked_at = at, op.secret(asked, question, passphrase)
 
 
-def ready(op):
-    """Waits until the test disk has its keyboard and mouse set up (test/film-disk-guest.sh):
-    the login does not wait for that, and sway looks for them when it starts."""
-    op.prime()
-    end = time.monotonic() + WAIT
-    while "film-ready" not in (qemu.run_capture(op.vm, "ls /run/film-ready 2>/dev/null", timeout=20 * SLOW)[0] or ""):
-        op.lines()
-        if time.monotonic() > end:
-            raise Stuck(f"the devices of the test disk were not set up within {WAIT:.0f} s")
-        time.sleep(0.2)
+def rows(op):
+    """What is on the screen, row by row, without the cursor, which blinks: at the end of a row,
+    or inside one, as in the login screen, where a frame follows it. A row with nothing else
+    on it is none."""
+    lines = (re.sub(rf"[_{film_read.UNKNOWN}]", " ", line).rstrip() for line in op.lines()[1])
+    return [line for line in lines if line]
 
 
 def login(op):
     """The login of the installed system (T08.1): the passphrase was the only question, the
-    user is in a shell. Then `sway`, typed. When the login starts the session itself, this
-    function is what changes."""
-    prompt = r"^\S+:~[$]"
+    user has the launcher (T08.15). The services have started by then: nothing is written to
+    the screen after the box (F97) but the status fields. Then `sway`, typed. When the login
+    starts the session itself, this function is what changes."""
     question = ("a question for a name or a password", r"\blogin:|[Pp]assword:|Username:")
-    at = op.wait("the shell of the user", prompt + REST, timeout=60 * SLOW, last=True, never=question)
-    op.found("login", at, prompt, "the prompt of the shell; no question came before it")
-    op.pause(2.0)
-    ready(op)
-    # What sway says while it runs would come out on the console, over the prompt, when it ends.
-    op.type("sway 2>sway.log\n", pace=0.15)
+    at = op.wait("the launcher of the user", BOX, timeout=60 * SLOW, never=question)
+    op.found("login", at, BOX, "the launcher; no question came before it")
+    before = [x for x in rows(op) if " bat:" not in x]
+    op.pause(3.0)
+    after = [x for x in rows(op) if " bat:" not in x]
+    if after != before:
+        raise Stuck(f"something was written on the screen after the launcher had come ({len(before)} rows, then {len(after)})")
+    op.type("sway\n", pace=0.15)
 
 
 def session(op):
     # D08.3: the session starts with the launcher shown.
     launcher = op.window("the launcher", r"^os\.launcher$", timeout=60 * SLOW)
     op.area = launcher["area"]
-    text = r"Type the name of a program"
-    op.found("session", op.wait("the launcher", text), text)
+    # In the box is what was started last from it, which is sway itself, or a hint: not waited for.
+    op.found("session", op.wait("the launcher", BOX), BOX)
     op.move(1180, 690)
     op.pause(1.2)
     op.key("esc")
@@ -639,7 +638,9 @@ def terminal(op):
     op.pause(0.8)
 
     op.type("vw run services\n", pace=0.12)
-    row = r"^[> ] \S+ +\[ +(started|stopped) +\]"
+    # The side of the frame, the mark of a state: signs the reader takes for others, or for
+    # none in the finished film.
+    row = r"^\S? +\S+ +(\S )?(started|stopped)( |$)"
     at = op.wait("the services", row)
     op.found("services", at, row, "a row of the table")
     op.pause(1.6)
@@ -658,7 +659,7 @@ def terminal(op):
     op.pause(0.7)
 
     op.type("vw run processes\n", pace=0.12)
-    row = r"^[> ] \d+ +\S+ +[0-9][0-9.]*[kmg]? +\S"
+    row = r"^\S? +(> )?\d+ +[a-z]\S* +[0-9][0-9.]*[kmg]? +\S"
     op.found("processes", op.wait("the processes", row), row, "a row of the table")
     op.pause(2.5)
     op.type("/foot\n", pace=0.2)
@@ -703,7 +704,7 @@ def launcher(op):
     here = op.area
     op.key("meta_l", "d")
     op.area = op.window("the launcher", r"^os\.launcher$")["area"]
-    op.wait("the launcher", r"Tab +M-Enter shell")
+    op.wait("the launcher", BOX)
     op.pause(0.6)
     op.type("to", pace=0.25)
     text = r"Enter +run /usr/bin/top"
@@ -716,7 +717,7 @@ def launcher(op):
     op.found("program", op.wait("the program the launcher started", text), text)
     op.pause(2.5)
     op.type("q")
-    op.wait("the launcher after its program", r"Tab +M-Enter shell")
+    op.wait("the launcher after its program", BOX)
     op.pause(0.8)
     op.key("esc")
     op.window("the launcher", r"^os\.launcher$", there=False)
@@ -771,9 +772,9 @@ def leave(op, user):
     op.move(*button, seconds=0.9)
     op.pause(0.5)
     op.button("left")
-    op.wait("the console after the session", r"[$] sway 2>sway\.log$")
+    op.wait("the launcher after the session", BOX)
     op.pause(1.5)
-    op.type("exit\n", pace=0.15)
+    op.type("log out\n", pace=0.15)
     # The login screen, with the name of the account and the question for its password: from the
     # logout on it is asked for. It is not answered here (test/greetd.sh does that).
     name = rf"Username: +{re.escape(user)}\b"

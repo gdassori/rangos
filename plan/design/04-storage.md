@@ -238,7 +238,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
     and every five minutes. Nothing that already runs on the installed system has a timer, and D04.11's weekly backup wants cron
     too; a run takes milliseconds. `crond` gets `-l 9`, or each start would be a line in the system log.
   - **What it does.** The percentage is `df`'s. From 90 %: the notice `/run/os/disk.notice` (in memory: it can be written when the
-    disk is full), which `/etc/profile.d/diskwatch.sh` shows in an interactive login shell. From 95 %: empties `/var/cache/apk`
+    disk is full), which `/etc/profile.d/diskwatch.sh` shows in an interactive login shell, and the launcher on the first console above its box (T08.15). From 95 %: empties `/var/cache/apk`
     (not while apk holds its lock) and `~/.cache/mise` of every account with a uid from 1000, and nothing else. From 98 %: the notice
     says that programs are about to fail. Under 90 % the notice goes. A purge is one line in the system log.
   - **Whose rights.** `~/.cache` belongs to the account and may hold any link, while the watcher is root. So the cache of an account
@@ -385,7 +385,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 ## Risks
 - R04.1: LUKS passphrase lost. Likelihood medium, impact high (data loss). Mitigation: recovery key slot, header backup, restic backup. Unaffected; the stakes are higher now (the LUKS volume is the whole system, not just `/data`), noted for emphasis.
 - R04.2: 1 GiB argon2id on a 4 GiB machine fails or swaps. Likelihood medium, impact medium. Mitigation: installer lowers pbkdf memory (D04.3). "With a RAM root" dropped (no RAM root competes for memory at unlock time any more; if anything this risk is slightly lower now).
-- R04.3: Superseded by ruling 1.24 for the installed system: there is no "pack first, UKI rename last" sequence to interrupt (D02.9's hook writes to a temp dir and renames once); ESP corruption on power loss is now bounded by having only the loader + one UKI + its `.bak` to lose, with the previous good UKI the recovery path (plus the live USB, ruling 1.28). `fsck.vfat` at boot and live USB repair are unaffected.
+- R04.3: Superseded by ruling 1.24 for the installed system: there is no "pack first, UKI rename last" sequence to interrupt (D02.9's hook writes to a temp dir and renames once); ESP corruption on power loss is now bounded by having only the loader + one UKI + its `.bak` to lose, with the previous good UKI the recovery path (plus the live USB, ruling 1.28). `esp-check` looks at the ESP at boot (D02.9, F93), repairs only what touches no file and says the rest; the repair of that is by hand from the live USB (`docs/recovery.md`).
 - R04.4: `--allow-discards` leaks free-space pattern. Likelihood certain, impact low. Mitigation: documented; option to disable. Unaffected.
 - R04.5: keyboard not working at the passphrase prompt. Likelihood medium, impact high. Mitigation: mkinitfs's stock early module set (not our own D02.4 list any more, 02 D02.10), serial fallback, recovery doc.
 - R04.6: Superseded by ruling 1.24 (no desktop-pack ESP budget to get wrong, D04.12's 512 MiB headroom is generous against a single UKI pair).
