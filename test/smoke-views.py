@@ -11,7 +11,8 @@ pictures of views (images.<picture>.view). For each one: its step is ok, the tex
 there, the view is not an empty frame (site/lib.py view_frame_problems, as the showcase
 and the site checker test it) and it shows the data of its source, by the checks
 test/showcase.py makes of the same view. At least two views must be there, and the
-terminal must have been wide and tall enough to draw them (run.json view_window).
+terminal must have been wide and tall enough to draw them (run.json view_window): without that
+no view was shown, and it is the only thing said.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import json
@@ -53,6 +54,14 @@ def main():
     except (OSError, ValueError) as e:
         print(f"FAIL - {report}/run.json can be read ({e})")
         return 1
+    # First, and alone if it fails: in another size no view was tried (F108).
+    window = re.fullmatch(r"(\d+)x(\d+)", str(run.get("view_window", "")))
+    step = run["steps"].get("terminal") if isinstance(run.get("steps"), dict) else None
+    if not check(f"the terminal window of the views is at least {MIN_COLUMNS}x{MIN_LINES} characters and stays so "
+                 f"(it is {run.get('view_window') or 'unknown'}, step terminal: {step or 'not there'})",
+                 step == "ok" and bool(window) and int(window.group(1)) >= MIN_COLUMNS and int(window.group(2)) >= MIN_LINES):
+        print("smoke-views: the terminal had the wrong size, so no view was shown", file=sys.stderr)
+        return 1
     images = run.get("images") if isinstance(run.get("images"), dict) else {}
     steps = run.get("steps") if isinstance(run.get("steps"), dict) else {}
     views = sorted((png, info) for png, info in images.items() if isinstance(info, dict) and info.get("view"))
@@ -61,10 +70,6 @@ def main():
     failed = sorted(name for name, result in steps.items() if name.startswith("view-") and result != "ok")
     check("every view step of the driver is ok" + (f" (not ok: {', '.join(failed)})" if failed else ""),
           not failed and any(name.startswith("view-") for name in steps))
-    window = re.fullmatch(r"(\d+)x(\d+)", str(run.get("view_window", "")))
-    check(f"the terminal window of the views is at least {MIN_COLUMNS}x{MIN_LINES} characters "
-          f"(it is {run.get('view_window') or 'unknown'})",
-          bool(window) and int(window.group(1)) >= MIN_COLUMNS and int(window.group(2)) >= MIN_LINES)
     for png, info in views:
         name = png[: -len(".png")]
         checks = CHECKS.get(info["view"])
