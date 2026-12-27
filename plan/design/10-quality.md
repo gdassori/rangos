@@ -215,15 +215,22 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 | `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | not built | same |
 | pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | not built | `stat` |
 | live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 25 MB / n/a | `stat` |
-| boot to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s median of 5 (TCG: separate budget) | 1.4-1.6 s | `test/boot.sh` timing |
-| boot to `OS-READY`, core-hw and desktop, KVM (live medium) | estimate; 3.1 s measured with NM + eudev (03 spike S2); not a gate until T03.2 sets the budget (X8) | 3.1 s | same |
-| boot to `OS-READY`, **installed system**, KVM, disk + LUKS2 unlock (new, ruling 1.24/X21.2; D10.1's `--disk` boot mode) | estimate, no gate until first measured; expect slower than the live medium (`mkinitfs` cryptsetup prompt, `fsck`, real `switch_root` vs. tmpfs) | not measured | T10.2's `--disk` mode timing |
+| start of the kernel to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s, median of 3: a gate since T03.2 (X8) | 2.2 to 3.1 s from power on, firmware included (19 runs of CI, 2026-12-27) | `test/boot-times.sh`, every run of CI |
+| the same, core-hw and desktop | no number yet: the rule below | from power on, before T03.2: 3.4 to 4.7 s and 7.9 to 11.8 s | same |
+| start of the kernel to the login, **installed system**, KVM, disk + LUKS2, the passphrase typed at once (ruling 1.24/X21.2) | no number yet: the rule below | from power on 6 to 7.5 s to the login prompt, 3.1 to 3.7 s of them after the passphrase | the line `DISKBOOT: since the kernel's start` of every test that logs in on a disk; `test/installed-network.sh` requires it |
 | RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate; live medium only, budget tied to the RAM root, X21.1) | 123 MB | `test/run.sh 'free -m'` |
 | disk used after install, before any `ao add` (new, ruling 1.24) | estimate, no gate until first measured | not measured | `test/run.sh 'df -h /'` on the installed image |
 | `vw run --once` shipped view | <= 100 ms | not measured | `time` |
 | `ao which` lookup (renamed from "command-not-found lookup", ruling 1.27) | <= 5 ms (area 5 D05.6) | n/a | T05.5 |
 | agent-less view `check` | <= 20 ms/file | not measured | `time` |
-- Median of 5 boots; the first boot after image change is discarded; the number and the commit are
+- Boot times (T03.2). They count from the start of the kernel, by the guest's own clock: the
+  second before it is the firmware's. The time from power on is recorded next to it.
+  The rule for a variant that has no number: from the medians of five green runs on `main` the
+  middle one, times 1.25, rounded up to 0.1 s. In the 19 runs the slowest machine of CI took 1.23
+  and 1.26 times the middle one from the start of the kernel to the first line of OpenRC (core-hw,
+  desktop), and 1.5 times the fastest, so one run alone cannot give the number. With the
+  tolerance of 15 % a good image then stays green on a machine slower than any seen.
+- The live medium: median of 3 boots. The others, once `test/perf.sh` exists: median of 5 boots; the first boot after image change is discarded; the number and the commit are
   appended to `perf/history.tsv` (a graph in the docs site, D11.6). Tolerance: +5% on sizes,
   +15% on timings (noise on shared runners).
 - Why. The size and speed claims are the product's difference (D01.1); they are enforced like features.
