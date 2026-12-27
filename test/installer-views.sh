@@ -143,6 +143,7 @@ exit \$rc") || true
 awk '$2=="/" {print "ROOT:", $1, $3}' /proc/mounts
 echo "HOSTNAME: $(hostname)"
 echo "ID: $(id)"
+echo "KEYBOARD: $(/usr/libexec/os/keyboard show)"
 GUEST
 )
 	set +e
@@ -158,6 +159,7 @@ GUEST
 	fi
 	check "its root is /dev/mapper/${PRODUCT_ID}-root ext4" line "$out" "ROOT: /dev/mapper/${PRODUCT_ID}-root ext4"
 	check "its hostname is the one typed in the user step ($TESTHOST)" line "$out" "HOSTNAME: $TESTHOST"
+	check "its keyboard layout is the one chosen on the first screen" line "$out" "KEYBOARD: it"
 	if printf '%s\n' "$out" | grep -q "^ID: uid=[0-9]*($TESTUSER) .*(wheel)"; then
 		ok "$TESTUSER, the user of the answers file, is a member of wheel"
 	else
@@ -356,6 +358,22 @@ text "/usr/libexec/os/installer-wizard /tmp/wizard-answers.toml; echo WIZARD_RC=
 key Enter
 need "the wizard opens on its first screen" 15 "Press Enter to start."
 if [ ! -e "$STATE" ]; then ok "nothing is created before Enter"; else bad "$STATE exists before Enter"; fi
+# The keyboard layout (F95): asked before anything else.
+expect "it says which keyboard layout there is" 5 "Keyboard layout: US English (us)."
+text "nosuch"
+key Enter
+expect "a layout there is not is refused" 10 "keyboard: there is no keyboard layout 'nosuch'"
+if [ ! -e "$STATE" ]; then ok "and nothing is recorded"; else bad "$STATE exists after a refused layout"; fi
+text "it"
+key Enter
+expect "another one is used at once" 10 "keyboard layout: Italian (it), on the screen and keyboard of this machine from now on"
+expect "this terminal is not the console, and it is said that it keeps its own" 10 "NOTE: this terminal (/dev/pts/"
+expect "a few characters can be tried" 10 "Try it: type a few characters"
+text "try @#"
+key Enter
+expect "the question again, with the layout chosen" 10 "Keyboard layout: Italian (it). For another one"
+if [ "$(ls /etc/keymap)" = it.bmap.gz ] && [ "$(installer show keyboard)" = "Italian (it)" ]; then ok "the medium has it"; else bad "the medium does not have it"; fi
+show
 key Enter
 
 # Step 1: network.
@@ -443,6 +461,7 @@ else
 	show
 	finish
 fi
+if screen | grep -qxF "Keyboard layout: Italian (it)."; then ok "with the name of the keyboard layout"; else bad "without the name of the keyboard layout"; show; fi
 paste_secret
 if wait_line 10 "Disk passphrase, again:"; then ok "it is asked a second time"; else bad "no second prompt"; show; fi
 if screen | grep -qF -f "$PASS"; then bad "the passphrase is on the screen"; else ok "what was typed is not on the screen"; fi

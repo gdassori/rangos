@@ -37,6 +37,11 @@
 # MEDIUM_FILES="<file>:<guest path> ..." and MEDIUM_SETUP=<commands> (env vars, optional,
 # T11.21): files put on the live medium (as GUEST_FILES, test/common.sh) and commands run
 # there as root, both before the install: what a person did on the medium.
+# KEYBOARD=<name> (env var, optional, F95): the keyboard layout asked of the installer.
+# SECRET_TAIL=<characters> (env var, optional, F95): put after both generated secrets, for a
+# test that types them on such a keyboard. Not a secret; no quote or backslash is needed.
+# DISK_SETUP=<commands> (env var, optional, F95): run as root on the medium once the system is
+# installed, with it mounted at /mnt: what a test needs on the disk.
 # SCREEN_ONLY=1 (T02.19, opt-in): the disk of an install with the defaults, which asks for its
 # passphrase on the screen and leaves the serial line alone (test/screen.sh). DESKTOP=1 is
 # such an install too: its film shows the screen, and the smoke test adds the serial line to
@@ -56,10 +61,10 @@ ROOT=$(dirname "$TESTDIR")
 
 mkdir -p "$(dirname "$out")"
 rm -f "$out"
-# ESP 512 MiB (D04.12) + root: 1536 MiB leave 961 for it. Measured (T05.12, without firmware:
-# no real hardware to support in a VM): 547 of them in use at the worst moment of the install,
-# which is 226 of packages, 167 of their files, kept for `rang rollback`, 139 of boot-image in
-# /tmp and 15 of the rest; 419 once it is done. So over 400 are free for what comes next, and
+# ESP 512 MiB (D04.12) + root: 1536 MiB leave 961 for it. In use (T05.12, without firmware: no
+# real hardware to support in a VM) are some 650 of them at the worst moment of the install,
+# which is 301 of packages, 195 of their files, kept for `rang rollback`, 139 of boot-image in
+# /tmp and 15 of the rest; 520 once it is done. So some 400 are free for what comes next, and
 # it is still well inside the "4 GiB or less, sparse" host budget.
 # DESKTOP=1 (T10.13, opt-in): also installs sway/chromium/... (below) for the graphical
 # smoke test; those add ~450 MiB installed, so the nominal disk is bigger too. Still sparse
@@ -82,13 +87,15 @@ more_pkgs=""
 
 serial_answer='serial_console = "yes"'
 [ -z "${SCREEN_ONLY:-}${DESKTOP:-}" ] || serial_answer=""
+keyboard_answer=""
+[ -z "${KEYBOARD:-}" ] || keyboard_answer="keyboard = \"$KEYBOARD\""
 
 mkdir -p "$ROOT/out/test"
 passf="$ROOT/out/test/mkinstalled.$$.pass"
 userpassf="$ROOT/out/test/mkinstalled.$$.userpass"
 cleanup() { rm -f "$passf" "$userpassf"; }
 trap cleanup EXIT
-gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$1"); }
+gen_secret() { (umask 077 && { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; printf '%s' "${SECRET_TAIL:-}"; } > "$1"); }
 gen_secret "$passf"
 gen_secret "$userpassf"
 [ -s "$passf" ] && [ -s "$userpassf" ] || { echo "could not generate the test secrets" >&2; exit 1; }
@@ -135,6 +142,8 @@ cat >> /mnt/etc/conf.d/os-greetd <<'FILMLOGIN'
 # Test disk only (test/mkinstalled.sh).
 grep -qw os.film=1 /proc/cmdline || autologin=no
 FILMLOGIN
+# Nor may elogind, at boot (T05.3, install_boxes of the installer).
+rm -r /mnt/var/lib/elogind/linger
 [ -e /mnt/etc/init.d/seatd ] && ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
 
 # Fixed output size (headless backend, no real GPU/monitor - see the DRM-backend deviation
@@ -340,6 +349,7 @@ user = "$DEFAULT_USER"
 user_password_file = "/tmp/userpass"
 packages_extra = "$desktop_pkgs$doas_pkgs$more_pkgs"
 $serial_answer
+$keyboard_answer
 ANSWERS
 ${MEDIUM_SETUP:-}
 install_start=\$(date +%s)
@@ -363,8 +373,11 @@ $desktop_setup
 
 $doas_setup
 
+${DISK_SETUP:-}
+
 umount /mnt/sys /mnt/proc /mnt/dev
 echo "mkinstalled: cmdline: \$(tail -n 1 /mnt/etc/kernel/cmdline)"
+echo "mkinstalled: keyboard: [\$(ls /mnt/etc/keymap 2>/dev/null)] [\$(ls /mnt/etc/runlevels/boot | grep -x loadkmap)]"
 echo "mkinstalled: login on the serial line: \$(grep -c '^ttyS0:' /mnt/etc/inittab)"
 
 # Test-only boot-report (never the product's init path, T02.15 Done-check): proves the root

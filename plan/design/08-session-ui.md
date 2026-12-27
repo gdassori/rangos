@@ -256,7 +256,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   chosen by `os-display` from the panel's physical size: scale = clamp(round(dpi/96 x 4)/4, 1, 2.5)
   (sway supports fractional scale); the user can pin it.
 - Input defaults: libinput touchpad `tap enabled`, `natural_scroll enabled`, `dwt enabled`;
-  keymap from the installer (`xkb_layout`); `repeat_delay 300`, `repeat_rate 40`.
+  keymap from the installer (D03.15: `XKB_DEFAULT_LAYOUT` and `_VARIANT` from the login shell, so no
+  `xkb_layout` line; one in the user's own configuration wins); `repeat_delay 300`, `repeat_rate 40`.
 - Idle: `swayidle` locks with `swaylock` after 10 min, DPMS off after 15, never suspend automatically on AC
   (the user opts in). Lock uses the account password (PAM).
 - Xwayland: not installed (1.7 MiB, not needed by Chromium Wayland); boxes that need X use their own.
@@ -575,7 +576,7 @@ then prefix, then start of a word inside the name (`fox` in `fire-fox`), then su
 case-insensitively, a row's description is matched only from three characters on and counts as the lowest
 class; (2) inside a class, kind: `program`/`app`, `view`, `system`, `install`, in that order, so that an
 installed thing is never below an installable one of the same match quality, while an exact name that is not
-installed is above a loose match that is; (3) frecency from history, the formula of D07.7 so views and
+installed is above a loose match that is, and with one exception (F113, below); (3) frecency from history, the formula of D07.7 so views and
 programs age alike: `sum of 0.5^(age_days/10)` over the row's launches; pinned rows first; (4) shorter name,
 then name. At most 8 rows are shown (9 with the agent row); `Alt+1`..`9` pick one. With an empty box the list
 is the pins followed by the five highest frecency rows ("home" state). The ordering is a pure function of the
@@ -604,7 +605,7 @@ for display as in D07.2's confirm modal.
 | `view` | `vw run <name>` as a text program on the TTY variants; `vw-gui <name>` on the desktop when T07.7 has delivered it, else `vw run` in foot (Q07.1). |
 | `system` | The `rang` verb of the row. `session` attaches the tmux layout; `shell` is the terminal (below); `agent` is `rang agent start`. |
 | `install · <route>` | Nothing is installed by the first Enter. The footer becomes a choice, D05.6's own: `[a] install`, `[t] try`, `Esc`. On `a` or `t` the launcher runs the argv that `ao which --json <name>` returns for that choice, as a text program (so `ao`'s own output, its password or broker prompt and its failure are in front of the user), and on exit 0 runs the command that was typed, with its arguments. `note` rows print their text; `alias` rows offer the real name. |
-| `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start -- <text>`, the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id; which one: "As built, T08.17"); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
+| `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start <id> --message <text>` (F112; it was `-- <text>`), the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id; which one: "As built, T08.17"); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
 | Text with shell syntax (`\|`, `>`, `&&`, `;`, `$(`) | Not interpreted. A row `Run in a shell` appears; Enter opens the terminal and runs `<the account's login shell> -lc <the typed line>` there, the line as one argv element. The shell is the one the account database names for the current user (the seventh field of the user's line in `/etc/passwd`, looked up by uid; never a name written in the launcher, never `$SHELL`); when that field is empty, or names a file that is not there or cannot be run, the row says so and Enter runs nothing. Only text the user typed can reach this row, never text from a source. (Decided 2026-12-25 by the orchestrator, finding F71: this sentence said `bash -lc`, and no variant ships bash.) |
 | Nothing typed | Enter runs the selected home row. |
 
@@ -794,14 +795,24 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   `"action":"none"`. `lock`, `display` and `network` have no verb named anywhere:
   they say so. `log out` ends the launcher that a login started ("On the first console").
   The table is `views/launcher/src/system.rs`; a test in `cli` fails when a verb is built and its row is not changed.
+- The whole name of a system row is that row first (F113), before any program, view or pin of that name: a person who
+  typed `reboot` got `/sbin/reboot`, which asks nothing and which only root may run. The program is the next row.
+  `poweroff`, `halt` and `shutdown` name `power off`, `logout` names `log out`; `sleep` does not name `suspend`, it is
+  a program people run. Only the name alone: `reboot -f` and `reb` have the program first, as every other line has.
+- A row whose verb does nothing in this version stays below a program of its name (`display` of ImageMagick): it would
+  put a sentence before something that works. Its place changes when its verb is built. A machine that cannot do what
+  a built row says (the live medium has no login manager) is no reason for the program: the row asks, and `rang power`
+  says why it is not available, while the program would go around the question.
 
 **As built, T08.17 (2026-12-27).**
 - The agent's row is there for every typed line, below the eight others, and is the first one only when nothing
   else matches or the line starts with `?` (which is not sent). `query --json` has `"default":0` on the first row.
-- The argv is `rang agent start <id> -- <line>`: the line as it was typed, without the blanks around it, not split
+- The argv is `rang agent start <id> --message <line>` (F112, D06.4: after `--` a line of one word could be a
+  subcommand of the agent): the line as it was typed, without the blanks around it, not split
   into words (an apostrophe in a question is no open quote). The id is that of the row, so that the text cannot
-  reach another agent when the choice changes meanwhile. A line that starts with `-` is refused, as `rang agent
-  ask` refuses it (D06.4): the agent would read an option.
+  reach another agent when the choice changes meanwhile. Whether the agent can take a line,
+  one that starts with `-` for example, its definition says: `rang` refuses what it cannot hand over as a message,
+  runs nothing, and the launcher holds what it said.
 - Which agent: the choice of `rang agent use` (`~/.config/PRODUCT_ID/agent`, what `rang agent start` goes by), then
   `/run/os/agent.state`. The state file alone is `off` after every boot, and the row would offer to set up an
   agent that is chosen. With neither, the row is `Set up an agent`, runs `rang agent login`, and the text goes
@@ -816,9 +827,10 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   signal, on a panic. The text goes into the line: a line end or a tab is a blank, line ends after the last word
   and other control characters are left out, and what is over the 1024 characters of a line is cut, which the last
   line says. On the line `[exit N] press a key` a paste is no key: what follows its first character would go into
-  the box. tmux marks a paste in its popup too. Where nothing marks it a line end is Enter, as before: in a
-  terminal that cannot (the console of the kernel, which has nothing to paste from), and for a text pasted while a
-  program had the terminal, which left it unread. The plain mode writes no escape sequence and asks for no mark.
+  the box. tmux marks a paste in its popup too. In a terminal that does not mark it a line end is
+  Enter, as before (the console of the kernel is one, and has nothing to paste from). What was typed or pasted at a
+  program that left it unread is dropped when the box is back. The plain mode writes no escape sequence and asks for
+  no mark.
 - The popup is `display-popup -EE -B -w 76 -h 20 -d <directory of the pane> /usr/libexec/os/os-launcher --popup`, as
   an argv, bound before the person's own tmux files are read, which can so change it. Changed: there is no
   fallback to a shell in the popup. The window under it is a shell already; with `-EE` a launcher that failed
@@ -844,7 +856,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   titles); it reads the views directories of D07.8 and uses D07.7's frecency formula; `launcher.view` is retired.
 - To 5 (D08.10): `ao which --json <name>` with `route`, `package`, `description`, `install_argv`, `try_argv`;
   the launcher reads the `.cmd` layers and `alpine.idx` of D05.6 for completion and never picks a route itself.
-- To 6 (D08.10): `rang agent start -- <text>` takes an initial prompt as one argv element; the launcher shows
+- To 6 (D08.10): `rang agent start --message <text>` (F112) takes an initial prompt as one argv element; the launcher shows
   the id of the person's choice, else that of `/run/os/agent.state` (T08.17).
 - To 9: lock screen and agent capture policy feed the threat model.
 - To 10: screenshot test of a headless sway (`WLR_BACKENDS=headless`) is a T-task.
@@ -988,3 +1000,10 @@ otherwise the foot-hosted skin stays and this task records why. Out of scope: ic
 Depends: T08.6, T08.18. Done-check: the contrast script of T08.6 covers the launcher tokens and fails under 7:1 for
 text pairs and 3:1 for the console box line; with motion off the surface skin reports zero durations; `rang keys`
 lists the launcher keys of D08.10. Out of scope: new palette colours beyond D08.10's tokens.
+
+### T08.21 Original fin wallpaper assets (D08.10)
+
+The original wallpaper family uses thin fin curves at the edges, a clear central launcher area,
+the dark and light fin palettes, and fewer solid accent curves in high contrast. SVG masters
+and 2560x1440 PNGs live in `assets/wallpaper/`; the authoring tool is not installed. T08.3
+will select the appropriate PNG when the desktop session consumes these assets.

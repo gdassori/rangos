@@ -1,0 +1,2 @@
+# T08.21: Validate the original wallpaper sources and exports on the host.
+python3 test/wallpaper.py

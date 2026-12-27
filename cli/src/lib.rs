@@ -11,7 +11,8 @@
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang generations` and `rang rollback` (T05.12, `pkg::rollback`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
-//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), and `rang repair` (T04.6, `repair`).
+//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`), and
+//! `ao --deb` with `rang box` (T05.3, `boxes`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -23,6 +24,7 @@ pub mod apkver;
 pub mod app;
 pub mod audit;
 pub mod backup;
+mod boxes;
 mod cnf;
 pub mod diff;
 pub mod diskwatch;
@@ -73,7 +75,7 @@ pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardwar
 /// their row of the table and stops there. A stub needs no entry. A built verb that is not
 /// listed is handed `--help` like any other word, below its row: it has to answer it.
 const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
-    &[("rang", "apply"), ("rang", "diff"), ("rang", "generations"), ("rang", "rollback"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--app"), ("ao", "mise")];
+    &[("rang", "apply"), ("rang", "diff"), ("rang", "generations"), ("rang", "rollback"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--deb"), ("ao", "--app"), ("ao", "mise")];
 
 pub const RANG: Table = Table {
     bin: "rang",
@@ -93,7 +95,7 @@ pub const RANG: Table = Table {
         Verb { name: "generations", group: "software", summary: "the recorded states of the system and their package changes", task: "T05.12", run: Some(|args, out, err| pkg::rollback::run_user("generations", args, out, err)) },
         Verb { name: "rollback", group: "software", summary: "go back to a generation, without a network, as a new one", task: "T05.12", run: Some(|args, out, err| pkg::rollback::run_user("rollback", args, out, err)) },
         Verb { name: "repo", group: "software", summary: "add or remove an external apt repository", task: "T05.8", run: None },
-        Verb { name: "box", group: "software", summary: "manage podman/distrobox boxes", task: "T05.3", run: None },
+        Verb { name: "box", group: "software", summary: "list the boxes of .deb software, or make that box anew", task: "T05.3", run: Some(boxes::run_box) },
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
         Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: None },
         Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
@@ -118,7 +120,7 @@ pub const AO: Table = Table {
         Verb { name: "add", group: "software", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2", run: Some(|args, out, err| add_or_try(pkg::Verb::Add, args, out, err)) },
         Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2", run: Some(|args, out, err| add_or_try(pkg::Verb::Try, args, out, err)) },
         Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Rm, args, out, err)) },
-        Verb { name: "--deb", group: "software", summary: "install a .deb into the Debian box", task: "T05.3", run: None },
+        Verb { name: "--deb", group: "software", summary: "install a .deb file or package in the box `deb`", task: "T05.3", run: Some(boxes::run_deb) },
         Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9", run: Some(app::run_live) },
         Verb { name: "mise", group: "software", summary: "install mise, and language toolchains through it", task: "T05.7", run: Some(mise::run) },
         Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2", run: None },
@@ -523,6 +525,7 @@ pub fn man_page(table: &Table) -> String {
         s += "The word mise is always this route when it is the first word of a request that is not a flag: \\(lqao \\-\\-yes mise\\(rq, \\(lqao \\-y mise node@22\\(rq and \\(lqao \\-\\-json mise\\(rq are \\(lqao mise\\(rq with those flags. Where a package name is expected the word is refused, with exit status 2 and nothing installed: \\(lqao add mise\\(rq, \\(lqao try mise\\(rq, \\(lqao htop mise\\(rq. The package repositories have a package of that name; it is not what this system takes its toolchains from, and the one way to ask ao for it is to name the route for packages: \\(lqao \\-\\-core mise\\(rq.\n";
         s += ".PP\n";
         s += "The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false, and the same for each language mise can also build from source, MISE_NODE_COMPILE, MISE_PYTHON_COMPILE, MISE_RUBY_COMPILE and MISE_ERLANG_COMPILE (prebuilt toolchains only: none of the four is compiled on this machine, and one with no prebuilt build for musl, as ruby and erlang have none today, fails with a message instead; a tool that is always built from its source, such as a crate asked for as cargo:\\fIname\\fR, is not covered), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \\(lqmise reshim\\(rq after \\(lqnpm install \\-g\\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system. \\(lqao mise \\fItool\\fR\\(rq gives mise these MISE_ settings itself, whatever the environment it is called from has (a service has read no login profile; a caller may ask for a compile); for a compile, call mise with the setting of that language set to true.\n";
+        s += &boxes::man_deb();
         s += &cnf::man();
     }
     if table.bin == "rang" {
@@ -543,6 +546,7 @@ pub fn man_page(table: &Table) -> String {
         s += "After its own work \\fBapply\\fR looks whether the boot image is the one of the installed kernel and the last try to make it worked, and makes it again when not. When that fails, what it did is done and recorded, and the exit status is 5: the machine still starts with the image it had, and the message says why (nothing is written to a partition that was not found in order at this boot) and what to do. While a rollback is not finished (ROLLBACK) \\fBapply\\fR refuses.\n";
         s += DIFF_MAN;
         s += ROLLBACK_MAN;
+        s += &boxes::man_box();
         s += ".SH BACKUP\n";
         s += "\\fBrang backup\\fR \\fIcommand\\fR [\\-\\-root \\fIdir\\fR] [\\-\\-json], run as root, with the restic package installed. Commands: \\fBinit\\fR \\fIrepository\\fR [\\-\\-key\\-file \\fIfile\\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \\fBrun\\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \\fBlist\\fR lists the snapshots. \\fBrestore\\fR \\fIsnapshot\\fR [\\fIpath\\fR...] writes a snapshot (\\(lqlatest\\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \\fBlocal\\fR rules: fstab, crypttab, machine\\-id, SSH host keys) is left as it is unless it is named itself \\- naming a directory above it does not restore it \\- and the command lists what it left. \\fBcheck\\fR verifies the repository. \\fBrules\\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \\fBrang backup \\-\\-help\\fR prints the same in short.\n";
     }
@@ -833,6 +837,7 @@ mod tests {
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),
+                    ("rang", "box") => boxes::USAGE.to_string(),
                     ("rang", "power") => power::USAGE.to_string(),
                     ("rang", "brightness") => power::BRIGHTNESS_USAGE.to_string(),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),

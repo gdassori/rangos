@@ -58,6 +58,8 @@ mknod /dev/vdq b 240 0 && mknod /dev/vdq1 b 240 1 || exit 1
 # add` always fails here (the run then ends); --simulate fails while $F/no-index is there.
 cat > /stub/stand-in <<'STUB'
 #!/bin/sh
+# May this disk be erased? Yes: that answer is test/installer-run.sh's.
+[ "${0##*/} $1" != "os-data-init --check" ] || exit 0
 echo "${0##*/} $*" >> /fix/calls
 case ${0##*/} in
 	mountpoint) exit 1 ;;

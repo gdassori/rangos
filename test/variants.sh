@@ -18,6 +18,11 @@
 #     root filesystem and lock files into out/<variant>/: valid CycloneDX 1.5, the content
 #     checks of test/sbom-check.py, the kernel marked is that variant's. Needs python3
 #     (3.11 or newer), like test/sbom.sh, which checks the default variant's document.
+# VARIANTS_BUILT=1 (env var, optional; the CI workflow sets it): the other variants were
+# built from scratch already, by test/build-variants.sh, and are not built a second time.
+# Nothing is taken on trust: `test/build-variants.sh --check` must confirm for each that its
+# build is of this commit, succeeded, left everything outside out/<variant>/ alone, and that
+# the outputs here are the bytes it wrote; else it is a failed check, and nothing is rebuilt.
 # With /dev/kvm it also boots the two hardware variants once and prints what the guest
 # says. That part is information, never the verdict: test/hw-boot.sh (T02.3) and
 # test/variant-outputs.sh (T02.8) judge their boot.
@@ -93,6 +98,11 @@ before=$(sha256sum "$(uki "$VARIANT")" 2>/dev/null)
 times=""
 for v in $VARIANTS; do
   [ "$v" != "$VARIANT" ] || continue
+  if [ -n "${VARIANTS_BUILT:-}" ]; then
+    if msg=$(test/build-variants.sh --check "$v" 2>&1); then ok "VARIANT=$v ./build.sh all: $msg"; else bad "VARIANT=$v ./build.sh all: $msg"; fi
+    times="$times $v=$(awk -v v="$v" '$1 == v && $2 == "seconds" { print $3 }' out/builds.txt 2>/dev/null)"
+    continue
+  fi
   # From scratch, and every output of the variant (T02.8): UKI, ISO and SBOM.
   rm -rf "out/$v"
   start=$(date +%s)
@@ -179,7 +189,7 @@ for v in core-vm core-hw desktop; do
   if [ "$size" -gt "$prev" ]; then ok "$v is larger than the variant before it"; else bad "$v ($size bytes) is not larger than the variant before it ($prev bytes)"; fi
   prev=$size
 done
-echo "build time in seconds:$times"
+echo "build time in seconds:$times${VARIANTS_BUILT:+ (all variants built at the same time)}"
 
 echo "== boot of the hardware variants (information only: T02.3 owns that check)"
 if [ -e /dev/kvm ]; then
