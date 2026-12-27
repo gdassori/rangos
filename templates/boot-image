@@ -28,6 +28,8 @@
 #     of the kernel it replaces, and an image without them would start a system that can
 #     load no driver: not of the network, nor of the file system of the ESP, which is what
 #     a repair needs. A second set of hard links to them is kept under $KEEP for that.
+# While $DAMAGED is there (the check of the ESP at boot has found damage, esp-check) nothing is
+# written to it: a new image on a damaged file system is how the good one is lost. Status 3.
 # A failure says what is on the ESP after it, and ends with status 1, which kernel-hooks
 # repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
 # transaction of apk).
@@ -61,6 +63,7 @@ KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|in
 '|etc/(fstab|group|passwd|mdev\.conf|apk|(apk/keys|modprobe\.d|keymap)(/[^/]+)?))$'
 KEEP=/var/lib/boot-image/modules
 LOCK=/run/boot-image.lock
+DAMAGED=/run/os/esp.notice
 # Seconds. A run takes some ten; a slow machine a few minutes.
 LOCK_WAIT=300
 
@@ -70,6 +73,7 @@ tmp=
 mine=
 # What is true of the boot image if this run fails now: the second line of every failure.
 state="this run has not changed the boot image"
+status=1
 cleanup() {
 	[ -z "$mine" ] || rm -f "$IMAGE.new"
 	[ -z "$tmp" ] || rm -rf "$tmp"
@@ -80,7 +84,7 @@ fail() {
 		say "ERROR: $state"
 		say "ERROR: when that is put right, run as root: /usr/libexec/os/boot-image"
 	} >&2
-	exit 1
+	exit "$status"
 }
 
 # image_version <image>: the kernel version recorded in it; nothing if there is no such
@@ -116,16 +120,6 @@ restore_modules() {
 # in_initramfs <module>: it is among the files of the initramfs, or built into the kernel.
 in_initramfs() {
 	grep -q "/$1\.ko" "$tmp/files" || grep -q "/$1\.ko" "$MODULES/$ver/modules.builtin"
-}
-
-# remove_pieces: makes room on the ESP. fsck.vfat gives what a power cut left without a name
-# (of a run that was cut short: most of an image) a name of its own, FSCK0000.REC and so on.
-remove_pieces() {
-	rm -f "${IMAGE:?}.new"
-	set -- "$ESP"/FSCK[0-9][0-9][0-9][0-9].REC
-	[ -e "$1" ] || return 1
-	say "there is no room on $ESP: removing the pieces of files that a check of it has found there (FSCK*.REC)"
-	rm -f "${ESP:?}"/FSCK[0-9][0-9][0-9][0-9].REC
 }
 
 # take_back: the image of kernel $now, which this run has renamed to $OLD, gets its name
@@ -222,6 +216,11 @@ make_image() {
 		state="no new boot image was written, and there is none on $ESP"
 	fi
 
+	if [ -e "$DAMAGED" ]; then
+		status=3
+		fail "the file system of $ESP is damaged, and nothing is written to it before it is repaired: docs/recovery.md, \"The partition the machine starts from\""
+	fi
+
 	ver=$(cat "$RELEASE" 2>/dev/null) || ver=
 	if [ -z "$ver" ]; then
 		say "linux-$FLAVOR is not installed any more; the boot image stays as it is${now:+ (kernel $now)}"
@@ -281,7 +280,7 @@ make_image() {
 	mkdir -p "${IMAGE%/*}"
 	mine=1
 	rm -f "$IMAGE.new"
-	if ! cp "$tmp/image" "$IMAGE.new" && ! { remove_pieces && cp "$tmp/image" "$IMAGE.new"; }; then
+	if ! cp "$tmp/image" "$IMAGE.new"; then
 		rm -f "$IMAGE.new"
 		fail "cannot write the image to $ESP: it needs $(($(stat -c %s "$tmp/image") / 1024)) KiB, $(df -k "$ESP" | awk 'END { print $(NF - 2) }') KiB are free"
 	fi

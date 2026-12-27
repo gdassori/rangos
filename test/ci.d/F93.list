@@ -1,6 +1,7 @@
 # The login text of the live medium and of an installed disk, and the check of the ESP at boot:
-# clean, after a power cut, and damaged so that a repair alone loses the image (one boot of the
-# live medium, one installation, four boots of the disk) (F93).
+# clean, after a power cut, and damaged so that a repair alone loses the image: told, left alone,
+# and repaired from the live medium by docs/recovery.md (two boots of the live medium, one
+# installation, four boots of the disk) (F93).
 test/esp-boot.sh
 # What the check of the ESP does with each finding, and what it says, in a container (F93).
 test/esp-check.sh

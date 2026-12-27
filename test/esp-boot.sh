@@ -10,9 +10,10 @@
 #      boot images are put there, and the machine is switched off by force again; then the
 #      partition is damaged from outside so that a repair by itself cuts the image that is
 #      started to 0 bytes (test/fat-damage.py);
-#   3. boot 3: nothing is asked, the boot comes to the login, and both images are whole;
-#   4. boot 4: the machine starts from what was put back. Then the image is taken away and the
-#      check goes on as after a repair that could not read it: the real boot-image makes it again.
+#   3. boot 3: it is said, nothing is repaired, the boot comes to the login, which says it too,
+#      and boot-image refuses to write;
+#   4. the live medium: the last part of docs/recovery.md, each command as it is written there;
+#   5. boot 4: the machine starts from what was put back, and nothing is said any more.
 # Each kind of damage, and what is said about it, is test/esp-check.sh's (no virtual machine).
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; values inside the guest are
@@ -23,6 +24,8 @@ TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
 . "$TESTDIR/common.sh"
+PAGE="$ROOT/docs/recovery.md"
+. "$TESTDIR/page-steps.sh"
 
 fail=0
 ok() { echo "ok   - $1"; }
@@ -111,7 +114,7 @@ facts() {
 	echo "SERVICE: $(rc-service os-esp-check status 2>&1 | sed 's/.*status: //')"
 	echo "MOUNTED: $(awk '$2 == "/boot/efi" { print $3, substr($4, 1, 2) }' /proc/mounts)"
 	echo "FAILED: [$(rc-status -a 2>/dev/null | grep crashed | tr -s ' ')]"
-	echo "KEPT: $(ls -d /var/lib/boot-image/esp* 2>/dev/null | wc -l)"
+	echo "NOTICE: $(ls /run/os/esp.notice 2>/dev/null)"
 	dmesg | sed -n 's/^.*\(esp-check: .*\)$/SAID: \1/p'
 	echo "SAID-LINES: $(dmesg | grep -c 'esp-check: ')"
 	# Not NvVars, which the firmware of the virtual machine writes.
@@ -152,38 +155,55 @@ cd /boot/efi/Alpine && cp linux-lts.efi /root/image && rm -f linux-lts.efi && sy
 	cp /root/image linux-lts.efi.bak && cp /root/image linux-lts.efi && sync && echo "TWO-IMAGES: $(ls | tr "\n" " ")"
 rm -f /root/image')"
 second=$out
-check "boot 2: repaired without a question, and one line says so" all "$second" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "KEPT: 0" "SAID-LINES: 1" \
+check "boot 2: repaired without a question, and one line says so" all "$second" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "NOTICE: " "SAID-LINES: 1" \
 	"SAID: esp-check: the EFI system partition (/boot/efi) was still in use when the machine last stopped: checked and repaired, no file was touched"
 check "every file on it is as it was" [ "$(printf '%s\n' "$second" | grep '^FILE: ')" = "$files" ]
 check "two boot images are there for the next step" line "$second" "TWO-IMAGES: linux-lts.efi linux-lts.efi.bak "
 
 # --- 3. boot 3 ---
 check "the partition is damaged from outside: two names, one content" [ "$(python3 "$TESTDIR/fat-damage.py" "$img" shared)" = shared ]
-boot "$(root_block facts)"
+boot "bash -lic : 2>/dev/null | sed 's/^/LOGIN: /'
+$(root_block 'facts
+/usr/libexec/os/boot-image > /tmp/refused 2>&1; echo "IMAGE-RC: $?"; sed "s/^/IMAGE: /" /tmp/refused')"
 third=$out
 image=$(printf '%s\n' "$files" | sed -n 's/^FILE: \([0-9a-f]*\) .*linux-lts\.efi$/\1/p')
-check "boot 3: a repair that cuts the image in use to nothing: the boot goes on to the login, without a question" \
-	all "$third" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "KEPT: 0" "FAILED: []"
-check "it says what was damaged, what it put back, and that it is repaired" all "$third" "SAID: esp-check: the EFI system partition (/boot/efi) is damaged:" \
-	"SAID: esp-check:     Truncating second to 0 bytes." \
-	"SAID: esp-check: put back Alpine/linux-lts.efi, which the repair had cut short or removed" "SAID: esp-check: the EFI system partition is repaired"
-# What had no name any more, the clusters of the image that was cut off, is FSCK0000.REC now.
-check "the boot image is whole, and every other file" [ "$(printf '%s\n' "$third" | grep '^FILE: ' | grep -v -e 'efi\.bak$' -e '/FSCK0000\.REC$')" = "$files" ]
-check "the second image too" [ "$(printf '%s\n' "$third" | grep -c "^FILE: ${image:-none} .*linux-lts\.efi")" = 2 ]
+check "boot 3: damage that a repair would make worse: the boot goes on to the login, without a question" \
+	all "$third" "ROOT-END" "MOUNTED: vfat rw" "NOTICE: /run/os/esp.notice" "FAILED: []"
+check "it says what was found, and where the way out is" all "$third" \
+	"SAID: esp-check: the EFI system partition (/boot/efi) is damaged. fsck.vfat says:" "SAID: esp-check:     Truncating second to 0 bytes." \
+	'SAID: esp-check: What to do: docs/recovery.md, "The partition the machine starts from", with the live medium.'
+check "a login shell says it too" line "$third" 'LOGIN: What to do: docs/recovery.md, "The partition the machine starts from", with the live medium.'
+check "nothing was repaired: both images are there" [ "$(printf '%s\n' "$third" | grep -c "^FILE: ${image:-none} .*linux-lts\.efi")" = 2 ]
+check "boot-image writes nothing there: status 3" all "$third" "IMAGE-RC: 3" \
+	"IMAGE: boot-image: ERROR: the file system of /boot/efi is damaged, and nothing is written to it before it is repaired: docs/recovery.md, \"The partition the machine starts from\""
 
-# --- 4. boot 4 ---
+# --- 4. the live medium, by the page ---
+steps=$(step_names | grep '^esp-' | tr '\n' ' ')
+check "the page has the steps this test runs: $steps" [ "$steps" = "esp-copy esp-repair esp-compare esp-put-back esp-image " ]
+script=$(transcript page unlock mount esp-copy esp-repair esp-compare esp-put-back esp-image
+	echo 'cd /; mount -t vfat "$esp" /mnt/boot/efi && (cd /mnt/boot/efi && find . -type f ! -name NvVars -exec sha256sum {} + | LC_ALL=C sort -k 2 | sed "s/^/FILE: /"); umount /mnt/boot/efi'
+	transcript page close)
+out=$(EXTRA_DISK=$img LIVE_FIRST=1 "$TESTDIR/run.sh" "$script") || true
+trap cleanup EXIT
+scan "$out"
+printf '%s\n' "$out"
+live=$out
+# Every command of the page ends with 0, but fsck.vfat -p, which has repaired, and diff, which
+# has found what it cut.
+check "by the page: every command worked, the repair and the comparison found something" \
+	[ "$(printf '%s\n' "$live" | sed -n 's/^.*\[page\/\([a-z.0-9-]*\)\] rc=\([0-9]*\)$/\1 \2/p' | grep -v ' 0$' | tr '\n' ' ')" = "esp-repair.1 1 esp-compare.2 1 " ]
+check "it ran all of them" [ "$(printf '%s\n' "$live" | grep -c '\[page/[a-z.0-9-]*\] rc=')" = "$(for s in unlock mount $steps close; do step_lines "$s"; done | wc -l)" ]
+check "the repair cut the image that is started, as the page says, and the comparison names it" \
+	line "$live" "Files /mnt/root/esp/Alpine/linux-lts.efi and /mnt/boot/efi/Alpine/linux-lts.efi differ"
+check "boot-image makes the image again from the live medium" [ "$(printf '%s\n' "$live" | grep -c '^boot-image: /boot/efi/Alpine/linux-lts.efi starts kernel ')" = 1 ]
+rest() { printf '%s\n' "$1" | grep '^FILE: ' | grep -v 'linux-lts\.efi$'; }
+check "the second image and every other file are as they were" [ "$(rest "$live")" = "$(rest "$third")" ]
+
+# --- 5. boot 4 ---
 boot "$(root_block 'facts
-echo "RUNNING: $(uname -r)"
-rm -f /boot/efi/Alpine/linux-lts.efi && umount /boot/efi && mkdir -p /var/lib/boot-image/esp && : > /var/lib/boot-image/esp/finished
-/usr/libexec/os/esp-check 2>&1 | sed "s/^/AGAIN: /"
-mount /boot/efi && echo "AGAIN-FILES: $(ls /boot/efi/Alpine | tr "\n" " ")"
-objcopy -O binary --only-section=.uname /boot/efi/Alpine/linux-lts.efi /tmp/uname && echo "AGAIN-IMAGE: $(tr -d "\000\n" < /tmp/uname)"
-echo "AGAIN-KEPT: $(ls -d /var/lib/boot-image/esp* 2>/dev/null | wc -l)"')"
-check "boot 4: the machine starts from the image that was put back, and nothing else is to be repaired" all "$out" "ROOT-END" "SERVICE: started" "SAID-LINES: 1"
-running=$(tagval "$out" RUNNING)
-check "without an image that can be read the check makes it again, of the running kernel, and says so" all "$out" \
-	"AGAIN: esp-check: there is no boot image that can be read: making it again, which takes a moment" \
-	"AGAIN: esp-check: the EFI system partition is repaired" "AGAIN-FILES: linux-lts.efi linux-lts.efi.bak " "AGAIN-IMAGE: $running" "AGAIN-KEPT: 0"
+echo "COPY: $(ls /root/esp | tr "\n" " ")"')"
+check "boot 4: the machine starts from its disk again" all "$out" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "FAILED: []"
+check "nothing is said about the partition any more" all "$out" "SAID-LINES: 0" "NOTICE: "
 
 if [ $fail -eq 0 ]; then echo "esp-boot.sh: all checks passed"; else echo "esp-boot.sh: FAILURES above"; fi
 exit $fail

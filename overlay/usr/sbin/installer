@@ -1205,9 +1205,10 @@ DISKCRON
 	sed -i 's|^CRON_OPTS="-c /etc/crontabs"$|CRON_OPTS="-c /etc/crontabs -l 9"|' "$target/etc/conf.d/crond"
 	ln -sf /etc/init.d/crond "$target/etc/runlevels/default/crond"
 	cat > "$target/etc/profile.d/diskwatch.sh" <<'DISKPROFILE'
-# Written by the installer. What os-diskwatch has to say while the disk is nearly full.
+# Written by the installer. What os-diskwatch has to say while the disk is nearly full, and
+# esp-check when the partition the machine starts from is damaged.
 case $- in
-	*i*) if [ -s /run/os/disk.notice ]; then cat /run/os/disk.notice; fi ;;
+	*i*) cat /run/os/disk.notice /run/os/esp.notice 2>/dev/null || : ;;
 esac
 DISKPROFILE
 	chown 0:0 "$target/etc/profile.d/diskwatch.sh"

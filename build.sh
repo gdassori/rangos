@@ -820,8 +820,7 @@ rootfs() {
   # is what the live medium alone has (D02.15).
   install -m 755 templates/boot-image "$OUT/rootfs/usr/libexec/os/boot-image" || return 1
   # The check of the ESP at the boot of the installed system (F93, D02.9): the same way.
-  sed "s/@PRODUCT_ID@/$PRODUCT_ID/g" templates/esp-check > "$OUT/rootfs/usr/libexec/os/esp-check" || return 1
-  chmod 755 "$OUT/rootfs/usr/libexec/os/esp-check" || return 1
+  install -m 755 templates/esp-check "$OUT/rootfs/usr/libexec/os/esp-check" || return 1
   # The shipped agent definitions (T06.8, D06.4): the files `rang agent` is built with,
   # where it reads them. The installer copies the directory onto the installed system.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1
