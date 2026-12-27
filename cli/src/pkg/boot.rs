@@ -15,6 +15,13 @@ pub const EXIT_BOOT_IMAGE: u8 = 5;
 const PROGRAM: &str = "/usr/libexec/os/boot-image";
 const RELEASE: &str = "/usr/share/kernel/lts/kernel.release";
 const IMAGE: &str = "/boot/efi/Alpine/linux-lts.efi";
+/// There since a run of the program failed, until one has made the image.
+const OWED: &str = "/var/lib/boot-image/owed";
+/// What the check of the partition at boot leaves (F93, `templates/esp-check`): the first when
+/// it is in order, the second, for people, when it is not. Without the first or with the
+/// second the program writes nothing there, and ends with status 3.
+const CHECKED: &str = "/run/esp.checked";
+const NOTICE: &str = "/run/os/esp.notice";
 
 /// The version of the installed kernel. `None` where no boot image is made: the live
 /// medium, a container, a system without that kernel.
@@ -46,6 +53,22 @@ fn image_kernel(image: &mut (impl Read + Seek)) -> Option<String> {
     Some(name.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()).filter(|n| !n.is_empty())
 }
 
+/// The installed kernel, when an image has to be made: the one there is of another kernel,
+/// or the last run of the program failed.
+pub(super) fn owed() -> Option<String> {
+    stale().or_else(|| kernel().filter(|_| Path::new(OWED).exists()))
+}
+
+/// Why the image could not be made and what to do, as far as this program knows.
+fn way_out(notice: Option<&str>, checked: bool) -> String {
+    let first = notice.and_then(|n| n.lines().next()).map(str::trim).filter(|l| !l.is_empty());
+    match (first, notice.is_some() || !checked) {
+        (Some(line), _) => format!("Nothing is written to /boot/efi now: {line} What to do is in {NOTICE}. When the partition is in order again, rang apply makes the image"),
+        (None, true) => "Nothing is written to /boot/efi now: it was not checked at this boot. Start the machine again, which checks it; then rang apply makes the image".to_string(),
+        (None, false) => "What failed is in the lines of boot-image; when that is put right, rang apply makes the image again".to_string(),
+    }
+}
+
 /// The installed kernel, when the boot image is not of it, or there is none.
 pub(super) fn stale() -> Option<String> {
     let kernel = kernel()?;
@@ -54,14 +77,19 @@ pub(super) fn stale() -> Option<String> {
 }
 
 /// After a package operation of `who`, `before` being what `kernel` said when it began:
-/// says it when the boot image is not of the installed kernel. True when it was this
-/// operation that changed the kernel; then `EXIT_BOOT_IMAGE` is its exit status.
-pub(super) fn look(who: &str, before: &Option<String>, io: &mut Io) -> bool {
-    let Some(kernel) = stale() else { return false };
-    io.fail(&format!(
-        "{who}: the boot image is not the one of the installed kernel, {kernel}: this machine still starts the kernel it had. What failed is in the lines of boot-image; when that is put right, rang apply makes the image again"
-    ));
-    before.as_deref() != Some(kernel.as_str())
+/// says it when an image has to be made, and why it was not. `failed`: this operation has tried
+/// and could not. True then, and when it was this operation that changed the kernel;
+/// `EXIT_BOOT_IMAGE` is its exit status.
+pub(super) fn look(who: &str, before: &Option<String>, failed: bool, io: &mut Io) -> bool {
+    let stale = stale();
+    let what = match &stale {
+        Some(kernel) => format!("the boot image is not the one of the installed kernel, {kernel}: this machine still starts the kernel it had"),
+        None if failed || owed().is_some() => "the last try to make the boot image failed: this machine starts with the one it had".to_string(),
+        None => return false,
+    };
+    let notice = std::fs::read(NOTICE).ok().map(|n| String::from_utf8_lossy(&n).into_owned());
+    io.fail(&format!("{who}: {what}. {}", way_out(notice.as_deref(), Path::new(CHECKED).exists())));
+    failed || stale.is_some_and(|kernel| before.as_deref() != Some(kernel.as_str()))
 }
 
 /// Makes the image again. False when that failed; the program says why.
@@ -97,6 +125,21 @@ mod tests {
             f.resize(start as usize + 512, 0);
         }
         f
+    }
+
+    #[test]
+    fn it_says_why_there_is_no_new_image_and_what_to_do() {
+        let damaged = "The partition this machine starts from (/boot/efi) is damaged.\nThe machine has started this time, and may not the next.\n";
+        for checked in [false, true] {
+            let said = way_out(Some(damaged), checked);
+            assert!(said.contains("(/boot/efi) is damaged. What to do is in /run/os/esp.notice. ") && !said.contains("this time"), "{said}");
+            assert!(way_out(Some(""), checked).contains("Start the machine again"));
+        }
+        assert!(way_out(None, false).contains("not checked at this boot. Start the machine again"));
+        assert!(way_out(None, true).starts_with("What failed is in the lines of boot-image"));
+        for said in [way_out(Some(damaged), false), way_out(None, false), way_out(None, true)] {
+            assert!(said.contains("rang apply makes the image"), "{said}");
+        }
     }
 
     #[test]

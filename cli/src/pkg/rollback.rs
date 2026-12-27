@@ -306,10 +306,10 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
         Some(word) => {
             let kernel = boot::kernel();
             let done = rollback(word, io);
-            let not_booted = boot::look("rang rollback", &kernel, io);
+            let failed = done.as_ref().is_ok_and(|d| d.boot_image == Some(false));
+            let not_booted = boot::look("rang rollback", &kernel, failed, io);
             match done {
                 Ok(done) => {
-                    let not_booted = not_booted || done.boot_image == Some(false);
                     if a.json {
                         let _ = writeln!(io.out, "{}", done.json(not_booted));
                     }
@@ -1003,11 +1003,7 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     let stopped = halted.is_some() && boot::stale().is_some();
     let boot_image = (stopped || boot::kernel().is_some() && fed_differently).then(|| {
         io.say(&format!("rang rollback: {}: making the boot image again", if stopped { "the boot image is not the one of the installed kernel" } else { "the generations differ in files of /etc that the boot image is made with" }));
-        let made = boot::make(io);
-        if !made {
-            io.fail("rang rollback: the boot image could not be made again (its own lines are above): the machine starts with the one it had. When that is put right: /usr/libexec/os/boot-image, as root");
-        }
-        made
+        boot::make(io)
     });
 
     let message = format!("rollback: to {}", to.named());

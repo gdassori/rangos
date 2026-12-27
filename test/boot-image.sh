@@ -258,6 +258,9 @@ outcome "a notice beside the word: the notice counts" 3 "$UNTOUCHED" "ERROR: not
 system; mv /run /run-rw; ln -s /run-ro /run; run; left=$(ls /run | tr '\n' ' '); unlink /run; mv /run-rw /run
 outcome "/run cannot be written, an old word and the file of the lock are there: it ends at the lock" 1 "$UNTOUCHED" "ERROR: the lock $LOCK cannot be opened"
 is "both were there" "$left" "boot-image.lock esp.checked "
+is "the run that failed leaves the mark rang apply goes by (T05.12)" "$(ls /var/lib/boot-image)" "$(printf 'modules\nowed')"
+: > /run/esp.checked; run
+is "and the next one that makes the image takes it away" "$rc $(ls /var/lib/boot-image)" "0 modules"
 system; rm /run/esp.checked; run --unchecked
 outcome "--unchecked, for the installer and the live medium: the image is made" 0 "$NEW" "$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
 system; echo "sync 1" > $F/fail; run

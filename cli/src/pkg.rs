@@ -992,7 +992,7 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
         Verb::Try => do_try(&req.names, io),
         Verb::Rm => do_rm(&req.names, io),
     };
-    let not_booted = boot::look("ao", &kernel, io);
+    let not_booted = boot::look("ao", &kernel, false, io);
     match result {
         Ok(commit) => {
             if has_repo() {
@@ -2432,13 +2432,13 @@ fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
     };
     let (kernel, was) = (boot::kernel(), installed_pkgs().unwrap_or_default());
     let result = do_apply(a.commit, io);
-    // A boot image that was not of this kernel before: this is the command that makes it.
-    let again = result.is_ok() && boot::stale().is_some_and(|k| kernel == Some(k));
+    // An image that was owed before: this is the command that makes it.
+    let again = result.is_ok() && boot::owed().is_some_and(|k| kernel == Some(k));
     if again {
-        io.say("rang apply: the boot image is not the one of the installed kernel: making it again");
-        boot::make(io);
+        io.say("rang apply: the boot image could not be made before: making it now");
     }
-    let not_booted = boot::look("rang apply", &kernel, io) || again && boot::stale().is_some();
+    let failed = again && !boot::make(io);
+    let not_booted = boot::look("rang apply", &kernel, failed, io);
     match result {
         Ok(done) => {
             cache::keep(&was, io);

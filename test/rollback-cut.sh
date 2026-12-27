@@ -42,7 +42,9 @@ says() { grep -qE -- "$1" /tmp/log; }
 M=/mnt/system
 WORK=$M/var/lib/$PRODUCT_ID/rollback
 # Every mount is another start of the machine, for the programs in it.
-mounted() { mount -o loop,noatime /disk.img $M && mount -t proc proc $M/proc && cat /proc/sys/kernel/random/uuid > /boot_id && mount --bind /boot_id $M/proc/sys/kernel/random/boot_id && mount --bind /dev $M/dev && mount -t tmpfs tmpfs $M/run && mount -t tmpfs tmpfs $M/tmp; }
+mounted() { mount -o loop,noatime /disk.img $M && mount -t proc proc $M/proc && cat /proc/sys/kernel/random/uuid > /boot_id && mount --bind /boot_id $M/proc/sys/kernel/random/boot_id && mount --bind /dev $M/dev && mount -t tmpfs tmpfs $M/run && mount -t tmpfs tmpfs $M/tmp && : > $M/run/esp.checked; }
+# esp_damaged: as a start of the machine at which the check of the ESP found damage (F93).
+esp_damaged() { rm $M/run/esp.checked; mkdir -p $M/run/os; printf '%s\n' "The partition this machine starts from (/boot/efi) is damaged." "More of it." > $M/run/os/esp.notice; }
 unmounted() {
 	# What still runs in there works on a disk that is gone.
 	for p in /proc/[0-9]*; do if [ "$(readlink "$p/root" 2>/dev/null)" = $M ]; then kill -9 "${p#/proc/}" 2>/dev/null || true; fi; done
@@ -82,8 +84,10 @@ echo $KERNEL > $M/usr/share/kernel/lts/kernel.release
 } > $M/root/image.head
 cat > $M/usr/libexec/os/boot-image <<'IMAGE'
 #!/bin/sh
-i=/boot/efi/Alpine/linux-lts.efi
-cat /root/image.head /etc/kernel/cmdline > $i.new && sync $i.new && mv $i.new $i && sync -f /boot/efi
+# What it does without the word that the ESP is in order is test/boot-image.sh's.
+i=/boot/efi/Alpine/linux-lts.efi owed=/var/lib/boot-image/owed
+if [ ! -e /run/esp.checked ] || [ -e /run/os/esp.notice ]; then mkdir -p ${owed%/*}; : > $owed; exit 3; fi
+{ head -c 512 /root/image.head; cat /usr/share/kernel/lts/kernel.release /etc/kernel/cmdline; } > $i.new && sync $i.new && mv $i.new $i && sync -f /boot/efi && rm -f $owed
 IMAGE
 chmod 755 $M/usr/libexec/os/boot-image
 
@@ -102,6 +106,8 @@ CUT
 cat > $M/root/at/apk <<'APK'
 #!/bin/sh
 /sbin/apk "$@"; rc=$?
+# An upgrade of the kernel: its hook makes the image, and what comes of that changes nothing for apk.
+if [ -e /root/at/kernel ]; then case " $* " in *" --simulate "*) ;; *" del "*mksh*) mv /root/at/kernel /usr/share/kernel/lts/kernel.release; /usr/libexec/os/boot-image ;; esac; fi
 case " $* " in *" /dev/null "*" add "*) [ "$(cat /root/at/cut 2>/dev/null)" != packages ] || /root/at/cut-now $PPID ;; esac
 exit $rc
 APK
@@ -279,6 +285,47 @@ at packages power "$A"
 at packages kill "$A"
 run rang rollback "$A"
 check "power at the packages, the run that goes on killed there, then on: every file of the packages is whole" eval '[ $rc = 0 ] && is "$A"'
+
+# --- the ESP was not found in order at this start of the machine (F93): no image is written. ---
+image() { sha256sum < $M/boot/efi/Alpine/linux-lts.efi; }
+reason="Nothing is written to /boot/efi now: The partition this machine starts from \(/boot/efi\) is damaged\. What to do is in /run/os/esp\.notice\. When the partition is in order again, rang apply makes the image$"
+# all_but_the_image <generation>: that is all that is missing.
+all_but_the_image() { ! is "$1" && [ "$(wc -l < /tmp/not)" = 1 ] && grep -q '^the boot image has the command line' /tmp/not; }
+next_start() { sync -f $M; unmounted; mounted; }
+for point in "" packages image; do
+	fresh
+	name="the ESP is damaged${point:+, found after a power cut at the $point}"
+	if [ -n "$point" ]; then at $point power "$A"; fi
+	esp_damaged; old=$(image)
+	run rang rollback "$A"
+	check "$name: rang rollback is done and recorded, status 5; the last line says why there is no new image, and the way out" \
+		eval '[ $rc = 5 ] && tail -n 1 /tmp/log | grep -qE "^rang rollback: .*this machine starts with the one it had\. $reason"'
+	# (At the last point the image had been made already.)
+	[ "$point" = image ] && whole=is || whole=all_but_the_image
+	check "$name: the packages and /etc are all of that generation, and the image is as it was" eval '$whole "$A" && [ "$(image)" = "$old" ]'
+	run rang apply; r1=$rc; says "^rang apply: .*$reason" && s1=1 || s1=0
+	run ao rm --yes mksh; r2=$rc; says "^ao: .*$reason" && s2=1 || s2=0
+	check "$name: rang apply tries and says the same, status 5; ao goes on (0), and says it" eval '[ $r1$s1$r2$s2 = 5101 ]'
+	next_start
+	run rang apply
+	check "$name: once it is in order rang apply makes the image, and is quiet the next time" \
+		eval '[ $rc = 0 ] && is HEAD && [ ! -e $M/var/lib/boot-image/owed ] && { run rang apply; [ $rc = 0 ] && ! says "boot image"; }'
+done
+fresh
+rm $M/run/esp.checked
+run rang rollback "$A"
+check "the ESP was not checked at all: the same, and the way out is to start the machine again" \
+	eval '[ $rc = 5 ] && all_but_the_image "$A" && tail -n 1 /tmp/log | grep -q "it was not checked at this boot. Start the machine again, which checks it; then rang apply makes the image$"'
+next_start; run rang apply
+check "and then rang apply does it" eval '[ $rc = 0 ] && is "$A"'
+# An upgrade: apk's hook cannot make the image either.
+fresh
+esp_damaged; old=$(image); echo 1.2.4-0-lts > $M/root/at/kernel
+P=/root/at: run ao rm --yes mksh
+check "the ESP is damaged, an operation of ao brings another kernel: done and recorded, status 5, and it is said" \
+	eval '[ $rc = 5 ] && [ "$(image)" = "$old" ] && [ -z "$(g status --porcelain)" ] && [ "$(g log -1 --format=%s)" = "rm: mksh" ] && tail -n 1 /tmp/log | grep -qE "^ao: the boot image is not the one of the installed kernel, 1.2.4-0-lts: .*$reason"'
+next_start; run rang apply
+check "and rang apply makes it once it is in order" eval '[ $rc = 0 ] && is HEAD && grep -q "^1.2.4-0-lts$" $M/boot/efi/Alpine/linux-lts.efi'
 
 # --- the watcher of a full disk (T04.6) empties the cache a rollback installs from. ---
 fresh
