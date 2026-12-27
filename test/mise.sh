@@ -383,7 +383,7 @@ else
 	bad "baseline: /etc is clean at 2 commits (the install, the test's scaffolding)"
 fi
 if all "$out" "SHELL-OF-USER: /bin/bash" "ENV-ALL-COMPILE: [false]" "ENV-NODE-COMPILE: [false]" "ENV-OTHER-COMPILE: [false] [false] [false]" "ENV-NPM-SHIM: [unset]" \
-	"ENV-PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$home/.local/bin:$home/.local/share/mise/shims"; then
+	"ENV-PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$home/.local/bin:$home/.local/share/mise/shims:$home/.local/share/$PRODUCT_ID/export/bin"; then
 	ok "the login shell has MISE_ALL_COMPILE=false and the same for node, python, ruby and erlang (MISE_NODE_COMPILE and so on) from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM not set (the shell is bash, which the npm of mise needs), and the two directories of the home after the system's on the PATH"
 else
 	bad "the login shell has MISE_ALL_COMPILE=false and the same for node, python, ruby and erlang (MISE_NODE_COMPILE and so on) from /etc/profile.d/mise.sh, MISE_NODE_NPM_SHIM not set (the shell is bash, which the npm of mise needs), and the two directories of the home after the system's on the PATH"
