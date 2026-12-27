@@ -720,6 +720,35 @@ fn keys_a_power_action_needs_a_y() {
     assert_eq!(Choice::Confirm(request).text(), format!("run {rang} power suspend? [y/N]"));
 }
 
+/// The name of an action, typed whole, is the action and not the program of that name: it asks.
+/// The program is the next row.
+#[test]
+fn keys_and_plain_the_name_of_a_power_action_asks_first() {
+    let fx = basic("skin-twins");
+    let twins = ["suspend", "reboot", "poweroff", "halt", "shutdown"];
+    fx.programs(&twins);
+    let loaded = fx.setup().load();
+    let rang = fx.path("usr/bin/rang");
+    for (line, verb) in twins.iter().zip(["suspend", "reboot", "off", "off", "off"]) {
+        let question = format!("run {rang} power {verb}? [y/N]");
+        let program = [fx.path(&format!("usr/bin/{line}"))];
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, line);
+        assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
+        assert_eq!(st.footer(), question);
+        st.key(Key::Enter, Some(&loaded));
+        st.key(Key::Down, Some(&loaded));
+        assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(r) if r.argv == program), "{line}");
+
+        let (_, out, ran) = plain(&fx, format!("{line}\n\n").as_bytes());
+        assert!(out.contains(&question) && ran.is_empty(), "{line}: {out}");
+        let (_, _, ran) = plain(&fx, format!("{line}\ny").as_bytes());
+        assert_eq!(ran.iter().map(|r| &r.argv[..]).collect::<Vec<_>>(), [&[rang.clone(), "power".into(), verb.into()][..]], "{line}");
+        let (_, _, ran) = plain(&fx, format!("{line}\x1b2").as_bytes());
+        assert_eq!(ran.iter().map(|r| &r.argv[..]).collect::<Vec<_>>(), [&program[..]], "{line}");
+    }
+}
+
 /// The rows whose action this version does not take say so, before Enter and after it.
 #[test]
 fn keys_rows_that_are_not_available_yet() {
@@ -923,14 +952,14 @@ fn keys_the_agent_gets_the_line_on_enter_alone() {
     fx.file("home/.config/prod/agent", "stub\n");
     let loaded = fx.setup().load();
     let text = "tm do I; rm -rf ~ $(id)";
-    let asks = |text: &str| vec![fx.path("usr/bin/rang"), "agent".into(), "start".into(), "stub".into(), "--".into(), text.to_string()];
+    let asks = |text: &str| vec![fx.path("usr/bin/rang"), "agent".into(), "start".into(), "stub".into(), "--message".into(), text.to_string()];
     let mut st = State::new(false, false);
     typed(&mut st, &loaded, text);
     assert_eq!(names(&st), ["Run in a shell", "tmux", "tmate"]);
     assert_eq!((st.selected, st.rows.len()), (0, 4));
     // The number of the row, and Alt with it, only goes there; Enter sends.
     assert_eq!(st.key(Key::Pick(3), Some(&loaded)), Step::Stay);
-    assert_eq!(st.footer(), format!("Enter  run {} agent start stub -- '{text}'", fx.path("usr/bin/rang")));
+    assert_eq!(st.footer(), format!("Enter  run {} agent start stub --message '{text}'", fx.path("usr/bin/rang")));
     let Step::Run(request) = st.key(Key::Enter, Some(&loaded)) else { panic!("Enter asks") };
     assert_eq!((request.argv, request.kind), (asks(text), "agent"));
     // Alt+Enter there sends nothing and leaves the line, on the row that is chosen and on the
@@ -1136,7 +1165,7 @@ fn plain_the_agent_gets_a_line_that_starts_with_a_question_mark() {
     assert_eq!(out, "> \nno match; a line for the agent starts with ?\n> \na line for the agent starts with ?\n> \n");
     assert!(ran.is_empty());
     let (_, _, ran) = plain(&fx, b"?how do I; rm -rf ~ $(id)\n");
-    assert_eq!(ran[0].argv[1..], ["agent", "start", "stub", "--", "how do I; rm -rf ~ $(id)"]);
+    assert_eq!(ran[0].argv[1..], ["agent", "start", "stub", "--message", "how do I; rm -rf ~ $(id)"]);
     // By Enter alone: not by the number of the row, nor by Alt+Enter; and the line is gone, so
     // that the line feed after a carriage return is no Enter on it.
     for key in ["\x1b1", "\x1b\r", "\x1b\r\n"] {

@@ -52,6 +52,7 @@ route   mise codex
 check   codex --version
 login   codex login
 start   codex
+message codex -- {prompt}
 ask     codex exec -- {prompt}
 askin   arg
 context AGENTS.md
@@ -69,6 +70,7 @@ perm    own
 | `check` | a command: exit status 0 means the agent is installed and usable, and the first line it prints is shown as its version. The program is looked up as it would be run: a path as it is, a bare name in `PATH`. | required |
 | `login` | a command, run on the terminal: the agent's own sign-in. | |
 | `start` | a command: the interactive session. It runs in the directory `rang agent start` was called in. | with `caps interactive` |
+| `message` | a command: the same session, begun with a first message, which is `{prompt}`. The launcher uses it for the line typed to the agent. | with a `start` line; must have `{prompt}` |
 | `ask` | a command that answers one prompt: the answer on its standard output, exit status 0. | with `caps oneshot` |
 | `askin` | how the prompt reaches `ask`: `arg`, as the word `{prompt}` (the default), or `stdin`, on its standard input. | |
 | `context` | the name of the file the agent reads its instructions from (`CLAUDE.md`, `AGENTS.md`): a file name, no directory. | |
@@ -93,9 +95,9 @@ The lines must agree with each other:
 
 | Placeholder | Value | Allowed in |
 |---|---|---|
-| `{home}` | your home directory (`HOME`) | `check`, `login`, `start`, `ask`, `env` |
-| `{project}` | the directory `rang agent` was called in | `start`, `ask`, `env` |
-| `{prompt}` | the prompt of `rang agent ask` | `ask`, `env` |
+| `{home}` | your home directory (`HOME`) | `check`, `login`, `start`, `message`, `ask`, `env` |
+| `{project}` | the directory `rang agent` was called in | `start`, `message`, `ask`, `env` |
+| `{prompt}` | the prompt of `rang agent ask`, the text of `rang agent start --message` | `message`, `ask`, `env` |
 | `{model}` | the name given with `rang agent ask --model` | `ask` |
 
 In a command a placeholder is a word of its own: `--message {prompt}` is accepted,
@@ -107,7 +109,7 @@ program, the first word, is never a placeholder.
 `{{` and `}}` are literal braces. Anything else of the form `{name}` is an error: a
 misspelt `{promt}` is not handed to the agent as text. No other line takes a placeholder.
 
-An `env` variable made of `{prompt}` is set for `ask` only.
+An `env` variable made of `{prompt}` is set for `ask` and `message` only.
 
 ## Checking a definition
 
@@ -118,7 +120,7 @@ An `env` variable made of `{prompt}` is set for `ask` only.
 $ rang agent check ./codex.agent
 ./codex.agent: a definition: codex (Codex CLI)
 $ rang agent check ./broken.agent
-./broken.agent:3: unknown key `colour` (the keys are: agent title route check login start ask askin context env needs caps perm)
+./broken.agent:3: unknown key `colour` (the keys are: agent title route check login start message ask askin context env needs caps perm)
 ```
 
 The exit status is 0 if every file named is a definition, 1 otherwise. The id in the file
@@ -154,8 +156,8 @@ and Claude Code before any choice.
 | `rang agent list` | One line for each definition: `*` before the active agent, the id, the title, `caps`, `needs`, `perm`, the file. Exit status 1 if a file in either directory is not a definition; each is named on standard error. | nothing |
 | `rang agent use <id>` | Makes `<id>` the active agent. | `~/.config/<product id>/agent` (the id), and `/run/os/agent.state` |
 | `rang agent check [--json] [<id> \| <file>]...` | For an agent: runs its `check` command and prints one line, its version, or that it is not installed. For Claude Code the line also says whether somebody is logged in. With nothing named: every agent, and exit status 0 if the active one is installed and every file is a definition. | nothing |
-| `rang agent login [<id>]` | Runs the `login` command on the terminal, then prints the line of `check`. | nothing itself |
-| `rang agent start [--yes] [<id>] [-- <arguments>...]` | Becomes the `start` command, with the arguments after `--` added to it. If the agent is not installed and its `route` is `apk`, `ao` installs the package first, after showing its plan and asking. For any other route the command to install it is printed. | nothing itself |
+| `rang agent login [<id>]` | Runs the `login` command on the terminal, then prints the line of `check`. An agent that was signed in to is the active one from then on if none was chosen yet; a choice that is there stays. | `~/.config/<product id>/agent`, if it is not there yet |
+| `rang agent start [--yes] [<id>] [--message <text> \| -- <arguments>...]` | Becomes the `start` command, with the arguments after `--` added to it (a subcommand or an option of the agent too); or the `message` command, with the text as `{prompt}`. If the agent is not installed and its `route` is `apk`, `ao` installs the package first, after showing its plan and asking. For any other route the command to install it is printed. | nothing itself |
 | `rang agent ask [--model <name>] [<id>]` | Hands one prompt, read from standard input, to the `ask` command and prints what that prints. Only an agent with `caps oneshot` is asked. | nothing |
 
 `/run/os/agent.state` holds one word, which the status line shows after `agent:`. `rang agent
@@ -191,6 +193,29 @@ request is refused, in which case nothing was run.
 The shipped definition asks Claude Code with `-p {prompt} --output-format json --model {model}
 --max-turns 1`: `rang agent ask --model <name> claude` prints the JSON object Claude Code
 prints, as it is.
+
+### The first message
+
+`rang agent start --message <text>` begins a session with that text: one argument, whatever is
+in it. Many agents take it where they also take a subcommand, so that `update` could be either.
+The `message` line has to make it a message:
+
+```
+message tool -- {prompt}          # where `--` ends the options and the subcommands
+message tool " {prompt}"          # the text after one blank, where it does not
+message tool --begin-with {prompt}
+```
+
+`" {prompt}"` is the one exception to the rule that a placeholder is a word of its own: no
+program has a subcommand or an option whose name begins with a blank. The shipped definition of
+Claude Code has it, because `claude -- update` updates Claude Code. Try the name of a harmless
+subcommand before you trust a line. As for `ask`, a text that starts with `-` is refused where
+neither `--` nor the blank is before `{prompt}`.
+
+A definition without a `message` line is still a definition: its agent is started, and asked,
+as before. `--message` is refused for it (exit status 2, nothing is run): after the words of
+`start` the text could be anything. A session of Claude Code takes a message that starts with
+`/`, such as `/help`, as one of the session's own commands, as if it had been typed there.
 
 ### The environment
 
