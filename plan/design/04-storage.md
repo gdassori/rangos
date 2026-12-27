@@ -233,6 +233,49 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | RAM root full (live medium only) | tmpfs limits and OOM policy are area 03; not applicable to the installed system (no RAM root, D04.13). |
 
 - Why. Developers fill disks with caches and models; the first thing to protect is the ability to boot, update and back up.
+- Settled by T04.6 (2026-12-26); where it differs from the table above, this holds.
+  - **The watcher.** `os-diskwatch`, a second name of the `rang` binary, started by busybox cron as root at every boot (`@reboot`)
+    and every five minutes. Nothing that already runs on the installed system has a timer, and D04.11's weekly backup wants cron
+    too; a run takes milliseconds. `crond` gets `-l 9`, or each start would be a line in the system log.
+  - **What it does.** The percentage is `df`'s. From 90 %: the notice `/run/os/disk.notice` (in memory: it can be written when the
+    disk is full), which `/etc/profile.d/diskwatch.sh` shows in an interactive login shell. From 95 %: empties `/var/cache/apk`
+    (not while apk holds its lock) and `~/.cache/mise` of every account with a uid from 1000, and nothing else. From 98 %: the notice
+    says that programs are about to fail. Under 90 % the notice goes. A purge is one line in the system log.
+  - **Whose rights.** `~/.cache` belongs to the account and may hold any link, while the watcher is root. So the cache of an account
+    is emptied by a child with that account's uid and gid and no other group: whatever the path is made to lead to, the child
+    can delete nothing the account could not. It also follows no link, neither on the way to the cache nor in it, and does not
+    leave the root file system, because the links of an account may lead to the person's own files. A cache moved elsewhere by
+    a link is left alone. Rejected: root with checks of each path (a link can be swapped between the check and the deletion).
+  - **By handles, not by paths**, for both caches, which can change while they are emptied. Each directory is opened from the
+    handle of the one above it with `O_DIRECTORY|O_NOFOLLOW`; what is compared with the device of `/` is the directory that was
+    opened; its entries are listed and deleted as `/proc/self/fd/<n>/<name>`. That is what `openat` and `unlinkat` do, without a new
+    dependency or `unsafe` code (std lists a directory by its path only). Without `/proc` nothing opens, and the caches stay as
+    they are. The name of an emptied directory is the one thing resolved again, in its parent's handle, by `rmdir`: it
+    removes an empty directory or nothing. At most 32 levels are open; a directory below them is moved up into the cache
+    and emptied from there.
+  - **What cannot be opened or deleted**, for whatever reason, stays, and the rest goes on; the next run finds it. What came free
+    is counted for what was deleted only. Whether the cache is empty is looked up at the end: if anything is left, the notice says
+    "emptied only in part".
+  - **`rang repair <disk>`** runs on the live medium only. The kernel has the running root mounted, so there it says what to do
+    instead. It never chooses a disk: without one it lists those with a partition named `PRODUCT_ID-root`. It works on that one
+    partition, only while nothing holds it, through a mapping named after its process, and closes that mapping and no other on
+    every way out, signals included. `cryptsetup` asks for the passphrase itself, so it is never in this program, on an argv or
+    in a log.
+  - **Which disk that is** is told by numbers, not by names: the `major:minor` of the opened node, looked up in `/sys/dev/block`. A
+    node with the name of one disk and the number of another is refused, and the message names the disk it leads to. Following it
+    was rejected: the person has said two different things, and this command does not choose. The node of the partition is
+    compared with the partition's `dev` before `cryptsetup` gets it. Right before the opening and before every `fsck.ext4` the
+    `diskseq` of the disk has to be the one from the start, the mapping's only slave that partition, and `/dev/mapper/<name>` that
+    mapping. Anything else ends it with status 1. A mapping is closed if `cryptsetup` said that it made it, or if it is on the
+    partition under this run's name; another one of that name is somebody else's and stays.
+  - **What it answers for the person.** `fsck.ext4 -f -p` first: the journal, and what e2fsck itself counts as safe. If damage is
+    left, `-n` lists it and the person is asked; `-y` runs only after that yes or with `--yes`. With no terminal the answer is no.
+    Exit status: 0 clean, 5 repaired and clean now, 4 damage is left, 1 not checked, 2 usage, 3 not root (D03.14's closed
+    codes, and two more, because "repaired" and "not repairable" have to be told apart).
+  - **Left out, for want of what they act on**: the question before `podman system prune` and the block on new boxes (T05.3), the
+    block on model downloads (T06.4), the line in `rang status` (still a stub), the agent's status line and a desktop
+    notification (the installed system has neither yet), the 20 MB cap on `logs/` (nothing rotates logs there but busybox
+    syslogd, at 200 KB).
 - Rejected: a hard quota per directory (ext4 project quotas add setup and surprising failures); auto-deleting boxes or models.
 
 ### D04.11 Backup and restore: restic
