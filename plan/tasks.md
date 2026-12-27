@@ -482,7 +482,7 @@ Wi-Fi test with mac80211_hwsim. Detail and decisions: `plan/design/03-base-syste
 
 ### T03.2 Boot time budget [M3]
 Boot time budget. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] [pull request 83](https://github.com/gdassori/rangos/pull/83), 9df0307, run 52129815725, read by the orchestrator, review asked. The time went into unpacking the image from xz: core-hw and desktop use zstd now, and the build makes OpenRC's cache of dependencies. The bound of core-vm counts from the start of the kernel (ruling 1.47). Every time under KVM comes from that run; budgets for core-hw, desktop and the installed system after five green runs on main (D10.8).
+- Status: [~] [pull request 83](https://github.com/gdassori/rangos/pull/83), 9df0307, run 52129815725, read by the orchestrator, review asked. The time went into unpacking the image from xz: core-hw and desktop use zstd now, and the build makes OpenRC's cache of dependencies. The bound of core-vm counts from the start of the kernel (ruling 1.47). Every time under KVM comes from that run; budgets for core-hw, desktop and the installed system after five green runs on main (D10.8). Review of 9df0307: changes requested in the new gate, not in zstd; both confirmed by the orchestrator and with the worker: a failed `rc-depend` is hidden by the old copy it is compared with, and a service that never ended or marks out of order pass as a measurement. One push after the run has ended.
 - Depends: T03.9
 - Done-check: 3 boots of each variant, median `OS-READY` time recorded per variant with and without `udev-settle` and with the udev/NM split (X8: core-vm gate <= 2.0 s; core-hw and desktop get their budget from this measurement).
 - Out of scope: other services.
