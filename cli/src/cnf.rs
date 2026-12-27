@@ -215,7 +215,11 @@ impl Entry {
             Target::Apk { package, sandbox: true } => {
                 Hint::No(format!("the package {package} belongs in the sandbox, and ao has no sandbox route yet ({})", task_of(ao, "--app")))
             }
-            Target::Deb { package, .. } => route_line(ao, "--deb", &[package]),
+            // Its archive has to be known to the box first (D05.7), and nothing adds one yet.
+            Target::Deb { package, repo: Some(repo) } => {
+                Hint::No(format!("the package {package} is in the repository {repo}, which `rang repo` will add, and that is not built yet ({})", task_of(&crate::RANG, "repo")))
+            }
+            Target::Deb { package, repo: None } => route_line(ao, "--deb", &[package]),
             Target::Mise(tool) => route_line(ao, "mise", &[tool]),
             Target::MiseItself => route_line(ao, "mise", &[]),
             Target::Alias(_) | Target::Note(_) => return None,
@@ -284,7 +288,7 @@ fn reserved(ao: &Table, word: &str) -> bool {
     word.starts_with('-') || ao.verbs.iter().any(|v| v.name == word)
 }
 
-/// The task that owns the verb `verb` of `ao`, from its row.
+/// The task that owns the verb `verb` of `ao` (or of `rang`), from its row.
 fn task_of(ao: &Table, verb: &str) -> &'static str {
     ao.verbs.iter().find(|v| v.name == verb).map(|v| v.task).unwrap_or("no task")
 }
@@ -1220,9 +1224,9 @@ mod tests {
         assert_eq!(line("fdfind"), (0, "fdfind: command not found (it is called fd here; try: ao fd)\n".to_string()));
         assert_eq!(line("htpo"), (0, "htpo: command not found (did you mean htop? try: ao htop)\n".to_string()));
         assert_eq!(line("xyzzy"), (1, "xyzzy: command not found\n".to_string()));
-        // The route `ao` has only as a stub today: no line that would install nothing. The
-        // route mise is built: its line.
-        assert_eq!(line("code"), (0, "code: command not found (the route `ao --deb` installs it, and that route is not built yet (T05.3))\n".to_string()));
+        // A package of a repository nothing can add today: no line that would install nothing.
+        // The route mise is built: its line.
+        assert_eq!(line("code"), (0, "code: command not found (the package code is in the repository microsoft, which `rang repo` will add, and that is not built yet (T05.8))\n".to_string()));
         assert_eq!(line("node"), (0, "node: command not found (try: ao mise node@lts)\n".to_string()));
         assert_eq!(line("docker"), (0, "docker: command not found (use podman: ao podman)\n".to_string()));
         assert_eq!(line("a;b\x1b"), (1, "a;b^[: command not found\n".to_string()));
@@ -1255,9 +1259,9 @@ mod tests {
         let r = ran(&p, "htpo", Some("a\n"), local(), Err("never asked"));
         assert_eq!(r.said, "htpo: command not found. Did you mean htop?\nhtop is not installed: it is in the package htop: Display dynamic real-time information about running processes. Install with: ao htop\n");
         assert!(r.ao.is_empty() && r.asked.is_empty() && r.code == 0);
-        // The route ao has only as a stub today: why there is no line, and no question.
+        // A package of a repository nothing can add today: why there is no line, and no question.
         let r = ran(&p, "code", Some("a\n"), local(), Err("never asked"));
-        assert_eq!(r.said, "code: command not found.\ncode is installed by the route deb: VS Code\nThere is no install line: the route `ao --deb` installs it, and that route is not built yet (T05.3).\n");
+        assert_eq!(r.said, "code: command not found.\ncode is installed by the route deb: VS Code\nThere is no install line: the package code is in the repository microsoft, which `rang repo` will add, and that is not built yet (T05.8).\n");
         assert!(r.ao.is_empty());
         // The route mise: its line, and no question: the lookup does not run it.
         let r = ran(&p, "node", Some("a\n"), local(), Err("never asked"));
@@ -1786,7 +1790,7 @@ mod tests {
         assert_eq!(json("htpo"), (0, "{\"command\":\"htpo\",\"status\":\"similar\",\"similar\":[\"htop\"]}\n".to_string()));
         assert_eq!(json("xyzzy"), (1, "{\"command\":\"xyzzy\",\"status\":\"unknown\"}\n".to_string()));
         assert_eq!(json("a\"b\x1b"), (1, "{\"command\":\"a\\\"b^[\",\"status\":\"unknown\"}\n".to_string()));
-        assert_eq!(json("code").1, "{\"command\":\"code\",\"status\":\"known\",\"route\":\"deb\",\"target\":\"code\",\"no_install\":\"the route `ao --deb` installs it, and that route is not built yet (T05.3)\",\"description\":\"VS Code\"}\n");
+        assert_eq!(json("code").1, "{\"command\":\"code\",\"status\":\"known\",\"route\":\"deb\",\"target\":\"code\",\"no_install\":\"the package code is in the repository microsoft, which `rang repo` will add, and that is not built yet (T05.8)\",\"description\":\"VS Code\"}\n");
         d.program("bin/htop");
         assert_eq!(json("htop"), (0, format!("{{\"command\":\"htop\",\"status\":\"installed\",\"path\":\"{}\"}}\n", d.0.join("bin/htop").display())));
         // The other name of an installed command: nothing to install.

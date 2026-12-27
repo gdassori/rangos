@@ -633,7 +633,8 @@ install_locked() {
 # adds no file to the target, it keeps them there whatever becomes of that dependency.
 # kernel-hooks (T02.18, D02.9): runs what makes the boot image after every change of the
 # kernel, whoever made it (install_boot_image).
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
+# podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc podman distrobox"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -969,6 +970,35 @@ fi
 MISEPROFILE
 	chown 0:0 "$target/etc/profile.d/mise.sh"
 	chmod 644 "$target/etc/profile.d/mise.sh"
+}
+
+# install_boxes (T05.3, D05.3): what a container of the user account needs from the system.
+# - the ids it may use for the accounts inside a container: 65536 of its own, from 100000 on,
+#   which nobody else here has;
+# - the module `tun`, for the network of a container: only root can load it;
+# - the PATH, with the commands `ao --deb` exports, after everything else: a command from a
+#   box never takes the place of a command of the system.
+# Podman's own configuration stays as its package has it. It keeps images and containers in
+# the home, ~/.local/share/containers, and uses overlay on ext4 by itself.
+install_boxes() {
+	for f in subuid subgid; do
+		echo "$user_val:100000:65536" > "$target/etc/$f"
+		chown 0:0 "$target/etc/$f"
+		chmod 644 "$target/etc/$f"
+	done
+	mkdir -p "$target/etc/modules-load.d"
+	echo tun > "$target/etc/modules-load.d/boxes.conf"
+	cat > "$target/etc/profile.d/boxes.sh" <<BOXPROFILE
+# Written by the installer. The commands of the .deb packages \`ao --deb\` installs in a box.
+if [ -n "\${HOME:-}" ]; then
+	case ":\$PATH:" in
+		*":\$HOME/.local/share/$PRODUCT_ID/export/bin:"*) ;;
+		*) export PATH="\$PATH:\$HOME/.local/share/$PRODUCT_ID/export/bin" ;;
+	esac
+fi
+BOXPROFILE
+	chown 0:0 "$target/etc/modules-load.d/boxes.conf" "$target/etc/profile.d/boxes.sh"
+	chmod 644 "$target/etc/modules-load.d/boxes.conf" "$target/etc/profile.d/boxes.sh"
 }
 
 # install_agent_defs (T06.8): the shipped agent definitions `rang agent` reads, copied from
@@ -1584,6 +1614,7 @@ ENTRY
 	install_network
 	install_ao
 	install_mise_profile
+	install_boxes
 	install_diskwatch
 	install_commands
 	install_agent_state
