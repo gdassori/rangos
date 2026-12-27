@@ -398,6 +398,7 @@ mod tests {
         let c = config("/bin/any-shell", true, &files);
         let l = lines(&c);
         for want in [
+            "bind-key -n M-Space display-popup -EE -B -w 76 -h 20 -d #{pane_current_path} /usr/libexec/os/os-launcher --popup",
             "set-option -g prefix C-Space",
             "set-option -g mouse on",
             "set-option -g set-clipboard on",
@@ -406,7 +407,6 @@ mod tests {
             "set-option -g default-terminal tmux-256color",
             "set-option -g default-shell /bin/any-shell",
             "set-option -g status-interval 5",
-            "bind-key -n M-Space display-popup -EE -B -w 76 -h 20 -d #{pane_current_path} /usr/libexec/os/os-launcher --popup",
             "set-option -g status-right #(/usr/libexec/os/os-status)",
         ] {
             assert!(l.iter().any(|x| x == want), "{want}");
