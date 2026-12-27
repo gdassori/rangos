@@ -538,9 +538,9 @@ External repository management. Detail and decisions: `plan/design/05-software.m
 
 ### T06.2 `os-privd`, `rang priv`, the prompt VT, policy, audit [M3]
 `os-privd`, `rang priv`, the prompt VT, policy, audit. Detail and decisions: `plan/design/06-agent.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-27 (branch task/T06.2). T03.4 is on main. Plan change the same day: the last line of the Done-check named `rebuild-commit`, which is retired (rulings 1.24, 1.28); as in area 6 it is `etc-commit` now. Ruling 1.46: no package is let through without a prompt by what we ship.
 - Depends: T03.4, T04.10, T03.10
-- Done-check: as the user in QEMU, `rang priv pkg-add htop` on an empty allowlist raises the prompt on VT 12, `chvt` to it works, denying returns exit 3, approving installs; the agent process (a script run under the same uid) cannot answer the prompt (`echo a > /dev/tty12` fails with permission denied; `tmux send-keys` has no effect); `priv.log` lines chain (`rang priv audit` exits 0, editing one line makes it exit 1); `[A]` adds one rule and a second request runs without a prompt; `rebuild-commit` always prompts.
+- Done-check: as the user in QEMU, `rang priv pkg-add htop` on an empty allowlist raises the prompt on VT 12, `chvt` to it works, denying returns exit 3, approving installs; the agent process (a script run under the same uid) cannot answer the prompt (`echo a > /dev/tty12` fails with permission denied; `tmux send-keys` has no effect); `priv.log` lines chain (`rang priv audit` exits 0, editing one line makes it exit 1); `[A]` adds one rule and a second request runs without a prompt; a manual `etc-commit` always prompts.
 - Out of scope: GUI prompt.
 
 ### T06.5 Sandbox and injection tests [M3]
