@@ -24,7 +24,12 @@ pkg=$ID-repo-proof
 version=1.0.0-r0
 mkdir -p control "data/usr/share/$ID" signed wrong unsigned
 printf 'signed repository payload\n' > "data/usr/share/$ID/repo-proof"
-tar --format=ustar --mtime=@1766620800 --owner=0 --group=0 --numeric-owner -C data -cf - usr | gzip -n > data.tar.gz
+# apk 3 also requires the data archive's per-file checksum metadata.
+# abuild-tar --hash can return 1 after successfully writing the hashed tar
+# stream. Accept that status only here; real apk verify/install below must
+# still accept the exact stream, including its payload.
+tar --format=pax --mtime=@1766620800 --owner=0 --group=0 --numeric-owner -C data -cf - usr |
+    { rc=0; abuild-tar --hash || rc=$?; [ "$rc" -le 1 ]; } | gzip -n > data.tar.gz
 datahash=$(sha256sum data.tar.gz | cut -d' ' -f1)
 size=$(wc -c < "data/usr/share/$ID/repo-proof" | tr -d ' ')
 cat > control/.PKGINFO <<PKG
@@ -62,6 +67,17 @@ for dir in wrong unsigned; do
     [ ! -e "bad-$dir" ] || die 'partial repository after refusal'
 done
 ok 'foreign and unsigned packages refused before publication'
+# A signed package stored under a different basename is still unusable:
+# apk downloads P-V.apk. Refuse it instead of signing a broken index.
+cp "signed/$file" signed/renamed.apk
+for inputs in renamed duplicate; do
+    set -- signed/renamed.apk
+    [ "$inputs" != duplicate ] || set -- "signed/$file" "$@"
+    if sh /apk-repo signing/release.rsa "$ARCH" "bad-$inputs" "$@" > refuse.out 2>&1; then die "accepted $inputs package"; fi
+    grep -Eq 'filename does not match|incomplete index|cannot build repository index' refuse.out || die "wrong refusal for $inputs package"
+    [ ! -e "bad-$inputs" ] || die 'partial repository after filename refusal'
+done
+ok 'renamed and duplicate package identities refused before publication'
 if sh /apk-repo signing/release.rsa "$ARCH" repo "signed/$file" > refuse.out 2>&1; then die 'replaced existing destination'; fi
 grep -q 'destination already exists' refuse.out || die 'missing no-overwrite diagnostic'
 ok 'existing repository untouched'

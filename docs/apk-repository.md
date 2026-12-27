@@ -38,8 +38,11 @@ scripts/apk-repo "$key" "$ARCH" "$stage_dir" "$package_dir"/*.apk
 
 The command copies the exact APKs into a private staging directory (input
 files are unchanged), checks the key pair, verifies every APK against only
-the corresponding public key, checks package architecture and completeness,
-builds `APKINDEX.tar.gz` with `apk index` and signs it with `abuild-sign`.
+the corresponding public key, checks package architecture and a bijection of signed `P:`/`V:` metadata and
+actual `P-V.apk` filenames, builds `APKINDEX.tar.gz` with `apk index`, then
+rewrites its architecture to the target directory (including `noarch`
+packages), rechecks the index and signs it with `abuild-sign`. Renamed files
+and duplicate package identities are refused.
 It refuses unsigned/foreign packages and does not use `--allow-untrusted`.
 The output contains the public key and architecture directory only:
 
@@ -71,14 +74,16 @@ floor for the continuously updated package repository (D09.14).
 ## Re-runnable fixture
 
 `test/apk-repo.sh` creates two disposable abuild-style key pairs, builds
-and signs an actual package, stages it with the production-path command,
+and signs an actual `noarch` package with per-file data checksums, stages it
+with the production-path command,
 and exercises separate fresh apk roots with one public pin each and no
 external repositories or network. A matching pin must install the exact
 payload, the unrelated pin must reject it with a signature diagnostic, a
 single-byte mutation in the signed index's gzip header must reject it
 without changing the decoded tar, and changed index content with the
 original signature must likewise fail. Unsigned and foreign-signed
-packages cannot be staged, and staging never overwrites an existing
+packages, renamed files and duplicate package identities cannot be staged,
+and staging never overwrites an existing
 repository. No private material or test repository leaves the container.
 The test prints a final marker only after all checks pass; the host checks
 both the exit status and that marker. Real protected-key custody, actual

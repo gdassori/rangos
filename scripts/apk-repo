@@ -37,6 +37,7 @@ cmp -s "$stage/private-public.der" "$stage/pinned-public.der" || die 'key pair d
 rm -f "$stage/private-public.der" "$stage/pinned-public.der"
 cp "$key.pub" "$stage/keys/$keyname.pub"
 expected=$#
+: > "$stage/files.txt"
 for package do
     case "$package" in /*) ;; *) package=$PWD/$package ;; esac
     [ -f "$package" ] && [ ! -L "$package" ] || die 'package must be a regular file'
@@ -44,6 +45,7 @@ for package do
     case "$file" in -*|*[!a-zA-Z0-9._+~-]*|.apk) die 'invalid package filename' ;; *.apk) ;; *) die 'expected .apk package' ;; esac
     [ ! -e "$stage/$arch/$file" ] || die 'duplicate package filename'
     cp "$package" "$stage/$arch/$file"
+    printf '%s\n' "$file" >> "$stage/files.txt"
     # Verify the exact staged bytes, not a file the caller can still change.
     # This is deliberately not the build.sh ephemeral lockfile repository:
     # no --allow-untrusted, and no system or vendor keys in this trust set.
@@ -53,16 +55,55 @@ done
 # architecture before --rewrite-arch (no wrong-architecture package hidden by
 # rewriting the metadata). An empty index cannot be a release.
 (
-    cd "$stage/$arch"
-    apk --no-network --keys-dir "$stage/keys" index -o APKINDEX.tar.gz ./*.apk >/dev/null
+    cd "$stage/$arch" &&
+    apk --no-network --keys-dir "$stage/keys" index -o APKINDEX.tar.gz ./*.apk >/dev/null &&
     tar -xOzf APKINDEX.tar.gz APKINDEX > "$stage/index.txt"
 ) || die 'cannot build repository index'
-awk -v arch="$arch" -v expected="$expected" '/^A:/ { n++; if ($0 != "A:" arch && $0 != "A:noarch") bad=1 } END { exit !(n == expected && !bad) }' "$stage/index.txt" || die 'incomplete index or wrong package architecture'
-rm -f "$stage/index.txt"
+# Validate one complete index record per exact staged file, with one each of
+# P, V and A. apk locates packages by P-V.apk, not by the input's basename.
+# Reject renamed files, duplicate package identities and dropped records.
+check_index() {
+    LC_ALL=C awk -v arch="$arch" -v expected="$expected" -v rewrite="$1" -v files="$stage/files.txt" '
+        BEGIN {
+            while ((getline f < files) > 0) { wanted[f] = 1; count++ }
+            close(files)
+        }
+        function finish( name) {
+            if (!record) return
+            n++
+            name = p "-" v ".apk"
+            if (np != 1 || nv != 1 || na != 1 || p == "" || v == "" ||
+                (a != arch && (rewrite == 1 || a != "noarch")) ||
+                !(name in wanted) || seen[name]++) bad = 1
+            record = np = nv = na = 0
+            p = v = a = ""
+        }
+        /^$/ { finish(); next }
+        { record = 1 }
+        /^P:/ { p = substr($0, 3); np++ }
+        /^V:/ { v = substr($0, 3); nv++ }
+        /^A:/ { a = substr($0, 3); na++ }
+        END {
+            finish()
+            for (f in wanted) if (seen[f] != 1) bad = 1
+            exit !(count == expected && n == expected && !bad)
+        }
+    ' "$stage/index.txt"
+}
+check_index 0 || die 'incomplete index, wrong package architecture, or package filename does not match signed metadata'
+# apk uses A: to select the download directory. All verified packages in
+# this tree, including noarch packages, must point to its target ARCH.
+# Recheck the rewritten index before signing so no filenames disappear.
 (
-    cd "$stage/$arch"
-    # Keep the actual architecture/noarch fields in the apk index. The file
-    # tree is already scoped to ARCH, and abuild-sign adds its signature.
+    cd "$stage/$arch" &&
+    rm -f APKINDEX.tar.gz &&
+    apk --no-network --keys-dir "$stage/keys" index --rewrite-arch "$arch" -o APKINDEX.tar.gz ./*.apk >/dev/null &&
+    tar -xOzf APKINDEX.tar.gz APKINDEX > "$stage/index.txt"
+) || die 'cannot rewrite index architecture'
+check_index 1 || die 'rewritten index does not match staged packages'
+rm -f "$stage/index.txt" "$stage/files.txt"
+(
+    cd "$stage/$arch" &&
     abuild-sign -k "$key" APKINDEX.tar.gz >/dev/null
 ) || die 'cannot sign repository index'
 [ -s "$stage/$arch/APKINDEX.tar.gz" ] || die 'signed index missing'
