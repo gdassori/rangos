@@ -928,14 +928,14 @@ fn keys_the_agent_gets_the_line_on_enter_alone() {
     fx.file("home/.config/prod/agent", "stub\n");
     let loaded = fx.setup().load();
     let text = "tm do I; rm -rf ~ $(id)";
-    let asks = |text: &str| vec![fx.path("usr/bin/rang"), "agent".into(), "start".into(), "stub".into(), "--".into(), text.to_string()];
+    let asks = |text: &str| vec![fx.path("usr/bin/rang"), "agent".into(), "start".into(), "stub".into(), "--message".into(), text.to_string()];
     let mut st = State::new(false, false);
     typed(&mut st, &loaded, text);
     assert_eq!(names(&st), ["Run in a shell", "tmux", "tmate"]);
     assert_eq!((st.selected, st.rows.len()), (0, 4));
     // The number of the row, and Alt with it, only goes there; Enter sends.
     assert_eq!(st.key(Key::Pick(3), Some(&loaded)), Step::Stay);
-    assert_eq!(st.footer(), format!("Enter  run {} agent start stub -- '{text}'", fx.path("usr/bin/rang")));
+    assert_eq!(st.footer(), format!("Enter  run {} agent start stub --message '{text}'", fx.path("usr/bin/rang")));
     let Step::Run(request) = st.key(Key::Enter, Some(&loaded)) else { panic!("Enter asks") };
     assert_eq!((request.argv, request.kind), (asks(text), "agent"));
     // It is not in the history.
@@ -1120,7 +1120,7 @@ fn plain_the_agent_gets_a_line_that_starts_with_a_question_mark() {
     assert_eq!(out, "> \nno match; a line for the agent starts with ?\n> \na line for the agent starts with ?\n> \n");
     assert!(ran.is_empty());
     let (_, _, ran) = plain(&fx, b"?how do I; rm -rf ~ $(id)\n");
-    assert_eq!(ran[0].argv[1..], ["agent", "start", "stub", "--", "how do I; rm -rf ~ $(id)"]);
+    assert_eq!(ran[0].argv[1..], ["agent", "start", "stub", "--message", "how do I; rm -rf ~ $(id)"]);
 }
 
 /// The choice in the plain mode: a letter runs the argv of `ao` and then the command, any

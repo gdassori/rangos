@@ -53,7 +53,7 @@ printf '#!/bin/sh\necho start >> "%s/runs"\nprintf "%%s\\n" "$@" > "%s/args.part
 printf '#!/bin/sh\npwd > "%s/window.part"\nprintf "%%s\\n" "$@" >> "%s/window.part"\nmv "%s/window.part" "%s/window"\nsleep 300\n' "$HOME" "$HOME" "$HOME" "$HOME" > "$bin/fx-window"
 printf '#!/bin/sh\necho "fx-three is about to fail"\nexit 3\n' > "$bin/fx-three"
 chmod 755 "$HOME/stub-agent" "$bin/fx-window" "$bin/fx-three"
-printf 'agent stub\ntitle "Stub"\ncheck echo stub 1\nstart %s/stub-agent\nneeds none\ncaps interactive\nperm os\n' "$HOME" > "$agents/stub.agent"
+printf 'agent stub\ntitle "Stub"\ncheck echo stub 1\nstart %s/stub-agent\nmessage %s/stub-agent {prompt}\nneeds none\ncaps interactive\nperm os\n' "$HOME" "$HOME" > "$agents/stub.agent"
 # One more, which is signed in to: its login reads a line of the terminal.
 sed -e 's/stub 1/signed 1/' -e 's/agent stub/agent signed/' -e 's/"Stub"/"Signed"/' "$agents/stub.agent" > "$agents/signed.agent"
 echo "login grep -m 1 the-code" >> "$agents/signed.agent"
@@ -87,7 +87,7 @@ is "query --json tm: one row has a default, and the agent's is the last" "1 1" \
 json=$(rang launcher query --json '?tm' | head -n 1)
 echo "$json"
 case $json in
-'[{"kind":"agent","name":"Ask stub","argv":["/usr/bin/rang","agent","start","stub","--","tm"],'*'"default":0}'*) ok "query --json '?tm': the agent's row is the first" ;;
+'[{"kind":"agent","name":"Ask stub","argv":["/usr/bin/rang","agent","start","stub","--message","tm"],'*'"default":0}'*) ok "query --json '?tm': the agent's row is the first" ;;
 *) bad "query --json '?tm': the agent's row is the first" ;;
 esac
 
@@ -121,7 +121,7 @@ fi
 wget -q -T 2 -O /dev/null http://10.0.2.2:1/ 2> /dev/null
 if [ "$(calls)" != "$after" ]; then ok "(a connection does change that count: $(echo $(calls)))"; else bad "a connection does not change the count"; fi
 # (Down stops at the last row.)
-steps "keys:Down Down Down Down Down Down Down Down Down" 'wait:1 │ █ Ask stub .* agent +│' "wait:1 │ Enter  run /usr/bin/rang agent start stub -- 'how"
+steps "keys:Down Down Down Down Down Down Down Down Down" 'wait:1 │ █ Ask stub .* agent +│' "wait:1 │ Enter  run /usr/bin/rang agent start stub --message"
 on_the_row "Down selects the agent's row, and the last line says what Enter runs"
 show "the agent's row, selected"
 sleep 1
@@ -145,6 +145,8 @@ steps keys:Enter
 until_file args
 is "after Enter the agent has the text without the ?" "1 $TEXT" "$(wc -l < args) $(cat args)"
 rm args
+steps "wait:1 $BOX" 'wait:1 │ > +│' 'type:?-x' 'wait:1 │ █ Ask stub .* agent +│' keys:Enter 'wait:1 ^rang agent start: the message starts with `-` and ' 'wait:1 ^\[exit 2\] press a key'
+is "a line the agent would read as an option is refused by its definition (F112), and the agent is not started" "0 2" "$failed $(wc -l < runs)"
 
 # --- the popup of rang session -----------------------------------------------------------------------
 windows() { echo $(tmux list-windows -t "=$PRODUCT_ID:" -F '#W' 2>&1); }

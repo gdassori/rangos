@@ -818,15 +818,12 @@ fn injection_the_typed_line_for_the_agent() {
     fx.file("home/.config/prod/agent", "stub-agent\n");
     let index = fx.index("", "");
     let rang = fx.path("usr/bin/rang");
-    for text in ["how do I; rm -rf ~ $(id)", "it's `touch pwn` \"open", "a  b\t c", "x;", "\\;", "# no comment", "| > && $HOME {prompt} *", "how"] {
+    for text in ["how do I; rm -rf ~ $(id)", "it's `touch pwn` \"open", "a  b\t c", "x;", "\\;", "# no comment", "--dangerous now", "update", "| > && $HOME {prompt} *", "how"] {
         let got = argv_of(&index, text, Kind::Agent);
-        assert_eq!(got, [&rang, "agent", "start", "stub-agent", "--", text]);
+        assert_eq!(got, [&rang, "agent", "start", "stub-agent", "--message", text]);
         assert_eq!(argv_of(&index, &format!("?{text}"), Kind::Agent), got);
-        assert_eq!(fx.run(&got)[3..], ["--", text]);
+        assert_eq!(fx.run(&got)[3..], ["--message", text]);
     }
-    // What the agent would take for an option is not handed over; as a row it is there.
-    let q = query::parse("?--dangerous now");
-    assert!(resolve::resolve(&index, &rank::rank(&index, &q)[0].row, &q).unwrap_err().contains("as an option"));
     // `?` and nothing after it: the agent, with nothing said.
     assert_eq!(argv_of(&index, "?", Kind::Agent), [&rang, "agent", "start", "stub-agent"]);
     // A file that holds anything but an id names no agent, and the line goes nowhere.

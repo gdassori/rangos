@@ -604,7 +604,7 @@ for display as in D07.2's confirm modal.
 | `view` | `vw run <name>` as a text program on the TTY variants; `vw-gui <name>` on the desktop when T07.7 has delivered it, else `vw run` in foot (Q07.1). |
 | `system` | The `rang` verb of the row. `session` attaches the tmux layout; `shell` is the terminal (below); `agent` is `rang agent start`. |
 | `install · <route>` | Nothing is installed by the first Enter. The footer becomes a choice, D05.6's own: `[a] install`, `[t] try`, `Esc`. On `a` or `t` the launcher runs the argv that `ao which --json <name>` returns for that choice, as a text program (so `ao`'s own output, its password or broker prompt and its failure are in front of the user), and on exit 0 runs the command that was typed, with its arguments. `note` rows print their text; `alias` rows offer the real name. |
-| `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start -- <text>`, the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id; which one: "As built, T08.17"); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
+| `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start <id> --message <text>` (F112; it was `-- <text>`), the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id; which one: "As built, T08.17"); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
 | Text with shell syntax (`\|`, `>`, `&&`, `;`, `$(`) | Not interpreted. A row `Run in a shell` appears; Enter opens the terminal and runs `<the account's login shell> -lc <the typed line>` there, the line as one argv element. The shell is the one the account database names for the current user (the seventh field of the user's line in `/etc/passwd`, looked up by uid; never a name written in the launcher, never `$SHELL`); when that field is empty, or names a file that is not there or cannot be run, the row says so and Enter runs nothing. Only text the user typed can reach this row, never text from a source. (Decided 2026-12-25 by the orchestrator, finding F71: this sentence said `bash -lc`, and no variant ships bash.) |
 | Nothing typed | Enter runs the selected home row. |
 
@@ -797,10 +797,12 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 **As built, T08.17 (2026-12-27).**
 - The agent's row is there for every typed line, below the eight others, and is the first one only when nothing
   else matches or the line starts with `?` (which is not sent). `query --json` has `"default":0` on the first row.
-- The argv is `rang agent start <id> -- <line>`: the line as it was typed, without the blanks around it, not split
+- The argv is `rang agent start <id> --message <line>` (F112, D06.4: after `--` a line of one word could be a
+  subcommand of the agent): the line as it was typed, without the blanks around it, not split
   into words (an apostrophe in a question is no open quote). The id is that of the row, so that the text cannot
-  reach another agent when the choice changes meanwhile. A line that starts with `-` is refused, as `rang agent
-  ask` refuses it (D06.4): the agent would read an option.
+  reach another agent when the choice changes meanwhile. Whether the agent can take a line,
+  one that starts with `-` for example, its definition says: `rang` refuses what it cannot hand over as a message,
+  runs nothing, and the launcher holds what it said.
 - Which agent: the choice of `rang agent use` (`~/.config/PRODUCT_ID/agent`, what `rang agent start` goes by), then
   `/run/os/agent.state`. The state file alone is `off` after every boot, and the row would offer to set up an
   agent that is chosen. With neither, the row is `Set up an agent`, runs `rang agent login`, and the text goes
@@ -832,7 +834,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   titles); it reads the views directories of D07.8 and uses D07.7's frecency formula; `launcher.view` is retired.
 - To 5 (D08.10): `ao which --json <name>` with `route`, `package`, `description`, `install_argv`, `try_argv`;
   the launcher reads the `.cmd` layers and `alpine.idx` of D05.6 for completion and never picks a route itself.
-- To 6 (D08.10): `rang agent start -- <text>` takes an initial prompt as one argv element; the launcher shows
+- To 6 (D08.10): `rang agent start --message <text>` (F112) takes an initial prompt as one argv element; the launcher shows
   the id of the person's choice, else that of `/run/os/agent.state` (T08.17).
 - To 9: lock screen and agent capture policy feed the threat model.
 - To 10: screenshot test of a headless sway (`WLR_BACKENDS=headless`) is a T-task.
