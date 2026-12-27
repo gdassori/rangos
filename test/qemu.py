@@ -503,28 +503,51 @@ VIEW_SHOTS = (
 def sway_tree_text(raw):
     """The outputs, workspaces and windows of `swaymsg -r -t get_tree`, a line each: what it is,
     its program, its place and size in pixels, on the screen or not. No title of a window: that
-    is the text of whoever wrote the page or typed the command."""
+    is the text of whoever wrote the page or typed the command. "(no tree)" for anything else."""
     try:
         root = json.loads(raw)
-    except ValueError:
-        return "(no tree)"
+    except (ValueError, RecursionError):
+        root = None
     lines = []
+
+    def children(node, key):
+        found = node.get(key)
+        return [child for child in found if isinstance(child, dict)] if isinstance(found, list) else []
 
     def add(node, depth, floating):
         if node.get("type") in ("output", "workspace") or node.get("pid"):
-            r = node.get("rect", {})
+            r = node.get("rect") if isinstance(node.get("rect"), dict) else {}
             what = "window" if node.get("pid") else node["type"]
             name = node.get("app_id") if node.get("pid") else node.get("name")
             lines.append("  " * depth + f"{what} {name} {r.get('width')}x{r.get('height')} at {r.get('x')},{r.get('y')}"
                          + (" floating" if floating else "") + (" not on the screen" if node.get("visible") is False else ""))
             depth += 1
-        for child in node.get("nodes", []):
+        for child in children(node, "nodes"):
             add(child, depth, False)
-        for child in node.get("floating_nodes", []):
+        for child in children(node, "floating_nodes"):
             add(child, depth, True)
 
-    add(root, 0, False)
-    return "\n".join(lines)
+    if isinstance(root, dict):
+        add(root, 0, False)
+    return "\n".join(lines) or "(no tree)"
+
+
+def terminal_fault(vm):
+    """Prints why the terminal of the views has no size a view fits in (F108), from what the
+    driver left in the guest. None of it goes into the report, which is published: the tree of
+    sway has the titles of the windows, and is only read here."""
+    why = {}
+    with tempfile.TemporaryDirectory() as place:
+        for name in ("window.txt", "tree.json", "foot-views.log", "sway.log"):
+            path = os.path.join(place, name)
+            if pull_file(vm, "/tmp/sway.log" if name == "sway.log" else f"/tmp/smoke/{name}", path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    why[name] = f.read()
+    print("--- the terminal of the views has no size a view fits in: " + why.get("window.txt", "it did not say more").strip())
+    for name, text in (("the windows of sway", sway_tree_text(why.get("tree.json", ""))),
+                       ("the end of sway's log", why.get("sway.log", "")[-3000:]),
+                       ("what foot said", why.get("foot-views.log", "")[-2000:])):
+        print(f"--- {name}\n" + "\n".join("    " + line for line in text.strip().split("\n")))
 
 
 def desktopboot(image, outdir, net=False):
@@ -615,18 +638,7 @@ def desktopboot(image, outdir, net=False):
                 view_window = f.read().strip()
 
         if steps.get("terminal") != "ok":
-            why = {}
-            for name in ("window.txt", "tree.json", "foot-views.log", "sway.log"):
-                path = os.path.join(outdir, name)
-                guest = "/tmp/sway.log" if name == "sway.log" else f"/tmp/smoke/{name}"
-                if pull_file(vm, guest, path):
-                    with open(path, encoding="utf-8", errors="replace") as f:
-                        why[name] = f.read()
-            print("--- the terminal of the views has no size a view fits in: " + why.get("window.txt", "it did not say more").strip())
-            for name, text in (("the windows of sway", sway_tree_text(why.get("tree.json", ""))),
-                               ("the end of sway's log", why.get("sway.log", "")[-3000:]),
-                               ("what foot said", why.get("foot-views.log", "")[-2000:])):
-                print(f"--- {name}\n" + "\n".join("    " + line for line in text.strip().split("\n")))
+            terminal_fault(vm)
 
         url, title = "", ""
         result_path = os.path.join(outdir, "result.txt")
