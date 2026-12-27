@@ -12,6 +12,7 @@
 //! - make a rule that lets more through than was answered: `Rule`, `may_be_allowed`, `Act::keep`;
 //! - go away, or be somebody else, when the answer comes: `peer`, `account`, `Client::there`;
 //! - have an act nobody can find later: `Log`, and no act without its line on the disk.
+//!
 //! The order is fixed, and every step refuses or goes on: who it is, what it asks, its turn, what
 //! would be run, what the rules say, the question, the line in the log, the act, how it ended.
 //! What is run has a fixed environment, `/` as its directory and no input; no shell is involved.
