@@ -7,10 +7,13 @@
 #
 #   keyboard list          the layouts there are: name, a tab, what it is called
 #   keyboard show          the name of the layout that is set
+#   keyboard loaded        the name of the one the text consoles have: another one only when it
+#                          could not be loaded there
 #   keyboard name <name>   what it is called; status 1 if there is none of that name
 #   keyboard load <name>   the text consoles of this machine have it now, until the next start
-#   keyboard set <name>    it is set for good: /etc, the consoles, and the boot image, which is
-#                          made again (as root). The desktop has it from the next login on.
+#   keyboard set <name>    it is set for good: the consoles, /etc, and the boot image, which is
+#                          made again (as root). The desktop has it from the next login on. If a
+#                          text console it is typed on cannot have it, nothing is changed.
 #   keyboard set --root <directory> <name>
 #                          only /etc below that directory (the installer)
 #   keyboard env           the layout as sway and every other program that uses libxkbcommon
@@ -24,6 +27,10 @@ die() { say "$*" >&2; exit 1; }
 # The product id is put here by the build: the /etc/os-release of the installed system is not ours.
 share=/usr/share/@PRODUCT_ID@/keyboard
 tab=$(printf '\t')
+# What the consoles have, once this program has set or loaded a layout since the start.
+LOADED=/run/keyboard.loaded
+# The image this system starts from: IMAGE of templates/boot-image.
+IMAGE=/boot/efi/Alpine/linux-lts.efi
 
 # row <name>: its line of the table, status 1 if there is none.
 row() { awk -F"$tab" -v n="$1" '!/^#/ && $1 == n { print; f = 1 } END { exit !f }' "$share/layouts"; }
@@ -38,7 +45,18 @@ current() {
 	done
 	echo us
 }
-load() { zcat "$share/maps/$1.bmap.gz" | loadkmap; }
+loaded() { cat "$LOADED" 2>/dev/null || current ""; }
+# load <name>: status 1, and the consoles have what they had, if any part of it fails. The map
+# is unpacked first, so that loadkmap never sees half of one.
+load() {
+	l_map=$(mktemp /tmp/keyboard.XXXXXX) || return 1
+	zcat "$share/maps/$1.bmap.gz" > "$l_map" && [ -s "$l_map" ] && loadkmap < "$l_map" && echo "$1" > "$LOADED"
+	l_rc=$?
+	rm -f "$l_map"
+	return "$l_rc"
+}
+# Whether what is typed here comes from the keyboard the layout is for.
+on_console() { case $(tty 2>/dev/null) in /dev/tty[0-9]* | /dev/console) return 0 ;; *) return 1 ;; esac; }
 
 # The boot service of busybox, which wants the name of a file: whichever is there.
 write_service_conf() {
@@ -52,34 +70,95 @@ done
 CONF
 }
 
+# write_layout <root> <name>: /etc has it. Status 1: /etc has what it had. The map gets its name
+# last, and the one before it goes after that.
+write_layout() {
+	dir=$1/etc/keymap
+	link=$1/etc/runlevels/boot/loadkmap
+	if [ "$2" = us ]; then
+		rm -f "$dir"/*.bmap.gz && rm -f "$link" || return 1
+		rmdir "$dir" 2>/dev/null
+		return 0
+	fi
+	had=$(current "$1")
+	if mkdir -p "$dir" && chmod 755 "$dir" && cp "$share/maps/$2.bmap.gz" "$dir/.new" && chmod 644 "$dir/.new" &&
+		{ [ ! -e "$1/etc/init.d/loadkmap" ] || { write_service_conf "$1" && chmod 644 "$1/etc/conf.d/loadkmap" && ln -sf /etc/init.d/loadkmap "$link"; }; } &&
+		mv "$dir/.new" "$dir/$2.bmap.gz"; then
+		for f in "$dir"/*.bmap.gz; do
+			[ "$f" = "$dir/$2.bmap.gz" ] || rm -f "$f"
+		done
+		return 0
+	fi
+	rm -f "$dir/.new"
+	if [ "$had" = us ]; then rm -f "$link"; rmdir "$dir" 2>/dev/null; fi
+	return 1
+}
+
+# image_layout: the layout in the image this system starts from, asked of the image itself;
+# nothing if it cannot be looked into. Its initramfs comes after the microcode, as boot-image
+# has put them together.
+image_layout() {
+	il=$(mktemp -d /tmp/keyboard.XXXXXX) || return 0
+	il_skip=$(cat /boot/intel-ucode.img /boot/amd-ucode.img 2>/dev/null | wc -c)
+	il_comp=$(. /etc/mkinitfs/mkinitfs.conf > /dev/null 2>&1; echo "${initfscomp:-gzip}")
+	if [ "$il_comp" = none ]; then il_unpack=cat; else il_unpack="$il_comp -dc"; fi
+	if objcopy -O binary --only-section=.initrd "$IMAGE" "$il/initrd" 2>/dev/null; then
+		tail -c +$((il_skip + 1)) "$il/initrd" | $il_unpack 2>/dev/null | cpio -t > "$il/files" 2>/dev/null
+		# Without its init it is no list of an initramfs.
+		if grep -qxE '(\./)?init' "$il/files"; then
+			il_name=$(sed -n 's|^\(\./\)\{0,1\}etc/keymap/\([^/]*\)\.bmap\.gz$|\2|p' "$il/files" | head -n 1)
+			echo "${il_name:-us}"
+		fi
+	fi
+	rm -rf "$il"
+}
+
+# make_image <name> <the layout /etc had before>: the installed system starts from an image it makes itself. What boot-image
+# says and how it ends is not the whole answer: it can fail after the image was replaced, and
+# end well without having made one. So the image is looked at, before and after.
+make_image() {
+	mi_had=$(image_layout)
+	/usr/libexec/os/boot-image
+	mi_rc=$?
+	mi_has=$(image_layout)
+	if [ "$mi_has" = "$1" ] && { [ $mi_rc -eq 0 ] || [ "$mi_had" = "$1" ]; }; then return 0; fi
+	if [ "$mi_rc" -ne 0 ]; then
+		mi_why="the boot image could not be made as it should; what failed, and which image there is now, is above"
+	elif [ -n "$mi_has" ]; then
+		mi_why="no boot image with this layout was made: the one this system starts from has $mi_has; why is above"
+	else
+		mi_why="the boot image cannot be looked into, so whether it has this layout is not known"
+	fi
+	mi_old=${mi_had:-$2}
+	[ "$mi_old" != "$1" ] || mi_old="the one it was asked with until now"
+	say "$1 is set in /etc, but $mi_why" >&2
+	say "at the next start the passphrase of the disk may be asked with the layout $1 or with $mi_old: if it is refused with one, type it as on the other" >&2
+	die "when that is put right, run as root: /usr/libexec/os/keyboard set $1"
+}
+
 set_layout() {
 	root=
 	if [ "${1:-}" = --root ]; then root=${2:-}; [ -d "$root/etc" ] || die "no such directory: $root/etc"; shift 2; fi
 	name=${1:-}
 	need_row "$name"
-	[ -n "$root" ] || [ "$(id -u)" -eq 0 ] || die "only root can set the layout"
-	dir=$root/etc/keymap
-	if [ "$name" = us ]; then
-		rm -f "$dir"/*.bmap.gz "$root/etc/runlevels/boot/loadkmap" || die "cannot remove the layout in $dir"
-		rmdir "$dir" 2>/dev/null
-	else
-		# The new file first, under a name nothing reads, then the old ones go.
-		mkdir -p "$dir" && chmod 755 "$dir" && cp "$share/maps/$name.bmap.gz" "$dir/.new" && chmod 644 "$dir/.new" &&
-			mv "$dir/.new" "$dir/$name.bmap.gz" || die "cannot write to $dir"
-		for f in "$dir"/*.bmap.gz; do
-			[ "$f" = "$dir/$name.bmap.gz" ] || rm -f "$f"
-		done
-		if [ -e "$root/etc/init.d/loadkmap" ]; then
-			write_service_conf "$root" && chmod 644 "$root/etc/conf.d/loadkmap" && ln -sf /etc/init.d/loadkmap "$root/etc/runlevels/boot/loadkmap" ||
-				die "cannot set up the service loadkmap in $root/etc"
-		fi
+	if [ -n "$root" ]; then
+		write_layout "$root" "$name" || die "cannot write the layout to $root/etc"
+		return 0
 	fi
-	[ -z "$root" ] || return 0
-	load "$name" || say "the text consoles do not have it yet: they do from the next start on" >&2
-	# The installed system starts from an image it makes itself; the live medium does not.
-	if [ -s /etc/kernel/cmdline ]; then
-		/usr/libexec/os/boot-image || die "the layout is set, but the boot image is still the one it was: the passphrase of the disk is asked with the layout it had. What failed is above; when that is put right: /usr/libexec/os/boot-image, as root"
+	[ "$(id -u)" -eq 0 ] || die "only root can set the layout"
+	before=$(loaded)
+	was=$(current "")
+	if ! load "$name"; then
+		if on_console; then die "$name could not be loaded on this console; nothing is changed, the layout is still $before"; fi
+		# A machine without a console, or one seen from elsewhere: the next start has it.
+		echo "$before" > "$LOADED"
+		say "the text consoles do not have $name yet: they do from the next start on" >&2
 	fi
+	if ! write_layout "" "$name"; then
+		[ "$(loaded)" = "$before" ] || load "$before" || say "and the consoles have $(loaded) until the next start" >&2
+		die "cannot write to /etc: the layout is still $(current "")"
+	fi
+	if [ -s /etc/kernel/cmdline ]; then make_image "$name" "$was"; fi
 	say "$name is set. The desktop has it from the next login on."
 }
 
@@ -89,8 +168,9 @@ sub=${1:-}
 case $sub in
 	list) awk -F"$tab" '!/^#/ { print $1 "\t" $5 }' "$share/layouts" ;;
 	show) current "" ;;
+	loaded) loaded ;;
 	name) need_row "${1:-}"; row "$1" | cut -f5 ;;
-	load) need_row "${1:-}"; load "$1" ;;
+	load) need_row "${1:-}"; load "$1" || die "$1 could not be loaded; the text consoles have $(loaded)" ;;
 	set) set_layout "$@" ;;
 	env)
 		# Of a map somebody put there by hand nothing is known: the desktop is left alone.

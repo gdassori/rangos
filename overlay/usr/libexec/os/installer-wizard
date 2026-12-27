@@ -58,7 +58,8 @@ while :; do
 	read -r layout || exit 0
 	echo
 	case $layout in
-		'') break ;;
+		# Not under a layout that is not the one named above.
+		'') if installer keyboard-ready; then break; fi ;;
 		'?') installer keyboards | awk -F'\t' '{ printf "  %-14s %s\n", $1, $2 }' | more ;;
 		*)
 			if installer keyboard "$layout"; then

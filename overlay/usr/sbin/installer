@@ -54,6 +54,8 @@
 #   installer keyboard <name>   the keyboard layout (F95): on the text consoles of this
 #                               machine at once, and on the installed system. Passphrases
 #                               typed before with another layout are asked again.
+#   installer keyboard-ready    status 0 if the text console it is typed on has the layout that
+#                               was chosen, or if it is typed somewhere else.
 #   installer keyboards         the layouts there are: name, a tab, what it is called.
 #   installer next              prints the step to show: the one a view asked for with
 #                               `step`, else the current one again (the first one on a
@@ -1936,20 +1938,36 @@ cmd_ask() {
 # the wizard: the keyboard layout (F95, D03.15)
 # ---------------------------------------------------------------------------
 
-# keyboard_use <name>: this medium has it from now on, and the installed system will. What
-# was typed at the wizard's own prompts with another layout may be other characters than the
-# ones meant: it is asked again.
+# on_console: what is typed here comes from the keyboard the layout is for.
+on_console() { case $(tty 2>/dev/null) in /dev/tty[0-9]* | /dev/console) return 0 ;; *) return 1 ;; esac; }
+
+# forget_secrets: what was typed at the wizard's own prompts, with another layout, may be other
+# characters than the ones meant: it is asked again. A file somebody gave stays.
+forget_secrets() {
+	for fs in passphrase:passphrase_file user-password:user_password_file; do
+		[ "$(state_get "${fs#*:}")" = "$STATE_DIR/${fs%:*}" ] || continue
+		rm -f "$STATE_DIR/${fs%:*}"
+		state_set "${fs#*:}" ""
+		log "what was typed with the other layout is forgotten: the ${fs%:*} is asked again"
+	done
+}
+
+# keyboard_use <name>: this medium has it from now on, and the installed system will. First the
+# secrets go, then the layout is changed, then it is recorded: wherever this ends, no secret
+# typed with one layout is left beside the record of another. After a failure the record says
+# what is in force.
 keyboard_use() {
 	ku_was=$(state_get keyboard)
+	if [ "$1" != "$(/usr/libexec/os/keyboard show)" ] || [ "$1" != "$(/usr/libexec/os/keyboard loaded)" ] ||
+		[ "$1" != "${ku_was:-$1}" ]; then
+		forget_secrets
+	fi
+	if ! /usr/libexec/os/keyboard set "$1" >/dev/null; then
+		forget_secrets
+		state_set keyboard "$(/usr/libexec/os/keyboard loaded)"
+		die "the keyboard layout $1 could not be set; it is still $(cmd_show keyboard)"
+	fi
 	state_set keyboard "$1"
-	/usr/libexec/os/keyboard set "$1" >/dev/null || die "the keyboard layout $1 could not be set"
-	[ "${ku_was:-us}" != "$1" ] || return 0
-	for ku in passphrase:passphrase_file user-password:user_password_file; do
-		[ "$(state_get "${ku#*:}")" = "$STATE_DIR/${ku%:*}" ] || continue
-		rm -f "$STATE_DIR/${ku%:*}"
-		state_set "${ku#*:}" ""
-		log "what was typed with the other layout is forgotten: the ${ku%:*} is asked again"
-	done
 }
 
 cmd_keyboard() {
@@ -1957,13 +1975,26 @@ cmd_keyboard() {
 	install_open keyboard
 	keyboard_known "$1" "keyboard: "
 	keyboard_use "$1"
-	log "keyboard layout: $(keyboard_label "$1"), on the screen and keyboard of this machine from now on, and on the installed system"
-	kb_tty=$(tty 2>/dev/null) || kb_tty=
-	case $kb_tty in
-		'' | /dev/tty[0-9]* | /dev/console) ;;
-		*) log "NOTE: this terminal ($kb_tty) is not that screen, and keeps the layout it has. A passphrase typed here is the characters that arrive here; the installed system asks for them on its own keyboard, with the layout above" ;;
-	esac
+	if [ "$(/usr/libexec/os/keyboard loaded)" = "$1" ]; then
+		log "keyboard layout: $(keyboard_label "$1"), on the screen and keyboard of this machine from now on, and on the installed system"
+	else
+		log "keyboard layout: $(keyboard_label "$1"), on the installed system; the screen and keyboard of this machine do not have it"
+	fi
+	if ! on_console && kb_tty=$(tty 2>/dev/null); then
+		log "NOTE: this terminal ($kb_tty) is not that screen, and keeps the layout it has. A passphrase typed here is the characters that arrive here; the installed system asks for them on its own keyboard, with the layout above"
+	fi
 	exit 0
+}
+
+# cmd_keyboard_ready: status 0 if what is typed here comes with the layout that was chosen. On a
+# terminal that is not the console the layout is no matter of ours.
+cmd_keyboard_ready() {
+	[ $# -eq 0 ] || die "keyboard-ready: takes no argument"
+	on_console || exit 0
+	kr=$(/usr/libexec/os/keyboard loaded)
+	kr_want=$(state_get keyboard)
+	[ "$kr" != "${kr_want:-us}" ] || exit 0
+	die "this keyboard has the layout $(keyboard_label "$kr" || echo "$kr") now, and the one chosen is $(cmd_show keyboard): type the name of the one you want"
 }
 
 cmd_keyboards() {
@@ -2366,7 +2397,7 @@ cmd_help() {
 # dispatch
 # ---------------------------------------------------------------------------
 
-[ $# -ge 1 ] || die "usage: installer {plan,run,answers,keyboard,keyboards,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
+[ $# -ge 1 ] || die "usage: installer {plan,run,answers,keyboard,keyboard-ready,keyboards,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
 sub=$1
 shift
 case $sub in
@@ -2374,6 +2405,7 @@ case $sub in
 	run) cmd_run "$@" ;;
 	answers) cmd_answers "$@" ;;
 	keyboard) cmd_keyboard "$@" ;;
+	keyboard-ready) cmd_keyboard_ready "$@" ;;
 	keyboards) cmd_keyboards "$@" ;;
 	next) cmd_next "$@" ;;
 	step) cmd_step "$@" ;;
