@@ -154,7 +154,7 @@ fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
             return 3;
         }
     };
-    let mut ui = tui::Ui::default();
+    let mut ui = tui::Ui::new(tui_kit::look::Theme::of_terminal());
     model.start(Instant::now());
     let code = loop {
         let now = Instant::now();

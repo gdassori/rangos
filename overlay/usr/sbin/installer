@@ -657,8 +657,13 @@ in_target() { chroot "$target" "$@"; }
 
 # etc_git <git arguments...>: git on the target's /etc, run inside the target. Neither a
 # system nor a per-user git configuration is read: only the repository's own settings count.
+# No maintenance (F109): git commit starts it by itself, and newer versions of git leave it
+# running in the background, where its lock files come and go under the chown of seed_etc_git
+# and it keeps the target from being unmounted. Options of the command, not settings of the
+# repository: on the installed system git looks after it as after any other.
 etc_git() {
-	in_target env HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C /etc "$@"
+	in_target env HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+		git -c maintenance.auto=false -c gc.auto=0 -C /etc "$@"
 }
 
 # write_etc_gitignore <file>: what in /etc is not kept in its history, one reason per entry:

@@ -77,7 +77,7 @@ def main():
             text = ""
         if not check(f"{name}: the screen of the terminal was kept as text", bool(text.strip())):
             continue
-        lines = [line.rstrip() for line in text.split("\n")]
+        lines = lib.view_lines(text)
         problems = lib.view_frame_problems(text)
         check(f"{name}: when the picture was taken the terminal showed a view with its data, not an "
               "empty frame" + (f" ({'; '.join(problems)})" if problems else ""), not problems)

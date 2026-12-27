@@ -110,6 +110,8 @@ bright4=6fb1ff
 bright5=f08bd8
 bright6=7fd3dc
 bright7=ffffff
+# Text drawn dim: the muted text of D08.10, 8.6:1 on this ground (foot's own is 5.9:1).
+dim7=a9b4c6
 FILMFOOT
 
 cat > /mnt/etc/profile.d/film-session.sh <<'FILMPROFILE'

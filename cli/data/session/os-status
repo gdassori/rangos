@@ -8,12 +8,13 @@
 # of a service. A file that is not there is "off" ("n/a" for the battery).
 # tmux expands what this prints (#{...}, #[...], #(...)), and the name of a Wi-Fi network is
 # anybody's choice. So every # that comes out of a file is doubled, which tmux shows as one #.
-# On a terminal it prints the same fields as plain text.
+# On a terminal, and with --plain, it prints the same fields as plain text; --plain is what
+# the launcher shows under its box.
 # OS_STATUS_RUN, OS_STATUS_POWER: other directories, for the tests.
 run=${OS_STATUS_RUN:-/run/os}
 power=${OS_STATUS_POWER:-/sys/class/power_supply}
 tty=
-[ -t 1 ] && tty=1
+{ [ -t 1 ] || [ "${1:-}" = --plain ]; } && tty=1
 
 # first <file>: its first line, or nothing, in $line.
 first() { line=; [ -r "$1" ] && read -r line < "$1"; }
