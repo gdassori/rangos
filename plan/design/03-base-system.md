@@ -75,8 +75,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   bootmisc, seedrng, `os-data`; `default` syslog, klogd (D03.8), dbus, elogind, iwd, networkmanager,
   chronyd, `os-netstate` (T08.2), os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
   NetworkManager has the interfaces alone. The wired interface is `eth0`: eudev has no rule that
-  renames network interfaces. greetd is on the installed system only (T08.1): the first console of
-  the live medium is the installer's. Not in the image yet:
+  renames network interfaces. greetd is on the installed system only (T08.1), where init starts it
+  after the runlevel `default` and not in it (F97, D08.1): the first console of the live medium is
+  the installer's. Not in the image yet:
   `os-fwtrace` (T03.7), `os-state` and `os-locale` (no task; T04.11 reads the regulatory domain and
   the keymap). core-vm is byte for byte what it was, so it has no chronyd, syslog, seedrng or
   sysctl, which the table gives it.
