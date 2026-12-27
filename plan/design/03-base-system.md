@@ -106,6 +106,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - The login comes first (T08.1, T11.21): services start one after the other, so `os-greetd` names iwd,
   networkmanager and chronyd as `before`. `XDG_RUNTIME_DIR` comes from `pam_elogind` alone; the other
   module `base-session` would take, `pam_rundir`, is not installed.
+  elogind is up before the login; so is syslog, which dbus uses: a service that fails after the login has
+  its line in `/var/log/messages` (measured: one that does not start, and one that keeps ending).
 - Nothing listens on the network. chronyd holds a UDP socket on a random port while it looks up its
   NTP pool, 5 s at most and again at each retry without a network; it serves no time (no `allow`).
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
