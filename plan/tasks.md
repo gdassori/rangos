@@ -524,7 +524,7 @@ zram-init and no swap. Detail and decisions: `plan/design/04-storage.md`.
 
 ### T05.3 Boxes: podman rootless, distrobox, `ao --deb` [M3]
 Boxes: podman rootless, distrobox, `ao --deb`. Detail and decisions: `plan/design/05-software.md`.
-- Status: [~] with a worker since 2026-12-27 (branch task/T05.3).
+- Status: [~] [pull request 82](https://github.com/gdassori/rangos/pull/82), afe14f3, run 52117006764, read by the orchestrator, review asked. test/boxes.sh passed whole under emulation with real downloads, before F93 and F107 were merged in. Size of the podman set in the core (podman, distrobox and what they need, `apk add -s`): 225.9 MiB in 131 packages without, 299.9 MiB in 167 with: +74 MiB, +36 packages, 29 MB of download. The first box takes about 850 MiB.
 - Depends: T03.9, T04.10, T03.10 (was T02.4, retired by the re-design: boxes never depended on the pack mechanism, mechanical drop 2026-12-24)
 - Done-check: in QEMU as the normal user: `podman run --rm docker.io/library/alpine echo ok` prints ok with the overlay driver (`podman info | grep graphDriverName` = `overlay`); `ao --deb ./test.deb` creates box `deb` on first use, installs it, and the exported binary runs from the core PATH; `rang box reset deb` recreates it; sizes of the podman set in the core recorded in this file.
 - Out of scope: desktop file association, GUI .deb apps (needs sway).
