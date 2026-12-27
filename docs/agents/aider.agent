@@ -3,7 +3,8 @@
 # Only the format of this file is tested: its commands are written after the tool's own
 # documentation and were not run by this project. There is no `route` line: `ao` has no
 # route that installs it, so `rang agent start aider` does not offer to; and no `login`
-# line: it reads the key of the model's provider from its own configuration.
+# line: it reads the key of the model's provider from its own configuration. Nor a
+# `message` line: `aider --message` answers once and ends, it begins no session.
 agent   aider
 title   "Aider"
 check   aider --version

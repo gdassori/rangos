@@ -6,6 +6,9 @@ route   apk claude-code
 check   /usr/bin/claude --version
 login   /usr/bin/claude auth login --claudeai
 start   /usr/bin/claude
+# With the blank `update` is a message: without it Claude Code runs its subcommand of that
+# name, after `--` as well.
+message /usr/bin/claude -- " {prompt}"
 ask     /usr/bin/claude -p {prompt} --output-format json --model {model} --max-turns 1
 context CLAUDE.md
 needs   net

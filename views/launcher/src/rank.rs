@@ -6,11 +6,13 @@
 //! (exact, prefix, start of a word, subsequence; the description last, from three
 //! characters on); the kind (`program` and `app`, `view`, `system`, `install`); pinned rows
 //! first; frecency; the shorter name; the name; a row of the system before one of the user.
+//! One thing is above the kinds: the whole name of a system action is that action (`group`).
 //! The row of the agent is always there and always last, so it is the first one, which Enter
 //! acts on, only when nothing else matches - or when the line starts with `?`.
 use crate::index::{Index, Kind, Row, Target};
 use crate::matcher::Class;
 use crate::query::Query;
+use crate::system;
 use std::cmp::Ordering;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -28,9 +30,20 @@ pub struct Hit {
     pub class: Option<Class>,
 }
 
+/// The place of the row's kind inside a class. A system action that does something, named in
+/// full, is before a program of that name: `reboot` asks, and is not `/sbin/reboot` (F113).
+fn group(class: Class, row: &Row) -> u8 {
+    let acts = matches!(row.target, Target::System { built: true, .. } | Target::LoginShell | Target::LogOut);
+    if acts && class == Class::Exact {
+        0
+    } else {
+        row.kind.group() + 1
+    }
+}
+
 fn order(ca: Class, a: &Row, cb: Class, b: &Row) -> Ordering {
     ca.cmp(&cb)
-        .then(a.kind.group().cmp(&b.kind.group()))
+        .then(group(ca, a).cmp(&group(cb, b)))
         .then(b.pin.is_some().cmp(&a.pin.is_some()))
         .then(b.frecency.total_cmp(&a.frecency))
         .then_with(|| a.lower.chars().count().cmp(&b.lower.chars().count()))
@@ -104,10 +117,12 @@ fn complete_path(index: &Index, typed: &str) -> Vec<Hit> {
 fn matches(index: &Index, q: &Query, room: usize) -> Vec<Hit> {
     let first = q.first.to_lowercase();
     let whole = if q.args.is_empty() { first.clone() } else { q.whole().to_lowercase() };
+    let action = system::named(&whole);
     let mut found: Vec<(Class, u32)> = vec![];
     for (i, r) in index.rows.iter().enumerate() {
         let word = if r.kind.takes_arguments() { &first } else { &whole };
-        if let Some(class) = r.class(word) {
+        let class = if r.kind == Kind::System && r.lower == action { Some(Class::Exact) } else { r.class(word) };
+        if let Some(class) = class {
             found.push((class, i as u32));
         }
     }

@@ -7,6 +7,7 @@ agent   gemini
 title   "Gemini CLI"
 check   gemini --version
 start   gemini
+message gemini --prompt-interactive {prompt}
 ask     gemini --prompt {prompt}
 context GEMINI.md
 needs   net

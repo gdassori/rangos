@@ -7,6 +7,7 @@
 //! check   codex --version             # exit 0 = installed and usable; one line on stdout
 //! login   codex login                 # run on the terminal
 //! start   codex                       # the interactive session
+//! message codex -- {prompt}           # that session, begun with a first message
 //! ask     codex exec -- {prompt}      # one-shot: the answer on stdout, exit 0
 //! askin   arg                         # how the prompt gets there: arg (the default) | stdin
 //! context AGENTS.md                   # the file the agent reads its instructions from
@@ -26,23 +27,24 @@
 //! tests below run the cases of view-core's own lexer tests.
 //!
 //! What is stricter here than in a view:
-//! - a placeholder in a command line (`check`, `login`, `start`, `ask`) is a whole word, so
-//!   a value is one argv element and never part of one; in an `env` value it may stand
-//!   anywhere;
-//! - only four placeholders exist, each only where it has a value: `{home}` in the four
-//!   command lines and in `env`, `{project}` in `start`, `ask` and `env`, `{prompt}` in
-//!   `ask` and `env`, `{model}` in `ask`. Anything else of the form `{name}` is an error,
+//! - a placeholder in a command line (`check`, `login`, `start`, `message`, `ask`) is a whole
+//!   word, so a value is one argv element and never part of one; in an `env` value it may
+//!   stand anywhere. One exception: `message` may have `" {prompt}"`, the text after one
+//!   blank, for an agent that takes a message of one word for a subcommand even after `--`;
+//! - only four placeholders exist, each only where it has a value: `{home}` in the five
+//!   command lines and in `env`, `{project}` in `start`, `message`, `ask` and `env`,
+//!   `{prompt}` in `message`, `ask` and `env`, `{model}` in `ask`. Anything else of the form `{name}` is an error,
 //!   not literal text, and no other line takes a placeholder;
 //! - every key but `env` is given once; `agent`, `check`, `needs`, `caps` and `perm` are
 //!   required; `caps interactive` and a `start` line go together, as do `caps oneshot` and
-//!   an `ask` line.
+//!   an `ask` line; a `message` line needs a `start` line and has `{prompt}`.
 //!
 //! The first thing wrong is the error: a line number and one line of text.
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 /// The keys, in the order the design lists them.
-pub const KEYS: [&str; 13] = ["agent", "title", "route", "check", "login", "start", "ask", "askin", "context", "env", "needs", "caps", "perm"];
+pub const KEYS: [&str; 14] = ["agent", "title", "route", "check", "login", "start", "message", "ask", "askin", "context", "env", "needs", "caps", "perm"];
 /// The closed set of `caps`.
 pub const CAPS: [&str; 8] = ["interactive", "oneshot", "tools", "mcp", "skills", "offline", "cost", "model"];
 /// The routes of `ao` that install something (D05.6).
@@ -87,6 +89,9 @@ impl Ph {
 pub enum Arg {
     Lit(String),
     Ph(Ph),
+    /// `" {prompt}"`: the prompt after a blank. No program has a subcommand or an option
+    /// that begins with one.
+    BlankPrompt,
 }
 
 /// A piece of an `env` value.
@@ -126,6 +131,8 @@ pub struct Definition {
     pub check: Vec<Arg>,
     pub login: Option<Vec<Arg>>,
     pub start: Option<Vec<Arg>>,
+    /// `start` with a first message, `{prompt}`.
+    pub message: Option<Vec<Arg>>,
     pub ask: Option<Vec<Arg>>,
     pub askin: AskIn,
     pub context: Option<String>,
@@ -274,6 +281,7 @@ fn placeholder(ln: usize, key: &str, name: &str) -> Result<Ph, Error> {
     let allowed: &[Ph] = match key {
         "check" | "login" => &[Ph::Home],
         "start" => &[Ph::Home, Ph::Project],
+        "message" => &[Ph::Home, Ph::Project, Ph::Prompt],
         "ask" => &[Ph::Home, Ph::Project, Ph::Prompt, Ph::Model],
         "env" => &[Ph::Home, Ph::Project, Ph::Prompt],
         _ => &[],
@@ -297,7 +305,7 @@ fn plain(ln: usize, key: &str, w: &Word) -> Result<String, Error> {
     Ok(w.text.clone())
 }
 
-/// The words of a `check`, `login`, `start` or `ask` line as a command.
+/// The words of a `check`, `login`, `start`, `message` or `ask` line as a command.
 fn command(ln: usize, key: &str, words: &[Word]) -> Result<Vec<Arg>, Error> {
     if words.is_empty() {
         return err(ln, format!("`{key}` needs a command"));
@@ -309,6 +317,7 @@ fn command(ln: usize, key: &str, words: &[Word]) -> Result<Vec<Arg>, Error> {
             [] => Arg::Lit(String::new()),
             [Part::Lit(l)] => Arg::Lit(l.clone()),
             [Part::Braced(name)] => Arg::Ph(placeholder(ln, key, name)?),
+            [Part::Lit(blank), Part::Braced(name)] if key == "message" && blank == " " && name == Ph::Prompt.name() => Arg::BlankPrompt,
             // Literal text never comes in two parts: one of several parts is a placeholder.
             several => {
                 let name = several.iter().find_map(|p| if let Part::Braced(n) = p { Some(n.as_str()) } else { None }).unwrap_or("");
@@ -318,7 +327,7 @@ fn command(ln: usize, key: &str, words: &[Word]) -> Result<Vec<Arg>, Error> {
         };
         if i == 0 {
             match &arg {
-                Arg::Ph(_) => return err(ln, "the command's name cannot be a placeholder"),
+                Arg::Ph(_) | Arg::BlankPrompt => return err(ln, "the command's name cannot be a placeholder"),
                 Arg::Lit(l) if l.is_empty() || l.starts_with('-') => return err(ln, format!("`{key}` needs a command's name first")),
                 Arg::Lit(_) => {}
             }
@@ -326,7 +335,7 @@ fn command(ln: usize, key: &str, words: &[Word]) -> Result<Vec<Arg>, Error> {
         argv.push(arg);
     }
     for p in [Ph::Prompt, Ph::Model] {
-        if argv.iter().filter(|a| **a == Arg::Ph(p)).count() > 1 {
+        if argv.iter().filter(|a| **a == Arg::Ph(p) || p == Ph::Prompt && **a == Arg::BlankPrompt).count() > 1 {
             return err(ln, format!("{{{}}} is given twice", p.name()));
         }
     }
@@ -366,7 +375,7 @@ pub fn parse(text: &[u8], name: &str) -> Result<Definition, Error> {
     let mut seen: Vec<(&str, usize)> = Vec::new();
     let line_of = |seen: &[(&str, usize)], key: &str| seen.iter().find(|(k, _)| *k == key).map(|(_, l)| *l);
     let (mut id, mut title, mut route) = (None, None, None);
-    let (mut check, mut login, mut start, mut ask) = (None, None, None, None);
+    let (mut check, mut login, mut start, mut message, mut ask) = (None, None, None, None, None);
     let (mut askin, mut context, mut env) = (None, None, Vec::<(String, Vec<Piece>)>::new());
     let (mut needs, mut caps, mut perm) = (None, None, None);
     for (n, line) in text.lines().enumerate() {
@@ -425,6 +434,7 @@ pub fn parse(text: &[u8], name: &str) -> Result<Definition, Error> {
             "check" => check = Some(command(ln, key, rest)?),
             "login" => login = Some(command(ln, key, rest)?),
             "start" => start = Some(command(ln, key, rest)?),
+            "message" => message = Some(command(ln, key, rest)?),
             "ask" => ask = Some(command(ln, key, rest)?),
             "askin" => askin = Some(choice(ln, key, rest, &[("arg", AskIn::Arg), ("stdin", AskIn::Stdin)])?),
             "context" => {
@@ -496,6 +506,14 @@ pub fn parse(text: &[u8], name: &str) -> Result<Definition, Error> {
             _ => {}
         }
     }
+    if let Some(m) = &message {
+        if start.is_none() {
+            return err(at("message"), "`message` without a `start` line");
+        }
+        if !m.iter().any(|a| matches!(a, Arg::Ph(Ph::Prompt) | Arg::BlankPrompt)) {
+            return err(at("message"), "`message` has no {prompt}");
+        }
+    }
     if caps.contains(&"offline") && needs == Needs::Net {
         return err(at("caps"), "`caps offline` and `needs net` contradict each other");
     }
@@ -506,7 +524,7 @@ pub fn parse(text: &[u8], name: &str) -> Result<Definition, Error> {
     }
     match (&ask, askin) {
         (None, Some(_)) => return err(at("askin"), "`askin` without an `ask` line"),
-        (None, None) if in_env(Ph::Prompt) => return err(at("env"), "{prompt} in `env` without an `ask` line"),
+        (None, None) if in_env(Ph::Prompt) && message.is_none() => return err(at("env"), "{prompt} in `env` without an `ask` or a `message` line"),
         (Some(_), Some(AskIn::Stdin)) if in_ask(Ph::Prompt) => {
             return err(at("ask"), "`askin stdin` and {prompt} in `ask`: the prompt goes one way");
         }
@@ -523,6 +541,7 @@ pub fn parse(text: &[u8], name: &str) -> Result<Definition, Error> {
         check,
         login,
         start,
+        message,
         ask,
         askin: askin.unwrap_or(AskIn::Arg),
         context,
@@ -562,6 +581,11 @@ pub fn argv(template: &[Arg], v: &Values) -> Result<Vec<OsString>, String> {
         .map(|a| match a {
             Arg::Lit(l) => Ok(OsString::from(l)),
             Arg::Ph(p) => v.of(*p),
+            Arg::BlankPrompt => v.of(Ph::Prompt).map(|p| {
+                let mut word = OsString::from(" ");
+                word.push(p);
+                word
+            }),
         })
         .collect()
 }
@@ -578,11 +602,11 @@ pub fn env_value(pieces: &[Piece], v: &Values) -> Result<OsString, String> {
     Ok(OsString::from_vec(out))
 }
 
-/// True if a prompt that starts with `-` could be read as an option of the `ask` command:
+/// True if a prompt that starts with `-` could be read as an option of the `ask` or `message` command:
 /// `{prompt}` is a word of it and no `--` word stands before it (D06.4).
-pub fn prompt_unguarded(ask: &[Arg]) -> bool {
-    match ask.iter().position(|a| *a == Arg::Ph(Ph::Prompt)) {
-        Some(at) => !ask[..at].contains(&Arg::Lit("--".to_string())),
+pub fn prompt_unguarded(line: &[Arg]) -> bool {
+    match line.iter().position(|a| *a == Arg::Ph(Ph::Prompt)) {
+        Some(at) => !line[..at].contains(&Arg::Lit("--".to_string())),
         None => false,
     }
 }
@@ -594,6 +618,7 @@ pub fn shown(template: &[Arg]) -> String {
         .map(|a| match a {
             Arg::Lit(l) => l.clone(),
             Arg::Ph(p) => format!("{{{}}}", p.name()),
+            Arg::BlankPrompt => "\" {prompt}\"".to_string(),
         })
         .collect();
     words.join(" ")
@@ -717,7 +742,7 @@ mod tests {
     fn an_unknown_key_or_a_malformed_line_is_rejected_with_its_line() {
         assert_eq!(
             bad(&(CODEX.to_string() + "colour blue\n"), "codex"),
-            "14: unknown key `colour` (the keys are: agent title route check login start ask askin context env needs caps perm)"
+            "14: unknown key `colour` (the keys are: agent title route check login start message ask askin context env needs caps perm)"
         );
         assert!(bad("agent codex\nAsk codex\n", "codex").starts_with("2: unknown key `Ask`"));
         assert!(bad("agent codex\n'check' codex\n", "codex").starts_with("2: unknown key `check`"));
@@ -737,8 +762,9 @@ mod tests {
             if key == "env" {
                 continue;
             }
-            let (n, line) = CODEX.lines().enumerate().find(|(_, l)| l.split(' ').next() == Some(key)).unwrap();
-            let got = bad(&format!("{CODEX}{line}\n"), "codex");
+            let text = if key == "message" { with("askin", "message codex {prompt}") } else { CODEX.to_string() };
+            let (n, line) = text.lines().enumerate().find(|(_, l)| l.split(' ').next() == Some(key)).unwrap();
+            let got = bad(&format!("{text}{line}\n"), "codex");
             assert_eq!(got, format!("14: `{key}` is given twice (first on line {})", n + 1), "{key}");
         }
         assert_eq!(bad(&(CODEX.to_string() + "env CODEX_HOME=/x\n"), "codex"), "14: CODEX_HOME is set twice");
@@ -805,7 +831,7 @@ mod tests {
         assert_eq!(bad(&with("caps", "caps interactive tools"), "codex"), "7: `ask` and no `oneshot` in `caps`");
         assert_eq!(bad(&with("caps", "caps interactive oneshot offline"), "codex"), "12: `caps offline` and `needs net` contradict each other");
         assert_eq!(bad("agent a\ncheck a\nstart a\naskin stdin\nneeds none\ncaps interactive\nperm os\n", "a"), "4: `askin` without an `ask` line");
-        assert_eq!(bad("agent a\ncheck a\nstart a\nenv P={prompt}\nneeds none\ncaps interactive\nperm os\n", "a"), "4: {prompt} in `env` without an `ask` line");
+        assert_eq!(bad("agent a\ncheck a\nstart a\nenv P={prompt}\nneeds none\ncaps interactive\nperm os\n", "a"), "4: {prompt} in `env` without an `ask` or a `message` line");
         assert_eq!(bad(&with("askin", "askin stdin"), "codex"), "7: `askin stdin` and {prompt} in `ask`: the prompt goes one way");
         assert_eq!(bad(&with("ask", "ask codex exec"), "codex"), "7: `ask` has no {prompt} (or say `askin stdin`)");
         assert_eq!(bad(&with("ask", "ask codex exec --model {model} {prompt}"), "codex"), "7: {model} in `ask` and no `model` in `caps`");
@@ -813,6 +839,38 @@ mod tests {
         let d = ok(&with("askin", "askin stdin").replace("ask codex exec -- {prompt}", "ask codex exec -"), "codex");
         assert_eq!(d.askin, AskIn::Stdin);
         ok(&with("ask", "ask codex exec").replace("env CODEX_HOME={home}/.codex", "env CODEX_PROMPT={prompt}"), "codex");
+    }
+
+    // F112
+    #[test]
+    fn a_message_line_has_the_prompt_as_one_word_and_goes_with_start() {
+        let d = ok(&with("start", "start codex\nmessage codex -- {prompt}"), "codex");
+        assert_eq!(d.message, Some(vec![lit("codex"), lit("--"), Arg::Ph(Ph::Prompt)]));
+        let blank = ok(&with("start", "start codex\nmessage codex --at {project} \" {prompt}\""), "codex").message.unwrap();
+        assert_eq!(blank[3], Arg::BlankPrompt);
+        assert_eq!(shown(&blank), "codex --at {project} \" {prompt}\"");
+        // One element, whatever the text is; after a blank it is no option and no subcommand.
+        let v = Values { project: Some("/p".into()), prompt: Some(b"-x; $(id)  y".to_vec()), ..Values::default() };
+        assert_eq!(argv(&blank, &v).unwrap(), ["codex", "--at", "/p", " -x; $(id)  y"]);
+        assert!(!prompt_unguarded(&blank) && !prompt_unguarded(&d.message.unwrap()));
+        assert!(prompt_unguarded(&ok(&with("start", "start codex\nmessage codex -i {prompt}"), "codex").message.unwrap()));
+        // An older definition has none, and is a definition.
+        assert_eq!(ok(CODEX, "codex").message, None);
+        for (line, wrong) in [
+            ("message codex", "7: `message` has no {prompt}"),
+            ("message", "7: `message` needs a command"),
+            ("message codex {prompt} \" {prompt}\"", "7: {prompt} is given twice"),
+            ("message codex --m={prompt}", "7: {prompt} must be a word of its own in `message`: a value is one argument, never a part of one"),
+            ("message codex \"  {prompt}\"", "7: {prompt} must be a word of its own in `message`: a value is one argument, never a part of one"),
+            ("message codex \" {project}\" {prompt}", "7: {project} must be a word of its own in `message`: a value is one argument, never a part of one"),
+            ("message \" {prompt}\"", "7: the command's name cannot be a placeholder"),
+            ("message codex {model}", "7: {model} has no value in `message` (it takes {home} {project} {prompt})"),
+        ] {
+            assert_eq!(bad(&with("start", &format!("start codex\n{line}")), "codex"), wrong);
+        }
+        // The blank is for `message` only.
+        assert!(bad(&with("ask", "ask codex \" {prompt}\""), "codex").contains("a word of its own"));
+        assert_eq!(bad(&with("start", "message codex {prompt}").replace("interactive ", ""), "codex"), "6: `message` without a `start` line");
     }
 
     #[test]
