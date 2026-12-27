@@ -319,6 +319,7 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
             None if text.trim().is_empty() && i == 0 => {}
             None if rows.is_empty() => say!("no match\n"),
             None => say!("no row {}\n", i + 1),
+            Some((hit, _)) if state::leaves(&hit.row, opts.home) => break 0,
             Some((hit, action)) => match state::verdict(&hit.row, action, &text) {
                 Verdict::Run(argv) => {
                     go!(of_row(hit, argv, line));

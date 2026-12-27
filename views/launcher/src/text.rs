@@ -73,6 +73,17 @@ pub fn translate(k: &KeyEvent) -> Option<Key> {
     })
 }
 
+/// Whether a program's output is held. `short`: it ran for less than `HOLD_UNDER`. A shell
+/// that was used ends with the status of its last command, and one left at once with 0:
+/// only both together are a shell that did not come up.
+fn holds(code: i32, short: bool, shell: bool) -> bool {
+    if shell {
+        code != 0 && short
+    } else {
+        code != 0 || short
+    }
+}
+
 /// The line that holds a program's output: `[exit N] press a key`, on the screen the
 /// program wrote to, until any key.
 fn hold(code: i32) {
@@ -123,6 +134,8 @@ enum Fore {
 /// A program of the launcher, its argv as it is shown, and what runs after it (`Request`).
 struct Started {
     job: job::Job,
+    /// A shell by itself: its status is that of the last command typed in it.
+    shell: bool,
     shown: String,
     then: Option<Then>,
 }
@@ -181,6 +194,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
 
     let theme = Theme::default();
     let mut st = State::new(opts.home, opts.dry_run);
+    st.notices = status::notices(&opts.notices);
     let mut loaded: Option<Loaded> = None;
     let mut suspended: Option<Started> = None;
     let (mut first_frame, mut rows_frame) = (None, None);
@@ -193,6 +207,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
         }
         if stale.swap(false, Ordering::SeqCst) {
             status_line = status::line(&places);
+            st.notices = status::notices(&opts.notices);
         }
         let drawn = terminal.draw(|f| {
             let area = f.area();
@@ -274,7 +289,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                             session::record(setup, &request);
                             let shown = sanitize::line(&runtime::display(&request.argv));
                             match job::start(&request.argv, &tty) {
-                                Ok(job) => (Started { job, shown, then: request.then }, true),
+                                Ok(job) => (Started { job, shell: request.is_shell(), shown, then: request.then }, true),
                                 Err(e) => {
                                     failed = Some(format!("cannot run {shown}: {e}"));
                                     break;
@@ -303,7 +318,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                                     Err(why) => failed = Some(sanitize::line(&why)),
                                 }
                             }
-                            if code != 0 || (fresh && program.job.started.elapsed() < HOLD_UNDER) {
+                            if holds(code, fresh && program.job.started.elapsed() < HOLD_UNDER, program.shell) {
                                 hold(code);
                             }
                         }
@@ -343,6 +358,13 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_held_on_the_screen() {
+        // (status, short, a shell)
+        assert!(holds(0, true, false) && holds(3, false, false) && holds(3, true, false) && !holds(0, false, false));
+        assert!(holds(3, true, true) && !holds(3, false, true) && !holds(0, true, true) && !holds(0, false, true));
+    }
 
     #[test]
     fn the_keys_of_the_terminal() {

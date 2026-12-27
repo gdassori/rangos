@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use view_core::commands::Target as Cmd;
 use view_core::{runtime, sanitize};
 
-pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n       rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
+pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home] [--notice <file>]\n       rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
 
 /// The product id of the recipe, handed over by `build.rs`: the name of the product's
 /// directories. Never a constant in a source file.
