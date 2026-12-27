@@ -178,7 +178,6 @@ check "rang box reset deb says what goes and changes nothing without an answer" 
 check "Done-check: rang box reset deb makes it again, with its packages, and removes the old one" all "$out" "RESET-RC=0" "NEW: 1" "BY-HAND-LEFT: 1" \
 	"CONTAINERS: [deb ]" "HELLO: debian $DEFAULT_USER 1 [again]" "HELLO2-RC=7" "APT2-RC=0"
 check "a reset touches no file of the user" all "$out" "KEPT: mine mine mine "
-printf '%s\n' "$out" | grep '^INFO ' || true
 
 # --- 3. boot 2, with no network interface. ---
 script2=$(cat <<'GUEST'
