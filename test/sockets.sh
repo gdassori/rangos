@@ -5,7 +5,8 @@
 #   - core-hw and desktop, also without a card: test/services.sh, which boots them;
 #   - the installed system: test/installed-network.sh, which installs one.
 # All three run the same function, with two listeners of the test's own, which must be found.
-# Here also, without a machine: what the list lets through and what it does not.
+# Here also, without a machine: what the list lets through and what it does not, and that
+# samples which could not be read prove nothing.
 set -u
 unset VARIANT IMAGE EXTRA_DISK DIRECT NET LIVE_FIRST DISK_BUS RTC
 . "$(dirname "$0")/common.sh"
@@ -38,6 +39,36 @@ done <<'LIST'
 1 udp 0.0.0.0:5353 ?
 LIST
 
+echo "== the evidence"
+# report <reads that fail> <what the control reads>: sockets_report with a stand-in for ss,
+# which finds nothing in the reads 1 to 12; the 13th is the control.
+report() (
+  reads=$(mktemp) fails=" $1 " rows=$2
+  ss() {
+    echo >> "$reads"; i=$(grep -c '' "$reads")
+    case $fails in *" $i "*) return 1 ;; esac
+    [ "$i" -lt 13 ] || printf '%s\n' "$rows"
+  }
+  nc() { :; }
+  sleep() { :; }
+  sockets_report
+  rm -f "$reads"
+)
+row() { echo "$1 LISTEN 0 1 0.0.0.0:$2 0.0.0.0:* users:((\"nc\",pid=1,fd=3))"; }
+planted="$(row tcp 40000)
+$(row udp 40001)"
+check "twelve empty listings and the two planted: a proof" sockets_proven "$(report "" "$planted")"
+# refused <why> <report>
+refused() { if sockets_proven "$2"; then bad "$1: taken for a proof"; else ok "$1: no proof"; fi; }
+refused "the first twelve reads fail, then the two planted are there" "$(report "1 2 3 4 5 6 7 8 9 10 11 12" "$planted")"
+refused "one of the twelve reads fails" "$(report 7 "$planted")"
+refused "the read of the control fails" "$(report 13 "$planted")"
+refused "the control finds one of the two" "$(report "" "$(row tcp 40000)")"
+refused "the control finds two rows of one of them" "$(report "" "$(row tcp 40000)
+$(row tcp 40000)")"
+refused "the control finds both and one more row" "$(report "" "$planted
+$(row tcp 40001)")"
+
 echo "== core-vm"
 uki=out/core-vm/$PRODUCT_ID.efi
 [ "$VARIANT" != core-vm ] || uki=out/$PRODUCT_ID.efi
@@ -47,8 +78,7 @@ echo \"ADDRESS=\$(ip -4 -o addr show dev eth0 | grep -c inet)\"
 sockets_report" </dev/null)
 printf '%s\n' "$out"
 check "core-vm: it is on a network" line ADDRESS=1
-check "core-vm: nothing listens on the network" line LISTENING=0
-check "core-vm: the two listeners of the test are found" line PLANTED=2
+check "core-vm: nothing listens on the network: twelve good samples show no listener, and the two of the test are found (T03.3)" sockets_proven "$out"
 
 [ "$fail" -eq 0 ] && echo "PASS - sockets" || echo "FAIL - sockets"
 exit $fail

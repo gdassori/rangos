@@ -22,6 +22,7 @@ set -u
 unset VARIANT SOURCE_DATE_EPOCH IMAGE EXTRA_DISK DIRECT NET LIVE_FIRST DISK_BUS
 . "$(dirname "$0")/common.sh"
 cd "$ROOT" || exit 1
+. test/sockets-guest.sh
 
 fail=0
 ok() { echo "ok   - $*"; }
@@ -121,8 +122,7 @@ for v in core-hw desktop; do
     check "$v, $with: no service crashed or stopped" no eval 'printf "%s\n" "$out" | grep -qE "\[ +(crashed|stopped|unsupervised|inactive) "'
     check "$v, $with: networking (ifupdown-ng) is not started, no other DHCP client runs" \
       eval 'no started networking && line DHCP_CLIENTS=0'
-    check "$v, $with: nothing listens on the network" line LISTENING=0
-    check "$v, $with: the two listeners of the test are found" line PLANTED=2
+    check "$v, $with: nothing listens on the network: twelve good samples show no listener, and the two of the test are found (T03.3)" sockets_proven "$out"
     check "$v, $with: the log is in memory (logread)" line SYSLOG=1
     check "$v, $with: the list of Wi-Fi networks the installer reads is empty, no error" line "WIFI_LIST=0 0"
     if [ -n "$net" ]; then

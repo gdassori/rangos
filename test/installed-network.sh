@@ -156,6 +156,7 @@ $could 1$again:./etc/NetworkManager/system-connections/old" ]
 fi
 
 . "$TESTDIR/common.sh"
+. "$TESTDIR/sockets-guest.sh"
 line() { printf '%s\n' "$out" | grep -qxF -- "$1"; }
 started() { printf '%s\n' "$out" | grep -qE "^ $1 +\[ +started( [^]]*)? *\]$"; }
 
@@ -333,8 +334,7 @@ check "no commit of /etc holds the file or the passphrase (X22)" eval \
 check "no other file of the disk holds the passphrase, no log either" line "ON-DISK: [/etc/NetworkManager/system-connections/joined.nmconnection ]"
 check "XDG_RUNTIME_DIR comes from one place, elogind: no pam_rundir on the disk" line "RUNTIME-DIR: pam_elogind.so "
 check "chronyd runs and answers" eval 'printf "%s\n" "$out" | grep -qxE "CHRONY: 0 [1-9]"'
-check "nothing listens on the network (T03.3: the list is in test/sockets-guest.sh)" line LISTENING=0
-check "the two listeners of the test are found" line PLANTED=2
+check "nothing listens on the network: twelve good samples show no listener, and the two of the test are found (T03.3)" sockets_proven "$out"
 check "syslog and klogd write /var/log/messages, at most 9 files of 2 MiB (D03.8)" eval \
 	'line "LOG-FILE: 1" && line "LOG-KERNEL: yes" && line "LOG-OPTIONS: -t -s 2048 -b 8 -n"'
 check "git status in /etc: the test's own two files, nothing else" eval \
