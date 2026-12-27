@@ -459,74 +459,92 @@ def keyed(q, disk):
         check("a key file in the image that was started, none in /etc or on the root: the login screen, and it says why",
               good and "os.unlock" not in (re.search(r"^CMDLINE: (.*)$", out, re.M) or ["", "os.unlock"])[1] and re.search(r"^DECISION: the login screen: the boot image does not say that the passphrase is its only way", out, re.M), out)
         out = m.root(SECTION + r"""
+# From here on it speaks on its screen, as an install with the defaults does (T02.19).
+sed -i '/^[^#]/s/console=ttyS0,115200/loglevel=4/' /etc/kernel/cmdline
 /usr/libexec/os/boot-image 2>&1; echo "AGAIN: $?"
 section > /run/cmdline
+echo "SPEAKS: $(tr ' ' '\n' < /run/cmdline | grep -E '^(console|loglevel)=' | tr '\n' ' ')"
 mount --bind /run/cmdline /proc/cmdline; echo "RULE: $(/usr/libexec/os/os-greetd check)"; umount /proc/cmdline
 """ + STUBS, 120)
         check("an image made again without the key file has the word: with its kernel command line the answer is yes",
               re.search(r"^AGAIN: 0$", out, re.M) and re.search(r"^RULE: yes: ", out, re.M), out)
+        check("that image speaks on the screen and not on the serial line, for the starts that are looked at", re.search(r"^SPEAKS: console=tty0 loglevel=4 $", out, re.M), out)
         check("two services are added at the end of the runlevel, one that fails and one that is slow", re.search(r"^STUBS$", out, re.M), out)
         check("no secret in what this start wrote", not leaked(m.vm, [m.password, q.secret_from("PASSPHRASE_FILE")]))
     finally:
         m.close()
 
 
-def on_screen(q, disk, what, words, end, judge):
-    """F97: machine 1 with the console on its screen, as a person sees it: from outside, by the
-    picture alone. end: the pattern of the login on it; judge: whether the lines are right."""
+def on_screen(q, disk, what, words, end, wrong):
+    """F97: machine 1 as a person at its screen sees it, by the picture alone. words: added to
+    its kernel command line; end: the pattern of the login on it; wrong: the numbers of the rows
+    that are not as they should be, from the rows.
+
+    The passphrase is typed on this screen. What the serial line says and the pictures are held
+    in memory only, and from the first key of it on a failure is told by the step it came at and
+    by numbers: no row of the screen, no word of an error (test/login-screen-test.py)."""
     os.environ.setdefault("FILM_SLOW", str(max(1.0, SLOW)))
     import film_record as film
 
     passphrase = q.secret_from("PASSPHRASE_FILE")
-
-    def words_of(rows):
-        text = "\n".join(rows)
-        return "(not told: a secret is on it)" if film.film_read.holds_secret(text, [passphrase]) else text
-
     for _ in range(film.TAKES):
-        place = tempfile.mkdtemp(prefix="screen", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
-        vm = q.Vm(disk, rawdisk=True, screen=f"{place}/qmp", words=words)
-        camera = None
+        place = tempfile.mkdtemp(prefix="screen", dir="/dev/shm")
+        vm = camera = op = None
+        step = "the start of the machine"
         try:
+            vm = q.Vm(disk, rawdisk=True, screen=f"{place}/qmp", more_cmdline=words, serial_log=False)
             qmp = film.Qmp(f"{place}/qmp")
-            camera = film.Camera(qmp, f"{place}/frames", f"{place}/shot.ppm")
+            camera = film.Camera(qmp, "/dev/null", f"{place}/shot.ppm")
             camera.start()
             op = film.Operator(vm, qmp, camera)
+            step = "the passphrase"
             film.unlock(op, passphrase)
-            op.wait("the service that fails", r"zz-broken failed to start", timeout=60 * SLOW)
-            op.wait("the slow service", r"zz-slow has taken its time", timeout=60 * SLOW)
-            op.wait("the login", end, timeout=60 * SLOW)
+            for step, pattern in (("the service that fails", r"zz-broken failed to start"), ("the slow service", r"zz-slow has taken its time"),
+                                  ("the login", end)):
+                op.wait(step, pattern, timeout=60 * SLOW)
             time.sleep(1 * SLOW)
+            step = "the look at the screen"
             first = film.rows(op)
             time.sleep(5)
             last = film.rows(op)
-            shown = words_of(first + ["-- 5 s later --"] + last)
             check(f"{what}: what the services say, and that one failed, can be read up to the login; the login comes after the last of them",
-                  judge(last), shown)
+                  not wrong(last), f"{len(last)} rows; not as they should be: rows {wrong(last)}")
             # The login screen has a clock.
-            check(f"{what}: nothing is written there afterwards", [re.sub(r"\d", "0", x) for x in first] == [re.sub(r"\d", "0", x) for x in last], shown)
+            then, now = ([re.sub(r"\d", "0", x) for x in rows] for rows in (first, last))
+            other = [n for n in range(max(len(then), len(now))) if then[n:n + 1] != now[n:n + 1]]
+            check(f"{what}: nothing is written there afterwards", not other, f"{len(then)} rows, 5 s later {len(now)}; not the same: rows {other}")
+            check(f"{what}: no secret on the serial line", not leaked(vm, [passphrase]))
             return
         except film.Disturbed as e:
             print(f"INFO {what}: a message came at the question for the passphrase; started again ({e.numbers})", flush=True)
-        except film.Stuck as e:
-            check(f"{what}: the machine comes to the login", False, str(e) + "\n" + words_of(film.rows(op)))
+        except Exception as e:
+            check(f"{what}: the machine comes to the login", False, f"it stopped at: {step} ({type(e).__name__})")
+            # "" once the passphrase has been typed.
+            text = op.screen_text() if op else ""
+            print("\n".join("  | " + x for x in text.split("\n") if x.strip()), flush=True)
             return
         finally:
             if camera:
                 camera.stop()
-            vm.close()
+            if vm:
+                vm.close()
             shutil.rmtree(place, ignore_errors=True)
     check(f"{what}: the passphrase could be typed", False)
 
 
+def wrong_logged_in(rows):
+    want = [r"Did not start: zz-broken \(see /var/log/messages\)", r"\S+:~\$"]
+    return [n for n in range(max(len(rows), len(want))) if n >= len(rows) or n >= len(want) or not re.fullmatch(want[n], rows[n])]
+
+
+def wrong_login_screen(rows):
+    return [n for n, x in enumerate(rows) if re.search(r"zz-|^ \* |\[ (ok|!!) \]", x)]
+
+
 def on_screens(q, disk):
-    user = os.environ["LOGIN_USER"]
-    on_screen(q, disk, "the console on the screen, logged in", "", r"^\S+:~[$]",
-              lambda lines: len(lines) == 2 and lines[0] == "Did not start: zz-broken (see /var/log/messages)"
-              and re.fullmatch(r"\S+:~\$", lines[1]))
+    on_screen(q, disk, "the console on the screen, logged in", "", r"^\S+:~[$]", wrong_logged_in)
     # A word about a key file, which the boot image does not know: the login screen.
-    on_screen(q, disk, "the console on the screen, the login screen", "keyfile=/none", rf"Username: +{user}\b",
-              lambda lines: not any(re.search(r"zz-|^ \* |\[ (ok|!!) \]", x) for x in lines))
+    on_screen(q, disk, "the console on the screen, the login screen", "keyfile=/none", rf"Username: +{os.environ['LOGIN_USER']}\b", wrong_login_screen)
 
 
 def unencrypted(q, disk):
