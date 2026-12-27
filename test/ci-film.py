@@ -215,7 +215,8 @@ def encode(exe, recording, path, crf, keys):
         exe, "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{recording.width}x{recording.height}", "-r", str(recording.fps), "-i", "-",
         "-an", *X264, "-crf", str(crf), "-g", str(recording.fps * 20),
-        "-force_key_frames", ",".join(f"{k / recording.fps:.3f}" for k in keys),
+        # The first frame at or after a second is one: half a frame early, or the rounding makes it the next.
+        "-force_key_frames", ",".join(f"{max(0.0, (k - 0.5) / recording.fps):.3f}" for k in keys),
         "-movflags", "+faststart", "-map_metadata", "-1", "-fflags", "+bitexact", "-f", "mp4", path,
     ]
     with tempfile.TemporaryFile() as log:

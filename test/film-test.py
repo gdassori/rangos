@@ -309,6 +309,12 @@ def test_strong_ground(tmp, ci_film):
         check(f"a text dark on lime (tmux's status line) that comes at frame {number} is read in the film",
               rc == 0 and [i["start"] for i in items] == [round(number / FPS, 3)] and "(read: [rangos] 0:agent* 1:sh)" in said, said[-600:])
 
+    exe = ci_film.find_ffmpeg()[0]
+    r = subprocess.run([exe, "-hide_banner", "-skip_frame", "nokey", "-i", os.path.join(tmp, "lime37", "film.mp4"), "-vf", "showinfo", "-f", "null", "-"],
+                       capture_output=True, text=True, check=False)
+    got = [round(float(s) * FPS) for s in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+    check("a part begins with a key frame, so that a player gets there at once", got == [0, 37], str(got))
+
     # What is not there is still not found; the log tells the two reasons apart, in numbers.
     gone = source("rec-gone", [(0.0, window), (2.41, status_line()), (2.43, window)], 2.41)
     other = source("rec-other", [(0.0, window), (2.41, status_line("[rangos] 0:agent- 1:sh*"))], 2.41)
