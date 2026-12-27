@@ -61,10 +61,10 @@ ROOT=$(dirname "$TESTDIR")
 
 mkdir -p "$(dirname "$out")"
 rm -f "$out"
-# ESP 512 MiB (D04.12) + root: 1536 MiB leave 961 for it. Measured (T05.12, without firmware:
-# no real hardware to support in a VM): 547 of them in use at the worst moment of the install,
-# which is 226 of packages, 167 of their files, kept for `rang rollback`, 139 of boot-image in
-# /tmp and 15 of the rest; 419 once it is done. So over 400 are free for what comes next, and
+# ESP 512 MiB (D04.12) + root: 1536 MiB leave 961 for it. In use (T05.12, without firmware: no
+# real hardware to support in a VM) are some 650 of them at the worst moment of the install,
+# which is 301 of packages, 195 of their files, kept for `rang rollback`, 139 of boot-image in
+# /tmp and 15 of the rest; 520 once it is done. So some 400 are free for what comes next, and
 # it is still well inside the "4 GiB or less, sparse" host budget.
 # DESKTOP=1 (T10.13, opt-in): also installs sway/chromium/... (below) for the graphical
 # smoke test; those add ~450 MiB installed, so the nominal disk is bigger too. Still sparse

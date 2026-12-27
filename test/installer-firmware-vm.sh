@@ -36,11 +36,9 @@ mkdir -p "$ROOT/out/test"
 cleanup() { rm -f "$img" "$passf" "$userpassf" "$patterns"; }
 trap cleanup EXIT
 cleanup
-# 2048 MiB: 1442 are left for the root. Measured (T05.12, with the firmware of this machine): 742 of
-# them in use at the worst moment, which is 265 of packages, 205 of their files, kept for
-# `rang rollback`, 257 of boot-image in /tmp and 15 of the rest; 498 once it is installed. A
-# disk of 1280 MiB has 713.
-dd if=/dev/zero of="$img" bs=1M count=0 seek=2048 2>/dev/null
+# 2560 MiB: the installer asks for 2037 (T05.12, with the firmware of this machine): 339 of
+# packages, 233 of their files, kept for `rang rollback`, and what boot-image may need in /tmp.
+dd if=/dev/zero of="$img" bs=1M count=0 seek=2560 2>/dev/null
 gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$1"); }
 gen_secret "$passf"
 gen_secret "$userpassf"

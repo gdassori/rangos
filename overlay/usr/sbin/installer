@@ -1600,6 +1600,11 @@ cmd_run() {
 		die "run: $target is already a mount point; refusing before touching the disk"
 	fi
 
+	# A disk that may not be erased at all is refused with that reason, before anything else is
+	# said about it, its size above all (disk_room). os-data-init knows; its last line says why.
+	fault=$(/usr/libexec/os/os-data-init --check "$disk" 2>&1) ||
+		die "run: $(printf '%s\n' "$fault" | sed '$!d; s/^os-data-init: //; s/^refusing: //'); refusing before touching the disk"
+
 	mirror_branch
 
 	if [ -n "$background" ]; then
@@ -1654,8 +1659,8 @@ run_end() {
 # well both are this run's from then on; if it fails it has released them itself (its header
 # says so), and there is nothing to record here. A signal that comes meanwhile is acted on
 # after the record is made.
-# os-data-init does its own refusals (in use, boot medium): that is this run's "targeting
-# the boot medium refuses" behaviour, not duplicated here.
+# os-data-init does its own refusals (in use, boot medium) here once more; cmd_run has asked
+# for them before (--check). They are not duplicated in this file.
 lay_out() {
 	lo_sig=
 	trap 'lo_sig=130' INT
