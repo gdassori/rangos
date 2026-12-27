@@ -83,6 +83,8 @@ for shot in 01-desktop.png 02-browser.png 03-github.png; do
 done
 
 # The views (F66). A view whose data did not come has no picture: that is a failure here.
+# Their checker first: it says whether it was the terminal that failed (F108).
+python3 "$TESTDIR/smoke-views.py" "$ROOT/out/report" || check_fail=1
 before=01-desktop.png
 for shot in 04-vw-services.png 05-vw-processes.png 06-vw-confirm.png; do
 	if [ -s "$ROOT/out/report/$shot" ]; then
@@ -98,7 +100,6 @@ for shot in 04-vw-services.png 05-vw-processes.png 06-vw-confirm.png; do
 		check_fail=1
 	fi
 done
-python3 "$TESTDIR/smoke-views.py" "$ROOT/out/report" || check_fail=1
 
 if [ "$net" = 0 ]; then
 	page_step=$(python3 -c "import json; print(json.load(open('$ROOT/out/report/run.json'))['steps'].get('page', ''))")
