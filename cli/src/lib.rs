@@ -11,7 +11,8 @@
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang generations` and `rang rollback` (T05.12, `pkg::rollback`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
-//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`), and
+//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
+//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
 //! `ao --deb` with `rang box` (T05.3, `boxes`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
@@ -35,10 +36,14 @@ pub mod mise;
 pub mod netstate;
 pub mod pkg;
 pub mod power;
+pub mod privd;
+pub mod privcmd;
+pub mod privtty;
 pub mod repair;
 pub mod session;
 mod sha256;
 mod sub;
+pub mod theme;
 pub mod vendor;
 pub mod worldlock;
 
@@ -83,7 +88,7 @@ pub const RANG: Table = Table {
         Verb { name: "status", group: "system", summary: "one-line system status (channel, disk, agent)", task: "T03.10", run: None },
         Verb { name: "doctor", group: "system", summary: "diagnose common problems and sysroot drift", task: "T03.10", run: None },
         Verb { name: "hw", group: "hardware", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8", run: None },
-        Verb { name: "priv", group: "agent", summary: "run one command with elevated privilege", task: "T06.2", run: None },
+        Verb { name: "priv", group: "agent", summary: "ask the person at the machine for one action as root", task: "T06.2", run: Some(privcmd::run) },
         Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5", run: Some(backup::run_live) },
         Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: None },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
@@ -97,8 +102,8 @@ pub const RANG: Table = Table {
         Verb { name: "repo", group: "software", summary: "add or remove an external apt repository", task: "T05.8", run: None },
         Verb { name: "box", group: "software", summary: "list the boxes of .deb software, or make that box anew", task: "T05.3", run: Some(boxes::run_box) },
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
-        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: None },
-        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
+        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: Some(|args, out, err| theme::run("theme", args, out, err)) },
+        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: Some(|args, out, err| theme::run("ui", args, out, err)) },
         Verb { name: "session", group: "session", summary: "the tmux layout, the agent and a shell: start or go back to it", task: "T08.10", run: Some(session::run) },
         Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
         Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
@@ -534,6 +539,7 @@ pub fn man_page(table: &Table) -> String {
     if table.bin == "rang" {
         s += launcher::MAN;
         s += &session::man();
+        s += theme::MAN;
     }
     if table.bin == "rang" {
         s += ".SH APPLY\n";
@@ -554,6 +560,7 @@ pub fn man_page(table: &Table) -> String {
         s += AUDIT_MAN;
         s += repair::MAN;
         s += power::MAN;
+        s += privcmd::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
@@ -837,10 +844,13 @@ mod tests {
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),
+                    ("rang", "priv") => privcmd::HELP.to_string(),
                     ("rang", "box") => boxes::USAGE.to_string(),
                     ("rang", "power") => power::USAGE.to_string(),
                     ("rang", "brightness") => power::BRIGHTNESS_USAGE.to_string(),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
+                    ("rang", "theme") => own_help(|args, out, err| theme::run("theme", args, out, err)),
+                    ("rang", "ui") => own_help(|args, out, err| theme::run("ui", args, out, err)),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);
