@@ -177,6 +177,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
     let w = WIDTH.min(area.width);
     // The top of the box does not move while the list grows and shrinks.
     let top = area.y + area.height.saturating_sub(LIST_MAX + 8) / 3;
+    // Above it, what the system has to say, and a blank line. When there is more than fits
+    // there the box moves down, for as long as it keeps the room it needs.
+    let lines_of: Vec<String> = st.notices.iter().flat_map(|n| wrap(&safe(n), w, FOOTER_MAX)).collect();
+    let said_above = (lines_of.len() as u16).min(area.height - BOX_MIN_H);
+    let top = if said_above > 0 { top.max(area.y + said_above + 1).min(area.bottom() - BOX_MIN_H) } else { top };
     let f = Frame { x: area.x + (area.width - w) / 2, w };
     let inner = w - 2;
 
@@ -200,6 +205,9 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
     // The list never pushes the footer off the screen.
     let lines = lines.min(area.bottom().saturating_sub(top + 7 + foot_lines)).max(1);
 
+    for (i, line) in lines_of.iter().take(said_above as usize).enumerate() {
+        put(buf, f.x, top.saturating_sub(said_above + 1).max(area.y) + i as u16, w, line, t.note);
+    }
     f.rule(buf, top, TOP, t.line);
     let cursor = field(buf, f.x + 2, top + 1, inner - 2, st, t);
     f.sides(buf, top + 1, t.line);

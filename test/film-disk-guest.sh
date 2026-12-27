@@ -14,7 +14,8 @@
 #   - two views in the directory of the user's views, copied there by test/mkinstalled.sh:
 #     the system ships none yet.
 # eudev, which tells sway of the keyboard and the mouse, is the installer's own (T11.21).
-# The login is the installer's own (T08.1), and it gives a shell. When it starts the session
+# The login is the installer's own (T08.1), and it gives the launcher (T08.15), which has what
+# the profile script below sets. When it starts the session
 # itself, the profile script below goes, and so does the typed `sway` in test/film_record.py
 # (login).
 

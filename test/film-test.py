@@ -27,7 +27,8 @@ text.
   4. The recorder: the keys of what is typed; the button found on a picture of the question
      before leaving, and none on other pictures; a secret that shows in a picture, on the
      console or on the serial line stops the recording, and its words do not repeat it; the
-     shell after the passphrase is the login, and a question before it is none; the
+     launcher after the passphrase is the login, and a question before it is none; the launcher
+     of the session is found with a program started before in its box, and without; the
      parts of the film are each recorded once, in the order of the list.
   5. The secrets: a made-up machine asks for them on its console, and the real recorder types them
      (the film itself types the passphrase only).
@@ -55,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -433,6 +435,42 @@ class FakeVm:
         return self.said
 
 
+def test_launcher_of_the_session():
+    """The launcher sway shows at its start (T08.15): the box has what was started last from it,
+    or a hint. The part of the film is found in both, by the same text."""
+
+    class Looks(film_record.Operator):
+        """An operator whose window is there at once, and gone when its key is pressed."""
+
+        def __init__(self, rows):
+            picture = Picture(colour=NIGHT)
+            for n, row in enumerate(rows):
+                picture.text(AREA[0], AREA[1] + 21 * n, row, "terminal", LIGHT)
+            super().__init__(None, None, types.SimpleNamespace(error=None, latest=(2.0, picture.get()), now=lambda: 2.0))
+
+        def window(self, what, app_id, there=True, name="", timeout=0):
+            return {"area": AREA}
+
+        def pause(self, seconds):
+            pass
+
+        def move(self, x, y, seconds=0):
+            pass
+
+        def key(self, *keys):
+            pass
+
+    recent = "   sway          A tiling Wayland compositor                     program"
+    for what, row, enter in (("a program started before", recent, "Enter  run /usr/bin/sway"), ("nothing started yet", "   Type the name of a program.", "")):
+        op, said, stuck = Looks([" >", "", row, "", f" {enter:<54}Tab  M-Enter shell"]), io.StringIO(), ""
+        with contextlib.redirect_stdout(said):
+            try:
+                film_record.session(op)
+            except film_record.Stuck as e:
+                stuck = str(e)
+        check(f"sway is up, its launcher with {what} in the box: the part is found", [s["id"] for s in op.steps] == ["session"] and not stuck, stuck)
+
+
 def test_recorder(tmp):
     sent = []
     op = film_record.Operator(FakeVm(), lambda command, events: sent.extend(events), None)
@@ -487,7 +525,7 @@ def test_recorder(tmp):
           kept(picture=window, steps=[part]) and not kept(steps=[part]))
     check("no recording either when the secrets are not known or the console cannot be read", kept(secrets=("", "x")) and kept(console=None))
 
-    # The login after the passphrase (T08.1): the shell, and no question before it.
+    # The login after the passphrase (T08.1): the launcher (T08.15), and no question before it.
     def login(*pictures):
         """What login() makes of these pictures, one at each look: (parts, keys, reason)."""
         keys, at = [], [0]
@@ -512,13 +550,20 @@ def test_recorder(tmp):
         return [s["id"] for s in op.steps], keys, ""
 
     boot = Picture().text(0, 0, "Please enter passphrase for /dev/vda2: ").get()
-    shell = Picture(colour=NIGHT).text(0, 0, "a line of the boot", colour=LIGHT).text(0, 16, "rangos:~$ _", colour=LIGHT).get()
-    got = login(boot, shell)
-    check("the shell that comes after the passphrase is the login, and sway is typed into it", got == (["login"], ["sway 2>sway.log\n"], ""), str(got))
+
+    def box(over="", clock="10:41", left=""):
+        return (Picture(colour=NIGHT).text(0, 0, over, colour=LIGHT).text(200, 160, "> _", colour=LIGHT)
+                .text(200, 320, left + "                              Tab  M-Enter shell", colour=LIGHT)
+                .text(400, 784, f"agent:off  net:off  bat:n/a  {clock}", colour=LIGHT).get())
+
+    shell = box()
+    got = login(boot, shell, shell, box(clock="10:42"))
+    check("the launcher that comes after the passphrase is the login, also when the minute changes, and sway is typed into it",
+          got == (["login"], ["sway\n"], ""), str(got))
     greeter = Picture(colour=NIGHT).text(560, 304, "Rang OS", colour=LIGHT).text(440, 336, "Username: user", colour=LIGHT).get()
     asked = [login(boot, Picture().text(0, 0, text).get(), shell) for text in ("rangos login: ", "Password: ")] + [login(boot, greeter, shell)]
-    check("a question for a name or a password before the shell stops the recording: nothing is typed and the login is no part of it",
-          all(parts == keys == [] and "came on the screen before the shell" in reason for parts, keys, reason in asked), str(asked))
+    check("a question for a name or a password before the launcher stops the recording: nothing is typed and the login is no part of it",
+          all(parts == keys == [] and "came on the screen before the launcher" in reason for parts, keys, reason in asked), str(asked))
 
     # The cursor of a field with a frame around it: there in one picture, gone in the next.
     field = [Picture(colour=NIGHT).text(400, 320, "|  Username: user" + cursor, colour=LIGHT).text(800, 320, "|", colour=LIGHT) for cursor in ("", "_")]
@@ -531,12 +576,11 @@ def test_recorder(tmp):
     check("a cursor that blinks inside a row is no change of the screen", seen[0][0] != seen[1][0] and seen[0][0] != seen[2][0]
           and seen[0][1] == seen[1][1] == seen[2][1], str([s for _, s in seen]))
 
-    # F97: a service that writes after the prompt, over it or below it.
-    late = [Picture(colour=NIGHT).text(0, 0, "a line of the boot", colour=LIGHT).text(0, 16, over, colour=LIGHT).text(0, 32, below, colour=LIGHT).get()
-            for over, below in ((" * Starting local ... [ ok ]", ""), ("rangos:~$ * Starting local ...", " [ ok ]"), ("rangos:~$ _", " * a word of a service"))]
+    # F97: a service that writes after the box, over it or beside it.
+    late = [box(over=" * a word of a service"), box(left=" [ ok ]")]
     said = [login(boot, shell, shell, picture) for picture in late]
-    check("something that comes on the screen after the prompt stops the recording: nothing is typed",
-          all(keys == [] and "after the prompt" in reason for _, keys, reason in said), str(said))
+    check("something that comes on the screen after the launcher stops the recording: nothing is typed",
+          all(keys == [] and "after the launcher" in reason for _, keys, reason in said), str(said))
 
     with open(film_record.__file__, encoding="utf-8") as f:
         source = f.read()
@@ -553,8 +597,8 @@ class Console:
     characters of a secret: "" (nothing), "all", "odd" (each a little changed, as a font the
     reader does not know would), "one" (only the third), "late" (all, once Enter is pressed),
     "kernel" (no echo, but a message comes after the question). hang: "passphrase" (nothing
-    follows it) or "login" (the shell does not come). After the passphrase it gives a shell, as
-    the installed system does; the first line typed there asks for the second secret, which the
+    follows it) or "login" (the launcher does not come). After the passphrase it gives the
+    launcher, as the installed system does; the first line typed there asks for the second secret, which the
     film never does: the rule is for every question on the console (answer_password).
     late: the stage ("passphrase", "password") in which a message comes a moment after the
     question, "flicker" for a screen that is black for a moment instead."""
@@ -595,7 +639,7 @@ class Console:
             self.say(typed)
         if self.stage == "passphrase" and self.hang != "passphrase":
             assert typed == PASSPHRASE
-            self.say("\nmounted\nstarting\n" + ("" if self.hang == "login" else "rangos:~$ "))
+            self.say("\nmounted\nstarting\n" + ("" if self.hang == "login" else "Tab  M-Enter shell\n> "))
             self.stage = "command"
         elif self.stage == "command":
             self.say("\nPassword: ")
@@ -761,7 +805,7 @@ def test_secrets(tmp):
           rc == 1 and "the passphrase of the disk" in made["error"] and "asks for its passphrase" in said and "a line of the boot" not in said, said)
     rc, said, made, _, _ = record(tmp, Console(hang="login"))
     check("nor does a later one while the console of the entry is on the screen",
-          rc == 1 and "the shell of the user did not come" in made["error"] and "a line of the boot" not in said and "mounted" not in said, said)
+          rc == 1 and "the launcher of the user did not come" in made["error"] and "a line of the boot" not in said and "mounted" not in said, said)
 
     def later(op):
         op.area = [0, 0, W, H]  # it believes to look at a window, but the session has ended
@@ -807,6 +851,7 @@ def main():
         test_strong_ground(tmp, ci_film)
         test_none(tmp, ci_film)
         test_reader()
+        test_launcher_of_the_session()
         test_recorder(tmp)
         test_secrets(tmp)
         test_wrapper(tmp)
