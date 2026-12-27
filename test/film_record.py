@@ -590,8 +590,9 @@ def unlock(op, passphrase):
 
 
 def rows(op):
-    """What is on the screen, row by row, without the cursor at the end of a row."""
-    return [re.sub(rf"[\s_{film_read.UNKNOWN}]+$", "", line) for line in op.lines()[1] if line.strip()]
+    """What is on the screen, row by row, without the cursor, which blinks: at the end of a row,
+    or inside one, as in the login screen, where a frame follows it."""
+    return [re.sub(rf"[_{film_read.UNKNOWN}]", " ", line).rstrip() for line in op.lines()[1] if line.strip()]
 
 
 def login(op):
