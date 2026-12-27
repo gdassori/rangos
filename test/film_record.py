@@ -613,9 +613,33 @@ def login(op):
     op.type("sway 2>sway.log\n", pace=0.15)
 
 
+def no_launcher(op):
+    """Says in the log why the session may have no launcher: no title of a window, no text of
+    the screen, nothing that was typed."""
+    print("FILM: the windows of sway: " + ("; ".join(
+        f"{w['app_id'] or 'no app_id'} {w['area']}{'' if w['visible'] else ', not on the screen'}" for w in op.windows()) or "none"))
+    out, _ = qemu.run_capture(op.vm, r"""
+for p in sway seatd launcher foot; do
+	echo "$p: $(ps -o pid,user,stat,args | awk -v p="$p" 'NR > 1 && $4 !~ /awk/ && $0 ~ "(^|[ /])" p "( |$)" { print $1, $2, $3 }' | tr '\n' ';')"
+done
+for s in seatd elogind dbus udev; do rc-service "$s" status 2>&1 | sed "s/^/$s:/"; done
+loginctl --no-legend list-sessions 2>&1 | sed 's/^/session: /'
+loginctl show-seat seat0 -p ActiveSession -p CanGraphical 2>&1 | sed 's/^/seat0: /'
+ls -lR /dev/dri 2>&1 | sed 's/^/nodes: /'
+echo "the end of sway.log:"; tail -n 25 "$(awk -F: '$3 == 1000 { print $6 }' /etc/passwd)/sway.log" 2>&1 | cut -c1-300""", timeout=30 * SLOW)
+    print("\n".join("    " + line for line in (out or "(the shell on the serial line did not answer)").splitlines()))
+
+
 def session(op):
+    fault = qemu.gpu_fault(op.vm, timeout=20 * SLOW)
+    if fault:
+        raise Stuck(f"no desktop can start on the graphics card (F107): {fault}")
     # D08.3: the session starts with the launcher shown.
-    launcher = op.window("the launcher", r"^os\.launcher$", timeout=60 * SLOW)
+    try:
+        launcher = op.window("the launcher", r"^os\.launcher$", timeout=60 * SLOW)
+    except Stuck:
+        no_launcher(op)
+        raise
     op.area = launcher["area"]
     text = r"Type the name of a program"
     op.found("session", op.wait("the launcher", text), text)

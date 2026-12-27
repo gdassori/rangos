@@ -326,6 +326,23 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     return out, int(m.group("rc"))
 
 
+def gpu_fault(vm, timeout=CMD_TIMEOUT):
+    """What is wrong with the nodes of the graphics card, "" if nothing is: each device of
+    /sys/class/drm has its node in /dev, and it is that device's (F107: the initramfs took the
+    node of the card away, for good). For a machine that has a card; <vm> has an answering shell."""
+    out, _ = run_capture(vm, r"""
+for d in /sys/class/drm/*/dev; do
+	[ -e "$d" ] || { echo "GPU: the kernel has no graphics card"; break; }
+	n=$(sed -n 's/^DEVNAME=//p' "${d%dev}uevent"); want=$(cat "$d")
+	if have=$(stat -c '%t 0x%T' "/dev/$n" 2>/dev/null); then have=$((0x${have% *})):$((${have#* })); else have=none; fi
+	[ "$have" = "$want" ] || echo "GPU: /dev/$n: it should be $want, it is $have"
+done
+echo GPU-LOOKED""", timeout=timeout)
+    if "GPU-LOOKED" not in (out or ""):
+        return "the nodes of the graphics card could not be looked at"
+    return "; ".join(re.findall(r"(?m)^GPU: (.*?)\r?$", out))
+
+
 def secret_from(var):
     """The content of the file the environment variable <var> names, without a trailing
     newline; "" if the variable is unset or empty. Only the path is ever in the environment."""
@@ -531,6 +548,9 @@ def desktopboot(image, outdir, net=False):
 
         if not prime(vm):
             return fail(vm, "no shell on the serial console")
+        fault = gpu_fault(vm)
+        if fault:
+            return fail(vm, f"no desktop can start on the graphics card (F107): {fault}")
 
         steps = {}
         # Host-side, seconds since QEMU started (includes the firmware and the typed passphrase).

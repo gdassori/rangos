@@ -824,6 +824,23 @@ CMDLINE
 	# would otherwise outlive them.
 	sed -i 's/^features="/features="cryptsetup /' "$target/etc/mkinitfs/mkinitfs.conf"
 	echo 'disable_trigger=yes' >> "$target/etc/mkinitfs/mkinitfs.conf"
+	# mdev leaves the nodes in /dev alone in the initramfs (F107, D02.10). mkinitfs puts the
+	# file that $mdev names into every image, and reads this after its own default.
+	cat > "$target/etc/mkinitfs/mdev.conf" <<'MDEVCONF'
+# Written by the installer: what mdev does in the initramfs of this system; part of the boot
+# image: after a change, run /usr/libexec/os/boot-image as root.
+# mdev runs once for each event of the kernel, several at a time. When the driver of the
+# firmware's screen gives way to that of the graphics card, both are /dev/dri/card0: a "remove"
+# of the first that is handled late took the node of the second away, and no desktop could
+# start. The kernel makes and removes every node itself, in order, so mdev does neither: that
+# is the "!" of each rule. What is left to it are the drivers and the links to the disks.
+$MODALIAS=.*	root:root 0660 ! @modprobe -q -b "$MODALIAS"
+fb0	root:root 0660 ! @modprobe -q -b fbcon
+(dasd|mmcblk|nbd|nvme|sd[a-z]|sr[0-9]|vd[a-z]|xvd[a-z]).*	root:root 0660 ! */lib/mdev/persistent-storage
+usb[0-9]+	root:root 0660 ! */lib/mdev/usbdev
+.*	root:root 0660 !
+MDEVCONF
+	echo 'mdev=/etc/mkinitfs/mdev.conf' >> "$target/etc/mkinitfs/mkinitfs.conf"
 	rm -f "$target/boot/initramfs-lts" "$target"/lib/modules/*/initramfs-suffix
 	in_target /usr/libexec/os/boot-image || die "the boot image of $target could not be made"
 	[ -s "$target$BOOT_IMAGE" ] || die "no boot image written"
