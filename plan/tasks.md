@@ -1199,6 +1199,14 @@ The look rules of D08.10 as tests: the launcher's palette tokens in the contrast
 - Done-check: the contrast script of T08.6 reads the launcher tokens from the palette file and exits non-zero when any text pair (foreground, muted, accent on background and card; foreground on the selected row) is under 7:1 or the console box line is under 3:1, in `os-dark`, `os-light` and high contrast (a planted `#777777` muted token makes it fail); `rang ui motion off --json` exits 0 and afterwards `rang launcher query --json --state` reports `"motion_ms":0`; with `rang theme contrast` the same state reports `"gradient":false`; `rang keys` prints the launcher rows of D08.9 and the key list of D08.10, checked by a diff against the docs file as in T08.7.
 - Out of scope: new palette colours beyond D08.10's tokens; icon themes; a screen reader (v1.1, Q08.3).
 
+
+### T08.21 Original fin wallpaper assets (D08.10) [M5]
+The owner asked for graphical assets on 2026-12-27. Provide original dark, light and high-contrast wallpapers using the D08.10 fin, with a quiet central field for the launcher.
+- Status: [~] with Codex, Linear GUI-151, branch task/T08.21; source and raster assets only.
+- Depends: T08.11
+- Done-check: `python3 test/wallpaper.py` validates the vector masters and the palette, three opaque 2560x1440 PNGs with a clear 1280x720 centre, visible curves and a total size <= 1 MiB; high contrast uses a solid accent. Inspect the three wallpapers before review.
+- Out of scope: desktop runtime integration (T08.3); icon themes, a logo, added runtime packages or core image contents.
+
 ## M5 - public beta
 
 ### T01.5 Telemetry policy page (`docs/telemetry.md`) stating D01.9 and pointing at the schema file (X12: the schema itself is written by T09.10) [M6]
