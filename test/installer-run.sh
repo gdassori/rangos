@@ -336,12 +336,12 @@ first background
 second background background
 second background synchronous
 slow=
-for v in "plan --disk /dev/vdq" "show install" "disks" "summary" "said" "recovery-key" "get user"; do
+for v in "plan --disk /dev/vdq" "show install" "disks" "summary" "said" "recovery-key" "priv-words" "get user"; do
 	timeout 3 installer $v > $F/verb 2>&1 || slow="$slow '$v'"
 	if [ "$v" = "show install" ] && ! grep -q '^running' $F/verb; then slow="$slow '$v': $(cat $F/verb)"; fi
 done
 timeout 1 installer log > $F/verb 2>/dev/null; grep -q "install onto" $F/verb || slow="$slow 'log'"
-if [ -z "$slow" ]; then ok "the verbs that only read answer while the install runs (plan, show, disks, summary, said, recovery-key, get, log)"; else bad "verbs that failed or waited while the install runs:$slow"; fi
+if [ -z "$slow" ]; then ok "the verbs that only read answer while the install runs (plan, show, disks, summary, said, recovery-key, priv-words, get, log)"; else bad "verbs that failed or waited while the install runs:$slow"; fi
 holds() { ls -l "/proc/$1/fd" 2>/dev/null | grep -c installer.lock; }
 if [ "$(holds "$first")" -ge 1 ] && [ "$(holds "$(cat $F/pid.apk)")" = 0 ]; then ok "the install holds the lock's descriptor, the program it runs does not"; else bad "the install holds the lock's descriptor ($(holds "$first")), the program it runs does not ($(holds "$(cat $F/pid.apk)"))"; fi
 

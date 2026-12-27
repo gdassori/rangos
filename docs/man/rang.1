@@ -15,7 +15,7 @@ diagnose common problems and sysroot drift (owned by T03.10).
 hardware report (Wi-Fi, Bluetooth, firmware) (owned by T03.8).
 .TP
 .B priv
-run one command with elevated privilege (owned by T06.2).
+ask the person at the machine for one action as root (owned by T06.2).
 .TP
 .B backup
 back up and restore user data and /etc (restic) (owned by T04.5).
@@ -148,13 +148,17 @@ Files of the user: ~/.config/\fIid\fR/launcher (\(lqpin = program tmux\(rq pins 
 .PP
 When \(lqrang agent start\(rq ends, for whatever reason (nobody wanted the agent installed, there is no network, the person left it), the window \fBagent\fR stays: it says so, with the exit status, and is a login shell from then on. (That window runs \(lqrang session agent\-window\(rq, which is for it only.)
 .PP
-When the call starts the tmux server, the options are: prefix C\-Space, mouse on, set\-clipboard on, escape\-time 10, history\-limit 50000, default\-terminal tmux\-256color, default\-shell the login shell of the account, the dark colours of this system (theme and the dark\-theme options, and a few styles), and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \fBtmux\fR was used before, keeps the options it has, and the session is added to it.
+When the call starts the tmux server, the options are: prefix C\-Space, mouse on, set\-clipboard on, escape\-time 10, history\-limit 50000, default\-terminal tmux\-256color, default\-shell the login shell of the account, the selected palette of this system (theme and the dark\-theme options, and a few styles), and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \fBtmux\fR was used before, keeps the options it has, and the session is added to it.
 .PP
 M\-Space, with no prefix, opens the launcher in a popup (LAUNCHER, \fB\-\-popup\fR): what is chosen there is a new window.
 .PP
 Called inside the session it says so and does nothing; inside another session of the same tmux server it switches this terminal to the layout; inside another tmux server it refuses. When the standard input or output is not a terminal it starts the session if there is none, attaches nothing and says so. With \-\-json it does the same and prints one object: \fBsession\fR (its name), \fBstarted\fR (true when this call started it), \fBattached\fR (how many terminals are attached to it) and \fBwindows\fR (their names, in order).
 .PP
 Exit status: 0 detached, the session ended, or nothing had to be attached; 1 tmux is not installed or failed, the login shell of the account cannot be run, or this is another tmux; 2 usage error.
+.SH THEME AND UI SETTINGS
+\fBtheme\fR inspects the current theme; \fBtheme os\-dark\fR, \fBtheme os\-light\fR and \fBtheme contrast\fR select a palette. \fBui scale 1.5\fR sets the UI scale (1.0 to 2.5), and \fBui motion off\fR or \fBui motion on\fR controls animation. All commands accept \fB\-\-json\fR, which returns theme, scale, high_contrast, gradient, motion_ms and palette.
+.PP
+Settings and the generated application fragments belong to the invoking user, under the product directory in XDG_CONFIG_HOME (or ~/.config). Selection, scale and motion are saved together. Changing the theme does not restart applications or replace a user's application configuration: consumers load the generated files. Invalid arguments exit 2; a storage or palette error exits 1.
 .SH APPLY
 \fBapply\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\(lqapply: +tree \-htop\(rq, or \(lqapply: 1 installed\(rq when the world file itself was already committed). It takes \-\-commit and \-\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \fBao\fR package operation holds.
 .PP
@@ -428,6 +432,56 @@ by so much, by one step at least. A screen is never made darker than its lowest 
 off. With \-\-keyboard it is the light of the keyboard, which can be turned off. The fields
 with \-\-json: available, device (its name in /sys, or null), percent (after the change, or
 null) and reason when available is false. A screen on a cable is not in it.
+.SH PRIV
+.B rang priv
+[\-\-json] [\-\-reason \fItext\fR] \fIrequest\fR
+.PP
+Asks for one action as root. It is for the programs of the account, a coding agent for one:
+the person at the machine is asked, on console 12, and says yes with the password of the
+account, or no. No other key, and nothing the program can do, is a yes. A person who wants
+something done as root types \fBao\fR or \fBdoas\fR.
+.PP
+.nf
+pkg\-add \fIpackage\fR...   pkg\-del \fIpackage\fR...
+service start|stop|restart \fIservice\fR
+etc\-commit \fImessage\fR
+exec \-\- \fIprogram\fR [\fIargument\fR...]
+forget \fInumber\fR
+.fi
+.PP
+The program of \fBexec\fR has to be one that only root can change; it gets the arguments as they
+are, a fixed environment, / as its directory and no input. The question names a file among the
+arguments that the account can change until it is used, where it finds one: a yes to such a request is
+a yes to whatever the file holds then. It does not find all, least of all in what is given to a shell.
+.PP
+The answers: \fBa\fR this once; \fBA\fR always, for this exact request (not offered for etc\-commit, forget, a
+package that brings the signing key of its vendor, and an exec with an argument that is more than a plain
+word, a directory, a path to nothing, or may lead to something the account can change); \fBd\fR no; \fBD\fR no, and never ask
+again. After a no, or none in 120 seconds, the account waits 5 seconds before anything is asked for it
+again, twice as long each time, 10 minutes at most; a yes ends that.
+.PP
+\fBrang priv rules\fR lists what was answered for always, with the day of the last use; one that lets something
+through ends when it was not used for 180 days. \fBrang priv audit\fR checks /var/log/priv.log,
+where each line holds the hash of the line before: it finds a changed line, a missing one and a
+missing end. It cannot find what root did with care: root can write the whole log anew. The hash of each line
+is in the system log too.
+.PP
+What is asked without a rule, and the time for an answer, is in priv.policy in the directory of
+the product in /etc: lines \(lqallow|ask|deny \fIrequest\fR\(rq and \(lqtimeout \fIseconds\fR\(rq. As shipped, everything is asked.
+.PP
+Exit status: that of what was run; 1 it failed; 2 usage error; 3 denied, or no answer.
+.SH THE QUESTION ON CONSOLE 12, AND A FALSE ONE
+A program of the account can draw anything on the terminal it has, a question that looks like
+this one too, and read the password that is typed there. The real question shows \fBthree words
+of this machine\fR, which the installer shows at its end and only root can read. Write them down then. A
+question without these words is false: type no password, and look for the program that drew it.
+.PP
+Who has not noted the words can take them from a real question, but cannot be sure that the first one is
+real. No command shows them, since the program would read them too. From the installation medium, with the disk
+opened, they are in var/lib/\fIproduct\fR/priv/words.
+.PP
+This does not protect the password elsewhere: a program that reads what you type to
+\fBdoas\fR in its terminal has it, and is root with it.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS

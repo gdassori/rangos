@@ -42,7 +42,7 @@ pub fn repositories(mirror: &str, branch: &str) -> String {
 /// Checks preconditions that do not need any I/O, given the already-observed environment.
 /// Returns the package name to install, or the (exit code, stderr message) to report.
 /// Order matters: a usage error always wins, then "no /data" (recoverable: attach a disk),
-/// then the root-handling gate (C15: the privilege broker, T06.2, does not exist yet, so
+/// then the root-handling gate (C15: the privilege broker, T06.2, has no verb for it, so
 /// under `os.test=1` the test harness already runs as root and this proceeds directly;
 /// otherwise there is no way yet to gain root and the call is refused).
 pub fn check_preconditions(
@@ -61,7 +61,7 @@ pub fn check_preconditions(
         return Err((1, "ao --app: no /data (T04.10): attach a data disk first".to_string()));
     }
     if !os_test {
-        return Err((3, "ao --app: needs rang priv (T06.2), not available yet".to_string()));
+        return Err((3, "ao --app: needs root, which it cannot ask for through rang priv yet".to_string()));
     }
     Ok((pkg.clone(), parsed.json))
 }
