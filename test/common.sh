@@ -171,13 +171,13 @@ in_time() {
 }
 
 # What a network card may add to the time to OS-READY: the boot does not wait for the network
-# (F17). A slow runner stretches that too (F91), so over the margin the ratio is judged. In
-# twelve runs of 2026-12-26 the time with a card was 1.06 to 1.13 times the time without, for
-# core-hw and for desktop alike (mean 1.10, standard deviation 0.02); with 1.5 s more it is
-# 1.22 times or more in every one of them (test/boot-time-test.sh). The ratio alone would let
-# a card hold a long boot by seconds: from CARD_CAP on it is too much whatever the ratio. The
-# most a card added in those runs is 1.5 s, and DHCP in the boot runlevel cost 3.5 s (F17).
-CARD_MARGIN=1.5  # seconds, between the faster of two boots each way
+# (F17). A slow runner stretches that too (F91), so over the margin the ratio is judged. In 19
+# runs of 2026-12-27 a card added 0.3 to 0.6 s to core-hw and 0.7 to 1.5 s to desktop, whose
+# image is three times the size: most of it is the firmware's, which reads the image more
+# slowly with a card, and does not get less when the system itself starts faster (T03.2). DHCP
+# in the boot runlevel cost 3.5 s (F17). The ratio alone would let a card hold a long boot by
+# seconds: from CARD_CAP on it is too much whatever the ratio.
+CARD_MARGIN=2    # seconds, between the faster of two boots each way
 CARD_RATIO=1.2   # times the time without a card
 CARD_CAP=3       # seconds
 
