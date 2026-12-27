@@ -156,7 +156,7 @@ def first(case):
     try:
         op.window("a terminal in sway", "foot", timeout=60 * SLOW)
     except film_record.Stuck as e:
-        out, _ = case.run("tail -n 15 /tmp/sway.log")
+        out, _ = case.run("tail -n 15 /tmp/sway.log; ls -l /dev/dri /sys/class/drm | cat; dmesg | grep -i drm | tail -n 12")
         case.check("sway starts with a terminal", False, f"{e}\n{out}")
         return
     op.pause(2 * SLOW)

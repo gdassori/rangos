@@ -31,7 +31,11 @@ ok() { echo "ok   - $1"; }
 bad() { echo "FAIL - $1"; fail=1; }
 
 echo "--- medium"
-(qemu_py "$ROOT/out/$PRODUCT_ID.efi" keyboard medium) || fail=1
+(qemu_py "$ROOT/out/$PRODUCT_ID.efi" keyboard medium) || {
+	fail=1
+	echo "the end of its serial line (no secret has been typed):"
+	tail -n 20 "$ROOT/out/test/serial.log"
+}
 
 # On the disk, for the test only: a shell of root on the serial line, to look from outside;
 # sway with a terminal and nothing else, on the plain screen of the machine, and what a login
