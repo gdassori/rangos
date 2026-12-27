@@ -89,8 +89,8 @@ sys keys "$(waits '"keys"' false keys)"
 sys update "$(waits '"update"' false update)"
 [ -z "$sys_bad" ] && ok "query --json: keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
-for name in lock 'log out' display network; do sys "$name" "$none"; done
-[ -z "$sys_bad" ] && ok "query --json: lock, log out, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
+for name in lock display network; do sys "$name" "$none"; done
+[ -z "$sys_bad" ] && ok "query --json: lock, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
 
 # --- the box in a tmux terminal -----------------------------------------------------------------
 # The password of this user, for the prompt of doas in that terminal: qemu.py types it here,

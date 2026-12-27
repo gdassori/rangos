@@ -3,7 +3,8 @@
 //! plain"), and what the two share: starting a program in the foreground and writing the
 //! launch to the history.
 //!
-//! Exit status: 0 the launcher was left (`Esc` in an empty box, the end of the input),
+//! Exit status: 0 the launcher was left (`Esc` in an empty box, the end of the input;
+//! with `--home` the row `log out`),
 //! 2 usage error, 3 the terminal could not be set up or was lost, `128 + n` ended by
 //! signal `n` (SIGTERM, SIGHUP, SIGINT: `job::Tty::end_on_signals`).
 use crate::cli::{self, Setup, USAGE};
@@ -11,9 +12,10 @@ use crate::history::{self, Launch};
 use crate::state::Request;
 use crate::{plain, text};
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 
 /// The flags of `rang launcher`.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Opts {
     /// The line prompt, whatever the terminal is.
     pub plain: bool,
@@ -23,12 +25,16 @@ pub struct Opts {
     pub timings: bool,
     /// The launcher is the first screen of its console: `Esc` in an empty box leaves nothing.
     pub home: bool,
+    /// Files whose text is shown above the box, while they are there.
+    pub notices: Vec<PathBuf>,
 }
 
 pub fn parse(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts::default();
-    for a in args {
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
         match a.as_str() {
+            "--notice" => o.notices.push(args.next().map(PathBuf::from).ok_or("--notice: the name of a file is missing")?),
             "--plain" => o.plain = true,
             "--dry-run" => o.dry_run = true,
             "--print-timings" => o.timings = true,
@@ -76,7 +82,9 @@ mod tests {
     fn the_flags() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(parse(&[]), Ok(Opts::default()));
-        assert_eq!(parse(&args(&["--plain", "--dry-run", "--print-timings", "--home"])), Ok(Opts { plain: true, dry_run: true, timings: true, home: true }));
+        assert_eq!(parse(&args(&["--plain", "--dry-run", "--print-timings", "--home"])), Ok(Opts { plain: true, dry_run: true, timings: true, home: true, notices: vec![] }));
+        assert_eq!(parse(&args(&["--home", "--notice", "/a", "--notice", "b c"])), Ok(Opts { home: true, notices: vec!["/a".into(), "b c".into()], ..Opts::default() }));
+        assert_eq!(parse(&args(&["--notice"])), Err("--notice: the name of a file is missing".to_string()));
         assert_eq!(parse(&args(&["--plain", "--bogus"])), Err("unknown flag: --bogus".to_string()));
         assert_eq!(parse(&args(&["--plain", "tm"])), Err("unexpected argument: tm (the line is typed, not given)".to_string()));
     }

@@ -761,6 +761,59 @@ fn keys_rows_that_are_not_available_yet() {
     assert!(st.note.is_none());
 }
 
+/// The row `log out` (T08.15): the launcher a login started is left; any other says why not.
+#[test]
+fn keys_log_out_leaves_the_launcher_of_a_login() {
+    let fx = basic("skin-logout");
+    let loaded = fx.setup().load();
+    let mut st = State::new(true, false);
+    typed(&mut st, &loaded, "log out");
+    assert_eq!(st.footer(), "Enter  end this session: the login screen comes back");
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Quit);
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "log out");
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
+    assert_eq!(st.footer(), "only the launcher that a login started can end the session");
+    // The line prompt, which goes on with the next line when it is not left.
+    let home = Opts { home: true, ..Opts::default() };
+    let (code, _, ran) = plain_with(&fx, home, b"log out\ntmux\n", false, Ok(Ended::Exited(0)));
+    assert_eq!((code, ran.len()), (0, 0));
+    let (_, out, ran) = plain(&fx, b"log out\ntmux\n");
+    assert!(out.contains("only the launcher that a login started") && ran.len() == 1, "{out}");
+    // What a login has to be told comes before its first prompt.
+    fx.file("notice", "The disk is full.\n");
+    let told = Opts { home: true, notices: vec![fx.path("notice").into(), fx.path("gone").into()], ..Opts::default() };
+    assert_eq!(plain_with(&fx, told, b"", false, Ok(Ended::Exited(0))).1.lines().collect::<Vec<_>>(), ["The disk is full.", "> "]);
+}
+
+/// What the system has to say stands above the box, which keeps the room it needs.
+#[test]
+fn buffer_the_notices_are_above_the_box() {
+    let mut st = picture();
+    let top = |s: &[String]| s.iter().position(|l| l.contains('\u{250c}')).unwrap();
+    let before = screen(&st, 100, 30);
+    st.notices = vec!["The disk is 96 % full: 1.0 GiB left.".to_string(), "Did not start: one \x1b[2J".to_string()];
+    let after = screen(&st, 100, 30);
+    // There is room above it: the box stays where it is.
+    assert_eq!(top(&after), top(&before));
+    assert_eq!(after[top(&after)..], before[top(&before)..]);
+    assert_eq!(after[top(&after) - 3].trim(), "The disk is 96 % full: 1.0 GiB left.");
+    assert_eq!(after[top(&after) - 2].trim(), "Did not start: one ^[[2J");
+    assert_eq!(after[top(&after) - 1].trim(), "");
+    // The smallest console: the box is moved down, whole, and the notice is above it.
+    st.notices = (1..=5).map(|n| format!("line {n}")).collect();
+    let small = screen(&st, 80, 25);
+    assert_eq!(small[..5].iter().map(|l| l.trim()).collect::<Vec<_>>(), ["line 1", "line 2", "line 3", "line 4", "line 5"]);
+    assert_eq!(top(&small), 6);
+    assert!(small.iter().any(|l| l.contains('\u{2514}')));
+    // More than any screen holds: the box is still there, at every size.
+    st.notices = (1..=60).map(|n| format!("line {n}")).collect();
+    for (w, h) in [(44, 10), (76, 11), (80, 12), (80, 25), (240, 67)] {
+        let s = screen(&st, w, h);
+        assert!(s.iter().any(|l| l.contains('\u{2514}')) && s.iter().any(|l| l.contains("> ")), "{w}x{h}: {s:#?}");
+    }
+}
+
 /// The row `session` (T08.10): Enter runs its verb in the foreground, and the box is empty
 /// for when the person detaches.
 #[test]

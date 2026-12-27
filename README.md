@@ -195,8 +195,13 @@ line prompt: `Tab` prints the matches as numbered lines, Enter runs the first.
 Enter on a view opens it with `vw run`. Enter on a command that is not installed installs
 nothing: the last line becomes the choice `[a] install  [t] try  Esc`; `a` or `t` runs what
 `ao which --json` gives for it, and the command that was typed runs when `ao` has ended well.
-Of the system actions `shell` and `agent` work today; the others are listed, say that they are
-not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
+On an installed system without a desktop the launcher is what the first console shows after the
+login. `M-Enter` gives a shell there and `exit` comes back; the row `log out` ends the session. If
+the launcher ends in any other way there is a shell in its place, and a line that says so
+(`/usr/libexec/os/session-tty`). The login shell of the account is not changed.
+
+Of the system actions `session`, `shell`, `agent`, `log out`, `suspend`, `reboot` and `power off` work
+today, the last three after a `y`; the others are listed, say that they are not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
 details:
 
 ```sh

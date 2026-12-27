@@ -433,7 +433,7 @@ fn system_rows() {
     // A system action takes no arguments: with any, it is not a row.
     assert!(names(&index, "reboot now").is_empty());
     // The rows the design names without a command do not run anything yet.
-    for name in ["lock", "log out", "display", "network"] {
+    for name in ["lock", "display", "network"] {
         let q = query::parse(name);
         let row = &rank::rank(&index, &q)[0].row;
         assert_eq!((row.name.as_str(), resolve::resolve(&index, row, &q)), (name, Err("no command is defined for this row yet".to_string())));

@@ -1,7 +1,7 @@
 """T03.4 (D03.3, D03.4, D03.7) and T04.4 (D04.6) on an installed disk. Run by test/power.sh in
 the QEMU container (test/qemu.py drive /image/<disk> /work/test/power.py).
 
-The disk is started four times, and each start ends in another way:
+The disk is started five times, and each start ends in another way:
   1. a machine with no battery, no backlight and no power profiles: the session of the
      login on the first console, the swap in memory, what doas gives a terminal, another
      terminal and a program without one, what `rang power` and `rang brightness` answer
@@ -12,7 +12,9 @@ The disk is started four times, and each start ends in another way:
      virtual machine has: the kernel's event brings the profile, the user sets the
      others without a password; `rang power off` ends it;
   3. `loginctl poweroff` ends it;
-  4. the power key ends it, with nobody logged in on the serial line.
+  4. the power key ends it, with nobody logged in on the serial line;
+  5. the rows of the launcher on the first console, with the keyboard of the machine: `suspend` puts
+     it to sleep and the box is there again afterwards, `power off` ends it.
 The user is logged in on the serial line, which is a terminal of its own.
 """
 import json
@@ -106,9 +108,28 @@ class Machine:
         except (OSError, ValueError):
             pass  # the machine is gone
 
-    def tell(self, command):
-        self.qmp.write(json.dumps({"execute": command}) + "\n")
+    def tell(self, command, **arguments):
+        self.qmp.write(json.dumps({"execute": command, "arguments": arguments}) + "\n")
         self.qmp.flush()
+
+    def type(self, text):
+        """On the keyboard of the machine, not on the serial line."""
+        for c in text:
+            self.tell("send-key", keys=[{"type": "qcode", "data": {" ": "spc", "\n": "ret"}.get(c, c)}])
+            time.sleep(0.1 * SLOW)
+
+    def shows(self, pattern, seconds=20):
+        """The text of the first console, once <pattern> is in it: (whether it came, the text)."""
+        out = self.run(f"""
+n=0
+while :; do
+	text=$(doas sh -c 'tr "\\200-\\377" "?" < /dev/vcs1 | fold -w "$(stty -F /dev/tty1 size | cut -d" " -f2)"')
+	printf '%s\\n' "$text" | grep -qE '{pattern}' && echo CAME && break
+	[ "$n" -lt {int(seconds * SLOW)} ] || break
+	n=$((n + 1)); sleep 1
+done
+printf '%s\\n' "$text" | sed 's/^/CONSOLE: /'""", seconds + 30)
+        return "CAME" in out.split("\n"), out
 
     def event(self, name, seconds):
         """The first event of that name, or None."""
@@ -363,8 +384,33 @@ def key(q, disk):
         m.vm.close()
 
 
+def rows(q, disk):
+    m = Machine(q, disk)
+    try:
+        if not m.start("start 5") or not m.login():
+            return
+        box = "Tab +M-Enter shell"
+        check("start 5: the launcher is on the first console", *m.shows(box, 40))
+        m.type("suspend\n")
+        check("the row `suspend` of the launcher asks first", *m.shows("rang power suspend[?] .y/N"))
+        m.type("y")
+        asleep = m.event("SUSPEND", 40)
+        time.sleep(3)
+        m.tell("system_wakeup")
+        check("y: the machine sleeps, and wakes (QEMU's events)", asleep and m.event("WAKEUP", 20), m.events)
+        check("awake, the console has what was said, and waits for a key", *m.shows("The machine goes to sleep[.]"))
+        m.type(" ")
+        check("a key brings the box back", *m.shows(box))
+        m.type("power off\n")
+        check("the row `power off` asks first", *m.shows("rang power off[?] .y/N"))
+        m.type("y")
+        m.ends("y: the machine is off", "guest-shutdown")
+    finally:
+        m.vm.close()
+
+
 def main(q, image):
-    for start in (bare, laptop, poweroff, key):
+    for start in (bare, laptop, poweroff, key, rows):
         start(q, image)
     print("power.py: the end", flush=True)
     return 1 if fails else 0

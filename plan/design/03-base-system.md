@@ -294,8 +294,12 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     refuses, nothing is changed and `rang` fails. A processor that refuses beside it is tolerated.
   - No `brightnessctl`: `rang` writes the value itself, needs no group `video`, and never sets a screen below its
     lowest step.
+  - On the first console the rows `suspend`, `reboot` and `power off` of the launcher ask `y/N`, then hand the screen
+    to `rang power`: what it says stays there until a key, so that the box is not under the lines of the shutdown.
   - Not built: the notice at 10 % and the sleep at 4 % (`os-battery`, no task has it), and a lock when the machine
-    wakes on the console.
+    wakes on the console. Until then a low battery is only the field `bat:9%-`, red in the tmux session and plain
+    under the box of the launcher. Whoever builds the notice writes it to a file in `/run/os` and names that in
+    `session-tty` (`--notice`, D08.10): on the first console no login shell comes first that would show it.
 
 ### D03.8 Logs
 - Decision: busybox `syslogd` + `klogd` (Alpine `syslog` service). Live medium (X21.1):

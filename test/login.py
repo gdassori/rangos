@@ -3,9 +3,10 @@ in the QEMU container (test/qemu.py drive /image/<disk> /work/test/login.py).
 
 Three machines, one after the other, the first of them four times:
   1. the installed disk, its root encrypted: the passphrase is typed on the serial line, and
-     then nothing else; what the first console shows, `rang session` typed there, a logout,
-     the login screen, a wrong and the right password, greetd killed and restarted, what the
-     rule answers when one of its conditions does not hold; then started again, with a boot
+     then nothing else; the launcher on the first console (T08.15), a shell from it and back,
+     `rang session` started from it, a notice above it, a launcher that is killed or fails, a
+     logout, the login screen, a wrong and the right password, greetd killed and restarted,
+     what the rule answers when one of its conditions does not hold; then started again, with a boot
      image that has a key file in it, of which /etc no longer tells; then twice with the
      console on its screen and two more services, one that fails and one that is slow (F97):
      what the screen shows from the passphrase to the login, and that nothing comes after it;
@@ -69,14 +70,15 @@ on_tty1() {
 		echo "${d#/proc/} $(stat -c %U "$d" 2>/dev/null) $(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)"
 	done
 }
-# now: what the first console has: session (tmux), shell (a login bash of the account),
-# login (the login screen), or nothing of these.
+# now: what the first console has: session (tmux), shell (a login bash of the account, with or
+# without the launcher behind it), launcher, login (the login screen), or nothing of these.
 now() {
 	list=$(on_tty1)
 	if echo "$list" | grep -q "^[0-9]* @USER@ .*tmux"; then echo session
 	elif echo "$list" | grep -q '^[0-9]* greetd tuigreet '; then
 		if echo "$list" | grep -q '^[0-9]* @USER@ '; then echo both; else echo login; fi
 	elif echo "$list" | grep -q '^[0-9]* @USER@ /bin/bash -l $'; then echo shell
+	elif echo "$list" | grep -q '^[0-9]* @USER@ /usr/libexec/os/os-launcher --home '; then echo launcher
 	else echo none; fi
 }
 # await <state> <seconds>: until the console has it, and still has it a second later.
@@ -88,14 +90,24 @@ await() {
 	done
 	echo "STATE: $(now)"
 }
-# shell_of: the login bash on tty1: its variables, and the directory of its session.
-shell_of() {
-	p=$(on_tty1 | sed -n 's/^\([0-9]*\) @USER@ \/bin\/bash -l $/\1/p' | head -n 1)
-	[ -n "$p" ] || { echo "SHELL: none"; return; }
+# named <name>: the pids of the processes on tty1 with that name (pgrep -t tty1 -x <name>).
+named() { on_tty1 | while read -r p _; do [ "$(cat "/proc/$p/comm" 2>/dev/null)" != "$1" ] || echo "$p"; done; }
+# front: the program that has the terminal: the first of its foreground process group.
+front() {
+	for p in $(on_tty1 | cut -d' ' -f1); do
+		group=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f6)
+		[ -z "$group" ] || break
+	done
+	echo "FRONT: $(cat "/proc/$group/comm" 2>/dev/null)"
+}
+# started: the launcher on tty1: its variables, and the directory of its session.
+started() {
+	p=$(named os-launcher | head -n 1)
+	[ -n "$p" ] || { echo "RUNS: none"; return; }
 	dir=$(tr '\0' '\n' < "/proc/$p/environ" | sed -n 's/^XDG_RUNTIME_DIR=//p')
-	echo "SHELL: $(readlink "/proc/$p/exe") in $(readlink "/proc/$p/cwd")"
+	echo "RUNS: $(readlink "/proc/$p/exe") in $(readlink "/proc/$p/cwd")"
+	echo "SET: $(tr '\0' '\n' < "/proc/$p/environ" | grep -c '^MISE_ALL_COMPILE=false$')"
 	echo "RUNTIME: [$dir] $(stat -c '%F %a %U' "$dir" 2>&1)"
-	echo "SHELL-PID: $p"
 	mounted=$(dmesg | sed -n 's/^\[ *\([0-9]*\.[0-9][0-9]\)[0-9]*\] EXT4-fs (dm-0): re-mounted .* r\/w.*/\1/p' | head -n 1)
 	came=$(sed 's/.*) //' "/proc/$p/stat" | cut -d' ' -f20) # in hundredths of a second
 	echo "CAME: $(awk -v m="$mounted" -v c="$came" 'BEGIN { if (m != "") printf "%.2f", c / 100 - m }')"
@@ -226,6 +238,18 @@ def screen_of(out):
     return [text[i:i + cols].rstrip() for i in range(0, len(text), cols)], {c for c in cells if c}
 
 
+FIELDS = r"^ *agent:\S+ +net:.* bat:\S+ +(disk:full +)?\d\d:\d\d$"  # the last row, under the box
+
+
+def beside_the_box(lines):
+    """What is on the console besides the launcher's box and the status fields."""
+    return [x for x in lines if x and not re.match(r"^ *[\u2500-\u257f]", x) and not re.match(FIELDS, x)]
+
+
+def is_the_box(lines):
+    return any(re.match(r"^ *\u2502 > ", x) for x in lines) and bool(re.match(FIELDS, (lines or [""])[-1]))
+
+
 def leaked(vm, secrets):
     """Whether a secret is in what the machine wrote, plain or in base64."""
     text = vm.text()
@@ -308,6 +332,46 @@ sync
 """
 
 
+def fallback(m):
+    """T08.15: a launcher that is killed, by itself and under a program of its, and one that fails
+    at every start: each time the person has a shell and one line that says so. Begins and ends
+    with the launcher on the console."""
+    ended = r"The launcher ended \(status %s\)\. This is a shell: exit logs out\."
+
+    def killed(what, status, kill, then=()):
+        out = m.root(kill + "\nsleep 3; echo \"BASH: $(named bash | wc -l) LAUNCHER: $(named os-launcher | wc -l)\"; front; screen", 40)
+        lines = [x for x in screen_of(out)[0] if x]
+        # The keys show, and Enter ends a line: the terminal is as a shell needs it.
+        m.type("tty\n")
+        time.sleep(1 * SLOW)
+        after = [x for x in screen_of(m.root("screen"))[0] if x]
+        check(what, "BASH: 1 LAUNCHER: 0" in out and "FRONT: bash" in out and len(lines) == 2 and re.fullmatch(ended % status, lines[0])
+              and re.fullmatch(r"\S+:~\$", lines[1]) and [re.sub(r"^\S+:~", "", x) for x in after[1:]] == ["$ tty", "/dev/tty1", "$"],
+              re.sub(r"SCREEN: .*", "", out) + "\n".join(lines + ["-- then --"] + after))
+        m.type("exit\n")
+        good, out = m.await_state("login", 20)
+        check("and `exit` there logs out: the login screen", good, out)
+        for script in then:
+            m.root(script)
+        m.type("\n")
+        time.sleep(1 * SLOW)
+        m.type(m.password + "\n")
+
+    killed("Done-check: the launcher killed: within 3 s there is one bash on the console, and one line that says so", 137, "kill -KILL $(named os-launcher)")
+    m.await_state("launcher", 20)
+    m.type("sleep 600\n")
+    out = m.root("sleep 1; front")
+    check("a program started from the launcher has the console", "FRONT: sleep" in out, out)
+    killed("the launcher killed while a program of its has the console: the shell gets it", 137, "kill -KILL $(named os-launcher)", then=[r"""
+pkill -x sleep
+printf '#!/bin/sh\necho run >> /tmp/launcher-runs\nexit 3\n' > /usr/local/launcher-stub; chmod 755 /usr/local/launcher-stub
+mount --bind /usr/local/launcher-stub /usr/libexec/os/os-launcher"""])
+    m.await_state("shell", 20)
+    out = m.root("echo \"RUNS: $(wc -l < /tmp/launcher-runs)\"; rm /tmp/launcher-runs")
+    check("a launcher that fails at every start is started once in a login, never in a loop", "RUNS: 1" in out, out)
+    killed("and gives the shell with the same line", 3, "true", then=["umount /usr/libexec/os/os-launcher; rm /usr/local/launcher-stub"])
+
+
 def encrypted(q, disk, second):
     m = Machine(q, disk, second)
     try:
@@ -319,34 +383,57 @@ def encrypted(q, disk, second):
         if not check("machine 1: the serial line asks for a login (the test logs in there to look at the first console)", m.login()):
             return
 
-        good, out = m.await_state("shell", 20, "shell_of\nscreen\ngit -C /etc status --porcelain --untracked-files=all | sed 's/^/ETC: /'\n"
+        good, out = m.await_state("launcher", 20, "started\nfront\nscreen\necho \"PIDS: $(named os-launcher | wc -l)\"\n"
+                                  "echo \"HEAD: $(head -c 4000 /dev/vcs1 | tr -d '\\0' | grep -cF '> ')\"\n"
+                                  "echo \"ACCOUNT-SHELL: $(getent passwd @USER@ | cut -d: -f7)\"\ngit -C /etc status --porcelain --untracked-files=all | sed 's/^/ETC: /'\n"
                                   "pgrep tmux | sed 's/^/TMUX: /'\nps -o user,args | grep '[t]uigreet' | sed 's/^/GREETER: /'")
         first = out
         lines, _ = screen_of(out)
         shown = re.sub(r"^SCREEN: .*\n?", "", out, flags=re.M)
-        good = good and "SHELL: /bin/bash in /home/" + m.user in out and "TMUX: " not in out and "GREETER: " not in out
-        check("Done-check: unlocked by passphrase, the first console lands in a plain `bash -l` of the user, without a password prompt "
-              "(no login screen ran, no tmux)", good, shown + "\n".join(lines))
+        good = good and "RUNS: /usr/libexec/os/os-launcher in /home/" + m.user in out and "TMUX: " not in out and "GREETER: " not in out
+        check("Done-check: unlocked by passphrase, the first console shows the launcher, one of them, without a password prompt "
+              "(no login screen ran, no tmux)", good and re.search(r"^PIDS: 1$", out, re.M) and "FRONT: os-launcher" in out, shown + "\n".join(lines))
+        check("Done-check: the console holds the box's prompt line (`> `) and, on its last row, the status fields",
+              is_the_box(lines) and re.search(r"^HEAD: [1-9]", out, re.M), "\n".join(lines))
+        check("Done-check: the login shell of the account is what it was: /bin/bash", re.search(r"^ACCOUNT-SHELL: /bin/bash$", out, re.M), shown)
+        check("what a login shell is given by /etc/profile.d the launcher has too, for the programs started from it", re.search(r"^SET: 1$", out, re.M), shown)
         check("the session has XDG_RUNTIME_DIR, a directory of the user, mode 700", re.search(rf"^RUNTIME: \[/run/user/\d+\] directory 700 {m.user}$", out, re.M), shown)
-        check("every service of the runlevels has started, so there is nothing but the prompt on the screen",
-              re.fullmatch(r"\S+:~\$", "\n".join(x for x in lines if x)), "\n".join(lines))
+        check("every service of the runlevels has started, so there is nothing but the box and the status fields on the screen",
+              lines and not beside_the_box(lines), "\n".join(lines))
         check("the reason is recorded: " + (re.search(r"^DECISION: (.*)$", out, re.M) or ["", "none"])[1],
               re.search(rf"^DECISION: {m.user} is logged in: the root \(LUKS2, \S+\) was opened by the boot image, which has no other way than the passphrase$", out, re.M), shown)
         check("/etc has nothing uncommitted after the login but what the test itself put there",
               not [x for x in re.findall(r"^ETC: .. (.*)$", out, re.M) if x not in ("local.d/report.start", "doas.d/20-wheel.conf", "doas.d/")], shown)
 
+        m.key("alt", "ret")
+        good, out = m.await_state("shell", 20, "front\nscreen")
+        lines, _ = screen_of(out)
+        check("Done-check: Alt+Enter gives a shell of the user, in the foreground of the console",
+              good and "FRONT: bash" in out and re.fullmatch(r"\S+:~\$", "\n".join(x for x in lines if x)), out + "\n".join(lines))
+        # The status of the last command is the shell's own: no reason to hold the screen.
+        m.type("ls nothing-here\nexit\n")
+        good, out = m.await_state("launcher", 10, "front\nscreen")
+        lines, _ = screen_of(out)
+        check("Done-check: `exit` there brings the launcher back at once", good and "FRONT: os-launcher" in out and is_the_box(lines) and not beside_the_box(lines),
+              out + "\n".join(lines))
+        notice = "The disk is 96 % full: 1.0 GiB left."
+        out = m.root(f"mkdir -p /run/os; echo '{notice}' > /run/os/disk.notice; sleep 2; screen; rm /run/os/disk.notice; sleep 2; echo; screen", 30)
+        there, gone = (screen_of(x)[0] for x in (out.split("\n\n") + [""])[:2])
+        check("a notice that the disk is full, written while the launcher is on the screen, stands above its box, and goes when it is taken away",
+              [x.strip() for x in beside_the_box(there)] == [notice] and is_the_box(there) and is_the_box(gone) and not beside_the_box(gone), "\n".join(there + gone))
+
         m.type("rang session\n")
         good, out = m.await_state("session", 20, "screen\nsu @USER@ -s /bin/sh -c 'tmux list-windows -a -F \"WINDOW: #{window_name}\"; tmux list-clients -F \"CLIENT: #{client_tty}\"' 2>&1")
         lines, _ = screen_of(out)
-        check("Done-check: `rang session` typed in that shell starts the tmux layout on the console",
+        check("Done-check: `rang session` typed in the launcher starts the tmux layout on the console",
               good or re.search(r"^CLIENT: /dev/tty1$", out, re.M), out)
         print("\n".join("INFO " + x for x in re.findall(r"^(?:WINDOW|CLIENT): .*$", out, re.M)))
         m.key("ctrl", "spc")
         m.key("d")
-        good, out = m.await_state("shell", 10)
-        check("detached (Ctrl-Space d), the console is back in the shell", good, out)
+        good, out = m.await_state("launcher", 10)
+        check("detached (Ctrl-Space d), the console is back in the launcher", good, out)
 
-        m.type("exit\n")
+        m.type("log out\n")
         good, out = m.await_state("login", 20, "screen")
         lines, chars = screen_of(out)
         name = recipe("PRODUCT_NAME")
@@ -371,11 +458,12 @@ def encrypted(q, disk, second):
         lines, _ = screen_of(out)
         check("a wrong password is refused, and it asks again", good and any("failed" in x.lower() for x in lines), "\n".join(lines))
         m.type(m.password + "\n")
-        good, out = m.await_state("shell", 20, "shell_of")
-        check("the password of the account logs in: a `bash -l` with its XDG_RUNTIME_DIR",
+        good, out = m.await_state("launcher", 20, "started")
+        check("the password of the account logs in: the launcher, with its XDG_RUNTIME_DIR",
               good and re.search(rf"^RUNTIME: \[/run/user/\d+\] directory 700 {m.user}$", out, re.M), out)
+        fallback(m)
 
-        good, out = m.await_state("shell", 5, "kill -9 $(pidof greetd); sleep 3; await login 20")
+        good, out = m.await_state("launcher", 5, "kill -9 $(pidof greetd); sleep 3; await login 20")
         check("greetd killed (a crash): the login screen comes back, nobody is logged in", out.rstrip().endswith("STATE: login"), out)
         out = m.root("again; await login %d; decision" % (20 * SLOW), 90)
         check("greetd ended and started again by init: the login screen, nobody is logged in; it says why",
@@ -428,9 +516,9 @@ echo "TIME: $(($(cut -d' ' -f1 /proc/uptime | tr -d .) - t0))"
         out = m.root(FRESH + "sed -i 's/^autologin=.*/autologin=no/' /etc/conf.d/os-greetd\n" + START
                      + "await login %d; decision; sed -i 's/^autologin=.*/autologin=yes/' /etc/conf.d/os-greetd" % (20 * SLOW), 90)
         check("autologin=no in /etc/conf.d/os-greetd, the marks of this boot removed: the login screen", "STATE: login" in out and "it is turned off" in out, out)
-        out = m.root(FRESH + START + "await shell %d; decision" % (20 * SLOW), 90)
+        out = m.root(FRESH + START + "await launcher %d; decision" % (20 * SLOW), 90)
         check("control: with yes, and the marks removed, the same start logs the user in (so the refusals above and on machine 2 are the rule's)",
-              "STATE: shell" in out, out)
+              "STATE: launcher" in out, out)
 
         # Before the copy: that has an ESP with the same UUID, and /etc/fstab goes by it.
         out = m.root(KEYED, 120)
@@ -509,8 +597,9 @@ def on_screen(q, disk, what, words, end, wrong):
             last = film.rows(op)
             check(f"{what}: what the services say, and that one failed, can be read up to the login; the login comes after the last of them",
                   not wrong(last), f"{len(last)} rows; not as they should be: rows {wrong(last)}")
-            # The login screen has a clock.
-            then, now = ([re.sub(r"\d", "0", x) for x in rows] for rows in (first, last))
+            # The login screen has a clock; the launcher has one too, in its status fields, which
+            # change when a service says something new.
+            then, now = ([re.sub(r"\d", "0", x) for x in rows if " bat:" not in x] for rows in (first, last))
             other = [n for n in range(max(len(then), len(now))) if then[n:n + 1] != now[n:n + 1]]
             check(f"{what}: nothing is written there afterwards", not other, f"{len(then)} rows, 5 s later {len(now)}; not the same: rows {other}")
             check(f"{what}: no secret on the serial line", not leaked(vm, [passphrase]))
@@ -532,9 +621,18 @@ def on_screen(q, disk, what, words, end, wrong):
     check(f"{what}: the passphrase could be typed", False)
 
 
+# The launcher (T08.15) under what a login has to be told, as the reader of the pictures sees it: a
+# line of the box is `-` and `|` to it, a corner may be a comma. In the box are the entries used
+# most, or a hint.
+EDGE, SIDES = r" *\S?-{74}\S?", r" *\| {74}\|"
+ABOVE = [r" *Did not start: zz-broken \(see /var/log/messages\)", EDGE, r" *\| > +\|", EDGE, SIDES]
+ENTRY = r" *\| .*\b(program|app|view|system|install|shell|directory)\b.* \|| *\| +Type the name of a program\. +\|"
+BELOW = [SIDES, EDGE, r" *\| (Enter  .*)? +Tab  M-Enter shell \|", EDGE, r" *agent:\S+ +net:.* bat:\S+ +\d\d:\d\d"]
+
+
 def wrong_logged_in(rows):
-    want = [r"Did not start: zz-broken \(see /var/log/messages\)", r"\S+:~\$"]
-    return [n for n in range(max(len(rows), len(want))) if n >= len(rows) or n >= len(want) or not re.fullmatch(want[n], rows[n])]
+    want = ABOVE + [ENTRY] * max(1, len(rows) - len(ABOVE + BELOW)) + BELOW
+    return [n for n in range(len(want)) if n >= len(rows) or not re.fullmatch(want[n], rows[n])]
 
 
 def wrong_login_screen(rows):
@@ -542,7 +640,7 @@ def wrong_login_screen(rows):
 
 
 def on_screens(q, disk):
-    on_screen(q, disk, "the console on the screen, logged in", "", r"^\S+:~[$]", wrong_logged_in)
+    on_screen(q, disk, "the console on the screen, logged in", "", r"Tab +M-Enter shell", wrong_logged_in)
     # A word about a key file, which the boot image does not know: the login screen.
     on_screen(q, disk, "the console on the screen, the login screen", "keyfile=/none", rf"Username: +{os.environ['LOGIN_USER']}\b", wrong_login_screen)
 

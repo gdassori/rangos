@@ -4,7 +4,7 @@
 #   test/power.sh    needs out/<PRODUCT_ID>.efi, out/kernel and out/initrd.img (./build.sh all)
 #
 # test/mkinstalled.sh builds a disk through `installer run`, with no doas rule of the test
-# (what is tested is the installer's); test/power.py starts it four times and says what each
+# (what is tested is the installer's); test/power.py starts it five times and says what each
 # start is for. The clauses of the two Done-checks start "Done-check". Before that, in a
 # container: `priv-run`.
 #

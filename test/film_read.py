@@ -8,8 +8,8 @@ drawn in cells of one size: the kernel's console, and a terminal window with a f
 width. Each cell is compared with the glyphs of test/fixtures/film/glyphs.txt: the colour of
 more than half of it is the ground, or else the median of its pixels, a pixel nearer to the
 colour farthest from it than to the ground is part of the letter, and the glyph with the
-fewest pixels that differ is the character. A cell that is like none of them (a line of a
-box, a block) reads as UNKNOWN.
+fewest pixels that differ is the character. A cell that is like none of them reads as
+UNKNOWN. The lines of a box are like `-` and `|`.
 
 The median, and not the commonest colour, because of the encoder (F102): in a frame of the film
 a ground of a strong colour is dozens of colours, a few pixels each (the lime of tmux's status

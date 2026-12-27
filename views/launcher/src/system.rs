@@ -11,6 +11,8 @@ pub enum Sys {
     /// version, or is not there at all; the row says so and is never run.
     Verb { argv: &'static [&'static str], built: bool },
     LoginShell,
+    /// The end of the session, for the launcher a login started (`--home`): it is left.
+    LogOut,
     NotYet,
 }
 
@@ -20,7 +22,7 @@ pub const SYSTEM: [(&str, &str, Sys, bool); 12] = [
     ("shell", "a login shell here", Sys::LoginShell, false),
     ("agent", "start the agent", Sys::Verb { argv: &["rang", "agent", "start"], built: true }, false),
     ("lock", "lock the screen", Sys::NotYet, false),
-    ("log out", "end this session", Sys::NotYet, false),
+    ("log out", "end this session", Sys::LogOut, false),
     ("suspend", "suspend the machine", Sys::Verb { argv: &["rang", "power", "suspend"], built: true }, true),
     ("reboot", "restart the machine", Sys::Verb { argv: &["rang", "power", "reboot"], built: true }, true),
     ("power off", "switch the machine off", Sys::Verb { argv: &["rang", "power", "off"], built: true }, true),
