@@ -6,7 +6,7 @@
 //! - the caller's half (`run_user`, the `ao` binary): checks the request, prints the route,
 //!   resolves it with `apk --simulate`, asks for confirmation, and then hands the same
 //!   request to the root half - in this process when it already is root, through `doas`
-//!   otherwise (the installer writes one doas rule, for `HELPER` only);
+//!   otherwise (the installer writes a doas rule for `HELPER`);
 //! - the root half (`run_priv`; the same binary under the name `ao-priv`, a link at
 //!   `HELPER`): checks the request again, runs `apk`, and records the change as one commit
 //!   in the `/etc` repository, `add: <names>` or `rm: <names>`.

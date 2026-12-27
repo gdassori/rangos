@@ -697,15 +697,14 @@ fn keys_the_choice_of_an_install() {
 fn keys_a_power_action_needs_a_y() {
     let fx = basic("skin-power");
     let loaded = fx.setup().load();
-    let argv = words(&["/usr/bin/rang", "power", "suspend"]);
+    let rang = fx.path("usr/bin/rang");
+    let argv = words(&[&rang, "power", "suspend"]);
     let asked = || {
         let mut st = State::new(false, false);
         typed(&mut st, &loaded, "suspend");
-        // As the row is once its verb is built.
-        st.rows[0].1 = Ok(Action::Run { argv: argv.clone(), terminal: true, confirm: true });
-        assert_eq!(st.footer(), "Enter  run /usr/bin/rang power suspend  (asks first)");
+        assert_eq!(st.footer(), format!("Enter  run {rang} power suspend  (asks first)"));
         assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
-        assert_eq!(st.footer(), "run /usr/bin/rang power suspend? [y/N]");
+        assert_eq!(st.footer(), format!("run {rang} power suspend? [y/N]"));
         st
     };
     for key in [Key::Enter, Key::Char('n'), Key::Char('a'), Key::Esc, Key::Pick(0), Key::AltEnter] {
@@ -715,7 +714,7 @@ fn keys_a_power_action_needs_a_y() {
     }
     let request = Request { argv: argv.clone(), kind: "system", key: "suspend".into(), line: "suspend".into(), then: None };
     assert_eq!(asked().key(Key::Char('y'), Some(&loaded)), Step::Run(request.clone()));
-    assert_eq!(Choice::Confirm(request).text(), "run /usr/bin/rang power suspend? [y/N]");
+    assert_eq!(Choice::Confirm(request).text(), format!("run {rang} power suspend? [y/N]"));
 }
 
 /// The rows whose action this version does not take say so, before Enter and after it.
@@ -733,11 +732,7 @@ fn keys_rows_that_are_not_available_yet() {
     let (before, step, after, _) = on("keys");
     assert_eq!(before, format!("Enter  not available yet: run {} keys", fx.path("usr/bin/rang")));
     assert_eq!((step, after.as_str()), (Step::Stay, "rang keys does nothing in this version: nothing was run"));
-    // A power row whose verb is not built does not get as far as its question.
-    let (before, step, after, _) = on("suspend");
-    assert_eq!(before, format!("Enter  not available yet: run {} power suspend", fx.path("usr/bin/rang")));
-    assert_eq!((step, after.as_str()), (Step::Stay, "rang power does nothing in this version: nothing was run"));
-    let (before, step, after, _) = on("reboot");
+    let (before, step, after, _) = on("lock");
     assert_eq!(before, "Enter  nothing: no command is defined for this row yet");
     assert_eq!((step, after.as_str()), (Step::Stay, "no command is defined for this row yet"));
     // A note shows its text; an alias offers the real name, in the box.

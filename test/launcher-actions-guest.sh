@@ -71,7 +71,7 @@ sys() { # <name> <argv and the rest, as JSON, up to the match class>
 	*) sys_bad="$sys_bad '$1'" ;;
 	esac
 }
-runs() { echo "\"argv\":[$1],\"action\":\"run\",\"terminal\":true,\"confirm\":false"; }
+runs() { echo "\"argv\":[$1],\"action\":\"run\",\"terminal\":true,\"confirm\":${2:-false}"; }
 waits() { echo "\"argv\":[\"/usr/bin/rang\",$1],\"action\":\"none\",\"confirm\":$2,\"error\":\"rang $3 does nothing in this version: nothing was run\""; }
 none='"action":"none","error":"no command is defined for this row yet"'
 sys_bad=
@@ -80,13 +80,17 @@ sys agent "$(runs '"/usr/bin/rang","agent","start"')"
 sys session "$(runs '"/usr/bin/rang","session"')"
 [ -z "$sys_bad" ] && ok "query --json: shell is $shell -l, agent is rang agent start and session is rang session; the three run" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
-sys suspend "$(waits '"power","suspend"' true power)"
+sys suspend "$(runs '"/usr/bin/rang","power","suspend"' true)"
+sys reboot "$(runs '"/usr/bin/rang","power","reboot"' true)"
+sys 'power off' "$(runs '"/usr/bin/rang","power","off"' true)"
+[ -z "$sys_bad" ] && ok "query --json: suspend, reboot and power off run rang power suspend, reboot and off, and ask first" || bad "query --json: not as expected:$sys_bad"
+sys_bad=
 sys keys "$(waits '"keys"' false keys)"
 sys update "$(waits '"update"' false update)"
-[ -z "$sys_bad" ] && ok "query --json: suspend, keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
+[ -z "$sys_bad" ] && ok "query --json: keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
-for name in lock 'log out' reboot 'power off' display network; do sys "$name" "$none"; done
-[ -z "$sys_bad" ] && ok "query --json: lock, log out, reboot, power off, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
+for name in lock 'log out' display network; do sys "$name" "$none"; done
+[ -z "$sys_bad" ] && ok "query --json: lock, log out, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
 
 # --- the box in a tmux terminal -----------------------------------------------------------------
 # The password of this user, for the prompt of doas in that terminal: qemu.py types it here,
@@ -200,10 +204,10 @@ stepped "an entry of the sandbox: no choice, and the reason ao gives"
 show "boxdemo, Enter"
 steps keys:C-u type:mise 'wait:1 │ Enter  install mise with ao, then run mise ' keys:Enter 'wait:1 │ \[a\] install  Esc +│' keys:Escape 'wait:1 │ Enter  install mise with ao, then run mise '
 stepped "mise: the choice is '[a] install  Esc', with no try, and Esc leaves it"
-steps keys:C-u type:suspend 'wait:1 │ Enter  not available yet: run /usr/bin/rang power suspend ' keys:Enter 'wait:1 │ rang power does nothing in this version: nothing was run '
-stepped "suspend, whose verb is not built: the row says so and runs nothing"
-steps keys:C-u 'type:power off' 'wait:1 │ █ power off .* system +│' 'wait:1 │ Enter  nothing: no command is defined for this row yet ' keys:Enter 'wait:1 │ no command is defined for this row yet '
-stepped "power off, for which no verb is named: the row says so and runs nothing"
+steps keys:C-u 'type:power off' 'wait:1 │ █ power off .* system +│' 'wait:1 │ Enter  run /usr/bin/rang power off +\(asks first\)' keys:Enter 'wait:1 │ run /usr/bin/rang power off\? \[y/N\]' keys:Enter 'wait:1 │ Enter  run /usr/bin/rang power off +\(asks first\)'
+stepped "power off asks first, and Enter is no: the machine is still on"
+steps keys:C-u type:lock 'wait:1 │ █ lock .* system +│' 'wait:1 │ Enter  nothing: no command is defined for this row yet ' keys:Enter 'wait:1 │ no command is defined for this row yet '
+stepped "lock, for which no verb is named: the row says so and runs nothing"
 # With the interface down: no agent is installed here, so the verb hands over to ao, which
 # would otherwise ask the vendor's own repository.
 if doas ip link set eth0 down; then ok "the interface is down"; else bad "the interface is down"; fi

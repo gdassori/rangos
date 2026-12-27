@@ -28,9 +28,10 @@
 # is thrown away with this run.
 # DOAS=1 (T10.12, opt-in): also writes a test-only doas rule letting the wheel group run any
 # command as root with the caller's password, so that a test logged in as the user can look
-# at what only root can read (test/ownership.sh, test/ao.sh). Since T05.2 every install has
-# `doas` and one rule of its own, for the root half of `ao` only; naming the package again
-# in packages_extra, as this still does, changes nothing.
+# at what only root can read (test/ownership.sh, test/ao.sh). Since T03.4 every install has
+# such a rule, which asks once in a shell for five minutes; the one of the test comes after it
+# and asks each time. Naming the package again in packages_extra, as this still does, changes
+# nothing.
 # PACKAGES_EXTRA="<name> ..." (env var, optional, T10.11): more packages for the installer's
 # packages_extra, for a test that needs one on the built disk from the first boot on.
 # MEDIUM_FILES="<file>:<guest path> ..." and MEDIUM_SETUP=<commands> (env vars, optional,
