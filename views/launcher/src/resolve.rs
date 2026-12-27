@@ -86,12 +86,10 @@ fn agent(index: &Index, q: &Query) -> Result<Action, String> {
     let mut argv = vec![which(index, "rang")?, "agent".to_string()];
     match &index.agent {
         None => argv.push("login".to_string()),
-        // `rang agent start` puts it after the words of the agent's own command (D06.4).
-        Some(_) if q.line.starts_with('-') => return Err("the agent would read a text that starts with - as an option".to_string()),
         Some(id) => {
             argv.extend(["start".to_string(), id.clone()]);
             if !q.is_empty() {
-                argv.extend(["--".to_string(), q.line.clone()]);
+                argv.extend(["--message".to_string(), q.line.clone()]);
             }
         }
     }

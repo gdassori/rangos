@@ -9,7 +9,7 @@
 #      never joined, wired, a link); no test has a radio (an association is T03.1);
 #   4. that disk started with a network card: the services, `nmcli -t device`, the one manager,
 #      the files of overlay-hw/, the profile and who may read it, no commit and no log with
-#      the passphrase, and `rang diff`;
+#      the passphrase, what listens on the network (T03.3), and `rang diff`;
 #   5. started again without the card: it takes no longer with it than without.
 # That an install over cable carries nothing over is checked in test/ao.sh, whose disk is one.
 #
@@ -156,6 +156,7 @@ $could 1$again:./etc/NetworkManager/system-connections/old" ]
 fi
 
 . "$TESTDIR/common.sh"
+. "$TESTDIR/sockets-guest.sh"
 line() { printf '%s\n' "$out" | grep -qxF -- "$1"; }
 started() { printf '%s\n' "$out" | grep -qE "^ $1 +\[ +started( [^]]*)? *\]$"; }
 
@@ -288,6 +289,8 @@ echo "LOG-FILE: $(grep -c 'net-test: a line of the test' /var/log/messages)"
 echo "LOG-KERNEL: $([ "$(grep -c 'kern.* kernel: ' /var/log/messages)" -gt 0 ] && echo yes)"
 echo "LOG-OPTIONS: $(ps -o args | sed -n 's/^[^ ]*syslogd //p')"
 echo "CHRONY: $(chronyc -n activity >/dev/null 2>&1; echo $?) $(ps -o args | grep -c '^[^ ]*chronyd ')"
+@SOCKETS@
+sockets_report
 git -C /etc status --porcelain --untracked-files=all | sed 's/^/STATUS: /'
 # The test's own two files become a commit, so that a clean `rang diff` means just that.
 git -C /etc add -A && git -C /etc commit -q -m 'test: scaffolding'
@@ -297,7 +300,8 @@ ROOTSH
 echo GUEST-END=1
 GUEST
 )
-guest=$(printf '%s\n' "$guest" | sed "s|@FILES@|$(echo $files)|")
+guest=$(printf '%s\n' "$guest" | sed -e "s|@FILES@|$(echo $files)|" -e "/^@SOCKETS@\$/{r $TESTDIR/sockets-guest.sh
+d}")
 export PASSPHRASE_FILE=$passf LOGIN_USER=$DEFAULT_USER LOGIN_PASS_FILE=$userpassf
 out=$(NET=1 CMD_TIMEOUT=180 qemu_py "$img" diskboot "$guest" 2>&1)
 if scan "$out"; then ok "the first start: the console has no passphrase"; echo "$out"; else bad "the first start: the console has the passphrase (withheld)"; fi
@@ -332,6 +336,7 @@ check "no commit of /etc holds the file or the passphrase (X22)" eval \
 check "no other file of the disk holds the passphrase, no log either" line "ON-DISK: [/etc/NetworkManager/system-connections/joined.nmconnection ]"
 check "XDG_RUNTIME_DIR comes from one place, elogind: no pam_rundir on the disk" line "RUNTIME-DIR: pam_elogind.so "
 check "chronyd runs and answers" eval 'printf "%s\n" "$out" | grep -qxE "CHRONY: 0 [1-9]"'
+check "nothing listens on the network: twelve good samples show no listener, and the two of the test are found (T03.3)" sockets_proven "$out"
 check "syslog and klogd write /var/log/messages, at most 9 files of 2 MiB (D03.8)" eval \
 	'line "LOG-FILE: 1" && line "LOG-KERNEL: yes" && line "LOG-OPTIONS: -t -s 2048 -b 8 -n"'
 check "git status in /etc: the test's own two files, nothing else" eval \
