@@ -8,7 +8,7 @@
 #   keyboard list          the layouts there are: name, a tab, what it is called
 #   keyboard show          the name of the layout that is set
 #   keyboard loaded        the name of the one the text consoles have: another one only when it
-#                          could not be loaded there
+#                          could not be loaded there; "not known" if a change went wrong half-way
 #   keyboard name <name>   what it is called; status 1 if there is none of that name
 #   keyboard load <name>   the text consoles of this machine have it now, until the next start
 #   keyboard set <name>    it is set for good: the consoles, /etc, and the boot image, which is
@@ -29,6 +29,7 @@ share=/usr/share/@PRODUCT_ID@/keyboard
 tab=$(printf '\t')
 # What the consoles have, once this program has set or loaded a layout since the start.
 LOADED=/run/keyboard.loaded
+UNKNOWN="not known"
 # The image this system starts from: IMAGE of templates/boot-image.
 IMAGE=/boot/efi/Alpine/linux-lts.efi
 
@@ -38,22 +39,41 @@ need_row() {
 	[ -n "$1" ] || die "no layout given; there are: keyboard list"
 	row "$1" > /dev/null || die "there is no keyboard layout '$1'; those there are: $(awk -F"$tab" '!/^#/ { printf "%s ", $1 }' "$share/layouts")"
 }
-# current <root>
-current() {
+# maps <root>: the names of the maps in its /etc/keymap, a space after each. One, or none for us.
+maps() {
 	for f in "$1"/etc/keymap/*.bmap.gz; do
-		if [ -f "$f" ]; then f=${f##*/}; echo "${f%.bmap.gz}"; return; fi
+		if [ -f "$f" ]; then f=${f##*/}; printf '%s ' "${f%.bmap.gz}"; fi
 	done
-	echo us
 }
-loaded() { cat "$LOADED" 2>/dev/null || current ""; }
-# load <name>: status 1, and the consoles have what they had, if any part of it fails. The map
-# is unpacked first, so that loadkmap never sees half of one.
+# current <root>: the first of them is the one the boot service takes.
+current() { c=$(maps "$1"); c=${c%% *}; echo "${c:-us}"; }
+# Without the file nothing was loaded since the start. One that does not hold a name (empty,
+# unreadable, UNKNOWN) says nothing about the consoles.
+loaded() {
+	if [ ! -e "$LOADED" ]; then current ""; return; fi
+	ld=$(cat "$LOADED" 2>/dev/null) || ld=
+	case $ld in '' | *[!A-Za-z0-9_.-]*) echo "$UNKNOWN" ;; *) echo "$ld" ;; esac
+}
+mark() { { echo "$1" > "$LOADED"; } 2>/dev/null; }
+# give <name>: the map goes to the consoles. It is unpacked first, so that loadkmap never sees
+# half of one. loadkmap can fail with the map changed: LOADED is UNKNOWN until it has ended well.
+# Status 1: nothing was given to it; 2: something was.
+give() {
+	g_map=$(mktemp /tmp/keyboard.XXXXXX) || return 1
+	g_rc=1
+	if zcat "$share/maps/$1.bmap.gz" > "$g_map" && [ -s "$g_map" ] && mark "$UNKNOWN"; then
+		if loadkmap < "$g_map" && mark "$1"; then g_rc=0; else g_rc=2; mark "$UNKNOWN"; fi
+	fi
+	rm -f "$g_map"
+	return "$g_rc"
+}
+# load <name>: status 1 if any part of it fails; then the consoles are given what they had, and
+# `loaded` says whether they have it.
 load() {
-	l_map=$(mktemp /tmp/keyboard.XXXXXX) || return 1
-	zcat "$share/maps/$1.bmap.gz" > "$l_map" && [ -s "$l_map" ] && loadkmap < "$l_map" && echo "$1" > "$LOADED"
-	l_rc=$?
-	rm -f "$l_map"
-	return "$l_rc"
+	l_old=$(loaded)
+	give "$1" && return 0
+	if [ $? -eq 2 ] && [ "$l_old" != "$UNKNOWN" ]; then give "$l_old"; fi
+	return 1
 }
 # Whether what is typed here comes from the keyboard the layout is for.
 on_console() { case $(tty 2>/dev/null) in /dev/tty[0-9]* | /dev/console) return 0 ;; *) return 1 ;; esac; }
@@ -70,44 +90,55 @@ done
 CONF
 }
 
-# write_layout <root> <name>: /etc has it. Status 1: /etc has what it had. The map gets its name
-# last, and the one before it goes after that.
+# write_layout <root> <name>: /etc has it, and no other map. Status 1: /etc has what it had; 2: it
+# has something else (maps). The map gets its name last, and the one before it goes after that.
 write_layout() {
 	dir=$1/etc/keymap
 	link=$1/etc/runlevels/boot/loadkmap
+	had=$(maps "$1")
 	if [ "$2" = us ]; then
-		rm -f "$dir"/*.bmap.gz && rm -f "$link" || return 1
-		rmdir "$dir" 2>/dev/null
-		return 0
+		linked=$(readlink "$link")
+		rm -f "$link" || return 1
+		rm -f "$dir"/*.bmap.gz
+		left=$(maps "$1")
+		if [ -z "$left" ]; then rmdir "$dir" 2>/dev/null; return 0; fi
+		[ -z "$linked" ] || ln -sf "$linked" "$link" || return 2
+		[ "$left" = "$had" ] || return 2
+		return 1
 	fi
-	had=$(current "$1")
 	if mkdir -p "$dir" && chmod 755 "$dir" && cp "$share/maps/$2.bmap.gz" "$dir/.new" && chmod 644 "$dir/.new" &&
 		{ [ ! -e "$1/etc/init.d/loadkmap" ] || { write_service_conf "$1" && chmod 644 "$1/etc/conf.d/loadkmap" && ln -sf /etc/init.d/loadkmap "$link"; }; } &&
 		mv "$dir/.new" "$dir/$2.bmap.gz"; then
 		for f in "$dir"/*.bmap.gz; do
 			[ "$f" = "$dir/$2.bmap.gz" ] || rm -f "$f"
 		done
-		return 0
+		[ "$(maps "$1")" != "$2 " ] || return 0
+		# An older one is still there: the new one goes again, if it was not there before.
+		case " $had" in *" $2 "*) ;; *) rm -f "$dir/$2.bmap.gz" ;; esac
 	fi
 	rm -f "$dir/.new"
-	if [ "$had" = us ]; then rm -f "$link"; rmdir "$dir" 2>/dev/null; fi
+	if [ -z "$had" ]; then rm -f "$link"; rmdir "$dir" 2>/dev/null; fi
+	[ "$(maps "$1")" = "$had" ] || return 2
 	return 1
 }
 
 # image_layout: the layout in the image this system starts from, asked of the image itself;
-# nothing if it cannot be looked into. Its initramfs comes after the microcode, as boot-image
-# has put them together.
+# nothing if it cannot be looked into to its end, or has more than one. Its initramfs comes after
+# the microcode, as boot-image has put them together. Each step of the pipe leaves a file when it
+# has ended well; what cpio leaves unread is read, so that no step before it fails for that.
 image_layout() {
 	il=$(mktemp -d /tmp/keyboard.XXXXXX) || return 0
 	il_skip=$(cat /boot/intel-ucode.img /boot/amd-ucode.img 2>/dev/null | wc -c)
 	il_comp=$(. /etc/mkinitfs/mkinitfs.conf > /dev/null 2>&1; echo "${initfscomp:-gzip}")
 	if [ "$il_comp" = none ]; then il_unpack=cat; else il_unpack="$il_comp -dc"; fi
 	if objcopy -O binary --only-section=.initrd "$IMAGE" "$il/initrd" 2>/dev/null; then
-		tail -c +$((il_skip + 1)) "$il/initrd" | $il_unpack 2>/dev/null | cpio -t > "$il/files" 2>/dev/null
+		{ tail -c +$((il_skip + 1)) "$il/initrd" && : > "$il/cut"; } |
+			{ $il_unpack 2>/dev/null && : > "$il/unpacked"; } |
+			{ cpio -t > "$il/files" 2>/dev/null && : > "$il/listed"; cat > /dev/null; }
 		# Without its init it is no list of an initramfs.
-		if grep -qxE '(\./)?init' "$il/files"; then
-			il_name=$(sed -n 's|^\(\./\)\{0,1\}etc/keymap/\([^/]*\)\.bmap\.gz$|\2|p' "$il/files" | head -n 1)
-			echo "${il_name:-us}"
+		if [ -e "$il/cut" ] && [ -e "$il/unpacked" ] && [ -e "$il/listed" ] && grep -qxE '(\./)?init' "$il/files"; then
+			il_name=$(sed -n 's|^\(\./\)\{0,1\}etc/keymap/\([^/]*\)\.bmap\.gz$|\2|p' "$il/files")
+			[ "$(printf '%s\n' "$il_name" | wc -l)" -ne 1 ] || echo "${il_name:-us}"
 		fi
 	fi
 	rm -rf "$il"
@@ -127,7 +158,7 @@ make_image() {
 	elif [ -n "$mi_has" ]; then
 		mi_why="no boot image with this layout was made: the one this system starts from has $mi_has; why is above"
 	else
-		mi_why="the boot image cannot be looked into, so whether it has this layout is not known"
+		mi_why="the boot image does not tell which layout it has, so whether it has this layout is not known"
 	fi
 	mi_old=${mi_had:-$2}
 	[ "$mi_old" != "$1" ] || mi_old="the one it was asked with until now"
@@ -149,13 +180,19 @@ set_layout() {
 	before=$(loaded)
 	was=$(current "")
 	if ! load "$name"; then
-		if on_console; then die "$name could not be loaded on this console; nothing is changed, the layout is still $before"; fi
+		now=$(loaded)
+		if on_console; then
+			[ "$now" != "$UNKNOWN" ] || die "$name could not be loaded on this console, and which layout it has now is not known; nothing is changed in /etc. Set a layout again before you type a passphrase"
+			die "$name could not be loaded on this console; nothing is changed, the layout is still $now"
+		fi
 		# A machine without a console, or one seen from elsewhere: the next start has it.
-		echo "$before" > "$LOADED"
-		say "the text consoles do not have $name yet: they do from the next start on" >&2
+		say "$name could not be loaded on the text consoles (their layout now: $now): they have it from the next start on" >&2
 	fi
-	if ! write_layout "" "$name"; then
-		[ "$(loaded)" = "$before" ] || load "$before" || say "and the consoles have $(loaded) until the next start" >&2
+	write_layout "" "$name"
+	w_rc=$?
+	if [ $w_rc -ne 0 ]; then
+		[ "$(loaded)" = "$before" ] || load "$before" || say "the layout of the text consoles until the next start: $(loaded)" >&2
+		[ $w_rc -eq 1 ] || die "cannot write to /etc: /etc/keymap has to have one map, or none for us, and has: $(maps "")"
 		die "cannot write to /etc: the layout is still $(current "")"
 	fi
 	if [ -s /etc/kernel/cmdline ]; then make_image "$name" "$was"; fi
@@ -170,7 +207,7 @@ case $sub in
 	show) current "" ;;
 	loaded) loaded ;;
 	name) need_row "${1:-}"; row "$1" | cut -f5 ;;
-	load) need_row "${1:-}"; load "$1" || die "$1 could not be loaded; the text consoles have $(loaded)" ;;
+	load) need_row "${1:-}"; load "$1" || die "$1 could not be loaded; the layout of the text consoles: $(loaded)" ;;
 	set) set_layout "$@" ;;
 	env)
 		# Of a map somebody put there by hand nothing is known: the desktop is left alone.

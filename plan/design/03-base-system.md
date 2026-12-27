@@ -471,9 +471,10 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   next key on, and a line can be typed to try it. Changing it later in the wizard forgets the secrets typed with
   the old one: they are asked again. The secrets go first, then the layout is changed, then it is recorded, so a
   change that fails halfway never leaves a secret of one layout beside the record of another.
-- On a text console a layout that cannot be loaded is refused, nothing is changed, and Enter does not leave the
-  first screen while the console has another layout than the one named there (`installer keyboard-ready`). On any
-  other terminal it is taken for the installed system, and said that the screen does not have it.
+- On a text console a layout that cannot be loaded is refused, and the console is given the one it had. If that
+  fails too, which layout it has is "not known", and it is said. Enter does not leave the first screen while the
+  console has another layout than the one named there, or one that is not known (`installer keyboard-ready`). On
+  any other terminal it is taken for the installed system, and said that the screen could not be given it.
 - One place says it: the one file `/etc/keymap/<name>.bmap.gz`; none means US. `mkinitfs` copies it into the
   boot image (D02.10), the service `loadkmap` loads it on the consoles, and `/etc/profile.d/keyboard.sh` exports
   `XKB_DEFAULT_LAYOUT` and `XKB_DEFAULT_VARIANT` for sway. An install without a layout writes none of this.

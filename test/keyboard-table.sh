@@ -45,9 +45,11 @@ names=$(grep -v '^#' "$table" | cut -f1)
 grep -v '^#' "$table" | while read -r name map rest; do cp "/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$share/maps/$name.bmap.gz"; done
 kb=/usr/libexec/os/keyboard
 [ "$(id -u)" = 0 ] || { bad "root is needed"; exit 1; }
-# The programs a set layout calls. loadkmap: what it was given; it fails while /tmp/load-fails is
-# there. tty: the terminal in /tmp/tty, none without that file. boot-image: an "image" that is
-# microcode and an initramfs with what /etc/keymap has; /tmp/image-how says how it ends.
+# The programs a set layout calls. loadkmap: /tmp/loaded is what the console has; it fails while
+# /tmp/load-fails is there, whose words say how: "late" with the map changed all the same, "once"
+# only this time, "spoil" ends well, but the file that names the layout cannot be written then. tty: the terminal in /tmp/tty, none without that file. boot-image: an "image" that is
+# microcode and an initramfs with what /etc/keymap has; /tmp/image-how says how it ends. cpio and
+# rm: the real ones, unless /tmp/cpio-fails or /tmp/rm-fails (the name it cannot remove) is there.
 image=$(sed -n 's/^IMAGE=//p' /usr/libexec/os/keyboard)
 check "the image looked into is the one boot-image makes" [ -n "$image" -a "$image" = "$(. /dev/stdin <<X
 $(grep -E '^(FLAVOR|ESP|IMAGE)=' "$ROOT/templates/boot-image")
@@ -58,8 +60,11 @@ mkdir -p /boot "${image%/*}" /etc/mkinitfs /etc/runlevels/boot; echo microcode >
 rm -f /sbin/loadkmap /usr/bin/tty
 cat > /usr/bin/loadkmap <<'STUB'
 #!/bin/sh
-[ ! -e /tmp/load-fails ] || exit 1
-cat > /tmp/loaded
+how=$(cat /tmp/load-fails 2>/dev/null) || { cat > /tmp/loaded; exit; }
+case $how in *once*) rm /tmp/load-fails ;; esac
+case $how in *late* | *spoil*) cat > /tmp/loaded ;; esac
+case $how in *spoil*) rm /run/keyboard.loaded; mkdir /run/keyboard.loaded; exit 0 ;; esac
+exit 1
 STUB
 cat > /usr/bin/tty <<'STUB'
 #!/bin/sh
@@ -80,7 +85,21 @@ t=$(mktemp -d); mkdir -p "$t/etc"; : > "$t/init"
 rm -rf "$t"
 case $how in after) exit 1 ;; unreadable) echo > /boot/efi/Alpine/linux-lts.efi ;; esac
 STUB
-chmod 755 /usr/bin/loadkmap /usr/bin/tty /usr/bin/objcopy /usr/libexec/os/boot-image
+# The programs of this test find these two first; `keyboard` has a PATH of its own.
+for f in cpio rm; do real=$(command -v $f); [ "$(readlink "$real")" != /bin/busybox ] || real="/bin/busybox $f"; echo "$real" > /tmp/real-$f; done
+cat > /usr/sbin/cpio <<STUB
+#!/bin/sh
+$(cat /tmp/real-cpio) "\$@"; rc=\$?
+[ ! -e /tmp/cpio-fails ] || case \$1 in -t) exit 1 ;; esac
+exit \$rc
+STUB
+cat > /usr/sbin/rm <<STUB
+#!/bin/sh
+no=\$(cat /tmp/rm-fails 2>/dev/null) || exec $(cat /tmp/real-rm) "\$@"
+for a; do case \$a in */"\$no") echo "rm: \$a: not permitted" >&2; exit 1 ;; esac; done
+exec $(cat /tmp/real-rm) "\$@"
+STUB
+chmod 755 /usr/bin/loadkmap /usr/bin/tty /usr/bin/objcopy /usr/libexec/os/boot-image /usr/sbin/cpio /usr/sbin/rm
 
 check "keyboard list: the names of the table" [ "$($kb list | cut -f1)" = "$names" ]
 tree=/tmp/tree
@@ -129,6 +148,18 @@ try before de
 check "a layout the image has already: nothing to say about it, whatever boot-image does" [ $rc -eq 0 ]
 try unreadable it
 check "an image that cannot be looked into: status 1, either may be asked" eval '[ $rc -eq 1 ] && both it de && echo "$out" | grep -q "not known"'
+# What a listing that broke off had until then is no answer, nor is one with two maps.
+unsure() { echo "$out" | grep -q "with the layout it or with" && ! echo "$out" | grep -q "is set\."; }
+try ok it; touch /tmp/cpio-fails; try before it; rm /tmp/cpio-fails
+check "the list of the image breaks off after its init and the right map: status 1, either may be asked" eval '[ $rc -eq 1 ] && unsure'
+cp "$image" /tmp/image.good; { cat /boot/intel-ucode.img; tail -c +$(($(wc -c < /boot/intel-ucode.img) + 1)) "$image" | head -c -30; } > /tmp/image.cut; mv /tmp/image.cut "$image"
+try before it
+check "the image breaks off: status 1, either may be asked" eval '[ $rc -eq 1 ] && unsure'
+(t=$(mktemp -d); mkdir -p "$t/etc/keymap"; : > "$t/init"; : > "$t/etc/keymap/it.bmap.gz"; : > "$t/etc/keymap/de.bmap.gz"; cd "$t" && find . | cpio -o -H newc 2>/dev/null | gzip) | cat /boot/intel-ucode.img - > "$image"
+try before it
+check "an image with two maps: status 1, either may be asked" eval '[ $rc -eq 1 ] && unsure'
+mv /tmp/image.good "$image"; try before it
+check "the whole image again, with the one map: status 0" [ $rc -eq 0 ]
 try ok us
 check "us: an image without a map" [ $rc -eq 0 ]
 try nothing it
@@ -136,12 +167,28 @@ check "from us, no image made: status 1, us is named" eval '[ $rc -eq 1 ] && bot
 try ok de
 rm -rf /etc/kernel
 
-# A layout that cannot be loaded.
+# A layout that cannot be loaded. has <layout>: the console has it.
+has() { zcat "$share/maps/$1.bmap.gz" | cmp - /tmp/loaded; }
 on() { if [ -n "$1" ]; then echo "$1" > /tmp/tty; else rm -f /tmp/tty; fi; }
 for t in /dev/tty1 /dev/console; do
-	on $t; touch /tmp/load-fails; out=$($kb set it 2>&1); rc=$?; rm /tmp/load-fails
-	check "loadkmap fails on $t: status 1, nothing changed, and the layout there is is named" eval \
-		'[ $rc -eq 1 ] && [ "$($kb show):$($kb loaded)" = de:de ] && echo "$out" | grep -q "still de"'
+	for how in once "late once"; do
+		on $t; echo "$how" > /tmp/load-fails; out=$($kb set it 2>&1); rc=$?
+		check "loadkmap fails on $t ($how): status 1, the console is given de again, and it is named" eval \
+			'[ $rc -eq 1 ] && [ "$($kb show):$($kb loaded)" = de:de ] && has de && echo "$out" | grep -q "still de"'
+	done
+	for how in late spoil; do
+		echo "$how" > /tmp/load-fails; out=$($kb set it 2>&1); rc=$?; rm -f /tmp/load-fails
+		check "loadkmap fails on $t ($how), and so does the way back: status 1, the layout is not known, /etc is as it was" eval \
+			'[ $rc -eq 1 ] && [ "$($kb show):$($kb loaded)" = "de:not known" ] && echo "$out" | grep -q "not known" && ! echo "$out" | grep -q still'
+		rm -rf /run/keyboard.loaded; $kb set de > /dev/null
+	done
+	rm /run/keyboard.loaded; mkdir /run/keyboard.loaded; out=$($kb set it 2>&1); rc=$?
+	check "the layout on $t could not be recorded: status 1, and loadkmap is given nothing" eval \
+		'[ $rc -eq 1 ] && [ "$($kb show):$($kb loaded)" = "de:not known" ] && has de'
+	rmdir /run/keyboard.loaded; : > /run/keyboard.loaded
+	check "an empty record is no layout; none at all is the one that is set" eval \
+		'[ "$($kb loaded)" = "not known" ] && rm /run/keyboard.loaded && [ "$($kb loaded)" = de ]'
+	$kb set de > /dev/null
 done
 mv "$share/maps/it.bmap.gz" /tmp/it.map; head -c 200 /tmp/it.map > "$share/maps/it.bmap.gz"; rm -f /tmp/loaded
 out=$($kb set it 2>&1); rc=$?
@@ -149,13 +196,24 @@ check "a map that cannot be unpacked: the same, and loadkmap is given nothing" [
 mv /tmp/it.map "$share/maps/it.bmap.gz"
 on /dev/ttyS0; touch /tmp/load-fails; out=$($kb set it 2>&1); rc=$?; rm /tmp/load-fails
 check "on a serial line it is set for the next start, and known that the consoles do not have it" eval \
-	'[ $rc -eq 0 ] && [ "$($kb show):$($kb loaded)" = it:de ] && echo "$out" | grep -q "do not have it yet"'
+	'[ $rc -eq 0 ] && [ "$($kb show):$($kb loaded)" = "it:not known" ] && echo "$out" | grep -q "they have it from the next start on"'
 $kb set de > /dev/null
 check "and loaded with the next one that can be" [ "$($kb show):$($kb loaded)" = de:de ]
 # /etc cannot be written: a directory where the new file has to go.
 on /dev/tty1; mkdir -p /etc/keymap/.new/it.bmap.gz; out=$($kb set it 2>&1); rc=$?; rm -rf /etc/keymap/.new
 check "/etc cannot be written: status 1, /etc and the consoles have what they had" eval \
 	'[ $rc -eq 1 ] && [ "$($kb show):$($kb loaded)" = de:de ] && [ "$(ls -A /etc/keymap)" = de.bmap.gz ] && zcat "$share/maps/de.bmap.gz" | cmp - /tmp/loaded'
+# The map before it cannot be removed.
+for n in it us; do
+	echo de.bmap.gz > /tmp/rm-fails; out=$($kb set $n 2>&1); rc=$?; rm /tmp/rm-fails
+	check "set $n, the map of de cannot be removed: status 1, /etc and the consoles have de and nothing else" eval \
+		'[ $rc -eq 1 ] && [ "$($kb show):$($kb loaded)" = de:de ] && [ "$(ls -A /etc/keymap)" = de.bmap.gz ] && [ -L /etc/runlevels/boot/loadkmap ] && has de && echo "$out" | grep -q "still de"'
+done
+cp "$share/maps/fi.bmap.gz" /etc/keymap/; echo fi.bmap.gz > /tmp/rm-fails; out=$($kb set it 2>&1); rc=$?; rm /tmp/rm-fails
+check "two maps, of which one cannot be removed: status 1, and it is said what is there" eval \
+	'[ $rc -eq 1 ] && [ "$($kb show):$($kb loaded)" = fi:de ] && echo "$out" | grep -q "has to have one map.*and has: fi"'
+$kb set de > /dev/null
+check "and in order again with the next one" [ "$(ls -A /etc/keymap)" = de.bmap.gz ]
 on ""
 service() { (. /etc/conf.d/loadkmap; echo "$KEYMAP"); }
 check "the service loads the file that is there" [ "$(service)" = /etc/keymap/de.bmap.gz ]
@@ -204,15 +262,15 @@ again() {
 }
 gone() { [ ! -e /tmp/state/passphrase ] && [ ! -e /tmp/state/user-password ] && [ -z "$(installer get passphrase_file)$(installer get user_password_file)" ]; }
 for t in /dev/tty1 /dev/console /dev/ttyS0; do
-	for fault in map loadkmap; do
-		case $t:$fault in /dev/ttyS0:loadkmap) continue ;; esac
+	for fault in map once "late once"; do
+		case $t:$fault in /dev/ttyS0:*once) continue ;; esac
 		on $t; again
-		if [ $fault = map ]; then mv "$share/maps/de.bmap.gz" /tmp/de.map; else touch /tmp/load-fails; fi
+		if [ "$fault" = map ]; then mv "$share/maps/de.bmap.gz" /tmp/de.map; else echo "$fault" > /tmp/load-fails; fi
 		out=$(installer keyboard de 2>&1); rc=$?
 		have=$(installer get keyboard):$($kb show):$($kb loaded)
-		if [ $fault = map ]; then mv /tmp/de.map "$share/maps/de.bmap.gz"; else rm /tmp/load-fails; fi
+		if [ "$fault" = map ]; then mv /tmp/de.map "$share/maps/de.bmap.gz"; fi
 		check "installer keyboard de on $t, $fault fails: refused, us is recorded and in force, nothing else is said" eval \
-			'[ $rc -eq 1 ] && [ $have = us:us:us ] && ! echo "$out" | grep -q "from now on" && echo "$out" | grep -q "still US English (us)"'
+			'[ $rc -eq 1 ] && [ "$have" = us:us:us ] && ! echo "$out" | grep -q "from now on" && echo "$out" | grep -q "still US English (us)"'
 		check "the secrets typed before are gone" gone
 		check "Enter may go on, with us" installer keyboard-ready
 		secrets /tmp/state/user-password
@@ -220,20 +278,35 @@ for t in /dev/tty1 /dev/console /dev/ttyS0; do
 		check "the same layout again, and it works: a secret typed in between is asked again" eval 'gone && [ "$(installer get keyboard):$($kb show):$($kb loaded)" = de:de:de ]'
 	done
 done
+# Neither the new layout nor the old one is in force for certain: no secret may be typed.
+for how in late spoil; do
+	on /dev/tty1; again; echo $how > /tmp/load-fails
+	out=$(installer keyboard de 2>&1); rc=$?; rm -f /tmp/load-fails
+	check "installer keyboard de, loadkmap fails ($how) and the way back too: refused, us is recorded, not known is said" eval \
+		'[ $rc -eq 1 ] && [ "$(installer get keyboard):$($kb show):$($kb loaded)" = "us:us:not known" ] && echo "$out" | grep -q "not known" && ! echo "$out" | grep -q "still"'
+	check "the secrets typed before are gone, and Enter does not go on" eval 'gone && ! installer keyboard-ready'
+	rm -rf /run/keyboard.loaded; echo "not known" > /run/keyboard.loaded; installer keyboard us > /dev/null
+	check "until a layout has been loaded" eval 'installer keyboard-ready && has us'
+done
+again; installer keyboard de > /dev/null; echo de.bmap.gz > /tmp/rm-fails; secrets /tmp/state/user-password
+out=$(installer keyboard it 2>&1); rc=$?; rm /tmp/rm-fails
+check "installer keyboard it, the map of de cannot be removed: refused, de everywhere, the secrets are gone" eval \
+	'[ $rc -eq 1 ] && [ "$(installer get keyboard):$($kb show):$($kb loaded)" = de:de:de ] && has de && gone && installer keyboard-ready'
 # Chosen on a serial line, not loaded on the console; then somebody sits down at the console.
 on /dev/ttyS0; again; touch /tmp/load-fails
 out=$(installer keyboard de 2>&1); rc=$?
 check "on a serial line a failed loadkmap is no failure; it is said that the screen does not have it" eval \
-	'[ $rc -eq 0 ] && [ "$(installer get keyboard)" = de ] && echo "$out" | grep -q "do not have it" && echo "$out" | grep -q "NOTE: this terminal (/dev/ttyS0)" && ! echo "$out" | grep -q "from now on"'
+	'[ $rc -eq 0 ] && [ "$(installer get keyboard)" = de ] && echo "$out" | grep -q "could not be loaded for the screen" && echo "$out" | grep -q "NOTE: this terminal (/dev/ttyS0)" && ! echo "$out" | grep -q "from now on"'
 check "there Enter goes on" installer keyboard-ready
-on /dev/tty1; out=$(installer keyboard-ready 2>&1); rc=$?
-check "on the console it does not, and both layouts are named" eval '[ $rc -eq 1 ] && echo "$out" | grep -q "US English (us) now" && echo "$out" | grep -q "German (de)"'
+on /dev/tty1
+check "on the console it does not: which one it has is not known" eval '! installer keyboard-ready 2> /tmp/said && grep -q "not known" /tmp/said'
+echo us > /run/keyboard.loaded; out=$(installer keyboard-ready 2>&1); rc=$?
+check "nor with another one than the one chosen: both are named" eval '[ $rc -eq 1 ] && echo "$out" | grep -q "US English (us) now" && echo "$out" | grep -q "German (de)"'
 # The first screen itself: the layout fails, Enter alone; then it is refused no more.
-rm /tmp/load-fails; again; touch /tmp/load-fails; cp "$ROOT/overlay/usr/libexec/os/installer-wizard" /tmp/wizard
+rm /tmp/load-fails; again; echo once > /tmp/load-fails; cp "$ROOT/overlay/usr/libexec/os/installer-wizard" /tmp/wizard
 out=$(printf 'de\n' | sh /tmp/wizard 2>&1)
 check "the first screen, loadkmap fails: it stays, and names the layout there is" eval \
 	'[ "$(echo "$out" | grep -c "Keyboard layout: US English (us)")" = 2 ] && ! echo "$out" | grep -q "Try it"'
-rm /tmp/load-fails
 on ""; rm -rf /tmp/state
 for how in "--keyboard nosuch" "--answers /tmp/answers"; do
 	echo 'keyboard = "nosuch"' > /tmp/answers

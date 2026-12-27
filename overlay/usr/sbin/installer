@@ -2065,7 +2065,7 @@ forget_secrets() {
 # keyboard_use <name>: this medium has it from now on, and the installed system will. First the
 # secrets go, then the layout is changed, then it is recorded: wherever this ends, no secret
 # typed with one layout is left beside the record of another. After a failure the record says
-# what is in force.
+# what is in force, if that is known.
 keyboard_use() {
 	ku_was=$(state_get keyboard)
 	if [ "$1" != "$(/usr/libexec/os/keyboard show)" ] || [ "$1" != "$(/usr/libexec/os/keyboard loaded)" ] ||
@@ -2074,7 +2074,13 @@ keyboard_use() {
 	fi
 	if ! /usr/libexec/os/keyboard set "$1" >/dev/null; then
 		forget_secrets
-		state_set keyboard "$(/usr/libexec/os/keyboard loaded)"
+		ku_now=$(/usr/libexec/os/keyboard loaded)
+		if ! keyboard_label "$ku_now" >/dev/null; then
+			# Recorded is what /etc has, never "not known": keyboard-ready compares the two.
+			state_set keyboard "$(/usr/libexec/os/keyboard show)"
+			die "the keyboard layout $1 could not be set, and which one this keyboard has now is not known: choose one again"
+		fi
+		state_set keyboard "$ku_now"
 		die "the keyboard layout $1 could not be set; it is still $(cmd_show keyboard)"
 	fi
 	state_set keyboard "$1"
@@ -2088,7 +2094,7 @@ cmd_keyboard() {
 	if [ "$(/usr/libexec/os/keyboard loaded)" = "$1" ]; then
 		log "keyboard layout: $(keyboard_label "$1"), on the screen and keyboard of this machine from now on, and on the installed system"
 	else
-		log "keyboard layout: $(keyboard_label "$1"), on the installed system; the screen and keyboard of this machine do not have it"
+		log "keyboard layout: $(keyboard_label "$1"), on the installed system; it could not be loaded for the screen and keyboard of this machine"
 	fi
 	if ! on_console && kb_tty=$(tty 2>/dev/null); then
 		log "NOTE: this terminal ($kb_tty) is not that screen, and keeps the layout it has. A passphrase typed here is the characters that arrive here; the installed system asks for them on its own keyboard, with the layout above"
@@ -2104,7 +2110,8 @@ cmd_keyboard_ready() {
 	kr=$(/usr/libexec/os/keyboard loaded)
 	kr_want=$(state_get keyboard)
 	[ "$kr" != "${kr_want:-us}" ] || exit 0
-	die "this keyboard has the layout $(keyboard_label "$kr" || echo "$kr") now, and the one chosen is $(cmd_show keyboard): type the name of the one you want"
+	kr=$(keyboard_label "$kr") || die "which layout this keyboard has now is not known: type the name of the one you want"
+	die "this keyboard has the layout $kr now, and the one chosen is $(cmd_show keyboard): type the name of the one you want"
 }
 
 cmd_keyboards() {
