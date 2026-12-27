@@ -6,6 +6,8 @@
 //! (exact, prefix, start of a word, subsequence; the description last, from three
 //! characters on); the kind (`program` and `app`, `view`, `system`, `install`); pinned rows
 //! first; frecency; the shorter name; the name; a row of the system before one of the user.
+//! The row of the agent is always there and always last, so it is the first one, which Enter
+//! acts on, only when nothing else matches - or when the line starts with `?`.
 use crate::index::{Index, Kind, Row, Target};
 use crate::matcher::Class;
 use crate::query::Query;
@@ -41,6 +43,15 @@ fn order(ca: Class, a: &Row, cb: Class, b: &Row) -> Ordering {
 /// such a line was typed; what it runs is `resolve::shell_argv`.
 fn shell_row() -> Row {
     Row::new(Kind::Shell, "Run in a shell", "the line, by the login shell", false, Target::Shell)
+}
+
+/// The row that hands the line to the agent (X4: explicit only). It names the agent.
+fn agent_row(index: &Index) -> Hit {
+    let row = match &index.agent {
+        Some(id) => Row::new(Kind::Agent, format!("Ask {id}"), "the line, as its first message", false, Target::Agent),
+        None => Row::new(Kind::Agent, "Set up an agent", "the line is not sent anywhere", false, Target::Agent),
+    };
+    Hit { row, class: None }
 }
 
 fn is_path(word: &str) -> bool {
@@ -122,12 +133,12 @@ fn home(index: &Index) -> Vec<Hit> {
     pins.into_iter().chain(recent).take(SHOWN).map(|r| Hit { row: r.clone(), class: None }).collect()
 }
 
-/// The rows of a typed line, best first, `SHOWN` at most.
+/// The rows of a typed line, best first, `SHOWN` at most, and the row of the agent.
 pub fn rank(index: &Index, q: &Query) -> Vec<Hit> {
     if q.is_empty() {
-        return home(index);
+        return if q.ask_agent { vec![agent_row(index)] } else { home(index) };
     }
-    let mut hits = Vec::with_capacity(SHOWN);
+    let mut hits = Vec::with_capacity(SHOWN + 1);
     // A line with shell syntax is, most likely, meant for a shell: that row comes first.
     // It is the only row that hands the line to a shell, and only this typed line makes it.
     if q.shell_syntax && !q.ask_agent {
@@ -139,5 +150,6 @@ pub fn rank(index: &Index, q: &Query) -> Vec<Hit> {
     } else {
         hits.extend(matches(index, q, room));
     }
+    hits.insert(if q.ask_agent { 0 } else { hits.len() }, agent_row(index));
     hits
 }
