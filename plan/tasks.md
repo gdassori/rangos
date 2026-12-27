@@ -1166,7 +1166,7 @@ Agent window and screenshot helpers. Detail and decisions: `plan/design/08-sessi
 
 ### T08.6 Theme and contrast [M5]
 Theme and contrast. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] with the other agent, pull request 85 at 1495497 (branch task/T08.6-current). Reviewed 2026-12-27, changes requested: foot 1.28 rejects the generated `[colors]` section; a damaged `ui.conf` stops `rang session` and `rang theme` cannot repair it; console entries 1 and 2 hide plain red and green text. It takes over the interim colours of `rang session` (F93) and foot's `dim7=a9b4c6` (F98).
+- Status: [~] with the other agent, pull request 85 at 1495497 (branch task/T08.6-current). Reviewed 2026-12-27, changes requested: foot 1.28 rejects the generated `[colors]` section; a damaged `ui.conf` stops `rang session` and `rang theme` cannot repair it; console entries 1 and 2 hide plain red and green text. Run 52140380797 on 1495497 red (first attempt), 65 of 66: the new check in test/installer.sh takes the product id from the installed system's os-release, which is the base system's (F63); a fault of the test only, said on the pull request. It takes over the interim colours of `rang session` (F93) and foot's `dim7=a9b4c6` (F98).
 - Depends: T03.10
 - Done-check: script computes WCAG contrast for every fg/bg pair of `os-dark`, `os-light`, high-contrast and exits non-zero under 7:1 for text pairs; `rang theme --json`, `rang theme contrast --json` and `rang ui scale 1.5 --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: icon themes.
