@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Checks the generated gh-pages site; the publish job fails on any finding.
 
-Usage: check.py <site_root>
+Usage: check.py [--only-run <id>] <site_root>
+
+With --only-run (a branch, which publishes nothing; F101) only what that run adds decides:
+its own page and files, and that index.html and history.html are made as they should be.
+What is wrong with the other runs is said in notes: they were published by main, and a
+branch may be older than the form they have there. Without it, everything decides.
 
   - every local href="..."/src="..."/poster="..." of every *.html resolves to a file (external
     http(s)://, mailto: and anchor-only references are skipped for this);
@@ -44,6 +49,7 @@ Usage: check.py <site_root>
     that has none is shown without. Only the
     latest film.FILM_RUNS runs keep their film. A run without "film" was made before there were films: named in a note.
 """
+import collections
 import glob
 import html
 import json
@@ -60,6 +66,7 @@ SRC_RE = re.compile(r'\b(?:src|poster)="([^"]*)"')
 FORBIDDEN_RE = re.compile(r"<(script|link|iframe|object|embed)\b|@import|url\(", re.I)
 PRE_RE = re.compile(r'<pre class="term"[^>]*>(.*?)</pre>', re.S)
 TAG_RE = re.compile(r"<[^>]+>")
+SITE = ""
 RUN_SECTIONS = ("run", "tests", "showcase", "desktop", "build")
 
 
@@ -244,49 +251,60 @@ def check_views(site_root, run, pages, problems):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} <site_root>", file=sys.stderr)
+    args = sys.argv[1:]
+    only = args[1] if args[:1] == ["--only-run"] and len(args) == 3 else None
+    if len(args) != (1 if only is None else 3) or args[0] == "--only-run" and not only:
+        print(f"usage: {sys.argv[0]} [--only-run <id>] <site_root>", file=sys.stderr)
         return 2
-    site_root = sys.argv[1]
+    site_root = args[-1]
     html_files = sorted(glob.glob(os.path.join(site_root, "**", "*.html"), recursive=True))
     if not html_files:
         print(f"check: no *.html files found under {site_root}", file=sys.stderr)
         return 1
 
-    problems = []
+    # What is wrong, by the run it is about; SITE: what no run but the generator answers for.
+    problems = collections.defaultdict(list)
     try:
         runs = lib.load_runs(site_root)
     except ValueError as e:
         print(f"check: a run.json is not valid JSON: {e}", file=sys.stderr)
         return 1
 
+    index = os.path.join(site_root, "index.html")
+    history = os.path.join(site_root, "history.html")
+    # Whom a page is about: index.html shows the latest run. A page nobody here knows is a
+    # problem of its own.
+    about = {os.path.join(site_root, "runs", str(run.get("id")), "index.html"): str(run.get("id")) for run in runs}
+    about |= {index: str(runs[0].get("id")) if runs else SITE, history: SITE}
+    if only is not None and only not in about.values():
+        problems[only].append(f"{site_root}: run {only} is not in the site")
+
     contents = {}
     links = 0
     for page in html_files:
         contents[page] = read(page)
-        links += check_links(page, contents[page], problems)
-        check_self_contained(page, contents[page], problems)
-        check_pres(page, contents[page], problems)
+        found = problems[about.get(page, page)]
+        links += check_links(page, contents[page], found)
+        check_self_contained(page, contents[page], found)
+        check_pres(page, contents[page], found)
 
-    index = os.path.join(site_root, "index.html")
-    history = os.path.join(site_root, "history.html")
     for page in (index, history):
         if page not in contents:
-            problems.append(f"{page}: missing")
+            problems[SITE].append(f"{page}: missing")
     films, film_notes = film.check_site(site_root, runs, contents, problems)
     for note in film_notes:
         print(f"check: note: {note}")
     if index in contents:
-        check_sections(index, contents[index], RUN_SECTIONS if runs else ("run",), problems)
+        check_sections(index, contents[index], RUN_SECTIONS if runs else ("run",), problems[SITE])
     if history in contents:
-        check_sections(history, contents[history], ("history", "trends", "all-runs", "runs"), problems)
+        check_sections(history, contents[history], ("history", "trends", "all-runs", "runs"), problems[SITE])
         listed = re.findall(r'<tr data-run="([^"]*)">', contents[history])
         expected = [str(r.get("id")) for r in runs]
         if listed != expected:
-            problems.append(f"{history}: lists runs {listed}, expected (newest first) {expected}")
+            problems[SITE].append(f"{history}: lists runs {listed}, expected (newest first) {expected}")
         charts = contents[history].count('<figure class="chart">')
         if charts < 5:
-            problems.append(f"{history}: {charts} trend chart(s), expected at least 5")
+            problems[SITE].append(f"{history}: {charts} trend chart(s), expected at least 5")
 
     captures = 0
     views = 0
@@ -294,18 +312,19 @@ def main():
     before_views = []
     for i, run in enumerate(runs):
         page = os.path.join(site_root, "runs", str(run.get("id")), "index.html")
+        found = problems[str(run.get("id"))]
         if page not in contents:
-            problems.append(f"{page}: missing (run {run.get('id')} has no page)")
+            found.append(f"{page}: missing (run {run.get('id')} has no page)")
             continue
-        check_sections(page, contents[page], RUN_SECTIONS, problems)
+        check_sections(page, contents[page], RUN_SECTIONS, found)
         pages = [(page, contents[page])]
         if i == 0 and index in contents:
             pages.append((index, contents[index]))
-        count, unchecked = check_showcase(site_root, run, pages, problems)
+        count, unchecked = check_showcase(site_root, run, pages, found)
         captures += count
         if unchecked:
             older.append(f"{run.get('id')} ({unchecked})")
-        count = check_views(site_root, run, pages, problems)
+        count = check_views(site_root, run, pages, found)
         if count is None:
             before_views.append(str(run.get("id")))
         else:
@@ -321,9 +340,15 @@ def main():
             "check: note: graphical smoke tests run before they showed views in sway "
             f"(no such picture expected), by run: {', '.join(before_views)}"
         )
-    if problems:
-        print(f"check: {len(problems)} problem(s):", file=sys.stderr)
-        for p in problems:
+    judged = [p for who, found in problems.items() if only is None or who in (SITE, only) for p in found]
+    others = [p for who, found in problems.items() if only is not None and who not in (SITE, only) for p in found]
+    if others:
+        print(f"check: note: {len(others)} problem(s) of what other runs published, not judged for run {only}:")
+        for p in others:
+            print(f"check: note:   {p}")
+    if judged:
+        print(f"check: {len(judged)} problem(s):", file=sys.stderr)
+        for p in judged:
             print(f"  {p}", file=sys.stderr)
         return 1
     print(

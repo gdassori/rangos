@@ -27,6 +27,11 @@ Usage: site/test.py
      a PNG or is the very file of the bare desktop, or is without caption or not on the
      page; it accepts a current run that failed before its views, and only names in a
      note a run from before the smoke test showed views.
+  5. On a branch (site/check.py --only-run <id>, F101) only what its own run adds decides:
+     what is wrong with the page, the files or the film of another run is said in notes, also
+     when that is the run index.html shows, and so is a page the branch does not know. Its own
+     faults, a history.html that is not made, or a run that is not in the site still fail.
+     Without the option each of these fails.
   The film of a run (F69) has its checks in site/test_film.py, run from here: what of it
   reaches the site, what the page shows, what site/check.py requires and refuses.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
@@ -419,9 +424,77 @@ def test_views_in_sway(tmp):
           and "by run: 500" in r.stdout, r.stdout.strip() + r.stderr.strip())
 
 
+def test_only_run(tmp):
+    """Two runs, 600 the latest. Each fault below: (what, what it does to the site, the runs
+    whose branch it fails)."""
+    base = os.path.join(tmp, "site-only")
+    os.makedirs(base)
+    for run_id in ("599", "600"):
+        py("site/add_run.py", base, run_id, test_film.make_report(tmp, f"only-{run_id}"))
+    py("site/build.py", base)
+
+    def remove(*path):
+        return lambda site: os.remove(os.path.join(site, *path))
+
+    def edit(*path, change):
+        def after(site):
+            name = os.path.join(site, *path)
+            with open(name, encoding="utf-8") as f:
+                text = f.read()
+            with open(name, "w", encoding="utf-8") as f:
+                f.write(change(text))
+        return after
+
+    def another_form(run_id):
+        """The film of that run is of a form this checker does not know, as if main were ahead;
+        the pages are built by the branch."""
+        def after(site):
+            edit("runs", run_id, "run.json", change=lambda text: json.dumps({**json.loads(text), "film": {
+                **json.loads(text)["film"], "format": 3}}))(site)
+            py("site/build.py", site)
+        return after
+
+    def new_page(site):
+        with open(os.path.join(site, "films.html"), "w", encoding="utf-8") as f:
+            f.write("<script>1</script>")
+
+    for what, after, fails_for in (
+        ("nothing", lambda site: None, ()),
+        ("the film of run 599 in a form the checker does not know", another_form("599"), ("599",)),
+        ("the film of run 600 likewise, which index.html shows", another_form("600"), ("600",)),
+        ("the film of run 599 gone", remove("runs", "599", "film.mp4"), ("599",)),
+        # The generator makes every page, and history.html leads to each.
+        ("the page of run 600 gone", remove("runs", "600", "index.html"), ("599", "600")),
+        ("a script on the page of run 599", edit("runs", "599", "index.html", change=lambda t: t + "<script>1</script>"), ("599",)),
+        ("a capture of run 600 gone", remove("runs", "600", "showcase", "rang-help.txt"), ("600",)),
+        ("a page the checker does not know, with a script", new_page, ()),
+        ("no history.html", remove("history.html"), ("599", "600")),
+        ("a run missing in history.html", edit("history.html", change=lambda t: t.replace('<tr data-run="599">', "<tr>")), ("599", "600")),
+        ("no index.html", remove("index.html"), ("599", "600")),
+        ("a section missing in index.html", edit("index.html", change=lambda t: t.replace('id="build"', "")), ("599", "600")),
+    ):
+        site = os.path.join(tmp, "site-only-bad")
+        shutil.copytree(base, site)
+        after(site)
+        whole = py("site/check.py", site)
+        of = {run_id: py("site/check.py", "--only-run", run_id, site) for run_id in ("599", "600")}
+        shutil.rmtree(site)
+        noted = all("not judged for run" in r.stdout for run_id, r in of.items() if run_id not in fails_for) if what != "nothing" else True
+        check(f"on a branch, with {what}: fails for {' and '.join(fails_for) or 'none'}, else a note says it; on main it "
+              + ("passes" if what == "nothing" else "fails"),
+              whole.returncode == (what != "nothing") and "not judged" not in whole.stdout and noted
+              and all(r.returncode == (run_id in fails_for) for run_id, r in of.items()),
+              f"{whole.returncode} {[(k, r.returncode, r.stdout[-300:], r.stderr[-300:]) for k, r in of.items()]}")
+    r = py("site/check.py", "--only-run", "601", base)
+    check("on a branch whose run did not reach the site: fails", r.returncode == 1 and "run 601 is not in the site" in r.stderr, r.stderr)
+    check("--only-run without its run, or without the site, is a usage error",
+          all(py("site/check.py", *args).returncode == 2 for args in ((), ("--only-run",), ("--only-run", "600"), ("--only-run", "", base))))
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_film.run(tmp, check, py)
+        test_only_run(tmp)
         test_allow_list(tmp)
         test_showcase_required(tmp)
         test_view_frames(tmp)
