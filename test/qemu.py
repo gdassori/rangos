@@ -40,6 +40,9 @@
                                              SMOKE_TIMEOUT (default 120s per step) are env
                                              overrides; COMMIT_SHA/RUN_DATE are recorded in
                                              run.json verbatim if set.
+  qemu.py screen <disk.img> <case>          T02.19: boot an installed disk with a screen and
+                                             talk to it there: see test/screen.py.
+                                             $PASSPHRASE_FILE as above.
   qemu.py drive <image> <script.py>        T08.1: a test that needs more than one command and
                                              one answer (keys typed at the guest's keyboard, a
                                              picture of its screen). main(<this module>,
@@ -88,7 +91,7 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, extra=(), screen=""):
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, extra=(), screen="", more_cmdline="", serial_log=True):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
@@ -98,15 +101,18 @@ class Vm:
         # needs that node to come up at all; it renders into it with pixman (no virgl/3D here).
         if gpu:
             args += ["-device", "virtio-gpu-pci"]
-        # screen=<path of a socket> (F80, test/film_record.py): a plain VGA screen of 1280x800
-        # and a USB tablet, driven and photographed from outside through a QMP monitor on that
-        # socket; what the disk's own kernel command line lacks for a machine with a screen is
-        # added from outside, through SMBIOS (systemd's stub appends it).
+        # screen=<path of a socket> (F80, test/film_record.py; T02.19, test/screen.py): a plain
+        # VGA screen of 1280x800 and a USB tablet, driven and photographed from outside through
+        # a QMP monitor on that socket.
         if screen:
             args += ["-vga", "none", "-device", "VGA,edid=on,xres=1280,yres=800",
                      "-device", "qemu-xhci", "-device", "usb-tablet",
-                     "-qmp", f"unix:{screen},server=on,wait=off",
-                     "-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=console=tty0 loglevel=4 os.film=1"]
+                     "-qmp", f"unix:{screen},server=on,wait=off"]
+        # more_cmdline: words added from outside to the kernel command line an installed disk
+        # has of its own, through SMBIOS (systemd's stub appends them). In a value of QEMU's a
+        # comma is written twice.
+        if more_cmdline:
+            args += ["-smbios", "type=11,value=io.systemd.stub.kernel-cmdline-extra=" + more_cmdline.replace(",", ",,")]
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
@@ -155,9 +161,16 @@ class Vm:
                          "-device", "virtio-blk-pci,drive=extra2"]
         args += live_device
         args += extra  # more arguments of QEMU, for a script of the "drive" mode (T08.1)
-        os.makedirs(os.path.dirname(LOG), exist_ok=True)
-        self.log = open(LOG, "wb")
-        self.chown()
+        # serial_log=False (T02.19, test/screen.py): what comes on the serial line is held in
+        # memory (text()) and written nowhere. The log of an earlier machine goes, as it does
+        # when a new one is written: it would pass for this one's.
+        self.log = None
+        if serial_log:
+            os.makedirs(os.path.dirname(LOG), exist_ok=True)
+            self.log = open(LOG, "wb")
+            self.chown()
+        elif os.path.exists(LOG):
+            os.remove(LOG)
         self.buf = b""
         self.lock = threading.Lock()
         self.t0 = time.time()
@@ -180,8 +193,9 @@ class Vm:
                 return
             with self.lock:
                 self.buf += b
-                self.log.write(b)
-                self.log.flush()
+                if self.log:
+                    self.log.write(b)
+                    self.log.flush()
 
     def text(self):
         with self.lock:
@@ -499,7 +513,9 @@ def desktopboot(image, outdir, net=False):
     the view file)."""
     passphrase = secret_from("PASSPHRASE_FILE")
     os.makedirs(outdir, exist_ok=True)
-    vm = Vm(image, rawdisk=True, net=net, gpu=True)
+    # The disk is installed with the defaults and speaks on its screen (T02.19), which nobody
+    # looks at here: in this boot the serial line is added, last, and is /dev/console.
+    vm = Vm(image, rawdisk=True, net=net, gpu=True, more_cmdline="console=ttyS0,115200")
     try:
         if not vm.wait_for(r"nter passphrase", BOOT_TIMEOUT):
             return fail(vm, "no LUKS passphrase prompt")
@@ -741,6 +757,11 @@ def main():
         import film_record  # imports this file in its turn, as a module
 
         return film_record.main(image, argv[2])
+
+    if mode == "screen":
+        import screen
+
+        return screen.main(image, argv[2])
 
     vm, rc = boot_vm(image, direct, net)
     if vm is None:

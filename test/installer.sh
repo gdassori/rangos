@@ -459,6 +459,12 @@ while [ "$n" -le 2 ]; do
 	else
 		bad "boot $n: kernel command line names the ${PRODUCT_ID}-root mapping"
 	fi
+	# --- T02.19: test/answers.toml says serial_console = "yes" ---
+	if has "$out" "CMDLINE: console=tty0 console=ttyS0,115200 cryptroot="; then
+		ok "boot $n: installed with the serial option: the serial line is the last console, and asked for the passphrase"
+	else
+		bad "boot $n: installed with the serial option: the serial line is the last console, and asked for the passphrase"
+	fi
 	check "boot $n: hostname is the one from the answers file" line "$out" "HOSTNAME: $TESTHOST"
 	if printf '%s\n' "$out" | grep -q "^ID: uid=[0-9]*($TESTUSER) .*(wheel)"; then
 		ok "boot $n: $TESTUSER is a member of wheel"
