@@ -21,7 +21,10 @@ The finished film is then looked at, not only the recording: at the second of ea
 is decoded again and the text the part is about is read off the frame (test/film_read.py),
 or, for the parts without a text that can be read (the browser, the question before
 leaving), the frame is compared with the picture the recorder took. The log says for each
-part at which second it was found and what was read. A part that is not there means no film.
+part at which second it was found and what was read. A part that is not there means no film,
+and the log then says in numbers, without a word of the screen, whether the picture of the
+recording has the text at that frame: whether the film or its reader is at fault, or the
+recording (missed).
 
 --stills prints pictures of the finished film into the log, as base64 (STILLS: which parts, and
 how large one may be), for a run whose pages are not published. The parts where a secret is
@@ -30,7 +33,9 @@ their last word, join them and decode that.
 
 A film that cannot be made never fails the job and never hides the result of the tests:
 this script then writes "film": {"format": 2, "error": "<the reason>"} to run.json, says
-the reason on stderr and still exits 0. Exit 2 is a usage error.
+the reason on stderr and still exits 0. Exit 2 is a usage error. That there is no film is
+to be seen without reading the log: it is a warning of the run and stands in the summary of the
+job, with the reason (F102).
 
 Needs an ffmpeg with libx264: test/film-setup.sh installs a pinned one into out/film-pkgs,
 where this script looks first ($FILM_PACKAGES names another directory, $FILM_FFMPEG another
@@ -210,7 +215,8 @@ def encode(exe, recording, path, crf, keys):
         exe, "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{recording.width}x{recording.height}", "-r", str(recording.fps), "-i", "-",
         "-an", *X264, "-crf", str(crf), "-g", str(recording.fps * 20),
-        "-force_key_frames", ",".join(f"{k / recording.fps:.3f}" for k in keys),
+        # The first frame at or after a second is one: half a frame early, or the rounding makes it the next.
+        "-force_key_frames", ",".join(f"{max(0.0, (k - 0.5) / recording.fps):.3f}" for k in keys),
         "-movflags", "+faststart", "-map_metadata", "-1", "-fflags", "+bitexact", "-f", "mp4", path,
     ]
     with tempfile.TemporaryFile() as log:
@@ -261,6 +267,22 @@ def apart(one, other):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
+def missed(recording, step, n, frame, seen):
+    """Why a text was not read, for the log, in numbers: a frame may show more than the text."""
+    area, font = step.get("area"), step["font"]
+    first = max((i for i, shot in enumerate(recording.shots) if shot[0] <= step["at"]), default=0)
+    exact = film_read.Reader()
+
+    def has(picture):
+        return any(re.search(step["text"], line) for line in exact.lines(picture, font, area))
+
+    signs = [sum(line.count(film_read.UNKNOWN) for line in lines) for lines in (seen, exact.lines(recording.picture(n), font, area))]
+    return (f"frame {frame} of the film is picture {n} of the recording, which {'has' if has(recording.picture(n)) else 'does not have'} the text; "
+            + ("it is the one the recorder read" if n == first else
+               f"the recorder read picture {first}, which was gone before a frame was due and {'has' if has(recording.picture(first)) else 'does not have'} it")
+            + f"; signs that are no letter: {signs[0]} in the frame, {signs[1]} in the picture")
+
+
 def find_parts(exe, path, recording, reader):
     """Finds each part of the recording in the film: [{kind, id, title, start}]. FilmError
     for the first that is not there."""
@@ -273,6 +295,7 @@ def find_parts(exe, path, recording, reader):
             lines = reader.lines(seen, step["font"], step.get("area"))
             read = next(filter(None, (re.search(step["text"], line) for line in lines)), None)
             if read is None:
+                print(f"ci-film: {step['id']}: {missed(recording, step, n, frame, lines)}")
                 raise FilmError(f"the film does not show the part {step['title']!r}: its text is not in the frame at {start:.1f} s")
             evidence = "read: " + " ".join(read.group().split())
         else:
@@ -359,6 +382,12 @@ def summarise(text):
             f.write(f"### Film of the run\n\n{text}\n\n")
 
 
+def say_none(reason):
+    """That there is no film, where a person sees it who does not read the log."""
+    print("::warning title=No film of this run::" + reason.replace("%", "%25").replace("\r", " ").replace("\n", " "))
+    summarise(f"**No film of this run:** {reason}")
+
+
 def main():
     args = sys.argv[1:]
     stills = args[:1] == ["--stills"]
@@ -372,6 +401,7 @@ def main():
     run = load_json(run_path)
     if not isinstance(run, dict):
         print(f"ci-film: no run.json in {report}: nothing to add a film to", file=sys.stderr)
+        say_none("the report has no run.json to add it to")
         return 0
     started = time.monotonic()
     final = os.path.join(report, sitefilm.FILM_NAME)
@@ -411,7 +441,7 @@ def main():
         run["film"] = {"format": sitefilm.FORMAT, "error": reason}
         replace_json(run_path, run)
         print(f"ci-film: no film: {reason}", file=sys.stderr)
-        summarise(f"none: {reason}")
+        say_none(reason)
         return 0
     run["film"] = film
     replace_json(run_path, run)
