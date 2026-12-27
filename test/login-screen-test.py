@@ -34,7 +34,23 @@ PART = PASSPHRASE[4:11]
 
 SERVICES = ("\n * ERROR: zz-broken failed to start\n", " * zz-slow has taken its time\n")
 FAILED = "Did not start: zz-broken (see /var/log/messages)\n"
-BOX = "  >\n  Type the name of a program.\n      Tab  M-Enter shell\n  agent:off  net:off  bat:n/a  10:41\n"
+# The launcher, with the lines of its box as the console's font has them, one byte per row of
+# pixels; the reader has no glyph for them.
+FRAME = {"\u2500": "00" * 7 + "ff" + "00" * 8, "\u2502": "18" * 16,
+         "\u250c": "00" * 7 + "1f" + "18" * 8, "\u2510": "00" * 7 + "f8" + "18" * 8, "\u251c": "18" * 7 + "1f" + "18" * 8,
+         "\u2524": "18" * 7 + "f8" + "18" * 8, "\u2514": "18" * 7 + "1f" + "00" * 8, "\u2518": "18" * 7 + "f8" + "00" * 8}
+film_test.GLYPHS["console"].update({c: int(bits, 16) for c, bits in FRAME.items()})
+
+
+def box(*entries, footer=""):
+    line, side = "\u2500" * 74, "\u2502"
+    text = [f"\u250c{line}\u2510", f"{side}{' >':<74}{side}", f"\u251c{line}\u2524", f"{side}{'':<74}{side}", *(f"{side}{x:<74}{side}" for x in entries),
+            f"{side}{'':<74}{side}", f"\u251c{line}\u2524", f"{side} {footer:<54}Tab  M-Enter shell {side}", f"\u2514{line}\u2518"]
+    return "".join(f"{'':42}{x}\n" for x in text) + f"{'':62}agent:off  net:off  bat:n/a  10:41\n"
+
+
+BOX = box("   Type the name of a program.")
+USED = box(*(f"   {name:<53}{kind:>15}  " for name, kind in (("sleep", "program"), ("log out", "system"))), footer="Enter  run /usr/bin/sleep")
 CLEAR = object()
 
 
@@ -110,6 +126,9 @@ def main():
         check("a start as it should be: every check passes", fails == 0 and said.count("ok   - ") == 3, said)
         check("nothing is left of it, no serial log either", not left and not log, str(left))
 
+        said, fails, left, log = run(tmp, Installed(*SERVICES, CLEAR, FAILED + USED))
+        check("the same with entries in the box, those used most", fails == 0 and said.count("ok   - ") == 3, said)
+
         os.environ["SAYS"] = PASSPHRASE + "\r\n"
         said, fails, left, log = run(tmp, Installed(*SERVICES, CLEAR, FAILED + BOX))
         check("the passphrase on the serial line: that check fails, and only that",
@@ -117,9 +136,11 @@ def main():
 
         for what, machine, failed, told in (
             ("a row that should not be there", Installed(*SERVICES, CLEAR, PART + "\n" + FAILED + BOX),
-             "FAIL - the console: what the services say", "6 rows; not as they should be: rows [0, 1, 2, 3, 4, 5]"),
+             "FAIL - the console: what the services say", "12 rows; not as they should be: rows [0, 1, 2, 3, 4, 5]"),
+            ("a service that writes into the box", Installed(*SERVICES, CLEAR, FAILED + USED.replace("sleep ", "* " + PART + " ", 1).replace("program", "       ", 1)),
+             "FAIL - the console: what the services say", "12 rows; not as they should be: rows [5]"),
             ("something written after the login", Installed(*SERVICES, CLEAR, FAILED + BOX, *[" "] * 4, *[PART] * 40),
-             "FAIL - the console: nothing is written there afterwards", "not the same: rows [4]"),
+             "FAIL - the console: nothing is written there afterwards", "not the same: rows [10]"),
             ("the login does not come", Installed(*SERVICES, PART + "\n" + PASSPHRASE + "\n"), "FAIL - the console: the machine comes to the login",
              "it stopped at: the login (Stuck)"),
             ("the service does not come", Installed(PART + "\n"), "FAIL - the console: the machine comes to the login",

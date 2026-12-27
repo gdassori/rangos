@@ -621,14 +621,18 @@ def on_screen(q, disk, what, words, end, wrong):
     check(f"{what}: the passphrase could be typed", False)
 
 
-# The rows of the launcher that have anything on them (T08.15), without its lines, which the reader
-# does not know, under what a login has to be told. The box has the entries used most, or a hint.
-LOGGED_IN = [r" *Did not start: zz-broken \(see /var/log/messages\)", r" *>", r" *Type the name of a program\.", r" *Tab +M-Enter shell",
-             r" *agent:\S+ +net:.* bat:\S+ +\d\d:\d\d"]
+# The launcher (T08.15) under what a login has to be told, as the reader of the pictures sees it: a
+# line of the box is `-` and `|` to it, a corner may be a comma. In the box are the entries used
+# most, or a hint.
+EDGE, SIDES = r" *\S?-{74}\S?", r" *\| {74}\|"
+ABOVE = [r" *Did not start: zz-broken \(see /var/log/messages\)", EDGE, r" *\| > +\|", EDGE, SIDES]
+ENTRY = r" *\| .*\b(program|app|view|system|install|shell|directory)\b.* \|| *\| +Type the name of a program\. +\|"
+BELOW = [SIDES, EDGE, r" *\| (Enter  .*)? +Tab  M-Enter shell \|", EDGE, r" *agent:\S+ +net:.* bat:\S+ +\d\d:\d\d"]
 
 
 def wrong_logged_in(rows):
-    return [n for n in range(max(len(rows), len(LOGGED_IN))) if n >= len(rows) or n >= len(LOGGED_IN) or not re.fullmatch(LOGGED_IN[n], rows[n])]
+    want = ABOVE + [ENTRY] * max(1, len(rows) - len(ABOVE + BELOW)) + BELOW
+    return [n for n in range(len(want)) if n >= len(rows) or not re.fullmatch(want[n], rows[n])]
 
 
 def wrong_login_screen(rows):

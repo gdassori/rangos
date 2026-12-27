@@ -593,7 +593,7 @@ def unlock(op, passphrase):
 def rows(op):
     """What is on the screen, row by row, without the cursor, which blinks: at the end of a row,
     or inside one, as in the login screen, where a frame follows it. A row with nothing else
-    on it (the cursor, the lines of a box) is none."""
+    on it is none."""
     lines = (re.sub(rf"[_{film_read.UNKNOWN}]", " ", line).rstrip() for line in op.lines()[1])
     return [line for line in lines if line]
 

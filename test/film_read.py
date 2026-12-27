@@ -8,7 +8,7 @@ drawn in cells of one size: the kernel's console, and a terminal window with a f
 width. Each cell is compared with the glyphs of test/fixtures/film/glyphs.txt: its commonest
 colour is the ground, a pixel nearer to the colour farthest from it than to the ground is
 part of the letter, and the glyph with the fewest pixels that differ is the character. A
-cell that is like none of them (a line of a box, a block) reads as UNKNOWN.
+cell that is like none of them reads as UNKNOWN. The lines of a box are like `-` and `|`.
 """
 import os
 
