@@ -215,9 +215,10 @@ impl Entry {
             Target::Apk { package, sandbox: true } => {
                 Hint::No(format!("the package {package} belongs in the sandbox, and ao has no sandbox route yet ({})", task_of(ao, "--app")))
             }
-            // Its archive has to be known to the box first (D05.7), and nothing adds one yet.
+            // Its archive has to be known to the box first (D05.7), and nothing adds one yet. The task
+            // is written out: a look at the table of `rang` links all of `rang` into `ao`.
             Target::Deb { package, repo: Some(repo) } => {
-                Hint::No(format!("the package {package} is in the repository {repo}, which `rang repo` will add, and that is not built yet ({})", task_of(&crate::RANG, "repo")))
+                Hint::No(format!("the package {package} is in the repository {repo}, which `rang repo` will add, and that is not built yet (T05.8)"))
             }
             Target::Deb { package, repo: None } => route_line(ao, "--deb", &[package]),
             Target::Mise(tool) => route_line(ao, "mise", &[tool]),
@@ -288,7 +289,7 @@ fn reserved(ao: &Table, word: &str) -> bool {
     word.starts_with('-') || ao.verbs.iter().any(|v| v.name == word)
 }
 
-/// The task that owns the verb `verb` of `ao` (or of `rang`), from its row.
+/// The task that owns the verb `verb` of `ao`, from its row.
 fn task_of(ao: &Table, verb: &str) -> &'static str {
     ao.verbs.iter().find(|v| v.name == verb).map(|v| v.task).unwrap_or("no task")
 }
