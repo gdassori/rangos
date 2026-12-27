@@ -1119,6 +1119,27 @@ install_agent_defs() {
 	done
 }
 
+# install_theme (T08.6, D08.7): the canonical palette, copied from the live medium.
+# Like the agent definitions, only the paths this step owns have their modes changed.
+install_theme() {
+	palette=/usr/share/$PRODUCT_ID/theme/palette
+	[ -f "$palette" ] || die "no $palette on this medium (it is part of the image)"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	mkdir -p "$share/theme" || die "cannot create $share/theme"
+	chown 0:0 "$share/theme"
+	chmod 755 "$share/theme"
+	copy=$share/theme/palette
+	rm -f "$copy"
+	cp "$palette" "$copy" || die "cannot copy $palette to $copy"
+	chown 0:0 "$copy"
+	chmod 644 "$copy"
+}
+
 # install_commands (T05.6, D05.6): what the lookup for a command that is not found
 # (`ao which`) needs on the installed system, copied from this medium: the commands
 # database, /usr/share/<product id>/commands, and the two files that make a shell call the
@@ -1369,6 +1390,7 @@ install_ao() {
 	chown 0:0 "$target/usr/libexec/os/os-launcher"
 	chmod 755 "$target/usr/libexec/os/os-launcher"
 	install_agent_defs
+	install_theme
 
 	printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$target/etc/apk/repositories"
 

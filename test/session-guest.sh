@@ -151,10 +151,30 @@ steps 'type:rang session' keys:Enter "wait:1 ^\\[$PRODUCT_ID\\] .* an alert and 
 stepped "the status line has what os-status prints"
 is "its bar is the dark ground, not a colour, and the fields are on it" "#d8dee9 #14161b, #d8dee9 #14161b" "$(drawn "[$PRODUCT_ID]"), $(drawn ' and a field')"
 is "the window that is open is the accent" "#14161b #6fb1ff" "$(drawn ':agent')"
-is "an alert is black on the red of the palette" "#000000 #ff6b6b" "$(drawn 'an alert')"
+is "an alert uses the ground on the error colour of the palette" "#14161b #ff8585" "$(drawn 'an alert')"
 steps keys:C-Space keys::  'wait:1 ^:'
 is "what tmux asks is the accent as well" "#14161b #6fb1ff" "$(drawn ':')"
 steps keys:Escape keys:C-Space keys:d 'wait:1 ^\[detached'
+
+# --- damaged managed UI settings cannot prevent a new session -------------------------------------------
+fresh
+export XDG_CONFIG_HOME="$HOME/.config"
+rang theme os-light >/dev/null || exit 1
+ui="$HOME/.config/$PRODUCT_ID/theme/ui.conf"
+for damage in invalid missing; do
+    if [ "$damage" = invalid ]; then printf 'scale=9\n' > "$ui"; else rm -f "$ui"; fi
+    rang session --json > "$HOME/out" 2> "$HOME/err"
+    is "$damage UI settings: session still starts" "0 {\"session\":\"$PRODUCT_ID\",\"started\":true,\"attached\":0,\"windows\":[\"agent\",\"sh\"]}" "$? $(cat "$HOME/out")"
+    is "$damage UI settings: one fallback warning" "rang session: cannot read UI settings or palette; using os-dark" "$(cat "$HOME/err")"
+    case $(option dark-theme-black) in *'#14161b'*) ok "$damage UI settings: dark background";; *) bad "$damage UI settings: dark background";; esac
+    fresh
+done
+# Session itself does not mutate the damaged snapshot. Repair via the explicit command.
+[ ! -e "$ui" ] && ok "session did not recreate missing UI state" || bad "session did not recreate missing UI state"
+rang ui motion off > "$HOME/out" 2>"$HOME/err"
+is "explicit motion can repair missing settings" 0 "$?"
+grep -q "damaged UI settings replaced" "$HOME/err" && ok "repair says so" || bad "repair says so"
+rm -rf "$HOME/.config/$PRODUCT_ID"
 
 # --- the person's own ~/.tmux.conf, with a line tmux does not take ----------------------------------------------
 fresh
