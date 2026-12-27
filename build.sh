@@ -805,6 +805,11 @@ rootfs() {
   # ao-priv (T05.2): the root half of `ao add|try|rm` is the same binary under a second
   # name. The installer copies both onto the installed system.
   ln -sf /usr/bin/ao "$OUT/rootfs/usr/libexec/os/ao-priv" || return 1
+  # os-netstate (T08.2, D08.2): the service that writes /run/os/net.state is rang under a
+  # second name. It and its init script are content of the product, not of the live medium
+  # alone, so the script is not a file of overlay/.
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-netstate" || return 1
+  install -m 755 cli/data/session/os-netstate "$OUT/rootfs/etc/init.d/os-netstate" || return 1
   # What makes the boot image of the installed system (T02.18, D02.9): the installer copies
   # it there and runs it; nothing on the live medium calls it. Not a file of overlay/, which
   # is what the live medium alone has (D02.15).
@@ -979,7 +984,7 @@ if ! in_alpine; then
   # SOURCE_DATE_EPOCH passes through when it is set; BUILD_EPOCH is the commit time the
   # build falls back to (need_epoch), read here because the container has no git.
   BUILD_EPOCH=$(git log -1 --format=%ct 2>/dev/null) || BUILD_EPOCH=
-  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" \
+  exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" -e CI \
     -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_VERIFY="${BUILD_VERIFY:-}" \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
