@@ -1,7 +1,7 @@
 //! The text skin on a real terminal (D08.10): the loop that owns it. It draws the `State`
 //! (`draw`), maps the terminal's keys to the box's (`state::Key`), and takes the steps a
 //! key asks for: a program in the foreground of this terminal (`job`), and the box again
-//! when it ends.
+//! when it ends. In a popup of tmux the program is a window instead (`window`).
 //!
 //! The first frame is drawn before anything is read: the sources are read by a thread
 //! and the rows arrive behind the frame; typing is taken from the first frame on. Once
@@ -17,6 +17,7 @@ use crate::job::{self, Ended, Tty};
 use crate::session::{self, Opts};
 use crate::state::{Key, Request, State, Step, Then};
 use crate::status::{self, Places};
+use crate::window;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, size, Clear, ClearType};
@@ -33,7 +34,7 @@ pub static STARTED: OnceLock<Instant> = OnceLock::new();
 
 /// A program that ran for less than this, or that failed, keeps its output on screen
 /// until a key is pressed.
-const HOLD_UNDER: Duration = Duration::from_millis(1500);
+pub(crate) const HOLD_UNDER: Duration = Duration::from_millis(1500);
 
 /// The sources are read again when a line is begun and they were read longer ago than this.
 const READ_AGAIN_AFTER: Duration = Duration::from_secs(5);
@@ -109,7 +110,7 @@ pub fn translate(k: &KeyEvent) -> Option<Key> {
 /// Whether a program's output is held. `short`: it ran for less than `HOLD_UNDER`. A shell
 /// that was used ends with the status of its last command, and one left at once with 0:
 /// only both together are a shell that did not come up.
-fn holds(code: i32, short: bool, shell: bool) -> bool {
+pub(crate) fn holds(code: i32, short: bool, shell: bool) -> bool {
     if shell {
         code != 0 && short
     } else {
@@ -119,7 +120,7 @@ fn holds(code: i32, short: bool, shell: bool) -> bool {
 
 /// The line that holds a program's output: `[exit N] press a key`, on the screen the
 /// program wrote to, until any key.
-fn hold(code: i32) {
+pub(crate) fn hold(code: i32) {
     let _ = enable_raw_mode();
     // On a line of its own, whether or not the program ended its last one, and without
     // asking the terminal where its cursor is (the answer is input, which may never
@@ -171,6 +172,11 @@ struct Started {
     shell: bool,
     shown: String,
     then: Option<Then>,
+}
+
+/// The program in a window of tmux, and the launch in the history.
+fn in_window(setup: &Setup, request: &Request) -> Result<(), String> {
+    window::open(request).map(|()| session::record(setup, request))
 }
 
 pub fn run(opts: &Opts, setup: &Setup) -> u8 {
@@ -249,7 +255,9 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
         }
         let drawn = terminal.draw(|f| {
             let area = f.area();
-            let cursor = draw::draw(f.buffer_mut(), area, &st, &status_line, &theme);
+            // Under a popup the status line of tmux has the same fields.
+            let status_line = if opts.popup { "" } else { &status_line };
+            let cursor = draw::draw(f.buffer_mut(), area, &st, status_line, &theme);
             f.set_cursor_position(cursor);
         });
         if drawn.is_err() {
@@ -298,6 +306,15 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             let fore = match step {
                 Step::Stay | Step::Ask(_) => None,
                 Step::Quit => break 'main 0,
+                // In a popup a program is a window of its own, and the popup is over. (`ao`,
+                // asked to install what was typed, stays in the popup: it has questions.)
+                Step::Run(request) if opts.popup && request.then.is_none() => match in_window(setup, &request) {
+                    Ok(()) => break 'main 0,
+                    Err(why) => {
+                        st.note = Some(why);
+                        None
+                    }
+                },
                 Step::Run(request) => Some(Fore::Start(request)),
                 Step::Resume => {
                     st.job = None;
@@ -349,6 +366,10 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                                 // Where the command is now: the rows from before do not know.
                                 let index = setup.at_now().index();
                                 match ao::installed(&index, &then.words, &mut |name| ao::ask(&index, name)) {
+                                    Ok(argv) if opts.popup => match in_window(setup, &then.request(argv)) {
+                                        Ok(()) => break 'main 0,
+                                        Err(why) => failed = Some(why),
+                                    },
                                     Ok(argv) => {
                                         next = Some(Fore::Start(then.request(argv)));
                                         continue;

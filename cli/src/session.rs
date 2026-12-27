@@ -49,6 +49,8 @@ pub fn man() -> String {
     s += ".PP\n";
     s += "When the call starts the tmux server, the options are: prefix C\\-Space, mouse on, set\\-clipboard on, escape\\-time 10, history\\-limit 50000, default\\-terminal tmux\\-256color, default\\-shell the login shell of the account, and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \\fBtmux\\fR was used before, keeps the options it has, and the session is added to it.\n";
     s += ".PP\n";
+    s += "M\\-Space, with no prefix, opens the launcher in a popup (LAUNCHER, \\fB\\-\\-popup\\fR): what is chosen there is a new window.\n";
+    s += ".PP\n";
     s += "Called inside the session it says so and does nothing; inside another session of the same tmux server it switches this terminal to the layout; inside another tmux server it refuses. When the standard input or output is not a terminal it starts the session if there is none, attaches nothing and says so. With \\-\\-json it does the same and prints one object: \\fBsession\\fR (its name), \\fBstarted\\fR (true when this call started it), \\fBattached\\fR (how many terminals are attached to it) and \\fBwindows\\fR (their names, in order).\n";
     s += ".PP\n";
     s += "Exit status: 0 detached, the session ended, or nothing had to be attached; 1 tmux is not installed or failed, the login shell of the account cannot be run, or this is another tmux; 2 usage error.\n";
@@ -246,6 +248,11 @@ fn config(shell: &str, status: bool, files: &[PathBuf]) -> Vec<Vec<OsString>> {
         commands.push(words(&["set-option", "-g", "status-right-length", "80"]));
         commands.push(words(&["set-option", "-g", "status-right", &format!("#({STATUS})")]));
     }
+    // M-Space, with no prefix: the launcher (D08.10), as wide as its box and high enough for
+    // all its rows. Its words are an argv, and it starts where the pane under it is. One that
+    // could not run (-EE: a status that is not 0) stays, with what it said.
+    let popup = ["bind-key", "-n", "M-Space", "display-popup", "-EE", "-B", "-w", "76", "-h", "20", "-d", "#{pane_current_path}", crate::launcher::HELPER, "--popup"];
+    commands.push(words(&popup));
     for f in files {
         commands.push(vec!["source-file".into(), "-q".into(), f.clone().into_os_string()]);
     }
@@ -399,6 +406,7 @@ mod tests {
             "set-option -g default-terminal tmux-256color",
             "set-option -g default-shell /bin/any-shell",
             "set-option -g status-interval 5",
+            "bind-key -n M-Space display-popup -EE -B -w 76 -h 20 -d #{pane_current_path} /usr/libexec/os/os-launcher --popup",
             "set-option -g status-right #(/usr/libexec/os/os-status)",
         ] {
             assert!(l.iter().any(|x| x == want), "{want}");

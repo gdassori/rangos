@@ -290,9 +290,16 @@ impl State {
     }
 
     /// The rows of the line, again: after an edit, when the index arrives, after a launch.
+    /// They can be other rows than before: the selection stays on the agent's row when it was
+    /// there, and never comes to it by itself while there is another one.
     pub fn refresh(&mut self, loaded: Option<&Loaded>) {
+        let chosen = self.selected > 0 && self.on_agent();
         self.rows = loaded.map(|l| cli::answer(&l.index, self.shown())).unwrap_or_default();
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        if chosen || self.on_agent() {
+            let place = self.rows.iter().position(|(h, _)| h.row.kind == Kind::Agent);
+            self.selected = place.filter(|_| chosen).unwrap_or(0);
+        }
         if self.job.is_none() {
             self.on_job = false;
         }
@@ -306,7 +313,23 @@ impl State {
         self.on_job = self.job.is_some();
     }
 
+    /// The agent's row is the selected one.
+    fn on_agent(&self) -> bool {
+        self.rows.get(self.selected).is_some_and(|(h, _)| h.row.kind == Kind::Agent)
+    }
+
+    /// The selection goes to this row. The agent gets the line as it was typed: that is what
+    /// the box shows then, not what `Tab` made of it.
+    fn select(&mut self, i: usize) {
+        self.selected = i;
+        self.on_job = false;
+        if let (true, Some(typed)) = (self.on_agent(), &self.shown_for) {
+            self.text = typed.clone();
+        }
+    }
+
     fn edited(&mut self, loaded: Option<&Loaded>) {
+        self.rows.clear();
         self.shown_for = None;
         self.recall = None;
         self.selected = 0;
@@ -328,7 +351,7 @@ impl State {
     pub fn ghost(&self) -> String {
         let Some((hit, _)) = self.current() else { return String::new() };
         let typed = &self.text;
-        if typed.is_empty() || self.shown_for.is_some() || typed.contains(|c: char| c.is_whitespace() || "'\"?#".contains(c)) {
+        if typed.is_empty() || self.on_agent() || self.shown_for.is_some() || typed.contains(|c: char| c.is_whitespace() || "'\"?#".contains(c)) {
             return String::new();
         }
         let name = &hit.row.name;
@@ -480,7 +503,7 @@ impl State {
         let line_of = |st: &State, i: usize| {
             let row = &st.rows[i].0.row;
             match row.kind {
-                Kind::Shell => None,
+                Kind::Shell | Kind::Agent => None,
                 // A directory is a word of the line, and nothing follows it yet.
                 Kind::Directory => requote(&row.name).map(|w| replace_first(st.shown(), &w, false)),
                 _ => requote(&row.name).map(|w| replace_first(st.shown(), if row.kind.takes_arguments() { &w } else { &row.name }, row.kind.takes_arguments())),
@@ -496,11 +519,15 @@ impl State {
         }
         let here = line_of(self, self.selected);
         let cycling = self.shown_for.is_some();
-        // A name that cannot be typed (and the shell's row, which has none): Enter runs
-        // the row, Tab has nothing to write.
+        // A name that cannot be typed (and the shell's row and the agent's, which have none):
+        // Enter runs the row, Tab has nothing to write.
         let Some(here) = here.or(cycling.then(String::new)) else { return };
         if cycling || here.trim_end() == self.text.trim_end() {
             self.selected = (self.selected + 1) % self.rows.len();
+            // The agent's row has no name to complete: Tab passes over it.
+            if self.on_agent() {
+                self.selected = (self.selected + 1) % self.rows.len();
+            }
         }
         let typed = self.shown().to_string();
         // On a row whose name cannot be typed the line is what was typed.
@@ -565,7 +592,7 @@ impl State {
                         self.recall = Some(next);
                     }
                 } else if self.selected > 0 && !self.on_job {
-                    self.selected -= 1;
+                    self.select(self.selected - 1);
                 } else if self.job.is_some() {
                     self.on_job = true;
                 }
@@ -580,14 +607,16 @@ impl State {
                 } else if self.on_job {
                     self.on_job = self.rows.is_empty();
                 } else if self.selected + 1 < self.rows.len() {
-                    self.selected += 1;
+                    self.select(self.selected + 1);
                 }
             }
             Key::Pick(i) => {
                 if i < self.rows.len() {
-                    self.selected = i;
-                    self.on_job = false;
-                    return self.enter(loaded);
+                    self.select(i);
+                    // What is typed goes to the agent on Enter alone.
+                    if !self.on_agent() {
+                        return self.enter(loaded);
+                    }
                 }
             }
             Key::Enter => return self.enter(loaded),

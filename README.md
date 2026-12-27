@@ -200,6 +200,11 @@ login. `M-Enter` gives a shell there and `exit` comes back; the row `log out` en
 the launcher ends in any other way there is a shell in its place, and a line that says so
 (`/usr/libexec/os/session-tty`). The login shell of the account is not changed.
 
+The last row, `Ask <agent>`, hands the typed line to the active agent, as one argument and only
+on Enter there; start the line with `?` to have that row first. With no agent chosen the row is
+`Set up an agent`. Inside `rang session`, `M-Space` opens the launcher in a popup, and what is
+chosen there is a new tmux window named after it.
+
 Of the system actions `session`, `shell`, `agent` and `log out` work today; the others are listed, say that they are
 not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
 details:
