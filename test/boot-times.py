@@ -16,6 +16,7 @@ import json, os, re, statistics, tomllib
 
 BOOTS = 3
 MARKS = "/run/boot-times"
+TICK = 0.01  # seconds: a mark is what /proc/uptime says, which is cut off after two decimals
 # In the kernel command line a double quote ends the word, so the shell gets along without one.
 HOOK = (r"bt() { read -r bt_t _ </proc/uptime; echo $1 $RC_SVCNAME $bt_t >>" + MARKS + r"; }; "
         r"if [ -e /run/openrc/starting/$RC_SVCNAME ]; then bt start; trap bt\ end 0; else bt depend; fi")
@@ -60,16 +61,20 @@ def phases(total, marks, enabled):
     if lost:
         raise ValueError("no start or no end of " + ", ".join(lost))
     took = {s: end[s] - start[s] for s in start}
-    between = ready - init - sum(took.values())
     wrong = [s for s in start if not init <= start[s] <= end[s] <= ready]
-    if wrong or not (unpacked or 0) <= init <= ready <= total or between < -0.005:
+    if wrong or not (unpacked or 0) <= init <= ready <= total:
         raise ValueError("out of order: " + (", ".join(wrong) or "the phases"))
+    # OpenRC starts one service after the other (rc_parallel is off).
+    order = sorted(start, key=lambda s: (start[s], end[s]))
+    for before, after in zip(order, order[1:]):
+        if round(end[before] - start[after], 2) > TICK:
+            raise ValueError(f"at the same time: {before} and {after}")
     found = {"from power on": total, "firmware, loader": total - ready, "from the kernel": ready,
              "kernel to init": init, "initrd unpacked at": unpacked}
     for name, services in GROUPS:
         found[name] = sum(took[s] for s in services if s in took) if took.keys() & set(services) else None
     found["other services"] = sum(took.values()) - sum(found[name] or 0 for name, _ in GROUPS)
-    found["between"] = between
+    found["between"] = ready - init - sum(took.values())
     found["services"] = took
     found["cache"] = bool(re.search(r"(?m)^same dependencies$", marks)) and not re.search(r"(?m)^depend \S+ \d", marks)
     return found

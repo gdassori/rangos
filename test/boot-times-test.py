@@ -112,6 +112,15 @@ check("a service that ends before it starts", 1, broken, change=lambda t: t.repl
 check("a service that ends after OS-READY", 1, broken, change=lambda t: t.replace("end dbus 0.72", "end dbus 1.95"), **hw)
 check("two services at the same time", 1, broken,
       change=lambda t: t.replace("end udev 0.52", "end udev 1.70").replace("end dbus 0.72", "end dbus 1.70"), **hw)
+# udev from 0.50 to 0.60 s, and dbus from <begin> on; init at 0.40, OS-READY at 1.80.
+together = "at the same time: udev and dbus"
+for begin, rc, says, what in (("0.55", 1, together, "two services that overlap, with time to spare before OS-READY"),
+                              ("0.58", 1, together, "two that overlap by two hundredths"),
+                              ("0.59", 0, "ok   - core-hw: 3 boots", "two that overlap by a hundredth, the last digit of a mark"),
+                              ("0.60", 0, "ok   - core-hw: 3 boots", "two that touch")):
+    others = "".join(f"start {s} 0.{i}0\nend {s} 0.{i}2\n" for i, s in ((7, "udev-trigger"), (8, "elogind"), (9, "networkmanager")))
+    text = f"start udev 0.50\nend udev 0.60\nstart dbus {begin}\nend dbus 0.65\n{others}start os-ready 1.80\n"
+    check(what, rc, says, change=lambda _, text=text: text, **hw)
 check("a time that is not a number", 1, broken, change=lambda t: t.replace("end dbus 0.72", "end dbus nan"), **hw)
 check("the same start twice", 1, broken, change=lambda t: t + "start dbus 0.71\n", **hw)
 check("OS-READY before init", 1, broken, readies=("0.10",) * 3, **hw)
