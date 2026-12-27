@@ -74,6 +74,7 @@ all() { a_text=$1; shift; for a_line in "$@"; do line "$a_text" "$a_line" || ret
 tagged() { printf '%s\n' "$1" | sed -n "s/^$2: //p"; }
 
 PAGE="$ROOT/docs/recovery.md"
+. "$TESTDIR/page-steps.sh"
 # The steps of the page, in the order the page has them.
 STEPS="unlock mount backup check repair-checkout repair-edit close reboot after"
 # The package the damaged list names. It is the page's example too: its hand edit removes
@@ -103,43 +104,8 @@ fill() {
 
 # --- the page ---
 
-# page_names: the step names of the page, in its order, on one line.
-page_names() { sed -n 's/^<!-- recovery-step: \([a-z-]*\) -->$/\1/p' "$PAGE" | tr '\n' ' ' | sed 's/ $//'; }
-# page_wellformed: every step marker is followed by one `sh` block, every `sh` block has a
-# marker, and a block holds only command lines (no blank line, no comment).
-page_wellformed() {
-	awk '
-		/^<!-- recovery-step: [a-z-]+ -->$/ { if (want) wrong = 1; want = 1; steps++; next }
-		/^```sh$/ { if (!want) wrong = 1; want = 0; inblock = 1; n = 0; next }
-		/^```$/ && inblock { if (n == 0) wrong = 1; inblock = 0; next }
-		inblock { n++; if ($0 == "" || $0 ~ /^[ \t]*#/) wrong = 1; next }
-		want && $0 != "" { wrong = 1 }
-		END { exit (wrong || want || inblock || steps == 0) ? 1 : 0 }
-	' "$PAGE"
-}
-# step_lines <step>: the command lines of that block.
-step_lines() {
-	awk -v step="$1" '
-		/^<!-- recovery-step: [a-z-]+ -->$/ { name = $3; next }
-		/^```sh$/ { inblock = 1; next }
-		/^```$/ { inblock = 0; name = ""; next }
-		inblock && name == step { print }
-	' "$PAGE"
-}
-# transcript <label> <step>...: guest text that runs the lines of those blocks, in order.
-# Each line is shown first, as "[<label>/<step>.<n>] $ <line>", then run exactly as the page
-# has it, then its exit status is recorded as "[<label>/<step>.<n>] rc=<status>".
-transcript() {
-	t_label=$1
-	shift
-	for t_step; do
-		step_lines "$t_step" | awk -v id="$t_label/$t_step" '{
-			printf "cat <<'\''PAGE_LINE'\''\n[%s.%d] $ %s\nPAGE_LINE\n", id, NR, $0
-			printf "%s\n", $0
-			printf "echo \"[%s.%d] rc=$?\"\n", id, NR
-		}'
-	done
-}
+# The steps of the last part of the page (esp-...) are test/esp-boot.sh's.
+page_names() { step_names | sed '/^esp-/d' | tr '\n' ' ' | sed 's/ $//'; }
 # said <text> <label>/<step>.<n>: what that command printed.
 said() {
 	printf '%s\n' "$1" | awk -v b="[$2] \$ " -v e="[$2] rc=" '
