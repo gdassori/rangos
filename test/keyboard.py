@@ -62,19 +62,27 @@ class Keyboard(screen.Case):
         out, status = qemu.run_capture(self.vm, command, timeout=timeout * SLOW)
         return (out or "").replace("\r", "").strip(), status
 
+    # The next two are the only places that know how one gets from a login to a shell on the
+    # text console, and from there out again (T08.15: the launcher is what a login starts).
     def shell(self, what, never=None):
-        """Waits for a shell of the account on the text console, once somebody has logged in.
-        This is the only place that knows how one gets there: today it is what the login
-        starts, and its prompt is the last thing on the screen (F97)."""
-        if self.comes(what, PROMPT + film_record.REST, last=True, timeout=120, never=never):
-            return True
+        """Waits until the account is logged in, then for a shell of it: its prompt is the last
+        thing on the screen."""
+        if self.comes(what, film_record.BOX, timeout=120, never=never):
+            self.op.key("alt", "ret")
+            if self.comes("Alt+Enter in the launcher gives a shell", PROMPT + film_record.REST, last=True):
+                return True
         # Which half it was, without a word of what the screen shows.
         lines = self.op.lines()[1]
         out, _ = self.run("ps -o user,tty,args | grep -E ' 4,1 |greet|session-tty' | grep -v grep")
-        print(f"  the system runs (root answers on the serial line); a prompt is on the screen: {any(re.search(PROMPT, l) for l in lines)}, "
-              f"on its last line: {bool(re.search(PROMPT, film_read.last_line(lines)))}; "
-              f"lines of services: {sum(l.startswith(' *') for l in lines)}; processes on the consoles:\n{out}", flush=True)
+        there = [name for name, sign in (("the launcher", film_record.BOX), ("a prompt", PROMPT)) if any(re.search(sign, line) for line in lines)]
+        print(f"  the system runs: root answers on the serial line; on the screen: {' and '.join(there) or 'neither the launcher nor a prompt'}, "
+              f"{sum(line.startswith(' *') for line in lines)} lines of services; processes on the console:\n{out}", flush=True)
         return False
+
+    def logout(self):
+        press(self.op, "exit\n")
+        if self.comes("`exit` brings the launcher back", film_record.BOX):
+            press(self.op, "log out\n")
 
     def answers(self, what, question, secret):
         """Types a secret at its question; Enter only if nothing of it is on the screen."""
@@ -128,10 +136,9 @@ def unlocked(case, secret):
         return False
     if not opened(case):
         return False
-    # Before F97 the last services wrote over the prompt of a login that was there already.
     out, _ = case.run("i=0; until rc-service -q local status || [ $i -ge 60 ]; do i=$((i + 1)); sleep 1; done; udevadm settle; rc-service -C local status")
     case.check("the start has come to its end", "started" in out, out)
-    return case.shell("the login asks nothing more: the layout is no strange file in the boot image (T08.1)", never=screen.LOGIN)
+    return case.shell("the account is logged in and was asked nothing more: the layout is no strange file in the boot image (T08.1)", never=screen.LOGIN)
 
 
 def opened(case):
@@ -176,6 +183,9 @@ def first(case):
     out, _ = case.run("rc-service -C loadkmap status; cmp /etc/keymap/it.bmap.gz /usr/share/*/keyboard/maps/it.bmap.gz && ls -A /etc/keymap | cat")
     case.check("the console has it from the one file in /etc/keymap, by the service loadkmap", "started" in out and out.endswith("\nit.bmap.gz"), out)
 
+    out, _ = case.run("tr '\\0' '\\n' < /proc/$(pidof os-launcher)/environ | grep ^XKB | sort | tr '\\n' ' '")
+    case.check("the launcher has the layout for the desktop, and so has what is started from it", out == "XKB_DEFAULT_LAYOUT=it XKB_DEFAULT_VARIANT=", out)
+
     press(op, "sway 2>/tmp/sway.log\n")
     try:
         op.window("a terminal in sway", "foot", timeout=60 * SLOW)
@@ -192,7 +202,7 @@ def first(case):
     # Out of sway and of the shell: the login screen, which asks for the password.
     press(op, "swaymsg exit\n")
     op.pause(3 * SLOW)
-    press(op, "exit\n")
+    case.logout()
     if case.comes("after the logout the login screen is there, with the account", rf"Username: {os.environ['LOGIN_USER']}\b"):
         press(op, "\n")
         op.pause(1 * SLOW)
