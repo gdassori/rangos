@@ -138,7 +138,7 @@ boot() {
 # --- 2. boot 1, with a network interface. ---
 script1=$(cat <<'GUEST'
 echo "WHOAMI: $(id -un) $(id -u)"
-# F35: the installed system's own networking service, nothing done by hand here.
+# F35: the installed system's own network (NetworkManager, T11.21), nothing done by hand here.
 i=0
 until ip -4 addr show eth0 2>/dev/null | grep -q 'inet ' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
 echo "NET-ADDR: [$(ip -4 addr show eth0 2>/dev/null | awk '/inet / {print $2}')]"
@@ -153,9 +153,11 @@ doas sh -s <<'ROOTSH'
 export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 # F39: the root account is locked.
 awk -F: '$1=="root" {print "ROOT-SHADOW: " ($2=="" ? "empty" : ($2 ~ /^[!*]/ ? "locked" : "set"))}' /etc/shadow
-for f in doas.d/ao.conf init.d/os-try-gc runlevels/default/os-try-gc runlevels/boot/networking apk/repositories network/interfaces; do
+for f in doas.d/ao.conf init.d/os-try-gc runlevels/default/os-try-gc runlevels/default/networkmanager apk/repositories network/interfaces; do
 	if git -C /etc ls-files --error-unmatch "$f" >/dev/null 2>&1; then echo "TRACKED: $f"; fi
 done
+# T11.21: this disk was installed over cable.
+echo "WIFI-CARRIED: $(ls -A /etc/NetworkManager/system-connections | wc -l)"
 echo "DOAS-D: [$(ls /etc/doas.d | tr '\n' ' ')]"
 echo "DOAS-CONF-PERMITS: $(grep -c '^[[:space:]]*permit' /etc/doas.conf)"
 sed -n 's/^[[:space:]]*permit/AO-RULE: permit/p' /etc/doas.d/ao.conf
@@ -228,11 +230,12 @@ else
 	bad "first boot, network up: one commit, git status reports only the test's own two files"
 fi
 if all "$out" "TRACKED: doas.d/ao.conf" "TRACKED: init.d/os-try-gc" "TRACKED: runlevels/default/os-try-gc" \
-	"TRACKED: runlevels/boot/networking" "TRACKED: apk/repositories" "TRACKED: network/interfaces"; then
+	"TRACKED: runlevels/default/networkmanager" "TRACKED: apk/repositories" "TRACKED: network/interfaces"; then
 	ok "the install commit holds the doas rule, os-try-gc, the repositories and the network setup"
 else
 	bad "the install commit holds the doas rule, os-try-gc, the repositories and the network setup"
 fi
+check "T11.21: an install over cable carries no network connection over" line "$out" "WIFI-CARRIED: 0"
 check "F39: root's password field in /etc/shadow is locked (starts with ! or *)" line "$out" "ROOT-SHADOW: locked"
 if all "$out" "SU-NULL-RC=1" "SU-NULL-ROOT: 0"; then
 	ok "F39: su -c ... root </dev/null as $DEFAULT_USER is refused (no uid 0)"
