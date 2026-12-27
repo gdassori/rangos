@@ -14,7 +14,8 @@
 #   - two views in the directory of the user's views, copied there by test/mkinstalled.sh:
 #     the system ships none yet.
 # eudev, which tells sway of the keyboard and the mouse, is the installer's own (T11.21).
-# The login is the installer's own (T08.1), and it gives a shell. When it starts the session
+# The login is the installer's own (T08.1), and it gives the launcher (T08.15), which has what
+# the profile script below sets. When it starts the session
 # itself, the profile script below goes, and so does the typed `sway` in test/film_record.py
 # (login).
 
@@ -110,6 +111,8 @@ bright4=6fb1ff
 bright5=f08bd8
 bright6=7fd3dc
 bright7=ffffff
+# Text drawn dim: the muted text of D08.10, 8.6:1 on this ground (foot's own is 5.9:1).
+dim7=a9b4c6
 FILMFOOT
 
 cat > /mnt/etc/profile.d/film-session.sh <<'FILMPROFILE'
@@ -120,17 +123,6 @@ if [ "$(tty)" = /dev/tty1 ]; then
 fi
 FILMPROFILE
 
-# The shell of the login is on the screen before the last services have started, and the
-# console of an install is on the screen too (T02.19): what those say is written over its
-# prompt. That is so on every installed system (finding F97); only here it is kept quiet.
-for s in seatd local; do
-	cat >> "/mnt/etc/conf.d/$s" <<'FILMQUIET'
-
-# Test disk only (test/film-disk-guest.sh).
-if grep -qw os.film=1 /proc/cmdline; then export EINFO_QUIET=yes; fi
-FILMQUIET
-done
-
 mkdir -p /mnt/etc/chromium
 # No first-run page and no question about the default browser.
 echo 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland --no-first-run --no-default-browser-check"' \
@@ -139,10 +131,9 @@ echo 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland --no-first-run --
 cat > /mnt/usr/local/bin/film-start.sh <<'FILMSTART'
 #!/bin/sh
 # Test disk only: run by /etc/local.d/report.start in the boot that is filmed (os.film=1 on
-# the kernel command line). Prints nothing on the screen; /run/film-ready is there when it is
-# done, and test/film_record.py starts sway after that.
+# the kernel command line). Prints nothing on the screen. The login waits for it, as for
+# every service (F97), so sway finds the keyboard and the mouse when it is typed.
 exec >/dev/null 2>&1
 udevadm settle --timeout=10
-: > /run/film-ready
 FILMSTART
 chmod +x /mnt/usr/local/bin/film-start.sh

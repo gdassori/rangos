@@ -5,10 +5,16 @@ same texts in the finished film; test/film-test.py checks both. Pure python3 std
 
 A picture is (width, height, pixels), three bytes per pixel. The text the film shows is
 drawn in cells of one size: the kernel's console, and a terminal window with a font of fixed
-width. Each cell is compared with the glyphs of test/fixtures/film/glyphs.txt: its commonest
-colour is the ground, a pixel nearer to the colour farthest from it than to the ground is
-part of the letter, and the glyph with the fewest pixels that differ is the character. A
-cell that is like none of them (a line of a box, a block) reads as UNKNOWN.
+width. Each cell is compared with the glyphs of test/fixtures/film/glyphs.txt: the colour of
+more than half of it is the ground, or else the median of its pixels, a pixel nearer to the
+colour farthest from it than to the ground is part of the letter, and the glyph with the
+fewest pixels that differ is the character. A cell that is like none of them reads as
+UNKNOWN. The lines of a box are like `-` and `|`.
+
+The median, and not the commonest colour, because of the encoder (F102): in a frame of the film
+a ground of a strong colour is dozens of colours, a few pixels each (the lime of tmux's status
+line), and one of the letter may be the commonest. The cell was then read inside out. No
+letter covers half of its cell, so the median is a colour of the ground.
 """
 import os
 
@@ -53,6 +59,8 @@ class Reader:
         for p in pixels:
             counts[p] = counts.get(p, 0) + 1
         ground = max(counts, key=counts.get)
+        if counts[ground] * 2 <= len(pixels):
+            ground = bytes(sorted(cell[i::3])[len(pixels) // 2] for i in range(3))
         apart = {p: abs(p[0] - ground[0]) + abs(p[1] - ground[1]) + abs(p[2] - ground[2]) for p in counts}
         most = max(apart.values())
         char = " "

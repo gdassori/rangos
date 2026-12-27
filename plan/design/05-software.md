@@ -278,8 +278,13 @@ design (9, 6); views (7).
   `rang generations` marks what needs the network, `rang rollback` names the packages.
 - Finding F90 (b): apk ends with 0 when the boot image could not be made. `ao`, `rang apply` and
   `rang rollback` compare the kernel in the image with the installed one afterwards; exit status
-  5 means "done and recorded, but the machine still starts the kernel it had". `rang apply`
-  makes the image again.
+  5 means "done and recorded, but the machine still starts with the image it had". `rang apply`
+  makes the image again. `boot-image` leaves a mark when it fails, so that this holds too when
+  the kernel is the same and only files of `/etc` in the image changed.
+- A partition that was not found in order at this boot (F93, status 3 of `boot-image`): the
+  same. The change is finished and recorded, the image stays, and the last line has the reason
+  and the way out. Rejected: refusing beforehand, which would stop a stopped rollback from
+  ending, and somebody from going back just when the machine is in trouble.
 - Rejected: a boot entry per generation (X22); undoing a half-done rollback automatically (the
   cause, such as a full disk, would stop that too); refilling an emptied cache in the background.
 - Room for it: `installer run` asks apk for both sizes, and refuses a disk too small for the

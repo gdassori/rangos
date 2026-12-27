@@ -8,10 +8,13 @@
 # first image with it too. By hand, as root and without arguments: the image is made again
 # for the kernel that is installed.
 #
-# Usage: boot-image [<kernel flavor> [<new version> [<old version>]]]
-#   The arguments are those of kernel-hooks. Only the flavor counts, and only linux-lts is
-#   started by this system: for another one nothing is done. The version is asked of the
-#   installed package.
+# Usage: boot-image [--unchecked] [<kernel flavor> [<new version> [<old version>]]]
+#   --unchecked: writes to the ESP although no check at boot has found it in order. Right only
+#   where this system has not been started from its disk: for the installer, which has just made
+#   the partition, and from the live medium, after fsck.vfat has found nothing there.
+#   The other arguments are those of kernel-hooks, which never gives that one. Only the flavor
+#   counts, and only linux-lts is started by this system: for another one nothing is done. The
+#   version is asked of the installed package.
 #
 # What holds, whatever fails and wherever it is interrupted:
 #   - one run at a time: a run under apk and one by hand use the same names, so everything
@@ -28,6 +31,12 @@
 #     of the kernel it replaces, and an image without them would start a system that can
 #     load no driver: not of the network, nor of the file system of the ESP, which is what
 #     a repair needs. A second set of hard links to them is kept under $KEEP for that.
+# Without $CHECKED (esp-check makes it at boot when it knows the ESP to be in order), or with its
+# notice, nothing is written there: a new image on a damaged file system is how the good one is
+# lost. Status 3. Where /run cannot be written an old $CHECKED could stay: there the lock, which is
+# beside it, cannot be opened.
+# A run that failed leaves $OWED, and the next one that makes the image takes it away: `rang apply`
+# looks for it (T05.12), so nobody needs a root shell for that.
 # A failure says what is on the ESP after it, and ends with status 1, which kernel-hooks
 # repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
 # transaction of apk).
@@ -60,7 +69,10 @@ KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|in
 '|media/(cdrom|floppy|usb)|s?bin/[^/]+|lib/[^/]+\.so(\.[0-9.]+)?|lib/(modules|firmware|mdev)(/.*)?'\
 '|etc/(fstab|group|passwd|mdev\.conf|apk|(apk/keys|modprobe\.d|keymap)(/[^/]+)?))$'
 KEEP=/var/lib/boot-image/modules
+OWED=/var/lib/boot-image/owed
 LOCK=/run/boot-image.lock
+CHECKED=/run/esp.checked
+NOTICE=/run/os/esp.notice
 # Seconds. A run takes some ten; a slow machine a few minutes.
 LOCK_WAIT=300
 
@@ -70,6 +82,7 @@ tmp=
 mine=
 # What is true of the boot image if this run fails now: the second line of every failure.
 state="this run has not changed the boot image"
+status=1
 cleanup() {
 	[ -z "$mine" ] || rm -f "$IMAGE.new"
 	[ -z "$tmp" ] || rm -rf "$tmp"
@@ -80,7 +93,8 @@ fail() {
 		say "ERROR: $state"
 		say "ERROR: when that is put right, run as root: /usr/libexec/os/boot-image"
 	} >&2
-	exit 1
+	(mkdir -p "${OWED%/*}" && : > "$OWED") 2> /dev/null || say "WARNING: cannot write $OWED: rang apply will not know of this" >&2
+	exit "$status"
 }
 
 # image_version <image>: the kernel version recorded in it; nothing if there is no such
@@ -170,6 +184,8 @@ only_passphrase() {
 	why=
 }
 
+unchecked=
+if [ "${1:-}" = --unchecked ]; then unchecked=1; shift; fi
 if [ -n "${1:-}" ] && [ "$1" != "$FLAVOR" ]; then
 	say "the kernel linux-$1 is installed beside linux-$FLAVOR; this system starts linux-$FLAVOR, the boot image stays as it is"
 	exit 0
@@ -210,6 +226,13 @@ make_image() {
 		state="no new boot image was written: there is no $IMAGE, the boot loader starts $OLD, of kernel $kept"
 	else
 		state="no new boot image was written, and there is none on $ESP"
+	fi
+
+	if [ -z "$unchecked" ] && { [ ! -f "$CHECKED" ] || [ -e "$NOTICE" ]; }; then
+		status=3
+		why=$(head -n 1 "$NOTICE" 2>/dev/null) && [ -n "$why" ] && why="$why What to do is in $NOTICE" ||
+			why="it was not checked at this boot. Start the machine again, which checks it"
+		fail "nothing is written to $ESP now: $why"
 	fi
 
 	ver=$(cat "$RELEASE" 2>/dev/null) || ver=
@@ -316,6 +339,7 @@ make_image() {
 		case $v in "$ver" | "$kept") continue ;; esac
 		rm -rf "$d" "${MODULES:?}/$v"
 	done
+	rm -f "$OWED"
 	say "$IMAGE starts kernel $ver${kept:+; the image of kernel $kept is kept as $OLD}"
 }
 # 9>&-: this shell keeps the lock, the programs it starts do not get it: one that outlives a

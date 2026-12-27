@@ -1,6 +1,7 @@
 #!/bin/sh
 # os-greetd (T08.1, D08.1): the login on the first console of the installed system. The
-# service os-greetd runs it, as root, under a supervisor.
+# init runs it, as root, once the services have started, and again whenever it ends
+# (/etc/inittab).
 #
 # Usage: os-greetd start
 #   Writes the configuration of greetd for this start and becomes greetd: the login screen
@@ -12,8 +13,8 @@
 #   cannot be told, the login screen is shown:
 #     - autologin is yes;
 #     - nothing has logged in by itself, or tried to, since the machine was started: the
-#       mark of it is made before greetd starts, so a crash, a restart of the service or a
-#       logout finds it;
+#       mark of it is made before greetd starts, so a crash, a restart of greetd or a logout
+#       finds it;
 #     - the account exists and has a password that works;
 #     - the root of this system is encrypted, and the boot image opened it with no other way
 #       to do so than the passphrase (root_unlocked below).
@@ -148,6 +149,10 @@ start() {
 	first=
 	if mkdir -m 755 "$RUN" 2>/dev/null; then first=1; fi
 	if [ ! -d "$RUN" ] || [ -L "$RUN" ]; then say "cannot make $RUN"; exit 1; fi
+	# What this and greetd say goes to the system log, not over the console.
+	[ -p "$RUN/log" ] || mkfifo -m 600 "$RUN/log" || exit 1
+	(logger -t os-greetd -p authpriv.info < "$RUN/log" &)
+	exec < /dev/null > "$RUN/log" 2>&1
 
 	login_uid= login_title= autologin=no
 	[ ! -r /etc/conf.d/os-greetd ] || . /etc/conf.d/os-greetd
@@ -238,9 +243,9 @@ GREETD
 
 	say "$said"
 	palette 2>/dev/null > /dev/tty1
-	# The sessions are on the console, whatever terminal the services were started from.
-	export TERM=linux
-	exec greetd --config "$RUN/greetd.toml"
+	# The sessions are on the console, whatever terminal init is on. Nothing else of the
+	# environment: init has the unknown words of the kernel command line in it.
+	exec env -i PATH="$PATH" TERM=linux greetd --config "$RUN/greetd.toml"
 }
 
 case ${1:-} in

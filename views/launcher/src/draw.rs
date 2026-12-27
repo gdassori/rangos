@@ -24,15 +24,15 @@ use crate::matcher::{self, Class};
 use crate::state::{self, State};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use tui_kit::{bold, dim, fill, put, rev, width};
+use ratatui::style::Style;
+use tui_kit::look::{fit, Frame, BOTTOM, TEE, TOP};
+pub use tui_kit::look::{Theme, MARK};
+use tui_kit::{fill, put, width};
 
 /// The width of the box, in columns.
 pub const WIDTH: u16 = 76;
 /// The rows a list holds at most (the eight of the ranking, and a suspended program).
 const LIST_MAX: u16 = 9;
-/// The mark of the selected row, at its left edge.
-pub const MARK: &str = "\u{2588}";
 const NAME_MIN: u16 = 13;
 const NAME_MAX: u16 = 28;
 const KIND: u16 = 15;
@@ -44,57 +44,6 @@ const FOOTER_MAX: usize = 3;
 /// Below this size there is no box: the typed line, the selected row and the footer.
 const BOX_MIN_W: u16 = 44;
 const BOX_MIN_H: u16 = 10;
-
-/// The styles of the skin. Attributes only, as in `vw run` (`tui_kit`): text is readable
-/// on any palette. The one colour is the accent, on the two glyphs that are not text (the
-/// prompt's chevron and the mark): no meaning depends on it.
-pub struct Theme {
-    pub line: Style,
-    pub text: Style,
-    pub muted: Style,
-    pub matched: Style,
-    pub selected: Style,
-    pub selected_matched: Style,
-    pub accent: Style,
-    pub note: Style,
-}
-
-impl Default for Theme {
-    fn default() -> Theme {
-        Theme {
-            line: dim(),
-            text: Style::new(),
-            muted: dim(),
-            matched: bold(),
-            // Every text of the selected row in one colour; the matched letters are
-            // marked by underline, not by colour (D08.10, "Contrast").
-            selected: rev(),
-            selected_matched: rev().add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-            accent: Style::new().fg(Color::LightBlue).add_modifier(Modifier::BOLD),
-            note: bold(),
-        }
-    }
-}
-
-/// `s` in at most `max` cells: cut with `...` when it is longer.
-fn fit(s: &str, max: u16) -> String {
-    if width(s) <= max {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    for c in s.chars() {
-        let mut next = out.clone();
-        next.push(c);
-        if width(&next) + 3 > max {
-            break;
-        }
-        out = next;
-    }
-    if max >= 3 {
-        out.push_str("...");
-    }
-    out
-}
 
 /// `s` on lines of at most `max` cells, `lines` of them at most; what does not fit is
 /// cut with `...`. A footer that names an argv shows as much of it as three lines hold.
@@ -143,28 +92,6 @@ fn name(buf: &mut Buffer, at: (u16, u16), max: u16, text: &str, marked: &[usize]
         at = put(buf, at, y, max - (at - x), "...", plain);
     }
     at
-}
-
-struct Frame {
-    x: u16,
-    w: u16,
-}
-
-impl Frame {
-    /// A horizontal line of the box, with its two ends.
-    fn rule(&self, buf: &mut Buffer, y: u16, left: &str, right: &str, style: Style) {
-        put(buf, self.x, y, 1, left, style);
-        for x in self.x + 1..self.x + self.w - 1 {
-            put(buf, x, y, 1, "\u{2500}", style);
-        }
-        put(buf, self.x + self.w - 1, y, 1, right, style);
-    }
-
-    /// The two sides of a line of the box, drawn last: nothing of the line is on them.
-    fn sides(&self, buf: &mut Buffer, y: u16, style: Style) {
-        put(buf, self.x, y, 1, "\u{2502}", style);
-        put(buf, self.x + self.w - 1, y, 1, "\u{2502}", style);
-    }
 }
 
 /// The typed line and, dimmed after it, the rest of the name it would complete to.
@@ -250,6 +177,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
     let w = WIDTH.min(area.width);
     // The top of the box does not move while the list grows and shrinks.
     let top = area.y + area.height.saturating_sub(LIST_MAX + 8) / 3;
+    // Above it, what the system has to say, and a blank line. When there is more than fits
+    // there the box moves down, for as long as it keeps the room it needs.
+    let lines_of: Vec<String> = st.notices.iter().flat_map(|n| wrap(&safe(n), w, FOOTER_MAX)).collect();
+    let said_above = (lines_of.len() as u16).min(area.height - BOX_MIN_H);
+    let top = if said_above > 0 { top.max(area.y + said_above + 1).min(area.bottom() - BOX_MIN_H) } else { top };
     let f = Frame { x: area.x + (area.width - w) / 2, w };
     let inner = w - 2;
 
@@ -273,10 +205,13 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
     // The list never pushes the footer off the screen.
     let lines = lines.min(area.bottom().saturating_sub(top + 7 + foot_lines)).max(1);
 
-    f.rule(buf, top, "\u{250c}", "\u{2510}", t.line);
+    for (i, line) in lines_of.iter().take(said_above as usize).enumerate() {
+        put(buf, f.x, top.saturating_sub(said_above + 1).max(area.y) + i as u16, w, line, t.note);
+    }
+    f.rule(buf, top, TOP, t.line);
     let cursor = field(buf, f.x + 2, top + 1, inner - 2, st, t);
     f.sides(buf, top + 1, t.line);
-    f.rule(buf, top + 2, "\u{251c}", "\u{2524}", t.line);
+    f.rule(buf, top + 2, TEE, t.line);
     f.sides(buf, top + 3, t.line);
 
     let first = top + 4;
@@ -315,7 +250,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
 
     let foot = first + lines + 2;
     f.sides(buf, foot - 2, t.line);
-    f.rule(buf, foot - 1, "\u{251c}", "\u{2524}", t.line);
+    f.rule(buf, foot - 1, TEE, t.line);
     for (i, line) in said.iter().enumerate() {
         let y = foot + i as u16;
         put(buf, f.x + 2, y, room, line, if st.note.is_some() || st.choice.is_some() { t.note } else { t.text });
@@ -325,7 +260,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
         put(buf, f.x + w - 2 - width(keys), foot, width(keys), keys, t.muted);
     }
     let bottom = foot + foot_lines;
-    f.rule(buf, bottom, "\u{2514}", "\u{2518}", t.line);
+    f.rule(buf, bottom, BOTTOM, t.line);
 
     // The status fields: the last row of the screen, when the box leaves it free.
     let last = area.bottom() - 1;

@@ -33,6 +33,41 @@ const PRODUCT_ID: &str = env!("RANG_PRODUCT_ID");
 const TMUX: &str = "/usr/bin/tmux";
 /// What draws the right side of the status line (D08.2), where the system has it.
 const STATUS: &str = "/usr/libexec/os/os-status";
+/// The dark palette of D08.7 and D08.10, as far as tmux draws with it, until T08.6 has it in
+/// one file: tmux's own names for its colours, the token on a terminal of 256 colours or more
+/// (foot), and the colour on one with less (the text console: eight grounds, and tmux would
+/// turn the accent into its dark blue, 1.6:1 on black). Everything tmux draws, menus and copy
+/// mode too, takes its colours from these names. The palette has one accent and one colour for
+/// a warning, so several names are the same. Its error colour is 6.5:1 on the ground, too
+/// little for text, and is a ground here (`ALERT`), never a text.
+const COLOURS: [(&str, &str, &str); 10] = [
+    ("black", "#14161b", "black"),      // background
+    ("dark-grey", "#1b1e25", "black"),  // card
+    ("white", "#d8dee9", "white"),      // foreground
+    ("light-grey", "#a9b4c6", "white"), // muted text
+    ("blue", "#6fb1ff", "cyan"),        // accent
+    ("green", "#6fb1ff", "cyan"),
+    ("cyan", "#6fb1ff", "cyan"),
+    ("yellow", "#f2c94c", "white"), // warning
+    ("red", "#f2c94c", "white"),
+    ("magenta", "#f2c94c", "white"),
+];
+/// How os-status marks a field that wants attention, and what that is here: text and ground,
+/// again for the two kinds of terminal. As it stands it is 3.3:1 on the text console.
+const MARK: &str = "fg=white,bg=red";
+const ALERT: [(&str, &str); 2] = [("#000000", "#ff6b6b"), ("brightwhite", "red")];
+/// What tmux's names are used for, where its own choice is another one: the bar is the ground
+/// and not a colour, and what is chosen, or asks, is the accent.
+const STYLES: [(&str, &str); 8] = [
+    ("status-style", "bg=themeblack,fg=themewhite"),
+    ("window-status-current-style", "bg=themeblue,fg=themeblack"),
+    ("message-style", "bg=themeblue,fg=themeblack,fill=themeblue"),
+    ("message-command-style", "bg=themeblue,fg=themeblack,fill=themeblue"),
+    ("mode-style", "noattr,bg=themeblue,fg=themeblack"),
+    ("menu-selected-style", "bg=themeblue,fg=themeblack"),
+    ("copy-mode-match-style", "bg=themelightgrey,fg=themeblack"),
+    ("copy-mode-current-match-style", "bg=themeyellow,fg=themeblack,underscore"),
+];
 /// The word this program is called with in the window `agent`.
 const AGENT_WINDOW: &str = "agent-window";
 
@@ -47,7 +82,7 @@ pub fn man() -> String {
     s += ".PP\n";
     s += "When \\(lqrang agent start\\(rq ends, for whatever reason (nobody wanted the agent installed, there is no network, the person left it), the window \\fBagent\\fR stays: it says so, with the exit status, and is a login shell from then on. (That window runs \\(lqrang session agent\\-window\\(rq, which is for it only.)\n";
     s += ".PP\n";
-    s += "When the call starts the tmux server, the options are: prefix C\\-Space, mouse on, set\\-clipboard on, escape\\-time 10, history\\-limit 50000, default\\-terminal tmux\\-256color, default\\-shell the login shell of the account, and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \\fBtmux\\fR was used before, keeps the options it has, and the session is added to it.\n";
+    s += "When the call starts the tmux server, the options are: prefix C\\-Space, mouse on, set\\-clipboard on, escape\\-time 10, history\\-limit 50000, default\\-terminal tmux\\-256color, default\\-shell the login shell of the account, the dark colours of this system (theme and the dark\\-theme options, and a few styles), and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \\fBtmux\\fR was used before, keeps the options it has, and the session is added to it.\n";
     s += ".PP\n";
     s += "Called inside the session it says so and does nothing; inside another session of the same tmux server it switches this terminal to the layout; inside another tmux server it refuses. When the standard input or output is not a terminal it starts the session if there is none, attaches nothing and says so. With \\-\\-json it does the same and prints one object: \\fBsession\\fR (its name), \\fBstarted\\fR (true when this call started it), \\fBattached\\fR (how many terminals are attached to it) and \\fBwindows\\fR (their names, in order).\n";
     s += ".PP\n";
@@ -241,15 +276,30 @@ fn config(shell: &str, status: bool, files: &[PathBuf]) -> Vec<Vec<OsString>> {
         words(&["set-option", "-g", "default-shell", shell]),
         words(&["set-option", "-g", "status-interval", "5"]),
     ];
+    commands.push(words(&["set-option", "-g", "theme", "dark"]));
+    for (name, many, few) in COLOURS {
+        commands.push(words(&["set-option", "-g", &format!("dark-theme-{name}"), &by_colours(many, few)]));
+    }
+    for (option, style) in STYLES {
+        commands.push(words(&["set-option", "-g", option, style]));
+    }
     if status {
         // tmux cuts the right side at 40 columns otherwise: less than the four fields take.
         commands.push(words(&["set-option", "-g", "status-right-length", "80"]));
-        commands.push(words(&["set-option", "-g", "status-right", &format!("#({STATUS})")]));
+        let alert = ALERT.map(|(fg, bg)| format!("fg={fg},bg={bg}").replace('#', "##").replace(',', "#,"));
+        commands.push(words(&["set-option", "-g", "@os-status", &format!("#({STATUS})")]));
+        commands.push(words(&["set-option", "-g", "@os-alert", &by_colours(&alert[0], &alert[1])]));
+        commands.push(words(&["set-option", "-g", "status-right", &format!("#{{s/{MARK}/#{{E:@os-alert}}/;E:@os-status}}")]));
     }
     for f in files {
         commands.push(vec!["source-file".into(), "-q".into(), f.clone().into_os_string()]);
     }
     commands
+}
+
+/// A tmux format: `many` on a terminal of 256 colours or more, `few` on another.
+fn by_colours(many: &str, few: &str) -> String {
+    format!("#{{?#{{e|>=:#{{client_colours}},256}},{many},{few}}}")
 }
 
 /// The words after `tmux -L default`. `config`: only for a server this call starts; it then
@@ -399,16 +449,62 @@ mod tests {
             "set-option -g default-terminal tmux-256color",
             "set-option -g default-shell /bin/any-shell",
             "set-option -g status-interval 5",
-            "set-option -g status-right #(/usr/libexec/os/os-status)",
+            "set-option -g @os-status #(/usr/libexec/os/os-status)",
+            "set-option -g dark-theme-blue #{?#{e|>=:#{client_colours},256},#6fb1ff,cyan}",
+            "set-option -g status-style bg=themeblack,fg=themewhite",
         ] {
             assert!(l.iter().any(|x| x == want), "{want}");
         }
         assert_eq!(l[l.len() - 2..], ["source-file -q /etc/tmux.conf", "source-file -q /home/user/.tmux.conf"]);
-        assert!(!lines(&config("/bin/any-shell", false, &[])).iter().any(|x| x.contains("status-right")), "a system without os-status keeps tmux's own");
+        assert!(!lines(&config("/bin/any-shell", false, &[])).iter().any(|x| x.contains("status-right") || x.contains("@os-")), "a system without os-status keeps tmux's own");
         let args = text(&start_args(Some(c), Path::new("/usr/bin/rang")));
         assert_eq!(args[..4], ["-f", "/dev/null", "start-server", ";"]);
         let at = |w: &str| args.iter().position(|a| a == w).unwrap();
         assert!(at("prefix") < at("source-file") && at("/home/user/.tmux.conf") < at("new-session"));
+    }
+
+    /// The WCAG contrast of two colours, `#rrggbb` or a name as the text console draws it.
+    fn contrast(a: &str, b: &str) -> f64 {
+        let light = |c: &str| {
+            let hex = match c {
+                "black" => "#000000",
+                "red" => "#aa0000",
+                "cyan" => "#00aaaa",
+                "white" => "#aaaaaa",
+                "brightwhite" => "#ffffff",
+                c => c,
+            };
+            let part = |i: usize| {
+                let v = f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5)
+        };
+        let (a, b) = (light(a), light(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Text is 7:1 or better (T08.6), on both kinds of terminal: every colour on the ground
+    /// and on the card, the ground on every colour that is one, and the alert. The pairs of
+    /// `STYLES` are among them.
+    #[test]
+    fn every_text_has_a_contrast_of_seven() {
+        let of = |name: &str| COLOURS.iter().find(|c| c.0 == name).map(|c| [c.1, c.2]).unwrap();
+        for i in 0..2 {
+            for (name, many, few) in &COLOURS[2..] {
+                for ground in [of("black")[i], of("dark-grey")[i]] {
+                    let c = contrast([many, few][i], ground);
+                    assert!(c >= 7.0, "{name} with {ground}: {c:.2}");
+                }
+            }
+            let c = contrast(ALERT[i].0, ALERT[i].1);
+            assert!(c >= 7.0, "{:?}: {c:.2}", ALERT[i]);
+        }
+        for (option, style) in STYLES {
+            let named: Vec<&str> = style.split(',').filter_map(|p| p.split_once("=theme")).map(|(_, c)| c).collect();
+            assert!(named.iter().any(|c| *c == "black"), "{option}: one of the two is the ground");
+        }
+        assert!((contrast("#000000", "#ffffff") - 21.0).abs() < 0.01 && contrast("white", "red") < 3.4);
     }
 
     #[test]
