@@ -6,16 +6,17 @@ test/film-setup.sh installs (it is run first). Takes a few seconds.
 
 Usage: test/film-test.py
 
-The recording is five pictures drawn here with the glyphs the reader knows: an empty screen;
-a small text screen; the console with a question; a window with a terminal; a picture without
+The recording is six pictures drawn here with the glyphs the reader knows: what QEMU shows
+before the machine draws anything; an empty screen; a small text screen; the console with a question; a window with a terminal; a picture without
 text.
 
   1. The film is made: exit 0, film.mp4 in the report, "film" in run.json without an error,
-     and the site takes it (site/film.py). It begins with the first picture that is not
-     empty, each picture is shown for as long as it was on the screen, a smaller one stands
+     and the site takes it (site/film.py). It begins with the first picture that is
+     neither QEMU's nor empty, each picture is shown for as long as it was on the screen, a smaller one stands
      in the middle, the entries are the parts of the recording at their seconds, and the log
      says at which second each was found and what was read there.
-     --stills prints pictures of the film, and none of a question for a secret.
+     --stills prints pictures of the film, and none of a question for a secret. The poster is
+     the picture of the recorder at the first of its parts; without one the film stands.
   2. No film, exit 0, the reason in run.json, the results of the tests kept and no file left:
      the recorder gave a reason; it never ran; a part whose text is not in the film (a film
      that got stuck before it); a part without a text whose picture is another one in the
@@ -117,6 +118,11 @@ def read_glyphs():
 GLYPHS = read_glyphs()
 
 
+def placeholder():
+    """What QEMU shows until the machine uses its display."""
+    return Picture(640, 480).text(18 * 8, 14 * 16, "Guest has not initialized the display (yet).")
+
+
 def pictures():
     """[(the second it came, the picture)]"""
     small = Picture(640, 400).text(0, 16, "a small text screen")
@@ -128,7 +134,7 @@ def pictures():
     window.text(AREA[0], AREA[1] + 21, "services 3/40 rows  /net", "terminal", LIGHT, bold=True)
     plain = Picture(colour=(40, 90, 200))
     plain.box(300, 200, 500, 300, (240, 240, 240))
-    return [(0.0, Picture()), (0.62, small), (1.4, console), (3.0, window), (5.2, plain)]
+    return [(0.0, placeholder()), (0.3, Picture()), (0.62, small), (1.4, console), (3.0, window), (5.2, plain)]
 
 
 STEPS = [
@@ -180,8 +186,8 @@ def test_film(tmp, ci_film):
     problems = sitefilm.film_problems(run, film, path)
     check("the site takes it: H.264, its index first, 1280x800, the recorded size, checksum and duration",
           problems == [] and (film["width"], film["height"], film["format"]) == (W, H, 2), str(problems))
-    # From 0.62 s, where the first picture that is not empty came, to 6.4 s.
-    check("it lasts as long as the screen was used, from the first picture that is not empty",
+    # From 0.62 s, where the first picture came that is neither QEMU's nor empty, to 6.4 s.
+    check("it lasts as long as the screen was used, from the first picture the machine drew itself",
           film["frames"] == 87 and abs(film["seconds"] - 87 / FPS) < 0.05, f"{film['frames']} frames, {film['seconds']} s")
     # Frame 12 is the first at or after 0.78 s, 36 at or after 2.38 s, 69 at or after 4.58 s.
     check("its entries are the parts of the recording, at the frames that show them first",
@@ -191,6 +197,8 @@ def test_film(tmp, ci_film):
           "0.8 s  The question  (read: enter passphrase for /dev/vda2:)" in said
           and "2.4 s  The services  (read: services 3/40 rows /net)" in said
           and re.search(r"4\.6 s  The page  \(the picture of the recorder, \d\.\d\d of 255 apart\)", said), said[-900:])
+    check("without a part for the poster there is none, a note says so, and the film is as good",
+          "poster" not in film and any(n.startswith("no poster: ") for n in film["notes"]) and sorted(os.listdir(where)) == ["film.mp4", "run.json"], str(film["notes"]))
     exe = ci_film.find_ffmpeg()[0]
     made = dict((s, p.get()) for s, p in pictures())
     for number, want, what in ((0, 0.62, "the smaller one in the middle"), (11, 0.62, "it to its end"), (12, 1.4, "the console"),
@@ -211,6 +219,40 @@ def test_film(tmp, ci_film):
     colours = [tuple(seen[(y * W + x) * 3 :][:3]) for x, y in ((100, 100), (500, 300))]
     check("the colours are those of the screen", all(abs(a - b) <= 4 for c, want in zip(colours, ((40, 90, 200), (240, 240, 240)))
                                                       for a, b in zip(c, want)), str(colours))
+
+
+def test_poster(tmp, ci_film):
+    """The first picture of the film, and the one the page shows before it is played."""
+    source = recording(os.path.join(tmp, "rec3"), [STEPS[0], {**STEPS[1], "id": "processes"}, {**STEPS[1], "id": "services", "at": 3.9}, STEPS[2]])
+    rc, said, run, where = make(ci_film, os.path.join(tmp, "poster"), source)
+    film, path = run["film"], os.path.join(where, sitefilm.POSTER_NAME)
+    check("the poster is made of the first of its parts that the film has, and the site takes it",
+          film.get("poster", {}).get("part") == "services" and sitefilm.poster_problems(film, path) == []
+          and sitefilm.film_problems(run, film, os.path.join(where, "film.mp4")) == [], f"{film} {said[-300:]}")
+    exe = ci_film.find_ffmpeg()[0]
+    r = subprocess.run([exe, "-loglevel", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=False)
+    window = dict(pictures())[3.0].get()
+    check("it is the picture the recorder took there, every pixel", r.stdout == window[2], r.stderr.decode()[-200:])
+    check("its parts are parts of the film in which no secret is typed: the launcher, or a view in the terminal",
+          ci_film.POSTER[0] == "launcher" and set(ci_film.POSTER) <= {s for s, _ in film_record.STEPS} - {"passphrase", "login", "login-again"})
+
+    whole = ci_film.Recording(source)
+    bound, sitefilm.POSTER_MAX_BYTES = sitefilm.POSTER_MAX_BYTES, 100
+    try:
+        got = ci_film.make_poster(whole, film, path)
+    finally:
+        sitefilm.POSTER_MAX_BYTES = bound
+    whole.data.close()
+    broken = ci_film.make_poster(whole, film, path)
+    check("a poster that is too large, or cannot be made, is none, with the reason", got[0] is broken[0] is None and "more than the bound" in got[1] and broken[1],
+          f"{got} {broken}")
+
+    whole.picture = lambda n: seen
+    said = []
+    for seen in (placeholder().get(), Picture().get(), placeholder().text(0, 0, "a line of the machine").get(), window):
+        said.append(whole._undrawn(0))
+    check("QEMU's words alone and an empty screen are not pictures of the machine; with a line of the machine next to them they are",
+          said == [True, True, False, False], str(said))
 
 
 def test_stills(tmp, ci_film):
@@ -344,12 +386,13 @@ def test_recorder(tmp):
     secret = "k9x2-made-up-words-41"
     shown, typed = Picture().text(0, 0, f"login: {secret}").get(), Picture().text(0, 0, "login: user").get()
 
-    def kept(picture=typed, console="login: user", serial="a boot", secrets=(secret, "another-secret-of-it")):
+    def kept(picture=typed, console="login: user", serial="a boot", secrets=(secret, "another-secret-of-it"), steps=()):
         """What kept_secret says of a recording of one picture: "" if nothing shows."""
         path = os.path.join(tmp, "one.bin")
         with open(path, "wb") as f:
             f.write(zlib.compress(picture[2]))
         op = film_record.Operator(FakeVm(serial), None, None)
+        op.steps = list(steps)
         with open(path, "rb") as f:
             op.camera = type("Camera", (), {"file": f, "frames": [[0.0, 0, os.path.getsize(path), W, H]]})
             capture, film_record.qemu.run_capture = film_record.qemu.run_capture, lambda *a, **k: (console, 0)
@@ -366,6 +409,10 @@ def test_recorder(tmp):
     said = [kept(picture=shown), kept(console=f"x {secret}"), kept(serial=f"x {secret}")]
     check("a secret on a picture, on the console or on the serial line stops the recording, in words without it",
           all("a secret of the disk is in" in s and not film_read.holds_secret(s, [secret]) for s in said), str(len([s for s in said if s])))
+    window = Picture(colour=NIGHT).text(AREA[0], AREA[1], f"~ $ {secret}", "terminal", LIGHT).get()
+    part = {"at": 0.5, "font": "terminal", "area": AREA}
+    check("nor does one pass that a window of the session shows at a part of the film, which may become the poster",
+          kept(picture=window, steps=[part]) and not kept(steps=[part]))
     check("no recording either when the secrets are not known or the console cannot be read", kept(secrets=("", "x")) and kept(console=None))
 
     # The login after the passphrase (T08.1): the shell, and no question before it.
@@ -665,6 +712,7 @@ def main():
     spec.loader.exec_module(ci_film)
     with tempfile.TemporaryDirectory(prefix="film-test") as tmp:
         test_film(tmp, ci_film)
+        test_poster(tmp, ci_film)
         test_stills(tmp, ci_film)
         test_none(tmp, ci_film)
         test_reader()

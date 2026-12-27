@@ -32,7 +32,11 @@ list; what it is made of besides that list is the same in both.
      speed and what of it an install does not bring; site/check.py accepts it next to a film
      of format 1 of the run before, and refuses faults of its list and a format it does not
      know.
+  7. The poster of a film (F100) is published and shown with it; one that is wrong is left
+     out and the film is published all the same; site/check.py refuses a site whose poster
+     is missing, is another file, comes from elsewhere or belongs to no film.
 """
+import hashlib
 import html
 import json
 import os
@@ -64,6 +68,12 @@ def mp4(seconds=20.0, width=1280, height=720, codec=b"avc1", profile=100, fastst
     ftyp = box(b"ftyp", b"isom", struct.pack(">I", 512), b"isomiso2avc1mp41")
     mdat = box(b"mdat", b"\0" * padding)
     return ftyp + (moov + mdat if faststart else mdat + moov)
+
+
+def png(width=1280, height=720):
+    """The first and the last chunk of a PNG file, all the site reads of a poster."""
+    return (film.PNG_SIGNATURE + struct.pack(">I4sIIBBBBBI", 13, b"IHDR", width, height, 8, 2, 0, 0, 0, 0)
+            + struct.pack(">I4sI", 0, b"IEND", 0xAE426082))
 
 
 TESTS = [
@@ -472,6 +482,78 @@ def run(tmp, check, py):
           r.returncode == 1 and f"a film kept beyond the latest {film.FILM_RUNS} runs" in r.stderr, r.stderr.strip()[-300:])
     check("film: the bounds: 15 MiB a film, the latest 12 runs",
           (film.FILM_MAX_BYTES, film.FILM_RUNS) == (15 * 1024 * 1024, 12))
+
+    # The poster (F100): what the page shows before the film is played.
+    def with_poster(data=None, **fields):
+        def change(run, report):
+            still = png() if data is None else data
+            run["film"]["items"][3]["id"] = "launcher"
+            run["film"]["poster"] = {"file": "film-poster.png", "part": "launcher", "bytes": len(still),
+                                     "sha256": hashlib.sha256(still).hexdigest(), **fields}
+            with open(os.path.join(report, "film-poster.png"), "wb") as f:
+                f.write(still)
+        return change
+
+    good = make_report(tmp, "poster", change=with_poster())
+    site, added, r = site_of("poster", [("600", good)])
+    shown = []
+    for page in ("index.html", os.path.join("runs", "600", "index.html")):
+        with open(os.path.join(site, page), encoding="utf-8") as f:
+            shown.append(f.read())
+    check("film: its poster is published next to it, and the video names it on the page of the run and on index.html",
+          "film-poster.png" in files_under(os.path.join(site, "runs", "600")) and ' poster="runs/600/film-poster.png"></video>' in shown[0]
+          and ' poster="film-poster.png"></video>' in shown[1] and r.returncode == 0, r.stderr.strip()[-300:])
+    check("film: a film without a poster is shown without one", " poster=" not in index and " poster=" not in oldest)
+
+    def no_file(run, report):
+        with_poster()(run, report)
+        os.remove(os.path.join(report, "film-poster.png"))
+
+    for what, words, change in (
+        ("is not in the report", "is missing", no_file),
+        ("is no PNG", "is not a PNG", with_poster(b"a picture\n" * 9)),
+        ("is cut short", "is not a PNG", with_poster(png()[:-6])),
+        ("is of another size than the film", "not of the size", with_poster(png(640, 400))),
+        ("is not the file the run recorded", "not the file the run recorded", with_poster(sha256="0" * 64)),
+        ("has another name", "names no poster file", with_poster(file="../film-poster.png")),
+        ("is of a part the film does not have", "a part that the film does not have", with_poster(part="a part")),
+        ("is over the bound", "more than the bound", with_poster(png() + b"\0" * film.POSTER_MAX_BYTES)),
+        ("is only a word", "names no poster file", lambda run, report: put("poster", "yes")(run["film"])),
+    ):
+        site, added, r = site_of("poster-bad", [("600", make_report(tmp, "poster-bad", change=change))])
+        shutil.rmtree(os.path.join(tmp, "report-poster-bad"))
+        with open(os.path.join(site, "runs", "600", "index.html"), encoding="utf-8") as f:
+            page = f.read()
+        check(f"film: a poster that {what}: the film is published without it, check.py accepts",
+              "add_run: no poster of the film: " in added[0].stderr and words in added[0].stderr and "<video" in page and " poster=" not in page
+              and "film-poster.png" not in files_under(os.path.join(site, "runs", "600")) and r.returncode == 0,
+              added[0].stderr.strip()[-300:] + r.stderr.strip()[-300:])
+
+    def poster_gone(site):
+        os.remove(os.path.join(site, "runs", "600", "film-poster.png"))
+
+    def poster_other(site):
+        with open(os.path.join(site, "runs", "600", "film-poster.png"), "ab") as f:
+            f.write(b"\0")
+
+    def poster_elsewhere(site):
+        path = os.path.join(site, "runs", "600", "index.html")
+        with open(path, encoding="utf-8") as f:
+            page = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(page.replace(' poster="', ' poster="https://elsewhere.invalid/'))
+
+    def poster_alone(site):
+        with open(os.path.join(site, "runs", "600", "film-poster.png"), "wb") as f:
+            f.write(png())
+
+    refused("a poster that is missing", "film-poster.png is missing", "broken local link", change=with_poster(), after=poster_gone)
+    refused("a poster with other bytes than the run recorded", "not the file the run recorded", change=with_poster(), after=poster_other)
+    refused("a poster from another site", "src points at another site: https://elsewhere.invalid/", change=with_poster(), after=poster_elsewhere)
+    refused("a poster the run does not record", "a poster of a film that is not there", after=poster_alone)
+    site, added, r = site_of("poster-many", [(run_id, good) for run_id in ids])
+    kept = [run_id for run_id in ids if os.path.isfile(os.path.join(site, "runs", run_id, "film-poster.png"))]
+    check("film: a poster is kept as long as its film", kept == ids[2:] and r.returncode == 0, str(kept) + r.stderr.strip()[-300:])
 
     # 6. The installed system in use.
     def in_use(run, report):
