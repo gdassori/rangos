@@ -16,7 +16,8 @@
 #   - eudev, which tells sway of the keyboard and the mouse (T03.9 brings it with its
 #     services). Here film-start.sh starts it, and only in the boot that is filmed: its
 #     service files stay off the disk, so the boot of the smoke test is as it was.
-# The login is the installer's own (T08.1), and it gives a shell. When it starts the session
+# The login is the installer's own (T08.1), and it gives the launcher (T08.15), which has what
+# the profile script below sets. When it starts the session
 # itself, the profile script below goes, and so does the typed `sway` in test/film_record.py
 # (login).
 

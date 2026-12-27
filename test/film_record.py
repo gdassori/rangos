@@ -77,6 +77,7 @@ WAIT = 30 * SLOW
 FRAMES_MAX_BYTES = 700 * 1024 * 1024
 # What may stand after a question of the console: nothing, or its cursor, which is like no letter.
 REST = rf"[\s_{film_read.UNKNOWN}]*$"
+BOX = r"Tab +M-Enter shell"  # the footer of the launcher's box
 # From the last character of a secret to the picture that must not show it.
 ECHO = 0.5
 # A secret is typed when nothing but the cursor has changed for STILL seconds, waited for as
@@ -595,20 +596,18 @@ def rows(op):
 
 def login(op):
     """The login of the installed system (T08.1): the passphrase was the only question, the
-    user is in a shell. The services have started by then: nothing is written to the screen
-    after the prompt (F97). Then `sway`, typed. When the login starts the session itself, this
-    function is what changes."""
-    prompt = r"^\S+:~[$]"
+    user has the launcher (T08.15). The services have started by then: nothing is written to
+    the screen after the box (F97) but the status fields. Then `sway`, typed. When the login
+    starts the session itself, this function is what changes."""
     question = ("a question for a name or a password", r"\blogin:|[Pp]assword:|Username:")
-    at = op.wait("the shell of the user", prompt + REST, timeout=60 * SLOW, last=True, never=question)
-    op.found("login", at, prompt, "the prompt of the shell; no question came before it")
-    before = rows(op)
+    at = op.wait("the launcher of the user", BOX, timeout=60 * SLOW, never=question)
+    op.found("login", at, BOX, "the launcher; no question came before it")
+    before = [x for x in rows(op) if " bat:" not in x]
     op.pause(3.0)
-    after = rows(op)
-    if after != before or not re.search(prompt + REST, (after or [""])[-1]):
-        raise Stuck(f"something was written on the screen after the prompt of the shell had come ({len(before)} rows, then {len(after)})")
-    # What sway says while it runs would come out on the console, over the prompt, when it ends.
-    op.type("sway 2>sway.log\n", pace=0.15)
+    after = [x for x in rows(op) if " bat:" not in x]
+    if after != before:
+        raise Stuck(f"something was written on the screen after the launcher had come ({len(before)} rows, then {len(after)})")
+    op.type("sway\n", pace=0.15)
 
 
 def session(op):
@@ -767,9 +766,9 @@ def leave(op, user):
     op.move(*button, seconds=0.9)
     op.pause(0.5)
     op.button("left")
-    op.wait("the console after the session", r"[$] sway 2>sway\.log$")
+    op.wait("the launcher after the session", BOX)
     op.pause(1.5)
-    op.type("exit\n", pace=0.15)
+    op.type("log out\n", pace=0.15)
     # The login screen, with the name of the account and the question for its password: from the
     # logout on it is asked for. It is not answered here (test/greetd.sh does that).
     name = rf"Username: +{re.escape(user)}\b"
