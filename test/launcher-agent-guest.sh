@@ -120,7 +120,14 @@ stepped "when the agent ends the box is back, empty"
 is "the agent was started once" 1 "$(wc -l < runs)"
 is "what was sent is not in the history" 0 "$(cat "$HOME/.local/state/$PRODUCT_ID/launcher/history.tsv" 2> /dev/null | grep -c 'rm -rf')"
 rm args
-steps "type:?$TEXT" 'wait:1 │ > \?how do I; ' 'wait:1 │ █ Ask stub .* agent +│'
+# paste_in <text, with \n>: into the terminal, which marks it if the program there asked for that (-p).
+paste_in() { printf %b "$1" | $T load-buffer -; $T paste-buffer -d -p -t "$PANE"; }
+paste_in '?how\tdo\nI\n'
+steps 'wait:1 │ > \?how do I +│' 'wait:1 │ █ Ask stub .* agent +│'
+stepped "a pasted text of two lines is in the line, on the agent's row"
+sleep 1
+is "and its line ends sent nothing" "1 0" "$(wc -l < runs) $(ls args 2> /dev/null | wc -l)"
+steps keys:C-u 'wait:1 │ > +│' "type:?$TEXT" 'wait:1 │ > \?how do I; ' 'wait:1 │ █ Ask stub .* agent +│'
 on_the_row "a line that starts with ? has the agent's row selected"
 is "and before Enter nothing ran" 1 "$(wc -l < runs)"
 steps keys:Enter
@@ -161,7 +168,13 @@ stepped "the output of a program that fails stays in its window until a key is p
 steps keys:q 'wait:awk /fx-three/ { still = 1 } END { exit still }'
 is "then the window is gone" "0 agent sh fx-window" "$failed $(windows)"
 # (The \ is for the tmux of the test: it takes a ; at the end of what it is to type for its own.)
-steps keys:M-Space "wait:1 $BOX" 'type:?why; $(id)\;' 'wait:1 │ > \?why; \$\(id\); +│' 'wait:1 │ █ Ask stub .* agent +│' keys:Enter
+steps keys:M-Space "wait:1 $BOX" 'wait:1 │ > +│'
+paste_in '?what\nnow\n'
+steps 'wait:1 │ > \?what now +│' 'wait:1 │ █ Ask stub .* agent +│'
+stepped "tmux hands the mark of a paste on to the popup: the text is in the line, on the agent's row"
+sleep 1
+is "and nothing was sent" "$runs 0 1" "$(wc -l < runs) $(ls args 2> /dev/null | wc -l) $(launchers | grep -c -e --popup)"
+steps keys:C-u 'wait:1 │ > +│' 'type:?why; $(id)\;' 'wait:1 │ > \?why; \$\(id\); +│' 'wait:1 │ █ Ask stub .* agent +│' keys:Enter
 until_file args
 is "the agent's row there: the text is one argument, a ; at its end too" "1 why; \$(id);" "$(wc -l < args) $(cat args)"
 is "it was started once more" $((runs + 1)) "$(wc -l < runs)"

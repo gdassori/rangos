@@ -13,6 +13,11 @@ use view_core::{runtime, sanitize};
 /// The typed line is never longer than this many characters.
 const MAX_TEXT: usize = 1024;
 
+/// A character that can be in the line: it is on the screen what it is.
+fn typable(c: char) -> bool {
+    sanitize::line(&c.to_string()) == c.to_string()
+}
+
 /// A key, as the box understands it. The text skin maps the terminal's keys to these.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Key {
@@ -538,6 +543,27 @@ impl State {
         self.shown_for = Some(typed);
     }
 
+    /// A pasted text goes into the line as text and runs nothing: a line end or a tab is a
+    /// blank, the line ends after the last word and what cannot be typed are left out. Only
+    /// a key answers a question.
+    pub fn paste(&mut self, pasted: &str, loaded: Option<&Loaded>) {
+        if self.choice.is_some() {
+            return;
+        }
+        (self.help, self.note) = (false, None);
+        let line = pasted.trim_end_matches(['\r', '\n']).replace("\r\n", " ");
+        let mut chars = line.chars().map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c }).filter(|c| typable(*c));
+        let before = self.text.len();
+        let room = MAX_TEXT.saturating_sub(self.text.chars().count());
+        self.text.extend(chars.by_ref().take(room));
+        if self.text.len() > before {
+            self.edited(loaded);
+        }
+        if chars.next().is_some() {
+            self.note = Some(format!("the pasted text was cut: a line has {MAX_TEXT} characters at most"));
+        }
+    }
+
     /// One key. `loaded` is `None` until the index has been read: typing is taken from
     /// the first frame on, the rows come when it has.
     pub fn key(&mut self, key: Key, loaded: Option<&Loaded>) -> Step {
@@ -553,8 +579,7 @@ impl State {
         }
         match key {
             Key::Char(c) => {
-                let typable = sanitize::line(&c.to_string()) == c.to_string();
-                if typable && self.text.chars().count() < MAX_TEXT {
+                if typable(c) && self.text.chars().count() < MAX_TEXT {
                     self.text.push(c);
                     self.edited(loaded);
                 }
