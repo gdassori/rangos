@@ -11,6 +11,8 @@ output (stdout and stderr together) is passed through to this script's stdout as
 inside a `::group::` block, and the lines a test prints for its own checks are counted:
 a line starting with `ok` followed by a blank is one passed check, a line starting with
 `FAIL` one failed check (the convention of test/installer.sh and the other tests here).
+A command passes if it ends with exit status 0 and at least one check passed: one that ends
+with 0 and says of no check that it passed tested nothing, as far as anybody can see (F121).
 
 Drop-ins: the directory next to <list> named after it with `.d` in place of `.list`
 (test/ci.d for test/ci.list) holds more lists in the same format, one file per task, so
@@ -38,6 +40,7 @@ import time
 
 OK_RE = re.compile(rb"^ok\s")
 FAIL_RE = re.compile(rb"^FAIL\b")
+SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check>`: did it test anything?"
 
 
 class ListError(Exception):
@@ -114,9 +117,11 @@ def run_one(cmd):
             fail += 1
     rc = proc.wait()
     seconds = round(time.monotonic() - start)
+    if rc == 0 and not ok:
+        out.write(f"ci-list: {SILENT}\n".encode())
     out.write(b"::endgroup::\n")
     out.flush()
-    return {"cmd": cmd, "result": "pass" if rc == 0 else "fail", "seconds": seconds, "ok": ok, "fail": fail}
+    return {"cmd": cmd, "result": "pass" if rc == 0 and ok else "fail", "seconds": seconds, "ok": ok, "fail": fail}
 
 
 def table(results):

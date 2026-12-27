@@ -1,0 +1,2 @@
+# The first check of test/netstate.sh on a start whose network comes up late (F119).
+test/netstate-test.py

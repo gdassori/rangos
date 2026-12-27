@@ -2,7 +2,8 @@
 # T08.2 end-to-end: the status line and os-netstate (D08.2).
 #   test/netstate.sh    needs the images of core-vm and core-hw (./build.sh all, test/variants.sh)
 # Three boots, each with a network card:
-#   1. core-vm, the command of the Done-check as it is written: `test/run.sh 'cat /run/os/net.state'`;
+#   1. core-vm, the file of the Done-check, `cat /run/os/net.state`. OS-READY does not wait for the
+#      network, so a slow start says `off` for a moment (F119): it has UP_LIMIT seconds to come up;
 #   2. core-vm, where the kernel is the only source: test/netstate-guest.sh, with the status line, a
 #      battery from a directory of the test's, Wi-Fi and a captive portal from a stand-in for
 #      NetworkManager, and a network whose name attacks tmux;
@@ -25,13 +26,23 @@ for v in core-vm core-hw; do
 	[ -s "$(uki "$v")" ] || { bad "no $(uki "$v"): run ./build.sh all and test/variants.sh first"; exit 1; }
 done
 
-out=$(NET=1 IMAGE=$(uki core-vm) test/run.sh 'cat /run/os/net.state')
+UP_LIMIT=30
+# Prints the line of the file, then how long it took and the time since the boot, in hundredths.
+watch='now() { read -r up _ < /proc/uptime; echo "${up%.*}${up#*.}"; }
+from=$(now)
+until state=$(cat /run/os/net.state) && [ "$state" = "eth0 up" ] || [ $(($(now) - from)) -ge "$LIMIT" ]; do sleep 0.05; done
+echo "$state"
+echo "$(($(now) - from)) $(now)"'
+out=$(NET=1 IMAGE=$(uki core-vm) test/run.sh "LIMIT=${UP_LIMIT}00
+$watch")
 rc=$?
-out=$(printf '%s' "$out" | tr -d '\r')
-if [ "$rc" -eq 0 ] && [ "$out" = "eth0 up" ]; then
-	ok "test/run.sh 'cat /run/os/net.state' prints: $out"
+out=$(printf '%s\n' "$out" | tr -d '\r')
+state=$(printf '%s\n' "$out" | sed '$d')
+took=$(printf '%s\n' "$out" | awk 'END { printf "%.2f s, %.2f s after the boot", $1 / 100, $2 / 100 }')
+if [ "$rc" -eq 0 ] && [ "$state" = "eth0 up" ]; then
+	ok "cat /run/os/net.state prints '$state' after $took (at most $UP_LIMIT s)"
 else
-	bad "test/run.sh 'cat /run/os/net.state' prints '$out' (exit status $rc), not 'eth0 up'"
+	bad "cat /run/os/net.state prints '$state' after $took (exit status $rc), not 'eth0 up' within $UP_LIMIT s"
 fi
 
 fields=$(sed -n 's/^const NM_FIELDS: &str = "\(.*\)";$/\1/p' cli/src/netstate.rs)
