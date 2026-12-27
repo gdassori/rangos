@@ -237,6 +237,15 @@ for how in kill power; do
 	check "$how right after the commit, and one of somebody on top of it: done all the same, and ao goes on" \
 		eval '[ $left$rc = 10 ] && ! halted && [ "$(g log -3 --format=%s | cut -c1-12 | tr "\n" ,)" = "rm: mksh,a motd,rollback: to," ]'
 done
+# All was ready for git to move the branch.
+for how in kill power; do
+	fresh
+	at ready $how "$A"
+	halted && [ "$(g rev-parse --short HEAD)" = "$B" ] && left=1 || left=0
+	by_hand=""; told rang rollback "$A"
+	check "$how before git moves the branch: the one lock to remove by hand is that of the index, and it ends" \
+		eval '[ $left$rc = 10 ] && [ "$by_hand" = " index.lock" ] && is "$A"'
+done
 # While git moves the branch: its locks are there, and were given a name of ours.
 for how in kill power; do
 	fresh

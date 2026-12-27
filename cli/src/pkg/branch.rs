@@ -194,6 +194,8 @@ mod tests {
         }
     }
 
+    // They wait for the flock: a test next to these that starts a program has, for a moment,
+    // a copy of every open file of this process.
     /// A repository with two commits, its branch at the first.
     struct Repo {
         _dir: Dir,
@@ -279,7 +281,7 @@ mod tests {
     fn the_locks_of_a_killed_git_of_ours_go() {
         let Some(r) = Repo::make("branch-killed") else { return };
         r.killed(true);
-        settle(&r.git, Duration::ZERO).unwrap();
+        settle(&r.git, WAIT).unwrap();
         r.free();
     }
 
@@ -316,7 +318,7 @@ mod tests {
             for (lock, text) in &theirs {
                 std::fs::write(lock, text).unwrap();
             }
-            settle(&r.git, Duration::ZERO).unwrap();
+            settle(&r.git, WAIT).unwrap();
             assert_eq!(r.moves().unwrap_err(), git_lock_held(theirs[0].0));
             assert_eq!(git_lock_in_the_way(), Some(git_lock_held(theirs[0].0)));
             for (lock, text) in &theirs {
@@ -330,7 +332,7 @@ mod tests {
         }
         // ours too, when it was stopped before they had their second names
         r.killed(false);
-        settle(&r.git, Duration::ZERO).unwrap();
+        settle(&r.git, WAIT).unwrap();
         assert!(head_lock.exists() && branch_lock.exists());
         std::fs::remove_file(&head_lock).unwrap();
         std::fs::remove_file(&branch_lock).unwrap();
