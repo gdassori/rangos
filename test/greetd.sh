@@ -54,13 +54,17 @@ else
 fi
 rm -f "$ROOT/out/test/greetd.log"
 
-# The picture for the report: only next to the captures of test/showcase.sh, when it ran.
-if [ "$fail" -eq 0 ] && [ -f "$ROOT/out/ci/showcase/index.json" ]; then
+# The picture for the report: among the captures of test/showcase.sh if it ran here before, or
+# alone; in CI that test may be in another part, and test/ci-parts.py joins the two.
+if [ "$fail" -eq 0 ]; then
 	if python3 - "$ROOT/out/ci/showcase" "$ROOT/out/test/login.txt" <<'PY'; then
-import json, shutil, sys
+import json, os, shutil, sys
 out, text = sys.argv[1:]
-with open(out + "/index.json", encoding="utf-8") as f:
-    index = json.load(f)
+os.makedirs(out, exist_ok=True)
+index = {"format": 2, "captures": []}
+if os.path.exists(out + "/index.json"):
+    with open(out + "/index.json", encoding="utf-8") as f:
+        index = json.load(f)
 index["captures"] = [c for c in index["captures"] if c["id"] != "login"] + [{
     "id": "login", "title": "The login screen of an installed system", "command": "logout",
     "note": "The first console after a logout, read from the screen of the virtual machine. After a start of the machine "
