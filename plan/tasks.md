@@ -831,7 +831,7 @@ Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-ima
 
 ### T11.15 Partial-install detection in `installer plan` (R11.8, renumbered from R12) [M2]
 Partial-install detection in `installer plan` (R11.8, renumbered from R12). Detail and decisions: `plan/design/11-distribution.md`. **Updated partition name and detection signature per R11.8/04 D04.12/D04.14 (mechanical fix, 2026-12-24, 00-conflicts C23).**
-- Status: [ ]
+- Status: [~] with the other agent, pull request 86 at 439adb0. Reviewed 2026-12-27, changes requested: after a failed install the wizard's step 7 offers a new run that the check now refuses; no test shows that a finished install is not reported as partial. Conflicts with pull request 73 in `overlay/usr/sbin/installer`; that one is expected first.
 - Depends: T11.1
 - Done-check: a QEMU disk left with only `PRODUCT_ID-esp` (no `PRODUCT_ID-root`, renamed per 04 D04.12, or with `/etc` git having no commit) from an interrupted `installer run` is detected by the next `installer plan --disk D`, which reports "partial install found" and offers wipe-and-restart explicitly, refusing to continue in the half-finished state without that confirmation; a clean disk is unaffected.
 - Out of scope: data recovery from the partial state.
@@ -1166,7 +1166,7 @@ Agent window and screenshot helpers. Detail and decisions: `plan/design/08-sessi
 
 ### T08.6 Theme and contrast [M5]
 Theme and contrast. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] with the other agent (a local branch, said on pull request 66, 2026-12-27). To take over: the interim colours of `rang session` (F93) and foot's `dim7=a9b4c6` (F98).
+- Status: [~] with the other agent, pull request 85 at 1495497 (branch task/T08.6-current). Reviewed 2026-12-27, changes requested: foot 1.28 rejects the generated `[colors]` section; a damaged `ui.conf` stops `rang session` and `rang theme` cannot repair it; console entries 1 and 2 hide plain red and green text. It takes over the interim colours of `rang session` (F93) and foot's `dim7=a9b4c6` (F98).
 - Depends: T03.10
 - Done-check: script computes WCAG contrast for every fg/bg pair of `os-dark`, `os-light`, high-contrast and exits non-zero under 7:1 for text pairs; `rang theme --json`, `rang theme contrast --json` and `rang ui scale 1.5 --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: icon themes.
