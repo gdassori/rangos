@@ -38,6 +38,7 @@ pub mod repair;
 pub mod session;
 mod sha256;
 mod sub;
+pub mod theme;
 pub mod vendor;
 pub mod worldlock;
 
@@ -94,8 +95,8 @@ pub const RANG: Table = Table {
         Verb { name: "repo", group: "software", summary: "add or remove an external apt repository", task: "T05.8", run: None },
         Verb { name: "box", group: "software", summary: "list the boxes of .deb software, or make that box anew", task: "T05.3", run: Some(boxes::run_box) },
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
-        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: None },
-        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
+        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: Some(|args, out, err| theme::run("theme", args, out, err)) },
+        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: Some(|args, out, err| theme::run("ui", args, out, err)) },
         Verb { name: "session", group: "session", summary: "the tmux layout, the agent and a shell: start or go back to it", task: "T08.10", run: Some(session::run) },
         Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
         Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
@@ -457,6 +458,7 @@ pub fn man_page(table: &Table) -> String {
     if table.bin == "rang" {
         s += launcher::MAN;
         s += &session::man();
+        s += theme::MAN;
     }
     if table.bin == "rang" {
         s += ".SH APPLY\n";
@@ -757,6 +759,8 @@ mod tests {
                     ("rang", "power") => power::USAGE.to_string(),
                     ("rang", "brightness") => power::BRIGHTNESS_USAGE.to_string(),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
+                    ("rang", "theme") => own_help(|args, out, err| theme::run("theme", args, out, err)),
+                    ("rang", "ui") => own_help(|args, out, err| theme::run("ui", args, out, err)),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);

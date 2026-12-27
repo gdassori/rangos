@@ -392,6 +392,11 @@ echo "LAUNCHER-QUERY: $(rang launcher query --json git 2>&1 | head -c 42)"
 rang launcher query --json "" > /tmp/launcher-empty.out 2>&1
 echo "LAUNCHER-EMPTY: rc=$? $(head -c 1 /tmp/launcher-empty.out)"
 echo "LAUNCHER-CACHE: $(stat -c '%a %U' "$HOME"/.cache/*/launcher/index 2>&1)"
+# T08.6: the installed user's CLI and other consumers share this exact palette.
+# The installed system's base os-release need not name this product: use the
+# recipe ID passed by the host, the same ID the installer uses for its data.
+palette=/usr/share/$product_id/theme/palette
+echo "THEME-PALETTE: $(stat -c '%a %U:%G' "$palette" 2>&1) $(sha256sum "$palette" | cut -d ' ' -f 1)"
 # T04.13: what the root-run boot script recorded about /etc/.git (see 5c above).
 R=/run/etc-git
 echo "GIT-COMMITS: $(wc -l < $R/commits) rc=$(cat $R/commits.rc)"
@@ -433,6 +438,7 @@ echo ---etc-git-commit---
 cat $R/body
 GUEST
 )
+cmd=$(printf "product_id='%s'\n%s\n" "$PRODUCT_ID" "$cmd")
 
 n=1
 while [ "$n" -le 2 ]; do
@@ -480,6 +486,8 @@ while [ "$n" -le 2 ]; do
 		line "$out" 'LAUNCHER-QUERY: [{"kind":"program","name":"git","argv":["/'
 	check "boot $n: rang launcher query with an empty line prints a JSON array and exits 0" line "$out" "LAUNCHER-EMPTY: rc=0 ["
 	check "boot $n: the launcher's cache is a file of $TESTUSER alone (mode 600)" line "$out" "LAUNCHER-CACHE: 600 $TESTUSER"
+	check "boot $n: the canonical theme palette is installed unchanged, root's and mode 644" line "$out" \
+		"THEME-PALETTE: 644 root:root $(sha256sum "$ROOT/cli/data/theme.palette" | cut -d ' ' -f 1)"
 	# --- T04.13: /etc is a git repository, seeded by installer run ---
 	check "boot $n: git -C /etc log has exactly one commit" line "$out" "GIT-COMMITS: 1 rc=0"
 	if printf '%s\n' "$out" | grep -qx "GIT-SUBJECT: install: $PRODUCT_ID $PRODUCT_VERSION"; then
