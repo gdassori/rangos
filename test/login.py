@@ -384,7 +384,7 @@ def encrypted(q, disk, second):
             return
 
         good, out = m.await_state("launcher", 20, "started\nfront\nscreen\necho \"PIDS: $(named os-launcher | wc -l)\"\n"
-                                  "echo \"HEAD: $(head -c 4000 /dev/vcs1 | tr -d '\\0' | grep -c '> ')\"\n"
+                                  "echo \"HEAD: $(head -c 4000 /dev/vcs1 | tr -d '\\0' | grep -cF '> ')\"\n"
                                   "echo \"ACCOUNT-SHELL: $(getent passwd @USER@ | cut -d: -f7)\"\ngit -C /etc status --porcelain --untracked-files=all | sed 's/^/ETC: /'\n"
                                   "pgrep tmux | sed 's/^/TMUX: /'\nps -o user,args | grep '[t]uigreet' | sed 's/^/GREETER: /'")
         first = out
