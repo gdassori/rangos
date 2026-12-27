@@ -11,7 +11,11 @@
 # plus one thing a view cannot do: ask for a passphrase. `vw` runs the commands of a view
 # without a terminal, so `installer ask` asks here, between two views, without echo.
 #
-# Nothing is created or read before Enter is pressed on the first screen.
+# The keyboard layout comes first (F95), on the first screen: before anything is typed that
+# is not shown.
+#
+# Nothing is created or read before Enter is pressed on the first screen, but the name of a
+# keyboard layout, which can be typed there.
 set -u
 
 # getty -n -l gives the program it starts "--" as its first argument.
@@ -42,9 +46,30 @@ In a step: Tab moves, Enter presses or submits, Space flips a switch, ? lists
 the keys, Ctrl-c leaves the installer. A shell is on the second console
 (Ctrl-Alt-F2).
 
-Press Enter to start.
 WELCOME
-read -r _ || exit 0
+
+# The keyboard layout. One that is typed is used at once, so that a few characters can be
+# tried; Enter alone goes on with the layout there is.
+while :; do
+	echo "Keyboard layout: $(installer show keyboard). For another one type its name (it, de, fr, ...;"
+	echo "? lists them) and Enter."
+	echo "Press Enter to start."
+	printf 'Keyboard layout, or Enter: '
+	read -r layout || exit 0
+	echo
+	case $layout in
+		# Not under a layout that is not the one named above.
+		'') if installer keyboard-ready; then break; fi ;;
+		'?') installer keyboards | awk -F'\t' '{ printf "  %-14s %s\n", $1, $2 }' | more ;;
+		*)
+			if installer keyboard "$layout"; then
+				echo
+				echo "Try it: type a few characters - letters, digits, signs you use - and Enter."
+				read -r _ || exit 0
+			fi ;;
+	esac
+	echo
+done
 
 if [ -n "$answers" ]; then
 	installer answers "$answers" || exit 1

@@ -297,7 +297,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Brightness and keyboard backlight: `brightnessctl` (21 KiB, ships its udev rules, group `video`).
   Desktop binds XF86 keys (area 8); TTY uses `rang brightness`.
 - Console: `kbd` + `font-terminus` (2.2 MiB) via `os-locale`: `ter-v28n` when the framebuffer
-  is 2000 px wide or more, else `ter-v16n`. Keymap chosen at install, applied to console and sway.
+  is 2000 px wide or more, else `ter-v16n`. Keymap chosen at install, applied to console and sway (D03.15).
 - Why no acpid: elogind reads the power button and lid as input events, so acpid has nothing left
   to do; `acpid` is 86 KiB but a second owner of the same events. If T03.4 shows elogind cannot
   power off cleanly under OpenRC, acpid is the fallback (core-vm only needs the QEMU power button).
@@ -486,6 +486,41 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   tier-1 firmware list and a T-task re-measures.
 - USB tethering and wired Ethernet are tier 2 on purpose: they are the way in when Wi-Fi firmware is
   missing on a new machine.
+
+### D03.15 The keyboard layout (F95)
+- Decision. The installer asks for the layout on its first screen, before any secret is typed; Enter alone keeps
+  US. `installer keyboard <name>`, `run --keyboard <name>` and `keyboard = "<name>"` in the answers file say the
+  same. A name that is not in the table is refused before the disk is touched. The layout is in force from the
+  next key on, and a line can be typed to try it. Changing it later in the wizard forgets the secrets typed with
+  the old one: they are asked again. The secrets go first, then the layout is changed, then it is recorded, so a
+  change that fails halfway never leaves a secret of one layout beside the record of another.
+- On a text console a layout that cannot be loaded is refused, and the console is given the one it had. If that
+  fails too, which layout it has is "not known", and it is said. Enter does not leave the first screen while the
+  console has another layout than the one named there, or one that is not known (`installer keyboard-ready`). On
+  any other terminal it is taken for the installed system, and said that the screen could not be given it.
+- One place says it: the one file `/etc/keymap/<name>.bmap.gz`; none means US. `mkinitfs` copies it into the
+  boot image (D02.10), the service `loadkmap` loads it on the consoles, and `/etc/profile.d/keyboard.sh` exports
+  `XKB_DEFAULT_LAYOUT` and `XKB_DEFAULT_VARIANT` for sway. An install without a layout writes none of this.
+- One table, `/usr/share/PRODUCT_ID/keyboard/layouts`, has the two names of each layout, the console's and xkb's.
+  `test/keyboard-table.sh` checks that both exist, that all of ASCII is typed with the same keys on both sides,
+  and that what is offered can type it at all: layouts that cannot (Russian, Greek, ...) are not offered, for a
+  passphrase or a command could not be typed.
+- Signs on dead keys (`^`, `` ` ``, `~` on some layouts) take the key and then Space, on the console as in sway.
+- The recovery key has letters and digits only, no separators, and all of them are on every layout offered
+  without a dead key. On Lithuanian the digits 2 to 9 need AltGr.
+- Terminals that are not the console (a serial line, tmux, a terminal of sway, ssh) keep the layout of the
+  machine or program in front of them. The installer sets the layout all the same, for the console and the
+  installed system, and says so in a NOTE.
+- The live medium stays US until the installer's first screen; T04.11 (a file on the ESP) is another matter.
+- After the installation: `/usr/libexec/os/keyboard set <name>`, as root (`doas`, D03.4); it makes the boot image again. No
+  `rang` verb yet. The previous kernel's image keeps the layout it was made with.
+  Then it looks into the image the system starts from: `boot-image` can fail after the image was replaced, and end
+  well without having made one. Unless the image has the layout and `boot-image` ended well, it ends with status 1
+  and names both layouts the passphrase may be asked with, and the command to type again. Looking in was chosen
+  over comparing the image before and after: an image made again can be the same, and a changed one says nothing
+  about its layout.
+- Rejected: `setup-keymap` (asks on the terminal, one of two names, nothing for sway); a second file with the
+  xkb name (two places that can disagree); all 200 maps of the package on the disk.
 
 ### D03.14 `rang` and `ao` dispatcher skeleton (00-conflicts C14)
 - Decision. Every verb of `rang` (`status`, `doctor`, `hw`, `priv`, `backup`, `usb`, `agent`, `channel`, ...)

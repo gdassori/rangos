@@ -53,8 +53,28 @@ printf '#!/bin/sh\necho start >> "%s/runs"\nprintf "%%s\\n" "$@" > "%s/args.part
 printf '#!/bin/sh\npwd > "%s/window.part"\nprintf "%%s\\n" "$@" >> "%s/window.part"\nmv "%s/window.part" "%s/window"\nsleep 300\n' "$HOME" "$HOME" "$HOME" "$HOME" > "$bin/fx-window"
 printf '#!/bin/sh\necho "fx-three is about to fail"\nexit 3\n' > "$bin/fx-three"
 chmod 755 "$HOME/stub-agent" "$bin/fx-window" "$bin/fx-three"
-printf 'agent stub\ntitle "Stub"\ncheck echo stub 1\nstart %s/stub-agent\nneeds none\ncaps interactive\nperm os\n' "$HOME" > "$agents/stub.agent"
-rang agent check "$agents/stub.agent" && rang agent use stub || bad "the stub agent is registered"
+printf 'agent stub\ntitle "Stub"\ncheck echo stub 1\nstart %s/stub-agent\nmessage %s/stub-agent {prompt}\nneeds none\ncaps interactive\nperm os\n' "$HOME" "$HOME" > "$agents/stub.agent"
+# One more, which is signed in to: its login reads a line of the terminal.
+sed -e 's/stub 1/signed 1/' -e 's/agent stub/agent signed/' -e 's/"Stub"/"Signed"/' "$agents/stub.agent" > "$agents/signed.agent"
+echo "login grep -m 1 the-code" >> "$agents/signed.agent"
+rang agent check "$agents/stub.agent" "$agents/signed.agent" || bad "the stub agents are definitions"
+
+# --- the first sign-in is the first choice (F111) ----------------------------------------------
+choice=$HOME/.config/$PRODUCT_ID/agent
+state=$(cat /run/os/agent.state)
+chosen() { rang launcher query --json tm | tail -n 1 | sed 's/.*"name":"\([^"]*\)".*/\1/'; }
+new_terminal -s "$PANE" -x 100 -y 30 env -u TMUX -u TMUX_PANE PS1='$ ' "$SHELL_OF" -l || bad "a terminal: $why"
+steps 'wait:1 [$] *$' 'type:rang agent login signed; echo "status=$?"' keys:Enter keys:C-d 'wait:1 ^status=1$'
+is "a sign-in that failed chooses no agent" "0 Set up an agent" "$failed $(chosen)$(cat "$choice" 2> /dev/null)"
+steps type:clear keys:Enter 'type:rang agent login signed; echo "status=$?"' keys:Enter type:the-code keys:Enter 'wait:1 ^status=0$'
+is "rang agent login that ended well records its agent when none was chosen, and the launcher has it" "0 signed Ask signed" "$failed $(cat "$choice") $(chosen)"
+show "rang agent login"
+is "the state file says what it said" "$state" "$(cat /run/os/agent.state)"
+rang agent use stub || bad "the stub agent is chosen"
+steps type:clear keys:Enter 'type:rang agent login signed; echo "status=$?"' keys:Enter type:the-code keys:Enter 'wait:1 ^status=0$'
+is "with a choice recorded a sign-in changes nothing" "0 stub Ask stub" "$failed $(cat "$choice") $(chosen)"
+rang agent start signed && rm args runs
+is "rang agent start of another agent changes nothing either" "stub" "$(cat "$choice")"
 
 json=$(rang launcher query --json tm)
 printf '%s\n' "$json"
@@ -67,7 +87,7 @@ is "query --json tm: one row has a default, and the agent's is the last" "1 1" \
 json=$(rang launcher query --json '?tm' | head -n 1)
 echo "$json"
 case $json in
-'[{"kind":"agent","name":"Ask stub","argv":["/usr/bin/rang","agent","start","stub","--","tm"],'*'"default":0}'*) ok "query --json '?tm': the agent's row is the first" ;;
+'[{"kind":"agent","name":"Ask stub","argv":["/usr/bin/rang","agent","start","stub","--message","tm"],'*'"default":0}'*) ok "query --json '?tm': the agent's row is the first" ;;
 *) bad "query --json '?tm': the agent's row is the first" ;;
 esac
 
@@ -101,7 +121,7 @@ fi
 wget -q -T 2 -O /dev/null http://10.0.2.2:1/ 2> /dev/null
 if [ "$(calls)" != "$after" ]; then ok "(a connection does change that count: $(echo $(calls)))"; else bad "a connection does not change the count"; fi
 # (Down stops at the last row.)
-steps "keys:Down Down Down Down Down Down Down Down Down" 'wait:1 │ █ Ask stub .* agent +│' "wait:1 │ Enter  run /usr/bin/rang agent start stub -- 'how"
+steps "keys:Down Down Down Down Down Down Down Down Down" 'wait:1 │ █ Ask stub .* agent +│' "wait:1 │ Enter  run /usr/bin/rang agent start stub --message"
 on_the_row "Down selects the agent's row, and the last line says what Enter runs"
 show "the agent's row, selected"
 steps keys:M-C-j keys:M-Enter 'wait:1 │ only Enter runs the row of the agent  '
@@ -134,6 +154,8 @@ steps keys:Enter
 until_file args
 is "after Enter the agent has the text without the ?" "1 $TEXT" "$(wc -l < args) $(cat args)"
 rm args
+steps "wait:1 $BOX" 'wait:1 │ > +│' 'type:?-x' 'wait:1 │ █ Ask stub .* agent +│' keys:Enter 'wait:1 ^rang agent start: the message starts with `-` and ' 'wait:1 ^\[exit 2\] press a key'
+is "a line the agent would read as an option is refused by its definition (F112), and the agent is not started" "0 2" "$failed $(wc -l < runs)"
 
 # --- the popup of rang session -----------------------------------------------------------------------
 out=$(TMUX=x /usr/libexec/os/os-launcher --popup --plain < /dev/null 2>&1)

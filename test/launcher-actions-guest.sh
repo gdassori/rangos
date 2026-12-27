@@ -63,7 +63,7 @@ fi
 # The system rows of D08.10: what each one is, up to its match class.
 shell=$(awk -F: -v u="$(id -u)" '$3 == u { print $7 }' /etc/passwd)
 sys() { # <name> <argv and the rest, as JSON, up to the match class>
-	# The row of that kind: a program of the same name (reboot) is a row of its own, above it.
+	# The row of that kind: a program can have the same name (`first`, below).
 	got=$(rang launcher query --json "$1" | sed 's/^[[ ]//' | grep "^{\"kind\":\"system\",\"name\":\"$1\",")
 	echo "SYSTEM $1: $got"
 	case $got in
@@ -84,6 +84,13 @@ sys suspend "$(runs '"/usr/bin/rang","power","suspend"' true)"
 sys reboot "$(runs '"/usr/bin/rang","power","reboot"' true)"
 sys 'power off' "$(runs '"/usr/bin/rang","power","off"' true)"
 [ -z "$sys_bad" ] && ok "query --json: suspend, reboot and power off run rang power suspend, reboot and off, and ask first" || bad "query --json: not as expected:$sys_bad"
+sys_bad=
+# first <line> <name>: the default of that line is the system row of that name.
+first() { case $(rang launcher query --json "$1" | head -n 1) in '[{"kind":"system","name":"'"$2"'",'*'"confirm":true,'*'"default":0}'*) ;; *) sys_bad="$sys_bad '$1'" ;; esac; }
+first reboot reboot
+for name in poweroff halt shutdown; do first "$name" 'power off'; done
+[ -x /sbin/reboot ] && rang launcher query --json reboot | sed -n 2p | grep -q '"kind":"program","name":"reboot","argv":\["/sbin/reboot"\]' || sys_bad="$sys_bad /sbin/reboot"
+[ -z "$sys_bad" ] && ok "query --json: reboot, poweroff, halt and shutdown are the system's row first, and /sbin/reboot is the row after it" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
 sys keys "$(waits '"keys"' false keys)"
 sys update "$(waits '"update"' false update)"
@@ -206,6 +213,8 @@ steps keys:C-u type:mise 'wait:1 │ Enter  install mise with ao, then run mise 
 stepped "mise: the choice is '[a] install  Esc', with no try, and Esc leaves it"
 steps keys:C-u 'type:power off' 'wait:1 │ █ power off .* system +│' 'wait:1 │ Enter  run /usr/bin/rang power off +\(asks first\)' keys:Enter 'wait:1 │ run /usr/bin/rang power off\? \[y/N\]' keys:Enter 'wait:1 │ Enter  run /usr/bin/rang power off +\(asks first\)'
 stepped "power off asks first, and Enter is no: the machine is still on"
+steps keys:C-u 'type:reboot' 'wait:1 │ █ reboot .* system +│' keys:Enter 'wait:1 │ run /usr/bin/rang power reboot\? \[y/N\]' keys:Enter 'wait:1 │ Enter  run /usr/bin/rang power reboot +\(asks first\)'
+stepped "reboot is that row too, not the program: it asks first, and Enter is no"
 steps keys:C-u type:lock 'wait:1 │ █ lock .* system +│' 'wait:1 │ Enter  nothing: no command is defined for this row yet ' keys:Enter 'wait:1 │ no command is defined for this row yet '
 stepped "lock, for which no verb is named: the row says so and runs nothing"
 # With the interface down: no agent is installed here, so the verb hands over to ao, which
