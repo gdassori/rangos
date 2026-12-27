@@ -489,7 +489,7 @@ Boot time budget. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.3 No listening sockets [M3]
 No listening sockets. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-27 (branch task/T03.5, together with T03.5).
 - Depends: T03.9
 - Done-check: `test/run.sh 'ss -lntu | tail -n +2 | wc -l'` prints 0 (or only NM's DHCP client port, listed).
 - Out of scope: the service overlay itself (T03.9); the Wi-Fi hwsim test (T03.1).
@@ -503,7 +503,7 @@ elogind, doas, power. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.5 Time [M3]
 Time. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-27 (branch task/T03.5, together with T03.3).
 - Depends: T03.9
 - Done-check: with RTC set to 2000-01-01, boot gives a date at or after `BUILD_DATE`; `chronyc tracking` shows a source when online.
 - Out of scope: the service overlay (T03.9); power/lid/battery (T03.4); the boot-time budget (T03.2).
@@ -524,7 +524,7 @@ zram-init and no swap. Detail and decisions: `plan/design/04-storage.md`.
 
 ### T05.3 Boxes: podman rootless, distrobox, `ao --deb` [M3]
 Boxes: podman rootless, distrobox, `ao --deb`. Detail and decisions: `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-27 (branch task/T05.3).
 - Depends: T03.9, T04.10, T03.10 (was T02.4, retired by the re-design: boxes never depended on the pack mechanism, mechanical drop 2026-12-24)
 - Done-check: in QEMU as the normal user: `podman run --rm docker.io/library/alpine echo ok` prints ok with the overlay driver (`podman info | grep graphDriverName` = `overlay`); `ao --deb ./test.deb` creates box `deb` on first use, installs it, and the exported binary runs from the core PATH; `rang box reset deb` recreates it; sizes of the podman set in the core recorded in this file.
 - Out of scope: desktop file association, GUI .deb apps (needs sway).
@@ -908,7 +908,7 @@ Enter on a command `ao` knows and that is not installed offers the install and r
 
 ### T08.17 Launcher agent hand-off and the `rang session` popup (D08.10) [M3]
 Free text goes to the active agent only on an explicit Enter on the agent row, as one argv element; inside `rang session` the `M-Space` popup is the launcher (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-27 (branch task/T08.17).
 - Depends: T08.14, T06.8, T08.10
 - Done-check: with a stub agent registered through the plug-in API that writes its arguments one per line to a file: typing `how do I; rm -rf ~ $(id)` and Enter on the agent row yields a file whose prompt is exactly that text on one line (one argv element), and nothing ran before Enter (the file did not exist); with any other row matching, the agent row is not the default (`rang launcher query --json tm` has `"default":0` on a `program` row); `rang launcher query --json '?tm'` has the agent row first; with no agent configured the row's argv is `rang agent login`; a network capture or `rang agent usage` shows no call while typing. Inside `rang session`, `tmux send-keys M-Space` opens a popup running `os-launcher` (`pgrep -a os-launcher` shows `--popup`), and choosing a fixture program adds a tmux window named after it (`tmux list-windows`).
 - Out of scope: the agents and `rang agent start` themselves (area 6); the agent window on the desktop (T08.5).
