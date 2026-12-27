@@ -561,6 +561,15 @@ by itself and the document says so.
     before; the last hash and the count are kept in `priv/log.head`, so a cut-off end is found too, and the
     hash of each line is in the system log. Root can write all of them anew: it is evidence against accidents and careless changes. No
     rotation yet.
+  - A line is in `priv/log.head`, whole, before it is appended. A power cut or a full disk before it, in it, or between it and the new
+    head leaves a beginning of that line (nothing and all of it included); the daemon appends the rest at its next start or before
+    the next line, and then one more, `mended`, that names it: a request with that was not carried out, whatever the
+    line says (the system log has neither of the two). `audit` is content with such a log, and says so if the line cannot be finished yet. Nothing else at the end is ever
+    adopted; the log goes on after it, and `audit` finds it for good. A request with neither `end` nor `mended` was
+    let through, and the machine or the daemon stopped before its end was known.
+  - The rule of an answer for always (or never) is made after the line of the request is on the disk, never without it. That line says
+    what was answered; a line `rule` after it says whether the rule was kept, and who asked is told if not: then the
+    request is asked again next time, and an approved one is done this once.
   - Serial console only, or a console under 80x24: refused, never asked elsewhere (R06.3 wanted it there; not built).
   - The managed settings of Claude Code above are not part of T06.2 as built; nothing here depends on them.
 

@@ -354,56 +354,80 @@ fn js(s: &str) -> String {
     }).collect()
 }
 
-/// `/var/log/priv.log`: one JSON object a line, each with the SHA-256 of the line before. How many
-/// lines there are and the hash of the last one is also kept in `head`, so that lines missing at
-/// the end are noticed. The next line is always chained to `head`, never to what the file ends
-/// with: what was cut off stays visible when the log goes on.
+/// `/var/log/priv.log`: one JSON object a line, each with the SHA-256 of the line before. `head`
+/// has how many lines there are, the hash of the last one, and below that the line that is being
+/// written, if one is. So lines missing at the end are noticed, and a line that a power cut or a
+/// full disk stopped is known in every byte: it is finished later, and no other is ever adopted.
 pub struct Log {
     pub file: PathBuf,
     pub head: PathBuf,
 }
 
 impl Log {
-    fn read_head(&self) -> (usize, String) {
+    /// The number of lines, the hash of the last, the line being written.
+    fn read_head(&self) -> (usize, String, String) {
         let text = std::fs::read_to_string(&self.head).unwrap_or_default();
-        text.trim().split_once(' ').and_then(|(n, h)| Some((n.parse().ok()?, h.to_string()))).unwrap_or((0, NO_LINE.into()))
+        let (head, line) = text.split_once('\n').unwrap_or_default();
+        head.split_once(' ').and_then(|(n, h)| Some((n.parse().ok()?, h.into(), line.trim_end().into()))).unwrap_or((0, NO_LINE.into(), String::new()))
     }
 
-    fn write_head(&self, n: usize, hash: &str) -> io::Result<()> {
-        replace(&self.head, &format!("{n} {hash}\n"))
+    fn write_head(&self, n: usize, hash: &str, line: &str) -> io::Result<()> {
+        replace(&self.head, &format!("{n} {hash}\n{line}\n"))
     }
 
-    /// Appends one line (`fields`: what follows `prev`) and returns its hash. It is on the disk
-    /// when this returns.
-    pub fn add(&self, fields: &str) -> io::Result<String> {
-        let (n, prev) = self.read_head();
-        let line = format!("{{\"prev\":\"{prev}\",{fields}}}");
-        let mut f = OpenOptions::new().append(true).create(true).mode(0o600).open(&self.file)?;
-        f.write_all(format!("{line}\n").as_bytes())?;
-        f.sync_data()?;
-        let hash = sha256::hex(line.as_bytes());
-        self.write_head(n + 1, &hash)?;
-        Ok(hash)
-    }
-
-    /// After a stop between the two writes of `add`: the last line of the file is one more than
-    /// `head` knows, and its own hash of the line before is the one `head` has.
-    pub fn mend(&self) {
-        let (n, prev) = self.read_head();
-        let text = std::fs::read(&self.file).unwrap_or_default();
-        let lines: Vec<&[u8]> = text.split_inclusive(|b| *b == b'\n').collect();
-        if let Some(last) = lines.get(n).filter(|l| lines.len() == n + 1 && l.ends_with(b"\n") && l.starts_with(format!("{{\"prev\":\"{prev}\"").as_bytes())) {
-            let _ = self.write_head(n + 1, &sha256::hex(&last[..last.len() - 1]));
+    /// Writes what is not yet there of `line`, the one after the first `n`, then the head that has
+    /// it, with the line to write after it. Anything else that stands there is left as it is, the
+    /// file can only grow: `audit` finds it, now and later.
+    fn finish(&self, n: usize, line: &str, next: &str) -> io::Result<()> {
+        let mut f = OpenOptions::new().read(true).append(true).create(true).mode(0o600).open(&self.file)?;
+        let (mut text, line_end) = (Vec::new(), format!("{line}\n"));
+        f.read_to_end(&mut text)?;
+        let there: usize = text.split_inclusive(|b| *b == b'\n').take(n).map(<[u8]>::len).sum();
+        match line_end.as_bytes().strip_prefix(&text[there..]) {
+            Some(rest) if text[..there].last().is_none_or(|b| *b == b'\n') => f.write_all(rest)?,
+            _ => f.write_all(format!("{}{line_end}", if text.ends_with(b"\n") { "" } else { "\n" }).as_bytes())?,
         }
+        f.sync_data()?;
+        self.write_head(n + 1, &sha256::hex(line.as_bytes()), next)
+    }
+
+    fn line(prev: &str, fields: &str) -> String {
+        let secs = now();
+        format!("{{\"prev\":\"{prev}\",\"ts\":\"{}T{:02}:{:02}:{:02}Z\",{fields}}}", cnf::date(secs), secs / 3600 % 24, secs / 60 % 60, secs % 60)
+    }
+
+    /// Appends one line (`fields`: what follows `prev` and the time) and returns its hash. It is on
+    /// the disk when this returns.
+    pub fn add(&self, fields: &str) -> io::Result<String> {
+        self.mend()?;
+        let (n, prev, _) = self.read_head();
+        let line = Self::line(&prev, fields);
+        self.write_head(n, &prev, &line)?;
+        self.finish(n, &line, "")?;
+        Ok(sha256::hex(line.as_bytes()))
+    }
+
+    /// After an `add` that did not come to its end: finishes its line, and says so in another one.
+    /// Nothing was done on such a line: `add` had not returned.
+    pub fn mend(&self) -> io::Result<()> {
+        let (n, _, line) = self.read_head();
+        if line.is_empty() {
+            return Ok(());
+        }
+        let of = sha256::hex(line.as_bytes());
+        let said = Self::line(&of, &format!("\"event\":\"mended\",\"of\":\"{of}\""));
+        self.finish(n, &line, &said)?;
+        self.finish(n + 1, &said, "")
     }
 
     /// How many lines the log has, or the first thing that is wrong with it.
     pub fn audit(&self) -> Result<usize, String> {
+        self.mend().map_err(|e| format!("its last line is not finished, and cannot be: {e}"))?;
         let text = match std::fs::read(&self.file) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
             text => text.unwrap_or_default(),
         };
-        let (n, head) = self.read_head();
+        let (n, head, _) = self.read_head();
         let mut prev = NO_LINE.to_string();
         let mut lines = 0;
         for line in text.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
@@ -422,14 +446,15 @@ impl Log {
     }
 }
 
-/// A new file in the place of `path`, 0600.
+/// A new file in the place of `path`, 0600, on the disk when this returns.
 fn replace(path: &Path, text: &str) -> io::Result<()> {
     let new = path.with_extension("new");
     let _ = std::fs::remove_file(&new);
     let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
     f.write_all(text.as_bytes())?;
     f.sync_data()?;
-    std::fs::rename(new, path)
+    std::fs::rename(new, path)?;
+    path.parent().map_or(Ok(()), |dir| File::open(dir)?.sync_all())
 }
 
 fn now() -> u64 {
@@ -702,6 +727,16 @@ impl Write for Until<'_> {
     }
 }
 
+/// What was decided on a request: what the log says of it, the hash of the text that was shown,
+/// and the rule that is to be made of the answer.
+#[derive(Default)]
+struct Verdict {
+    yes: bool,
+    decision: String,
+    prompt: String,
+    rule: Option<Rule>,
+}
+
 struct Client(UnixStream);
 
 impl Client {
@@ -739,17 +774,32 @@ impl Daemon {
 
     fn write(&self, fields: &str) -> Result<String, String> {
         let _files = lock(&self.files);
-        let secs = now();
-        let ts = format!("{}T{:02}:{:02}:{:02}Z", cnf::date(secs), secs / 3600 % 24, secs / 60 % 60, secs % 60);
-        let hash = self.log.add(&format!("\"ts\":\"{ts}\",{fields}")).map_err(|e| format!("the log cannot be written: {e}"))?;
+        let hash = self.log.add(fields).map_err(|e| format!("the log cannot be written: {e}"))?;
         // The same in the system log: a second place that knows the line.
         let _ = tool("logger").args(["-t", NAME, "-p", "authpriv.notice", "--"]).arg(format!("{hash} {fields}")).status();
         Ok(hash)
     }
 
-    /// The question on console 12, for a request that no rule answers. A yes is what the log says
-    /// of it, with the hash of the text that was shown; a no is the reason.
-    fn ask(&self, who: &str, by: &str, r: &Request, act: &Act, timeout: u64, client: &mut Client) -> Result<(String, String), String> {
+    /// The line of a request, then the rule its answer asks for, if it does, and what became of
+    /// that: there is no rule whose line is not on the disk.
+    fn record(&self, line: &str, rule: Option<Rule>) -> (Result<String, String>, Result<(), String>) {
+        let written = self.write(line);
+        let Some(rule) = rule else { return (written, Ok(())) };
+        let kept = written.clone().and_then(|hash| {
+            let words = js(&rule.to_string());
+            let kept = self.change(|list| {
+                let (id, day) = (list.iter().map(|k| k.id).max().unwrap_or(0) + 1, now() / 86400);
+                list.push(Kept { id, made: day, used: day, rule });
+            });
+            let said = kept.as_ref().map_or_else(|e| e.as_str(), |()| "yes");
+            let _ = self.write(&format!("\"event\":\"rule\",\"of\":\"{hash}\",\"rule\":{words},\"kept\":{}", js(said)));
+            kept
+        });
+        (written, kept)
+    }
+
+    /// The question on console 12, for a request that no rule answers.
+    fn ask(&self, who: &str, by: &str, r: &Request, act: &Act, timeout: u64, client: &mut Client) -> Result<Verdict, String> {
         let always = Rule::exact(Say::Allow, &act.verb, &act.args);
         let never = Rule::exact(Say::Deny, &act.verb, &act.args);
         let runs = if act.run.is_empty() { NAME.to_string() } else { quoted(&act.run) };
@@ -788,31 +838,27 @@ impl Daemon {
         privtty::release();
         let mut answer = String::new();
         let _ = child.stdout.take().map(|o| o.take(1000).read_to_string(&mut answer));
-        let keep = |rule: Rule| {
-            self.change(|list| {
-                let (id, day) = (list.iter().map(|k| k.id).max().unwrap_or(0) + 1, now() / 86400);
-                list.push(Kept { id, made: day, used: day, rule });
-            })
-        };
+        let said = |yes, decision: &str, rule| Ok(Verdict { yes, decision: decision.into(), prompt, rule });
         match answer.trim_end() {
             _ if gone || !client.there() => Err("refused: who asked is gone".into()),
-            "once" => Ok(("approved".into(), prompt)),
-            "always" if act.once.is_none() => keep(always).map(|()| ("approved for always".into(), prompt)),
-            "never" => Err(keep(never).map_or_else(|e| format!("denied; {e}"), |()| "denied for always".into())),
+            "once" => said(true, "approved", None),
+            "always" if act.once.is_none() => said(true, "approved, the answer was: always", Some(always)),
+            "never" => said(false, "denied, the answer was: never", Some(never)),
             "timeout" => Err(format!("no answer in {timeout} s")),
             "" => Err("refused: the question ended without an answer".into()),
             other => Err(other.into()),
         }
     }
 
-    fn verdict(&self, who: &str, by: &str, r: &Request, act: &Act, list: &[Kept], client: &mut Client) -> Result<(String, String), String> {
+    /// What the rules or the person say; an error is a no as well.
+    fn verdict(&self, who: &str, by: &str, r: &Request, act: &Act, list: &[Kept], client: &mut Client) -> Result<Verdict, String> {
         let policy = std::fs::read_to_string(&self.policy).map_err(|e| e.to_string()).and_then(|t| Policy::parse(&t));
         let policy = policy.map_err(|e| format!("refused: {}: {e}", self.policy.display()))?;
         match decide(&policy, list, act, now() / 86400) {
             (Say::Deny, Some(rule), _) => Err(format!("denied by a rule: {rule}")),
             (Say::Allow, Some(rule), id) => {
                 self.change(|list| list.iter_mut().filter(|k| Some(k.id) == id).for_each(|k| k.used = now() / 86400))?;
-                Ok((format!("allowed by a rule: {rule}"), String::new()))
+                Ok(Verdict { yes: true, decision: format!("allowed by a rule: {rule}"), ..Verdict::default() })
             }
             _ => {
                 client.tell(TOLD, b"waiting for the person at the machine: the question is on console 12");
@@ -839,19 +885,22 @@ impl Daemon {
             Ok((act, list)) => (self.verdict(who, by, r, &act, &list, client), Some(act), DENIED),
             Err((code, why)) => (Err(why), None, code),
         };
-        let (decision, prompt) = verdict.clone().unwrap_or_else(|why| (why, String::new()));
+        let Verdict { yes, decision, prompt, rule } = verdict.unwrap_or_else(|why| Verdict { decision: why, ..Verdict::default() });
         let args: Vec<String> = act.as_ref().map_or(&r.args, |a| &a.args).iter().map(|a| js(a)).collect();
-        let written = self.write(&format!("\"event\":\"request\",\"uid\":{uid},\"by\":{},\"verb\":{},\"argv\":[{}],\"reason\":{},\"decision\":{},\"prompt\":\"{prompt}\"", js(by), js(&r.verb), args.join(","), js(&r.reason), js(&decision)));
+        let (written, kept) = self.record(&format!("\"event\":\"request\",\"uid\":{uid},\"by\":{},\"verb\":{},\"argv\":[{}],\"reason\":{},\"decision\":{},\"prompt\":\"{prompt}\"", js(by), js(&r.verb), args.join(","), js(&r.reason), js(&decision)), rule);
+        if let Err(e) = kept {
+            client.tell(TOLD, format!("the answer is not kept as a rule, this will be asked again: {e}").as_bytes());
+        }
         {
             let mut queue = lock(&self.queue);
             queue.leave(place);
-            match (&act, &verdict) {
-                (Some(_), Ok(_)) => queue.approved(uid),
-                (Some(_), Err(_)) => queue.refused(uid, Instant::now(), by),
-                (None, _) => {}
+            match act {
+                Some(_) if yes => queue.approved(uid),
+                Some(_) => queue.refused(uid, Instant::now(), by),
+                None => {}
             }
         }
-        if verdict.is_err() {
+        if !yes {
             return (code, decision);
         }
         let hash = match written {
@@ -1005,7 +1054,7 @@ fn listen() -> io::Result<()> {
     std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o700))?;
     words(&dir)?;
     let log = Log { file: "/var/log/priv.log".into(), head: dir.join("log.head") };
-    log.mend();
+    let _ = log.mend(); // if not now, before the next line
     // Append-only, where the filesystem has that.
     let _ = OpenOptions::new().append(true).create(true).mode(0o600).open(&log.file).and_then(|_| tool("chattr").arg("+a").arg(&log.file).status());
     let daemon = Arc::new(Daemon { policy: format!("/etc/{id}/priv.policy").into(), dir, log, files: Mutex::default(), queue: Mutex::default() });
@@ -1200,15 +1249,95 @@ mod tests {
         std::fs::write(&log.file, format!("{}\n", lines[..3].join("\n"))).unwrap();
         log.add("\"n\":9").unwrap();
         assert!(log.audit().unwrap_err().starts_with("line 4 does not follow"));
-        // A stop between the two writes of `add` is mended, and nothing else is.
-        with(&lines).unwrap_err();
-        let hash = |l: &str| sha256::hex(l.as_bytes());
-        log.write_head(4, &hash(lines[3])).unwrap();
-        log.mend();
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A power cut or a full disk anywhere in `add` or in `mend`: the log goes on and is whole.
+    #[test]
+    fn a_line_that_was_stopped_is_finished_and_no_other_is_adopted() {
+        let d = dir("mend");
+        let log = Log { file: d.join("priv.log"), head: d.join("head") };
+        for n in 0..2 {
+            log.add(&format!("\"n\":{n}")).unwrap();
+        }
+        let (n, prev, none) = log.read_head();
+        assert_eq!((n, none.as_str()), (2, ""));
+        let whole = std::fs::read_to_string(&log.file).unwrap();
+        let read = || std::fs::read_to_string(&log.file).unwrap();
+        let line = Log::line(&prev, "\"n\":2");
+        let of = sha256::hex(line.as_bytes());
+        let said = Log::line(&of, &format!("\"event\":\"mended\",\"of\":\"{of}\""));
+        // Before the line, at each byte of it, and after it, before the new head.
+        for cut in 0..=line.len() + 1 {
+            std::fs::write(&log.file, format!("{whole}{}", &format!("{line}\n")[..cut])).unwrap();
+            log.write_head(n, &prev, &line).unwrap();
+            assert_eq!(log.audit(), Ok(4), "{cut}");
+            assert!(read().starts_with(&format!("{whole}{line}\n{{\"prev\":\"{of}\",")) && read().contains(&format!("\"event\":\"mended\",\"of\":\"{of}\"")), "{}", read());
+            log.add("\"n\":3").unwrap();
+            assert_eq!(log.audit(), Ok(5), "{cut}");
+        }
+        // The same while that is said.
+        for cut in 0..=said.len() + 1 {
+            std::fs::write(&log.file, format!("{whole}{line}\n{}", &format!("{said}\n")[..cut])).unwrap();
+            log.write_head(n + 1, &of, &said).unwrap();
+            log.add("\"n\":3").unwrap();
+            assert_eq!(log.audit(), Ok(6), "{cut}");
+        }
+        // What this never wrote stays an error, with and without a line that waits, and after more lines.
+        for foreign in ["{\"prev\":\"PREV\",\"n\":2}\n", "{\"prev\":\"PREV\", garbage\n", "{\"prev\":\"PREV\",\"n", "x", "\n\n{", "{\"prev\":\"PREV\",\"n\":2}\n{\"prev\""] {
+            for waits in ["", &line] {
+                std::fs::write(&log.file, format!("{whole}{}", foreign.replace("PREV", &prev))).unwrap();
+                log.write_head(n, &prev, waits).unwrap();
+                assert!(log.audit().is_err(), "{foreign:?} {waits}");
+                log.add("\"n\":3").unwrap();
+                assert!(log.audit().is_err(), "{foreign:?} {waits}");
+                assert!(read().lines().any(|l| l.contains("\"n\":3}")), "{}", read());
+            }
+        }
+        // A log that cannot be written says so, and goes on when it can be again.
+        std::fs::write(&log.file, &whole).unwrap();
+        log.write_head(n, &prev, "").unwrap();
+        std::fs::rename(&log.file, d.join("away")).unwrap();
+        std::fs::create_dir(&log.file).unwrap();
+        assert!(log.add("\"n\":2").is_err());
+        assert!(log.audit().unwrap_err().starts_with("its last line is not finished"));
+        std::fs::remove_dir(&log.file).unwrap();
+        std::fs::rename(d.join("away"), &log.file).unwrap();
+        log.add("\"n\":3").unwrap();
         assert_eq!(log.audit(), Ok(5));
-        log.write_head(4, &hash(lines[2])).unwrap();
-        log.mend();
-        assert!(log.audit().is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_rule_is_made_only_after_its_line_and_the_log_says_if_it_was_not() {
+        let d = dir("record");
+        let log = Log { file: d.join("priv.log"), head: d.join("head") };
+        let daemon = Daemon { policy: d.join("priv.policy"), dir: d.clone(), log, files: Mutex::default(), queue: Mutex::default() };
+        let id = act("exec", &["/usr/bin/id"]);
+        let says = || decide(&Policy::parse("").unwrap(), &daemon.list().unwrap(), &id, now() / 86400).0;
+        for say in [Say::Allow, Say::Deny] {
+            let rule = || Some(Rule::exact(say, &id.verb, &id.args));
+            // The log cannot be written: no rule, and it is asked again.
+            std::fs::create_dir(&daemon.log.file).unwrap();
+            let (written, kept) = daemon.record("\"event\":\"request\"", rule());
+            assert!(written.is_err() && kept.is_err());
+            assert!(daemon.list().unwrap().is_empty() && says() == Say::Ask);
+            std::fs::remove_dir(&daemon.log.file).unwrap();
+            // The list cannot: the log has the answer, and that no rule was made of it.
+            std::fs::create_dir(d.join("allow.new")).unwrap();
+            let (written, kept) = daemon.record("\"event\":\"request\"", rule());
+            assert!(written.is_ok() && kept.is_err() && says() == Say::Ask);
+            let last = |s: &str| std::fs::read_to_string(&daemon.log.file).unwrap().lines().last().unwrap().contains(s);
+            assert!(last("\"event\":\"rule\"") && last("\"kept\":\"the list of rules cannot be written"));
+            std::fs::remove_dir(d.join("allow.new")).unwrap();
+            // Both can.
+            let (written, kept) = daemon.record("\"event\":\"request\"", rule());
+            assert!(written.is_ok() && kept.is_ok() && says() == say && last("\"kept\":\"yes\""));
+            assert!(daemon.log.audit().is_ok());
+            for f in ["allow.list", "priv.log", "head"] {
+                std::fs::remove_file(d.join(f)).unwrap();
+            }
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 
