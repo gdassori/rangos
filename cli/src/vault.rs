@@ -1,0 +1,688 @@
+//! `rang vault` (T09.15, D09.16): the secrets of the person, one encrypted file for each, in a
+//! git repository. The files are those of `passage`, which reads them with a copy of the key.
+//!
+//! This is a program of the account and has no more rights than any other. It encrypts, with the
+//! public half of the key that root keeps, writes the files and runs git. The key is with
+//! `os-privd` (`vaultd`), which asks the person before it decrypts anything.
+//!
+//! Nothing is lost: an entry is replaced or removed only when git has it as it is on the disk
+//! (`Vault::committed`), a file that was written and not committed is committed by the next
+//! command (`Vault::settle`), and of an entry changed on two machines both stay (`Vault::merge`).
+//! The key becomes the key of this machine after its copy was read back from the medium (`copy`).
+use crate::vaultd::{ENTRY, KEEP, PUBLIC};
+use crate::{agent::json_string, pkg, privcmd, privd, sub};
+use std::collections::BTreeMap;
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+pub const HELP: &str = "\
+usage: rang vault [--json] <command>
+  init <copy>      make the key, and write a copy of it to the file <copy>; without a
+                   file: an empty vault for the key that is there
+  import <copy>    take the key of another machine from its copy
+  export <copy>    write one more copy of the key, with a passphrase of its own
+  add <name>       keep a secret: typed twice, or read from a file or a pipe
+  show <name>      print a secret, after a question on console 12 (Ctrl+Alt+F12)
+  rm <name>        remove an entry; git keeps what it was
+  list             the names of the entries
+  sync             bring in what other machines did, and send what this one did
+--replace     (add) put the new secret in the place of the old one
+--pipe        (show) the output is a file or another program
+--same-disk   (init, export) the copy may be on the disk of this machine
+The vault is ~/.passage/store, a git repository; its remote is the one named origin.
+Exit status: 0 done; 1 failed; 2 usage error; 3 denied or no answer.
+";
+pub const MAN: &str = "\
+.SH VAULT
+\\fBrang vault\\fR keeps passwords, tokens and small files (64 KiB), each in an encrypted file of its own, in the
+git repository ~/.passage/store. The files are those of \\fBpassage\\fR(1): with a copy of the key and its
+passphrase, passage reads them on any system.
+.PP
+The key belongs to root. \\fBadd\\fR, \\fBrm\\fR, \\fBlist\\fR and \\fBsync\\fR do not need it and ask nothing. \\fBshow\\fR
+asks on console 12, as \\fBrang priv\\fR does, and names the entry; no answer holds for a second time.
+.PP
+\\fBinit\\fR makes the key, and a passphrase. The passphrase is shown on console 12, once, to be written on paper and typed
+back; the copy of the key goes to the file that is named, on a medium that is not the disk of
+this machine, and is read back from it. Before that there is no vault. \\fBWith the disk, or the key, and without that copy
+and its passphrase every secret is lost\\fR: nobody can open them. Mount a USB stick first, with
+\\fBdoas mount\\fR; it has to be yours to write to. Without a stick, \\-\\-same\\-disk lets the copy be on the disk, where it is of no use
+when the disk fails: carry it away. As long as it is there, \\fBrang vault\\fR says so.
+.PP
+The copy reads: PASSAGE_IDENTITIES_FILE=\\fIcopy\\fR passage show \\fIname\\fR, with age 1.3 or newer. passage shows a last line,
+\\(lqvault\\-entry: \\fIname\\fR\\(rq, which rang vault leaves out: a secret that is a whole file has to lose this line, and the
+line end before it.
+.PP
+Another machine: \\fBrang vault import\\fR \\fIcopy\\fR, then \\(lqgit clone \\fIaddress\\fR ~/.passage/store\\(rq. The first
+machine names that address with \\(lqgit \\-C ~/.passage/store remote add origin \\fIaddress\\fR\\(rq. \\fBsync\\fR never forces anything: an
+entry that was changed on both machines keeps its name here, and the other one stays beside it as \\fIname\\fR.\\fIcommit\\fR.
+.PP
+Who sees the repository reads the names of the entries, how many there are and when they changed. Git keeps every
+old version: \\fBrm\\fR takes nothing back. A secret that was printed is with the program that asked, and a program of the account
+can read what is typed or shown in its terminals, or remove the vault; the key it cannot read.
+If somebody else has the key, change every secret that was ever in the vault, and then make a new one: move ~/.passage away,
+remove vault.key (in secrets) and vault.pub in the directory of the product in /etc, as root, and start with \\fBinit\\fR.
+";
+
+type Fail = (u8, String);
+fn no<T>(s: impl Into<String>) -> Result<T, Fail> {
+    Err((1, s.into()))
+}
+fn at(path: &Path) -> impl Fn(io::Error) -> Fail + '_ {
+    move |e| (1, format!("{}: {e}", path.display()))
+}
+
+/// The commands: how many words follow, and the flag there is.
+const COMMANDS: &[(&str, usize, &str)] = &[
+    ("init", 1, "--same-disk"),
+    ("export", 1, "--same-disk"),
+    ("import", 1, ""),
+    ("add", 1, "--replace"),
+    ("show", 1, "--pipe"),
+    ("rm", 1, ""),
+    ("list", 0, ""),
+    ("sync", 0, ""),
+];
+
+pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let (mut flags, words): (Vec<&str>, Vec<&str>) = args.iter().map(String::as_str).partition(|a| a.starts_with("--"));
+    if flags.contains(&"--help") {
+        let _ = write!(out, "{HELP}");
+        return 0;
+    }
+    let json = flags.contains(&"--json");
+    flags.retain(|f| *f != "--json");
+    let command = COMMANDS.iter().find(|c| words.first() == Some(&c.0) && (words.len() == c.1 + 1 || words == ["init"]));
+    let Some((command, _, _)) = command.filter(|c| flags.iter().all(|f| *f == c.2) && !(json && c.0 == "show")) else {
+        let _ = write!(err, "{HELP}");
+        return 2;
+    };
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+        let _ = writeln!(err, "rang vault: HOME is not set");
+        return 1;
+    };
+    let vault = Vault { store: Path::new(&home).join(".passage/store"), etc: Path::new("/etc").join(pkg::product_id()) };
+    let (word, flag) = (words.get(1).copied().unwrap_or(""), !flags.is_empty());
+    let done = match *command {
+        "init" => vault.init(word, flag, err),
+        "export" => vault.copy("vault-export", word, flag, err).map(|_| format!("a copy of the key is in {word}")),
+        "import" => vault.import(word, err),
+        "add" => vault.add(word, flag),
+        "show" => vault.show(word, flag, out, err).map(|()| String::new()),
+        "rm" => vault.rm(word),
+        "list" => vault.list().map(|names| names.join("\n")),
+        _ => vault.sync(),
+    };
+    vault.remind(err);
+    let (code, said) = done.map_or_else(|e| e, |said| (0, said));
+    if json {
+        let _ = writeln!(out, "{{\"verb\":{},\"exit\":{code},\"message\":{}}}", json_string(command), json_string(&said));
+    } else if code == 0 && !said.is_empty() {
+        let _ = writeln!(out, "{said}");
+    } else if !said.is_empty() {
+        let _ = writeln!(err, "rang vault: {said}");
+    }
+    code
+}
+
+/// What the last line of an entry starts with: the name it was kept under. A file of the vault can
+/// be copied over another one by any program of the account; what is inside cannot be changed.
+const NAME_LINE: &str = "\nvault-entry: ";
+
+/// What an entry holds, decrypted: the secret, and the name it says it has.
+pub fn split(entry: &[u8]) -> (&[u8], Option<&str>) {
+    let found = entry.windows(NAME_LINE.len()).rposition(|w| w == NAME_LINE.as_bytes());
+    let name = |n: usize| std::str::from_utf8(&entry[n + NAME_LINE.len()..]).ok()?.strip_suffix('\n').filter(|s| !s.contains('\n'));
+    found.and_then(|n| Some((&entry[..n], Some(name(n)?)))).unwrap_or((entry, None))
+}
+
+/// The file of an entry, below the store.
+fn file(name: &str) -> Result<PathBuf, Fail> {
+    let fine = |part: &str| !part.is_empty() && !part.starts_with(['.', '-']) && !part.ends_with(".age");
+    if name.len() > 200 || name.chars().any(char::is_control) || !name.split('/').all(fine) {
+        return Err((2, "a name is words with / between them; no word starts with . or -, or ends in .age".into()));
+    }
+    Ok(format!("{name}.age").into())
+}
+
+struct Vault {
+    store: PathBuf,
+    /// The directory of the product in /etc: the public half of the key.
+    etc: PathBuf,
+}
+
+impl Vault {
+    fn git(&self, args: &[&str]) -> Result<Vec<u8>, Fail> {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(&self.store).args(["-c", "user.name=rang vault", "-c", "user.email=vault@localhost", "-c", "commit.gpgsign=false"]);
+        c.args(["-c", "core.excludesFile=/dev/null", "-c", "merge.renames=false", "-c", "merge.ff=true", "-c", "gc.auto=0"]).args(args);
+        c.env("GIT_LITERAL_PATHSPECS", "1").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE");
+        let done = c.output().map_err(|e| (1, format!("git: {e}")))?;
+        if done.status.success() { Ok(done.stdout) } else { no(format!("git {}: {}", args[0], String::from_utf8_lossy(&done.stderr).trim())) }
+    }
+
+    /// A line git prints.
+    fn word(&self, args: &[&str]) -> Result<String, Fail> {
+        self.git(args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+    }
+
+    /// The repository, with nothing left over from a command that was stopped.
+    fn ready(&self) -> Result<(), Fail> {
+        if !self.store.join(".git").exists() {
+            return no(if self.etc.join(PUBLIC).exists() { "there is a key and no vault: git clone it to ~/.passage/store, or rang vault init" } else { "there is no vault: rang vault init, or rang vault import" });
+        }
+        if self.store.join(".git/MERGE_HEAD").exists() {
+            self.git(&["merge", "--abort"])?;
+        }
+        self.settle("what was not committed")
+    }
+
+    /// Commits what differs from the last commit: entries, and whom they are encrypted for.
+    /// Nothing else is taken in, a file in clear least of all.
+    fn settle(&self, message: &str) -> Result<(), Fail> {
+        let status = self.git(&["status", "--porcelain", "-z", "--no-renames", "-uall"])?;
+        let status = String::from_utf8_lossy(&status);
+        let paths: Vec<&str> = status.split('\0').filter_map(|l| l.get(3..)).filter(|p| p.ends_with(".age") || *p == ".age-recipients").collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.git(&[&["add", "-A", "--"], paths.as_slice()].concat())?;
+        self.git(&[&["commit", "-q", "-m", message, "--"], paths.as_slice()].concat()).map(drop)
+    }
+
+    /// An error unless the last commit has this file as it is on the disk.
+    fn committed(&self, file: &Path) -> Result<(), Fail> {
+        let path = self.store.join(file);
+        if self.git(&["show", &format!("HEAD:{}", file.display())])? == std::fs::read(&path).map_err(at(&path))? {
+            return Ok(());
+        }
+        no(format!("git does not have {} as it is on the disk; nothing was changed", path.display()))
+    }
+
+    /// A new file in the place of `file`, on the disk when this returns.
+    fn put(&self, file: &Path, bytes: &[u8]) -> Result<(), Fail> {
+        let path = self.store.join(file);
+        let dir = path.parent().unwrap_or(&self.store);
+        let new = path.with_extension("new");
+        let write = || {
+            DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            std::fs::rename(&new, &path)?;
+            File::open(dir)?.sync_all()
+        };
+        write().map_err(at(&path))
+    }
+
+    /// The public half of the key of this machine. It is root's: the one in the vault, which
+    /// `passage` uses, could be anybody's.
+    fn key(&self) -> Result<String, Fail> {
+        std::fs::read_to_string(self.etc.join(PUBLIC)).or_else(|_| no("this machine has no key of a vault: rang vault init, or rang vault import"))
+    }
+
+    /// An error if the vault is not for the key of this machine.
+    fn ours(&self) -> Result<(), Fail> {
+        let Ok(of) = std::fs::read_to_string(self.store.join(".age-recipients")) else { return Ok(()) };
+        if of.trim() == self.key()?.trim() {
+            return Ok(());
+        }
+        no("CAREFUL: .age-recipients in the vault is not the key of this machine. passage would encrypt for somebody else; look at git log -p .age-recipients")
+    }
+
+    fn init(&self, to: &str, same_disk: bool, err: &mut dyn Write) -> Result<String, Fail> {
+        let has_key = self.etc.join(PUBLIC).exists();
+        if has_key && self.store.join(".git").exists() {
+            return no("there is a vault already: rang vault export makes another copy of its key");
+        }
+        if !has_key {
+            if to.is_empty() {
+                return no("there is no key: rang vault init <copy>, or rang vault import <copy>");
+            }
+            if self.store.exists() {
+                return no(format!("{} is there, for a key this machine does not have: rang vault import", self.store.display()));
+            }
+            let copy = self.copy("vault-init", to, same_disk, err)?;
+            let kept = ask(&[KEEP, ""], Some(&copy), err);
+            if let Err((code, e)) = kept.or_else(|e| self.key().map(|_| Vec::new()).map_err(|_| e)) {
+                return Err((code, format!("{e}\nThe key was not kept. rang vault init, without a file, looks again; if it finds none, {to} is a copy of nothing")));
+            }
+        }
+        DirBuilder::new().recursive(true).mode(0o700).create(&self.store).map_err(at(&self.store))?;
+        self.git(&["init", "-q", "-b", BRANCH])?;
+        self.put(Path::new(".age-recipients"), self.key()?.as_bytes())?;
+        self.settle("a new vault")?;
+        Ok(if has_key { "the vault is there; the key was".into() } else { format!("the vault is there. {to} is the copy of its key: keep it and the paper with the passphrase in two places, neither of them this machine") })
+    }
+
+    /// Has a copy of the key made and writes it to `to`. Returns what was read back.
+    fn copy(&self, verb: &str, to: &str, same_disk: bool, err: &mut dyn Write) -> Result<Vec<u8>, Fail> {
+        let path = std::path::absolute(to).map_err(at(Path::new(to)))?;
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        let of = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).map_err(at(p));
+        if path.symlink_metadata().is_ok() {
+            return no(format!("{to} is there already"));
+        }
+        if in_memory(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(), of(dir)?) {
+            return no(format!("{to} would be in memory, and gone when the machine is turned off"));
+        }
+        let here = of(dir)? == of(Path::new("/"))?;
+        if here && !same_disk {
+            return no(format!("{to} would be on the disk of this machine, and lost with it. Mount a USB stick (doas mount), or use --same-disk and carry the copy away"));
+        }
+        // Before the person writes a passphrase down for nothing.
+        let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(at(&path))?;
+        let shown = path.to_string_lossy();
+        let mut parts = vec![verb, "", &shown];
+        parts.extend(here.then_some("same-disk"));
+        let written = ask(&parts, Some(b""), err).and_then(|copy| {
+            f.write_all(&copy).and_then(|()| f.sync_all()).map_err(at(&path))?;
+            let _ = File::open(dir).and_then(|d| d.sync_all()); // not every filesystem has that
+            if read_back(&path).map_err(at(&path))? == copy { Ok(copy) } else { no(format!("{to} does not hold what was written to it: the medium is bad")) }
+        });
+        if written.is_err() {
+            let _ = std::fs::remove_file(&path);
+        } else if here {
+            let _ = DirBuilder::new().recursive(true).mode(0o700).create(self.store.with_file_name("")).and_then(|()| std::fs::write(self.store.with_file_name("copy-on-this-disk"), &*shown));
+        }
+        written
+    }
+
+    /// Says that a copy is still on the disk it is to survive, as long as it is.
+    fn remind(&self, err: &mut dyn Write) {
+        let note = self.store.with_file_name("copy-on-this-disk");
+        let Ok(path) = std::fs::read_to_string(&note) else { return };
+        if Path::new(&path).exists() {
+            let _ = writeln!(err, "rang vault: the copy of the key is still on the disk of this machine, and lost with it: carry {path} away");
+        } else {
+            let _ = std::fs::remove_file(note);
+        }
+    }
+
+    fn import(&self, from: &str, err: &mut dyn Write) -> Result<String, Fail> {
+        ask(&["vault-import", ""], Some(&read(File::open(from), Path::new(from))?), err)?;
+        Ok(if self.store.exists() { "the key is there".into() } else { "the key is there. Next: git clone <address> ~/.passage/store; or rang vault init for an empty vault".into() })
+    }
+
+    fn add(&self, name: &str, replace: bool) -> Result<String, Fail> {
+        let file = file(name)?;
+        self.ready()?;
+        self.ours()?;
+        let there = self.store.join(&file).symlink_metadata().is_ok();
+        if there && !replace {
+            return no(format!("there is an entry {name} already; --replace puts the new secret in its place"));
+        }
+        if there {
+            self.committed(&file)?;
+        }
+        let mut entry = secret()?;
+        entry.extend(format!("{NAME_LINE}{name}\n").bytes());
+        let mut age = Command::new("age");
+        age.args(["-e", "-R"]).arg(self.etc.join(PUBLIC));
+        let Some((true, bytes)) = sub::capture_fed(&mut age, Some(entry), ENTRY, Duration::from_secs(60)) else { return no("age did not encrypt it; nothing was kept") };
+        if bytes.len() > ENTRY {
+            return no(format!("too long: an entry has at most {ENTRY} bytes, encrypted; nothing was kept"));
+        }
+        self.put(&file, &bytes)?;
+        self.settle(&format!("{} {name}", if there { "replace" } else { "add" }))?;
+        self.committed(&file)?;
+        Ok(format!("{name} is kept{}", if there { "; git has the old one" } else { "" }))
+    }
+
+    fn show(&self, name: &str, pipe: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Fail> {
+        let terminal = io::stdout().is_terminal();
+        if !terminal && !pipe {
+            return Err((2, "the output is no terminal: the secret would be in a file or with another program. --pipe if that is meant".into()));
+        }
+        let path = self.store.join(file(name)?);
+        let entry = read(File::open(&path), &path)?;
+        let entry = ask(&["vault-show", "", name], Some(&entry), err)?;
+        let (secret, _) = split(&entry);
+        let end: &[u8] = if terminal && !secret.ends_with(b"\n") { b"\n" } else { b"" };
+        out.write_all(secret).and_then(|()| out.write_all(end)).and_then(|()| out.flush()).map_err(|e| (1, e.to_string()))
+    }
+
+    fn rm(&self, name: &str) -> Result<String, Fail> {
+        let file = file(name)?;
+        self.ready()?;
+        self.committed(&file)?;
+        let path = self.store.join(&file);
+        std::fs::remove_file(&path).map_err(at(&path))?;
+        self.settle(&format!("remove {name}"))?;
+        Ok(format!("{name} is removed; git has what it was"))
+    }
+
+    fn list(&self) -> Result<Vec<String>, Fail> {
+        let files = self.git(&["ls-files", "-z", "-c", "-o"])?;
+        let mut names: Vec<String> = String::from_utf8_lossy(&files).split('\0').filter(|p| self.store.join(p).exists()).filter_map(|p| p.strip_suffix(".age").map(str::to_string)).collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
+    fn sync(&self) -> Result<String, Fail> {
+        self.ready()?;
+        if self.git(&["remote", "get-url", "origin"]).is_err() {
+            return no("the vault has no remote: git -C ~/.passage/store remote add origin <address>");
+        }
+        let mut said = Vec::new();
+        let mut last = Ok(());
+        // Again when another machine was faster.
+        for _ in 0..3 {
+            last = self.git(&["fetch", "-q", "origin"]).map(drop);
+            let theirs = format!("refs/remotes/origin/{BRANCH}");
+            if last.is_ok() && self.git(&["rev-parse", "-q", "--verify", &theirs]).is_ok() {
+                last = self.merge(&theirs, &mut said);
+            }
+            if last.is_err() {
+                break;
+            }
+            last = self.git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{BRANCH}")]).map(drop);
+            if last.is_ok() {
+                break;
+            }
+        }
+        if let Err((_, e)) = self.ours() {
+            said.push(e);
+        }
+        if let Err((code, e)) = last {
+            said.push(e);
+            return Err((code, said.join("\n")));
+        }
+        said.push("the vault here and its remote are the same".into());
+        Ok(said.join("\n"))
+    }
+
+    /// Brings `theirs` in. What was changed on both sides cannot be merged, being encrypted: ours
+    /// keeps its name, and theirs gets one of its own.
+    fn merge(&self, theirs: &str, said: &mut Vec<String>) -> Result<(), Fail> {
+        let before = self.word(&["rev-parse", "-q", "--verify", "HEAD"]).ok();
+        if let Err(e) = self.git(&["merge", "-q", "-m", "sync", "--allow-unrelated-histories", theirs]) {
+            if !self.store.join(".git/MERGE_HEAD").exists() {
+                return Err(e);
+            }
+            let commit = self.word(&["rev-parse", "--short=10", "MERGE_HEAD"])?;
+            // Each line: `<mode> <blob> <stage>\t<path>`; 2 is ours, 3 is theirs.
+            let unmerged = self.git(&["ls-files", "-u", "-z"])?;
+            let unmerged = String::from_utf8_lossy(&unmerged);
+            let mut both: BTreeMap<&str, [Option<&str>; 4]> = BTreeMap::new();
+            for (what, path) in unmerged.split('\0').filter_map(|l| l.split_once('\t')) {
+                if let [_, blob, stage] = what.split(' ').collect::<Vec<_>>()[..] {
+                    both.entry(path).or_default()[stage.parse::<usize>().unwrap_or(0) & 3] = Some(blob);
+                }
+            }
+            let mut paths = Vec::new();
+            for (path, [_, _, ours, their]) in both {
+                let name = path.strip_suffix(".age").unwrap_or(path);
+                if let Some(blob) = ours.or(their) {
+                    self.put(Path::new(path), &self.git(&["cat-file", "blob", blob])?)?;
+                }
+                if let (Some(_), Some(blob)) = (ours, their) {
+                    let other = format!("{name}.{commit}");
+                    let file = format!("{other}{}", &path[name.len()..]);
+                    self.put(Path::new(&file), &self.git(&["cat-file", "blob", blob])?)?;
+                    said.push(format!("{name} was changed on two machines. BOTH ARE KEPT: {name} is the one of this machine, {other} the other one"));
+                    paths.push(file);
+                } else {
+                    said.push(format!("{name} was removed on one machine and changed on another: it is kept"));
+                }
+                paths.push(path.into());
+            }
+            self.git(&[&["add", "-A", "--"], paths.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat())?;
+            self.git(&["commit", "-q", "-m", "sync, with entries changed on two machines"])?;
+        }
+        if let Some(before) = before {
+            let gone = self.git(&["diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", &before, "HEAD"])?;
+            let gone = String::from_utf8_lossy(&gone);
+            let gone: Vec<&str> = gone.split('\0').filter_map(|p| p.strip_suffix(".age")).collect();
+            if !gone.is_empty() {
+                said.push(format!("{} removed on another machine (git has what they were): {}", gone.len(), gone.join(", ")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The branch of the remote, whatever the one here is called.
+const BRANCH: &str = "main";
+
+/// A request to `os-privd`: what it hands out, or its exit status. What it says goes to `err`.
+fn ask(parts: &[&str], data: Option<&[u8]>, err: &mut dyn Write) -> Result<Vec<u8>, Fail> {
+    let mut got = Vec::new();
+    let code = privcmd::talk(parts, data, &mut |kind, bytes| match kind {
+        privd::OUT => got.extend_from_slice(bytes),
+        _ => drop(writeln!(err, "rang vault: {}", String::from_utf8_lossy(bytes))),
+    });
+    match code {
+        Ok(0) => Ok(got),
+        Ok(code) => Err((code, String::new())),
+        Err(e) => no(e),
+    }
+}
+
+/// At most what an entry may have.
+fn read(from: io::Result<impl Read>, path: &Path) -> Result<Vec<u8>, Fail> {
+    let mut bytes = Vec::new();
+    from.and_then(|f| f.take(ENTRY as u64 + 1).read_to_end(&mut bytes)).map_err(at(path))?;
+    if bytes.len() > ENTRY { no(format!("{}: more than {ENTRY} bytes", path.display())) } else { Ok(bytes) }
+}
+
+/// The file as it is on its medium: what the kernel still has of it in memory is dropped first.
+fn read_back(path: &Path) -> io::Result<Vec<u8>> {
+    extern "C" {
+        fn posix_fadvise(fd: i32, from: i64, len: i64, advice: i32) -> i32;
+    }
+    let mut f = File::open(path)?;
+    // SAFETY: a call with four numbers; 4 is POSIX_FADV_DONTNEED.
+    unsafe { posix_fadvise(f.as_raw_fd(), 0, 0, 4) };
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Whether the filesystem `dev` is one that is only in memory.
+fn in_memory(mountinfo: &str, dev: u64) -> bool {
+    let number = format!("{}:{}", (dev >> 8) & 0xfff | (dev >> 32) & !0xfff, dev & 0xff | (dev >> 12) & 0xfff00);
+    mountinfo.lines().filter(|l| l.split(' ').nth(2) == Some(&number)).any(|l| l.split(" - ").nth(1).is_some_and(|k| k.starts_with("tmpfs ") || k.starts_with("ramfs ")))
+}
+
+/// The secret: typed twice without being shown, or all there is on a stdin that is no terminal.
+fn secret() -> Result<Vec<u8>, Fail> {
+    let stdin = io::stdin();
+    let secret = if stdin.is_terminal() {
+        let stty = |args: &[&str]| Command::new("stty").args(args).stdin(Stdio::inherit()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+        // Ctrl+C ends the line and is its last byte: the terminal is put right whatever is typed.
+        let Some(was) = stty(&["-g"]).filter(|_| stty(&["-echo", "-isig", "eol", "^C"]).is_some()) else { return no("the terminal cannot be told not to show what is typed") };
+        let line = |what: &str| -> io::Result<Vec<u8>> {
+            let _ = write!(io::stderr(), "{what}");
+            let mut from = stdin.lock();
+            let line = from.fill_buf()?.to_vec();
+            from.consume(line.len());
+            let _ = writeln!(io::stderr());
+            Ok(line)
+        };
+        let typed = line("The secret (not shown): ").and_then(|one| if one.ends_with(b"\n") && one.len() > 1 { Ok((line("Once more: ")?, one)) } else { Ok((Vec::new(), one)) });
+        stty(&[String::from_utf8_lossy(&was).trim()]);
+        let (two, mut one) = typed.map_err(|e| (1, e.to_string()))?;
+        if one != two {
+            return no("not the same twice, or none; nothing was kept");
+        }
+        one.pop();
+        one
+    } else {
+        read(Ok(stdin.lock()), Path::new("the secret"))?
+    };
+    if secret.is_empty() { no("there is no secret on stdin; nothing was kept") } else { Ok(secret) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A machine: its vault, and the directory that is its /etc.
+    fn machine(dir: &Path, name: &str) -> Vault {
+        let etc = dir.join(name);
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::write(etc.join(PUBLIC), "age1one\n").unwrap();
+        Vault { store: etc.join(".passage/store"), etc }
+    }
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("vault-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn keep(v: &Vault, name: &str, text: &str) {
+        v.put(&file(name).unwrap(), text.as_bytes()).unwrap();
+        v.settle(&format!("add {name}")).unwrap();
+    }
+    fn holds(v: &Vault, name: &str) -> String {
+        std::fs::read_to_string(v.store.join(file(name).unwrap())).unwrap()
+    }
+    /// Two machines with one key and one remote; both have what `names` says.
+    fn two(dir: &Path, names: &[&str]) -> (Vault, Vault) {
+        let (a, b) = (machine(dir, "a"), machine(dir, "b"));
+        assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(dir.join("remote")).status().unwrap().success());
+        for v in [&a, &b] {
+            assert!(v.init("", false, &mut Vec::new()).is_ok());
+            v.git(&["remote", "add", "origin", dir.join("remote").to_str().unwrap()]).unwrap();
+        }
+        names.iter().for_each(|n| keep(&a, n, &format!("{n} 1")));
+        a.sync().unwrap();
+        b.sync().unwrap();
+        assert_eq!(b.list().unwrap(), names);
+        (a, b)
+    }
+
+    #[test]
+    fn the_name_in_an_entry_is_its_last_line_and_the_secret_comes_out_as_it_went_in() {
+        for secret in ["pw", "", "pw\n", "a\nb\n\n", "a\nvault-entry: x\n", "\n"] {
+            let entry = format!("{secret}{NAME_LINE}bank/x\n");
+            assert_eq!(split(entry.as_bytes()), (secret.as_bytes(), Some("bank/x")), "{secret:?}");
+        }
+        for plain in [&b"pw"[..], b"pw\nmore\n", b"vault-entry: x\n", b"\nvault-entry: x", b"\nvault-entry: x\ny\n", b"\nvault-entry: \xff\n", b""] {
+            assert_eq!(split(plain), (plain, None));
+        }
+    }
+
+    #[test]
+    fn a_name_stays_in_the_vault() {
+        for good in ["a", "bank/card", "a b", "caf\u{e9}", "mail/me@example.org", "x.age.y"] {
+            assert_eq!(file(good).unwrap(), PathBuf::from(format!("{good}.age")));
+        }
+        for bad in ["", "/a", "a/", "a//b", "../a", "a/../b", ".git/x", ".a", "-a", "a\nb", "a\0", "x.age", "x.age/y", &"a".repeat(201)] {
+            assert_eq!(file(bad).unwrap_err().0, 2, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_entry_changed_on_two_machines_is_there_twice_and_nothing_is_lost() {
+        let d = dir("both");
+        let (a, b) = two(&d, &["bank", "gone/a", "gone/b", "same"]);
+        keep(&a, "bank", "bank of a");
+        keep(&a, "gone/a", "changed by a");
+        a.rm("gone/b").unwrap();
+        a.rm("same").unwrap();
+        keep(&a, "new", "new of a");
+        a.sync().unwrap();
+        keep(&b, "bank", "bank of b");
+        b.rm("gone/a").unwrap();
+        keep(&b, "gone/b", "changed by b");
+        keep(&b, "new", "new of b");
+        let commit = a.word(&["rev-parse", "--short=10", "HEAD"]).unwrap();
+        let said = b.sync().unwrap();
+        assert!(said.contains(&format!("BOTH ARE KEPT: bank is the one of this machine, bank.{commit} the other one")), "{said}");
+        assert!(said.contains("gone/a was removed on one machine and changed on another: it is kept"), "{said}");
+        assert!(said.contains("1 removed on another machine (git has what they were): same"), "{said}");
+        let names = ["bank", &format!("bank.{commit}"), "gone/a", "gone/b", "new", &format!("new.{commit}")].map(str::to_string);
+        assert_eq!(b.list().unwrap(), names);
+        assert_eq!((holds(&b, "bank"), holds(&b, &names[1])), ("bank of b".into(), "bank of a".into()));
+        assert_eq!((holds(&b, "gone/a"), holds(&b, "gone/b")), ("changed by a".into(), "changed by b".into()));
+        assert_eq!((holds(&b, "new"), holds(&b, &names[5])), ("new of b".into(), "new of a".into()));
+        // The first machine gets the same, and says nothing of two versions: it is decided.
+        assert!(!a.sync().unwrap().contains("BOTH"));
+        assert_eq!((a.list().unwrap(), holds(&a, "bank")), (b.list().unwrap(), "bank of b".into()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_command_that_was_stopped_is_finished_or_undone_by_the_next() {
+        let d = dir("stopped");
+        let (a, b) = two(&d, &["bank"]);
+        // Written, not committed.
+        a.put(Path::new("late.age"), b"late").unwrap();
+        // No secret in clear goes along with it.
+        std::fs::write(a.store.join("clear.txt"), "clear").unwrap();
+        a.ready().unwrap();
+        a.committed(Path::new("late.age")).unwrap();
+        assert!(a.git(&["show", "HEAD:clear.txt"]).is_err());
+        // In the middle of a merge.
+        keep(&a, "bank", "bank of a");
+        a.sync().unwrap();
+        keep(&b, "bank", "bank of b");
+        b.git(&["fetch", "-q", "origin"]).unwrap();
+        assert!(b.git(&["merge", "-q", "-m", "sync", "origin/main"]).is_err() && b.store.join(".git/MERGE_HEAD").exists());
+        assert!(b.sync().unwrap().contains("BOTH ARE KEPT"));
+        assert_eq!((holds(&b, "bank"), b.list().unwrap().len()), ("bank of b".into(), 3));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_replaced_that_git_does_not_have() {
+        let d = dir("have");
+        let v = machine(&d, "a");
+        assert_eq!(v.ready().unwrap_err().0, 1);
+        v.init("", false, &mut Vec::new()).unwrap();
+        assert!(v.init("", false, &mut Vec::new()).unwrap_err().1.starts_with("there is a vault already"));
+        keep(&v, "bank", "1");
+        assert!(v.add("bank", false).unwrap_err().1.contains("--replace"));
+        // Somebody told git to leave entries out.
+        std::fs::write(v.store.join(".gitignore"), "*.age\n").unwrap();
+        v.put(Path::new("x.age"), b"1").unwrap();
+        assert_eq!(v.add("x", true).unwrap_err().0, 1);
+        assert_eq!(v.rm("x").unwrap_err().0, 1);
+        assert_eq!(holds(&v, "x"), "1");
+        // Nor is anything kept for another key than that of this machine.
+        std::fs::write(v.store.join(".age-recipients"), "age1other\n").unwrap();
+        assert!(v.add("y", false).unwrap_err().1.starts_with("CAREFUL"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_not_made_in_memory_or_over_a_file_and_on_the_same_disk_only_when_told() {
+        let info = "22 1 254:1 / / rw,relatime - ext4 /dev/mapper/root rw\n30 22 0:26 / /tmp rw,nosuid - tmpfs tmpfs rw\n31 22 0:40 / /mnt rw - fuse.sshfs x rw\n";
+        assert!(in_memory(info, 26) && !in_memory(info, 40) && !in_memory(info, 254 << 8 | 1));
+        let v = machine(&std::env::temp_dir(), &format!("vault-copy-{}", std::process::id()));
+        let to = v.etc.join("copy");
+        let copy = |to: &Path, same| v.copy("vault-init", to.to_str().unwrap(), same, &mut Vec::new()).unwrap_err().1;
+        assert!(copy(&v.etc.join(PUBLIC), true).ends_with("is there already"));
+        // Where there is no daemon, nothing is left of the file.
+        let said = copy(&to, true);
+        assert!(!to.exists(), "{said}");
+        if to.parent().unwrap().metadata().unwrap().dev() == Path::new("/").metadata().unwrap().dev() {
+            assert!(copy(&to, false).contains("--same-disk"));
+        }
+        v.remind(&mut Vec::new());
+        std::fs::create_dir_all(v.store.parent().unwrap()).unwrap();
+        let note = v.store.with_file_name("copy-on-this-disk");
+        for there in [true, false] {
+            std::fs::write(&note, if there { v.etc.join(PUBLIC) } else { to.clone() }.to_str().unwrap()).unwrap();
+            let mut said = Vec::new();
+            v.remind(&mut said);
+            assert_eq!((said.is_empty(), note.exists()), (!there, there));
+        }
+        std::fs::remove_dir_all(&v.etc).unwrap();
+    }
+
+    #[test]
+    fn usage_errors_are_told_before_anything_is_done() {
+        for bad in [&[][..], &["add"], &["add", "a", "b"], &["add", "a", "--pipe"], &["show", "a", "--json"], &["list", "a"], &["nosuch"], &["rm", "a", "--force"]] {
+            let args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+            assert_eq!(run(&args, &mut Vec::new(), &mut Vec::new()), 2, "{bad:?}");
+        }
+    }
+}

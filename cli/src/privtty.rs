@@ -34,6 +34,8 @@ const CHECK: &str = "/usr/sbin/unix_chkpwd";
 /// Resets the console and empties it, with what was scrolled off.
 const CLEAR: &[u8] = b"\x1bc\x1b[3J";
 const TRIES: u32 = 3;
+/// In place of a passphrase to show: one is to be typed. (No passphrase that is made is so short.)
+pub const READ: &str = "?";
 /// The smallest console there is a question on, columns and rows.
 const LEAST: (usize, usize) = (80, 24);
 
@@ -249,9 +251,70 @@ impl Keys<'_> {
     }
 }
 
+/// Reads a line into `typed`; `false` if it ended with a no. With `shown` it is seen on the console.
+fn line(keys: &mut Keys, typed: &mut Vec<u8>, shown: bool) -> Result<bool, String> {
+    let mut tty = keys.tty;
+    let mut show = |s: &[u8]| {
+        if shown {
+            let _ = tty.write_all(s);
+        }
+    };
+    loop {
+        let key = keys.next().inspect_err(|_| wipe(typed))?;
+        match key {
+            b'\r' | b'\n' => return Ok(true),
+            0x1b | 3 => {
+                wipe(typed);
+                return Ok(false);
+            }
+            8 | 127 if !typed.is_empty() => {
+                while typed.pop().is_some_and(|b| b & 0xC0 == 0x80) {}
+                show(b"\x08 \x08");
+            }
+            21 => {
+                show(&b"\x08 \x08".repeat(typed.len()));
+                wipe(typed);
+            }
+            _ if typed.len() < 510 && (!shown || matches!(key, b' '..=b'~')) => {
+                typed.push(key);
+                show(&[key]);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// After the yes: shows the passphrase that was made until it was typed back, unseen on the
+/// console, so that it stands on paper; or reads one. `None`: the person has changed their mind.
+fn passphrase(made: &str, words: &str, keys: &mut Keys) -> Result<Option<String>, String> {
+    let mut tty = keys.tty;
+    let mut page = |s: &str| tty.write_all(&[CLEAR, clean(&format!("The words of this machine: {words}\n\n{s}")).replace('\n', "\r\n").as_bytes()].concat()).map_err(|e| format!("refused: {e}"));
+    let mut typed = Vec::with_capacity(512);
+    let mut wrong = "";
+    loop {
+        if made != READ {
+            page(&format!("{wrong}Write this passphrase down on paper. It opens the copy of the key; the copy is\nworth nothing without it, and it is not shown again.\n\n    {made}\n\nEnter: it goes away, and you type it from the paper.   Escape: no, leave it all."))?;
+            if !line(keys, &mut typed, false)? {
+                return Ok(None);
+            }
+            wipe(&mut typed);
+        }
+        page("The passphrase of the copy, as it stands on the paper (Escape: no, leave it all):\n\n    ")?;
+        if !line(keys, &mut typed, true)? {
+            return Ok(None);
+        }
+        if made == READ || typed == made.as_bytes() {
+            return Ok(Some(String::from_utf8_lossy(&typed).into_owned()));
+        }
+        wipe(&mut typed);
+        wrong = "That was not it. Here it is again.\n\n";
+    }
+}
+
 /// The question from its first line to the answer: `once`, `always`, `denied`, `never`, or `Err`
-/// with the reason there is none (`timeout`, `gone`, `refused: ...`).
-fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bool) -> Result<&'static str, String> {
+/// with the reason there is none (`timeout`, `gone`, `refused: ...`). When `pass` is not empty,
+/// `passphrase` follows the yes, with `writing` seconds, and what was typed is a second line.
+fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bool, pass: &str, writing: u64) -> Result<String, String> {
     let refused = |e: &str| format!("refused: {e}");
     let ahead = clocks();
     // SAFETY: a process the daemon has just started leads no session: it gets one of its own, and
@@ -311,33 +374,23 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
         match keys.next()? {
             b'a' => break "once",
             b'A' if can_always => break "always",
-            b'd' | 0x1b | 3 => return Ok("denied"),
-            b'D' => return Ok("never"),
+            b'd' | 0x1b | 3 => return Ok("denied".into()),
+            b'D' => return Ok("never".into()),
             _ => {}
         }
     };
     let mut password = Vec::with_capacity(512);
     for _ in 0..TRIES {
         say(&format!("\n{}. Password of {account} (not shown; Escape: no): ", if answer == "once" { "Once" } else { "Always" }))?;
-        loop {
-            match keys.next() {
-                Ok(b'\r' | b'\n') => break,
-                Ok(0x1b | 3) => {
-                    wipe(&mut password);
-                    return Ok("denied");
-                }
-                Ok(8 | 127) => while password.pop().is_some_and(|b| b & 0xC0 == 0x80) {},
-                Ok(21) => wipe(&mut password),
-                Ok(key) if password.len() < 510 => password.push(key),
-                Ok(_) => {}
-                Err(why) => {
-                    wipe(&mut password);
-                    return Err(why);
-                }
-            }
+        if !line(&mut keys, &mut password, false)? {
+            return Ok("denied".into());
         }
         if right(account, &mut password).map_err(|e| refused(&format!("{CHECK}: {e}")))? {
-            return Ok(answer);
+            if pass.is_empty() {
+                return Ok(answer.into());
+            }
+            keys.end = Instant::now() + Duration::from_secs(writing);
+            return Ok(passphrase(pass, words, &mut keys)?.map_or("denied".into(), |typed| format!("{answer}\n{typed}")));
         }
         say("\nThat is not the password.")?;
     }
@@ -345,14 +398,15 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
 }
 
 /// Reads the question from stdin: the account, the seconds, the three words, `yes` when it can be
-/// answered for always, and the text. The answer is one line on stdout.
+/// answered for always, the text, and what `question` needs for a passphrase. The answer is one line
+/// on stdout, or two.
 pub fn run(err: &mut dyn Write) -> u8 {
     let Ok(parts) = crate::privd::receive(&mut io::stdin().lock()) else { return 2 };
-    let [account, seconds, words, always, text] = parts.as_slice() else {
+    let [account, seconds, words, always, text, pass, writing] = parts.as_slice() else {
         let _ = writeln!(err, "{NAME}: it is started by {}", crate::privd::NAME);
         return 2;
     };
-    match question(account, seconds.parse().unwrap_or(0), words, text, always == "yes") {
+    match question(account, seconds.parse().unwrap_or(0), words, text, always == "yes", pass, writing.parse().unwrap_or(0)) {
         Ok(answer) => println!("{answer}"),
         Err(why) => println!("{why}"),
     }
