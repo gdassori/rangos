@@ -786,10 +786,11 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   `see whether ao can install <name>`, not that it will.
 - After an install the command runs from the login `PATH` or, when it is not there, from where `ao which` finds it
   (the shims of mise). Only `a`, `t` and `Esc` answer the choice; other keys leave it.
-- System rows: `shell` and `agent` run. `session`, `suspend`, `keys` and `update` have a documented verb that does
+- System rows: `shell`, `session` and `agent` run, and since T03.4 `suspend`, `reboot` and `power off` (`rang power ...`;
+  these three ask `y/N` first). `keys` and `update` have a documented verb that does
   nothing yet: they are listed, say `not available yet`, and are never run; `query --json` has their argv with
-  `"action":"none"`. `lock`, `log out`, `reboot`, `power off`, `display` and `network` have no verb named anywhere:
-  they say so. The `y/N` of the power rows is built and tested on a stand-in, since none of the three verbs is.
+  `"action":"none"`. `lock`, `display` and `network` have no verb named anywhere:
+  they say so. `log out` ends the launcher that a login started ("On the first console").
   The table is `views/launcher/src/system.rs`; a test in `cli` fails when a verb is built and its row is not changed.
 
 ## Interfaces
