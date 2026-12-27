@@ -220,7 +220,7 @@ finish() {
 screen() { $T capture-pane -p -t w; }
 show() {
 	echo "--- screen ---"
-	screen | sed -e 's/\(Recovery key[^:]*:\).*/\1 (not printed)/' -e '/^$/d' -e 's/^/  | /'
+	screen | sed -e 's/\(\(Recovery key\|Three words\)[^:]*:\).*/\1 (not printed)/' -e '/^$/d' -e 's/^/  | /'
 	echo "--------------"
 }
 # wait_for <seconds> <fixed string>: until the screen shows it
@@ -576,6 +576,12 @@ if [ -s "$STATE/recovery-key" ] && ! grep -qF -f "$STATE/recovery-key" "$STATE/i
 else
 	bad "no recovery key file, or the key is in the output of the install"
 fi
+words=$(cat "$STATE/priv-words" 2>/dev/null)
+if [ "$(echo "$words" | wc -w)" = 3 ] && screen | grep -qF "(write them down; shown only here): $words" && ! grep -qF "$words" "$STATE/install.log"; then
+	ok "the view shows the three words of rang priv on a line of their own, and the output of the install does not have them"
+else
+	bad "the three words of rang priv are not in the view, or are in the output of the install"
+fi
 head -c 24 "$STATE/recovery-key" > "$tmp/rk" 2>/dev/null
 case $target in *[0-9]) rootpart=/dev/${target}p2 ;; *) rootpart=/dev/${target}2 ;; esac
 if cryptsetup luksOpen --test-passphrase --key-file "$tmp/rk" "$rootpart" 2>/dev/null; then
@@ -603,12 +609,13 @@ expect "Ctrl-c leaves the wizard: exit status 130" 10 "WIZARD_RC=130"
 	set -e
 	cryptsetup luksOpen --key-file "$PASS" "$rootpart" itest
 	mount /dev/mapper/itest /mnt
+	[ "$(cat "/mnt/var/lib/$ID/priv/words")" = "$words" ]
 	printf '%s\n' '#!/bin/sh' '# Test scaffolding only, not part of the product: never installed by the installer.' \
 		'echo ROOT-READY > /dev/console' > /mnt/etc/local.d/report.start
 	chmod +x /mnt/etc/local.d/report.start
 	umount /mnt
 	cryptsetup luksClose itest
 )
-if [ $? -eq 0 ]; then ok "test-only ROOT-READY marker added to the installed disk"; else bad "could not add the test-only ROOT-READY marker"; fi
+if [ $? -eq 0 ]; then ok "the words shown are those of the installed disk; test-only ROOT-READY marker added to it"; else bad "the words shown are not those of the installed disk, or the test-only ROOT-READY marker could not be added"; fi
 
 finish

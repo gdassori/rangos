@@ -880,7 +880,8 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 // ---------------------------------------------------------------------------
 
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
-/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv gc`, and the
+/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv gc`, the
+/// `ao-priv etc-commit -- <message>` of `rang priv`, and the
 /// internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
 /// for the system as it is, for the installer's first commit; reads only). Root only.
 /// Whatever the caller's half checked is checked again here: the words come through doas
@@ -890,7 +891,7 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") => None,
+        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") | Some("etc-commit") => None,
         _ => {
             let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv gc");
             return 2;
@@ -919,7 +920,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
             };
         }
         let mut io = Io { out, err, json: false };
-        return if args[0] == "world-lock" && args.len() == 1 {
+        return if let ["etc-commit", "--", message] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            etc_commit(message, &mut io).map_or_else(|e| { io.fail(&format!("etc-commit: {}", e.trim_start_matches("ao: "))); 1 }, |()| 0)
+        } else if args[0] == "world-lock" && args.len() == 1 {
             print_lock(&mut io)
         } else if args[0] == "world-lock" {
             io.fail("usage: ao-priv world-lock");
@@ -2381,6 +2384,38 @@ fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
             1
         }
     }
+}
+
+/// The changes of `/etc` a commit made by hand would take, less the secrets and less what is
+/// only being tried. The world file and its lock file are not for it: `rang apply` commits them.
+fn by_hand(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
+    let pending = pending_now(&status_entries()?, &try_records()?, &b.world, &b.head);
+    if pending.iter().any(|p| [WORLD_REL.as_bytes(), LOCK_REL.as_bytes()].contains(&p.as_slice())) {
+        return Err(format!("{WORLD_REL} or its lock file is changed: `rang apply --commit` makes the packages match and records them"));
+    }
+    let secret = crate::diff::never_commit(&pending);
+    let paths: BTreeSet<Vec<u8>> = pending.into_iter().filter(|p| !secret.contains(p)).collect();
+    if paths.is_empty() { Err(format!("nothing in {ETC} differs from its last commit")) } else { Ok(paths) }
+}
+
+/// What `etc-commit` would commit now, for the question of `rang priv` (`privd`).
+pub(crate) fn to_commit() -> Result<Vec<String>, String> {
+    Ok(by_hand(&before_commit()?)?.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect())
+}
+
+/// `ao-priv etc-commit -- <message>` (T06.2): one commit of what was changed in `/etc` by hand,
+/// under the lock and by the rules of every other commit.
+fn etc_commit(message: &str, io: &mut Io) -> Result<(), String> {
+    let _lock = lock(io)?;
+    let b = before_commit()?;
+    let paths = by_hand(&b)?;
+    let lock = b.lock.as_ref().map(|(bytes, _)| String::from_utf8_lossy(bytes).into_owned()).ok_or_else(|| format!("there is no {LOCK_FILE}"))?;
+    let done = commit(&hold_paths(&paths)?, &b.head, &lock, message).map_err(|e| e.why)?;
+    if let Some(Recorded { sha, staged }) = done {
+        io.say(&format!("recorded in {ETC} as {sha} {message}"));
+        say_staged("rang priv", &staged, io);
+    }
+    Ok(())
 }
 
 /// `n` names, the first ten of them spelled out.
