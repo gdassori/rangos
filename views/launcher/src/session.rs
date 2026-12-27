@@ -79,7 +79,13 @@ pub fn run(args: &[String], setup: &Setup, err: &mut dyn Write) -> u8 {
     }
     let term = std::env::var("TERM").unwrap_or_default();
     let full_screen = std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !term.is_empty() && term != "dumb";
-    if opts.plain || !full_screen {
+    let plain = opts.plain || !full_screen;
+    if opts.popup && plain {
+        // The line prompt runs a program in the foreground, and the popup would be its window.
+        let _ = writeln!(err, "rang launcher: --popup needs a terminal that can place the cursor, and no --plain");
+        return 2;
+    }
+    if plain {
         plain::run_on_stdio(&opts, setup)
     } else {
         text::run(&opts, setup)

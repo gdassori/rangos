@@ -938,6 +938,27 @@ fn keys_the_agent_gets_the_line_on_enter_alone() {
     assert_eq!(st.footer(), format!("Enter  run {} agent start stub -- '{text}'", fx.path("usr/bin/rang")));
     let Step::Run(request) = st.key(Key::Enter, Some(&loaded)) else { panic!("Enter asks") };
     assert_eq!((request.argv, request.kind), (asks(text), "agent"));
+    // Alt+Enter there sends nothing and leaves the line, on the row that is chosen and on the
+    // one that is there by itself; on any other row it is Enter.
+    for (line, downs) in [(text, 3), ("?how do I", 0), ("nothing like this", 0), ("?", 0)] {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, line);
+        for _ in 0..downs {
+            st.key(Key::Down, Some(&loaded));
+        }
+        assert!(matches!(st.current(), Some((h, _)) if h.row.kind == Kind::Agent), "{line}");
+        for key in [Key::AltEnter, Key::Pick(st.selected)] {
+            assert_eq!(st.key(key, Some(&loaded)), Step::Stay, "{line}: {key:?}");
+            assert_eq!(st.text, line);
+        }
+        assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(r) if r.kind == "agent"), "{line}");
+    }
+    for key in [Key::AltEnter, Key::Pick(1)] {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, "tm how");
+        st.key(Key::Down, Some(&loaded));
+        assert!(matches!(st.key(key, Some(&loaded)), Step::Run(r) if r.argv == [fx.path("usr/bin/tmate"), "how".into()]));
+    }
     // It is not in the history.
     let mut setup = fx.setup();
     setup.history = Some(fx.dir.join("agent-history.tsv"));
@@ -1121,6 +1142,16 @@ fn plain_the_agent_gets_a_line_that_starts_with_a_question_mark() {
     assert!(ran.is_empty());
     let (_, _, ran) = plain(&fx, b"?how do I; rm -rf ~ $(id)\n");
     assert_eq!(ran[0].argv[1..], ["agent", "start", "stub", "--", "how do I; rm -rf ~ $(id)"]);
+    // By Enter alone: not by the number of the row, nor by Alt+Enter; and the line is gone, so
+    // that the line feed after a carriage return is no Enter on it.
+    for key in ["\x1b1", "\x1b\r", "\x1b\r\n"] {
+        let (_, out, ran) = plain(&fx, format!("?how do I{key}").as_bytes());
+        assert!(out.starts_with("> \nonly Enter runs the row of the agent\n> "), "{key:?}: {out}");
+        assert!(ran.is_empty(), "{key:?}: {ran:?}");
+    }
+    // On another row they are what they were.
+    let (_, _, ran) = plain(&fx, b"tm how\x1b2tm how\x1b\r");
+    assert_eq!(ran.iter().map(|r| r.argv.clone()).collect::<Vec<_>>(), [[fx.path("usr/bin/tmate"), "how".into()], [fx.path("usr/bin/tmux"), "how".into()]]);
 }
 
 /// The choice in the plain mode: a letter runs the argv of `ao` and then the command, any
