@@ -848,6 +848,9 @@ rootfs() {
   # where it reads them. The installer copies the directory onto the installed system.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1
   install -m 644 cli/data/agents.d/*.agent "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d/" || return 1
+  # T08.6: the same canonical palette is embedded in rang and shipped for other consumers.
+  install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/theme" || return 1
+  install -m 644 cli/data/theme.palette "$OUT/rootfs/usr/share/$PRODUCT_ID/theme/palette" || return 1
   # The commands database (T05.5, D05.6) where `ao which` reads it (T05.6) and where
   # `vw catalog build` looks for it on the running system (F67), with the attribution of
   # the tldr-pages text in its descriptions (CC BY 4.0). The installer copies the

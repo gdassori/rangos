@@ -151,7 +151,7 @@ steps 'type:rang session' keys:Enter "wait:1 ^\\[$PRODUCT_ID\\] .* an alert and 
 stepped "the status line has what os-status prints"
 is "its bar is the dark ground, not a colour, and the fields are on it" "#d8dee9 #14161b, #d8dee9 #14161b" "$(drawn "[$PRODUCT_ID]"), $(drawn ' and a field')"
 is "the window that is open is the accent" "#14161b #6fb1ff" "$(drawn ':agent')"
-is "an alert is black on the red of the palette" "#000000 #ff6b6b" "$(drawn 'an alert')"
+is "an alert uses the ground on the error colour of the palette" "#14161b #ff8585" "$(drawn 'an alert')"
 steps keys:C-Space keys::  'wait:1 ^:'
 is "what tmux asks is the accent as well" "#14161b #6fb1ff" "$(drawn ':')"
 steps keys:Escape keys:C-Space keys:d 'wait:1 ^\[detached'

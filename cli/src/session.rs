@@ -33,29 +33,26 @@ const PRODUCT_ID: &str = env!("RANG_PRODUCT_ID");
 const TMUX: &str = "/usr/bin/tmux";
 /// What draws the right side of the status line (D08.2), where the system has it.
 const STATUS: &str = "/usr/libexec/os/os-status";
-/// The dark palette of D08.7 and D08.10, as far as tmux draws with it, until T08.6 has it in
-/// one file: tmux's own names for its colours, the token on a terminal of 256 colours or more
-/// (foot), and the colour on one with less (the text console: eight grounds, and tmux would
-/// turn the accent into its dark blue, 1.6:1 on black). Everything tmux draws, menus and copy
-/// mode too, takes its colours from these names. The palette has one accent and one colour for
-/// a warning, so several names are the same. Its error colour is 6.5:1 on the ground, too
-/// little for text, and is a ground here (`ALERT`), never a text.
+/// Tmux's semantic colour names map to the canonical D08.7/D08.10 tokens.
+/// The last field is the existing low-colour console fallback.
 const COLOURS: [(&str, &str, &str); 10] = [
-    ("black", "#14161b", "black"),      // background
-    ("dark-grey", "#1b1e25", "black"),  // card
-    ("white", "#d8dee9", "white"),      // foreground
-    ("light-grey", "#a9b4c6", "white"), // muted text
-    ("blue", "#6fb1ff", "cyan"),        // accent
-    ("green", "#6fb1ff", "cyan"),
-    ("cyan", "#6fb1ff", "cyan"),
-    ("yellow", "#f2c94c", "white"), // warning
-    ("red", "#f2c94c", "white"),
-    ("magenta", "#f2c94c", "white"),
+    ("black", "background", "black"),
+    ("dark-grey", "card", "black"),
+    ("white", "foreground", "white"),
+    ("light-grey", "muted", "white"),
+    ("blue", "accent", "cyan"),
+    ("green", "accent", "cyan"),
+    ("cyan", "accent", "cyan"),
+    ("yellow", "warning", "white"),
+    ("red", "warning", "white"),
+    ("magenta", "warning", "white"),
 ];
-/// How os-status marks a field that wants attention, and what that is here: text and ground,
-/// again for the two kinds of terminal. As it stands it is 3.3:1 on the text console.
+/// How os-status marks a field that wants attention. The colour of the
+/// selected theme's ground is used as text on the error colour.
 const MARK: &str = "fg=white,bg=red";
-const ALERT: [(&str, &str); 2] = [("#000000", "#ff6b6b"), ("brightwhite", "red")];
+fn alert_colours(palette: &crate::theme::Colours) -> [(&str, &str); 2] {
+    [(&palette["background"], &palette["error"]), ("brightwhite", "red")]
+}
 /// What tmux's names are used for, where its own choice is another one: the bar is the ground
 /// and not a colour, and what is chosen, or asks, is the accent.
 const STYLES: [(&str, &str); 8] = [
@@ -82,7 +79,7 @@ pub fn man() -> String {
     s += ".PP\n";
     s += "When \\(lqrang agent start\\(rq ends, for whatever reason (nobody wanted the agent installed, there is no network, the person left it), the window \\fBagent\\fR stays: it says so, with the exit status, and is a login shell from then on. (That window runs \\(lqrang session agent\\-window\\(rq, which is for it only.)\n";
     s += ".PP\n";
-    s += "When the call starts the tmux server, the options are: prefix C\\-Space, mouse on, set\\-clipboard on, escape\\-time 10, history\\-limit 50000, default\\-terminal tmux\\-256color, default\\-shell the login shell of the account, the dark colours of this system (theme and the dark\\-theme options, and a few styles), and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \\fBtmux\\fR was used before, keeps the options it has, and the session is added to it.\n";
+    s += "When the call starts the tmux server, the options are: prefix C\\-Space, mouse on, set\\-clipboard on, escape\\-time 10, history\\-limit 50000, default\\-terminal tmux\\-256color, default\\-shell the login shell of the account, the selected palette of this system (theme and the dark\\-theme options, and a few styles), and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \\fBtmux\\fR was used before, keeps the options it has, and the session is added to it.\n";
     s += ".PP\n";
     s += "M\\-Space, with no prefix, opens the launcher in a popup (LAUNCHER, \\fB\\-\\-popup\\fR): what is chosen there is a new window.\n";
     s += ".PP\n";
@@ -222,7 +219,12 @@ fn place_of(inside: &str, ours: Option<&str>, session: Option<&str>) -> Place {
 /// ends, so its options cannot be set by a call of their own.
 fn start(err: &mut dyn Write) -> Result<(), String> {
     let shell = login_shell()?;
-    let config = if ask(&["list-sessions"]).is_some() { None } else { Some(config(&shell, Path::new(STATUS).exists(), &own_files())) };
+    let config = if ask(&["list-sessions"]).is_some() {
+        None
+    } else {
+        let palette = crate::theme::current_colours()?;
+        Some(config(&shell, Path::new(STATUS).exists(), &own_files(), &palette))
+    };
     let me = std::env::current_exe().map_err(|e| format!("cannot tell the path of this program: {e}"))?;
     let o = tmux().args(start_args(config, &me)).stdin(Stdio::null()).output().map_err(|e| format!("cannot run {TMUX}: {e}"))?;
     let said = said(&o);
@@ -263,7 +265,7 @@ fn own_files_in(home: Option<PathBuf>, xdg: Option<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// The options of D08.2, as tmux commands, then the person's own files.
-fn config(shell: &str, status: bool, files: &[PathBuf]) -> Vec<Vec<OsString>> {
+fn config(shell: &str, status: bool, files: &[PathBuf], palette: &crate::theme::Colours) -> Vec<Vec<OsString>> {
     let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
     let mut commands = vec![
         words(&["start-server"]),
@@ -279,8 +281,8 @@ fn config(shell: &str, status: bool, files: &[PathBuf]) -> Vec<Vec<OsString>> {
         words(&["set-option", "-g", "status-interval", "5"]),
     ];
     commands.push(words(&["set-option", "-g", "theme", "dark"]));
-    for (name, many, few) in COLOURS {
-        commands.push(words(&["set-option", "-g", &format!("dark-theme-{name}"), &by_colours(many, few)]));
+    for (name, token, few) in COLOURS {
+        commands.push(words(&["set-option", "-g", &format!("dark-theme-{name}"), &by_colours(&palette[token], few)]));
     }
     for (option, style) in STYLES {
         commands.push(words(&["set-option", "-g", option, style]));
@@ -288,7 +290,7 @@ fn config(shell: &str, status: bool, files: &[PathBuf]) -> Vec<Vec<OsString>> {
     if status {
         // tmux cuts the right side at 40 columns otherwise: less than the four fields take.
         commands.push(words(&["set-option", "-g", "status-right-length", "80"]));
-        let alert = ALERT.map(|(fg, bg)| format!("fg={fg},bg={bg}").replace('#', "##").replace(',', "#,"));
+        let alert = alert_colours(palette).map(|(fg, bg)| format!("fg={fg},bg={bg}").replace('#', "##").replace(',', "#,"));
         commands.push(words(&["set-option", "-g", "@os-status", &format!("#({STATUS})")]));
         commands.push(words(&["set-option", "-g", "@os-alert", &by_colours(&alert[0], &alert[1])]));
         commands.push(words(&["set-option", "-g", "status-right", &format!("#{{s/{MARK}/#{{E:@os-alert}}/;E:@os-status}}")]));
@@ -445,7 +447,8 @@ mod tests {
     #[test]
     fn the_persons_files_are_read_after_the_options_and_before_the_session() {
         let files = [PathBuf::from("/etc/tmux.conf"), PathBuf::from("/home/user/.tmux.conf")];
-        let c = config("/bin/any-shell", true, &files);
+        let palette = crate::theme::embedded_palette("os-dark");
+        let c = config("/bin/any-shell", true, &files, &palette);
         let l = lines(&c);
         for want in [
             "bind-key -n M-Space display-popup -EE -B -w 76 -h 20 -d #{pane_current_path} /usr/libexec/os/os-launcher --popup",
@@ -464,7 +467,7 @@ mod tests {
             assert!(l.iter().any(|x| x == want), "{want}");
         }
         assert_eq!(l[l.len() - 2..], ["source-file -q /etc/tmux.conf", "source-file -q /home/user/.tmux.conf"]);
-        assert!(!lines(&config("/bin/any-shell", false, &[])).iter().any(|x| x.contains("status-right") || x.contains("@os-")), "a system without os-status keeps tmux's own");
+        assert!(!lines(&config("/bin/any-shell", false, &[], &palette)).iter().any(|x| x.contains("status-right") || x.contains("@os-")), "a system without os-status keeps tmux's own");
         let args = text(&start_args(Some(c), Path::new("/usr/bin/rang")));
         assert_eq!(args[..4], ["-f", "/dev/null", "start-server", ";"]);
         let at = |w: &str| args.iter().position(|a| a == w).unwrap();
@@ -497,22 +500,42 @@ mod tests {
     /// `STYLES` are among them.
     #[test]
     fn every_text_has_a_contrast_of_seven() {
-        let of = |name: &str| COLOURS.iter().find(|c| c.0 == name).map(|c| [c.1, c.2]).unwrap();
-        for i in 0..2 {
-            for (name, many, few) in &COLOURS[2..] {
-                for ground in [of("black")[i], of("dark-grey")[i]] {
-                    let c = contrast([many, few][i], ground);
-                    assert!(c >= 7.0, "{name} with {ground}: {c:.2}");
+        for theme in ["os-dark", "os-light", "high-contrast"] {
+            let palette = crate::theme::embedded_palette(theme);
+            let of = |name: &str| COLOURS.iter().find(|c| c.0 == name)
+                .map(|c| [palette[c.1].as_str(), c.2]).unwrap();
+            let alert = alert_colours(&palette);
+            for i in 0..2 {
+                for (name, token, few) in &COLOURS[2..] {
+                    for ground in [of("black")[i], of("dark-grey")[i]] {
+                        let c = contrast([palette[*token].as_str(), few][i], ground);
+                        assert!(c >= 7.0, "{theme}, {name} with {ground}: {c:.2}");
+                    }
                 }
+                let c = contrast(alert[i].0, alert[i].1);
+                assert!(c >= 7.0, "{theme}, {:?}: {c:.2}", alert[i]);
             }
-            let c = contrast(ALERT[i].0, ALERT[i].1);
-            assert!(c >= 7.0, "{:?}: {c:.2}", ALERT[i]);
         }
         for (option, style) in STYLES {
             let named: Vec<&str> = style.split(',').filter_map(|p| p.split_once("=theme")).map(|(_, c)| c).collect();
             assert!(named.iter().any(|c| *c == "black"), "{option}: one of the two is the ground");
         }
         assert!((contrast("#000000", "#ffffff") - 21.0).abs() < 0.01 && contrast("white", "red") < 3.4);
+    }
+
+    #[test]
+    fn new_tmux_servers_use_each_selected_palette() {
+        for theme in ["os-dark", "os-light", "high-contrast"] {
+            let palette = crate::theme::embedded_palette(theme);
+            let commands = config("/bin/sh", true, &[], &palette);
+            let rendered = lines(&commands);
+            for (name, token, few) in COLOURS {
+                let expected = format!("set-option -g dark-theme-{name} {}", by_colours(&palette[token], few));
+                assert!(rendered.contains(&expected), "{theme}: {expected}");
+            }
+            assert!(rendered.iter().any(|line| line.starts_with("set-option -g @os-alert ")
+                && line.contains(&palette["error"].replace('#', "##"))));
+        }
     }
 
     #[test]

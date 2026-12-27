@@ -323,7 +323,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Theme: one dark palette `os-dark` and one light `os-light`, defined once in `/usr/share/PRODUCT_ID/theme/palette`
   and generated into foot, sway (`client.*`), mako, swaylock and tmux by `rang theme`. Dark background `#14161b`,
   foreground `#d8dee9` (contrast about 13:1, estimate from the luminance formula; T08.6 checks all pairs at 7:1 or better).
-  Accent `#6fb1ff`, warning `#f2c94c`, error `#ff6b6b`; none of the status colours is the only signal (text
+  Accent `#6fb1ff`, warning `#f2c94c`, error `#ff8585` (T08.6, F37: at least 7:1 against both background and card); none of the status colours is the only signal (text
   labels accompany colour).
   For T08.6 (F98, 2026-12-26): foot draws `dim` text at 5.9:1 on this ground by itself. Its `dim7` has to be the
   muted text of D08.10 (`#a9b4c6`, 8.6:1, seen on a picture) and its `regular7` the foreground, or foot does not
