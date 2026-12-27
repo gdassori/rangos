@@ -646,7 +646,8 @@ install_locked() {
 # kernel-hooks (T02.18, D02.9): runs what makes the boot image after every change of the
 # kernel, whoever made it (install_boot_image).
 # dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
+# podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc podman distrobox"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -1049,6 +1050,42 @@ fi
 MISEPROFILE
 	chown 0:0 "$target/etc/profile.d/mise.sh"
 	chmod 644 "$target/etc/profile.d/mise.sh"
+}
+
+# install_boxes (T05.3, D05.3): what a container of the user account needs from the system.
+# - the ids it may use for the accounts inside a container: 65536 of its own, from 100000 on,
+#   which nobody else here has;
+# - the module `tun`, for the network of a container: only root can load it;
+# - the PATH, with the commands `ao --deb` exports, after everything else: a command from a
+#   box never takes the place of a command of the system, of mise or of ~/.local/bin.
+#   /etc/profile reads the files of profile.d in the order of their names, and mise.sh adds
+#   directories too: hence the name zz-boxes.sh;
+# - /run/user/<id> from the start of elogind to the end of the machine ("linger"), not from
+#   login to logout: podman keeps there which containers run. A box outlives the session, and
+#   without that record the next command starts a second copy of it on the same files.
+# Podman's own configuration stays as its package has it. It keeps images and containers in
+# the home, ~/.local/share/containers, and uses overlay on ext4 by itself.
+install_boxes() {
+	for f in subuid subgid; do
+		echo "$user_val:100000:65536" > "$target/etc/$f"
+		chown 0:0 "$target/etc/$f"
+		chmod 644 "$target/etc/$f"
+	done
+	mkdir -p "$target/var/lib/elogind/linger"
+	: > "$target/var/lib/elogind/linger/$user_val"
+	mkdir -p "$target/etc/modules-load.d"
+	echo tun > "$target/etc/modules-load.d/boxes.conf"
+	cat > "$target/etc/profile.d/zz-boxes.sh" <<BOXPROFILE
+# Written by the installer. The commands of the .deb packages \`ao --deb\` installs in a box.
+if [ -n "\${HOME:-}" ]; then
+	case ":\$PATH:" in
+		*":\$HOME/.local/share/$PRODUCT_ID/export/bin:"*) ;;
+		*) export PATH="\$PATH:\$HOME/.local/share/$PRODUCT_ID/export/bin" ;;
+	esac
+fi
+BOXPROFILE
+	chown 0:0 "$target/etc/modules-load.d/boxes.conf" "$target/etc/profile.d/zz-boxes.sh"
+	chmod 644 "$target/etc/modules-load.d/boxes.conf" "$target/etc/profile.d/zz-boxes.sh"
 }
 
 # install_agent_defs (T06.8): the shipped agent definitions `rang agent` reads, copied from
@@ -1786,6 +1823,7 @@ ENTRY
 	install_priv
 	install_power
 	install_mise_profile
+	install_boxes
 	install_diskwatch
 	install_commands
 	install_agent_state

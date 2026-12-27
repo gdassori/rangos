@@ -276,7 +276,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
     left, `-n` lists it and the person is asked; `-y` runs only after that yes or with `--yes`. With no terminal the answer is no.
     Exit status: 0 clean, 5 repaired and clean now, 4 damage is left, 1 not checked, 2 usage, 3 not root (D03.14's closed
     codes, and two more, because "repaired" and "not repairable" have to be told apart).
-  - **Left out, for want of what they act on**: the question before `podman system prune` and the block on new boxes (T05.3), the
+  - **Left out, for want of what they act on**: the question before `podman system prune` (nothing of ours runs it), the block on new boxes (since T05.3 `ao --deb` asks for 1.5 GiB free instead), the
     block on model downloads (T06.4), the line in `rang status` (still a stub), the agent's status line and a desktop
     notification (the installed system has neither yet), the 20 MB cap on `logs/` (nothing rotates logs there but busybox
     syslogd, at 200 KB).

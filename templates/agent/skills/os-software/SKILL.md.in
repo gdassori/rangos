@@ -3,13 +3,14 @@ name: os-software
 description: Install, try, remove or find software with ao. Use for any request to add, test or remove a package or program.
 ---
 
-Route core: an apk package into the root.
+Route core: an apk package.
 
-1. `ao <name>` prints the plan. With no terminal it stops with "not confirmed" (exit 2), nothing changed: show them the plan.
-2. They agree: `ao --yes <name>`. Its root step asks them for the account password; if it cannot, they run `ao <name>` in their terminal.
+1. `ao <name>` prints the plan. With no terminal: "not confirmed", exit 2, nothing changed; show them the plan.
+2. They agree: `ao --yes <name>`. It asks for their password; if it cannot, they run `ao <name>` in their terminal.
 
-- `ao try <name>`: no commit, gone when the session ends. Keep: `ao try --promote <name>`.
-- `ao rm <name>`: only what was installed by name; system packages refused.
+- `ao try <name>`: no commit, gone with the session. Keep: `ao try --promote <name>`.
+- `ao rm <name>`: only what was installed by name.
 - Find: `apk search <word>`. Installed: `apk info -e <name>`.
 - Node, python, go: `ao mise --yes <tool>`.
-- `ao --deb`, `ao search`, `ao list`, `ao info` are not built yet.
+- A .deb: `ao --deb <file>`, same steps. Its box sees all their files: say so.
+- `ao search`, `ao list`, `ao info`: not built yet.

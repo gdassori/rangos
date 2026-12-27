@@ -611,19 +611,23 @@ impl Io<'_> {
     /// request that was not confirmed, after its one line: 2 where there is nobody to ask
     /// (no terminal, or `--json`), 1 when the answer was not yes.
     pub(crate) fn confirm(&mut self, yes: bool) -> Result<(), u8> {
+        self.confirm_as("ao", yes)
+    }
+    /// The same question under another command's name.
+    pub(crate) fn confirm_as(&mut self, who: &str, yes: bool) -> Result<(), u8> {
         if yes {
             return Ok(());
         }
         if self.json || !std::io::stdin().is_terminal() {
-            self.fail("ao: not confirmed: pass --yes where there is no terminal to ask on; nothing was changed");
+            self.fail(&format!("{who}: not confirmed: pass --yes where there is no terminal to ask on; nothing was changed"));
             return Err(2);
         }
-        let _ = write!(self.err, "ao: proceed? [y/N] ");
+        let _ = write!(self.err, "{who}: proceed? [y/N] ");
         let _ = self.err.flush();
         let mut answer = String::new();
         let _ = std::io::stdin().read_line(&mut answer);
         if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            self.fail("ao: cancelled; nothing was changed");
+            self.fail(&format!("{who}: cancelled; nothing was changed"));
             return Err(1);
         }
         Ok(())
