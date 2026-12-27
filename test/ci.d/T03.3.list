@@ -1,0 +1,2 @@
+# T03.3: nothing listens on the network: the list of what may have a socket, and core-vm (one boot). core-hw and desktop are in test/services.sh, the installed system in test/installed-network.sh, with the same list.
+test/sockets.sh
