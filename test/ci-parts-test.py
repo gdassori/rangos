@@ -14,12 +14,14 @@ Usage: test/ci-parts-test.py
      are those of one job that runs the list, and the report has the results, the
      showcase with the captures of two tests from two parts, what else a test left in
      out/ci, the pictures, the recording for the film, the boot time and the sizes. A
-     recording that failed hands on its reason and no picture, and one that never ended
-     nothing; neither makes the run red.
+     recording that failed, never ended or is not whole hands on its reason and no picture;
+     that does not make the run red.
   3. What must make a run red, each with its reason in the report: a failed command, a part
      that handed on nothing, a part that was cancelled half-way, jobs that ended with
      `cancelled` and say nothing else, a command with two results, one that is not in the
-     list, two parts that left different things under one name, other images, a smoke test that failed or did not run, a build that failed.
+     list, two parts that left different things under one name, other images, a smoke test that failed or did not run, a build that failed; and
+     whatever a job should have said and did not: the name or the file of a capture, its
+     commands, its times, what was built, the pictures of the smoke test, the end of the join.
   4. The images on their way (test/ci-images.py): modes, times and links arrive as they were
      packed; an archive with another checksum, an archive whose content is not that of its
      list, and an out/ that is not empty are refused.
@@ -28,6 +30,7 @@ Usage: test/ci-parts-test.py
      build that fails, and one that writes outside its directory, are errors.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -36,12 +39,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 spec = importlib.util.spec_from_file_location("ci_parts", os.path.join(HERE, "ci-parts.py"))
 parts = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(parts)
+sys.path.insert(0, HERE)
+import film_record  # noqa: E402
+
 PNG = b"\x89PNG\r\n\x1a\n"
 
 fails = 0
@@ -179,7 +186,14 @@ def make_repository(top):
         write(os.path.join(top, "out", name), f"built {name}\n")
 
 
-RECORDED = {"width": 1, "height": 1, "fps": 15, "seconds": 1, "frames": [[0, 0, 1, 1, 1]], "steps": [{"id": "x"}]}
+# What test/film_record.py leaves at its end: every part of the film, the pictures one after
+# the other.
+SHOTS = [zlib.compress(bytes((shade,)) * 6) for shade in (10, 200)]
+FRAMES = b"".join(SHOTS)
+RECORDED = {"width": 2, "height": 1, "fps": 15, "seconds": 2.5,
+            "frames": [[0.0, 0, len(SHOTS[0]), 2, 1], [1.2, len(SHOTS[0]), len(SHOTS[1]), 2, 1]],
+            "steps": [{"id": step, "title": title, "at": 1.0, "font": "console", "area": None, "text": ""}
+                      for step, title in film_record.STEPS]}
 
 
 def run_parts(tmp, name, plant=False, smoke="success", record=RECORDED):
@@ -209,7 +223,7 @@ def run_parts(tmp, name, plant=False, smoke="success", record=RECORDED):
                     {"commit": "0" * 40, "date": "2026-12-26T10:00:00Z", "pass": True, "steps": {"desktop": "ok"},
                      "images": {"01-desktop.png": {"bytes": len(PNG)}}}))
                 write(os.path.join(top, "out", "smoke-desktop.img.pass"), "secret\n")
-                write(os.path.join(top, "out", "film", "frames.bin"), b"\0pictures")
+                write(os.path.join(top, "out", "film", "frames.bin"), FRAMES)
                 if record is not None:
                     write(os.path.join(top, "out", "film", "record.json"), json.dumps(record))
             write(os.path.join(top, "out", "test", "serial.log"), "not for the report\n")
@@ -220,12 +234,13 @@ def run_parts(tmp, name, plant=False, smoke="success", record=RECORDED):
     return handed
 
 
-def join(tmp, name, handed, build="success", result="success"):
+def join(tmp, name, handed, build="success", result="success", stop=False):
     """The last job on a copy of <handed>; returns (the join, run.json, its directory)."""
     top = os.path.join(tmp, "joined-" + name)
     make_repository(top)
     shutil.rmtree(os.path.join(top, "out"))
-    r = py("ci-parts.py", "join", handed, cwd=top, BUILD_RESULT=build, PARTS_RESULT=result)
+    # stop: the summary of the job cannot be written, after everything was copied.
+    r = py("ci-parts.py", "join", handed, cwd=top, BUILD_RESULT=build, PARTS_RESULT=result, **({"GITHUB_STEP_SUMMARY": top} if stop else {}))
     c = py("ci-collect.py", cwd=top)
     if c.returncode != 0:
         check(f"{name}: the report is collected", False, c.stderr)
@@ -259,7 +274,7 @@ def test_run(tmp):
           and json.loads(read(os.path.join(show, "index.json"))) == json.loads(read(os.path.join(whole, "index.json"))),
           str(os.listdir(show)) + read(os.path.join(show, "index.json")))
     check("what else a test left in out/ci arrives there", read(os.path.join(top, "out/ci/times.md")) == "times\n")
-    check("the recording for the film arrives as it was made", read(os.path.join(top, "out/film/frames.bin")) == "\0pictures"
+    check("the recording for the film arrives as it was made", parts.sha256(os.path.join(top, "out/film/frames.bin")) == hashlib.sha256(FRAMES).hexdigest()
           and json.loads(read(os.path.join(top, "out/film/record.json"))) == RECORDED)
     names = [n for _, _, files in os.walk(handed) for n in files]
     check("no console log is handed on, and no secret of the smoke test's disk", names and not {"serial.log", "smoke-desktop.img.pass"} & set(names), str(names))
@@ -273,6 +288,8 @@ def test_run(tmp):
         py("ci-film.py", os.path.join(joined, "out", "report"), os.path.join(joined, "out", "film"), cwd=joined)
         said = json.loads(read(os.path.join(joined, "out", "report", "run.json")))["film"].get("error") or ""
         check(f"{name}: the report says why there is no film", (record["error"] if record else "the screen was not recorded") in said, said)
+
+    test_recordings(tmp)
 
     def red(name, want, change=None, source=handed, **results):
         """A run with one thing wrong: the join must fail, and the report must say so."""
@@ -320,8 +337,84 @@ def test_run(tmp):
 
     def left(d, name, text):
         write(os.path.join(d, f"part-{part_of[COMMANDS[0]]}", "ci", name), text)
-    red("two parts with the same capture", "have the same capture in the showcase", lambda d: left(d, "showcase/index.json", json.dumps({"captures": [{"id": "x"}]})))
+    red("two parts with the same capture", "have the same capture in the showcase", lambda d: [
+        left(d, "showcase/index.json", json.dumps({"captures": [{"id": "x", "file": "y.txt"}]})), left(d, "showcase/y.txt", "y\n")])
     red("two parts with another file under one name", "left another out/ci/times.md each", lambda d: left(d, "times.md", "other times\n"))
+
+    # The showcase, in the regular two parts and with one index alone: every capture has a
+    # name and a file that is there.
+    login = part_of[COMMANDS[4]]
+
+    def capture(d, entry, number=login, files=None):
+        place = os.path.join(d, f"part-{number}", "ci", "showcase")
+        write(os.path.join(place, "index.json"), json.dumps({"format": 2, "captures": entry if isinstance(entry, list) else [entry]}))
+        for name, text in (files or {}).items():
+            write(os.path.join(place, name), text)
+
+    def alone(d, entry):
+        shutil.rmtree(os.path.join(d, f"part-{login}", "ci", "showcase"))
+        capture(d, entry, part_of[COMMANDS[1]])
+    for name, entry, want in (
+        ("without a name", {"file": "login.txt"}, "has no name"),
+        ("with an empty name", {"id": "", "file": "login.txt"}, "has no name"),
+        ("with a name of blanks", {"id": "  ", "file": "login.txt"}, "has no name"),
+        ("that is no entry", "login", "has no name"),
+        ("without a file", {"id": "login"}, "(login) has no file the report can take: null"),
+        ("with a file of a name the site leaves out", {"id": "login", "file": "../login.txt"}, "(login) has no file the report can take"),
+        ("whose file was not handed on", {"id": "login", "file": "gone.txt"}, "(login) has a file that was not handed on, or is empty: gone.txt"),
+    ):
+        _, _, top_ = red(f"one capture {name}", f"part {login}: capture 1 of its showcase {want}", lambda d, entry=entry: capture(d, entry))
+        kept = json.loads(read(os.path.join(top_, "out/report/showcase/index.json")))["captures"]
+        check(f"one capture {name}: it does not reach the report, the good one does", [c.get("id") if isinstance(c, dict) else c for c in kept] == ["x"], str(kept))
+        red(f"an index alone, one capture {name}", f"part {part_of[COMMANDS[1]]}: capture 1 of its showcase {want}", lambda d, entry=entry: alone(d, entry))
+    red("a capture whose file is empty", "is empty: login.txt", lambda d: capture(d, {"id": "login", "file": "login.txt"}, files={"login.txt": ""}))
+    red("an index without captures", f"part {login} handed on a showcase whose index lists no captures", lambda d: capture(d, []))
+    red("captures without an index", f"part {login} handed on a showcase whose index lists no captures",
+        lambda d: os.remove(os.path.join(d, f"part-{login}", "ci", "showcase", "index.json")))
+    red("a showcase test that passed and left nothing", "passed and its part handed on no captures",
+        lambda d: shutil.rmtree(os.path.join(d, f"part-{part_of[COMMANDS[1]]}", "ci", "showcase")))
+
+    # What else a job must say.
+    def change(d, job, file, **values):
+        """Sets these keys of a file a job handed on; None takes one away."""
+        path = os.path.join(d, job, file)
+        data = {k: v for k, v in {**json.loads(read(path)), **values}.items() if v is not None}
+        write(path, json.dumps(data))
+    red("a part that does not name its commands", "part 2 does not say that it was given the commands of the plan", lambda d: change(d, "part-2", "part.json", commands=None))
+    red("a part that names no images", "part 2 did not test the images that were built", lambda d: change(d, "part-2", "part.json", images=None))
+    red("a part without its times", "part 2 handed on no times", lambda d: os.remove(os.path.join(d, "part-2", "marks")))
+    red("a part whose times stop", "part 2 handed on no times of its steps, or not all", lambda d: write(os.path.join(d, "part-2", "marks"), "1600 setup\n1610 work\n"))
+    red("a build without its times", "the job build handed on no times", lambda d: os.remove(os.path.join(d, "build", "marks")))
+
+    def nothing_built(d, images):
+        for job in ["build"] + [f"part-{k}" for k in range(1, parts.PARTS + 1)]:
+            change(d, job, "build.json" if job == "build" else "part.json", images=images)
+    red("no images, and all agree", "did not say what it built", lambda d: nothing_built(d, None))
+    red("an image that has no name, and all agree", "did not say what it built", lambda d: nothing_built(d, {"out/someos.efi": "0" * 64}))
+    red("checksums that are none, and all agree", "did not say what it built",
+        lambda d: nothing_built(d, {f: "none" for f in json.loads(read(os.path.join(d, "build", "build.json")))["images"]}))
+    red("a build that does not say its sizes", "did not say how large they are", lambda d: change(d, "build", "build.json", sizes=None))
+    red("a build without the time of the boot", "did not say how long the boot took", lambda d: os.remove(os.path.join(d, "build", "boot.log")))
+
+    def without_count(d):
+        path = os.path.join(d, f"part-{first}", "ci-tests.json")
+        write(path, json.dumps([{k: v for k, v in t.items() if k != "seconds"} for t in json.loads(read(path))]))
+    red("results without their seconds", f"part {first} handed on a result that is none", without_count)
+    red("a smoke test that passed without a report", "the graphical smoke test passed, and its report does not say so",
+        lambda d: shutil.rmtree(os.path.join(d, f"part-{smoke}", "report")))
+    red("a smoke test that passed with a report that says nothing", "the graphical smoke test passed, and its report does not say so",
+        lambda d: change(d, f"part-{smoke}", "report/run.json", **{"pass": None}))
+    red("a smoke test that passed without its picture", "the graphical smoke test passed, and handed on no 01-desktop.png",
+        lambda d: os.remove(os.path.join(d, f"part-{smoke}", "report", "01-desktop.png")))
+    _, _, broken = join(tmp, "facts", handed)
+    for name, text, want in (("nothing in it", "{}", "does not say whether"), ("half of it", '{"probl', "does not say whether")):
+        write(os.path.join(broken, "out", "ci", "parts.json"), text)
+        py("ci-collect.py", cwd=broken)
+        report = json.loads(read(os.path.join(broken, "out", "report", "run.json")))
+        check(f"the facts of the join with {name}: the report does not say pass", report["pass"] is False and want in report["reason"], str(report.get("reason")))
+    r, report, _ = join(tmp, "stops", handed, stop=True)
+    check("a join that stops half-way: red, and the report does not say pass", r.returncode != 0 and report["pass"] is False
+          and "did not come to its end" in report["reason"], f"exit {r.returncode}, {report.get('reason')!r}")
 
     def other_images(d):
         path = os.path.join(d, "part-2", "part.json")
@@ -350,6 +443,48 @@ def test_run(tmp):
     check("new durations from a report: every command of the list, no other, the head kept",
           r.stdout.startswith("# head\n") and sorted(line.partition(" ")[2] for line in r.stdout.splitlines()[1:]) == sorted(COMMANDS + [parts.SMOKE]),
           r.stdout + r.stderr)
+
+
+def test_recordings(tmp):
+    """What a part hands on of the film: the pictures only of a recording that is whole."""
+    def without(key):
+        return {k: v for k, v in RECORDED.items() if k != key}
+
+    def handed_on(name, record, frames=FRAMES):
+        top = os.path.join(tmp, "recording", name)
+        make_repository(top)
+        write(os.path.join(top, "out", "ci", "part.json"), json.dumps({"part": 1, "commands": []}))
+        if frames is not None:
+            write(os.path.join(top, "out", "film", "frames.bin"), frames)
+        if record is not None:
+            write(os.path.join(top, "out", "film", "record.json"), record if isinstance(record, str) else json.dumps(record))
+        r = py("ci-parts.py", "end", "1", cwd=top)
+        place = os.path.join(top, "out", "parts", "part-1", "film")
+        files = sorted(os.listdir(place)) if os.path.isdir(place) else []
+        return r.returncode, files, parts.load_json(os.path.join(place, "record.json"), {})
+    check("a whole recording is handed on, pictures and all", handed_on("whole", RECORDED) == (0, ["frames.bin", "record.json"], RECORDED))
+    first, second = RECORDED["frames"]
+    for name, record, frames, want in (
+        ("an empty record", {}, FRAMES, "is not whole: no width"),
+        ("no record", None, FRAMES, "the screen was not recorded"),
+        ("half a record", json.dumps(RECORDED)[:90], FRAMES, "the screen was not recorded"),
+        ("a record that is a list", [RECORDED], FRAMES, "the screen was not recorded"),
+        ("an error without words", {**RECORDED, "error": ""}, FRAMES, "the recorder gave no reason"),
+        *((f"a record without its {key}", without(key), FRAMES, "is not whole: no ") for key in RECORDED),
+        ("a record without pictures", {**RECORDED, "frames": []}, FRAMES, "is not whole: no pictures"),
+        ("one picture more than the record has", {**RECORDED, "frames": [first]}, FRAMES, "its 1 pictures are"),
+        ("one picture less than the record has", RECORDED, SHOTS[0], "its 2 pictures are"),
+        ("a picture cut off", RECORDED, FRAMES[:-1], "its 2 pictures are"),
+        ("no pictures at all", RECORDED, None, "and there are none"),
+        ("a gap between the pictures", {**RECORDED, "frames": [first, [1.2, second[1] + 1, second[2] - 1, 2, 1]]}, FRAMES, "what it says of picture 2"),
+        ("a picture of another size", {**RECORDED, "frames": [first, [*second[:3], 1, 1]]}, FRAMES, "picture of the recording"),
+        ("other bytes than a picture", RECORDED, SHOTS[0] + bytes(len(SHOTS[1])), "is damaged"),
+        ("the first parts only", {**RECORDED, "steps": RECORDED["steps"][:-1]}, FRAMES, "not the parts of the film in their order (login-again)"),
+        ("a part without its second", {**RECORDED, "steps": [{**RECORDED["steps"][0], "at": None}, *RECORDED["steps"][1:]]}, FRAMES, "what it says of part 1"),
+    ):
+        rc, files, got = handed_on(name, record, frames)
+        check(f"{name}: no picture leaves the part, only the reason", rc == 0 and files == ["record.json"] and set(got) == {"error"} and want in got["error"], f"{files} {got}")
+    check("a part that recorded nothing hands on nothing of it", handed_on("none", None, None) == (0, [], {}))
 
 
 def parts_plan(top):

@@ -129,8 +129,12 @@ def main():
 
     tests = load_json(os.path.join("out", "ci", "ci-tests.json"), None)
     steps, job_seconds = step_seconds(marks_path, now)
-    parts = load_json(os.path.join("out", "ci", "parts.json"), None)
-    parts = parts if isinstance(parts, dict) else {}
+    parts_path = os.path.join("out", "ci", "parts.json")
+    parts = {}
+    if os.path.lexists(parts_path):
+        parts = load_json(parts_path, None)
+        if not isinstance(parts, dict) or not isinstance(parts.get("problems"), list):
+            parts = {"problems": ["out/ci/parts.json does not say whether the parts were joined"]}
     if parts:
         steps = parts.get("steps") or []
         job_seconds = max(0, now - parts["start"]) if parts.get("start") else None

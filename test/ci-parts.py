@@ -28,8 +28,8 @@ What a part hands on, out/parts/part-<n>/: part.json (its plan, the checksums of
 in out/ after its tests, how the smoke test ended), marks (the times of its steps), and what
 it has of ci-tests.json, ci/ (whatever its tests left in out/ci, the showcase for one),
 report/ and film/ (the smoke test's pictures and the recording of its installed disk; of a
-recording that failed or was cut off only the reason, never a picture: nobody has looked at
-those for a secret). Never anything of out/test: a console log can show what is not for the
+recording that failed, was cut off or is not whole only the reason, never a picture: nobody
+has looked at those for a secret). Never anything of out/test: a console log can show what is not for the
 report (test/ci-collect.py). The job `build` hands on build.json (the checksums and sizes of
 the images), marks and boot.log.
 
@@ -37,15 +37,18 @@ What join requires, each a problem that makes it exit 1 and the report of the ru
 "pass": false with the reason, whatever the parts said of themselves:
   - the job `build` and the jobs of the parts ended with `success` ($BUILD_RESULT and
     $PARTS_RESULT, which the workflow sets: a part that was cancelled or timed out does not);
-  - every part handed on its report;
+  - every part handed on its report, with the commands the plan gives it and its times, and
+    the job `build` the images of the recipe, their sizes and the time of the boot;
   - every command of the list has exactly one result in all the parts together, and no
     part has a result for anything else; a command without one is in the table as failed;
   - no command failed;
-  - the smoke test ran in exactly one part, and passed;
+  - the smoke test ran in exactly one part, and passed, and its report says so and is there
+    with its pictures;
   - every part tested the images the job `build` built, byte for byte;
-  - no two parts left something different under one name in out/ci, or the same capture in
-    the showcase, whose captures come from more than one test.
-That there is no film is not one of them (F80): the report then says why.
+  - no two parts left something different under one name in out/ci;
+  - every capture of the showcase, whose captures come from more than one test, has a name no
+    other has and a file that is there, and test/showcase.sh left some if it passed.
+Whatever a job does not say counts as wrong, never as good. That there is no film is not one of them (F80): the report then says why.
 It writes, for test/ci-collect.py and test/ci-film.py, what one job running everything
 would have left: out/ci/ci-tests.json and .md in the order of the list, what the tests left in
 out/ci, out/ci/boot.log, out/report, out/film; and out/ci/parts.json, what only the parts
@@ -85,6 +88,8 @@ SMOKE_STEPS = ("desktop smoke test", "recording of the film")
 MORE_STARTS_SECONDS = 80
 # The test that makes the showcase. Another may add a capture to it (test/greetd.sh).
 SHOWCASE = "test/showcase.sh"
+# The files of captures that site/add_run.py takes; it leaves out any other without a word.
+CAPTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi)")
 # What a test counts as that no run has timed yet: about what one with an installed disk
 # takes. Too much rather than too little: a part that ends early costs nothing.
 DEFAULT_SECONDS = 100
@@ -92,6 +97,7 @@ CI = os.path.join("out", "ci")
 OUT = os.path.join("out", "parts")
 FILM = os.path.join("out", "film")
 # What is in out/ci of a part and is not from a test: join writes its own.
+# (The showcase is joined capture by capture: join_showcase.)
 OWN = ("part.json", "part.list", "ci-tests.json", "ci-tests.md", "parts.json", "boot.log")
 
 
@@ -108,6 +114,10 @@ def write_json(path, value):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(value, f, indent=2)
         f.write("\n")
+
+
+def is_count(value, least=0):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
 
 
 # --- the split ------------------------------------------------------------------------------
@@ -182,16 +192,16 @@ def begin(number):
 # --- what a job hands on --------------------------------------------------------------------
 
 
-def image_checksums():
-    """{file: SHA-256} of every UKI and ISO that ./build.sh puts in out/."""
-    images = {}
+def image_files():
+    """Every UKI and ISO that ./build.sh puts in out/."""
     keys = recipe_keys()
-    for variant in keys["VARIANTS"].split():
-        directory = "out" if variant == keys["VARIANT"] else os.path.join("out", variant)
-        for name in (keys["PRODUCT_ID"] + ".efi", keys["PRODUCT_ID"] + ".iso"):
-            path = os.path.join(directory, name)
-            images[path] = sha256(path)
-    return images
+    return [os.path.join("out" if variant == keys["VARIANT"] else os.path.join("out", variant), keys["PRODUCT_ID"] + end)
+            for variant in keys["VARIANTS"].split() for end in (".efi", ".iso")]
+
+
+def image_checksums():
+    """{file: SHA-256, or None if it is not there} of the image_files."""
+    return {path: sha256(path) for path in image_files()}
 
 
 def recipe_keys():
@@ -260,15 +270,38 @@ def end(name, marks):
 
 
 def film(dest):
-    """Copies the recording of the installed system. Its pictures only if test/film_record.py
-    wrote a record without an error, which it does after it looked for the secrets in them."""
-    record = load_json(os.path.join(FILM, "record.json"))
-    if not isinstance(record, dict):
+    """Copies the recording of the installed system if it is whole: the pictures as the record
+    has them (test/ci-film.py) and every part of the film, which is what test/film_record.py
+    has at its end, after it looked for the secrets. Else a record with the reason only."""
+    if not os.path.isdir(FILM):
         return []
-    copied = copy(os.path.join(FILM, "record.json"), os.path.join(dest, "record.json"))
-    if "error" not in record:
-        copied += copy(os.path.join(FILM, "frames.bin"), os.path.join(dest, "frames.bin"))
-    return copied
+    try:
+        missing = missing_steps(ci_film().Recording(FILM).steps)
+        reason = f"the recording is not whole: it is not the parts of the film in their order ({missing})" if missing else ""
+    except Exception as e:  # whatever it is, no picture leaves this machine
+        reason = str(e) if type(e).__name__ == "FilmError" else f"the recording cannot be checked: {type(e).__name__}"
+    if reason:
+        write_json(os.path.join(dest, "record.json"), {"error": reason})
+        print(f"ci-parts: no picture of the recording is handed on: {reason}")
+        return ["why there is no recording"]
+    return [src for name in ("record.json", "frames.bin") for src in copy(os.path.join(FILM, name), os.path.join(dest, name))]
+
+
+def ci_film():
+    """test/ci-film.py; here and not above, so that nothing but the film needs it."""
+    spec = importlib.util.spec_from_file_location("ci_film", os.path.join(HERE, "ci-film.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def missing_steps(steps):
+    """What the parts of a recording lack of those of test/film_record.py, "" if nothing."""
+    sys.path.insert(0, HERE)
+    import film_record
+
+    wanted, got = [step for step, _ in film_record.STEPS], [step["id"] for step in steps]
+    return "" if got == wanted else ", ".join(s for s in wanted if s not in got) or f"{len(got)} of {len(wanted)}"
 
 
 def copy(src, dest):
@@ -310,7 +343,8 @@ def results_of(part_dir, name, problems):
     tests = load_json(os.path.join(part_dir, "ci-tests.json"), [])
     good = []
     for t in tests if isinstance(tests, list) else [None]:
-        if not isinstance(t, dict) or not isinstance(t.get("cmd"), str) or t.get("result") not in ("pass", "fail"):
+        if (not isinstance(t, dict) or not isinstance(t.get("cmd"), str) or t.get("result") not in ("pass", "fail")
+                or not all(is_count(t.get(k)) for k in ("seconds", "ok", "fail"))):
             problems.append(f"{name} handed on a result that is none: {json.dumps(t)[:200]}")
             continue
         good.append(t)
@@ -327,30 +361,98 @@ def join_left(places, problems):
                 path = os.path.join(base, name)
                 rel = os.path.relpath(path, place)
                 dest = os.path.join(CI, rel)
-                if rel in came_from and rel == os.path.join("showcase", "index.json"):
-                    add_captures(dest, path, f"part {came_from[rel]} and part {number}", problems)
-                elif rel in came_from and sha256(dest) != sha256(path):
-                    problems.append(f"part {came_from[rel]} and part {number} left another out/ci/{rel} each")
-                elif rel not in came_from:
-                    copy(path, dest)
+                if rel == os.path.join("showcase", "index.json"):
+                    continue
+                if rel not in came_from:
                     came_from[rel] = number
+                    if not copy(path, dest):
+                        problems.append(f"part {number} handed on out/ci/{rel}, which is no file")
+                elif sha256(dest) != sha256(path):
+                    problems.append(f"part {came_from[rel]} and part {number} left another out/ci/{rel} each")
 
 
-def add_captures(index_path, other_path, who, problems):
-    """Adds the captures of another index of the showcase to this one."""
-    index, other = load_json(index_path), load_json(other_path)
-    if not all(isinstance(i, dict) and isinstance(i.get("captures"), list) for i in (index, other)):
-        problems.append(f"{who}: an index of the showcase is none")
-        return
-    both = index["captures"] + other["captures"]
-    ids = [c.get("id") if isinstance(c, dict) else None for c in both]
-    if len(set(ids)) != len(ids):
-        problems.append(f"{who} have the same capture in the showcase, or one without a name: {ids}")
-        return
-    write_json(index_path, {**index, "captures": both})
+def join_showcase(places, problems):
+    """out/ci/showcase/index.json from those of the parts, with the captures that are whole.
+    Returns the parts that have any."""
+    joined, seen = None, {}
+    for number, place in places:
+        directory = os.path.join(place, "showcase")
+        if not os.path.isdir(directory):
+            continue
+        index = load_json(os.path.join(directory, "index.json"))
+        captures = index.get("captures") if isinstance(index, dict) else None
+        if not isinstance(captures, list) or not captures:
+            problems.append(f"part {number} handed on a showcase whose index lists no captures")
+            continue
+        joined = joined or {**index, "captures": []}
+        for place_in_index, cap in enumerate(captures, 1):
+            why = capture_problem(cap, directory)
+            if why:
+                problems.append(f"part {number}: capture {place_in_index} of its showcase {why}")
+            elif cap["id"] in seen:
+                problems.append(f"part {seen[cap['id']]} and part {number} have the same capture in the showcase: {cap['id']}")
+            else:
+                seen[cap["id"]] = number
+                joined["captures"].append(cap)
+    if seen:
+        write_json(os.path.join(CI, "showcase", "index.json"), joined)
+    return set(seen.values())
+
+
+def capture_problem(cap, directory):
+    """What is wrong with one entry of an index of the showcase, "" if nothing."""
+    if not isinstance(cap, dict) or not isinstance(cap.get("id"), str) or not cap["id"].strip():
+        return "has no name"
+    if not isinstance(cap.get("file"), str) or not CAPTURE_FILE.fullmatch(cap["file"]):
+        return f"({cap['id']}) has no file the report can take: {json.dumps(cap.get('file'))[:80]}"
+    if not size(os.path.join(directory, cap["file"])):
+        return f"({cap['id']}) has a file that was not handed on, or is empty: {cap['file']}"
+    return ""
+
+
+def build_problems(build, build_dir):
+    """What the job `build`, which ended well, did not say."""
+    build = build if isinstance(build, dict) else {}
+    images, sizes = build.get("images"), build.get("sizes")
+    who, problems = "the job that builds the images", []
+    if (not isinstance(images, dict) or not images or sorted(images) != sorted(image_files())
+            or not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in images.values())):
+        problems.append(f"{who} did not say what it built")
+    if not isinstance(sizes, dict) or not all(is_count(sizes.get(k), 1) for k in ("uki", "iso", "initrd")):
+        problems.append(f"{who} did not say how large they are")
+    try:
+        with open(os.path.join(build_dir, "boot.log"), encoding="utf-8", errors="replace") as f:
+            booted = re.search(r"OS-READY after [0-9.]+s", f.read())
+    except OSError:
+        booted = None
+    if not booted:
+        problems.append(f"{who} did not say how long the boot took")
+    return problems
+
+
+def times_problem(marks):
+    """The times of a job begin with its first step, and end with "end"."""
+    good = len(marks) > 1 and marks[-1][1] == "end" and all(a[0] <= b[0] for a, b in zip(marks, marks[1:]))
+    return "" if good else "handed on no times of its steps, or not all"
+
+
+def smoke_report_problem(report):
+    """What is wrong with the report of a smoke test that passed, "" if nothing."""
+    run = load_json(os.path.join(report, "run.json"))
+    if not isinstance(run, dict) or run.get("pass") is not True:
+        return "passed, and its report does not say so"
+    images = run.get("images")
+    if not isinstance(images, dict) or not images:
+        return "passed, and its report has no picture"
+    missing = [name for name in sorted(images) if os.path.basename(name) != name or not size(os.path.join(report, name))]
+    return f"passed, and handed on no {', '.join(missing)}" if missing else ""
 
 
 def join(directory):
+    # If this script does not come to its end, the report of the run must not look good.
+    shutil.rmtree(CI, ignore_errors=True)
+    os.makedirs(CI)
+    write_json(os.path.join(CI, "parts.json"), {"problems": ["the joining of the parts did not come to its end"]})
     problems = []
     cmds = listed_commands()
     planned = split(cmds + [SMOKE], known_seconds(), PARTS)
@@ -360,8 +462,8 @@ def join(directory):
     built = build.get("images") if isinstance(build, dict) and isinstance(build.get("images"), dict) else {}
     if jobs["build"] != "success":
         problems.append(f"the job that builds the images ended with '{jobs['build']}'")
-    elif not built or not all(built.values()):
-        problems.append("the job that builds the images did not say what it built")
+    else:
+        problems += build_problems(build, build_dir)
 
     # Everything the parts have, whoever was to run it.
     found = {}  # command -> [(part number, result)]
@@ -377,11 +479,14 @@ def join(directory):
                 problems.append(f"{name} handed on no report")
             continue
         present += 1
+        if part.get("part") != number or part.get("commands") != planned[number - 1]:
+            problems.append(f"{name} does not say that it was given the commands of the plan")
         for result in results_of(part_dir, name, problems):
             found.setdefault(result["cmd"], []).append((number, result))
-        if part.get("images") != built:
-            other = sorted(p for p in {**built, **(part.get("images") or {})} if built.get(p) != (part.get("images") or {}).get(p))
-            problems.append(f"{name} did not test the images that were built: {', '.join(other)}")
+        images = part.get("images") if isinstance(part.get("images"), dict) else {}
+        if images != built or not images:
+            other = sorted(p for p in {**built, **images} if built.get(p) != images.get(p))
+            problems.append(f"{name} did not test the images that were built: {', '.join(other) or 'it names none'}")
         if SMOKE in (part.get("commands") or []) or part.get("smoke") in ("success", "failure"):
             smoke.append((number, part.get("smoke"), part_dir))
         left.append((0 if SHOWCASE in (part.get("commands") or []) else 1, number, os.path.join(part_dir, "ci")))
@@ -393,6 +498,8 @@ def join(directory):
             problems.append(f"the graphical smoke test ran in {len(smoke)} parts, not in one")
         elif smoke[0][1] != "success":
             problems.append(f"the graphical smoke test ended with '{smoke[0][1]}' (part {smoke[0][0]})")
+        elif why := smoke_report_problem(os.path.join(smoke[0][2], "report")):
+            problems.append(f"the graphical smoke test {why} (part {smoke[0][0]})")
         for cmd in cmds:
             runs = found.pop(cmd, [])
             if not runs:
@@ -407,9 +514,16 @@ def join(directory):
         for cmd, runs in found.items():
             problems.append(f"part {', '.join(str(r[0]) for r in runs)} ran `{cmd}`, which is not in the list")
     # What one job would have left; the problems of it count too.
-    shutil.rmtree(CI, ignore_errors=True)
-    os.makedirs(CI)
-    join_left([(number, place) for _, number, place in sorted(left)], problems)
+    places = [(number, place) for _, number, place in sorted(left)]
+    join_left(places, problems)
+    shown = join_showcase(places, problems)
+    if any(r["cmd"] == SHOWCASE and r["result"] == "pass" for r in results) and not shown & {n for first, n, _ in left if first == 0}:
+        problems.append(f"`{SHOWCASE}` passed and its part handed on no captures")
+    times = [("build", read_marks(os.path.join(build_dir, "marks")))]
+    times += [(f"part {k}", read_marks(os.path.join(directory, f"part-{k}", "marks"))) for k in range(1, PARTS + 1)]
+    reported = {"build"} if jobs["build"] == "success" else set()
+    reported |= {f"part {number}" for number, _ in places}
+    problems += [f"{'the job ' if job == 'build' else ''}{job} {times_problem(marks)}" for job, marks in times if job in reported and times_problem(marks)]
     failed = [r["cmd"] for r in results if r["result"] != "pass"]
     # Last: a part that ended red says why above, if it could.
     if jobs["build"] == "success" and jobs["part"] != "success" and not problems and not failed:
@@ -425,17 +539,8 @@ def join(directory):
         copy(os.path.join(part_dir, "report"), os.path.join("out", "report"))
         copy(os.path.join(part_dir, "film"), FILM)
 
-    times = [("build", read_marks(os.path.join(build_dir, "marks")))]
-    times += [(f"part {k}", read_marks(os.path.join(directory, f"part-{k}", "marks"))) for k in range(1, PARTS + 1)]
     steps = [[f"{job}: {marks[i][1]}", marks[i + 1][0] - marks[i][0]] for job, marks in times for i in range(len(marks) - 1)]
     begun = [marks[0][0] for _, marks in times if marks]
-    write_json(os.path.join(CI, "parts.json"), {
-        "start": min(begun) if begun else None,
-        "steps": steps,
-        "sizes": build.get("sizes") if isinstance(build, dict) else None,
-        "problems": problems,
-    })
-
     lines = ["### Tests of this run, all parts", ""]
     if results:
         lines += [md]
@@ -459,6 +564,13 @@ def join(directory):
         print(f"ci-parts: FAILED: {cmd}")
     for problem in problems:
         print(f"::error::{problem}")
+    # Last: until here the file says that the join did not come to its end.
+    write_json(os.path.join(CI, "parts.json"), {
+        "start": min(begun) if begun else None,
+        "steps": steps,
+        "sizes": build.get("sizes") if isinstance(build, dict) else None,
+        "problems": problems,
+    })
     return 1 if failed or problems else 0
 
 

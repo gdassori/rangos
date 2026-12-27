@@ -141,25 +141,60 @@ def find_ffmpeg():
 # --- the recording --------------------------------------------------------------------------
 
 
+def whole_record(directory):
+    """The record.json of a recording that came to its end, or FilmError. test/film_record.py
+    writes one only then, after its second look for the secrets, or one with an error: so
+    whatever is missing or does not fit here is no recording. Its pictures lie in frames.bin
+    one after the other, from the first byte to the last."""
+    record = load_json(os.path.join(directory, "record.json"))
+    if not isinstance(record, dict):
+        raise FilmError("the screen was not recorded (test/film-record.sh did not run to its end)")
+    if "error" in record:
+        raise FilmError(quoted(record["error"] or "the recorder gave no reason"))
+
+    def need(what, good):
+        if not good:
+            raise FilmError(f"the recording is not whole: {what}")
+
+    def is_count(value, least=0):
+        return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+    def is_second(value):
+        return sitefilm.is_number(value) and value >= 0
+
+    for name in ("width", "height", "fps"):
+        need(f"no {name}", is_count(record.get(name), 1))
+    need("no seconds", is_second(record.get("seconds")) and record["seconds"] > 0)
+    frames, steps = record.get("frames"), record.get("steps")
+    need("no pictures", isinstance(frames, list) and frames)
+    need("no parts", isinstance(steps, list) and steps)
+    end = at = 0
+    for n, frame in enumerate(frames, 1):
+        need(f"what it says of picture {n}", isinstance(frame, list) and len(frame) == 5 and is_second(frame[0]) and frame[0] >= at
+             and all(is_count(v, 1) for v in frame[2:]) and is_count(frame[1]) and frame[1] == end)
+        at, end = frame[0], end + frame[2]
+    for n, step in enumerate(steps, 1):
+        need(f"what it says of part {n}", isinstance(step, dict) and all(sitefilm.is_text(step.get(k)) for k in ("id", "title", "font"))
+             and is_second(step.get("at")) and isinstance(step.get("text"), str) and "area" in step)
+    try:
+        size = os.path.getsize(os.path.join(directory, "frames.bin"))
+    except OSError:
+        size = None
+    need(f"its {len(frames)} pictures are {end} bytes, and there are {size or 'none'}", size == end)
+    return record
+
+
 class Recording:
-    """The pictures of the recorder as the frames of the film."""
+    """The pictures of the recorder as the frames of the film; FilmError if they are not all
+    there (whole_record), or if one is not a picture of the size it says."""
 
     def __init__(self, directory):
-        record = load_json(os.path.join(directory, "record.json"))
-        if not isinstance(record, dict):
-            raise FilmError("the screen was not recorded (test/film-record.sh did not run to its end)")
-        if record.get("error"):
-            raise FilmError(quoted(record["error"]))
-        try:
-            self.width, self.height, self.fps = record["width"], record["height"], record["fps"]
-            self.shots = record["frames"]
-            self.steps = record["steps"]
-            end = record["seconds"]
-            self.data = open(os.path.join(directory, "frames.bin"), "rb")
-        except (KeyError, OSError) as e:
-            raise FilmError(f"the recording is not whole: {type(e).__name__}") from e
-        if not self.shots or not self.steps:
-            raise FilmError("the recording is empty")
+        record = whole_record(directory)
+        self.width, self.height, self.fps = record["width"], record["height"], record["fps"]
+        self.shots, self.steps, end = record["frames"], record["steps"], record["seconds"]
+        self.data = open(os.path.join(directory, "frames.bin"), "rb")
+        for n in range(len(self.shots)):
+            self.picture(n)
         first = 0
         while first < len(self.shots) - 1 and self._undrawn(first):
             first += 1
@@ -178,10 +213,13 @@ class Recording:
         """Picture n as (width, height, pixels) of the size of the film, on black."""
         _, offset, length, w, h = self.shots[n]
         self.data.seek(offset)
+        packed = zlib.decompressobj()
         try:
-            pixels = zlib.decompress(self.data.read(length))
+            pixels = packed.decompress(self.data.read(length), w * h * 3 + 1)
         except zlib.error as e:
             raise FilmError("a picture of the recording is damaged") from e
+        if not packed.eof or packed.unused_data:
+            raise FilmError("a picture of the recording is damaged: it is not the bytes the record gives it")
         if len(pixels) != w * h * 3 or w > self.width or h > self.height:
             raise FilmError(f"a picture of the recording is not of the size it says ({w}x{h})")
         if (w, h) != (self.width, self.height):  # a text mode, before the kernel sets its own
