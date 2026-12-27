@@ -119,15 +119,21 @@ facts() {
 	echo "$1-PACKAGE: $(apk list -I linux-lts 2>/dev/null | cut -d' ' -f1)"
 }
 mod() { modprobe "$2" 2>&1; if grep -q "^$2 " /proc/modules; then echo "$1: $2 loaded"; else echo "$1: $2 not loaded"; fi; }
-# image_like_conf <TAG>: the image holds the command line of the one file, and starts its
+# image_like_conf <TAG>: the image holds the command line of the one file and the word that
+# boot-image adds to it (os.unlock=ask, D08.1), and starts its
 # initrd with the microcode, whole, before the initramfs.
 image_like_conf() {
 	grep '^[^#]' /etc/kernel/cmdline > /tmp/line
-	if [ "$(wc -l < /tmp/line)" = 1 ] && [ "$(section .cmdline $E | tr -d '\000\n' | sed 's/ *$//')" = "$(cat /tmp/line)" ]; then echo "$1-CMDLINE: that of /etc/kernel/cmdline"; else echo "$1-CMDLINE: another one"; fi
+	if [ "$(wc -l < /tmp/line)" = 1 ] && [ "$(section .cmdline $E | tr -d '\000\n' | sed 's/ *$//')" = "$(cat /tmp/line) os.unlock=ask" ]; then echo "$1-CMDLINE: that of /etc/kernel/cmdline"; else echo "$1-CMDLINE: another one"; fi
 	size=$(stat -c %s /boot/amd-ucode.img)
 	section .initrd $E > /tmp/initrd
 	if [ "$size" -gt 0 ] && head -c "$size" /tmp/initrd | cmp -s - /boot/amd-ucode.img && tail -c +$((size + 1)) /tmp/initrd | gzip -t; then echo "$1-MICROCODE: first"; else echo "$1-MICROCODE: not first"; fi
 	rm -f /tmp/initrd /tmp/line
+}
+# login <TAG>: what the first console did in this boot (T08.1).
+login() {
+	i=0; until [ -s /run/os-greetd/greetd.toml ] || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
+	echo "$1-LOGIN: $(sed -n '2s/^# //p' /run/os-greetd/greetd.toml)"
 }
 LIB
 )
@@ -153,11 +159,19 @@ $(cat <<'GUEST'
 . /root/lib.sh
 facts FIRST
 image_like_conf FIRST
-if [ "$(sed 's/ *$//' /proc/cmdline)" = "$(grep '^[^#]' /etc/kernel/cmdline)" ]; then echo "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline"; else echo "FIRST-PROC-CMDLINE: another one"; fi
+if [ "$(sed 's/ *$//' /proc/cmdline)" = "$(grep '^[^#]' /etc/kernel/cmdline) os.unlock=ask" ]; then echo "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline"; else echo "FIRST-PROC-CMDLINE: another one"; fi
 echo "FIRST-CMDLINE-FILES: $(find /etc -path /etc/.git -prune -o -type f -exec grep -l 'cryptroot=' {} + | tr '\n' ' ')"
 echo "FIRST-HOOK: $(readlink -f /etc/kernel-hooks.d/50-boot-image.hook) $(stat -Lc '%a %U:%G' /etc/kernel-hooks.d/50-boot-image.hook)"
 echo "FIRST-TRACKED: $(g ls-files kernel kernel-hooks.d/50-boot-image.hook | tr '\n' ' ')"
 echo "FIRST-ETC: $(g status --porcelain --untracked-files=all | tr '\n' ' ')"
+# T08.2: the one test of an installed disk that has a network card and does nothing before this.
+i=0
+until [ "$(cat /run/os/net.state 2>/dev/null)" = "eth0 up" ] || [ "$i" -ge 10 ]; do i=$((i + 1)); sleep 1; done
+echo "FIRST-NETSTATE: $(cat /run/os/net.state) $(rc-service os-netstate status 2>&1 | sed 's/.*status: //')"
+echo "FIRST-STATUS: $(/usr/libexec/os/os-status | sed 's/[0-2][0-9]:[0-5][0-9]$/HH:MM/')"
+# The start of a process, in ticks since the start of the machine.
+since() { cut -d' ' -f22 "/proc/$(pidof "$1" | awk '{ print $NF }')/stat"; }
+if [ "$(since os-netstate)" -le "$(since greetd)" ]; then echo "FIRST-ORDER: os-netstate, greetd"; else echo "FIRST-ORDER: greetd, os-netstate"; fi
 echo "FIRST-OLD-INITRAMFS: $(ls /boot/initramfs* 2>/dev/null | wc -l)"
 
 # The other version: its repository, and the world file asks for it. Packages are kept, so
@@ -195,6 +209,8 @@ other=$(tagval "$first" OTHER)
 v2="${other%-r*}-${other##*-r}-lts"
 check "boot 1: the installed disk boots the kernel the installer put in the image: $v1" \
 	all "$first" "NET: 1" "ROOT-RC: 0" "FIRST-IMAGE: $v1" "FIRST-MODULES: $v1 "
+check "boot 1: the status line of an installed system has its network, from a service that starts before the login (T08.2)" \
+	all "$first" "FIRST-NETSTATE: eth0 up started" "FIRST-STATUS: agent:off  net:eth  bat:n/a  HH:MM" "FIRST-ORDER: os-netstate, greetd"
 check "boot 1: no older image yet" all "$first" "FIRST-BEFORE: none" "FIRST-FILES: linux-lts.efi "
 check "the kernel command line the installer wrote is in one file, /etc/kernel/cmdline: in the image and in /proc/cmdline as there" \
 	all "$first" "FIRST-CMDLINE: that of /etc/kernel/cmdline" "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline" "FIRST-CMDLINE-FILES: /etc/kernel/cmdline "
@@ -222,6 +238,7 @@ doas sh -s <<'ROOTSH'
 . /root/lib.sh
 other=$(cat /root/other)
 facts SECOND
+login SECOND
 mod SECOND-MOD dummy
 echo "SECOND-ESP: $(awk '$2=="/boot/efi" {print $3}' /proc/mounts)"
 
@@ -267,6 +284,8 @@ s2=$(tagval "$second" SECOND-SUM)
 untouched() { all "$second" "$1-IMAGE: $v2" "$1-SUM: $s2" "$1-BEFORE: $v1" "$1-SUM-BEFORE: $s1" "$1-FILES: linux-lts.efi linux-lts.efi.bak "; }
 check "Done-check: the new image boots, uname -r is the new version: $v2" all "$second" "ROOT-RC: 0" "SECOND-RUNNING: $v2"
 check "Done-check: modules load, by hand and at boot (network, ESP)" all "$second" "SECOND-MOD: dummy loaded" "NET: 1" "SECOND-ESP: vfat"
+alone() { tagval "$1" "$2-LOGIN" | grep -q ' is logged in: the root (LUKS2, .*) was opened by the boot image, which has no other way than the passphrase$'; }
+check "T08.1: with the image of the upgrade the first console logs in by itself" alone "$second" SECOND
 check "no space on the ESP: apk upgrade replaced the package" line "$second" "FULL-PACKAGE: linux-lts-${v1%-*-lts}-r$(echo "$v1" | sed 's/.*-\([0-9]*\)-lts$/\1/')"
 check "Done-check: a rebuild that fails, no space on the ESP: the image that worked is as it was, and the one before it" untouched FULL
 if has "$second" "boot-image: ERROR: cannot write the image to /boot/efi" && has "$second" "kernel-hooks: ERROR: hook 50-boot-image.hook failed" &&
@@ -290,6 +309,7 @@ $(cat <<'GUEST'
 doas sh -s <<'ROOTSH'
 . /root/lib.sh
 facts THIRD
+login THIRD
 mod THIRD-MOD dummy
 echo "THIRD-ESP: $(awk '$2=="/boot/efi" {print $3}' /proc/mounts)"
 sed -i 's/^default \(.*\)-previous\.conf$/default \1.conf/' /boot/efi/loader/loader.conf
@@ -306,6 +326,7 @@ GUEST
 )"
 third=$out
 check "Done-check: the image before it can be booted, by its entry of the boot loader: $v1" all "$third" "ROOT-RC: 0" "THIRD-RUNNING: $v1" "THIRD-PACKAGE: linux-lts-$other"
+check "T08.1: with the image before it too, which has the word of its own build" alone "$third" THIRD
 check "the older image has its modules, which no installed package holds (network, ESP, by hand)" all "$third" "NET: 1" "THIRD-ESP: vfat" "THIRD-MOD: dummy loaded"
 check "apk upgrade to the newer version gives its image, and keeps the one before: $v2 -> $v1" \
 	all "$third" "UPGRADE-IMAGE: $v1" "UPGRADE-BEFORE: $v2" "UPGRADE-MICROCODE: first" "UPGRADE-CMDLINE: that of /etc/kernel/cmdline"

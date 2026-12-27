@@ -70,6 +70,72 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Evidence: `apk info -s` greetd 625 KiB, tuigreet 2023 KiB; combined greetd+tuigreet root delta +1.16 MB xz (size job).
   Behaviour NOT verified here: T08.1.
 - Q08.1 (below) asks the user to confirm autologin.
+- As built by T08.1 (2026-12-26), on the installed system (the first console of the live medium is the
+  installer's). The installer adds greetd, greetd-tuigreet, elogind, dbus, bash and tmux (`LOGIN_PACKAGES`,
+  `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 and the
+  serial console keep theirs, with the password). Three files of `/usr/libexec/os`, copied from the medium:
+  - `os-greetd start`: what the service `os-greetd` runs, as root, under `supervise-daemon` (greetd ends when its
+    login screen does, and the console must not stay empty). It writes the configuration of greetd for this
+    start to `/run/os-greetd` and becomes greetd. The package's own service `greetd` is not used: its
+    configuration is a fixed file, and the decision below is made at each start.
+  - `session-tty`: the one place that names what a login starts, for the automatic login and for the one with
+    the password alike. Today `exec $SHELL -l`; T08.15 changes this file and nothing else.
+  - `os-status` (D08.2).
+- When the user is logged in without the password. All of this must hold; if anything does not, or cannot be
+  told, the login screen asks for the password:
+  1. The filesystem at `/` is on a LUKS2 volume: the number of the device `/` is mounted from
+     (`/proc/self/mountinfo`) has a device-mapper entry in the kernel (`/sys/dev/block/<number>/dm`), whose
+     identifier is the one cryptsetup gives a LUKS2 volume (`CRYPT-LUKS2-<UUID>-<name>`), and
+     `cryptsetup status` reads it back as LUKS2 with a cipher that is not the null one.
+  2. The boot image opened that volume, and had no other way to than the passphrase. That is a conclusion, not
+     a record: `nlplug-findfs`, which asks for the passphrase, writes no file and no log, and the init of
+     mkinitfs says the same `Mounting root: ok` after a key file, so nothing in the running system tells the
+     two apart (mkinitfs 3.15.0: the init read, the program by what it imports). So the image says it itself,
+     and the rest is asked of this boot; the files in `/etc` are not asked, because they tell what the next
+     image will be made from, not what this one was:
+     - the image has the word `os.unlock=ask` on its kernel command line, once. `/usr/libexec/os/boot-image`
+       (D02.9) puts it there, and only after it has looked into the initramfs it just made: its `init` and its
+       `nlplug-findfs` are byte for byte those of the package mkinitfs, which take a key file only when the
+       kernel command line names one; and it holds nothing that the features of the installer do not bring: no
+       key file, no token plugin of cryptsetup, no file of a feature of one's own, and no second archive after the first
+       (cpio would not list it, the kernel unpacks it). If that does not hold, or a step of the look fails,
+       whatever it wrote, the image is made without the word, and the program says why. The word in `/etc/kernel/cmdline` never
+       reaches an image. The image before the one in use has the word of its own build; an image from before
+       this rule, or made by hand, has none and gets the login screen;
+     - of the words about unlocking the kernel command line of this boot (`/proc/cmdline`) has exactly the two
+       the installer writes to `/etc/kernel/cmdline`, once each, `cryptroot=UUID=` with the UUID of this volume
+       and `cryptdm=` with its name; any other word with `crypt`, `luks`, `key` or `header` in it, and
+       `rdinit=`, is one too many;
+     - the LUKS2 header, read from the device the volume is on, has no token: a TPM (T04.9), a security key or
+       a key in the kernel's keyring would open the volume without a question;
+     - what cannot be read counts as a no.
+     A task that adds a way to unlock (T04.9) gets the login screen from this rule without a change here.
+     The whole rule takes about 30 ms on a machine with KVM (0.4 s in a fully emulated one); `test/greetd.sh`
+     prints the time of each run.
+     The limits, written down and not solved:
+     - whoever sits at the machine can edit the kernel command line in the boot loader while Secure Boot is
+       off, and write the word there; that person can as well start any other init;
+     - when the root cannot be mounted, the init of mkinitfs gives a shell; whoever opens the volume there by
+       hand, with a key file or otherwise, and goes on is logged in: the key was in that person's hands;
+     - root can make any image and any answer (it can also log in as anybody). A program of a package that root
+       has replaced is what the comparison goes by; `rang diff` reports it;
+     - the one who typed the passphrase is taken to be the user of the machine.
+  3. It is the first time in this boot: `/run/os-greetd`, on the RAM filesystem and root's, is made before
+     greetd starts and is there from then on. A crash of greetd, a restart of the service, a logout or an
+     automatic login that fails all find it. greetd's own mark (`/run/greetd.run`) is a second one.
+  4. The account, named by its uid in `/etc/conf.d/os-greetd`, exists and has a password that works, and
+     `autologin=` in that file says `yes`.
+  Nothing goes by a name, a label, a crypttab or the command line alone, which an unencrypted disk can carry.
+  `os-greetd check` prints the answer to 1 and 2 with the reason, and the reason of the last start is a comment
+  at the top of `/run/os-greetd/greetd.toml` and a line in the system log. What it does not claim: somebody who
+  can write the disk of an unencrypted system can change these files too; that system has no secret to keep.
+- The login screen: tuigreet with the 16 colours of the console set to the palette of D08.7/D08.10 (background,
+  foreground, line, accent, warning, error); the product's name (`NAME` of `/etc/os-release`), the host name,
+  the time, the name of the account filled in. Printable ASCII and a plain box only, which every console font
+  of D03.7 has. The rows of tuigreet for a command, a session and the power are off: they need polkit or change
+  what the login starts.
+- Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
+  `os.test=1`), with keys typed at the machine's keyboard and the console read back.
 
 ### D08.2 TTY session: `rang session` tmux layout on demand, and the status line (superseded trigger, X21.8/X21.9)
 - Updated by ruling 1.36 (2026-12-25, D08.10): `rang session` keeps its meaning and stays on demand; it is
@@ -91,8 +157,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   layout" command.
 - As built by T08.10 (2026-12-26). The verb starts the session detached (`new-session -d`, then
   `new-window`) and then attaches, so that both windows are there at the first attach; the effect is that of
-  `-A`. The window `sh` is the login shell of the account (F71; the text above says bash, which no variant
-  ships). The window `agent` runs `rang agent start` and, when that ends for any reason (no agent, no network,
+  `-A`. The window `sh` is the login shell of the account (F71): bash on an installed system since T08.1,
+  busybox ash on the live medium. The window `agent` runs `rang agent start` and, when that ends for any reason (no agent, no network,
   the person left it), says so with the exit status and becomes that login shell. When the verb starts the tmux
   server it sets the options below, then reads the files tmux itself reads (`~/.tmux.conf` and the others), so
   the person's own settings win; a server that runs already keeps its options. Inside the session the verb does
@@ -123,7 +189,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 
   The SSID is one line without control, invisible or reordering characters (each is a `?`), at most 20
   characters (a longer one ends in `~`). It is not escaped for tmux or a shell: that is the reader's part.
-- `os-netstate` (OpenRC service, `supervise-daemon`, every variant): `rang` under a second name
+- `os-netstate` (OpenRC service, `supervise-daemon`, every variant and the installed system; before the login screen,
+  and not after what brings the network up, or the login would wait for that): `rang` under a second name
   (`cli/src/netstate.rs`), one process with two sources, asleep until one of them has something:
   - the kernel, through a netlink socket: links and addresses. It alone decides between `off` and connected.
     NetworkManager cannot: it goes on saying "connected" for 6 s after a carrier is lost (seen with 1.58.1), and says nothing

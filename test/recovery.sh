@@ -653,9 +653,9 @@ t VERIFY-RESTORE rang backup --root "$V" restore latest /home
 (cd "$V/home/@USER@/@DATA@" && find . -type f | sort | xargs sha256sum) | sed 's/^/SNAPSHOT-SUM: /'
 diff -rq "$V/home" /home > /tmp/recovery-home.diff 2>&1; echo "HOME-DIFF-RC=$?"
 # The one file that may differ is the shell history the test's own logins write.
-grep -v '\.ash_history' /tmp/recovery-home.diff | sed 's/^/HOME-DIFF: /'
-echo "HOME-DIFF-LINES: $(grep -vc '\.ash_history' /tmp/recovery-home.diff)"
-echo "HOME-DIFF-HISTORY-LINES: $(grep -c '\.ash_history' /tmp/recovery-home.diff)"
+grep -v '\.b\{0,1\}ash_history' /tmp/recovery-home.diff | sed 's/^/HOME-DIFF: /'
+echo "HOME-DIFF-LINES: $(grep -vc '\.b\{0,1\}ash_history' /tmp/recovery-home.diff)"
+echo "HOME-DIFF-HISTORY-LINES: $(grep -c '\.b\{0,1\}ash_history' /tmp/recovery-home.diff)"
 echo "HOME-FILES: $(find /home -type f | wc -l) on disk, $(find "$V/home" -type f | wc -l) in the snapshot"
 rm -rf "$V" /tmp/recovery-home.diff
 t BACKUP-CHECK rang backup check
