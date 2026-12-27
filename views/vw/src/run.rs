@@ -159,9 +159,10 @@ fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
     let code = loop {
         let now = Instant::now();
         model.tick(now);
-        if terminal.draw(|f| tui::draw(f, model, &mut ui, now)).is_err() {
-            break 3;
-        }
+        let drawn = match terminal.draw(|f| tui::draw(f, model, &mut ui, now)) {
+            Ok(frame) => frame.area.as_size(),
+            Err(_) => break 3,
+        };
         match model.quit {
             Some(Quit::Normal) => break 0,
             Some(Quit::Interrupted) => break 130,
@@ -188,12 +189,13 @@ fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
         }
         // Wait for input a short while, then take everything that is there.
         let mut wait = Duration::from_millis(50);
-        while event::poll(wait).unwrap_or(false) {
+        while tui_kit::poll(wait).unwrap_or(false) {
             match event::read() {
                 Ok(ev) => {
                     // What is on screen was laid out for another size: no key acts on
-                    // it (quitting apart) before the next frame.
-                    if matches!(ev, event::Event::Resize(..)) {
+                    // it (quitting apart) before the next frame. A key can be read before the
+                    // event of a change that came with it: the size itself is asked.
+                    if matches!(ev, event::Event::Resize(..)) || terminal.size().ok() != Some(drawn) {
                         model.obscured = true;
                     }
                     if let Some(e) = tui::translate(&ev, &ui) {

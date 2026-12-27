@@ -10,5 +10,15 @@ name = "tui_kit"
 path = "src/lib.rs"
 
 [dependencies]
+# The crossterm ratatui uses: this line only chooses how it waits for input (`poll` in lib.rs).
+crossterm = { version = "0.29", default-features = false, features = ["events", "use-dev-tty"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 view-core = { path = "../view-core" }
+
+[dev-dependencies]
+libc = "0.2"
+
+[[test]]
+name = "keys"
+path = "tests/keys.rs"
+harness = false

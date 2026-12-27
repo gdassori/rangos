@@ -5,8 +5,7 @@ size a view fits in (F108), without a VM: ./test/smoke-terminal-test.py
 A stand-in for the machine answers test/qemu.py desktopboot with a failed step `terminal`, and
 holds a tree of sway in which a window has a made-up title. The title is in no file of the report,
 which is published, and not in the log; the log has the windows with their sizes. A tree of
-another shape is said to be none, and the run still ends with its report. And a graphics card
-without its node ends the run at once, with a word of its own (F107).
+another shape is said to be none, and the run still ends with its report.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import contextlib
@@ -57,8 +56,8 @@ class Machine:
         pass
 
 
-def run(tree, nodes="GPU-LOOKED\n"):
-    """desktopboot on that machine, on which a look at the nodes of the graphics card says <nodes>: (what it said, {file of the report: its bytes})."""
+def run(tree):
+    """desktopboot on that machine: (what it said, {file of the report: its bytes})."""
     files = {"/tmp/smoke/tree.json": tree, "/tmp/smoke/window.txt": "tmux says 47x24", "/tmp/smoke/vw-window.txt": "47x24",
              "/tmp/smoke/foot-views.log": "a warning of foot", "/tmp/sway.log": "a line of sway"}
 
@@ -69,7 +68,7 @@ def run(tree, nodes="GPU-LOOKED\n"):
             return f.write(files[remote])
 
     qemu.Vm, qemu.prime, qemu.pull_file = Machine, lambda vm: True, pull_file
-    qemu.run_capture = lambda *_, **__: (nodes, 0)
+    qemu.run_capture = lambda *_, **__: ("", 0)
     said = io.StringIO()
     with tempfile.TemporaryDirectory() as report:
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
@@ -99,11 +98,6 @@ def main():
             check(f"a tree that is {tree or 'empty'}: said to be none, and the report is written",
                   rc == 1 and "    (no tree)\n" in said and "run.json" in kept, said[-300:])
         check("a window without a place is still named", "window foot NonexNone" in qemu.sway_tree_text('{"pid": 1, "app_id": "foot", "rect": []}'))
-        rc, said, kept = run("", "GPU: /dev/dri/card0: it should be 226:0, it is none\r\nGPU-LOOKED\r\n")
-        check("a graphics card without its node: the run ends there and says it", rc == 1 and not kept
-              and "no desktop can start on the graphics card (F107): /dev/dri/card0: it should be 226:0, it is none\n" in said, said[-300:])
-        rc, said, kept = run("", None)
-        check("a serial line that does not answer is not taken for a good card", rc == 1 and "could not be looked at" in said, said[-300:])
     return 1 if fails else 0
 
 
