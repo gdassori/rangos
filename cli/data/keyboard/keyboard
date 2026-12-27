@@ -1,0 +1,220 @@
+#!/bin/sh
+# The keyboard layout of this system (F95, D03.15). One file says it: /etc/keymap/<name>.bmap.gz,
+# the console map itself, named after the layout. mkinitfs puts it into the boot image, where
+# it is loaded before the question for the disk's passphrase; the service loadkmap loads it
+# for the consoles; a login shell gives it to the desktop (/etc/profile.d/keyboard.sh). No
+# such file: the layout of the kernel, us.
+#
+#   keyboard list          the layouts there are: name, a tab, what it is called
+#   keyboard show          the name of the layout that is set
+#   keyboard loaded        the name of the one the text consoles have: another one only when it
+#                          could not be loaded there; "not known" if a change went wrong half-way
+#   keyboard name <name>   what it is called; status 1 if there is none of that name
+#   keyboard load <name>   the text consoles of this machine have it now, until the next start
+#   keyboard set <name>    it is set for good: the consoles, /etc, and the boot image, which is
+#                          made again (as root). The desktop has it from the next login on. If a
+#                          text console it is typed on cannot have it, nothing is changed.
+#   keyboard set --root <directory> <name>
+#                          only /etc below that directory (the installer)
+#   keyboard env           the layout as sway and every other program that uses libxkbcommon
+#                          read it: XKB_DEFAULT_LAYOUT and XKB_DEFAULT_VARIANT, to export
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+say() { echo "keyboard: $*"; }
+die() { say "$*" >&2; exit 1; }
+
+# The product id is put here by the build: the /etc/os-release of the installed system is not ours.
+share=/usr/share/@PRODUCT_ID@/keyboard
+tab=$(printf '\t')
+# What the consoles have, once this program has set or loaded a layout since the start.
+LOADED=/run/keyboard.loaded
+UNKNOWN="not known"
+# The image this system starts from: IMAGE of templates/boot-image.
+IMAGE=/boot/efi/Alpine/linux-lts.efi
+
+# row <name>: its line of the table, status 1 if there is none.
+row() { awk -F"$tab" -v n="$1" '!/^#/ && $1 == n { print; f = 1 } END { exit !f }' "$share/layouts"; }
+need_row() {
+	[ -n "$1" ] || die "no layout given; there are: keyboard list"
+	row "$1" > /dev/null || die "there is no keyboard layout '$1'; those there are: $(awk -F"$tab" '!/^#/ { printf "%s ", $1 }' "$share/layouts")"
+}
+# maps <root>: the names of the maps in its /etc/keymap, a space after each. One, or none for us.
+maps() {
+	for f in "$1"/etc/keymap/*.bmap.gz; do
+		if [ -f "$f" ]; then f=${f##*/}; printf '%s ' "${f%.bmap.gz}"; fi
+	done
+}
+# current <root>: the first of them is the one the boot service takes.
+current() { c=$(maps "$1"); c=${c%% *}; echo "${c:-us}"; }
+# Without the file nothing was loaded since the start. One that does not hold a name (empty,
+# unreadable, UNKNOWN) says nothing about the consoles.
+loaded() {
+	if [ ! -e "$LOADED" ]; then current ""; return; fi
+	ld=$(cat "$LOADED" 2>/dev/null) || ld=
+	case $ld in '' | *[!A-Za-z0-9_.-]*) echo "$UNKNOWN" ;; *) echo "$ld" ;; esac
+}
+mark() { { echo "$1" > "$LOADED"; } 2>/dev/null; }
+# give <name>: the map goes to the consoles. It is unpacked first, so that loadkmap never sees
+# half of one. loadkmap can fail with the map changed: LOADED is UNKNOWN until it has ended well.
+# Status 1: nothing was given to it; 2: something was.
+give() {
+	g_map=$(mktemp /tmp/keyboard.XXXXXX) || return 1
+	g_rc=1
+	if zcat "$share/maps/$1.bmap.gz" > "$g_map" && [ -s "$g_map" ] && mark "$UNKNOWN"; then
+		if loadkmap < "$g_map" && mark "$1"; then g_rc=0; else g_rc=2; mark "$UNKNOWN"; fi
+	fi
+	rm -f "$g_map"
+	return "$g_rc"
+}
+# load <name>: status 1 if any part of it fails; then the consoles are given what they had, and
+# `loaded` says whether they have it.
+load() {
+	l_old=$(loaded)
+	give "$1" && return 0
+	if [ $? -eq 2 ] && [ "$l_old" != "$UNKNOWN" ]; then give "$l_old"; fi
+	return 1
+}
+# Whether what is typed here comes from the keyboard the layout is for.
+on_console() { case $(tty 2>/dev/null) in /dev/tty[0-9]* | /dev/console) return 0 ;; *) return 1 ;; esac; }
+
+# The boot service of busybox, which wants the name of a file: whichever is there.
+write_service_conf() {
+	cat > "$1/etc/conf.d/loadkmap" <<'CONF'
+# Written by /usr/libexec/os/keyboard. The layout is the file in /etc/keymap; it is not named
+# here. To change it: /usr/libexec/os/keyboard set <name>
+KEYMAP=
+for f in /etc/keymap/*.bmap.gz; do
+	if [ -f "$f" ]; then KEYMAP=$f; break; fi
+done
+CONF
+}
+
+# write_layout <root> <name>: /etc has it, and no other map. Status 1: /etc has what it had; 2: it
+# has something else (maps). The map gets its name last, and the one before it goes after that.
+write_layout() {
+	dir=$1/etc/keymap
+	link=$1/etc/runlevels/boot/loadkmap
+	had=$(maps "$1")
+	if [ "$2" = us ]; then
+		linked=$(readlink "$link")
+		rm -f "$link" || return 1
+		rm -f "$dir"/*.bmap.gz
+		left=$(maps "$1")
+		if [ -z "$left" ]; then rmdir "$dir" 2>/dev/null; return 0; fi
+		[ -z "$linked" ] || ln -sf "$linked" "$link" || return 2
+		[ "$left" = "$had" ] || return 2
+		return 1
+	fi
+	if mkdir -p "$dir" && chmod 755 "$dir" && cp "$share/maps/$2.bmap.gz" "$dir/.new" && chmod 644 "$dir/.new" &&
+		{ [ ! -e "$1/etc/init.d/loadkmap" ] || { write_service_conf "$1" && chmod 644 "$1/etc/conf.d/loadkmap" && ln -sf /etc/init.d/loadkmap "$link"; }; } &&
+		mv "$dir/.new" "$dir/$2.bmap.gz"; then
+		for f in "$dir"/*.bmap.gz; do
+			[ "$f" = "$dir/$2.bmap.gz" ] || rm -f "$f"
+		done
+		[ "$(maps "$1")" != "$2 " ] || return 0
+		# An older one is still there: the new one goes again, if it was not there before.
+		case " $had" in *" $2 "*) ;; *) rm -f "$dir/$2.bmap.gz" ;; esac
+	fi
+	rm -f "$dir/.new"
+	if [ -z "$had" ]; then rm -f "$link"; rmdir "$dir" 2>/dev/null; fi
+	[ "$(maps "$1")" = "$had" ] || return 2
+	return 1
+}
+
+# image_layout: the layout in the image this system starts from, asked of the image itself;
+# nothing if it cannot be looked into to its end, or has more than one. Its initramfs comes after
+# the microcode, as boot-image has put them together. Each step of the pipe leaves a file when it
+# has ended well; what cpio leaves unread is read, so that no step before it fails for that.
+image_layout() {
+	il=$(mktemp -d /tmp/keyboard.XXXXXX) || return 0
+	il_skip=$(cat /boot/intel-ucode.img /boot/amd-ucode.img 2>/dev/null | wc -c)
+	il_comp=$(. /etc/mkinitfs/mkinitfs.conf > /dev/null 2>&1; echo "${initfscomp:-gzip}")
+	if [ "$il_comp" = none ]; then il_unpack=cat; else il_unpack="$il_comp -dc"; fi
+	if objcopy -O binary --only-section=.initrd "$IMAGE" "$il/initrd" 2>/dev/null; then
+		{ tail -c +$((il_skip + 1)) "$il/initrd" && : > "$il/cut"; } |
+			{ $il_unpack 2>/dev/null && : > "$il/unpacked"; } |
+			{ cpio -t > "$il/files" 2>/dev/null && : > "$il/listed"; cat > /dev/null; }
+		# Without its init it is no list of an initramfs.
+		if [ -e "$il/cut" ] && [ -e "$il/unpacked" ] && [ -e "$il/listed" ] && grep -qxE '(\./)?init' "$il/files"; then
+			il_name=$(sed -n 's|^\(\./\)\{0,1\}etc/keymap/\([^/]*\)\.bmap\.gz$|\2|p' "$il/files")
+			[ "$(printf '%s\n' "$il_name" | wc -l)" -ne 1 ] || echo "${il_name:-us}"
+		fi
+	fi
+	rm -rf "$il"
+}
+
+# make_image <name> <the layout /etc had before>: the installed system starts from an image it makes itself. What boot-image
+# says and how it ends is not the whole answer: it can fail after the image was replaced, and
+# end well without having made one. So the image is looked at, before and after.
+make_image() {
+	mi_had=$(image_layout)
+	/usr/libexec/os/boot-image
+	mi_rc=$?
+	mi_has=$(image_layout)
+	if [ "$mi_has" = "$1" ] && { [ $mi_rc -eq 0 ] || [ "$mi_had" = "$1" ]; }; then return 0; fi
+	if [ "$mi_rc" -ne 0 ]; then
+		mi_why="the boot image could not be made as it should; what failed, and which image there is now, is above"
+	elif [ -n "$mi_has" ]; then
+		mi_why="no boot image with this layout was made: the one this system starts from has $mi_has; why is above"
+	else
+		mi_why="the boot image does not tell which layout it has, so whether it has this layout is not known"
+	fi
+	mi_old=${mi_had:-$2}
+	[ "$mi_old" != "$1" ] || mi_old="the one it was asked with until now"
+	say "$1 is set in /etc, but $mi_why" >&2
+	say "at the next start the passphrase of the disk may be asked with the layout $1 or with $mi_old: if it is refused with one, type it as on the other" >&2
+	die "when that is put right, run as root: /usr/libexec/os/keyboard set $1"
+}
+
+set_layout() {
+	root=
+	if [ "${1:-}" = --root ]; then root=${2:-}; [ -d "$root/etc" ] || die "no such directory: $root/etc"; shift 2; fi
+	name=${1:-}
+	need_row "$name"
+	if [ -n "$root" ]; then
+		write_layout "$root" "$name" || die "cannot write the layout to $root/etc"
+		return 0
+	fi
+	[ "$(id -u)" -eq 0 ] || die "only root can set the layout"
+	before=$(loaded)
+	was=$(current "")
+	if ! load "$name"; then
+		now=$(loaded)
+		if on_console; then
+			[ "$now" != "$UNKNOWN" ] || die "$name could not be loaded on this console, and which layout it has now is not known; nothing is changed in /etc. Set a layout again before you type a passphrase"
+			die "$name could not be loaded on this console; nothing is changed, the layout is still $now"
+		fi
+		# A machine without a console, or one seen from elsewhere: the next start has it.
+		say "$name could not be loaded on the text consoles (their layout now: $now): they have it from the next start on" >&2
+	fi
+	write_layout "" "$name"
+	w_rc=$?
+	if [ $w_rc -ne 0 ]; then
+		[ "$(loaded)" = "$before" ] || load "$before" || say "the layout of the text consoles until the next start: $(loaded)" >&2
+		[ $w_rc -eq 1 ] || die "cannot write to /etc: /etc/keymap has to have one map, or none for us, and has: $(maps "")"
+		die "cannot write to /etc: the layout is still $(current "")"
+	fi
+	if [ -s /etc/kernel/cmdline ]; then make_image "$name" "$was"; fi
+	say "$name is set. The desktop has it from the next login on."
+}
+
+[ -r "$share/layouts" ] || die "no $share/layouts"
+sub=${1:-}
+[ $# -eq 0 ] || shift
+case $sub in
+	list) awk -F"$tab" '!/^#/ { print $1 "\t" $5 }' "$share/layouts" ;;
+	show) current "" ;;
+	loaded) loaded ;;
+	name) need_row "${1:-}"; row "$1" | cut -f5 ;;
+	load) need_row "${1:-}"; load "$1" || die "$1 could not be loaded; the layout of the text consoles: $(loaded)" ;;
+	set) set_layout "$@" ;;
+	env)
+		# Of a map somebody put there by hand nothing is known: the desktop is left alone.
+		if line=$(row "$(current "")"); then
+			variant=$(printf '%s\n' "$line" | cut -f4)
+			echo "XKB_DEFAULT_LAYOUT=$(printf '%s\n' "$line" | cut -f3)"
+			echo "XKB_DEFAULT_VARIANT=${variant#-}"
+		fi ;;
+	*) sed -n '/^#   keyboard list/,/^set -u/s/^#   //p' "$0" >&2; exit 2 ;;
+esac

@@ -3,3 +3,7 @@ format of test/ci.list (comments, one shell command per line). test/ci-list.py r
 commands of test/ci.list first, then these files in the byte order of their names.
 A command listed twice anywhere, an empty or unreadable file, or a file here not named
 *.list is an error and nothing runs. Check with: python3 test/ci-list.py --list test/ci.list
+In CI the commands are divided over several machines (test/ci-parts.py), by the durations in
+test/ci-seconds; nothing has to be added there for a new command, and nobody chooses its
+part (python3 test/ci-parts.py plan shows it). A command finds the images of every variant in
+out/, as ./build.sh all leaves them, and must not count on what another command leaves.
