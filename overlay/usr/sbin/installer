@@ -960,7 +960,8 @@ start() {
 	/usr/libexec/os/esp-check
 	# Started, whatever it found: a service that failed is started again with the next runlevel,
 	# when the partition is mounted and cannot be checked. What it found is in
-	# /run/os/esp.notice, or it is in order and /run/esp.checked is there.
+	# /run/os/esp.notice, or it is in order and /run/esp.checked is there. A login shell shows
+	# the notice, so the line "Did not start" (F97) does not name this service.
 	eend 0
 }
 ESPCHECK

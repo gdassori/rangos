@@ -114,6 +114,7 @@ facts() {
 	echo "SERVICE: $(rc-service os-esp-check status 2>&1 | sed 's/.*status: //')"
 	echo "MOUNTED: $(awk '$2 == "/boot/efi" { print $3, substr($4, 1, 2) }' /proc/mounts)"
 	echo "FAILED: [$(rc-status -a 2>/dev/null | grep crashed | tr -s ' ')]"
+	echo "NAMED: $(SHELL=/bin/true /usr/libexec/os/session-tty | grep -c os-esp-check)"
 	echo "LEFT: $(ls /run/esp.checked /run/os/esp.notice 2>/dev/null | tr "\n" " ")"
 	dmesg | sed -n 's/^.*\(esp-check: .*\)$/SAID: \1/p'
 	echo "SAID-LINES: $(dmesg | grep -c 'esp-check: ')"
@@ -174,6 +175,7 @@ check "it says what was found, and where the way out is" all "$third" \
 	'SAID: esp-check: What to do: docs/recovery.md, "The partition the machine starts from", with the live medium.'
 check "it was checked once in that boot, before the partition was mounted" \
 	[ "$(printf '%s\n' "$third" | grep '^SAID: ' | grep -oE 'is damaged\. fsck\.vfat says|was not checked' | tr '\n' ' ')" = "is damaged. fsck.vfat says " ]
+check "the first line of the login does not name the check as a service that did not start" line "$third" "NAMED: 0"
 check "a login shell says it too" line "$third" 'LOGIN: What to do: docs/recovery.md, "The partition the machine starts from", with the live medium.'
 check "nothing was repaired: both images are there" [ "$(printf '%s\n' "$third" | grep -c "^FILE: ${image:-none} .*linux-lts\.efi")" = 2 ]
 check "boot-image writes nothing there: status 3" all "$third" "IMAGE-RC: 3" \
