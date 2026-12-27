@@ -71,8 +71,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Q08.1 (below) asks the user to confirm autologin.
 - As built by T08.1 (2026-12-26), on the installed system (the first console of the live medium is the
   installer's). The installer adds greetd, greetd-tuigreet, elogind, dbus, bash and tmux (`LOGIN_PACKAGES`,
-  `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 and the
-  serial console keep theirs, with the password). Three files of `/usr/libexec/os`, copied from the medium:
+  `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 keep
+  theirs, with the password, and so does the serial line where the installation asked for one, D02.10). Three files of `/usr/libexec/os`, copied from the medium:
   - `os-greetd start`: what init runs, as root, in place of the getty of the first console (the line
     `::respawn:` of `/etc/inittab`), and again whenever it ends (greetd ends when its login screen does, and the
     console must not stay empty). It writes the configuration of greetd for this start to `/run/os-greetd` and
@@ -413,6 +413,9 @@ the TTY variants have it as well as the desktop.)
   launcher starts, each time a file in `/run/os` changes and with the clock, so a disk that fills up while the box
   is on the screen is told at once; a login shell alone tells it only when it starts. On a console of 25 rows the
   box moves down to make room and keeps the ten rows it needs.
+- The console of the kernel sends `M-Enter` as `ESC` and Enter, one after the other, and the launcher could read the
+  first alone: it was then the keys Esc and Enter, by chance. An Enter or a digit that comes within 50 ms of an
+  Esc is now the key with Alt.
 - `exit` in the shell of `M-Enter` brings the box back at once, whatever the last command's status was. The screen is held
   (`[exit N] press a key`) for a shell only when it failed within 1.5 s, which is a shell that did not come up.
 - The login shell in `/etc/passwd` stays what it is; ssh, `su` and the serial console are unchanged.

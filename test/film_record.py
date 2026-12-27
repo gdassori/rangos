@@ -12,12 +12,13 @@ guest takes part in it. Every key and every movement of the mouse is an event of
 keyboard and tablet, one at a time, at the pace of a hand; no program is started any other
 way, and nothing is cut or sped up.
 
-Three things of this boot are not as on a machine, all given from outside, not on the disk
-(systemd's stub reads them from the machine's SMBIOS): `console=tty0`, because the installed
-system talks on the serial line only and its question for the passphrase would not be on the
-screen; `loglevel=4`, because on a fast machine the kernel is still finding devices when that
-question comes, and would write about them over it; and `os.film=1`, which tells the test disk
-that this is not the smoke test.
+One thing of this boot is not as on a machine: `os.film=1` on the kernel command line, given
+from outside, not on the disk (systemd's stub reads it from the machine's SMBIOS), which
+tells the test disk that this is not the smoke test. The rest of the line is what the
+installer writes by default (T02.19): `console=tty0` puts the question for the passphrase on
+the screen, and `loglevel=4` keeps off it what the kernel says about the devices it is still
+finding then. The recorder does not count on that: what the kernel writes at the question all
+the same, on a disk with a higher level or because it is an error, is dealt with below.
 
 What is on the screen is read off its pictures (film_read.py). The next key is typed when
 the text a person would wait for is there, and each part of the film (STEPS) counts only
@@ -590,8 +591,11 @@ def unlock(op, passphrase):
 
 
 def rows(op):
-    """What is on the screen, row by row, without the cursor at the end of a row."""
-    return [re.sub(rf"[\s_{film_read.UNKNOWN}]+$", "", line) for line in op.lines()[1] if line.strip()]
+    """What is on the screen, row by row, without the cursor, which blinks: at the end of a row,
+    or inside one, as in the login screen, where a frame follows it. A row with nothing else
+    on it (the cursor, the lines of a box) is none."""
+    lines = (re.sub(rf"[_{film_read.UNKNOWN}]", " ", line).rstrip() for line in op.lines()[1])
+    return [line for line in lines if line]
 
 
 def login(op):
@@ -793,6 +797,12 @@ def kept_secret(op, secrets):
         for _, offset, length, width, height in op.camera.frames:
             f.seek(offset)
             texts.append("\n".join(reader.lines((width, height, zlib.decompress(f.read(length))))))
+        # The picture of each part once more, as the windows of the session write: one of them
+        # is the poster of the film (test/ci-film.py).
+        for step in op.steps:
+            _, offset, length, width, height = max(frame for frame in op.camera.frames if frame[0] <= step["at"])
+            f.seek(offset)
+            texts.append("\n".join(reader.lines((width, height, zlib.decompress(f.read(length))), step["font"], step["area"])))
     if any(film_read.holds_secret(text, secrets) for text in texts):
         raise Stuck("a secret of the disk is in what was recorded")
     print(f"FILM: second look: neither secret is in the text of the console or of the serial line, and the reader finds none "
@@ -827,7 +837,7 @@ def take(image, frames, scratch, secrets, number, whole=True):
     place = os.path.join(scratch, str(number))
     os.makedirs(place)
     try:
-        vm = qemu.Vm(image, rawdisk=True, net=True, screen=os.path.join(place, "qmp"))
+        vm = qemu.Vm(image, rawdisk=True, net=True, screen=os.path.join(place, "qmp"), more_cmdline="os.film=1")
         qmp = Qmp(os.path.join(place, "qmp"))
         camera = Camera(qmp, frames, os.path.join(place, "shot.ppm"))
         camera.start()

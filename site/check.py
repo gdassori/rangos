@@ -3,10 +3,10 @@
 
 Usage: check.py <site_root>
 
-  - every local href="..."/src="..." of every *.html resolves to a file (external
+  - every local href="..."/src="..."/poster="..." of every *.html resolves to a file (external
     http(s)://, mailto: and anchor-only references are skipped for this);
   - no page loads anything from elsewhere or runs a script: no <script>, <link>, <iframe>,
-    <object>, <embed>, no src= pointing at another site, no @import or url() in the styles.
+    <object>, <embed>, no src= or poster= pointing at another site, no @import or url() in the styles.
     The one exception is the script of site/film.py, byte for byte, on a page that shows
     a film: it moves the film to the entry of its list that was clicked;
   - index.html, history.html and one page per run exist and carry their sections
@@ -39,7 +39,9 @@ Usage: check.py <site_root>
     no ffprobe), of the size, checksum, duration and frame size the run recorded, within
     film.FILM_MAX_BYTES; the entries of its list are in order and start inside the film (in
     a film of the tests, of an older run, every test of the table has its own); the run's
-    page (and index.html for the latest run) shows the film and lists the entries. Only the
+    page (and index.html for the latest run) shows the film and lists the entries. A
+    film that has a poster (F100) has it as a PNG of its own size, and the page names it; one
+    that has none is shown without. Only the
     latest film.FILM_RUNS runs keep their film. A run without "film" was made before there were films: named in a note.
 """
 import glob
@@ -53,8 +55,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
 import film  # noqa: E402
 
-ATTR_RE = re.compile(r'(?:href|src)="([^"]*)"')
-SRC_RE = re.compile(r'\bsrc="([^"]*)"')
+ATTR_RE = re.compile(r'(?:href|src|poster)="([^"]*)"')
+SRC_RE = re.compile(r'\b(?:src|poster)="([^"]*)"')
 FORBIDDEN_RE = re.compile(r"<(script|link|iframe|object|embed)\b|@import|url\(", re.I)
 PRE_RE = re.compile(r'<pre class="term"[^>]*>(.*?)</pre>', re.S)
 TAG_RE = re.compile(r"<[^>]+>")

@@ -293,15 +293,13 @@ screen is taken from outside too, fifteen times a second (`test/film-record.sh`,
 `test/film_record.py`).
 `test/ci-film.py` makes one film of those pictures, H.264 in an MP4 of 1280x800: one take, at
 real speed, with nothing drawn over it. The page of a run shows it on top, with its parts under
-it; a part of the list moves the film to its start.
+it; a part of the list moves the film to its start. The film begins with the first picture the
+machine draws itself. Until it is played the page shows a picture of the session in use from it
+(`film-poster.png`: the launcher, or a view in the terminal); if there is none, the first frame.
 
 The system in the film is what the installer installs. What an install does not bring yet is on
 the test disk only (`test/film-disk-guest.sh`): sway with the keys and colours of the design, the
-terminal, the browser, udev and the two views. The kernel is told from outside to use the screen
-as its console, because the installed system asks for its passphrase on the serial line only, and
-to show there only its errors: it is still finding devices when that question comes, and would
-write about them over it.
-Nothing of this boot is written to the disk.
+terminal, the browser, udev and the two views. Nothing of this boot is written to the disk.
 
 A film that got stuck is told from a good one by what is on it: the recorder types the next key
 only when the text a person would wait for stands on the screen, read off its picture

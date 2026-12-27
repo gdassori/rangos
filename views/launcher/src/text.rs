@@ -38,6 +38,39 @@ const HOLD_UNDER: Duration = Duration::from_millis(1500);
 /// The sources are read again when a line is begun and they were read longer ago than this.
 const READ_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
+/// The console of the kernel sends Alt with a key as two characters, `ESC` and the key, and
+/// hands them over one by one: the first can be read before the second is there, and is then
+/// the key Esc. What follows an Esc within this time was pressed with Alt.
+const ESCAPE: Duration = Duration::from_millis(50);
+
+/// The key that was pressed with Alt, when `next` came right after an Esc: one of those that
+/// mean something to the box with it. Anything else is a key of its own.
+fn with_alt(next: &Event) -> Option<Event> {
+    match next {
+        Event::Key(k) if k.modifiers.is_empty() && matches!(k.code, KeyCode::Enter | KeyCode::Char('1'..='9')) => {
+            Some(Event::Key(KeyEvent::new(k.code, KeyModifiers::ALT)))
+        }
+        _ => None,
+    }
+}
+
+/// The next event of the terminal; `waiting` holds one that was read ahead.
+fn next_event(waiting: &mut Option<Event>) -> io::Result<Event> {
+    let got = match waiting.take() {
+        Some(e) => e,
+        None => event::read()?,
+    };
+    let escape = matches!(&got, Event::Key(k) if k.code == KeyCode::Esc && k.modifiers.is_empty());
+    if escape && event::poll(ESCAPE)? {
+        let next = event::read()?;
+        if let Some(chord) = with_alt(&next) {
+            return Ok(chord);
+        }
+        *waiting = Some(next);
+    }
+    Ok(got)
+}
+
 /// The terminal's key as a key of the box.
 pub fn translate(k: &KeyEvent) -> Option<Key> {
     if k.kind == KeyEventKind::Release {
@@ -236,10 +269,10 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             Err(_) => break 3,
         }
         // Everything that is there, then one frame.
-        let mut more = true;
+        let (mut more, mut waiting) = (true, None);
         while more {
             let begun = st.text.is_empty();
-            let mut step = match event::read() {
+            let mut step = match next_event(&mut waiting) {
                 Ok(Event::Key(k)) => translate(&k).map_or(Step::Stay, |key| st.key(key, loaded.as_ref())),
                 Ok(_) => Step::Stay,
                 Err(_) => break 'main 3,
@@ -337,7 +370,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 stale.store(true, Ordering::SeqCst);
                 break;
             }
-            more = matches!(event::poll(Duration::ZERO), Ok(true));
+            more = waiting.is_some() || matches!(event::poll(Duration::ZERO), Ok(true));
         }
     };
     let _ = blank(&mut terminal);
@@ -358,6 +391,21 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_right_after_an_escape_was_pressed_with_alt() {
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let becomes = |code| match with_alt(&key(code)) {
+            Some(Event::Key(k)) => translate(&k),
+            _ => None,
+        };
+        assert_eq!((becomes(KeyCode::Enter), becomes(KeyCode::Char('2'))), (Some(Key::AltEnter), Some(Key::Pick(1))));
+        // Typed after an Esc, and quickly: keys of their own.
+        assert_eq!((becomes(KeyCode::Char('t')), becomes(KeyCode::Esc), becomes(KeyCode::Up)), (None, None, None));
+        // What was read ahead comes next.
+        let mut waiting = Some(key(KeyCode::Up));
+        assert_eq!((next_event(&mut waiting).unwrap(), waiting), (key(KeyCode::Up), None));
+    }
 
     #[test]
     fn what_is_held_on_the_screen() {
