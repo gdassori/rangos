@@ -263,14 +263,16 @@ large as a boot image, and the next step needs the room.
 <!-- recovery-step: esp-image -->
 ```sh
 mount -t proc proc /mnt/proc
-chroot /mnt /usr/libexec/os/boot-image
+chroot /mnt /usr/libexec/os/boot-image --unchecked
 umount /mnt/proc
 umount /mnt/boot/efi
 fsck.vfat -n "$esp"
 ```
 
-The second command must end with a line that says which kernel the image starts, and the last one
-must find nothing, as before. Then do step 8.
+Without `--unchecked` nothing is written to a partition that the installed system has not found in
+order when it started. The option is right here, and only here: you have just seen `fsck.vfat -n`
+find nothing. The second command must end with a line that says which kernel the image starts, and
+the last one must find nothing, as before. Then do step 8.
 
 When the machine starts from its disk again and says nothing about this partition any more, the
 copy is not needed: it is `/root/esp` on the installed system, and can be removed the next time

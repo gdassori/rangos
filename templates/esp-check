@@ -9,15 +9,18 @@
 # it would repair everything.
 #   - a clean partition costs one look, and nothing is said;
 #   - nothing is asked, and whatever happens the boot goes on;
-#   - what was found is said, on the console and in the kernel's log (dmesg). For damage, and when
-#     the state of the partition cannot be told, there is $NOTICE too, which a login shell shows,
-#     and while it is there boot-image writes nothing. Its first line says what is the matter.
-# Exit status: 0 the partition is in order; 1 it is not, or could not be checked.
+#   - what was found is said, on the console and in the kernel's log (dmesg), and is in $NOTICE,
+#     which a login shell shows;
+#   - $CHECKED is there only when the partition is known to be in order. It goes before anything
+#     else is done and is made in one place; without it boot-image writes nothing to the partition,
+#     whatever the reason that it is not there.
+# Exit status: 0 the partition is in order, or there is none in /etc/fstab; 1 anything else.
 set -u
 ESP=/boot/efi
 FSTAB=/etc/fstab
 MOUNTS=/proc/self/mountinfo
 BLOCK=/sys/class/block
+CHECKED=/run/os/esp.checked
 NOTICE=/run/os/esp.notice
 LOG=/dev/kmsg
 
@@ -25,22 +28,21 @@ say() {
 	echo "esp-check: $*"
 	echo "<5>esp-check: $*" 2>/dev/null >> "$LOG" || true
 }
-# notice <text>: says it, and leaves it for the login and for boot-image.
+# notice <text>: says it, leaves it for the login, and ends.
 notice() {
 	mkdir -p "${NOTICE%/*}" && printf '%s\n' "$1" > "$NOTICE" || say "ERROR: cannot write $NOTICE"
 	printf '%s\n' "$1" | while IFS= read -r l; do say "$l"; done
 	exit 1
 }
-# fail <why> <what to do>: the state of the partition cannot be told.
+WAY_OUT='docs/recovery.md, "The partition the machine starts from", with the live medium.'
 fail() {
 	notice "The partition this machine starts from ($ESP) was not checked: $1.
 Until it is, no new boot image is written: the machine goes on starting the kernel it has.
-What to do: $2."
+What to do: put that right and start the machine again; if this stays, $WAY_OUT"
 }
-BY_HAND='docs/recovery.md, "The partition the machine starts from", with the live medium'
-# look: what fsck.vfat finds, in $found. Without a change; status 0 if there is nothing, 1 if there
-# is something, another one if it gave no answer.
-look() { found=$(fsck.vfat -n "$dev" 2>&1 < /dev/null); }
+# look: what fsck.vfat finds, in $found. Without a change; $status is 0 if there is nothing, 1 if
+# there is something, and another one if it gave no answer.
+look() { found=$(fsck.vfat -n "$dev" 2>&1 < /dev/null); status=$?; }
 # harmless: fsck.vfat came to its end, and every line of $found is one of a repair that touches no
 # file. A line that is not known here, or no answer of grep, counts as one that does.
 harmless() {
@@ -55,54 +57,46 @@ harmless() {
 		-e 'Free cluster summary wrong .*' -e '  Auto-correcting\.' -e 'Reclaimed [0-9]+ unused clusters? .*'
 	[ $? -eq 1 ]
 }
-# unmounted: status 0 if it is known that nothing is mounted at $ESP, and that the partition, by
-# its number (major:minor), is mounted nowhere; 3 if it is mounted; another one if that cannot be
-# told: every line of the table has such a number, and one of them is of the root.
+# unmounted: it is known that nothing is mounted at $ESP, and that the partition, by its number
+# (major:minor), is mounted nowhere: the number was read, every line of the table has one, and one
+# line is of the root.
 unmounted() {
-	number=$(cat "$BLOCK/$(basename "$(readlink -f "$dev")")/dev" 2>/dev/null)
+	number=$(cat "$BLOCK/$(basename "$(readlink -f "$dev")")/dev" 2>/dev/null) || return 1
 	awk -v n="$number" -v m="$ESP" 'function ok(x) { return x ~ /^[0-9]+:[0-9]+$/ }
-		$3 == n || $5 == m { f = 1 } !ok($3) { bad = 1 } $5 == "/" { root = 1 }
-		END { exit f ? 3 : bad || !root || !ok(n) ? 4 : 0 }' "$MOUNTS" 2>/dev/null
-}
-# repair: the one place that lets fsck.vfat write. Its status is 0 or 1 when it came to its end.
-repair() {
-	unmounted || return 1
-	fsck.vfat -p "$dev" > /dev/null 2>&1 < /dev/null
-	[ $? -le 1 ]
+		$3 == n || $5 == m || !ok($3) { bad = 1 } $5 == "/" { root = 1 }
+		END { exit bad || !root || !ok(n) }' "$MOUNTS" 2>/dev/null
 }
 
-dev=$(awk -v m="$ESP" '$1 !~ /^#/ && $2 == m { d = $1 } END { print d }' "$FSTAB" 2>/dev/null) ||
-	fail "$FSTAB cannot be read" "put $FSTAB right from the live medium, and start again"
+rm -f "$CHECKED"
+dev=$(awk -v m="$ESP" '$1 !~ /^#/ && $2 == m { d = $1 } END { print d }' "$FSTAB" 2>/dev/null) || fail "$FSTAB cannot be read"
 [ -n "$dev" ] || exit 0
-command -v fsck.vfat > /dev/null || fail "there is no fsck.vfat" "install it (ao dosfstools), and start again"
+command -v fsck.vfat > /dev/null || fail "there is no fsck.vfat (package dosfstools)"
 case $dev in
-	*=*) dev=$(findfs "$dev" 2>/dev/null) && [ -n "$dev" ] ||
-		fail "no partition is what $FSTAB says" "compare its line for $ESP with blkid, from the live medium, and start again" ;;
+	*=*) dev=$(findfs "$dev" 2>/dev/null) && [ -n "$dev" ] || fail "no partition is what $FSTAB says" ;;
 esac
-unmounted
-case $? in
-	0) ;;
-	3) say "$ESP is mounted: it is checked only while it is not"; exit 1 ;;
-	*) fail "whether it is mounted cannot be told" "start again; if this stays, $BY_HAND" ;;
-esac
+unmounted || fail "it is mounted, or that cannot be told"
 
 repaired=
-look; status=$?
-if [ $status -eq 1 ] && harmless && repair; then repaired=1; look; status=$?; fi
+look
+if [ $status -eq 1 ] && harmless && unmounted; then
+	fsck.vfat -p "$dev" > /dev/null 2>&1 < /dev/null
+	repaired=1
+	look
+fi
 case $status in
-	0)
-		rm -f "$NOTICE"
-		[ -z "$repaired" ] || say "the EFI system partition ($ESP) was still in use when the machine last stopped: checked and repaired, no file was touched"
-		exit 0
-		;;
-	1) ;;
-	*) fail "fsck.vfat gave no answer (status $status)" "start again; if this stays, $BY_HAND" ;;
-esac
-say "the EFI system partition ($ESP) is damaged. fsck.vfat says:"
-printf '%s\n' "$found" | grep -v -e '^fsck\.fat ' -e '^$' -e '^Leaving filesystem' -e ' files, [0-9]*/[0-9]* clusters$' |
-	while IFS= read -r l; do say "  $l"; done
-notice "The partition this machine starts from ($ESP) is damaged.
+	0) ;;
+	1)
+		say "the EFI system partition ($ESP) is damaged. fsck.vfat says:"
+		printf '%s\n' "$found" | grep -v -e '^fsck\.fat ' -e '^$' -e '^Leaving filesystem' -e ' files, [0-9]*/[0-9]* clusters$' |
+			while IFS= read -r l; do say "  $l"; done
+		notice "The partition this machine starts from ($ESP) is damaged.
 The machine has started this time, and may not the next. This is not repaired by itself, for a
 repair can lose a boot image that works. Until it is done by hand, no new boot image is written:
 the machine goes on starting the kernel it has.
-What to do: $BY_HAND."
+What to do: $WAY_OUT"
+		;;
+	*) fail "fsck.vfat gave no answer (status $status)" ;;
+esac
+rm -f "$NOTICE"
+mkdir -p "${CHECKED%/*}" && : > "$CHECKED" || fail "$CHECKED cannot be written"
+[ -z "$repaired" ] || say "the EFI system partition ($ESP) was still in use when the machine last stopped: checked and repaired, no file was touched"

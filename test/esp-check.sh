@@ -27,6 +27,7 @@ bad() { echo "FAIL - $1"; fail=1; }
 is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: '$3', not '$2'"; fi; }
 mkdir -p /fix /stub /step
 NOTICE=/fix/run/esp.notice
+CHECKED=/fix/run/esp.checked
 
 cat > /stub/findfs <<'STUB'
 #!/bin/sh
@@ -62,7 +63,8 @@ chmod 755 /step/step /stub/*
 TOOLS="awk basename cat findfs fsck.vfat grep mkdir readlink rm"
 for t in $TOOLS; do ln -s step /step/$t; done
 sed -e 's#^LOG=.*#LOG=/fix/log#' -e 's#^MOUNTS=.*#MOUNTS=/fix/mountinfo#' -e 's#^FSTAB=.*#FSTAB=/fix/fstab#' \
-	-e 's#^BLOCK=.*#BLOCK=/fix/block#' -e "s#^NOTICE=.*#NOTICE=$NOTICE#" /esp-check > /ec
+	-e 's#^BLOCK=.*#BLOCK=/fix/block#' -e "s#^NOTICE=.*#NOTICE=$NOTICE#" \
+	-e "s#^CHECKED=.*#CHECKED=$CHECKED#" /esp-check > /ec
 
 ROOT_MOUNT="25 1 253:0 / / rw - ext4 /dev/mapper/x rw"
 fresh() {
@@ -77,10 +79,11 @@ run() { : > /fix/steps; out=$(PATH=/step:$PATH sh /ec 2>&1 < /dev/null); rc=$?; 
 calls() { tr '\n' ' ' < /fix/calls; }
 said() { printf '%s\n' "$out" | grep -qxF -- "esp-check: $1" && grep -qxF -- "<5>esp-check: $1" /fix/log; }
 tells() { if said "$2"; then ok "$1"; else bad "$1; it said: $out"; fi; }
-noticed() { if [ -s $NOTICE ]; then echo notice; else echo none; fi; }
+# What it has left: the word that the partition is in order, a notice, or nothing.
+noticed() { if [ -e $CHECKED ] && [ -e $NOTICE ]; then echo both; elif [ -f $CHECKED ]; then echo checked; elif [ -s $NOTICE ]; then echo notice; else echo none; fi; }
 
 fresh; run
-is "a clean partition: status 0, not a word, one look, no notice" "0||-n |none" "$rc|$out|$(calls)|$(noticed)"
+is "a clean partition: status 0, not a word, one look, and the word for boot-image" "0||-n |checked" "$rc|$out|$(calls)|$(noticed)"
 
 dirty='There are differences between boot sector and its backup.
 This is mostly harmless. Differences: (offset:original/backup)
@@ -89,7 +92,7 @@ This is mostly harmless. Differences: (offset:original/backup)
 Dirty bit is set. Fs was not properly unmounted and some data may be corrupt.
  Automatically removing dirty bit.'
 fresh; echo "$dirty" > /fix/before; run
-is "the mark of a power cut: repaired, looked at again" "0 -n -p -n none" "$rc $(calls)$(noticed)"
+is "the mark of a power cut: repaired, looked at again" "0 -n -p -n checked" "$rc $(calls)$(noticed)"
 tells "and one line says so, on the console and in the kernel's log" \
 	"the EFI system partition (/boot/efi) was still in use when the machine last stopped: checked and repaired, no file was touched"
 is "nothing else is said" 1 "$(printf '%s\n' "$out" | wc -l)"
@@ -110,11 +113,22 @@ tells "and where the way out is" 'What to do: docs/recovery.md, "The partition t
 is "the notice for the login says the same" 0 "$(while IFS= read -r l; do said "$l" || echo x; done < $NOTICE | wc -l)"
 is "the page has that part" 1 "$(grep -c '^## The partition the machine starts from$' /recovery.md)"
 : > /fix/before; run
-is "found in order later: the notice goes" "0 none" "$rc $(noticed)"
+is "found in order later: the notice goes" "0 checked" "$rc $(noticed)"
 
 # Each line of the harmless kind with one more, which is not known to be one.
 fresh; printf '%s\n  Something new.\n' "$dirty" > /fix/before; run
 is "a line that is not known here is not taken for harmless" "1 -n notice" "$rc $(calls)$(noticed)"
+
+# The word of an earlier check, and one that fails: it goes first.
+old() { mkdir -p /fix/run; : > $CHECKED; }
+fresh; old; echo "$shared" > /fix/before; run
+is "an old word, and damage: only the notice is left" "1 notice" "$rc $(noticed)"
+fresh; old; unlink /fix/fstab; run
+is "an old word, and no fstab: the same" "1 notice" "$rc $(noticed)"
+fresh; old; sed 's#^look$#kill -9 $$#' /ec > /ec.killed; PATH=/step:$PATH sh /ec.killed > /dev/null 2>&1 < /dev/null; rc=$?
+is "an old word, and a check that is killed half way: nothing is left" "137 none" "$rc $(noticed)"
+fresh; : > /fix/run; run
+is "no place for either: status 1, it says so, and nothing is left" "1 none 1" "$rc $(noticed) $(printf '%s\n' "$out" | grep -c "ERROR: cannot write $NOTICE")"
 
 # The state cannot be told: nothing is written, and there is a notice, which says why, what to do,
 # and nothing of damage.
@@ -122,7 +136,7 @@ untold() {
 	if [ "$rc $(noticed)$(calls)" = "1 notice${3:-}" ] && ! grep -q damaged $NOTICE &&
 		said "The partition this machine starts from (/boot/efi) was not checked: $2." &&
 		[ "$(head -n 1 $NOTICE)" = "The partition this machine starts from (/boot/efi) was not checked: $2." ] &&
-		grep -q '^What to do: ' $NOTICE && [ "$(cat /fix/vda1)" = "as it was" ]; then ok "$1"; else bad "$1: $rc $(noticed) $(calls) $out"; fi
+		grep -q '^What to do: .*docs/recovery\.md' $NOTICE && [ "$(cat /fix/vda1)" = "as it was" ]; then ok "$1"; else bad "$1: $rc $(noticed) $(calls) $out"; fi
 }
 # The lines of the harmless kind, and another status than the one for errors that can be repaired.
 for s in 2 6 127; do
@@ -132,16 +146,13 @@ done
 fresh; echo "$dirty" > /fix/before; : > /fix/killed; run
 untold "it was killed: no answer" "fsck.vfat gave no answer (status 137)" "-n "
 
-# Mounted: by the place, or by the number of the partition whatever it is called there.
+# Mounted: by the place, or by the number of the partition whatever it is called there; or not known.
+WHY="it is mounted, or that cannot be told"
 at() { echo "$1" >> /fix/mountinfo; }
-mounted() { fresh; echo "$dirty" > /fix/before; "$@"; run; }
-MOUNTED="1  none esp-check: /boot/efi is mounted: it is checked only while it is not"
-mounted at "30 25 8:1 / /boot/efi rw - vfat /dev/sdx1 rw"; is "something is mounted at /boot/efi: left alone, no notice" "$MOUNTED" "$rc $(calls) $(noticed) $out"
-mounted at "30 25 254:1 / /mnt rw - vfat /dev/disk/by-uuid/AB-CD rw"; is "the partition is mounted somewhere else, under another name: left alone" "$MOUNTED" "$rc $(calls) $(noticed) $out"
-mkdir -p $(dirname $NOTICE); echo "of the boot" > $NOTICE; run
-is "a notice that is there stays as it is" "of the boot" "$(cat $NOTICE)"
-WHY="whether it is mounted cannot be told"
 garble() { echo garbled > "$1"; }
+mounted() { fresh; old; echo "$dirty" > /fix/before; "$@"; run; }
+mounted at "30 25 8:1 / /boot/efi rw - vfat /dev/sdx1 rw"; untold "something is mounted at /boot/efi" "$WHY"
+mounted at "30 25 254:1 / /mnt rw - vfat /dev/disk/by-uuid/AB-CD rw"; untold "the partition is mounted somewhere else, under another name" "$WHY"
 mounted unlink /fix/mountinfo; untold "no table of the mounts" "$WHY"
 mounted cp /dev/null /fix/mountinfo; untold "an empty one" "$WHY"
 mounted garble /fix/mountinfo; untold "one that is something else" "$WHY"
@@ -149,25 +160,27 @@ mounted at "garbled"; untold "one with a line that is something else" "$WHY"
 mounted sed -i 's# / / # / /mnt #' /fix/mountinfo; untold "one without the root" "$WHY"
 mounted unlink /fix/block/vda1/dev; untold "the number of the partition is not known" "$WHY"
 mounted garble /fix/block/vda1/dev; untold "it is no number" "$WHY"
+# A number that was read in part: it looks like one, and cat says that it failed.
+printf '#!/bin/sh\nbusybox cat "$@"\nexit 2\n' > /stub/cat; chmod 755 /stub/cat
+mounted :; unlink /stub/cat; untold "the reading of it failed" "$WHY"
 
 fresh; : > /fix/no-disk; run; untold "a partition that is not there" "no partition is what /fix/fstab says"
 fresh; unlink /fix/fstab; run; untold "no /etc/fstab" "/fix/fstab cannot be read"
 fresh; unlink /step/fsck.vfat; run; ln -s step /step/fsck.vfat
-untold "no fsck.vfat" "there is no fsck.vfat"
-is "and it says how to get it" 1 "$(grep -c '^What to do: install it (ao dosfstools), and start again\.$' $NOTICE)"
-run; is "with it, the next look is clean, and the notice goes" "0 none" "$rc $(noticed)"
-fresh; sed -i '/efi/d' /fix/fstab; run; is "no line for the partition: status 0, not a word" "0||none" "$rc|$out|$(noticed)"
+untold "no fsck.vfat" "there is no fsck.vfat (package dosfstools)"
+run; is "with it, the next look is clean, and the notice goes" "0 checked" "$rc $(noticed)"
+fresh; old; sed -i '/efi/d' /fix/fstab; run; is "no line for the partition: status 0, nothing is said, and nothing left" "0||none" "$rc|$out|$(noticed)"
 
 # --- each call of each tool fails once, and each tool always ---
-# What has to hold, whatever fails: damage is never written to; what is harmless only after the
-# look at the mounts, and if it was not repaired the status is not 0; without a notice only what
-# is known to be in order or mounted; and it comes to its end.
+# What has to hold, whatever fails: damage is never written to, and what is harmless only after the
+# look at the mounts; the word for boot-image is there exactly when the status is 0, which it is
+# never with damage or a mount; and otherwise something is said.
 # sweep <kind> <what may be on the partition afterwards>
 sweep() {
 	tried=0; wrong=
 	for t in $TOOLS; do
 		for n in all 1 2 3 4 5 6 7 8 9; do
-			fresh
+			fresh; [ "$t" = rm ] || old
 			case $1 in
 				harmless) echo "$dirty" > /fix/before ;;
 				damaged) echo "$shared" > /fix/before ;;
@@ -182,7 +195,7 @@ sweep() {
 				*) wrong="$wrong [$t $n: $now, status $rc]" ;;
 			esac
 			if [ $rc -ne 0 ] && [ -z "$out" ]; then wrong="$wrong [$t $n: not a word]"; fi
-			if [ $rc -ne 0 ] && [ "$(noticed)" = none ] && ! printf '%s\n' "$out" | grep -q -e ' is mounted: ' -e "ERROR: cannot write $NOTICE"; then wrong="$wrong [$t $n: no notice]"; fi
+			case $rc:$(noticed) in 0:checked | 1:notice | 1:none) ;; *) wrong="$wrong [$t $n: status $rc, left $(noticed)]" ;; esac
 		done
 	done
 	if [ -z "$wrong" ] && [ $tried -gt 8 ]; then ok "$2 ($tried places)"; else bad "$2 ($tried places):$wrong"; fi

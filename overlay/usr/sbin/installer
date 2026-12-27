@@ -826,7 +826,8 @@ CMDLINE
 	sed -i 's/^features="/features="cryptsetup /' "$target/etc/mkinitfs/mkinitfs.conf"
 	echo 'disable_trigger=yes' >> "$target/etc/mkinitfs/mkinitfs.conf"
 	rm -f "$target/boot/initramfs-lts" "$target"/lib/modules/*/initramfs-suffix
-	in_target /usr/libexec/os/boot-image || die "the boot image of $target could not be made"
+	# --unchecked: nothing has booted from this disk, and its ESP was made a moment ago.
+	in_target /usr/libexec/os/boot-image --unchecked || die "the boot image of $target could not be made"
 	[ -s "$target$BOOT_IMAGE" ] || die "no boot image written"
 }
 

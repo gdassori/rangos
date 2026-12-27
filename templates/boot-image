@@ -8,8 +8,11 @@
 # first image with it too. By hand, as root and without arguments: the image is made again
 # for the kernel that is installed.
 #
-# Usage: boot-image [<kernel flavor> [<new version> [<old version>]]]
-#   The arguments are those of kernel-hooks. Only the flavor counts, and only linux-lts is
+# Usage: boot-image [--unchecked] [<kernel flavor> [<new version> [<old version>]]]
+#   --unchecked: writes to the ESP although no check at boot has found it in order. Right only
+#   where this system has not been started from its disk: for the installer, which has just made
+#   the partition, and from the live medium, after fsck.vfat has found nothing there.
+#   The other arguments are those of kernel-hooks, which never gives that one. Only the flavor counts, and only linux-lts is
 #   started by this system: for another one nothing is done. The version is asked of the
 #   installed package.
 #
@@ -28,9 +31,8 @@
 #     of the kernel it replaces, and an image without them would start a system that can
 #     load no driver: not of the network, nor of the file system of the ESP, which is what
 #     a repair needs. A second set of hard links to them is kept under $KEEP for that.
-# While $NOTICE is there (the check of the ESP at boot, esp-check, has found damage or could not
-# tell) nothing is written to it: a new image on a damaged file system is how the good one is
-# lost. Status 3.
+# Without $CHECKED (esp-check makes it at boot when it knows the ESP to be in order) nothing is
+# written there: a new image on a damaged file system is how the good one is lost. Status 3.
 # A failure says what is on the ESP after it, and ends with status 1, which kernel-hooks
 # repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
 # transaction of apk).
@@ -64,6 +66,7 @@ KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|in
 '|etc/(fstab|group|passwd|mdev\.conf|apk|(apk/keys|modprobe\.d|keymap)(/[^/]+)?))$'
 KEEP=/var/lib/boot-image/modules
 LOCK=/run/boot-image.lock
+CHECKED=/run/os/esp.checked
 NOTICE=/run/os/esp.notice
 # Seconds. A run takes some ten; a slow machine a few minutes.
 LOCK_WAIT=300
@@ -175,6 +178,8 @@ only_passphrase() {
 	why=
 }
 
+unchecked=
+if [ "${1:-}" = --unchecked ]; then unchecked=1; shift; fi
 if [ -n "${1:-}" ] && [ "$1" != "$FLAVOR" ]; then
 	say "the kernel linux-$1 is installed beside linux-$FLAVOR; this system starts linux-$FLAVOR, the boot image stays as it is"
 	exit 0
@@ -217,9 +222,11 @@ make_image() {
 		state="no new boot image was written, and there is none on $ESP"
 	fi
 
-	if [ -e "$NOTICE" ]; then
+	if [ -z "$unchecked" ] && [ ! -f "$CHECKED" ]; then
 		status=3
-		fail "nothing is written to $ESP now: $(head -n 1 "$NOTICE") What to do is in $NOTICE"
+		why=$(head -n 1 "$NOTICE" 2>/dev/null) && [ -n "$why" ] && why="$why What to do is in $NOTICE" ||
+			why="it was not checked at this boot. Start the machine again, which checks it"
+		fail "nothing is written to $ESP now: $why"
 	fi
 
 	ver=$(cat "$RELEASE" 2>/dev/null) || ver=

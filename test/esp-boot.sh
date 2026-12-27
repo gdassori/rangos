@@ -114,7 +114,7 @@ facts() {
 	echo "SERVICE: $(rc-service os-esp-check status 2>&1 | sed 's/.*status: //')"
 	echo "MOUNTED: $(awk '$2 == "/boot/efi" { print $3, substr($4, 1, 2) }' /proc/mounts)"
 	echo "FAILED: [$(rc-status -a 2>/dev/null | grep crashed | tr -s ' ')]"
-	echo "NOTICE: $(ls /run/os/esp.notice 2>/dev/null)"
+	echo "LEFT: $(ls /run/os | grep "^esp\." | tr "\n" " ")"
 	dmesg | sed -n 's/^.*\(esp-check: .*\)$/SAID: \1/p'
 	echo "SAID-LINES: $(dmesg | grep -c 'esp-check: ')"
 	# Not NvVars, which the firmware of the virtual machine writes.
@@ -142,7 +142,7 @@ check "no advice for the setup tool of the base distribution, and not its banner
 check "rang diff finds nothing after an installation; the files are in the history of /etc" \
 	all "$first" "ROOT-END" "ETC-HELD: fstab init.d/os-esp-check issue motd runlevels/boot/os-esp-check " "ETC-CHANGED: 0" "DIFF-RC: 0"
 check "the partition is checked at boot by the service, with the package for it" \
-	all "$first" "PACKAGE: dosfstools" "FSTAB: vfat 0 0" "SERVICE: started" "MOUNTED: vfat rw" "FAILED: []"
+	all "$first" "PACKAGE: dosfstools" "FSTAB: vfat 0 0" "SERVICE: started" "MOUNTED: vfat rw" "FAILED: []" "LEFT: esp.checked "
 check "a clean one: nothing is said" line "$first" "SAID-LINES: 0"
 check "fsck.vfat is not missed at boot any more" [ "$(printf '%s\n' "$serial" | grep -c 'fsck.vfat')" = 0 ]
 files=$(printf '%s\n' "$first" | grep '^FILE: ')
@@ -155,7 +155,7 @@ cd /boot/efi/Alpine && cp linux-lts.efi /root/image && rm -f linux-lts.efi && sy
 	cp /root/image linux-lts.efi.bak && cp /root/image linux-lts.efi && sync && echo "TWO-IMAGES: $(ls | tr "\n" " ")"
 rm -f /root/image')"
 second=$out
-check "boot 2: repaired without a question, and one line says so" all "$second" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "NOTICE: " "SAID-LINES: 1" \
+check "boot 2: repaired without a question, and one line says so" all "$second" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "LEFT: esp.checked " "SAID-LINES: 1" \
 	"SAID: esp-check: the EFI system partition (/boot/efi) was still in use when the machine last stopped: checked and repaired, no file was touched"
 check "every file on it is as it was" [ "$(printf '%s\n' "$second" | grep '^FILE: ')" = "$files" ]
 check "two boot images are there for the next step" line "$second" "TWO-IMAGES: linux-lts.efi linux-lts.efi.bak "
@@ -168,7 +168,7 @@ $(root_block 'facts
 third=$out
 image=$(printf '%s\n' "$files" | sed -n 's/^FILE: \([0-9a-f]*\) .*linux-lts\.efi$/\1/p')
 check "boot 3: damage that a repair would make worse: the boot goes on to the login, without a question" \
-	all "$third" "ROOT-END" "MOUNTED: vfat rw" "NOTICE: /run/os/esp.notice" "FAILED: []"
+	all "$third" "ROOT-END" "MOUNTED: vfat rw" "LEFT: esp.notice " "FAILED: []"
 check "it says what was found, and where the way out is" all "$third" \
 	"SAID: esp-check: the EFI system partition (/boot/efi) is damaged. fsck.vfat says:" "SAID: esp-check:     Truncating second to 0 bytes." \
 	'SAID: esp-check: What to do: docs/recovery.md, "The partition the machine starts from", with the live medium.'
@@ -202,8 +202,8 @@ check "the second image and every other file are as they were" [ "$(rest "$live"
 # --- 5. boot 4 ---
 boot "$(root_block 'facts
 echo "COPY: $(ls /root/esp | tr "\n" " ")"')"
-check "boot 4: the machine starts from its disk again" all "$out" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "FAILED: []"
-check "nothing is said about the partition any more" all "$out" "SAID-LINES: 0" "NOTICE: "
+check "boot 4: the machine starts from its disk again" all "$out" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "FAILED: []" "LEFT: esp.checked "
+check "nothing is said about the partition any more" all "$out" "SAID-LINES: 0" "LEFT: esp.checked "
 
 if [ $fail -eq 0 ]; then echo "esp-boot.sh: all checks passed"; else echo "esp-boot.sh: FAILURES above"; fi
 exit $fail
