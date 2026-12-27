@@ -56,7 +56,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 | boot | modules, hostname, bootmisc, seedrng, sysctl, `os-data` (area 4), `os-state` | same | same |
 | default | udhcpc on eth0, chronyd, syslog, `os-netstate`, os-ready (QC4 b) | dbus, networkmanager, chronyd, syslog, elogind, greetd, `os-netstate`, os-ready | as core-hw + bluetooth, tz/regdom applied by `os-locale` |
 | user session (not OpenRC) | tmux | tmux | sway, pipewire, wireplumber, pipewire-pulse, mako, dbus session |
-- Amended 2026-12-26 (T03.9): core-vm stays minimal: `networking` and os-ready today, `os-netstate` with T08.2; chronyd, syslog, seedrng and sysctl of its column are not built.
+- Amended 2026-12-26 (T03.9): core-vm stays minimal: `networking`, `os-netstate` (T08.2) and os-ready; chronyd, syslog, seedrng and sysctl of its column are not built.
 
 - **Installed system (new, X21.2).** Boot order changes because root is no longer tmpfs: the
   initramfs built by `mkinitfs` (carries `cryptsetup` and the keymap, X21.2) prompts for the
@@ -73,10 +73,10 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - **As built (T03.9), core-hw and desktop, live medium.** Started: `sysinit` devfs, dmesg, udev,
   udev-trigger; `boot` modules, hwclock (D03.6; syslog needs a clock service), hostname, sysctl,
   bootmisc, seedrng, `os-data`; `default` syslog, klogd (D03.8), dbus, elogind, iwd, networkmanager,
-  chronyd, os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
+  chronyd, `os-netstate` (T08.2), os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
   NetworkManager has the interfaces alone. The wired interface is `eth0`: eudev has no rule that
   renames network interfaces. greetd is on the installed system only (T08.1): the first console of
-  the live medium is the installer's. Not in the image yet: `os-netstate` (T08.2),
+  the live medium is the installer's. Not in the image yet:
   `os-fwtrace` (T03.7), `os-state` and `os-locale` (no task; T04.11 reads the regulatory domain and
   the keymap). core-vm is byte for byte what it was, so it has no chronyd, syslog, seedrng or
   sysctl, which the table gives it.
