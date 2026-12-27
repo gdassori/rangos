@@ -20,13 +20,15 @@ MARKS = "/run/boot-times"
 HOOK = (r"bt() { read -r bt_t _ </proc/uptime; echo $1 $RC_SVCNAME $bt_t >>" + MARKS + r"; }; "
         r"if [ -e /run/openrc/starting/$RC_SVCNAME ]; then bt start; trap bt\ end 0; else bt depend; fi")
 SETTLE = "ln -s /etc/init.d/udev-settle /etc/runlevels/sysinit/udev-settle; "
-READ = (f"cat {MARKS}; dmesg | sed -n 's/^\\[ *\\([0-9.]*\\)\\] Run .* as init process$/start init \\1/p; "
+# The last lines make the dependencies anew and compare. OpenRC's copy of what the image brought is
+# removed first, so what is compared is new or is not there; with set -e a failure is the status.
+READ = (f"set -e; cat {MARKS}; dmesg | sed -n 's/^\\[ *\\([0-9.]*\\)\\] Run .* as init process$/start init \\1/p; "
         r"s/^\[ *\([0-9.]*\)\] Freeing initrd memory.*/end initrd \1/p'; "
-        "/usr/libexec/rc/bin/rc-depend -u >/dev/null; cmp /var/cache/rc/deptree /run/openrc/deptree && echo same dependencies")
+        "rm -f /run/openrc/deptree /run/openrc/depconfig; /usr/libexec/rc/bin/rc-depend -u >/dev/null; [ -s /run/openrc/deptree ]; "
+        "if cmp -s /var/cache/rc/deptree /run/openrc/deptree; then echo same dependencies; else echo other dependencies; fi")
 # The services whose cost X10 asks for; "between" is OpenRC itself, between two services.
 GROUPS = (("udev", ("udev", "udev-trigger", "udev-settle")),
           ("dbus, elogind, NetworkManager", ("dbus", "elogind", "networkmanager")))
-UNKNOWN = float("nan")
 
 
 def cmdline(settle):
@@ -36,28 +38,44 @@ def cmdline(settle):
             + (SETTLE if settle else "") + "exec /init\"")
 
 
-def phases(total, marks):
-    """{phase: seconds} of one boot, from its seconds to OS-READY and the lines READ printed;
-    None if the lines are not all there."""
+def phases(total, marks, enabled):
+    """{phase: seconds} of one boot, from its seconds to OS-READY, the lines READ printed and the
+    services the image enables. None is a phase this boot does not have. ValueError if a time that
+    has to be there is not, or if the times are in no possible order."""
     start, end = {}, {}
-    for kind, name, at in re.findall(r"(?m)^(start|end) (\S+) ([0-9.]+)$", marks):
-        (start if kind == "start" else end)[name] = float(at)
+    for line in re.findall(r"(?m)^(?:start|end) .*$", marks):
+        m = re.fullmatch(r"(start|end) (\S+) (\d+\.\d+)\s*", line)
+        if not m:
+            raise ValueError(f"not a time: {line}")
+        at = start if m[1] == "start" else end
+        if m[2] in at:
+            raise ValueError(f"twice: {line}")
+        at[m[2]] = float(m[3])
     if "init" not in start or "os-ready" not in start:
-        return None
-    ready, init = start["os-ready"], start["init"]
-    took = {s: end[s] - start[s] for s in start if s in end and s not in ("init", "os-ready")}
+        raise ValueError("no start of init or of os-ready")
+    init, ready = start.pop("init"), start.pop("os-ready")
+    end.pop("os-ready", None)
+    unpacked = end.pop("initrd", None)  # the kernel's word, which it need not say
+    lost = sorted((set(enabled) - {"os-ready"} | start.keys() | end.keys()) - (start.keys() & end.keys()))
+    if lost:
+        raise ValueError("no start or no end of " + ", ".join(lost))
+    took = {s: end[s] - start[s] for s in start}
+    between = ready - init - sum(took.values())
+    wrong = [s for s in start if not init <= start[s] <= end[s] <= ready]
+    if wrong or not (unpacked or 0) <= init <= ready <= total or between < -0.005:
+        raise ValueError("out of order: " + (", ".join(wrong) or "the phases"))
     found = {"from power on": total, "firmware, loader": total - ready, "from the kernel": ready,
-             "kernel to init": init, "initrd unpacked at": end.get("initrd", UNKNOWN)}
+             "kernel to init": init, "initrd unpacked at": unpacked}
     for name, services in GROUPS:
-        found[name] = sum(took.get(s, 0) for s in services)
-    found["other services"] = sum(took.values()) - sum(found[name] for name, _ in GROUPS)
-    found["between"] = ready - init - sum(took.values())
+        found[name] = sum(took[s] for s in services if s in took) if took.keys() & set(services) else None
+    found["other services"] = sum(took.values()) - sum(found[name] or 0 for name, _ in GROUPS)
+    found["between"] = between
     found["services"] = took
-    found["cache"] = "same dependencies" in marks and not re.search(r"(?m)^depend \S+ [0-9.]+$", marks)
+    found["cache"] = bool(re.search(r"(?m)^same dependencies$", marks)) and not re.search(r"(?m)^depend ", marks)
     return found
 
 
-def boot(q, image, settle):
+def boot(q, image, settle, enabled):
     vm = q.Vm(image, more_cmdline=cmdline(settle))
     try:
         if not vm.wait_for(r"(?m)^OS-READY", q.BOOT_TIMEOUT):
@@ -67,10 +85,17 @@ def boot(q, image, settle):
         if not q.prime(vm):
             q.fail(vm, "no shell on the serial console")
             return None
-        marks, _ = q.run_capture(vm, READ)
-        found = phases(total, marks or "")
-        if not found or settle != ("udev-settle" in found["services"]):
-            q.fail(vm, f"the times of the services are not all there:\n{marks}")
+        marks, rc = q.run_capture(vm, READ)
+        if rc != 0:
+            q.fail(vm, f"the times or the dependencies of the services cannot be read (exit {rc}):\n{marks}")
+            return None
+        try:
+            found = phases(total, marks, enabled + ["udev-settle"] * settle)
+        except ValueError as e:
+            q.fail(vm, f"the times of the services: {e}\n{marks}")
+            return None
+        if not settle and "udev-settle" in found["services"]:
+            q.fail(vm, "udev-settle ran, and the image does not enable it")
             return None
         return found
     finally:
@@ -78,22 +103,37 @@ def boot(q, image, settle):
 
 
 def median(boots, phase):
-    return statistics.median(b[phase] for b in boots)
+    """None if a boot does not have the phase."""
+    took = [b[phase] for b in boots]
+    return None if None in took else statistics.median(took)
+
+
+def verdict(got, limit, tolerance):
+    """(whether the time is accepted, what is said of it)"""
+    if limit is None:
+        return True, "no budget yet"
+    if got <= limit:
+        return True, f"within the budget of {limit} s"
+    if got <= round(limit * tolerance, 3):
+        return True, f"over the budget of {limit} s by no more than a shared runner may differ"
+    return False, f"over the budget of {limit} s and its tolerance"
 
 
 def tables(runs):
     """The markdown of the report: `runs` is [(variant and case, [the boots])]."""
     head = [k for k in runs[0][1][0] if k not in ("services", "cache")]
     lines = ["### Boot times of the live medium (T03.2)", "",
-             f"Seconds, the median of {BOOTS} boots, without a network card.", "",
+             f"Seconds, the median of {BOOTS} boots, without a network card. `-`: the image has no such service, "
+             "or the kernel did not say it.", "",
              "| image | each boot, from power on | each boot, from the kernel | " + " | ".join(head) + " |",
              "|---" * (len(head) + 3) + "|"]
     for name, boots in runs:
         each = [" ".join(f"{b[k]:.2f}" for b in boots) for k in ("from power on", "from the kernel")]
-        lines.append(f"| {name} | " + " | ".join(each + [f"{median(boots, k):.2f}" for k in head]) + " |")
+        lines.append(f"| {name} | " + " | ".join(each + ["-" if (t := median(boots, k)) is None else f"{t:.2f}" for k in head]) + " |")
     lines += ["", "The services that take longest, seconds (median):", ""]
     for name, boots in runs:
-        took = {s: statistics.median(b["services"].get(s, 0) for b in boots) for s in boots[0]["services"]}
+        took = {s: statistics.median(b["services"][s] for b in boots)
+                for s in boots[0]["services"] if all(s in b["services"] for b in boots)}
         longest = sorted(took.items(), key=lambda item: -item[1])[:8]
         lines.append(f"- {name}: " + ", ".join(f"{s} {t:.2f}" for s, t in longest))
     return "\n".join(lines) + "\n"
@@ -108,13 +148,14 @@ def main(q, image):
     runs = []
     for variant in recipe["VARIANTS"].split():
         where = "/work/out" if variant == recipe["VARIANT"] else f"/work/out/{variant}"
+        enabled = [s for level in ("sysinit", "boot", "default") for s in os.listdir(f"{where}/rootfs/etc/runlevels/{level}")]
         cases = {variant: False}
         if os.path.exists(f"{where}/rootfs/etc/init.d/udev-settle"):
             cases[f"{variant}, with udev-settle"] = True
         boots = {name: [] for name in cases}
         for _ in range(BOOTS):
             for name, settle in cases.items():
-                boots[name].append(boot(q, f"{where}/{recipe['PRODUCT_ID']}.efi", settle))
+                boots[name].append(boot(q, f"{where}/{recipe['PRODUCT_ID']}.efi", settle, enabled))
         for name in cases:
             if None in boots[name]:
                 fail = 1
@@ -130,16 +171,10 @@ def main(q, image):
             fail = 1
             print(f"FAIL - {variant}: OpenRC reads the dependencies of its services at boot, or the image brings others")
         got, limit = median(boots[variant], "from the kernel"), budgets["boot"].get(variant)
-        said = f"{variant}: OS-READY {got:.2f} s after the start of the kernel, the median of {BOOTS} boots"
-        if limit is None:
-            print(f"{said}: no budget yet")
-        elif got <= limit:
-            print(f"ok   - {said}: within the budget of {limit} s")
-        elif got <= limit * budgets["tolerance"]["times"]:
-            print(f"ok   - {said}: over the budget of {limit} s by no more than a shared runner may differ")
-        else:
-            fail = 1
-            print(f"FAIL - {said}: over the budget of {limit} s and its tolerance")
+        good, words = verdict(got, limit, budgets["tolerance"]["times"])
+        said = f"{variant}: OS-READY {got:.2f} s after the start of the kernel, the median of {BOOTS} boots: {words}"
+        print(said if limit is None else f"{'ok  ' if good else 'FAIL'} - {said}")
+        fail = fail or not good
     if runs:
         text = tables(runs)
         print("\n" + text)
@@ -147,5 +182,5 @@ def main(q, image):
         with open("/work/out/ci/boot-times.md", "w", encoding="utf-8") as f:
             f.write(text)
         with open("/work/out/ci/boot-times.json", "w", encoding="utf-8") as f:
-            json.dump(dict(runs), f, indent=1)
-    return fail
+            json.dump(dict(runs), f, indent=1, allow_nan=False)
+    return int(fail)
