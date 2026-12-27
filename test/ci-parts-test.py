@@ -20,7 +20,9 @@ Usage: test/ci-parts-test.py
      that handed on nothing, a part that was cancelled half-way, jobs that ended with
      `cancelled` and say nothing else, a command with two results, one that is not in the
      list, two parts that left different things under one name, other images, a smoke test that failed or did not run, a build that failed;
-     something with the name of a file that is a directory or a link; and
+     something with the name of a file that is a directory or a link; a link in the place of a
+     directory, of which nothing is read or copied; a pipe in the place of what a job says of
+     itself, at which nothing waits; and
      whatever a job should have said and did not: the name or the file of a capture, its
      commands, its times, what was built, the pictures of the smoke test, the end of the join.
   4. The images on their way (test/ci-images.py): modes, times and links arrive as they were
@@ -77,10 +79,17 @@ def read(path):
         return f.read()
 
 
+# Whatever is started here takes a second or two; one that waits for a pipe never ends.
+LIMIT = 60
+
+
 def run(*argv, cwd, **env):
     clean = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "VARIANT", "VARIANTS_BUILT")}
-    return subprocess.run(argv, cwd=cwd, env={**clean, "GITHUB_STEP_SUMMARY": "", **env},
-                          capture_output=True, text=True, check=False)
+    try:
+        return subprocess.run(argv, cwd=cwd, env={**clean, "GITHUB_STEP_SUMMARY": "", **env},
+                              capture_output=True, text=True, check=False, timeout=LIMIT)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(argv, 124, "", f"did not end in {LIMIT} s")
 
 
 def py(script, *args, cwd, **env):
@@ -137,6 +146,9 @@ def test_split():
     check("the workflow: the film is recorded in the part of the smoke test, after it, and handed on after that",
           None not in (smoke, record, collect) and only in steps[smoke] and only in steps[record]
           and order.index(smoke) < order.index(record) < order.index(collect), str(order))
+    uploads = re.findall(r"if: (.*)\n        with:\n          name: part-", workflow)
+    check("the workflow: a job uploads what it hands on only if the collecting went well",
+          uploads == ["${{ always() && steps.collect.outcome == 'success' }}"] * 2 and workflow.count("        id: collect\n") == 2, str(uploads))
     check("the workflow: a film that is not there does not make the part red", "continue-on-error: true" in steps.get(record, ""))
     check("the workflow: the two steps have the names test/ci-seconds counts them by",
           all(f'echo "$(date +%s) {mark}" >>' in part for mark in parts.SMOKE_STEPS), str(parts.SMOKE_STEPS))
@@ -411,6 +423,36 @@ def test_run(tmp):
     red("a job nobody planned", f"part-{parts.PARTS + 1} is of no job of the plan", lambda d: shutil.copytree(os.path.join(d, "part-1"), os.path.join(d, f"part-{parts.PARTS + 1}")))
     red("a part that does not say what it left behind", "part 2 could not hand on everything", lambda d: change(d, "part-2", "part.json", left_behind=None))
     test_left_behind(tmp, planted)
+    test_linked_directories(tmp)
+    test_pipes(tmp)
+
+    # A directory on the way to the join that is a link to one somewhere else: whole and good,
+    # and with one file more, which must not arrive.
+    for what, place in (("the directory of a part", f"part-{smoke}"), ("the directory of the build", "build"), ("out/ci of a part", f"part-{login}/ci"),
+                        ("the showcase of a part", f"part-{login}/ci/showcase"), ("the report of a part", f"part-{smoke}/report"),
+                        ("the recording of a part", f"part-{smoke}/film")):
+        def linked(d, place=place):
+            outside = os.path.join(tmp, "outside", place.replace("/", "-"))
+            shutil.copytree(os.path.join(d, place), outside)
+            for inside in ("", "ci", "report", "film"):
+                if not inside or os.path.isdir(os.path.join(outside, inside)):
+                    write(os.path.join(outside, inside, "sentinel.txt"), SENTINEL)
+            shutil.rmtree(os.path.join(d, place))
+            os.symlink(outside, os.path.join(d, place))
+        _, _, top_ = red(f"a link in the place of {what}", f"handed on, and no file: {place} (no regular file)", linked, source=fresh)
+        check(f"a link in the place of {what}: nothing behind it arrives", not with_sentinel(top_), str(with_sentinel(top_)))
+    os.symlink(fresh, os.path.join(tmp, "all-linked"))
+    r, report, top_ = join(tmp, "all linked", os.path.join(tmp, "all-linked"))
+    check("a link in the place of all that was handed on: red, and nothing of it is read", r.returncode == 1 and report["pass"] is False
+          and "part 1 handed on no report" in r.stdout and not os.path.exists(os.path.join(top_, "out/ci/times.md")), r.stdout[-500:])
+
+    # A pipe in the place of what a job says of itself: the join must not wait for it.
+    for file, want in ((f"part-{first}/part.json", f"part {first} handed on no report"), (f"part-{first}/ci-tests.json", f"`{COMMANDS[0]}` has no result"),
+                       (f"part-{first}/marks", f"part {first} handed on no times"), (f"part-{smoke}/report/run.json", "its report does not say so"),
+                       (f"part-{login}/ci/showcase/index.json", "whose index lists no captures"), ("build/build.json", "did not say what it built"),
+                       ("build/marks", "the job build handed on no times"), ("build/boot.log", "did not say how long the boot took")):
+        r, _, _ = red(f"a pipe in the place of {file}", f"handed on, and no file: {file} (no regular file)", lambda d: instead(d, file, os.mkfifo), source=fresh)
+        check(f"a pipe in the place of {file}: what it would say is missing", want in r.stdout, r.stdout[-500:] + r.stderr)
 
     # What else a job must say.
     red("a part that does not name its commands", "part 2 does not say that it was given the commands of the plan", lambda d: change(d, "part-2", "part.json", commands=None))
@@ -496,6 +538,83 @@ def test_left_behind(tmp, planted):
         check(f"{what} that a test left: named, not handed on, and the files beside it are",
               r.returncode == 0 and [s.split(" (")[0] for s in said] == want and not arrived
               and os.path.isfile(os.path.join(dest, "ci", "showcase", "good.txt")), f"{said} {arrived} {r.stderr[-300:]}")
+
+
+SENTINEL = "of another directory, not for the report\n"
+
+
+def with_sentinel(top):
+    """The files under a directory that have the SENTINEL; as an upload sees them, through links."""
+    paths = [os.path.join(base, name) for base, _, names in os.walk(top, followlinks=True) for name in names]
+    return [p for p in paths if os.path.isfile(p) and SENTINEL.encode() in open(p, "rb").read()]
+
+
+def job_with(top):
+    """A repository with what a part has at its end."""
+    make_repository(top)
+    write(os.path.join(top, "out", "ci", "part.json"), json.dumps({"part": 1, "commands": []}))
+    write(os.path.join(top, "out", "ci", "showcase", "good.txt"), "good\n")
+    write(os.path.join(top, "out", "report", "run.json"), "{}")
+    write(os.path.join(top, "out", "film", "record.json"), json.dumps(RECORDED))
+    write(os.path.join(top, "out", "film", "frames.bin"), FRAMES)
+
+
+def test_linked_directories(tmp):
+    """A link in the place of a directory: `end` reads, copies, writes and removes nothing
+    behind it, before anything is uploaded."""
+    # Where the link is, and whether the part hands on the rest (what the join then says is
+    # wrong with it, or why there is no film) or nothing.
+    for place, rest in (("out", False), ("out/ci", False), ("out/parts", False), ("out/parts/part-1", False),
+                        ("out/ci/showcase", True), ("out/report", True), ("out/film", True)):
+        top, outside = (os.path.join(tmp, "linked", place, d) for d in ("job", "outside"))
+        job_with(top)
+        place_ = os.path.join(top, place)
+        if os.path.isdir(place_):
+            shutil.move(place_, outside)
+        os.makedirs(outside, exist_ok=True)
+        os.makedirs(os.path.dirname(place_), exist_ok=True)
+        write(os.path.join(outside, "sentinel.txt"), SENTINEL)
+        os.symlink(outside, place_)
+        before = {os.path.join(b, n): parts.sha256(os.path.join(b, n)) for b, _, names in os.walk(outside) for n in names}
+        r = py("ci-parts.py", "end", "1", cwd=top)
+        check(f"a link in the place of {place}: nothing behind it changes",
+              before == {os.path.join(b, n): parts.sha256(os.path.join(b, n)) for b, _, names in os.walk(outside) for n in names})
+        dest = os.path.join(top, "out", "parts", "part-1")
+        if not rest:
+            check(f"a link in the place of {place}: the part hands on nothing, and says why", r.returncode == 1 and f"{place} is not a directory" in r.stdout
+                  and (place in ("out", "out/parts", "out/parts/part-1") or not os.path.lexists(dest)), f"exit {r.returncode} {r.stdout}{r.stderr[-300:]}")
+            continue
+        check(f"a link in the place of {place}: nothing behind it is handed on, the rest is",
+              r.returncode == 0 and not with_sentinel(dest) and os.path.isfile(os.path.join(dest, "part.json"))
+              and not os.path.exists(os.path.join(dest, "film", "frames.bin")) == (place == "out/film"), f"exit {r.returncode} {with_sentinel(dest)} {r.stderr[-300:]}")
+        said = parts.load_json(os.path.join(dest, "part.json"), {}).get("left_behind")
+        if place == "out/film":
+            reason = parts.load_json(os.path.join(dest, "film", "record.json"), {}).get("error") or ""
+            check(f"a link in the place of {place}: the reason is handed on", "not two regular files in a directory" in reason, reason)
+        else:
+            check(f"a link in the place of {place}: it is named", said == [f"{place} (no regular file)"], str(said))
+    top = os.path.join(tmp, "linked", "other")
+    job_with(top)
+    write(os.path.join(top, "out", "parts", "part-2", "part.json"), "{}")
+    r = py("ci-parts.py", "end", "1", cwd=top)
+    check("something in out/parts that is not from this job: the part hands on nothing, and says why",
+          r.returncode == 1 and "out/parts/part-2 is not from this job" in r.stdout, r.stdout + r.stderr[-300:])
+
+
+def test_pipes(tmp):
+    """A pipe in the place of a file `end` reads: it does not wait for it."""
+    for file, rc in (("out/ci/part.json", 1), ("out/ci/ci-tests.json", 0), ("out/film/record.json", 0), ("out/film/frames.bin", 0), ("temp/ci-marks", 0)):
+        top = os.path.join(tmp, "pipes", file.replace("/", "-"))
+        job_with(top)
+        write(os.path.join(top, file), "")
+        os.unlink(os.path.join(top, file))
+        os.mkfifo(os.path.join(top, file))
+        r = py("ci-parts.py", "end", "1", cwd=top, RUNNER_TEMP=os.path.join(top, "temp"))
+        dest = os.path.join(top, "out", "parts", "part-1")
+        arrived = file.partition("/")[2].replace("ci/", "").replace("ci-marks", "marks")
+        got = parts.load_json(os.path.join(dest, arrived), {}) if arrived == "film/record.json" else None
+        check(f"a pipe in the place of {file}: the part comes to its end without it", r.returncode == rc
+              and (not os.path.lexists(os.path.join(dest, arrived)) or got is not None and set(got) == {"error"}), f"exit {r.returncode} {r.stderr[-300:]}")
 
 
 def test_recordings(tmp):
@@ -673,6 +792,7 @@ def test_builds(tmp):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
+        tmp = os.path.realpath(tmp)
         test_split()
         test_run(tmp)
         test_images(tmp)

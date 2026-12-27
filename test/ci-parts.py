@@ -46,16 +46,22 @@ What join requires, each a problem that makes it exit 1 and the report of the ru
     with its pictures;
   - every part tested the images the job `build` built, byte for byte;
   - no two parts left something different under one name in out/ci;
-  - everything they left there and in the report of the smoke test is a regular file: a
-    directory in the place of one, or a link, does not arrive;
+  - everything they left there and in the report of the smoke test is a regular file in a
+    directory: a directory in the place of a file, or a link in the place of either, does
+    not arrive;
   - every capture of the showcase, whose captures come from more than one test, has a name no
     other has and a file that is there, and test/showcase.sh left some if it passed.
+A file is opened only by opened(), and a directory listed only after kind() called it one:
+neither follows a link, at the path itself or anywhere on the way to it, nor waits for a pipe.
+`end` hands on nothing at all, exit 1, where out/, out/ci or out/parts is a link: the workflow
+uploads out/parts only after an `end` that went well.
 Whatever a job does not say counts as wrong, never as good. That there is no film is not one of them (F80): the report then says why.
 It writes, for test/ci-collect.py and test/ci-film.py, what one job running everything
 would have left: out/ci/ci-tests.json and .md in the order of the list, what the tests left in
 out/ci, out/ci/boot.log, out/report, out/film; and out/ci/parts.json, what only the parts
 know (the steps and the time of the run, the sizes of the images, the problems).
 """
+import errno
 import hashlib
 import importlib.util
 import json
@@ -107,17 +113,134 @@ FILM = os.path.join("out", "film")
 OWN = ("part.json", "part.list", "ci-tests.json", "ci-tests.md", "parts.json", "boot.log")
 
 
+# --- files that are what they seem ----------------------------------------------------------
+
+
+def kind(path):
+    """What there is under this name, a stat.S_IF... value, or None if nothing. A link is
+    never followed, on the way there neither: what lies behind anything but directories counts
+    as a link itself. No job makes one; an artifact has what it points to in its place (which
+    is not for the report, for all we know), and site/add_run.py leaves it out. 0: it cannot
+    be looked at."""
+    path = os.path.abspath(path)
+    way = [path]
+    while os.path.dirname(way[-1]) != way[-1]:
+        way.append(os.path.dirname(way[-1]))
+    for step in reversed(way):
+        try:
+            what = stat.S_IFMT(os.lstat(step).st_mode)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return 0
+        if what != stat.S_IFDIR:
+            return what if step == path else stat.S_IFLNK
+    return stat.S_IFDIR
+
+
+def plain(path):
+    """Whether this is a regular file: not a directory, which exists and has a size too."""
+    return kind(path) == stat.S_IFREG
+
+
+def folder(path):
+    return kind(path) == stat.S_IFDIR
+
+
+def outer(path):
+    """A path from outside the repository, with the links on the way to it resolved (where the
+    runner has its directories is its own affair), but not one at its end."""
+    path = os.path.abspath(path)
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+def opened(path, mode="r"):
+    """open() for a regular file and nothing else, as kind sees it; an OSError if it is none.
+    To write, there may be no file yet, in a directory that is there. The flags are for what
+    changed since: no link is followed and no pipe waited for."""
+    if not (plain(path) or "r" not in mode and kind(path) is None and folder(os.path.dirname(path) or ".")):
+        raise OSError(errno.EINVAL, "not a regular file", path)
+    return open(path, mode, encoding=None if "b" in mode else "utf-8",
+                opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o666))
+
+
+def walk(top):
+    """(path, its kind) of top and of everything under it, in the order of the names."""
+    what = kind(top)
+    yield top, what
+    if what == stat.S_IFDIR:
+        for name in sorted(os.listdir(top)):
+            yield from walk(os.path.join(top, name))
+
+
+def make_dir(path, new=False):
+    """A directory with those above it; new: without what was in it. OSError if a link or
+    anything else is in the way: nothing is made or removed behind one."""
+    if new and folder(path):
+        shutil.rmtree(path)
+    if kind(path) not in (None, stat.S_IFDIR):
+        raise OSError(errno.ENOTDIR, "not a directory", path)
+    os.makedirs(path, exist_ok=True)
+
+
+def not_plain(top):
+    """What is under a directory (or is there in its place) and will not arrive: a line each
+    for everything but regular files and the directories that have some."""
+    lines = []
+    for path, what in walk(top):
+        if what == stat.S_IFDIR and not os.listdir(path):
+            lines.append(f"{path} (an empty directory)")
+        elif what not in (None, stat.S_IFDIR, stat.S_IFREG):
+            lines.append(f"{path} (no regular file)")
+    return lines
+
+
+def copy(src, dest):
+    """Copies a file, or the regular files of a directory (not_plain names the rest), if it is
+    there; returns [src] then, else []."""
+    if not plain(src) and not folder(src):
+        return []
+    if folder(src):
+        make_dir(dest, new=True)
+    for path, what in walk(src):
+        to = dest if path == src else os.path.join(dest, os.path.relpath(path, src))
+        if what == stat.S_IFDIR:
+            make_dir(to)
+        elif what == stat.S_IFREG:
+            make_dir(os.path.dirname(to))
+            with opened(path, "rb") as a, opened(to, "wb") as b:
+                shutil.copyfileobj(a, b, 1 << 20)
+    return [src]
+
+
+def sha256(path):
+    """The checksum of a regular file, or None if there is no such file."""
+    digest = hashlib.sha256()
+    try:
+        with opened(path, "rb") as f:
+            for piece in iter(lambda: f.read(1 << 20), b""):
+                digest.update(piece)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def size(path):
+    """The size of a regular file with something in it, else None."""
+    return os.lstat(path).st_size or None if plain(path) else None
+
+
 def load_json(path, default=None):
     try:
-        with open(path, encoding="utf-8") as f:
+        with opened(path) as f:
             return json.load(f)
     except (OSError, ValueError):
         return default
 
 
 def write_json(path, value):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    make_dir(os.path.dirname(path))
+    with opened(path, "w") as f:
         json.dump(value, f, indent=2)
         f.write("\n")
 
@@ -185,7 +308,7 @@ def set_output(name, value):
 def begin(number):
     cmds = plan()[number - 1]
     write_json(os.path.join(CI, "part.json"), {"part": number, "of": PARTS, "commands": cmds})
-    with open(os.path.join(CI, "part.list"), "w", encoding="utf-8") as f:
+    with opened(os.path.join(CI, "part.list"), "w") as f:
         f.write(f"# Part {number} of {PARTS} of test/ci.list and its drop-ins, written by test/ci-parts.py.\n")
         f.writelines(cmd + "\n" for cmd in cmds if cmd != SMOKE)
     set_output("smoke", "true" if SMOKE in cmds else "false")
@@ -212,7 +335,7 @@ def image_checksums():
 
 def recipe_keys():
     """The keys of recipe.conf this script needs."""
-    with open("recipe.conf", encoding="utf-8") as f:
+    with opened("recipe.conf") as f:
         text = f.read()
     keys = {}
     for key in ("PRODUCT_ID", "VARIANT", "VARIANTS"):
@@ -221,56 +344,23 @@ def recipe_keys():
     return keys
 
 
-def plain(path):
-    """Whether this is a regular file. Not a directory, which exists and has a size too; and
-    not a symbolic link: no job makes one, an artifact has the file it points to in its place
-    (one that is not for the report, for all we know), and site/add_run.py leaves it out."""
-    try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
-    except OSError:
-        return False
-
-
-def not_plain(top):
-    """What is under a directory (or is there in its place) and will not arrive: a line each
-    for everything but regular files and the directories that have some."""
-    if not os.path.lexists(top) or plain(top):
-        return []
-    if os.path.islink(top) or not os.path.isdir(top):
-        return [f"{top} (no regular file)"]
-    names = sorted(os.listdir(top))
-    return [line for name in names for line in not_plain(os.path.join(top, name))] if names else [f"{top} (an empty directory)"]
-
-
-def sha256(path):
-    """The checksum of a regular file, or None if there is no such file."""
-    if not plain(path):
-        return None
-    digest = hashlib.sha256()
-    try:
-        with open(path, "rb") as f:
-            for piece in iter(lambda: f.read(1 << 20), b""):
-                digest.update(piece)
-    except OSError:
-        return None
-    return digest.hexdigest()
-
-
-def size(path):
-    """The size of a regular file with something in it, else None."""
-    return os.lstat(path).st_size or None if plain(path) else None
-
-
 def end(name, marks):
     """Collects what this job hands on; whatever is missing is not there, and join says so."""
-    dest = os.path.join(OUT, name if name == "build" else f"part-{name}")
-    shutil.rmtree(dest, ignore_errors=True)
-    os.makedirs(dest)
+    job = name if name == "build" else f"part-{name}"
+    dest = os.path.join(OUT, job)
+    # All of out/parts is uploaded, so nothing else may be in it, and all else is under these.
+    refused = [f"{place} is not a directory" for place in ("out", CI, OUT, dest) if kind(place) not in (None, stat.S_IFDIR)]
+    if folder(OUT):
+        refused += [f"{os.path.join(OUT, other)} is not from this job" for other in sorted(os.listdir(OUT)) if other != job]
+    if refused:
+        print(f"::error::{job} hands on nothing: {'; '.join(refused)}")
+        return 1
+    make_dir(dest, new=True)
     # The end of the last step: the time from here on is the collecting.
     now = int(time.time())
     if marks and plain(marks):
-        shutil.copyfile(marks, os.path.join(dest, "marks"))
-        with open(os.path.join(dest, "marks"), "a", encoding="utf-8") as f:
+        copy(marks, os.path.join(dest, "marks"))
+        with opened(os.path.join(dest, "marks"), "a") as f:
             f.write(f"{now} end\n")
     if name == "build":
         product = recipe_keys()["PRODUCT_ID"]
@@ -301,20 +391,23 @@ def film(dest):
     """Copies the recording of the installed system if it is whole: the pictures as the record
     has them (test/ci-film.py) and every part of the film, which is what test/film_record.py
     has at its end, after it looked for the secrets. Else a record with the reason only."""
-    if not os.path.isdir(FILM):
+    names = ("record.json", "frames.bin")
+    if kind(FILM) is None:
         return []
-    try:
-        missing = missing_steps(ci_film().Recording(FILM).steps)
-        reason = f"the recording is not whole: it is not the parts of the film in their order ({missing})" if missing else ""
-    except Exception as e:  # whatever it is, no picture leaves this machine
-        reason = str(e) if type(e).__name__ == "FilmError" else f"the recording cannot be checked: {type(e).__name__}"
-    if not reason and not all(plain(os.path.join(FILM, name)) for name in ("record.json", "frames.bin")):
-        reason = "the recording is not whole: it is not two regular files"
+    # Before test/ci-film.py opens them.
+    if not folder(FILM) or any(kind(os.path.join(FILM, name)) not in (None, stat.S_IFREG) for name in names):
+        reason = "the recording is not whole: it is not two regular files in a directory"
+    else:
+        try:
+            missing = missing_steps(ci_film().Recording(FILM).steps)
+            reason = f"the recording is not whole: it is not the parts of the film in their order ({missing})" if missing else ""
+        except Exception as e:  # whatever it is, no picture leaves this machine
+            reason = str(e) if type(e).__name__ == "FilmError" else f"the recording cannot be checked: {type(e).__name__}"
     if reason:
         write_json(os.path.join(dest, "record.json"), {"error": reason})
         print(f"ci-parts: no picture of the recording is handed on: {reason}")
         return ["why there is no recording"]
-    return [src for name in ("record.json", "frames.bin") for src in copy(os.path.join(FILM, name), os.path.join(dest, name))]
+    return [src for name in names for src in copy(os.path.join(FILM, name), os.path.join(dest, name))]
 
 
 def ci_film():
@@ -334,21 +427,6 @@ def missing_steps(steps):
     return "" if got == wanted else ", ".join(s for s in wanted if s not in got) or f"{len(got)} of {len(wanted)}"
 
 
-def copy(src, dest):
-    """Copies a file, or the regular files of a directory (not_plain names the rest), if it is
-    there; returns [src] then, else []."""
-    if os.path.isdir(src) and not os.path.islink(src):
-        shutil.rmtree(dest, ignore_errors=True)
-        shutil.copytree(src, dest, ignore=lambda base, names: [
-            n for n in names if not plain(p := os.path.join(base, n)) and (os.path.islink(p) or not os.path.isdir(p))])
-    elif plain(src):
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copyfile(src, dest)
-    else:
-        return []
-    return [src]
-
-
 # --- the joining ----------------------------------------------------------------------------
 
 
@@ -356,7 +434,7 @@ def read_marks(path):
     """[(epoch, step), ...]; the last one is "end"."""
     marks = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with opened(path) as f:
             for line in f:
                 epoch, _, name = line.strip().partition(" ")
                 if epoch.isdigit() and name:
@@ -388,19 +466,17 @@ def join_left(places, problems):
     ...], the part of the showcase first."""
     came_from = {}
     for number, place in places:
-        for base, _, files in os.walk(place):
-            for name in sorted(files):
-                path = os.path.join(base, name)
-                rel = os.path.relpath(path, place)
-                dest = os.path.join(CI, rel)
-                if rel == os.path.join("showcase", "index.json"):
-                    continue
-                if rel not in came_from:
-                    came_from[rel] = number
-                    if not copy(path, dest):
-                        problems.append(f"part {number} handed on out/ci/{rel}, which is no file")
-                elif not plain(path) or sha256(dest) != sha256(path):
-                    problems.append(f"part {came_from[rel]} and part {number} left another out/ci/{rel} each")
+        for path, what in walk(place):
+            rel = os.path.relpath(path, place)
+            if path == place or what == stat.S_IFDIR or rel == os.path.join("showcase", "index.json"):
+                continue
+            dest = os.path.join(CI, rel)
+            if rel not in came_from:
+                came_from[rel] = number
+                if not copy(path, dest):
+                    problems.append(f"part {number} handed on out/ci/{rel}, which is no file")
+            elif not plain(path) or sha256(dest) != sha256(path):
+                problems.append(f"part {came_from[rel]} and part {number} left another out/ci/{rel} each")
 
 
 def join_showcase(places, problems):
@@ -409,8 +485,8 @@ def join_showcase(places, problems):
     joined, seen = None, {}
     for number, place in places:
         directory = os.path.join(place, "showcase")
-        if not os.path.isdir(directory):
-            continue
+        if not folder(directory):
+            continue  # none, or no directory: not_plain said so
         index = load_json(os.path.join(directory, "index.json"))
         captures = index.get("captures") if isinstance(index, dict) else None
         if not isinstance(captures, list) or not captures:
@@ -453,8 +529,8 @@ def build_problems(build, build_dir):
     if not isinstance(sizes, dict) or not all(is_count(sizes.get(k), 1) for k in ("uki", "iso", "initrd")):
         problems.append(f"{who} did not say how large they are")
     try:
-        with open(os.path.join(build_dir, "boot.log"), encoding="utf-8", errors="replace") as f:
-            booted = re.search(r"OS-READY after [0-9.]+s", f.read())
+        with opened(os.path.join(build_dir, "boot.log"), "rb") as f:
+            booted = re.search(rb"OS-READY after [0-9.]+s", f.read())
     except OSError:
         booted = None
     if not booted:
@@ -483,32 +559,32 @@ def smoke_report_problem(report):
 def is_png(path):
     if not plain(path):
         return False
-    with open(path, "rb") as f:
+    with opened(path, "rb") as f:
         return f.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE
 
 
 def join(directory):
     # If this script does not come to its end, the report of the run must not look good.
-    shutil.rmtree(CI, ignore_errors=True)
-    os.makedirs(CI)
+    make_dir(CI, new=True)
     write_json(os.path.join(CI, "parts.json"), {"problems": ["the joining of the parts did not come to its end"]})
     problems = []
+    directory = outer(directory)
     cmds = listed_commands()
     planned = split(cmds + [SMOKE], known_seconds(), PARTS)
     jobs = {"build": os.environ.get("BUILD_RESULT", ""), "part": os.environ.get("PARTS_RESULT", "")}
     build_dir = os.path.join(directory, "build")
     build = load_json(os.path.join(build_dir, "build.json"))
     built = build.get("images") if isinstance(build, dict) and isinstance(build.get("images"), dict) else {}
+    # First, because the rest may follow from it.
+    jobs_of_the_plan = ["build", *(f"part-{k}" for k in range(1, PARTS + 1))]
+    if folder(directory):
+        problems += [f"{name} is of no job of the plan" for name in sorted(os.listdir(directory)) if name not in jobs_of_the_plan]
+    for name in jobs_of_the_plan:
+        problems += [f"handed on, and no file: {os.path.relpath(line, directory)}" for line in not_plain(os.path.join(directory, name))]
     if jobs["build"] != "success":
         problems.append(f"the job that builds the images ended with '{jobs['build']}'")
     else:
         problems += build_problems(build, build_dir)
-
-    jobs_of_the_plan = ["build", *(f"part-{k}" for k in range(1, PARTS + 1))]
-    if os.path.isdir(directory):
-        problems += [f"{name} is of no job of the plan" for name in sorted(os.listdir(directory)) if name not in jobs_of_the_plan]
-    for name in jobs_of_the_plan:
-        problems += [f"handed on, and no file: {os.path.relpath(line, directory)}" for line in not_plain(os.path.join(directory, name))]
 
     # Everything the parts have, whoever was to run it.
     found = {}  # command -> [(part number, result)]
@@ -579,7 +655,7 @@ def join(directory):
     if results:
         write_json(os.path.join(CI, "ci-tests.json"), results)
         md = ci_list.table(results)
-        with open(os.path.join(CI, "ci-tests.md"), "w", encoding="utf-8") as f:
+        with opened(os.path.join(CI, "ci-tests.md"), "w") as f:
             f.write(md)
     copy(os.path.join(build_dir, "boot.log"), os.path.join(CI, "boot.log"))
     for _, _, part_dir in smoke[:1]:
@@ -628,7 +704,7 @@ def new_seconds(path):
     """Prints a new test/ci-seconds: the head of the present one, then the seconds of <path>,
     the ci-tests.json or run.json of a run (the published page of a run links its run.json),
     for every command of the list. What <path> does not have keeps the number it had."""
-    data = load_json(path)
+    data = load_json(os.path.realpath(path))
     run = data if isinstance(data, dict) else {}
     tests = data if isinstance(data, list) else (run.get("ci") or {}).get("tests")
     if not isinstance(tests, list):
@@ -640,7 +716,7 @@ def new_seconds(path):
     steps = {name.rpartition(": ")[2]: seconds for name, seconds in ci.get("steps_s") or []}
     if SMOKE_STEPS[0] in steps:
         known[SMOKE] = sum(steps.get(name, 0) for name in SMOKE_STEPS) + (MORE_STARTS_SECONDS if ci.get("branch") == "main" else 0)
-    with open(SECONDS, encoding="utf-8") as f:
+    with opened(SECONDS) as f:
         for line in f:
             if not line.startswith("#"):
                 break
@@ -658,7 +734,7 @@ def main():
         if len(args) == 2 and args[0] == "begin" and args[1].isdigit() and 1 <= int(args[1]) <= PARTS:
             return begin(int(args[1]))
         if len(args) == 2 and args[0] == "end" and (args[1] == "build" or args[1].isdigit()):
-            return end(args[1], os.path.join(os.environ["RUNNER_TEMP"], "ci-marks") if os.environ.get("RUNNER_TEMP") else "")
+            return end(args[1], outer(os.path.join(os.environ["RUNNER_TEMP"], "ci-marks")) if os.environ.get("RUNNER_TEMP") else "")
         if len(args) == 2 and args[0] == "join":
             return join(args[1])
         if len(args) == 2 and args[0] == "seconds":

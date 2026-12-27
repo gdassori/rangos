@@ -103,10 +103,11 @@ jobs:
           overwrite: true
 
       - name: Collect what this job reports (test/ci-parts.py)
+        id: collect
         if: always()
         run: python3 test/ci-parts.py end build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ always() && steps.collect.outcome == 'success' }}
         with:
           name: part-build
           path: out/parts/
@@ -207,14 +208,16 @@ jobs:
           test/film-record.sh || echo "::warning::no film of this run, see the line FILM above"
 
       # Also when a test failed or the part ran out of time: the results it has go into the
-      # report, and the job `test` names what is missing.
+      # report, and the job `test` names what is missing. Nothing is uploaded if this step
+      # fails: out/parts may then be a link, and an upload follows those.
       - name: Collect what this part reports (test/ci-parts.py)
+        id: collect
         if: always()
         env:
           SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
         run: python3 test/ci-parts.py end ${{ matrix.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ always() && steps.collect.outcome == 'success' }}
         with:
           name: part-${{ matrix.part }}
           path: out/parts/
