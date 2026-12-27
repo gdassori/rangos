@@ -415,6 +415,9 @@ design (9, 6); views (7).
     cut counts as any other end. After an interruption, at whatever step, it says what to do: with the old id in it the
     reset is undone, with the new id it is finished, and a box whose id it does not have is half made and goes. The next request
     says which, and does it after the yes, not before. It deletes no file of the home, the box's own home included.
+    When the file is replaced and only the sync after it fails, that is no failed change: the new box and its commands stay,
+    the message says that they are not known to be safely on the disk, and no box goes in that request. Each request writes the
+    file again and syncs it before it does anything else, so no box is removed on a state that a power cut could take back.
   - *Which box is ours, a label says* (`PRODUCT_ID.box=deb`, from its creation on), never its name. A container somebody made
     with the name `deb` or `deb.before-reset` is not touched, with `--yes` neither: the request is refused, with the command to
     rename it. So is a request when a file of the person has the name of an exported command.

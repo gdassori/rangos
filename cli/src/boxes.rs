@@ -272,22 +272,37 @@ fn free_mib(df: &str) -> Option<u64> {
     Some(f.get(at.checked_sub(1)?)?.parse::<u64>().ok()? / 1024)
 }
 
-/// Writes `bytes` to `path` in one step, with the mode `mode`. It is on the disk then: what is
-/// done after it cannot get there before it, whenever the power goes.
-fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+/// Of a change that is in place: `Err` if it is not known to be safely on the disk too. That is
+/// no failed change: nothing may be put back for it, and nothing it replaces removed.
+type Synced = Result<(), String>;
+
+/// Opens a directory, and makes it before if it is not there. One that cannot be opened cannot
+/// be synced later: this comes before any change in it.
+fn open_dir(dir: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).and_then(|_| std::fs::File::open(dir)).map_err(|e| format!("cannot open {}: {e}", dir.display()))
+}
+
+fn sync_dir(dir: &std::fs::File, path: &Path) -> Synced {
+    #[cfg(test)]
+    tests::sync_fails(dir, path)?;
+    dir.sync_all().map_err(|e| format!("{} cannot be synced: {e}", path.display()))
+}
+
+/// Writes `bytes` to `path` in one step, with the mode `mode`. `Err`: `path` is as it was. When
+/// it is `Synced`, what is done after it cannot get to the disk before it, whenever the power goes.
+fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<Synced, String> {
     let dir = path.parent().unwrap_or(Path::new("/"));
-    std::fs::create_dir_all(dir).map_err(failed)?;
+    let open = open_dir(dir)?;
     let new = dir.join(format!(".new-{}", std::process::id()));
     let done = std::fs::write(&new, bytes)
         .and_then(|_| std::fs::set_permissions(&new, std::fs::Permissions::from_mode(mode)))
         .and_then(|_| std::fs::File::open(&new)?.sync_all())
-        .and_then(|_| std::fs::rename(&new, path))
-        .and_then(|_| std::fs::File::open(dir)?.sync_all());
-    if done.is_err() {
+        .and_then(|_| std::fs::rename(&new, path));
+    if let Err(e) = done {
         let _ = std::fs::remove_file(&new);
+        return Err(format!("cannot write {}: {e}", path.display()));
     }
-    done.map_err(failed)
+    Ok(sync_dir(&open, dir))
 }
 
 /// What the module works with: the places of the account, and the two programs.
@@ -412,13 +427,13 @@ impl Boxes {
 
     /// Brings what `look` found to the plain case, one complete box called `deb` that the state
     /// names, or none; and returns the state. The request was agreed to. It goes by ids, and each
-    /// step leaves something this can go on from.
+    /// step leaves something this can go on from. The state is written again even if it is right:
+    /// the request that wrote it may not have got it to the disk, and it has to be there before a
+    /// box is removed, here or later.
     fn settle(&self, found: &Found) -> Result<State, String> {
         let state = State { id: found.good().cloned().unwrap_or_default(), commands: found.state.clone().map_or_else(|| self.exported(), |s| s.commands) };
-        if found.left().is_some() || found.state.as_ref() != Some(&state) {
-            self.publish(&state.commands)?;
-            write(&self.state_file(), state.text().as_bytes(), 0o600)?;
-        }
+        self.ready(&state)?;
+        self.record(&state)?.map_err(|e| format!("{e}; no box was removed"))?;
         let good = found.good();
         for id in [&found.new, &found.old].into_iter().flatten().filter(|c| Some(*c) != good) {
             self.remove(id)?;
@@ -497,7 +512,8 @@ impl Boxes {
         let fresh = std::fs::metadata(&stamp).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age < LISTS_AGE);
         if !fresh {
             if self.apt(&["update"]) {
-                write(&stamp, b"", 0o644)?;
+                // Lost, it costs one more update.
+                let _ = write(&stamp, b"", 0o644)?;
             } else {
                 // A file whose dependencies are there needs no list.
                 io.fail("ao: the package lists of the box cannot be fetched: going on with the ones it has");
@@ -535,38 +551,55 @@ impl Boxes {
         list.keys().filter(|n| there(n)).map(|n| Ok((n.clone(), commands_in(&self.ask(&["exec", BOX, "dpkg-query", "-L", n]).ok_or_else(|| failed(&format!("which files {n} has")))?)))).collect()
     }
 
-    /// Makes the export directory hold the scripts of `commands` and no other of ours.
-    fn publish(&self, commands: &Commands) -> Result<(), String> {
+    /// Makes the export directory hold the scripts of `commands` and no other of ours. All of them
+    /// are in place also when they cannot be synced.
+    fn publish(&self, commands: &Commands) -> Result<Synced, String> {
         self.foreign(commands)?;
+        let open = open_dir(&self.exports())?;
+        let mut synced = Ok(());
         for (name, path) in commands {
-            write(&self.exports().join(name), script(name, path, &self.label).as_bytes(), 0o755)?;
+            synced = synced.and(write(&self.exports().join(name), script(name, path, &self.label).as_bytes(), 0o755)?);
         }
         for name in self.exported().into_keys().filter(|n| !commands.contains_key(n)) {
             let file = self.exports().join(name);
             std::fs::remove_file(&file).map_err(|e| format!("cannot remove {}: {e}", file.display()))?;
         }
-        Ok(())
+        Ok(synced.and(sync_dir(&open, &self.exports())))
+    }
+
+    /// What would stop `record`, as far as it can be known before anything is changed.
+    fn ready(&self, state: &State) -> Result<(), String> {
+        self.foreign(&state.commands)?;
+        open_dir(&self.exports())?;
+        open_dir(&self.data.join("boxes")).map(|_| ())
+    }
+
+    /// Publishes the commands of `state`, and then writes it. `Err`: the state file is as it was.
+    fn record(&self, state: &State) -> Result<Synced, String> {
+        self.publish(&state.commands)??;
+        write(&self.state_file(), state.text().as_bytes(), 0o600)
     }
 
     /// Publishes the commands of `list`, and makes `id` the box: the last thing that can fail.
-    /// Returns the new state, and the commands of the packages `of`. When it fails, the scripts
-    /// are those of `was` again.
-    fn commit(&self, id: &str, list: &List, of: &[String], was: &State) -> Result<(State, Vec<String>), String> {
+    /// Returns the new state, the commands of the packages `of`, and whether it is on the disk.
+    /// `Err`: the state is still `was`, and the scripts are its own again.
+    fn commit(&self, id: &str, list: &List, of: &[String], was: &State) -> Result<(State, Vec<String>, Synced), String> {
         let by_package = self.commands(list)?;
         let asked = of.iter().filter_map(|n| by_package.get(n)).flat_map(|c| c.keys().cloned()).collect();
         let state = State { id: id.to_string(), commands: by_package.into_values().flatten().collect() };
-        let done = self.publish(&state.commands).and_then(|_| write(&self.state_file(), state.text().as_bytes(), 0o600));
-        if let Err(e) = done {
-            return Err(match self.publish(&was.commands) {
-                Ok(()) => e,
-                Err(e2) => format!("{e}; and the commands are not as they were: {e2}"),
-            });
+        self.ready(&state)?;
+        match self.record(&state) {
+            Ok(synced) => Ok((state, asked, synced)),
+            Err(e) => Err(match self.publish(&was.commands) {
+                Ok(_) => e,
+                Err(e2) => format!("{e}; and the commands may not be as they were: {e2}"),
+            }),
         }
-        Ok((state, asked))
     }
 
     /// Makes a new box with `words` in it and the commands of `list`, in place of the one `was`
-    /// names, if any. When it fails that one is back, with its commands. It is removed last.
+    /// names, if any. When it fails that one is back, with its commands. It is removed last, and
+    /// not by this request if the new state is not known to be on the disk.
     fn replace(&self, was: &State, words: &[String], list: &List, io: &mut Io) -> Result<(State, Vec<String>), String> {
         let old = !was.id.is_empty();
         let names: Vec<String> = list.keys().cloned().collect();
@@ -583,7 +616,7 @@ impl Boxes {
             }
             self.commit(&id, list, &names, was)
         })();
-        let new = match done {
+        let (state, commands, synced) = match done {
             Ok(new) => new,
             Err(e) => {
                 let after = match self.look().and_then(|f| self.settle(&f)) {
@@ -594,10 +627,11 @@ impl Boxes {
                 return Err(format!("{e}; {after}"));
             }
         };
+        synced.map_err(|e| format!("the new box is in place, with its commands, but it is not known to be safely on the disk ({e}); no box was removed, and the next request goes on from here"))?;
         if old {
             self.remove(&was.id).map_err(|e| format!("the new box is ready, but {e}"))?;
         }
-        Ok(new)
+        Ok((state, commands))
     }
 
     /// What `apt-get install` gets to put a list back, and the names of the packages whose file
@@ -669,8 +703,8 @@ impl Boxes {
             list.insert(name.clone(), i >= a.names.len());
         }
         let done = done.and_then(|_| self.commit(&state.id, &list, &names, &state).map_err(|e| format!("installed in the box, but not recorded, and its commands are not exported: {e}")));
-        let commands = match done {
-            Ok((_, commands)) => commands,
+        let (commands, synced) = match done {
+            Ok((_, commands, synced)) => (commands, synced),
             Err(e) => {
                 for (copy, _) in &new {
                     let _ = std::fs::remove_file(copy);
@@ -681,7 +715,7 @@ impl Boxes {
         for (copy, name) in new {
             std::fs::rename(&copy, self.file_of(&name)).map_err(|e| format!("cannot keep the file of {name}: {e}"))?;
         }
-        write(&self.list, list_text(&list).as_bytes(), 0o644)?;
+        synced.and(write(&self.list, list_text(&list).as_bytes(), 0o644)?).map_err(|e| format!("{} installed in the box, with the commands, but it is not known to be safely on the disk ({e}); the same request again makes sure of it", names.join(" ")))?;
         io.say(&format!("ao: installed in the box {BOX}: {}", names.join(" ")));
         if commands.is_empty() {
             io.say(&format!("ao: no command came with it; a shell in the box: distrobox enter {BOX}"));
@@ -850,6 +884,7 @@ pub fn run_box(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -1050,7 +1085,7 @@ mod tests {
         }
         std::os::unix::fs::symlink(f.b.exports().join("hello"), &own[3]).unwrap();
         // An exported command of a package that is no longer listed goes.
-        write(&f.b.exports().join("stale"), script("stale", "/usr/bin/stale", &f.b.label).as_bytes(), 0o755).unwrap();
+        write(&f.b.exports().join("stale"), script("stale", "/usr/bin/stale", &f.b.label).as_bytes(), 0o755).unwrap().unwrap();
         // A file the backup did not bring back.
         std::fs::write(&f.b.list, "hello\ngone file\n").unwrap();
         f.log();
@@ -1096,6 +1131,147 @@ mod tests {
         f.fail("");
         assert_eq!(f.call(&["hello"], true).0, 0);
         assert!(f.names().lines().count() == 1 && !f.names().contains("box1"), "{}", f.names());
+    }
+
+    thread_local! {
+        /// Whether the sync of a directory fails now, in this test: its path is the argument.
+        static NO_SYNC: std::cell::RefCell<Option<Box<dyn Fn(&Path) -> bool>>> = const { std::cell::RefCell::new(None) };
+    }
+    pub(super) fn sync_fails(open: &std::fs::File, dir: &Path) -> Synced {
+        assert_eq!(open.metadata().unwrap().ino(), dir.metadata().unwrap().ino());
+        match NO_SYNC.with_borrow(|f| f.as_ref().is_some_and(|f| f(dir))) {
+            true => Err(format!("{}: injected", dir.display())),
+            false => Ok(()),
+        }
+    }
+    impl Fake {
+        /// From now on `dir` cannot be synced while the state file has the line `line`.
+        fn no_sync(&self, dir: &Path, line: &'static str) {
+            let (dir, state) = (dir.to_path_buf(), self.b.state_file());
+            NO_SYNC.set(Some(Box::new(move |d| d == dir && std::fs::read_to_string(&state).is_ok_and(|t| t.lines().any(|l| l == line)))));
+        }
+        fn state(&self) -> State {
+            State::parse(&std::fs::read_to_string(self.b.state_file()).unwrap())
+        }
+    }
+
+    extern "C" {
+        /// Of this thread only, and with it root's right to open everything (setfsuid(2)).
+        fn setfsuid(uid: u32) -> i32;
+    }
+    struct NotRoot;
+    impl NotRoot {
+        fn over(f: &Fake) -> NotRoot {
+            if pkg::is_root() {
+                assert!(Command::new("chown").args(["-R", "65534"]).arg(&f.dir).status().unwrap().success());
+                unsafe { setfsuid(65534) };
+            }
+            NotRoot
+        }
+    }
+    impl Drop for NotRoot {
+        fn drop(&mut self) {
+            if pkg::is_root() {
+                unsafe { setfsuid(0) };
+            }
+        }
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_written_changes_nothing() {
+        let f = Fake::new("closed");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        let both = "box1 deb.before-reset deb\nbox2 deb deb\n";
+        f.put(both);
+        let was = f.state();
+        let script = f.b.exports().join("hello");
+        let file = script.metadata().unwrap().ino();
+        let _user = NotRoot::over(&f);
+        for dir in [f.b.data.join("boxes"), f.b.exports()] {
+            let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+            // A rename works in it, opening it does not.
+            mode(0o300);
+            assert!(std::fs::File::open(&dir).is_err());
+            let e = f.b.commit("box2", &List::from([("tool".to_string(), false)]), &[], &was).unwrap_err();
+            assert!(e.contains("Permission denied") && !e.contains("may not be"), "{e}");
+            assert_eq!((f.state(), f.names().as_str()), (was.clone(), both));
+            assert_eq!(script.metadata().unwrap().ino(), file, "the script was written again");
+            // A whole request ends right after the yes.
+            f.log();
+            for words in [&["tool"][..], &[]] {
+                let (code, _, err) = f.call(words, true);
+                assert!(code == 1 && err.contains("Permission denied"), "{err}");
+                assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
+            }
+            mode(0o700);
+            assert_eq!((f.state(), f.exports(), f.names().as_str()), (was.clone(), vec!["hello".to_string()], both));
+        }
+        assert_eq!(f.b.settle(&f.b.look().unwrap()).unwrap().id, "box1");
+        assert_eq!((f.names().as_str(), f.exports()), ("box1 deb deb\n", vec!["hello".to_string()]));
+    }
+
+    #[test]
+    fn a_reset_whose_state_is_not_synced_stays_and_removes_no_box() {
+        let f = Fake::new("unsynced");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        std::fs::write(&f.b.list, "tool\n").unwrap();
+        f.no_sync(&f.b.data.join("boxes"), "box2");
+        let both = "box1 deb.before-reset deb\nbox2 deb deb\n";
+        // The reset, and then a next request while the disk is no better.
+        for (words, says) in [(&[][..], "the new box is in place, with its commands, but it is not known to be safely on the disk"), (&["tool"], "; no box was removed")] {
+            f.log();
+            let (code, _, err) = f.call(words, true);
+            assert!(code == 1 && err.contains(says) && err.contains("no box was removed") && !err.contains("is back"), "{err}");
+            assert_eq!((f.names().as_str(), f.state().id.as_str(), f.exports()), (both, "box2", vec!["tool".to_string()]));
+            assert_eq!(f.state().commands.into_keys().collect::<Vec<_>>(), ["tool"]);
+            assert!(!f.log().contains("podman rm "));
+        }
+        NO_SYNC.set(None);
+        assert_eq!(f.call(&["tool"], true).0, 0);
+        assert_eq!((f.names().as_str(), f.exports()), ("box2 deb deb\n", vec!["tool".to_string()]));
+    }
+
+    #[test]
+    fn a_package_whose_state_is_not_synced_is_installed_and_listed() {
+        let f = Fake::new("unsynced-deb");
+        // The first box, whose state is the only thing that is not safe: nothing is left to do,
+        // and still the next request does not go on before it is.
+        f.no_sync(&f.b.data.join("boxes"), "box1");
+        assert_eq!(f.call(&["hello"], true).0, 1);
+        assert_eq!((f.names().as_str(), f.state().id.as_str()), ("box1 deb deb\n", "box1"));
+        assert!(f.b.look().unwrap().left().is_none());
+        f.log();
+        assert_eq!(f.call(&[], true).0, 1);
+        assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
+        NO_SYNC.set(None);
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        // A file, in the box that is there.
+        let deb = f.dir.join("home/x.deb");
+        std::fs::write(&deb, "Package: tool\n").unwrap();
+        f.no_sync(&f.b.data.join("boxes"), "/usr/bin/tool");
+        let (code, _, err) = f.call(&[deb.to_str().unwrap()], true);
+        assert!(code == 1 && err.contains("tool installed in the box, with the commands, but it is not known to be safely on the disk"), "{err}");
+        assert_eq!(f.exports(), ["hello", "tool"]);
+        assert_eq!(f.state().commands.into_keys().collect::<Vec<_>>(), ["hello", "tool"]);
+        assert!(f.b.file_of("tool").is_file() && f.b.read_list().unwrap().contains_key("tool"));
+        NO_SYNC.set(None);
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        assert_eq!(f.exports(), ["hello", "tool"]);
+    }
+
+    #[test]
+    fn commands_that_are_not_synced_are_put_back_before_the_state_changes() {
+        let f = Fake::new("unsynced-bin");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        let was = f.state();
+        f.put("box1 deb.before-reset deb\nbox2 deb deb\n");
+        f.no_sync(&f.b.exports(), "box1");
+        let list = List::from([("hello".to_string(), false), ("tool".to_string(), false)]);
+        assert!(f.b.commit("box2", &list, &[], &was).unwrap_err().ends_with("injected"));
+        assert_eq!((f.state(), f.exports()), (was, vec!["hello".to_string()]));
+        NO_SYNC.set(None);
+        assert_eq!(f.b.settle(&f.b.look().unwrap()).unwrap().id, "box1");
+        assert_eq!(f.names(), "box1 deb deb\n");
     }
 
     /// Runs `first` once for each call of a program it makes, dead from that call on, and looks at
@@ -1150,7 +1326,7 @@ mod tests {
     #[test]
     fn a_first_request_stopped_at_any_call_leaves_no_box_that_passes_for_a_complete_one() {
         // The list of a backup: what makes the difference between a box and a complete one.
-        stopped_at_each_call("stop-first", |f| write(&f.b.list, b"hello\n", 0o644).unwrap(), &["hello"]);
+        stopped_at_each_call("stop-first", |f| write(&f.b.list, b"hello\n", 0o644).unwrap().unwrap(), &["hello"]);
     }
 
     #[test]
@@ -1159,7 +1335,7 @@ mod tests {
         assert_eq!(f.call(&["hello"], true).0, 0);
         f.put("box1 deb.before-reset deb\nbox2 deb deb\n");
         std::fs::remove_file(f.b.exports().join("hello")).unwrap();
-        write(&f.b.exports().join("newer"), script("newer", "/usr/bin/newer", &f.b.label).as_bytes(), 0o755).unwrap();
+        write(&f.b.exports().join("newer"), script("newer", "/usr/bin/newer", &f.b.label).as_bytes(), 0o755).unwrap().unwrap();
         f.b.settle(&f.b.look().unwrap()).unwrap();
         assert_eq!((f.names().as_str(), f.exports()), ("box1 deb deb\n", vec!["hello".to_string()]));
         // The state file is gone, by hand: the box and its commands are taken as they are.
