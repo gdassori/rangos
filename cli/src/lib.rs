@@ -31,6 +31,7 @@ pub mod launcher;
 pub mod mise;
 pub mod netstate;
 pub mod pkg;
+pub mod power;
 pub mod repair;
 pub mod session;
 mod sha256;
@@ -95,8 +96,8 @@ pub const RANG: Table = Table {
         Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
         Verb { name: "session", group: "session", summary: "the tmux layout, the agent and a shell: start or go back to it", task: "T08.10", run: Some(session::run) },
         Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
-        Verb { name: "power", group: "hardware", summary: "power profile and suspend control", task: "T03.4", run: None },
-        Verb { name: "brightness", group: "hardware", summary: "screen brightness control", task: "T03.4", run: None },
+        Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
+        Verb { name: "brightness", group: "hardware", summary: "the brightness of the screen and of the keyboard", task: "T03.4", run: Some(power::run_brightness) },
         Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5", run: None },
         Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: None },
         Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5", run: None },
@@ -357,7 +358,7 @@ What a package that is only being tried (\\fBao try\\fR) installed and changed i
 Only root may read the /etc repository, and some files of packages. Started by another
 account, \\fBrang diff\\fR looks at the rest, names on stderr what it did not look at, and
 does not exit with 0. It never asks for a password; root's answer is
-\\(lqdoas /usr/libexec/os/ao\\-priv diff\\(rq, which the system's one doas rule permits.
+\\(lqdoas /usr/libexec/os/ao\\-priv diff\\(rq.
 .TP
 .B \\-\\-json
 One JSON object: clean, complete, secrets (path, kind, state), etc (path, state, staged),
@@ -468,6 +469,7 @@ pub fn man_page(table: &Table) -> String {
     if table.bin == "rang" {
         s += AUDIT_MAN;
         s += repair::MAN;
+        s += power::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
@@ -747,6 +749,8 @@ mod tests {
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),
+                    ("rang", "power") => power::USAGE.to_string(),
+                    ("rang", "brightness") => power::BRIGHTNESS_USAGE.to_string(),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
                     _ => String::new(),
                 };

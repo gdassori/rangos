@@ -97,7 +97,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(built, ["rang session", "rang agent start"]);
+        assert_eq!(built, ["rang session", "rang agent start", "rang power suspend", "rang power reboot", "rang power off"]);
     }
 
     #[test]
