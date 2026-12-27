@@ -34,7 +34,23 @@ PART = PASSPHRASE[4:11]
 
 SERVICES = ("\n * ERROR: zz-broken failed to start\n", " * zz-slow has taken its time\n")
 FAILED = "Did not start: zz-broken (see /var/log/messages)\n"
-PROMPT = "rangos:~$ "
+# The launcher, with the lines of its box as the console's font has them, one byte per row of
+# pixels; the reader has no glyph for them.
+FRAME = {"\u2500": "00" * 7 + "ff" + "00" * 8, "\u2502": "18" * 16,
+         "\u250c": "00" * 7 + "1f" + "18" * 8, "\u2510": "00" * 7 + "f8" + "18" * 8, "\u251c": "18" * 7 + "1f" + "18" * 8,
+         "\u2524": "18" * 7 + "f8" + "18" * 8, "\u2514": "18" * 7 + "1f" + "00" * 8, "\u2518": "18" * 7 + "f8" + "00" * 8}
+film_test.GLYPHS["console"].update({c: int(bits, 16) for c, bits in FRAME.items()})
+
+
+def box(*entries, footer=""):
+    line, side = "\u2500" * 74, "\u2502"
+    text = [f"\u250c{line}\u2510", f"{side}{' >':<74}{side}", f"\u251c{line}\u2524", f"{side}{'':<74}{side}", *(f"{side}{x:<74}{side}" for x in entries),
+            f"{side}{'':<74}{side}", f"\u251c{line}\u2524", f"{side} {footer:<54}Tab  M-Enter shell {side}", f"\u2514{line}\u2518"]
+    return "".join(f"{'':42}{x}\n" for x in text) + f"{'':62}agent:off  net:off  bat:n/a  10:41\n"
+
+
+BOX = box("   Type the name of a program.")
+USED = box(*(f"   {name:<53}{kind:>15}  " for name, kind in (("sleep", "program"), ("log out", "system"))), footer="Enter  run /usr/bin/sleep")
 CLEAR = object()
 
 
@@ -47,7 +63,7 @@ class Installed(film_test.Console):
         self.then, self.waited, self.cleared = list(then), 0, False
 
     def say(self, text, **how):
-        super().say(text.replace("rangos:~$ ", "") if text.startswith("\nmounted") else text, **how)
+        super().say(text.replace("Tab  M-Enter shell\n> ", "") if text.startswith("\nmounted") else text, **how)
 
     def __call__(self, command, **arguments):
         with self.lock:
@@ -80,7 +96,7 @@ def run(tmp, machine):
     shm, said, login.fails = set(glob.glob("/dev/shm/screen*")), io.StringIO(), 0
     with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
         try:
-            login.on_screen(qemu, "a disk", "the console", "", r"^\S+:~[$]", login.wrong_logged_in)
+            login.on_screen(qemu, "a disk", "the console", "", r"Tab +M-Enter shell", login.wrong_logged_in)
         except Exception as e:
             print(f"it raised {type(e).__name__}: {e}")
             login.fails += 100
@@ -106,20 +122,25 @@ def main():
         check("the part of the passphrase is one the reader lets pass", not film_record.film_read.holds_secret(PART, [PASSPHRASE]))
 
         os.environ["SAYS"] = ""
-        said, fails, left, log = run(tmp, Installed(*SERVICES, CLEAR, FAILED + PROMPT))
+        said, fails, left, log = run(tmp, Installed(*SERVICES, CLEAR, FAILED + BOX))
         check("a start as it should be: every check passes", fails == 0 and said.count("ok   - ") == 3, said)
         check("nothing is left of it, no serial log either", not left and not log, str(left))
 
+        said, fails, left, log = run(tmp, Installed(*SERVICES, CLEAR, FAILED + USED))
+        check("the same with entries in the box, those used most", fails == 0 and said.count("ok   - ") == 3, said)
+
         os.environ["SAYS"] = PASSPHRASE + "\r\n"
-        said, fails, left, log = run(tmp, Installed(*SERVICES, CLEAR, FAILED + PROMPT))
+        said, fails, left, log = run(tmp, Installed(*SERVICES, CLEAR, FAILED + BOX))
         check("the passphrase on the serial line: that check fails, and only that",
               fails == 1 and "FAIL - the console: no secret on the serial line" in said, said.replace(PASSPHRASE, "(the passphrase)"))
 
         for what, machine, failed, told in (
-            ("a row that should not be there", Installed(*SERVICES, CLEAR, PART + "\n" + FAILED + PROMPT),
-             "FAIL - the console: what the services say", "3 rows; not as they should be: rows [0, 1, 2]"),
-            ("something written after the login", Installed(*SERVICES, CLEAR, FAILED + PROMPT, *[" "] * 4, *[PART] * 40),
-             "FAIL - the console: nothing is written there afterwards", "not the same: rows [1]"),
+            ("a row that should not be there", Installed(*SERVICES, CLEAR, PART + "\n" + FAILED + BOX),
+             "FAIL - the console: what the services say", "12 rows; not as they should be: rows [0, 1, 2, 3, 4, 5]"),
+            ("a service that writes into the box", Installed(*SERVICES, CLEAR, FAILED + USED.replace("sleep ", "* " + PART + " ", 1).replace("program", "       ", 1)),
+             "FAIL - the console: what the services say", "12 rows; not as they should be: rows [5]"),
+            ("something written after the login", Installed(*SERVICES, CLEAR, FAILED + BOX, *[" "] * 4, *[PART] * 40),
+             "FAIL - the console: nothing is written there afterwards", "not the same: rows [10]"),
             ("the login does not come", Installed(*SERVICES, PART + "\n" + PASSPHRASE + "\n"), "FAIL - the console: the machine comes to the login",
              "it stopped at: the login (Stuck)"),
             ("the service does not come", Installed(PART + "\n"), "FAIL - the console: the machine comes to the login",

@@ -88,6 +88,8 @@ pub enum Target {
     Shell,
     /// The login shell of the account, by itself: the system action `shell`.
     LoginShell,
+    /// The end of the session: the system action `log out`.
+    LogOut,
     Directory,
 }
 
@@ -484,6 +486,7 @@ impl Index {
                 Sys::Verb { argv, built } => Target::System { argv: Some(argv), built, confirm },
                 Sys::NotYet => Target::System { argv: None, built: false, confirm },
                 Sys::LoginShell => Target::LoginShell,
+                Sys::LogOut => Target::LogOut,
             };
             rows.push(Row::new(Kind::System, name, description, false, target));
         }
