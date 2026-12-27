@@ -260,13 +260,14 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   Rejected: `wifi.iwd.autoconnect=no`, where NM joins by itself: when the first attempt
   after a lost link meets an access point that is not back yet, NM takes iwd's failure for a wrong
   passphrase and does not try again until somebody asks.
-- **After a lost link** iwd joins again, about 20 s after the network is back (`test/wifi.sh`). Known hole,
-  open: if the last scan is less than about 30 s old when the link is lost, the network just joined
-  included, the kernel still lists the access point. iwd tries it at once and fails, and NM (1.58.1)
-  mixes this short attempt up with the end of the old connection: it calls it a wrong passphrase, or asks iwd
-  to disconnect at the next one. Then nothing joins until the user does (`nmcli connection up <network>`
-  works). Seen in 10 of 11 rounds with such an attempt, in emulation, where NM is slow; whether a
-  fast machine has it is not known. Without such an attempt it joined in every round. No setting of iwd or NM was found that closes it.
+- **After a lost link** iwd joins again, about 15 s after the network is back (`test/wifi.sh`), if the last scan
+  was over about 30 s old when the link was lost. Open (F116): if it was not, the network just joined
+  included, the kernel still lists the access point, iwd tries it at once and fails, and NM (1.58.1) mixes
+  this short attempt up with the end of the old connection. It calls it a wrong passphrase, or asks iwd to
+  disconnect at the next one. Then nothing joins until the user does (`nmcli connection up <network>` works).
+  Measured 2026-12-27: not joined again in 10 of 11 rounds within about 30 s of a scan, in 0 of 5 rounds later.
+  That is in emulation only, so far, where NM is slow; `test/wifi.sh` prints one such round as a
+  line `F116  - `. No setting of iwd or NM was found that closes it.
 - **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
   behind it at its prompt. The installer deletes the profile its own attempt made, if it is certain
   which one that is (new, Wi-Fi, of that name, the only one), and says otherwise that the user may

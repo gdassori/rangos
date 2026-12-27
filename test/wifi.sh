@@ -7,7 +7,8 @@
 #     wlan0:wifi:connected and wlan0 has an address of the namespace; a wrong passphrase is
 #     refused in words before;
 #   - out of range and back in range, it joins again by itself, if the last scan is over half a
-#     minute old when it is lost (D03.5 has the other case, which fails);
+#     minute old when the link is lost. The other case mostly fails (F116): it is measured, one
+#     line that is neither ok nor FAIL;
 #   - the installer's wizard lists the networks and joins the selected one (WPA3), also after a
 #     mistyped passphrase;
 #   - what the installer carries over to the disk is enough to join by itself at a first start;
@@ -113,17 +114,31 @@ if [ "${1:-}" = guest ]; then
 	check "the access point answers, and the installer says online" eval 'ping -c 1 -W 5 10.77.1.1 && installer net-state'
 
 	echo "== out of range and back"
-	# What the kernel saw in a scan it forgets after 30 s. Until then iwd tries the access point
-	# that has just gone, and after that attempt nothing joins: a known hole (D03.5), not
-	# tested here. Mostly a network is lost later than that.
+	# lose <seconds>: out of range for 5 s, then so long at most until it has joined again; $n is
+	# how long that took.
+	lose() {
+		echo 2 > "$range"
+		within 60 no connected "$net" || echo "the connection did not go"
+		sleep 5
+		echo 1 > "$range"
+		t=$(date +%s)
+		within "$1" joined "$net" 1; rc=$?
+		n=$(($(date +%s) - t))
+		return $rc
+	}
+	# What the kernel saw in a scan it forgets after 30 s.
 	sleep 35
-	echo 2 > "$range"
-	check "out of range the connection is gone" within 60 no connected "$net"
-	sleep 5
-	echo 1 > "$range"
-	t=$(date +%s)
-	check "back in range it joins again by itself" within 180 joined "$net" 1
-	echo "after $(($(date +%s) - t)) s"
+	check "a link lost 35 s after a scan: back in range it joins again by itself" lose 180
+	echo "after $n s"
+	# Until then iwd tries the access point that has just gone, and mostly nothing joins after
+	# that: an open defect (F116, D03.5). Measured here, not judged.
+	nmcli device wifi list --rescan yes >/dev/null
+	if lose 100; then
+		echo "F116  - a link lost right after a scan: joined again by itself after $n s"
+	else
+		echo "F116  - a link lost right after a scan: not joined again in $n s"
+		timeout 60 nmcli connection up "$net" >/dev/null 2>&1
+	fi
 
 	echo "== the installer's wizard"
 	nmcli connection delete "$net" >/dev/null
