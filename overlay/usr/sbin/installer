@@ -262,6 +262,23 @@ partial_install_notice() {
 		"  wizard: type wipe-and-restart:$(disk_name "$1"); CLI: --wipe-and-restart"
 }
 
+# Run under the installation lock, before any write to the disk. A subsequent
+# layout may have a different fingerprint, even when it is on the same device.
+require_partial_confirmation() {
+	partial=$(partial_install_id "$disk")
+	if [ -n "$partial" ] && [ "$wipe_and_restart" != yes ]; then
+		# Only the wizard's explicit confirmation of this exact layout counts.
+		if [ -z "$background" ] || [ -n "$answers" ] || [ "$(state_get disk)" != "$disk" ] ||
+			[ "$(state_get partial_confirmation)" != "$partial" ]; then
+			partial_install_notice "$disk" >&2
+			if [ -n "$background" ] && [ -z "$answers" ]; then
+				die "run: partial install found; back to disk selection: type wipe-and-restart:$want_name again, then return to install"
+			fi
+			die "run: partial install found; refusing without wipe-and-restart confirmation"
+		fi
+	fi
+}
+
 # Persist only after the root's first commit and all subsequent install work succeeded.
 # Flush the root before publishing the completion record, then flush the ESP record.
 mark_install_complete() {
@@ -1546,15 +1563,7 @@ cmd_run() {
 		die "run: $target is already a mount point; refusing before touching the disk"
 	fi
 
-	partial=$(partial_install_id "$disk")
-	if [ -n "$partial" ] && [ "$wipe_and_restart" != yes ]; then
-		# Only the wizard's explicit confirmation of this exact layout counts.
-		if [ -z "$background" ] || [ -n "$answers" ] || [ "$(state_get disk)" != "$disk" ] ||
-			[ "$(state_get partial_confirmation)" != "$partial" ]; then
-			partial_install_notice "$disk" >&2
-			die "run: partial install found; refusing without wipe-and-restart confirmation"
-		fi
-	fi
+	require_partial_confirmation
 
 	mirror_branch
 
@@ -2393,7 +2402,7 @@ cmd_show() {
 				'') echo "not started" ;;
 				running) echo "running: do not switch the machine off" ;;
 				done) echo "done: take the installation medium out, then restart" ;;
-				failed) echo "failed: the progress above ends with the reason; it can be run again" ;;
+				failed) echo "failed: see the progress above. To retry a partial install, go back to disk selection and explicitly confirm it again." ;;
 				killed) echo "stopped before its end: its process was killed; restart the machine before another install" ;;
 			esac ;;
 		*) die "show: unknown: $1" ;;

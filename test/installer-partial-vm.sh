@@ -60,6 +60,20 @@ installer disk --disk "$disk" --confirm-name wipe-and-restart:vda >/dev/null
 [ "$(installer get confirm_name)" = vda ]
 [ "$(sha256sum < "$disk")" = "$before" ]
 echo WIZARD_CONFIRMED=ok
+# An earlier confirmation cannot apply to the different partition layout produced
+# by a failed install (or a disk swapped/changed since selection). Change only GPT
+# GUIDs on this disposable fixture; Step 7 must refuse, preserving every byte.
+sgdisk -u 1:R -u 2:R "$disk" >/dev/null
+before=$(sha256sum < "$disk")
+if installer run --disk "$disk" --confirm-name vda --background --passphrase-file /tmp/partial.pass --user user --user-password-file /tmp/partial.user > /tmp/partial.out 2>&1; then exit 1; fi
+grep -q 'back to disk selection: type wipe-and-restart:vda again' /tmp/partial.out
+installer said | grep -q 'back to disk selection'
+[ "$(sha256sum < "$disk")" = "$before" ]
+installer step disk >/dev/null
+[ "$(installer next)" = disk ]
+installer disk --disk "$disk" --confirm-name wipe-and-restart:vda >/dev/null
+[ "$(sha256sum < "$disk")" = "$before" ]
+echo WIZARD_RECONFIRMED=ok
 # A marker copied from the previous partition layout must not suppress the warning.
 mkdir /tmp/partial-esp
 mount /dev/vda1 /tmp/partial-esp
@@ -69,7 +83,7 @@ check_plan partial STALE_MARKER
 rm -f /tmp/partial.pass /tmp/partial.user /tmp/partial.out
 GUEST
 )")
-for name in PLAN_BLANK PLAN_ESP_ONLY PLAN_ENCRYPTED_ROOT REFUSED WIZARD_CONFIRMED PLAN_STALE_MARKER; do
+for name in PLAN_BLANK PLAN_ESP_ONLY PLAN_ENCRYPTED_ROOT REFUSED WIZARD_CONFIRMED WIZARD_RECONFIRMED PLAN_STALE_MARKER; do
 	printf '%s\n' "$out" | grep -qx "$name=ok" ||
 		{ echo "FAIL - missing $name=ok"; exit 1; }
 	echo "ok   - $name"

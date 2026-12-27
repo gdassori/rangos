@@ -59,6 +59,34 @@ check complete ''
 # Verify the installer emits actionable, disk-specific confirmation instructions.
 partial_install_notice /dev/vda | grep -q 'wipe-and-restart:vda'
 echo 'ok   - explicit confirmation notice'
+# The actual run guard, including the wizard's recovery instruction after a
+# failed run created a new partition layout. No block device is used here.
+die() { echo "$*" >&2; exit 1; }
+state_get() {
+    case "$1" in disk) printf '%s\n' /dev/vda ;; partial_confirmation) printf '%s\n' "$confirmed" ;; esac
+}
+disk=/dev/vda
+want_name=vda
+background=1
+answers=
+wipe_and_restart=
+case_name=interrupted
+confirmed=
+if out=$(require_partial_confirmation 2>&1); then exit 1; fi
+printf '%s\n' "$out" | grep -q 'back to disk selection: type wipe-and-restart:vda again'
+confirmed="$g1:$g2"
+require_partial_confirmation
+g2=33333333-3333-3333-3333-333333333333
+if out=$(require_partial_confirmation 2>&1); then exit 1; fi
+printf '%s\n' "$out" | grep -q 'back to disk selection: type wipe-and-restart:vda again'
+confirmed="$g1:$g2"
+require_partial_confirmation
+background=
+if out=$(require_partial_confirmation 2>&1); then exit 1; fi
+printf '%s\n' "$out" | grep -q 'refusing without wipe-and-restart confirmation'
+wipe_and_restart=yes
+require_partial_confirmation
+echo 'ok   - stale wizard confirmation refused, renewed confirmation accepted, CLI guard intact'
 # The completion marker is written only against an actual root partition GUID.
 case_name=complete
 target="$tmp/target"
