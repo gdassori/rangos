@@ -79,6 +79,7 @@
 #   installer said              the last answer a verb gave a view (a refusal, mostly).
 #   installer log               follows the output of the background install.
 #   installer recovery-key      the recovery key, once the install has ended well.
+#   installer priv-words        the three words of `rang priv`, then too.
 #   installer reboot|poweroff   leaves the wizard and restarts or stops the machine.
 #   installer get <key>         prints a recorded value (luks: "on" unless recorded).
 #   installer set <key> <value> records a value; refused for what has a verb of its own.
@@ -129,7 +130,7 @@ PRODUCT_ID=$ID
 #   next                       the file `vw run --until` waits for; a verb creates it, as
 #                              its last act, when the view on screen has to close
 #   passphrase, user-password  the secrets typed at the wizard's own prompts, mode 0600
-#   install.log, install.status, recovery-key
+#   install.log, install.status, recovery-key, priv-words
 #                              of the install the last step starts in the background
 #   live/                      which disks hold the medium this system booted from
 STATE_DIR=${INSTALLER_STATE_DIR:-/run/installer}
@@ -1234,8 +1235,8 @@ WHEELRULE
 # install_priv (T06.2, D06.8): how a program of the account asks for something to be done as
 # root, `rang priv`: the daemon and its question (two names of `rang`), the service, the rules
 # as shipped, and what runs an approved command. The three words of this machine, by which the
-# person knows a real question from a drawn one, are made here: the last lines of the install
-# show them ($priv_words).
+# person knows a real question from a drawn one, are made here: the last view
+# shows them, or the last lines of an install without it; the log of the view never has them.
 install_priv() {
 	mkdir -p "$target/usr/libexec/os" "$target/etc/$PRODUCT_ID" "$target/var/lib/$PRODUCT_ID"
 	for f in os-privd os-priv-prompt; do ln -sf /usr/bin/rang "$target/usr/libexec/os/$f"; done
@@ -1731,8 +1732,12 @@ ENTRY
 	carry_wifi
 
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
-	log "note these three words, they are not shown again: $priv_words"
-	log "  a question for your password on console 12 that does not have them is a false one"
+	if [ -n "$background" ]; then
+		(umask 077 && echo "$priv_words" > "$STATE_DIR/priv-words")
+	else
+		log "note these three words, they are not shown again: $priv_words"
+		log "  a question for your password on console 12 that does not have them is a false one"
+	fi
 	log "done; $disk is ready to boot"
 	exit 0
 }
@@ -2338,12 +2343,13 @@ cmd_log() {
 	exec tail -n +1 -f "$STATE_DIR/install.log"
 }
 
-# cmd_recovery_key: the second key of the encrypted disk (D04.3), made by the install and
-# kept nowhere but in $STATE_DIR, which is gone with the next restart: shown only here.
-cmd_recovery_key() {
+# cmd_once <file> [<what it is for>]: what the install made and leaves in $STATE_DIR, which is
+# gone with the next restart: shown only here. The recovery key is the second key of the
+# encrypted disk (D04.3); the words are those of install_priv.
+cmd_once() {
 	# Only of an install that ended well: the key of a failed one opens nothing worth keeping.
-	if [ "$(install_status)" = "done" ] && [ -s "$STATE_DIR/recovery-key" ]; then
-		cat "$STATE_DIR/recovery-key"
+	if [ "$(install_status)" = "done" ] && [ -s "$STATE_DIR/$1" ]; then
+		echo "$(cat "$STATE_DIR/$1")${2:-}"
 	else
 		echo "made by the install, shown when it has ended"
 	fi
@@ -2415,7 +2421,8 @@ case $sub in
 	summary) cmd_summary "$@" ;;
 	show) cmd_show "$@" ;;
 	log) cmd_log "$@" ;;
-	recovery-key) cmd_recovery_key "$@" ;;
+	recovery-key) cmd_once recovery-key ;;
+	priv-words) cmd_once priv-words " - a question for your password on console 12 without them is false" ;;
 	reboot | poweroff) cmd_power "$sub" ;;
 	help) cmd_help "$@" ;;
 	*) die "unknown subcommand: $sub" ;;

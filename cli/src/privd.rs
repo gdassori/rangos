@@ -9,7 +9,8 @@
 //!   and `plan`, which makes what is run and what is shown from the same list of words;
 //! - have a program or a file run that it changes after the answer: `only_roots`;
 //! - ask until the person gives in, or hold others up: `Queue`;
-//! - make a rule that lets more through than was answered: `Rule`, `may_be_allowed`, `Act::keep`;
+//! - make a rule that lets more through than was answered: `Rule`, `may_be_allowed`, `Act::once`,
+//!   and `certain`, which looks at every request anew, whatever a rule says;
 //! - go away, or be somebody else, when the answer comes: `peer`, `account`, `Client::there`;
 //! - have an act nobody can find later: `Log`, and no act without its line on the disk.
 //!
@@ -266,7 +267,7 @@ pub fn decide<'a>(policy: &'a Policy, list: &'a [Kept], act: &Act, today: u64) -
     if let Some(rule) = policy.rules.iter().chain(list.iter().map(|k| &k.rule)).filter(fits).find(|r| r.say == Say::Deny) {
         return (Say::Deny, Some(rule), None);
     }
-    if !act.keep {
+    if act.once.is_some() {
         return (Say::Ask, None, None);
     }
     if let Some(k) = list.iter().find(|k| k.rule.say == Say::Allow && k.used + UNUSED >= today && fits(&&k.rule)) {
@@ -445,8 +446,8 @@ pub struct Act {
     /// The program and its arguments; none for `forget`, which the daemon does itself.
     run: Vec<String>,
     effect: Vec<String>,
-    /// The answer may be for always.
-    keep: bool,
+    /// Why the answer cannot be for always, if it cannot.
+    once: Option<String>,
 }
 
 /// A program of the system with the environment every act gets, and nothing of the asker's.
@@ -489,12 +490,35 @@ fn only_roots(path: &Path) -> Option<bool> {
     Some(true)
 }
 
+/// Whether nothing `word` can lead a program to is the account's to change, seen from `/`, where
+/// it runs. Only a plain word can be certain: what a shell, or who undoes a `%2F`, makes of another
+/// is not for this to know. The word and each piece of it is a file that is root's alone, or it is
+/// no path and names nothing in `/`. A directory never is: what is in it may be the account's.
+fn certain(word: &str) -> bool {
+    let at = |p: &str| only_roots(&Path::new("/").join(p));
+    let sound = |p: &str| at(p) == Some(true) && Path::new("/").join(p).is_file();
+    let fine = |p: &str| p.is_empty() || sound(p) || !p.contains('/') && at(p).is_none();
+    quote(word) == word && !word.contains('%')
+        && (sound(word) || at(word).is_none())
+        // `-xhome`: the value of a short option can begin at any place in it.
+        && word.split([':', '=', ',', '@', '+']).all(|p| fine(p) && (!p.starts_with('-') || p.starts_with("--") || (1..p.len()).all(|n| fine(&p[n..]))))
+}
+
+/// What is found in `word` that the account can change. A hint for the person, never a proof.
+fn changeable(word: &str) -> Vec<&str> {
+    let pieces = word.split(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && !"_./-".contains(c));
+    let mut found: Vec<&str> = std::iter::once(word).chain(pieces.flat_map(|p| [p, &p[p.find('/').unwrap_or(0)..]])).collect();
+    found.retain(|p| only_roots(&Path::new("/").join(p)) == Some(false));
+    found.dedup();
+    found
+}
+
 /// Turns a request into what is run for it, or says why it cannot be: the exit status and a line.
 fn plan(r: &Request, list: &[Kept]) -> Result<Act, (u8, String)> {
     let usage = |s: &str| Err((2, format!("usage: rang priv {} {s}", r.verb)));
     let no = |s: String| Err((1, s));
     let ao = |word: &str| -> Vec<String> { [pkg::HELPER, word, "--"].iter().map(|s| s.to_string()).chain(r.args.iter().cloned()).collect() };
-    let mut act = Act { verb: r.verb.clone(), args: r.args.clone(), run: Vec::new(), effect: Vec::new(), keep: may_be_allowed(&r.verb) };
+    let mut act = Act { verb: r.verb.clone(), args: r.args.clone(), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(&r.verb)).then(|| format!("{} is asked each time", r.verb)) };
     match r.verb.as_str() {
         "pkg-add" | "pkg-del" => {
             let add = r.verb == "pkg-add";
@@ -509,7 +533,7 @@ fn plan(r: &Request, list: &[Kept]) -> Result<Act, (u8, String)> {
             }
             act.run = ao(if add { "add" } else { "rm" });
             let vendors = if add { vendor::of_packages(&r.args) } else { Vec::new() };
-            act.keep = vendors.is_empty();
+            act.once = (!vendors.is_empty()).then(|| "the system will trust one more signing key".into());
             act.effect = match vendors.as_slice() {
                 [] => simulate(add, &r.args).map_err(|e| (1, e))?,
                 vendors => vendors.iter().map(|v| format!("{} comes from {}, whose signing key ({}, sha256 {}) the system will trust", v.package, v.repository, v.key_name, v.key_sha256())).collect(),
@@ -549,14 +573,11 @@ fn plan(r: &Request, list: &[Kept]) -> Result<Act, (u8, String)> {
             act.args[0] = path;
             act.run = act.args.clone();
             act.effect = vec!["whatever this program does with these arguments, as root".into()];
-            for word in &act.args[1..] {
-                // The word itself, seen from the directory it runs in, or what is in it from the first slash on.
-                let named = [word.as_str(), &word[word.find('/').unwrap_or(0)..]];
-                if named.iter().any(|p| only_roots(&Path::new("/").join(p)) == Some(false)) {
-                    act.effect.push(format!("CAREFUL: {} can still be changed by who asks, after your answer", quote(word)));
-                    act.keep = false; // a yes for always would be one to whatever it holds then
-                }
+            for found in act.args[1..].iter().flat_map(|w| changeable(w)) {
+                act.effect.push(format!("CAREFUL: {} can still be changed by who asks, after your answer; there may be more", quote(found)));
             }
+            // A yes for always would be one to whatever is there then.
+            act.once = act.args[1..].iter().find(|w| !certain(w)).map(|w| format!("{} may lead to something the account can change, named above or not", quote(w)));
         }
         "forget" => {
             let kept = r.args.first().and_then(|a| a.parse().ok()).and_then(|id: u64| list.iter().find(|k| k.id == id));
@@ -656,11 +677,39 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A connection, until a moment: one message has its time as a whole. A limit for each read would
+/// let who sends a byte now and then hold one of the few places for hours.
+struct Until<'a>(&'a UnixStream, Instant);
+
+impl Until<'_> {
+    fn left(&self) -> io::Result<Option<Duration>> {
+        self.1.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).map(Some).ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+}
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.set_read_timeout(self.left()?)?;
+        self.0.read(buf)
+    }
+}
+impl Write for Until<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.set_write_timeout(self.left()?)?;
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 struct Client(UnixStream);
 
 impl Client {
+    fn until(&self) -> Until<'_> {
+        Until(&self.0, Instant::now() + Duration::from_secs(5))
+    }
     fn tell(&mut self, kind: u8, bytes: &[u8]) -> bool {
-        self.0.write_all(&[&[kind], &(bytes.len() as u32).to_be_bytes()[..], bytes].concat()).is_ok()
+        self.until().write_all(&[&[kind], &(bytes.len() as u32).to_be_bytes()[..], bytes].concat()).is_ok()
     }
     /// It has said all it may say: anything but silence is the end of it.
     fn there(&mut self) -> bool {
@@ -710,16 +759,17 @@ impl Daemon {
             text += &format!("It says, and nobody has checked it:\n  | {}\n", quote(&r.reason));
         }
         text += "\n  a  yes, this once\n";
-        if act.keep {
-            text += &format!("  A  yes, and from now on without a question:  {always}\n");
-        }
+        text += &match &act.once {
+            None => format!("  A  yes, and from now on without a question:  {always}\n"),
+            Some(why) => format!("     (no yes for always: {why})\n"),
+        };
         text += &format!("  d  no (Escape too, and no answer in {timeout} s)\n  D  no, and never ask again:  {never}\n");
         let prompt = sha256::hex(text.as_bytes());
 
         let words = std::fs::read_to_string(self.dir.join("words")).unwrap_or_default();
         let mut child = tool(PROMPT).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| format!("refused: {PROMPT}: {e}"))?;
         let mut hold = child.stdin.take();
-        let sent = hold.as_mut().is_some_and(|to| send(to, &[who, &timeout.to_string(), words.trim(), if act.keep { "yes" } else { "no" }, &text]).is_ok());
+        let sent = hold.as_mut().is_some_and(|to| send(to, &[who, &timeout.to_string(), words.trim(), if act.once.is_none() { "yes" } else { "no" }, &text]).is_ok());
         let end = Instant::now() + Duration::from_secs(timeout + 20);
         let mut gone = false;
         let mut kill = None;
@@ -747,7 +797,7 @@ impl Daemon {
         match answer.trim_end() {
             _ if gone || !client.there() => Err("refused: who asked is gone".into()),
             "once" => Ok(("approved".into(), prompt)),
-            "always" if act.keep => keep(always).map(|()| ("approved for always".into(), prompt)),
+            "always" if act.once.is_none() => keep(always).map(|()| ("approved for always".into(), prompt)),
             "never" => Err(keep(never).map_or_else(|e| format!("denied; {e}"), |()| "denied for always".into())),
             "timeout" => Err(format!("no answer in {timeout} s")),
             "" => Err("refused: the question ended without an answer".into()),
@@ -877,12 +927,10 @@ impl Daemon {
     }
 
     fn serve(&self, conn: UnixStream) {
-        let limit = Some(Duration::from_secs(5));
-        let _ = (conn.set_read_timeout(limit), conn.set_write_timeout(limit));
         let Some((uid, pid)) = peer(&conn) else { return };
         let by = chain(pid);
         let mut client = Client(conn);
-        let (code, said) = match receive(&mut client.0).and_then(Request::parse) {
+        let (code, said) = match receive(&mut client.until()).and_then(Request::parse) {
             Err(e) => (2, format!("refused: {e}")),
             Ok(r) if matches!(r.verb.as_str(), "rules" | "audit") && r.args.is_empty() => {
                 let (code, text) = self.look(&r.verb);
@@ -990,7 +1038,7 @@ mod tests {
         words.iter().map(|s| s.to_string()).collect()
     }
     fn act(verb: &str, args: &[&str]) -> Act {
-        Act { verb: verb.into(), args: w(args), run: Vec::new(), effect: Vec::new(), keep: may_be_allowed(verb) }
+        Act { verb: verb.into(), args: w(args), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(verb)).then(String::new) }
     }
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("privd-{name}-{}", std::process::id()));
@@ -1065,8 +1113,8 @@ mod tests {
         assert_eq!(say(&act("exec", &["/usr/bin/id", "*"]), 900 + UNUSED), Say::Allow);
         assert_eq!(say(&act("exec", &["/usr/bin/id", "*"]), 901 + UNUSED), Say::Ask);
         assert_eq!(say(&act("pkg-add", &["nmap"]), 5000), Say::Deny);
-        // What the shipped rules say of a package that brings a key: `keep` is off, so it is asked.
-        let vendor = Act { keep: false, ..act("pkg-add", &["claude-code"]) };
+        // What the shipped rules say of a package that brings a key: `once` is set, so it is asked.
+        let vendor = Act { once: Some(String::new()), ..act("pkg-add", &["claude-code"]) };
         assert_eq!(decide(&Policy::parse("allow pkg-add *").unwrap(), &parse_list("1 1 1 allow pkg-add claude-code").unwrap(), &vendor, 1).0, Say::Ask);
         assert!(parse_list("1 900 allow exec x").is_err() && parse_list("garbage").is_err());
     }
@@ -1191,16 +1239,16 @@ mod tests {
         assert!(planned("mount", &["x"]).unwrap_err().1.ends_with("not built yet"));
         assert!(planned("forget", &["5"]).is_err());
         let f = planned("forget", &["4"]).unwrap();
-        assert!(!f.keep && f.effect[0].ends_with("allow pkg-add htop"));
+        assert!(f.once.is_some() && f.effect[0].ends_with("allow pkg-add htop"));
         let v = planned("pkg-add", &["claude-code"]).unwrap();
-        assert!(!v.keep && v.effect[0].contains("signing key"));
+        assert!(v.once.is_some() && v.effect[0].contains("signing key"));
         assert_eq!(v.run, w(&[pkg::HELPER, "add", "--", "claude-code"]));
     }
 
     #[test]
     fn exec_takes_only_what_root_alone_can_change() {
-        let run = planned("exec", &["env", "a b"]).unwrap();
-        assert!(run.args[0].starts_with('/') && run.args[0].ends_with("/env") && run.run == run.args && run.keep);
+        let run = planned("exec", &["env", "-i", "id"]).unwrap();
+        assert!(run.args[0].starts_with('/') && run.args[0].ends_with("/env") && run.run == run.args && run.once.is_none());
         assert!(planned("exec", &["./x"]).is_err() && planned("exec", &["/nonexistent"]).is_err());
         let d = dir("exec");
         let (tool, link) = (d.join("tool"), d.join("link"));
@@ -1216,8 +1264,84 @@ mod tests {
         assert!(planned("exec", &[link.to_str().unwrap()]).is_err());
         let named = planned("exec", &["env", &format!("--file={}", tool.display()), &tool.to_str().unwrap()[1..], "/etc/passwd", "a b"]).unwrap();
         assert_eq!(named.effect.iter().filter(|e| e.starts_with("CAREFUL")).count(), 2, "{:?}", named.effect);
-        assert!(!named.keep);
+        assert!(named.once.is_some());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn always_is_offered_for_an_exec_only_when_nothing_in_it_can_be_the_accounts() {
+        let d = dir("always");
+        let x = d.join("x");
+        std::fs::write(&x, "").unwrap();
+        let (d, x) = (d.to_str().unwrap(), x.to_str().unwrap());
+        let (rel, enc) = (&x[1..], x.replace('/', "%2F"));
+        let f = |s: &str| s.replace("DIR", d).replace("REL", rel).replace("ENC", &enc).replace('X', x);
+        // What stands in the arguments, and whether it is found for the hint as well.
+        for (args, hint) in [
+            (&["sh", "-c", "echo /etc/a; X"][..], true),
+            (&["sh", "-c", "cd DIR; ./x"], true),
+            (&["sh", "-c", "cd DIR && ./x"], true),
+            (&["env", "PATH=/usr/bin:DIR", "x"], true),
+            (&["sh", "X"], true),
+            (&["sh", "REL"], true),
+            (&["sh", "./REL"], true),
+            (&["sh", "../REL"], true),
+            (&["sh", "etc/../REL"], true),
+            (&["cat", "@X"], true),
+            (&["cat", "@REL"], true),
+            (&["cat", "a,if=REL+b"], true),
+            (&["cat", "-fX"], true),
+            (&["cat", "-fREL"], false),
+            (&["cat", "-xCtmp"], false),
+            (&["cat", "-C."], false),
+            (&["cat", "file:ENC"], false),
+            (&["cat", "tmp"], true),
+            (&["sh", "-c", "$HOME/x"], false),
+            (&["sh", "-c", "cd ~ann && ./x"], false),
+            (&["sh", "-c", "cd /; cd tm*; ./x"], false),
+            (&["cat", ""], false),
+            // Root's, but not what is in it, or not there yet.
+            (&["ls", "/"], false),
+            (&["ls", "/home"], false),
+            (&["ls", "home"], false),
+            (&["ls", ".."], false),
+            (&["cat", "/etc/nothing/here"], false),
+            (&["wget", "http://127.0.0.1:8000/x"], false),
+        ] {
+            let args: Vec<String> = args.iter().map(|a| f(a)).collect();
+            let act = planned("exec", &args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+            assert!(act.once.is_some(), "{args:?}");
+            assert_eq!(act.effect.iter().any(|e| e.starts_with("CAREFUL")), hint, "{args:?}: {:?}", act.effect);
+            // Nor does a rule let it through that was made when it was.
+            let policy = Policy::parse(&format!("allow exec {}", quoted(&act.args))).unwrap();
+            assert_eq!(decide(&policy, &[], &act, 1).0, Say::Ask, "{args:?}");
+        }
+        for args in [&["id"][..], &["id", "-u", "daemon"], &["cat", "/etc/passwd"], &["cat", "etc/passwd"], &["env", "A=/etc/passwd", "sh", "-c", "id"], &["sync", "--dry-run", "-f", "a:b"]] {
+            assert_eq!(planned("exec", args).unwrap().once, None, "{args:?}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_message_has_its_time_as_a_whole() {
+        let (mut from, to) = UnixStream::pair().unwrap();
+        let start = Instant::now();
+        let slow = std::thread::spawn(move || {
+            for b in [0u8, 0, 0, 200].into_iter().chain([b'a'; 200]) {
+                if from.write_all(&[b]).is_err() {
+                    return; // turned away
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        assert!(receive(&mut Until(&to, start + Duration::from_millis(400))).is_err());
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        // The same for who does not take what it is sent.
+        let start = Instant::now();
+        assert!(Until(&to, start + Duration::from_millis(400)).write_all(&vec![0; 1 << 24]).is_err());
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        drop(to);
+        slow.join().unwrap();
     }
 
     #[test]

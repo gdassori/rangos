@@ -524,11 +524,11 @@ by itself and the document says so.
 
     | It could | What is done | What remains |
     |---|---|---|
-    | draw a question of its own and read the password | the real one shows three words of this machine, which only root can read; the installer shows them at its end, no command does | who never noted them cannot tell a first false question from a real one; the way to read them again is the installation medium. The password typed to `doas` in a terminal such a program owns is given away as well (D03.4) |
+    | draw a question of its own and read the password | the real one shows three words of this machine, which only root can read; the installer shows them on a line of its last view, no command does | who never noted them cannot tell a first false question from a real one; the way to read them again is the installation medium. The password typed to `doas` in a terminal such a program owns is given away as well (D03.4) |
     | answer the question | console 12 is root's; the account must be in `wheel` and in none of `input`, `tty`, `video`; a yes needs the password; keys of the first second are thrown away | a program with root needs no question |
     | switch the console away under the password, or draw over it | `VT_LOCKSWITCH` as long as the question stands; the question is the DRM master of every card, else refused with words | |
     | hide what it asks | every character that is not printable ASCII is written out, one word has one writing; exact argv, wrapped, never cut: too long for the console is refused; the reason stands last, "nobody has checked it" | the person has to read |
-    | change what was approved | the daemon keeps the argv; the program's whole path, links included, must be root's alone; fixed environment, `/`, no input | files among the arguments that the account can change are named in the question, not frozen; such a request cannot be answered for always |
+    | change what was approved | the daemon keeps the argv; the program's whole path, links included, must be root's alone; fixed environment, `/`, no input | files among the arguments that the account can change are named in the question where they are found, not frozen; "always" is for certain requests only, see below |
     | lie about who asks | uid and pid from the kernel, the files of the processes from `/proc`; names a program gives itself are not used | a chain can be hidden (a parent that ended, an interpreter for a script, a pid used again); it is information, nothing is decided by it |
     | wear the person down | one question at a time, 3 more wait, 20 a minute; after a no the account waits 5 s, doubled up to 10 min, a yes ends it | one bad program keeps a good one of the same account from asking; the message and `rang priv rules` name who caused it |
     | wait for the person to be away, kill, or sleep | 120 s, then no; asker or daemon gone, machine asleep, console resized: no | |
@@ -547,6 +547,16 @@ by itself and the document says so.
     first, then the list, then the first line that fits, then ask. A line that is not understood refuses everything. `[A]`
     writes the exact argv; not offered for `etc-commit`, `forget` and a package that brings a vendor's signing key, nor
     can a policy allow these. No `unless=`: there is nothing for it to name.
+  - `always` for `exec` (`certain` in `privd.rs`, looked at anew at each request, also under a rule of the policy): every
+    argument is a plain word without `%`, and neither the word nor a piece of it cut at `: = , @ +`, nor what
+    can be the value of a short option (`-Ctmp`), leads from `/` to anything but a file that is root's alone. A directory,
+    a path to nothing, and a word that happens to name something in `/` (`root`) are asked each time. No program is an
+    exception, neither a shell nor `env`. The files named in the question are a hint; the question says so.
+    What remains, for the person to see before an `always`: a program that takes its orders from elsewhere than its
+    arguments (a port it listens on, an address it fetches, a file of its own configuration that names one of the account);
+    a file of root's into which others can write through a program (a log); a word that a program looks up in a place of its own.
+  - A message to or from the daemon has 5 s as a whole. An account can still take all 16 places again and again, as it can keep
+    itself waiting by refusals; it gets nothing done with it.
   - Log: a line is on the disk before the act, or there is no act; a second one has its exit status. `prev` is the hash of the line
     before; the last hash and the count are kept in `priv/log.head`, so a cut-off end is found too, and the
     hash of each line is in the system log. Root can write all of them anew: it is evidence against accidents and careless changes. No

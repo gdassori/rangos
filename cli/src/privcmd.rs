@@ -38,11 +38,12 @@ forget \\fInumber\\fR
 .PP
 The program of \\fBexec\\fR has to be one that only root can change; it gets the arguments as they
 are, a fixed environment, / as its directory and no input. The question names a file among the
-arguments that the account can change until it is used: a yes to such a request is a yes to
-whatever the file holds then, and cannot be given for always.
+arguments that the account can change until it is used, where it finds one: a yes to such a request is
+a yes to whatever the file holds then. It does not find all, least of all in what is given to a shell.
 .PP
-The answers: \\fBa\\fR this once; \\fBA\\fR always, for this exact request (not offered for etc\\-commit, forget,
-and a package that brings the signing key of its vendor); \\fBd\\fR no; \\fBD\\fR no, and never ask
+The answers: \\fBa\\fR this once; \\fBA\\fR always, for this exact request (not offered for etc\\-commit, forget, a
+package that brings the signing key of its vendor, and an exec with an argument that is more than a plain
+word, a directory, a path to nothing, or may lead to something the account can change); \\fBd\\fR no; \\fBD\\fR no, and never ask
 again. After a no, or none in 120 seconds, the account waits 5 seconds before anything is asked for it
 again, twice as long each time, 10 minutes at most; a yes ends that.
 .PP

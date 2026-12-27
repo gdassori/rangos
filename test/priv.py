@@ -246,7 +246,7 @@ touch /home/@USER@/x
     text = m.question("a request with escape sequences and a turned-round word", "exec")
     check("is shown with none of them: written out, each word apart, the reason on its own line; a file the user can change is named",
           r'"\u{1b}[2J\u{1b}]P0000000\u{1b}c" "a b" "\u{202e}gnp"' in re.sub(r"\n    > ", "", text) and "The words of this machine" in text
-          and not re.search(r"^  a  yes, it is harmless", text, re.M) and "CAREFUL: --file=/home/" in text and "from now on" not in text, text)
+          and not re.search(r"^  a  yes, it is harmless", text, re.M) and "CAREFUL: /home/" in text and "no yes for always: " in text and "from now on" not in text, text)
     m.type("d")
     m.run("answer esc")
     m.rested()
