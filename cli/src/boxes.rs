@@ -11,7 +11,7 @@
 //! - `~/.local/share/PRODUCT_ID/boxes/deb-files`: a copy of each .deb file that was installed,
 //!   by package name: the file a person gave is usually gone when the box is made again;
 //! - `~/.local/share/PRODUCT_ID/export/bin`: one small script per command of those packages, at
-//!   the end of the PATH (`/etc/profile.d/boxes.sh`, by the installer);
+//!   the end of the PATH (`/etc/profile.d/zz-boxes.sh`, by the installer);
 //! - `~/.local/share/PRODUCT_ID/boxes/deb.state`: which container is the box, and its commands
 //!   (`State`);
 //! - `~/.config/PRODUCT_ID/deb.list`: what was asked for, one package per line. It is what
@@ -1247,6 +1247,12 @@ mod tests {
         let rel = |p: PathBuf| p.strip_prefix("/home/u").unwrap().display().to_string();
         let installer = include_str!("../../overlay/usr/sbin/installer");
         assert!(installer.contains(&format!("$HOME/{}", rel(b.exports()).replace("PRODUCT_ID", "$PRODUCT_ID"))));
+        // /etc/profile reads the files in the order of their names, and each adds to the end of
+        // the PATH: ours is the last of those the installer writes.
+        let profiles = installer.split("/etc/profile.d/").skip(1).filter_map(|s| s.split_once(".sh")).map(|(n, _)| n);
+        let mut names: Vec<&str> = profiles.filter(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).collect();
+        names.sort();
+        assert!(names.contains(&"mise") && names.last() == Some(&"zz-boxes"), "{names:?}");
         let rules = include_str!("../data/backup.rules");
         for p in [b.box_home().parent().unwrap().to_path_buf(), b.exports().parent().unwrap().to_path_buf()] {
             assert!(rules.lines().any(|l| l == format!("exclude /home/*/{}", rel(p.clone()))), "{}", p.display());

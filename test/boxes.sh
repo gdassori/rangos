@@ -128,6 +128,10 @@ rm test.deb
 echo "LIST: $(rang box list | tr -s ' ')"
 echo "WHERE: $(command -v t053-hello)"
 t053-hello 'a b' '$x' </dev/null; echo "HELLO-RC=$?"
+# The exports are the last directory: a command of the same name of the person's own wins.
+echo "LAST: ${PATH##*:}"
+mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\necho OWN\n' > "$HOME/.local/bin/t053-hello"; chmod 755 "$HOME/.local/bin/t053-hello"
+echo "OWN-WINS: $(sh -c 't053-hello')"; rm "$HOME/.local/bin/t053-hello"
 echo "CREATED: $(podman container inspect --format '{{.Id}}' deb)" > /tmp/id1
 echo "LABEL: $(podman container inspect --format '{{index .Config.Labels "@ID@.box"}}' deb)"
 etc ETC-AFTER
@@ -185,6 +189,8 @@ check "Done-check: ao --deb ./test.deb makes the box deb and installs the packag
 check "rang box list names the box and the package" has "$out" "docker.io/library/debian:trixie ao --deb: t053-hello"
 check "Done-check: the exported command runs from the PATH of the login, in the box, with its arguments and status" all "$out" \
 	"WHERE: /home/$DEFAULT_USER/.local/share/$PRODUCT_ID/export/bin/t053-hello" "HELLO: debian $DEFAULT_USER 2 [a b \$x]" "HELLO-RC=7"
+check "the exports are the last directory of the PATH: a command of that name in ~/.local/bin wins" all "$out" \
+	"LAST: /home/$DEFAULT_USER/.local/share/$PRODUCT_ID/export/bin" "OWN-WINS: OWN"
 before=$(printf '%s\n' "$out" | sed -n 's/^ETC-BEFORE: //p'); after=$(printf '%s\n' "$out" | sed -n 's/^ETC-AFTER: //p')
 check "/etc is as it was before: the same commit, the same files" [ "${before:-none}" = "$after" ]
 check "a package of the archive is installed by its name" all "$out" "APT-RC=0" "Hello, world!"
