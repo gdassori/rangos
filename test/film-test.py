@@ -501,7 +501,7 @@ def test_recorder(tmp):
             return at[0], film_read.Reader().lines(pictures[min(at[0], len(pictures)) - 1])
 
         op.lines = lines
-        capture, film_record.qemu.run_capture = film_record.qemu.run_capture, lambda *a, **k: ("/run/film-ready", 0)
+        capture, film_record.qemu.run_capture = film_record.qemu.run_capture, lambda *a, **k: ("what the console has", 0)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 film_record.login(op)
@@ -519,6 +519,24 @@ def test_recorder(tmp):
     asked = [login(boot, Picture().text(0, 0, text).get(), shell) for text in ("rangos login: ", "Password: ")] + [login(boot, greeter, shell)]
     check("a question for a name or a password before the shell stops the recording: nothing is typed and the login is no part of it",
           all(parts == keys == [] and "came on the screen before the shell" in reason for parts, keys, reason in asked), str(asked))
+
+    # The cursor of a field with a frame around it: there in one picture, gone in the next.
+    field = [Picture(colour=NIGHT).text(400, 320, "|  Username: user" + cursor, colour=LIGHT).text(800, 320, "|", colour=LIGHT) for cursor in ("", "_")]
+    field.append(Picture(colour=NIGHT).text(400, 320, "|  Username: user", colour=LIGHT).text(800, 320, "|", colour=LIGHT))
+    field[2].box(536, 334, 8, 2, LIGHT)
+    op, seen = film_record.Operator(FakeVm(), None, None), []
+    for picture in field:
+        op.lines = lambda picture=picture: (0, film_read.Reader().lines(picture.get()))
+        seen.append((op.lines()[1], film_record.rows(op)))
+    check("a cursor that blinks inside a row is no change of the screen", seen[0][0] != seen[1][0] and seen[0][0] != seen[2][0]
+          and seen[0][1] == seen[1][1] == seen[2][1], str([s for _, s in seen]))
+
+    # F97: a service that writes after the prompt, over it or below it.
+    late = [Picture(colour=NIGHT).text(0, 0, "a line of the boot", colour=LIGHT).text(0, 16, over, colour=LIGHT).text(0, 32, below, colour=LIGHT).get()
+            for over, below in ((" * Starting local ... [ ok ]", ""), ("rangos:~$ * Starting local ...", " [ ok ]"), ("rangos:~$ _", " * a word of a service"))]
+    said = [login(boot, shell, shell, picture) for picture in late]
+    check("something that comes on the screen after the prompt stops the recording: nothing is typed",
+          all(keys == [] and "after the prompt" in reason for _, keys, reason in said), str(said))
 
     with open(film_record.__file__, encoding="utf-8") as f:
         source = f.read()
@@ -632,7 +650,7 @@ def record(tmp, machine, parts=answer_password, takes=1):
     fake = type("zlib", (), {"compress": staticmethod(lambda data, level: kept.append(bytes(data)) or real(data, level)),
                              "decompress": staticmethod(zlib.decompress)})
     vm = type("Vm", (), {"text": lambda self: "a boot", "close": lambda self: None})
-    qemu = type("qemu", (), {"Vm": staticmethod(lambda *a, **k: vm()), "run_capture": staticmethod(lambda *a, **k: ("/run/film-ready", 0)),
+    qemu = type("qemu", (), {"Vm": staticmethod(lambda *a, **k: vm()), "run_capture": staticmethod(lambda *a, **k: ("what the console has", 0)),
                              "prime": staticmethod(lambda vm: True),
                              "secret_from": staticmethod({"PASSPHRASE_FILE": PASSPHRASE, "LOGIN_PASS_FILE": PASSWORD}.get)})
     modules = {"zlib": fake, "qemu": qemu, "Qmp": lambda path: machine if isinstance(machine, Console) else machine(),
