@@ -249,7 +249,13 @@ jobs:
           set -euo pipefail
           python3 site/add_run.py site-pub "$RUN_ID" report
           python3 site/build.py site-pub
-          python3 site/check.py site-pub
+          # A branch may be older than the form main gave the runs it published: there only
+          # what this run adds decides, and the rest is said in notes (F101).
+          if [ "$PUSH" = "true" ]; then
+            python3 site/check.py site-pub
+          else
+            python3 site/check.py --only-run "$RUN_ID" site-pub
+          fi
 
       # Off main nothing is pushed, so the generated pages of this run are kept as an
       # artifact instead: a reviewer can open them before the merge. Also when the check
