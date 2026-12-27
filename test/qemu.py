@@ -462,13 +462,14 @@ def diskboot(image, cmd=None, net=False):
         if not prime(vm):
             return fail(vm, "no shell after login")
         # What the start took by itself (T03.2, D10.8): since the kernel's start, by the guest's
-        # own clock. The passphrase is typed at once, so no wait for a person is in it.
-        out, _ = run_capture(vm, "cat /proc/uptime; awk '$2 ~ /^.(os-launcher|tuigreet).$/ { print $22 / 100 }' /proc/[0-9]*/stat 2>/dev/null")
-        up = re.findall(r"(?m)^[0-9.]+", out or "")
-        if up:
-            prompt = vm.t0 + elapsed - (time.time() - float(up[0]))
-            print(f"DISKBOOT: since the kernel's start: login prompt {prompt:.1f}s, first console "
-                  + (f"{min(map(float, up[1:])):.1f}s" if up[1:] else "not there yet"))
+        # own clock. The passphrase is typed at once, so no wait for a person is in it. The
+        # console comes after the last service: it is waited for, its time is when it started.
+        out, _ = run_capture(vm, "! grep -q os-greetd /etc/inittab || for i in $(seq 30); do awk '$2 ~ /^.(os-launcher|tuigreet).$/ "
+                                 "{ print $22 / 100 }' /proc/[0-9]*/stat 2>/dev/null | grep . && break; sleep 1; done; cat /proc/uptime")
+        up = [float(t) for t in re.findall(r"(?m)^[0-9.]+", out or "")]
+        if len(up) > 1:
+            prompt = vm.t0 + elapsed - (time.time() - up[-1])
+            print(f"DISKBOOT: since the kernel's start: login prompt {prompt:.1f}s, first console {min(up[:-1]):.1f}s")
         # No start waits for the network (T11.21): the login prompt can be there before the
         # address is. <cmd> starts with it, or after 30 s, and finds out for itself.
         if net:
