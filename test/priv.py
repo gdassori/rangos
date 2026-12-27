@@ -173,7 +173,7 @@ def approved(m):
 answer inst; htop --version | head -n 1
 echo "WORLD: $(grep -x htop /etc/apk/world)"
 doas git -C /etc --no-pager log -1 --format='COMMIT: %s'
-echo "DIFF: $(rang diff 2>&1 | grep -c priv)"
+echo "DIFF: $(doas /usr/libexec/os/ao-priv diff 2>&1 | grep -c 'priv[./]')"
 """, 240)
     check("Done-check: approving installs htop, exit 0, with its output, recorded like `ao add` does", m.rc("inst", out) == "0" and re.search(r"^htop \d", out, re.M)
           and field(out, "WORLD") == "htop" and "htop" in (field(out, "COMMIT") or "") and "OUT inst: " in out, out)
@@ -197,12 +197,12 @@ answer always
 ask again service restart os-netstate; answer again; echo "ACTIVE: $(vt)"
 rang priv rules | sed 's/^/RULES: /'
 doas sh -c 'cat /var/lib/*/priv/allow.list' | sed 's/^/LIST: /'
-rang diff 2>&1 | sed 's/^/DIFF: /'
+echo "DIFF: $(doas /usr/libexec/os/ao-priv diff 2>&1 | grep -c 'priv[./]')"
 """)
     check("Done-check: [A] adds one rule, and a second request runs without a question",
           m.rc("always", out) == "0" and m.rc("again", out) == "0" and "console 12" not in " ".join(re.findall(r"^ERR again: .*$", out, re.M))
           and field(out, "ACTIVE") == "tty1" and len(re.findall(r"^LIST: 1 \d+ \d+ allow service restart os-netstate$", out, re.M)) == 1 and out.count("\nLIST: ") == 1, out)
-    check("rang priv rules shows it with the day of its use, and rang diff nothing", re.search(r"^RULES: 1 +allow service restart os-netstate +\(made \d{4}-\d\d-\d\d, used \d{4}", out, re.M) and "allow.list" not in out.split("DIFF")[-1], out)
+    check("rang priv rules shows it with the day of its use, and rang diff nothing", re.search(r"^RULES: 1 +allow service restart os-netstate +\(made \d{4}-\d\d-\d\d, used \d{4}", out, re.M) and field(out, "DIFF") == "0", out)
     m.run("ask other service stop os-netstate")
     m.question("another word is another request, and is asked", "service stop os-netstate")
     m.type("D")
@@ -308,7 +308,7 @@ doas setsid sh -c 'exec 3<>/dev/dri/card0; echo $$ > /tmp/card.pid; exec sleep 6
 sleep 2; ask card exec -- id; answer card; doas sh -c 'kill $(cat /tmp/card.pid); rm /tmp/card.pid'
 """, 120)
     if check("this machine has a graphics card", "DRI: card0" in out, out):
-        check("another program holds the graphics card: refused, with words", m.rc("card", out) == "3" and "another program holds the screen (card0)" in out, out)
+        check("another program holds the graphics card: refused, with words", m.rc("card", out) == "3" and "another program holds the screen" in out and "(card0: " in out, out)
         m.freed("after that too")
         m.rested()
 

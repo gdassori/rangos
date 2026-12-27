@@ -152,11 +152,8 @@ fn cards(tty: File) -> Result<Cards, String> {
         // A compositor lets go of it a moment after the switch.
         let end = Instant::now() + Duration::from_secs(3);
         while let Err(e) = set(&card, DRM_SET_MASTER, 0) {
-            if e.kind() != io::ErrorKind::ResourceBusy {
-                break; // no card that shows a picture
-            }
             if Instant::now() > end {
-                return Err(format!("another program holds the screen ({name}) and could draw over the question"));
+                return Err(format!("another program holds the screen and could draw over the question ({name}: {e})"));
             }
             std::thread::sleep(Duration::from_millis(50));
         }

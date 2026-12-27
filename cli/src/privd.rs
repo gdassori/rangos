@@ -607,14 +607,14 @@ fn peer(conn: &UnixStream) -> Option<(u32, i32)> {
 /// The name of the account, if it may ask: in `wheel`, and in no group that has the console.
 fn account(uid: u32, passwd: &str, group: &str) -> Result<String, String> {
     let fields = |l: &str| l.split(':').map(str::to_string).collect::<Vec<_>>();
-    let name = passwd.lines().map(fields).find(|f| f.get(2) == Some(&uid.to_string())).and_then(|f| f.first().cloned()).ok_or("there is no account with this uid")?;
-    let is_in = |g: &str| group.lines().map(fields).any(|f| f[0] == g && f.get(3).is_some_and(|m| m.split(',').any(|m| m == name)));
+    let of = passwd.lines().map(fields).find(|f| f.len() > 3 && f[2] == uid.to_string()).ok_or("there is no account with this uid")?;
+    let is_in = |g: &str| group.lines().map(fields).any(|f| f.len() > 3 && f[0] == g && (f[2] == of[3] || f[3].split(',').any(|m| m == of[0])));
     if uid == 0 || !is_in("wheel") {
         return Err("only an account of the group wheel can ask".into());
     }
     match NOT_IN.iter().find(|g| is_in(g)) {
         Some(g) => Err(format!("the account is in the group {g}: its programs could draw over the question or type into it")),
-        None => Ok(name),
+        None => Ok(of[0].clone()),
     }
 }
 
@@ -1165,12 +1165,13 @@ mod tests {
 
     #[test]
     fn who_may_ask() {
-        let passwd = "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/:\nbob:x:1001:1001::/:\neve:x:1002:1002::/:\n";
-        let group = "root:x:0:root\nwheel:x:10:root,ann,eve\nvideo:x:27:eve\nannex:x:9:bob\n";
+        let passwd = "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/:\nbob:x:1001:1001::/:\neve:x:1002:1002::/:\nzoe:x:1003:27::/:\n";
+        let group = "root:x:0:root\nwheel:x:10:root,ann,eve,zoe\nvideo:x:27:eve\nannex:x:9:bob\n";
         assert_eq!(account(1000, passwd, group).unwrap(), "ann");
         assert!(account(0, passwd, group).is_err());
         assert!(account(1001, passwd, group).is_err());
         assert!(account(1002, passwd, group).unwrap_err().contains("group video"));
+        assert!(account(1003, passwd, group).unwrap_err().contains("group video"), "as its first group");
         assert!(account(4000, passwd, group).is_err());
     }
 
