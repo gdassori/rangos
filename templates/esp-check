@@ -10,7 +10,7 @@
 #   - a clean partition costs one look, and nothing is said;
 #   - nothing is asked, and whatever happens the boot goes on;
 #   - what was found is said, on the console and in the kernel's log (dmesg), and is in $NOTICE,
-#     which a login shell shows. Damage replaces a notice that is there; that nothing could be
+#     which the first console and a login shell show, the console in lines of 76. Damage replaces a notice that is there; that nothing could be
 #     checked does not, so a run by hand while the partition is mounted hides no damage;
 #   - $CHECKED is there only when the partition is known to be in order. It goes before anything
 #     else is done and is made in one place; without it, or with a notice, boot-image writes
@@ -36,13 +36,14 @@ notice() {
 	printf '%s\n' "$1" | while IFS= read -r l; do say "$l"; done
 	exit 1
 }
-WAY_OUT='docs/recovery.md, "The partition the machine starts from", with the live medium.'
+WAY_OUT='docs/recovery.md, "The partition the machine starts from".'
 fail() {
 	why="The partition this machine starts from ($ESP) was not checked: $1."
 	if [ -e "$NOTICE" ]; then say "$why"; exit 1; fi
 	notice "$why
-Until it is, no new boot image is written: the machine goes on starting the kernel it has.
-What to do: put that right and start the machine again; if this stays, $WAY_OUT"
+Until it is, no new boot image is written: the machine keeps the one it has.
+What to do: put that right and start the machine again. If this stays:
+$WAY_OUT"
 }
 # gone <file>: what an earlier check has left is away, or this one ends.
 gone() { rm -f "$1" 2>/dev/null && [ ! -e "$1" ] || fail "$1, of an earlier check, cannot be removed"; }
@@ -96,9 +97,9 @@ case $status in
 		printf '%s\n' "$found" | grep -v -e '^fsck\.fat ' -e '^$' -e '^Leaving filesystem' -e ' files, [0-9]*/[0-9]* clusters$' |
 			while IFS= read -r l; do say "  $l"; done
 		notice "The partition this machine starts from ($ESP) is damaged.
-The machine has started this time, and may not the next. This is not repaired by itself, for a
-repair can lose a boot image that works. Until it is done by hand, no new boot image is written:
-the machine goes on starting the kernel it has.
+The machine has started this time, and may not the next.
+It is not repaired by itself: a repair can lose a boot image that works.
+Until it is done by hand, with the live medium, no new one is written.
 What to do: $WAY_OUT"
 		;;
 	*) fail "fsck.vfat gave no answer (status $status)" ;;

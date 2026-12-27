@@ -114,12 +114,18 @@ facts() {
 	echo "SERVICE: $(rc-service os-esp-check status 2>&1 | sed 's/.*status: //')"
 	echo "MOUNTED: $(awk '$2 == "/boot/efi" { print $3, substr($4, 1, 2) }' /proc/mounts)"
 	echo "FAILED: [$(rc-status -a 2>/dev/null | grep crashed | tr -s ' ')]"
-	echo "NAMED: $(SHELL=/bin/true /usr/libexec/os/session-tty | grep -c os-esp-check)"
 	echo "LEFT: $(ls /run/esp.checked /run/os/esp.notice 2>/dev/null | tr "\n" " ")"
 	dmesg | sed -n 's/^.*\(esp-check: .*\)$/SAID: \1/p'
 	echo "SAID-LINES: $(dmesg | grep -c 'esp-check: ')"
 	# Not NvVars, which the firmware of the virtual machine writes.
 	(cd /boot/efi && find . -type f ! -name NvVars -exec sha256sum {} + | LC_ALL=C sort -k 2) | sed 's/^/FILE: /'
+}
+# What is on the first console, after the automatic login there: the launcher and what stands above it.
+vt1() { tr -c ' -~' ' ' < /dev/vcs1 | fold -w "$(stty -F /dev/tty1 size | cut -d ' ' -f 2)" | sed -e 's/^ */VT1: /' -e 's/ *$//' | grep -v '^VT1:$'; }
+first_console() {
+	i=0; until { pidof os-launcher > /dev/null && vt1 | grep -q '^VT1: What to do: '; } || [ "$i" -ge 60 ]; do i=$((i + 1)); sleep 1; done
+	vt1
+	echo "VT1-LAUNCHER: $(pidof os-launcher | wc -w)"
 }
 LIB
 )
@@ -165,6 +171,7 @@ check "two boot images are there for the next step" line "$second" "TWO-IMAGES: 
 check "the partition is damaged from outside: two names, one content" [ "$(python3 "$TESTDIR/fat-damage.py" "$img" shared)" = shared ]
 boot "bash -lic : 2>/dev/null | sed 's/^/LOGIN: /'
 $(root_block 'facts
+first_console
 /usr/libexec/os/boot-image > /tmp/refused 2>&1; echo "IMAGE-RC: $?"; sed "s/^/IMAGE: /" /tmp/refused')"
 third=$out
 image=$(printf '%s\n' "$files" | sed -n 's/^FILE: \([0-9a-f]*\) .*linux-lts\.efi$/\1/p')
@@ -172,11 +179,16 @@ check "boot 3: damage that a repair would make worse: the boot goes on to the lo
 	all "$third" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "LEFT: /run/os/esp.notice " "FAILED: []"
 check "it says what was found, and where the way out is" all "$third" \
 	"SAID: esp-check: the EFI system partition (/boot/efi) is damaged. fsck.vfat says:" "SAID: esp-check:     Truncating second to 0 bytes." \
-	'SAID: esp-check: What to do: docs/recovery.md, "The partition the machine starts from", with the live medium.'
+	'SAID: esp-check: What to do: docs/recovery.md, "The partition the machine starts from".'
 check "it was checked once in that boot, before the partition was mounted" \
 	[ "$(printf '%s\n' "$third" | grep '^SAID: ' | grep -oE 'is damaged\. fsck\.vfat says|was not checked' | tr '\n' ' ')" = "is damaged. fsck.vfat says " ]
-check "the first line of the login does not name the check as a service that did not start" line "$third" "NAMED: 0"
-check "a login shell says it too" line "$third" 'LOGIN: What to do: docs/recovery.md, "The partition the machine starts from", with the live medium.'
+check "the first console shows it after the login, whole, above the launcher" all "$third" "VT1-LAUNCHER: 1" \
+	"VT1: The partition this machine starts from (/boot/efi) is damaged." "VT1: The machine has started this time, and may not the next." \
+	"VT1: It is not repaired by itself: a repair can lose a boot image that works." \
+	"VT1: Until it is done by hand, with the live medium, no new one is written." \
+	'VT1: What to do: docs/recovery.md, "The partition the machine starts from".'
+check "and not that a service did not start" [ "$(printf '%s\n' "$third" | grep -c '^VT1: Did not start')" = 0 ]
+check "a login shell says it too" line "$third" 'LOGIN: What to do: docs/recovery.md, "The partition the machine starts from".'
 check "nothing was repaired: both images are there" [ "$(printf '%s\n' "$third" | grep -c "^FILE: ${image:-none} .*linux-lts\.efi")" = 2 ]
 check "boot-image writes nothing there: status 3" all "$third" "IMAGE-RC: 3" \
 	"IMAGE: boot-image: ERROR: nothing is written to /boot/efi now: The partition this machine starts from (/boot/efi) is damaged. What to do is in /run/os/esp.notice"

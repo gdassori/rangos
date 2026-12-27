@@ -960,7 +960,7 @@ start() {
 	/usr/libexec/os/esp-check
 	# Started, whatever it found: a service that failed is started again with the next runlevel,
 	# when the partition is mounted and cannot be checked. What it found is in
-	# /run/os/esp.notice, or it is in order and /run/esp.checked is there. A login shell shows
+	# /run/os/esp.notice, or it is in order and /run/esp.checked is there. Every login shows
 	# the notice, so the line "Did not start" (F97) does not name this service.
 	eend 0
 }
@@ -1299,7 +1299,8 @@ DISKCRON
 	ln -sf /etc/init.d/crond "$target/etc/runlevels/default/crond"
 	cat > "$target/etc/profile.d/diskwatch.sh" <<'DISKPROFILE'
 # Written by the installer. What os-diskwatch has to say while the disk is nearly full, and
-# esp-check when the partition the machine starts from is damaged.
+# esp-check when the partition the machine starts from is damaged. The launcher on the first
+# console shows the same files: /usr/libexec/os/session-tty names them for it.
 case $- in
 	*i*) cat /run/os/disk.notice /run/os/esp.notice 2>/dev/null || : ;;
 esac
