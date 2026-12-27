@@ -5,7 +5,7 @@
 # image, as root (what the first console runs it as).
 #
 # One boot of out/<PRODUCT_ID>.efi with the network and two blank disks attached: the
-# target (1280 MiB) and a decoy (48 MiB of random bytes) that nothing may touch. The
+# target (1536 MiB) and a decoy (48 MiB of random bytes) that nothing may touch. The
 # scenario (the second half of this file, sent to the guest as test/vw-run.sh does):
 #   - `vw check` on the seven shipped views exits 0, and each of their commands is the
 #     installer CLI;
@@ -59,7 +59,7 @@ if [ -z "${INSTALLER_VIEWS_SCENARIO:-}" ]; then
 	cleanup
 
 	# The sizes are how the scenario tells the disks apart; it never assumes a device name.
-	dd if=/dev/zero of="$img" bs=1M count=0 seek=1280 2>/dev/null
+	dd if=/dev/zero of="$img" bs=1M count=0 seek=1536 2>/dev/null
 	head -c $((48 * 1024 * 1024)) /dev/urandom > "$decoy"
 
 	gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$1"); }
@@ -324,7 +324,7 @@ target="" decoy="" live=""
 for b in /sys/block/vd*; do
 	n=${b##*/}
 	case $(cat "$b/size") in
-		$((1280 * 2048))) target=$n ;;
+		$((1536 * 2048))) target=$n ;;
 		$((48 * 2048))) decoy=$n ;;
 		*) live="$live$n" ;;
 	esac

@@ -13,6 +13,8 @@
 #     drivers loaded, and without serial numbers or hardware addresses;
 #   - `run` asks the package index for the pick before the first write, installs exactly the
 #     pick, and linux-firmware-none only when no linux-firmware package is picked;
+#   - a disk without room for the packages, their files and the boot image is refused before
+#     it is touched (T05.12);
 #   - a description in a file is refused outside a test system;
 #   - the map is of the recipe's branch and names only packages that branch has.
 # The install itself, and the disk it leaves: test/installer-firmware-vm.sh.
@@ -62,6 +64,7 @@ case ${0##*/} in
 	apk) case " $* " in
 		*" --initdb add "*' '*--simulate*) exit 9 ;;
 		*" --initdb add ") exit 0 ;;
+		*" --simulate --interactive "*) cat /fix/sizes; exit ;;
 		*" --simulate "*) [ ! -e /fix/no-index ] || { cat /fix/no-index; exit 1; }; exit 0 ;;
 	esac
 	exit 1 ;;
@@ -70,6 +73,9 @@ exit 0
 STUB
 chmod 755 /stub/stand-in
 for n in mountpoint mount umount cryptsetup apk; do ln -s stand-in /stub/$n; done
+# blockdev: the size of the disk, $F/bytes; without that file it fails, and the installer does
+# not ask whether there is room (that is part 6).
+printf '#!/bin/sh\ncat /fix/bytes 2>/dev/null\n' > /stub/blockdev; chmod 755 /stub/blockdev
 ln -s /stub/stand-in /usr/libexec/os/os-data-init
 # modinfo -F firmware <driver>: what $F/modinfo.<driver> holds
 printf '#!/bin/sh\ncat "/fix/modinfo.$3"\n' > /stub/modinfo; chmod 755 /stub/modinfo
@@ -222,7 +228,36 @@ run --described-machine $MACHINES/intel-realtek.txt
 check "a network that fails: tried three times, then refused before the disk is touched" [ "$rc $(grep -c -e --simulate $F/calls) $(grep -c os-data-init $F/calls)" = "1 3 0" ]
 rm $F/no-index
 
-# --- 6. The description in a file is for tests only. ---
+# --- 6. run: a disk without room for the system is refused before it is touched (T05.12). ---
+sizes() { printf '(1/2) Installing x (1-r0)\nNeed to download %s of packages.\nAfter this operation, %s of additional disk space will be used.\nOK: %s in 2 packages\n' "$1" "$2" "$2" > $F/sizes; }
+disk_of() { echo $(($1 * 1048576 + ${2:-0})) > $F/bytes; }
+touched() { grep -c -e '^os-data-init' -e '^mount ' -e '^cryptsetup' $F/calls; }
+needs() { printf '%s\n' "$out" | sed -n 's/.* needs a disk of \([0-9]*\) MiB at least .*/\1/p'; }
+sizes "205.0 MiB" "264.9 MiB"; disk_of 1000
+run --described-machine $MACHINES/intel-realtek.txt
+need=$(needs)
+check "a disk of 1000 MiB: refused, and the disk is not touched" [ "$rc $(touched)" = "1 0" ]
+check "... and the message has both sizes, what takes them, and that nothing was changed" \
+	has "$out" "installer: run: /dev/vdq has 1000 MiB, and this system needs a disk of $need MiB at least (its packages take 265 MiB, their files, kept for rang rollback, 205 MiB); refusing before touching the disk"
+check "... that is more than the ESP, the packages and their files: $need MiB" [ "${need:-0}" -gt $((512 + 265 + 205)) ]
+asked=$(sed -n 's/^apk .* add --simulate --interactive //p' $F/calls)
+disk_of "$need" -1; run --described-machine $MACHINES/intel-realtek.txt
+check "a byte less than it says: refused" [ "$rc $(touched)" = "1 0" ]
+disk_of "$need"; run --described-machine $MACHINES/intel-realtek.txt
+check "as much as it says: the install begins" [ "$(touched)" -gt 0 ]
+check "the packages it asked about are those it installs" [ "$(sorted "$asked")" = "$(sorted "$(installed)")" ]
+disk_of 1000; run --described-machine $MACHINES/empty.txt; bare=$(needs)
+check "without firmware the boot image needs less, and so does the system: ${bare:-?} MiB, not $need" [ "${bare:-9999}" -lt "$need" ]
+disk_of "$bare"; run --described-machine $MACHINES/empty.txt
+check "... and with that much the install begins" [ "$(touched)" -gt 0 ]
+sizes "0.5 GiB" "1.2 GiB"; run --described-machine $MACHINES/intel-realtek.txt
+check "sizes in GiB are understood" has "$out" "(its packages take 1229 MiB, their files, kept for rang rollback, 512 MiB)"
+echo "ERROR: no answer" > $F/sizes; run --described-machine $MACHINES/intel-realtek.txt
+check "apk cannot say it: asked three times, that is said, and the install begins as before" \
+	eval '[ "$(grep -c -e --interactive $F/calls)" = 3 ] && [ "$(touched)" -gt 0 ] && has "$out" "NOTE: whether /dev/vdq is large enough could not be found out beforehand"'
+rm $F/bytes $F/sizes
+
+# --- 7. The description in a file is for tests only. ---
 echo "console=ttyS0 quiet" > $F/cmdline
 plan $MACHINES/intel-be200.txt
 check "without os.test=1 plan refuses a described machine" refused "for tests only"
@@ -239,7 +274,7 @@ check "a file that is not a description is refused" refused 'its first line is n
 printf 'machine-description 1\ncpu GenuineIntel\nfirmware x\n' > $F/bad.txt; plan $F/bad.txt
 check "a line that is not understood is refused, not skipped" refused "line 3 is not understood"
 
-# --- 7. The map. ---
+# --- 8. The map. ---
 out=
 check "the map is of the recipe's Alpine branch ($ALPINE_BRANCH)" grep -q "^# branch=$ALPINE_BRANCH " $MAP
 absent=$(awk 'NR == FNR { if ($0 !~ /^#/) have[$1] = 1; next }
