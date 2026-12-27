@@ -4,9 +4,10 @@
 Usage: check.py [--only-run <id>] <site_root>
 
 With --only-run (a branch, which publishes nothing; F101) only what that run adds decides:
-its own page and files, and that index.html and history.html are made as they should be.
-What is wrong with the other runs is said in notes: they were published by main, and a
-branch may be older than the form they have there. Without it, everything decides.
+its own page and files, and that index.html and history.html are made as they should be:
+the branch made those two, also when the run index.html shows is not its own. What is
+wrong with the other runs, there too, is said in notes: they were published by main, and
+a branch may be older than the form they have there. Without it, everything decides.
 
   - every local href="..."/src="..."/poster="..." of every *.html resolves to a file (external
     http(s)://, mailto: and anchor-only references are skipped for this);
@@ -75,7 +76,21 @@ def read(path):
         return f.read()
 
 
-def check_links(page, content, problems):
+def named_files(site_root, run):
+    """The files of a run that its data name, and that the generator therefore shows without
+    asking if they are there, as they are written in a link."""
+    images = run.get("images") if isinstance(run.get("images"), dict) else {}
+    names = [name for name, info in images.items() if info]
+    a_film = film.film_of(run)
+    if a_film is not None and not a_film.get("error"):
+        names += [film.FILM_NAME] + ([film.POSTER_NAME] if "poster" in a_film else [])
+    base = os.path.join(site_root, "runs", lib.esc(run.get("id")))
+    return {os.path.normpath(os.path.join(base, lib.esc(name))) for name in names}
+
+
+def check_links(page, content, problems, named=(), of_run=None):
+    """of_run: the problems of the run the page shows, for a link to a file its data name
+    (named: named_files); every other link is the generator's."""
     checked = 0
     page_dir = os.path.dirname(page)
     for target in ATTR_RE.findall(content):
@@ -90,7 +105,8 @@ def check_links(page, content, problems):
         checked += 1
         resolved = os.path.normpath(os.path.join(page_dir, target_path))
         if not os.path.isfile(resolved):
-            problems.append(f"{page}: broken local link/image {target} -> {resolved}")
+            found = of_run if resolved in named else problems
+            found.append(f"{page}: broken local link/image {target} -> {resolved}")
     return checked
 
 
@@ -110,10 +126,13 @@ def check_sections(page, content, ids, problems):
             problems.append(f'{page}: section id="{section}" is missing')
 
 
-def check_pres(page, content, problems):
+def check_pres(page, content, problems, blank=(), of_run=None):
+    """of_run: the problems of the run the page shows, for a capture without text in its data
+    (blank: their numbers, from 1); if the data have a text, the generator lost it."""
     for i, inner in enumerate(PRE_RE.findall(content), 1):
         if not html.unescape(TAG_RE.sub("", inner)).strip():
-            problems.append(f"{page}: capture {i} (<pre class=term>) is empty")
+            found = of_run if i in blank else problems
+            found.append(f"{page}: capture {i} (<pre class=term>) is empty")
 
 
 def showcase_passed(run):
@@ -272,10 +291,10 @@ def main():
 
     index = os.path.join(site_root, "index.html")
     history = os.path.join(site_root, "history.html")
-    # Whom a page is about: index.html shows the latest run. A page nobody here knows is a
-    # problem of its own.
+    # Who answers for a page: the run it is of, and the generator for the two shared ones. A
+    # page nobody here knows is a problem of its own.
     about = {os.path.join(site_root, "runs", str(run.get("id")), "index.html"): str(run.get("id")) for run in runs}
-    about |= {index: str(runs[0].get("id")) if runs else SITE, history: SITE}
+    about |= {index: SITE, history: SITE}
     if only is not None and only not in about.values():
         problems[only].append(f"{site_root}: run {only} is not in the site")
 
@@ -284,9 +303,16 @@ def main():
     for page in html_files:
         contents[page] = read(page)
         found = problems[about.get(page, page)]
-        links += check_links(page, contents[page], found)
         check_self_contained(page, contents[page], found)
-        check_pres(page, contents[page], found)
+        # index.html shows the latest run: a file its data name and do not have, or a capture
+        # without text, is that run's; everything else there is the generator's.
+        named, blank, of_run = (), (), None
+        if page == index and runs:
+            named, of_run = named_files(site_root, runs[0]), problems[str(runs[0].get("id"))]
+            captures = lib.load_showcase(site_root, runs[0])
+            blank = [i for i, cap in enumerate(captures, 1) if not lib.strip_ansi(cap.get("text", "")).strip()]
+        links += check_links(page, contents[page], found, named, of_run)
+        check_pres(page, contents[page], found, blank, of_run)
 
     for page in (index, history):
         if page not in contents:

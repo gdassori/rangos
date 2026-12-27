@@ -429,8 +429,14 @@ def test_only_run(tmp):
     whose branch it fails)."""
     base = os.path.join(tmp, "site-only")
     os.makedirs(base)
+
+    def picture(run, report):
+        run["images"] = {"01-desktop.png": 9}
+        with open(os.path.join(report, "01-desktop.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n1")
+
     for run_id in ("599", "600"):
-        py("site/add_run.py", base, run_id, test_film.make_report(tmp, f"only-{run_id}"))
+        py("site/add_run.py", base, run_id, test_film.make_report(tmp, f"only-{run_id}", change=picture))
     py("site/build.py", base)
 
     def remove(*path):
@@ -454,6 +460,13 @@ def test_only_run(tmp):
             py("site/build.py", site)
         return after
 
+    def blank_capture(site):
+        edit("runs", "600", "showcase", "rang-help.txt", change=lambda text: " \n")(site)
+        py("site/build.py", site)
+
+    def index_with(more):
+        return edit("index.html", change=lambda text: text.replace("</main>", more + "</main>"))
+
     def new_page(site):
         with open(os.path.join(site, "films.html"), "w", encoding="utf-8") as f:
             f.write("<script>1</script>")
@@ -471,6 +484,16 @@ def test_only_run(tmp):
         ("no history.html", remove("history.html"), ("599", "600")),
         ("a run missing in history.html", edit("history.html", change=lambda t: t.replace('<tr data-run="599">', "<tr>")), ("599", "600")),
         ("no index.html", remove("index.html"), ("599", "600")),
+        # index.html shows run 600, and the branch of run 599 made it.
+        ("a script in index.html", index_with("<script>1</script>"), ("599", "600")),
+        ("a script in history.html", edit("history.html", change=lambda t: t + "<script>1</script>"), ("599", "600")),
+        ("a picture of another site in index.html", index_with('<img src="https://example.org/a.png">'), ("599", "600")),
+        ("a link in index.html to a page nobody makes", index_with('<a href="other.html">x</a>'), ("599", "600")),
+        ("a picture in index.html run 600 does not name", index_with('<img src="runs/600/02-browser.png">'), ("599", "600")),
+        ("a picture of run 600 gone, which index.html shows", remove("runs", "600", "01-desktop.png"), ("600",)),
+        ("the text of a capture lost in index.html",
+         edit("index.html", change=lambda t: t.replace("usage: rang &lt;verb&gt;", "")), ("599", "600")),
+        ("a capture of run 600 without text, which index.html shows", blank_capture, ("600",)),
         ("a section missing in index.html", edit("index.html", change=lambda t: t.replace('id="build"', "")), ("599", "600")),
     ):
         site = os.path.join(tmp, "site-only-bad")
