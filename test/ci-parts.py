@@ -46,6 +46,8 @@ What join requires, each a problem that makes it exit 1 and the report of the ru
     with its pictures;
   - every part tested the images the job `build` built, byte for byte;
   - no two parts left something different under one name in out/ci;
+  - everything they left there and in the report of the smoke test is a regular file: a
+    directory in the place of one, or a link, does not arrive;
   - every capture of the showcase, whose captures come from more than one test, has a name no
     other has and a file that is there, and test/showcase.sh left some if it passed.
 Whatever a job does not say counts as wrong, never as good. That there is no film is not one of them (F80): the report then says why.
@@ -60,6 +62,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 
@@ -88,8 +91,11 @@ SMOKE_STEPS = ("desktop smoke test", "recording of the film")
 MORE_STARTS_SECONDS = 80
 # The test that makes the showcase. Another may add a capture to it (test/greetd.sh).
 SHOWCASE = "test/showcase.sh"
-# The files of captures that site/add_run.py takes; it leaves out any other without a word.
+# The files of captures and the pictures that site/add_run.py takes; it leaves out any other
+# without a word.
 CAPTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi)")
+PICTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.png")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # What a test counts as that no run has timed yet: about what one with an installed disk
 # takes. Too much rather than too little: a part that ends early costs nothing.
 DEFAULT_SECONDS = 100
@@ -215,8 +221,31 @@ def recipe_keys():
     return keys
 
 
+def plain(path):
+    """Whether this is a regular file. Not a directory, which exists and has a size too; and
+    not a symbolic link: no job makes one, an artifact has the file it points to in its place
+    (one that is not for the report, for all we know), and site/add_run.py leaves it out."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def not_plain(top):
+    """What is under a directory (or is there in its place) and will not arrive: a line each
+    for everything but regular files and the directories that have some."""
+    if not os.path.lexists(top) or plain(top):
+        return []
+    if os.path.islink(top) or not os.path.isdir(top):
+        return [f"{top} (no regular file)"]
+    names = sorted(os.listdir(top))
+    return [line for name in names for line in not_plain(os.path.join(top, name))] if names else [f"{top} (an empty directory)"]
+
+
 def sha256(path):
-    """The checksum of a file, or None if there is no such file."""
+    """The checksum of a regular file, or None if there is no such file."""
+    if not plain(path):
+        return None
     digest = hashlib.sha256()
     try:
         with open(path, "rb") as f:
@@ -228,10 +257,8 @@ def sha256(path):
 
 
 def size(path):
-    try:
-        return os.path.getsize(path) or None
-    except OSError:
-        return None
+    """The size of a regular file with something in it, else None."""
+    return os.lstat(path).st_size or None if plain(path) else None
 
 
 def end(name, marks):
@@ -241,7 +268,7 @@ def end(name, marks):
     os.makedirs(dest)
     # The end of the last step: the time from here on is the collecting.
     now = int(time.time())
-    if marks and os.path.isfile(marks):
+    if marks and plain(marks):
         shutil.copyfile(marks, os.path.join(dest, "marks"))
         with open(os.path.join(dest, "marks"), "a", encoding="utf-8") as f:
             f.write(f"{now} end\n")
@@ -257,6 +284,7 @@ def end(name, marks):
             return 1
         part["images"] = image_checksums()
         part["smoke"] = os.environ.get("SMOKE_OUTCOME") or None
+        part["left_behind"] = not_plain(CI) + not_plain(os.path.join("out", "report"))
         write_json(os.path.join(dest, "part.json"), part)
         copied = [
             *copy(os.path.join(CI, "ci-tests.json"), os.path.join(dest, "ci-tests.json")),
@@ -280,6 +308,8 @@ def film(dest):
         reason = f"the recording is not whole: it is not the parts of the film in their order ({missing})" if missing else ""
     except Exception as e:  # whatever it is, no picture leaves this machine
         reason = str(e) if type(e).__name__ == "FilmError" else f"the recording cannot be checked: {type(e).__name__}"
+    if not reason and not all(plain(os.path.join(FILM, name)) for name in ("record.json", "frames.bin")):
+        reason = "the recording is not whole: it is not two regular files"
     if reason:
         write_json(os.path.join(dest, "record.json"), {"error": reason})
         print(f"ci-parts: no picture of the recording is handed on: {reason}")
@@ -305,11 +335,13 @@ def missing_steps(steps):
 
 
 def copy(src, dest):
-    """Copies a file or a directory if it is there; returns [src] then, else []."""
-    if os.path.isdir(src):
+    """Copies a file, or the regular files of a directory (not_plain names the rest), if it is
+    there; returns [src] then, else []."""
+    if os.path.isdir(src) and not os.path.islink(src):
         shutil.rmtree(dest, ignore_errors=True)
-        shutil.copytree(src, dest)
-    elif os.path.isfile(src):
+        shutil.copytree(src, dest, ignore=lambda base, names: [
+            n for n in names if not plain(p := os.path.join(base, n)) and (os.path.islink(p) or not os.path.isdir(p))])
+    elif plain(src):
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(src, dest)
     else:
@@ -367,7 +399,7 @@ def join_left(places, problems):
                     came_from[rel] = number
                     if not copy(path, dest):
                         problems.append(f"part {number} handed on out/ci/{rel}, which is no file")
-                elif sha256(dest) != sha256(path):
+                elif not plain(path) or sha256(dest) != sha256(path):
                     problems.append(f"part {came_from[rel]} and part {number} left another out/ci/{rel} each")
 
 
@@ -444,8 +476,15 @@ def smoke_report_problem(report):
     images = run.get("images")
     if not isinstance(images, dict) or not images:
         return "passed, and its report has no picture"
-    missing = [name for name in sorted(images) if os.path.basename(name) != name or not size(os.path.join(report, name))]
+    missing = [name for name in sorted(images) if not PICTURE_FILE.fullmatch(name) or not is_png(os.path.join(report, name))]
     return f"passed, and handed on no {', '.join(missing)}" if missing else ""
+
+
+def is_png(path):
+    if not plain(path):
+        return False
+    with open(path, "rb") as f:
+        return f.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE
 
 
 def join(directory):
@@ -465,6 +504,12 @@ def join(directory):
     else:
         problems += build_problems(build, build_dir)
 
+    jobs_of_the_plan = ["build", *(f"part-{k}" for k in range(1, PARTS + 1))]
+    if os.path.isdir(directory):
+        problems += [f"{name} is of no job of the plan" for name in sorted(os.listdir(directory)) if name not in jobs_of_the_plan]
+    for name in jobs_of_the_plan:
+        problems += [f"handed on, and no file: {os.path.relpath(line, directory)}" for line in not_plain(os.path.join(directory, name))]
+
     # Everything the parts have, whoever was to run it.
     found = {}  # command -> [(part number, result)]
     smoke = []
@@ -483,6 +528,8 @@ def join(directory):
             problems.append(f"{name} does not say that it was given the commands of the plan")
         for result in results_of(part_dir, name, problems):
             found.setdefault(result["cmd"], []).append((number, result))
+        if part.get("left_behind") != []:
+            problems.append(f"{name} could not hand on everything its tests left: {json.dumps(part.get('left_behind'))[:300]}")
         images = part.get("images") if isinstance(part.get("images"), dict) else {}
         if images != built or not images:
             other = sorted(p for p in {**built, **images} if built.get(p) != images.get(p))

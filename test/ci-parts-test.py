@@ -19,7 +19,8 @@ Usage: test/ci-parts-test.py
   3. What must make a run red, each with its reason in the report: a failed command, a part
      that handed on nothing, a part that was cancelled half-way, jobs that ended with
      `cancelled` and say nothing else, a command with two results, one that is not in the
-     list, two parts that left different things under one name, other images, a smoke test that failed or did not run, a build that failed; and
+     list, two parts that left different things under one name, other images, a smoke test that failed or did not run, a build that failed;
+     something with the name of a file that is a directory or a link; and
      whatever a job should have said and did not: the name or the file of a capture, its
      commands, its times, what was built, the pictures of the smoke test, the end of the join.
   4. The images on their way (test/ci-images.py): modes, times and links arrive as they were
@@ -374,12 +375,44 @@ def test_run(tmp):
     red("a showcase test that passed and left nothing", "passed and its part handed on no captures",
         lambda d: shutil.rmtree(os.path.join(d, f"part-{part_of[COMMANDS[1]]}", "ci", "showcase")))
 
-    # What else a job must say.
     def change(d, job, file, **values):
         """Sets these keys of a file a job handed on; None takes one away."""
         path = os.path.join(d, job, file)
         data = {k: v for k, v in {**json.loads(read(path)), **values}.items() if v is not None}
         write(path, json.dumps(data))
+
+    # Something with the name of a file that is none, on its way (the reviewer's way to it:
+    # unlink, then mkdir) and where a part leaves it.
+    login_file, picture = f"part-{login}/ci/showcase/login.txt", f"part-{smoke}/report/01-desktop.png"
+    planted = {"an empty directory": os.mkdir, "a directory with a file": lambda p: write(os.path.join(p, "inside"), "x\n"),
+               "a link to a file": lambda p: os.symlink(os.path.join(ROOT, "README.md"), p),
+               "a link to nothing": lambda p: os.symlink("gone", p), "a pipe": os.mkfifo}
+
+    fresh = run_parts(tmp, "fresh")
+
+    def instead(d, path, make):
+        os.unlink(os.path.join(d, path))
+        make(os.path.join(d, path))
+    for what, make in planted.items():
+        # What makes it red is asked of the two functions themselves too, not only of the join.
+        _, _, top_ = red(f"{what} in the place of a capture", "(login) has a file that was not handed on, or is empty: login.txt",
+                         lambda d: instead(d, login_file, make), source=fresh)
+        kept = json.loads(read(os.path.join(top_, "out/report/showcase/index.json")))["captures"]
+        check(f"{what} in the place of a capture: the report does not name it", [c["id"] for c in kept] == ["x"], str(kept))
+        place = os.path.join(tmp, f"handed-{what} in the place of a capture", os.path.dirname(login_file))
+        check(f"{what}: capture_problem refuses it", "was not handed on" in parts.capture_problem({"id": "login", "file": "login.txt"}, place))
+        red(f"{what} in the place of a picture of the smoke test", "the graphical smoke test passed, and handed on no 01-desktop.png",
+            lambda d: instead(d, picture, make), source=fresh)
+        place = os.path.join(tmp, f"handed-{what} in the place of a picture of the smoke test", os.path.dirname(picture))
+        check(f"{what}: smoke_report_problem refuses it", "handed on no 01-desktop.png" in parts.smoke_report_problem(place))
+        check(f"{what} has no size and no checksum", (parts.size(os.path.join(place, "01-desktop.png")), parts.sha256(os.path.join(place, "01-desktop.png"))) == (None, None))
+    red("a picture of the smoke test that is none", "handed on no 01-desktop.png", lambda d: write(os.path.join(d, picture), "text\n"))
+    red("a directory in the place of any file a test left", "times.md (an empty directory)", lambda d: instead(d, f"part-{part_of[COMMANDS[5]]}/ci/times.md", os.mkdir))
+    red("a job nobody planned", f"part-{parts.PARTS + 1} is of no job of the plan", lambda d: shutil.copytree(os.path.join(d, "part-1"), os.path.join(d, f"part-{parts.PARTS + 1}")))
+    red("a part that does not say what it left behind", "part 2 could not hand on everything", lambda d: change(d, "part-2", "part.json", left_behind=None))
+    test_left_behind(tmp, planted)
+
+    # What else a job must say.
     red("a part that does not name its commands", "part 2 does not say that it was given the commands of the plan", lambda d: change(d, "part-2", "part.json", commands=None))
     red("a part that names no images", "part 2 did not test the images that were built", lambda d: change(d, "part-2", "part.json", images=None))
     red("a part without its times", "part 2 handed on no times", lambda d: os.remove(os.path.join(d, "part-2", "marks")))
@@ -445,6 +478,26 @@ def test_run(tmp):
           r.stdout + r.stderr)
 
 
+def test_left_behind(tmp, planted):
+    """A part does not hand on what a link in out/ci or out/report points to, and says so."""
+    for what, make in planted.items():
+        top = os.path.join(tmp, "left", what)
+        make_repository(top)
+        write(os.path.join(top, "out", "ci", "part.json"), json.dumps({"part": 1, "commands": []}))
+        write(os.path.join(top, "out", "ci", "showcase", "good.txt"), "good\n")
+        write(os.path.join(top, "out", "report", "run.json"), "{}")
+        for place in ("ci/showcase/odd.txt", "report/odd.png"):
+            make(os.path.join(top, "out", place))
+        r = py("ci-parts.py", "end", "1", cwd=top)
+        dest = os.path.join(top, "out", "parts", "part-1")
+        said = parts.load_json(os.path.join(dest, "part.json"), {}).get("left_behind") or []
+        arrived = [os.path.join(b, n) for b, _, names in os.walk(dest) for n in names if n in ("odd.txt", "odd.png")]
+        want = [] if what == "a directory with a file" else ["out/ci/showcase/odd.txt", "out/report/odd.png"]
+        check(f"{what} that a test left: named, not handed on, and the files beside it are",
+              r.returncode == 0 and [s.split(" (")[0] for s in said] == want and not arrived
+              and os.path.isfile(os.path.join(dest, "ci", "showcase", "good.txt")), f"{said} {arrived} {r.stderr[-300:]}")
+
+
 def test_recordings(tmp):
     """What a part hands on of the film: the pictures only of a recording that is whole."""
     def without(key):
@@ -454,7 +507,14 @@ def test_recordings(tmp):
         top = os.path.join(tmp, "recording", name)
         make_repository(top)
         write(os.path.join(top, "out", "ci", "part.json"), json.dumps({"part": 1, "commands": []}))
-        if frames is not None:
+        if frames == "link":
+            write(os.path.join(top, "elsewhere"), FRAMES)
+            os.makedirs(os.path.join(top, "out", "film"))
+            os.symlink(os.path.join(top, "elsewhere"), os.path.join(top, "out", "film", "frames.bin"))
+        elif callable(frames):
+            os.makedirs(os.path.join(top, "out", "film"))
+            frames(os.path.join(top, "out", "film", "frames.bin"))
+        elif frames is not None:
             write(os.path.join(top, "out", "film", "frames.bin"), frames)
         if record is not None:
             write(os.path.join(top, "out", "film", "record.json"), record if isinstance(record, str) else json.dumps(record))
@@ -469,6 +529,8 @@ def test_recordings(tmp):
         ("no record", None, FRAMES, "the screen was not recorded"),
         ("half a record", json.dumps(RECORDED)[:90], FRAMES, "the screen was not recorded"),
         ("a record that is a list", [RECORDED], FRAMES, "the screen was not recorded"),
+        ("a directory in the place of the pictures", RECORDED, os.mkdir, "the recording is not whole"),
+        ("a link in the place of the pictures", RECORDED, "link", "it is not two regular files"),
         ("an error without words", {**RECORDED, "error": ""}, FRAMES, "the recorder gave no reason"),
         *((f"a record without its {key}", without(key), FRAMES, "is not whole: no ") for key in RECORDED),
         ("a record without pictures", {**RECORDED, "frames": []}, FRAMES, "is not whole: no pictures"),
