@@ -66,12 +66,13 @@ ci_list = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_list)
 
 # How many jobs run the tests at the same time (T10.18: less than 25 minutes from the start of
-# the first job to the end of the last test). The tests are about 76 minutes of one runner
+# the first job to the end of the last test). The tests are about 80 minutes of one runner
 # (2026-12-27), the build 9 to 13 and what a part needs before its first test 1 to 2 and a
-# half. On a slow day (tests 15 % slower) eight parts take about 26 minutes, nine 25, ten 24;
-# usually ten take 19. No number of parts gets below 15 to 20: the build, and then the longest
-# test. Not more than ten: twenty jobs run at once for the whole repository, five branches are
-# often in CI at the same time, and each part costs more than a minute of its own.
+# half. On a slow day (tests 15 % slower) eight parts take about 27 minutes, nine 26, ten 25;
+# usually ten take 20. No number of parts gets below 15 to 20: the build, and then the longest
+# test. Not more than ten: twenty jobs run at once for the whole repository, so that the parts
+# of two runs still do not wait for each other, and five branches are often in CI at the same
+# time; and each part costs more than a minute of its own.
 PARTS = 10
 LIST = os.path.join("test", "ci.list")
 SECONDS = os.path.join("test", "ci-seconds")

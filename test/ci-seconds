@@ -6,11 +6,12 @@
 # run.json of a green run on main (runs/<run id>/run.json of the report site):
 #   python3 test/ci-parts.py seconds run.json > new && mv new test/ci-seconds
 # From run 52120980635 (2026-12-27); test/variants.sh, which built the images itself there, from run
-# 51965325159.
+# 51965325159; test/clock.sh and test/sockets.sh, which it did not have, from run 52110356301.
 288 test/smoke-desktop.sh
 258 test/greetd.sh
 243 test/netstate.sh
 232 test/reproducible.sh
+214 test/clock.sh
 211 test/disk-full.sh
 196 test/os-data-init.sh
 187 test/installer.sh
@@ -39,6 +40,7 @@
 63 test/ownership.sh
 42 test/showcase.sh
 40 test/launcher-spike.sh
+40 test/sockets.sh
 31 test/vw-look.sh
 30 test/variants.sh
 27 test/os-verify.sh
