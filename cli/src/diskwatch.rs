@@ -4,7 +4,8 @@
 //!
 //! It asks `df` how full the root file system is, and then
 //! - below 90 %: takes the notice away, if there is one;
-//! - from 90 %: writes the notice, `/run/os/disk.notice`, which a login shell shows;
+//! - from 90 %: writes the notice, `/run/os/disk.notice`, which a login shell and the launcher on
+//!   the first console show;
 //! - from 95 %: empties the caches of apk and mise first, `/var/cache/apk` and
 //!   `~/.cache/mise` of every account, and nothing else, ever;
 //! - from 98 %: the notice says that programs are about to fail.
@@ -35,7 +36,8 @@ use std::time::Duration;
 
 /// The name this runs under: a link to `/usr/bin/rang` in `/usr/libexec/os`.
 pub const NAME: &str = "os-diskwatch";
-/// What a login shell shows (`/etc/profile.d/diskwatch.sh`). On a RAM file system: it can
+/// What a login shell shows (`/etc/profile.d/diskwatch.sh`), and the launcher that a login
+/// started above its box (`session-tty`). On a RAM file system: it can
 /// be written when the disk is full, and it does not outlive a restart.
 const NOTICE: &str = "/run/os/disk.notice";
 /// apk holds a flock on this file for as long as it changes anything. It makes the file
