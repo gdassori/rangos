@@ -753,7 +753,7 @@ Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/
 
 ### T09.7 Root key ceremony + rotation runbook, with a drill [M4]
 Root key ceremony + rotation runbook, with a drill. Detail and decisions: `plan/design/09-security.md`.
-- Status: [~] With the other agent, [pull request 90](https://github.com/gdassori/rangos/pull/90) at 86e1d51, run 52160413401; being read by the orchestrator. Reviewed 2026-12-27: one blocker, the test runs nothing and passes (docker without `-i`, so the script never arrives; a planted fault passes too). With standard input attached the orchestrator ran the whole drill, all cases pass and the planted fault is caught. The document is in order.
+- Status: [x] 2026-12-27, [pull request 90](https://github.com/gdassori/rangos/pull/90), 7abeb33. Run 52173536026 on 0b85da9 green, 72 of 72; the log of `test/key-rotation.sh` read by the orchestrator, 19 result lines: the old signer accepted, the new one after the bundle, `revoked signer rejected: exit 1 (revoked-key)`, two replays refused by their epoch, the same for the key of the package repository. The first version of the test ran nothing and passed (found in the review; F121).
 - Depends: T09.1
 - Done-check: a document and a scripted drill that creates a root, issues a bundle with a subkey, rotates it, revokes the first and shows an old-client rejection of the revoked key (`os-verify` exit codes).
 - Out of scope: the manifest/verifier format itself (T09.1); the release workflow (T11.5).
