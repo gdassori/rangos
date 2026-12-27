@@ -811,8 +811,15 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   nothing (`Alt` with a line feed is the same key), `Tab` passes over it, the selection never comes to it by itself
   while there is another row, and on it the box shows the line as it is sent. The plain mode shows nothing before
   Enter, so there only a line that starts with `?` is sent, and `Alt+N` or `Alt+Enter` on it says that only Enter
-  sends and drops the line. What was sent is not in the history file. A line end in a pasted text is Enter, as on
-  every row: the box does not ask the terminal to mark a paste.
+  sends and drops the line. What was sent is not in the history file.
+- A pasted text runs nothing, on any row, and answers no question. The box asks the terminal to mark a paste
+  (bracketed paste) and takes that back whenever the terminal is not its own: on leaving, for a program, on a
+  signal, on a panic. The text goes into the line: a line end or a tab is a blank, line ends after the last word
+  and other control characters are left out, and what is over the 1024 characters of a line is cut, which the last
+  line says. On the line `[exit N] press a key` a paste is no key: what follows its first character would go into
+  the box. tmux marks a paste in its popup too. Where nothing marks it a line end is Enter, as before: in a
+  terminal that cannot (the console of the kernel, which has nothing to paste from), and for a text pasted while a
+  program had the terminal, which left it unread. The plain mode writes no escape sequence and asks for no mark.
 - The popup is `display-popup -EE -B -w 76 -h 20 -d <directory of the pane> /usr/libexec/os/os-launcher --popup`, as
   an argv, bound before the person's own tmux files are read, which can so change it. Changed: there is no
   fallback to a shell in the popup. The window under it is a shell already; with `-EE` a launcher that failed

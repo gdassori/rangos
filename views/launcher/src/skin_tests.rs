@@ -1154,6 +1154,57 @@ fn plain_the_agent_gets_a_line_that_starts_with_a_question_mark() {
     assert_eq!(ran.iter().map(|r| r.argv.clone()).collect::<Vec<_>>(), [[fx.path("usr/bin/tmate"), "how".into()], [fx.path("usr/bin/tmux"), "how".into()]]);
 }
 
+/// A pasted text is text: it runs nothing and answers nothing, wherever its line ends are.
+#[test]
+fn keys_a_pasted_text_goes_into_the_line_and_runs_nothing() {
+    let fx = basic("skin-paste");
+    fx.file("home/.config/prod/agent", "stub\n");
+    let loaded = fx.setup().load();
+    let pasted = |before: &str, text: &str| {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, before);
+        st.paste(text, Some(&loaded));
+        st
+    };
+    for (before, text, line) in [
+        ("", "tmux\n", "tmux"),
+        ("tm", "ux new\r", "tmux new"),
+        ("tmux ", "a\r\nb\nc\rd\te\r\n", "tmux a b c d e"),
+        ("tmux ", "a\n\nb\n\n", "tmux a  b"),
+        ("", "a\x1b[2Jb\x07\0\x7f\u{9b}\u{202e}c \u{e9}\u{65e5}", "a[2Jbc \u{e9}\u{65e5}"),
+        ("tm", "\r\n", "tm"),
+        ("tm", "", "tm"),
+    ] {
+        let st = pasted(before, text);
+        assert_eq!((st.text.as_str(), &st.note), (line, &None), "{text:?}");
+        assert_eq!((st.selected, st.rows.len()), (0, crate::cli::answer(&loaded.index, line).len()), "{text:?}");
+    }
+    // On the agent's row, which stays the one of the line: Enter sends it, on one line.
+    for (before, text, line) in [("?", "how\ndo I\n", "how do I"), ("nothing like ", "this\r", "nothing like this")] {
+        let mut st = pasted(before, text);
+        assert!(matches!(st.current(), Some((h, _)) if h.row.kind == Kind::Agent));
+        assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(r) if r.argv.last().unwrap() == line));
+    }
+    // As long as a typed line can be, and it says that there was more.
+    let mut st = pasted("tm", &"\u{e9}".repeat(5000));
+    assert_eq!(st.text.chars().count(), 1024);
+    assert_eq!(st.footer(), "the pasted text was cut: a line has 1024 characters at most");
+    st.paste("x", Some(&loaded));
+    assert_eq!((st.text.chars().count(), st.note.is_some()), (1024, true));
+    assert!(pasted("", &format!("{}\n", "x".repeat(1024))).note.is_none());
+    // It answers no question.
+    let mut st = pasted("", "dig @1.1.1.1");
+    let Step::Ask(then) = st.key(Key::Enter, Some(&loaded)) else { panic!("an install asks") };
+    assert_eq!(st.answered(then, Answer::Install { install: words(&["/usr/bin/ao"]), try_it: None }), Step::Stay);
+    st.paste("a\n", Some(&loaded));
+    assert!(st.choice.is_some() && st.text == "dig @1.1.1.1");
+    // Before the rows are there it is taken, as typing is.
+    let mut st = State::new(false, false);
+    st.paste("tmux\n", None);
+    st.refresh(Some(&loaded));
+    assert_eq!((st.text.as_str(), names(&st)[0]), ("tmux", "tmux"));
+}
+
 /// The choice in the plain mode: a letter runs the argv of `ao` and then the command, any
 /// other key nothing. In an input of lines the end of the letter's line is not an Enter.
 #[test]

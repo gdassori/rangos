@@ -120,7 +120,8 @@ pub(crate) fn holds(code: i32, short: bool, shell: bool) -> bool {
 }
 
 /// The line that holds a program's output: `[exit N] press a key`, on the screen the
-/// program wrote to, until any key.
+/// program wrote to, until any key. A pasted text is none: what follows its first character
+/// would go into the box, line ends and all.
 pub(crate) fn hold(code: i32) {
     let _ = enable_raw_mode();
     // On a line of its own, whether or not the program ended its last one, and without
@@ -132,6 +133,7 @@ pub(crate) fn hold(code: i32) {
         _ => "\r\n".to_string(),
     };
     let mut out = io::stdout();
+    let _ = tui_kit::mark_pastes(true);
     let _ = write!(out, "{start}[exit {code}] press a key");
     let _ = out.flush();
     loop {
@@ -142,8 +144,14 @@ pub(crate) fn hold(code: i32) {
         }
     }
     let _ = write!(out, "\r\n");
-    let _ = out.flush();
+    let _ = tui_kit::mark_pastes(false);
     let _ = disable_raw_mode();
+}
+
+/// The terminal is the box's.
+fn enter() -> io::Result<()> {
+    tui_kit::enter(false)?;
+    tui_kit::mark_pastes(true)
 }
 
 /// The screen blank, the cursor at its top, and nothing remembered of the last frame: the
@@ -192,6 +200,9 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
         if on_screen.load(Ordering::SeqCst) {
             let _ = execute!(io::stdout(), Clear(ClearType::All), cursor::MoveTo(0, 0));
             tui_kit::leave(false);
+        } else {
+            // It may be the line that holds a program's output.
+            let _ = tui_kit::mark_pastes(false);
         }
     });
 
@@ -208,7 +219,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     read(number);
 
     tui_kit::leave_on_panic(false);
-    let entered = tui_kit::enter(false).and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout()))).and_then(|mut t| blank(&mut t).map(|()| t));
+    let entered = enter().and_then(|()| Terminal::new(CrosstermBackend::new(io::stdout()))).and_then(|mut t| blank(&mut t).map(|()| t));
     let mut terminal = match entered {
         Ok(t) => t,
         Err(e) => {
@@ -288,6 +299,10 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             let begun = st.text.is_empty();
             let mut step = match next_event(&mut waiting) {
                 Ok(Event::Key(k)) => translate(&k).map_or(Step::Stay, |key| st.key(key, loaded.as_ref())),
+                Ok(Event::Paste(text)) => {
+                    st.paste(&text, loaded.as_ref());
+                    Step::Stay
+                }
                 Ok(_) => Step::Stay,
                 Err(_) => break 'main 3,
             };
@@ -390,7 +405,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 (loaded, reading, read_at) = (Some(setup.at_now().load()), false, Instant::now());
                 st.reset(loaded.as_ref());
                 st.note = failed;
-                if tui_kit::enter(false).is_err() || blank(&mut terminal).is_err() {
+                if enter().is_err() || blank(&mut terminal).is_err() {
                     break 'main 3;
                 }
                 boxed.store(true, Ordering::SeqCst);

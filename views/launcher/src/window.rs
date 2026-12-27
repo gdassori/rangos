@@ -74,7 +74,9 @@ pub fn run(args: &[String], err: &mut dyn Write) -> u8 {
         }
     };
     let tty = Tty::here();
-    tty.end_on_signals(|| ());
+    tty.end_on_signals(|| {
+        let _ = tui_kit::mark_pastes(false);
+    });
     let started = Instant::now();
     let mut program = match job::start(argv, &tty) {
         Ok(program) => program,
