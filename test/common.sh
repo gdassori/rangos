@@ -33,6 +33,8 @@
 # before the command runs - how a test hands a passphrase file to the guest.
 # BOOT_TIMEOUT=/CMD_TIMEOUT=<seconds> (env vars, optional, default 60 each): qemu.py's own
 # timeouts, raised by mkinstalled.sh for the one long `apk add` into a target disk.
+# RTC=<date> (env var, optional, T03.5): the hardware clock starts at this date (2000-01-01,
+# UTC) and not at the right time: a machine whose clock has lost its battery.
 # MEM=<qemu -m size> (default 2G), SMOKE_TIMEOUT=<seconds> (default 120, per SMOKE-STEP),
 # COMMIT_SHA=/RUN_DATE=<string> (T10.13): used by qemu.py's desktopboot mode.
 # FILM_SLOW=<factor> (env var, optional, F80): stretches the waits of the film mode.
@@ -112,8 +114,9 @@ qemu_py() {
   # lets QEMU's slirp NIC (NET=1) reach the host's network / the internet.
   docker run --rm --name "$name" --device /dev/kvm \
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
-    -e ISO_AS_DISK="${ISO_AS_DISK:-}" -e NET_MODEL="${NET_MODEL:-}" \
-    -e LIVE_FIRST="${LIVE_FIRST:-}" -e DISK_BUS="${DISK_BUS:-}" \
+    -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
+    -e LIVE_FIRST="${LIVE_FIRST:-}" -e DISK_BUS="${DISK_BUS:-}" -e RTC="${RTC:-}" \
+    -e NET_MODEL="${NET_MODEL:-}" \
     -e CMDLINE="$CMDLINE" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \

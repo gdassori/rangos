@@ -8,6 +8,7 @@ route   mise codex
 check   codex --version
 login   codex login
 start   codex
+message codex -- {prompt}
 ask     codex exec -- {prompt}
 context AGENTS.md
 env     CODEX_HOME={home}/.codex

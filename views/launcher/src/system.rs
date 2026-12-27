@@ -31,3 +31,11 @@ pub const SYSTEM: [(&str, &str, Sys, bool); 12] = [
     ("network", "connections", Sys::NotYet, false),
     ("update", "check for an update of the system", Sys::Verb { argv: &["rang", "update"], built: false }, false),
 ];
+
+/// Other names of an action: commands a person knows it by. Typed whole they are its name.
+const ALSO: [(&str, &str); 4] = [("poweroff", "power off"), ("halt", "power off"), ("shutdown", "power off"), ("logout", "log out")];
+
+/// The name of the action that `word` names, if it is another name of one; else `word`.
+pub fn named(word: &str) -> &str {
+    ALSO.iter().find(|(also, _)| *also == word).map_or(word, |(_, name)| name)
+}

@@ -98,7 +98,9 @@ network belongs to NetworkManager, with iwd for Wi-Fi: a wired interface gets it
 itself, `nmcli` and `nmtui` do the rest, for any local user. chronyd sets the clock, elogind
 keeps the sessions, and the log is in memory (`logread`). `recipe.conf` names the services of
 each variant (`SERVICES_*`); the files only those two variants have are in `overlay-hw/`.
-Nothing listens on the network (`test/services.sh`).
+Nothing listens on the network (`test/sockets.sh` and the list in `test/sockets-guest.sh`). A
+machine whose hardware clock has lost its battery starts at the date of the build, not years
+before it: https works before chronyd has set the right time (`test/clock.sh`).
 
 An installed system has the same network, whichever variant installed it, with the same files
 (`test/installed-network.sh`); its log is in `/var/log/messages`. A Wi-Fi network joined on the
