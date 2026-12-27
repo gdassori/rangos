@@ -15,7 +15,8 @@
 //!   somebody is signed in; given a file, it says whether that is a definition;
 //! - `start` installs the agent first when it is missing and `ao` can - `ao` shows the
 //!   plan and asks, as for any package - and then becomes it;
-//! - `login` runs its own sign-in on the terminal and then `check`;
+//! - `login` runs its own sign-in on the terminal and then `check`; where nothing was chosen
+//!   yet, the agent it signed in to is the choice from then on;
 //! - `ask` hands one prompt, read from standard input, to an agent that answers one
 //!   (`caps oneshot`), and prints the answer.
 //!
@@ -565,6 +566,32 @@ fn write_state(path: &Path, word: &str) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).truncate(true).open(path)?.write_all(format!("{word}\n").as_bytes())
 }
 
+/// Writes the choice, `~/.config/<product id>/agent`. `over`: also where there is one already;
+/// otherwise a choice that is there, whatever the file holds, is an error (`AlreadyExists`).
+fn choose(config: &Path, id: &str, over: bool) -> std::io::Result<()> {
+    let (path, tmp) = (config.join("agent"), config.join(format!(".agent.{}.tmp", std::process::id())));
+    std::fs::create_dir_all(config)?;
+    let written = std::fs::write(&tmp, format!("{id}\n")).and_then(|()| if over { std::fs::rename(&tmp, &path) } else { std::fs::hard_link(&tmp, &path) });
+    let _ = std::fs::remove_file(&tmp);
+    written
+}
+
+/// After a sign-in that ended well: the agent is the active one, where nothing was chosen
+/// yet (F111). A choice that is there stays. The state file is not written: it is not about
+/// the choice (D06.4).
+fn first_choice(places: &Places, id: &str, out: &mut dyn Write, err: &mut dyn Write) {
+    let Some(config) = &places.config else { return };
+    match choose(config, id, false) {
+        Ok(()) => {
+            let _ = writeln!(out, "rang agent: {id} is the active agent now: none was chosen before (another one: rang agent use <id>)");
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            let _ = writeln!(err, "rang agent login: cannot record {id} as the active agent in {}: {e}", shown(&config.join("agent")));
+        }
+    }
+}
+
 /// `rang agent use <id>`: records the active agent, and writes the state the status line
 /// shows: the id if the agent is installed and runs, `off` if it is not.
 fn use_agent(places: &Places, agent: &Agent, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -573,11 +600,8 @@ fn use_agent(places: &Places, agent: &Agent, out: &mut dyn Write, err: &mut dyn 
         let _ = writeln!(err, "rang agent use: no home directory (HOME) to record the choice in; nothing was changed");
         return 1;
     };
-    let (path, tmp) = (config.join("agent"), config.join(format!(".agent.{}.tmp", std::process::id())));
-    let written = std::fs::create_dir_all(config).and_then(|()| std::fs::write(&tmp, format!("{id}\n"))).and_then(|()| std::fs::rename(&tmp, &path));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        let _ = writeln!(err, "rang agent use: cannot write {}: {e}; nothing was changed", shown(&path));
+    if let Err(e) = choose(config, id, true) {
+        let _ = writeln!(err, "rang agent use: cannot write {}: {e}; nothing was changed", shown(&config.join("agent")));
         return 1;
     }
     let runs = matches!(installed(places, &agent.def), Installed::Yes(_));
@@ -658,13 +682,17 @@ fn start(places: &Places, agent: &Agent, a: &Args, err: &mut dyn Write) -> u8 {
 
 /// `rang agent login`: the agent's own sign-in (Claude Code's, with the Claude
 /// subscription, prints an address to open in any browser and reads the code that page
-/// gives), then `check`.
+/// gives), then `check`; and the first choice, if it ended well.
 fn login(places: &Places, agent: &Agent, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let d = &agent.def;
     if !std::io::stdin().is_terminal() {
         let _ = writeln!(err, "rang agent login: needs a terminal: signing in is the agent's own exchange with the person at it; nothing was done");
         return 2;
     }
+    sign_in(places, agent, out, err)
+}
+
+fn sign_in(places: &Places, agent: &Agent, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let d = &agent.def;
     let Some(line) = &d.login else {
         let _ = writeln!(err, "rang agent login: {} has no `login` line: it is not signed in to from here", d.id);
         return 1;
@@ -678,7 +706,11 @@ fn login(places: &Places, agent: &Agent, out: &mut dyn Write, err: &mut dyn Writ
     let signed_in = command(d, line, &places.values()).and_then(|mut c| c.status().map_err(|e| e.to_string())).map(|s| s.success()).unwrap_or(false);
     let logged_in = logged_in(d, &state);
     let _ = writeln!(out, "{}", report(d, &state, logged_in, is_active, false));
-    u8::from(!(signed_in && logged_in != Some(false)))
+    if !signed_in || logged_in == Some(false) {
+        return 1;
+    }
+    first_choice(places, &d.id, out, err);
+    0
 }
 
 /// `rang agent ask`: one prompt, read from standard input (without its last newline), to
@@ -814,7 +846,7 @@ pub fn man() -> String {
     s += ".TP\n.B rang agent check \\fR[\\-\\-json] [\\fIid\\fR | \\fIfile\\fR.agent]...\n";
     s += "Prints one line for each agent named, for every agent when none is: the version its own check command prints, and for Claude Code whether somebody is logged in. A \\fIfile\\fR (a name with a / in it, or one that ends in .agent) is only read: one line says that it is a definition, or what is wrong with it, as \\fIfile\\fR:\\fIline\\fR: \\fImessage\\fR on standard error. Exits 0 if every agent named is installed and runs and every file named is a definition; with nothing named, if the active agent is installed and runs and every file of the two directories is a definition. Plain \\(lqrang agent\\(rq is the same.\n";
     s += ".TP\n.B rang agent login \\fR[\\fIid\\fR]\n";
-    s += "Runs the agent's own sign\\-in, on a terminal. Claude Code's is with a Claude subscription: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \\fBcheck\\fR.\n";
+    s += "Runs the agent's own sign\\-in, on a terminal. Claude Code's is with a Claude subscription: it prints an address to open in any browser and reads the code that page shows. Then prints the line of \\fBcheck\\fR. Where no agent was chosen yet, the one that was signed in to is recorded as the active agent, as \\fBuse\\fR records it; a choice that is there stays, and so does /run/os/agent.state.\n";
     s += ".TP\n.B rang agent ask \\fR[\\-\\-model \\fIname\\fR] [\\fIid\\fR]\n";
     s += "Reads one prompt from standard input, without its last newline, hands it to the agent and prints the agent's answer. Only an agent whose definition says \\(lqcaps oneshot\\(rq is asked; any other is refused. The prompt is one argument of the agent's command, or its standard input, as the definition says: it is never split and never read by a shell. A prompt that starts with \\- is refused where the definition's command has no \\-\\- before it. \\-\\-model names the model for an agent whose command takes one (Claude Code's does). Exit status: 0 with the answer, 1 if the agent is not installed, fails or has not answered after 300 seconds, 2 if the request is refused.\n";
     s += ".PP\n";
@@ -1142,6 +1174,38 @@ mod tests {
         assert_eq!(t.run(&["check", "gone"], b""), (1, "gone: not installed (its definition names no way to install it)\n".to_string(), String::new()));
         assert_eq!(t.run(&["check", "fails"], b""), (1, "fails: installed, but `false` does not run\n".to_string(), String::new()));
         assert_eq!(t.run(&["check", "--json", "echo-agent"], b"").1, "{\"agent\":\"echo-agent\",\"installed\":true,\"version\":\"echo-agent 1\",\"logged_in\":null}\n");
+    }
+
+    // F111. The stub is named claude, the one that is asked whether somebody is signed in:
+    // `echo auth status` ends with 0, `ls auth status` does not.
+    #[test]
+    fn a_login_that_ended_well_is_the_first_choice_and_never_changes_one() {
+        let t = Dirs::new("login");
+        let choice = t.places().config.unwrap().join("agent");
+        let log_in = |check: &str, login: &str| {
+            let text = format!("agent claude\ncheck {check}\n{login}\nstart sh\nneeds none\ncaps interactive\nperm os\n");
+            std::fs::write(t.0.join("share/claude.agent"), text).unwrap();
+            let (mut out, mut err) = (vec![], vec![]);
+            let (agent, _) = find(&t.places(), "claude").unwrap().unwrap();
+            let code = sign_in(&t.places(), &agent, &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        };
+        // It failed, or it ended and nobody is signed in, or there is no way to: nothing is chosen.
+        for (check, login) in [("echo 1", "login false"), ("ls -d /", "login true"), ("echo 1", "")] {
+            assert_eq!(log_in(check, login).0, 1, "{check}, {login}");
+            assert!(!choice.exists());
+        }
+        // It ended well: chosen, and the state file is not written.
+        let chosen = "rang agent: claude is the active agent now: none was chosen before (another one: rang agent use <id>)\n";
+        assert_eq!(log_in("echo 1", "login true"), (0, format!("claude: 1; logged in\n{chosen}"), String::new()));
+        assert_eq!((std::fs::read_to_string(&choice).unwrap().as_str(), t.state().as_str()), ("claude\n", "off\n"));
+        // A choice that is there stays, whatever it is.
+        for there in ["other\n", "no id\n", ""] {
+            std::fs::write(&choice, there).unwrap();
+            assert_eq!(log_in("echo 1", "login true"), (0, "claude: 1; logged in\n".to_string(), String::new()));
+            assert_eq!(std::fs::read_to_string(&choice).unwrap(), there);
+        }
+        assert_eq!(std::fs::read_dir(choice.parent().unwrap()).unwrap().count(), 1, "nothing else is left there");
     }
 
     #[test]

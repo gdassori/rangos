@@ -154,7 +154,7 @@ and Claude Code before any choice.
 | `rang agent list` | One line for each definition: `*` before the active agent, the id, the title, `caps`, `needs`, `perm`, the file. Exit status 1 if a file in either directory is not a definition; each is named on standard error. | nothing |
 | `rang agent use <id>` | Makes `<id>` the active agent. | `~/.config/<product id>/agent` (the id), and `/run/os/agent.state` |
 | `rang agent check [--json] [<id> \| <file>]...` | For an agent: runs its `check` command and prints one line, its version, or that it is not installed. For Claude Code the line also says whether somebody is logged in. With nothing named: every agent, and exit status 0 if the active one is installed and every file is a definition. | nothing |
-| `rang agent login [<id>]` | Runs the `login` command on the terminal, then prints the line of `check`. | nothing itself |
+| `rang agent login [<id>]` | Runs the `login` command on the terminal, then prints the line of `check`. An agent that was signed in to is the active one from then on if none was chosen yet; a choice that is there stays. | `~/.config/<product id>/agent`, if it is not there yet |
 | `rang agent start [--yes] [<id>] [-- <arguments>...]` | Becomes the `start` command, with the arguments after `--` added to it. If the agent is not installed and its `route` is `apk`, `ao` installs the package first, after showing its plan and asking. For any other route the command to install it is printed. | nothing itself |
 | `rang agent ask [--model <name>] [<id>]` | Hands one prompt, read from standard input, to the `ask` command and prints what that prints. Only an agent with `caps oneshot` is asked. | nothing |
 

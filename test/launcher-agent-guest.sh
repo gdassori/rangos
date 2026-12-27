@@ -54,7 +54,27 @@ printf '#!/bin/sh\npwd > "%s/window.part"\nprintf "%%s\\n" "$@" >> "%s/window.pa
 printf '#!/bin/sh\necho "fx-three is about to fail"\nexit 3\n' > "$bin/fx-three"
 chmod 755 "$HOME/stub-agent" "$bin/fx-window" "$bin/fx-three"
 printf 'agent stub\ntitle "Stub"\ncheck echo stub 1\nstart %s/stub-agent\nneeds none\ncaps interactive\nperm os\n' "$HOME" > "$agents/stub.agent"
-rang agent check "$agents/stub.agent" && rang agent use stub || bad "the stub agent is registered"
+# One more, which is signed in to: its login reads a line of the terminal.
+sed -e 's/stub 1/signed 1/' -e 's/agent stub/agent signed/' -e 's/"Stub"/"Signed"/' "$agents/stub.agent" > "$agents/signed.agent"
+echo "login grep -m 1 the-code" >> "$agents/signed.agent"
+rang agent check "$agents/stub.agent" "$agents/signed.agent" || bad "the stub agents are definitions"
+
+# --- the first sign-in is the first choice (F111) ----------------------------------------------
+choice=$HOME/.config/$PRODUCT_ID/agent
+state=$(cat /run/os/agent.state)
+chosen() { rang launcher query --json tm | tail -n 1 | sed 's/.*"name":"\([^"]*\)".*/\1/'; }
+new_terminal -s "$PANE" -x 100 -y 30 env -u TMUX -u TMUX_PANE PS1='$ ' "$SHELL_OF" -l || bad "a terminal: $why"
+steps 'wait:1 [$] *$' 'type:rang agent login signed; echo "status=$?"' keys:Enter keys:C-d 'wait:1 ^status=1$'
+is "a sign-in that failed chooses no agent" "0 Set up an agent" "$failed $(chosen)$(cat "$choice" 2> /dev/null)"
+steps type:clear keys:Enter 'type:rang agent login signed; echo "status=$?"' keys:Enter type:the-code keys:Enter 'wait:1 ^status=0$'
+is "rang agent login that ended well records its agent when none was chosen, and the launcher has it" "0 signed Ask signed" "$failed $(cat "$choice") $(chosen)"
+show "rang agent login"
+is "the state file says what it said" "$state" "$(cat /run/os/agent.state)"
+rang agent use stub || bad "the stub agent is chosen"
+steps type:clear keys:Enter 'type:rang agent login signed; echo "status=$?"' keys:Enter type:the-code keys:Enter 'wait:1 ^status=0$'
+is "with a choice recorded a sign-in changes nothing" "0 stub Ask stub" "$failed $(cat "$choice") $(chosen)"
+rang agent start signed && rm args runs
+is "rang agent start of another agent changes nothing either" "stub" "$(cat "$choice")"
 
 json=$(rang launcher query --json tm)
 printf '%s\n' "$json"

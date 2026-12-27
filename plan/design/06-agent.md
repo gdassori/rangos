@@ -234,6 +234,10 @@ telemetry of the OS itself and the threat model (9); views (7); first-run flow a
   start`; command-not-found and view generation call `rang agent ask`, which only considers agents
   with cap `oneshot`; `/run/os/agent.state` holds `<id>` of the live brain, or `off` (area 8
   currently documents `claude|local|off`: it must display any id, request to area 8).
+  Added 2026-12-27 (F111): a `rang agent login` that ended well (exit status 0, and an agent that can
+  say so says that somebody is signed in) records its agent as the active one when no choice is recorded
+  yet, so that whoever signed in is not asked to set up an agent. It never changes a choice that is there,
+  and it does not write `agent.state`. `rang agent start <id>` changes nothing: that agent is asked for once.
   Placeholders are single argv elements (never spliced into a shell string, same rule as views,
   F6); `{prompt}` is rejected if it starts with `-` unless preceded by `--` in the template.
 - Everything an agent runs goes through the same wrapper `os-agent-run`: environment scrub
