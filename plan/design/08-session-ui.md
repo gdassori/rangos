@@ -999,3 +999,10 @@ otherwise the foot-hosted skin stays and this task records why. Out of scope: ic
 Depends: T08.6, T08.18. Done-check: the contrast script of T08.6 covers the launcher tokens and fails under 7:1 for
 text pairs and 3:1 for the console box line; with motion off the surface skin reports zero durations; `rang keys`
 lists the launcher keys of D08.10. Out of scope: new palette colours beyond D08.10's tokens.
+
+### T08.21 Original fin wallpaper assets (D08.10)
+
+The original wallpaper family uses thin fin curves at the edges, a clear central launcher area,
+the dark and light fin palettes, and fewer solid accent curves in high contrast. SVG masters
+and 2560x1440 PNGs live in `assets/wallpaper/`; the authoring tool is not installed. T08.3
+will select the appropriate PNG when the desktop session consumes these assets.
