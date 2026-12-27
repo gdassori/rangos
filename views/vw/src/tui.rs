@@ -363,14 +363,16 @@ fn draw_flex(buf: &mut Buffer, area: Rect, m: &mut Model, i: usize, now: Instant
 /// How the numbers of a chart are written: in the multiple of their unit that leaves three
 /// digits or four. What a program gives in kB is told in GiB; a number without a unit gets
 /// `k`, `M`, `G`. (`vw run --once` prints the values as they came.)
-struct Scale {
+struct Scale<'a> {
     by: f64,
     unit: String,
+    /// The unit the numbers came in.
+    of: &'a str,
 }
 
-impl Scale {
+impl Scale<'_> {
     /// The scale for numbers up to `most`.
-    fn of(most: f64, unit: &str) -> Scale {
+    fn of(most: f64, unit: &str) -> Scale<'_> {
         // Bytes. The k of the kernel and of `ps`, `df` and `free` is 1024; MB, GB and TB
         // are taken as they are written.
         let (bytes, rate) = unit.strip_suffix("/s").map_or((unit, ""), |u| (u, "/s"));
@@ -389,7 +391,7 @@ impl Scale {
             while n + 1 < names.len() && most / by >= step {
                 (by, n) = (by * step, n + 1);
             }
-            return Scale { by, unit: format!(" {}{rate}", names[n]) };
+            return Scale { by, unit: format!(" {}{rate}", names[n]), of: unit };
         }
         let mut k = "";
         for next in ["k", "M", "G", "T"] {
@@ -398,10 +400,40 @@ impl Scale {
             }
             (by, k) = (by * 1000.0, next);
         }
-        Scale { by, unit: if unit.is_empty() { k.to_string() } else { format!("{k} {unit}") } }
+        Scale { by, unit: if unit.is_empty() { k.to_string() } else { format!("{k} {unit}") }, of: unit }
     }
 
+    /// `v` as it is shown. What is not 0 never reads as 0.
     fn label(&self, v: f64) -> String {
+        let s = self.short(v);
+        if v == 0.0 || s.contains(|c: char| ('1'..='9').contains(&c)) {
+            return format!("{s}{}", self.unit);
+        }
+        // Little beside the values the scale is for (100 bytes in GiB): in a multiple of
+        // its own. Little by itself: with more digits.
+        if self.by > 1.0 { Scale::of(v, self.of).label(v) } else { self.exact(v) }
+    }
+
+    /// The two ends of an axis: they never read the same when they differ.
+    fn ends(&self, lo: f64, hi: f64) -> (String, String) {
+        let (a, b) = (self.label(lo), self.label(hi));
+        if a == b && lo != hi { (self.exact(lo), self.exact(hi)) } else { (a, b) }
+    }
+
+    /// Two digits after the zeros of a small number: `0.0095`, `9.5e-6`.
+    fn exact(&self, v: f64) -> String {
+        let v = v / self.by;
+        let digits = match v.abs() {
+            a if a >= 0.1 || a == 0.0 => 3,
+            a if a >= 0.0001 => 1 + (-a.log10().floor()) as usize,
+            _ => return format!("{v:.1e}{}", self.unit).replace(".0e", "e"),
+        };
+        let s = format!("{v:.digits$}");
+        format!("{}{}", s.trim_end_matches('0').trim_end_matches('.'), self.unit)
+    }
+
+    /// Four digits at most, two of them after the point.
+    fn short(&self, v: f64) -> String {
         let v = v / self.by;
         let digits = match v.abs() {
             v if v >= 99.95 => 0,
@@ -410,7 +442,7 @@ impl Scale {
         };
         let s = format!("{v:.digits$}");
         let s = if digits > 0 { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
-        format!("{}{}", if s == "-0" { "0" } else { s }, self.unit)
+        if s == "-0" { "0" } else { s }.to_string()
     }
 }
 
@@ -421,7 +453,7 @@ fn round_up(v: f64) -> f64 {
 }
 
 /// One value: a bar on a scale from 0 to 100 for a percentage, to the next round number
-/// for anything else; both ends of the scale are written. The value is in the header.
+/// for anything else, and at least to 1 for a number without a unit; both ends of the scale are written. The value is in the header.
 fn bar(buf: &mut Buffer, r: Rect, v: f64, unit: &str, text: Style, t: &Theme) {
     if r.height == 0 {
         return;
@@ -430,12 +462,13 @@ fn bar(buf: &mut Buffer, r: Rect, v: f64, unit: &str, text: Style, t: &Theme) {
     let by = Scale::of(v, unit).by;
     let end = match v.abs() {
         a if unit == "%" && a <= 100.0 => 100.0,
+        a if unit.is_empty() && a <= LEAST_PLAIN => LEAST_PLAIN,
         a if a > 0.0 => round_up(a / by) * by,
         _ => 1.0,
     };
     let (lo, hi) = if v < 0.0 { (-end, 0.0) } else { (0.0, end) };
     let scale = Scale::of(end, unit);
-    let (left, right) = (scale.label(lo), scale.label(hi));
+    let (left, right) = scale.ends(lo, hi);
     let x = put(buf, r.x, r.y, r.width, &left, text).saturating_add(1);
     let cells = r.right().saturating_sub(x).saturating_sub(width(&right) + 1);
     let on = (((v - lo) / (hi - lo)) * f64::from(cells)).round() as u16;
@@ -449,18 +482,26 @@ fn bar(buf: &mut Buffer, r: Rect, v: f64, unit: &str, text: Style, t: &Theme) {
 /// The least range of a chart over time, as a part of the greatest value: a change of 2 %
 /// is a fifth of the height, not a fall from the top to the bottom.
 const LEAST_RANGE: f64 = 0.1;
+/// The least range of a chart of numbers without a unit (a load, a count): between 0.01 and
+/// 0.02 nothing has happened, and the line says so.
+const LEAST_PLAIN: f64 = 1.0;
 
 /// The scale of a chart over time: from the least value to the greatest, and never less
-/// than `LEAST_RANGE`, the values in its middle. A value that does not change is a line in
-/// the middle; one that stays 0 is at the bottom of 0 to 1.
-fn range(vals: &[f64]) -> (f64, f64) {
+/// than `LEAST_RANGE` (and `LEAST_PLAIN` without a unit), the values in its middle, but not
+/// past 0 when they are not. A value that does not change is a line in the middle; one that
+/// stays 0, or near it without a unit, is at the bottom of 0 to 1.
+fn range(vals: &[f64], unit: &str) -> (f64, f64) {
     let (lo, hi) = vals.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &v| (f64::min(lo, v), f64::max(hi, v)));
-    let least = lo.abs().max(hi.abs()) * LEAST_RANGE;
+    let least = (lo.abs().max(hi.abs()) * LEAST_RANGE).max(if unit.is_empty() { LEAST_PLAIN } else { 0.0 });
     if least == 0.0 {
         (0.0, 1.0)
     } else if hi - lo < least {
-        let middle = lo + (hi - lo) / 2.0;
-        (middle - least / 2.0, middle + least / 2.0)
+        let from = lo + (hi - lo) / 2.0 - least / 2.0;
+        match from {
+            f if lo >= 0.0 && f < 0.0 => (0.0, least),
+            f if hi <= 0.0 && f + least > 0.0 => (-least, 0.0),
+            f => (f, f + least),
+        }
     } else {
         (lo, hi)
     }
@@ -469,9 +510,9 @@ fn range(vals: &[f64]) -> (f64, f64) {
 /// The values over time as a line, the last one at the right edge: they take the whole
 /// width, however many there are. Both ends of the scale are written at its left.
 fn curve(buf: &mut Buffer, r: Rect, vals: &[f64], unit: &str, text: Style, t: &Theme) {
-    let (lo, hi) = range(vals);
+    let (lo, hi) = range(vals, unit);
     let scale = Scale::of(lo.abs().max(hi.abs()), unit);
-    let (top, bottom) = (scale.label(hi), scale.label(lo));
+    let (bottom, top) = scale.ends(lo, hi);
     let lw = width(&top).max(width(&bottom));
     // The scale and a line beside it; without room for a few values after them, neither.
     let x0 = if r.width > lw + 12 { r.x + lw + 2 } else { r.x };
@@ -1168,6 +1209,68 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_of_small_numbers_is_told_from_one_of_zeros() {
+        // The load of an idle machine: a line at the bottom of 0 to 1, whatever it does
+        // between 0.01 and 0.02, and the number in the heading.
+        let chart = |name: &str, label: &str, values: &str| {
+            let src = format!("view \"C\"\nchart m \"{label}\" <- cat @D/n\n");
+            let s = inside(&T::new(name, 80, 24, &[("n", values)], &src).draw());
+            s[1..1 + CHART_ROWS.min(s.len() - 1)].to_vec()
+        };
+        for (name, values, head) in [
+            ("load1", "0.01\n0.01\n0.01\n", "─ Load 0.01  last 3 values ──"),
+            ("load2", "0.02\n0.02\n0.02\n", "─ Load 0.02  last 3 values ──"),
+            ("load3", "0.02\n0.03\n0.01\n", "─ Load 0.01  last 3 values ──"),
+            ("load0", "0\n0\n0\n", "─ Load 0  last 3 values ──"),
+        ] {
+            let s = chart(name, "Load", values);
+            assert!(s[0].starts_with(head), "{}", s.join("\n"));
+            assert!(s[1].starts_with("  1 ┤") && s[7] == format!("  0 ┤{}", "─".repeat(71)), "{}", s.join("\n"));
+        }
+        // One value: the same scale, as a bar. 0.001 is not 0, in the heading.
+        for (name, values, head) in [("one", "0.001\n", "─ Load 0.001 ──"), ("none", "0\n", "─ Load 0 ──")] {
+            let s = chart(name, "Load", values);
+            assert!(s[0].starts_with(head) && s[1].starts_with("  0 ─") && s[1].ends_with("─ 1"), "{}", s.join("\n"));
+        }
+        // With a unit the scale is the values', and its ends are told apart.
+        let s = chart("percent", "Load, %", "0.01\n0.01\n");
+        assert!(s[0].starts_with("─ Load 0.01 %") && s[1].contains(" % ┤") && s[7].starts_with("  0.0095 % ┤"), "{}", s.join("\n"));
+        // An axis of a load over 1 goes on from there without a step, and none crosses 0.
+        assert_eq!(range(&[0.5, 0.5], ""), (0.0, 1.0));
+        assert_eq!(range(&[0.9, 1.1], ""), (0.5, 1.5));
+        assert_eq!(range(&[-0.01, -0.01], ""), (-1.0, 0.0));
+        assert_eq!(range(&[20.0, 80.0], ""), (20.0, 80.0));
+        for (v, most, u, want) in [
+            (0.001, 0.001, "", "0.001"),
+            (-0.001, 0.001, "ms", "-0.001 ms"),
+            (0.00001, 0.00001, "", "1e-5"),
+            (0.0, 0.00001, "", "0"),
+            (100.0, 14e9, "B", "100 B"),
+            (3.0, 20000.0, "", "3"),
+        ] {
+            assert_eq!(Scale::of(most, u).label(v), want, "{v} {u}");
+        }
+        // What the two rules promise, over many values and units.
+        for u in ["", "%", "ms", "B", "kB", "MB/s"] {
+            for n in -120..130 {
+                for part in [0.0, 0.03, 0.099, 0.2, 0.999] {
+                    let v = 1.23 * 10f64.powf(f64::from(n) / 11.0);
+                    for vals in [[v * (1.0 - part), v], [-v, v * (part - 1.0)]] {
+                        let (lo, hi) = range(&vals, u);
+                        let scale = Scale::of(lo.abs().max(hi.abs()), u);
+                        let (a, b) = scale.ends(lo, hi);
+                        assert_ne!(a, b, "{lo} {hi} {u}");
+                        assert!(width(&a).max(width(&b)) <= 13, "{a:?} {b:?}");
+                        let zero = |s: &str| !s.contains(|c: char| ('1'..='9').contains(&c));
+                        assert!([(lo, &a), (hi, &b)].iter().all(|(v, s)| zero(s) == (*v == 0.0)), "{lo} {hi}: {a:?} {b:?}");
+                        assert!(vals.iter().all(|&v| !zero(&Scale::of(v, u).label(v))), "{vals:?} {u}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_chart_is_written_in_numbers_a_person_reads() {
         for (label, want) in [
             ("Memory available, kB", ("Memory available", "kB")),
@@ -1194,10 +1297,10 @@ mod tests {
             assert_eq!(Scale::of(v, u).label(v), want, "{v} {u}");
         }
         // The range: the values', but never less than a tenth of the greatest.
-        assert_eq!(range(&[20.0, 80.0]), (20.0, 80.0));
-        assert_eq!(range(&[100.0, 100.0]), (95.0, 105.0));
-        assert_eq!(range(&[0.0, 0.0]), (0.0, 1.0));
-        let (lo, hi) = range(&[98.0, 100.0]);
+        assert_eq!(range(&[20.0, 80.0], "%"), (20.0, 80.0));
+        assert_eq!(range(&[100.0, 100.0], "%"), (95.0, 105.0));
+        assert_eq!(range(&[0.0, 0.0], "%"), (0.0, 1.0));
+        let (lo, hi) = range(&[98.0, 100.0], "");
         assert!((hi - lo - 10.0).abs() < 1e-9 && lo > 93.0 && hi < 105.0);
         let chart = |name: &str, values: &str| {
             let src = "view \"C\"\nchart m \"Memory available, kB\" <- cat @D/n\n";
