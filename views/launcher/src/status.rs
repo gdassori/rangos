@@ -124,7 +124,7 @@ mod tests {
 
     /// The line of the image's own `os-status`, on fixtures.
     fn shown(dir: &Path) -> String {
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../overlay/usr/libexec/os/os-status");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cli/data/session/os-status");
         let mut command = Command::new(script);
         command.arg("--plain").env("OS_STATUS_RUN", dir.join("run")).env("OS_STATUS_POWER", dir.join("power"));
         first_line(&mut command).unwrap()
