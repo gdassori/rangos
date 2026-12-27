@@ -876,8 +876,9 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 // ---------------------------------------------------------------------------
 
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
-/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv gc`, and the
-/// `ao-priv etc-commit -- <message>` of `rang priv`, and the internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
+/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv gc`, the
+/// `ao-priv etc-commit -- <message>` of `rang priv`, and the
+/// internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
 /// for the system as it is, for the installer's first commit; reads only). Root only.
 /// Whatever the caller's half checked is checked again here: the words come through doas
 /// from a program the user runs.
