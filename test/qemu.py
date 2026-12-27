@@ -464,7 +464,7 @@ VIEW_SHOTS = (
      "the third one selected with j j"),
     ("view-processes", "05-vw-processes.png", "processes.view",
      "vw run processes.view in a terminal window in sway: two lines of text, a chart that gains a "
-     "column a second (the memory available), the process table, two buttons"),
+     "value a second (the memory available), the process table, two buttons"),
     ("view-confirm", "06-vw-confirm.png", "disk.view",
      "vw run disk.view in a terminal window in sway: a file system selected, the Unmount button "
      "pressed, and the confirmation with the command as it would run (left unanswered)"),
