@@ -62,6 +62,20 @@ class Keyboard(screen.Case):
         out, status = qemu.run_capture(self.vm, command, timeout=timeout * SLOW)
         return (out or "").replace("\r", "").strip(), status
 
+    def shell(self, what, never=None):
+        """Waits for a shell of the account on the text console, once somebody has logged in.
+        This is the only place that knows how one gets there: today it is what the login
+        starts, and its prompt is the last thing on the screen (F97)."""
+        if self.comes(what, PROMPT + film_record.REST, last=True, timeout=120, never=never):
+            return True
+        # Which half it was, without a word of what the screen shows.
+        lines = self.op.lines()[1]
+        out, _ = self.run("ps -o user,tty,args | grep -E ' 4,1 |greet|session-tty' | grep -v grep")
+        print(f"  the system runs (root answers on the serial line); a prompt is on the screen: {any(re.search(PROMPT, l) for l in lines)}, "
+              f"on its last line: {bool(re.search(PROMPT, film_read.last_line(lines)))}; "
+              f"lines of services: {sum(l.startswith(' *') for l in lines)}; processes on the consoles:\n{out}", flush=True)
+        return False
+
     def answers(self, what, question, secret):
         """Types a secret at its question; Enter only if nothing of it is on the screen."""
         op = self.op
@@ -112,17 +126,27 @@ def unlocked(case, secret):
     case.check("above it the boot image says which layout it has loaded: it", shown)
     if not case.answers("the passphrase of the disk", question, secret):
         return False
-    try:
-        case.op.wait("the shell of the account", PROMPT, timeout=120 * SLOW, never=("a question for a password", r"Username:|Password:"))
-    except film_record.Stuck as e:
-        return case.check("typed with the keys of an Italian keyboard it opens the disk", False, str(e))
-    case.check("typed with the keys of an Italian keyboard it opens the disk, and the login asks nothing more: "
-               "the layout is no strange file in the boot image (T08.1)", True)
-    # What the last services say may be written over the prompt (F97): a new one, once they are up.
-    out, _ = case.run("i=0; until rc-service -q local status || [ $i -ge 60 ]; do i=$((i + 1)); sleep 1; done; udevadm settle; rc-service -C seatd status")
+    if not opened(case):
+        return False
+    # Before F97 the last services wrote over the prompt of a login that was there already.
+    out, _ = case.run("i=0; until rc-service -q local status || [ $i -ge 60 ]; do i=$((i + 1)); sleep 1; done; udevadm settle; rc-service -C local status")
     case.check("the start has come to its end", "started" in out, out)
-    case.op.key("ret")
-    return case.comes("the console is at the prompt", PROMPT + film_record.REST, last=True)
+    return case.shell("the login asks nothing more: the layout is no strange file in the boot image (T08.1)", never=screen.LOGIN)
+
+
+def opened(case):
+    """Whether the passphrase has opened the disk, told without the login: the shell of root
+    on the serial line is on that disk. Asked again, it was another passphrase that came."""
+    end = time.monotonic() + 120 * SLOW
+    asked, root = 1, None
+    while time.monotonic() < end and asked < 2 and not root:
+        at = len(case.vm.text())
+        case.vm.send("echo OPEN$((6*7))\n")
+        root = case.vm.wait_for("OPEN42", 5, at)
+        asked = sum(bool(re.search(screen.QUESTION, line)) for line in case.op.lines()[1])
+    return case.check("typed with the keys of an Italian keyboard it opens the disk", root,
+                      f"the question is on the screen {asked} times: " + ("other characters came than the passphrase has" if asked > 1 else "it was not asked again")
+                      + "; the system on the disk does not answer on the serial line")
 
 
 def medium(case):
@@ -176,7 +200,7 @@ def first(case):
             press(op, qemu.secret_from("LOGIN_PASS_FILE") + "\n")
         except Exception:  # its words may name a key
             case.check("the password of the account can be typed", False)
-        case.comes("the password of the account, typed with the same keys, logs in", PROMPT + film_record.REST, last=True)
+        case.shell("the password of the account, typed with the same keys, logs in")
 
     out, _ = case.run("export HOME=/root GIT_CONFIG_GLOBAL=/dev/null; git -C /etc status --porcelain --untracked-files=all | grep -c 'keymap\\|loadkmap\\|keyboard'; "
                       "git -C /etc ls-files keymap conf.d/loadkmap runlevels/boot/loadkmap profile.d/keyboard.sh | tr '\\n' ' '")
