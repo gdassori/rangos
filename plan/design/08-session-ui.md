@@ -72,8 +72,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Q08.1 (below) asks the user to confirm autologin.
 - As built by T08.1 (2026-12-26), on the installed system (the first console of the live medium is the
   installer's). The installer adds greetd, greetd-tuigreet, elogind, dbus, bash and tmux (`LOGIN_PACKAGES`,
-  `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 and the
-  serial console keep theirs, with the password). Three files of `/usr/libexec/os`, copied from the medium:
+  `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 keep
+  theirs, with the password, and so does the serial line where the installation asked for one, D02.10). Three files of `/usr/libexec/os`, copied from the medium:
   - `os-greetd start`: what the service `os-greetd` runs, as root, under `supervise-daemon` (greetd ends when its
     login screen does, and the console must not stay empty). It writes the configuration of greetd for this
     start to `/run/os-greetd` and becomes greetd. The package's own service `greetd` is not used: its
