@@ -241,13 +241,30 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   Hardware clock is UTC. `hwclock` runs at boot and shutdown.
 - Floor: if the RTC is older than the image build time (`BUILD_DATE` in os-release, area 2), the clock
   is set to the build time first, so TLS and `apk` work on a machine with a dead RTC battery.
+- As built (T03.5, `test/clock.sh`):
+  - `BUILD_DATE` is the build's one timestamp (`SOURCE_DATE_EPOCH`, else the time of the commit, D02.6), in
+    seconds, so the image stays reproducible.
+  - Live medium, all variants: `/init` sets the floor before it mounts anything.
+  - Installed system: its os-release is not ours and its `/init` is not either, so the number is in
+    `/etc/conf.d/hwclock` (`templates/hwclock.in`), which the installer copies with the rest of
+    `/usr/share/os/installed`. The service hwclock applies it, and all that asks for the clock comes after
+    it; udev, before it, does not. It is the time of the medium, not of the install or of the last
+    shutdown: an install made with a clock in the future must not keep the machine there.
+  - The kernel sets the system's clock from the RTC by itself (`CONFIG_RTC_HCTOSYS`, both kernels). The
+    service no longer does it again (`clock_hctosys="NO"`): on the live medium that put the clock back
+    behind the floor for a moment.
+  - core-hw, desktop, installed: chronyd then steps the clock as soon as a server answers. `makestep`,
+    `rtcsync` and the pool are in the package's own `chrony.conf`, which is left as it is. The kernel writes
+    the right time to the RTC seconds later, so the next start is right without a network too.
+  - core-vm has no chronyd: the clock runs on from the RTC or from the floor, and nothing corrects it.
+  - Limit: a certificate younger than the build is refused until chronyd has a server.
 - Timezone: asked by the installer, stored as `/etc/localtime` (symlink target into `tzdata`,
   441 KiB; superseded path, was `/data/state/localtime` under the RAM-root design, D03.9).
   Live default UTC.
 - Why chrony over busybox ntpd: steps and slews, tracks RTC drift, NTS available later
   (`chrony-nts`, +33 KiB). Busybox ntpd has no `makestep` equivalent in a daemon and no RTC support.
 - Rejected: systemd-timesyncd (n/a); ntpd busybox (above).
-- Evidence: sizes from `apk info -s` and the xz size job; behaviour NOT verified (T03.5).
+- Evidence: sizes from `apk info -s` and the xz size job; behaviour: `test/clock.sh`.
 
 ### D03.7 Power, lid, battery, brightness
 - Decision: elogind handles power key, lid and sleep (`/etc/elogind/logind.conf`:
