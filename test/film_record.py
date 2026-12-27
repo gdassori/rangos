@@ -78,7 +78,7 @@ WAIT = 30 * SLOW
 FRAMES_MAX_BYTES = 700 * 1024 * 1024
 # What may stand after a question of the console: nothing, or its cursor, which is like no letter.
 REST = rf"[\s_{film_read.UNKNOWN}]*$"
-BOX = r"Tab +M-Enter shell"  # the footer of the launcher's box
+BOX = r"Tab +M-Enter shell"  # the footer of the launcher's box, whatever is in it
 # From the last character of a secret to the picture that must not show it.
 ECHO = 0.5
 # A secret is typed when nothing but the cursor has changed for STILL seconds, waited for as
@@ -618,8 +618,8 @@ def session(op):
     # D08.3: the session starts with the launcher shown.
     launcher = op.window("the launcher", r"^os\.launcher$", timeout=60 * SLOW)
     op.area = launcher["area"]
-    text = r"Type the name of a program"
-    op.found("session", op.wait("the launcher", text), text)
+    # In the box is what was started last from it, which is sway itself, or a hint: not waited for.
+    op.found("session", op.wait("the launcher", BOX), BOX)
     op.move(1180, 690)
     op.pause(1.2)
     op.key("esc")
@@ -704,7 +704,7 @@ def launcher(op):
     here = op.area
     op.key("meta_l", "d")
     op.area = op.window("the launcher", r"^os\.launcher$")["area"]
-    op.wait("the launcher", r"Tab +M-Enter shell")
+    op.wait("the launcher", BOX)
     op.pause(0.6)
     op.type("to", pace=0.25)
     text = r"Enter +run /usr/bin/top"
@@ -717,7 +717,7 @@ def launcher(op):
     op.found("program", op.wait("the program the launcher started", text), text)
     op.pause(2.5)
     op.type("q")
-    op.wait("the launcher after its program", r"Tab +M-Enter shell")
+    op.wait("the launcher after its program", BOX)
     op.pause(0.8)
     op.key("esc")
     op.window("the launcher", r"^os\.launcher$", there=False)
