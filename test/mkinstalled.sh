@@ -34,14 +34,14 @@
 # nothing.
 # PACKAGES_EXTRA="<name> ..." (env var, optional, T10.11): more packages for the installer's
 # packages_extra, for a test that needs one on the built disk from the first boot on.
+# MEDIUM_FILES="<file>:<guest path> ..." and MEDIUM_SETUP=<commands> (env vars, optional,
+# T11.21): files put on the live medium (as GUEST_FILES, test/common.sh) and commands run
+# there as root, both before the install: what a person did on the medium.
 # SCREEN_ONLY=1 (T02.19, opt-in): the disk of an install with the defaults, which asks for its
 # passphrase on the screen and leaves the serial line alone (test/screen.sh). DESKTOP=1 is
 # such an install too: its film shows the screen, and the smoke test adds the serial line to
 # the kernel command line from outside (test/qemu.py). Without either the installer is told
 # serial_console = "yes": every other test talks to the disk that way.
-# MEDIUM_FILES="<file>:<guest path> ..." and MEDIUM_SETUP=<commands> (env vars, optional,
-# T11.21): files put on the live medium (as GUEST_FILES, test/common.sh) and commands run
-# there as root, both before the install: what a person did on the medium.
 # The real install step (partition, LUKS2+ext4, apk --root, UKI, systemd-boot, fstab,
 # hostname, user) is now `installer run --answers` (T11.1, overlay/usr/sbin/installer) -
 # this script only generates the answers file and keeps the test-only extras around it
