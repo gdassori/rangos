@@ -19,10 +19,13 @@ die() { echo "build.sh: $1" >&2; exit "${2:-1}"; }
 #     with in TOOLS_LOCK, one file for every variant. They decide bytes of the image too: the EFI stub and ukify (the UKI), rust
 #     and cargo (rang, ao, vw), cpio and xz (the initramfs), busybox (its depmod writes
 #     the module indexes, and its sed, awk and find run all through this script).
-# `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
-# the variants; a file there is used only if its SHA-256 is the lock's.
+# `./build.sh lock` writes both, and WIFI_TEST_LOCK: the access point of test/wifi.sh, which no
+# image holds. The downloaded .apk files are kept in APK_CACHE, shared by the variants; a file
+# there is used only if its SHA-256 is the lock's.
 BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools mtools rust systemd-efistub tar ukify xorriso xz zstd"
 TOOLS_LOCK=recipe/tools.lock
+WIFI_TEST_PACKAGES="hostapd dnsmasq iw"
+WIFI_TEST_LOCK=test/wifi.lock
 APK_CACHE=out/.cache/apk
 
 in_alpine() { [ -f /etc/alpine-release ]; }
@@ -437,9 +440,10 @@ write_lock() {
   echo "wrote $2 ($(wc -l < "$1") packages)"
 }
 
-# lock: write the two lock files of this variant's build (D02.6) from what the pinned
-# branch resolves to today: TOOLS_LOCK for BUILD_TOOLS, and the variant's lock for $PACKAGES
-# + the initramfs stub + the kernel. Sorted, one "name version sha256" line per package.
+# lock: write the lock files of this variant's build (D02.6) from what the pinned
+# branch resolves to today: TOOLS_LOCK for BUILD_TOOLS, WIFI_TEST_LOCK for WIFI_TEST_PACKAGES,
+# and the variant's lock for $PACKAGES + the initramfs stub + the kernel. Sorted, one
+# "name version sha256" line per package.
 # This is the only command that writes a lock file, and the only one that lets the mirror
 # decide a version: every other command installs what the lock files say or stops.
 lock() {
@@ -455,6 +459,8 @@ lock() {
   resolve apk "$ALPINE_KEYS_DIR" "$setfile" "" $BUILD_TOOLS $image_pkgs
   write_lock "$setfile" "$TOOLS_LOCK" tools.lock
   install_tools
+  resolve "$APK" "$ALPINE_KEYS_DIR" "$setfile" "" $WIFI_TEST_PACKAGES
+  write_lock "$setfile" "$WIFI_TEST_LOCK" wifi.lock
   # The image: linux-* needs the stub, so the solver sees it in a local repository.
   build_stub "$OUT/.stub"
   make_repo "$PWD/$OUT/.repo" "$STUB_APK"

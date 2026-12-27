@@ -29,7 +29,7 @@ no() { ! "$@"; }
 if [ "${1:-}" = in-container ]; then
 	set -e
 	installer=$ROOT/overlay/usr/sbin/installer
-	sed -n '/^wifi_uuid() {/,/^}/p; /^wifi_joined() {/,/^}/p; /^put_wifi() {/,/^}/p; /^carry_wifi() {/,/^}/p' "$installer" > /tmp/functions
+	sed -n '/^wifi_uuid() {/,/^}/p; /^wifi_joined() {/,/^}/p; /^put_wifi() {/,/^}/p; /^put_iwd() {/,/^}/p; /^carry_wifi() {/,/^}/p' "$installer" > /tmp/functions
 	die() { echo "die: $*"; exit 1; }
 	log() { echo "log: $*"; }
 	# git, for the one question asked of it: one path, one line of /tmp/ignored; the file the
@@ -100,6 +100,22 @@ if [ "${1:-}" = in-container ]; then
 	empty; carry; carried "NetworkManager does not run, the file has its time"
 	rm /usr/bin/nmcli
 	empty; carry; carried "there is no nmcli, the file has its time"
+
+	# What iwd keeps of the network goes along: without it nothing joins at the first start.
+	mkdir -p /var/lib/iwd
+	for name in "Home Net:Home Net" "caf\303\251/1:=636166c3a92f31"; do
+		file=/var/lib/iwd/${name#*:}.psk
+		echo made-up-phrase > "$file"; echo other > /var/lib/iwd/Other.psk
+		printf '#!/bin/sh\ncase "$*" in *timestamp*) echo 1798000001 ;; *) printf "%s\\n" ;; esac\n' "${name%%:*}" > /usr/bin/nmcli
+		chmod 755 /usr/bin/nmcli
+		empty; carry
+		check "carry_wifi: iwd's file of the joined network, and of no other, is carried, mode 600, root's: ${name#*:}.psk" eval \
+			'[ "$rc:$out" = "0:log: Wi-Fi networks joined on this medium and carried over: 1" ] &&
+			[ "$(echo "$got" | grep -F /var/)" = ".$file" ] && cmp "$file" "$target$file" &&
+			[ "$(stat -c "%a %u:%g" "$target$file")" = "600 0:0" ]'
+		rm -f "$file"
+	done
+	rm -f /usr/bin/nmcli
 
 	# Only a file the repository of /etc ignores: each one by its own name.
 	profile "Old Name" u4 802-11-wireless old

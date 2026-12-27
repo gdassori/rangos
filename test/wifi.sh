@@ -1,0 +1,260 @@
+#!/bin/sh
+# T03.1 (and T10.5) end-to-end: this system joins a Wi-Fi network the way the product does it,
+# NetworkManager with iwd. core-hw boots in one VM without a network card. The kernel simulates
+# two radios there (mac80211_hwsim); the second one goes into a network namespace, where hostapd
+# runs an access point of a WPA2 and of a WPA3 network, and dnsmasq gives addresses. Checked:
+#   - the unprivileged user joins with `nmcli --ask device wifi connect`: `nmcli -t device` shows
+#     wlan0:wifi:connected and wlan0 has an address of the namespace; a wrong passphrase is
+#     refused in words before;
+#   - out of range and back in range, it joins again by itself;
+#   - the installer's wizard lists the networks and joins the selected one (WPA3), also after a
+#     mistyped passphrase;
+#   - what the installer carries over to the disk is enough to join by itself at a first start;
+#   - the passphrase, a random one, is on no command line and in no log.
+# hostapd, dnsmasq and iw (test/wifi.lock) and the modules the image does not have, from the
+# package of its own kernel, come on a second disk; the image is the one that ships. Until the
+# wireless drivers are in it (T02.17) those are more than the simulated radio: they are listed.
+# Not tested: real hardware and its firmware.
+set -u
+fail=0
+ok() { echo "ok   - $*"; }
+bad() { echo "FAIL - $*"; fail=1; }
+check() { desc=$1; shift; if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; fi; }
+
+# ---- in the guest: sh wifi.sh guest <unprivileged user> <WPA2 network> <WPA3 network> ----
+if [ "${1:-}" = guest ]; then
+	user=$2 net=$3 net3=$4
+	export NO_COLOR=1
+	cd /run/kit || exit 1
+	R=/run/kit/root
+	no() { ! "$@"; }
+	# within <seconds> <command>: until it succeeds.
+	within() { w=$(($(date +%s) + $1)); shift; until "$@" >/dev/null 2>&1; do [ "$(date +%s)" -lt "$w" ] || return 1; sleep 1; done; }
+	# The programs of the kit run with the kit's own libraries.
+	kit() { k=$1; shift; "$R/lib/ld-musl-x86_64.so.1" --library-path "$R/usr/lib" "$R/usr/sbin/$k" "$@"; }
+	in_ap() { k=$1; shift; ip netns exec ap "$R/lib/ld-musl-x86_64.so.1" --library-path "$R/usr/lib" "$R/usr/sbin/$k" "$@"; }
+	connected() { nmcli -t device | grep -qxF "wlan0:wifi:connected:$1"; }
+	address() { ip -4 addr show wlan0 | grep -q "inet 10[.]77[.]$1[.]" && ip -br addr show wlan0 | grep -q " 10[.]77[.]$1[.]"; }
+	joined() { connected "$1" && address "$2"; }
+	lists() { installer wifi-list | grep -qxE "[0-9]+:$net" && installer wifi-list | grep -qxE "[0-9]+:$net3"; }
+	# A terminal, as the person has it: `term <user> <command>` opens it, `screen` is what it
+	# shows. tmux types the passphrase from a file: it is on no command line.
+	term() {
+		tty_user=$1
+		cp right wrong /tmp/ && chown "$1" /tmp/right /tmp/wrong
+		tm "new-session -d -s t -x 110 -y 40 '$2'"
+	}
+	tm() { su -s /bin/sh "$tty_user" -c "TERM=xterm tmux -u -f /dev/null -L wifi $1"; }
+	screen() { tm "capture-pane -p -t t"; }
+	shows() { screen | grep -qF -- "$1"; }
+	# The question of nmcli, not answered yet.
+	asks() { screen | grep -q '^Password (.*): *$'; }
+	type_in() { tm "load-buffer /tmp/$1" && tm "paste-buffer -d -t t" && tm "send-keys -t t Enter"; }
+	close() { tm kill-server; rm -f /tmp/right /tmp/wrong; }
+	show() { screen | sed -e '/^$/d' -e 's/^/  | /'; }
+
+	cp -R modules/* "/lib/modules/$(uname -r)/" && depmod -a && modprobe mac80211_hwsim radios=2
+	mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+	range=/sys/kernel/debug/ieee80211/phy0/hwsim/group
+	ip netns add ap
+	ip netns exec ap sleep 100000 &
+	holder=$!
+	sleep 1
+	kit iw phy phy1 set netns $holder
+	sleep 1
+	# What iwd made of the second radio before it left.
+	for i in $(in_ap iw dev | sed -n 's/^.*Interface //p'); do in_ap iw dev "$i" del; done
+	in_ap iw phy phy1 interface add ap0 type __ap
+	in_ap hostapd -B -t hostapd.conf > hostapd.log || cat hostapd.log
+	for i in 0 1; do ip -n ap addr add "10.77.$((i + 1)).1/24" dev ap$i; done
+	in_ap dnsmasq --user=root --conf-file=/dev/null --bind-dynamic --dhcp-range=10.77.1.10,10.77.1.50 \
+		--dhcp-range=10.77.2.10,10.77.2.50 '--address=/#/10.77.1.1' --pid-file=/run/kit/dnsmasq.pid \
+		--dhcp-leasefile=/run/kit/leases
+	# Every command line from here on, looked through for the passphrases.
+	{ cat right; echo; cat wrong; echo; } > secrets
+	while :; do
+		cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\0' '\n' | grep -qF -f secrets && echo >> on-argv
+		echo >> looked; sleep 1
+	done &
+	watcher=$!
+
+	echo "== the unprivileged user"
+	check "NetworkManager has one radio, not the access point's" eval \
+		'within 30 eval "nmcli -t device | grep -q ^wlan0:wifi:disconnected" && no eval "nmcli -t device | grep -q ^wlan1:"'
+	check "the installer's list has both networks" within 60 lists
+	connect() { term "$user" "nmcli --ask device wifi connect \"$net\"; echo RC=\$?; sleep 1000"; within 60 asks && type_in "$1" && within 120 shows RC=; }
+	connect wrong
+	check "a wrong passphrase is refused, in words" eval \
+		'shows "Error: Connection activation failed" && no shows RC=0 && no connected "$net"'
+	show; close
+	# The profile of the refused attempt keeps what was typed: it is deleted first.
+	su -s /bin/sh "$user" -c "nmcli connection delete \"$net\"" >/dev/null
+	connect right
+	check "the right one joins the WPA2 network" shows RC=0
+	show; close
+	check "nmcli -t device shows wlan0:wifi:connected" connected "$net"
+	check "ip -4 addr and ip -br addr show an address of the namespace on wlan0" address 1
+	nmcli -t device | grep ^wlan0; ip -br addr show wlan0
+	check "the access point answers, and the installer says online" eval 'ping -c 1 -W 5 10.77.1.1 && installer net-state'
+
+	echo "== out of range and back"
+	echo 2 > "$range"
+	check "out of range the connection is gone" within 60 no connected "$net"
+	sleep 5
+	echo 1 > "$range"
+	t=$(date +%s)
+	check "back in range it joins again by itself" within 180 joined "$net" 1
+	echo "after $(($(date +%s) - t)) s"
+
+	echo "== the installer's wizard"
+	nmcli connection delete "$net" >/dev/null
+	term root "/usr/libexec/os/installer-wizard; sleep 1000"
+	keys() { tm "send-keys -t t $1"; sleep 0.5; }
+	# choose: the row of the WPA3 network, then the button.
+	choose() {
+		n=40
+		until screen | grep -qE "█ +[0-9]+ +$net3 " || [ $n -eq 0 ]; do
+			n=$((n - 1))
+			case $((n % 4)) in 3) keys Tab ;; *) keys j ;; esac
+		done
+		n=12
+		until shows "█ Join the selected" || [ $n -eq 0 ]; do n=$((n - 1)); keys Tab; done
+		keys Enter
+		within 60 asks
+	}
+	within 60 shows "Press Enter to start" && keys Enter
+	check "its network step lists the WPA3 network" within 60 shows "$net3"
+	choose && type_in wrong
+	check "a mistyped passphrase is refused, and the step says so" eval \
+		'within 120 shows "could not join $net3; if it has a password" && no connected "$net3"'
+	show
+	choose && type_in right
+	check "at the second attempt it joins" within 120 joined "$net3" 2
+	check "and the step says so" within 30 shows "joined $net3"
+	show; close
+
+	echo "== the first start of the installed system"
+	# carry_wifi itself, into an empty directory. The repository of /etc and what it ignores
+	# are test/installed-network.sh's.
+	sed -n '/^wifi_uuid() {/,/^}/p; /^wifi_joined() {/,/^}/p; /^put_wifi() {/,/^}/p; /^put_iwd() {/,/^}/p
+		/^carry_wifi() {/,/^}/p' /usr/sbin/installer > functions
+	(
+		log() { echo "$*"; }
+		etc_git() { :; }
+		target=/run/kit/disk
+		mkdir -p "$target/etc/NetworkManager"
+		. ./functions
+		carry_wifi
+	) > carried
+	cat carried
+	check "one joined network is carried over" grep -qx "Wi-Fi networks joined on this medium and carried over: 1" carried
+	rc-service -q networkmanager stop; rc-service -q iwd stop
+	rm -f /etc/NetworkManager/system-connections/*.nmconnection /var/lib/iwd/*.psk /var/lib/NetworkManager/timestamps
+	cp -p disk/etc/NetworkManager/system-connections/* /etc/NetworkManager/system-connections/
+	cp -p disk/var/lib/iwd/* /var/lib/iwd/
+	rc-service -q iwd start; rc-service -q networkmanager start
+	check "with these files alone it joins by itself" within 120 joined "$net3" 2
+
+	echo "== the passphrase"
+	check "the command lines were looked through, and none has it" [ "$(wc -l < looked)" -gt 20 -a ! -e on-argv ]
+	sh -c 'sleep 10; :' "$(cat right)" &
+	check "one that has it is found" within 10 [ -e on-argv ]
+	kill $watcher
+	check "no log has it, nor the installer's state" no eval '{ logread; dmesg; cat hostapd.log; find /var/log /run/installer -type f -exec cat {} +; } 2>/dev/null | grep -qF -f secrets'
+	[ $fail -eq 0 ] || logread | grep -E 'NetworkManager\[|iwd|wlan0' | cut -c 1-220 | tail -n 150
+	echo "GUEST-DONE"
+	exit $fail
+fi
+
+TESTDIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$TESTDIR")
+cd "$ROOT" || exit 1
+
+# ---- in the container: the disk with what the test needs and the image does not have ----
+if [ "${1:-}" = make-kit ]; then
+	kit=$2 kver=$3 rootfs=$4
+	# The build's own way to a package: fetched at the lock's version, its SHA-256 the lock's,
+	# signed by a pinned Alpine key.
+	OUT=/tmp/out APK=apk
+	sed -n '/^die() {/p; /^APK_CACHE=/p; /^ALPINE_KEYS_DIR=/p; /^WIFI_TEST_LOCK=/p
+		/^verify_alpine_keys() {/,/^}/p; /^lock_entries() {/,/^}/p; /^check_lock() {/,/^}/p
+		/^lock_files() {/p; /^fetch_locked() {/,/^}/p; /^verify_signatures() {/,/^}/p' build.sh > /tmp/functions
+	. /tmp/functions
+	set -e
+	verify_alpine_keys
+	grep '^linux-lts ' recipe/core-hw.lock > /tmp/kernel.lock
+	for l in "$WIFI_TEST_LOCK" /tmp/kernel.lock; do fetch_locked "$l"; verify_signatures "$l"; done
+	chown -R "$HOST_UID:$HOST_GID" out/.cache
+	mkdir -p /kit/root /kernel
+	apk add -q --root /kit/root --initdb --no-network --no-cache --no-scripts --repositories-file /dev/null \
+		--keys-dir "$ALPINE_KEYS_DIR" $(lock_files "$WIFI_TEST_LOCK")
+	# The simulated radio and all it needs, as far as the image has it not.
+	tar -xzf "$(lock_files /tmp/kernel.lock)" -C /kernel "lib/modules/$kver" 2>/dev/null
+	from=/kernel/lib/modules/$kver has=$rootfs/lib/modules/$kver
+	for m in $(sed -n 's/^\([^:]*\/mac80211_hwsim[.]ko[^:]*\):/\1/p; s/^\([^:]*\/[cg]cm[.]ko[^:]*\):.*/\1/p' "$from/modules.dep"); do
+		m=${m%.gz}
+		[ -e "$has/$m" ] && continue
+		mkdir -p "/kit/modules/${m%/*}"
+		gzip -dc "$from/$m.gz" > "/kit/modules/$m"
+		m=${m##*/}; echo "MODULE=${m%.ko}"
+	done
+	cp test/wifi.sh /kit/
+	tar -cf "$kit" -C /kit root modules wifi.sh
+	exit 0
+fi
+
+unset VARIANT SOURCE_DATE_EPOCH IMAGE EXTRA_DISK DIRECT NET LIVE_FIRST DISK_BUS RTC
+. "$TESTDIR/common.sh"
+if [ "$VARIANT" = core-hw ]; then hw=out; else hw=out/core-hw; fi
+if [ ! -s "$hw/$PRODUCT_ID.efi" ] || [ ! -d "$hw/rootfs/lib/modules" ]; then
+	echo "no $hw/$PRODUCT_ID.efi: building core-hw first"
+	VARIANT=core-hw ./build.sh all || exit 1
+fi
+d=out/test
+right=$d/wifi.right wrong=$d/wifi.wrong conf=$d/wifi.hostapd kitimg=$d/wifi.img
+cleanup() { rm -f "$right" "$wrong" "$conf" "$kitimg"; }
+trap cleanup EXIT
+mkdir -p "$d"
+cleanup
+kver=$(ls "$hw/rootfs/lib/modules")
+echo "== the access point"
+modules=$(docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -v "$ROOT":/work -w /work \
+	"alpine:${ALPINE_BRANCH#v}" sh test/wifi.sh make-kit "$kitimg" "$kver" "$hw/rootfs") || exit 1
+check "no image has the packages of the access point" eval \
+	'! grep -hE "^(hostapd|dnsmasq|iw) " recipe/core-vm.lock recipe/core-hw.lock recipe/desktop.lock'
+echo "of $kver, and not in the image: $(echo $modules)"
+
+# The secrets are made here, and go into the guest as files.
+umask 077
+random() { tr -dc "$1" < /dev/urandom | head -c "$2"; }
+random a-zA-Z0-9 20 > "$right"
+random a-zA-Z0-9 20 > "$wrong"
+id=$(random a-z0-9 6)
+net="net $id" net3="lab.$id"  # the second with a character iwd does not take into a file's name
+cat > "$conf" <<CONF
+interface=ap0
+driver=nl80211
+ssid=$net
+hw_mode=g
+channel=6
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=$(cat "$right")
+bss=ap1
+ssid=$net3
+wpa=2
+wpa_key_mgmt=SAE
+rsn_pairwise=CCMP
+ieee80211w=2
+sae_password=$(cat "$right")
+CONF
+out=$(GUEST_FILES="$right:/run/right $wrong:/run/wrong $conf:/run/hostapd.conf" \
+	EXTRA_DISK="$kitimg" IMAGE="$hw/$PRODUCT_ID.efi" CMD_TIMEOUT="${CMD_TIMEOUT:-900}" test/run.sh \
+	"mkdir /run/kit && tar -xf /dev/vda -C /run/kit && mv /run/right /run/wrong /run/hostapd.conf /run/kit/ && sh /run/kit/wifi.sh guest '$DEFAULT_USER' '$net' '$net3'") || fail=1
+printf '%s\n' "$out"
+check "every check in the guest was made" eval 'printf "%s\n" "$out" | grep -qx GUEST-DONE'
+check "the output and the serial log do not have the passphrase" eval \
+	'! { printf "%s\n" "$out"; cat out/test/serial.log; } | grep -aqF -e "$(cat "$right")" -e "$(cat "$wrong")"'
+[ $fail -eq 0 ] && echo "PASS: Wi-Fi" || echo "FAILED: Wi-Fi"
+exit $fail

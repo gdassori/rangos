@@ -248,8 +248,23 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Why: NM + iwd is the user's ruling; measured cost (spike S1): +9.87 MB xz in the initrd for NM,
   wifi, cli, iwd, iproute2, eudev, dbus (raw +32.2 MB); built image initrd 16.9 MB vs 7.0 MB.
 - Rejected: connman (ruling); wpa_supplicant backend (+11 MB raw, second Wi-Fi stack); systemd-resolved.
-- Wi-Fi association is NOT yet verified: spike S3 reached hostapd up on hwsim but iwd/NM did not
-  associate (D03.12, T03.1).
+- Wi-Fi association is verified with simulated radios (T03.1, `test/wifi.sh`, 2026-12-27): WPA2 and
+  WPA3, through `nmcli` as the user and through the installer's wizard. Not verified: a real card.
+- **Who joins a network by itself (T03.1).** With NM's default (`wifi.iwd.autoconnect=yes`, kept)
+  iwd does, and only a network it has a file for in `/var/lib/iwd`; NM follows it. NM writes that
+  file when a profile is made or changed, not for a profile it finds at its start: a profile
+  alone, which is what the installer carried over before, never joined. So the installer carries
+  iwd's file too (`put_iwd`): the passphrase is then in two files of the encrypted disk, both root's,
+  mode 0600. Rejected: `wifi.iwd.autoconnect=no`, where NM joins by itself: when the first attempt
+  after a lost link meets an access point that is not back yet, NM takes iwd's failure for a wrong
+  passphrase and does not try again until somebody asks.
+- **After a lost link** iwd joins again, in about 20 s, or in about 90 s if an attempt at the vanished access
+  point failed first. Known hole, NM's (1.58.1): if iwd begins and gives up an attempt before NM has begun its
+  own activation, NM asks iwd to disconnect at the next attempt, and then nothing joins until the
+  user does. Seen on an emulated, overloaded machine only, where NM was two seconds behind iwd.
+- **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
+  behind it at its prompt. The installer deletes the profile its own attempt made; in a shell the
+  user does (`nmcli connection delete <network>`).
 
 ### D03.6 Time
 - Decision: chrony (300 KiB; root delta +0.16 MB xz) with `makestep 1 3`, `rtcsync`, `pool pool.ntp.org iburst`.
@@ -606,6 +621,10 @@ with `modprobe mac80211_hwsim radios=2`; hostapd on one radio inside a network n
 (`iw phy phy1 set netns`), iwd/NM on the other; `nmcli -t device` shows `wlan0:wifi:connected` and
 `ip -4 addr show wlan0` shows an address (dnsmasq in the namespace). Out of scope: real hardware.
 Note from spike S3: running iwd and hostapd in one namespace failed (iwd takes all phys).
+As built: `test/wifi.sh`, with an access point of both kinds and what D03.5 says of T03.1. hostapd, dnsmasq
+and iw are pinned in `test/wifi.lock` and reach the guest on a second disk, with the modules the
+image does not have, from the package of its own kernel: mac80211_hwsim, and until T02.17 also mac80211,
+libarc4, ccm and gcm. It covers T10.5 too.
 
 ### T03.2 Boot time budget
 Depends: T03.9. Done-check: 3 boots of each variant, median `OS-READY` time recorded per variant with and
@@ -675,7 +694,8 @@ logic of any individual verb (owned by the tasks listed in D03.14); a GUI.
   linux-lts 7.3.11 has `mac80211_hwsim`, `cfg80211`, `mac80211`. Built an lts variant (`modules.list` + crypto, `hostapd iw`):
   initrd 19.8 MB, 158 modules kept. `modprobe mac80211_hwsim radios=2` gave wlan0, wlan1; hostapd brought wlan0 up as AP.
   NM+iwd association FAILED (iwd restarts took both phys, "No default interface for wiphy"; three
-  attempts, budget spent). Recorded as T03.1 with a netns design. Not verified.
+  attempts, budget spent). Recorded as T03.1 with a netns design. Verified there: the cause was the
+  arrangement of the spike, not the product.
 - **S4 kernel config**: `tar -xzf linux-lts-7.3.11-r0.apk boot/config-7.3.11-0-lts` and grep (values in D03.12).
 - **S5 firmware lists**: `apk fetch` of linux-firmware-intel/-mediatek/-rtw89/-ath12k, `tar -tvzf`: numbers in D03.12.
 - **S6 facts**: `apk info -s/-R` for installed sizes and dependencies (cited per decision).

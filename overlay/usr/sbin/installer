@@ -922,11 +922,26 @@ put_wifi() {
 	return $cw_rc
 }
 
+# put_iwd <uuid>: copies what iwd itself keeps of this network, if the disk has none. iwd is
+# the one that joins a network by itself, and only one it has a file for; NetworkManager writes
+# that file when a profile is made, never for one it finds at its start. The file is named after
+# the network, or after its bytes in hexadecimal if the name has a character iwd does not take.
+put_iwd() {
+	pi_ssid=$(timeout 10 nmcli -e no -g 802-11-wireless.ssid connection show uuid "$1" 2>/dev/null) || return 0
+	case $pi_ssid in
+		'') return 0 ;;
+		*[!A-Za-z0-9_\ -]*) pi_ssid="=$(printf %s "$pi_ssid" | od -An -v -tx1 | tr -d ' \n')" ;;
+	esac
+	for pi_f in "/var/lib/iwd/$pi_ssid.psk" "/var/lib/iwd/$pi_ssid.8021x" "/var/lib/iwd/$pi_ssid.open"; do
+		[ -f "$pi_f" ] && [ ! -e "$target$pi_f" ] && [ ! -L "$target$pi_f" ] || continue
+		(umask 077 && mkdir -p "$target/var/lib/iwd" && cp "$pi_f" "$target$pi_f") || return 1
+	done
+}
+
 # carry_wifi (T11.21): the Wi-Fi networks joined on this medium, with their passphrases, so
 # that a laptop without a cable has a network at its first start. The files are
 # NetworkManager's own (/etc/NetworkManager/system-connections), copied as they are, mode
-# 0600. Not iwd's /var/lib/iwd: NetworkManager decides which network is joined and gives iwd
-# the passphrase; iwd then writes its file by itself.
+# 0600, and iwd's beside them (put_iwd).
 # A passphrase never goes into the history of /etc (X22). So this runs after the install
 # commit, and only a file is written that the repository ignores: git is asked of each one.
 # The name of a file is the name of the network: nothing here prints one, and the messages
@@ -939,7 +954,7 @@ carry_wifi() {
 		[ -f "$f" ] && [ ! -L "$f" ] && wifi_uuid "$f" || continue
 		if ! wifi_joined "$wu"; then
 			cw_unknown=$((cw_unknown + 1))
-		elif put_wifi "$f" 2>/dev/null; then
+		elif put_wifi "$f" 2>/dev/null && put_iwd "$wu" 2>/dev/null; then
 			cw_n=$((cw_n + 1))
 		else
 			cw_failed=$((cw_failed + 1))
@@ -1968,11 +1983,17 @@ cmd_ask() {
 		wifi)
 			WIZARD=1
 			ssid=$(state_get wifi_ssid)
+			before=$(nmcli -g uuid connection show 2>/dev/null) || true
 			# nmcli asks for the network's password itself, on the terminal, without echo.
 			if nmcli --ask device wifi connect "$ssid"; then
 				state_set said "ok: joined $ssid"
 			else
-				die "wifi-join: could not join $ssid"
+				# The profile this attempt has made keeps what was typed, and at the next one
+				# nmcli would write the new password after the old one: it goes.
+				for u in $(nmcli -g uuid connection show 2>/dev/null); do
+					case $before in *"$u"*) ;; *) nmcli connection delete uuid "$u" >/dev/null 2>&1 || true ;; esac
+				done
+				die "wifi-join: could not join $ssid; if it has a password, check it and try again"
 			fi ;;
 		*) die "ask: nothing known as '$what'" ;;
 	esac
