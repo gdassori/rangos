@@ -50,6 +50,7 @@ import re
 import shutil
 import struct
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
@@ -63,6 +64,8 @@ FORMAT = 2
 FILM_MAX_BYTES = 15 * 1024 * 1024
 # The largest poster: one of 1280x800 is some 100 KiB.
 POSTER_MAX_BYTES = 1024 * 1024
+# The most bytes its picture may inflate to: 1280x800 is 3 MiB.
+POSTER_MAX_PICTURE = 8 * 1024 * 1024
 # Films are kept for this many of the latest runs, each with its poster: at most FILM_RUNS *
 # FILM_MAX_BYTES (180 MiB) of films in the site as it is served.
 FILM_RUNS = 12
@@ -359,9 +362,48 @@ def film_problems(run, film, path):
     return problems + item_problems(run, film) + [f"{FILM_NAME} {p}" for p in file_problems(path, film)]
 
 
+def png_problem(data, width, height):
+    """Why `data` is not a whole PNG of that size as test/ci-film.py writes one (three colours
+    of 8 bits, not interlaced), which every reader shows; "" when it is: each chunk is of its
+    length and has its checksum, the header is the first and the end the last, and the data
+    between them inflates to exactly the rows of the picture."""
+    if not data.startswith(PNG_SIGNATURE):
+        return "is not a PNG"
+    pos, chunks = len(PNG_SIGNATURE), []
+    while pos < len(data):
+        if pos + 12 > len(data):
+            return "is not a whole PNG: a chunk is cut short"
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        end = pos + 8 + length
+        if end + 4 > len(data):
+            return f"is not a whole PNG: the chunk {kind!r} is cut short"
+        if zlib.crc32(data[pos + 4 : end]) != struct.unpack(">I", data[end : end + 4])[0]:
+            return f"is not a whole PNG: the chunk {kind!r} does not have its checksum"
+        chunks.append((kind, data[pos + 8 : end]))
+        pos = end + 4
+    kinds = [kind for kind, _ in chunks]
+    if len(kinds) < 3 or kinds != [b"IHDR"] + [b"IDAT"] * (len(kinds) - 2) + [b"IEND"] or len(chunks[0][1]) != 13 or chunks[-1][1]:
+        return f"is not a PNG of a header, a picture and an end: {b' '.join(kinds[:8]).decode('latin-1')!r}"
+    if chunks[0][1][:8] != struct.pack(">II", width, height):
+        return "is not of the size of the film"
+    if chunks[0][1][8:] != bytes([8, 2, 0, 0, 0]):
+        return "is not a PNG of three colours of 8 bits, not interlaced"
+    row = 1 + width * 3
+    if height * row > POSTER_MAX_PICTURE:
+        return f"has a picture of {height * row} bytes, more than the bound of {POSTER_MAX_PICTURE}"
+    inflate = zlib.decompressobj()
+    try:
+        rows = inflate.decompress(b"".join(content for _, content in chunks[1:-1]), height * row + 1)
+    except zlib.error:
+        return "is not a whole PNG: its picture does not inflate"
+    if len(rows) != height * row or not inflate.eof or inflate.unused_data or max(rows[::row]) > 4:
+        return "is not a whole PNG: its picture is not that of its size"
+    return ""
+
+
 def poster_problems(film, path):
     """Why the file at path is not the poster that `film` describes; [] when it is: a whole PNG
-    of the size of the film, with the recorded size and checksum, within the bound, of a part
+    (png_problem) of the size of the film, with the recorded size and checksum, within the bound, of a part
     the film has."""
     poster = film.get("poster")
     if not isinstance(poster, dict) or poster.get("file") != POSTER_NAME:
@@ -377,11 +419,11 @@ def poster_problems(film, path):
         return [f"{POSTER_NAME} is not the file the run recorded"]
     with open(path, "rb") as f:
         data = f.read()
-    if not data.startswith(PNG_SIGNATURE) or data[12:16] != b"IHDR" or data[-8:-4] != b"IEND":
-        return [f"{POSTER_NAME} is not a PNG"]
-    if struct.unpack(">II", data[16:24]) != (film.get("width"), film.get("height")):
-        return [f"{POSTER_NAME} is not of the size of the film"]
-    return []
+    size = film.get("width"), film.get("height")
+    if not all(isinstance(n, int) and 0 < n < 1 << 16 for n in size):
+        return ["the film the poster is of has no size"]
+    problem = png_problem(data, *size)
+    return [f"{POSTER_NAME} {problem}"] if problem else []
 
 
 # --- site/add_run.py ------------------------------------------------------------------------
@@ -564,7 +606,8 @@ def check_run(site_root, run, kept, pages, problems):
 
 
 def check_site(site_root, runs, contents, problems):
-    """Checks the films of every run (runs: newest first; contents: {page path: html}).
+    """Checks the films of every run (runs: newest first; contents: {page path: html};
+    problems: {run id: what is wrong with it}, which has a list for every id asked for).
     Returns (the words for the last line of the check, notes to print)."""
     index = os.path.join(site_root, "index.html")
     counts = {"old": [], "none": [], "gone": [], "film": []}
@@ -573,7 +616,7 @@ def check_site(site_root, runs, contents, problems):
         rid = str(run.get("id"))
         page = os.path.join(site_root, "runs", rid, "index.html")
         pages = [(p, contents[p]) for p in ([page] + ([index] if i == 0 else [])) if p in contents]
-        state = check_run(site_root, run, i < FILM_RUNS, pages, problems)
+        state = check_run(site_root, run, i < FILM_RUNS, pages, problems[rid])
         counts[state].append(rid)
         film = film_of(run)
         if i == 0 and state == "film":
