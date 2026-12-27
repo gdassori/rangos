@@ -482,7 +482,7 @@ Wi-Fi test with mac80211_hwsim. Detail and decisions: `plan/design/03-base-syste
 
 ### T03.2 Boot time budget [M3]
 Boot time budget. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] [pull request 83](https://github.com/gdassori/rangos/pull/83), 9df0307, run 52129815725, read by the orchestrator, review asked. The time went into unpacking the image from xz: core-hw and desktop use zstd now, and the build makes OpenRC's cache of dependencies. The bound of core-vm counts from the start of the kernel (ruling 1.47). Every time under KVM comes from that run; budgets for core-hw, desktop and the installed system after five green runs on main (D10.8). Review of 9df0307: changes requested in the new gate, not in zstd; both confirmed by the orchestrator and with the worker: a failed `rc-depend` is hidden by the old copy it is compared with, and a service that never ended or marks out of order pass as a measurement. One push after the run has ended. Run 52129815725 on 9df0307 green, 64 of 64, film made. First times under KVM, median of three, from the kernel's start (from power on): core-vm 1.37 s (2.70), under its bound of 2.0; core-hw 1.27 (2.81), desktop 1.79 (4.16). Before, from power on, the middle of 19 runs: 2.8, 4.1 and 9.5. The corrections of the review follow in one push. Pushed at 3c7e0b3 with both corrections and main, run 52167644608; rechecked: one finding, accepted, on the breakdown of the boot and not on the budget: two services that overlap a little are accepted. With the worker, locally; pushed after that run has ended.
+- Status: [~] [pull request 83](https://github.com/gdassori/rangos/pull/83), 9df0307, run 52129815725, read by the orchestrator, review asked. The time went into unpacking the image from xz: core-hw and desktop use zstd now, and the build makes OpenRC's cache of dependencies. The bound of core-vm counts from the start of the kernel (ruling 1.47). Every time under KVM comes from that run; budgets for core-hw, desktop and the installed system after five green runs on main (D10.8). Review of 9df0307: changes requested in the new gate, not in zstd; both confirmed by the orchestrator and with the worker: a failed `rc-depend` is hidden by the old copy it is compared with, and a service that never ended or marks out of order pass as a measurement. One push after the run has ended. Run 52129815725 on 9df0307 green, 64 of 64, film made. First times under KVM, median of three, from the kernel's start (from power on): core-vm 1.37 s (2.70), under its bound of 2.0; core-hw 1.27 (2.81), desktop 1.79 (4.16). Before, from power on, the middle of 19 runs: 2.8, 4.1 and 9.5. The corrections of the review follow in one push. Pushed at 3c7e0b3 with both corrections and main, run 52167644608; rechecked: one finding, accepted, on the breakdown of the boot and not on the budget: two services that overlap a little are accepted. With the worker, locally; pushed after that run has ended. Corrected locally at 03ae0e0, read by the orchestrator, no finding; boot-times-test.py 30 ok, of which two fail on 3c7e0b3. core-hw and desktop built twice from scratch at 93b9bda: UKI, ISO and SBOM identical (F114). Measured under KVM in one run, from the start of the kernel: core-vm 1.37 s, core-hw 1.27 s, desktop 1.79 s.
 - Depends: T03.9
 - Done-check: 3 boots of each variant, median `OS-READY` time recorded per variant with and without `udev-settle` and with the udev/NM split (X8: core-vm gate <= 2.0 s; core-hw and desktop get their budget from this measurement).
 - Out of scope: other services.
@@ -725,7 +725,7 @@ SBOM generator (CycloneDX 1.5). Detail and decisions: `plan/design/09-security.m
 
 ### T09.4 Secure Boot enrolment in OVMF [M4]
 Secure Boot enrolment in OVMF. Detail and decisions: `plan/design/09-security.md`.
-- Status: [ ]
+- Status: [~] With the other agent, [pull request 92](https://github.com/gdassori/rangos/pull/92) at 81b9bb7, run 52167849465; being read by the orchestrator.
 - Depends: T02.3
 - Done-check: boot QEMU with an OVMF VARS file in Setup Mode, the ESP carrying `loader/keys/PRODUCT_ID/*.auth` and `secure-boot-enroll force`; after one reboot `efibootmgr`/`mokutil --sb-state` equivalent shows Secure Boot enabled and a UKI signed with the release cert boots, an unsigned copy is rejected.
 - Out of scope: real hardware.
@@ -753,7 +753,7 @@ Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/
 
 ### T09.7 Root key ceremony + rotation runbook, with a drill [M4]
 Root key ceremony + rotation runbook, with a drill. Detail and decisions: `plan/design/09-security.md`.
-- Status: [ ]
+- Status: [~] With the other agent, [pull request 90](https://github.com/gdassori/rangos/pull/90) at 86e1d51, run 52160413401; being read by the orchestrator.
 - Depends: T09.1
 - Done-check: a document and a scripted drill that creates a root, issues a bundle with a subkey, rotates it, revokes the first and shows an old-client rejection of the revoked key (`os-verify` exit codes).
 - Out of scope: the manifest/verifier format itself (T09.1); the release workflow (T11.5).
@@ -1287,7 +1287,7 @@ Hardware report tooling: issue form, `rang hardware report`, `docs/hardware.md` 
 
 ### T04.9 TPM2 keyslot design (v1.1) [M8]
 TPM2 keyslot design (v1.1). Detail and decisions: `plan/design/04-storage.md`.
-- Status: [ ]
+- Status: [~] With the other agent, [pull request 91](https://github.com/gdassori/rangos/pull/91) at 6ff267f, a design note only; being read by the orchestrator.
 - Depends: T04.12 (was T04.3, retired by the re-design; 00-conflicts C2, applied 2026-12-24)
 - Done-check: written design note with PCR policy and the update procedure (no A/B: a kernel-upgrade-driven UKI rebuild via `secureboot-hook`), reviewed.
 - Out of scope: implementation.
@@ -1431,6 +1431,7 @@ Open findings:
 - F117 (minor, image, B, OPEN 2026-12-27, T03.1's worker): NetworkManager logs at every event that `org.freedesktop.nm_dispatcher` cannot be executed, "Permission denied". Not looked into; first the mode of `dbus-daemon-launch-helper` in the image (the package has 4750, root:messagebus).
 - F118 (minor, installer, B, OPEN 2026-12-27, T03.1's worker, from reading the code): `nmcli -t` escapes `:` and `\` in the name of a network, so the installer's list would show such a name wrongly, and could not join it. Not tested.
 - F119 (minor, test/netstate.sh, B, OPEN 2026-12-27, orchestrator, from run 52153162146): its first check boots core-vm and reads /run/os/net.state at once; os-netstate waits for nothing at its start, so a slow start still shows `off` for a moment. 1 of 55 runs read here. Fix: give it a few seconds and say how long it took, as the guest half does.
+- F120 (medium, overlay/etc/init.d/os-data, B, OPEN 2026-12-27, T03.2's worker, from reading): the service looks once for the disk labelled <product id>-data, and nothing makes it wait until the drives are there. A drive that comes late means a boot with a home in memory, said only by a line of the boot; what is written there is gone at the restart. Not reproduced. Fix: wait for the drives for a bounded time, and say on the login screen that the home is not kept, if a boot had the disk before.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
