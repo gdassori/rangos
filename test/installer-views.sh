@@ -76,6 +76,7 @@ if [ -z "${INSTALLER_VIEWS_SCENARIO:-}" ]; then
 hostname = "from-answers"
 user = "$TESTUSER"
 user_password_file = "/tmp/wizard-userpass"
+serial_console = "yes"
 ANSWERS
 
 	(
