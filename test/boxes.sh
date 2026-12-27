@@ -98,8 +98,10 @@ etc() { echo "$1: $(doas sh -c 'HOME=/root git -C /etc rev-parse HEAD; HOME=/roo
 echo "WHOAMI: $(id -un) $(id -u)"
 echo "SUBUID: $(cat /etc/subuid) SUBGID: $(cat /etc/subgid)"
 echo "TUN: $(stat -c '%a' /dev/net/tun)"
-echo "CGROUP: $(stat -fc %T /sys/fs/cgroup)"
-echo "RUNTIME: [${XDG_RUNTIME_DIR-}]"
+echo "CGROUP: $(awk '$2 == "/sys/fs/cgroup" { print $3 }' /proc/mounts)"
+# This login is on the serial line, which elogind knows nothing of: nobody has a session, and
+# the directory is there all the same.
+echo "RUNTIME: [${XDG_RUNTIME_DIR-}] $(stat -c '%a %U' "/run/user/$(id -u)")"
 echo "INFO size of the installed system: $(apk add -s podman 2>/dev/null | tail -n1)"
 echo "INFO size without podman and distrobox: $(apk del -s podman distrobox 2>/dev/null | tail -n1)"
 etc ETC-BEFORE
@@ -108,7 +110,7 @@ etc ETC-BEFORE
 podman run --rm docker.io/library/alpine echo ok > /tmp/run.out; echo "RUN-RC=$?"
 echo "RUN: [$(cat /tmp/run.out)]"
 echo "DRIVER: $(podman info | grep graphDriverName)"
-echo "ROOTLESS: $(podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}')"
+echo "ROOTLESS: $(podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}} {{.Store.RunRoot}}')"
 echo "BY-ROOT: $(ps -o user,comm | grep -c '^root.*\(conmon\|crun\|pasta\)')"
 
 # Requests that are refused, and make no box.
@@ -154,8 +156,9 @@ export NET=1
 boot "$script1"
 check "the script of the first boot ran to its end" all "$out" "SYNCED=0"
 check "the account is an ordinary one, with 65536 ids of its own for boxes" all "$out" "WHOAMI: $DEFAULT_USER 1000" "SUBUID: $DEFAULT_USER:100000:65536 SUBGID: $DEFAULT_USER:100000:65536"
-check "cgroups are v2, and /dev/net/tun is open to every account" all "$out" "CGROUP: cgroup2fs" "TUN: 666"
-check "Done-check: podman run --rm docker.io/library/alpine echo ok prints ok, as the user" all "$out" "RUN-RC=0" "RUN: [ok]" "ROOTLESS: true v2" "BY-ROOT: 0"
+check "cgroups are v2, and /dev/net/tun is open to every account" all "$out" "CGROUP: cgroup2" "TUN: 666"
+check "Done-check: podman run --rm docker.io/library/alpine echo ok prints ok, as the user" all "$out" "RUN-RC=0" "RUN: [ok]" "ROOTLESS: true v2 /run/user/1000/containers" "BY-ROOT: 0"
+check "podman's record of what runs is in a directory that does not go at a logout" all "$out" "RUNTIME: [] 700 $DEFAULT_USER"
 check "Done-check: podman info says graphDriverName: overlay" all "$out" "DRIVER:   graphDriverName: overlay"
 check "a web address, a missing file, a page, a version, a flag and a command are refused" all "$out" \
 	"REFUSED: https://example.invalid/x.deb 2" "REFUSED: ./none.deb 1" "REFUSED: ./page.deb 1" "REFUSED: foo=1 2" "REFUSED: -foo 2" "REFUSED: x;id 2"

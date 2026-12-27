@@ -383,7 +383,10 @@ design (9, 6); views (7).
   - *No setting of podman is ours.* Its defaults are what was asked for: overlay without fuse-overlayfs on ext4, images and
     containers in `~/.local/share/containers`. No `storage.conf`, no `fuse` module, no `cgroup_no_v1=all` (OpenRC mounts cgroups
     v2 alone by default, and elogind starts that service). The installer writes `/etc/subuid` and `/etc/subgid` for the account
-    it makes, has `tun` loaded at boot (pasta), and adds the directory of exported commands to the end of the PATH. `newuidmap`
+    it makes, has `tun` loaded at boot (pasta), adds the directory of exported commands to the end of the PATH, and marks the
+    account as lingering (`/var/lib/elogind/linger/<user>`): `/run/user/<id>` is there from boot on and stays after a logout.
+    Without that a logout deleted podman's record of what runs while the box went on running, and the next command started a
+    second copy of it on the same files (seen, 2026-12-27). A box ends with the machine, or with `podman stop`. `newuidmap`
     comes from `shadow-subids`, with file capabilities, not setuid.
   - *A web address is refused*: "download the file first". A URL would need checks of its own (redirects, size, a page instead of
     a file), and a file that is on the disk can be looked at before it is installed.

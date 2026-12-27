@@ -132,6 +132,8 @@ cat >> /mnt/etc/conf.d/os-greetd <<'FILMLOGIN'
 # Test disk only (test/mkinstalled.sh).
 grep -qw os.film=1 /proc/cmdline || autologin=no
 FILMLOGIN
+# Nor may elogind, at boot (T05.3, install_boxes of the installer).
+rm -r /mnt/var/lib/elogind/linger
 [ -e /mnt/etc/init.d/seatd ] && ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
 
 # Fixed output size (headless backend, no real GPU/monitor - see the DRM-backend deviation

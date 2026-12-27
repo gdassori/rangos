@@ -977,7 +977,10 @@ MISEPROFILE
 #   which nobody else here has;
 # - the module `tun`, for the network of a container: only root can load it;
 # - the PATH, with the commands `ao --deb` exports, after everything else: a command from a
-#   box never takes the place of a command of the system.
+#   box never takes the place of a command of the system;
+# - /run/user/<id> from the start of elogind to the end of the machine ("linger"), not from
+#   login to logout: podman keeps there which containers run. A box outlives the session, and
+#   without that record the next command starts a second copy of it on the same files.
 # Podman's own configuration stays as its package has it. It keeps images and containers in
 # the home, ~/.local/share/containers, and uses overlay on ext4 by itself.
 install_boxes() {
@@ -986,6 +989,8 @@ install_boxes() {
 		chown 0:0 "$target/etc/$f"
 		chmod 644 "$target/etc/$f"
 	done
+	mkdir -p "$target/var/lib/elogind/linger"
+	: > "$target/var/lib/elogind/linger/$user_val"
 	mkdir -p "$target/etc/modules-load.d"
 	echo tun > "$target/etc/modules-load.d/boxes.conf"
 	cat > "$target/etc/profile.d/boxes.sh" <<BOXPROFILE
