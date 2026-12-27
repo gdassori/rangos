@@ -615,7 +615,7 @@ WRAP
 	if cmp -s /etc/shells $T/expect; then echo "STAGEDLATE-ON-DISK: the version written after staging"; else echo "STAGEDLATE-ON-DISK: something else"; fi
 	echo "STAGEDLATE-STAGED: [$(g diff --cached --name-only | tr '\n' ' ')]"
 	echo "STAGEDLATE-ADD-WHILE-LOCKED: rc=$(cat $T/locked.rc 2>/dev/null) lock=[$(cat $T/locked.ls 2>/dev/null)] git said: $(head -1 $T/locked.out 2>/dev/null)"
-	echo "STAGEDLATE-LEFT-BEHIND: [$(ls /etc/.git/index.lock /etc/.git/index.pending /etc/.git/index.pending.lock 2>/dev/null | tr '\n' ' ')]"
+	echo "STAGEDLATE-LEFT-BEHIND: [$(ls /etc/.git/index.lock /etc/.git/index.pending* 2>/dev/null | tr '\n' ' ')]"
 	snap stagednext
 	rang apply >$T/out 2>$T/err; echo "STAGEDNEXT-RC=$?"
 	sed 's/^/STAGEDNEXT-ERR: /' $T/err | cut -c1-300
@@ -652,7 +652,7 @@ WRAP
 	sed 's/^/HELD-ERR: /' $T/err | cut -c1-500
 	st HELD
 	if cmp -s /etc/.git/index $T/index.before; then echo "HELD-INDEX: as before"; else echo "HELD-INDEX: changed"; fi
-	echo "HELD-LOCK-FILE: [$(cat /etc/.git/index.lock 2>&1)] copy left: $(ls /etc/.git/index.pending 2>/dev/null | wc -l)"
+	echo "HELD-LOCK-FILE: [$(cat /etc/.git/index.lock 2>&1)] copy left: $(ls /etc/.git/index.pending* 2>/dev/null | wc -l)"
 	echo "HELD-OURS: $(g log --format=%s | grep -c '^apply: +tree$')"
 	if /sbin/apk info -v 2>/dev/null | LC_ALL=C sort | cmp -s - $T/pkgs.before; then echo "HELD-PACKAGES: as before"; else echo "HELD-PACKAGES: changed"; fi
 	if cmp -s /etc/apk/world.lock $T/lock.before; then echo "HELD-LOCK: as before"; else echo "HELD-LOCK: changed"; fi

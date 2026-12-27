@@ -1084,8 +1084,7 @@ fn transact(lock: &WorldLock, needed: &[&Pkg], again: &[&Pkg], gone: &[&Pkg], di
 /// repository. So one is made of them here. It is not signed: the files were checked, each
 /// by its signature and checksum, and are in a directory of root's alone.
 fn reinstall(again: &[&Pkg], dir: &Path, io: &mut Io) -> Result<(), String> {
-    let repository = dir.join("again");
-    let _ = std::fs::remove_dir_all(&repository);
+    let repository = dir.join(one_time("again")?);
     let failed = |e: std::io::Error| format!("cannot prepare {}: {e}", repository.display());
     std::fs::create_dir(&repository).map_err(failed)?;
     let mut files = Vec::new();

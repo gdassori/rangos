@@ -113,7 +113,67 @@ for how in not-moved moves-late; do
 	check "the next rang apply has it moved, once, and the record is complete ($how)" \
 		eval '[ $rc = 0 ] && settled && [ "$(git rev-parse HEAD~1)" = "$base" ] && says "that record is complete now" && says "nothing to do"'
 done
+
+# --- a git that prepares an index and outlives the program: it goes on, late, when the next
+# operation is at the same step, and its file is not the one of that operation. ---
+cat > /usr/sbin/git <<'WRAP'
+#!/bin/sh
+case " $* " in *" update-index "*)
+	case ${GIT_INDEX_FILE##*/} in "$(cat /tmp/late 2>/dev/null)".*)
+		cat > /tmp/records.$$
+		if [ ! -e /tmp/late-waits ]; then
+			: > /tmp/late-waits
+			kill -9 $PPID
+			i=0; until [ -e /tmp/late-goes ] || [ $i -ge 600 ]; do i=$((i + 1)); sleep 0.1; done
+			/usr/bin/git "$@" < /tmp/records.$$; echo "$? ${GIT_INDEX_FILE##*/}" > /tmp/late-ended
+			exit
+		fi
+		if [ ! -e /tmp/late-goes ]; then
+			: > /tmp/late-goes
+			i=0; until [ -e /tmp/late-ended ] || [ $i -ge 600 ]; do i=$((i + 1)); sleep 0.1; done
+			echo "${GIT_INDEX_FILE##*/}" > /tmp/next
+		fi
+		exec /usr/bin/git "$@" < /tmp/records.$$ ;;
+	esac ;;
+esac
+exec /usr/bin/git "$@"
+WRAP
+chmod 755 /usr/sbin/git
+for which in ao.index index.pending; do
+	if grep -qx tree apk/world; then wants figlet; else wants tree; fi
+	base=$(git rev-parse HEAD)
+	echo $which > /tmp/late
+	rang apply >/tmp/log 2>&1 && rc=0 || rc=$?
+	check "rang apply, killed while its git writes $which: nothing is recorded, and that git is left" \
+		eval '[ $rc = 137 ] && [ "$(git rev-parse HEAD)" = "$base" ] && [ -e /tmp/late-waits ] && [ ! -e /tmp/late-ended ]'
+	rang apply --commit >/tmp/log 2>&1 && rc=0 || rc=$?
+	echo "INFO the late git ended with: $(cat /tmp/late-ended); the next operation had $(cat /tmp/next)"
+	check "the next one records its change whole, while the late git ends in the middle of it ($which)" \
+		eval '[ $rc = 0 ] && [ -e /tmp/late-ended ] && [ "$(git rev-parse HEAD~1)" = "$base" ] && [ -z "$(staged)" ] && [ -z "$(git --no-optional-locks status --porcelain)" ] && [ "$(git ls-tree -r --name-only HEAD | wc -l)" = "$(git ls-tree -r --name-only HEAD~1 | wc -l)" ]'
+	rm -f /tmp/late /tmp/late-* /tmp/next /tmp/records.*
+	rang apply >/tmp/log 2>&1 && rc=0 || rc=$?
+	check "what that git left is gone after the next one ($which)" \
+		eval '[ $rc = 0 ] && settled && says "nothing to do" && [ -z "$(ls "/run/$PRODUCT_ID" | grep "^ao.index")" ]'
+done
 rm /usr/sbin/git
+
+# --- HEAD was switched, to another branch at the same commit, while git's lock was left. ---
+for switched in branch detached; do
+	if grep -qx tree apk/world; then wants figlet; else wants tree; fi
+	killed $AT $moves rang apply
+	sha=$(git rev-parse HEAD)
+	if [ $switched = branch ]; then git branch other; git symbolic-ref HEAD refs/heads/other; else git update-ref --no-deref HEAD "$sha"; fi
+	was=$(git show-ref --head; leftovers | sort; sha256sum $G/index)
+	rang apply >/tmp/log 2>&1 && rc=0 || rc=$?
+	check "HEAD is another one now ($switched), at the same commit: refused, nothing is touched, and what to type is said" \
+		eval '[ $rc = 1 ] && [ "$(git show-ref --head; leftovers | sort; sha256sum $G/index)" = "$was" ] && says "on the branch main, and /etc is on (the branch other|no branch \(a detached HEAD\)) now: .*; nothing was changed"'
+	typed=$(sed -n 's/.* as root: \(git -C .*\), and run this again\. .*/\1/p' /tmp/log)
+	sh -c "$typed" >/tmp/log 2>&1 || true
+	rang apply >/tmp/log 2>&1 && rc=0 || rc=$?
+	check "that command, typed, and the record is completed on its branch ($switched)" \
+		eval '[ $rc = 0 ] && settled && [ "$(git symbolic-ref HEAD) $(git rev-parse HEAD)" = "refs/heads/main $sha" ] && says "that record is complete now"'
+	git branch -q -D other 2>/dev/null || true
+done
 
 # --- staged work of somebody is kept: it is in the index that takes its place. ---
 wants figlet

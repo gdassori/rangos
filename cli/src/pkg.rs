@@ -1624,11 +1624,34 @@ fn say_left(sorted: &etcown::Sorted, io: &mut Io) {
     }
 }
 
-/// The index file a commit is built in: this program's own, under its lock, never the
-/// repository's.
-fn private_index() -> PathBuf {
-    Path::new("/run").join(product_id()).join("ao.index")
+/// A name for a file that a program we start writes: `<stem>.<process>.<random>`, never used
+/// again. Such a program can outlive this one when this one is killed, and would write, late,
+/// over the file of the next operation if that had the same name. Like this it writes a file
+/// nobody reads, which goes some time later (`sweep`).
+fn one_time(stem: &str) -> Result<String, String> {
+    use std::io::Read;
+    let mut random = [0u8; 8];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|e| format!("cannot read /dev/urandom: {e}"))?;
+    Ok(format!("{stem}.{}.{:016x}", std::process::id(), u64::from_ne_bytes(random)))
 }
+
+/// Removes what stopped operations left under such names, git's locks on them too. The lock
+/// of the package operations is held: none of them is in use.
+fn sweep(dir: &Path, stem: &str) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if name.to_str().and_then(|n| n.strip_prefix(stem)).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Where the index files are that commits are built in (`COMMIT_INDEX`): this program's own,
+/// under its lock, never the repository's.
+fn run_dir() -> PathBuf {
+    Path::new("/run").join(product_id())
+}
+const COMMIT_INDEX: &str = "ao.index";
 
 /// Builds, without touching the repository's index or its branch, the commit that is the
 /// last one plus the paths of `held` as they were read and `world` and `lock` as given.
@@ -1726,13 +1749,12 @@ fn commit_announced(held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, mes
     if std::fs::read(LOCK_FILE).ok().as_deref() != Some(lock.as_bytes()) {
         write_file(LOCK_FILE, lock.as_bytes())?;
     }
-    record(&private_index(), held, world, lock, message, announce)
+    record(&run_dir().join(one_time(COMMIT_INDEX)?), held, world, lock, message, announce)
 }
 
 /// The part of `commit` that is git's: builds the commit in the index file `index`, then
 /// moves the branch and the repository's index to it (`publish`).
 fn record(index: &Path, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str, announce: &mut dyn FnMut(&str) -> Result<(), String>) -> Result<Option<Recorded>, NotRecorded> {
-    let _ = std::fs::remove_file(index);
     let built = build_commit(index, held, world, lock, message);
     let _ = std::fs::remove_file(index);
     let Some((old, new)) = built? else { return Ok(None) };
@@ -1817,14 +1839,14 @@ impl IndexLock {
     }
 
     /// Writes the index that is to be into the lock file, as git does before it renames,
-    /// and then the note of the branch's move from `old` to `new`. Both are on the disk when
+    /// and then the note of the move of `head` from `old` to `new`. Both are on the disk when
     /// this returns: the branch, which moves next, may be so at any time.
-    fn fill(&mut self, bytes: &[u8], like: Option<std::fs::Permissions>, old: &str, new: &str) -> Result<(), String> {
+    fn fill(&mut self, bytes: &[u8], like: Option<std::fs::Permissions>, head: &str, old: &str, new: &str) -> Result<(), String> {
         let file = &mut self.file;
         let wrote = file.write_all(bytes).and_then(|()| like.map_or(Ok(()), |mode| file.set_permissions(mode))).and_then(|()| file.sync_all());
         wrote.map_err(|e| format!("cannot write {}: {e}", self.path.display()))?;
         let note = settle::note(&self.git_dir);
-        write_atomic(&note, settle::encode(old, new).as_bytes(), 0o600, None)?;
+        write_atomic(&note, settle::encode(head, old, new).as_bytes(), 0o600, None)?;
         std::fs::File::open(&self.git_dir).and_then(|d| d.sync_all()).map_err(|e| format!("cannot write {}: {e}", note.display()))
     }
 
@@ -1845,18 +1867,21 @@ impl Drop for IndexLock {
 /// with it the lock file git makes next to it while it writes it).
 struct Pending(PathBuf);
 
+/// What such a copy is called (`one_time`).
+const PENDING: &str = "index.pending";
+
 impl Pending {
-    fn clear(&self) {
-        let _ = std::fs::remove_file(&self.0);
-        let mut lock = self.0.clone().into_os_string();
-        lock.push(".lock");
-        let _ = std::fs::remove_file(lock);
+    fn new(git_dir: &Path) -> Result<Pending, String> {
+        one_time(PENDING).map(|name| Pending(git_dir.join(name)))
     }
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.clear();
+        let _ = std::fs::remove_file(&self.0);
+        let mut lock = self.0.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
     }
 }
 
@@ -1939,10 +1964,10 @@ pub fn step(is: Option<&Entry>, was: Option<&Entry>, will: Option<&Entry>) -> St
 ///    entry `new` has, or loses its entry; an entry that is neither was staged by
 ///    somebody: it is left alone and the path remembered. If a staged entry stands where
 ///    the commit has a file or a directory of the same name, nothing is recorded;
-/// 3. the prepared copy is written into the lock file, and a note of the two commits next
-///    to it;
-/// 4. the branch moves (`branch::move_branch`): git refuses if the last commit is
-///    no longer `old`. Then the lock file is removed, and the index was never touched;
+/// 3. the prepared copy is written into the lock file, and a note of the branch and the two
+///    commits next to it;
+/// 4. the branch moves (`branch::move_branch`), but not if the last commit is no longer
+///    `old`, or HEAD names another branch than it did in 1. Then the lock file is removed, and the index was never touched;
 /// 5. the lock file is renamed over the index.
 ///
 /// Nothing slow happens inside: three git commands on the index copy and the branch, no
@@ -1955,8 +1980,8 @@ fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Re
     let will = tree_entries(&git_out(&["ls-tree", "-r", "-z", new])?);
 
     let mut lock = IndexLock::take(&git_dir)?;
-    let pending = Pending(git_dir.join("index.pending"));
-    pending.clear();
+    let head = branch::head_is()?;
+    let pending = Pending::new(&git_dir)?;
     let like = match std::fs::metadata(&index) {
         Ok(meta) => {
             std::fs::copy(&index, &pending.0)
@@ -2004,12 +2029,12 @@ fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Re
     if !records.is_empty() {
         git_index_io(Some(&pending.0), &["update-index", "--add", "-z", "--index-info"], &records)?;
         let bytes = std::fs::read(&pending.0).map_err(|e| format!("cannot read {}: {e}", pending.0.display()))?;
-        lock.fill(&bytes, like, old, new)?;
+        lock.fill(&bytes, like, &head, old, new)?;
     }
     drop(pending);
 
     // The branch moves only if it still ends at `old`: git checks that itself.
-    if let Err(e) = branch::move_branch(&git_dir, &format!("commit: {message}"), new, old) {
+    if let Err(e) = branch::move_branch(&git_dir, &format!("commit: {message}"), &head, new, old) {
         return Err(moved_on(old).unwrap_or(e).into());
     }
     if records.is_empty() {
@@ -2017,7 +2042,7 @@ fn publish(old: &str, new: &str, paths: &BTreeSet<Vec<u8>>, message: &str) -> Re
     }
     if let Err(why) = lock.becomes(&index) {
         // The branch is ahead of an index that could not follow: the branch goes back.
-        let back = branch::move_branch(&git_dir, "reset: the index could not be written", old, new);
+        let back = branch::move_branch(&git_dir, "reset: the index could not be written", &head, old, new);
         let left = back.err().map(|e| format!("the last commit of {ETC} is the new one, and its index is not ({e}): git -C {ETC} reset brings the index to it")).into_iter().collect();
         return Err(NotRecorded { why, left });
     }
@@ -3331,9 +3356,13 @@ mod tests {
         }
         // No lock and no index copy are left behind.
         pub(super) fn nothing_left(&self) {
-            for name in ["index.lock", "index.pending", "index.pending.lock", "index.ao", "index.ao.note"] {
-                assert!(!self.at(".git").join(name).exists(), "{name} was left behind");
-            }
+            assert_eq!(self.index_files(), ["index"]);
+        }
+        pub(super) fn index_files(&self) -> Vec<String> {
+            let names = std::fs::read_dir(self.at(".git")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<String> = names.filter(|n| n.trim_start_matches('.').starts_with("index")).collect();
+            names.sort();
+            names
         }
         // What `record` does up to the commit, without the branch: the commit as built.
         pub(super) fn build(&self, held: &BTreeMap<Vec<u8>, Held>, world: &str, lock: &str, message: &str) -> (String, String, BTreeSet<Vec<u8>>) {
@@ -3675,7 +3704,7 @@ mod tests {
         assert_eq!(repo.head(), old);
         assert_eq!(repo.index(), index);
         assert_eq!(std::fs::read(&lock).unwrap(), b"theirs");
-        assert!(!repo.at(".git/index.pending").exists());
+        assert_eq!(repo.index_files(), ["index", "index.lock"]);
 
         // Their git command ends a moment later: the lock is waited for, the change recorded.
         let theirs = lock.clone();

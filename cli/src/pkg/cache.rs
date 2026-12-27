@@ -166,7 +166,7 @@ pub(super) fn verified<'a>(pkgs: &[&'a Pkg], dir: &Path, keys: Option<&Path>) ->
     if there.is_empty() {
         return Ok(Vec::new());
     }
-    let index = dir.join("index.tar.gz");
+    let index = dir.join(format!("{}.tar.gz", super::one_time("index")?));
     let made = apk(&["index", "--output"]).arg(&index).args(there.iter().map(|(_, f)| f)).stdout(Stdio::null()).status().map_err(failed)?;
     let unpacked = Command::new("gzip").arg("-dc").arg(&index).stdin(Stdio::null()).stderr(Stdio::null()).output();
     let _ = std::fs::remove_file(&index);

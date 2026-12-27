@@ -256,9 +256,15 @@ design (9, 6); views (7).
   `ao`, `rang apply`, `rang rollback`, `rang generations` or `os-try-gc` ends it first. A lock
   on git's index is ours only if it is the same file as `/etc/.git/index.ao`, which we make
   first and link it to; every other one is left alone and named. If the commit was ready (a
-  note says from which to which), branch and index move to it, with what somebody had staged;
-  if not, only our lock goes. If ours was removed by hand meanwhile, or the branch went
-  elsewhere, nothing is touched and the message says what to type. `rang diff` repairs nothing.
+  note says which branch, from which to which), branch and index move to it, with what somebody
+  had staged; if not, only our lock goes. If ours was removed by hand meanwhile, or the branch
+  went elsewhere, or HEAD names another one now, even at the same commit, nothing is touched and
+  the message says what to type. `rang diff` repairs nothing. What HEAD names is compared once
+  more when git has its lock on HEAD, so it holds up to the move.
+- A program we start may outlive us when we are killed. So a file that one writes (the index a
+  commit is built in, the copy of git's index, the indexes of apk) has a name with the process id
+  and something random, never used again; a late one writes what nobody reads, and the next
+  operation removes it. Only the git that moves the branch is waited for, by its flock.
 - `/etc`: every path of the generation is written, but for the files of X22, `.gitignore` and
   what somebody else changed meanwhile (named). In `shadow` and `gshadow` whole lines come
   (locked, and named) or go. git keeps no modes: a file on the disk keeps its own, one that

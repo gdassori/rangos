@@ -11,11 +11,14 @@
 //!   command, running or stopped, is a file of its own: it is never touched here;
 //! - while that lock is there no git command writes the index, so the index is the one the
 //!   operation found, with whatever somebody had staged in it, and that is in `index.ao` too;
-//! - `index.ao.note` says between which two commits the branch was to move. It is written
-//!   when `index.ao` is complete and on the disk, before the branch moves;
+//! - `index.ao.note` says which branch was to move, and between which two commits. It is
+//!   written when `index.ao` is complete and on the disk, before the branch moves. When HEAD
+//!   names another branch now, even one that ends at the same commit, nothing is completed;
 //! - the git command that moves the branch may outlive this program for a moment. It is
 //!   waited for, and what is left of its own locks goes, before all of this
 //!   (`branch::settle`: the same rule, a lock is ours if it is the same file as our name).
+//!   One that was preparing an index may outlive it too: it has a file with a name of its
+//!   own (`one_time`), and does no harm.
 //!
 //! With the note there and the branch not moved yet, the branch is moved now: the change was
 //! made, and only its record is missing.
@@ -32,15 +35,18 @@ pub(super) fn note(git_dir: &Path) -> PathBuf {
     git_dir.join("index.ao.note")
 }
 
-/// The note: the last commit before, and the one the branch was to move to.
-pub(super) fn encode(old: &str, new: &str) -> String {
-    format!("from {old}\nto {new}\n")
+/// The note: what HEAD was (`branch::head_is`), the last commit before, and the one the
+/// branch was to move to.
+pub(super) fn encode(head: &str, old: &str, new: &str) -> String {
+    format!("on {head}\nfrom {old}\nto {new}\n")
 }
 
-fn decode(note: &str) -> Option<(String, String)> {
+fn decode(note: &str) -> Option<(String, String, String)> {
     let id = |s: &str| s.len() >= 40 && s.bytes().all(|c| c.is_ascii_hexdigit());
-    let (old, new) = note.strip_prefix("from ")?.strip_suffix('\n')?.split_once("\nto ")?;
-    (id(old) && id(new)).then(|| (old.to_string(), new.to_string()))
+    let (head, commits) = note.strip_prefix("on ")?.strip_suffix('\n')?.split_once("\nfrom ")?;
+    let (old, new) = commits.split_once("\nto ")?;
+    let named = head == "HEAD" || head.starts_with("refs/");
+    (named && id(old) && id(new)).then(|| (head.to_string(), old.to_string(), new.to_string()))
 }
 
 /// Takes away what `IndexLock` keeps. git's lock, if it is ours, goes first and `index.ao`,
@@ -52,7 +58,7 @@ pub(super) fn clear(git_dir: &Path) -> Result<(), String> {
     }
     remove(&note(git_dir))?;
     remove(&git_dir.join(".index.ao.note.ao-tmp"))?; // `write_atomic`, stopped
-    Pending(git_dir.join("index.pending")).clear();
+    sweep(git_dir, PENDING);
     remove(&own(git_dir))
 }
 
@@ -75,6 +81,7 @@ pub(super) fn settle(io: &mut Io) -> Result<(), String> {
     // A repository that cannot be read is not this function's to report: each operation
     // looks at it next, and says what that means for it.
     let Ok(git_dir) = git_dir() else { return Ok(()) };
+    sweep(&run_dir(), COMMIT_INDEX);
     if let Some(done) = settle_in(&git_dir, branch::WAIT).map_err(|e| format!("ao: {e}; nothing was changed"))? {
         io.say(&format!("ao: {done}"));
     }
@@ -86,7 +93,7 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
     branch::settle(git_dir, wait)?;
     if std::fs::symlink_metadata(&own).is_err() {
         // The note goes before that file and comes after it: alone it says nothing.
-        Pending(git_dir.join("index.pending")).clear();
+        sweep(git_dir, PENDING);
         return remove(&note).map(|()| None);
     }
     let locked = one_file(&lock, &own);
@@ -101,12 +108,22 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
     };
     let by_hand = format!("As root, look at git -C {ETC} log and git -C {ETC} status, then: rm -f {} {}", note.display(), if locked { lock.display().to_string() } else { String::new() });
     let by_hand = by_hand.trim_end();
-    let (old, new) = decode(&text).ok_or_else(|| format!("{} is malformed. {by_hand}", note.display()))?;
+    let (on, old, new) = decode(&text).ok_or_else(|| format!("{} is malformed. {by_hand}", note.display()))?;
     let Ok(head) = git_out(&["rev-parse", "--verify", "HEAD^{commit}"]) else { return Ok(None) };
     let head = String::from_utf8_lossy(&head).trim().to_string();
+    let Ok(is) = branch::head_is() else { return Ok(None) };
     let commit = || git_out(&["log", "-1", "--format=%h (%s)", &new]).map_or_else(|_| new[..7].to_string(), |o| String::from_utf8_lossy(&o).trim().chars().filter(|c| !c.is_control()).collect());
 
     if locked {
+        if is != on {
+            // The index has been as it was then, so going back is safe.
+            let back = if on == "HEAD" { format!("update-ref --no-deref HEAD {old}") } else { format!("symbolic-ref HEAD {}", word(&on)) };
+            return Err(format!(
+                "an operation was stopped while it recorded its change in {ETC} on {}, and {ETC} is on {} now: that record is not made there. To have it made where it belongs, as root: git -C {ETC} {back}, and run this again. Or do without it. {by_hand}",
+                branch::head_shown(&on),
+                branch::head_shown(&is)
+            ));
+        }
         if head != new && head != old {
             return Err(format!(
                 "an operation was stopped while it recorded its change in {ETC}, and the last commit is neither the one before nor the one it made: whether git's index is right cannot be told. {by_hand}"
@@ -118,7 +135,7 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
             // Everything was ready, and git's index lock has been ours since: the branch
             // goes where it was to go. Until then what was done would be left unrecorded.
             let subject = git_out(&["log", "-1", "--format=%s", &new])?;
-            move_branch(git_dir, &format!("commit: {}", String::from_utf8_lossy(&subject).trim()), &new, &old).map_err(|e| format!("cannot record in {ETC} what a stopped operation did: {e}"))?;
+            move_branch(git_dir, &format!("commit: {}", String::from_utf8_lossy(&subject).trim()), &on, &new, &old).map_err(|e| format!("cannot record in {ETC} what a stopped operation did: {e}"))?;
         }
         std::fs::rename(&lock, &index).map_err(|e| format!("cannot rename {} to {}: {e}", lock.display(), index.display()))?;
         let _ = std::fs::File::open(git_dir).and_then(|d| d.sync_all());
@@ -145,8 +162,11 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
 
 /// A path below `/etc` as a word to type in a shell; what cannot be printed is replaced.
 fn shell_word(path: &[u8]) -> String {
-    let word: String = String::from_utf8_lossy(path).chars().map(|c| if c.is_control() { '?' } else { c }).collect();
-    let word = format!("{ETC}/{word}");
+    word(&format!("{ETC}/{}", String::from_utf8_lossy(path)))
+}
+
+fn word(word: &str) -> String {
+    let word: String = word.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
     if word.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+@:,%=".contains(&c)) {
         word
     } else {
@@ -175,7 +195,9 @@ mod tests {
         Renamed,
     }
     fn stopped(test: &'static str, at: At) -> Option<Stopped> {
-        let repo = Repo::new(test)?;
+        Repo::new(test).map(|repo| stopped_in(repo, at))
+    }
+    fn stopped_in(repo: Repo, at: At) -> Stopped {
         repo.write("motd", b"theirs\n");
         git_out(&["add", "motd"]).unwrap();
         repo.write("shells", b"/bin/sh\n/bin/ksh\n");
@@ -192,18 +214,18 @@ mod tests {
                 let entry = &tree_entries(&git_out(&["ls-tree", "-r", "-z", &new]).unwrap())[path.as_bytes()];
                 git_index_io(Some(&made), &["update-index", "--add", "-z", "--index-info"], &index_record(&entry.0, &entry.1, path.as_bytes())).unwrap();
             }
-            lock.fill(&std::fs::read(&made).unwrap(), None, &old, &new).unwrap();
+            lock.fill(&std::fs::read(&made).unwrap(), None, &branch::head_is().unwrap(), &old, &new).unwrap();
             std::fs::remove_file(&made).unwrap();
         }
         if matches!(at, At::Moved | At::Renamed) {
-            move_branch(&git_dir, "commit: add: ksh", &new, &old).unwrap();
+            move_branch(&git_dir, "commit: add: ksh", &branch::head_is().unwrap(), &new, &old).unwrap();
         }
         if at == At::Renamed {
             lock.becomes(&git_dir.join("index")).unwrap();
         }
         // Killed: nothing is cleaned up.
         std::mem::forget(lock);
-        Some(Stopped { repo, old, new, before })
+        Stopped { repo, old, new, before }
     }
     impl Stopped {
         // It waits: a test next to this one that starts a program has, for a moment, a copy
@@ -221,6 +243,15 @@ mod tests {
             self.repo.nothing_left();
             assert_eq!(self.settle(), Ok(None));
             self.repo.ran();
+        }
+        // Refused, with these words to type, and nothing is touched.
+        fn elsewhere(&self, end: &str, words: &str) {
+            let state = || (self.repo.text(&["show-ref", "--head"]), self.repo.text(&["rev-parse", "--symbolic-full-name", "HEAD"]), self.repo.index(), self.repo.index_files());
+            let was = state();
+            let e = self.settle().unwrap_err();
+            assert!(e.contains(words) && e.contains("rm -f ") && e.ends_with("index.lock"), "{e}");
+            assert_eq!(state(), was);
+            assert_eq!(self.repo.head(), end);
         }
         fn untouched(self) {
             assert_eq!(self.repo.head(), self.old);
@@ -348,11 +379,108 @@ mod tests {
         s.repo.ran();
     }
 
+    // HEAD names another branch than the operation was to move, or none, at the very commit
+    // it was to move from or to.
+    #[test]
+    fn another_branch_at_the_same_commit_is_not_the_one_that_was_to_move() {
+        for at in [At::Ready, At::Moved] {
+            for detached in [false, true] {
+                let Some(s) = stopped("another_branch_at_the_same_commit", at) else { return };
+                let end = s.repo.head();
+                if detached {
+                    git_out(&["update-ref", "--no-deref", "HEAD", &end]).unwrap();
+                } else {
+                    git_out(&["update-ref", "refs/heads/it's", &end]).unwrap();
+                    // git does this while its index lock is there.
+                    git_out(&["symbolic-ref", "HEAD", "refs/heads/it's"]).unwrap();
+                }
+                s.elsewhere(&end, "git -C /etc symbolic-ref HEAD refs/heads/main, and run this again.");
+                git_out(&["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+                assert!(s.settle().unwrap().unwrap().contains("that record is complete now"));
+                assert_eq!(s.repo.text(&["symbolic-ref", "HEAD"]), "refs/heads/main\n");
+                s.complete();
+            }
+        }
+    }
+
+    #[test]
+    fn a_branch_at_the_commit_a_detached_head_was_at_does_not_move() {
+        let Some(repo) = Repo::new("a_branch_at_the_commit_a_detached_head_was_at") else { return };
+        let old = repo.head();
+        git_out(&["checkout", "-q", "--detach"]).unwrap();
+        let s = stopped_in(repo, At::Ready);
+        git_out(&["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+        s.elsewhere(&old, &format!("git -C /etc update-ref --no-deref HEAD {old}, and run this again."));
+        git_out(&["update-ref", "--no-deref", "HEAD", &old]).unwrap();
+        assert!(s.settle().unwrap().unwrap().contains("that record is complete now"));
+        assert_eq!(s.repo.text(&["rev-parse", "refs/heads/main"]).trim(), old);
+        s.complete();
+    }
+
+    // A git that prepares an index holds its lock and waits for its input when we are killed.
+    // It goes on when the next operation is at the same step.
+    #[test]
+    fn a_git_that_goes_on_late_does_not_write_the_file_of_the_next_operation() {
+        let Some(s) = stopped("a_git_that_goes_on_late", At::Locked) else { return };
+        let git_dir = s.repo.at(".git");
+        let prepares = || {
+            let pending = Pending::new(&git_dir).unwrap();
+            std::fs::copy(git_dir.join("index"), &pending.0).unwrap();
+            let child = git().env("GIT_INDEX_FILE", &pending.0).args(["update-index", "--add", "-z", "--index-info"]).stdin(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+            let lock = PathBuf::from(format!("{}.lock", pending.0.display()));
+            for _ in 0..500 {
+                if lock.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(lock.exists());
+            (pending, child, lock)
+        };
+        let ends = |mut child: std::process::Child, path: &str| {
+            let oid = s.repo.text(&["rev-parse", ":motd"]);
+            child.stdin.take().unwrap().write_all(&index_record("100644", oid.trim(), path.as_bytes())).unwrap();
+            child.wait().unwrap().success()
+        };
+        let (killed, late, _) = prepares();
+        std::mem::forget(killed);
+        s.settle().unwrap().unwrap();
+        assert_eq!(s.repo.index_files(), ["index"]);
+
+        let next = IndexLock::take(&git_dir).unwrap();
+        let (pending, child, lock) = prepares();
+        let (before, inode) = (std::fs::read(&pending.0).unwrap(), std::fs::metadata(&lock).unwrap().ino());
+        let _ = ends(late, "late.conf");
+        assert_eq!(std::fs::metadata(&lock).unwrap().ino(), inode);
+        assert_eq!(std::fs::read(&pending.0).unwrap(), before);
+        assert!(ends(child, "next.conf"));
+        let has = index_entries(&git_index_io(Some(&pending.0), &["ls-files", "-s", "-z"], b"").unwrap());
+        assert!(has.contains_key(b"next.conf".as_slice()) && !has.contains_key(b"late.conf".as_slice()) && has.contains_key(b"shells".as_slice()));
+        drop((pending, next));
+        s.untouched();
+    }
+
+    #[test]
+    fn the_names_for_one_time_and_their_end() {
+        let Some(repo) = Repo::new("the_names_for_one_time") else { return };
+        let (a, b) = (one_time(PENDING).unwrap(), one_time(PENDING).unwrap());
+        assert_ne!(a, b);
+        // Those, git's locks on them, and the name this program gave before.
+        for name in [&a, &format!("{b}.lock"), "index.pending", "index.pending.lock", "index.pendingx", "index.theirs"] {
+            repo.write(&format!(".git/{name}"), b"");
+        }
+        assert_eq!(settle_in(&repo.at(".git"), Duration::ZERO), Ok(None));
+        assert_eq!(repo.index_files(), ["index", "index.pendingx", "index.theirs"]);
+        repo.ran();
+    }
+
     #[test]
     fn the_note_and_the_words_to_type() {
         let (a, b) = ("a".repeat(40), "b".repeat(40));
-        assert_eq!(decode(&encode(&a, &b)), Some((a.clone(), b.clone())));
-        for bad in ["", "from a\nto b\n", &encode(&a, &b)[..80]] {
+        for head in ["HEAD", "refs/heads/main", "refs/heads/a'b$(x)"] {
+            assert_eq!(decode(&encode(head, &a, &b)), Some((head.to_string(), a.clone(), b.clone())));
+        }
+        for bad in ["", "on HEAD\nfrom a\nto b\n", &encode("main", &a, &b), &encode("HEAD", &a, &b)[8..], &encode("HEAD", &a, &b)[..90]] {
             assert_eq!(decode(bad), None, "{bad}");
         }
         assert_eq!(shell_word(b"apk/world"), "/etc/apk/world");
