@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# os-privd (T06.2, D06.8): asks the person at the machine, on console 12, before anything a
+# program requests with `rang priv` is done as root. The program is rang under a second name
+# (cli/src/privd.rs).
+description="Ask the person at the machine for root actions of programs"
+supervisor=supervise-daemon
+command=/usr/libexec/os/os-privd
+respawn_delay=2
+respawn_max=0
+
+depend() {
+	need localmount
+	use logger
+}
+
+# While a question stands nobody can leave console 12: whatever became of the last daemon and
+# of its question, the lock does not outlive it.
+start_pre() { /usr/libexec/os/os-privd release; }
+stop_post() { /usr/libexec/os/os-privd release; }

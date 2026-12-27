@@ -11,6 +11,10 @@ output (stdout and stderr together) is passed through to this script's stdout as
 inside a `::group::` block, and the lines a test prints for its own checks are counted:
 a line starting with `ok` followed by a blank is one passed check, a line starting with
 `FAIL` one failed check (the convention of test/installer.sh and the other tests here).
+What Python's unittest says at its end counts too: `Ran 7 tests in 0.1s` are seven passed
+checks if the command ends with 0, less those that `OK (skipped=2)` names.
+A command passes if it ends with exit status 0 and at least one check passed: one that ends
+with 0 and says of no check that it passed tested nothing, as far as anybody can see (F121).
 
 Drop-ins: the directory next to <list> named after it with `.d` in place of `.list`
 (test/ci.d for test/ci.list) holds more lists in the same format, one file per task, so
@@ -46,6 +50,9 @@ import time
 
 OK_RE = re.compile(rb"^ok\s")
 FAIL_RE = re.compile(rb"^FAIL\b")
+UNITTEST_RE = re.compile(rb"^Ran (\d+) tests? in ")
+SKIPPED_RE = re.compile(rb"^OK \(.*\bskipped=(\d+)")
+SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check>`, nor ran a test of unittest: did it test anything?"
 # Seconds a command may take: four times the slowest one under KVM (test/ci-seconds), and
 # half of what the job has (timeout-minutes of `part` in vm.yml). Longer without KVM.
 LIMIT = float(os.environ.get("CI_LIST_LIMIT", "1200"))
@@ -129,15 +136,24 @@ def secrets():
     return found
 
 
-def serial_tail(since, hidden):
-    """The last lines of the serial log, if it was written after <since>, as text to print."""
+def serial_state():
+    """What tells one serial log from another, and one that has grown; None: there is none."""
     try:
-        if os.stat(SERIAL).st_mtime < since:
-            return "ci-list: no serial log of this command\n"
+        st = os.stat(SERIAL)
+        return st.st_ino, st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def serial_tail(before, hidden):
+    """The last lines of the serial log, if it is not as it was <before>, as text to print."""
+    if serial_state() in (None, before):
+        return "ci-list: no serial log of this command\n"
+    try:
         with open(SERIAL, "rb") as f:
             log = f.read()
-    except OSError:
-        return "ci-list: no serial log of this command\n"
+    except OSError as e:
+        return f"ci-list: {SERIAL} cannot be read: {e.strerror}\n"
     if hidden is None or any(h in log for h in hidden):
         return f"ci-list: a secret of out/test is in {SERIAL}, or could not be looked for: withheld\n"
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", log.decode("utf-8", "replace"))
@@ -185,20 +201,26 @@ def run_one(cmd):
     out.write(f"::group::{cmd}\n".encode())
     out.flush()
     before = set(docker("ps", "-q", "--no-trunc").split())
-    start, since = time.monotonic(), time.time()
-    count = {"ok": 0, "fail": 0}
+    serial = serial_state()
+    start = time.monotonic()
+    ok = fail = units = 0
     proc = subprocess.Popen(
         ["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
     )
 
     def read():
+        nonlocal ok, fail, units
         for line in proc.stdout:
             out.write(line)
             out.flush()
             if OK_RE.match(line):
-                count["ok"] += 1
+                ok += 1
             elif FAIL_RE.match(line):
-                count["fail"] += 1
+                fail += 1
+            elif m := UNITTEST_RE.match(line):
+                units += int(m.group(1))
+            elif m := SKIPPED_RE.match(line):
+                units -= int(m.group(1))
 
     reader = threading.Thread(target=read, daemon=True)
     try:
@@ -212,18 +234,22 @@ def run_one(cmd):
                 hung = True
         if hung:
             # Before the command ends: it takes its secret files with it.
-            tail = serial_tail(since, secrets())
+            tail = serial_tail(serial, secrets())
             end(proc, before)
             reader.join(GRACE)
-            count["fail"] += 1
+            fail += 1
             out.write(f"\n{tail}FAIL - ci-list: `{cmd}` had not ended after {LIMIT:g} s and was stopped\n".encode())
     except KeyboardInterrupt:  # the command has a process group of its own: ^C did not reach it
         end(proc, before)
         raise
+    rc = proc.returncode or int(hung)
+    ok += units if rc == 0 else 0
     seconds = round(time.monotonic() - start)
+    if rc == 0 and not ok:
+        out.write(f"ci-list: {SILENT}\n".encode())
     out.write(b"::endgroup::\n")
     out.flush()
-    return {"cmd": cmd, "result": "fail" if hung or proc.returncode else "pass", "seconds": seconds, **count}
+    return {"cmd": cmd, "result": "pass" if rc == 0 and ok else "fail", "seconds": seconds, "ok": ok, "fail": fail}
 
 
 def table(results):
