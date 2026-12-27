@@ -25,8 +25,8 @@ when what it is about was read on the screen at a second of the film; the guest 
 the place of its windows, and for the title of the browser's. A part that does not come ends
 the recording, and there is no film: <outdir>/record.json then says which and why.
 
-Secrets: the passphrase of the disk and the password of the user are typed only when the
-question for them, which does not echo, is the last line on the screen (Operator.secret).
+Secrets: the passphrase of the disk is typed only when the question for it, which does not
+echo, is the last line on the screen (Operator.secret). The password of the user is not typed.
   - From before the first key of a secret until its question has been answered, no picture
     goes into the recording: the film stands still on the one with the question, taken before,
     and its time goes on.
@@ -37,7 +37,7 @@ question for them, which does not echo, is the last line on the screen (Operator
     to the end, that has the question with anything after it. What cannot be shown empty, an
     echo or a message of the kernel, ends the take, and the log says in numbers what differed.
   - Typing begins when the screen has not changed for a while. If something still comes in
-    between at one of the two questions, the machine is started again and the film begins
+    between at the question, the machine is started again and the film begins
     anew, TAKES times in all; then there is no film, and the reason says only that.
   - From the first key of a secret on, a failure prints what the screen shows only from inside
     a window of the session, never from the text console.
@@ -88,7 +88,7 @@ PAGE, PAGE_TITLE = "github.com", "GitHub"
 # The parts of the film, in order: (id, what the page of the run calls it).
 STEPS = (
     ("passphrase", "The disk asks for its passphrase"),
-    ("login", "The login"),
+    ("login", "Logged in, with no second question"),
     ("session", "sway is up, with the launcher"),
     ("terminal", "A terminal, with its key"),
     ("services", "vw run services"),
@@ -102,7 +102,7 @@ STEPS = (
     ("page", "A page, loaded and scrolled"),
     ("switch", "Between the windows"),
     ("leave", "The way out"),
-    ("login-again", "Back at the login"),
+    ("login-again", "After the logout: the login screen"),
 )
 
 SHIFTED = {
@@ -372,13 +372,16 @@ class Operator:
         at, picture = self.camera.latest
         return at, self.reader.lines(picture, "terminal" if self.area else "console", self.area)
 
-    def wait(self, what, pattern, timeout=WAIT, last=False):
+    def wait(self, what, pattern, timeout=WAIT, last=False, never=None):
         """Waits until the pattern is on a row of the screen (last: on the last row with
-        anything on it); returns the second it was there. what: for the reader of the page."""
+        anything on it); returns the second it was there. what: for the reader of the page.
+        never: (what, pattern) of a row that must not come before it."""
         end = time.monotonic() + timeout
         rx = re.compile(pattern)
         while True:
             at, lines = self.lines()
+            if never and any(re.search(never[1], line) for line in lines):
+                raise Stuck(f"{never[0]} came on the screen before {what}")
             if any(rx.search(line) for line in ([film_read.last_line(lines)] if last else lines)):
                 return at
             if time.monotonic() > end:
@@ -585,19 +588,28 @@ def unlock(op, passphrase):
     op.asked_at = at, op.secret(asked, question, passphrase)
 
 
-def login(op, user, password):
-    """The login of the text console, then `sway`, typed. When greetd brings the login and
-    the session (T08.1), this function is what changes."""
-    question = r"\blogin:"
-    at, _ = op.asked("the login", question, "the password of the user", timeout=60 * SLOW)
-    op.found("login", at, question, "the prompt is the last line")
-    op.pause(1.0)
-    op.type(user + "\n", pace=0.13)
-    question = r"^Password:"
-    _, asked = op.asked("the question for the password", question, "the password of the user")
-    op.secret(asked, question, password)
-    op.wait("the prompt of the shell", r"[$#]" + REST, last=True)
-    op.pause(1.2)
+def ready(op):
+    """Waits until the test disk has its keyboard and mouse set up (test/film-disk-guest.sh):
+    the login does not wait for that, and sway looks for them when it starts."""
+    op.prime()
+    end = time.monotonic() + WAIT
+    while "film-ready" not in (qemu.run_capture(op.vm, "ls /run/film-ready 2>/dev/null", timeout=20 * SLOW)[0] or ""):
+        op.lines()
+        if time.monotonic() > end:
+            raise Stuck(f"the devices of the test disk were not set up within {WAIT:.0f} s")
+        time.sleep(0.2)
+
+
+def login(op):
+    """The login of the installed system (T08.1): the passphrase was the only question, the
+    user is in a shell. Then `sway`, typed. When the login starts the session itself, this
+    function is what changes."""
+    prompt = r"^\S+:~[$]"
+    question = ("a question for a name or a password", r"\blogin:|[Pp]assword:|Username:")
+    at = op.wait("the shell of the user", prompt + REST, timeout=60 * SLOW, last=True, never=question)
+    op.found("login", at, prompt, "the prompt of the shell; no question came before it")
+    op.pause(2.0)
+    ready(op)
     # What sway says while it runs would come out on the console, over the prompt, when it ends.
     op.type("sway 2>sway.log\n", pace=0.15)
 
@@ -745,7 +757,7 @@ def browser(op):
     op.pause(1.3)
 
 
-def leave(op):
+def leave(op, user):
     op.key("meta_l", "shift", "e")
     end = time.monotonic() + WAIT
     while not (button := find_button(op.camera.latest[1])):
@@ -761,10 +773,11 @@ def leave(op):
     op.wait("the console after the session", r"[$] sway 2>sway\.log$")
     op.pause(1.5)
     op.type("exit\n", pace=0.15)
-    question = r"\blogin:"
-    at = op.wait("the login after the session", question + REST, last=True)
-    op.found("login-again", at, question, "the prompt is the last line")
-    op.pause(2.0)
+    # The login screen, with the name of the account and the question for its password: from the
+    # logout on it is asked for. It is not answered here (test/greetd.sh does that).
+    name = rf"Username: +{re.escape(user)}\b"
+    op.found("login-again", op.wait("the login screen after the logout", name), name)
+    op.pause(3.5)
 
 
 def kept_secret(op, secrets):
@@ -823,9 +836,10 @@ def take(image, frames, scratch, secrets, number, whole=True):
         camera = Camera(qmp, frames, os.path.join(place, "shot.ppm"))
         camera.start()
         op = Operator(vm, qmp, camera)
+        user = os.environ.get("LOGIN_USER", "")
         try:
             unlock(op, secrets[0])
-            login(op, os.environ.get("LOGIN_USER", ""), secrets[1])
+            login(op)
             if not whole:
                 beside_the_question(op)
                 return {}, False
@@ -834,7 +848,7 @@ def take(image, frames, scratch, secrets, number, whole=True):
             layout(op)
             launcher(op)
             browser(op)
-            leave(op)
+            leave(op, user)
         except Exception as e:
             print("FILM: the last part that came: " + (op.steps[-1]["title"] if op.steps else "none"))
             text = "" if isinstance(e, Disturbed) else op.screen_text()  # for that there are numbers

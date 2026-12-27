@@ -279,9 +279,10 @@ the report are not (`site/test.py` checks this without a VM).
 ### The film of a run
 
 After the tests, the job boots the installed disk of the graphical smoke test once more, in a
-virtual machine with a screen, and uses it as a person would: the passphrase, the login, sway,
+virtual machine with a screen, and uses it as a person would: the passphrase (the only question of the login), sway,
 a terminal with `vw run services` and `vw run processes` (an action asks before it runs, and is
-answered no) and `rang session`, the launcher, the browser and a page, the logout. Every key
+answered no) and `rang session`, the launcher, the browser and a page, the logout and the login
+screen after it. Every key
 and every movement of the mouse is sent to the machine from outside, and the picture of its
 screen is taken from outside too, fifteen times a second (`test/film-record.sh`,
 `test/film_record.py`).
@@ -304,15 +305,15 @@ prints at which second it found it. If a part does not come there is no film, an
 run says which part it was. The film decides nothing: it is made after the
 results are collected and never fails the job.
 
-The two secrets of the test disk are typed at questions that do not echo, and the film does not
-trust that. While one is typed nothing is recorded: the film stands still on the question, and its
+The passphrase of the test disk is typed at a question that does not echo (the password of its
+user is not typed at all), and the film does not trust that. While it is typed nothing is recorded: the film stands still on the question, and its
 time goes on. The screen is looked at meanwhile, by its pixels: if the line of the question is not
 seen empty after it, before and after Enter, or if anything stands there in a later picture, there
 is no film. As a second look, the text of the serial line and of the console, and what can be
-read on the pictures, are searched for the two; that finds an echo but does not prove there is
+read on the pictures, are searched for both secrets; that finds an echo but does not prove there is
 none.
 
-A message that comes on the screen at one of these questions cannot be told from an echo. So the
+A message that comes on the screen at this question cannot be told from an echo. So the
 secret is typed only when the screen has been still for a while, and if something comes even then
 the machine is started again and the film begins anew, three times at most. The log says in
 numbers what differed, and nothing of what was on the screen.
