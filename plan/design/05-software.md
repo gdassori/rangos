@@ -437,7 +437,63 @@ design (9, 6); views (7).
   Why); Docker (root daemon); fuse-overlayfs by default (slower, an extra moving part);
   LXC/systemd-nspawn (no systemd).
 - Evidence: package sizes and counts from `apk info -s` and `apk add -s` in alpine:3.25 (above).
-  Not verified: a real rootless `podman run` (needs the QEMU image, T05.3).
+  The real rootless `podman run` is in "As built" below.
+- **As built (T05.3, 2026-12-27; `cli/src/boxes.rs`, `install_boxes` in the installer, `test/boxes.sh`).** Where it differs
+  from the text above, this is what counts.
+  - *In the base set, for everybody.* Measured with `apk add -s` against the installer's set: 225.9 MiB in 131 packages without
+    podman and distrobox, 299.9 MiB in 167 with them: **+74 MiB, +36 packages, 29 MB of download**. The first box takes about
+    850 MiB, so podman on demand would save a tenth of what the route costs, and would make the first `ao --deb` a change of
+    the system that needs root. Who has a small disk removes them (`ao rm podman distrobox`), and `ao --deb` then says how to
+    get them back. The boot images do not hold podman: only the installed system has it.
+  - *No setting of podman is ours.* Its defaults are what was asked for: overlay without fuse-overlayfs on ext4, images and
+    containers in `~/.local/share/containers`. No `storage.conf`, no `fuse` module, no `cgroup_no_v1=all` (OpenRC mounts cgroups
+    v2 alone by default, and elogind starts that service). `/` stays a private mount: podman warns about it once after a start,
+    and all it means is that a disk mounted later is not seen in a box that already runs. The installer writes `/etc/subuid` and `/etc/subgid` for the account
+    it makes, has `tun` loaded at boot (pasta), adds the directory of exported commands to the end of the PATH
+    (`/etc/profile.d/zz-boxes.sh`: the files there are read in the order of their names, and mise's adds to the end too), and marks the
+    account as lingering (`/var/lib/elogind/linger/<user>`): `/run/user/<id>` is there from boot on and stays after a logout.
+    Without that a logout deleted podman's record of what runs while the box went on running, and the next command started a
+    second copy of it on the same files (seen, 2026-12-27). A box ends with the machine, or with `podman stop`. `newuidmap`
+    comes from `shadow-subids`, with file capabilities, not setuid.
+  - *A web address is refused*: "download the file first". A URL would need checks of its own (redirects, size, a page instead of
+    a file), and a file that is on the disk can be looked at before it is installed.
+  - *A package is what the person named*, a file is known by its first bytes, and a name is a plain Debian package name: what
+    `apt-get` reads as an option, a version or a removal (`foo-`) is refused.
+  - *Exports* are the files the named packages have in `/usr/bin`, `/bin`, `/usr/games` and `/usr/local/bin` (`dpkg-query -L`),
+    not a difference before and after, which would export the commands of every dependency. Each gets a small script of ours in
+    `~/.local/share/PRODUCT_ID/export/bin`, not one of `distrobox-export`: that one offers to make another box when ours is
+    missing. The directory is ours alone and last on the PATH, so no command of the system is replaced, and a reset deletes only
+    files that carry our mark. `.desktop` files are not exported yet (out of scope of T05.3).
+  - *The list* is `~/.config/PRODUCT_ID/deb.list`, one package per line, not a line in the recipe: nothing under `/etc` changes and
+    nothing runs as root for a box, which is the account's own. It is in the backup; images, boxes and exports are not
+    (D04.11). A copy of each installed `.deb` file is in `~/.local/share/PRODUCT_ID/boxes/deb-files`, for the reset.
+  - *What a box sees of the home: all of it, read and write, at its own path.* That is what distrobox is for (an editor from a
+    `.deb` has to open the person's files), and hiding parts would be a sandbox that is easy to leave: a promise we could not
+    keep. Instead the box has a HOME of its own, `~/.local/share/PRODUCT_ID/boxes/deb-home`, so that settings do not mix, and
+    `ao --deb` says before it makes the box that this is no protection. Software that is not trusted does not belong in it.
+    Root in the box is the account outside: it cannot read `/etc/shadow`.
+  - *`rang box reset deb`* says what goes (the container with everything changed in it by hand), what comes back and what stays,
+    and asks. It fetches the image first and keeps the old box under another name until the new one has its packages and its
+    commands are exported. Everything that can fail comes before the old one is removed, and a failure puts back the box and
+    the scripts. The commit point is one file replaced in one step, `~/.local/share/PRODUCT_ID/boxes/deb.state`: the id of the
+    complete box, and its commands. The new box is synced to the disk before it, and it is before the old box goes, so a power
+    cut counts as any other end. After an interruption, at whatever step, it says what to do: with the old id in it the
+    reset is undone, with the new id it is finished, and a box whose id it does not have is half made and goes. The next request
+    says which, and does it after the yes, not before. It deletes no file of the home, the box's own home included.
+    When the file is replaced and only the sync after it fails, that is no failed change: the new box and its commands stay,
+    the message says that they are not known to be safely on the disk, and no box goes in that request. Each request writes the
+    file again and syncs it before it does anything else, so no box is removed on a state that a power cut could take back.
+  - *Which box is ours, a label says* (`PRODUCT_ID.box=deb`, from its creation on), never its name. A container somebody made
+    with the name `deb` or `deb.before-reset` is not touched, with `--yes` neither: the request is refused, with the command to
+    rename it. So is a request when a file of the person has the name of an exported command.
+  - *A box that does not answer is not an empty one*: when `dpkg-query` fails, the request fails and no script is removed. A
+    package of the list that is not in the box (its file was missing at a reset) is known from the list of all packages.
+  - A reset needs the network and is refused without. Only the box `deb` can be reset: of others nobody recorded the content.
+    `rang box list` shows them; there is no `--box` or `--image` yet, `distrobox create` does that.
+  - *1.5 GiB have to be free* before a box is made (the block on new boxes that D04.10 left to this task). Nothing here runs
+    `podman system prune`.
+  - *Packages of a vendor's repository* (`@microsoft` in the table of commands) wait for `rang repo` (T05.8): the lookup of a
+    missing command says so and does not offer a line that would fail.
 
 ### D05.4 mise: a binary and its data on `/home`, a small runtime in the core (path superseded)
 

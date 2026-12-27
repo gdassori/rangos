@@ -1,0 +1,75 @@
+# How long each test took, in seconds: what test/ci-parts.py divides the tests of a CI run
+# by, so that its parts end at about the same time. One `<seconds> <command>` line each.
+# Nobody has to edit this for a new test: a command that is not here counts as 100 seconds,
+# and a wrong number makes one part longer than another and nothing else. When the parts
+# have grown apart (the job summary of `test` has their times), write it anew from the
+# run.json of a green run on main (runs/<run id>/run.json of the report site):
+#   python3 test/ci-parts.py seconds run.json > new && mv new test/ci-seconds
+# From run 52137985131 (2026-12-27), on a branch.
+291 test/smoke-desktop.sh
+263 test/reproducible.sh
+258 test/greetd.sh
+243 test/netstate.sh
+239 test/disk-full.sh
+212 test/os-data-init.sh
+203 test/clock.sh
+181 test/installer.sh
+171 test/kernel-upgrade.sh
+170 test/services.sh
+160 test/ao.sh
+139 test/power.sh
+129 test/installer-views.sh
+123 test/screen.sh
+119 test/esp-boot.sh
+107 test/film-test.py
+104 test/diff.sh
+102 test/agent.sh
+100 test/recovery.sh
+96 test/backup.sh
+95 test/launcher-actions.sh
+91 test/cnf-installed.sh
+89 test/installed-network.sh
+85 test/apply.sh
+83 test/agent-context.sh
+83 test/installer-firmware-vm.sh
+83 test/mise.sh
+82 test/ownership.sh
+75 test/login-screen-test.py
+66 test/session.sh
+63 test/installer-run.sh
+46 test/tmux-restart.sh
+45 test/vw-look.sh
+44 test/matrix-test.sh
+42 test/launcher-spike.sh
+37 test/console.sh
+37 test/launcher-agent.sh
+27 test/cnf.sh
+26 test/sockets.sh
+25 test/hw-boot.sh
+25 test/os-verify.sh
+25 test/sbom.sh
+22 test/launcher-tui.sh
+22 test/showcase.sh
+21 test/login-text.sh
+19 site/test.py
+17 test/variants.sh
+15 test/variant-outputs.sh
+14 test/boot-image.sh
+13 test/vw-run.sh
+11 test/ci-parts-test.py
+11 test/secdb-scan.sh
+11 test/version.sh
+9 test/screen-test.py
+9 test/vw-catalog.sh
+5 test/agent-plugin.sh
+5 test/esp-check.sh
+4 test/launcher.sh
+3 test/installer-firmware.sh
+2 test/gen-commands.sh
+1 test/ci-list-test.py
+0 scripts/test-privacy-check
+0 test/boot-time-test.sh
+0 test/firmware-trim.sh
+0 test/smoke-terminal-test.py
+0 test/telemetry-doc.sh
+0 test/vw-f6.sh

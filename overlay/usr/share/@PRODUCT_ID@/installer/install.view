@@ -8,6 +8,7 @@ button "Erase the disk and install" -> installer run --disk /dev/{answers.disk} 
 log progress "Progress" <- installer log
 text state "Install" <- installer show install  every 2s
 text key "Recovery key (write it down; shown only here)" <- installer recovery-key  every 2s
+text layout "It is typed where the passphrase is asked; keyboard layout" <- installer show keyboard  every 2s
 text said "Installer" <- installer said  every 2s
 button "Back: local model" -> installer step model
 button "Restart" -> installer reboot  confirm
