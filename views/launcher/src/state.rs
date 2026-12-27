@@ -50,6 +50,13 @@ pub struct Request {
     pub then: Option<Then>,
 }
 
+impl Request {
+    /// The login shell by itself: `Alt+Enter` in an empty box, or the row `shell`.
+    pub fn is_shell(&self) -> bool {
+        self.kind == Kind::System.as_str() && self.key == "shell"
+    }
+}
+
 /// A command that is not installed, as it was typed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Then {
@@ -194,6 +201,11 @@ pub fn verdict(row: &Row, action: &Result<Action, String>, typed: &str) -> Verdi
     }
 }
 
+/// Enter on this row leaves the launcher: `log out`, in the launcher a login started.
+pub fn leaves(row: &Row, home: bool) -> bool {
+    home && row.target == Target::LogOut
+}
+
 /// What Enter would do on a row, for the footer: the argv, quoted for display, or why
 /// nothing runs. It is said before the key is pressed.
 pub fn will(row: &Row, action: &Result<Action, String>) -> String {
@@ -220,7 +232,7 @@ pub fn kind_text(row: &Row) -> String {
     }
 }
 
-/// The keys, for `F1`. `home`: the launcher is the first screen and is never left.
+/// The keys, for `F1`. `home`: the launcher is the first screen: `Esc` does not leave it.
 pub fn help(home: bool) -> Vec<(&'static str, &'static str)> {
     vec![
         ("Tab", "complete the name; again: the next row"),
@@ -258,6 +270,8 @@ pub struct State {
     pub home: bool,
     /// Say what would run; run nothing.
     pub dry_run: bool,
+    /// What the system has to say to whoever logs in, shown above the box, a line each.
+    pub notices: Vec<String>,
 }
 
 impl State {
@@ -344,6 +358,7 @@ impl State {
             return format!("Enter  resume {}", self.job.as_deref().unwrap_or(""));
         }
         match self.current() {
+            Some((hit, _)) if leaves(&hit.row, self.home) => "Enter  end this session: the login screen comes back".to_string(),
             Some((hit, action)) => format!("Enter  {}", will(&hit.row, action)),
             None if self.text.trim().is_empty() => String::new(),
             None => "Enter  nothing: no row matches".to_string(),
@@ -404,6 +419,9 @@ impl State {
             return Step::Resume;
         }
         let Some((hit, action)) = self.current().cloned() else { return Step::Stay };
+        if leaves(&hit.row, self.home) {
+            return Step::Quit;
+        }
         match verdict(&hit.row, &action, &self.text) {
             Verdict::Run(_) | Verdict::Confirm(_) | Verdict::Ask(_) if self.job.is_some() => {
                 self.note = Some("one program at a time: resume the suspended one, or end it with Ctrl-k".to_string());
