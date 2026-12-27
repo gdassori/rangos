@@ -806,6 +806,12 @@ fn buffer_the_notices_are_above_the_box() {
     assert_eq!(small[..5].iter().map(|l| l.trim()).collect::<Vec<_>>(), ["line 1", "line 2", "line 3", "line 4", "line 5"]);
     assert_eq!(top(&small), 6);
     assert!(small.iter().any(|l| l.contains('\u{2514}')));
+    // Everything a login can have to say, at its longest: a full disk (7 rows), the partition the
+    // machine starts from (5), a service that did not start. All of it is there, and the box.
+    st.notices = (1..=13).map(|n| format!("line {n}")).collect();
+    let small = screen(&st, 80, 25);
+    assert_eq!(small[..13].iter().map(|l| l.trim()).collect::<Vec<_>>(), st.notices);
+    assert!(top(&small) >= 13 && small.iter().any(|l| l.contains('\u{2514}')) && small.iter().any(|l| l.contains("> ")));
     // More than any screen holds: the box is still there, at every size.
     st.notices = (1..=60).map(|n| format!("line {n}")).collect();
     for (w, h) in [(44, 10), (76, 11), (80, 12), (80, 25), (240, 67)] {

@@ -103,6 +103,16 @@ render_os_release() {
     templates/os-release.in > "$OUT/os-release"
 }
 
+# login_text <etc>: what a text login shows (F93), before it asks (issue; \n is the name of the
+# machine and \l the terminal, for getty) and after it (motd). In place of the texts of the
+# base packages, whose advice does not hold here. The installer copies both files.
+login_text() {
+  pretty=$(. "$OUT/os-release" && printf %s "$PRETTY_NAME") && [ -n "$pretty" ] || return 1
+  printf '%s on \\n (\\l)\n\n' "$pretty" > "$1/issue" &&
+    printf '%s\n"rang --help" lists what the system can do.\n\n' "$pretty" > "$1/motd" &&
+    chmod 644 "$1/issue" "$1/motd"
+}
+
 # check_file <path> <required-keys> <optional-keys> <variant-keys> <VARIANT override>: parse
 # <path> as plain KEY=value lines (comments, quotes; never sourced as shell, never executed)
 # and enforce the D02.7 closed key set. Exits 2 naming the offending key/line on an unknown
@@ -823,6 +833,8 @@ rootfs() {
   # it there and runs it; nothing on the live medium calls it. Not a file of overlay/, which
   # is what the live medium alone has (D02.15).
   install -m 755 templates/boot-image "$OUT/rootfs/usr/libexec/os/boot-image" || return 1
+  # The check of the ESP at the boot of the installed system (F93, D02.9): the same way.
+  install -m 755 templates/esp-check "$OUT/rootfs/usr/libexec/os/esp-check" || return 1
   # The shipped agent definitions (T06.8, D06.4): the files `rang agent` is built with,
   # where it reads them. The installer copies the directory onto the installed system.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1
@@ -870,6 +882,7 @@ rootfs() {
   render_os_release
   printf '%s\n' "$HOSTNAME" > "$OUT/rootfs/etc/hostname"
   cp "$OUT/os-release" "$OUT/rootfs/etc/os-release"
+  login_text "$OUT/rootfs/etc" || return 1
   ln -sf /bin/busybox "$OUT/rootfs/sbin/init" 2>/dev/null || true
   chmod 755 "$OUT/rootfs/init"
   # OpenRC: the services of each runlevel come from the recipe (per variant, D03.1).
