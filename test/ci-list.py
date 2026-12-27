@@ -11,6 +11,8 @@ output (stdout and stderr together) is passed through to this script's stdout as
 inside a `::group::` block, and the lines a test prints for its own checks are counted:
 a line starting with `ok` followed by a blank is one passed check, a line starting with
 `FAIL` one failed check (the convention of test/installer.sh and the other tests here).
+What Python's unittest says at its end counts too: `Ran 7 tests in 0.1s` are seven passed
+checks if the command ends with 0, less those that `OK (skipped=2)` names.
 A command passes if it ends with exit status 0 and at least one check passed: one that ends
 with 0 and says of no check that it passed tested nothing, as far as anybody can see (F121).
 
@@ -40,7 +42,9 @@ import time
 
 OK_RE = re.compile(rb"^ok\s")
 FAIL_RE = re.compile(rb"^FAIL\b")
-SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check>`: did it test anything?"
+UNITTEST_RE = re.compile(rb"^Ran (\d+) tests? in ")
+SKIPPED_RE = re.compile(rb"^OK \(.*\bskipped=(\d+)")
+SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check>`, nor ran a test of unittest: did it test anything?"
 
 
 class ListError(Exception):
@@ -104,7 +108,7 @@ def run_one(cmd):
     out.write(f"::group::{cmd}\n".encode())
     out.flush()
     start = time.monotonic()
-    ok = fail = 0
+    ok = fail = units = 0
     proc = subprocess.Popen(
         ["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
@@ -115,7 +119,12 @@ def run_one(cmd):
             ok += 1
         elif FAIL_RE.match(line):
             fail += 1
+        elif m := UNITTEST_RE.match(line):
+            units += int(m.group(1))
+        elif m := SKIPPED_RE.match(line):
+            units -= int(m.group(1))
     rc = proc.wait()
+    ok += units if rc == 0 else 0
     seconds = round(time.monotonic() - start)
     if rc == 0 and not ok:
         out.write(f"ci-list: {SILENT}\n".encode())

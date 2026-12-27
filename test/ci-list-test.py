@@ -186,7 +186,9 @@ def test_errors(tmp):
 
 def test_silent(tmp):
     """A command that ends with 0 and has no check that passed is a failure (F121)."""
-    silent = {"nothing": "true", "text and no check": "echo 'all is well'; echo 'okay - then'", "one FAIL line": "echo 'FAIL - a check'"}
+    silent = {"nothing": "true", "text and no check": "echo 'all is well'; echo 'okay - then'", "one FAIL line": "echo 'FAIL - a check'",
+              "that unittest ran nothing": "echo 'Ran 0 tests in 0.000s'; echo; echo OK",
+              "that unittest skipped all": "echo 'Ran 2 tests in 0.000s'; echo; echo 'OK (skipped=2)'"}
     for what, cmd in silent.items():
         top = tree(tmp, "silent-" + what.replace(" ", "-"), {"t/ci.list": f"{cmd}\n{says('two')}\n"})
         r = runner("t/ci.list", "out/res", cwd=top)
@@ -197,6 +199,17 @@ def test_silent(tmp):
               f"{r.returncode}: {results} {r.stdout[-300:]}")
         check(f"a command that ends with 0 and prints {what}: the reason is said with its output",
               "it ended with exit status 0 and printed no line `ok   - <check>`" in r.stdout.split("::endgroup::")[0], r.stdout[-300:])
+
+
+def test_unittest(tmp):
+    write(os.path.join(tmp, "units", "u.py"), "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n"
+          "    @unittest.skip('not here')\n    def test_c(self): pass\nunittest.main()\n")
+    write(os.path.join(tmp, "units", "t", "ci.list"), f"{sys.executable} u.py\n")
+    r = runner("t/ci.list", "out/res", cwd=os.path.join(tmp, "units"))
+    with open(os.path.join(tmp, "units", "out", "res.json"), encoding="utf-8") as f:
+        result = json.load(f)[0]
+    check("a test of Python's unittest passes, and the tests it ran are its checks, without a skipped one",
+          r.returncode == 0 and (result["result"], result["ok"], result["fail"]) == ("pass", 2, 0), r.stdout[-400:])
 
 
 def test_plain(tmp):
@@ -233,6 +246,7 @@ def main():
         test_order(tmp)
         test_errors(tmp)
         test_silent(tmp)
+        test_unittest(tmp)
         test_plain(tmp)
     print(f"ci-list-test: {'all checks passed' if not fails else f'{fails} check(s) FAILED'}")
     return 1 if fails else 0
