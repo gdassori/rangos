@@ -271,6 +271,70 @@ def test_stills(tmp, ci_film):
           set(ci_film.STILLS) <= {s for s, _ in film_record.STEPS} - {"passphrase", "login"} and len(ci_film.STILLS) <= 7)
 
 
+LIME, INK = (157, 221, 54), (0x1B, 0x1E, 0x25)
+STATUS = r"^\[\S+\] +0:agent\* +1:sh"
+
+
+def status_line(text='[rangos] 0:agent* 1:sh', right='"rangos" 01:07 27-Dec-26'):
+    """A terminal window over the whole screen with tmux in it, its status line dark on lime."""
+    picture = Picture(colour=NIGHT)
+    y = 18 + 35 * 21
+    picture.box(20, y, 1240, 21, LIME)
+    picture.text(20, y, text, "terminal", INK).text(1260 - 10 * len(right), y, right, "terminal", INK)
+    return picture
+
+
+def test_strong_ground(tmp, ci_film):
+    """F102: a part whose text stands on a strong colour, which the encoder makes many of."""
+    area = [20, 18, 1240, 764]
+    window = Picture(colour=NIGHT).text(20, 18, "rangos:~$ rang session", "terminal", LIGHT)
+    step = {"id": "layout", "title": "The layout", "font": "terminal", "area": area, "text": STATUS}
+
+    def source(name, shots, at):
+        where, frames = os.path.join(tmp, name), []
+        os.makedirs(where)
+        with open(os.path.join(where, "frames.bin"), "wb") as f:
+            for second, picture in shots:
+                data = zlib.compress(bytes(picture.pixels), 1)
+                frames.append([second, f.tell(), len(data), W, H])
+                f.write(data)
+        with open(os.path.join(where, "record.json"), "w", encoding="utf-8") as f:
+            json.dump({"width": W, "height": H, "fps": FPS, "seconds": 5.0, "frames": frames, "steps": [{**step, "at": at}]}, f)
+        return where
+
+    for number in (30, 37):  # 37: a second that is no whole number of thousandths
+        second = round((number - 0.5) / FPS, 3)
+        rc, said, run, _ = make(ci_film, os.path.join(tmp, f"lime{number}"), source(f"rec-lime{number}", [(0.0, window), (second, status_line())], second))
+        items = run.get("film", {}).get("items", [])
+        check(f"a text dark on lime (tmux's status line) that comes at frame {number} is read in the film",
+              rc == 0 and [i["start"] for i in items] == [round(number / FPS, 3)] and "(read: [rangos] 0:agent* 1:sh)" in said, said[-600:])
+
+    exe = ci_film.find_ffmpeg()[0]
+    r = subprocess.run([exe, "-hide_banner", "-skip_frame", "nokey", "-i", os.path.join(tmp, "lime37", "film.mp4"), "-vf", "showinfo", "-f", "null", "-"],
+                       capture_output=True, text=True, check=False)
+    got = [round(float(s) * FPS) for s in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+    check("a part begins with a key frame, so that a player gets there at once", got == [0, 37], str(got))
+
+    # What is not there is still not found; the log tells the two reasons apart, in numbers.
+    gone = source("rec-gone", [(0.0, window), (2.41, status_line()), (2.43, window)], 2.41)
+    other = source("rec-other", [(0.0, window), (2.41, status_line("[rangos] 0:agent- 1:sh*"))], 2.41)
+    summary = os.path.join(tmp, "summary")
+    for name, where, words in (
+        ("a text that was gone before a frame was due", gone,
+         "does not have the text; the recorder read picture 1, which was gone before a frame was due and has it"),
+        ("another text on the lime", other, "does not have the text; it is the one the recorder read"),
+    ):
+        rc, said, run, _ = make(ci_film, os.path.join(tmp, "not-" + os.path.basename(where)), where, {"GITHUB_STEP_SUMMARY": summary})
+        reason = run.get("film", {}).get("error", "")
+        check(f"no film: {name}: the log says so without a word of the screen",
+              rc == 0 and "does not show the part 'The layout'" in reason and words in said and "agent" not in said and "rangos:" not in said, said[-600:])
+        with open(summary, encoding="utf-8") as f:
+            told = f.read()
+        os.remove(summary)
+        check("and that there is no film, with the reason, is a warning of the run and in the summary of the job",
+              f"::warning title=No film of this run::{reason}\n" in said and f"**No film of this run:** {reason}\n" in told, told + said[-300:])
+
+
 def test_none(tmp, ci_film):
     def none(what, reason, source, env=None):
         rc, said, run, where = make(ci_film, os.path.join(tmp, "none"), source, env)
@@ -333,6 +397,14 @@ def test_reader():
             got = reader.lines(picture.get(), base)[0]
             check(f"the reader reads the {len(chars)} characters of {font}, {'light on dark' if colour == LIGHT else 'dark on light'}",
                   len(chars) == 94 and got == chars, got)
+    # As the encoder leaves it: a ground of many colours, and a letter that has only one.
+    noisy = Picture(colour=LIME)
+    for i in range(0, 1200 * 21):
+        at = (i // 1200 * W + i % 1200) * 3
+        noisy.pixels[at : at + 3] = bytes(c + (i * m) % 13 - 6 for c, m in zip(LIME, (7, 5, 3)))
+    text = "".join(sorted(c for c in GLYPHS["terminal"] if "!" <= c <= "~"))
+    got = film_read.Reader(film_read.FILM_CONTRAST).lines(noisy.text(0, 0, text, "terminal", INK).get(), "terminal")[0]
+    check("the reader reads every character on a ground whose commonest colour is rarer than that of the letter", got == text, got)
     odd = Picture()
     odd.box(0, 0, 4, 8, LIGHT)
     odd.box(4, 8, 4, 8, LIGHT)
@@ -738,6 +810,7 @@ def main():
         test_film(tmp, ci_film)
         test_poster(tmp, ci_film)
         test_stills(tmp, ci_film)
+        test_strong_ground(tmp, ci_film)
         test_none(tmp, ci_film)
         test_reader()
         test_recorder(tmp)
