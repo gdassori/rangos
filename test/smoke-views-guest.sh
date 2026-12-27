@@ -69,21 +69,21 @@ shot_view() {
 
 # A table and its selection: the services of the machine, the third one selected.
 shot_view services 04-vw-services.png services.view \
-	'wait:5 ^[> ] [^ ]+ +\[ +[a-z]+ +\]' \
+	'wait:5 ^│ (█|>| ) [^ ]+ +(· started|stopped|█ [a-z]+) +│$' \
 	'keys:j j' \
-	'wait:awk /^  name +state/ { h = NR } h && NR == h + 3 && /^> / { ok = 1 } END { exit !ok }'
+	'wait:awk /^│   name +state/ { h = NR } h && NR == h + 3 && /^│ █ / { ok = 1 } END { exit !ok }'
 
-# Text, a chart with at least eight of its one-a-second columns, a table, buttons.
+# Text, a chart of at least eight values, one a second, a table, buttons.
 shot_view processes 05-vw-processes.png processes.view \
-	'wait:5 ^[> ] [0-9]+ +[^ ]+ +[0-9][0-9.]*[kmg]? +[^ ]' \
-	'wait:1 ^[#.]{8,} *$'
+	'wait:5 ^│ (█|>| ) [0-9]+ +[^ ]+ +[0-9][0-9.]*[kmg]? +[^ ]' \
+	'wait:1 last ([89]|[1-9][0-9]) values '
 
 # An action about to run: the next file system selected, Tab to the Unmount button, Enter.
 # The confirmation shows the argv and is left unanswered: nothing is unmounted.
 shot_view confirm 06-vw-confirm.png disk.view \
-	'wait:1 ^[> ] [^ ]+ +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9]+% +/' \
+	'wait:1 ^│ (█|>| ) [^ ]+ +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9]+% +/' \
 	'keys:j Tab Enter' \
-	'wait:awk /Confirm: Unmount/ { a = 1 } /umount -- \// { b = 1 } /\[ No \]/ { c = 1 } END { exit !(a && b && c) }'
+	'wait:awk /Confirm: Unmount/ { a = 1 } /umount -- \// { b = 1 } /█ No +\[ Yes \]/ { c = 1 } END { exit !(a && b && c) }'
 
 $T kill-server 2>/dev/null
 set +f

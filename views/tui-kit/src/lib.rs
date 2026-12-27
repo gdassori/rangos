@@ -1,10 +1,13 @@
 //! What the terminal programs of this workspace share (`vw run`, D07.2; the text skin of
 //! the launcher, D08.10): how the full-screen terminal is entered and left, the one way
-//! text reaches a cell, and the styles. Nothing here knows what is drawn.
+//! text reaches a cell, and the look (`look`: the styles, the frame, the marks). Nothing
+//! here knows what is drawn.
 //!
-//! The styles are attributes only (bold, reversed, dim), never a colour of their own: the
-//! colours of a terminal are its palette's (D08.7), and text drawn with attributes is
-//! readable on a dark and on a light one.
+//! Text has attributes only (bold, reversed, dim), never a colour of its own: the colours of
+//! a terminal are its palette's (D08.7), and text drawn with attributes is readable on a
+//! dark and on a light one.
+pub mod look;
+
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
@@ -50,13 +53,14 @@ pub fn width(s: &str) -> u16 {
 
 /// The only way text reaches the screen: everything is sanitised here (D07.2), whether it
 /// came from a command, a file or its name. At most `max` cells; returns the x after the text.
+/// The cells have this style and nothing left of the one they had.
 pub fn put(buf: &mut Buffer, x: u16, y: u16, max: u16, s: &str, style: Style) -> u16 {
     let a = buf.area;
     if y >= a.bottom() || y < a.y || x >= a.right() || x < a.x || max == 0 {
         return x;
     }
     let max = max.min(a.right() - x);
-    buf.set_stringn(x, y, sanitize::line(s), max as usize, style).0
+    buf.set_stringn(x, y, sanitize::line(s), max as usize, Style::reset().patch(style)).0
 }
 
 /// Blank cells in a style.

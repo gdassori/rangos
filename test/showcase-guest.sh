@@ -95,22 +95,22 @@ view() {
 
 # A table and its selection: the services, the third one selected.
 view vw-services /tmp/services.view \
-	'wait:5 ^[> ] [^ ]+ +\[ +[a-z]+ +\]' \
+	'wait:5 ^│ (█|>| ) [^ ]+ +(· started|stopped|█ [a-z]+) +│$' \
 	'keys:j j' \
-	'wait:awk /^  name +state/ { h = NR } h && NR == h + 3 && /^> / { ok = 1 } END { exit !ok }'
+	'wait:awk /^│   name +state/ { h = NR } h && NR == h + 3 && /^│ █ / { ok = 1 } END { exit !ok }'
 
 # The filter of a table: the installed packages, down to those with "lib" in a field.
 view vw-filter /tmp/packages.view \
-	'wait:5 ^[> ] [^ ]+ +[^ ]+ +\{[^ ]+\} ' \
+	'wait:5 ^│ (█|>| ) [^ ]+ +[^ ]+ +\{[^ ]+\} ' \
 	'keys:/' \
 	'type:lib' \
-	'wait:1 ^== Packages [0-9]+/[0-9]+ rows  /lib_ '
+	'wait:1 ^├─█ Packages [0-9]+/[0-9]+ rows  /lib_ '
 
-# Several widgets in one view: two lines of text, a chart with at least eight of its
-# one-a-second columns, a table.
+# Several widgets in one view: two lines of text, a chart of at least eight
+# values, one a second, a table.
 view vw-processes /tmp/processes.view \
-	'wait:5 ^[> ] [0-9]+ +[^ ]+ +[0-9][0-9.]*[kmg]? +[^ ]' \
-	'wait:1 ^[#.]{8,} *$'
+	'wait:5 ^│ (█|>| ) [0-9]+ +[^ ]+ +[0-9][0-9.]*[kmg]? +[^ ]' \
+	'wait:1 last ([89]|[1-9][0-9]) values '
 
 # A stream and a form. The system logger does not run in the live image: it is started
 # here (the daemon alone, not its service, which would start others) unless a line logged
@@ -140,21 +140,21 @@ if ! logged 'the system logger was already running' 8; then
 	logged 'the showcase started the system logger' 40
 fi
 view vw-form /tmp/syslog.view \
-	'wait:1 showcase: the (showcase started the system logger|system logger was already running)$' \
+	'wait:1 showcase: the (showcase started the system logger|system logger was already running) *│$' \
 	'keys:Tab' \
 	'type:sent from the form of this view' \
 	'keys:Enter' \
 	'wait:1 view: sent from the form of this view' \
 	'type:typed, not sent' \
-	'wait:1 ^  > Message: typed, not sent'
+	'wait:1 ^│ █   Message: typed, not sent'
 
 # An action about to run: `j` selects the next file system (if there is more than one),
 # Tab goes to the Unmount button, Enter presses it. The confirmation shows the argv; it
 # is left unanswered, and Ctrl-c ends the view: nothing is unmounted.
 view vw-confirm /tmp/disk.view \
-	'wait:1 ^[> ] [^ ]+ +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9]+% +/' \
+	'wait:1 ^│ (█|>| ) [^ ]+ +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9.]+[A-Za-z]* +[0-9]+% +/' \
 	'keys:j Tab Enter' \
-	'wait:awk /Confirm: Unmount/ { a = 1 } /umount -- \// { b = 1 } /\[ No \]/ { c = 1 } END { exit !(a && b && c) }'
+	'wait:awk /Confirm: Unmount/ { a = 1 } /umount -- \// { b = 1 } /█ No +\[ Yes \]/ { c = 1 } END { exit !(a && b && c) }'
 
 # A view with a mistake: the shell's own screen, no view is drawn.
 screen vw-broken 'cat /tmp/unknown-field.view; vw check /tmp/unknown-field.view; echo "exit status $?"' \
