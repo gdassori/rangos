@@ -284,20 +284,26 @@ def cksum(data):
     return f"{crc ^ 0xFFFFFFFF} {n}"
 
 
-def damaged(vm, what, n, answered):
+def patience(end, timeout):
+    """The seconds to wait for one answer that says what arrived, for a command that has <timeout>
+    seconds until <end>: never more than half of what is left, so that another attempt fits."""
+    return max(0.0, min(max(ANSWER, timeout / 10), (end - time.time()) / 2))
+
+
+def damaged(vm, what, n, answered, end):
     """Says that attempt <n> of sending <what> went wrong. Without an answer the shell may still
     wait for the end of a line that came damaged (an open quote, say): Ctrl-C ends that, and with
-    it what the shell has read by then; so a moment later it is asked until it answers."""
+    it what the shell has read by then; so a moment later it is asked until it answers, or
+    until <end> comes near."""
     sys.stderr.write(f"qemu.py: {what} did not arrive in the guest as it was sent (attempt {n} of {SENDS})\n")
     if not answered:
         vm.send("\x03")
         time.sleep(0.3)
-        any(sync(vm, "AGAIN", ANSWER) for _ in range(3))
+        any(sync(vm, "AGAIN", min(ANSWER, (end - time.time()) / 4)) for _ in range(3))
 
 
-def deliver(vm, script, wait):
-    """Writes <script> (bytes) to CMD.sh in the guest; True once it is there, whole. <wait>:
-    the seconds for the answer to one attempt."""
+def deliver(vm, script, end, timeout):
+    """Writes <script> (bytes) to CMD.sh in the guest; True once it is there, whole."""
     b64 = base64.b64encode(script).decode()
     for n in range(1, SENDS + 1):
         pos = len(vm.text())
@@ -309,17 +315,19 @@ def deliver(vm, script, wait):
         for i in range(0, len(b64), chunk):
             vm.send(f"printf %s {b64[i:i + chunk]} >> {CMD}.b64\n")
         vm.send(f"base64 -d {CMD}.b64 > {CMD}.sh; rm -f {CMD}.b64; echo @@C$((6*7)) {n} $(cksum < {CMD}.sh)@@\n")
-        m = vm.wait_for(rf"@@C42 {n} (.*)@@", wait, pos)
+        m = vm.wait_for(rf"@@C42 {n} (.*)@@", patience(end, timeout), pos)
         if m and m.group(1) == cksum(script):
             return True
-        damaged(vm, "a command", n, m)
+        damaged(vm, "a command", n, m, end)
     return False
 
 
-def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret="", new_secret="", data=""):
+def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_secret="", new_secret="", data=None):
     """Run <cmd> on an already-primed shell. Returns (output, rc) or (None, None) on timeout, or
     if <cmd> did not reach the guest whole (F123): then nothing of it was run, and stderr says so.
-    It is never run twice. The answers to prompts are typed as a person does, unchecked: a wrong
+    It is never run twice. <timeout> is for all of it, from the first character sent: what a damaged
+    line costs comes off the time <cmd> has, and is next to nothing unless the guest does not
+    answer at all. The answers to prompts are typed as a person does, unchecked: a wrong
     one is refused by whoever asked.
 
     doas_secret (diskboot only): the logged-in user's password. Whenever <cmd> makes `doas`
@@ -339,16 +347,16 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     # in the ownership audit or survive a failed run.
     script = (f"[ \"${{1:-}}\" = run ] || {{ echo @@B42@@; sh {CMD}.sh run 2>&1; printf '\\n@@E%s@@\\n' $?; return; }}; "
               'shift; rm -f "$0" || exit 125\n' + cmd)
-    wait = max(ANSWER, timeout / 3)
-    if not deliver(vm, script.encode(), wait):
+    end = time.time() + timeout
+    if not deliver(vm, script.encode(), end, timeout):
         sys.stderr.write(f"FAIL: a command did not reach the guest whole in {SENDS} attempts: it was not run\n")
         return None, None
     pos = len(vm.text())
     for n in range(1, SENDS + 1):
         vm.send(f". {CMD}.sh\n")
-        if vm.wait_for(r"@@B42@@\n", wait, pos):
+        if vm.wait_for(r"@@B42@@\n", patience(end, timeout), pos):
             break
-        damaged(vm, "the start of a command", n, None)
+        damaged(vm, "the start of a command", n, None, end)
     else:
         sys.stderr.write(f"FAIL: a command did not start in the guest in {SENDS} attempts\n")
         return None, None
@@ -362,9 +370,8 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     if new_secret:  # the prompts of `passwd`, in this order: busybox's, or shadow's through PAM
         pattern += ("|(?P<passwd_old>(?:Old|Current) password: )|(?P<passwd_new>New password: )"
                     "|(?P<passwd_again>Retype (?:new )?password: )")
-    if data:
+    if data is not None:
         pattern += "|(?P<data>@@P42@@)"
-    end = time.time() + timeout
     seen = pos
     answers = 0
     while True:
@@ -449,10 +456,10 @@ def push_file(vm, src, dst):
     take = (f"stty -echo; umask 077; rm -f '{dst}'; echo @@P$((6*7))@@; head -n 1 | base64 -d > '{dst}'; "
             f"[ \"$(cksum < '{dst}')\" = '{cksum(data)}' ]")
     for n in range(1, SENDS + 1):
-        _, rc = run_capture(vm, take, timeout=ANSWER, data=base64.b64encode(data).decode())
+        _, rc = run_capture(vm, take, timeout=2 * ANSWER, data=base64.b64encode(data).decode())
         if rc == 0:
             return True
-        damaged(vm, f"a file for {dst}", n, rc is not None)
+        damaged(vm, f"a file for {dst}", n, rc is not None, time.time() + ANSWER)
     return False
 
 
@@ -835,7 +842,7 @@ def _handle(vm, conn, run_lock):
         with run_lock:
             out, rc = run_capture(vm, cmd)
         if out is None:
-            out, rc = f"FAIL: command did not finish within {CMD_TIMEOUT}s\n", 1
+            out, rc = f"FAIL: command did not finish within {CMD_TIMEOUT}s, or did not reach the guest\n", 1
         payload = f"RC{rc} " + base64.b64encode(out.encode()).decode() + "\n"
         conn.sendall(payload.encode())
     except (OSError, ValueError):
@@ -845,6 +852,7 @@ def _handle(vm, conn, run_lock):
 
 
 def client(sockpath, cmd):
+    # Longer than run_capture takes in the server, the delivery to the guest included.
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(CMD_TIMEOUT + 10)
     try:
@@ -852,14 +860,16 @@ def client(sockpath, cmd):
     except OSError as e:
         sys.stderr.write(f"FAIL: cannot reach {sockpath}: {e}\n")
         return 1
-    s.sendall(base64.b64encode(cmd.encode()) + b"\n")
     data = b""
-    while True:
-        chunk = s.recv(65536)
-        if not chunk:
-            break
-        data += chunk
-    s.close()
+    try:
+        s.sendall(base64.b64encode(cmd.encode()) + b"\n")
+        while chunk := s.recv(65536):
+            data += chunk
+    except OSError as e:
+        sys.stderr.write(f"FAIL: no answer from {sockpath} to the command: {e} (it has {CMD_TIMEOUT}s)\n")
+        return 1
+    finally:
+        s.close()
     line = data.decode("utf-8", "replace").rstrip("\n")
     m = re.match(r"^RC(\d+) (.*)$", line, re.S)
     if not m:

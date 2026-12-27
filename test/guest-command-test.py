@@ -10,6 +10,9 @@ Usage: test/guest-command-test.py [every]
   1. A line that loses, doubles or changes one character, wherever it is: the command runs once,
      as it was written, with its output and its exit status; a file arrives as it is.
   2. A line that damages every attempt: the command is not run at all, and the reason is said.
+     So is a file, an empty one too. A guest that gets nothing at all costs no more than the
+     time the command has; the client of `qemu.py serve` waits longer than that, and says it if
+     there is no answer.
   3. A command longer than one line of a terminal; the prompts of a command are answered.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
@@ -18,15 +21,18 @@ import io
 import os
 import pty
 import signal
+import socket
 import sys
 import tempfile
 import threading
+import time
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qemu  # noqa: E402
 
 fails = 0
+TIMEOUT = 6.0  # for a command, its delivery included
 
 
 def check(desc, cond, detail=""):
@@ -100,7 +106,7 @@ def capture(vm, *args, **how):
     """run_capture: (output, exit status, what it said on stderr)"""
     said = io.StringIO()
     with contextlib.redirect_stderr(said):
-        out, rc = qemu.run_capture(vm, *args, timeout=3, **how)
+        out, rc = qemu.run_capture(vm, *args, timeout=TIMEOUT, **how)
     return out, rc, said.getvalue()
 
 
@@ -142,6 +148,12 @@ def test_damage(vm, name, home, every):
     out, rc, said = once()
     check(f"{name}: a line that loses characters all the time: the command is not run, and that is said",
           (out, rc, runs()) == (None, None, "") and "it was not run" in said, repr((out, rc, runs(), said)))
+    vm.damage("lost", Always(1))
+    start = time.time()
+    out, rc, said = once()
+    took = time.time() - start
+    check(f"{name}: a guest that gets nothing: the command is not run, and its time is not overdrawn",
+          (out, rc) == (None, None) and "it was not run" in said and took < TIMEOUT + 1, f"{took:.1f} s, {said}")
     vm.calm()
     vm.send("\x03")
     out, rc, said = once()
@@ -194,12 +206,62 @@ def test_file(vm, name, home, every):
     check(f"{name}: its content is not on the serial line", "made-up" not in vm.text() and "bWFkZS11c" not in vm.text())
 
 
+def test_empty_file(vm, name, home):
+    src, dst = os.path.join(home, "empty"), os.path.join(home, "arrived")
+    open(src, "w").close()
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write("what was there\n")
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        good = qemu.push_file(vm, src, dst)
+    check(f"{name}: an empty file arrives, at the first attempt", good and os.path.getsize(dst) == 0 and not said.getvalue(), said.getvalue())
+
+
+def test_client(vm, name, home):
+    """The two halves of `serve`: a command on a socket, and the answer."""
+    path = os.path.join(home, "socket")
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen(1)
+
+    def ask(cmd, serve=True):
+        """(exit status, stdout and stderr of the client); an exception is the caller's."""
+        if serve:
+            threading.Thread(target=lambda: qemu._handle(vm, server.accept()[0], threading.Lock()), daemon=True).start()
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), contextlib.redirect_stdout(said):
+            try:
+                return qemu.client(path, cmd), said.getvalue()
+            except OSError as e:
+                return None, f"{type(e).__name__}: {e}"
+
+    limit = qemu.CMD_TIMEOUT
+    # The end of the first attempt is lost: nothing says so but the silence.
+    vm.damage("lost", ())
+    capture(vm, "sleep 2; echo done; exit 4")
+    whole = vm.sent - len(f". {qemu.CMD}.sh\n")
+    vm.damage("lost", (whole - 1,))
+    rc, said = ask("sleep 2; echo done; exit 4")
+    check(f"{name}, by a client: delivered at the second attempt, then long: its answer", rc == 4 and said.endswith("done\n") and "attempt 1" in said, repr((rc, said)))
+    vm.damage("lost", Always(50))
+    rc, said = ask("echo done")
+    check(f"{name}, by a client: a command that does not arrive is a failure, and says so", rc == 1 and "did not reach the guest" in said, repr((rc, said)))
+    vm.calm()
+    qemu.CMD_TIMEOUT = -9.0  # the client adds 10
+    rc, said = ask("echo done", serve=False)
+    qemu.CMD_TIMEOUT = limit
+    check(f"{name}, by a client: a server that does not answer in time is a failure, and no traceback", rc == 1 and "FAIL: no answer from" in said, repr((rc, said)))
+    server.close()
+
+
 def main():
     if len(sys.argv) > 2 or not all(a.isdigit() and int(a) for a in sys.argv[1:]):
         print(f"usage: {sys.argv[0]} [every]", file=sys.stderr)
         return 2
     every = int(sys.argv[1]) if len(sys.argv) > 1 else 61
     qemu.ANSWER = 1.0
+    qemu.CMD_TIMEOUT = TIMEOUT
+    qemu.run_capture.__defaults__ = (TIMEOUT, *qemu.run_capture.__defaults__[1:])
     for name, shell in (("sh", ["sh", "-i"]), ("bash", ["bash", "--norc", "--noprofile", "-i"])):
         with tempfile.TemporaryDirectory(prefix="guest-command-test") as home:
             qemu.CMD = os.path.join(home, "cmd")
@@ -212,6 +274,8 @@ def main():
                 test_long(vm, name)
                 test_prompts(vm, name)
                 test_file(vm, name, home, every)
+                test_empty_file(vm, name, home)
+                test_client(vm, name, home)
             finally:
                 vm.close()
     print(f"guest-command-test: {fails} failure(s)" if fails else "guest-command-test: all checks passed")
