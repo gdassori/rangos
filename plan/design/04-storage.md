@@ -135,8 +135,8 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
      choice held in RAM (T04.11); `installer run` (11 D11.1 step 7) writes the machine's own `machine.conf` to the
      target ESP.
 - TPM2 (later, v1.1): keyslot 2 sealed to the PCR 7 + PCR 11 policy using `tpm2-tools` (Alpine: 711 KiB), with the
-  passphrase fallback unchanged. Not in v1.0 because PCR policy fragility across A/B updates needs a design of its own
-  (T04.9 designs it).
+  passphrase retained. Not in v1.0: the measured boot, end-of-unseal phase, fail-closed early recovery and
+  single-UKI update/re-enrolment procedure are designed in [T04.9](04a-tpm2-keyslot.md).
 - Why. A console prompt works on every laptop with no extra stack; unlocking in the initrd keeps the whole OS (including
   `/data` consumers) simple. Failing to a locked-but-bootable system is better than a dead laptop.
 - Rejected: the unlock inside an OpenRC service (needs a root FS first); a graphical prompt (Plymouth-like stack for no
