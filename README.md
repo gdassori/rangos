@@ -192,6 +192,11 @@ comes back when it ends; `Tab` completes, `Esc` clears, `M-Enter` is a shell, `F
 keys. Where the terminal cannot draw a box (`TERM=dumb`, a pipe) or with `--plain` it is a
 line prompt: `Tab` prints the matches as numbered lines, Enter runs the first.
 
+The last row, `Ask <agent>`, hands the typed line to the active agent, as one argument and only
+on Enter there; start the line with `?` to have that row first. With no agent chosen the row is
+`Set up an agent`. Inside `rang session`, `M-Space` opens the launcher in a popup, and what is
+chosen there is a new tmux window named after it.
+
 Enter on a view opens it with `vw run`. Enter on a command that is not installed installs
 nothing: the last line becomes the choice `[a] install  [t] try  Esc`; `a` or `t` runs what
 `ao which --json` gives for it, and the command that was typed runs when `ao` has ended well.

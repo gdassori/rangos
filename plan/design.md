@@ -222,6 +222,7 @@ updates this file.
 
 ### D1. Base: Alpine userland, packed as a single UKI, root in RAM
 
+- 2026-12-27, 1.46 (orchestrator) `rang priv` asks for every package. The policy sketched in D06.8 let `pkg-add` of the distribution's own packages through without a prompt, because the cost of a wrong one is low. It is not: the scripts of a package run as root, and the same line contradicts the Done-check of T06.2. The person who wants fewer questions answers `[A]lways`, which writes the rule for one package, or writes the wider line. `ao` typed by the person stays on doas (D05.1) and is not touched by this. The user may overrule it.
 - Rootfs built with `apk.static --root <dir> --initdb add <packages>`: needs no
   Docker and no root inside an Alpine container, and it runs unchanged inside
   the old codename itself, which is what makes self-rebuild (D5) possible.
