@@ -96,6 +96,8 @@ class Vm:
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
                 "-device", "virtio-rng-pci"]
+        if os.environ.get("RTC"):  # what the hardware clock says at the start (T03.5)
+            args += ["-rtc", "base=" + os.environ["RTC"]]
         # gpu=True (T10.13 desktopboot): a virtio-gpu-pci device gives the guest a KMS/DRM
         # node (/dev/dri/cardN) even with -display none on the host side - sway's DRM backend
         # needs that node to come up at all; it renders into it with pixman (no virgl/3D here).

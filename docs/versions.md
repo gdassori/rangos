@@ -74,6 +74,7 @@ VERSION="0.1.0 (Betta)"
 VERSION_ID=0.1.0
 VERSION_CODENAME=betta
 CHANNEL=stable
+BUILD_DATE=1798367140
 ```
 
 | Field | Content |
@@ -82,6 +83,7 @@ CHANNEL=stable
 | `VERSION` | `PRODUCT_VERSION` and the capitalized codename; for people |
 | `PRETTY_NAME` | the product name followed by `VERSION` |
 | `CHANNEL` | `CHANNEL`: the channel the image was built for. Not a field of os-release(5); it is this product's own |
+| `BUILD_DATE` | the time of the build in seconds since 1970: `SOURCE_DATE_EPOCH`, or the time of the commit. The product's own too; the clock never starts before it (`test/clock.sh`) |
 
 Other places that carry the version, all from the same recipe value:
 
