@@ -1136,8 +1136,6 @@ depend() {
 	need localmount
 	want elogind
 	after bootmisc dbus elogind
-	# Services start one after the other: the login does not wait for the network or the time.
-	before iwd networkmanager chronyd
 	provide display-manager
 }
 LOGINSERVICE

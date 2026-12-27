@@ -123,7 +123,7 @@ FILMPROFILE
 # The shell of the login is on the screen before the last services have started, and with the
 # console on the screen, which only this boot has (test/qemu.py, screen), what those say would
 # be written over its prompt. T02.19 puts the console of an install there and has to settle it.
-for s in klogd iwd networkmanager chronyd seatd local; do
+for s in seatd local; do
 	cat >> "/mnt/etc/conf.d/$s" <<'FILMQUIET'
 
 # Test disk only (test/film-disk-guest.sh).

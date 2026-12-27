@@ -103,11 +103,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
   modules. The drivers of the network cards are not in the image yet (T02.17), so iwd has no device.
-- The login comes first (T08.1, T11.21): services start one after the other, so `os-greetd` names iwd,
-  networkmanager and chronyd as `before`. `XDG_RUNTIME_DIR` comes from `pam_elogind` alone; the other
-  module `base-session` would take, `pam_rundir`, is not installed.
-  elogind is up before the login; so is syslog, which dbus uses: a service that fails after the login has
-  its line in `/var/log/messages` (measured: one that does not start, and one that keeps ending).
+- None of these services waits for a connection before it returns, so the login that comes after them does
+  not either (measured: networkmanager 0.1 s, chronyd 0.01 s, also with a connection on which nothing
+  answers; `test/installed-network.sh` compares a start with a card and one without). One that fails has its
+  line in `/var/log/messages`. `XDG_RUNTIME_DIR` comes from `pam_elogind` alone; the other module
+  `base-session` would take, `pam_rundir`, is not installed.
 - Nothing listens on the network. chronyd holds a UDP socket on a random port while it looks up its
   NTP pool, 5 s at most and again at each retry without a network; it serves no time (no `allow`).
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
