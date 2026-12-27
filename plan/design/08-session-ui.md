@@ -727,7 +727,7 @@ a mistyped command does not go to a model.
 | `Tab` | completes the first word to the selected row's name; again: next row |
 | `Up` / `Down`, `Ctrl-p` / `Ctrl-n` | move the selection; `Up` in an empty box recalls history lines |
 | `Enter` | the footer's action |
-| `Alt+Enter` (`M-Enter`) | run the row in a terminal; with an empty box: a shell |
+| `Alt+Enter` (`M-Enter`) | run the row in a terminal (not the agent's, which only `Enter` runs); with an empty box: a shell |
 | `Alt+1`..`9` | run row 1..9 |
 | `Ctrl-u` / `Ctrl-w` | clear the box / delete a word |
 | `Esc` | clear the box; on an empty box: hide (desktop, popup). On vt1 the launcher is home and has nowhere to hide |
@@ -807,14 +807,18 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   `/run/os/agent.state`. The state file alone is `off` after every boot, and the row would offer to set up an
   agent that is chosen. With neither, the row is `Set up an agent`, runs `rang agent login`, and the text goes
   nowhere.
-- Enter on the row is the only key that sends. `Alt+N` only selects it, `Tab` passes over it, the selection never
-  comes to it by itself while there is another row, and on it the box shows the line as it is sent. The plain mode
-  shows nothing before Enter, so there only a line that starts with `?` is sent. What was sent is not in the
-  history file.
+- Enter on the row is the only key that sends. `Alt+N` only selects it, `Alt+Enter` there says so and runs
+  nothing (`Alt` with a line feed is the same key), `Tab` passes over it, the selection never comes to it by itself
+  while there is another row, and on it the box shows the line as it is sent. The plain mode shows nothing before
+  Enter, so there only a line that starts with `?` is sent, and `Alt+N` or `Alt+Enter` on it says that only Enter
+  sends and drops the line. What was sent is not in the history file. A line end in a pasted text is Enter, as on
+  every row: the box does not ask the terminal to mark a paste.
 - The popup is `display-popup -EE -B -w 76 -h 20 -d <directory of the pane> /usr/libexec/os/os-launcher --popup`, as
   an argv, bound before the person's own tmux files are read, which can so change it. Changed: there is no
   fallback to a shell in the popup. The window under it is a shell already; with `-EE` a launcher that failed
-  stays there with what it said.
+  stays there with what it said. In a terminal that cannot place the cursor (a `default-terminal` of `dumb`) or
+  with `--plain`, `--popup` is refused with a sentence: the line prompt runs a program in the foreground, which
+  would be in the popup and not in a window.
 - What is chosen runs in `tmux new-window -n <name> -- os-launcher run -- <argv>`. That small program is between
   them because tmux gives an argv of one element to a shell, and because the output of a program that failed or
   was over at once has to be held, as on the console. A `;` at the end of an element, which ends a command of tmux,

@@ -330,6 +330,7 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
             Some((hit, _)) if hit.row.kind == Kind::Agent && !q.ask_agent => {
                 say!("{}a line for the agent starts with ?\n", if i == 0 { "no match; " } else { "" })
             }
+            Some((hit, _)) if hit.row.kind == Kind::Agent && !matches!(got, Got::Enter) => say!("{}\n", state::ENTER_ONLY),
             Some((hit, action)) => match state::verdict(&hit.row, action, &text) {
                 Verdict::Run(argv) => {
                     go!(of_row(hit, argv, line));

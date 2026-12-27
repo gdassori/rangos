@@ -124,6 +124,8 @@ if [ "$(calls)" != "$after" ]; then ok "(a connection does change that count: $(
 steps "keys:Down Down Down Down Down Down Down Down Down" 'wait:1 │ █ Ask stub .* agent +│' "wait:1 │ Enter  run /usr/bin/rang agent start stub --message"
 on_the_row "Down selects the agent's row, and the last line says what Enter runs"
 show "the agent's row, selected"
+steps keys:M-C-j keys:M-Enter 'wait:1 │ only Enter runs the row of the agent  '
+stepped "Alt+Enter there, as a line feed too, says that only Enter runs it"
 sleep 1
 if [ ! -e args ] && [ ! -e runs ] && [ -z "$(pgrep -P "$(pgrep os-launcher)")" ]; then
 	ok "nothing ran before Enter: the file does not exist, the agent was not started, the launcher has no child"
@@ -149,6 +151,8 @@ steps "wait:1 $BOX" 'wait:1 │ > +│' 'type:?-x' 'wait:1 │ █ Ask stub .* a
 is "a line the agent would read as an option is refused by its definition (F112), and the agent is not started" "0 2" "$failed $(wc -l < runs)"
 
 # --- the popup of rang session -----------------------------------------------------------------------
+out=$(TMUX=x /usr/libexec/os/os-launcher --popup --plain < /dev/null 2>&1)
+is "--popup is refused where the launcher is a line prompt" "2 rang launcher: --popup needs a terminal that can place the cursor, and no --plain" "$? $out"
 windows() { echo $(tmux list-windows -t "=$PRODUCT_ID:" -F '#W' 2>&1); }
 until_window() { # <name>
 	n=80

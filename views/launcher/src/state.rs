@@ -232,6 +232,9 @@ pub fn kind_text(row: &Row) -> String {
     }
 }
 
+/// What any other key that runs a row says on that of the agent.
+pub const ENTER_ONLY: &str = "only Enter runs the row of the agent";
+
 /// The keys, for `F1`. `home`: the launcher is the first screen: `Esc` does not leave it.
 pub fn help(home: bool) -> Vec<(&'static str, &'static str)> {
     vec![
@@ -239,7 +242,7 @@ pub fn help(home: bool) -> Vec<(&'static str, &'static str)> {
         ("Up, Down", "move (also Ctrl-p, Ctrl-n)"),
         ("Up", "in an empty box: the lines typed before"),
         ("Enter", "what the last line of the box says"),
-        ("M-Enter", "the same; in an empty box: a shell"),
+        ("M-Enter", "the same (no agent); in an empty box: a shell"),
         ("M-1 .. M-9", "run that row"),
         ("Ctrl-u, Ctrl-w", "clear the box; delete a word"),
         ("Esc, Ctrl-c", if home { "clear the box" } else { "clear the box; in an empty box: leave" }),
@@ -620,9 +623,10 @@ impl State {
                 }
             }
             Key::Enter => return self.enter(loaded),
-            Key::AltEnter => {
-                return if self.text.trim().is_empty() && !self.on_job { self.shell(loaded) } else { self.enter(loaded) };
-            }
+            Key::AltEnter if self.on_job => return Step::Resume,
+            Key::AltEnter if self.text.trim().is_empty() => return self.shell(loaded),
+            Key::AltEnter if self.on_agent() => self.note = Some(ENTER_ONLY.to_string()),
+            Key::AltEnter => return self.enter(loaded),
             Key::EndJob => {
                 if self.job.is_some() {
                     return Step::EndJob;

@@ -88,7 +88,8 @@ pub fn translate(k: &KeyEvent) -> Option<Key> {
             'k' => Key::EndJob,
             'h' => Key::Backspace,
             'i' => Key::Tab,
-            // A line feed, as a raw terminal gives it, is Enter too.
+            // A line feed, as a raw terminal gives it, is Enter too, and with Alt it is Alt+Enter.
+            'j' | 'm' if alt => Key::AltEnter,
             'j' | 'm' => Key::Enter,
             _ => return None,
         },
@@ -458,6 +459,7 @@ mod tests {
         assert_eq!(key(KeyCode::Char('p'), ctrl), Some(Key::Up));
         assert_eq!(key(KeyCode::Char('n'), ctrl), Some(Key::Down));
         assert_eq!(key(KeyCode::Char('j'), ctrl), Some(Key::Enter));
+        assert_eq!(key(KeyCode::Char('j'), ctrl | alt), Some(Key::AltEnter));
         assert_eq!(key(KeyCode::Char('z'), ctrl), None);
         assert_eq!(key(KeyCode::F(1), none), Some(Key::Help));
         assert_eq!(key(KeyCode::F(2), none), None);
