@@ -34,6 +34,7 @@ if says '^mkinstalled: cmdline: console=tty0 loglevel=4 cryptroot=' && ! says '^
 else
 	bad "its kernel command line names the screen, no serial line and no quiet"
 fi
+if says '^mkinstalled: keyboard: \[\] \[\]$'; then ok "it has no keyboard layout set: that of the kernel, US (F95)"; else bad "it has no keyboard layout set: that of the kernel, US (F95)"; fi
 if says '^mkinstalled: login on the serial line: 0$'; then ok "it starts no login on a serial line"; else bad "it starts no login on a serial line"; fi
 if says '^installer: NOTE: this command runs on the serial line /dev/ttyS0, and the installed system will not use it'; then
 	ok "the installer, itself run on a serial line, says that the installed system will not use it"

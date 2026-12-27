@@ -1,0 +1,5 @@
+# F95: the keyboard layouts and what sets one, without a VM; then the keys of an Italian
+# keyboard on the medium, at the disk's passphrase, at the login and in sway (one install,
+# two starts).
+test/keyboard-table.sh
+test/keyboard.sh

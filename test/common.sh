@@ -106,7 +106,7 @@ qemu_py() {
   # just to boot it.
   img_mount=:ro
   # "drive" (T08.1): a script of its own (test/login.py), which boots an installed disk too.
-  case "$mode" in diskboot | desktopboot | drive) img_mount= ;; esac
+  case "$mode" in diskboot | desktopboot | drive | keyboard) img_mount= ;; esac
   # No --init needed: qemu.py kills QEMU in a finally block; the trap kills the container itself.
   # No --network flag here: the container keeps Docker's default bridge network, which is what
   # lets QEMU's slirp NIC (NET=1) reach the host's network / the internet.

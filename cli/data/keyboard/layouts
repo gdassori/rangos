@@ -1,0 +1,50 @@
+# The keyboard layouts the installer offers (F95, D03.15): one line each, five fields between
+# tabs. The name is what a person types and what /etc/keymap is named after.
+#   name, console map (/usr/share/bkeymaps of the package kbd-bkeymaps), xkb layout, xkb
+#   variant ("-" for none), what it is called
+# Only layouts on which every printable character of ASCII can be typed, and typed with the
+# same keys on the console and in the desktop: a passphrase is asked on both.
+# test/keyboard-table.sh checks each line against the two packages, key by key.
+us	us	us	-	US English
+us-intl	us-intl	us	intl	US English, international (accents by dead keys)
+us-altgr-intl	us-altgr-intl	us	altgr-intl	US English, international (accents with AltGr)
+us-dvorak	us-dvorak	us	dvorak	US English, Dvorak
+us-colemak	us-colemak	us	colemak	US English, Colemak
+gb	gb	gb	-	British English
+ie	ie	ie	-	Irish
+it	it	it	-	Italian
+de	de	de	-	German
+de-nodeadkeys	de-nodeadkeys	de	nodeadkeys	German, no dead keys
+at	at	at	-	Austrian
+ch	ch	ch	-	Swiss German
+ch-fr	ch-fr	ch	fr	Swiss French
+fr	fr	fr	-	French
+fr-bepo	fr-bepo	fr	bepo	French, Bepo
+be	be	be	-	Belgian
+nl	nl	nl	-	Dutch
+es	es	es	-	Spanish
+latam	latam	latam	-	Latin American Spanish
+pt	pt	pt	-	Portuguese
+br	br	br	-	Brazilian Portuguese
+ca	ca	ca	-	Canadian French
+ca-eng	ca-eng	ca	eng	Canadian English
+dk	dk	dk	-	Danish
+no	no	no	-	Norwegian
+se	se	se	-	Swedish
+fi	fi-kotoistus	fi	-	Finnish
+is	is	is	-	Icelandic
+ee	ee	ee	-	Estonian
+lv	lv	lv	-	Latvian
+lt	lt	lt	-	Lithuanian
+pl	pl	pl	-	Polish
+cz	cz	cz	-	Czech
+cz-qwerty	cz-qwerty	cz	qwerty	Czech, QWERTY
+sk	sk	sk	-	Slovak
+sk-qwerty	sk-qwerty	sk	qwerty	Slovak, QWERTY
+hu	hu	hu	-	Hungarian
+ro	ro	ro	-	Romanian
+hr	hr	hr	-	Croatian
+si	si	si	-	Slovenian
+al	al	al	-	Albanian
+tr	tr	tr	-	Turkish
+jp	jp	jp	-	Japanese

@@ -48,6 +48,9 @@
                                              picture of its screen). main(<this module>,
                                              <image>) of the script boots what it wants with
                                              Vm and returns the exit status.
+  qemu.py keyboard <image> <case>           F95: the keys of a keyboard that is not US, on the
+                                             medium and on an installed disk: see
+                                             test/keyboard.py.
   qemu.py film <disk.img> <outdir>          F80: boot the same disk with a screen, use it as
                                              a person does and record the screen: see
                                              test/film_record.py. $PASSPHRASE_FILE,
@@ -91,7 +94,8 @@ CMDLINE = os.environ.get("CMDLINE", "console=ttyS0 console=tty0 quiet os.test=1"
 
 
 class Vm:
-    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, extra=(), screen="", more_cmdline="", serial_log=True):
+    def __init__(self, image, direct=False, net=False, rawdisk=False, gpu=False, extra=(), screen="", more_cmdline="", serial_log=True,
+                 keep=False):
         args = ["qemu-system-x86_64", "-machine", "q35", "-m", MEM, "-enable-kvm", "-cpu", "host",
                 "-smp", "2", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-no-reboot",
@@ -129,8 +133,9 @@ class Vm:
             # diskboot (T02.15): <image> is already a whole, GPT-partitioned disk with its own
             # ESP (systemd-boot at \EFI\BOOT\BOOTX64.EFI) - attach it as-is, no vvfat wrapper,
             # no live medium, no EXTRA_DISK.
-            # With a screen nothing of this boot is written to it (snapshot).
-            args += ["-bios", FW, "-drive", f"file={image},format=raw,if=virtio" + (",snapshot=on" if screen else "")]
+            # With a screen nothing of this boot is written to it (snapshot), unless the test
+            # goes on with the same disk (keep).
+            args += ["-bios", FW, "-drive", f"file={image},format=raw,if=virtio" + (",snapshot=on" if screen and not keep else "")]
         elif image.endswith(".iso") and os.environ.get("ISO_AS_DISK"):  # hybrid check: ISO as a raw USB stick
             args += ["-bios", FW, "-device", "qemu-xhci",
                      "-drive", f"file={image},format=raw,if=none,id=usb,readonly=on",
@@ -848,6 +853,11 @@ def main():
         import screen
 
         return screen.main(image, argv[2])
+
+    if mode == "keyboard":
+        import keyboard
+
+        return keyboard.main(image, argv[2])
 
     vm, rc = boot_vm(image, direct, net)
     if vm is None:
