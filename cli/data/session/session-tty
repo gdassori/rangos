@@ -4,8 +4,25 @@
 # (os-greetd names this file, in one place, for both). It runs as the user, with the
 # console as its terminal and the variables of the session (HOME, USER, SHELL,
 # XDG_RUNTIME_DIR, ...) set; when it ends, the login screen comes back.
+# First, a line about the services that did not start (F97): what they said was on the screen
+# until the login came, and is in the system log. Whatever replaces the shell has to say it too.
 # Today: the login shell of the account, as a login shell. The launcher is started here
 # (T08.15).
+not_started() {
+	[ -d /run/openrc/started ] || return
+	for link in /etc/runlevels/sysinit/* /etc/runlevels/boot/* /etc/runlevels/default/*; do
+		name=${link##*/}
+		[ -L "$link" ] || continue
+		# done: a service of ours that runs once and is over (os-try-gc).
+		for mark in "started/$name" "inactive/$name" "starting/$name" "options/$name/done"; do
+			[ ! -L "/run/openrc/$mark" ] && [ ! -e "/run/openrc/$mark" ] || continue 2
+		done
+		printf ' %s' "$name"
+	done
+}
+failed=$(not_started)
+[ -z "$failed" ] || echo "Did not start:$failed (see /var/log/messages)"
+
 [ -x "${SHELL:-}" ] || SHELL=/bin/sh
 export SHELL
 exec "$SHELL" -l

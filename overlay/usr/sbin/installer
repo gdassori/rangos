@@ -1140,8 +1140,10 @@ AGENTSTATE
 #   whose root was unlocked with a passphrase, the session of the one user account;
 #   session-tty, the program a login starts; os-status, the status line of `rang session`:
 #   copied from this medium, like `ao` and `rang`;
-# - the service that runs os-greetd, and the ones the session needs. Under a supervisor:
-#   greetd ends when its login screen does, and the first console must not stay empty;
+# - the line of /etc/inittab that runs os-greetd, in place of the getty of that console, and
+#   the services the session needs. init starts it when the runlevel is up, so no service
+#   writes over the login (F97), and again whenever greetd ends, as it does with its login
+#   screen: the first console must not stay empty;
 # - the account by its uid, for the reasons install_agent_state gives above;
 # - no other login on that console; the one on the serial line, where there is one
 #   (--serial-console), asks for the password as any login does.
@@ -1158,7 +1160,8 @@ install_login() {
 		chmod 755 "$target/usr/libexec/os/$f"
 	done
 	cat > "$target/etc/conf.d/os-greetd" <<LOGINCONF
-# Written by the installer. The login on the first console (service os-greetd).
+# Written by the installer. The login on the first console
+# (/usr/libexec/os/os-greetd, started by init: /etc/inittab).
 
 # The account the login is for, by its uid.
 login_uid=$uid
@@ -1171,34 +1174,16 @@ autologin=yes
 # What the login screen is headed with.
 login_title="${NAME:-$PRODUCT_ID}"
 LOGINCONF
-	cat > "$target/etc/init.d/os-greetd" <<'LOGINSERVICE'
-#!/sbin/openrc-run
-# Written by the installer. The login on the first console: greetd, with a configuration
-# /usr/libexec/os/os-greetd writes at each start.
-description="Login on the first console"
-
-supervisor=supervise-daemon
-command=/usr/libexec/os/os-greetd
-command_args="start"
-respawn_delay=2
-respawn_max=0
-error_logger="logger -t os-greetd -p authpriv.info"
-
-depend() {
-	need localmount
-	want elogind
-	after bootmisc dbus elogind
-	provide display-manager
-}
-LOGINSERVICE
-	chown 0:0 "$target/etc/conf.d/os-greetd" "$target/etc/init.d/os-greetd"
+	chown 0:0 "$target/etc/conf.d/os-greetd"
 	chmod 644 "$target/etc/conf.d/os-greetd"
-	chmod 755 "$target/etc/init.d/os-greetd"
-	for s in dbus elogind os-greetd; do
+	for s in dbus elogind; do
 		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
 		ln -sf "/etc/init.d/$s" "$target/etc/runlevels/default/$s"
 	done
-	sed -i 's/^tty1::/#tty1::/' "$target/etc/inittab"
+	# After the line ::wait:/sbin/openrc default, which init waits for.
+	sed -i 's|^tty1::.*|# tty1: greetd, once the services have started (F97), and again whenever it ends.\n::respawn:/usr/libexec/os/os-greetd start|' "$target/etc/inittab"
+	[ "$(sed -n '\|^::wait:/sbin/openrc default$|,$p' "$target/etc/inittab" | grep -c '^::respawn:/usr/libexec/os/os-greetd start$')" = 1 ] \
+		|| die "/etc/inittab of $target is not as expected: no login on the first console"
 }
 
 # install_netstate (T08.2, D08.2): the service that writes /run/os/net.state, which os-status
@@ -1281,9 +1266,12 @@ start() {
 	eend $?
 }
 
-# One run per start: not a service that stays up, so it must be startable again.
+# One run per start: not a service that stays up, so it must be startable again. The value
+# says that it ran, for session-tty, which tells of the services that did not start; OpenRC
+# removes it when a start fails.
 start_post() {
 	mark_service_stopped "$RC_SVCNAME"
+	service_set_value done yes
 }
 TRYGC
 	chown 0:0 "$target/etc/init.d/os-try-gc"

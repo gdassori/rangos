@@ -1,0 +1,2 @@
+# F97: what the starts of test/greetd.sh that are looked at on their screen leave behind: the passphrase is in no file, and a failure is told by a step and numbers, never by what is on the screen (no VM, a minute).
+test/login-screen-test.py

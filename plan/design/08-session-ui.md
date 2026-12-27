@@ -74,9 +74,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   installer's). The installer adds greetd, greetd-tuigreet, elogind, dbus, bash and tmux (`LOGIN_PACKAGES`,
   `install_login`), makes bash the shell of the account and takes the getty off `tty1` (tty2 to tty6 keep
   theirs, with the password, and so does the serial line where the installation asked for one, D02.10). Three files of `/usr/libexec/os`, copied from the medium:
-  - `os-greetd start`: what the service `os-greetd` runs, as root, under `supervise-daemon` (greetd ends when its
-    login screen does, and the console must not stay empty). It writes the configuration of greetd for this
-    start to `/run/os-greetd` and becomes greetd. The package's own service `greetd` is not used: its
+  - `os-greetd start`: what init runs, as root, in place of the getty of the first console (the line
+    `::respawn:` of `/etc/inittab`), and again whenever it ends (greetd ends when its login screen does, and the
+    console must not stay empty). It writes the configuration of greetd for this start to `/run/os-greetd` and
+    becomes greetd; what both say goes to the system log. The package's own service `greetd` is not used: its
     configuration is a fixed file, and the decision below is made at each start.
   - `session-tty`: the one place that names what a login starts, for the automatic login and for the one with
     the password alike. Today `exec $SHELL -l`; T08.15 changes this file and nothing else.
@@ -121,7 +122,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
        has replaced is what the comparison goes by; `rang diff` reports it;
      - the one who typed the passphrase is taken to be the user of the machine.
   3. It is the first time in this boot: `/run/os-greetd`, on the RAM filesystem and root's, is made before
-     greetd starts and is there from then on. A crash of greetd, a restart of the service, a logout or an
+     greetd starts and is there from then on. A crash of greetd, a new start of it, a logout or an
      automatic login that fails all find it. greetd's own mark (`/run/greetd.run`) is a second one.
   4. The account, named by its uid in `/etc/conf.d/os-greetd`, exists and has a password that works, and
      `autologin=` in that file says `yes`.
@@ -134,6 +135,23 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   the time, the name of the account filled in. Printable ASCII and a plain box only, which every console font
   of D03.7 has. The rows of tuigreet for a command, a session and the power are off: they need polkit or change
   what the login starts.
+- The login comes after the services (F97, 2026-12-26). Until then `os-greetd` was a service of the runlevel
+  `default`, and the services after it wrote their lines over the prompt. No order inside the runlevel cures
+  that: `local` declares `after *` and is started last whatever another service declares. So init starts the
+  login, as it does every getty, once `openrc default` has ended: nothing of the runlevel is left to write.
+  - Up to that moment the screen has the messages of the start, as they come; then the login clears it.
+  - A service that did not start is named in a line above the prompt, by `session-tty`, after either way to log
+    in: `Did not start: <names> (see /var/log/messages)`. It compares the runlevels `sysinit`, `boot` and
+    `default` with what OpenRC has as started; the reason is in the system log, which the account can read
+    (group `wheel`). A service of ours that runs once and is over says so (`service_set_value done yes`,
+    `os-try-gc`). What replaces the shell (T08.15) has to show this too. The login screen itself does not say it;
+    a daemon that starts and ends later is not told.
+  - The login waits until the services of `default` have been started, in whatever order they are, and not for
+    the network: iwd, NetworkManager and chronyd (T11.21) go to the background without one (their scripts read;
+    chronyd without a network measured, 10 ms), and a service that waits for a connection does not belong in that
+    runlevel. Whatever is slow there is waited for, and a
+    service that never comes back keeps every login away, on this console as on the others, whose gettys have
+    always been started in the same way.
 - Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
   `os.test=1`), with keys typed at the machine's keyboard and the console read back.
 
@@ -177,6 +195,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   time, `disk:full`, red; the login shows the text.
   tmux expands the output of `#(...)` once more (seen with 3.8a: `#{...}` and `#[...]` take effect, a nested
   `#(...)` is dropped), so `os-status` doubles every `#` that comes out of a file. On a terminal it prints plain text.
+  With `--plain` too: that is the line the launcher shows under its box (F98), asked for when a state file or
+  the minute changes, so what `net.state` means is known in one place.
 - **`/run/os/net.state`, the interface (T08.2).** One line, mode 644, replaced by a rename; no file means `off`.
   Its last word says how to read it:
 
@@ -189,8 +209,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 
   The SSID is one line without control, invisible or reordering characters (each is a `?`), at most 20
   characters (a longer one ends in `~`). It is not escaped for tmux or a shell: that is the reader's part.
-- `os-netstate` (OpenRC service, `supervise-daemon`, every variant and the installed system; before the login screen,
-  and not after what brings the network up, or the login would wait for that): `rang` under a second name
+- `os-netstate` (OpenRC service, `supervise-daemon`, every variant and the installed system; the login comes after
+  every service, F97; this one does not wait for what brings the network up): `rang` under a second name
   (`cli/src/netstate.rs`), one process with two sources, asleep until one of them has something:
   - the kernel, through a netlink socket: links and addresses. It alone decides between `off` and connected.
     NetworkManager cannot: it goes on saying "connected" for 6 s after a carrier is lost (seen with 1.58.1), and says nothing
@@ -303,6 +323,9 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   foreground `#d8dee9` (contrast about 13:1, estimate from the luminance formula; T08.6 checks all pairs at 7:1 or better).
   Accent `#6fb1ff`, warning `#f2c94c`, error `#ff6b6b`; none of the status colours is the only signal (text
   labels accompany colour).
+  For T08.6 (F98, 2026-12-26): foot draws `dim` text at 5.9:1 on this ground by itself. Its `dim7` has to be the
+  muted text of D08.10 (`#a9b4c6`, 8.6:1, seen on a picture) and its `regular7` the foreground, or foot does not
+  apply it. The film's test disk has both; no file of the product configures foot yet.
 - Accessibility v1: keyboard-only operation for everything in the table below; font and UI scale
   (`rang ui scale <1.0-2.5>` sets sway output scale and foot font size); high-contrast variant of the palette
   (`rang theme contrast`); 32 px cursor option; no flashing animations (sway has none). Screen readers
@@ -597,6 +620,11 @@ adds tokens to it rather than colours of its own.
   neither console font of D03.7, so on the console the selected-row mark is a glyph both fonts hold (U+2588
   `█` is measured present); the launcher task picks it from the measured set and its test asserts that it is
   stored on vt1.
+- Text styles (F98, 2026-12-26; `views/tui-kit/src/look.rs`, the launcher's and `vw run`'s). On the text console
+  `dim` and `reversed with bold` both give the dark grey of entry 8: 2.8:1 on black, 3.2:1 on the grey of a
+  reversed cell (seen on a picture of vt, kernel 7.3.11). So on the console (`TERM=linux`) muted text is plain
+  text, and nothing anywhere is reversed and bold; `dim` is for lines and for what cannot be used. Not solved:
+  inside tmux on the console a program does not know where it is, and `dim` is expected to stay dark there (not tried).
 - Shape. Desktop card: 680 px wide, 14 px corner radius, 1 px hairline, a soft shadow drawn by the client
   (sway draws none), rows 42 px. Text skin: 76 columns, square corners, one blank row above and below the list.
 - Motion. Desktop only: the card fades in and rises 8 px over 120 ms; the selection bar slides 80 ms; hiding

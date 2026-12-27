@@ -271,6 +271,70 @@ def test_stills(tmp, ci_film):
           set(ci_film.STILLS) <= {s for s, _ in film_record.STEPS} - {"passphrase", "login"} and len(ci_film.STILLS) <= 7)
 
 
+LIME, INK = (157, 221, 54), (0x1B, 0x1E, 0x25)
+STATUS = r"^\[\S+\] +0:agent\* +1:sh"
+
+
+def status_line(text='[rangos] 0:agent* 1:sh', right='"rangos" 01:07 27-Dec-26'):
+    """A terminal window over the whole screen with tmux in it, its status line dark on lime."""
+    picture = Picture(colour=NIGHT)
+    y = 18 + 35 * 21
+    picture.box(20, y, 1240, 21, LIME)
+    picture.text(20, y, text, "terminal", INK).text(1260 - 10 * len(right), y, right, "terminal", INK)
+    return picture
+
+
+def test_strong_ground(tmp, ci_film):
+    """F102: a part whose text stands on a strong colour, which the encoder makes many of."""
+    area = [20, 18, 1240, 764]
+    window = Picture(colour=NIGHT).text(20, 18, "rangos:~$ rang session", "terminal", LIGHT)
+    step = {"id": "layout", "title": "The layout", "font": "terminal", "area": area, "text": STATUS}
+
+    def source(name, shots, at):
+        where, frames = os.path.join(tmp, name), []
+        os.makedirs(where)
+        with open(os.path.join(where, "frames.bin"), "wb") as f:
+            for second, picture in shots:
+                data = zlib.compress(bytes(picture.pixels), 1)
+                frames.append([second, f.tell(), len(data), W, H])
+                f.write(data)
+        with open(os.path.join(where, "record.json"), "w", encoding="utf-8") as f:
+            json.dump({"width": W, "height": H, "fps": FPS, "seconds": 5.0, "frames": frames, "steps": [{**step, "at": at}]}, f)
+        return where
+
+    for number in (30, 37):  # 37: a second that is no whole number of thousandths
+        second = round((number - 0.5) / FPS, 3)
+        rc, said, run, _ = make(ci_film, os.path.join(tmp, f"lime{number}"), source(f"rec-lime{number}", [(0.0, window), (second, status_line())], second))
+        items = run.get("film", {}).get("items", [])
+        check(f"a text dark on lime (tmux's status line) that comes at frame {number} is read in the film",
+              rc == 0 and [i["start"] for i in items] == [round(number / FPS, 3)] and "(read: [rangos] 0:agent* 1:sh)" in said, said[-600:])
+
+    exe = ci_film.find_ffmpeg()[0]
+    r = subprocess.run([exe, "-hide_banner", "-skip_frame", "nokey", "-i", os.path.join(tmp, "lime37", "film.mp4"), "-vf", "showinfo", "-f", "null", "-"],
+                       capture_output=True, text=True, check=False)
+    got = [round(float(s) * FPS) for s in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+    check("a part begins with a key frame, so that a player gets there at once", got == [0, 37], str(got))
+
+    # What is not there is still not found; the log tells the two reasons apart, in numbers.
+    gone = source("rec-gone", [(0.0, window), (2.41, status_line()), (2.43, window)], 2.41)
+    other = source("rec-other", [(0.0, window), (2.41, status_line("[rangos] 0:agent- 1:sh*"))], 2.41)
+    summary = os.path.join(tmp, "summary")
+    for name, where, words in (
+        ("a text that was gone before a frame was due", gone,
+         "does not have the text; the recorder read picture 1, which was gone before a frame was due and has it"),
+        ("another text on the lime", other, "does not have the text; it is the one the recorder read"),
+    ):
+        rc, said, run, _ = make(ci_film, os.path.join(tmp, "not-" + os.path.basename(where)), where, {"GITHUB_STEP_SUMMARY": summary})
+        reason = run.get("film", {}).get("error", "")
+        check(f"no film: {name}: the log says so without a word of the screen",
+              rc == 0 and "does not show the part 'The layout'" in reason and words in said and "agent" not in said and "rangos:" not in said, said[-600:])
+        with open(summary, encoding="utf-8") as f:
+            told = f.read()
+        os.remove(summary)
+        check("and that there is no film, with the reason, is a warning of the run and in the summary of the job",
+              f"::warning title=No film of this run::{reason}\n" in said and f"**No film of this run:** {reason}\n" in told, told + said[-300:])
+
+
 def test_none(tmp, ci_film):
     def none(what, reason, source, env=None):
         rc, said, run, where = make(ci_film, os.path.join(tmp, "none"), source, env)
@@ -333,6 +397,14 @@ def test_reader():
             got = reader.lines(picture.get(), base)[0]
             check(f"the reader reads the {len(chars)} characters of {font}, {'light on dark' if colour == LIGHT else 'dark on light'}",
                   len(chars) == 94 and got == chars, got)
+    # As the encoder leaves it: a ground of many colours, and a letter that has only one.
+    noisy = Picture(colour=LIME)
+    for i in range(0, 1200 * 21):
+        at = (i // 1200 * W + i % 1200) * 3
+        noisy.pixels[at : at + 3] = bytes(c + (i * m) % 13 - 6 for c, m in zip(LIME, (7, 5, 3)))
+    text = "".join(sorted(c for c in GLYPHS["terminal"] if "!" <= c <= "~"))
+    got = film_read.Reader(film_read.FILM_CONTRAST).lines(noisy.text(0, 0, text, "terminal", INK).get(), "terminal")[0]
+    check("the reader reads every character on a ground whose commonest colour is rarer than that of the letter", got == text, got)
     odd = Picture()
     odd.box(0, 0, 4, 8, LIGHT)
     odd.box(4, 8, 4, 8, LIGHT)
@@ -429,7 +501,7 @@ def test_recorder(tmp):
             return at[0], film_read.Reader().lines(pictures[min(at[0], len(pictures)) - 1])
 
         op.lines = lines
-        capture, film_record.qemu.run_capture = film_record.qemu.run_capture, lambda *a, **k: ("/run/film-ready", 0)
+        capture, film_record.qemu.run_capture = film_record.qemu.run_capture, lambda *a, **k: ("what the console has", 0)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 film_record.login(op)
@@ -447,6 +519,24 @@ def test_recorder(tmp):
     asked = [login(boot, Picture().text(0, 0, text).get(), shell) for text in ("rangos login: ", "Password: ")] + [login(boot, greeter, shell)]
     check("a question for a name or a password before the shell stops the recording: nothing is typed and the login is no part of it",
           all(parts == keys == [] and "came on the screen before the shell" in reason for parts, keys, reason in asked), str(asked))
+
+    # The cursor of a field with a frame around it: there in one picture, gone in the next.
+    field = [Picture(colour=NIGHT).text(400, 320, "|  Username: user" + cursor, colour=LIGHT).text(800, 320, "|", colour=LIGHT) for cursor in ("", "_")]
+    field.append(Picture(colour=NIGHT).text(400, 320, "|  Username: user", colour=LIGHT).text(800, 320, "|", colour=LIGHT))
+    field[2].box(536, 334, 8, 2, LIGHT)
+    op, seen = film_record.Operator(FakeVm(), None, None), []
+    for picture in field:
+        op.lines = lambda picture=picture: (0, film_read.Reader().lines(picture.get()))
+        seen.append((op.lines()[1], film_record.rows(op)))
+    check("a cursor that blinks inside a row is no change of the screen", seen[0][0] != seen[1][0] and seen[0][0] != seen[2][0]
+          and seen[0][1] == seen[1][1] == seen[2][1], str([s for _, s in seen]))
+
+    # F97: a service that writes after the prompt, over it or below it.
+    late = [Picture(colour=NIGHT).text(0, 0, "a line of the boot", colour=LIGHT).text(0, 16, over, colour=LIGHT).text(0, 32, below, colour=LIGHT).get()
+            for over, below in ((" * Starting local ... [ ok ]", ""), ("rangos:~$ * Starting local ...", " [ ok ]"), ("rangos:~$ _", " * a word of a service"))]
+    said = [login(boot, shell, shell, picture) for picture in late]
+    check("something that comes on the screen after the prompt stops the recording: nothing is typed",
+          all(keys == [] and "after the prompt" in reason for _, keys, reason in said), str(said))
 
     with open(film_record.__file__, encoding="utf-8") as f:
         source = f.read()
@@ -560,7 +650,7 @@ def record(tmp, machine, parts=answer_password, takes=1):
     fake = type("zlib", (), {"compress": staticmethod(lambda data, level: kept.append(bytes(data)) or real(data, level)),
                              "decompress": staticmethod(zlib.decompress)})
     vm = type("Vm", (), {"text": lambda self: "a boot", "close": lambda self: None})
-    qemu = type("qemu", (), {"Vm": staticmethod(lambda *a, **k: vm()), "run_capture": staticmethod(lambda *a, **k: ("/run/film-ready", 0)),
+    qemu = type("qemu", (), {"Vm": staticmethod(lambda *a, **k: vm()), "run_capture": staticmethod(lambda *a, **k: ("what the console has", 0)),
                              "prime": staticmethod(lambda vm: True),
                              "secret_from": staticmethod({"PASSPHRASE_FILE": PASSPHRASE, "LOGIN_PASS_FILE": PASSWORD}.get)})
     modules = {"zlib": fake, "qemu": qemu, "Qmp": lambda path: machine if isinstance(machine, Console) else machine(),
@@ -714,6 +804,7 @@ def main():
         test_film(tmp, ci_film)
         test_poster(tmp, ci_film)
         test_stills(tmp, ci_film)
+        test_strong_ground(tmp, ci_film)
         test_none(tmp, ci_film)
         test_reader()
         test_recorder(tmp)

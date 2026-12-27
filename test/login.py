@@ -1,12 +1,14 @@
 """T08.1, D08.1: the login on the first console of an installed disk. Run by test/greetd.sh
 in the QEMU container (test/qemu.py drive /image/<disk> /work/test/login.py).
 
-Three machines, one after the other, the first of them twice:
+Three machines, one after the other, the first of them four times:
   1. the installed disk, its root encrypted: the passphrase is typed on the serial line, and
      then nothing else; what the first console shows, `rang session` typed there, a logout,
      the login screen, a wrong and the right password, greetd killed and restarted, what the
      rule answers when one of its conditions does not hold; then started again, with a boot
-     image that has a key file in it, of which /etc no longer tells;
+     image that has a key file in it, of which /etc no longer tells; then twice with the
+     console on its screen and two more services, one that fails and one that is slow (F97):
+     what the screen shows from the passphrase to the login, and that nothing comes after it;
   2. a disk with the same system on an unencrypted root, copied by machine 1 onto
      $EXTRA_DISK: the login screen at boot, and what somebody could fake there;
   3. the live image without os.test=1 on its kernel command line: no shell on the serial line.
@@ -21,8 +23,10 @@ import base64
 import json
 import os
 import re
+import shutil
 import socket
 import struct
+import tempfile
 import time
 import zlib
 
@@ -92,6 +96,15 @@ shell_of() {
 	echo "SHELL: $(readlink "/proc/$p/exe") in $(readlink "/proc/$p/cwd")"
 	echo "RUNTIME: [$dir] $(stat -c '%F %a %U' "$dir" 2>&1)"
 	echo "SHELL-PID: $p"
+	mounted=$(dmesg | sed -n 's/^\[ *\([0-9]*\.[0-9][0-9]\)[0-9]*\] EXT4-fs (dm-0): re-mounted .* r\/w.*/\1/p' | head -n 1)
+	came=$(sed 's/.*) //' "/proc/$p/stat" | cut -d' ' -f20) # in hundredths of a second
+	echo "CAME: $(awk -v m="$mounted" -v c="$came" 'BEGIN { if (m != "") printf "%.2f", c / 100 - m }')"
+}
+# again: greetd is ended, and init has started it anew.
+again() {
+	old=$(pidof greetd); kill $old; n=0
+	for p in $old; do while [ -d "/proc/$p" ] && [ "$n" -lt 30 ]; do n=$((n + 1)); sleep 1; done; done
+	until pidof greetd >/dev/null || [ "$n" -ge 60 ]; do n=$((n + 1)); sleep 1; done
 }
 screen() { echo "SCREEN: $(stty -F /dev/tty1 size) $(base64 < /dev/vcsu1 | tr -d '\n')"; }
 decision() { sed -n '2s/^# /DECISION: /p' /run/os-greetd/greetd.toml; }
@@ -273,8 +286,26 @@ sync
 """
 
 # As after a start of the machine: no mark of an earlier login, neither ours nor greetd's.
-FRESH = "rc-service os-greetd stop >/dev/null 2>&1; rm -rf /run/os-greetd /run/greetd*.run; "
-START = "rc-service os-greetd start >/dev/null 2>&1\n"
+FRESH = "rm -rf /run/os-greetd /run/greetd*.run; "
+START = "again\n"
+
+# The last two services of the runlevel (F97): one that fails, and one that takes its time and
+# then says something, as a slow one does. Both stand on the screen long enough to be read.
+STUBS = r"""
+cat > /etc/init.d/zz-broken <<'STUB'
+#!/sbin/openrc-run
+depend() { after *; before zz-slow; }
+start() { ebegin "Starting zz-broken"; eend 1 "zz-broken says why"; }
+STUB
+cat > /etc/init.d/zz-slow <<'STUB'
+#!/sbin/openrc-run
+depend() { after *; }
+start() { ebegin "Starting zz-slow"; sleep 3; einfo "zz-slow has taken its time"; sleep 2; eend 0; }
+STUB
+chmod 755 /etc/init.d/zz-broken /etc/init.d/zz-slow
+ln -s /etc/init.d/zz-broken /etc/init.d/zz-slow /etc/runlevels/default/ && echo STUBS
+sync
+"""
 
 
 def encrypted(q, disk, second):
@@ -290,12 +321,15 @@ def encrypted(q, disk, second):
 
         good, out = m.await_state("shell", 20, "shell_of\nscreen\ngit -C /etc status --porcelain --untracked-files=all | sed 's/^/ETC: /'\n"
                                   "pgrep tmux | sed 's/^/TMUX: /'\nps -o user,args | grep '[t]uigreet' | sed 's/^/GREETER: /'")
+        first = out
         lines, _ = screen_of(out)
         shown = re.sub(r"^SCREEN: .*\n?", "", out, flags=re.M)
         good = good and "SHELL: /bin/bash in /home/" + m.user in out and "TMUX: " not in out and "GREETER: " not in out
         check("Done-check: unlocked by passphrase, the first console lands in a plain `bash -l` of the user, without a password prompt "
               "(no login screen ran, no tmux)", good, shown + "\n".join(lines))
         check("the session has XDG_RUNTIME_DIR, a directory of the user, mode 700", re.search(rf"^RUNTIME: \[/run/user/\d+\] directory 700 {m.user}$", out, re.M), shown)
+        check("every service of the runlevels has started, so there is nothing but the prompt on the screen",
+              re.fullmatch(r"\S+:~\$", "\n".join(x for x in lines if x)), "\n".join(lines))
         check("the reason is recorded: " + (re.search(r"^DECISION: (.*)$", out, re.M) or ["", "none"])[1],
               re.search(rf"^DECISION: {m.user} is logged in: the root \(LUKS2, \S+\) was opened by the boot image, which has no other way than the passphrase$", out, re.M), shown)
         check("/etc has nothing uncommitted after the login but what the test itself put there",
@@ -343,8 +377,8 @@ def encrypted(q, disk, second):
 
         good, out = m.await_state("shell", 5, "kill -9 $(pidof greetd); sleep 3; await login 20")
         check("greetd killed (a crash): the login screen comes back, nobody is logged in", out.rstrip().endswith("STATE: login"), out)
-        out = m.root("rc-service os-greetd restart >/dev/null 2>&1; await login %d; decision" % (20 * SLOW), 90)
-        check("the service restarted: the login screen, nobody is logged in; it says why",
+        out = m.root("again; await login %d; decision" % (20 * SLOW), 90)
+        check("greetd ended and started again by init: the login screen, nobody is logged in; it says why",
               "STATE: login" in out and "DECISION: the login screen: the login screen has been started before in this boot" in out, out)
 
         # The rule, one condition at a time, and the control: with all of them it logs in.
@@ -389,6 +423,7 @@ echo "TIME: $(($(cut -d' ' -f1 /proc/uptime | tr -d .) - t0))"
 """)
         check("a token in the header of the volume: no; taken out again: yes",
               re.search(r"^TOKEN-GONE: yes: ", out, re.M) and "TOKEN-ADD=0" in out and "TOKEN-REMOVE=0" in out and re.search(r"^TOKEN: no: .* has a token", out, re.M), out)
+        print("INFO the first shell came %s s after the root was mounted read-write" % (re.search(r"^CAME: (\S+)$", first, re.M) or ["", "?"])[1])
         print("INFO the whole rule takes %s ms (the mean of ten)" % (re.search(r"^TIME: (\d+)$", out, re.M) or ["", "?"])[1])
         out = m.root(FRESH + "sed -i 's/^autologin=.*/autologin=no/' /etc/conf.d/os-greetd\n" + START
                      + "await login %d; decision; sed -i 's/^autologin=.*/autologin=yes/' /etc/conf.d/os-greetd" % (20 * SLOW), 90)
@@ -424,15 +459,92 @@ def keyed(q, disk):
         check("a key file in the image that was started, none in /etc or on the root: the login screen, and it says why",
               good and "os.unlock" not in (re.search(r"^CMDLINE: (.*)$", out, re.M) or ["", "os.unlock"])[1] and re.search(r"^DECISION: the login screen: the boot image does not say that the passphrase is its only way", out, re.M), out)
         out = m.root(SECTION + r"""
+# From here on it speaks on its screen, as an install with the defaults does (T02.19).
+sed -i '/^[^#]/s/console=ttyS0,115200/loglevel=4/' /etc/kernel/cmdline
 /usr/libexec/os/boot-image 2>&1; echo "AGAIN: $?"
 section > /run/cmdline
+echo "SPEAKS: $(tr ' ' '\n' < /run/cmdline | grep -E '^(console|loglevel)=' | tr '\n' ' ')"
 mount --bind /run/cmdline /proc/cmdline; echo "RULE: $(/usr/libexec/os/os-greetd check)"; umount /proc/cmdline
-""", 120)
+""" + STUBS, 120)
         check("an image made again without the key file has the word: with its kernel command line the answer is yes",
               re.search(r"^AGAIN: 0$", out, re.M) and re.search(r"^RULE: yes: ", out, re.M), out)
+        check("that image speaks on the screen and not on the serial line, for the starts that are looked at", re.search(r"^SPEAKS: console=tty0 loglevel=4 $", out, re.M), out)
+        check("two services are added at the end of the runlevel, one that fails and one that is slow", re.search(r"^STUBS$", out, re.M), out)
         check("no secret in what this start wrote", not leaked(m.vm, [m.password, q.secret_from("PASSPHRASE_FILE")]))
     finally:
         m.close()
+
+
+def on_screen(q, disk, what, words, end, wrong):
+    """F97: machine 1 as a person at its screen sees it, by the picture alone. words: added to
+    its kernel command line; end: the pattern of the login on it; wrong: the numbers of the rows
+    that are not as they should be, from the rows.
+
+    The passphrase is typed on this screen. What the serial line says and the pictures are held
+    in memory only, and from the first key of it on a failure is told by the step it came at and
+    by numbers: no row of the screen, no word of an error (test/login-screen-test.py)."""
+    os.environ.setdefault("FILM_SLOW", str(max(1.0, SLOW)))
+    import film_record as film
+
+    passphrase = q.secret_from("PASSPHRASE_FILE")
+    for _ in range(film.TAKES):
+        place = tempfile.mkdtemp(prefix="screen", dir="/dev/shm")
+        vm = camera = op = None
+        step = "the start of the machine"
+        try:
+            vm = q.Vm(disk, rawdisk=True, screen=f"{place}/qmp", more_cmdline=words, serial_log=False)
+            qmp = film.Qmp(f"{place}/qmp")
+            camera = film.Camera(qmp, "/dev/null", f"{place}/shot.ppm")
+            camera.start()
+            op = film.Operator(vm, qmp, camera)
+            step = "the passphrase"
+            film.unlock(op, passphrase)
+            for step, pattern in (("the service that fails", r"zz-broken failed to start"), ("the slow service", r"zz-slow has taken its time"),
+                                  ("the login", end)):
+                op.wait(step, pattern, timeout=60 * SLOW)
+            time.sleep(1 * SLOW)
+            step = "the look at the screen"
+            first = film.rows(op)
+            time.sleep(5)
+            last = film.rows(op)
+            check(f"{what}: what the services say, and that one failed, can be read up to the login; the login comes after the last of them",
+                  not wrong(last), f"{len(last)} rows; not as they should be: rows {wrong(last)}")
+            # The login screen has a clock.
+            then, now = ([re.sub(r"\d", "0", x) for x in rows] for rows in (first, last))
+            other = [n for n in range(max(len(then), len(now))) if then[n:n + 1] != now[n:n + 1]]
+            check(f"{what}: nothing is written there afterwards", not other, f"{len(then)} rows, 5 s later {len(now)}; not the same: rows {other}")
+            check(f"{what}: no secret on the serial line", not leaked(vm, [passphrase]))
+            return
+        except film.Disturbed as e:
+            print(f"INFO {what}: a message came at the question for the passphrase; started again ({e.numbers})", flush=True)
+        except Exception as e:
+            check(f"{what}: the machine comes to the login", False, f"it stopped at: {step} ({type(e).__name__})")
+            # "" once the passphrase has been typed.
+            text = op.screen_text() if op else ""
+            print("\n".join("  | " + x for x in text.split("\n") if x.strip()), flush=True)
+            return
+        finally:
+            if camera:
+                camera.stop()
+            if vm:
+                vm.close()
+            shutil.rmtree(place, ignore_errors=True)
+    check(f"{what}: the passphrase could be typed", False)
+
+
+def wrong_logged_in(rows):
+    want = [r"Did not start: zz-broken \(see /var/log/messages\)", r"\S+:~\$"]
+    return [n for n in range(max(len(rows), len(want))) if n >= len(rows) or n >= len(want) or not re.fullmatch(want[n], rows[n])]
+
+
+def wrong_login_screen(rows):
+    return [n for n, x in enumerate(rows) if re.search(r"zz-|^ \* |\[ (ok|!!) \]", x)]
+
+
+def on_screens(q, disk):
+    on_screen(q, disk, "the console on the screen, logged in", "", r"^\S+:~[$]", wrong_logged_in)
+    # A word about a key file, which the boot image does not know: the login screen.
+    on_screen(q, disk, "the console on the screen, the login screen", "keyfile=/none", rf"Username: +{os.environ['LOGIN_USER']}\b", wrong_login_screen)
 
 
 def unencrypted(q, disk):
@@ -496,6 +608,7 @@ def live(q):
 def main(q, image):
     encrypted(q, image, "/image/extra-disk.img")
     keyed(q, image)
+    on_screens(q, image)
     unencrypted(q, "/image/extra-disk.img")
     live(q)
     print("login.py: the end", flush=True)

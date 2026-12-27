@@ -589,28 +589,26 @@ def unlock(op, passphrase):
     op.asked_at = at, op.secret(asked, question, passphrase)
 
 
-def ready(op):
-    """Waits until the test disk has its keyboard and mouse set up (test/film-disk-guest.sh):
-    the login does not wait for that, and sway looks for them when it starts."""
-    op.prime()
-    end = time.monotonic() + WAIT
-    while "film-ready" not in (qemu.run_capture(op.vm, "ls /run/film-ready 2>/dev/null", timeout=20 * SLOW)[0] or ""):
-        op.lines()
-        if time.monotonic() > end:
-            raise Stuck(f"the devices of the test disk were not set up within {WAIT:.0f} s")
-        time.sleep(0.2)
+def rows(op):
+    """What is on the screen, row by row, without the cursor, which blinks: at the end of a row,
+    or inside one, as in the login screen, where a frame follows it."""
+    return [re.sub(rf"[_{film_read.UNKNOWN}]", " ", line).rstrip() for line in op.lines()[1] if line.strip()]
 
 
 def login(op):
     """The login of the installed system (T08.1): the passphrase was the only question, the
-    user is in a shell. Then `sway`, typed. When the login starts the session itself, this
+    user is in a shell. The services have started by then: nothing is written to the screen
+    after the prompt (F97). Then `sway`, typed. When the login starts the session itself, this
     function is what changes."""
     prompt = r"^\S+:~[$]"
     question = ("a question for a name or a password", r"\blogin:|[Pp]assword:|Username:")
     at = op.wait("the shell of the user", prompt + REST, timeout=60 * SLOW, last=True, never=question)
     op.found("login", at, prompt, "the prompt of the shell; no question came before it")
-    op.pause(2.0)
-    ready(op)
+    before = rows(op)
+    op.pause(3.0)
+    after = rows(op)
+    if after != before or not re.search(prompt + REST, (after or [""])[-1]):
+        raise Stuck(f"something was written on the screen after the prompt of the shell had come ({len(before)} rows, then {len(after)})")
     # What sway says while it runs would come out on the console, over the prompt, when it ends.
     op.type("sway 2>sway.log\n", pace=0.15)
 
@@ -639,7 +637,9 @@ def terminal(op):
     op.pause(0.8)
 
     op.type("vw run services\n", pace=0.12)
-    row = r"^[> ] \S+ +\[ +(started|stopped) +\]"
+    # The side of the frame, the mark of a state: signs the reader takes for others, or for
+    # none in the finished film.
+    row = r"^\S? +\S+ +(\S )?(started|stopped)( |$)"
     at = op.wait("the services", row)
     op.found("services", at, row, "a row of the table")
     op.pause(1.6)
@@ -658,7 +658,7 @@ def terminal(op):
     op.pause(0.7)
 
     op.type("vw run processes\n", pace=0.12)
-    row = r"^[> ] \d+ +\S+ +[0-9][0-9.]*[kmg]? +\S"
+    row = r"^\S? +(> )?\d+ +[a-z]\S* +[0-9][0-9.]*[kmg]? +\S"
     op.found("processes", op.wait("the processes", row), row, "a row of the table")
     op.pause(2.5)
     op.type("/foot\n", pace=0.2)
