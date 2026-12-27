@@ -1,0 +1,2 @@
+python3 test/secure-boot-test.py
+test/secure-boot.sh
