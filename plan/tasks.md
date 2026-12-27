@@ -489,7 +489,7 @@ Boot time budget. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.3 No listening sockets [M3]
 No listening sockets. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] [pull request 81](https://github.com/gdassori/rangos/pull/81) (T03.5 and T03.3 together), f7cc4b0, run 52110356301, read by the orchestrator, review asked. The Done-checks pass under emulation; `pool.ntp.org` as the source is for CI. Review 2026-12-27: a read of the sockets that fails counts as one that found none; confirmed, with the worker.
+- Status: [~] [pull request 81](https://github.com/gdassori/rangos/pull/81) (T03.5 and T03.3 together), f7cc4b0, run 52110356301, read by the orchestrator, review asked. The Done-checks pass under emulation; `pool.ntp.org` as the source is for CI. Review 2026-12-27: a read of the sockets that fails counts as one that found none; confirmed, with the worker. Corrected locally at d75c181, read by the orchestrator: twelve reads and the control have to succeed, with a regression without a machine. One push follows with T03.4 in it (conflict in test/services.sh), after run 52110356301.
 - Depends: T03.9
 - Done-check: `test/run.sh 'ss -lntu | tail -n +2 | wc -l'` prints 0 (or only NM's DHCP client port, listed).
 - Out of scope: the service overlay itself (T03.9); the Wi-Fi hwsim test (T03.1).
