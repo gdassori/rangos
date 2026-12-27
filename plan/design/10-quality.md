@@ -135,9 +135,10 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   another one left. The part of the graphical smoke test records the film (F80), because the
   disk and its passphrase leave no machine; the job `test` makes it.
 - Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes. T10.18 asks for
-  less than 25 minutes from the start of the first job to the end of the last test. With 80
-  minutes of tests (the lists, the smoke test and the film; 2026-12-27) that takes ten parts:
-  about 20 minutes, 25 on a slow day. The floor is 15 to 20, whatever the number of parts: the
+  less than 25 minutes from the start of the first job to the end of the last test. With 82
+  minutes of tests (the lists, the smoke test and the film) in ten parts it was 21.0 minutes in
+  run 52137985131 (2026-12-27, no job waited for a runner): the build 9:50, the longest part
+  11:09. On a slow day about 25 (estimate). The floor is 15 to 20, whatever the number of parts: the
   build (9 to 13), what a part needs before its first test (1 to 2 and a half) and the longest
   test (smoke test and film 5, `test/greetd.sh` 4 and a half). Not more parts than ten: twenty
   jobs run at once for the repository, which is the parts of two runs; with more branches in CI
