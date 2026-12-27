@@ -39,8 +39,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   `session-tty`, which starts the launcher's text skin on vt1 and falls back to `/bin/bash -l` on the same
   console if the launcher exits abnormally; on the desktop `session-sway` is unchanged and sway shows the
   launcher. The account's login shell stays bash (ruling 1.26), so ssh, `su` and the serial console are as
-  below. Whether the TTY variants take the launcher or keep the bare `bash -l` of this decision is Q08.4;
-  until it is answered the text below is what T08.1 builds, and T08.15 makes the switch. Mechanism
+  below. The TTY variants take the launcher (Q08.4, decided (a)); T08.15 made the switch. Mechanism
   (greetd, autologin after the LUKS passphrase, tuigreet after logout) unchanged.
 - Superseded in part by ruling 1.24/1.25/X21.8: on the installed system there is no `/data`
   partition to test for (root itself is the one encrypted LUKS2 volume, area 4 X21.2) and the
@@ -80,7 +79,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     becomes greetd; what both say goes to the system log. The package's own service `greetd` is not used: its
     configuration is a fixed file, and the decision below is made at each start.
   - `session-tty`: the one place that names what a login starts, for the automatic login and for the one with
-    the password alike. Today `exec $SHELL -l`; T08.15 changes this file and nothing else.
+    the password alike: the launcher, and the login shell when it fails (T08.15, D08.10, "On the first
+    console").
   - `os-status` (D08.2).
 - When the user is logged in without the password. All of this must hold; if anything does not, or cannot be
   told, the login screen asks for the password:
@@ -140,11 +140,11 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   that: `local` declares `after *` and is started last whatever another service declares. So init starts the
   login, as it does every getty, once `openrc default` has ended: nothing of the runlevel is left to write.
   - Up to that moment the screen has the messages of the start, as they come; then the login clears it.
-  - A service that did not start is named in a line above the prompt, by `session-tty`, after either way to log
-    in: `Did not start: <names> (see /var/log/messages)`. It compares the runlevels `sysinit`, `boot` and
+  - A service that did not start is named in a line above the launcher's box (above the prompt when the launcher
+    fails), by `session-tty`, after either way to log in: `Did not start: <names> (see /var/log/messages)`. It compares the runlevels `sysinit`, `boot` and
     `default` with what OpenRC has as started; the reason is in the system log, which the account can read
     (group `wheel`). A service of ours that runs once and is over says so (`service_set_value done yes`,
-    `os-try-gc`). What replaces the shell (T08.15) has to show this too. The login screen itself does not say it;
+    `os-try-gc`). The login screen itself does not say it;
     a daemon that starts and ends later is not told.
   - The login waits until the services of `default` have been started, in whatever order they are, and not for
     the network: iwd, NetworkManager and chronyd (T11.21) go to the background without one (their scripts read;
@@ -434,9 +434,34 @@ rendered to `plan/notes/launcher-{desktop,tty}-{dark,light}.png`.
 
 The process on vt1 is supervised by `session-tty`, a short script: it runs the launcher, and when the launcher
 exits with a status other than "log out" it starts `bash -l` on the same console and prints one line saying
-so. A broken launcher can therefore never leave a console with nothing on it. This is the one design decision
-left to the user for the TTY variants (Q08.4): the alternative is to keep D08.1's bare `bash -l` there and
-make the launcher desktop-only.
+so. A broken launcher can therefore never leave a console with nothing on it. (Q08.4, decided 2026-12-25: (a),
+the TTY variants have it as well as the desktop.)
+
+**On the first console** (T08.15, 2026-12-27; `cli/data/session/session-tty`, tested by `test/login.py`).
+- The launcher runs with `--home` and is left in one way, the system row `log out`: status 0, `session-tty` ends,
+  and the login screen comes back. `Esc` does not leave it. In a launcher started by hand the row says that only the
+  one a login started can end the session; it needs no verb of `rang`.
+- Every other status (3, a signal, a program that is not there) gives the login shell of the account on the same
+  console, blank but for `The launcher ended (status N). This is a shell: exit logs out.`; the status is in the
+  system log too. The launcher is not started again in that login, so the bound on a launcher that always fails is
+  one start for each login, and a login after the first of a boot needs the password.
+- `session-tty` starts it with job control, so that the console comes back to it when the launcher is killed
+  while a program has it, and puts the modes of the terminal back: a killed launcher cannot.
+- It starts it through the login shell (`$SHELL -lc "exec os-launcher ..."`, fixed words only). No shell comes first any more, and what
+  `/etc/profile`, `/etc/profile.d` and the user's own files set (the settings of mise, the PATH) has to hold
+  for the programs started from the box. A file of the user that ends the shell, or that starts something else in
+  its place on this console, does so here as it did in the shell of D08.1.
+- What a login has to be told stands above the box, a line each, from files named by `--notice`: the notice of a
+  full disk (`/run/os/disk.notice`, T04.6) and the services that did not start (F97). The files are read when the
+  launcher starts, each time a file in `/run/os` changes and with the clock, so a disk that fills up while the box
+  is on the screen is told at once; a login shell alone tells it only when it starts. On a console of 25 rows the
+  box moves down to make room and keeps the ten rows it needs.
+- The console of the kernel sends `M-Enter` as `ESC` and Enter, one after the other, and the launcher could read the
+  first alone: it was then the keys Esc and Enter, by chance. An Enter or a digit that comes within 50 ms of an
+  Esc is now the key with Alt.
+- `exit` in the shell of `M-Enter` brings the box back at once, whatever the last command's status was. The screen is held
+  (`[exit N] press a key`) for a shell only when it failed within 1.5 s, which is a shell that did not come up.
+- The login shell in `/etc/passwd` stays what it is; ssh, `su` and the serial console are unchanged.
 
 **Candidates considered.** The package mirror was not reachable from the design session (the proxy refused
 it) and there was no container daemon there, so the design was written with no package size measured:
@@ -792,7 +817,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 - R08.4: Wayland offers no isolation between same-uid apps (certain, medium). Mitigation: sandbox boundary (D08.5), honesty in docs.
 - R08.5: no screen reader at v1.0 (certain, medium for blind developers). Mitigation: Q08.3; TTY keyboard-only operation.
 - R08.6: tmux prefix `C-Space` collides with an editor binding (low, low). Mitigation: configurable in `~/.tmux.conf.local` (superseded path, was `/data/home/.tmux.conf.local`). <!-- privacy-check: allow: tmux dotfile suffix, not a hostname -->
-- R08.7: the launcher on vt1 fails and leaves a console nobody can use (low, high). Mitigation: `session-tty` falls back to `bash -l` on any abnormal exit (D08.10, T08.15 tests it by killing the launcher).
+- R08.7: the launcher on vt1 fails and leaves a console nobody can use (low, high). Mitigation: `session-tty` falls back to `bash -l` on any abnormal exit (D08.10, "On the first console"; `test/login.py` kills it, by itself and under a program, and makes it fail at every start).
 - R08.8: the surface skin (layer surface, software drawing) misses its size or latency budget (medium, low). Mitigation: the text skin in a floating foot ships first and stays as the fallback (D08.10, T08.18, T08.19; precedent Q07.1).
 - R08.9: a same-uid process plants a look-alike `.desktop` file or a program in `~/.local/bin` (low, medium). Mitigation: `user` tag, system rows rank first, the footer shows the real argv (D08.10 Security).
 - R08.10: a user who wanted a shell prompt meets a box (certain for some, low). Mitigation: one keystroke to a shell (`M-Enter`, `Mod+Return`), Q08.4 lets the user keep bash on the TTY variants.
@@ -802,7 +827,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 - Q08.1: Decided 2026-12-24 (ruling 1.23): (a) yes, autologin when the root is encrypted (superseded: was "`/data`"), else no.
 - Q08.2: Decided 2026-12-24 (ruling 1.23): (a) v1.0 if T08.4 shows the delta under 15 MB xz; otherwise (b) v1.1.
 - Q08.3: Decided 2026-12-24 (ruling 1.23): (a) none for v1.0; (b) TTY only (`espeakup`) as a v1.1 milestone; say so on the website.
-- Q08.4 (open, ruling 1.36): is the launcher also what vt1 shows after login on the TTY variants (`core-hw`, `core-vm`)? (a) yes: `session-tty` starts the launcher, falls back to `bash -l` if it fails, the account's shell stays bash; (b) no: the TTY variants keep the bare `bash -l` of D08.1 and the launcher is desktop-only plus `rang launcher`. Recommendation: (a), the ruling says "default of the OS", not of the desktop. Blocks T08.15.
+- Q08.4: Decided 2026-12-25 (ruling 1.38): (a). The question was: is the launcher also what vt1 shows after login on the TTY variants (`core-hw`, `core-vm`)? (a) yes: `session-tty` starts the launcher, falls back to `bash -l` if it fails, the account's shell stays bash; (b) no: the TTY variants keep the bare `bash -l` of D08.1 and the launcher is desktop-only plus `rang launcher`. Recommendation: (a), the ruling says "default of the OS", not of the desktop. Built by T08.15.
 - Q08.5 (open, ruling 1.36): the launcher's key on the desktop. (a) `Mod+Space` for the launcher (as `M-Space` on the TTY), the agent window moves to `Mod+a` (as `M-a`), `Mod+d` stays as a second launcher binding; (b) keep D08.9 as approved: launcher `Mod+d`, agent `Mod+Space`. Recommendation: (a). Blocks T08.18 (the binding only).
 - Q08.6 (open, ruling 1.36): the launcher's name. (a) no name of its own: `rang launcher`, binary `os-launcher`; (b) a short name of the user's choosing, in the line of `ao` and `smith`, with a collision check like T05.10 before it is used. Recommendation: (a) until the user gives one; a rename later touches one binary and one verb. Blocks nothing.
 

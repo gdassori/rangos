@@ -4,6 +4,7 @@
 //! text when a state file changes and when the minute does (some milliseconds, for a shell
 //! that reads four files). What it prints comes from files other programs write, so it is
 //! sanitised and cut short here.
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -11,6 +12,9 @@ use view_core::sanitize;
 
 /// The line is never longer than this many characters.
 const LINE_MAX: usize = 120;
+
+/// No more lines than this are taken from one file of a notice.
+const NOTICE_MAX: usize = 8;
 
 /// Where the status comes from. `standard` is the running system; tests point it at
 /// fixtures.
@@ -70,6 +74,14 @@ pub fn clock() -> (String, u64) {
     (format!("{:02}:{:02}", tm.tm_hour, tm.tm_min), (60 - tm.tm_sec.clamp(0, 59)) as u64)
 }
 
+/// What the files say, for the lines above the box: sanitised, empty lines left out. A file
+/// that is not there says nothing.
+pub fn notices(files: &[PathBuf]) -> Vec<String> {
+    let text = |f: &PathBuf| fs::read(f).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let line = |l: &str| sanitize::line(l.trim_end());
+    files.iter().flat_map(|f| text(f).lines().take(NOTICE_MAX).map(line).collect::<Vec<_>>()).filter(|l| !l.is_empty()).collect()
+}
+
 /// Calls `changed` each time a file of `dir` is written, made, renamed or removed: the
 /// state files are watched, never read on a timer (D08.10, "Idle cost"). The watching is
 /// a thread that sleeps in the kernel until then. `false` when the directory cannot be
@@ -110,7 +122,6 @@ pub fn watch(dir: &Path, changed: impl Fn() + Send + 'static) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -153,6 +164,19 @@ mod tests {
         let (clock, left) = clock();
         assert!(clock.len() == 5 && clock.as_bytes()[2] == b':' && (1..=60).contains(&left), "{clock} {left}");
         assert_eq!(line.len(), "agent:one  net:wlan0  bat:87%+  ".len() + 5, "it ends with the time: {line}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_notices_are_the_lines_of_the_files_that_are_there() {
+        let dir = fixture("notices");
+        let (a, b, gone) = (dir.join("a"), dir.join("b"), dir.join("gone"));
+        fs::write(&a, "one\n\n\x1b[2Jtwo\n").unwrap();
+        fs::write(&b, "n\n".repeat(100)).unwrap();
+        let said = notices(&[gone, a, b]);
+        assert_eq!(said[..2], ["one", "^[[2Jtwo"]);
+        assert_eq!(said.len(), 2 + NOTICE_MAX);
+        assert!(notices(&[]).is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

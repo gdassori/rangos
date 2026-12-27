@@ -238,7 +238,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
     and every five minutes. Nothing that already runs on the installed system has a timer, and D04.11's weekly backup wants cron
     too; a run takes milliseconds. `crond` gets `-l 9`, or each start would be a line in the system log.
   - **What it does.** The percentage is `df`'s. From 90 %: the notice `/run/os/disk.notice` (in memory: it can be written when the
-    disk is full), which `/etc/profile.d/diskwatch.sh` shows in an interactive login shell. From 95 %: empties `/var/cache/apk`
+    disk is full), which `/etc/profile.d/diskwatch.sh` shows in an interactive login shell, and the launcher on the first console above its box (T08.15). From 95 %: empties `/var/cache/apk`
     (not while apk holds its lock) and `~/.cache/mise` of every account with a uid from 1000, and nothing else. From 98 %: the notice
     says that programs are about to fail. Under 90 % the notice goes. A purge is one line in the system log.
   - **Whose rights.** `~/.cache` belongs to the account and may hold any link, while the watcher is root. So the cache of an account

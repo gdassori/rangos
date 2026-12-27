@@ -37,8 +37,7 @@ import qemu
 
 SLOW = film_record.SLOW
 QUESTION = r"[Ee]nter passphrase for \S+:"
-# After it the user is logged in (T08.1): the prompt of the shell, with no question before it.
-PROMPT = r"^\S+:~[$]"
+# After it the user is logged in (T08.1): the launcher (T08.15), with no question before it.
 LOGIN = ("a question for a name or a password", r"\blogin:|[Pp]assword:|Username:")
 # The firmware writes on every console it finds, the serial line too; its last words are that
 # it starts the disk. An escape sequence says nothing to anybody.
@@ -134,9 +133,8 @@ def boot(case):
     except Exception:
         case.check("the passphrase can be typed on the keyboard", False)
         return
-    # On the last line: the login comes after the services, which write nothing after it (F97).
-    case.comes("and starts the system: the shell of the user is on the screen, and no question for a name or a password came before it",
-               PROMPT + film_record.REST, last=True, never=LOGIN)
+    case.comes("and starts the system: the launcher of the user is on the screen, and no question for a name or a password came before it",
+               film_record.BOX, never=LOGIN)
     case.silent("the serial line asked nothing and said nothing")
 
 
