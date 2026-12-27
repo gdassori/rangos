@@ -1,0 +1,14 @@
+# The hardware clock (D03.6): it runs in UTC, and is set from the system's clock at shutdown.
+clock="UTC"
+# The kernel has set the system's clock from it already, before anything was started.
+clock_hctosys="NO"
+
+# A clock that has lost its battery starts years ago, where no certificate is valid yet. The
+# system's is then set to the time this system was built, in seconds since 1970, before any
+# service that asks for the clock starts. chronyd sets it right once there is a network.
+build_date=@BUILD_DATE@
+start_post() {
+	[ "$(date +%s)" -lt "$build_date" ] || return 0
+	ewarn "The clock is older than this system: it continues from $(date -u -d "@$build_date")"
+	date -s "@$build_date" >/dev/null
+}

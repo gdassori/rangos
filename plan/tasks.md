@@ -489,7 +489,7 @@ Boot time budget. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.3 No listening sockets [M3]
 No listening sockets. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] [pull request 81](https://github.com/gdassori/rangos/pull/81) (T03.5 and T03.3 together), f7cc4b0, run 52110356301, read by the orchestrator, review asked. The Done-checks pass under emulation; `pool.ntp.org` as the source is for CI. Review 2026-12-27: a read of the sockets that fails counts as one that found none; confirmed, with the worker. Corrected locally at d75c181, read by the orchestrator: twelve reads and the control have to succeed, with a regression without a machine. One push follows with T03.4 in it (conflict in test/services.sh), after run 52110356301. T03.4 is on main (86f6d14); the worker merges it and pushes once run 52110356301 is over. Run 52110356301 on f7cc4b0 (before the correction) is green, 63 of 63. Pushed at 8c53e9a with main (T03.4) and the correction, run 52124786442, recheck asked. Rechecked by the other agent at 8c53e9a: no blocker. It goes in when run 52124786442 is green.
+- Status: [x] done 2026-12-27: [pull request 81](https://github.com/gdassori/rangos/pull/81) squash-merged as f8856b8, reviewed by the other agent at 8c53e9a (no blocker, after one correction: a read that fails is no proof). Evidence: run 52124786442 on 8c53e9a, 64 of 64, read by the orchestrator: six checks of twelve samples each find no listener: core-vm, core-hw and desktop with and without a card, and the installed system.
 - Depends: T03.9
 - Done-check: `test/run.sh 'ss -lntu | tail -n +2 | wc -l'` prints 0 (or only NM's DHCP client port, listed).
 - Out of scope: the service overlay itself (T03.9); the Wi-Fi hwsim test (T03.1).
@@ -503,7 +503,7 @@ elogind, doas, power. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.5 Time [M3]
 Time. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] [pull request 81](https://github.com/gdassori/rangos/pull/81) (T03.5 and T03.3 together), f7cc4b0, run 52110356301, read by the orchestrator, review asked. The Done-checks pass under emulation; `pool.ntp.org` as the source is for CI. Review 2026-12-27: no blocker for the clock; the pull request waits for the correction of T03.3. Run 52110356301 on f7cc4b0 is green, 63 of 63, film made: with the hardware clock at 2000-01-01 the clock is right to 2-3 s on core-hw, desktop and the installed system, and never before the build's time. Open: the push with main and T03.3's correction, its run, the recheck. Pushed at 8c53e9a with main (T03.4) and the correction, run 52124786442, recheck asked. Rechecked by the other agent at 8c53e9a: no blocker. It goes in when run 52124786442 is green.
+- Status: [x] done 2026-12-27: [pull request 81](https://github.com/gdassori/rangos/pull/81) squash-merged as f8856b8, reviewed by the other agent at 8c53e9a (no blocker, after one correction: a read that fails is no proof). Evidence: run 52124786442 on 8c53e9a, 64 of 64, read by the orchestrator: with the hardware clock at 2000-01-01 no date is before BUILD_DATE, `chronyc tracking` shows a source of the pool on core-hw, desktop and the installed system, and the clock is right to 2 to 3 s.
 - Depends: T03.9
 - Done-check: with RTC set to 2000-01-01, boot gives a date at or after `BUILD_DATE`; `chronyc tracking` shows a source when online.
 - Out of scope: the service overlay (T03.9); power/lid/battery (T03.4); the boot-time budget (T03.2).
