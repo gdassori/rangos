@@ -18,7 +18,7 @@ if [ -z "${INDEX_LOCK_FIXTURE:-}" ]; then
 	bin=${BIN:-$ROOT/out/bin}
 	[ -x "$bin/rang" ] && [ -x "$bin/ao" ] || { echo "index-lock.sh: no $bin/rang and ao: ./build.sh all" >&2; exit 2; }
 	# shellcheck disable=SC2086  # DOCKER_ARGS: more words for docker, for a run by hand
-	exec docker run --rm --cap-add SYS_PTRACE -e INDEX_LOCK_FIXTURE=1 ${DOCKER_ARGS:-} \
+	exec docker run --rm --cap-add SYS_PTRACE -e INDEX_LOCK_FIXTURE=1 -e PRODUCT_ID="$PRODUCT_ID" ${DOCKER_ARGS:-} \
 		-v "$bin":/bins:ro -v "$TESTDIR/index-lock.sh":/index-lock.sh:ro \
 		"alpine:${ALPINE_BRANCH#v}" sh /index-lock.sh
 fi
@@ -130,6 +130,34 @@ rang apply >/tmp/log 2>&1 && rc=0 || rc=$?
 check "what somebody staged while the killed one ran is staged still, and only that" \
 	eval '[ $rc = 1 ] && [ "$(staged)" = motd ] && [ -z "$(leftovers)" ] && [ "$(git show :motd)" = theirs ] && says "that record is complete now"'
 git restore --staged motd && git checkout -q -- motd
+
+# --- a repository that cannot be read: each verb says what that means for it, not git's words
+# about what a stopped operation left; and that is still there when it can be read again. ---
+wants figlet tree
+killed $AT $moves rang apply
+before=$(leftovers | sort)
+mkdir -p "/var/lib/$PRODUCT_ID/try" && : > "/var/lib/$PRODUCT_ID/try/figlet"
+mv $G/objects /tmp/objects
+said=""
+unread() {
+	want=$1; shift
+	"$@" >/tmp/log 2>&1 && rc=0 || rc=$?
+	[ $rc = 1 ] && [ "$(tail -n 1 /tmp/log)" = "$want" ] || said="$said [$*: $rc, $(tail -n 1 /tmp/log)]"
+}
+unusable="/etc is not a usable git repository (git -C /etc status); nothing was changed"
+unread "ao: $unusable" ao --yes mksh
+unread "ao: $unusable" ao try --yes mksh
+unread "ao: $unusable" ao rm --yes tree
+unread "rang apply: $unusable" rang apply
+unread "rang rollback: git log: fatal: not a git repository (or any of the parent directories): .git; nothing was changed" rang rollback "$to"
+unread "ao: cannot read the package record of /etc (git ls-tree: fatal: not a git repository (or any of the parent directories): .git); nothing was removed and the try records are kept" /usr/libexec/os/ao-priv gc
+kept=$(ls "/var/lib/$PRODUCT_ID/try")
+mv /tmp/objects $G/objects; rm "/var/lib/$PRODUCT_ID/try/figlet"
+echo "$said" >/tmp/log
+check "/etc/.git cannot be read: ao, ao try, ao rm, rang apply, rang rollback and the cleanup after a try say what they always said" \
+	eval '[ -z "$said" ] && [ "$kept" = figlet ] && [ "$(leftovers | sort)" = "$before" ]'
+rang apply >/tmp/log 2>&1 && rc=0 || rc=$?
+check "when it can be read again the record is completed" eval '[ $rc = 0 ] && settled && says "that record is complete now"'
 
 # --- the lock of another git, and what cannot be told. ---
 wants tree
