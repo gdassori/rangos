@@ -56,7 +56,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 | boot | modules, hostname, bootmisc, seedrng, sysctl, `os-data` (area 4), `os-state` | same | same |
 | default | udhcpc on eth0, chronyd, syslog, `os-netstate`, os-ready (QC4 b) | dbus, networkmanager, chronyd, syslog, elogind, greetd, `os-netstate`, os-ready | as core-hw + bluetooth, tz/regdom applied by `os-locale` |
 | user session (not OpenRC) | tmux | tmux | sway, pipewire, wireplumber, pipewire-pulse, mako, dbus session |
-- Amended 2026-12-26 (T03.9): core-vm stays minimal: `networking` and os-ready today, `os-netstate` with T08.2; chronyd, syslog, seedrng and sysctl of its column are not built.
+- Amended 2026-12-26 (T03.9): core-vm stays minimal: `networking`, `os-netstate` (T08.2) and os-ready; chronyd, syslog, seedrng and sysctl of its column are not built.
 
 - **Installed system (new, X21.2).** Boot order changes because root is no longer tmpfs: the
   initramfs built by `mkinitfs` (carries `cryptsetup` and the keymap, X21.2) prompts for the
@@ -66,22 +66,49 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `networkmanager`, `chronyd`, `syslog`, `elogind`, `greetd`, `os-netstate`, `os-ready`); there
   is no `os-data`/`os-state` step (D03.9, superseded) because `/etc` and `/var` are already
   the persistent root, not a RAM overlay needing bind mounts from `/data`. `zram` swap is
-  started in `boot` (`zram-init`, X21.2); no hibernation, no resume cmdline.
+  started in `boot` (`os-zram`, D04.6); no hibernation, no resume cmdline.
 - `hwdrivers`, `udev-settle` and `acpid` are not enabled (D03.2, D03.7); `mdev` runs on core-vm only.
 - iwd is started by its own init script (`iwd` in `default`); on core-vm it exits because linux-virt
   has no cfg80211 (measured, spike S2: `iwd [stopped]`, harmless, disabled on core-vm).
 - **As built (T03.9), core-hw and desktop, live medium.** Started: `sysinit` devfs, dmesg, udev,
   udev-trigger; `boot` modules, hwclock (D03.6; syslog needs a clock service), hostname, sysctl,
   bootmisc, seedrng, `os-data`; `default` syslog, klogd (D03.8), dbus, elogind, iwd, networkmanager,
-  chronyd, os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
+  chronyd, `os-netstate` (T08.2), os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
   NetworkManager has the interfaces alone. The wired interface is `eth0`: eudev has no rule that
-  renames network interfaces. Not in the image yet: greetd (T08.1), `os-netstate` (T08.2),
+  renames network interfaces. greetd is on the installed system only (T08.1), where init starts it
+  after the runlevel `default` and not in it (F97, D08.1): the first console of the live medium is
+  the installer's. Not in the image yet:
   `os-fwtrace` (T03.7), `os-state` and `os-locale` (no task; T04.11 reads the regulatory domain and
   the keymap). core-vm is byte for byte what it was, so it has no chronyd, syslog, seedrng or
   sysctl, which the table gives it.
+- **As built (T11.21), installed system.** The paragraph "Installed system" above decides, not the
+  medium: an install from core-vm gives the same system as one from core-hw. `sysinit` devfs,
+  dmesg, udev, udev-trigger (eudev, D03.2: NetworkManager needs it; no mdev, no hwdrivers); `boot`
+  modules, sysctl, hostname, bootmisc, seedrng, hwclock; `default` syslog, klogd, dbus, elogind,
+  iwd, networkmanager, chronyd. `networking` is not enabled. The configuration is
+  `overlay-hw/etc/{NetworkManager,conf.d,network}`: build.sh puts it in every variant's image
+  under `/usr/share/os/installed`, the installer copies it from there. The one difference D03.8
+  asks for is in the file itself: `conf.d/syslog` gives a ring in memory when the root is in
+  memory, and `/var/log/messages` (2 MiB, 8 older files) when it is on a disk.
+- Wi-Fi joined on the medium (T11.21): the installer copies NetworkManager's profile
+  (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only a file that
+  the `/etc` repository ignores (X22), asked of git for each one. What is at the destination
+  already, or a link on the way, is left as it is and counted as not carried over. Not iwd's file in
+  `/var/lib/iwd`: NetworkManager holds the passphrase and gives it to iwd, which writes its own.
+  Only with proof of a join: a time above 0 for the profile, from NetworkManager itself
+  (`connection.timestamp`; measured with 1.58: set at once when a connection is up, and in the file
+  `/var/lib/NetworkManager/timestamps` at the same moment) or, if it does not answer, from that
+  file. Unknown means no: a mistyped passphrase leaves a profile as well. Wired profiles stay
+  behind. How many are carried over, not carried over or could not be is said, never a name; none
+  of it stops the install, which is complete by then.
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
   modules. The drivers of the network cards are not in the image yet (T02.17), so iwd has no device.
+- None of these services waits for a connection before it returns, so the login that comes after them does
+  not either (measured: networkmanager 0.1 s, chronyd 0.01 s, also with a connection on which nothing
+  answers; `test/installed-network.sh` compares a start with a card and one without). One that fails has its
+  line in `/var/log/messages`. `XDG_RUNTIME_DIR` comes from `pam_elogind` alone; the other module
+  `base-session` would take, `pam_rundir`, is not installed.
 - Nothing listens on the network. chronyd holds a UDP socket on a random port while it looks up its
   NTP pool, 5 s at most and again at each retry without a network; it serves no time (no `allow`).
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
@@ -118,7 +145,12 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     7.3.11 config, spike S4), so ACLs work on devtmpfs.
 - Rejected: seatd (no runtime dir, no logind API, no sleep handling: we would rebuild half of
   elogind in shell); polkit (not needed, D03.5).
-- Verified: elogind starts and provides sessions is NOT yet verified here; T03.4.
+- Verified (T08.1, 2026-12-26, `test/greetd.sh`): on the installed system the session greetd opens has
+  `XDG_RUNTIME_DIR`, made by `pam_elogind`.
+- Verified (T03.4, `test/power.sh`, installed disk in QEMU): `loginctl list-sessions` has that session;
+  `loginctl poweroff` and the power key end the machine, so `acpid` stays out (R03.3 did not happen); sleep and
+  waking work. The lid and a real laptop are not verified. Without polkit elogind refuses `loginctl suspend`,
+  `reboot` and `poweroff` to the user ("Access denied"): the user's way is `rang power` (D03.7).
 
 ### D03.4 Users and privilege: doas
 - Decision: `DEFAULT_USER` (recipe) is created by the installer: uid 1000, shell `/bin/bash`
@@ -140,7 +172,18 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Honest limit: the agent has the same uid as the user, so doas stops silent escalation, not a
   malicious same-uid process. The sandbox (6) is the boundary for that.
 - Rejected: sudo (size, sudoers surface); polkit (python/glib weight, JS rules); `su` only (no audit trail).
-- Verified: not yet. T03.4 checks per-tty `persist` behaviour on Alpine doas 6.8.2.
+- As built (T03.4, doas 6.8.2, measured). The rules are files the installer writes in `/etc/doas.d`:
+  `10-wheel.conf` (`permit persist :wheel`), `ao.conf` (D05.1), `power.conf` (D03.7). The account is in `wheel`
+  only; the other groups come with what needs them.
+  - `persist` is narrower than a tty: it belongs to one shell process on one terminal, for five minutes. A script
+    or a second shell on the same terminal is asked again. `doas -n` fails while a password would be needed, even
+    in those five minutes.
+  - A program without a terminal is refused ("a tty is required") and cannot give the password on stdin.
+  - Hole: for those five minutes a program of the same account that reaches the tmux socket can type
+    `doas <command>` into the shell that has the timestamp (`tmux send-keys`) and is root. The sandbox of an agent
+    (T06.5) must not have the tmux socket. The other way to type into a terminal, TIOCSTI, is off for everyone
+    (`dev.tty.legacy_tiocsti=0`).
+  - `priv-run` is in the image and on the disk; nothing calls it before T06.2.
 
 ### D03.5 Networking: NetworkManager + iwd, iproute2
 - Packages: networkmanager, networkmanager-wifi, networkmanager-cli, networkmanager-tui (nmtui,
@@ -151,6 +194,22 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Access control: without polkit a non-root `nmcli` is refused ("Not authorized to control
   networking"); with `auth-polkit=false` it works (spike S2b, user `u1`). Any local user may
   change networking: acceptable on a single-user laptop; documented.
+- **Who can read a Wi-Fi passphrase (T11.21, measured 2026-12-26, NetworkManager 1.58).** The
+  profile is mode 0600, root's, but with `auth-polkit=false` NetworkManager answers every local
+  user who asks for it: `nmcli -s -g 802-11-wireless-security.psk connection show <network>` prints
+  it to an account in no special group, on the medium and on the installed system
+  (`test/installed-network.sh` checks that it is so). The mode of the file keeps it from a copy of
+  the disk's files and from the history of `/etc`, not from the programs of a session, an agent
+  that reaches the system bus included. `connection.permissions=user:<other>` does not change it.
+  Ways to close it, none taken: (a) `auth-polkit=root-only`: the user can then no longer change
+  networks at all without `doas`; (b) polkit (`polkit-elogind` and 3 packages it needs, 0.8 MiB
+  beside what is there), one more daemon with rights of root, and rules to write; (c) a policy file
+  for the bus, `/etc/dbus-1/system.d`, of one rule that refuses `GetSecrets` of
+  `org.freedesktop.NetworkManager.Settings.Connection` to everyone but root: no package; tried in a
+  container: the user gets nothing, root does, and the user still connects, disconnects and changes
+  a profile, whose passphrase stays. Its price: `nmcli -s` no longer shows the user a passphrase
+  they typed (`doas` is needed for it), a profile the user clones is without it, and `nmtui` and
+  the desktop's tools have to be tried with it.
 - Ethernet: NM auto-creates "Wired connection 1" with DHCP. Spike S2: `nmcli -t device` shows
   `eth0:ethernet:connected`, `ip -4 addr` shows `10.0.2.15/24`, default route and DNS from NM.
 - Wi-Fi in the live image: `nmcli device wifi connect`, `nmtui`, and the installer's first screen
@@ -220,6 +279,27 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   to do; `acpid` is 86 KiB but a second owner of the same events. If T03.4 shows elogind cannot
   power off cleanly under OpenRC, acpid is the fallback (core-vm only needs the QEMU power button).
 - Rejected: tlp, power-profiles-daemon (dependencies above); `s2idle` forced off (no evidence).
+- As built (T03.4); this replaces what differs above.
+  - Verbs: `rang power [profile <saver|balanced|performance>|suspend|off|reboot]` and
+    `rang brightness [--keyboard] [<n>%|+<n>%|-<n>%]`. Sleep is `rang power suspend`; there is no `rang suspend`.
+  - What the machine does not have is an answer, not an error: exit 0, `"available":false` and a `reason` in words
+    (`rang power --json` has `null` for it, `suspend` false). Failing at something the machine has is an error. A
+    caller reads `done` or `available`, not the exit status alone.
+  - Root: `/usr/libexec/os/power-priv` behind `permit nopass`, because the keys of the machine do the same without a
+    password. It knows these words and nothing else. So any program of the account can turn the machine off, an
+    agent too, until its sandbox (T06.5: no new privileges) stops doas; the text for agents says not to.
+  - The udev rule runs `rang power auto`: it sets a profile only when the source of the power changes, so the
+    choice of the person stays until then. A change whose profile was refused is tried again at the next event.
+  - The first control that has a profile (the firmware's, then each processor's) decides on it: when that one
+    refuses, nothing is changed and `rang` fails. A processor that refuses beside it is tolerated.
+  - No `brightnessctl`: `rang` writes the value itself, needs no group `video`, and never sets a screen below its
+    lowest step.
+  - On the first console the rows `suspend`, `reboot` and `power off` of the launcher ask `y/N`, then hand the screen
+    to `rang power`: what it says stays there until a key, so that the box is not under the lines of the shutdown.
+  - Not built: the notice at 10 % and the sleep at 4 % (`os-battery`, no task has it), and a lock when the machine
+    wakes on the console. Until then a low battery is only the field `bat:9%-`, red in the tmux session and plain
+    under the box of the launcher. Whoever builds the notice writes it to a file in `/run/os` and names that in
+    `session-tty` (`--notice`, D08.10): on the first console no login shell comes first that would show it.
 
 ### D03.8 Logs
 - Decision: busybox `syslogd` + `klogd` (Alpine `syslog` service). Live medium (X21.1):
@@ -404,6 +484,10 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `rang win list`/`win act`/`win agent` (T08.5) are every verb named in D03.7, D08.4 and D08.5; each is
   now an owning task's row, each task depends on this skeleton, and each Done-check runs the verb with
   `--json` (below).
+- Amendment (2026-12-26, T04.6, T05.12): 0 to 3 mean the same for every verb. A verb may add statuses from 4 on for
+  outcomes a script has to tell apart; they belong to that verb and are listed in the man page. `ao`, `rang apply`,
+  `rang rollback`: 5, done and recorded, but the boot image is not that of the installed kernel. `rang repair`: 4,
+  damage is left; 5, repaired and clean now.
 - Amendment (decided 2026-12-25 by the orchestrator, finding F73; the owner may overrule): the form of
   `--help`. The bound stays: at most 25 lines, and no line over 80 columns. A binary whose usage line and
   one line per verb (name and summary) fit in 25 lines prints exactly that, the full form: up to 24 verbs.

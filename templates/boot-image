@@ -1,0 +1,337 @@
+#!/bin/sh
+# Makes the boot image of the installed system: one EFI file with the kernel, the
+# processor's microcode, the initramfs and the kernel command line (T02.18, D02.9).
+#
+# It is a hook of the package kernel-hooks (/etc/kernel-hooks.d/50-boot-image.hook links
+# here), which apk runs after any change under /lib/modules: whoever installs, upgrades or
+# removes the kernel, `apk`, `ao` or `rang apply`, goes through it. The installer makes the
+# first image with it too. By hand, as root and without arguments: the image is made again
+# for the kernel that is installed.
+#
+# Usage: boot-image [--unchecked] [<kernel flavor> [<new version> [<old version>]]]
+#   --unchecked: writes to the ESP although no check at boot has found it in order. Right only
+#   where this system has not been started from its disk: for the installer, which has just made
+#   the partition, and from the live medium, after fsck.vfat has found nothing there.
+#   The other arguments are those of kernel-hooks, which never gives that one. Only the flavor
+#   counts, and only linux-lts is started by this system: for another one nothing is done. The
+#   version is asked of the installed package.
+#
+# What holds, whatever fails and wherever it is interrupted:
+#   - one run at a time: a run under apk and one by hand use the same names, so everything
+#     from the first look at them to the end is done under a lock ($LOCK). A second run says
+#     that it waits, and fails when it has waited too long; without the lock nothing is done;
+#   - the new image is written beside the one in use, compared with what was made, and only
+#     then renamed: no step writes into an image that worked. Between the two renames the
+#     name of the image is free for a moment; the boot loader then starts the other entry,
+#     which is the image that was in use until then;
+#   - the image it replaces is kept as <image>.bak, if it is of another kernel, and has an
+#     entry of the boot loader (written by the installer). An image made again for the same
+#     kernel does not push the older kernel out;
+#   - the modules of the kernels of both images stay under /lib/modules. apk removes those
+#     of the kernel it replaces, and an image without them would start a system that can
+#     load no driver: not of the network, nor of the file system of the ESP, which is what
+#     a repair needs. A second set of hard links to them is kept under $KEEP for that.
+# Without $CHECKED (esp-check makes it at boot when it knows the ESP to be in order), or with its
+# notice, nothing is written there: a new image on a damaged file system is how the good one is
+# lost. Status 3. Where /run cannot be written an old $CHECKED could stay: there the lock, which is
+# beside it, cannot be opened.
+# A failure says what is on the ESP after it, and ends with status 1, which kernel-hooks
+# repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
+# transaction of apk).
+# Nothing secret is read here: the ESP can be read by whoever holds the disk.
+#
+# One word of the kernel command line is this program's own (T08.1, D08.1): os.unlock=ask. It
+# is put into an image whose initramfs was looked at and can open the root with the typed
+# passphrase and in no other way (only_passphrase), and the login of the first console goes by
+# it. The image says so itself, because what /etc says later is not what an image was made
+# from. The word is never taken from /etc/kernel/cmdline.
+set -u
+set -o pipefail
+
+FLAVOR=lts
+ESP=/boot/efi
+IMAGE=$ESP/Alpine/linux-$FLAVOR.efi
+OLD=$IMAGE.bak
+# The one place of the kernel command line: written by the installer, read here. Lines that
+# start with "#" are left out, the others are joined.
+CMDLINE=/etc/kernel/cmdline
+RELEASE=/usr/share/kernel/$FLAVOR/kernel.release
+STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
+MODULES=/lib/modules
+# What of mkinitfs decides how the root is opened.
+INIT=/usr/share/mkinitfs/initramfs-init
+FINDFS=/sbin/nlplug-findfs
+# What the features of the installer bring into an initramfs, without a leading usr/: the
+# files mkinitfs always makes, programs and libraries, modules and firmware, keymaps.
+KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|init'\
+'|media/(cdrom|floppy|usb)|s?bin/[^/]+|lib/[^/]+\.so(\.[0-9.]+)?|lib/(modules|firmware|mdev)(/.*)?'\
+'|etc/(fstab|group|passwd|mdev\.conf|apk|(apk/keys|modprobe\.d|keymap)(/[^/]+)?))$'
+KEEP=/var/lib/boot-image/modules
+LOCK=/run/boot-image.lock
+CHECKED=/run/esp.checked
+NOTICE=/run/os/esp.notice
+# Seconds. A run takes some ten; a slow machine a few minutes.
+LOCK_WAIT=300
+
+say() { echo "boot-image: $*"; }
+tmp=
+# Not empty while $IMAGE.new is this run's own: what another run has there is not removed.
+mine=
+# What is true of the boot image if this run fails now: the second line of every failure.
+state="this run has not changed the boot image"
+status=1
+cleanup() {
+	[ -z "$mine" ] || rm -f "$IMAGE.new"
+	[ -z "$tmp" ] || rm -rf "$tmp"
+}
+fail() {
+	{
+		say "ERROR: $*"
+		say "ERROR: $state"
+		say "ERROR: when that is put right, run as root: /usr/libexec/os/boot-image"
+	} >&2
+	exit "$status"
+}
+
+# image_version <image>: the kernel version recorded in it; nothing if there is no such
+# image or it cannot be read. What is printed is used as the name of a directory.
+image_version() {
+	[ -s "$1" ] || return 0
+	rm -f "$tmp/uname"
+	objcopy -O binary --only-section=.uname "$1" "$tmp/uname" 2>/dev/null || return 0
+	iv=$(tr -d '\000\n' < "$tmp/uname" 2>/dev/null) || return 0
+	case $iv in */* | *[[:space:]]*) ;; [0-9]*-"$FLAVOR") echo "$iv" ;; esac
+}
+
+# keep_modules <version>: hard links to its modules in $KEEP, which outlive the package.
+keep_modules() {
+	rm -rf "$KEEP/$1.new"
+	mkdir -p "$KEEP" && cp -al "$MODULES/$1" "$KEEP/$1.new" && rm -rf "${KEEP:?}/$1" && mv "$KEEP/$1.new" "$KEEP/$1" && return 0
+	rm -rf "$KEEP/$1.new"
+	return 1
+}
+
+# restore_modules: puts what is kept back under /lib/modules where it is gone.
+restore_modules() {
+	for d in "$KEEP"/*; do
+		v=${d##*/}
+		# <version>.new is what an interrupted keep_modules left.
+		case $v in *.new) continue ;; esac
+		if [ ! -d "$d" ] || [ -e "$MODULES/$v/modules.dep" ]; then continue; fi
+		rm -rf "${MODULES:?}/$v"
+		cp -al "$d" "$MODULES/$v" || say "WARNING: cannot put the modules of kernel $v back" >&2
+	done
+}
+
+# in_initramfs <module>: it is among the files of the initramfs, or built into the kernel.
+in_initramfs() {
+	grep -q "/$1\.ko" "$tmp/files" || grep -q "/$1\.ko" "$MODULES/$ver/modules.builtin"
+}
+
+# take_back: the image of kernel $now, which this run has renamed to $OLD, gets its name
+# back; $state says how that went. The older image that was $OLD until then is gone.
+take_back() {
+	if [ -e "$IMAGE" ]; then return 0; fi
+	gone=
+	if [ -n "$had" ] && [ "$had" != "$now" ]; then gone="; the image before it, of kernel $had, is gone"; fi
+	if mv -f "$OLD" "$IMAGE"; then
+		state="the boot image was NOT replaced: this machine still starts with the image it had, of kernel $now$gone"
+		sync -f "$ESP" || state="$state; $ESP cannot be synced: whether the disk has all this is not known"
+	else
+		state="the boot image was NOT replaced, and the image it had, of kernel $now, could not get its name back: it is $OLD, which the boot loader starts as the previous kernel$gone"
+	fi
+}
+
+# only_passphrase: whether the initramfs just made can open the root with the passphrase
+# somebody types, and in no other way; $why says what speaks against it. Its init and the
+# program that opens the volume are, byte for byte, those of the package mkinitfs: they take
+# a key file only when the kernel command line names one, which the login looks at (os-greetd).
+# And there is nothing in it that the features of the installer do not bring: no key file, no
+# token plugin of cryptsetup, no file of a feature of somebody's own. The installed files are
+# asked, not apk's database: while apk runs its hooks that is still the one from before.
+# Each step is asked whether it worked; one that did not refuses the word, whatever it wrote.
+only_passphrase() {
+	why="the list of the initramfs cannot be read"
+	[ -s "$tmp/files" ] && sed 's|^\./||; s|^usr/||' "$tmp/files" > "$tmp/plain" && sort "$tmp/files" > "$tmp/sorted" || return 1
+	strange=$(grep -vE "$KNOWN" "$tmp/plain")
+	case $? in
+		1) ;;
+		0) why="the initramfs has a file of another feature: $(echo "$strange" | head -n 1)"; return 1 ;;
+		*) return 1 ;;
+	esac
+	twice=$(uniq -d "$tmp/sorted") || return 1
+	if [ -n "$twice" ]; then why="the initramfs has a file twice"; return 1; fi
+	# One name each: without a name cpio would unpack everything.
+	why="the initramfs does not have one init and one ${FINDFS##*/}"
+	init=$(grep -xE '(\./)?init' "$tmp/files") && findfs=$(grep -xE "(\./)?(usr/)?${FINDFS#/}" "$tmp/files") || return 1
+	case $init:$findfs in :* | *: | *[[:space:]]*) return 1 ;; esac
+	why="no temporary directory"
+	mkdir "$tmp/look" || return 1
+	# To the end of what the kernel gets: cpio stops after the first archive, the kernel does
+	# not, so only zeros may follow it.
+	why="the initramfs cannot be unpacked to look into it, or has something after its end"
+	$unpack < "$tmp/initramfs" 2> /dev/null | (
+		cd "$tmp/look" && cpio -id "$init" "$findfs" 2> /dev/null && rest=$(tr -d '\000' | wc -c) && [ "$rest" -eq 0 ]
+	) || return 1
+	why="its init is not $INIT"
+	[ -f "$tmp/look/$init" ] && [ ! -L "$tmp/look/$init" ] && cmp -s "$INIT" "$tmp/look/$init" || return 1
+	why="its ${FINDFS##*/} is not $FINDFS"
+	[ -f "$tmp/look/$findfs" ] && [ ! -L "$tmp/look/$findfs" ] && cmp -s "$FINDFS" "$tmp/look/$findfs" || return 1
+	why=
+}
+
+unchecked=
+if [ "${1:-}" = --unchecked ]; then unchecked=1; shift; fi
+if [ -n "${1:-}" ] && [ "$1" != "$FLAVOR" ]; then
+	say "the kernel linux-$1 is installed beside linux-$FLAVOR; this system starts linux-$FLAVOR, the boot image stays as it is"
+	exit 0
+fi
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+command -v flock > /dev/null 2>&1 || fail "no flock on this system: the lock $LOCK cannot be taken"
+# Root's alone: whoever can open the file can hold the lock.
+(umask 077 && : >> "$LOCK") 2> /dev/null || fail "the lock $LOCK cannot be opened"
+exec 9>> "$LOCK"
+waited=0
+until flock -n 9; do
+	if [ "$waited" -ge "$LOCK_WAIT" ]; then fail "the lock $LOCK could not be taken in $LOCK_WAIT seconds: another run holds it"; fi
+	if [ "$waited" -eq 0 ]; then say "another run is making the boot image: waiting for it, $LOCK_WAIT seconds at most"; fi
+	sleep 1
+	waited=$((waited + 1))
+done
+
+# make_image: everything below, under the lock. What it reads of the system it reads here.
+make_image() {
+	tmp=$(mktemp -d /tmp/boot-image.XXXXXX) || fail "no temporary directory"
+
+	# First what apk has just removed: from here on a failure leaves a system that works.
+	restore_modules
+
+	mountpoint -q "$ESP" || fail "no EFI system partition is mounted at $ESP"
+	now=$(image_version "$IMAGE")
+	kept=$(image_version "$OLD")
+	if [ -n "$now" ]; then
+		state="the boot image was NOT replaced: this machine still starts with the image it had, of kernel $now"
+	elif [ -e "$IMAGE" ]; then
+		state="the boot image was NOT replaced: $IMAGE is what it was, and its kernel cannot be read"
+	elif [ -n "$kept" ]; then
+		state="no new boot image was written: there is no $IMAGE, the boot loader starts $OLD, of kernel $kept"
+	else
+		state="no new boot image was written, and there is none on $ESP"
+	fi
+
+	if [ -z "$unchecked" ] && { [ ! -f "$CHECKED" ] || [ -e "$NOTICE" ]; }; then
+		status=3
+		why=$(head -n 1 "$NOTICE" 2>/dev/null) && [ -n "$why" ] && why="$why What to do is in $NOTICE" ||
+			why="it was not checked at this boot. Start the machine again, which checks it"
+		fail "nothing is written to $ESP now: $why"
+	fi
+
+	ver=$(cat "$RELEASE" 2>/dev/null) || ver=
+	if [ -z "$ver" ]; then
+		say "linux-$FLAVOR is not installed any more; the boot image stays as it is${now:+ (kernel $now)}"
+		exit 0
+	fi
+
+	grep -q '^[^#]' "$CMDLINE" 2>/dev/null || fail "no kernel command line in $CMDLINE"
+
+	say "making the boot image of kernel $ver"
+	mkinitfs -q -o "$tmp/initramfs" "$ver" || fail "mkinitfs could not make the initramfs of kernel $ver"
+
+	# mkinitfs does not notice everything that goes wrong in it: the archive has to be whole
+	# and to hold what opens and mounts the root of this system.
+	initfscomp=$(. /etc/mkinitfs/mkinitfs.conf > /dev/null 2>&1; echo "${initfscomp:-gzip}")
+	if [ "$initfscomp" = none ]; then unpack="cat"; else unpack="$initfscomp -dc"; fi
+	# cat: a decompressor that nobody reads to its end would fail for that alone.
+	$unpack < "$tmp/initramfs" | (cpio -t && cat > /dev/null) > "$tmp/files" 2> /dev/null || fail "the initramfs of kernel $ver is damaged"
+	missing=
+	grep -qx '\(\./\)\?init' "$tmp/files" || missing="$missing init"
+	grep -q "/modules/$ver/modules\.dep\$" "$tmp/files" || missing="$missing modules.dep"
+	in_initramfs ext4 || missing="$missing ext4"
+	if grep -q '^[^#]*cryptroot=' "$CMDLINE"; then
+		grep -q '/cryptsetup$' "$tmp/files" || missing="$missing cryptsetup"
+		in_initramfs dm-crypt || missing="$missing dm-crypt"
+	fi
+	[ -z "$missing" ] || fail "the initramfs of kernel $ver lacks:$missing"
+
+	# The command line of the image: that of the file, without a word of ours in it, and the
+	# word if the initramfs has earned it.
+	grep '^[^#]' "$CMDLINE" | sed -E 's/(^|[[:space:]])os\.unlock[^[:space:]]*//g' > "$tmp/cmdline" || fail "cannot read $CMDLINE"
+	if grep -qE '^[^#]*os\.unlock' "$CMDLINE"; then say "os.unlock in $CMDLINE is left out: only this program sets it"; fi
+	if ! grep -q 'cryptroot=' "$tmp/cmdline"; then
+		: # no root to open, nothing to say about it
+	elif only_passphrase; then
+		echo "os.unlock=ask" >> "$tmp/cmdline"
+	else
+		say "WARNING: $why: the first console will ask for the password of the account when this image was started" >&2
+	fi
+
+	# The microcode goes before the initramfs: the kernel takes it from there at its very
+	# start, and nowhere else.
+	microcode=
+	for u in /boot/intel-ucode.img /boot/amd-ucode.img; do
+		if [ -f "$u" ]; then microcode="$microcode $u"; fi
+	done
+	# Without -k: the version is then the one the kernel file itself has, and is compared.
+	# shellcheck disable=SC2086
+	efi-mkuki -c "$tmp/cmdline" -S "$STUB" -o "$tmp/image" "/boot/vmlinuz-$FLAVOR" $microcode "$tmp/initramfs" ||
+		fail "efi-mkuki could not make the image of kernel $ver"
+	made=$(image_version "$tmp/image")
+	[ "$made" = "$ver" ] || fail "/boot/vmlinuz-$FLAVOR is kernel ${made:-unknown}, the modules are of $ver"
+	# shellcheck disable=SC2086
+	objcopy -O binary --only-section=.initrd "$tmp/image" "$tmp/initrd" &&
+		cat $microcode "$tmp/initramfs" | cmp -s - "$tmp/initrd" || fail "the image of kernel $ver does not hold its initramfs"
+
+	# On the ESP: beside, compare, rename.
+	mkdir -p "${IMAGE%/*}"
+	mine=1
+	rm -f "$IMAGE.new"
+	if ! cp "$tmp/image" "$IMAGE.new"; then
+		rm -f "$IMAGE.new"
+		fail "cannot write the image to $ESP: it needs $(($(stat -c %s "$tmp/image") / 1024)) KiB, $(df -k "$ESP" | awk 'END { print $(NF - 2) }') KiB are free"
+	fi
+	sync -f "$ESP" || fail "cannot sync $ESP after the new image was written beside the old one"
+	cmp -s "$tmp/image" "$IMAGE.new" || fail "what is on $ESP is not the image that was written there"
+
+	# The two renames. No signal is taken from here on: it would leave them half done.
+	trap '' HUP INT TERM
+	had=$kept
+	moved=
+	if [ -n "$now" ] && [ "$now" != "$ver" ]; then
+		mv -f "$IMAGE" "$OLD" || fail "cannot rename $IMAGE to $OLD"
+		moved=1
+		if ! sync -f "$ESP"; then
+			take_back
+			fail "cannot sync $ESP after $IMAGE was renamed to $OLD"
+		fi
+		kept=$now
+	fi
+	if ! mv -f "$IMAGE.new" "$IMAGE"; then
+		[ -z "$moved" ] || take_back
+		fail "cannot rename the new image to $IMAGE"
+	fi
+	mine=
+	if ! sync -f "$ESP"; then
+		# The new image is in place, as far as the system can tell. Its modules are kept, and
+		# nothing is thrown away: the disk may still have the state before.
+		keep_modules "$ver" || say "WARNING: cannot keep the modules of kernel $ver for later (is the disk full?)" >&2
+		state="the boot image WAS replaced: $IMAGE is of kernel $ver${kept:+, $OLD of kernel $kept}; whether the disk has all this is not known"
+		fail "cannot sync $ESP after the new image was renamed to $IMAGE"
+	fi
+
+	# The modules of the two images, and of no third one.
+	keep_modules "$ver" || say "WARNING: cannot keep the modules of kernel $ver for later (is the disk full?)" >&2
+	for d in "$KEEP"/*; do
+		v=${d##*/}
+		case $v in "$ver" | "$kept") continue ;; esac
+		rm -rf "$d" "${MODULES:?}/$v"
+	done
+	say "$IMAGE starts kernel $ver${kept:+; the image of kernel $kept is kept as $OLD}"
+}
+# 9>&-: this shell keeps the lock, the programs it starts do not get it: one that outlives a
+# run that was killed cannot hold up the next.
+make_image 9>&-

@@ -27,6 +27,7 @@
 //! - `plain`: the line prompt for a terminal that cannot address the cursor.
 //! - `job`: a program in the foreground of the terminal, and the terminal back.
 //! - `status`: the status fields under the box.
+//! - `window`: a program in a tmux window of its own, for the launcher in a popup.
 //! - `session`: the flags, and which of the two modes runs.
 pub mod account;
 pub mod ao;
@@ -49,6 +50,7 @@ pub mod state;
 pub mod status;
 pub mod system;
 pub mod text;
+pub mod window;
 
 #[cfg(test)]
 mod skin_tests;

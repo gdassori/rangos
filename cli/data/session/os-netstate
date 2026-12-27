@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+# os-netstate (T08.2, D08.2): keeps /run/os/net.state, the network's part of the status line,
+# up to date. The program is rang under a second name (cli/src/netstate.rs). It waits for
+# nothing at its start, so neither does the boot.
+description="Write the state of the network for the status line"
+supervisor=supervise-daemon
+command=/usr/libexec/os/os-netstate
+respawn_delay=2
+respawn_max=0
+
+depend() {
+	# The login comes after all services (/etc/inittab), so a status line has the network from
+	# its first moment. Not after what brings the network up: this one hears of it from the
+	# kernel.
+	after dbus
+}
+
+stop_post() {
+	# Nobody keeps it up to date now: the status line says "off", not what was true once.
+	rm -f /run/os/net.state
+}

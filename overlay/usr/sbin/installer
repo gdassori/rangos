@@ -2,10 +2,12 @@
 # Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
 # (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
 # boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
-# root account, wired networking, the package front door `ao` with its one doas rule (T05.2),
-# the settings mise runs with (T05.7),
+# root account, the network of the live medium with the Wi-Fi joined on it (T11.21), the
+# package front door `ao` with its doas rule (T05.2), the settings mise runs with (T05.7),
+# the way from the user to root (doas), power and the swap in memory (T03.4, T04.4),
 # `rang` with the shipped agent definitions and the service that writes the agent state at
-# every boot (T06.8), and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
+# every boot (T06.8), the login on the first console with the shell and tmux it needs (T08.1),
+# and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
 # everything the seven installer views call (T11.3, D11.1): the views hold no logic, every
 # check and every refusal is here.
 #
@@ -30,6 +32,9 @@
 #                               missing, empty or unusable is refused before the disk is
 #                               touched. The passphrase can come from stdin
 #                               (--passphrase-file -), but not with --background.
+#                               The installed system asks for the disk's passphrase, and
+#                               shows its messages, on its screen. --serial-console: on the
+#                               serial line ttyS0 instead, with a login there (T02.19).
 #                               The firmware packages are those `plan` shows; if the
 #                               package index cannot give them the disk is not touched.
 #   plan and run also take --described-machine <file>, for tests only: the firmware is
@@ -41,10 +46,10 @@
 #
 # The wizard (the views of /usr/share/<product id>/installer, run one after the other by
 # /usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
-#   installer answers <file>    takes hostname, user, the two secret files, timezone and
-#                               packages_extra from an answers file as the wizard's
-#                               answers. Never the disk: it is chosen, and its name typed,
-#                               in the disk step.
+#   installer answers <file>    takes hostname, user, the two secret files, timezone,
+#                               packages_extra and serial_console from an answers file as
+#                               the wizard's answers. Never the disk: it is chosen, and
+#                               its name typed, in the disk step.
 #   installer next              prints the step to show: the one a view asked for with
 #                               `step`, else the current one again (the first one on a
 #                               fresh system). Status 1 when the wizard is over.
@@ -92,6 +97,8 @@
 #   timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
 #                        if tzdata is not installed
 #   packages_extra       optional; extra apk package names, space-separated
+#   serial_console       optional; "yes": the installed system asks and answers on its serial
+#                        line ttyS0, not on its screen (--serial-console); "no" is the default
 #
 # Example: test/answers.toml.
 
@@ -367,11 +374,11 @@ firmware_rows() {
 					for (k = 3; k <= n; k++) if (!matches(field[d, k], p[k])) break
 					if (k <= n) continue
 					by[d] = add(by[d], $2)
-					a = substr($3, 1, 1)
-					if (a == "-") none[d, $2] = 1
-					else if (a == "?") maybe[d] = add(maybe[d], $2)
-					else if (a == "!") { absent[d] = add(absent[d], $2); lacks[d] = substr($3, 2) }
-					else if (a == "=") { other[d] = add(other[d], $2); from[d] = substr($3, 2) }
+					mark = substr($3, 1, 1)
+					if (mark == "-") none[d, $2] = 1
+					else if (mark == "?") maybe[d] = add(maybe[d], $2)
+					else if (mark == "!") { absent[d] = add(absent[d], $2); lacks[d] = substr($3, 2) }
+					else if (mark == "=") { other[d] = add(other[d], $2); from[d] = substr($3, 2) }
 					else {
 						takes[d] = add(takes[d], $2)
 						q = split($3, pk, ",")
@@ -625,19 +632,46 @@ install_locked() {
 # against (node is), 2.8 MiB installed; mise itself is not a package of the system. Both
 # are installed anyway, as dependencies of binutils (which efi-mkuki needs): naming them
 # adds no file to the target, it keeps them there whatever becomes of that dependency.
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub git doas libstdc++ libgcc"
+# kernel-hooks (T02.18, D02.9): runs what makes the boot image after every change of the
+# kernel, whoever made it (install_boot_image).
+# dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
+
+# The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
+BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
+
+# The network, the time and the log (T11.21, D03.1, D03.5, D03.6; install_network below): what
+# recipe.conf gives the hardware variants for them (PACKAGES_core_hw).
+NETWORK_PACKAGES="eudev dbus elogind networkmanager networkmanager-wifi networkmanager-cli networkmanager-tui iwd wireless-regdb iproute2 chrony"
+# Becoming root under the name scripts use, sudo (T03.4, D03.4; install_doas below).
+DOAS_PACKAGES="doas-sudo-shim"
+# The configuration of all of them, as the tree it is on the installed system.
+INSTALLED_FILES=/usr/share/os/installed
+# The login on the first console (T08.1, D08.1, D03.3; install_login below): greetd and its
+# login screen; elogind, whose PAM module gives the session its XDG_RUNTIME_DIR (and dbus,
+# which it talks over); bash, the shell of the account (ruling 1.26, D03.4); tmux, for
+# `rang session` (T08.10).
+LOGIN_PACKAGES="greetd greetd-tuigreet elogind dbus bash tmux"
 
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
 
 # etc_git <git arguments...>: git on the target's /etc, run inside the target. Neither a
 # system nor a per-user git configuration is read: only the repository's own settings count.
+# No maintenance (F109): git commit starts it by itself, and newer versions of git leave it
+# running in the background, where its lock files come and go under the chown of seed_etc_git
+# and it keeps the target from being unmounted. Options of the command, not settings of the
+# repository: on the installed system git looks after it as after any other.
 etc_git() {
-	in_target env HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C /etc "$@"
+	in_target env HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+		git -c maintenance.auto=false -c gc.auto=0 -C /etc "$@"
 }
 
-# write_etc_gitignore <file>: what in /etc is not kept in its history, one reason per entry.
-# Everything else in /etc is tracked, the account databases included (D04.14: the whole tree).
+# write_etc_gitignore <file>: what in /etc is not kept in its history, one reason per entry:
+# state a machine rewrites, and the secrets and machine-local files of X22
+# (plan/design/00-cross-area.md). Everything else in /etc is tracked. The names of X22 are
+# also a list in cli/src/diff.rs (secret_kind): `rang diff` reports such a file, and no
+# commit of `ao` or `rang apply` holds one, whatever became of this file.
 write_etc_gitignore() {
 	cat > "$1" <<GITIGNORE
 # Written by the installer (T04.13). /etc is a git repository (D04.14); everything in it is
@@ -654,6 +688,31 @@ write_etc_gitignore() {
 # keys, the machine id; D04.14, D09.8): secrets stay out of any history, which keeps a copy
 # of every version for good.
 /$PRODUCT_ID/secrets/
+
+# Password hashes, the copies the account tools leave (-) and the file they write (+).
+/shadow
+/shadow-
+/shadow+
+/gshadow
+/gshadow-
+/gshadow+
+
+# The identity of this machine: written once, by the first program that needs one.
+/machine-id
+
+# SSH host keys: made on this machine, the public half with the private one.
+/ssh/ssh_host_*_key
+/ssh/ssh_host_*_key.pub
+/dropbear/dropbear_*_host_key
+
+# Network connections with their secrets (Wi-Fi passphrases, logins).
+/NetworkManager/system-connections/
+/iwd/*.psk
+/iwd/*.8021x
+
+# Key files of encrypted disks. One that /etc/crypttab names elsewhere in /etc has to be
+# added here by hand; "rang diff" reports it until then.
+/cryptsetup-keys.d/
 GITIGNORE
 }
 
@@ -664,10 +723,12 @@ GITIGNORE
 # system needs git anyway (every later change to /etc is a commit), the live medium has no
 # other use for it, and the repository is then written by the very git version that will
 # read it.
-# /etc holds secrets (shadow), and so does every object of this repository: .git is
-# root-owned and mode 0700, and its content is created under umask 077. The repository is
-# also told to keep its own files at 0600 whatever the umask of a later git run
-# (core.sharedRepository), so that root's usual umask 022 never opens one up.
+# No password hash, key or machine id is in the commit (write_etc_gitignore, X22). What is
+# in it may still be a file only root may read (a mode 0600 configuration file), and every
+# object of the repository is a copy of one: .git is root-owned and mode 0700, and its
+# content is created under umask 077. The repository is also told to keep its own files at
+# 0600 whatever the umask of a later git run (core.sharedRepository), so that root's usual
+# umask 022 never opens one up.
 # The identity is fixed and comes from PRODUCT_ID only - no person, no host name. It is
 # recorded in the repository's own configuration too, so that a later commit by root never
 # falls back to one derived from the machine's host name.
@@ -748,21 +809,190 @@ root_locked() {
 	esac
 }
 
-# install_network (F35): the installed system brings the loopback interface up and asks for
-# an address on the first wired interface, at boot, the way the live medium does (D03.2).
-# With no such interface, or no cable, boot goes on without one. Wi-Fi and NetworkManager
-# (D03.5) come with the service set of a later task.
-install_network() {
-	[ -e "$target/etc/init.d/networking" ] || die "no networking service in $target (it is part of the base package set)"
-	cat > "$target/etc/network/interfaces" <<'INTERFACES'
-# Written by the installer. Loopback, and DHCP on the first wired interface when there is one.
-auto lo
-iface lo inet loopback
+# install_boot_image <kernel command line> (T02.18, D02.9): the program that makes the boot
+# image, the link by which kernel-hooks runs it after every change of the kernel, and the
+# first image, made by that same program: there is one way to make it. The command line is
+# kept in /etc/kernel/cmdline and nowhere else; the program reads it there. Run with /dev,
+# /proc and the ESP of the target mounted.
+install_boot_image() {
+	[ -x /usr/libexec/os/boot-image ] || die "no /usr/libexec/os/boot-image on this medium (it is part of the image)"
+	[ -d "$target/etc/kernel-hooks.d" ] || die "no kernel-hooks in $target (it is part of the base package set)"
+	mkdir -p "$target/usr/libexec/os" "$target/etc/kernel"
+	cp /usr/libexec/os/boot-image "$target/usr/libexec/os/boot-image"
+	chown 0:0 "$target/usr/libexec/os/boot-image"
+	chmod 755 "$target/usr/libexec/os/boot-image"
+	ln -sf /usr/libexec/os/boot-image "$target/etc/kernel-hooks.d/50-boot-image.hook"
+	cat > "$target/etc/kernel/cmdline" <<CMDLINE
+# Written by the installer. The kernel command line of this system, on one line. It is part
+# of the boot image: after a change, run /usr/libexec/os/boot-image as root.
+$1
+CMDLINE
+	# The cryptsetup feature opens the root (D02.10). mkinitfs's own trigger is switched off:
+	# it would make a second initramfs, /boot/initramfs-lts, which nothing starts. The one it
+	# has made while the packages were installed goes, with its note beside the modules, which
+	# would otherwise outlive them.
+	sed -i 's/^features="/features="cryptsetup /' "$target/etc/mkinitfs/mkinitfs.conf"
+	echo 'disable_trigger=yes' >> "$target/etc/mkinitfs/mkinitfs.conf"
+	# mdev leaves the nodes in /dev alone in the initramfs (F107, D02.10). mkinitfs puts the
+	# file that $mdev names into every image, and reads this after its own default.
+	cat > "$target/etc/mkinitfs/mdev.conf" <<'MDEVCONF'
+# Written by the installer: what mdev does in the initramfs of this system; part of the boot
+# image: after a change, run /usr/libexec/os/boot-image as root.
+# mdev runs once for each event of the kernel, several at a time. When the driver of the
+# firmware's screen gives way to that of the graphics card, both are /dev/dri/card0: a "remove"
+# of the first that is handled late took the node of the second away, and no desktop could
+# start. The kernel makes and removes every node itself, in order, so mdev does neither: that
+# is the "!" of each rule. What is left to it are the drivers and the links to the disks.
+$MODALIAS=.*	root:root 0660 ! @modprobe -q -b "$MODALIAS"
+fb0	root:root 0660 ! @modprobe -q -b fbcon
+(dasd|mmcblk|nbd|nvme|sd[a-z]|sr[0-9]|vd[a-z]|xvd[a-z]).*	root:root 0660 ! */lib/mdev/persistent-storage
+usb[0-9]+	root:root 0660 ! */lib/mdev/usbdev
+.*	root:root 0660 !
+MDEVCONF
+	echo 'mdev=/etc/mkinitfs/mdev.conf' >> "$target/etc/mkinitfs/mkinitfs.conf"
+	rm -f "$target/boot/initramfs-lts" "$target"/lib/modules/*/initramfs-suffix
+	# --unchecked: nothing has booted from this disk, and its ESP was made a moment ago.
+	in_target /usr/libexec/os/boot-image --unchecked || die "the boot image of $target could not be made"
+	[ -s "$target$BOOT_IMAGE" ] || die "no boot image written"
+}
 
-auto eth0
-iface eth0 inet dhcp
-INTERFACES
-	ln -sf /etc/init.d/networking "$target/etc/runlevels/boot/networking"
+# install_network (T11.21, F84, D03.1, D03.5): the network, time and log services of the
+# hardware variants of the live medium, on every installed system, also on one installed from
+# core-vm, whose own small set is for tests. NetworkManager is the only manager of the
+# interfaces: `networking` is not enabled, and no boot waits for an address. It needs udev,
+# so the device manager is eudev here (D03.2), not mdev.
+# Their configuration is $INSTALLED_FILES, which build.sh fills from overlay-hw/: the medium
+# and the disk have the same files, and none is written here.
+install_network() {
+	[ -d "$INSTALLED_FILES/etc" ] || die "no $INSTALLED_FILES on this medium (it is part of the image)"
+	(cd "$INSTALLED_FILES" && find . -type f) | while IFS= read -r in_f; do
+		in_f=${in_f#./}
+		mkdir -p "$target/${in_f%/*}" && cp "$INSTALLED_FILES/$in_f" "$target/$in_f" &&
+			chown 0:0 "$target/$in_f" && chmod "$(stat -c %a "$INSTALLED_FILES/$in_f")" "$target/$in_f" || exit 1
+	done || die "cannot copy $INSTALLED_FILES to $target"
+	for s in udev udev-trigger; do
+		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
+		ln -sf "/etc/init.d/$s" "$target/etc/runlevels/sysinit/$s"
+	done
+	for s in syslog klogd dbus elogind iwd networkmanager chronyd; do
+		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
+		ln -sf "/etc/init.d/$s" "$target/etc/runlevels/default/$s"
+	done
+}
+
+# wifi_uuid <file>: true if it is a NetworkManager profile of a Wi-Fi network; $wu is its
+# uuid, empty if it has none. Reads no other line of the file than these two.
+wifi_uuid() {
+	wu=$(awk -F= '/^\[/ { s = $0 }
+		s == "[connection]" && ($1 == "type" || $1 == "uuid") { v[$1] = $2 }
+		END { print v["type"], v["uuid"] }' "$1" 2>/dev/null) || return 1
+	case $wu in 'wifi '* | '802-11-wireless '*) wu=${wu#* } ;; *) return 1 ;; esac
+}
+
+# wifi_joined <uuid>: true if NetworkManager has a time at which it was connected with this
+# profile, on this medium. Anything else is no: a mistyped passphrase leaves a profile too,
+# with the time 0 or none. NetworkManager itself is asked first (it knows a join of this
+# moment), then the file it keeps the times in.
+wifi_joined() {
+	case $1 in '' | *[!A-Za-z0-9-]*) return 1 ;; esac
+	wj=$(timeout 10 nmcli -g connection.timestamp connection show uuid "$1" 2>/dev/null) ||
+		wj=$(awk -F= -v u="$1" '/^\[/ { s = $0 }
+			s == "[timestamps]" && $1 == u { t = substr($0, length(u) + 2) }
+			END { print t }' /var/lib/NetworkManager/timestamps 2>/dev/null) || return 1
+	case $wj in '' | *[!0-9]*) return 1 ;; *[1-9]*) return 0 ;; esac
+	return 1
+}
+
+# put_wifi <file>: copies one profile of the medium to the disk ($cw_dir), if the repository
+# of /etc ignores it there. What is there already, or a link on the way, is not touched: the
+# copy is made in a new file of our own, which `ln` puts in place without overwriting. Its
+# name begins with a dot, so NetworkManager would not read it.
+put_wifi() {
+	for cw_d in "$target/etc" "$target${cw_dir%/*}" "$target$cw_dir"; do
+		[ ! -L "$cw_d" ] || return 1
+	done
+	cw_to=$target$cw_dir/${1##*/}
+	[ ! -e "$cw_to" ] && [ ! -L "$cw_to" ] || return 1
+	etc_git check-ignore -q -- "${cw_dir#/etc/}/${1##*/}" && mkdir -p "$target$cw_dir" || return 1
+	cw_tmp=$(umask 077 && mktemp "$target$cw_dir/.wifi-XXXXXX") || return 1
+	cw_rc=0
+	etc_git check-ignore -q -- "${cw_dir#/etc/}/${cw_tmp##*/}" && cp "$1" "$cw_tmp" &&
+		chown 0:0 "$cw_tmp" && chmod 600 "$cw_tmp" && ln -T "$cw_tmp" "$cw_to" || cw_rc=1
+	rm -f "$cw_tmp"
+	return $cw_rc
+}
+
+# carry_wifi (T11.21): the Wi-Fi networks joined on this medium, with their passphrases, so
+# that a laptop without a cable has a network at its first start. The files are
+# NetworkManager's own (/etc/NetworkManager/system-connections), copied as they are, mode
+# 0600. Not iwd's /var/lib/iwd: NetworkManager decides which network is joined and gives iwd
+# the passphrase; iwd then writes its file by itself.
+# A passphrase never goes into the history of /etc (X22). So this runs after the install
+# commit, and only a file is written that the repository ignores: git is asked of each one.
+# The name of a file is the name of the network: nothing here prints one, and the messages
+# of the programs that would are not shown. What cannot be carried over does not stop the
+# install, which is complete at this point: the network is joined again on the new system.
+carry_wifi() {
+	cw_dir=/etc/NetworkManager/system-connections
+	cw_n=0 cw_unknown=0 cw_failed=0
+	for f in "$cw_dir"/*; do
+		[ -f "$f" ] && [ ! -L "$f" ] && wifi_uuid "$f" || continue
+		if ! wifi_joined "$wu"; then
+			cw_unknown=$((cw_unknown + 1))
+		elif put_wifi "$f" 2>/dev/null; then
+			cw_n=$((cw_n + 1))
+		else
+			cw_failed=$((cw_failed + 1))
+		fi
+	done
+	[ "$cw_n" -eq 0 ] || log "Wi-Fi networks joined on this medium and carried over: $cw_n"
+	[ "$cw_unknown" -eq 0 ] || log "Wi-Fi networks not carried over, because this medium was never connected to them: $cw_unknown"
+	[ "$cw_failed" -eq 0 ] || log "WARNING: Wi-Fi networks joined on this medium that could not be carried over: $cw_failed. Join them again on the installed system: nmtui, or nmcli --ask device wifi connect <network>"
+}
+
+# install_login_text (F93): what a text login shows is this medium's own text, not that of the
+# packages alpine-release and alpine-baselayout, which own the two files. An upgrade of theirs
+# leaves a file under /etc that was changed as it is, and puts its own beside it (.apk-new).
+install_login_text() {
+	for t in issue motd; do
+		[ -s "/etc/$t" ] || die "no /etc/$t on this medium (it is part of the image)"
+		cp "/etc/$t" "$target/etc/$t"
+		chown 0:0 "$target/etc/$t"
+		chmod 644 "$target/etc/$t"
+	done
+}
+
+# install_esp_check (F93, D02.9): the check of the ESP before each mount at boot. A service of
+# its own and not the number in /etc/fstab: what it does with a damaged one is in the program.
+install_esp_check() {
+	[ -x /usr/libexec/os/esp-check ] || die "no /usr/libexec/os/esp-check on this medium (it is part of the image)"
+	cp /usr/libexec/os/esp-check "$target/usr/libexec/os/esp-check"
+	cat > "$target/etc/init.d/os-esp-check" <<'ESPCHECK'
+#!/sbin/openrc-run
+# Written by the installer. Checks the EFI system partition before it is mounted. The boot
+# waits for it and goes on whatever it finds: nothing needs this service.
+description="Check the EFI system partition"
+
+depend() {
+	need root
+	after fsck modules
+	before localmount
+	keyword -timeout
+}
+
+start() {
+	ebegin "Checking the EFI system partition"
+	/usr/libexec/os/esp-check
+	# Started, whatever it found: a service that failed is started again with the next runlevel,
+	# when the partition is mounted and cannot be checked. What it found is in
+	# /run/os/esp.notice, or it is in order and /run/esp.checked is there. Every login shows
+	# the notice, so the line "Did not start" (F97) does not name this service.
+	eend 0
+}
+ESPCHECK
+	chown 0:0 "$target/usr/libexec/os/esp-check" "$target/etc/init.d/os-esp-check"
+	chmod 755 "$target/usr/libexec/os/esp-check" "$target/etc/init.d/os-esp-check"
+	ln -sf /etc/init.d/os-esp-check "$target/etc/runlevels/boot/os-esp-check"
 }
 
 # install_mise_profile (T05.7, D05.4): the settings mise runs with on the installed system,
@@ -898,7 +1128,7 @@ install_commands() {
 # person gave), and not the name given either: a number cannot be read as anything else by
 # the shell that runs the script, and it is still the right account after a rename.
 # In the runlevel `boot`, where the medium has its own: before anybody can log in. The
-# medium's script orders itself before os-session and os-ready; the installed system has
+# medium's script orders itself before os-ready; the installed system has
 # neither, so this one only waits for bootmisc, which is in the same runlevel.
 install_agent_state() {
 	uid=$(in_target id -u "$user_val") || die "no uid for $user_val in $target"
@@ -931,6 +1161,112 @@ AGENTSTATE
 	ln -sf /etc/init.d/os-agent-state "$target/etc/runlevels/boot/os-agent-state"
 }
 
+# install_login (T08.1, D08.1): the login on the first console of the installed system.
+# - os-greetd, which decides at each start between the login screen and, once in a boot
+#   whose root was unlocked with a passphrase, the session of the one user account;
+#   session-tty, the program a login starts; os-status, the status line of `rang session`:
+#   copied from this medium, like `ao` and `rang`;
+# - the line of /etc/inittab that runs os-greetd, in place of the getty of that console, and
+#   the services the session needs. init starts it when the runlevel is up, so no service
+#   writes over the login (F97), and again whenever greetd ends, as it does with its login
+#   screen: the first console must not stay empty;
+# - the account by its uid, for the reasons install_agent_state gives above;
+# - no other login on that console; the one on the serial line, where there is one
+#   (--serial-console), asks for the password as any login does.
+install_login() {
+	uid=$(in_target id -u "$user_val") || die "no uid for $user_val in $target"
+	case $uid in
+		'' | *[!0-9]*) die "the uid of $user_val in $target is not a number: $uid" ;;
+	esac
+	mkdir -p "$target/usr/libexec/os"
+	for f in os-greetd session-tty os-status; do
+		[ -x "/usr/libexec/os/$f" ] || die "no /usr/libexec/os/$f on this medium (it is part of the image)"
+		cp "/usr/libexec/os/$f" "$target/usr/libexec/os/$f" || die "cannot copy $f to $target"
+		chown 0:0 "$target/usr/libexec/os/$f"
+		chmod 755 "$target/usr/libexec/os/$f"
+	done
+	cat > "$target/etc/conf.d/os-greetd" <<LOGINCONF
+# Written by the installer. The login on the first console
+# (/usr/libexec/os/os-greetd, started by init: /etc/inittab).
+
+# The account the login is for, by its uid.
+login_uid=$uid
+
+# yes: after a start of the machine at which the passphrase was the only way to open the
+# disk, this account is logged in without its password, once; from then on, with any other
+# way set up (a key file, a TPM), and with "no" always, the login screen asks for the password.
+autologin=yes
+
+# What the login screen is headed with.
+login_title="${NAME:-$PRODUCT_ID}"
+LOGINCONF
+	chown 0:0 "$target/etc/conf.d/os-greetd"
+	chmod 644 "$target/etc/conf.d/os-greetd"
+	for s in dbus elogind; do
+		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
+		ln -sf "/etc/init.d/$s" "$target/etc/runlevels/default/$s"
+	done
+	# After the line ::wait:/sbin/openrc default, which init waits for.
+	sed -i 's|^tty1::.*|# tty1: greetd, once the services have started (F97), and again whenever it ends.\n::respawn:/usr/libexec/os/os-greetd start|' "$target/etc/inittab"
+	[ "$(sed -n '\|^::wait:/sbin/openrc default$|,$p' "$target/etc/inittab" | grep -c '^::respawn:/usr/libexec/os/os-greetd start$')" = 1 ] \
+		|| die "/etc/inittab of $target is not as expected: no login on the first console"
+}
+
+# install_doas (T03.4, D03.4): how the person at the terminal becomes root: `doas <command>`,
+# with the password of the account; root itself has none. After it was typed once, the same
+# shell on the same terminal is not asked again for five minutes; a program without a terminal
+# is refused. `priv-run` is for the daemon of `rang priv` (T06.2), which is not there yet.
+# The rule comes first by its name: in doas the last rule that fits decides.
+install_doas() {
+	mkdir -p "$target/etc/doas.d" "$target/usr/libexec/os"
+	cat > "$target/etc/doas.d/10-wheel.conf" <<'WHEELRULE'
+# Written by the installer. The accounts of the group wheel may run any command as root, after
+# typing their own password. The same shell is not asked again for five minutes.
+permit persist :wheel
+WHEELRULE
+	chown 0:0 "$target/etc/doas.d/10-wheel.conf"
+	chmod 644 "$target/etc/doas.d/10-wheel.conf"
+	in_target doas -C /etc/doas.d/10-wheel.conf || die "the doas rule written to $target does not parse"
+	[ -x /usr/libexec/os/priv-run ] || die "no /usr/libexec/os/priv-run on this medium (it is part of the image)"
+	cp /usr/libexec/os/priv-run "$target/usr/libexec/os/priv-run"
+	chown 0:0 "$target/usr/libexec/os/priv-run"
+	chmod 755 "$target/usr/libexec/os/priv-run"
+}
+
+# install_power (T03.4, T04.4, D03.7, D04.6): the root half of `rang power` and `rang
+# brightness`, a second name of `rang`, with the doas rule for it, and the swap in memory. The
+# service of the swap and the configuration of elogind and of the change of the power profile
+# came with $INSTALLED_FILES.
+# The rule asks for no password: that program can put the machine to sleep, turn it off,
+# restart it, choose a power profile and set a brightness, and nothing else, all of which
+# whoever holds the machine does with its keys.
+install_power() {
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/power-priv"
+	cat > "$target/etc/doas.d/power.conf" <<'POWERRULE'
+# Written by the installer. The root half of `rang power` and `rang brightness`: it suspends,
+# turns off or restarts the machine, chooses a power profile and sets a brightness, and does
+# nothing else. The keys of the machine do the same without a password.
+permit nopass nolog :wheel as root cmd /usr/libexec/os/power-priv
+POWERRULE
+	chown 0:0 "$target/etc/doas.d/power.conf"
+	chmod 644 "$target/etc/doas.d/power.conf"
+	in_target doas -C /etc/doas.d/power.conf || die "the doas rule written to $target does not parse"
+	[ -x "$target/etc/init.d/os-zram" ] || die "no service os-zram in $target"
+	ln -sf /etc/init.d/os-zram "$target/etc/runlevels/boot/os-zram"
+}
+
+# install_netstate (T08.2, D08.2): the service that writes /run/os/net.state, which os-status
+# (install_login) reads: `rang` under a second name, and the service file of this medium.
+install_netstate() {
+	[ -x /etc/init.d/os-netstate ] || die "no service os-netstate on this medium (it is part of the image)"
+	mkdir -p "$target/usr/libexec/os"
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/os-netstate"
+	cp /etc/init.d/os-netstate "$target/etc/init.d/os-netstate" || die "cannot copy os-netstate to $target"
+	chown 0:0 "$target/etc/init.d/os-netstate"
+	chmod 755 "$target/etc/init.d/os-netstate"
+	ln -sf /etc/init.d/os-netstate "$target/etc/runlevels/default/os-netstate"
+}
+
 # install_ao (T05.2, D05.1): the package front door of the installed system.
 # - `ao`, and its root half under its second name, copied from this medium (they are part of
 #   the image, not of an apk package yet: X21.4); `rang` with them (T06.1): `rang agent start`
@@ -940,11 +1276,11 @@ AGENTSTATE
 #   starts by that path;
 # - /etc/apk/repositories: the branch this medium was built from; without it `apk` on the
 #   installed system knows no repository at all;
-# - the one doas rule of the system (D03.4: doas is for the person at the terminal, who types
-#   the account password): a member of wheel may run ao's root half as root, and nothing
-#   else - that program only installs, tries and removes packages by name, makes the
-#   installed packages match /etc/apk/world (`rang apply`, T05.11) and records the change
-#   in /etc. There is no other way from the user account to root;
+# - a doas rule (D03.4: doas is for the person at the terminal, who types the account
+#   password): a member of wheel may run ao's root half as root - that program only installs,
+#   tries and removes packages by name, makes the installed packages match /etc/apk/world
+#   (`rang apply`, T05.11) and records the change in /etc. It says no more than the general
+#   rule (install_doas) does, and is what is left when somebody takes that one away;
 # - the service `os-try-gc`: removes what `ao try` installed and nobody kept, at every boot
 #   and when started by hand. It never stays "started", so it can be started again.
 install_ao() {
@@ -971,10 +1307,9 @@ install_ao() {
 
 	mkdir -p "$target/etc/doas.d"
 	cat > "$target/etc/doas.d/ao.conf" <<'DOASRULE'
-# Written by the installer. The only thing the user account may run as root, after typing
-# its own password: the root half of `ao`, which installs, tries and removes packages by
-# name, makes the installed packages match /etc/apk/world (`rang apply`), and records the
-# change in /etc. Nothing else is permitted.
+# Written by the installer. The user account may run this as root, after typing its own
+# password: the root half of `ao`, which installs, tries and removes packages by name, makes
+# the installed packages match /etc/apk/world (`rang apply`), and records the change in /etc.
 permit persist :wheel as root cmd /usr/libexec/os/ao-priv
 DOASRULE
 	chown 0:0 "$target/etc/doas.d/ao.conf"
@@ -999,14 +1334,46 @@ start() {
 	eend $?
 }
 
-# One run per start: not a service that stays up, so it must be startable again.
+# One run per start: not a service that stays up, so it must be startable again. The value
+# says that it ran, for session-tty, which tells of the services that did not start; OpenRC
+# removes it when a start fails.
 start_post() {
 	mark_service_stopped "$RC_SVCNAME"
+	service_set_value done yes
 }
 TRYGC
 	chown 0:0 "$target/etc/init.d/os-try-gc"
 	chmod 755 "$target/etc/init.d/os-try-gc"
 	ln -sf /etc/init.d/os-try-gc "$target/etc/runlevels/default/os-try-gc"
+}
+
+# install_diskwatch (T04.6, D04.10): the watcher that says when the disk is nearly full and
+# empties the download caches of apk and mise. It is `rang` under a second name, started by
+# cron as root, at every boot and every five minutes; what it has to say is a file on /run,
+# which a login shell shows.
+install_diskwatch() {
+	[ -e "$target/etc/init.d/crond" ] || die "no crond service in $target (it is part of the base package set)"
+	mkdir -p "$target/usr/libexec/os"
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/os-diskwatch"
+	cat >> "$target/etc/crontabs/root" <<'DISKCRON'
+
+# Written by the installer. How full the disk is; see DISK FULL in rang(1).
+@reboot	/usr/libexec/os/os-diskwatch
+*/5	*	*	*	*	/usr/libexec/os/os-diskwatch
+DISKCRON
+	# Without this, cron writes a line in the system log for every start of the above.
+	sed -i 's|^CRON_OPTS="-c /etc/crontabs"$|CRON_OPTS="-c /etc/crontabs -l 9"|' "$target/etc/conf.d/crond"
+	ln -sf /etc/init.d/crond "$target/etc/runlevels/default/crond"
+	cat > "$target/etc/profile.d/diskwatch.sh" <<'DISKPROFILE'
+# Written by the installer. What os-diskwatch has to say while the disk is nearly full, and
+# esp-check when the partition the machine starts from is damaged. The launcher on the first
+# console shows the same files: /usr/libexec/os/session-tty names them for it.
+case $- in
+	*i*) cat /run/os/disk.notice /run/os/esp.notice 2>/dev/null || : ;;
+esac
+DISKPROFILE
+	chown 0:0 "$target/etc/profile.d/diskwatch.sh"
+	chmod 644 "$target/etc/profile.d/diskwatch.sh"
 }
 
 cmd_run() {
@@ -1022,6 +1389,7 @@ cmd_run() {
 	recfile=
 	background=
 	described=
+	serial_console=
 
 	# --background first: it makes every refusal below one the views show.
 	for a in "$@"; do
@@ -1042,6 +1410,7 @@ cmd_run() {
 			--user-password-file) [ $# -ge 2 ] || die "--user-password-file needs a file"; userpassfile=$2; shift 2 ;;
 			--timezone) [ $# -ge 2 ] || die "--timezone needs a value"; timezone_val=$2; shift 2 ;;
 			--described-machine) [ $# -ge 2 ] || die "--described-machine needs a file"; described=$2; shift 2 ;;
+			--serial-console) serial_console=yes; shift ;;
 			*) die "run: unknown argument: $1" ;;
 		esac
 	done
@@ -1056,6 +1425,7 @@ cmd_run() {
 		userpassfile=$(toml_get user_password_file "$answers")
 		timezone_val=$(toml_get timezone "$answers")
 		extra_pkgs=$(toml_get packages_extra "$answers")
+		[ -n "$serial_console" ] || serial_console=$(toml_get serial_console "$answers")
 	else
 		# No answers file: what no option gave is what the wizard recorded (T11.3).
 		[ -n "$passfile" ] || passfile=$(state_get passphrase_file)
@@ -1064,7 +1434,10 @@ cmd_run() {
 		[ -n "$userpassfile" ] || userpassfile=$(state_get user_password_file)
 		[ -n "$timezone_val" ] || timezone_val=$(state_get timezone)
 		extra_pkgs=$(state_get packages_extra)
+		[ -n "$serial_console" ] || serial_console=$(state_get serial_console)
 	fi
+	yes_or_no "$serial_console" || die "run: serial_console is yes or no, not '$serial_console'; refusing before touching the disk"
+	run_from=$(serial_line)
 
 	[ -n "$disk" ] || die "run: no disk given (disk= in the answers file, or --disk)"
 	[ -b "$disk" ] || die "run: not a block device: $disk"
@@ -1172,12 +1545,42 @@ lay_out() {
 	return "$lo_rc"
 }
 
+# yes_or_no <value>: yes, no, or nothing given.
+yes_or_no() { case $1 in '' | yes | no) return 0 ;; *) return 1 ;; esac; }
+
+# serial_line: the serial line this command was started on, if any of its three standard
+# descriptors is one. Asked before a background install lets go of them.
+serial_line() {
+	for n in 0 1 2; do
+		l=$(readlink "/proc/$$/fd/$n" 2>/dev/null) || continue
+		case $l in /dev/ttyS* | /dev/ttyUSB* | /dev/ttyAMA* | /dev/hvc*) echo "$l"; return 0 ;; esac
+	done
+}
+
+# console_args: what the kernel command line says about the console (T02.19, D02.10). Every
+# console named gets the messages; the last one is /dev/console, the only one that asks for
+# the passphrase. The screen alone is the default: a serial line is named only on request,
+# because a kernel that finds a port nobody is connected to would ask there.
+# loglevel=4: errors of the kernel are shown, its other messages are not; they would come
+# after the question and push it off the screen. Not `quiet`, which also hides the errors.
+# On a serial line, where the whole boot is read back, everything is shown.
+console_args() {
+	if [ "$serial_console" = yes ]; then echo "console=tty0 console=ttyS0,115200"; else echo "console=tty0 loglevel=4"; fi
+}
+
 # run_install: the install itself, once cmd_run has refused what it must refuse. Everything
 # it needs is in the variables cmd_run has set.
 run_install() {
 	# However this run ends, run_end gives back what it holds by then, and nothing else.
 	trap 'run_end $?' EXIT
 	run_signals
+
+	if [ "$serial_console" = yes ]; then
+		log "the installed system will ask for the passphrase of the disk on its serial line ttyS0, not on its screen"
+	else
+		log "the installed system will ask for the passphrase of the disk on its screen"
+		[ -z "$run_from" ] || log "NOTE: this command runs on the serial line $run_from, and the installed system will not use it: that takes --serial-console (serial_console = \"yes\")"
+	fi
 
 	firmware_pick
 	printf '%s\n' "$fw_text"
@@ -1193,12 +1596,13 @@ run_install() {
 
 	log "installing packages into $target (apk --root)"
 	i=0
-	# base_packages/fw_packages/extra_pkgs: deliberately unquoted, one word (package name) per
-	# apk argument - all are space-separated lists, never a single glob-able path.
+	# base_packages/NETWORK_PACKAGES/DOAS_PACKAGES/LOGIN_PACKAGES/fw_packages/extra_pkgs: deliberately
+	# unquoted, one word (package name) per apk argument - all are space-separated lists, never a single
+	# glob-able path. What two of the lists name is installed once.
 	# shellcheck disable=SC2086
 	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
-		add $(base_packages) $fw_packages $extra_pkgs
+		add $(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $fw_packages $extra_pkgs
 	do
 		i=$((i + 1))
 		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"
@@ -1206,20 +1610,16 @@ run_install() {
 		sleep 2
 	done
 
-	kver=$(ls "$target/lib/modules")
-	[ -n "$kver" ] || die "no kernel under $target/lib/modules"
-
-	log "initramfs + UKI"
-	sed -i 's/^features="/features="cryptsetup /' "$target/etc/mkinitfs/mkinitfs.conf"
-
 	rootuuid=$(uuid_of "/dev/mapper/$INSTALL_MAP")
 	espuuid=$(uuid_of "$esp")
 	[ -n "$rootuuid" ] || die "no filesystem UUID for /dev/mapper/$INSTALL_MAP"
 	[ -n "$espuuid" ] || die "no filesystem UUID for $esp"
 	cat > "$target/etc/fstab" <<FSTAB
 UUID=$rootuuid	/		ext4	rw,relatime		0 1
-UUID=$espuuid	/boot/efi	vfat	rw,relatime		0 2
+UUID=$espuuid	/boot/efi	vfat	rw,relatime		0 0
 FSTAB
+	# The 0 at the end of the ESP's line: it is checked by a service of its own
+	# (install_esp_check).
 	# No /etc/crypttab: the LUKS root is unlocked by the initramfs from the kernel command
 	# line baked into the UKI below (cryptroot=/cryptdm=), not from a crypttab entry (D11.1:
 	# "if the boot path uses it" - this one does not).
@@ -1227,23 +1627,11 @@ FSTAB
 	own_mount --bind /dev "$target/dev"
 	own_mount -t proc proc "$target/proc"
 	own_mount -t sysfs sysfs "$target/sys"
-	chroot "$target" /sbin/mkinitfs -q "$kver"
 
+	log "initramfs + UKI"
 	luksuuid=$(uuid_of "$root")
 	[ -n "$luksuuid" ] || die "no LUKS UUID for $root"
-	cmdline="console=ttyS0 cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
-	mkdir -p "$target/boot/efi/Alpine"
-	# The processor's microcode, if a package of it was picked, goes before the initramfs in
-	# the same image: the kernel takes it from there at its very start, and nowhere else.
-	microcode=
-	for u in intel-ucode.img amd-ucode.img; do
-		if [ -f "$target/boot/$u" ]; then microcode="$microcode /boot/$u"; fi
-	done
-	# shellcheck disable=SC2086
-	chroot "$target" /usr/bin/efi-mkuki -c "$cmdline" -k "$kver" \
-		-S /usr/lib/systemd/boot/efi/linuxx64.efi.stub -o /boot/efi/Alpine/linux-lts.efi \
-		/boot/vmlinuz-lts $microcode /boot/initramfs-lts
-	[ -s "$target/boot/efi/Alpine/linux-lts.efi" ] || die "no UKI written"
+	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
 
 	log "boot loader (systemd-boot)"
 	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
@@ -1257,23 +1645,31 @@ editor no
 LOADERCONF
 	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID.conf" <<ENTRY
 title $PRETTY_NAME
-efi /Alpine/linux-lts.efi
+efi ${BOOT_IMAGE#/boot/efi}
+ENTRY
+	# The image a later kernel replaced (T02.18). There is none yet: the loader leaves out an
+	# entry whose file is missing, and starts this one if the first one's is.
+	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID-previous.conf" <<ENTRY
+title $PRETTY_NAME (previous kernel)
+efi ${BOOT_IMAGE#/boot/efi}.bak
 ENTRY
 
 	log "hostname, runlevels, console"
 	echo "$hostname_val" > "$target/etc/hostname"
 
-	for s in devfs dmesg mdev hwdrivers; do
+	for s in devfs dmesg; do
 		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/sysinit/$s"
 	done
-	for s in modules sysctl hostname bootmisc syslog seedrng hwclock; do
+	for s in modules sysctl hostname bootmisc seedrng hwclock; do
 		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/boot/$s"
 	done
 	ln -sf /etc/init.d/local "$target/etc/runlevels/default/local"
 	for s in killprocs mount-ro savecache; do
 		[ -e "$target/etc/init.d/$s" ] && ln -sf "/etc/init.d/$s" "$target/etc/runlevels/shutdown/$s"
 	done
-	sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"
+	# A login on the serial line only where one was asked for: without a port the getty would
+	# end and be started again for ever.
+	if [ "$serial_console" = yes ]; then sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"; fi
 
 	if [ -n "$timezone_val" ] && [ -f "$target/usr/share/zoneinfo/$timezone_val" ]; then
 		ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
@@ -1283,7 +1679,7 @@ ENTRY
 	fi
 
 	log "user account: $user_val"
-	chroot "$target" adduser -D -h "/home/$user_val" -s /bin/sh "$user_val"
+	chroot "$target" adduser -D -h "/home/$user_val" -s /bin/bash "$user_val"
 	chroot "$target" addgroup "$user_val" wheel 2>/dev/null || true
 	userpass=$(cat "$userpassfile")
 	printf '%s:%s\n' "$user_val" "$userpass" | chroot "$target" chpasswd
@@ -1293,16 +1689,26 @@ ENTRY
 	root_locked || chroot "$target" passwd -l root >/dev/null 2>&1 || true
 	root_locked || die "could not lock the root account of $target"
 
+	log "the login on the first console"
+	install_login
+	install_netstate
+
 	log "network at boot, the package front door (ao), the lookup for missing commands, and what an agent reads about this system"
+	install_login_text
+	install_esp_check
 	install_network
 	install_ao
+	install_doas
+	install_power
 	install_mise_profile
+	install_diskwatch
 	install_commands
 	install_agent_state
 	install_agent_context
 
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git
+	carry_wifi
 
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
 	log "done; $disk is ready to boot"
@@ -1587,16 +1993,19 @@ cmd_answers() {
 	a_upass=$(toml_get user_password_file "$f")
 	a_tz=$(toml_get timezone "$f")
 	a_extra=$(toml_get packages_extra "$f")
+	a_serial=$(toml_get serial_console "$f")
 	[ -z "$a_host" ] || valid_host "$a_host" || die "answers: not a host name: $a_host"
 	[ -z "$a_user" ] || valid_user "$a_user" || die "answers: not a user name: $a_user"
 	[ -z "$a_pass" ] || [ -s "$a_pass" ] || die "answers: no such passphrase_file: $a_pass"
 	[ -z "$a_upass" ] || [ -s "$a_upass" ] || die "answers: no such user_password_file: $a_upass"
+	yes_or_no "$a_serial" || die "answers: serial_console is yes or no, not '$a_serial'"
 	[ -z "$a_host" ] || state_set hostname "$a_host"
 	[ -z "$a_user" ] || state_set user "$a_user"
 	[ -z "$a_pass" ] || state_set passphrase_file "$a_pass"
 	[ -z "$a_upass" ] || state_set user_password_file "$a_upass"
 	[ -z "$a_tz" ] || state_set timezone "$a_tz"
 	[ -z "$a_extra" ] || state_set packages_extra "$a_extra"
+	[ -z "$a_serial" ] || state_set serial_console "$a_serial"
 	if [ -n "$(toml_get disk "$f")$(toml_get confirm_name "$f")" ]; then
 		log "answers: disk and confirm_name are not taken from $f; the disk step asks for them"
 	fi
@@ -1626,6 +2035,7 @@ cmd_set() {
 				off) die "set luks off: this version always encrypts the disk" ;;
 				*) die "set luks: on or off, not '$2'" ;;
 			esac ;;
+		serial_console) yes_or_no "$2" || die "set serial_console: yes or no, not '$2'" ;;
 		disk | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
 			die "set: $1 has a verb of its own (installer help)" ;;
 	esac
@@ -1664,8 +2074,8 @@ cmd_links() {
 	exit 0
 }
 
-# Wi-Fi is NetworkManager's (D03.5), which is not on the medium yet: until it is, the list
-# is empty and joining is refused with that reason.
+# Wi-Fi is NetworkManager's (D03.5). On core-vm, which has none, the list is empty and joining
+# is refused with that reason. A network joined here is carried over to the disk (carry_wifi).
 cmd_wifi_list() {
 	command -v nmcli >/dev/null 2>&1 || exit 0
 	nmcli -t -f signal,ssid device wifi list 2>/dev/null || true

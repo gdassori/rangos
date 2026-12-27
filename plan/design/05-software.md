@@ -127,6 +127,10 @@ design (9, 6); views (7).
   (`rang doctor` flags it) rather than silently lost, which is softer than the old
   recipe's "recipe never lists something not installed" invariant but matches how every
   other classic Alpine admin already treats `/etc`.
+- Corrected 2026-12-26 (T05.13): X22 of `00-cross-area.md` wins over this section. No commit holds `shadow`, `gshadow` (nor their copies), SSH host keys, NetworkManager/iwd secrets, `machine-id` or LUKS key files; where the rules below name `shadow` or `machine-id`, they no longer apply.
+- What `rang rebuild` (T11.19) must bring, as the repository has none of it: from `rang backup` or made anew: `shadow`, `gshadow` (a password asked, a locked line for every other account of `passwd`), SSH host keys, network secrets, LUKS key files; made anew only: `machine-id`.
+- What `rang rollback` (T05.12) must bring: it leaves all of these as they are on disk, and adds to or takes from `shadow` the lines of the accounts that the older `passwd` has or lacks.
+- Decided 2026-12-26 (T05.13), for T05.12 and T11.19: a generation can hold such a file all the same (an older installer, a commit by hand). Neither `rang rollback` nor `rang rebuild` takes such a generation without saying so, naming the paths, and a rollback never deletes or replaces a file of that list on the disk. `ao` and `rang apply` make no commit on top of one (`build_commit` in `cli/src/pkg.rs`).
 - What the commit of a package change holds, and what it leaves and reports (decided
   2026-12-25 by the orchestrator, from the review of pull request 28; T05.11, implemented
   for `rang apply` in `cli/src/etcown.rs`). The commit holds `/etc/apk/world`,
@@ -580,7 +584,9 @@ holds:
   function the name only, not the arguments, and the status of the command is 127 whatever
   the function returns.
 - bash is not in the core today, and the account's login shell is `/bin/sh`, busybox ash,
-  on the live medium and on the installed system (F71). So the function is defined where
+  on the live medium and on the installed system (F71; since T08.1, 2026-12-26, the
+  installer adds bash and makes it the shell of the account, and `ao rm` protects it; the
+  live medium is as it was). So the function is defined where
   that shell reads it, `/etc/profile.d/cnf.sh`, which `/etc/profile` sources in every
   login shell, bash's included.
 - the bash package does not read `/etc/bash/bashrc.d/`: its `/etc/bash/bashrc` sources

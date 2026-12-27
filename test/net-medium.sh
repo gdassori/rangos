@@ -63,11 +63,19 @@ else
   bad "core-hw and desktop differ in: $(diff "$tmp/has.core-hw" "$tmp/has.desktop" | head -n 20 | tr '\n' ' ')"
 fi
 own=$(dir "$VARIANT")/rootfs
-if [ -d "$own" ] && [ ! -e "$own/$conf" ] && [ ! -e "$own/usr/libexec/os/net-pack" ] && [ -z "$(find "$own/lib/firmware" ! -type d)" ]; then
+if [ -d "$own" ] && [ -z "$(find "$own" -name '*net-pack*')" ] && [ -z "$(find "$own/lib/firmware" ! -type d)" ]; then
   ok "$VARIANT has no network pack and no firmware"
 else
   bad "$VARIANT has a network pack or firmware"
 fi
+# The pack belongs to the medium: what the installer copies to the disk (T11.21) has none of it.
+for v in core-hw desktop; do
+  if [ -d "$(dir "$v")/rootfs/usr/share/os/installed/etc" ] && [ -z "$(find "$(dir "$v")/rootfs/usr/share/os/installed" -name '*net-pack*')" ]; then
+    ok "$v: the files for the installed system have nothing of the network pack"
+  else
+    bad "$v: the files for the installed system are missing or have something of the network pack"
+  fi
+done
 
 echo "== the time to OS-READY from the ISO"
 machine=$(machine_secs)

@@ -38,6 +38,9 @@ rebuild the OS from /data/recipe into a new slot (owned by T02.13).
 .B apply
 make the installed packages match /etc/apk/world (owned by T05.11).
 .TP
+.B diff
+where the system differs from its record: /etc, packages, files (owned by T05.13).
+.TP
 .B repo
 add or remove an external apt repository (owned by T05.8).
 .TP
@@ -60,10 +63,10 @@ the tmux layout, the agent and a shell: start or go back to it (owned by T08.10)
 the box that starts programs; its rows for a line; its timings (owned by T08.13).
 .TP
 .B power
-power profile and suspend control (owned by T03.4).
+battery and power profile; suspend, turn off or restart (owned by T03.4).
 .TP
 .B brightness
-screen brightness control (owned by T03.4).
+the brightness of the screen and of the keyboard (owned by T03.4).
 .TP
 .B net
 captive-portal network login helper (owned by T08.5).
@@ -78,7 +81,7 @@ list or act on windows (owned by T08.5).
 file a prefilled hardware/bug report issue (owned by T11.16).
 .TP
 .B repair
-repair a broken update or ESP (owned by T04.6).
+check and repair an installed system's disk, from the live medium (owned by T04.6).
 .TP
 .B audit
 list installed packages with known security fixes pending (owned by T09.6).
@@ -110,21 +113,25 @@ Claude Code keeps its credentials in ~/.claude/.credentials.json (mode 600); ran
 .SH LAUNCHER
 The launcher is the small text box that starts programs.
 .TP
-.B rang launcher \fR[\-\-plain] [\-\-dry\-run] [\-\-print\-timings] [\-\-home]
-The launcher, in this terminal: a box 76 columns wide with the typed line, the rows for it (as \fBquery\fR below orders them) and a last line that says what Enter will run, as an argv; the status fields are on the last row of the screen. Typing filters; Up and Down (Ctrl\-p, Ctrl\-n) move; Tab completes the name of the selected row and, pressed again, goes to the next row; Enter runs the selected row with the words typed after the name as its arguments; Alt+1 to Alt+9 run the row of that number; Alt+Enter in an empty box starts the login shell of the account; Up in an empty box brings back earlier lines; Ctrl\-u clears the box, Ctrl\-w deletes a word; Esc and Ctrl\-c clear the box and, in an empty box, leave the launcher; F1 lists the keys.
+.B rang launcher \fR[\-\-plain] [\-\-dry\-run] [\-\-print\-timings] [\-\-home] [\-\-popup] [\-\-notice \fIfile\fR]
+The launcher, in this terminal: a box 76 columns wide with the typed line, the rows for it (as \fBquery\fR below orders them) and a last line that says what Enter will run, as an argv; the status fields are on the last row of the screen. Typing filters; Up and Down (Ctrl\-p, Ctrl\-n) move; Tab completes the name of the selected row and, pressed again, goes to the next row; Enter runs the selected row with the words typed after the name as its arguments; Alt+1 to Alt+9 run the row of that number (on that of the agent they only select it); Alt+Enter runs the selected row too (never that of the agent) and, in an empty box, starts the login shell of the account; Up in an empty box brings back earlier lines; a pasted text goes into the line and runs nothing, a line end in it is a blank (where the terminal marks a paste, as nearly all do); Ctrl\-u clears the box, Ctrl\-w deletes a word; Esc and Ctrl\-c clear the box and, in an empty box, leave the launcher; F1 lists the keys.
 .IP
-A program runs in the foreground of the terminal, on the screen the launcher was started from, and the box comes back when it ends. When it ends with a status other than 0, or after less than 1.5 seconds, its output stays with the line \(lq[exit N] press a key\(rq until a key is pressed. Ctrl\-Z stops it and shows it as a row \fBsuspended\fR: Enter there resumes it, Ctrl\-k ends it, and no other program is started meanwhile. Enter on a view opens it with \fBvw run\fR. A system action runs its \fBrang\fR verb, and \fBsuspend\fR, \fBreboot\fR and \fBpower off\fR ask first: y runs it, any other key does not. The actions whose verb does nothing in this version (all but \fBsession\fR, \fBshell\fR and \fBagent\fR) and graphical programs are listed and run nothing; the last line says so. A launch is written to the history file below unless the line started with a blank.
+A program runs in the foreground of the terminal, on the screen the launcher was started from, and the box comes back when it ends. When it ends with a status other than 0, or after less than 1.5 seconds, its output stays with the line \(lq[exit N] press a key\(rq until a key is pressed. (The login shell by itself holds the screen only when both are so: its status is that of the last command typed in it.) Ctrl\-Z stops it and shows it as a row \fBsuspended\fR: Enter there resumes it, Ctrl\-k ends it, and no other program is started meanwhile. Enter on a view opens it with \fBvw run\fR. A system action runs its \fBrang\fR verb, and \fBsuspend\fR, \fBreboot\fR and \fBpower off\fR ask first: y runs it, any other key does not. The actions whose verb does nothing in this version (all but \fBsession\fR, \fBshell\fR, \fBagent\fR and \fBlog out\fR) and graphical programs are listed and run nothing; the last line says so. A launch is written to the history file below unless the line started with a blank.
 .IP
 A command that is not installed has a row \fBinstall\fR. Enter there installs nothing: the launcher asks \(lqao which \-\-json\(rq (\fBao\fR(1), WHICH) how the command gets here, and the last line becomes the choice \(lq[a] install  [t] try  Esc\(rq, or says why it cannot be installed from here. a and t run the command \fBao\fR gave for each, in the foreground: \fBao\fR shows its plan, asks its own question and asks for the password. When it ends with status 0 the command that was typed runs, with its arguments; otherwise nothing more does. A route other than the system's packages has no \(lqtry\(rq. Any other key leaves the choice where it is.
 .IP
-With \fB\-\-plain\fR, or when the terminal cannot place the cursor (TERM is dumb or not set, the input or the output is not a terminal), the launcher is a line prompt that writes no escape sequence: \(lq> \(rq and the line; Tab prints the rows as numbered lines; Enter runs the first, Alt+1 to Alt+9 (or Esc, then the digit) the one of that number; the choice of an install is a question of its own, where Enter is for nothing; Ctrl\-d or the end of the input leaves. \fB\-\-dry\-run\fR says what would run (\(lqwould run: \(rq and the argv) and runs nothing. \fB\-\-print\-timings\fR prints on leaving, to the standard error, \fBfirst_frame_ms\fR (from the start of the program to its first frame) and \fBrows_frame_ms\fR (to the first frame that has the rows). \fB\-\-home\fR is for a launcher that is the first screen of its console: Esc in an empty box does not leave it. Exit status: 0 left, 2 usage, 3 the terminal could not be used.
+The last row, \(lqAsk \fIagent\fR\(rq, hands the typed line to the active agent (the one chosen with \(lqrang agent use\(rq): Enter there, and nothing else, runs \(lqrang agent start \fIagent\fR \-\- \fIline\fR\(rq with the line as one argument, as it was typed, and the agent starts with it. It is the first row, which Enter acts on, only when nothing else matches or when the line starts with \fB?\fR, which is not part of what is handed over. A line that starts with \- is not handed over: the agent would read it as an option. Nothing is sent, and no agent is asked, while the line is typed; what was sent is not written to the history. With no agent chosen the row reads \(lqSet up an agent\(rq, runs \(lqrang agent login\(rq, and the line goes nowhere.
+.IP
+\fB\-\-popup\fR is for the popup of tmux that M\-Space opens inside \(lqrang session\(rq: what is chosen runs in a window of its own, named after it, in the directory of the pane the popup was opened over, and the popup closes. Its output is held as above. An install stays in the popup until the command it was for can run. (Such a window runs \(lqos\-launcher run\(rq, which is for it only.) It is refused with \fB\-\-plain\fR and when the terminal cannot place the cursor: the line prompt below opens no window.
+.IP
+With \fB\-\-plain\fR, or when the terminal cannot place the cursor (TERM is dumb or not set, the input or the output is not a terminal), the launcher is a line prompt that writes no escape sequence: \(lq> \(rq and the line; Tab prints the rows as numbered lines; Enter runs the first, Alt+1 to Alt+9 (or Esc, then the digit) the one of that number, and the agent gets a line only when it starts with ?, and on Enter only; the choice of an install is a question of its own, where Enter is for nothing; Ctrl\-d or the end of the input leaves. \fB\-\-dry\-run\fR says what would run (\(lqwould run: \(rq and the argv) and runs nothing. \fB\-\-print\-timings\fR prints on leaving, to the standard error, \fBfirst_frame_ms\fR (from the start of the program to its first frame) and \fBrows_frame_ms\fR (to the first frame that has the rows). \fB\-\-home\fR is for a launcher that is the first screen of its console: Esc in an empty box does not leave it, and the system action \fBlog out\fR does. The first console starts it so after a login: \fBlog out\fR ends the session, \fBexit\fR in a shell started from it comes back to it, and if it ends in any other way the login shell of the account is started in its place, with a line that says so. \fB\-\-notice\fR \fIfile\fR (as often as needed) shows the text of the file above the box, for as long as the file is there; the line prompt shows it once, when it starts. Exit status: 0 left, 2 usage, 3 the terminal could not be used.
 .TP
 .B rang launcher query \fR[\-\-json] [\-\-] \fItext\fR
-Prints the rows the launcher shows for the typed line \fItext\fR (one argument: put it in quotes), best first, eight at most, and what Enter would do on each. Nothing is run. With an empty text it prints the pinned rows and the five most used ones. A row is a \fBprogram\fR (an executable in the directories of the login PATH: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin, /bin and ~/.local/bin; the PATH of the calling shell is not read), an \fBapp\fR (a .desktop file in /usr/share/applications or ~/.local/share/applications; one with Terminal=false is listed in a graphical session only), a \fBview\fR, a \fBsystem\fR action, or \fBinstall\fR (a command of the commands database that is not installed: Enter installs nothing, it offers the choice). The first word of the line is matched against the names, the other words are the program's arguments. The line is split into words with \(aq..\(aq and \(dq..\(dq and nothing else: no variable, glob, tilde or command substitution, no pipe.
+Prints the rows the launcher shows for the typed line \fItext\fR (one argument: put it in quotes), best first, eight at most and the one of the agent, and what Enter would do on each. Nothing is run. With an empty text it prints the pinned rows and the five most used ones. A row is a \fBprogram\fR (an executable in the directories of the login PATH: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin, /bin and ~/.local/bin; the PATH of the calling shell is not read), an \fBapp\fR (a .desktop file in /usr/share/applications or ~/.local/share/applications; one with Terminal=false is listed in a graphical session only), a \fBview\fR, a \fBsystem\fR action, or \fBinstall\fR (a command of the commands database that is not installed: Enter installs nothing, it offers the choice). The first word of the line is matched against the names, the other words are the program's arguments. The line is split into words with \(aq..\(aq and \(dq..\(dq and nothing else: no variable, glob, tilde or command substitution, no pipe.
 .IP
 The order: a name equal to the word, then a name starting with it, then a word inside the name starting with it, then a name holding its letters in order, then (from three letters on) a description holding it; inside each of these, programs and apps, then views, then system actions, then what can be installed; then pinned rows, then the rows used most and most recently, then the shorter name. A row from the user's own directories is marked \fBuser\fR and comes after a row of the system with the same name.
 .IP
-What Enter would run is an argv whose first element is an absolute path; every other element is a word of the line or of the row's own command, never a string read by a shell. The one exception is the row \(lqRun in a shell\(rq, shown first when the line holds |, >, &&, ; or $( outside quotes: it hands the line, as one argument after \-lc, to the login shell of the account, which is read from /etc/passwd for the user the launcher runs as (when that names no shell that can be run, the row says so and runs nothing). With \-\-json the output is an array, one row per line, each with \fBkind\fR, \fBname\fR and, for a row that runs something, \fBargv\fR first; \fBaction\fR is run, offer, alias, note or none (with \fBerror\fR saying why; the \fBargv\fR of a system action that is not built is there too). For an offer \fBao\fR is asked: the row has \fBinstall_argv\fR and \fBtry_argv\fR as \(lqao which \-\-json\(rq gives them, or \fBno_install\fR with the reason.
+What Enter would run is an argv whose first element is an absolute path; every other element is a word of the line or of the row's own command, never a string read by a shell. The one exception is the row \(lqRun in a shell\(rq, shown first when the line holds |, >, &&, ; or $( outside quotes: it hands the line, as one argument after \-lc, to the login shell of the account, which is read from /etc/passwd for the user the launcher runs as (when that names no shell that can be run, the row says so and runs nothing). With \-\-json the output is an array, one row per line, each with \fBkind\fR, \fBname\fR and, for a row that runs something, \fBargv\fR first; \fBaction\fR is run, offer, alias, note or none (with \fBerror\fR saying why; the \fBargv\fR of a system action that is not built is there too). For an offer \fBao\fR is asked: the row has \fBinstall_argv\fR and \fBtry_argv\fR as \(lqao which \-\-json\(rq gives them, or \fBno_install\fR with the reason. The first row, on which Enter acts when no other was chosen, has \fBdefault\fR with its place, 0.
 .TP
 .B rang launcher bench \fR[\-\-json]
 Measures the launcher on a made-up system of 15000 rows written under the temporary directory and removed afterwards: \fBindex_ms\fR, the time to read all the rows when they were read before (the 95th percentile of 20 runs; budget 30), and \fBkeystroke_p95_ms\fR, the time from a typed line to its rows (the 95th percentile of 600 lines; budget 16). Exit status 1 when over a budget. It uses no network.
@@ -135,7 +142,9 @@ Files of the user: ~/.config/\fIid\fR/launcher (\(lqpin = program tmux\(rq pins 
 .PP
 When \(lqrang agent start\(rq ends, for whatever reason (nobody wanted the agent installed, there is no network, the person left it), the window \fBagent\fR stays: it says so, with the exit status, and is a login shell from then on. (That window runs \(lqrang session agent\-window\(rq, which is for it only.)
 .PP
-When the call starts the tmux server, the options are: prefix C\-Space, mouse on, set\-clipboard on, escape\-time 10, history\-limit 50000, default\-terminal tmux\-256color, default\-shell the login shell of the account, and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \fBtmux\fR was used before, keeps the options it has, and the session is added to it.
+When the call starts the tmux server, the options are: prefix C\-Space, mouse on, set\-clipboard on, escape\-time 10, history\-limit 50000, default\-terminal tmux\-256color, default\-shell the login shell of the account, the dark colours of this system (theme and the dark\-theme options, and a few styles), and the status fields on the right of the status line, every 5 seconds. Then the files tmux itself reads are read (/etc/tmux.conf, ~/.tmux.conf, $XDG_CONFIG_HOME/tmux/tmux.conf, ~/.config/tmux/tmux.conf): what they set wins. A tmux server that was running already, because \fBtmux\fR was used before, keeps the options it has, and the session is added to it.
+.PP
+M\-Space, with no prefix, opens the launcher in a popup (LAUNCHER, \fB\-\-popup\fR): what is chosen there is a new window.
 .PP
 Called inside the session it says so and does nothing; inside another session of the same tmux server it switches this terminal to the layout; inside another tmux server it refuses. When the standard input or output is not a terminal it starts the session if there is none, attaches nothing and says so. With \-\-json it does the same and prints one object: \fBsession\fR (its name), \fBstarted\fR (true when this call started it), \fBattached\fR (how many terminals are attached to it) and \fBwindows\fR (their names, in order).
 .PP
@@ -145,7 +154,90 @@ Exit status: 0 detached, the session ended, or nothing had to be attached; 1 tmu
 .PP
 /etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\(lq# world: \(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \fBao add\fR and \fBao rm\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \fBapply\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).
 .PP
-\fBapply\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \-\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd, /etc/group or /etc/shadow that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the files a package script is known to write, the certificate bundle and the machine id. Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \(lqleft uncommitted, cannot tell whose change\(rq, names the paths (never a line of a file), \-\-json lists them as \(lquncommitted\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \fBapply\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \(lqleft uncommitted, staged by somebody while this ran and left staged\(rq names the path, and \-\-json lists it. While the commit is entered, \fBapply\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \fBapply\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.
+\fBapply\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \-\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id. While the last commit holds one, \fBapply\fR refuses before it changes anything (see SECRETS IN THE HISTORY). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \(lqleft uncommitted, cannot tell whose change\(rq, names the paths (never a line of a file), \-\-json lists them as \(lquncommitted\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \fBapply\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \(lqleft uncommitted, staged by somebody while this ran and left staged\(rq names the path, and \-\-json lists it. While the commit is entered, \fBapply\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \fBapply\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.
+.SH DIFF
+.B rang diff
+[\-\-json]
+.PP
+Says where the running system differs from its record, and changes nothing. It needs no
+network. A system that is what its record says prints nothing. Otherwise there is one
+section per kind; only names are printed, never a line of a file.
+.TP
+.B error: secrets
+A file that does not belong in the /etc repository (password hashes, SSH host keys,
+network and disk keys, the machine id, what is under the secrets directory of the system)
+and is staged there, is in its last commit (\(lqcommitted\(rq) or in one before it
+(\(lqolder\(rq, on any branch or tag), or is there and named by no ignore rule
+(\(lqunignored\(rq). The installer writes the ignore rules (/etc/.gitignore), and neither
+\fBao\fR nor \fBrang apply\fR commits such a file, so a changed password is no
+difference. What to do about one that was committed is in SECRETS IN THE HISTORY.
+.TP
+.B etc
+What /etc has that its last commit does not. \fBrang apply\fR refuses for the same paths.
+.TP
+.B packages
+Packages installed, missing or of another version or build than /etc/apk/world.lock says,
+and the entries of /etc/apk/world (\(lqworld\(rq) that the lock file was not made from.
+When this section and the one above are empty, \fBrang apply\fR has nothing to do.
+.TP
+.B files
+Files of packages outside /etc whose content is not the package's, or that are missing
+(\fBapk audit \-\-system\fR). Their mode and owner are not compared, and a file no
+package owns is not reported. \fBrang apply\fR does not put these back.
+.PP
+What a package that is only being tried (\fBao try\fR) installed and changed is not reported.
+.PP
+Only root may read the /etc repository, and some files of packages. Started by another
+account, \fBrang diff\fR looks at the rest, names on stderr what it did not look at, and
+does not exit with 0. It never asks for a password; root's answer is
+\(lqdoas /usr/libexec/os/ao\-priv diff\(rq.
+.TP
+.B \-\-json
+One JSON object: clean, complete, secrets (path, kind, state), etc (path, state, staged),
+packages (added, removed, changed, world_added, world_removed), files (path, state) and
+unchecked (section, paths, why). A section that was not looked at is null, not empty.
+.PP
+Exit status: 0 nothing differs; 1 something does, whatever else could not be looked at;
+2 usage error; 4 nothing was found, but not everything was looked at.
+.SH SECRETS IN THE HISTORY
+A file that does not belong in the /etc repository (the list is in DIFF) and was committed
+there stays in that commit for good. While the last commit holds one, \fBao add\fR,
+\fBao rm\fR, \fBao try \-\-promote\fR and \fBrang apply\fR refuse, with exit status 1 and
+nothing changed: the next commit would hold it too. They do not take it out unasked: when
+somebody then goes to an older commit and back, git deletes the file from the disk. As root,
+name it in /etc/.gitignore, take it out with \(lqgit \-C /etc rm \-\-cached
+\fIfile\fR\(rq, which leaves it on the disk, and commit both.
+.PP
+The older commits hold it all the same. Which ones, for shadow, with the one that took it
+out: \(lqgit \-C /etc log \-\-all \-\-oneline \-\- shadow\(rq. Therefore:
+.PP
+Change the passwords of the accounts whose hashes were in it, and replace the keys: host
+keys, network passphrases, disk keys. The machine id opens nothing and can stay.
+.PP
+Until the history was made anew, do not push or export the repository, and do not rebuild
+a machine from it. Do not check out a commit that holds the file: git would put the old
+file in place of the one on the disk, and the way back would delete it.
+.PP
+To make the history anew, as root, with nothing uncommitted (the first command prints
+nothing) and no package operation running:
+.PP
+.nf
+git \-C /etc status \-\-short
+umask 077
+mv /etc/.git /root/etc.git.old
+git init \-q \-b main \-\-shared=0600 /etc
+cp /root/etc.git.old/config /etc/.git/config
+git \-C /etc add \-A
+git \-C /etc commit \-q \-m "a new history"
+rang diff
+rm \-rf /root/etc.git.old
+.fi
+.PP
+The files of /etc are not touched. The new repository has one commit, the state of /etc as
+it is, and the settings of the old one; every older generation is gone with the old
+repository. \fBrang diff\fR names nothing under \(lqerror: secrets\(rq any more; if it
+does, go no further. A copy of the old repository made before (a clone, a backup) still
+holds what was in it.
 .SH BACKUP
 \fBrang backup\fR \fIcommand\fR [\-\-root \fIdir\fR] [\-\-json], run as root, with the restic package installed. Commands: \fBinit\fR \fIrepository\fR [\-\-key\-file \fIfile\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \fBrun\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \fBlist\fR lists the snapshots. \fBrestore\fR \fIsnapshot\fR [\fIpath\fR...] writes a snapshot (\(lqlatest\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \fBlocal\fR rules: fstab, crypttab, machine\-id, SSH host keys) is left as it is unless it is named itself \- naming a directory above it does not restore it \- and the command lists what it left. \fBcheck\fR verifies the repository. \fBrules\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \fBrang backup \-\-help\fR prints the same in short.
 .SH AUDIT
@@ -192,8 +284,69 @@ version that is not one is not understood: nothing can be compared with it. On 4
 is printed on stdout, and one line on stderr says why. A version listed in the database
 that is not a version cannot be compared either: that one is a warning on stderr and is
 counted in the summary, and does not change the exit status.
+.SH REPAIR
+.B rang repair
+[\-\-yes] [\-\-json] \fIdisk\fR
+.PP
+Checks and repairs the encrypted root file system of the system installed on \fIdisk\fR
+(/dev/sda, /dev/nvme0n1). It is run from the live medium, in the shell on the second console
+(Ctrl\-Alt\-F2). On the installed system it only says so: a file system in use cannot be
+repaired. Without a disk it lists the disks that hold an installed system; it never chooses
+one. It works on one partition of that disk, the root, and only while nothing else uses it.
+A node that has the name of one disk and leads to another is refused, and the command stops
+when another disk is in the place of the first one while it runs.
+.PP
+cryptsetup asks for the passphrase of the disk; the recovery key is accepted too. fsck.ext4
+then repairs what it can repair without a decision. If damage is left, it is listed, and
+nothing of it is repaired before you agree at the question or with \-\-yes: such a repair can
+discard damaged files. What only lost its name goes to /lost+found of that system. Where
+there is no terminal to ask on, the damage stays. The disk is closed again however this ends.
+.SH DISK FULL
+On the installed system cron measures the root file system at every boot and every five
+minutes. From 90 % on, a login shell shows a notice (/run/os/disk.notice). From 95 % on, the
+download caches of apk (/var/cache/apk) and of mise (~/.cache/mise of every account) are
+emptied, and nothing else is ever deleted. From 98 % on, the notice says that programs are
+about to fail. A cache directory that is a link, or on another file system, is left alone.
+.SH POWER
+.B rang power
+[\-\-json]
+.br
+.B rang power profile
+{saver|balanced|performance} [\-\-json]
+.br
+.B rang power
+{suspend|off|reboot} [\-\-json]
+.PP
+Shows and changes how the machine uses its power. None of it asks for a password, and it
+works without a terminal. A machine that has no profiles, no battery or no way to sleep is no
+error: the answer says that it is not available, and why, and the exit status is 0.
+.PP
+A profile is written to the firmware's own setting where there is one
+(/sys/firmware/acpi/platform_profile), and as the energy preference of each processor. When
+the machine comes to mains power the profile becomes balanced, and when its battery falls below 30
+percent, saver; between these two moments the one you chose stays.
+.PP
+suspend, off and reboot are asked of the login manager. The answer is printed when it has
+taken the request, a moment before the machine does it.
+.PP
+The fields with \-\-json. Without a word: profile (saver, balanced, performance, custom or
+null), profiles (those that can be chosen, a list), ac (true on mains power, false on battery,
+null if not known), battery (null, or percent and status) and suspend (true or false). With
+one: action, available, done (true when it was done or, for the last three, asked for), profile
+for a profile, and reason when available is false.
+.SH BRIGHTNESS
+.B rang brightness
+[\-\-keyboard] [\-\-json] [\fIn\fR%|+\fIn\fR%|\-\fIn\fR%]
+.PP
+The brightness of the built\-in screen in percent of the most it can: shown, set, or changed
+by so much, by one step at least. A screen is never made darker than its lowest step above
+off. With \-\-keyboard it is the light of the keyboard, which can be turned off. The fields
+with \-\-json: available, device (its name in /sys, or null), percent (after the change, or
+null) and reason when available is false. A screen on a cable is not in it.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
 0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.
+\fBrang repair\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.
 \fBrang audit\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.
+\fBrang diff\fR: 0 nothing differs, 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.

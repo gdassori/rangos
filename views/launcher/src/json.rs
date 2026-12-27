@@ -47,8 +47,9 @@ fn field(out: &mut String, key: &str, value: &str) {
 /// One row: `kind`, `name` (sanitised for display) and, for a row that runs something,
 /// `argv` come first. Then `action` (`run`, `offer`, `alias`, `note`, `none`) and its own
 /// fields, `match`, `user`, `pinned` and `description`. `answer`: what `ao` said of the
-/// command of an offer, when it was asked.
-pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>, answer: Option<&Answer>) {
+/// command of an offer, when it was asked. The first row, which Enter acts on when no other is
+/// chosen, has a last field `default` with its place, 0.
+pub fn row(out: &mut String, at: usize, hit: &Hit, action: &Result<Action, String>, answer: Option<&Answer>) {
     let r = &hit.row;
     out.push_str(&format!("{{\"kind\":\"{}\"", r.kind.as_str()));
     field(out, "name", &sanitize::line(&r.name));
@@ -121,6 +122,9 @@ pub fn row(out: &mut String, hit: &Hit, action: &Result<Action, String>, answer:
     }
     out.push_str(&format!(",\"user\":{},\"pinned\":{}", r.user, r.pin.is_some()));
     field(out, "description", &r.description);
+    if at == 0 {
+        out.push_str(",\"default\":0");
+    }
     out.push('}');
 }
 
@@ -132,7 +136,7 @@ pub fn rows(list: &[(Hit, Result<Action, String>)], ask: &mut dyn FnMut(&str) ->
             out.push_str(",\n ");
         }
         let answer = if let Ok(Action::Offer { name, .. }) = action { ask(name) } else { None };
-        row(&mut out, hit, action, answer.as_ref());
+        row(&mut out, i, hit, action, answer.as_ref());
     }
     out.push_str("]\n");
     out

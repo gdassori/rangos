@@ -44,7 +44,7 @@ fi
 rm -rf "$ph"
 
 # --- the box on vt1 --------------------------------------------------------------------------
-# The launcher is not what vt1 starts yet (T08.15): it is started here on that console, with
+# On the live image nothing logs in there (an installed disk: test/login.py): the launcher is started here on that console, with
 # a history of one launch so that its home state has a row, and the cells of vt1 are read
 # back. /dev/vcsu1 holds the code point written to each cell, /dev/vcsa1 the glyph the
 # kernel stored for it (4 bytes of header, then glyph and attribute): a character the

@@ -1,6 +1,6 @@
 # Runs in the guest (sh), as the default user of the live image, with no network interface:
-# test/session.sh puts PRODUCT_ID and test/view-wait.sh (`look`, `holds`, `await`, `steps`)
-# in front of it. A terminal is a session of a tmux server of the test's own (-L terminals),
+# test/session.sh puts PRODUCT_ID and test/view-wait.sh (`end_terminal`, `look`, `holds`, `await`,
+# `steps`) in front of it. A terminal is a session of a tmux server of the test's own (-L terminals),
 # whose variables are taken out: what runs in it is in no tmux, as on a console. One
 # "ok   - ..." or "FAIL - ..." line per check; exit status 1 when a check failed.
 set -f # the steps are split into words: no file name is ever meant
@@ -19,12 +19,15 @@ export HOME
 cd "$HOME" || exit 1
 SHELL_OF=$(awk -F: -v u="$(id -u)" '$3 == u { print $7 }' /etc/passwd)
 T="tmux -u -L terminals -f /dev/null"
-terminal() { # <name>: a terminal of 100x30 with a login shell, and the steps go to it
+terminal() { # <name> [<TERM>]: a terminal of 100x30 with a login shell, and the steps go to it
 	PANE=$1
-	$T new-session -d -s "$1" -x 100 -y 30 env -u TMUX -u TMUX_PANE TERM=tmux-256color PS1='$ ' "$SHELL_OF" -l ||
+	$T new-session -d -s "$1" -x 100 -y 30 env -u TMUX -u TMUX_PANE TERM="${2:-tmux-256color}" PS1='$ ' "$SHELL_OF" -l ||
 		{ bad "a terminal"; exit 1; }
 	steps 'wait:1 [$] *$'
 }
+# fresh: ends the user's own server, the one `rang session` uses, and stops here if it does
+# not end: what starts next could reach it while it is still ending (F87).
+fresh() { (T=tmux; end_terminal || { bad "$why"; exit 1; }) || exit 1; }
 sessions() { tmux ls -F '#{session_name}' 2>&1; }
 windows() { echo $(tmux list-windows -t "=$PRODUCT_ID:" -F '#I:#W' 2>&1); }
 clients() { tmux list-clients -t "=$PRODUCT_ID:" 2> /dev/null | grep -c .; }
@@ -34,6 +37,31 @@ until_clients() { # <n>: up to 10 s
 	clients
 }
 option() { tmux show-options -gv "$1" 2>&1; }
+# drawn <text>: the numbers of the colours the last line of the screen has <text> in, text and
+# ground, as the terminal was told them: #rrggbb, or the number of the escape sequence.
+drawn() {
+	look
+	printf '%s\n' "$shot" | grep -F "$1" | tail -n 1 | awk -v t="$1" -v e="$esc" '{
+		fg = 39; bg = 49; b = ""
+		n = split($0, p, e "\\[")
+		if (index(p[1], t)) { print fg, bg; exit }
+		for (i = 2; i <= n; i++) {
+			m = index(p[i], "m"); c = split(substr(p[i], 1, m - 1), k, ";")
+			if (m == 1) { c = 1; k[1] = 0 }
+			for (j = 1; j <= c; j++) {
+				if (k[j] == 0 || k[j] == "") { fg = 39; bg = 49; b = "" }
+				else if (k[j] == 1) b = " bold"
+				else if (k[j] == 38 && k[j + 1] == 2) { fg = sprintf("#%02x%02x%02x", k[j + 2], k[j + 3], k[j + 4]); j += 4 }
+				else if (k[j] == 48 && k[j + 1] == 2) { bg = sprintf("#%02x%02x%02x", k[j + 2], k[j + 3], k[j + 4]); j += 4 }
+				else if (k[j] == 38) { fg = "38;5;" k[j + 2]; j += 2 }
+				else if (k[j] == 48) { bg = "48;5;" k[j + 2]; j += 2 }
+				else if (k[j] >= 30 && k[j] <= 39 || k[j] >= 90 && k[j] <= 97) fg = k[j]
+				else if (k[j] >= 40 && k[j] <= 49) bg = k[j]
+			}
+			if (index(substr(p[i], m + 1), t)) { print fg, bg b; exit }
+		}
+	}'
+}
 STATUS="^\\[$PRODUCT_ID\\] *0:agent.* 1:sh"
 
 echo "WHOAMI: $(id -un) $(id -u), login shell $SHELL_OF, $(tmux -V)"
@@ -108,31 +136,45 @@ steps 'type:rang session; echo "status=$?"' keys:Enter 'wait:1 ^rang session: th
 stepped "inside a tmux with another server it refuses, with exit status 1"
 
 # --- no terminal, on a fresh server -----------------------------------------------------------------------
-tmux kill-server
+fresh
 rang session > /dev/null 2> "$HOME/err" < /dev/null
 is "with no terminal it starts the layout and attaches nothing" "0 rang session: $PRODUCT_ID started; not attached: the standard input and output are not both a terminal" "$? $(cat "$HOME/err")"
 is "the two windows" "0:agent 1:sh" "$(windows)"
 is "the options of D08.2" "C-Space on on 10 50000 tmux-256color 5" "$(option prefix) $(option mouse) $(option set-clipboard) $(option escape-time) $(option history-limit) $(option default-terminal) $(option status-interval)"
 is "default-shell is the login shell of the account" "$SHELL_OF" "$(option default-shell)"
 
+# --- the colours (F93): this system's palette (the text console is looked at by test/session.sh) --
+# An alert of os-status in the place of its fields: the marks are the ones it uses.
+tmux set-option -g @os-status '#[fg=white,bg=red]an alert#[default] and a field'
+terminal colours
+steps 'type:rang session' keys:Enter "wait:1 ^\\[$PRODUCT_ID\\] .* an alert and a field"
+stepped "the status line has what os-status prints"
+is "its bar is the dark ground, not a colour, and the fields are on it" "#d8dee9 #14161b, #d8dee9 #14161b" "$(drawn "[$PRODUCT_ID]"), $(drawn ' and a field')"
+is "the window that is open is the accent" "#14161b #6fb1ff" "$(drawn ':agent')"
+is "an alert is black on the red of the palette" "#000000 #ff6b6b" "$(drawn 'an alert')"
+steps keys:C-Space keys::  'wait:1 ^:'
+is "what tmux asks is the accent as well" "#14161b #6fb1ff" "$(drawn ':')"
+steps keys:Escape keys:C-Space keys:d 'wait:1 ^\[detached'
+
 # --- the person's own ~/.tmux.conf, with a line tmux does not take ----------------------------------------------
-tmux kill-server
-printf 'set -g prefix C-a\nset -g no-such-option 1\nset -g history-limit 1234\n' > "$HOME/.tmux.conf"
+fresh
+printf 'set -g prefix C-a\nset -g no-such-option 1\nset -g history-limit 1234\nset -g status-style bg=blue\n' > "$HOME/.tmux.conf"
 SHELL=/bin/false rang session --json > "$HOME/out" 2> "$HOME/err"
 is "a line of ~/.tmux.conf that tmux refuses does not keep the layout from starting" "0 {\"session\":\"$PRODUCT_ID\",\"started\":true,\"attached\":0,\"windows\":[\"agent\",\"sh\"]}" "$? $(cat "$HOME/out")"
 is "and what tmux says of it is passed on" "rang session: tmux says: invalid option: no-such-option" "$(cat "$HOME/err")"
 is "~/.tmux.conf wins over the options, the others stay (prefix, history-limit, mouse)" "C-a 1234 on" "$(option prefix) $(option history-limit) $(option mouse)"
+is "its colours too" "bg=blue" "$(option status-style)"
 is "the first window has the history-limit of ~/.tmux.conf already" 1234 "$(tmux display-message -p -t "=$PRODUCT_ID:0" '#{history_limit}')"
 is "\$SHELL is not what the windows run" "$SHELL_OF" "$(option default-shell)"
 rm "$HOME/.tmux.conf"
 
 # --- a server that is running already --------------------------------------------------------------------------
-tmux kill-server
+fresh
 tmux -f /dev/null new-session -d -s work "$SHELL_OF" -l
 rang session --json > "$HOME/out"
 is "next to a session of the person's the layout is added" "$PRODUCT_ID work" "$(echo $(sessions))"
 is "and the options of the running server are left alone (prefix)" "C-b" "$(option prefix)"
-tmux kill-server
+fresh
 
 # --- from the launcher ---------------------------------------------------------------------------------------------
 BOX='┌(─){74}┐'
@@ -145,8 +187,8 @@ steps keys:C-Space keys:d "wait:1 $BOX" 'wait:1 │ > +│'
 stepped "after C-Space d the box of the launcher is back, empty"
 is "the layout goes on" "0:agent 1:sh" "$(windows)"
 
-tmux kill-server
-$T kill-server
+(T=tmux; end_terminal || { bad "$why"; exit 1; }) || fail=1
+end_terminal || bad "$why"
 rm -rf "$HOME"
 echo "session-guest: the end"
 exit $fail

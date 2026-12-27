@@ -2,30 +2,37 @@
 site/build.py shows and keeps, what site/check.py requires. Pure python3 stdlib.
 
 test/ci-film.py makes the film at the end of the test job: one MP4 file (H.264) in the
-report, and the object "film" in run.json. A run that has that object is a run of the new
-format; a run without it was made before there were films and is only named in a note.
+report, and the object "film" in run.json. A run without that object was made before there
+were films and is only named in a note.
 
-  film: {format      1
+  film: {format      2 (F80): the installed system in use on its own screen, at real speed
          file        "film.mp4", next to run.json
          bytes, sha256, seconds, width, height, fps
-                     of that file, as the renderer wrote and measured it
-         speed, line_rate, idle_cap_s
-                     how the time of the run became the time of the film: silences are cut
-                     to idle_cap_s seconds, the rest runs speed times faster, and at most
-                     line_rate lines of output appear per second
-         real_seconds  what the tests of the film took in the run
+                     of that file, as the maker wrote and measured it
          render_seconds, encoder, notes
-         desktop     what the film shows of the graphical smoke test: the "recording" of its
-                     session (F68) or its "pictures"; absent when the run has neither
+         items: [{kind "step", id, title (what the list on the page calls it), start
+                  (seconds from the start of the film, in order)}]
+         poster      {file "film-poster.png", next to run.json; part, the id of the entry it is
+                  a picture of; bytes, sha256}: what the page shows before the film is played
+                  (F100). Absent: the browser shows the first frame}
+or, when the film could not be made, {format: 2, error: "<the reason>"}: the run is
+published without a film and its page says why.
+
+Format 1 (F69, F68) was the film of the text tests in their terminals and of the session of
+the smoke test. No run makes it any more; the runs that have one keep it, with its page and
+its checks, until they are too old for a film:
+
+  film: {format 1, file, bytes, sha256, seconds, width, height, fps, render_seconds,
+         encoder, notes as above
+         speed, line_rate, idle_cap_s, real_seconds
+                     how the time of the run became the time of the film
+         desktop     "recording" or "pictures" of the smoke test; may be absent
          items: [{kind    "title", "test", "desktop" or "results"
-                  start   seconds from the start of the film, in order
-                  title   what the list on the page calls it (a test: its command)
+                  start, title as above (a test: its command)
                   index   a test: its place in ci.tests, from 0
                   result  a test: "pass" or "fail", as in ci.tests
-                  recording  a test whose terminal is not shown to its end: "missing" (its
-                          entry is a card only) or "cut"}]}
-or, when the film could not be made, {format: 1, error: "<the reason>"}: the run is
-published without a film and its page says why.
+                  recording  a test whose terminal is not shown to its end: "missing" or
+                          "cut"}]}
 
 The film is kept for the latest FILM_RUNS runs (site/build.py deletes the file of an older
 run; its page then says that the film is no longer kept). The gh-pages branch keeps in its
@@ -43,32 +50,48 @@ import re
 import shutil
 import struct
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
 
 FILM_NAME = "film.mp4"
-FORMAT = 1
-# The largest film the site takes. Measured on a film made from the log of run 51869683585
-# (30 tests, 31 minutes, 7400 lines): 7 min 20 s at 1280x720 and 10 frames per second are
-# 5.6 MiB. The bound leaves room for a list half as long again; a film over it is encoded
-# again, coarser, by test/ci-film.py, and if that is not enough the run has no film and
-# says so.
-FILM_MAX_BYTES = 10 * 1024 * 1024
-# Films are kept for this many of the latest runs: at most FILM_RUNS * FILM_MAX_BYTES
-# (120 MiB) of films in the site as it is served.
+POSTER_NAME = "film-poster.png"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+FORMAT = 2
+# The largest film the site takes (F80). A film over it is encoded again, coarser, by
+# test/ci-film.py, and if that is not enough the run has no film and says so.
+FILM_MAX_BYTES = 15 * 1024 * 1024
+# The largest poster: one of 1280x800 is some 100 KiB.
+POSTER_MAX_BYTES = 1024 * 1024
+# The most bytes its picture may inflate to: 1280x800 is 3 MiB.
+POSTER_MAX_PICTURE = 8 * 1024 * 1024
+# Films are kept for this many of the latest runs, each with its poster: at most FILM_RUNS *
+# FILM_MAX_BYTES (180 MiB) of films in the site as it is served.
 FILM_RUNS = 12
 # The most characters of a reason that a page shows (a reason can quote the report).
 REASON_MAX = 300
 # How far the duration in the file's header may be from the one the renderer recorded.
 SECONDS_TOLERANCE = 0.5
-KINDS = ("title", "test", "desktop", "results")
-# What the page calls the part of the graphical smoke test, by the "desktop" of the film.
+# The kinds of entry in the list of a film, by its format.
+KINDS = {1: ("title", "test", "desktop", "results"), 2: ("step",)}
+# What the page says under a film of format 2. The second sentence names everything of it
+# that an install does not bring (test/film-disk-guest.sh, test/qemu.py).
+ABOUT = (
+    "The installed system on its own screen, in one take at real speed: a virtual machine with a screen, a keyboard and "
+    "a mouse, used from outside as a person would, from the passphrase of its disk to the login screen after the logout. "
+    "The film is not a test and decides nothing."
+)
+FROM_TEST_DISK = (
+    "What an install does not bring yet and is on this test disk: sway with its keys and colours, the terminal, the "
+    "browser, the two views."
+)
+# Format 1: what the page calls the part of the graphical smoke test, by the "desktop" of the film.
 DESKTOP_WORDS = {
     "pictures": "pictures of the graphical smoke test",
     "recording": "recording of the session of the graphical smoke test, at its own pace,",
 }
-# What the list says next to a test by its "recording".
+# Format 1: what the list says next to a test by its "recording".
 RECORDING_WORDS = {"missing": "no recording", "cut": "recording cut"}
 
 CSS = """
@@ -276,10 +299,14 @@ def file_problems(path, film):
 
 
 def item_problems(run, film):
-    """Why the list of the film does not go with the run: an entry that is not of a known
-    kind or has no title; a start that is not a number, is negative, goes back or lies
-    outside the film; a test of the table without its entry, entries of the tests out of
-    their order, or one with another name or result than its test."""
+    """Why the list of the film does not go with the run: a format that is not known; an
+    entry that is not of a kind of its format or has no title; a start that is not a number,
+    is negative, goes back or lies outside the film. In a film of format 1 also a test of the
+    table without its entry, entries of the tests out of their order, or one with another
+    name or result than its test."""
+    kinds = KINDS.get(film.get("format") if is_number(film.get("format")) else None)
+    if not kinds:
+        return [f"the film is of a format that is not known: {film.get('format')!r}"]
     items = film.get("items")
     if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
         return ["the film has no list of entries"]
@@ -290,7 +317,7 @@ def item_problems(run, film):
     last = 0.0
     for n, item in enumerate(items, 1):
         start = item.get("start")
-        if item.get("kind") not in KINDS or not is_text(item.get("title")):
+        if item.get("kind") not in kinds or not is_text(item.get("title")):
             problems.append(f"entry {n} of the film has no kind or no title")
         if not is_number(start) or start < last or start >= seconds:
             problems.append(
@@ -302,6 +329,8 @@ def item_problems(run, film):
             problems.append(f"entry {n} of the film says of a recording {item['recording']!r}")
         if item.get("kind") != "test" and ("result" in item or "index" in item):
             problems.append(f"entry {n} of the film has a result or an index and is not a test")
+    if "test" not in kinds:
+        return problems
     entries = [i for i in items if i.get("kind") == "test"]
     shown = [i.get("index") for i in entries]
     if shown != list(range(len(tests))):
@@ -333,6 +362,70 @@ def film_problems(run, film, path):
     return problems + item_problems(run, film) + [f"{FILM_NAME} {p}" for p in file_problems(path, film)]
 
 
+def png_problem(data, width, height):
+    """Why `data` is not a whole PNG of that size as test/ci-film.py writes one (three colours
+    of 8 bits, not interlaced), which every reader shows; "" when it is: each chunk is of its
+    length and has its checksum, the header is the first and the end the last, and the data
+    between them inflates to exactly the rows of the picture."""
+    if not data.startswith(PNG_SIGNATURE):
+        return "is not a PNG"
+    pos, chunks = len(PNG_SIGNATURE), []
+    while pos < len(data):
+        if pos + 12 > len(data):
+            return "is not a whole PNG: a chunk is cut short"
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        end = pos + 8 + length
+        if end + 4 > len(data):
+            return f"is not a whole PNG: the chunk {kind!r} is cut short"
+        if zlib.crc32(data[pos + 4 : end]) != struct.unpack(">I", data[end : end + 4])[0]:
+            return f"is not a whole PNG: the chunk {kind!r} does not have its checksum"
+        chunks.append((kind, data[pos + 8 : end]))
+        pos = end + 4
+    kinds = [kind for kind, _ in chunks]
+    if len(kinds) < 3 or kinds != [b"IHDR"] + [b"IDAT"] * (len(kinds) - 2) + [b"IEND"] or len(chunks[0][1]) != 13 or chunks[-1][1]:
+        return f"is not a PNG of a header, a picture and an end: {b' '.join(kinds[:8]).decode('latin-1')!r}"
+    if chunks[0][1][:8] != struct.pack(">II", width, height):
+        return "is not of the size of the film"
+    if chunks[0][1][8:] != bytes([8, 2, 0, 0, 0]):
+        return "is not a PNG of three colours of 8 bits, not interlaced"
+    row = 1 + width * 3
+    if height * row > POSTER_MAX_PICTURE:
+        return f"has a picture of {height * row} bytes, more than the bound of {POSTER_MAX_PICTURE}"
+    inflate = zlib.decompressobj()
+    try:
+        rows = inflate.decompress(b"".join(content for _, content in chunks[1:-1]), height * row + 1)
+    except zlib.error:
+        return "is not a whole PNG: its picture does not inflate"
+    if len(rows) != height * row or not inflate.eof or inflate.unused_data or max(rows[::row]) > 4:
+        return "is not a whole PNG: its picture is not that of its size"
+    return ""
+
+
+def poster_problems(film, path):
+    """Why the file at path is not the poster that `film` describes; [] when it is: a whole PNG
+    (png_problem) of the size of the film, with the recorded size and checksum, within the bound, of a part
+    the film has."""
+    poster = film.get("poster")
+    if not isinstance(poster, dict) or poster.get("file") != POSTER_NAME:
+        return [f"the run names no poster file {POSTER_NAME}"]
+    if poster.get("part") not in [i.get("id") for i in items_of(film) if is_text(i.get("id"))]:
+        return [f"the poster is of a part that the film does not have: {poster.get('part')!r}"]
+    if not os.path.isfile(path) or os.path.islink(path):
+        return [f"{POSTER_NAME} is missing"]
+    size = os.path.getsize(path)
+    if size > POSTER_MAX_BYTES:
+        return [f"{POSTER_NAME} is {size} bytes, more than the bound of {POSTER_MAX_BYTES}"]
+    if poster.get("bytes") != size or poster.get("sha256") != sha256(path):
+        return [f"{POSTER_NAME} is not the file the run recorded"]
+    with open(path, "rb") as f:
+        data = f.read()
+    size = film.get("width"), film.get("height")
+    if not all(isinstance(n, int) and 0 < n < 1 << 16 for n in size):
+        return ["the film the poster is of has no size"]
+    problem = png_problem(data, *size)
+    return [f"{POSTER_NAME} {problem}"] if problem else []
+
+
 # --- site/add_run.py ------------------------------------------------------------------------
 
 
@@ -340,7 +433,8 @@ def copy_film(run, report_dir, dest):
     """Takes the film of a report into the run's directory. Returns the files taken. A run
     whose film is not in the report, or is one that site/check.py would refuse
     (film_problems), is published without it: its "film" becomes the reason, so that the
-    page says it and the checker sees it. The film is optional, the report is not."""
+    page says it and the checker sees it. The film is optional, the report is not; and a
+    film whose poster is wrong is published without the poster."""
     film = film_of(run)
     if film is None or is_text(film.get("error")):
         return []
@@ -358,24 +452,57 @@ def copy_film(run, report_dir, dest):
         run["film"] = {"format": FORMAT, "error": f"it did not reach the site: {reason}"}
         return []
     shutil.copyfile(src, os.path.join(dest, FILM_NAME))
-    return [FILM_NAME]
+    if "poster" not in film:
+        return [FILM_NAME]
+    src = os.path.join(report_dir, POSTER_NAME)
+    problems = poster_problems(film, src)
+    if problems:
+        print(f"add_run: no poster of the film: {problems[0]}", file=sys.stderr)
+        del film["poster"]
+        return [FILM_NAME]
+    shutil.copyfile(src, os.path.join(dest, POSTER_NAME))
+    return [FILM_NAME, POSTER_NAME]
 
 
 # --- site/build.py --------------------------------------------------------------------------
 
 
 def prune(site_root, runs):
-    """Deletes the film of every run beyond the latest FILM_RUNS (runs: newest first)."""
+    """Deletes the film, and its poster, of every run beyond the latest FILM_RUNS (runs: newest
+    first)."""
     for run in runs[FILM_RUNS:]:
-        path = os.path.join(site_root, "runs", str(run.get("id")), FILM_NAME)
-        if os.path.isfile(path):
-            os.remove(path)
-            print(f"build: removed the film of run {run.get('id')} (beyond the latest {FILM_RUNS})")
+        for name, what in ((FILM_NAME, "film"), (POSTER_NAME, "poster of the film")):
+            path = os.path.join(site_root, "runs", str(run.get("id")), name)
+            if os.path.isfile(path):
+                os.remove(path)
+                print(f"build: removed the {what} of run {run.get('id')} (beyond the latest {FILM_RUNS})")
 
 
 def clock(seconds):
     seconds = int(seconds)
     return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def about_tests(film):
+    """What the page says under a film of format 1."""
+    facts = []
+    if is_number(film.get("seconds")):
+        facts.append(f"{lib.fmt_duration(film['seconds'])} of film")
+    if is_number(film.get("real_seconds")):
+        facts.append(f"for {lib.fmt_duration(film['real_seconds'])} of tests")
+    how = []
+    if is_number(film.get("idle_cap_s")):
+        how.append(f"every silence is cut to {film['idle_cap_s']:g}&nbsp;s")
+    if is_number(film.get("speed")):
+        how.append(f"the rest runs {film['speed']:g} times faster")
+    if is_number(film.get("line_rate")):
+        how.append(f"at most {film['line_rate']:g} lines of output appear per second")
+    return (
+        "Every test of the list in the terminal it ran in, as it drew it, then the "
+        f"{DESKTOP_WORDS.get(str(film.get('desktop')), DESKTOP_WORDS['pictures'])} and the table of the results. "
+        f"Not in real time: {' '.join(facts)}{'; ' if facts and how else ''}{', '.join(how)}. "
+        "An entry of the list moves the film to its start."
+    )
 
 
 def section(site_root, run, rel=""):
@@ -396,28 +523,12 @@ def section(site_root, run, rel=""):
     src = f"{rel}{FILM_NAME}"
     width = film.get("width") if isinstance(film.get("width"), int) else 1280
     height = film.get("height") if isinstance(film.get("height"), int) else 720
+    poster = f' poster="{lib.esc(rel + POSTER_NAME)}"' if "poster" in film else ""
     body += (
         f'<video id="film-video" controls preload="metadata" width="{width}" height="{height}" '
-        f'src="{lib.esc(src)}"></video>'
+        f'src="{lib.esc(src)}"{poster}></video>'
     )
-    facts = []
-    if is_number(film.get("seconds")):
-        facts.append(f"{lib.fmt_duration(film['seconds'])} of film")
-    if is_number(film.get("real_seconds")):
-        facts.append(f"for {lib.fmt_duration(film['real_seconds'])} of tests")
-    how = []
-    if is_number(film.get("idle_cap_s")):
-        how.append(f"every silence is cut to {film['idle_cap_s']:g}&nbsp;s")
-    if is_number(film.get("speed")):
-        how.append(f"the rest runs {film['speed']:g} times faster")
-    if is_number(film.get("line_rate")):
-        how.append(f"at most {film['line_rate']:g} lines of output appear per second")
-    body += (
-        "<p>Every test of the list in the terminal it ran in, as it drew it, then the "
-        f"{DESKTOP_WORDS.get(str(film.get('desktop')), DESKTOP_WORDS['pictures'])} and the table of the results. "
-        f"Not in real time: {' '.join(facts)}{'; ' if facts and how else ''}{', '.join(how)}. "
-        "An entry of the list moves the film to its start.</p>"
-    )
+    body += f"<p>{about_tests(film)}</p>" if film.get("format") == 1 else f"<p>{ABOUT} {FROM_TEST_DISK}</p>"
     entries = ""
     for item in items_of(film):
         if not is_number(item.get("start")):
@@ -450,6 +561,9 @@ def check_run(site_root, run, kept, pages, problems):
     where = os.path.join(site_root, "runs", rid, "run.json")
     path = os.path.join(site_root, "runs", rid, FILM_NAME)
     film = film_of(run)
+    poster = os.path.join(site_root, "runs", rid, POSTER_NAME)
+    if os.path.exists(poster) and not (film and "poster" in film and os.path.isfile(path)):
+        problems.append(f"{poster}: a poster of a film that is not there, or that says it has none")
     if film is None:
         if os.path.exists(path):
             problems.append(f"{path}: a film of a run whose run.json has no \"film\"")
@@ -476,9 +590,13 @@ def check_run(site_root, run, kept, pages, problems):
     if not kept:
         problems.append(f"{path}: a film kept beyond the latest {FILM_RUNS} runs")
     problems += [f"{where}: run {rid}: {p}" for p in film_problems(run, film, path)]
+    if "poster" in film:
+        problems += [f"{where}: run {rid}: {p}" for p in poster_problems(film, poster)]
     for page, content in pages:
         if '<video id="film-video" controls preload="metadata"' not in content:
             problems.append(f"{page}: the film of run {rid} is not shown")
+        if ("poster" in film) != (f'{POSTER_NAME}"></video>' in content):
+            problems.append(f"{page}: the film of run {rid} is shown without its poster, or with one it does not have")
         if SEEK_SCRIPT not in content:
             problems.append(f"{page}: the list of the film of run {rid} has no way to move the film")
         for item in items_of(film):
@@ -488,7 +606,8 @@ def check_run(site_root, run, kept, pages, problems):
 
 
 def check_site(site_root, runs, contents, problems):
-    """Checks the films of every run (runs: newest first; contents: {page path: html}).
+    """Checks the films of every run (runs: newest first; contents: {page path: html};
+    problems: {run id: what is wrong with it}, which has a list for every id asked for).
     Returns (the words for the last line of the check, notes to print)."""
     index = os.path.join(site_root, "index.html")
     counts = {"old": [], "none": [], "gone": [], "film": []}
@@ -497,7 +616,7 @@ def check_site(site_root, runs, contents, problems):
         rid = str(run.get("id"))
         page = os.path.join(site_root, "runs", rid, "index.html")
         pages = [(p, contents[p]) for p in ([page] + ([index] if i == 0 else [])) if p in contents]
-        state = check_run(site_root, run, i < FILM_RUNS, pages, problems)
+        state = check_run(site_root, run, i < FILM_RUNS, pages, problems[rid])
         counts[state].append(rid)
         film = film_of(run)
         if i == 0 and state == "film":

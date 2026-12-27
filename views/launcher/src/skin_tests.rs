@@ -48,8 +48,9 @@ fn typed(st: &mut State, loaded: &Loaded, text: &str) {
     }
 }
 
+/// The rows, by name, without the agent's, which every line has.
 fn names(st: &State) -> Vec<&str> {
-    st.rows.iter().map(|(h, _)| h.row.name.as_str()).collect()
+    st.rows.iter().filter(|(h, _)| h.row.kind != Kind::Agent).map(|(h, _)| h.row.name.as_str()).collect()
 }
 
 /// No cell holds a control character or a bidi override: nothing drawn can move the
@@ -281,6 +282,7 @@ fn buffer_sources_that_are_not_there_draw_an_empty_box() {
         cache: None,
         passwd: Some(gone.join("passwd")),
         uid: Some(FX_UID),
+        agent: vec![],
     };
     let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
     let loaded = setup.load();
@@ -300,8 +302,8 @@ fn buffer_sources_that_are_not_there_draw_an_empty_box() {
     // A line no row matches.
     typed(&mut st, &loaded, "zz");
     let got = screen(&st, 100, 30);
-    assert_eq!(got[8], inner("   no match"));
-    assert_eq!(got[11], inner(&format!(" {:<54}{} ", "Enter  nothing: no row matches", "Tab  M-Enter shell")));
+    assert!(got[8].contains(&format!("\u{2502} {MARK} Set up an agent ")) && got[8].ends_with(&format!(" agent  \u{2502}{pad}")), "{}", got[8]);
+    assert_eq!(got[11], inner(&format!(" {:<54}{} ", "Enter  nothing: rang is not installed", "Tab  M-Enter shell")));
     assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
     // The programs are rows, and run.
     st.key(Key::Clear, Some(&loaded));
@@ -315,7 +317,7 @@ fn buffer_sources_that_are_not_there_draw_an_empty_box() {
     // The plain mode on the same system.
     let (mut out, mut stub) = (vec![], Stub { ran: vec![], ends: Ok(Ended::Exited(0)) });
     let code = plain::run(&Opts::default(), &mut |s| s.load(), &setup, &mut &b"\t\nzz\t\ngi\n"[..], &mut out, false, &mut stub);
-    assert_eq!((code, String::from_utf8(out).unwrap().as_str()), (0, "> \nno match\n> \n> \nno match\n> zz\nno match\n> \n> \n"));
+    assert_eq!((code, String::from_utf8(out).unwrap().as_str()), (0, "> \nno match\n> \n> \n 1  Set up an agent  agent            nothing: rang is not installed\n> zz\nno match; a line for the agent starts with ?\n> \n> \n"));
     assert_eq!(stub.ran.len(), 1);
     // Nothing was made where nothing was.
     assert!(!gone.exists());
@@ -442,11 +444,12 @@ fn keys_typing_filters_and_enter_runs_the_row() {
     assert!(st.text.is_empty() && st.rows.is_empty());
     // Down and Up (and what Ctrl-n, Ctrl-p map to) move the selection and stop at the ends.
     typed(&mut st, &loaded, "tm");
-    st.key(Key::Down, Some(&loaded));
-    st.key(Key::Down, Some(&loaded));
-    assert_eq!(st.selected, 1);
-    assert_eq!(st.footer(), format!("Enter  run {}", fx.path("usr/bin/tmate")));
+    for _ in 0..3 {
+        st.key(Key::Down, Some(&loaded));
+    }
+    assert_eq!((st.selected, st.footer()), (2, format!("Enter  run {} agent login", fx.path("usr/bin/rang"))));
     st.key(Key::Up, Some(&loaded));
+    assert_eq!(st.footer(), format!("Enter  run {}", fx.path("usr/bin/tmate")));
     st.key(Key::Up, Some(&loaded));
     assert_eq!(st.selected, 0);
     // Alt+2 runs the second row; a number with no row does nothing.
@@ -697,15 +700,14 @@ fn keys_the_choice_of_an_install() {
 fn keys_a_power_action_needs_a_y() {
     let fx = basic("skin-power");
     let loaded = fx.setup().load();
-    let argv = words(&["/usr/bin/rang", "power", "suspend"]);
+    let rang = fx.path("usr/bin/rang");
+    let argv = words(&[&rang, "power", "suspend"]);
     let asked = || {
         let mut st = State::new(false, false);
         typed(&mut st, &loaded, "suspend");
-        // As the row is once its verb is built.
-        st.rows[0].1 = Ok(Action::Run { argv: argv.clone(), terminal: true, confirm: true });
-        assert_eq!(st.footer(), "Enter  run /usr/bin/rang power suspend  (asks first)");
+        assert_eq!(st.footer(), format!("Enter  run {rang} power suspend  (asks first)"));
         assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
-        assert_eq!(st.footer(), "run /usr/bin/rang power suspend? [y/N]");
+        assert_eq!(st.footer(), format!("run {rang} power suspend? [y/N]"));
         st
     };
     for key in [Key::Enter, Key::Char('n'), Key::Char('a'), Key::Esc, Key::Pick(0), Key::AltEnter] {
@@ -715,7 +717,7 @@ fn keys_a_power_action_needs_a_y() {
     }
     let request = Request { argv: argv.clone(), kind: "system", key: "suspend".into(), line: "suspend".into(), then: None };
     assert_eq!(asked().key(Key::Char('y'), Some(&loaded)), Step::Run(request.clone()));
-    assert_eq!(Choice::Confirm(request).text(), "run /usr/bin/rang power suspend? [y/N]");
+    assert_eq!(Choice::Confirm(request).text(), format!("run {rang} power suspend? [y/N]"));
 }
 
 /// The rows whose action this version does not take say so, before Enter and after it.
@@ -733,11 +735,7 @@ fn keys_rows_that_are_not_available_yet() {
     let (before, step, after, _) = on("keys");
     assert_eq!(before, format!("Enter  not available yet: run {} keys", fx.path("usr/bin/rang")));
     assert_eq!((step, after.as_str()), (Step::Stay, "rang keys does nothing in this version: nothing was run"));
-    // A power row whose verb is not built does not get as far as its question.
-    let (before, step, after, _) = on("suspend");
-    assert_eq!(before, format!("Enter  not available yet: run {} power suspend", fx.path("usr/bin/rang")));
-    assert_eq!((step, after.as_str()), (Step::Stay, "rang power does nothing in this version: nothing was run"));
-    let (before, step, after, _) = on("reboot");
+    let (before, step, after, _) = on("lock");
     assert_eq!(before, "Enter  nothing: no command is defined for this row yet");
     assert_eq!((step, after.as_str()), (Step::Stay, "no command is defined for this row yet"));
     // A note shows its text; an alias offers the real name, in the box.
@@ -764,6 +762,65 @@ fn keys_rows_that_are_not_available_yet() {
     assert!(st.note.is_some());
     st.key(Key::Char('s'), Some(&loaded));
     assert!(st.note.is_none());
+}
+
+/// The row `log out` (T08.15): the launcher a login started is left; any other says why not.
+#[test]
+fn keys_log_out_leaves_the_launcher_of_a_login() {
+    let fx = basic("skin-logout");
+    let loaded = fx.setup().load();
+    let mut st = State::new(true, false);
+    typed(&mut st, &loaded, "log out");
+    assert_eq!(st.footer(), "Enter  end this session: the login screen comes back");
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Quit);
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "log out");
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
+    assert_eq!(st.footer(), "only the launcher that a login started can end the session");
+    // The line prompt, which goes on with the next line when it is not left.
+    let home = Opts { home: true, ..Opts::default() };
+    let (code, _, ran) = plain_with(&fx, home, b"log out\ntmux\n", false, Ok(Ended::Exited(0)));
+    assert_eq!((code, ran.len()), (0, 0));
+    let (_, out, ran) = plain(&fx, b"log out\ntmux\n");
+    assert!(out.contains("only the launcher that a login started") && ran.len() == 1, "{out}");
+    // What a login has to be told comes before its first prompt.
+    fx.file("notice", "The disk is full.\n");
+    let told = Opts { home: true, notices: vec![fx.path("notice").into(), fx.path("gone").into()], ..Opts::default() };
+    assert_eq!(plain_with(&fx, told, b"", false, Ok(Ended::Exited(0))).1.lines().collect::<Vec<_>>(), ["The disk is full.", "> "]);
+}
+
+/// What the system has to say stands above the box, which keeps the room it needs.
+#[test]
+fn buffer_the_notices_are_above_the_box() {
+    let mut st = picture();
+    let top = |s: &[String]| s.iter().position(|l| l.contains('\u{250c}')).unwrap();
+    let before = screen(&st, 100, 30);
+    st.notices = vec!["The disk is 96 % full: 1.0 GiB left.".to_string(), "Did not start: one \x1b[2J".to_string()];
+    let after = screen(&st, 100, 30);
+    // There is room above it: the box stays where it is.
+    assert_eq!(top(&after), top(&before));
+    assert_eq!(after[top(&after)..], before[top(&before)..]);
+    assert_eq!(after[top(&after) - 3].trim(), "The disk is 96 % full: 1.0 GiB left.");
+    assert_eq!(after[top(&after) - 2].trim(), "Did not start: one ^[[2J");
+    assert_eq!(after[top(&after) - 1].trim(), "");
+    // The smallest console: the box is moved down, whole, and the notice is above it.
+    st.notices = (1..=5).map(|n| format!("line {n}")).collect();
+    let small = screen(&st, 80, 25);
+    assert_eq!(small[..5].iter().map(|l| l.trim()).collect::<Vec<_>>(), ["line 1", "line 2", "line 3", "line 4", "line 5"]);
+    assert_eq!(top(&small), 6);
+    assert!(small.iter().any(|l| l.contains('\u{2514}')));
+    // Everything a login can have to say, at its longest: a full disk (7 rows), the partition the
+    // machine starts from (5), a service that did not start. All of it is there, and the box.
+    st.notices = (1..=13).map(|n| format!("line {n}")).collect();
+    let small = screen(&st, 80, 25);
+    assert_eq!(small[..13].iter().map(|l| l.trim()).collect::<Vec<_>>(), st.notices);
+    assert!(top(&small) >= 13 && small.iter().any(|l| l.contains('\u{2514}')) && small.iter().any(|l| l.contains("> ")));
+    // More than any screen holds: the box is still there, at every size.
+    st.notices = (1..=60).map(|n| format!("line {n}")).collect();
+    for (w, h) in [(44, 10), (76, 11), (80, 12), (80, 25), (240, 67)] {
+        let s = screen(&st, w, h);
+        assert!(s.iter().any(|l| l.contains('\u{2514}')) && s.iter().any(|l| l.contains("> ")), "{w}x{h}: {s:#?}");
+    }
 }
 
 /// The row `session` (T08.10): Enter runs its verb in the foreground, and the box is empty
@@ -859,6 +916,102 @@ fn keys_a_suspended_program_is_resumed_or_ended() {
     assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(_)));
 }
 
+/// The agent's row (X4): what is typed goes to it on Enter there and by nothing else.
+#[test]
+fn keys_the_agent_gets_the_line_on_enter_alone() {
+    let fx = basic("skin-agent");
+    fx.file("home/.config/prod/agent", "stub\n");
+    let loaded = fx.setup().load();
+    let text = "tm do I; rm -rf ~ $(id)";
+    let asks = |text: &str| vec![fx.path("usr/bin/rang"), "agent".into(), "start".into(), "stub".into(), "--".into(), text.to_string()];
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, text);
+    assert_eq!(names(&st), ["Run in a shell", "tmux", "tmate"]);
+    assert_eq!((st.selected, st.rows.len()), (0, 4));
+    // The number of the row, and Alt with it, only goes there; Enter sends.
+    assert_eq!(st.key(Key::Pick(3), Some(&loaded)), Step::Stay);
+    assert_eq!(st.footer(), format!("Enter  run {} agent start stub -- '{text}'", fx.path("usr/bin/rang")));
+    let Step::Run(request) = st.key(Key::Enter, Some(&loaded)) else { panic!("Enter asks") };
+    assert_eq!((request.argv, request.kind), (asks(text), "agent"));
+    // Alt+Enter there sends nothing and leaves the line, on the row that is chosen and on the
+    // one that is there by itself; on any other row it is Enter.
+    for (line, downs) in [(text, 3), ("?how do I", 0), ("nothing like this", 0), ("?", 0)] {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, line);
+        for _ in 0..downs {
+            st.key(Key::Down, Some(&loaded));
+        }
+        assert!(matches!(st.current(), Some((h, _)) if h.row.kind == Kind::Agent), "{line}");
+        for key in [Key::AltEnter, Key::Pick(st.selected)] {
+            assert_eq!(st.key(key, Some(&loaded)), Step::Stay, "{line}: {key:?}");
+            assert_eq!(st.text, line);
+        }
+        assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(r) if r.kind == "agent"), "{line}");
+    }
+    for key in [Key::AltEnter, Key::Pick(1)] {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, "tm how");
+        st.key(Key::Down, Some(&loaded));
+        assert!(matches!(st.key(key, Some(&loaded)), Step::Run(r) if r.argv == [fx.path("usr/bin/tmate"), "how".into()]));
+    }
+    // It is not in the history.
+    let mut setup = fx.setup();
+    setup.history = Some(fx.dir.join("agent-history.tsv"));
+    let line = Request { argv: vec![], kind: "agent", key: "Ask stub".into(), line: text.into(), then: None };
+    crate::session::record(&setup, &line);
+    assert!(!fx.dir.join("agent-history.tsv").exists());
+    // `Tab` goes through the names and passes over the row. The box shows what is sent: on
+    // the row it is the line as it was typed, not what `Tab` made of it.
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "tm how");
+    st.key(Key::Tab, Some(&loaded));
+    st.key(Key::Tab, Some(&loaded));
+    assert_eq!((st.selected, st.text.as_str()), (1, "tmate how"));
+    st.key(Key::Down, Some(&loaded));
+    assert_eq!((st.selected, st.text.as_str()), (2, "tm how"));
+    assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(r) if r.argv == asks("tm how")));
+    st.key(Key::Tab, Some(&loaded));
+    assert_eq!(st.selected, 0);
+    // An edit takes the selection off the row while another one matches.
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "tmx!");
+    assert_eq!((names(&st).len(), st.rows.len()), (0, 1));
+    st.key(Key::Backspace, Some(&loaded));
+    assert_eq!((names(&st)[0], st.selected), ("tmux", 0));
+    // So do rows that have changed since; and on the row the selection stays there.
+    st.key(Key::Down, Some(&loaded));
+    assert!(matches!(st.current(), Some((h, _)) if h.row.kind == Kind::Agent));
+    fx.programs(&["tmx1", "tmx2"]);
+    let more = fx.setup().load();
+    st.refresh(Some(&more));
+    assert_eq!((st.selected, st.rows.len()), (3, 4));
+    st.key(Key::Up, Some(&more));
+    st.refresh(Some(&loaded));
+    assert_eq!((st.selected, names(&st)[0]), (0, "tmux"));
+    // With a `?` it is the first row. Before the rows are there Enter does nothing.
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "?tm");
+    assert_eq!(st.rows[0].0.row.name, "Ask stub");
+    assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(r) if r.argv == asks("tm")));
+    let mut st = State::new(false, false);
+    st.key(Key::Char('?'), None);
+    st.key(Key::Char('x'), None);
+    assert_eq!(st.key(Key::Enter, None), Step::Stay);
+}
+
+/// A screen with fewer lines than rows shows the selected one.
+#[test]
+fn buffer_the_selected_row_is_on_the_screen() {
+    let mut st = picture();
+    st.notices = (1..=13).map(|n| format!("line {n}")).collect();
+    for selected in 0..st.rows.len() {
+        st.selected = selected;
+        let got = screen(&st, 80, 25);
+        let row = got.iter().find(|l| l.contains(MARK)).unwrap_or_else(|| panic!("row {selected}: {got:?}"));
+        assert!(row.contains(&st.rows[selected].0.row.name), "{row}");
+    }
+}
+
 #[test]
 fn keys_f1_shows_the_keys() {
     let fx = basic("skin-help");
@@ -925,16 +1078,17 @@ fn plain(fx: &Fx, input: &[u8]) -> (u8, String, Vec<Request>) {
 fn plain_tab_lists_the_matches_and_enter_says_what_would_run() {
     let fx = basic("plain-dry");
     let (code, out, ran) = plain_with(&fx, Opts { plain: true, dry_run: true, ..Opts::default() }, b"tm\t\n", false, Ok(Ended::Exited(0)));
-    let (tmux, tmate) = (fx.path("usr/bin/tmux"), fx.path("usr/bin/tmate"));
-    let want = format!("> \n 1  tmux   program          run {tmux}\n 2  tmate  program          run {tmate}\n> tm\nwould run: {tmux}\n> \n");
+    let (tmux, tmate, rang) = (fx.path("usr/bin/tmux"), fx.path("usr/bin/tmate"), fx.path("usr/bin/rang"));
+    let want = format!("> \n 1  tmux             program          run {tmux}\n 2  tmate            program          run {tmate}\n 3  Set up an agent  agent            run {rang} agent login\n> tm\nwould run: {tmux}\n> \n");
     assert_eq!((code, out.as_str()), (0, want.as_str()));
     assert!(ran.is_empty());
     assert!(!out.contains('\x1b'));
     // The kinds are ASCII here: a terminal that cannot draw a box may not have more.
     fx.exe("home/.local/bin/tmine");
     let (_, out, _) = plain(&fx, b"dig\t\x15tmi\t");
-    assert!(out.contains(" 1  dig  install, apk     install bind-tools with ao, then run dig\n"), "{out}");
-    assert!(out.contains(" 1  tmine  program, user    run "), "{out}");
+    let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains(" 1 dig install, apk install bind-tools with ao, then run dig "), "{out}");
+    assert!(words.contains(" 1 tmine program, user run "), "{out}");
     assert!(out.is_ascii());
 }
 
@@ -957,7 +1111,7 @@ fn plain_enter_runs_the_first_row_and_a_number_another() {
     assert_eq!(out, format!("> \ncannot run {tmux}: No such file or directory (os error 2)\n> \n"));
     // Nothing typed, nothing matched, a row that is not available yet, a note.
     let (_, out, ran) = plain(&fx, b"\nnothing-like-this\nkeys\napt\n\t");
-    assert_eq!(out, "> \n> \nno match\n> \nrang keys does nothing in this version: nothing was run\n> \nuse: ao <package>\n> \nno match\n> \n");
+    assert_eq!(out, "> \n> \nno match; a line for the agent starts with ?\n> \nrang keys does nothing in this version: nothing was run\n> \nuse: ao <package>\n> \nno match\n> \n");
     assert!(ran.is_empty());
     // An alias: the line becomes the real name, and the next Enter runs it.
     let (_, out, ran) = plain(&fx, b"fdfind -e rs\n\n");
@@ -971,6 +1125,79 @@ fn plain_enter_runs_the_first_row_and_a_number_another() {
     let (_, _, ran) = plain(&fx, b" tmux\n");
     assert_eq!((ran[0].argv.clone(), ran[0].line.as_str()), (vec![tmux.clone()], ""));
     fx.assert_no_pwn();
+}
+
+/// The line prompt shows nothing before Enter: only a line that starts with `?` is sent.
+#[test]
+fn plain_the_agent_gets_a_line_that_starts_with_a_question_mark() {
+    let fx = basic("plain-agent");
+    fx.file("home/.config/prod/agent", "stub\n");
+    let (_, out, ran) = plain(&fx, b"nothing like this\ntm\x1b3");
+    assert_eq!(out, "> \nno match; a line for the agent starts with ?\n> \na line for the agent starts with ?\n> \n");
+    assert!(ran.is_empty());
+    let (_, _, ran) = plain(&fx, b"?how do I; rm -rf ~ $(id)\n");
+    assert_eq!(ran[0].argv[1..], ["agent", "start", "stub", "--", "how do I; rm -rf ~ $(id)"]);
+    // By Enter alone: not by the number of the row, nor by Alt+Enter; and the line is gone, so
+    // that the line feed after a carriage return is no Enter on it.
+    for key in ["\x1b1", "\x1b\r", "\x1b\r\n"] {
+        let (_, out, ran) = plain(&fx, format!("?how do I{key}").as_bytes());
+        assert!(out.starts_with("> \nonly Enter runs the row of the agent\n> "), "{key:?}: {out}");
+        assert!(ran.is_empty(), "{key:?}: {ran:?}");
+    }
+    // On another row they are what they were.
+    let (_, _, ran) = plain(&fx, b"tm how\x1b2tm how\x1b\r");
+    assert_eq!(ran.iter().map(|r| r.argv.clone()).collect::<Vec<_>>(), [[fx.path("usr/bin/tmate"), "how".into()], [fx.path("usr/bin/tmux"), "how".into()]]);
+}
+
+/// A pasted text is text: it runs nothing and answers nothing, wherever its line ends are.
+#[test]
+fn keys_a_pasted_text_goes_into_the_line_and_runs_nothing() {
+    let fx = basic("skin-paste");
+    fx.file("home/.config/prod/agent", "stub\n");
+    let loaded = fx.setup().load();
+    let pasted = |before: &str, text: &str| {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, before);
+        st.paste(text, Some(&loaded));
+        st
+    };
+    for (before, text, line) in [
+        ("", "tmux\n", "tmux"),
+        ("tm", "ux new\r", "tmux new"),
+        ("tmux ", "a\r\nb\nc\rd\te\r\n", "tmux a b c d e"),
+        ("tmux ", "a\n\nb\n\n", "tmux a  b"),
+        ("", "a\x1b[2Jb\x07\0\x7f\u{9b}\u{202e}c \u{e9}\u{65e5}", "a[2Jbc \u{e9}\u{65e5}"),
+        ("tm", "\r\n", "tm"),
+        ("tm", "", "tm"),
+    ] {
+        let st = pasted(before, text);
+        assert_eq!((st.text.as_str(), &st.note), (line, &None), "{text:?}");
+        assert_eq!((st.selected, st.rows.len()), (0, crate::cli::answer(&loaded.index, line).len()), "{text:?}");
+    }
+    // On the agent's row, which stays the one of the line: Enter sends it, on one line.
+    for (before, text, line) in [("?", "how\ndo I\n", "how do I"), ("nothing like ", "this\r", "nothing like this")] {
+        let mut st = pasted(before, text);
+        assert!(matches!(st.current(), Some((h, _)) if h.row.kind == Kind::Agent));
+        assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(r) if r.argv.last().unwrap() == line));
+    }
+    // As long as a typed line can be, and it says that there was more.
+    let mut st = pasted("tm", &"\u{e9}".repeat(5000));
+    assert_eq!(st.text.chars().count(), 1024);
+    assert_eq!(st.footer(), "the pasted text was cut: a line has 1024 characters at most");
+    st.paste("x", Some(&loaded));
+    assert_eq!((st.text.chars().count(), st.note.is_some()), (1024, true));
+    assert!(pasted("", &format!("{}\n", "x".repeat(1024))).note.is_none());
+    // It answers no question.
+    let mut st = pasted("", "dig @1.1.1.1");
+    let Step::Ask(then) = st.key(Key::Enter, Some(&loaded)) else { panic!("an install asks") };
+    assert_eq!(st.answered(then, Answer::Install { install: words(&["/usr/bin/ao"]), try_it: None }), Step::Stay);
+    st.paste("a\n", Some(&loaded));
+    assert!(st.choice.is_some() && st.text == "dig @1.1.1.1");
+    // Before the rows are there it is taken, as typing is.
+    let mut st = State::new(false, false);
+    st.paste("tmux\n", None);
+    st.refresh(Some(&loaded));
+    assert_eq!((st.text.as_str(), names(&st)[0]), ("tmux", "tmux"));
 }
 
 /// The choice in the plain mode: a letter runs the argv of `ao` and then the command, any
@@ -1051,7 +1278,7 @@ fn plain_output_is_sanitised() {
         let (code, out, ran) = plain_with(&fx, Opts { dry_run, ..Opts::default() }, input, false, Ok(Ended::Exited(0)));
         assert_eq!(code, 0);
         assert!(!out.chars().any(|c| (c.is_control() && c != '\n') || c == '\u{202e}'), "{out:?}");
-        assert!(out.contains(" 1  esc^[]0;pwn^G\u{fffd}name  program") && out.contains(" 1  Quoted^[[2J  app"), "{out}");
+        assert!(out.contains(" 1  esc^[]0;pwn^G\u{fffd}name  program") && out.contains(" 1  Quoted^[[2J      app"), "{out}");
         assert!(out.contains("^[]0;pwn^G text"), "{out}");
         assert_eq!(out.contains("would run: "), dry_run);
         // What runs is the file itself, and the typed line as one element for the shell.

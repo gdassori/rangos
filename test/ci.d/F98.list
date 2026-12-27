@@ -1,0 +1,2 @@
+# F98: the look of `vw run` on the text console (glyphs, colours, NO_COLOR) and the status line under the launcher: one boot with a network card.
+test/vw-look.sh
