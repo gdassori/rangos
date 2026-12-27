@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1440" viewBox="0 0 2560 1440">
+  <title>Fin — high-contrast</title>
+  <desc>A quiet field framed by thin, sweeping fin curves. The central launcher area is clear.</desc>
+  <rect width="2560" height="1440" fill="#000000"/>
+  <g fill="none" stroke="#99ccff" stroke-linecap="round">
+    <path d="M 2780 -180 C 2300 65, 2445 440, 2220 785 S 1710 1300, 1010 1510" stroke-width="3" opacity="1"/>
+    <path d="M 2795 -18 C 2333 158, 2421 554, 2259 845 S 1806 1327, 1217 1510" stroke-width="3" opacity="1"/>
+    <path d="M 2810 144 C 2366 251, 2397 668, 2298 905 S 1902 1354, 1424 1510" stroke-width="3" opacity="1"/>
+    <path d="M 2825 306 C 2399 344, 2373 782, 2337 965 S 1998 1381, 1631 1510" stroke-width="3" opacity="1"/>
+    <path d="M -120 130 C 290 205, 420 480, 345 740 S 10 1120, 185 1510" stroke-width="2" opacity="1"/>
+    <path d="M -144 316 C 332 367, 453 570, 390 845 S 67 1210, 269 1510" stroke-width="2" opacity="1"/>
+    <path d="M -168 502 C 374 529, 486 660, 435 950 S 124 1300, 353 1510" stroke-width="2" opacity="1"/>
+  </g>
+</svg>

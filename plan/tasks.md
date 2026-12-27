@@ -475,7 +475,7 @@ core-hw/desktop service overlay. Detail and decisions: `plan/design/03-base-syst
 
 ### T03.1 Wi-Fi test with mac80211_hwsim [M3]
 Wi-Fi test with mac80211_hwsim. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] in review, pull request 88 at 4071b69; run 52148885569 in progress, the first under KVM. Review: changes requested, confirmed by the orchestrator, with the worker: the cleanup after a refused join can delete profiles it did not make, `put_iwd` lacks `put_wifi`'s safeguards and hides a failed lookup, and the test prints before it looks for the passphrase. Pushed once that run has ended. `test/wifi.sh` passed twice in an emulated VM and covers T10.5 too. It found two defects of the installer, corrected in the same request: a Wi-Fi network carried over to the disk was never joined there, and after one mistyped passphrase no later attempt could succeed.
+- Status: [~] in review, pull request 88 at 4071b69; run 52148885569 in progress, the first under KVM. Review: changes requested, confirmed by the orchestrator, with the worker: the cleanup after a refused join can delete profiles it did not make, `put_iwd` lacks `put_wifi`'s safeguards and hides a failed lookup, and the test prints before it looks for the passphrase. Corrected locally at 42d640d, read by the orchestrator, the container part of installed-network.sh repeated (76 ok, 33 of them red with the installer of 4071b69). It conflicts with F115 in that test: the worker takes F115's branch in, and pushes once run 52148885569 has ended. `test/wifi.sh` passed twice in an emulated VM and covers T10.5 too. It found two defects of the installer, corrected in the same request: a Wi-Fi network carried over to the disk was never joined there, and after one mistyped passphrase no later attempt could succeed.
 - Depends: T03.9, T02.3
 - Done-check: `test/run.sh` boots core-hw with `modprobe mac80211_hwsim radios=2`; hostapd on one radio inside a network namespace (`iw phy phy1 set netns`), iwd/NM on the other; `nmcli -t device` shows `wlan0:wifi:connected` and `ip -4 addr show wlan0` shows an address (dnsmasq in the namespace).
 - Out of scope: real hardware. Note from spike S3: running iwd and hostapd in one namespace failed (iwd takes all phys).
@@ -1198,6 +1198,14 @@ The look rules of D08.10 as tests: the launcher's palette tokens in the contrast
 - Depends: T08.6, T08.18
 - Done-check: the contrast script of T08.6 reads the launcher tokens from the palette file and exits non-zero when any text pair (foreground, muted, accent on background and card; foreground on the selected row) is under 7:1 or the console box line is under 3:1, in `os-dark`, `os-light` and high contrast (a planted `#777777` muted token makes it fail); `rang ui motion off --json` exits 0 and afterwards `rang launcher query --json --state` reports `"motion_ms":0`; with `rang theme contrast` the same state reports `"gradient":false`; `rang keys` prints the launcher rows of D08.9 and the key list of D08.10, checked by a diff against the docs file as in T08.7.
 - Out of scope: new palette colours beyond D08.10's tokens; icon themes; a screen reader (v1.1, Q08.3).
+
+
+### T08.21 Original fin wallpaper assets (D08.10) [M5]
+The owner asked for graphical assets on 2026-12-27. Provide original dark, light and high-contrast wallpapers using the D08.10 fin, with a quiet central field for the launcher.
+- Status: [x] 2026-12-27, Codex, pull request 84, on main as af6f82f. Run 52140376384 on 0a2c81c green under KVM; `test/wallpaper.py` PASS there (three wallpapers, 843884 bytes) and in the review; the three pictures were looked at. Source and raster assets only.
+- Depends: T08.11
+- Done-check: `python3 test/wallpaper.py` validates the vector masters and the palette, three opaque 2560x1440 PNGs with a clear 1280x720 centre, visible curves and a total size <= 1 MiB; high contrast uses a solid accent. Inspect the three wallpapers before review.
+- Out of scope: desktop runtime integration (T08.3); icon themes, a logo, added runtime packages or core image contents.
 
 ## M5 - public beta
 
