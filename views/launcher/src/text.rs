@@ -61,7 +61,7 @@ fn next_event(waiting: &mut Option<Event>) -> io::Result<Event> {
         None => event::read()?,
     };
     let escape = matches!(&got, Event::Key(k) if k.code == KeyCode::Esc && k.modifiers.is_empty());
-    if escape && event::poll(ESCAPE)? {
+    if escape && tui_kit::poll(ESCAPE)? {
         let next = event::read()?;
         if let Some(chord) = with_alt(&next) {
             return Ok(chord);
@@ -216,7 +216,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     // by a thread, so that neither the first frame nor a key waits for them. An answer wakes
     // the loop the one way the terminal's event source can be woken from another thread: the
     // signal it already listens to for a new size, from the first poll on.
-    let _ = event::poll(Duration::ZERO);
+    let _ = tui_kit::poll(Duration::ZERO);
     let places = Places::standard();
     let (ask, told) = status::reader(places.clone(), || {
         // SAFETY: a signal to this process, handled by the terminal's event source.
@@ -262,7 +262,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
         // Sleep until a key. While the sources are being read: a moment, they are on
         // their way.
         let wait = if reading { Duration::from_millis(2) } else { Duration::from_millis(status::clock().1 * 1000 + 50) };
-        match event::poll(wait) {
+        match tui_kit::poll(wait) {
             Ok(true) => {}
             Ok(false) => {
                 // The minute changed (or the sources are still being read).
@@ -375,7 +375,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 let _ = ask.send(());
                 break;
             }
-            more = waiting.is_some() || matches!(event::poll(Duration::ZERO), Ok(true));
+            more = waiting.is_some() || matches!(tui_kit::poll(Duration::ZERO), Ok(true));
         }
     };
     let _ = blank(&mut terminal);

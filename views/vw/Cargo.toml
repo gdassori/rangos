@@ -14,3 +14,6 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 signal-hook = "0.3"
 tui-kit = { path = "../tui-kit" }
 view-core = { path = "../view-core" }
+
+[dev-dependencies]
+libc = "0.2"

@@ -9,13 +9,14 @@
 pub mod look;
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{cursor, execute};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use std::io;
+use std::time::Duration;
 use view_core::sanitize;
 
 /// Raw mode, the alternate screen, the cursor hidden; with `mouse`, mouse reports.
@@ -44,6 +45,19 @@ pub fn leave_on_panic(mouse: bool) {
         leave(mouse);
         hook(info);
     }));
+}
+
+/// Whether there is an event of the terminal, waited for as long as `wait`: every program here
+/// waits with this, never with `event::poll` itself (F110).
+///
+/// crossterm's usual way of waiting hears of a key once. When a signal comes at the same moment
+/// it answers with the signal and forgets the key, which is then read only with the next one.
+/// Its other way (`use-dev-tty`, chosen in Cargo.toml) asks each time what is there, and has two
+/// faults of its own: with no time to wait it does not look at all, and it waits in whole
+/// milliseconds, rounded down, and spins for the rest. A moment more cures both: there is time
+/// for a look, and the whole milliseconds are over a little after the time is.
+pub fn poll(wait: Duration) -> io::Result<bool> {
+    event::poll(wait + Duration::from_micros(50))
 }
 
 /// The width of a string on screen, in cells.
