@@ -20,6 +20,21 @@ fail=0
 ok() { echo "ok   - $*"; }
 bad() { echo "FAIL - $*"; fail=1; }
 check() { desc=$1; shift; if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; fi; }
+no() { ! "$@"; }
+
+# hide <file with a secret>...: copies its input, without the lines that have half of a secret or
+# more, whatever stands between its characters. Everything the test prints goes through it, in
+# the guest and on the host: what leaks a passphrase must not be published by the test. Half,
+# because a screen may break it: one of two pieces always holds the first half or the second.
+HIDDEN="(a line with a passphrase: withheld)"
+hide() {
+	{ for f; do cat "$f"; echo; done; cat; } | LC_ALL=C awk -v hidden="$HIDDEN" -v files=$# '
+		NR <= files { n = int(length($0) / 2); half[++h] = substr($0, 1, n); half[++h] = substr($0, n + 1); next }
+		{ t = $0; gsub(/[^A-Za-z0-9]/, "", t); hit = 0
+			for (i = 1; i <= h; i++) if (half[i] == "" || index(t, half[i])) hit = 1
+			print hit ? hidden : $0 }'
+}
+if [ "${1:-}" = hide ]; then shift; hide "$@"; exit; fi
 
 # ---- in the guest: sh wifi.sh guest <unprivileged user> <WPA2 network> <WPA3 network> ----
 if [ "${1:-}" = guest ]; then
@@ -27,7 +42,6 @@ if [ "${1:-}" = guest ]; then
 	export NO_COLOR=1
 	cd /run/kit || exit 1
 	R=/run/kit/root
-	no() { ! "$@"; }
 	# within <seconds> <command>: until it succeeds.
 	within() { w=$(($(date +%s) + $1)); shift; until "$@" >/dev/null 2>&1; do [ "$(date +%s)" -lt "$w" ] || return 1; sleep 1; done; }
 	# The programs of the kit run with the kit's own libraries.
@@ -136,8 +150,8 @@ if [ "${1:-}" = guest ]; then
 	echo "== the first start of the installed system"
 	# carry_wifi itself, into an empty directory. The repository of /etc and what it ignores
 	# are test/installed-network.sh's.
-	sed -n '/^wifi_uuid() {/,/^}/p; /^wifi_joined() {/,/^}/p; /^put_wifi() {/,/^}/p; /^put_iwd() {/,/^}/p
-		/^carry_wifi() {/,/^}/p' /usr/sbin/installer > functions
+	sed -n '/^\(wifi_uuid\|wifi_joined\|put_wifi\|put_wifi_ignored\|put_iwd\|carry_network\|carry_wifi\)() {/,/^}/p' \
+		/usr/sbin/installer > functions
 	(
 		log() { echo "$*"; }
 		etc_git() { :; }
@@ -249,12 +263,24 @@ rsn_pairwise=CCMP
 ieee80211w=2
 sae_password=$(cat "$right")
 CONF
+text=$(printf 'Password: %s.\n  | %.12s\n  | %s\n' "$(cat "$right")" "$(cat "$right")" "$(tail -c 11 "$wrong")"; echo another line)
+check "a planted passphrase, whole or broken by a screen, is not printed, and other lines are" [ "$(printf '%s\n' "$text" | hide "$right" "$wrong")" = "$HIDDEN
+$HIDDEN
+$HIDDEN
+another line" ]
+# The guest's own limit is under CMD_TIMEOUT, so that what it printed is seen in any case.
 out=$(GUEST_FILES="$right:/run/right $wrong:/run/wrong $conf:/run/hostapd.conf" \
-	EXTRA_DISK="$kitimg" IMAGE="$hw/$PRODUCT_ID.efi" CMD_TIMEOUT="${CMD_TIMEOUT:-900}" test/run.sh \
-	"mkdir /run/kit && tar -xf /dev/vda -C /run/kit && mv /run/right /run/wrong /run/hostapd.conf /run/kit/ && sh /run/kit/wifi.sh guest '$DEFAULT_USER' '$net' '$net3'") || fail=1
+	EXTRA_DISK="$kitimg" IMAGE="$hw/$PRODUCT_ID.efi" CMD_TIMEOUT=900 test/run.sh \
+	"mkdir /run/kit && cd /run/kit && tar -xf /dev/vda && mv /run/right /run/wrong /run/hostapd.conf . &&
+	{ timeout 840 sh wifi.sh guest '$DEFAULT_USER' '$net' '$net3' > output 2>&1; sh wifi.sh hide right wrong < output; }" 2>&1 |
+	hide "$right" "$wrong")
 printf '%s\n' "$out"
-check "every check in the guest was made" eval 'printf "%s\n" "$out" | grep -qx GUEST-DONE'
-check "the output and the serial log do not have the passphrase" eval \
-	'! { printf "%s\n" "$out"; cat out/test/serial.log; } | grep -aqF -e "$(cat "$right")" -e "$(cat "$wrong")"'
+# printed <pattern>: a line of the guest's output matches it.
+printed() { printf '%s\n' "$out" | grep -q -- "$1"; }
+check "every check in the guest was made" printed '^GUEST-DONE$'
+check "none failed" no printed '^FAIL'
+check "the output does not have the passphrase" no printed "^$HIDDEN"
+console() { hide "$right" "$wrong" < out/test/serial.log | grep -aq -- "$1"; }
+check "the serial log does not have it" eval 'console "^OS-READY" && no console "$HIDDEN"'
 [ $fail -eq 0 ] && echo "PASS: Wi-Fi" || echo "FAILED: Wi-Fi"
 exit $fail

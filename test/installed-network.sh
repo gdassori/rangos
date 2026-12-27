@@ -2,9 +2,11 @@
 # T11.21 end-to-end: the installed system has the network of the live medium (F84, D03.1,
 # D03.5), and the Wi-Fi network joined on the medium with its passphrase.
 #   1. the lists the installer has for it are those of recipe.conf (no container, no VM);
-#   2. the function that carries a Wi-Fi network over, in a container: the profile of a network
-#      that was joined for certain and no other, no file the repository of /etc would keep,
-#      and no name of a network in what it says, also when a copy fails;
+#   2. in a container, what the wizard deletes after a refused attempt to join a network: the
+#      profile of that attempt, and nothing if it is not certain which one that is. And the
+#      functions that carry a Wi-Fi network over: the profile of a network that was joined for
+#      certain and no other, with iwd's file of it or not at all, no file the repository of
+#      /etc would keep, and no name of a network in what they say, also when a copy fails;
 #   3. one install, from a medium with four made-up NetworkManager profiles (joined, tried and
 #      never joined, wired, a link); no test has a radio (an association is T03.1);
 #   4. that disk started with a network card: the services, `nmcli -t device`, the one manager,
@@ -29,7 +31,7 @@ no() { ! "$@"; }
 if [ "${1:-}" = in-container ]; then
 	set -e
 	installer=$ROOT/overlay/usr/sbin/installer
-	sed -n '/^wifi_uuid() {/,/^}/p; /^wifi_joined() {/,/^}/p; /^put_wifi() {/,/^}/p; /^put_iwd() {/,/^}/p; /^carry_wifi() {/,/^}/p' "$installer" > /tmp/functions
+	sed -n '/^\(wifi_uuid\|wifi_joined\|put_wifi\|put_wifi_ignored\|put_iwd\|carry_network\|carry_wifi\)() {/,/^}/p' "$installer" > /tmp/functions
 	die() { echo "die: $*"; exit 1; }
 	log() { echo "log: $*"; }
 	# git, for the one question asked of it: one path, one line of /tmp/ignored; the file the
@@ -47,8 +49,8 @@ if [ "${1:-}" = in-container ]; then
 	empty() { target=/tmp/target; rm -rf $target; mkdir $target; }
 	carry() { rc=0; out=$(carry_wifi 2>&1) || rc=$?; got=$(cd $target && find . ! -type d | sort); }
 	# profile <name> <uuid, or nothing> <type> <file>
-	profile() { printf '[connection]\nid=%s\n%stype=%s\n\n[wifi-security]\npsk=made-up-phrase\n' "$1" "${2:+uuid=$2
-}" "$3" > "$from/$4"; chmod 600 "$from/$4"; echo "NetworkManager/system-connections/$4" >> /tmp/ignored; }
+	profile() { printf '[connection]\nid=%s\n%stype=%s\n\n[wifi]\nssid=%s\n\n[%s]\nkey-mgmt=%s\npsk=made-up-phrase\n' "$1" "${2:+uuid=$2
+}" "$3" "$1" "${security:-wifi-security}" "${key:-wpa-psk}" > "$from/$4"; chmod 600 "$from/$4"; echo "NetworkManager/system-connections/$4" >> /tmp/ignored; }
 	never="log: Wi-Fi networks not carried over, because this medium was never connected to them:"
 	could="log: WARNING: Wi-Fi networks joined on this medium that could not be carried over:"
 	again=". Join them again on the installed system: nmtui, or nmcli --ask device wifi connect <network>"
@@ -82,52 +84,85 @@ if [ "${1:-}" = in-container ]; then
 	profile "Home Net" "" wifi "Home Net.nmconnection"; not "the profile has no uuid"
 	mv /tmp/kept "$from/Home Net.nmconnection"
 	cp "$from/Home Net.nmconnection" /tmp/profile
-	# NetworkManager, asked first: what it knows of u3.
-	nm() { printf '#!/bin/sh\n[ "$*" = "-g connection.timestamp connection show uuid u3" ] || exit 9\n%s\n' "$1" > /usr/bin/nmcli; chmod 755 /usr/bin/nmcli; }
+	# NetworkManager, asked first: its answer to the time of u3, and what it calls u3 and u4.
+	nm() {
+		cat > /usr/bin/nmcli <<-NMCLI
+			#!/bin/sh
+			case "\$*" in
+			"-g connection.timestamp connection show uuid u3") $1 ;;
+			"-e no -g 802-11-wireless.ssid connection show uuid u3") ${2:-echo "Home Net"} ;;
+			"-e no -g 802-11-wireless.ssid connection show uuid u4") echo "Old Name" ;;
+			*) exit 9 ;;
+			esac
+		NMCLI
+		chmod 755 /usr/bin/nmcli
+	}
+	iwd=/var/lib/iwd
+	mkdir -p $iwd
+	for i in "Home Net.psk" "Home Net.open" "Home Net.8021x" "Old Name.psk" Other.psk; do echo "of iwd: $i" > "$iwd/$i"; done
 	nm 'echo 0'; not "NetworkManager says 0"
 	nm 'echo'; not "NetworkManager has no time"
+	# carried <what> [<iwd's file>]: the profile and the one file of iwd.
 	carried() {
-		check "carry_wifi: $1: carried, mode 600, root's, the count said and nothing else" eval \
+		i=${2:-Home Net.psk}
+		check "carry_wifi: $1: carried with iwd's $i, mode 600, root's, the count said and nothing else" eval \
 			'[ "$rc:$out" = "0:log: Wi-Fi networks joined on this medium and carried over: 1" ] &&
-			[ "$got" = "./etc/NetworkManager/system-connections/Home Net.nmconnection" ] &&
-			cmp "$from/Home Net.nmconnection" "$target$from/Home Net.nmconnection" &&
-			[ "$(stat -c "%a %u:%g" "$target$from/Home Net.nmconnection")" = "600 0:0" ]'
+			[ "$got" = "./etc/NetworkManager/system-connections/Home Net.nmconnection
+.$iwd/$i" ] &&
+			cmp "$from/Home Net.nmconnection" "$target$from/Home Net.nmconnection" && cmp "$iwd/$i" "$target$iwd/$i" &&
+			[ "$(stat -c "%a %u:%g" "$target$from/Home Net.nmconnection" "$target$iwd/$i" | uniq)" = "600 0:0" ]'
 	}
+	failed() { check "carry_wifi: $1: one general line, no name, nothing left there" [ "$rc:$out:$got" = "0:$could 1$again:${2:-}" ]; }
 	rm $stamps; nm 'echo 1798000001'
 	empty; carry; carried "a join of this moment, whose time only NetworkManager has"
 	printf '[timestamps]\nu3=1798000001\n' > $stamps
-	nm 'echo "Error: NetworkManager is not running." >&2; exit 8'
-	empty; carry; carried "NetworkManager does not run, the file has its time"
-	rm /usr/bin/nmcli
-	empty; carry; carried "there is no nmcli, the file has its time"
+	nm 'exit 10'
+	empty; carry; carried "NetworkManager has no answer about the time, the file has it"
 
-	# What iwd keeps of the network goes along: without it nothing joins at the first start.
-	mkdir -p /var/lib/iwd
-	for name in "Home Net:Home Net" "caf\303\251/1:=636166c3a92f31"; do
-		file=/var/lib/iwd/${name#*:}.psk
-		echo made-up-phrase > "$file"; echo other > /var/lib/iwd/Other.psk
-		printf '#!/bin/sh\ncase "$*" in *timestamp*) echo 1798000001 ;; *) printf "%s\\n" ;; esac\n' "${name%%:*}" > /usr/bin/nmcli
-		chmod 755 /usr/bin/nmcli
-		empty; carry
-		check "carry_wifi: iwd's file of the joined network, and of no other, is carried, mode 600, root's: ${name#*:}.psk" eval \
-			'[ "$rc:$out" = "0:log: Wi-Fi networks joined on this medium and carried over: 1" ] &&
-			[ "$(echo "$got" | grep -F /var/)" = ".$file" ] && cmp "$file" "$target$file" &&
-			[ "$(stat -c "%a %u:%g" "$target$file")" = "600 0:0" ]'
-		rm -f "$file"
+	# iwd's file is that of the network's own security, and named as iwd names it.
+	for i in sae:psk wpa-eap:8021x owe:open; do
+		key=${i%:*}; profile "Home Net" u3 wifi "Home Net.nmconnection"; key=
+		empty; carry; carried "a network with the security ${i%:*}" "Home Net.${i#*:}"
 	done
-	rm -f /usr/bin/nmcli
+	security=proxy; profile "Home Net" u3 wifi "Home Net.nmconnection"; security=
+	empty; carry; carried "an open network" "Home Net.open"
+	security=802-11-wireless-security; profile "Home Net" u3 wifi "Home Net.nmconnection"; security=
+	empty; carry; carried "a profile with the long name of the section"
+	cp /tmp/profile "$from/Home Net.nmconnection"
+	nm 'echo 1798000001' "printf 'caf\\303\\251/1\\n'"
+	echo hexadecimal > $iwd/=636166c3a92f31.psk
+	empty; carry; carried "a name with other characters" =636166c3a92f31.psk
+	# Without iwd's file nothing would join it: that is said, and no half of it is left.
+	nm 'echo 1798000001' 'echo "Error: Home Net" >&2; exit 8'; empty; carry; failed "the name of the network cannot be looked up"
+	nm 'echo 1798000001' :; empty; carry; failed "NetworkManager has no name for it"
+	rm /usr/bin/nmcli; empty; carry; failed "there is no nmcli"
+	nm 'echo 1798000001'
+	key=none; profile "Home Net" u3 wifi "Home Net.nmconnection"; key=
+	empty; carry; failed "a security iwd does not have"
+	cp /tmp/profile "$from/Home Net.nmconnection"
+	mv "$iwd/Home Net.psk" /tmp/kept
+	empty; carry; failed "iwd has no file for it"
+	sed 's/^ssid=/mode=ap\nssid=/' /tmp/profile > "$from/Home Net.nmconnection"
+	empty; carry
+	check "carry_wifi: a network this machine offered itself: its profile, iwd has no file for it" \
+		[ "$rc:$out:$got" = "0:log: Wi-Fi networks joined on this medium and carried over: 1:./etc/NetworkManager/system-connections/Home Net.nmconnection" ]
+	cp /tmp/profile "$from/Home Net.nmconnection"
+	ln -s /tmp/kept "$iwd/Home Net.psk"
+	empty; carry; failed "iwd's file is a link"
+	mv -f /tmp/kept "$iwd/Home Net.psk"
 
 	# Only a file the repository of /etc ignores: each one by its own name.
 	profile "Old Name" u4 802-11-wireless old
 	echo u4=1798000002 >> $stamps
 	empty; carry
 	check "carry_wifi: two joined networks, not the link, not the cable" \
-		[ "$rc:$out:$got" = "0:log: Wi-Fi networks joined on this medium and carried over: 2:$(printf './etc/NetworkManager/system-connections/%s\n' "Home Net.nmconnection" old)" ]
+		[ "$rc:$out:$got" = "0:log: Wi-Fi networks joined on this medium and carried over: 2:$(printf '.%s\n' "$from/Home Net.nmconnection" $from/old "$iwd/Home Net.psk" "$iwd/Old Name.psk")" ]
 	echo NetworkManager/system-connections/old > /tmp/ignored
 	empty; carry
 	check "carry_wifi: the repository of /etc ignores one of the two: that one is carried, the other said" \
 		[ "$rc:$out:$got" = "0:log: Wi-Fi networks joined on this medium and carried over: 1
-$could 1$again:./etc/NetworkManager/system-connections/old" ]
+$could 1$again:./etc/NetworkManager/system-connections/old
+.$iwd/Old Name.psk" ]
 	: > /tmp/ignored
 	empty; carry
 	check "carry_wifi: it ignores none: nothing is written" [ "$rc:$out:$got" = "0:$could 2$again:" ]
@@ -135,10 +170,12 @@ $could 1$again:./etc/NetworkManager/system-connections/old" ]
 	# A target that takes no file: no message of a program, which would name the network.
 	echo "NetworkManager/system-connections/Home Net.nmconnection" > /tmp/ignored
 	rm $from/old
-	failed() { check "carry_wifi: $1: one general line, no name, nothing left there" [ "$rc:$out:$got" = "0:$could 1$again:${2:-}" ]; }
 	# A file system of one page (docker run --tmpfs), where the copy stops half-way.
 	head -c 9000 /dev/zero | tr '\0' '#' >> "$from/Home Net.nmconnection"
 	target=/small; carry; failed "no space on the target"
+	cp /tmp/profile "$from/Home Net.nmconnection"
+	head -c 9000 /dev/zero | tr '\0' '#' >> "$iwd/Home Net.psk"
+	carry; failed "no space for iwd's file"
 	empty; mkdir -p $target/etc; : > $target/etc/NetworkManager
 	carry; failed "the directory cannot be made" ./etc/NetworkManager
 	temporary=no; empty; carry; failed "the repository does not ignore the file the copy is made in"
@@ -146,6 +183,8 @@ $could 1$again:./etc/NetworkManager/system-connections/old" ]
 	for c in mktemp cp chown chmod ln; do
 		eval "$c() { for last; do :; done; echo \"$c: \$last: Read-only file system\" >&2; return 1; }"
 		empty; carry; failed "$c fails"
+		eval "$c() { for last; do case \$last in *$iwd/*) echo \"$c: \$last\" >&2; return 1 ;; esac; done; command $c \"\$@\"; }"
+		empty; carry; failed "$c fails for iwd's file"
 		unset -f $c
 	done
 	# What is there already is not ours: not written, not removed, and what a link points to
@@ -168,6 +207,67 @@ $could 1$again:./etc/NetworkManager/system-connections/old" ]
 	for d in $from ${from%/*} /etc; do
 		kept; rm -rf $target$d; ln -s /tmp/other $target$d; stays "$d is a link"
 	done
+	# The same for iwd's file. iwd_kept <directory>: a target with this one.
+	iwd_kept() { empty; rm -rf /tmp/other; mkdir -p $target$from $target$1 /tmp/other; echo other > /tmp/other/file; }
+	iwd_kept $iwd; echo theirs > "$target$iwd/Home Net.psk"; stays "a file of iwd there already"
+	iwd_kept $iwd; ln -s /tmp/other/none "$target$iwd/Home Net.psk"; stays "a dangling link for iwd's file"
+	iwd_kept $iwd; mkdir "$target$iwd/Home Net.psk"; stays "a directory for iwd's file"
+	for d in $iwd ${iwd%/*} /var; do
+		iwd_kept "${d%/*}"; ln -s /tmp/other $target$d; stays "$d is a link"
+	done
+
+	# The wizard's step that joins a network, after nmcli was refused. cmd_ask itself, but for
+	# its question whether it is on a terminal. What nmcli has is a file for each profile: its
+	# type and the name of the network.
+	sed -n '/^\(wifi_forget\|cmd_ask\)() {/,/^}/p' "$installer" | sed '/! -t 0/d' > /tmp/functions
+	mkdir /tmp/profiles
+	cat > /usr/bin/nmcli <<'NMCLI'
+#!/bin/sh
+cd /tmp/profiles || exit 9
+case "$*" in
+"--ask device wifi connect Net 1") . /tmp/attempt; exit 4 ;;
+"-g uuid connection show" | "-g uuid,type connection show")
+	echo >> /tmp/listings
+	[ "$(wc -l < /tmp/listings)" != "$(cat /tmp/fails)" ] || exit 8
+	for u in *; do case $2 in uuid) echo "$u" ;; *) echo "$u:$(head -n 1 "$u")" ;; esac; done ;;
+"-e no -g 802-11-wireless.ssid connection show uuid "*) [ ! -e /tmp/no-query ] && sed -n 2p "$8" ;;
+"connection delete uuid "*) rm "/tmp/profiles/$4" ;;
+*) exit 9 ;;
+esac
+NMCLI
+	chmod 755 /usr/bin/nmcli
+	# attempt <listing that fails, or 0> <profiles that appear meanwhile, as commands>
+	made() { printf '%s\n%s\n' "$2" "$3" > "/tmp/profiles/$1"; }
+	attempt() {
+		rm -f /tmp/profiles/*
+		: > /tmp/listings
+		echo "$1" > /tmp/fails; echo "$2" > /tmp/attempt
+		made a1 802-11-wireless "Saved Net"; made a2 802-3-ethernet ""; made a3 802-11-wireless "Net 1"
+		out=$(
+			die() { echo "$*"; exit 1; }
+			state_get() { case $1 in ask) echo wifi ;; wifi_ssid) echo "Net 1" ;; esac; }
+			state_set() { :; }
+			set -eu
+			. /tmp/functions
+			cmd_ask 2>/dev/null
+		)
+		left=$(ls /tmp/profiles | tr '\n' ' ')
+	}
+	wifi='printf "802-11-wireless\nNet 1\n" >'
+	short="wifi-join: could not join Net 1; if it has a password, check it and try again"
+	long="wifi-join: could not join Net 1; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>"
+	asked() { check "a refused join: $1: left are $2" [ "$left:$out" = "$2:$3" ]; }
+	attempt 0 "$wifi b1"
+	asked "the profile it made is deleted, the saved ones are not" "a1 a2 a3 " "$short"
+	attempt 1 "$wifi b1"; asked "the listing before it failed" "a1 a2 a3 b1 " "$long"
+	attempt 2 "$wifi b1"; asked "the listing after it failed" "a1 a2 a3 b1 " "$long"
+	: > /tmp/no-query
+	attempt 0 "$wifi b1"; asked "the names cannot be asked" "a1 a2 a3 b1 " "$long"
+	rm /tmp/no-query
+	attempt 0 "$wifi b1; printf '802-11-wireless\nNet 12\n' > b2; printf '802-3-ethernet\nNet 1\n' > b3"
+	asked "others made meanwhile, of another network and of a cable, stay" "a1 a2 a3 b2 b3 " "$short"
+	attempt 0 "$wifi b1; $wifi b2"; asked "two could be the one it made" "a1 a2 a3 b1 b2 " "$long"
+	attempt 0 :; asked "it made none" "a1 a2 a3 " "$long"
 	exit $fail
 fi
 
@@ -241,6 +341,11 @@ mv /tmp/net.joined $c/joined.nmconnection; mv /tmp/net.other $c/wired.nmconnecti
 sed 's/05697530/25697530/' $c/joined.nmconnection > $c/mistyped.nmconnection; chmod 600 $c/*
 ln -s joined.nmconnection $c/link.nmconnection
 mv /tmp/net.stamps /var/lib/NetworkManager/timestamps
+# iwd's file, and the name of the network, which NetworkManager would say.
+mkdir -p /var/lib/iwd
+sed -n 's/^psk=/[Security]\nPassphrase=/p' $c/joined.nmconnection > "/var/lib/iwd/$(sed -n 's/^ssid=//p' $c/joined.nmconnection).psk"
+printf '#!/bin/sh\ncase "$*" in *.ssid*) sed -n s/^ssid=//p %s ;; *) exit 8 ;; esac\n' $c/joined.nmconnection > /tmp/nmcli
+chmod 755 /tmp/nmcli; mv /tmp/nmcli /usr/bin/nmcli
 SETUP
 )
 build=$(DOAS=1 USERPASS_OUT="$userpassf" MEDIUM_SETUP="${MEDIUM_SETUP:-}
@@ -288,10 +393,11 @@ for f in @FILES@; do echo "FILE $f $(sha256sum < /etc/$f | cut -d' ' -f1)"; done
 c=/etc/NetworkManager/system-connections
 echo "PROFILES: [$(ls $c | tr '\n' ' ')]"
 echo "PROFILE: $(stat -c '%a %U:%G %F' $c/joined.nmconnection) $(sha256sum < $c/joined.nmconnection | cut -d' ' -f1)"
+echo "IWD: [$(cd /var/lib/iwd && stat -c '%n %a %U:%G' *.psk)]"
 echo "NM-TYPE: $(nmcli -g connection.type connection show uuid 05697530-0c79-436c-8a47-4549f83379f7)"
 echo "NM-PSK: $(nmcli -s -g 802-11-wireless-security.psk connection show uuid 05697530-0c79-436c-8a47-4549f83379f7 | sha256sum | cut -d' ' -f1)"
 # The passphrase, in a file only root reads, to look for: in every object of the repository
-# and in every file of the disk (its own profile is the one that has it).
+# and in every file of the disk (its own profile and iwd's file are the ones that have it).
 umask 077
 sed -n 's/^psk=//p' $c/joined.nmconnection > /run/psk
 echo "GIT-PATHS: $(git -C /etc log --all --format= --name-only | grep -c system-connections)"
@@ -339,6 +445,7 @@ for f in $files; do line "FILE $f $(sum < "$ROOT/overlay-hw/etc/$f")" || missing
 check "the files of overlay-hw/etc are on the disk, byte for byte: $(echo $files) (not:${missing:- none})" eval '[ -n "$files" ] && [ -z "$missing" ]'
 check "one profile is on the disk: not the wired one, not the network never joined, not the link" line "PROFILES: [joined.nmconnection ]"
 check "it is the medium's file, mode 600, root's" line "PROFILE: 600 root:root regular file $(sum < "$joined")"
+check "iwd's file of it is there, and no other, mode 600, root's" line "IWD: [$name.psk 600 root:root]"
 check "$DEFAULT_USER cannot read it" line "USER-READS: 0"
 # As it is, not as it has to be: when this changes, D03.5 says something else.
 check "but NetworkManager tells $DEFAULT_USER the passphrase when asked (nmcli -s; auth-polkit=false, D03.5)" \
@@ -347,7 +454,7 @@ check "NetworkManager has it as a Wi-Fi network, with the passphrase" eval \
 	'line "NM-TYPE: 802-11-wireless" && line "NM-PSK: $({ cat "$psk"; echo; } | sum)"'
 check "no commit of /etc holds the file or the passphrase (X22)" eval \
 	'line "GIT-PATHS: 0" && line "GIT-OBJECTS: 0" && printf "%s\n" "$out" | grep -qxE "GIT-LOOKED: [1-9][0-9]*"'
-check "no other file of the disk holds the passphrase, no log either" line "ON-DISK: [/etc/NetworkManager/system-connections/joined.nmconnection ]"
+check "no other file of the disk holds the passphrase, no log either" line "ON-DISK: [/etc/NetworkManager/system-connections/joined.nmconnection /var/lib/iwd/$name.psk ]"
 check "XDG_RUNTIME_DIR comes from one place, elogind: no pam_rundir on the disk" line "RUNTIME-DIR: pam_elogind.so "
 check "chronyd runs and answers" eval 'printf "%s\n" "$out" | grep -qxE "CHRONY: 0 [1-9]"'
 check "nothing listens on the network: twelve good samples show no listener, and the two of the test are found (T03.3)" sockets_proven "$out"

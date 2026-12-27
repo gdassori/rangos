@@ -255,7 +255,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   file when a profile is made or changed, not for a profile it finds at its start: a profile
   alone, which is what the installer carried over before, never joined. So the installer carries
   iwd's file too (`put_iwd`): the passphrase is then in two files of the encrypted disk, both root's,
-  mode 0600. Rejected: `wifi.iwd.autoconnect=no`, where NM joins by itself: when the first attempt
+  mode 0600. A network goes over with both files or not at all, and the install says how many did
+  not: an open network has a file of iwd's too, only a hotspot of the machine itself has none.
+  Rejected: `wifi.iwd.autoconnect=no`, where NM joins by itself: when the first attempt
   after a lost link meets an access point that is not back yet, NM takes iwd's failure for a wrong
   passphrase and does not try again until somebody asks.
 - **After a lost link** iwd joins again, in about 20 s, or in about 90 s if an attempt at the vanished access
@@ -263,8 +265,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   own activation, NM asks iwd to disconnect at the next attempt, and then nothing joins until the
   user does. Seen on an emulated, overloaded machine only, where NM was two seconds behind iwd.
 - **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
-  behind it at its prompt. The installer deletes the profile its own attempt made; in a shell the
-  user does (`nmcli connection delete <network>`).
+  behind it at its prompt. The installer deletes the profile its own attempt made, if it is certain
+  which one that is (new, Wi-Fi, of that name, the only one), and says otherwise that the user may
+  have to; in a shell the user does (`nmcli connection delete <network>`).
 
 ### D03.6 Time
 - Decision: chrony (300 KiB; root delta +0.16 MB xz) with `makestep 1 3`, `rtcsync`, `pool pool.ntp.org iburst`.

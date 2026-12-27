@@ -903,39 +903,66 @@ wifi_joined() {
 	return 1
 }
 
-# put_wifi <file>: copies one profile of the medium to the disk ($cw_dir), if the repository
-# of /etc ignores it there. What is there already, or a link on the way, is not touched: the
-# copy is made in a new file of our own, which `ln` puts in place without overwriting. Its
-# name begins with a dot, so NetworkManager would not read it.
+# put_wifi <file>: copies one file of the medium with a secret of a Wi-Fi network to the same
+# place on the disk, if the repository of /etc ignores it there. A link is not copied. What is
+# there already, or a link on the way, is not touched: the copy is made in a new file of our
+# own, which `ln` puts in place without overwriting. Its name begins with a dot, so neither
+# NetworkManager nor iwd would read it.
 put_wifi() {
-	for cw_d in "$target/etc" "$target${cw_dir%/*}" "$target$cw_dir"; do
-		[ ! -L "$cw_d" ] || return 1
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	cw_d=${1%/*} cw_to=$target$1
+	while [ -n "$cw_d" ]; do
+		[ ! -L "$target$cw_d" ] || return 1
+		cw_d=${cw_d%/*}
 	done
-	cw_to=$target$cw_dir/${1##*/}
 	[ ! -e "$cw_to" ] && [ ! -L "$cw_to" ] || return 1
-	etc_git check-ignore -q -- "${cw_dir#/etc/}/${1##*/}" && mkdir -p "$target$cw_dir" || return 1
-	cw_tmp=$(umask 077 && mktemp "$target$cw_dir/.wifi-XXXXXX") || return 1
+	put_wifi_ignored "$1" && mkdir -p "${cw_to%/*}" || return 1
+	cw_tmp=$(umask 077 && mktemp "${cw_to%/*}/.wifi-XXXXXX") || return 1
 	cw_rc=0
-	etc_git check-ignore -q -- "${cw_dir#/etc/}/${cw_tmp##*/}" && cp "$1" "$cw_tmp" &&
-		chown 0:0 "$cw_tmp" && chmod 600 "$cw_tmp" && ln -T "$cw_tmp" "$cw_to" || cw_rc=1
+	put_wifi_ignored "${cw_tmp#"$target"}" && cp "$1" "$cw_tmp" &&
+		chown 0:0 "$cw_tmp" && chmod 600 "$cw_tmp" &&
+		[ "$(stat -c '%a %u:%g' "$cw_tmp")" = "600 0:0" ] && ln -T "$cw_tmp" "$cw_to" || cw_rc=1
 	rm -f "$cw_tmp"
 	return $cw_rc
 }
 
-# put_iwd <uuid>: copies what iwd itself keeps of this network, if the disk has none. iwd is
+# put_wifi_ignored <path on the disk>: true if the history of /etc leaves it out.
+put_wifi_ignored() {
+	case $1 in /etc/*) etc_git check-ignore -q -- "${1#/etc/}" ;; esac
+}
+
+# put_iwd <profile> <uuid>: copies what iwd itself keeps of the network of this profile. iwd is
 # the one that joins a network by itself, and only one it has a file for; NetworkManager writes
 # that file when a profile is made, never for one it finds at its start. The file is named after
-# the network, or after its bytes in hexadecimal if the name has a character iwd does not take.
+# the network, or after its bytes in hexadecimal if the name has a character iwd does not take,
+# and after its security: .psk is WPA2 and WPA3 with a passphrase, .8021x a login, .open none.
+# An open network has a file too, and needs it as much. So a network that was joined and has no
+# file, or whose name or security is not known here, is a failure. One case is none: a network
+# this machine offered itself (a hotspot), for which iwd never has a file.
 put_iwd() {
-	pi_ssid=$(timeout 10 nmcli -e no -g 802-11-wireless.ssid connection show uuid "$1" 2>/dev/null) || return 0
+	pi_kind=$(awk -F= '/^\[/ { s = $0; sub(/802-11-wireless/, "wifi", s) }
+		s == "[wifi]" && $1 == "mode" { mode = $2 }
+		s == "[wifi-security]" && $1 == "key-mgmt" { key = $2 }
+		END { print mode ":" key }' "$1") || return 1
+	case $pi_kind in
+		ap:* | adhoc:* | mesh:*) return 0 ;;
+		*:wpa-psk | *:sae) pi_kind=psk ;;
+		*:wpa-eap) pi_kind=8021x ;;
+		*: | *:owe) pi_kind=open ;;
+		*) return 1 ;;
+	esac
+	pi_ssid=$(timeout 10 nmcli -e no -g 802-11-wireless.ssid connection show uuid "$2" 2>/dev/null) || return 1
 	case $pi_ssid in
-		'') return 0 ;;
+		'') return 1 ;;
 		*[!A-Za-z0-9_\ -]*) pi_ssid="=$(printf %s "$pi_ssid" | od -An -v -tx1 | tr -d ' \n')" ;;
 	esac
-	for pi_f in "/var/lib/iwd/$pi_ssid.psk" "/var/lib/iwd/$pi_ssid.8021x" "/var/lib/iwd/$pi_ssid.open"; do
-		[ -f "$pi_f" ] && [ ! -e "$target$pi_f" ] && [ ! -L "$target$pi_f" ] || continue
-		(umask 077 && mkdir -p "$target/var/lib/iwd" && cp "$pi_f" "$target$pi_f") || return 1
-	done
+	put_wifi "/var/lib/iwd/$pi_ssid.$pi_kind"
+}
+
+# carry_network <profile> <uuid>: both files, or none: a profile alone would never be joined.
+carry_network() {
+	put_wifi "$1" || return 1
+	put_iwd "$1" "$2" || { rm -f "${target:?}$1"; return 1; }
 }
 
 # carry_wifi (T11.21): the Wi-Fi networks joined on this medium, with their passphrases, so
@@ -954,7 +981,7 @@ carry_wifi() {
 		[ -f "$f" ] && [ ! -L "$f" ] && wifi_uuid "$f" || continue
 		if ! wifi_joined "$wu"; then
 			cw_unknown=$((cw_unknown + 1))
-		elif put_wifi "$f" 2>/dev/null && put_iwd "$wu" 2>/dev/null; then
+		elif carry_network "$f" "$wu" 2>/dev/null; then
 			cw_n=$((cw_n + 1))
 		else
 			cw_failed=$((cw_failed + 1))
@@ -1971,6 +1998,25 @@ password_set() {
 	fi
 }
 
+# wifi_forget <network> <uuids before>: after a refused attempt to join, deletes the profile it
+# has made. That one keeps what was typed, and at the next attempt nmcli would write the new
+# password after the old one. Only a profile that was not there before, of Wi-Fi and of just this
+# network, and only if it is the one such profile: false, and nothing is deleted, otherwise.
+wifi_forget() {
+	wf_all=$(timeout 10 nmcli -g uuid,type connection show 2>/dev/null) || return 1
+	wf_new=
+	for wf_p in $wf_all; do
+		wf_u=${wf_p%%:*}
+		[ "$wf_p" = "$wf_u:802-11-wireless" ] || continue
+		case $2 in *"$wf_u"*) continue ;; esac
+		wf_ssid=$(timeout 10 nmcli -e no -g 802-11-wireless.ssid connection show uuid "$wf_u" 2>/dev/null) || return 1
+		[ "$wf_ssid" = "$1" ] || continue
+		[ -z "$wf_new" ] || return 1
+		wf_new=$wf_u
+	done
+	[ -n "$wf_new" ] && timeout 10 nmcli connection delete uuid "$wf_new" >/dev/null 2>&1
+}
+
 cmd_ask() {
 	[ $# -eq 0 ] || die "ask: takes no argument"
 	what=$(state_get ask)
@@ -1983,17 +2029,14 @@ cmd_ask() {
 		wifi)
 			WIZARD=1
 			ssid=$(state_get wifi_ssid)
-			before=$(nmcli -g uuid connection show 2>/dev/null) || true
+			if before=$(timeout 10 nmcli -g uuid connection show 2>/dev/null); then listed=1; else listed=; fi
 			# nmcli asks for the network's password itself, on the terminal, without echo.
 			if nmcli --ask device wifi connect "$ssid"; then
 				state_set said "ok: joined $ssid"
-			else
-				# The profile this attempt has made keeps what was typed, and at the next one
-				# nmcli would write the new password after the old one: it goes.
-				for u in $(nmcli -g uuid connection show 2>/dev/null); do
-					case $before in *"$u"*) ;; *) nmcli connection delete uuid "$u" >/dev/null 2>&1 || true ;; esac
-				done
+			elif [ -n "$listed" ] && wifi_forget "$ssid" "$before"; then
 				die "wifi-join: could not join $ssid; if it has a password, check it and try again"
+			else
+				die "wifi-join: could not join $ssid; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>"
 			fi ;;
 		*) die "ask: nothing known as '$what'" ;;
 	esac
