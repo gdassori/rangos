@@ -120,9 +120,9 @@ if [ "$(tty)" = /dev/tty1 ]; then
 fi
 FILMPROFILE
 
-# The shell of the login is on the screen before the last services have started, and with the
-# console on the screen, which only this boot has (test/qemu.py, screen), what those say would
-# be written over its prompt. T02.19 puts the console of an install there and has to settle it.
+# The shell of the login is on the screen before the last services have started, and the
+# console of an install is on the screen too (T02.19): what those say is written over its
+# prompt. That is so on every installed system (finding F97); only here it is kept quiet.
 for s in seatd local; do
 	cat >> "/mnt/etc/conf.d/$s" <<'FILMQUIET'
 

@@ -211,6 +211,12 @@ updates this file.
   terminal, and so on). The one film of a run (ruling of 2026-12-25, "One single video") shows a
   person using the installed system on its screen, from the login on, at a human pace. The text
   tests are not in it; their results stay on the page and in the log.
+- 2026-12-27, 1.45 (orchestrator) at boot nothing is repaired by itself if the repair can lose a file.
+  Two reviews of the check of the ESP (F93) found eight ways in which copying, repairing and putting
+  back could lose what they were to save. At boot only a repair that touches no file is made (the mark
+  of a power cut, a wrong count of free space). Anything else, or anything not known, is told and left
+  as it is; the boot goes on, nothing writes a boot image there until it is repaired, and the repair by
+  hand is in docs/recovery.md. The same holds for every later check that runs without a person.
 
 ## Decisions
 
