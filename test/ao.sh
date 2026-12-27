@@ -161,6 +161,7 @@ echo "WIFI-CARRIED: $(ls -A /etc/NetworkManager/system-connections | wc -l)"
 echo "DOAS-D: [$(ls /etc/doas.d | tr '\n' ' ')]"
 echo "DOAS-CONF-PERMITS: $(grep -c '^[[:space:]]*permit' /etc/doas.conf)"
 sed -n 's/^[[:space:]]*permit/AO-RULE: permit/p' /etc/doas.d/ao.conf
+for f in /etc/doas.d/10-wheel.conf /etc/doas.d/power.conf; do sed -n "s/^[[:space:]]*permit/OTHER-RULE: permit/p" $f; done
 echo "AO-RULE-FILE: $(stat -c '%a %U:%G' /etc/doas.d/ao.conf)"
 echo "AO-BINARY: $(stat -c '%a %U:%G' /usr/bin/ao)"
 echo "TRY-GC-STATUS-RC: $(rc-service os-try-gc status >/dev/null 2>&1; echo $?)"
@@ -248,17 +249,19 @@ else
 	bad "F39: su to root on the login console asks for a password and refuses a wrong one (no uid 0)"
 fi
 if all "$out" "AO-RULE: permit persist :wheel as root cmd /usr/libexec/os/ao-priv" "AO-RULE-FILE: 600 root:root" \
-	"DOAS-CONF-PERMITS: 0" "DOAS-D: [20-wheel.conf ao.conf ]" "AO-PRIV: /usr/bin/ao" "AO-BINARY: 755 root:root" &&
-	[ "$(printf '%s\n' "$out" | grep -c '^AO-RULE: ')" -eq 1 ]; then
-	ok "the installer's doas rule is the one line for ao's root half, root-only, and the only rule"
+	"DOAS-CONF-PERMITS: 0" "DOAS-D: [10-wheel.conf 20-wheel.conf ao.conf power.conf ]" "AO-PRIV: /usr/bin/ao" "AO-BINARY: 755 root:root" &&
+	[ "$(printf '%s\n' "$out" | grep -c '^AO-RULE: ')" -eq 1 ] &&
+	[ "$(printf '%s\n' "$out" | grep '^OTHER-RULE: ')" = "OTHER-RULE: permit persist :wheel
+OTHER-RULE: permit nopass nolog :wheel as root cmd /usr/libexec/os/power-priv" ]; then
+	ok "the installer's doas rules are the line for ao's root half, root-only, the general one, which asks for the password, and the one for power-priv (T03.4)"
 else
-	bad "the installer's doas rule is the one line for ao's root half, root-only, and the only rule"
+	bad "the installer's doas rules are the line for ao's root half, root-only, the general one, which asks for the password, and the one for power-priv (T03.4)"
 fi
-if all "$out" "ONLY-AO-APK: [doas: Operation not permitted ]" "ONLY-AO-SH: [doas: Operation not permitted ]" \
-	"ONLY-AO-AO: [doas: Operation not permitted ]" "ONLY-AO-HELPER: [doas: Authentication required ]"; then
-	ok "with that rule alone $DEFAULT_USER may run ao's root half (password required) and nothing else"
+if all "$out" "ONLY-AO-APK: [doas: Authentication required ]" "ONLY-AO-SH: [doas: Authentication required ]" \
+	"ONLY-AO-AO: [doas: Authentication required ]" "ONLY-AO-HELPER: [doas: Authentication required ]"; then
+	ok "with those rules alone $DEFAULT_USER runs none of apk, sh, ao and ao's root half as root without the password"
 else
-	bad "with that rule alone $DEFAULT_USER may run ao's root half (password required) and nothing else"
+	bad "with those rules alone $DEFAULT_USER runs none of apk, sh, ao and ao's root half as root without the password"
 fi
 check "os-try-gc is not left started after boot (it can be started again)" line "$out" "TRY-GC-STATUS-RC: 3"
 if all "$out" "SCAFFOLD-RC=0" "CLEAN-STATE-RC=0" "CLEAN-COMMITS: 2" "CLEAN-STATUS-LINES: 0"; then

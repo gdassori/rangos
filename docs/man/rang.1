@@ -63,10 +63,10 @@ the tmux layout, the agent and a shell: start or go back to it (owned by T08.10)
 the box that starts programs; its rows for a line; its timings (owned by T08.13).
 .TP
 .B power
-power profile and suspend control (owned by T03.4).
+battery and power profile; suspend, turn off or restart (owned by T03.4).
 .TP
 .B brightness
-screen brightness control (owned by T03.4).
+the brightness of the screen and of the keyboard (owned by T03.4).
 .TP
 .B net
 captive-portal network login helper (owned by T08.5).
@@ -184,7 +184,7 @@ What a package that is only being tried (\fBao try\fR) installed and changed is 
 Only root may read the /etc repository, and some files of packages. Started by another
 account, \fBrang diff\fR looks at the rest, names on stderr what it did not look at, and
 does not exit with 0. It never asks for a password; root's answer is
-\(lqdoas /usr/libexec/os/ao\-priv diff\(rq, which the system's one doas rule permits.
+\(lqdoas /usr/libexec/os/ao\-priv diff\(rq.
 .TP
 .B \-\-json
 One JSON object: clean, complete, secrets (path, kind, state), etc (path, state, staged),
@@ -305,6 +305,42 @@ minutes. From 90 % on, a login shell shows a notice (/run/os/disk.notice). From 
 download caches of apk (/var/cache/apk) and of mise (~/.cache/mise of every account) are
 emptied, and nothing else is ever deleted. From 98 % on, the notice says that programs are
 about to fail. A cache directory that is a link, or on another file system, is left alone.
+.SH POWER
+.B rang power
+[\-\-json]
+.br
+.B rang power profile
+{saver|balanced|performance} [\-\-json]
+.br
+.B rang power
+{suspend|off|reboot} [\-\-json]
+.PP
+Shows and changes how the machine uses its power. None of it asks for a password, and it
+works without a terminal. A machine that has no profiles, no battery or no way to sleep is no
+error: the answer says that it is not available, and why, and the exit status is 0.
+.PP
+A profile is written to the firmware's own setting where there is one
+(/sys/firmware/acpi/platform_profile), and as the energy preference of each processor. When
+the machine comes to mains power the profile becomes balanced, and when its battery falls below 30
+percent, saver; between these two moments the one you chose stays.
+.PP
+suspend, off and reboot are asked of the login manager. The answer is printed when it has
+taken the request, a moment before the machine does it.
+.PP
+The fields with \-\-json. Without a word: profile (saver, balanced, performance, custom or
+null), profiles (those that can be chosen, a list), ac (true on mains power, false on battery,
+null if not known), battery (null, or percent and status) and suspend (true or false). With
+one: action, available, done (true when it was done or, for the last three, asked for), profile
+for a profile, and reason when available is false.
+.SH BRIGHTNESS
+.B rang brightness
+[\-\-keyboard] [\-\-json] [\fIn\fR%|+\fIn\fR%|\-\fIn\fR%]
+.PP
+The brightness of the built\-in screen in percent of the most it can: shown, set, or changed
+by so much, by one step at least. A screen is never made darker than its lowest step above
+off. With \-\-keyboard it is the light of the keyboard, which can be turned off. The fields
+with \-\-json: available, device (its name in /sys, or null), percent (after the change, or
+null) and reason when available is false. A screen on a cable is not in it.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
