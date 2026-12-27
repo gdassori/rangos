@@ -272,7 +272,8 @@ fn free_mib(df: &str) -> Option<u64> {
     Some(f.get(at.checked_sub(1)?)?.parse::<u64>().ok()? / 1024)
 }
 
-/// Writes `bytes` to `path` in one step, with the mode `mode`.
+/// Writes `bytes` to `path` in one step, with the mode `mode`. It is on the disk then: what is
+/// done after it cannot get there before it, whenever the power goes.
 fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
     let dir = path.parent().unwrap_or(Path::new("/"));
@@ -280,7 +281,9 @@ fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let new = dir.join(format!(".new-{}", std::process::id()));
     let done = std::fs::write(&new, bytes)
         .and_then(|_| std::fs::set_permissions(&new, std::fs::Permissions::from_mode(mode)))
-        .and_then(|_| std::fs::rename(&new, path));
+        .and_then(|_| std::fs::File::open(&new)?.sync_all())
+        .and_then(|_| std::fs::rename(&new, path))
+        .and_then(|_| std::fs::File::open(dir)?.sync_all());
     if done.is_err() {
         let _ = std::fs::remove_file(&new);
     }
@@ -296,6 +299,8 @@ struct Boxes {
     list: PathBuf,
     podman: PathBuf,
     distrobox: PathBuf,
+    /// sync(1).
+    sync: PathBuf,
     /// The label our box has from its creation on, whatever its name.
     label: String,
 }
@@ -316,7 +321,7 @@ impl Boxes {
     }
 
     fn at(home: PathBuf, id: &str, podman: PathBuf, distrobox: PathBuf) -> Boxes {
-        Boxes { data: home.join(".local/share").join(id), list: home.join(".config").join(id).join("deb.list"), label: format!("{id}.box={BOX}"), home, podman, distrobox }
+        Boxes { data: home.join(".local/share").join(id), list: home.join(".config").join(id).join("deb.list"), label: format!("{id}.box={BOX}"), home, podman, distrobox, sync: PathBuf::from("sync") }
     }
 
     fn box_home(&self) -> PathBuf {
@@ -572,6 +577,10 @@ impl Boxes {
             self.make()?;
             self.install(words, io)?;
             let id = self.look()?.new.ok_or("the new box is gone")?;
+            // The files of the new box have to be on the disk before the state names it.
+            if !self.run(&self.sync, &[], LONG) {
+                return Err("the new box cannot be written to the disk (sync failed)".to_string());
+            }
             self.commit(&id, list, &names, was)
         })();
         let new = match done {
@@ -914,14 +923,15 @@ mod tests {
                           exec) case \"$*\" in *dpkg-deb*) sed -n 's/^Package: //p' \"$5\" ;; *'dpkg-query -W'*) echo installed hello; echo installed tool; echo config-files left ;;\n\
                           *'-L hello') echo /usr/bin/hello ;; *'-L tool') echo /usr/bin/tool ;; *' install -- '*) awk '$2 == \"deb\" { print $1 }' containers >> full ;; esac ;; esac\n";
             let distrobox = "[ $1 != create ] || { echo >> made; l=; case \"$*\" in *'--additional-flags --label pid.box=deb') l=deb ;; esac; echo \"box$(wc -l < made | tr -d ' ') deb $l\" >> containers; }\n";
-            for (name, body) in [("podman", podman), ("distrobox", distrobox)] {
+            for (name, body) in [("podman", podman), ("distrobox", distrobox), ("sync", "")] {
                 // `cp` writes the file that is run: a file this process had open for writing may be
                 // busy, by the child of another test (as with the lock, in `call`).
                 std::fs::write(dir.join("text"), format!("{head}{body}")).unwrap();
                 let made = Command::new("sh").current_dir(&dir).args(["-c", "cp text \"$1\" && chmod 755 \"$1\"", "sh", name]).status();
                 assert!(made.unwrap().success());
             }
-            let b = Boxes::at(dir.join("home"), "pid", dir.join("podman"), dir.join("distrobox"));
+            let mut b = Boxes::at(dir.join("home"), "pid", dir.join("podman"), dir.join("distrobox"));
+            b.sync = dir.join("sync");
             Fake { dir, b }
         }
         fn fail(&self, words: &str) {
@@ -1059,7 +1069,7 @@ mod tests {
         // The old box went last, after the packages were put back and the commands were asked for.
         let log = f.log();
         let at = |w: &str| log.find(w).unwrap_or_else(|| panic!("no {w} in {log}"));
-        assert!(at("pull") < at("rename box1 ") && at("rename box1 ") < at("create") && at("install -- hello") < at("-L hello") && at("-L hello") < at("rm --force"), "{log}");
+        assert!(at("pull") < at("rename box1 ") && at("rename box1 ") < at("create") && at("install -- hello") < at("sync \n") && at("sync \n") < at("-L hello") && at("-L hello") < at("rm --force"), "{log}");
         assert!(log.contains("rm --force --volumes --time 2 box1\n") && log.ends_with("podman rmi old-image\n"), "{log}");
     }
 
@@ -1072,7 +1082,7 @@ mod tests {
         let (code, _, err) = f.call(&[], true);
         assert!(code == 1 && err.contains("nothing was changed") && !f.log().contains("rename"), "{err}");
         let hello = std::fs::read(f.b.exports().join("hello")).unwrap();
-        for step in ["podman rename", "distrobox create", "distrobox enter", "podman exec --user root --env DEBIAN_FRONTEND=noninteractive deb apt-get -y -o Dpkg::Options::=--force-confold install", "podman exec deb dpkg-query -W", "podman exec deb dpkg-query -L hello"] {
+        for step in ["podman rename", "distrobox create", "distrobox enter", "podman exec --user root --env DEBIAN_FRONTEND=noninteractive deb apt-get -y -o Dpkg::Options::=--force-confold install", "sync", "podman exec deb dpkg-query -W", "podman exec deb dpkg-query -L hello"] {
             f.fail(step);
             let (code, _, err) = f.call(&[], true);
             assert!(code == 1 && err.contains("; the old box is back, as it was"), "{step}: {err}");
