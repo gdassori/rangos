@@ -7,10 +7,15 @@ Usage: test/ci-film.py [--stills] <report_dir> [<recording_dir>]
 
 <report_dir> is the report of the run after test/ci-collect.py (out/report); the recording
 is out/film (frames.bin and record.json, described in test/film_record.py). Writes
-<report_dir>/film.mp4 (ffmpeg: H.264, yuv420p, its index first) and the object "film" of
-run.json (site/film.py describes it). Nothing is drawn and nothing is left out: every frame
-is a picture of the screen, shown for as long as the screen looked like that. The film
-begins with the first picture that has something on it.
+<report_dir>/film.mp4 (ffmpeg: H.264, yuv420p, its index first), <report_dir>/film-poster.png
+and the object "film" of run.json (site/film.py describes it). Nothing is drawn and nothing is
+left out: every frame is a picture of the screen, shown for as long as the screen looked like
+that. The film begins with the first picture the machine drew itself (F100): an empty screen
+and QEMU's own words, that the guest has not used the display yet, are not that.
+
+The poster is what the page shows before the film is played: the picture the recorder took at
+one of the parts POSTER, the first of them that is there. test/film_record.py has looked for the
+secrets on that very picture (kept_secret). Without one the film is published all the same.
 
 The finished film is then looked at, not only the recording: at the second of each part it
 is decoded again and the text the part is about is read off the frame (test/film_read.py),
@@ -36,6 +41,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -65,6 +71,11 @@ SAME_PICTURE = 3.0
 # The parts --stills prints, as JPEG pictures of this many characters of base64 at most.
 STILLS = ("services", "confirm", "layout", "launcher", "page", "leave", "login-again")
 STILL_MAX = 60000
+# The part whose picture the page shows before the film is played: the first of these that the
+# film has. The session in use, and none in which a secret is typed.
+POSTER = ("launcher", "services", "processes")
+# What QEMU shows until the machine uses its display: this and nothing else.
+PLACEHOLDER = "Guest has not initialized the display"
 # In the words of another program: escape sequences and control characters, and the path of a
 # file (which is one of the machine the film was made on).
 CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f]+")
@@ -145,7 +156,7 @@ class Recording:
         if not self.shots or not self.steps:
             raise FilmError("the recording is empty")
         first = 0
-        while first < len(self.shots) - 1 and self._plain(first):
+        while first < len(self.shots) - 1 and self._undrawn(first):
             first += 1
         self.shots = self.shots[first:]
         self.begin = self.shots[0][0]
@@ -175,9 +186,13 @@ class Recording:
             pixels = bytes(top * row) + b"".join(wide) + bytes((self.height - h - top) * row)
         return self.width, self.height, pixels
 
-    def _plain(self, n):
-        pixels = self.picture(n)[2]
-        return pixels == pixels[:3] * (len(pixels) // 3)
+    def _undrawn(self, n):
+        """The machine has drawn nothing yet: one colour, or the words QEMU puts there."""
+        picture = self.picture(n)
+        if picture[2] == picture[2][:3] * (len(picture[2]) // 3):
+            return True
+        said = [line.strip() for line in film_read.Reader().lines(picture) if line.strip()]
+        return len(said) == 1 and said[0].startswith(PLACEHOLDER)
 
     def shown(self, second):
         """(the picture that was on the screen at a second of the recording, the first frame
@@ -304,6 +319,39 @@ def print_stills(exe, path, film):
                 break
 
 
+def png(picture):
+    """A picture as a PNG file."""
+    width, height, pixels = picture
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\0" + pixels[y * width * 3 : (y + 1) * width * 3] for y in range(height))
+    return (sitefilm.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def make_poster(recording, film, path):
+    """Writes the poster to path: (what run.json says of it, "") or (None, why there is none)."""
+    try:
+        for part in POSTER:
+            step = next((s for s in recording.steps if s["id"] == part), None)
+            if step is None:
+                continue
+            # The picture the recorder looked at for this part, if the film shows it.
+            n = max((i for i, shot in enumerate(recording.shots) if shot[0] <= step["at"]), default=0)
+            if not recording.lengths[n]:
+                continue
+            with open(path, "wb") as f:
+                f.write(png(recording.picture(n)))
+            poster = {"file": sitefilm.POSTER_NAME, "part": part, "bytes": os.path.getsize(path), "sha256": sitefilm.sha256(path)}
+            problems = sitefilm.poster_problems({**film, "poster": poster}, path)
+            return (None, problems[0]) if problems else (poster, "")
+        return None, f"the film has none of the parts {', '.join(POSTER)}"
+    except Exception as e:  # the film does not need it
+        return None, quoted(f"{type(e).__name__}: {e}")
+
+
 def summarise(text):
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -328,6 +376,7 @@ def main():
     started = time.monotonic()
     final = os.path.join(report, sitefilm.FILM_NAME)
     work = os.path.join(report, "film.new.mp4")
+    still = os.path.join(report, sitefilm.POSTER_NAME)
     notes = []
     try:
         recording = Recording(source)
@@ -343,12 +392,20 @@ def main():
         problems = sitefilm.film_problems(run, film, work)
         if problems:
             raise FilmError(f"the site would not take the film that was made: {problems[0]}")
+        poster, why = make_poster(recording, film, still)
+        if poster:
+            film["poster"] = poster
+            print(f"ci-film: {sitefilm.POSTER_NAME}: the part {poster['part']}, {poster['bytes']} bytes")
+        else:
+            notes.append(f"no poster: {why}")
+            if os.path.exists(still):
+                os.remove(still)
         os.replace(work, final)
     except Exception as e:  # whatever it is, the run is published without a film
         if not isinstance(e, FilmError):
             traceback.print_exc()
         reason = str(e) if isinstance(e, FilmError) else quoted(f"{type(e).__name__}: {e}")
-        for leftover in (work, final):
+        for leftover in (work, final, still):
             if os.path.exists(leftover):
                 os.remove(leftover)
         run["film"] = {"format": sitefilm.FORMAT, "error": reason}

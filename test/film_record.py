@@ -798,6 +798,12 @@ def kept_secret(op, secrets):
         for _, offset, length, width, height in op.camera.frames:
             f.seek(offset)
             texts.append("\n".join(reader.lines((width, height, zlib.decompress(f.read(length))))))
+        # The picture of each part once more, as the windows of the session write: one of them
+        # is the poster of the film (test/ci-film.py).
+        for step in op.steps:
+            _, offset, length, width, height = max(frame for frame in op.camera.frames if frame[0] <= step["at"])
+            f.seek(offset)
+            texts.append("\n".join(reader.lines((width, height, zlib.decompress(f.read(length))), step["font"], step["area"])))
     if any(film_read.holds_secret(text, secrets) for text in texts):
         raise Stuck("a secret of the disk is in what was recorded")
     print(f"FILM: second look: neither secret is in the text of the console or of the serial line, and the reader finds none "
