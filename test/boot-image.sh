@@ -17,8 +17,11 @@ if [ -z "${BOOT_IMAGE_FIXTURE:-}" ]; then
 	ROOT=$(dirname "$TESTDIR")
 	. "$ROOT/recipe.conf"
 	src=$(realpath "${1:-$ROOT/templates/boot-image}")
-	exec docker run --rm --network none --tmpfs /boot/efi:size=1m -e BOOT_IMAGE_FIXTURE=1 \
-		-v "$src":/boot-image:ro -v "$TESTDIR/boot-image.sh":/test.sh:ro "alpine:${ALPINE_BRANCH#v}" sh /test.sh
+	# A /run that cannot be written, as an earlier check and an earlier run have left it.
+	run=$(mktemp -d); trap 'rm -rf "${run:?}"' EXIT
+	: > "$run/esp.checked"; : > "$run/boot-image.lock"
+	docker run --rm --network none --tmpfs /boot/efi:size=1m -e BOOT_IMAGE_FIXTURE=1 \
+		-v "$run":/run-ro:ro -v "$src":/boot-image:ro -v "$TESTDIR/boot-image.sh":/test.sh:ro "alpine:${ALPINE_BRANCH#v}" sh /test.sh && exit 0 || exit $?
 fi
 
 # ---- in the container ----
@@ -134,7 +137,7 @@ system() {
 	installed $C
 	printf '%s\nold\n' $B > $D/$N; printf '%s\nold\n' $A > $D/$N.bak
 	# As after a boot at which the check of the ESP has found it in order (F93).
-	rm -rf /run/os; mkdir -p /run/os; : > /run/os/esp.checked
+	rm -rf /run/os; mkdir -p /run/os; : > /run/esp.checked
 	: > $F/calls
 }
 # esp: what is on the ESP, "<name>=<version>" each.
@@ -235,18 +238,22 @@ is "and it says how much was needed and how much is free" "$(printf '%s\n' "$out
 # F93: the word that the ESP is in order is not there: nothing is written to it. With a notice of
 # the check its first line is the reason.
 UNCHECKED="ERROR: nothing is written to /boot/efi now: it was not checked at this boot. Start the machine again, which checks it"
-system; rm /run/os/esp.checked; run
+system; rm /run/esp.checked; run
 outcome "the ESP was not checked: nothing is written to it" 3 "$UNTOUCHED" "$UNCHECKED" "$NOT" "$AGAIN"
 run lts $C $B
 outcome "the same as a hook of apk" 3 "$UNTOUCHED" "$UNCHECKED" "$NOT" "$AGAIN"
-system; rm -r /run/os; echo file > /run/os; run
-outcome "there cannot be such a word: the same" 3 "$UNTOUCHED" "$UNCHECKED" "$NOT" "$AGAIN"
-rm /run/os
 for first in "The partition this machine starts from (/boot/efi) is damaged." "The partition this machine starts from (/boot/efi) was not checked: there is no fsck.vfat (package dosfstools)."; do
-	system; rm /run/os/esp.checked; printf '%s\nMore of it.\n' "$first" > /run/os/esp.notice; run
+	system; rm /run/esp.checked; printf '%s\nMore of it.\n' "$first" > /run/os/esp.notice; run
 	outcome "a notice: it says why" 3 "$UNTOUCHED" "ERROR: nothing is written to /boot/efi now: $first What to do is in /run/os/esp.notice" "$NOT" "$AGAIN"
 done
-run --unchecked
+damaged="The partition this machine starts from (/boot/efi) is damaged."
+system; echo "$damaged" > /run/os/esp.notice; run
+outcome "a notice beside the word: the notice counts" 3 "$UNTOUCHED" "ERROR: nothing is written to /boot/efi now: $damaged What to do is in /run/os/esp.notice" "$NOT" "$AGAIN"
+# The one way in which an old word could stay without a notice: the lock is beside it.
+system; mv /run /run-rw; ln -s /run-ro /run; run; left=$(ls /run | tr '\n' ' '); unlink /run; mv /run-rw /run
+outcome "/run cannot be written, an old word and the file of the lock are there: it ends at the lock" 1 "$UNTOUCHED" "ERROR: the lock $LOCK cannot be opened"
+is "both were there" "$left" "boot-image.lock esp.checked "
+system; rm /run/esp.checked; run --unchecked
 outcome "--unchecked, for the installer and the live medium: the image is made" 0 "$NEW" "$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
 system; echo "sync 1" > $F/fail; run
 outcome "the sync after the copy fails" 1 "$UNTOUCHED" "ERROR: cannot sync /boot/efi after the new image was written beside the old one" "$NOT" "$AGAIN"

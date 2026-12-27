@@ -14,9 +14,12 @@ if [ -z "${ESP_CHECK_FIXTURE:-}" ]; then
 	TESTDIR=$(cd "$(dirname "$0")" && pwd)
 	ROOT=$(dirname "$TESTDIR")
 	. "$ROOT/recipe.conf"
-	exec docker run --rm --network none -e ESP_CHECK_FIXTURE=1 \
+	# A /run that cannot be written, with the word of an earlier check, and a /run/os of that kind.
+	run=$(mktemp -d); trap 'rm -rf "${run:?}"' EXIT
+	mkdir "$run/os"; : > "$run/esp.checked"
+	docker run --rm --network none -e ESP_CHECK_FIXTURE=1 -v "$run":/run-ro:ro \
 		-v "$ROOT/templates/esp-check":/esp-check:ro -v "$TESTDIR/esp-check.sh":/test.sh:ro -v "$ROOT/docs/recovery.md":/recovery.md:ro \
-		"alpine:${ALPINE_BRANCH#v}" sh /test.sh
+		"alpine:${ALPINE_BRANCH#v}" sh /test.sh && exit 0 || exit $?
 fi
 
 # ---- in the container ----
@@ -26,7 +29,7 @@ ok() { echo "ok   - $1"; }
 bad() { echo "FAIL - $1"; fail=1; }
 is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: '$3', not '$2'"; fi; }
 mkdir -p /fix /stub /step
-NOTICE=/fix/run/esp.notice
+NOTICE=/fix/run/os/esp.notice
 CHECKED=/fix/run/esp.checked
 
 cat > /stub/findfs <<'STUB'
@@ -69,7 +72,7 @@ sed -e 's#^LOG=.*#LOG=/fix/log#' -e 's#^MOUNTS=.*#MOUNTS=/fix/mountinfo#' -e 's#
 ROOT_MOUNT="25 1 253:0 / / rw - ext4 /dev/mapper/x rw"
 fresh() {
 	find /fix -mindepth 1 -delete
-	mkdir -p /fix/by-uuid /fix/block/vda1
+	mkdir -p /fix/by-uuid /fix/block/vda1 /fix/run
 	echo "as it was" > /fix/vda1; ln -s ../vda1 /fix/by-uuid/AB-CD; echo 254:1 > /fix/block/vda1/dev
 	printf 'UUID=x\t/\text4\trw\t0 1\nUUID=AB-CD\t/boot/efi\tvfat\trw,relatime\t0 0\n' > /fix/fstab
 	echo "$ROOT_MOUNT" > /fix/mountinfo
@@ -120,15 +123,43 @@ fresh; printf '%s\n  Something new.\n' "$dirty" > /fix/before; run
 is "a line that is not known here is not taken for harmless" "1 -n notice" "$rc $(calls)$(noticed)"
 
 # The word of an earlier check, and one that fails: it goes first.
-old() { mkdir -p /fix/run; : > $CHECKED; }
+old() { : > $CHECKED; }
 fresh; old; echo "$shared" > /fix/before; run
 is "an old word, and damage: only the notice is left" "1 notice" "$rc $(noticed)"
 fresh; old; unlink /fix/fstab; run
 is "an old word, and no fstab: the same" "1 notice" "$rc $(noticed)"
 fresh; old; sed 's#^look$#kill -9 $$#' /ec > /ec.killed; PATH=/step:$PATH sh /ec.killed > /dev/null 2>&1 < /dev/null; rc=$?
 is "an old word, and a check that is killed half way: nothing is left" "137 none" "$rc $(noticed)"
-fresh; : > /fix/run; run
-is "no place for either: status 1, it says so, and nothing is left" "1 none 1" "$rc $(noticed) $(printf '%s\n' "$out" | grep -c "ERROR: cannot write $NOTICE")"
+unwritten() { printf '%s\n' "$out" | grep -c "ERROR: cannot write $NOTICE"; }
+fresh; old; : > /fix/run/os; echo "$shared" > /fix/before; run
+is "/run/os is no directory: the old word goes all the same, and it says that there is no notice" "1 none 1" "$rc $(noticed) $(unwritten)"
+fresh; old; ln -s /run-ro/os /fix/run/os; echo "$shared" > /fix/before; run
+is "/run/os cannot be written: the same" "1 none 1" "$rc $(noticed) $(unwritten)"
+
+# An old word that cannot be removed: a failure, before anything is looked at.
+damage() { echo "$shared" > /fix/before; }
+elsewhere() { echo "$dirty" > /fix/before; echo "30 25 254:1 / /mnt rw - vfat /dev/vda1 rw" >> /fix/mountinfo; }
+no_line() { sed -i '/efi/d' /fix/fstab; }
+STAYS="The partition this machine starts from (/boot/efi) was not checked: $CHECKED, of an earlier check, cannot be removed."
+for s in 0 1; do
+	printf '#!/bin/sh\nexit %s\n' $s > /stub/rm; chmod 755 /stub/rm
+	for c in damage elsewhere no_line; do
+		fresh; old; $c; run
+		is "rm ends with status $s and the old word stays, $c: status 1, no look, a notice" "1 both $STAYS" "$rc $(calls)$(noticed) $(head -n 1 $NOTICE)"
+	done
+done
+unlink /stub/rm
+for c in damage elsewhere no_line; do
+	fresh; rmdir /fix/run; ln -s /run-ro /fix/run; $c; run
+	is "/run cannot be written, $c: status 1, no look, it says both (boot-image ends at its lock)" "1 checked 1 1" "$rc $(calls)$(noticed) $(unwritten) $(printf '%s\n' "$out" | grep -cxF "esp-check: $STAYS")"
+done
+
+# Which notice stays: that of damage.
+fresh; damage; run; elsewhere; run
+is "damage, then a run by hand while it is mounted: the notice of the damage stays" "1 notice The partition this machine starts from (/boot/efi) is damaged." "$rc $(noticed) $(head -n 1 $NOTICE)"
+is "and that run says its own reason alone" "esp-check: The partition this machine starts from (/boot/efi) was not checked: it is mounted, or that cannot be told." "$out"
+fresh; : > /fix/no-disk; run; unlink /fix/no-disk; damage; run
+is "not checked, then damage: the notice is that of the damage" "1 notice The partition this machine starts from (/boot/efi) is damaged." "$rc $(noticed) $(head -n 1 $NOTICE)"
 
 # The state cannot be told: nothing is written, and there is a notice, which says why, what to do,
 # and nothing of damage.
@@ -173,14 +204,14 @@ fresh; old; sed -i '/efi/d' /fix/fstab; run; is "no line for the partition: stat
 
 # --- each call of each tool fails once, and each tool always ---
 # What has to hold, whatever fails: damage is never written to, and what is harmless only after the
-# look at the mounts; the word for boot-image is there exactly when the status is 0, which it is
-# never with damage or a mount; and otherwise something is said.
+# look at the mounts; the word for boot-image is there alone exactly when the status is 0, which it
+# is never with damage or a mount; and otherwise something is said.
 # sweep <kind> <what may be on the partition afterwards>
 sweep() {
 	tried=0; wrong=
 	for t in $TOOLS; do
 		for n in all 1 2 3 4 5 6 7 8 9; do
-			fresh; [ "$t" = rm ] || old
+			fresh; old
 			case $1 in
 				harmless) echo "$dirty" > /fix/before ;;
 				damaged) echo "$shared" > /fix/before ;;
@@ -195,7 +226,7 @@ sweep() {
 				*) wrong="$wrong [$t $n: $now, status $rc]" ;;
 			esac
 			if [ $rc -ne 0 ] && [ -z "$out" ]; then wrong="$wrong [$t $n: not a word]"; fi
-			case $rc:$(noticed) in 0:checked | 1:notice | 1:none) ;; *) wrong="$wrong [$t $n: status $rc, left $(noticed)]" ;; esac
+			case $t:$rc:$(noticed) in *:0:checked | *:1:notice | *:1:none | rm:1:both) ;; *) wrong="$wrong [$t $n: status $rc, left $(noticed)]" ;; esac
 		done
 	done
 	if [ -z "$wrong" ] && [ $tried -gt 8 ]; then ok "$2 ($tried places)"; else bad "$2 ($tried places):$wrong"; fi

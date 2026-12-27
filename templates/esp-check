@@ -10,17 +10,19 @@
 #   - a clean partition costs one look, and nothing is said;
 #   - nothing is asked, and whatever happens the boot goes on;
 #   - what was found is said, on the console and in the kernel's log (dmesg), and is in $NOTICE,
-#     which a login shell shows;
+#     which a login shell shows. Damage replaces a notice that is there; that nothing could be
+#     checked does not, so a run by hand while the partition is mounted hides no damage;
 #   - $CHECKED is there only when the partition is known to be in order. It goes before anything
-#     else is done and is made in one place; without it boot-image writes nothing to the partition,
-#     whatever the reason that it is not there.
+#     else is done and is made in one place; without it, or with a notice, boot-image writes
+#     nothing to the partition. It is beside the lock of boot-image: where it cannot be removed
+#     because /run cannot be written, boot-image cannot take its lock either, and ends there.
 # Exit status: 0 the partition is in order, or there is none in /etc/fstab; 1 anything else.
 set -u
 ESP=/boot/efi
 FSTAB=/etc/fstab
 MOUNTS=/proc/self/mountinfo
 BLOCK=/sys/class/block
-CHECKED=/run/os/esp.checked
+CHECKED=/run/esp.checked
 NOTICE=/run/os/esp.notice
 LOG=/dev/kmsg
 
@@ -36,10 +38,14 @@ notice() {
 }
 WAY_OUT='docs/recovery.md, "The partition the machine starts from", with the live medium.'
 fail() {
-	notice "The partition this machine starts from ($ESP) was not checked: $1.
+	why="The partition this machine starts from ($ESP) was not checked: $1."
+	if [ -e "$NOTICE" ]; then say "$why"; exit 1; fi
+	notice "$why
 Until it is, no new boot image is written: the machine goes on starting the kernel it has.
 What to do: put that right and start the machine again; if this stays, $WAY_OUT"
 }
+# gone <file>: what an earlier check has left is away, or this one ends.
+gone() { rm -f "$1" 2>/dev/null && [ ! -e "$1" ] || fail "$1, of an earlier check, cannot be removed"; }
 # look: what fsck.vfat finds, in $found. Without a change; $status is 0 if there is nothing, 1 if
 # there is something, and another one if it gave no answer.
 look() { found=$(fsck.vfat -n "$dev" 2>&1 < /dev/null); status=$?; }
@@ -67,7 +73,7 @@ unmounted() {
 		END { exit bad || !root || !ok(n) }' "$MOUNTS" 2>/dev/null
 }
 
-rm -f "$CHECKED"
+gone "$CHECKED"
 dev=$(awk -v m="$ESP" '$1 !~ /^#/ && $2 == m { d = $1 } END { print d }' "$FSTAB" 2>/dev/null) || fail "$FSTAB cannot be read"
 [ -n "$dev" ] || exit 0
 command -v fsck.vfat > /dev/null || fail "there is no fsck.vfat (package dosfstools)"
@@ -97,6 +103,6 @@ What to do: $WAY_OUT"
 		;;
 	*) fail "fsck.vfat gave no answer (status $status)" ;;
 esac
-rm -f "$NOTICE"
-mkdir -p "${CHECKED%/*}" && : > "$CHECKED" || fail "$CHECKED cannot be written"
+gone "$NOTICE"
+(: > "$CHECKED") 2>/dev/null || fail "$CHECKED cannot be written"
 [ -z "$repaired" ] || say "the EFI system partition ($ESP) was still in use when the machine last stopped: checked and repaired, no file was touched"

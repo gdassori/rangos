@@ -958,7 +958,10 @@ depend() {
 start() {
 	ebegin "Checking the EFI system partition"
 	/usr/libexec/os/esp-check
-	eend $?
+	# Started, whatever it found: a service that failed is started again with the next runlevel,
+	# when the partition is mounted and cannot be checked. What it found is in
+	# /run/os/esp.notice, or it is in order and /run/esp.checked is there.
+	eend 0
 }
 ESPCHECK
 	chown 0:0 "$target/usr/libexec/os/esp-check" "$target/etc/init.d/os-esp-check"
