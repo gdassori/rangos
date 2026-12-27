@@ -191,7 +191,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 
   The SSID is one line without control, invisible or reordering characters (each is a `?`), at most 20
   characters (a longer one ends in `~`). It is not escaped for tmux or a shell: that is the reader's part.
-- `os-netstate` (OpenRC service, `supervise-daemon`, every variant): `rang` under a second name
+- `os-netstate` (OpenRC service, `supervise-daemon`, every variant and the installed system; before the login screen,
+  and not after what brings the network up, or the login would wait for that): `rang` under a second name
   (`cli/src/netstate.rs`), one process with two sources, asleep until one of them has something:
   - the kernel, through a netlink socket: links and addresses. It alone decides between `off` and connected.
     NetworkManager cannot: it goes on saying "connected" for 6 s after a carrier is lost (seen with 1.58.1), and says nothing

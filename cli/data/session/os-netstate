@@ -9,7 +9,11 @@ respawn_delay=2
 respawn_max=0
 
 depend() {
-	after networking networkmanager dbus
+	# Before the login, so that a status line has the network from its first moment. Not after
+	# what brings the network up: the login would wait for that with it, and this one hears of
+	# it from the kernel.
+	after dbus
+	before os-greetd
 }
 
 stop_post() {

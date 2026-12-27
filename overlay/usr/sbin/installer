@@ -1067,6 +1067,18 @@ LOGINSERVICE
 	sed -i 's/^tty1::/#tty1::/' "$target/etc/inittab"
 }
 
+# install_netstate (T08.2, D08.2): the service that writes /run/os/net.state, which os-status
+# (install_login) reads: `rang` under a second name, and the service file of this medium.
+install_netstate() {
+	[ -x /etc/init.d/os-netstate ] || die "no service os-netstate on this medium (it is part of the image)"
+	mkdir -p "$target/usr/libexec/os"
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/os-netstate"
+	cp /etc/init.d/os-netstate "$target/etc/init.d/os-netstate" || die "cannot copy os-netstate to $target"
+	chown 0:0 "$target/etc/init.d/os-netstate"
+	chmod 755 "$target/etc/init.d/os-netstate"
+	ln -sf /etc/init.d/os-netstate "$target/etc/runlevels/default/os-netstate"
+}
+
 # install_ao (T05.2, D05.1): the package front door of the installed system.
 # - `ao`, and its root half under its second name, copied from this medium (they are part of
 #   the image, not of an apk package yet: X21.4); `rang` with them (T06.1): `rang agent start`
@@ -1446,6 +1458,7 @@ ENTRY
 
 	log "the login on the first console"
 	install_login
+	install_netstate
 
 	log "network at boot, the package front door (ao), the lookup for missing commands, and what an agent reads about this system"
 	install_network
