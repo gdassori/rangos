@@ -87,6 +87,7 @@
 #   installer said              the last answer a verb gave a view (a refusal, mostly).
 #   installer log               follows the output of the background install.
 #   installer recovery-key      the recovery key, once the install has ended well.
+#   installer priv-words        the three words of `rang priv`, then too.
 #   installer reboot|poweroff   leaves the wizard and restarts or stops the machine.
 #   installer get <key>         prints a recorded value (luks: "on" unless recorded).
 #   installer set <key> <value> records a value; refused for what has a verb of its own.
@@ -139,7 +140,7 @@ PRODUCT_ID=$ID
 #   next                       the file `vw run --until` waits for; a verb creates it, as
 #                              its last act, when the view on screen has to close
 #   passphrase, user-password  the secrets typed at the wizard's own prompts, mode 0600
-#   install.log, install.status, recovery-key
+#   install.log, install.status, recovery-key, priv-words
 #                              of the install the last step starts in the background
 #   live/                      which disks hold the medium this system booted from
 STATE_DIR=${INSTALLER_STATE_DIR:-/run/installer}
@@ -654,8 +655,10 @@ BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
 # The network, the time and the log (T11.21, D03.1, D03.5, D03.6; install_network below): what
 # recipe.conf gives the hardware variants for them (PACKAGES_core_hw).
 NETWORK_PACKAGES="eudev dbus elogind networkmanager networkmanager-wifi networkmanager-cli networkmanager-tui iwd wireless-regdb iproute2 chrony"
-# Becoming root under the name scripts use, sudo (T03.4, D03.4; install_doas below).
-DOAS_PACKAGES="doas-sudo-shim"
+# Becoming root under the name scripts use, sudo (T03.4, D03.4; install_doas below), and
+# linux-pam for its unix_chkpwd, which checks the password of `rang priv` (install_priv below).
+# The login brings it too; named here, it stays when somebody takes that away.
+DOAS_PACKAGES="doas-sudo-shim linux-pam"
 # The configuration of all of them, as the tree it is on the installed system.
 INSTALLED_FILES=/usr/share/os/installed
 # The login on the first console (T08.1, D08.1, D03.3; install_login below): greetd and its
@@ -1283,7 +1286,7 @@ LOGINCONF
 # install_doas (T03.4, D03.4): how the person at the terminal becomes root: `doas <command>`,
 # with the password of the account; root itself has none. After it was typed once, the same
 # shell on the same terminal is not asked again for five minutes; a program without a terminal
-# is refused. `priv-run` is for the daemon of `rang priv` (T06.2), which is not there yet.
+# is refused.
 # The rule comes first by its name: in doas the last rule that fits decides.
 install_doas() {
 	mkdir -p "$target/etc/doas.d" "$target/usr/libexec/os"
@@ -1295,10 +1298,27 @@ WHEELRULE
 	chown 0:0 "$target/etc/doas.d/10-wheel.conf"
 	chmod 644 "$target/etc/doas.d/10-wheel.conf"
 	in_target doas -C /etc/doas.d/10-wheel.conf || die "the doas rule written to $target does not parse"
-	[ -x /usr/libexec/os/priv-run ] || die "no /usr/libexec/os/priv-run on this medium (it is part of the image)"
-	cp /usr/libexec/os/priv-run "$target/usr/libexec/os/priv-run"
-	chown 0:0 "$target/usr/libexec/os/priv-run"
-	chmod 755 "$target/usr/libexec/os/priv-run"
+}
+
+# install_priv (T06.2, D06.8): how a program of the account asks for something to be done as
+# root, `rang priv`: the daemon and its question (two names of `rang`), the service, the rules
+# as shipped, and what runs an approved command. The three words of this machine, by which the
+# person knows a real question from a drawn one, are made here: the last view
+# shows them, or the last lines of an install without it; the log of the view never has them.
+install_priv() {
+	mkdir -p "$target/usr/libexec/os" "$target/etc/$PRODUCT_ID" "$target/var/lib/$PRODUCT_ID"
+	for f in os-privd os-priv-prompt; do ln -sf /usr/bin/rang "$target/usr/libexec/os/$f"; done
+	while read -r mode from to; do
+		cp "$from" "$target/$to" && chown 0:0 "$target/$to" && chmod "$mode" "$target/$to" \
+			|| die "cannot copy $from to $target (it is part of the image)"
+	done <<PRIVFILES
+755 /usr/libexec/os/priv-run usr/libexec/os/priv-run
+755 /etc/init.d/os-privd etc/init.d/os-privd
+644 /usr/share/$PRODUCT_ID/priv.policy etc/$PRODUCT_ID/priv.policy
+PRIVFILES
+	ln -sf /etc/init.d/os-privd "$target/etc/runlevels/default/os-privd"
+	mkdir -p -m 700 "$target/var/lib/$PRODUCT_ID/priv"
+	priv_words=$(/usr/libexec/os/os-privd words "$target/var/lib/$PRODUCT_ID/priv") || die "cannot make the words of rang priv"
 }
 
 # install_power (T03.4, T04.4, D03.7, D04.6): the root half of `rang power` and `rang
@@ -1822,6 +1842,7 @@ ENTRY
 	install_network
 	install_ao
 	install_doas
+	install_priv
 	install_power
 	install_mise_profile
 	install_boxes
@@ -1835,6 +1856,12 @@ ENTRY
 	carry_wifi
 
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
+	if [ -n "$background" ]; then
+		(umask 077 && echo "$priv_words" > "$STATE_DIR/priv-words")
+	else
+		log "note these three words, they are not shown again: $priv_words"
+		log "  a question for your password on console 12 that does not have them is a false one"
+	fi
 	log "done; $disk is ready to boot"
 	exit 0
 }
@@ -2524,12 +2551,13 @@ cmd_log() {
 	exec tail -n +1 -f "$STATE_DIR/install.log"
 }
 
-# cmd_recovery_key: the second key of the encrypted disk (D04.3), made by the install and
-# kept nowhere but in $STATE_DIR, which is gone with the next restart: shown only here.
-cmd_recovery_key() {
+# cmd_once <file> [<what it is for>]: what the install made and leaves in $STATE_DIR, which is
+# gone with the next restart: shown only here. The recovery key is the second key of the
+# encrypted disk (D04.3); the words are those of install_priv.
+cmd_once() {
 	# Only of an install that ended well: the key of a failed one opens nothing worth keeping.
-	if [ "$(install_status)" = "done" ] && [ -s "$STATE_DIR/recovery-key" ]; then
-		cat "$STATE_DIR/recovery-key"
+	if [ "$(install_status)" = "done" ] && [ -s "$STATE_DIR/$1" ]; then
+		echo "$(cat "$STATE_DIR/$1")${2:-}"
 	else
 		echo "made by the install, shown when it has ended"
 	fi
@@ -2604,7 +2632,8 @@ case $sub in
 	summary) cmd_summary "$@" ;;
 	show) cmd_show "$@" ;;
 	log) cmd_log "$@" ;;
-	recovery-key) cmd_recovery_key "$@" ;;
+	recovery-key) cmd_once recovery-key ;;
+	priv-words) cmd_once priv-words " - a question for your password on console 12 without them is false" ;;
 	reboot | poweroff) cmd_power "$sub" ;;
 	help) cmd_help "$@" ;;
 	*) die "unknown subcommand: $sub" ;;
