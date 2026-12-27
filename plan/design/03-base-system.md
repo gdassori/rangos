@@ -75,7 +75,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   bootmisc, seedrng, `os-data`; `default` syslog, klogd (D03.8), dbus, elogind, iwd, networkmanager,
   chronyd, os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
   NetworkManager has the interfaces alone. The wired interface is `eth0`: eudev has no rule that
-  renames network interfaces. Not in the image yet: greetd (T08.1), `os-netstate` (T08.2),
+  renames network interfaces. greetd is on the installed system only (T08.1): the first console of
+  the live medium is the installer's. Not in the image yet: `os-netstate` (T08.2),
   `os-fwtrace` (T03.7), `os-state` and `os-locale` (no task; T04.11 reads the regulatory domain and
   the keymap). core-vm is byte for byte what it was, so it has no chronyd, syslog, seedrng or
   sysctl, which the table gives it.
@@ -118,7 +119,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     7.3.11 config, spike S4), so ACLs work on devtmpfs.
 - Rejected: seatd (no runtime dir, no logind API, no sleep handling: we would rebuild half of
   elogind in shell); polkit (not needed, D03.5).
-- Verified: elogind starts and provides sessions is NOT yet verified here; T03.4.
+- Verified (T08.1, 2026-12-26, `test/greetd.sh`): on the installed system the session greetd opens has
+  `XDG_RUNTIME_DIR`, made by `pam_elogind`. Power key, lid and sleep are T03.4.
 
 ### D03.4 Users and privilege: doas
 - Decision: `DEFAULT_USER` (recipe) is created by the installer: uid 1000, shell `/bin/bash`
@@ -404,6 +406,10 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `rang win list`/`win act`/`win agent` (T08.5) are every verb named in D03.7, D08.4 and D08.5; each is
   now an owning task's row, each task depends on this skeleton, and each Done-check runs the verb with
   `--json` (below).
+- Amendment (2026-12-26, T04.6, T05.12): 0 to 3 mean the same for every verb. A verb may add statuses from 4 on for
+  outcomes a script has to tell apart; they belong to that verb and are listed in the man page. `ao`, `rang apply`,
+  `rang rollback`: 5, done and recorded, but the boot image is not that of the installed kernel. `rang repair`: 4,
+  damage is left; 5, repaired and clean now.
 - Amendment (decided 2026-12-25 by the orchestrator, finding F73; the owner may overrule): the form of
   `--help`. The bound stays: at most 25 lines, and no line over 80 columns. A binary whose usage line and
   one line per verb (name and summary) fit in 25 lines prints exactly that, the full form: up to 24 verbs.
