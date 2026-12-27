@@ -217,7 +217,7 @@ expect() {
 }
 empty=$tmp/empty; : > "$empty"
 want=$tmp/want; wanterr=$tmp/wanterr
-KEYS="agent title route check login start ask askin context env needs caps perm"
+KEYS="agent title route check login start message ask askin context env needs caps perm"
 
 # --- T06.1 is as it was: before any choice the active agent is Claude Code. ---
 run "$R" agent list
@@ -403,6 +403,40 @@ else
 fi
 run "$R" agent ask < "$tmp/plain"
 expect "and as the active agent it is refused for ask as well" 2 "$empty" "$wanterr"
+
+# --- A first message is a message, never a subcommand or an option (F112). ---
+# The stub has a subcommand, which it runs also when its name comes after `--`.
+cat > "$tmp/bin/sub" <<'EOF'
+#!/bin/sh
+[ "$1" != -- ] || shift
+case $1 in
+update) echo "SUBCOMMAND update" ;;
+--force) echo "OPTION --force" ;;
+*) printf 'message [%s] of %s\n' "$1" "$#" ;;
+esac
+EOF
+chmod 755 "$tmp/bin/sub"
+stub() { # <id> <message line, or nothing>
+  printf 'agent %s\ncheck echo %s 1\nstart %s\n%s\nneeds none\ncaps interactive\nperm os\n' "$1" "$1" "$tmp/bin/sub" "$2" > "$cfg/agents.d/$1.agent"
+}
+stub sub-agent "message $tmp/bin/sub -- \" {prompt}\""
+stub old-agent ""
+for m in update --force 'how do I; rm -rf ~ $(touch PWNED5) "x"'; do
+  run "$R" agent start sub-agent --message "$m"
+  echo "message [ $m] of 1" > "$want"
+  expect "rang agent start --message '$m': the agent has it as a message, one argument" 0 "$want" "$empty"
+  run "$R" agent start old-agent --message "$m"
+  echo "rang agent start: the definition of old-agent has no \`message\` line, which says how it takes a first message; nothing was run (rang agent start old-agent starts it, to type there)" > "$wanterr"
+  expect "a definition without a message line: '$m' is refused, exit 2, and nothing is run" 2 "$empty" "$wanterr"
+done
+run "$R" agent start old-agent
+echo "message [] of 0" > "$want"
+expect "that agent is started without a message as before" 0 "$want" "$empty"
+run "$R" agent start old-agent -- update
+echo "SUBCOMMAND update" > "$want"
+expect "what follows -- are the agent's own arguments, as before (so the stub does have that subcommand)" 0 "$want" "$empty"
+[ -z "$(ls "$tmp/work")" ] || bad "something in a message was run: $(ls "$tmp/work")"
+rm "$cfg/agents.d/sub-agent.agent" "$cfg/agents.d/old-agent.agent"
 
 # --- A file of the person's does not take the id of a shipped agent. ---
 sed 's/echo-agent/claude/' "$cfg/agents.d/echo-agent.agent" > "$cfg/agents.d/claude.agent"
