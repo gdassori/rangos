@@ -19,7 +19,7 @@ match the old policy. Removing the old slot from today's header or writing
 an epoch into `/etc`, the ESP, a header token or a UEFI variable does not
 revoke that copied policy.
 
-**Proposal:** an enrolment epoch in a protected TPM NV counter, included in
+**Proposal:** an enrolment epoch in an owner-defined TPM NV counter, included in
 every automatic-unlock policy, makes an authorisation from an earlier epoch
 unusable after a verified transition on the same TPM. This is intentionally
 narrower than a system rollback floor. It must not be marketed as protecting
@@ -35,8 +35,8 @@ older disk/image; this is not an automatic TPM unlock.
 | Old signed UKI + old header + old wrapped object on the same intact TPM, after epoch advance | Automatic unseal denied, even if the old PCR values can be reproduced. |
 | Only an old package or mutable root tree is restored with the current UKI and header | Not detected by the epoch; package trust, backups and manual recovery remain separate. |
 | The current image is booted with current authorisation on a stolen laptop | Automatic root unlock may occur; the normal login remains required; no new second factor. |
-| Current policy, TPM authority, measured firmware, running root or physical security compromised | Outside this guarantee; do not claim protection against those powers. |
-| TPM cleared/replaced, NV removed/redefined, index or hierarchy no longer verifiably the enrolled one | No auto-unlock or silent counter reinitialisation. The recovery path is passphrase-only; see the specific deletion/replay gate below. |
+| Counter increment or deletion authority used without local consent | Can destroy availability or force an epoch transition, not restore a retired epoch. Compromise of the unseal policy, wrapping keys, measured firmware or running root is outside this guarantee. |
+| TPM cleared/replaced, NV removed/redefined, index or hierarchy no longer verifiably the enrolled one | Retired policy stays denied; missing or changed NV/TPM state requires passphrase recovery and explicit new enrolment. An identical redefinition is not necessarily observable, but cannot repeat a previously attained epoch for the same Name. See the lifecycle gate below. |
 | Restored virtual machine *and* restored virtual TPM state | The counter can be rolled back with the virtual TPM. A virtual TPM is not an independent monotonic anchor unless its provider proves that property. |
 
 D09.6's signed release manifest and `os-verify` keep their existing
@@ -63,7 +63,7 @@ rollback guarantees. A new counter value is not proof of package integrity.
   deleting its NV data. An implementation and allocation registry are not
   specified by this design note. If ownership/capacity is uncertain, refuse
   enrolment rather than guessing.
-- Initialise the counter under its protected authority, read and verify the
+- Initialise the counter with approved owner authorisation, read and verify the
   actual value and final public area/Name after its first increment. Do not
   assume an initial value of zero or that an unwritten index has the same
   Name as a written index. Record the expected index identity, LUKS UUID and
@@ -81,33 +81,56 @@ rollback guarantees. A new counter value is not proof of package integrity.
   and byte encoding must be validated on the selected tools/TPM before
   enabling it. A sealed object and policy digest constructed in userspace
   are not by themselves proof that the hardware will enforce those terms.
-- Use distinct authorities for verifying the NV predicate, incrementing the
-  counter and defining/deleting its index. An early-boot read/predicate
-  capability must not also be write/delete authority; nothing in the old
-  disk/header/ESP, UKI, initramfs or routine post-login services can recreate
-  the enrolled counter, rewind it, or advance it without approval. Use the
-  strongest supported TPM protected deletion/definition arrangement (a
-  reserved platform/physical provisioning authority and authenticated
-  deletion policy are candidates), with no software fallback to an ordinary
-  owner-deletable counter. The provisioning/access method and TPM resource
-  limits (including shared platform ownership) need a separate implementer
-  review. The counter need not be secret. Do not embed authority credentials
-  in the boot image or disk; do not assume platform or owner authorisation
-  has been configured safely just because a counter can be created.
-- **Deletion/recreation gate:** a counter's monotonicity while defined is
-  insufficient. An attacker restoring an old header may also try to delete
-  and recreate the index with the same public area/Name and old value, or
-  clear/reprovision the TPM. A Name alone does not distinguish an identical
-  definition. Either those operations cannot be performed by the adversary
-  in scope, or they must invalidate the old wrapping hierarchy/object so
-  that its restored bytes cannot unseal. Prove that with actual old blobs,
-  including firmware reset/clear and index reuse cases. Do not rely on an
-  assumed global NV high-water mark, changed Name, or storage-seed rotation
-  without testing the actual supported TPM lifecycle. If an old object can
-  still be used after such a reset, do not claim rollback protection or
-  enable this policy on that configuration. Establishing a new enrolment
-  after TPM loss is an explicit new trust ceremony, not a reset of the old
-  epoch with retained blobs.
+- Use an ordinary owner-defined eight-byte counter as the candidate
+  (`TPM_NT_COUNTER`, `TPMA_NV_PLATFORMCREATE` and `TPMA_NV_POLICY_DELETE`
+  clear). Keep `TPMA_NV_ORDERLY` clear so this low-frequency enrolment counter
+  uses the nonvolatile value, not a volatile count that can jump after
+  unorderly shutdown. A candidate authority split is `AUTHREAD` with an
+  empty, nonsecret index read authorisation for the predicate, and
+  `OWNERWRITE` with a separately held owner authorisation for increment;
+  do not allow `AUTHWRITE` with that read credential. The owner may also
+  undefine its index. Only the locally approved enrolment/retirement
+  operation should use the owner credential; no early-boot image, header,
+  ESP or ordinary service holds it. Do not take over a shared TPM or assume
+  its owner is safely configured. If safe owner authority and allocation
+  cannot be arranged, decline enrolment. A platform-created counter with
+  protected deletion is an optional additional defence where supported,
+  not a requirement: allocation of an index with `TPMA_NV_POLICY_DELETE`
+  requires platform authorisation, normally reserved to firmware on a PC
+  (TCG Part 1, rev 1.83, section 37.2.3).
+- **Deletion/recreation gate:** the NV counter specification supplies the
+  missing protection. An unwritten counter has no usable epoch. On its
+  first increment the TPM must produce a value strictly above the values
+  previously attained by a counter of that Name, even after deletion and
+  redefinition (TCG Part 1, rev 1.83, section 37.2.6.3, notes 1–4;
+  Part 3, rev 1.38, sections 31.2 and 31.8, defines an even stronger
+  all-counter initialisation rule). The reference implementation achieves
+  this with a high-water mark including deleted counters; the policy
+  depends on the same-Name guarantee, not a particular global allocator or
+  an assumption that the first value is one. An identical public area may
+  yield the same Name, but it cannot revive a policy for an earlier
+  attained value: equality is essential. After `TPM2_Clear` the owner NV
+  index is removed and the Storage Primary Seed changes (Part 3,
+  section 24.6.1; Part 1, section 14.4.4); require storage-hierarchy-bound
+  nonmigratable wrapping so the old sealed object's private blob cannot
+  load again even if the numeric value were repeated. Neither a different
+  TPM nor a newly derived storage primary key can unwrap it.
+- Treat deletion or unauthorised advancement of the counter as a denial
+  of service for the current automatic unlock rather than a way to restore
+  a retired one. A stale copy of a policy for an epoch **never attained**
+  (for example a deliberately pre-authorised, durably staged future
+  policy) is not revoked by the counter rule: an authority that advances
+  to that value could enable that intended new measured state early.
+  Do not claim detection of every identical redefinition or security of
+  transition timing against an actor with increment/delete authority.
+  Keep local consent, stage verification and session closure mandatory.
+  A known loss/replacement or uncertain association must go through
+  passphrase recovery and an explicit new trust ceremony; no automatic
+  reconnection to a disk-supplied epoch. Demonstrate the actual old-blob
+  failure after deletion/redefinition and clear on each supported TPM
+  before enabling the feature; specification reading is not hardware
+  evidence. If an old attained policy can still unseal, withhold it.
+
 - Read and evaluate the live counter in the TPM policy session for **every**
   unseal attempt. Refuse missing, inaccessible, mismatched public identity,
   exhausted/unsupported, malformed or uncertain NV state. No comparison to
@@ -130,7 +153,7 @@ This prevents accidental lockout and avoids NV write endurance/rate issues.
 There is no remote authorisation server or signed multi-image policy.
 
 First enrolment: after a verified passphrase boot, explicitly initialise a
-fresh protected counter and prepare a credential for the attained epoch and
+fresh owner-defined counter and prepare a credential for the attained epoch and
 intended early measurement. Make the header/association durable, preserve
 slots 0/1 and the external recovery material, then verify the next cold boot
 and exact phase closure. If protection cannot be verified or enrolment is
@@ -239,15 +262,15 @@ claim physical reset/ownership behavior from an emulator alone.
 | Policy conjunction and byte order | Right PCRs + matching epoch unseal, wrong PCRs with matching epoch deny, right PCRs with lower/higher epoch deny. Test values crossing byte boundaries; verify no alternate auth path. |
 | Old signed image and old copied header | Before transition old policy can unseal; after exactly one advance, same old image+header+blob cannot; current new combination succeeds. A stale token edited to the new epoch must not succeed. |
 | Ordinary package rollback and manual recovery | Show explicitly that the epoch does not enforce package contents or prohibit the independent passphrase recovery. Do not report those as protected. |
-| NV identity substitution, competing installation, deletion/redefinition/clear | Wrong or replaced index denied; unrelated NV untouched; prove old sealed object remains unusable even if a same-definition index can be recreated. Test actual allowed authority capabilities and physical lifecycle, not only an absent handle; otherwise withhold feature. |
-| Read vs increment/delete | The boot predicate can be evaluated but does not confer increment/undefine rights; approved transition advances once; reject unauthorised commands. Verify TPM rate/resource failure and lost-response handling without repeated increments. |
+| NV identity substitution, competing installation, deletion/redefinition/clear | Wrong Name denied; unrelated NV untouched. With a disposable owner-defined index, save old object/header/Name, delete it with owner authority, recreate the same definition and first increment; inspect final Name and show a strictly greater value, then attempt the old blob with the old PCRs. Separately clear and reprovision the TPM and show the old storage-wrapped blob cannot load. Test actual physical lifecycle, not only an absent handle; otherwise withhold feature. |
+| Read vs increment/delete | The boot predicate can be evaluated with the nonsecret read right but cannot increment/undefine; approved owner operation advances once. Exercise the owner increment/delete capability and show denial of old unseal and independent passphrase recovery. Verify TPM rate/resource failure and lost-response handling without repeated increments. |
 | Reuse of live or saved policy session | Old authorised session/context cannot release the old credential after a transition or after phase closure; uncertain close halts. Test foreign/missing token, timeout and failed unseal too. |
 | Cut at each durable boundary | Stage, header sync, increment, lost reply, activation/removal and final verification; verify slots 0/1 remain usable; no earlier epoch accepted after successful advance. |
 | Re-enrol/disable/clear and recovery | Correct credential after locally authorised new enrolment; no auto re-enrol after TPM loss/replacement; retired epoch denied while the intact index is retained. Explicitly document PCR-only migration/replay limitation. |
 | Restored virtual TPM | Show the limit with a disposable snapshot of both VM and TPM, not a passing hardware anti-rollback assertion. |
 
 This matrix is a design obligation, not a set of passing test results. Any
-failure that permits old automatic unseal at a newer protected epoch blocks
+failure that permits old automatic unseal at a newer attained epoch blocks
 this optional feature. Where platform ownership, lifecycle or exclusive
 phase binding cannot be assured, leave the current passphrase/recovery
 mechanism in place. A PCR-only enrolment, if separately supported under
@@ -258,9 +281,18 @@ T04.9, must be described as PCR-only, not as the NV-backed policy.
 No TPM calls, NV handle assignment, keyslot changes, service/CLI, installer
 updates, new signing service, online attestation, package anti-rollback,
 measured filesystem, firmware update policy, v1.0 release-gate change or
-claims about supported hardware. The exact platform provisioning authority,
+claims about supported hardware. The exact owner credential handling,
 resource allocation/attributes and TPM2-tools/cryptsetup integration need
 measurement and independent implementation review. If the required
 irreversible and non-replayable index lifecycle cannot be demonstrated,
 retain the T04.9 limitations; revisiting the product threat boundary would
 be a separate owner decision.
+
+## Specification references
+
+- [TCG TPM 2.0 Library, Part 1: Architecture, rev 1.83, 25 January 2024](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2.0-1.83-Part-1-Architecture.pdf): sections 37.2.3 (NV deletion), 37.2.6.3 (NV counter initialisation, same-Name persistence) and 14.4.4 (Storage Primary Seed).
+- [TCG TPM 2.0 Library, Part 3: Commands, rev 1.38](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-3-Commands-01.38.pdf): sections 31.2 (NV counters), 31.8.1 (NV increment), and 24.6.1 (Clear).
+
+The referenced clauses were checked as specification text; neither their
+implementation on target hardware nor the complete PolicyNV sequence has
+been exercised for this design task.
