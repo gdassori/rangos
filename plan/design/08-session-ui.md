@@ -146,8 +146,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     (group `wheel`). A service of ours that runs once and is over says so (`service_set_value done yes`,
     `os-try-gc`). What replaces the shell (T08.15) has to show this too. The login screen itself does not say it;
     a daemon that starts and ends later is not told.
-  - The login waits for the services of `default` and for nothing else, and not for the network: no service of
-    that runlevel waits for it, and none that does belongs there. Whatever is slow there is waited for, and a
+  - The login waits until the services of `default` have been started, in whatever order they are, and not for
+    the network: iwd, NetworkManager and chronyd (T11.21) go to the background without one (their scripts read;
+    chronyd without a network measured, 10 ms), and a service that waits for a connection does not belong in that
+    runlevel. Whatever is slow there is waited for, and a
     service that never comes back keeps every login away, on this console as on the others, whose gettys have
     always been started in the same way.
 - Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
