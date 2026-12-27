@@ -36,6 +36,8 @@ const CLEAR: &[u8] = b"\x1bc\x1b[3J";
 const TRIES: u32 = 3;
 /// In place of a passphrase to show: one is to be typed. (No passphrase that is made is so short.)
 pub const READ: &str = "?";
+/// The seconds there are to write a passphrase down and type it.
+pub const WRITING: u64 = 600;
 /// The smallest console there is a question on, columns and rows.
 const LEAST: (usize, usize) = (80, 24);
 
@@ -267,9 +269,11 @@ fn line(keys: &mut Keys, typed: &mut Vec<u8>, shown: bool) -> Result<bool, Strin
                 wipe(typed);
                 return Ok(false);
             }
-            8 | 127 if !typed.is_empty() => {
+            8 | 127 => {
+                if !typed.is_empty() {
+                    show(b"\x08 \x08");
+                }
                 while typed.pop().is_some_and(|b| b & 0xC0 == 0x80) {}
-                show(b"\x08 \x08");
             }
             21 => {
                 show(&b"\x08 \x08".repeat(typed.len()));
@@ -313,8 +317,8 @@ fn passphrase(made: &str, words: &str, keys: &mut Keys) -> Result<Option<String>
 
 /// The question from its first line to the answer: `once`, `always`, `denied`, `never`, or `Err`
 /// with the reason there is none (`timeout`, `gone`, `refused: ...`). When `pass` is not empty,
-/// `passphrase` follows the yes, with `writing` seconds, and what was typed is a second line.
-fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bool, pass: &str, writing: u64) -> Result<String, String> {
+/// `passphrase` follows the yes, and what was typed is a second line.
+fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bool, pass: &str) -> Result<String, String> {
     let refused = |e: &str| format!("refused: {e}");
     let ahead = clocks();
     // SAFETY: a process the daemon has just started leads no session: it gets one of its own, and
@@ -389,7 +393,7 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
             if pass.is_empty() {
                 return Ok(answer.into());
             }
-            keys.end = Instant::now() + Duration::from_secs(writing);
+            keys.end = Instant::now() + Duration::from_secs(WRITING);
             return Ok(passphrase(pass, words, &mut keys)?.map_or("denied".into(), |typed| format!("{answer}\n{typed}")));
         }
         say("\nThat is not the password.")?;
@@ -398,15 +402,15 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
 }
 
 /// Reads the question from stdin: the account, the seconds, the three words, `yes` when it can be
-/// answered for always, the text, and what `question` needs for a passphrase. The answer is one line
-/// on stdout, or two.
+/// answered for always, the text, and nothing, a passphrase or `READ`. The answer is one line on
+/// stdout, or two.
 pub fn run(err: &mut dyn Write) -> u8 {
     let Ok(parts) = crate::privd::receive(&mut io::stdin().lock()) else { return 2 };
-    let [account, seconds, words, always, text, pass, writing] = parts.as_slice() else {
+    let [account, seconds, words, always, text, pass] = parts.as_slice() else {
         let _ = writeln!(err, "{NAME}: it is started by {}", crate::privd::NAME);
         return 2;
     };
-    match question(account, seconds.parse().unwrap_or(0), words, text, always == "yes", pass, writing.parse().unwrap_or(0)) {
+    match question(account, seconds.parse().unwrap_or(0), words, text, always == "yes", pass) {
         Ok(answer) => println!("{answer}"),
         Err(why) => println!("{why}"),
     }

@@ -40,9 +40,8 @@ const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 /// The longest request, and the longest reason in it.
 const MESSAGE: usize = 4096;
 const REASON: usize = 300;
-/// The most seconds a question stands, and how much longer when a passphrase is written down.
+/// The most seconds a question stands.
 const TIMEOUT: u64 = 120;
-const WRITING: u64 = 600;
 /// A rule of the list that lets something through is gone when it was not used for so many days.
 const UNUSED: u64 = 180;
 /// The verbs of D06.8 that are not built, and the task that brings each, where there is one.
@@ -839,8 +838,8 @@ impl Daemon {
         let words = std::fs::read_to_string(self.dir.join("words")).unwrap_or_default();
         let mut child = tool(PROMPT).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| format!("refused: {PROMPT}: {e}"))?;
         let mut hold = child.stdin.take();
-        let sent = hold.as_mut().is_some_and(|to| send(to, &[who, &timeout.to_string(), words.trim(), if act.once.is_none() { "yes" } else { "no" }, &text, act.pass.as_ref().map_or("", |p| if p.is_empty() { privtty::READ } else { p }), &WRITING.to_string()]).is_ok());
-        let end = Instant::now() + Duration::from_secs(timeout + 20 + if act.pass.is_some() { WRITING } else { 0 });
+        let sent = hold.as_mut().is_some_and(|to| send(to, &[who, &timeout.to_string(), words.trim(), if act.once.is_none() { "yes" } else { "no" }, &text, act.pass.as_ref().map_or("", |p| if p.is_empty() { privtty::READ } else { p })]).is_ok());
+        let end = Instant::now() + Duration::from_secs(timeout + 20 + if act.pass.is_some() { privtty::WRITING } else { 0 });
         let mut gone = false;
         let mut kill = None;
         while let Ok(None) = child.try_wait() {
