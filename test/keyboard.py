@@ -6,9 +6,9 @@ a keyboard does: what character comes of one is decided in the guest, and nowher
 Cases:
   medium  the first screen of the installer: `it` is typed there, and the next keys give
           the characters of that layout.
-  first   the installed disk: the passphrase, the account's password and every character of
-          KEYS typed on the console; the same keys in a window of sway; the layout in the
-          boot image. The disk keeps what is written to it.
+  first   the installed disk: the passphrase, every character of KEYS on the console and in a
+          window of sway, the account's password at the login screen; the layout in the boot
+          image. The disk keeps what is written to it.
   second  the same disk again, with the boot image made in the meantime; then another layout.
 
 The hands and eyes are those of test/screen.py, and so is what is said of the secrets there:
@@ -37,6 +37,8 @@ PRINTED = {
     "e": "eE€", "spc": " ",
     **{c: c + c.upper() for c in "abcdfghijklmnopqrstuvwxyz"},
 }
+# The prompt of the login shell on the console.
+PROMPT = r"^\S+:~[$]"
 WITH = ((), ("shift",), ("alt_r",), ("alt_r", "shift"))
 KEYS = {char: (*WITH[level], key) for key, chars in PRINTED.items() for level, char in enumerate(chars)}
 ALL = "".join(sorted(KEYS))
@@ -108,8 +110,19 @@ def unlocked(case, secret):
         return False
     shown = any(re.search(r"Setting keymap it\.bmap\.gz", line) for line in case.op.lines()[1])
     case.check("above it the boot image says which layout it has loaded: it", shown)
-    return (case.answers("the passphrase of the disk", question, secret)
-            and case.comes("typed with the keys of an Italian keyboard it opens the disk: the login is on the screen", r"\blogin:", timeout=120))
+    if not case.answers("the passphrase of the disk", question, secret):
+        return False
+    try:
+        case.op.wait("the shell of the account", PROMPT, timeout=120 * SLOW, never=("a question for a password", r"Username:|Password:"))
+    except film_record.Stuck as e:
+        return case.check("typed with the keys of an Italian keyboard it opens the disk", False, str(e))
+    case.check("typed with the keys of an Italian keyboard it opens the disk, and the login asks nothing more: "
+               "the layout is no strange file in the boot image (T08.1)", True)
+    # What the last services say may be written over the prompt (F97): a new one, once they are up.
+    out, _ = case.run("i=0; until rc-service -q local status || [ $i -ge 60 ]; do i=$((i + 1)); sleep 1; done; udevadm settle; rc-service -C seatd status")
+    case.check("the start has come to its end", "started" in out, out)
+    case.op.key("ret")
+    return case.comes("the console is at the prompt", PROMPT + film_record.REST, last=True)
 
 
 def medium(case):
@@ -135,14 +148,8 @@ def first(case):
     op = case.op
     if not unlocked(case, case.secret):
         return
-    press(op, os.environ["LOGIN_USER"] + "\n")
-    password = qemu.secret_from("LOGIN_PASS_FILE")
-    if not case.answers("the password of the account", r"Password:", password):
-        return
-    if not case.comes("typed with the same keys it logs in: a prompt of the shell", r"\$" + film_record.REST, last=True):
-        return
     case.written("on the text console", "vt")
-    out, _ = case.run("rc-service -C loadkmap status; cmp /etc/keymap/it.bmap.gz /usr/share/*/keyboard/maps/it.bmap.gz && ls -A /etc/keymap")
+    out, _ = case.run("rc-service -C loadkmap status; cmp /etc/keymap/it.bmap.gz /usr/share/*/keyboard/maps/it.bmap.gz && ls -A /etc/keymap | cat")
     case.check("the console has it from the one file in /etc/keymap, by the service loadkmap", "started" in out and out.endswith("\nit.bmap.gz"), out)
 
     press(op, "sway 2>/tmp/sway.log\n")
@@ -157,6 +164,19 @@ def first(case):
     out, _ = case.run("tr '\\0' '\\n' < /proc/$(pidof sway)/environ | grep ^XKB; SWAYSOCK=$(ls /run/user/1000/sway-ipc.*) swaymsg -r -t get_inputs | grep -o '\"xkb_active_layout_name\": \"[^\"]*\"' | sort -u")
     case.check("sway has the layout from the login shell, whose configuration does not name one",
                out.split("\n") == ["XKB_DEFAULT_LAYOUT=it", "XKB_DEFAULT_VARIANT=", '"xkb_active_layout_name": "Italian"'], out)
+
+    # Out of sway and of the shell: the login screen, which asks for the password.
+    press(op, "swaymsg exit\n")
+    op.pause(3 * SLOW)
+    press(op, "exit\n")
+    if case.comes("after the logout the login screen is there, with the account", rf"Username: {os.environ['LOGIN_USER']}\b"):
+        press(op, "\n")
+        op.pause(1 * SLOW)
+        try:
+            press(op, qemu.secret_from("LOGIN_PASS_FILE") + "\n")
+        except Exception:  # its words may name a key
+            case.check("the password of the account can be typed", False)
+        case.comes("the password of the account, typed with the same keys, logs in", PROMPT + film_record.REST, last=True)
 
     out, _ = case.run("export HOME=/root GIT_CONFIG_GLOBAL=/dev/null; git -C /etc status --porcelain --untracked-files=all | grep -c 'keymap\\|loadkmap\\|keyboard'; "
                       "git -C /etc ls-files keymap conf.d/loadkmap runlevels/boot/loadkmap profile.d/keyboard.sh | tr '\\n' ' '")

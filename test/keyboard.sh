@@ -6,7 +6,7 @@
 #   2. one install with keyboard = "it" in the answers file, and a passphrase and a password
 #      with signs that are on other keys there;
 #   3. two starts of that disk: the passphrase typed with those keys opens it; the same keys at
-#      the login, on the text console and in a terminal of sway give the same characters; the
+#      the text console, the login screen and in a terminal of sway give the same characters; the
 #      layout is in the boot image that the hook of a new kernel makes, and the second start
 #      is from that one.
 # An install without the option is the one of every other test of an installed disk; that it
@@ -43,9 +43,7 @@ printf '#!/bin/sh\nexec /bin/sh -l\n' > /mnt/usr/libexec/os-test-shell
 chmod 755 /mnt/usr/libexec/os-test-shell
 chroot /mnt addgroup $DEFAULT_USER seat
 ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
-printf '#!/bin/sh\nmkdir -p /run/user/1000; chown 1000:1000 /run/user/1000; chmod 700 /run/user/1000\n' > /mnt/etc/local.d/test-sway.start
-chmod 755 /mnt/etc/local.d/test-sway.start
-echo 'export XDG_RUNTIME_DIR=/run/user/1000 WLR_RENDERER=pixman' > /mnt/etc/profile.d/test-sway.sh
+echo 'export WLR_RENDERER=pixman' > /mnt/etc/profile.d/test-sway.sh
 mkdir -p /mnt/home/$DEFAULT_USER/.config/sway
 printf 'xwayland disable\nexec foot\n' > /mnt/home/$DEFAULT_USER/.config/sway/config
 chroot /mnt chown -R $DEFAULT_USER:$DEFAULT_USER /home/$DEFAULT_USER/.config
