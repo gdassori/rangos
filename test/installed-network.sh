@@ -152,6 +152,46 @@ $could 1$again:./etc/NetworkManager/system-connections/old" ]
 	for d in $from ${from%/*} /etc; do
 		kept; rm -rf $target$d; ln -s /tmp/other $target$d; stays "$d is a link"
 	done
+
+	# The two lines of the first start that ask NetworkManager for the passphrase (F115), and the
+	# script they run, with a stand-in for dbus-send: rows and exit status of each question.
+	sed -n "/^cat > .tmp.nm-psk <<'ASK'\$/,/^ASK\$/p; /^echo \"\(USER-\)*NM-PSK: /p" "$0" > /tmp/questions
+	cat > /usr/bin/dbus-send <<'STANDIN'
+#!/bin/sh
+nm=org.freedesktop.NetworkManager at=/org/freedesktop/NetworkManager/Settings
+case "$*" in
+"--system --print-reply --dest=$nm $at $nm.Settings.GetConnectionByUuid string:05697530-0c79-436c-8a47-4549f83379f7")
+	printf "$PATHS"; exit $PATHS_RC ;;
+"--system --print-reply --dest=$nm $at/7 $nm.Settings.Connection.GetSecrets string:802-11-wireless-security")
+	printf "$ROWS"; exit $ROWS_RC ;;
+esac
+exit 9
+STANDIN
+	chmod 755 /usr/bin/dbus-send
+	path='   object path "/org/freedesktop/NetworkManager/Settings/7"\n'
+	rows='            dict entry(\n               string "psk"\n               variant                   string "made-up-phrase"\n            )\n'
+	want=$(echo made-up-phrase | sha256sum | cut -d' ' -f1)
+	# answers <paths> <exit status> <rows> <exit status>
+	answers() { got=$(PATHS=$1 PATHS_RC=$2 ROWS=$3 ROWS_RC=$4 sh /tmp/questions 2>&1); }
+	refused() {
+		desc="the passphrase asked over D-Bus: $1: refused, as the user and as root"; shift
+		answers "$@"
+		check "$desc" eval '[ "$(echo "$got" | grep -cE "^(USER-)?NM-PSK: [0-9a-f]{64}$")" -eq 2 ] && no grep -q "$want" <<GOT
+$got
+GOT'
+	}
+	answers "$path" 0 "$rows" 0
+	check "the passphrase asked over D-Bus: the right one is accepted, as the user and as root" \
+		[ "$got" = "USER-NM-PSK: $want
+NM-PSK: $want" ]
+	refused "a wrong one" "$path" 0 "$(echo "$rows" | sed s/made-up/other/)" 0
+	refused "no profile in the reply" "" 0 "$rows" 0
+	refused "two profiles in the reply" "$path$path" 0 "$rows" 0
+	refused "no passphrase in the reply" "$path" 0 "" 0
+	refused "no profile, and an error" "" 1 "$rows" 0
+	refused "no passphrase, and an error" "$path" 0 "" 1
+	refused "the profile, then an error" "$path" 1 "$rows" 0
+	refused "the passphrase, then an error" "$path" 0 "$rows" 1
 	exit $fail
 fi
 
@@ -262,10 +302,14 @@ echo "USER-READS: $(cat /etc/NetworkManager/system-connections/* 2>/dev/null | w
 cat > /tmp/nm-psk <<'ASK'
 nm=org.freedesktop.NetworkManager
 ask() { dbus-send --system --print-reply --dest=$nm "$@"; }
-profile=$(ask /org/freedesktop/NetworkManager/Settings $nm.Settings.GetConnectionByUuid \
-	string:05697530-0c79-436c-8a47-4549f83379f7 | sed -n 's/^ *object path "\(.*\)"$/\1/p')
-ask "$profile" $nm.Settings.Connection.GetSecrets string:802-11-wireless-security |
-	sed -n '/^ *string "psk"$/{n;s/^ *variant *string "\(.*\)"$/\1/p;}'
+# A reply counts only if its command succeeded, and the profile has to be one path; else nothing
+# is printed, and the checksum of nothing is not that of the passphrase.
+reply=$(ask /org/freedesktop/NetworkManager/Settings $nm.Settings.GetConnectionByUuid \
+	string:05697530-0c79-436c-8a47-4549f83379f7) || exit 1
+profile=$(printf '%s\n' "$reply" | sed -n 's/^ *object path "\(.*\)"$/\1/p')
+case ${profile#/org/freedesktop/NetworkManager/Settings/} in "" | *[!0-9]*) exit 1 ;; esac
+reply=$(ask "$profile" $nm.Settings.Connection.GetSecrets string:802-11-wireless-security) || exit 1
+printf '%s\n' "$reply" | sed -n '/^ *string "psk"$/{n;s/^ *variant *string "\(.*\)"$/\1/p;}'
 ASK
 echo "USER-NM-PSK: $(sh /tmp/nm-psk | sha256sum | cut -d' ' -f1)"
 doas sh -s <<'ROOTSH'
