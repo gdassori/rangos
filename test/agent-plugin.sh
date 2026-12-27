@@ -20,10 +20,10 @@
 # No agent of another vendor is run: the examples are only read.
 #
 # In the guest, before the scenario and as root: the steps of the installer that write
-# under /usr/share/<product id> (install_keyboard of F95, install_agent_defs, install_commands of
-# T05.6, then install_agent_context, in the installer's order; the lines of /usr/sbin/installer on the
+# under /usr/share/<product id>, or read there (install_keyboard of F95, install_agent_defs,
+# install_priv of T06.2, which only reads, install_commands of T05.6, then install_agent_context, in the installer's order; the lines of /usr/sbin/installer on the
 # medium) are run on trees of this test, where files of another owner are already under
-# that directory: they keep their owner and mode. That these four are all the steps that
+# that directory: they keep their owner and mode. That these five are all the steps that
 # name the directory is checked too, so that another one cannot be added without being
 # run here. A real install
 # cannot show this: the installer makes the target itself, nothing can be put there before
@@ -81,7 +81,7 @@ if [ "$AGENT_PLUGIN_SCENARIO" = installer ]; then
   trap 'rm -rf "$t"' EXIT
   medium=/usr/share/$PRODUCT_ID
   # The steps, in the order cmd_run of the installer runs them (install_ao calls the first).
-  steps="install_keyboard install_agent_defs install_commands install_agent_context"
+  steps="install_keyboard install_agent_defs install_priv install_commands install_agent_context"
   code=""
   for f in $steps; do
     code="$code
@@ -98,12 +98,13 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
       umask 077
       target=$1 keyboard=us
       die() { echo "installer: $*" >&2; exit 1; }
+      mkdir -p "$target/etc/init.d" "$target/etc/runlevels/default" # of the packages of a real install
       eval "$code"
       for f in $steps; do "$f"; done
     )
   }
   # others <directory>: owner, mode and name of all that is under it and is none of
-  # agents.d, commands, keyboard and agent, the four the steps make.
+  # agents.d, commands, keyboard and agent, the four the steps make (install_priv makes none).
   others() { find "$1" \( -path "$1/agents.d" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
   # same_files <directory> <directory of the medium> <pattern>: the first is root's, 755,
   # and holds the files of the second that match the pattern and nothing else, each root's,
@@ -120,11 +121,12 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     [ "$(ls -A "$1" | grep -c .)" -eq "$n" ]
   }
   # copied <directory>: agents.d in it holds the definitions of the medium, commands the
-  # commands database of the medium (T05.6), keyboard the layouts (F95), as same_files says.
+  # commands database of the medium (T05.6), keyboard the layouts (F95), as same_files says; /etc has the rules of rang priv (T06.2).
   copied() {
     same_files "$1/agents.d" "$medium/agents.d" '*.agent' && same_files "$1/commands" "$medium/commands" '*' &&
       same_files "$1/keyboard/maps" "$medium/keyboard/maps" '*' && [ "$(stat -c '%u:%g %a' "$1/keyboard" "$1/keyboard/layouts" | tr '\n' ' ')" = "0:0 755 0:0 644 " ] &&
-      cmp -s "$medium/keyboard/layouts" "$1/keyboard/layouts"
+      cmp -s "$medium/keyboard/layouts" "$1/keyboard/layouts" &&
+      cmp -s "$medium/priv.policy" "$1/../../../etc/$PRODUCT_ID/priv.policy"
   }
   # context <tree>: the agent directory and /etc/claude-code of the tree are there, all of
   # both root's, the first with the files of the medium.
@@ -134,10 +136,10 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     diff -r "$medium/agent" "$1/usr/share/$PRODUCT_ID/agent" >/dev/null
   }
 
-  if [ "$named" = "install_agent_context install_agent_defs install_commands install_keyboard " ]; then
-    ok "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_agent_defs, install_commands and install_agent_context, the four run here, and no other"
+  if [ "$named" = "install_agent_context install_agent_defs install_commands install_keyboard install_priv " ]; then
+    ok "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_agent_defs, install_priv, install_commands and install_agent_context, the five run here, and no other"
   else
-    bad "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_agent_defs, install_commands and install_agent_context, the four run here, and no other"
+    bad "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_agent_defs, install_priv, install_commands and install_agent_context, the five run here, and no other"
     echo "  named: $named"
   fi
 
