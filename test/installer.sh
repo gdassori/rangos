@@ -293,9 +293,7 @@ fi
 #    The same script, which runs as root at the end of every boot of the installed disk,
 #    also records what only root can read there - the state of the /etc git repository
 #    (T04.13; /etc/.git is mode 0700) - into /run/etc-git, for the logged-in test user to
-#    print (checks 6/7). The installed system has no way for that user to become root (the
-#    root account is locked, and the one doas rule there is permits `ao`'s root half only,
-#    T05.2), and the test adds none.
+#    print (checks 6/7).
 #    The script itself is a file in /etc that the install commit cannot contain, so it is
 #    the one path `git status` is allowed, and required, to report.
 # All of it must stay inside this one boot: once installer run leaves a genuinely bootable

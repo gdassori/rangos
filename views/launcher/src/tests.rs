@@ -444,7 +444,7 @@ fn system_rows() {
     assert_eq!(argv(&index, "agent", 0), [rang.clone(), "agent".into(), "start".into()]);
     assert_eq!(action("session"), Ok(Action::Run { argv: vec![rang.clone(), "session".into()], terminal: true, confirm: false }));
     // A verb that does nothing yet: the argv is known, and it is not a command to run.
-    for (line, words, confirm) in [("keys", &["keys"][..], false), ("update", &["update"], false), ("suspend", &["power", "suspend"], true)] {
+    for (line, words, confirm) in [("keys", &["keys"][..], false), ("update", &["update"], false)] {
         let argv: Vec<String> = std::iter::once(rang.clone()).chain(words.iter().map(|w| w.to_string())).collect();
         assert_eq!(action(line), Ok(Action::NotBuilt { argv: argv.clone(), confirm }), "{line}");
         let out = json::rows(&cli::answer(&index, line)[..1], &mut |_| None);
@@ -452,7 +452,10 @@ fn system_rows() {
         let want = format!("[{{\"kind\":\"system\",\"name\":\"{line}\",\"argv\":[{list}],\"action\":\"none\",\"confirm\":{confirm},\"error\":\"rang {} does nothing in this version: nothing was run\",", words[0]);
         assert!(out.starts_with(&want), "{out}");
     }
-    // The three power rows ask first, and no other row does.
+    // The three power rows run their verb and ask first, and no other row does.
+    for (line, word) in [("suspend", "suspend"), ("reboot", "reboot"), ("power off", "off")] {
+        assert_eq!(action(line), Ok(Action::Run { argv: vec![rang.clone(), "power".into(), word.into()], terminal: true, confirm: true }), "{line}");
+    }
     let asks: Vec<&str> = index.rows.iter().filter(|r| matches!(r.target, Target::System { confirm: true, .. })).map(|r| r.name.as_str()).collect();
     assert_eq!(asks, ["suspend", "reboot", "power off"]);
     // The row `shell` is the login shell of the account, whatever its name is.
@@ -462,15 +465,10 @@ fn system_rows() {
     assert_eq!(names(&index, "power off"), ["power off"]);
     assert_eq!(names(&index, "pow"), ["power off"]);
     assert_eq!(names(&index, "log o"), ["log out"]);
-    // Once its verb is built, the same row is a command that asks first.
-    let q = query::parse("suspend");
-    let mut row = rank::rank(&index, &q)[0].row.clone();
-    row.target = Target::System { argv: Some(&["rang", "power", "suspend"]), built: true, confirm: true };
-    assert_eq!(resolve::resolve(&index, &row, &q), Ok(Action::Run { argv: vec![rang, "power".into(), "suspend".into()], terminal: true, confirm: true }));
     // A system action takes no arguments: with any, it is not a row.
     assert!(names(&index, "reboot now").is_empty());
     // The rows the design names without a command do not run anything yet.
-    for name in ["lock", "reboot", "power off", "display", "network"] {
+    for name in ["lock", "display", "network"] {
         let q = query::parse(name);
         let row = &rank::rank(&index, &q)[0].row;
         assert_eq!((row.name.as_str(), resolve::resolve(&index, row, &q)), (name, Err("no command is defined for this row yet".to_string())));

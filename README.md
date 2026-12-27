@@ -205,8 +205,8 @@ login. `M-Enter` gives a shell there and `exit` comes back; the row `log out` en
 the launcher ends in any other way there is a shell in its place, and a line that says so
 (`/usr/libexec/os/session-tty`). The login shell of the account is not changed.
 
-Of the system actions `session`, `shell`, `agent` and `log out` work today; the others are listed, say that they are
-not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
+Of the system actions `session`, `shell`, `agent`, `log out`, `suspend`, `reboot` and `power off` work
+today, the last three after a `y`; the others are listed, say that they are not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
 details:
 
 ```sh

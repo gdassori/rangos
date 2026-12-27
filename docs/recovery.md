@@ -11,9 +11,9 @@ installed from. This page covers two cases:
   not start any more: steps 1 to 3, and then
   [The partition the machine starts from](#the-partition-the-machine-starts-from).
 
-The installed system gives its user no root shell (the one thing the account may run as root
-is the root half of `ao`), so a file under `/etc` is repaired from the live medium, where you
-are root.
+Both repairs are done from the live medium. There you are root, and it works also when the
+installed system does not start. (Where that one starts, `doas <command>` runs a command as
+root there, after the password of your account.)
 
 What the procedure promises: your files under `/home` are not written by any step. What it
 does not promise: the exact package set you had before. It gives back a package list that
