@@ -21,7 +21,7 @@ set -u
 fail=0
 ok() { echo "ok   - $*"; }
 bad() { echo "FAIL - $*"; fail=1; }
-check() { desc=$1; shift; if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; fi; }
+check() { desc=$1; shift; if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; return 1; fi; }
 no() { ! "$@"; }
 
 # hide <file with a secret>...: copies its input, without the lines that have half of a secret or
@@ -53,6 +53,9 @@ if [ "${1:-}" = guest ]; then
 	address() { ip -4 addr show wlan0 | grep -q "inet 10[.]77[.]$1[.]" && ip -br addr show wlan0 | grep -q " 10[.]77[.]$1[.]"; }
 	joined() { connected "$1" && address "$2"; }
 	lists() { installer wifi-list | grep -qxE "[0-9]+:$net" && installer wifi-list | grep -qxE "[0-9]+:$net3"; }
+	# said <lines>: the last ones of iwd, NetworkManager and the kernel's Wi-Fi. Not what iwd says
+	# a radio can do: a hundred lines that begin with a tab.
+	said() { logread | grep -E 'iwd: [^	]|NetworkManager\[|kernel:.*(wlan|phy|80211)' | cut -c 1-220 | tail -n "$1"; }
 	# A terminal, as the person has it: `term <user> <command>` opens it, `screen` is what it
 	# shows. tmux types the passphrase from a file: it is on no command line.
 	term() {
@@ -69,16 +72,24 @@ if [ "${1:-}" = guest ]; then
 	close() { tm kill-server; rm -f /tmp/right /tmp/wrong; }
 	show() { screen | sed -e '/^$/d' -e 's/^/  | /'; }
 
+	# In the order of a boot with one radio: its driver, iwd, NetworkManager. With iwd running, the
+	# kernel may give radio 1 the name wlan0 in the moment between iwd's deleting that of radio 0
+	# and making it anew; iwd then fails and leaves radio 0 without an interface (F122, D03.5).
+	wifi_stop() { rc-service -q networkmanager stop; rc-service -q iwd stop; }
+	# NetworkManager never sees an iwd that is not on the bus yet when it asks (D03.5).
+	wifi_start() {
+		rc-service -q iwd start
+		within 30 eval 'dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner string:net.connman.iwd | grep -q true' ||
+			echo "iwd is not on the bus"
+		rc-service -q networkmanager start
+	}
+	wifi_stop
 	cp -R modules/* "/lib/modules/$(uname -r)/" && depmod -a && modprobe mac80211_hwsim radios=2
 	mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 	range=/sys/kernel/debug/ieee80211/phy0/hwsim/group
 	ip netns add ap
-	ip netns exec ap sleep 100000 &
-	holder=$!
-	sleep 1
-	kit iw phy phy1 set netns $holder
-	sleep 1
-	# What iwd made of the second radio before it left.
+	kit iw phy phy1 set netns name ap
+	wifi_start
 	for i in $(in_ap iw dev | sed -n 's/^.*Interface //p'); do in_ap iw dev "$i" del; done
 	in_ap iw phy phy1 interface add ap0 type __ap
 	in_ap hostapd -B -t hostapd.conf > hostapd.log || cat hostapd.log
@@ -96,7 +107,11 @@ if [ "${1:-}" = guest ]; then
 
 	echo "== the unprivileged user"
 	check "NetworkManager has one radio, not the access point's" eval \
-		'within 30 eval "nmcli -t device | grep -q ^wlan0:wifi:disconnected" && no eval "nmcli -t device | grep -q ^wlan1:"'
+		'within 30 eval "nmcli -t device | grep -q ^wlan0:wifi:disconnected" && no eval "nmcli -t device | grep -q ^wlan1:"' || {
+		echo "iwd: $(pidof iwd || echo does not run)"
+		for i in "ip link" "kit iw dev" "ip -n ap link" "in_ap iw dev" "nmcli device"; do echo "-- $i"; $i 2>&1; done
+		said 60
+	}
 	check "the installer's list has both networks" within 60 lists
 	connect() { term "$user" "nmcli --ask device wifi connect \"$net\"; echo RC=\$?; sleep 1000"; within 60 asks && type_in "$1" && within 120 shows RC=; }
 	connect wrong
@@ -115,10 +130,12 @@ if [ "${1:-}" = guest ]; then
 
 	echo "== out of range and back"
 	# lose <seconds>: out of range for 5 s, then so long at most until it has joined again; $n is
-	# how long that took. 2: the link was not lost at all, so nothing is known.
+	# how long that took. 2: there was no link, or it was not lost, so nothing is known.
 	lose() {
+		n=
+		connected "$net" || return 2
 		echo 2 > "$range"
-		within 60 no connected "$net" || { echo 1 > "$range"; n=; return 2; }
+		within 60 no connected "$net" || { echo 1 > "$range"; return 2; }
 		sleep 5
 		echo 1 > "$range"
 		t=$(date +%s)
@@ -129,14 +146,14 @@ if [ "${1:-}" = guest ]; then
 	# What the kernel saw in a scan it forgets after 30 s.
 	sleep 35
 	check "a link lost 35 s after a scan: back in range it joins again by itself" lose 180
-	if [ -z "$n" ]; then echo "the link was not lost"; else echo "after $n s"; fi
+	if [ -z "$n" ]; then echo "no link was lost"; else echo "after $n s"; fi
 	# Until then iwd tries the access point that has just gone, and mostly nothing joins after
 	# that: an open defect (F116, D03.5). Measured here, not judged.
 	nmcli device wifi list --rescan yes >/dev/null
 	lose 100; rc=$?
 	case $rc in
 	0) echo "F116  - a link lost right after a scan: joined again by itself after $n s" ;;
-	2) echo "F116  - a link lost right after a scan: not measured, the link was not lost" ;;
+	2) echo "F116  - a link lost right after a scan: not measured, no link was lost" ;;
 	*)
 		echo "F116  - a link lost right after a scan: not joined again in $n s"
 		timeout 60 nmcli connection up "$net" >/dev/null 2>&1
@@ -168,6 +185,9 @@ if [ "${1:-}" = guest ]; then
 	choose && type_in right
 	check "at the second attempt it joins" within 120 joined "$net3" 2
 	check "and the step says so" within 30 shows "joined $net3"
+	check "the only Wi-Fi profile is this network's, with its plain name and the passphrase" eval \
+		'[ "$(nmcli -g type,name connection show | grep ^802-11-wireless:)" = "802-11-wireless:$net3" ] &&
+			grep -rqF -f right /etc/NetworkManager/system-connections'
 	show; close
 
 	echo "== the first start of the installed system"
@@ -185,11 +205,11 @@ if [ "${1:-}" = guest ]; then
 	) > carried
 	cat carried
 	check "one joined network is carried over" grep -qx "Wi-Fi networks joined on this medium and carried over: 1" carried
-	rc-service -q networkmanager stop; rc-service -q iwd stop
+	wifi_stop
 	rm -f /etc/NetworkManager/system-connections/*.nmconnection /var/lib/iwd/*.psk /var/lib/NetworkManager/timestamps
 	cp -p disk/etc/NetworkManager/system-connections/* /etc/NetworkManager/system-connections/
 	cp -p disk/var/lib/iwd/* /var/lib/iwd/
-	rc-service -q iwd start; rc-service -q networkmanager start
+	wifi_start
 	check "with these files alone it joins by itself" within 120 joined "$net3" 2
 
 	echo "== the passphrase"
@@ -198,7 +218,7 @@ if [ "${1:-}" = guest ]; then
 	check "one that has it is found" within 10 [ -e on-argv ]
 	kill $watcher
 	check "no log has it, nor the installer's state" no eval '{ logread; dmesg; cat hostapd.log; find /var/log /run/installer -type f -exec cat {} +; } 2>/dev/null | grep -qF -f secrets'
-	[ $fail -eq 0 ] || logread | grep -E 'NetworkManager\[|iwd|wlan0' | cut -c 1-220 | tail -n 150
+	[ $fail -eq 0 ] || said 150
 	echo "GUEST-DONE"
 	exit $fail
 fi

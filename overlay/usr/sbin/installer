@@ -2063,23 +2063,22 @@ password_set() {
 	fi
 }
 
-# wifi_forget <network> <uuids before>: after a refused attempt to join, deletes the profile it
-# has made. That one keeps what was typed, and at the next attempt nmcli would write the new
-# password after the old one. Only a profile that was not there before, of Wi-Fi and of just this
-# network, and only if it is the one such profile: false, and nothing is deleted, otherwise.
-wifi_forget() {
-	wf_all=$(timeout 10 nmcli -g uuid,type connection show 2>/dev/null) || return 1
-	wf_new=
-	for wf_p in $wf_all; do
-		wf_u=${wf_p%%:*}
-		[ "$wf_p" = "$wf_u:802-11-wireless" ] || continue
-		case $2 in *"$wf_u"*) continue ;; esac
-		wf_ssid=$(timeout 10 nmcli -e no -g 802-11-wireless.ssid connection show uuid "$wf_u" 2>/dev/null) || return 1
-		[ "$wf_ssid" = "$1" ] || continue
-		[ -z "$wf_new" ] || return 1
-		wf_new=$wf_u
+# wifi_new <network>: true if NetworkManager certainly has no Wi-Fi profile of this network.
+wifi_new() {
+	wn_all=$(timeout 10 nmcli -g uuid,type connection show 2>/dev/null) || return 1
+	for wn_p in $wn_all; do
+		[ "${wn_p#*:}" = 802-11-wireless ] || continue
+		wn_ssid=$(timeout 10 nmcli -e no -g 802-11-wireless.ssid connection show uuid "${wn_p%%:*}" 2>/dev/null) || return 1
+		[ "$wn_ssid" != "$1" ] || return 1
 	done
-	[ -n "$wf_new" ] && timeout 10 nmcli connection delete uuid "$wf_new" >/dev/null 2>&1
+}
+
+# wifi_forget <name>: after a refused attempt to join, deletes the profile it made, known by the
+# name that only this attempt gave. True if there is none (nmcli's exit 10), too.
+wifi_forget() {
+	wf_rc=0
+	timeout 10 nmcli connection delete id "$1" >/dev/null 2>&1 || wf_rc=$?
+	case $wf_rc in 0 | 10) ;; *) return 1 ;; esac
 }
 
 cmd_ask() {
@@ -2094,11 +2093,17 @@ cmd_ask() {
 		wifi)
 			WIZARD=1
 			ssid=$(state_get wifi_ssid)
-			if before=$(timeout 10 nmcli -g uuid connection show 2>/dev/null); then listed=1; else listed=; fi
+			# The profile of a refused attempt keeps what was typed, and at the next one nmcli
+			# would write the new password after the old one: it is deleted. So that it can only
+			# be our own, it gets a name nothing else has, until it has joined. With a name,
+			# nmcli does not use a profile of this network that is there already: then none.
+			name=$(tr -dc a-z0-9 < /dev/urandom | head -c 16)
+			if [ ${#name} -eq 16 ] && wifi_new "$ssid"; then name="$ssid $name"; else name=; fi
 			# nmcli asks for the network's password itself, on the terminal, without echo.
-			if nmcli --ask device wifi connect "$ssid"; then
+			if nmcli --ask device wifi connect "$ssid" ${name:+name "$name"}; then
+				[ -z "$name" ] || timeout 10 nmcli connection modify id "$name" connection.id "$ssid" >/dev/null 2>&1 || :
 				state_set said "ok: joined $ssid"
-			elif [ -n "$listed" ] && wifi_forget "$ssid" "$before"; then
+			elif [ -n "$name" ] && wifi_forget "$name"; then
 				die "wifi-join: could not join $ssid; if it has a password, check it and try again"
 			else
 				die "wifi-join: could not join $ssid; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>"

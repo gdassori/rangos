@@ -265,13 +265,27 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   included, the kernel still lists the access point, iwd tries it at once and fails, and NM (1.58.1) mixes
   this short attempt up with the end of the old connection. It calls it a wrong passphrase, or asks iwd to
   disconnect at the next one. Then nothing joins until the user does (`nmcli connection up <network>` works).
-  Measured 2026-12-27: not joined again in 10 of 11 rounds within about 30 s of a scan, in 0 of 5 rounds later.
-  That is in emulation only, so far, where NM is slow; `test/wifi.sh` prints one such round as a
-  line `F116  - `. No setting of iwd or NM was found that closes it.
+  Measured 2026-12-27: of 11 rounds in which iwd made that short attempt, 10 did not join again; in five of
+  the 11 the access point was frozen as well. All 5 rounds with the last scan over 35 s old did. That
+  is in emulation only, so far, where NM is slow; `test/wifi.sh` prints one round as a line `F116  - `.
+  No setting of iwd or NM was found that closes it.
 - **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
-  behind it at its prompt. The installer deletes the profile its own attempt made, if it is certain
-  which one that is (new, Wi-Fi, of that name, the only one), and says otherwise that the user may
-  have to; in a shell the user does (`nmcli connection delete <network>`).
+  behind it at its prompt. The installer deletes the profile of its own attempt. It knows it by a random
+  name it gives it (`nmcli ... connect <network> name "<network> <random>"`); when it has joined, the
+  profile gets the plain name of the network (NM keeps the name of its file). "New since the attempt" was no proof: another profile of the
+  same network, made meanwhile, was deleted. If the network has a profile already, nmcli would not use it
+  with a name but make a second one: then it joins without a name and deletes nothing, and says that
+  the user may have to (`nmcli connection delete <network>`), as in a shell.
+- **Two radios** (open, F122, iwd 3.12): iwd deletes the interface the kernel made for a new radio and makes
+  `wlan<number of the radio>` itself. If another radio gets that name in between, or has it, iwd fails
+  ("NEW_INTERFACE failed") and that radio has no interface until iwd is started again. Seen with two
+  simulated radios, 4 of 28 loads with a slowed kernel; with one radio in none of 31. With iwd's
+  `[DriverQuirks] DefaultInterface=` for the driver, 0 of 30 (24 of them slowed).
+- **iwd not on the bus when NM starts** (open): NM (1.58.1) asks for iwd once, when it has a Wi-Fi interface. If
+  iwd is not on the bus then, there is no Wi-Fi until NM is started again; starting iwd again does not help.
+  OpenRC starts iwd first but does not wait for it to be on the bus. Simulated, one radio: 12 of 12 starts
+  in that order were right, 9 of 9 with iwd 1 s late or more were not.
+- `test/wifi.sh` meets neither: its second radio leaves before iwd starts, and NM starts when iwd is on the bus.
 
 ### D03.6 Time
 - Decision: chrony (300 KiB; root delta +0.16 MB xz) with `makestep 1 3`, `rtcsync`, `pool pool.ntp.org iburst`.

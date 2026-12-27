@@ -216,58 +216,59 @@ $could 1$again:./etc/NetworkManager/system-connections/old
 		iwd_kept "${d%/*}"; ln -s /tmp/other $target$d; stays "$d is a link"
 	done
 
-	# The wizard's step that joins a network, after nmcli was refused. cmd_ask itself, but for
-	# its question whether it is on a terminal. What nmcli has is a file for each profile: its
-	# type and the name of the network.
-	sed -n '/^\(wifi_forget\|cmd_ask\)() {/,/^}/p' "$installer" | sed '/! -t 0/d' > /tmp/functions
+	# The wizard's step that joins a network. cmd_ask itself, but for its question whether it is
+	# on a terminal. What nmcli has is a file for each profile: its type, its network, its name.
+	sed -n '/^\(wifi_new\|wifi_forget\|cmd_ask\)() {/,/^}/p' "$installer" | sed '/! -t 0/d' > /tmp/functions
 	mkdir /tmp/profiles
 	cat > /usr/bin/nmcli <<'NMCLI'
 #!/bin/sh
 cd /tmp/profiles || exit 9
+case "$*" in "$(cat /tmp/fails)"*) exit 8 ;; esac
 case "$*" in
-"--ask device wifi connect Net 1") . /tmp/attempt; exit 4 ;;
-"-g uuid connection show" | "-g uuid,type connection show")
-	echo >> /tmp/listings
-	[ "$(wc -l < /tmp/listings)" != "$(cat /tmp/fails)" ] || exit 8
-	for u in *; do case $2 in uuid) echo "$u" ;; *) echo "$u:$(head -n 1 "$u")" ;; esac; done ;;
-"-e no -g 802-11-wireless.ssid connection show uuid "*) [ ! -e /tmp/no-query ] && sed -n 2p "$8" ;;
-"connection delete uuid "*) rm "/tmp/profiles/$4" ;;
+"--ask device wifi connect Net 1" | "--ask device wifi connect Net 1 name Net 1 "????????????????)
+	name=${7:-Net 1}; . /tmp/attempt ;;
+"-g uuid,type connection show") for u in *; do echo "$u:$(head -n 1 "$u")"; done ;;
+"-e no -g 802-11-wireless.ssid connection show uuid "*) sed -n 2p "$8" ;;
+"connection delete id "* | "connection modify id "*" connection.id Net 1")
+	f=$(grep -lxF -- "$4" *) || exit 10
+	if [ "$2" = delete ]; then rm "$f"; else sed -i "3s/.*/$6/" "$f"; fi ;;
 *) exit 9 ;;
 esac
 NMCLI
 	chmod 755 /usr/bin/nmcli
-	# attempt <listing that fails, or 0> <profiles that appear meanwhile, as commands>
-	made() { printf '%s\n%s\n' "$2" "$3" > "/tmp/profiles/$1"; }
+	# attempt <call of nmcli that fails, or none> <what happens meanwhile, as commands>
+	made() { printf '%s\n%s\n%s\n' "$2" "$3" "$4" > "/tmp/profiles/$1"; }
 	attempt() {
-		rm -f /tmp/profiles/*
-		: > /tmp/listings
 		echo "$1" > /tmp/fails; echo "$2" > /tmp/attempt
-		made a1 802-11-wireless "Saved Net"; made a2 802-3-ethernet ""; made a3 802-11-wireless "Net 1"
+		made a1 802-11-wireless "Saved Net" "Saved Net"; made a2 802-3-ethernet "" "Net 1"
 		out=$(
 			die() { echo "$*"; exit 1; }
 			state_get() { case $1 in ask) echo wifi ;; wifi_ssid) echo "Net 1" ;; esac; }
-			state_set() { :; }
+			state_set() { if [ "$1" = said ]; then echo "$2"; fi; }
 			set -eu
 			. /tmp/functions
 			cmd_ask 2>/dev/null
 		)
-		left=$(ls /tmp/profiles | tr '\n' ' ')
+		left=$(cd /tmp/profiles && for u in *; do echo "$u=$(sed -n 3p $u)"; done | tr '\n' ' ')
+		rm -f /tmp/profiles/*
 	}
-	wifi='printf "802-11-wireless\nNet 1\n" >'
+	own='printf "802-11-wireless\nNet 1\n%s\n" "$name" > own'
+	theirs='for u in b1 b2; do printf "802-11-wireless\nNet 1\nNet 1\n" > $u; done'
+	saved="a1=Saved Net a2=Net 1 "
 	short="wifi-join: could not join Net 1; if it has a password, check it and try again"
 	long="wifi-join: could not join Net 1; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>"
-	asked() { check "a refused join: $1: left are $2" [ "$left:$out" = "$2:$3" ]; }
-	attempt 0 "$wifi b1"
-	asked "the profile it made is deleted, the saved ones are not" "a1 a2 a3 " "$short"
-	attempt 1 "$wifi b1"; asked "the listing before it failed" "a1 a2 a3 b1 " "$long"
-	attempt 2 "$wifi b1"; asked "the listing after it failed" "a1 a2 a3 b1 " "$long"
-	: > /tmp/no-query
-	attempt 0 "$wifi b1"; asked "the names cannot be asked" "a1 a2 a3 b1 " "$long"
-	rm /tmp/no-query
-	attempt 0 "$wifi b1; printf '802-11-wireless\nNet 12\n' > b2; printf '802-3-ethernet\nNet 1\n' > b3"
-	asked "others made meanwhile, of another network and of a cable, stay" "a1 a2 a3 b2 b3 " "$short"
-	attempt 0 "$wifi b1; $wifi b2"; asked "two could be the one it made" "a1 a2 a3 b1 b2 " "$long"
-	attempt 0 :; asked "it made none" "a1 a2 a3 " "$long"
+	asked() { check "$1" [ "$left:$out" = "$saved$2:$3" ]; }
+	attempt none "$own; exit 4"; asked "a refused join: the profile it made is deleted, the saved ones are not" "" "$short"
+	attempt none "$theirs; rm b2; exit 4"; asked "a refused join: it made none, and one of this network made meanwhile stays" "b1=Net 1 " "$short"
+	attempt none "$theirs; $own; exit 4"; asked "a refused join: two of this network made meanwhile stay, its own does not" "b1=Net 1 b2=Net 1 " "$short"
+	made a3 802-11-wireless "Net 1" mine
+	attempt none '[ $# -eq 5 ] || exit 9; echo used >> a3; exit 4'; asked "a refused join with a profile of this network that was there: it is used, and stays" "a3=mine " "$long"
+	for c in "-g uuid,type" "-e no -g"; do
+		attempt "$c" '[ $# -eq 5 ] || exit 9; '"$own; exit 4"; asked "a refused join, nmcli $c fails: nothing is deleted" "own=Net 1 " "$long"
+	done
+	attempt "connection delete" 'name="Net 1 x"; '"$own; exit 4"; asked "a refused join, its profile cannot be deleted: that is said" "own=Net 1 x " "$long"
+	attempt none "$own"; asked "a join: the profile has the plain name of the network" "own=Net 1 " "ok: joined Net 1"
+	attempt "connection modify" 'name="Net 1 x"; '"$own"; asked "a join whose profile cannot be renamed is a join" "own=Net 1 x " "ok: joined Net 1"
 	# Nothing of this stand-in is left for what follows.
 	rm -f /usr/bin/nmcli
 	unset -f made attempt asked
