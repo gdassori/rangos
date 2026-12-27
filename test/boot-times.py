@@ -71,7 +71,7 @@ def phases(total, marks, enabled):
     found["other services"] = sum(took.values()) - sum(found[name] or 0 for name, _ in GROUPS)
     found["between"] = between
     found["services"] = took
-    found["cache"] = bool(re.search(r"(?m)^same dependencies$", marks)) and not re.search(r"(?m)^depend ", marks)
+    found["cache"] = bool(re.search(r"(?m)^same dependencies$", marks)) and not re.search(r"(?m)^depend \S+ \d", marks)
     return found
 
 

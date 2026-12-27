@@ -163,7 +163,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     | desktop with `udev-settle` | 12.41 | 8.49 | 1.07 | 0.16 | 1.66 | 1.03 |
   - So neither udev nor NetworkManager is where the time goes: both go on in the
     background. `udev-settle` is not enabled and stays so: it would add 0.3 s to both variants.
-@OSDATA@  - The time went into unpacking the image from xz: core-vm holds 43 MB, core-hw 92 MB, desktop
+  - `os-data` is the longest service of both, 0.3 s, and 0.04 s after `udev-settle`. Nothing in it
+    waits for udev: most of it is `modprobe ext4` (measured in emulation), which with udev still
+    at work takes longer; what exactly it waits for is not known. It has to have the drives before
+    it looks for the disk of `/data`, and nothing but this chance sees to that. No change here.
+  - The time went into unpacking the image from xz: core-vm holds 43 MB, core-hw 92 MB, desktop
     401 MB. The hardware variants are packed with zstd since T03.2 (D02.6).
   - OpenRC read the 58 (core-vm) to 69 scripts of `/etc/init.d` for their dependencies at each
     boot, a tenth of what follows the kernel. The build now does it once and leaves the result

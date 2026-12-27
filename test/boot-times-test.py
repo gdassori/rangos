@@ -17,8 +17,9 @@ failed = 0
 
 
 def marks(variant, ready="1.80"):
-    """The marks of a good boot: each service takes 0.02 s."""
-    lines = []
+    """The marks of a good boot: each service takes 0.02 s. The first line is there in every boot:
+    OpenRC reads its configuration once for no service."""
+    lines = ["depend 0.45"]
     for i, s in enumerate(ENABLED[variant][:-1]):
         lines += [f"start {s} {0.5 + i / 10:.2f}", f"end {s} {0.52 + i / 10:.2f}"]
     return "\n".join(lines + [f"start os-ready {ready}", "end os-ready 9.99"]) + "\n"
