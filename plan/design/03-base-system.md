@@ -109,8 +109,13 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   answers; `test/installed-network.sh` compares a start with a card and one without). One that fails has its
   line in `/var/log/messages`. `XDG_RUNTIME_DIR` comes from `pam_elogind` alone; the other module
   `base-session` would take, `pam_rundir`, is not installed.
-- Nothing listens on the network. chronyd holds a UDP socket on a random port while it looks up its
-  NTP pool, 5 s at most and again at each retry without a network; it serves no time (no `allow`).
+- Nothing listens on the network, nor on the local machine only (T03.3). The sockets that are allowed are a
+  list with port and reason, `test/sockets-guest.sh`, checked on the three live images and on the installed
+  system. It has one line: chronyd holds a UDP socket on a random port while it looks up its NTP pool, 5 s
+  at most and again at each retry without a network; it serves no time (no `allow`), and its command port
+  is closed (`cmdport 0`, in the package's own file: chronyc uses the Unix socket). NetworkManager's DHCP
+  client is connected to its server, so `ss -l` does not list it and it needs no line. A network with
+  DHCPv6 was not seen: its client may need one (UDP 546).
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
   differ by kernel, firmware and packages, not by init logic.
 - Rejected: s6/dinit (Alpine and OpenRC are ruled in D1); a separate `live` runlevel (the live
@@ -223,7 +228,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   the status line (area 8). `rang net login` opens the portal page: Chromium on desktop, `links`
   (1.4 MiB, text mode) on TTY. Whether the periodic probe is on by default is Q03.1.
 - No listening sockets by default: no sshd, no mDNS, no firewall daemon in v1. Rule checked by
-  `ss -lntu` in the quality area (T03.3).
+  `ss -lntu` (T03.3; core-vm has no `ss`, so the test reads `netstat` there: the Done-check's command would
+  print 0 on it whatever listens).
 - Why: NM + iwd is the user's ruling; measured cost (spike S1): +9.87 MB xz in the initrd for NM,
   wifi, cli, iwd, iproute2, eudev, dbus (raw +32.2 MB); built image initrd 16.9 MB vs 7.0 MB.
 - Rejected: connman (ruling); wpa_supplicant backend (+11 MB raw, second Wi-Fi stack); systemd-resolved.
