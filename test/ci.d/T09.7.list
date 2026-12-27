@@ -1,0 +1,2 @@
+# T09.7: isolated ISO root/subkey rotation and APK repository pin overlap/removal.
+test/key-rotation.sh
