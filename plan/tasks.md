@@ -1202,7 +1202,7 @@ The look rules of D08.10 as tests: the launcher's palette tokens in the contrast
 
 ### T08.21 Original fin wallpaper assets (D08.10) [M5]
 The owner asked for graphical assets on 2026-12-27. Provide original dark, light and high-contrast wallpapers using the D08.10 fin, with a quiet central field for the launcher.
-- Status: [~] with Codex, Linear GUI-151, branch task/T08.21; source and raster assets only.
+- Status: [x] 2026-12-27, Codex, pull request 84, on main as af6f82f. Run 52140376384 on 0a2c81c green under KVM; `test/wallpaper.py` PASS there (three wallpapers, 843884 bytes) and in the review; the three pictures were looked at. Source and raster assets only.
 - Depends: T08.11
 - Done-check: `python3 test/wallpaper.py` validates the vector masters and the palette, three opaque 2560x1440 PNGs with a clear 1280x720 centre, visible curves and a total size <= 1 MiB; high contrast uses a solid accent. Inspect the three wallpapers before review.
 - Out of scope: desktop runtime integration (T08.3); icon themes, a logo, added runtime packages or core image contents.
