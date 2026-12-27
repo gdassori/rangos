@@ -494,11 +494,6 @@ pub fn tool(program: &str) -> Command {
     c
 }
 
-/// The directory of the product in /etc.
-fn etc() -> PathBuf {
-    Path::new("/etc").join(pkg::product_id())
-}
-
 fn program_path(name: &str) -> Option<String> {
     PATH.split(':').map(|dir| format!("{dir}/{name}")).find(|p| Path::new(p).is_file())
 }
@@ -625,7 +620,7 @@ fn plan(r: &Request, list: &[Kept]) -> Result<Act, (u8, String)> {
             let Some(kept) = kept.filter(|_| r.args.len() == 1) else { return no("there is no such rule: rang priv rules lists them".into()) };
             act.effect = vec![format!("this rule is gone, and the request it is about is asked again: {}", kept.rule)];
         }
-        verb if vaultd::VERBS.contains(&verb) => vaultd::plan(&etc(), &mut act)?,
+        verb if vaultd::VERBS.contains(&verb) => vaultd::plan(Path::new("/"), &mut act)?,
         verb => {
             return no(match NOT_BUILT.iter().find(|n| n.0 == verb) {
                 Some((_, "")) => format!("{verb} is not built yet"),
@@ -949,7 +944,7 @@ impl Daemon {
         }
         if vaultd::VERBS.contains(&act.verb.as_str()) {
             // From here to the socket: a secret is in no file on the way.
-            return Ok(match vaultd::act(&etc(), act) {
+            return Ok(match vaultd::act(Path::new("/"), act) {
                 Ok(bytes) => u8::from(!client.tell(OUT, &bytes)),
                 Err(e) => {
                     client.tell(TOLD, e.as_bytes());
@@ -1012,8 +1007,8 @@ impl Daemon {
     /// The end of `vault-init`, which was asked about: who has the bytes of the copy sends them
     /// back, and the key becomes the key of this machine.
     fn keep(&self, uid: u32, by: &str, copy: &[u8]) -> (u8, String) {
-        let Some(key) = vaultd::waiting(&etc(), copy) else { return (1, "this is not the copy of a new key: rang vault init".into()) };
-        let done = self.write(&format!("\"event\":\"vault-keep\",\"uid\":{uid},\"by\":{}", js(by))).and_then(|_| vaultd::keep(&etc(), &key));
+        let Some(key) = vaultd::waiting(Path::new("/"), copy) else { return (1, "this is not the copy of a new key: rang vault init".into()) };
+        let done = self.write(&format!("\"event\":\"vault-keep\",\"uid\":{uid},\"by\":{}", js(by))).and_then(|_| vaultd::keep(Path::new("/"), &key));
         done.map_or_else(|e| (1, e), |()| (0, String::new()))
     }
 

@@ -433,7 +433,7 @@ Who sees the repository reads the names of the entries, how many there are and w
 old version: \fBrm\fR takes nothing back. A secret that was printed is with the program that asked, and a program of the account
 can read what is typed or shown in its terminals, or remove the vault; the key it cannot read.
 If somebody else has the key, change every secret that was ever in the vault, and then make a new one: move ~/.passage away,
-remove vault.key (in secrets) and vault.pub in the directory of the product in /etc, as root, and start with \fBinit\fR.
+remove secrets/vault.key in the directory of the product in /etc, and vault.pub in that in /var/lib, as root, and start with \fBinit\fR.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS

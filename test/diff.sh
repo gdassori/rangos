@@ -580,7 +580,7 @@ check "no password hash and nothing of a secret file is in any output of rang di
 
 # --- .gitignore, and what the repository holds (X22) ---
 if all "$out" "GITIGNORE-FILE: 644 root:root" "GITIGNORE-COMMITTED: same" "GITIGNORE-NOT-COVERED: []" "GITIGNORE-KEEPS: []" \
-	"GITIGNORE-ENTRIES: [/resolv.conf /adjtime /$PRODUCT_ID/secrets/ /$PRODUCT_ID/vault.pub /shadow /shadow- /shadow+ /gshadow /gshadow- /gshadow+ /machine-id /ssh/ssh_host_*_key /ssh/ssh_host_*_key.pub /dropbear/dropbear_*_host_key /NetworkManager/system-connections/ /iwd/*.psk /iwd/*.8021x /cryptsetup-keys.d/ ]" \
+	"GITIGNORE-ENTRIES: [/resolv.conf /adjtime /$PRODUCT_ID/secrets/ /shadow /shadow- /shadow+ /gshadow /gshadow- /gshadow+ /machine-id /ssh/ssh_host_*_key /ssh/ssh_host_*_key.pub /dropbear/dropbear_*_host_key /NetworkManager/system-connections/ /iwd/*.psk /iwd/*.8021x /cryptsetup-keys.d/ ]" \
 	"GITIGNORE-SECRETS-DIR: [/etc/$PRODUCT_ID/secrets/diff-test]"; then
 	ok "Done-check 4: the /etc/.gitignore of X22 is in place, committed, root's; it names every file of X22 and no file next to one"
 else

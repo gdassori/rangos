@@ -704,10 +704,6 @@ write_etc_gitignore() {
 # of every version for good.
 /$PRODUCT_ID/secrets/
 
-# The public half of the key of "rang vault" of this machine: made anew when it is missing, and
-# wrong without the other half, which is a secret.
-/$PRODUCT_ID/vault.pub
-
 # Password hashes, the copies the account tools leave (-) and the file they write (+).
 /shadow
 /shadow-

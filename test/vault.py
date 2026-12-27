@@ -20,9 +20,9 @@ OUT = "/work/out/test/vault"
 STICK = f"{OUT}-stick.img"
 
 # In every script: `ask <name> <command>` starts `rang vault` in the background without a terminal,
-# `answer <name>` waits for its end. $K is where root keeps the key, $S the secrets of this test.
+# `answer <name>` waits for its end. $K is where root keeps the key, $P what is public of it, $S the secrets of this test.
 SH = r"""
-S=/dev/shm; K=$(echo /etc/*/priv.policy); K=${K%/*}
+S=/dev/shm; K=$(echo /etc/*/priv.policy); K=${K%/*}; P=/var/lib/${K#/etc/}
 ask() { n=$1; shift; rm -f /tmp/$n.*; setsid sh -c 'n=$1; shift; rang vault "$@" </dev/null >/dev/shm/$n.out 2>/tmp/$n.err; echo $? >/tmp/$n.rc' x "$n" "$@" >/dev/null 2>&1 & }
 answer() {
 	i=0; until [ -s /tmp/$1.rc ] || [ $i -ge @LONG@ ]; do i=$((i + 1)); sleep 1; done
@@ -66,7 +66,7 @@ ask init init /mnt/stick/copy
     m.yes()
     m.written_down()
     m.type("\x1b")
-    out = m.run(r"""answer init; ls /mnt/stick ~/.passage 2>/dev/null; doas ls $K/secrets/vault.key $K/vault.pub 2>/dev/null; echo END""")
+    out = m.run(r"""answer init; ls /mnt/stick ~/.passage 2>/dev/null; doas ls $K/secrets/vault.key $P/vault.pub 2>/dev/null; echo END""")
     check("Escape at the passphrase is a no: no key, no vault, no copy", m.rc("init", out) == "3" and re.search(r"^ERR init: .*denied\nEND$", out, re.M), out)
     m.rested()
 
@@ -79,22 +79,22 @@ ask init init /mnt/stick/copy
     check("the passphrase is not on the console while it is typed back", passphrase and passphrase not in text)
     came, _, text = m.screen("That was not it")
     check("typed back wrong, it is shown again: the same", came and passphrase in text)
-    out = m.run(r"""ls $K/vault.pub 2>/dev/null; doas ls $K/secrets/vault.key 2>/dev/null; cat /tmp/init.rc 2>/dev/null; echo END""")
+    out = m.run(r"""ls $P/vault.pub 2>/dev/null; doas ls $K/secrets/vault.key 2>/dev/null; cat /tmp/init.rc 2>/dev/null; echo END""")
     check("Done-check: rang vault init does not end, and there is no key, before that", re.search(r"^END$", out, re.M) and not re.search(r"vault\.(pub|key)$|^\d+$", out, re.M), out)
     m.type("\n")
     m.type_back(passphrase)
     out = m.run(r"""
 answer init
-doas stat -c 'MODE: %n %a %U' $K/secrets $K/secrets/vault.key $K/vault.pub | sed 's| /etc/[^/]*/| |'
+doas stat -c 'MODE: %n %a %U' $K/secrets $K/secrets/vault.key $P/vault.pub | sed 's| /[^ ]*/| |'
 doas ls $K/secrets | sed 's/^/IN-SECRETS: /'
 sync; echo 1 | doas tee /proc/sys/vm/drop_caches >/dev/null
 echo "COPY: $(head -n 1 /mnt/stick/copy)"
-echo "RECIPIENT: $(cmp $K/vault.pub ~/.passage/store/.age-recipients && echo same)"
+echo "RECIPIENT: $(cmp $P/vault.pub ~/.passage/store/.age-recipients && echo same)"
 for f in $K/secrets/vault.key $K/secrets/vault.key.new; do cat $f >/dev/null 2>&1 && echo "READ $f"; done
 rang vault init /mnt/stick/more 2>&1 | sed 's/^/AGAIN: /'
 """)
     check("Done-check: rang vault init makes the key, and ends when the copy was written and read back", m.rc("init", out) == "0" and "BEGIN AGE ENCRYPTED FILE" in (field(out, "COPY") or ""), out)
-    check("the key is root's alone, what is public of it everybody's, and only the key is left", re.findall(r"^MODE: (.*)$", out, re.M) == ["secrets 700 root", "secrets/vault.key 600 root", "vault.pub 644 root"]
+    check("the key is root's alone, what is public of it everybody's, and only the key is left", re.findall(r"^MODE: (.*)$", out, re.M) == ["secrets 700 root", "vault.key 600 root", "vault.pub 644 root"]
           and re.findall(r"^IN-SECRETS: (.*)$", out, re.M) == ["vault.key"] and field(out, "RECIPIENT") == "same", out)
     check("Done-check: a program of the user cannot read the key", not re.search(r"^READ", out, re.M), out)
     check("a second key is refused", "AGAIN: rang vault: there is a vault already" in out, out)
@@ -162,7 +162,7 @@ cp ~/.passage/store/bank/card.age ~/.passage/store/wifi.age; ask swap show --pip
 def machines(m, passphrase):
     out = m.run(r"""
 git init -q --bare ~/remote; git -C ~/.passage/store remote add origin ~/remote; rang vault sync; echo "FIRST: $?"
-doas mv $K/secrets/vault.key /root/; doas mv $K/vault.pub /root/
+doas mv $K/secrets/vault.key /root/; doas mv $P/vault.pub /root/
 rang vault add z < $S/s3 2>&1 | sed 's/^/NO-KEY: /'
 ask import import /mnt/stick/copy
 """)
@@ -171,7 +171,7 @@ ask import import /mnt/stick/copy
     m.yes()
     m.type_back(passphrase)
     out = m.run(r"""
-answer import; echo "SAME-KEY: $(doas cmp $K/secrets/vault.key /root/vault.key && doas cmp $K/vault.pub /root/vault.pub && echo yes)"; doas rm /root/vault.key /root/vault.pub
+answer import; echo "SAME-KEY: $(doas cmp $K/secrets/vault.key /root/vault.key && doas cmp $P/vault.pub /root/vault.pub && echo yes)"; doas rm /root/vault.key /root/vault.pub
 mkdir -p ~/two/.passage; git clone -q -b main ~/remote ~/two/.passage/store
 HOME=~/two rang vault add --replace bank/card < $S/s2; HOME=~/two rang vault sync; echo "TWO: $?"
 rang vault add --replace bank/card < $S/s3; echo "REPLACED: $?"

@@ -394,7 +394,8 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
                 return Ok(answer.into());
             }
             keys.end = Instant::now() + Duration::from_secs(WRITING);
-            return Ok(passphrase(pass, words, &mut keys)?.map_or("denied".into(), |typed| format!("{answer}\n{typed}")));
+            let typed = passphrase(pass, words, &mut keys).map_err(|why| if why == "timeout" { format!("the passphrase was not typed in {WRITING} s") } else { why })?;
+            return Ok(typed.map_or("denied".into(), |typed| format!("{answer}\n{typed}")));
         }
         say("\nThat is not the password.")?;
     }

@@ -8,9 +8,11 @@
 //! Nothing is lost: an entry is replaced or removed only when git has it as it is on the disk
 //! (`Vault::committed`), a file that was written and not committed is committed by the next
 //! command (`Vault::settle`), and of an entry changed on two machines both stay (`Vault::merge`).
+//! What a remote sends is only files: no link in it is followed (`Vault::path`), and nothing it says
+//! about how git should treat them is obeyed (`Vault::own`).
 //! The key becomes the key of this machine after its copy was read back from the medium (`copy`).
-use crate::vaultd::{ENTRY, KEEP, PUBLIC};
-use crate::{agent::json_string, pkg, privcmd, privd, sub};
+use crate::vaultd::{public_at, ENTRY, KEEP};
+use crate::{agent::json_string, privcmd, privd, sub};
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
@@ -65,7 +67,7 @@ Who sees the repository reads the names of the entries, how many there are and w
 old version: \\fBrm\\fR takes nothing back. A secret that was printed is with the program that asked, and a program of the account
 can read what is typed or shown in its terminals, or remove the vault; the key it cannot read.
 If somebody else has the key, change every secret that was ever in the vault, and then make a new one: move ~/.passage away,
-remove vault.key (in secrets) and vault.pub in the directory of the product in /etc, as root, and start with \\fBinit\\fR.
+remove secrets/vault.key in the directory of the product in /etc, and vault.pub in that in /var/lib, as root, and start with \\fBinit\\fR.
 ";
 
 type Fail = (u8, String);
@@ -105,7 +107,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         let _ = writeln!(err, "rang vault: HOME is not set");
         return 1;
     };
-    let vault = Vault { store: Path::new(&home).join(".passage/store"), etc: Path::new("/etc").join(pkg::product_id()) };
+    let vault = Vault { store: Path::new(&home).join(".passage/store"), public: public_at(Path::new("/")) };
     let (word, flag) = (words.get(1).copied().unwrap_or(""), !flags.is_empty());
     let done = match *command {
         "init" => vault.init(word, flag, err),
@@ -149,17 +151,22 @@ fn file(name: &str) -> Result<PathBuf, Fail> {
     Ok(format!("{name}.age").into())
 }
 
+/// A name from the repository, for the terminal: one that could steer it is written out.
+fn shown(name: &str) -> String {
+    if name.chars().any(char::is_control) { privd::quote(name) } else { name.into() }
+}
+
 struct Vault {
     store: PathBuf,
-    /// The directory of the product in /etc: the public half of the key.
-    etc: PathBuf,
+    /// The public half of the key of this machine.
+    public: PathBuf,
 }
 
 impl Vault {
     fn git(&self, args: &[&str]) -> Result<Vec<u8>, Fail> {
         let mut c = Command::new("git");
         c.arg("-C").arg(&self.store).args(["-c", "user.name=rang vault", "-c", "user.email=vault@localhost", "-c", "commit.gpgsign=false"]);
-        c.args(["-c", "core.excludesFile=/dev/null", "-c", "merge.renames=false", "-c", "merge.ff=true", "-c", "gc.auto=0"]).args(args);
+        c.args(["-c", "core.excludesFile=/dev/null", "-c", "merge.renames=false", "-c", "merge.ff=true", "-c", "gc.auto=0", "-c", "rerere.enabled=false", "-c", "submodule.recurse=false"]).args(args);
         c.env("GIT_LITERAL_PATHSPECS", "1").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE");
         let done = c.output().map_err(|e| (1, format!("git: {e}")))?;
         if done.status.success() { Ok(done.stdout) } else { no(format!("git {}: {}", args[0], String::from_utf8_lossy(&done.stderr).trim())) }
@@ -170,47 +177,94 @@ impl Vault {
         self.git(args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
     }
 
+    /// The place of a file of the vault. No part of the way is a link: a remote can hold one, to any
+    /// file of the home.
+    fn path(&self, file: &Path) -> Result<PathBuf, Fail> {
+        let mut path = self.store.clone();
+        for part in file {
+            path.push(part);
+            if path.is_symlink() {
+                return no(format!("{} is a link, which is never followed: remove it", path.display()));
+            }
+        }
+        Ok(path)
+    }
+
+    /// Git leaves every byte of the files as it is, and merges none of them, whatever the settings
+    /// of the person or a .gitattributes from the remote say. A clone has changed them already where
+    /// those said so: a file that is what git made of the committed one is put right.
+    fn own(&self) -> Result<(), Fail> {
+        const RULES: &str = "* -text -merge -filter -ident !working-tree-encoding\n";
+        if !self.store.join(".git").is_dir() {
+            return no(if self.public.exists() { "there is a key and no vault: git clone it to ~/.passage/store, or rang vault init" } else { "there is no vault: rang vault init, or rang vault import" });
+        }
+        let info = self.store.join(".git/info");
+        if std::fs::read_to_string(info.join("attributes")).is_ok_and(|now| now == RULES) {
+            return Ok(());
+        }
+        for file in self.paths(&["ls-files", "-z"])? {
+            let Some(now) = self.path(Path::new(&file)).ok().and_then(|path| std::fs::read(path).ok()) else { continue };
+            let of = format!(":{file}");
+            let kept = self.git(&["cat-file", "blob", &of])?;
+            // As the .gitattributes of the commit says: the one on the disk was changed by itself too.
+            if now != kept && self.git(&["--attr-source=HEAD", "cat-file", "--filters", &of]).is_ok_and(|made| made == now) {
+                self.put(Path::new(&file), &kept)?;
+            }
+        }
+        std::fs::create_dir_all(&info).and_then(|()| std::fs::write(info.join("attributes"), RULES)).map_err(at(&info))
+    }
+
     /// The repository, with nothing left over from a command that was stopped.
     fn ready(&self) -> Result<(), Fail> {
-        if !self.store.join(".git").exists() {
-            return no(if self.etc.join(PUBLIC).exists() { "there is a key and no vault: git clone it to ~/.passage/store, or rang vault init" } else { "there is no vault: rang vault init, or rang vault import" });
-        }
+        self.own()?;
         if self.store.join(".git/MERGE_HEAD").exists() {
             self.git(&["merge", "--abort"])?;
         }
         self.settle("what was not committed")
     }
 
-    /// Commits what differs from the last commit: entries, and whom they are encrypted for.
-    /// Nothing else is taken in, a file in clear least of all.
+    /// The files git names, each once: entries, and whom they are encrypted for. Nothing else in the
+    /// vault is of any concern here, and nothing else is ever committed, a file in clear least of all.
+    fn paths(&self, args: &[&str]) -> Result<Vec<String>, Fail> {
+        let out = self.git(args)?;
+        let mut paths: Vec<String> = String::from_utf8_lossy(&out).split('\0').filter(|p| p.ends_with(".age") || *p == RECIPIENTS).map(str::to_string).collect();
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    /// Commits what differs from the last commit, also what a .gitignore would leave out.
     fn settle(&self, message: &str) -> Result<(), Fail> {
-        let status = self.git(&["status", "--porcelain", "-z", "--no-renames", "-uall"])?;
-        let status = String::from_utf8_lossy(&status);
-        let paths: Vec<&str> = status.split('\0').filter_map(|l| l.get(3..)).filter(|p| p.ends_with(".age") || *p == ".age-recipients").collect();
+        let add = self.paths(&["ls-files", "-z", "-o", "-m", "-d"])?;
+        if !add.is_empty() {
+            self.git(&[vec!["add", "-A", "-f", "--"], add.iter().map(String::as_str).collect()].concat())?;
+        }
+        let paths = self.paths(&["diff", "--cached", "--name-only", "--no-renames", "-z"])?;
         if paths.is_empty() {
             return Ok(());
         }
-        self.git(&[&["add", "-A", "--"], paths.as_slice()].concat())?;
-        self.git(&[&["commit", "-q", "-m", message, "--"], paths.as_slice()].concat()).map(drop)
+        self.git(&[vec!["commit", "-q", "-m", message, "--"], paths.iter().map(String::as_str).collect()].concat()).map(drop)
     }
 
     /// An error unless the last commit has this file as it is on the disk.
     fn committed(&self, file: &Path) -> Result<(), Fail> {
-        let path = self.store.join(file);
-        if self.git(&["show", &format!("HEAD:{}", file.display())])? == std::fs::read(&path).map_err(at(&path))? {
+        let path = self.path(file)?;
+        if self.git(&["cat-file", "blob", &format!("HEAD:{}", file.display())])? == std::fs::read(&path).map_err(at(&path))? {
             return Ok(());
         }
         no(format!("git does not have {} as it is on the disk; nothing was changed", path.display()))
     }
 
-    /// A new file in the place of `file`, on the disk when this returns.
+    /// A new file in the place of `file`, on the disk when this returns. Until then it is in .git,
+    /// where a remote can put nothing.
     fn put(&self, file: &Path, bytes: &[u8]) -> Result<(), Fail> {
-        let path = self.store.join(file);
+        let path = self.path(file)?;
         let dir = path.parent().unwrap_or(&self.store);
-        let new = path.with_extension("new");
+        let new = self.store.join(".git/vault.new");
         let write = || {
             DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-            let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+            let _ = std::fs::remove_file(&new);
+            let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
             f.write_all(bytes)?;
             f.sync_all()?;
             std::fs::rename(&new, &path)?;
@@ -222,12 +276,12 @@ impl Vault {
     /// The public half of the key of this machine. It is root's: the one in the vault, which
     /// `passage` uses, could be anybody's.
     fn key(&self) -> Result<String, Fail> {
-        std::fs::read_to_string(self.etc.join(PUBLIC)).or_else(|_| no("this machine has no key of a vault: rang vault init, or rang vault import"))
+        std::fs::read_to_string(&self.public).or_else(|_| no("this machine has no key of a vault: rang vault init, or rang vault import"))
     }
 
     /// An error if the vault is not for the key of this machine.
     fn ours(&self) -> Result<(), Fail> {
-        let Ok(of) = std::fs::read_to_string(self.store.join(".age-recipients")) else { return Ok(()) };
+        let Ok(of) = std::fs::read_to_string(self.store.join(RECIPIENTS)) else { return Ok(()) };
         if of.trim() == self.key()?.trim() {
             return Ok(());
         }
@@ -235,7 +289,7 @@ impl Vault {
     }
 
     fn init(&self, to: &str, same_disk: bool, err: &mut dyn Write) -> Result<String, Fail> {
-        let has_key = self.etc.join(PUBLIC).exists();
+        let has_key = self.public.exists();
         if has_key && self.store.join(".git").exists() {
             return no("there is a vault already: rang vault export makes another copy of its key");
         }
@@ -254,7 +308,8 @@ impl Vault {
         }
         DirBuilder::new().recursive(true).mode(0o700).create(&self.store).map_err(at(&self.store))?;
         self.git(&["init", "-q", "-b", BRANCH])?;
-        self.put(Path::new(".age-recipients"), self.key()?.as_bytes())?;
+        self.own()?;
+        self.put(Path::new(RECIPIENTS), self.key()?.as_bytes())?;
         self.settle("a new vault")?;
         Ok(if has_key { "the vault is there; the key was".into() } else { format!("the vault is there. {to} is the copy of its key: keep it and the paper with the passphrase in two places, neither of them this machine") })
     }
@@ -264,7 +319,8 @@ impl Vault {
         let path = std::path::absolute(to).map_err(at(Path::new(to)))?;
         let dir = path.parent().unwrap_or(Path::new("/"));
         let of = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).map_err(at(p));
-        if path.symlink_metadata().is_ok() {
+        // An empty file is taken over: a command that was stopped at the question leaves one.
+        if path.symlink_metadata().is_ok_and(|m| !m.is_file() || m.len() > 0) {
             return no(format!("{to} is there already"));
         }
         if in_memory(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(), of(dir)?) {
@@ -275,7 +331,7 @@ impl Vault {
             return no(format!("{to} would be on the disk of this machine, and lost with it. Mount a USB stick (doas mount), or use --same-disk and carry the copy away"));
         }
         // Before the person writes a passphrase down for nothing.
-        let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(at(&path))?;
+        let mut f = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(&path).map_err(at(&path))?;
         let shown = path.to_string_lossy();
         let mut parts = vec![verb, "", &shown];
         parts.extend(here.then_some("same-disk"));
@@ -312,7 +368,7 @@ impl Vault {
         let file = file(name)?;
         self.ready()?;
         self.ours()?;
-        let there = self.store.join(&file).symlink_metadata().is_ok();
+        let there = self.path(&file)?.exists();
         if there && !replace {
             return no(format!("there is an entry {name} already; --replace puts the new secret in its place"));
         }
@@ -322,7 +378,7 @@ impl Vault {
         let mut entry = secret()?;
         entry.extend(format!("{NAME_LINE}{name}\n").bytes());
         let mut age = Command::new("age");
-        age.args(["-e", "-R"]).arg(self.etc.join(PUBLIC));
+        age.args(["-e", "-R"]).arg(&self.public);
         let Some((true, bytes)) = sub::capture_fed(&mut age, Some(entry), ENTRY, Duration::from_secs(60)) else { return no("age did not encrypt it; nothing was kept") };
         if bytes.len() > ENTRY {
             return no(format!("too long: an entry has at most {ENTRY} bytes, encrypted; nothing was kept"));
@@ -338,7 +394,8 @@ impl Vault {
         if !terminal && !pipe {
             return Err((2, "the output is no terminal: the secret would be in a file or with another program. --pipe if that is meant".into()));
         }
-        let path = self.store.join(file(name)?);
+        self.own()?;
+        let path = self.path(&file(name)?)?;
         let entry = read(File::open(&path), &path)?;
         let entry = ask(&["vault-show", "", name], Some(&entry), err)?;
         let (secret, _) = split(&entry);
@@ -350,17 +407,16 @@ impl Vault {
         let file = file(name)?;
         self.ready()?;
         self.committed(&file)?;
-        let path = self.store.join(&file);
+        let path = self.path(&file)?;
         std::fs::remove_file(&path).map_err(at(&path))?;
         self.settle(&format!("remove {name}"))?;
         Ok(format!("{name} is removed; git has what it was"))
     }
 
     fn list(&self) -> Result<Vec<String>, Fail> {
-        let files = self.git(&["ls-files", "-z", "-c", "-o"])?;
-        let mut names: Vec<String> = String::from_utf8_lossy(&files).split('\0').filter(|p| self.store.join(p).exists()).filter_map(|p| p.strip_suffix(".age").map(str::to_string)).collect();
+        let files = self.paths(&["ls-files", "-z", "-c", "-o"])?;
+        let mut names: Vec<String> = files.iter().filter(|p| self.store.join(p).exists()).filter_map(|p| p.strip_suffix(".age").map(shown)).collect();
         names.sort();
-        names.dedup();
         Ok(names)
     }
 
@@ -418,6 +474,7 @@ impl Vault {
             let mut paths = Vec::new();
             for (path, [_, _, ours, their]) in both {
                 let name = path.strip_suffix(".age").unwrap_or(path);
+                let say = shown(name);
                 if let Some(blob) = ours.or(their) {
                     self.put(Path::new(path), &self.git(&["cat-file", "blob", blob])?)?;
                 }
@@ -425,20 +482,19 @@ impl Vault {
                     let other = format!("{name}.{commit}");
                     let file = format!("{other}{}", &path[name.len()..]);
                     self.put(Path::new(&file), &self.git(&["cat-file", "blob", blob])?)?;
-                    said.push(format!("{name} was changed on two machines. BOTH ARE KEPT: {name} is the one of this machine, {other} the other one"));
+                    said.push(format!("{say} was changed on two machines. BOTH ARE KEPT: {say} is the one of this machine, {} the other one", shown(&other)));
                     paths.push(file);
                 } else {
-                    said.push(format!("{name} was removed on one machine and changed on another: it is kept"));
+                    said.push(format!("{say} was removed on one machine and changed on another: it is kept"));
                 }
                 paths.push(path.into());
             }
-            self.git(&[&["add", "-A", "--"], paths.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat())?;
+            self.git(&[&["add", "-A", "-f", "--"], paths.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat())?;
             self.git(&["commit", "-q", "-m", "sync, with entries changed on two machines"])?;
         }
         if let Some(before) = before {
-            let gone = self.git(&["diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", &before, "HEAD"])?;
-            let gone = String::from_utf8_lossy(&gone);
-            let gone: Vec<&str> = gone.split('\0').filter_map(|p| p.strip_suffix(".age")).collect();
+            let gone = self.paths(&["diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", &before, "HEAD"])?;
+            let gone: Vec<String> = gone.iter().filter_map(|p| p.strip_suffix(".age").map(shown)).collect();
             if !gone.is_empty() {
                 said.push(format!("{} removed on another machine (git has what they were): {}", gone.len(), gone.join(", ")));
             }
@@ -449,6 +505,8 @@ impl Vault {
 
 /// The branch of the remote, whatever the one here is called.
 const BRANCH: &str = "main";
+/// For whom `passage` encrypts.
+const RECIPIENTS: &str = ".age-recipients";
 
 /// A request to `os-privd`: what it hands out, or its exit status. What it says goes to `err`.
 fn ask(parts: &[&str], data: Option<&[u8]>, err: &mut dyn Write) -> Result<Vec<u8>, Fail> {
@@ -523,12 +581,12 @@ fn secret() -> Result<Vec<u8>, Fail> {
 mod tests {
     use super::*;
 
-    /// A machine: its vault, and the directory that is its /etc.
+    /// A machine: its vault, and a public key.
     fn machine(dir: &Path, name: &str) -> Vault {
-        let etc = dir.join(name);
-        std::fs::create_dir_all(&etc).unwrap();
-        std::fs::write(etc.join(PUBLIC), "age1one\n").unwrap();
-        Vault { store: etc.join(".passage/store"), etc }
+        let home = dir.join(name);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("vault.pub"), "age1one\n").unwrap();
+        Vault { store: home.join(".passage/store"), public: home.join("vault.pub") }
     }
     /// The build container has no git and no age: these tests say there that they were skipped,
     /// and test/vault.sh does the same on an installed disk.
@@ -645,6 +703,63 @@ mod tests {
     }
 
     #[test]
+    fn what_a_remote_holds_is_neither_followed_nor_obeyed() {
+        if no_git("what_a_remote_holds") {
+            return;
+        }
+        let d = dir("remote");
+        let (a, b) = two(&d, &["bank", "wifi"]);
+        let crlf = "age\r\nx\n$Id$\r\n";
+        // The other machine is not ours any more: rules for git, links to a file and to a
+        // directory of the home, a name that would steer the terminal.
+        let home = d.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("mine.age"), "mine").unwrap();
+        std::fs::write(a.store.join(".gitattributes"), "* text eol=crlf merge=union ident working-tree-encoding=UTF-16\n").unwrap();
+        std::fs::write(a.store.join(".gitignore"), "*\n").unwrap();
+        for (link, to) in [("bank.new", "mine.age"), ("link.age", "mine.age"), ("dir", "")] {
+            std::os::unix::fs::symlink(home.join(to), a.store.join(link)).unwrap();
+        }
+        a.git(&["add", "-A", "-f"]).unwrap();
+        a.git(&["commit", "-q", "-m", "x"]).unwrap();
+        keep(&a, "bank", "one\r\nof a\n");
+        keep(&a, "crlf", crlf);
+        a.sync().unwrap();
+
+        keep(&b, "bank", "one\r\nof b\n");
+        assert!(b.sync().unwrap().contains("BOTH ARE KEPT"));
+        let other = b.list().unwrap().into_iter().find(|n| n.starts_with("bank.")).unwrap();
+        assert_eq!((holds(&b, "bank"), holds(&b, &other), holds(&b, "crlf")), ("one\r\nof b\n".into(), "one\r\nof a\n".into(), crlf.into()));
+        // A new one, past the .gitignore.
+        keep(&b, "crlf2", crlf);
+        b.committed(Path::new("crlf2.age")).unwrap();
+        for name in ["link", "dir/mine"] {
+            let f = file(name).unwrap();
+            assert!(b.put(&f, b"x").unwrap_err().1.contains("is a link"));
+            assert!(b.rm(name).unwrap_err().1.contains("is a link") && b.show(name, true, &mut Vec::new(), &mut Vec::new()).unwrap_err().1.contains("is a link"));
+        }
+        b.put(Path::new("bank.age"), b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(home.join("mine.age")).unwrap(), "mine");
+        b.sync().unwrap();
+
+        // A clone made with plain git, whose settings and that .gitattributes changed the files.
+        let c = machine(&d, "c");
+        let clone = Command::new("git").args(["-c", "core.autocrlf=true", "clone", "-q", "-b", "main", "-c", "core.autocrlf=true"]).arg(d.join("remote")).arg(&c.store).status();
+        assert!(clone.unwrap().success() && holds_not(&c, "crlf", crlf));
+        c.put(Path::new("wifi.age"), b"by hand").unwrap();
+        c.ready().unwrap();
+        assert_eq!((holds(&c, "crlf"), holds(&c, "crlf2"), holds(&c, "wifi")), (crlf.into(), crlf.into(), "by hand".into()));
+        c.sync().unwrap();
+        b.sync().unwrap();
+        assert_eq!((holds(&b, "crlf"), holds(&b, "wifi")), (crlf.into(), "by hand".into()));
+        assert_eq!(shown("a\x1b[2J"), "\"a\\u{1b}[2J\"");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    fn holds_not(v: &Vault, name: &str, text: &str) -> bool {
+        std::fs::read(v.store.join(file(name).unwrap())).unwrap() != text.as_bytes()
+    }
+
+    #[test]
     fn nothing_is_replaced_that_git_does_not_have() {
         if no_git("nothing_is_replaced") {
             return;
@@ -659,9 +774,9 @@ mod tests {
         // Somebody told git to leave entries out.
         std::fs::write(v.store.join(".gitignore"), "*.age\n").unwrap();
         v.put(Path::new("x.age"), b"1").unwrap();
-        assert_eq!(v.add("x", true).unwrap_err().0, 1);
-        assert_eq!(v.rm("x").unwrap_err().0, 1);
-        assert_eq!(holds(&v, "x"), "1");
+        assert!(v.committed(Path::new("x.age")).is_err());
+        v.rm("x").unwrap();
+        assert_eq!(v.git(&["show", "HEAD~1:x.age"]).unwrap(), b"1");
         // Nor is anything kept for another key than that of this machine.
         std::fs::write(v.store.join(".age-recipients"), "age1other\n").unwrap();
         assert!(v.add("y", false).unwrap_err().1.starts_with("CAREFUL"));
@@ -673,12 +788,14 @@ mod tests {
         let info = "22 1 254:1 / / rw,relatime - ext4 /dev/mapper/root rw\n30 22 0:26 / /tmp rw,nosuid - tmpfs tmpfs rw\n31 22 0:40 / /mnt rw - fuse.sshfs x rw\n";
         assert!(in_memory(info, 26) && !in_memory(info, 40) && !in_memory(info, 254 << 8 | 1));
         let v = machine(&std::env::temp_dir(), &format!("vault-copy-{}", std::process::id()));
-        let to = v.etc.join("copy");
+        let to = v.public.with_file_name("copy");
         let copy = |to: &Path, same| v.copy("vault-init", to.to_str().unwrap(), same, &mut Vec::new()).unwrap_err().1;
-        assert!(copy(&v.etc.join(PUBLIC), true).ends_with("is there already"));
-        // Where there is no daemon, nothing is left of the file.
+        assert!(copy(&v.public, true).ends_with("is there already"));
+        // Where there is no daemon, nothing is left of the file; nor is a file in the way that a
+        // command left empty when it was stopped.
+        std::fs::write(&to, "").unwrap();
         let said = copy(&to, true);
-        assert!(!to.exists(), "{said}");
+        assert!(!to.exists() && said.contains(privd::NAME), "{said}");
         if to.parent().unwrap().metadata().unwrap().dev() == Path::new("/").metadata().unwrap().dev() {
             assert!(copy(&to, false).contains("--same-disk"));
         }
@@ -686,12 +803,12 @@ mod tests {
         std::fs::create_dir_all(v.store.parent().unwrap()).unwrap();
         let note = v.store.with_file_name("copy-on-this-disk");
         for there in [true, false] {
-            std::fs::write(&note, if there { v.etc.join(PUBLIC) } else { to.clone() }.to_str().unwrap()).unwrap();
+            std::fs::write(&note, if there { v.public.clone() } else { to.clone() }.to_str().unwrap()).unwrap();
             let mut said = Vec::new();
             v.remind(&mut said);
             assert_eq!((said.is_empty(), note.exists()), (!there, there));
         }
-        std::fs::remove_dir_all(&v.etc).unwrap();
+        std::fs::remove_dir_all(v.public.parent().unwrap()).unwrap();
     }
 
     #[test]
