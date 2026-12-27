@@ -220,6 +220,7 @@ telemetry of the OS itself and the threat model (9); views (7); first-run flow a
   check   codex --version                        # exit 0 = installed and usable; stdout one line
   login   codex login                            # interactive, run on the TTY
   start   codex                                  # interactive session (argv, cwd = project)
+  message codex -- {prompt}                      # that session with a first message (F112)
   ask     codex exec {prompt}                    # one-shot: answer on stdout, exit 0
   askin   stdin                                  # how the prompt is passed: arg | stdin (default arg)
   context AGENTS.md                              # file the agent reads (CLAUDE.md, AGENTS.md, GEMINI.md)
@@ -234,6 +235,19 @@ telemetry of the OS itself and the threat model (9); views (7); first-run flow a
   start`; command-not-found and view generation call `rang agent ask`, which only considers agents
   with cap `oneshot`; `/run/os/agent.state` holds `<id>` of the live brain, or `off` (area 8
   currently documents `claude|local|off`: it must display any id, request to area 8).
+  Added 2026-12-27 (F111): a `rang agent login` that ended well (exit status 0, and an agent that can
+  say so says that somebody is signed in) records its agent as the active one when no choice is recorded
+  yet, so that whoever signed in is not asked to set up an agent. It never changes a choice that is there,
+  and it does not write `agent.state`. `rang agent start <id>` changes nothing: that agent is asked for once.
+  Added 2026-12-27 (F112): `message`, the command that begins a session with a first message, `{prompt}`.
+  `rang agent start [id] --message <text>` runs it, and the launcher (area 8) hands its line over so. It is a
+  line of its own, a whole command like `ask`, and not a slot in `start`: what to leave out of `start` when there
+  is no message (`--`, an option before the slot) would be a rule nobody sees in the file. The text is one
+  argv element. In this line alone the word may be `" {prompt}"`, the text after one blank: Claude Code runs a
+  message that is the name of one of its subcommands (`update`, `purge`) as that subcommand, after `--` too,
+  and no subcommand or option begins with a blank. A definition without the line, every one written before it, stays valid; `--message` is refused
+  for its agent, exit status 2, and nothing is run: after the words of `start` the text could be a subcommand.
+  What follows `--` stays the agent's own arguments (T06.1).
   Placeholders are single argv elements (never spliced into a shell string, same rule as views,
   F6); `{prompt}` is rejected if it starts with `-` unless preceded by `--` in the template.
 - Everything an agent runs goes through the same wrapper `os-agent-run`: environment scrub
@@ -242,7 +256,8 @@ telemetry of the OS itself and the threat model (9); views (7); first-run flow a
   `PRODUCT_ID`'s context text to that name at session start in the project root only if the user
   allows: default is to **symlink nothing into projects**, and export the file via the agent's
   own global directory when it has one).
-- Shipped definitions: `claude` (caps `interactive oneshot tools mcp skills cost model`, ask
+- Shipped definitions: `claude` (caps `interactive oneshot tools mcp skills cost model`, message
+  `claude -- " {prompt}"`, ask
   `claude -p {prompt} --output-format json --model {model} --max-turns 1`), `smith`
   (caps `interactive oneshot tools offline`, our own client of the local and remote `/v1/messages`
   endpoints, D06.4a). A `codex`, `gemini` and `aider` example file are in `docs/agents/` and are
@@ -251,7 +266,9 @@ telemetry of the OS itself and the threat model (9); views (7); first-run flow a
   check. Capabilities let routing refuse an agent that needs the network while offline.
 - Rejected: a plug-in in a language (code in the agent path); ACP/JSON-RPC (a larger protocol for
   v1.0; revisit if more than two agents need structured sessions); one hard-coded switch per agent.
-- Evidence: Claude Code flags used (`-p`, `--output-format json` with `total_cost_usd`,
+- Evidence: how Claude Code takes a first message, tried with 2.1.358 against a stand-in for its API on a machine
+  without a network, no account: `claude -- mcp` prints the help of the subcommand, `claude -- " mcp"` begins a session
+  whose first message is ` mcp`, and `claude -p mcp` (the `ask` line) is a prompt. Claude Code flags used (`-p`, `--output-format json` with `total_cost_usd`,
   `--model`, `--max-turns`) are documented at https://code.claude.com/docs/en/headless;
   `smith`'s target is the endpoint measured in S2.
 
