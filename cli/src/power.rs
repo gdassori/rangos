@@ -12,7 +12,8 @@
 //!
 //! `rang power auto` is what the udev rule for power supplies runs, as root: `balanced` when
 //! the machine comes to mains power, `saver` when the battery falls below 30 %. It acts when
-//! that changes and not before, so that a profile chosen in between stays.
+//! that changes and not before, so that a profile chosen in between stays. A change counts as
+//! done when the profile was taken: after a refusal the next event tries again.
 use crate::{agent::json_string, pkg, sub};
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -26,8 +27,10 @@ const HELPER: &str = "/usr/libexec/os/power-priv";
 /// The login manager (elogind), which puts the machine to sleep or turns it off: it holds the
 /// locks of programs that must finish first.
 const LOGINCTL: &str = "/usr/bin/loginctl";
-/// What `rang power auto` found last: `ac`, `battery` or `low`.
+/// The source of the power the profile was last settled for: `ac`, `battery` or `low`.
 const SOURCE: &str = "run/os/power.source";
+/// The profile that was chosen last (`current`).
+const CHOSEN: &str = "run/os/power.profile";
 /// On battery, below this many percent, `auto` chooses `saver`.
 const LOW: u64 = 30;
 
@@ -179,9 +182,18 @@ impl Control {
     fn profile(&self) -> Option<Profile> {
         Profile::ALL.into_iter().find(|p| (self.names)(*p).contains(&self.now.as_str()))
     }
+
+    fn write(&self, value: &str) -> Result<(), String> {
+        // Root may write any file, so a test says which one refuses.
+        #[cfg(test)]
+        if self.file.with_extension("refuses").exists() {
+            return Err(format!("{}: refused by the test", self.file.display()));
+        }
+        std::fs::write(&self.file, value).map_err(|e| format!("{}: {e}", self.file.display()))
+    }
 }
 
-/// The firmware's profile first, if there is one: it is the one that says what is chosen.
+/// The firmware's profile first, if there is one, then each processor's.
 fn controls(root: &Path) -> Vec<Control> {
     let acpi = root.join("sys/firmware/acpi");
     let mut found: Vec<Control> =
@@ -196,27 +208,51 @@ fn controls(root: &Path) -> Vec<Control> {
 
 const NO_PROFILES: &str = "this machine has no power profiles: neither its firmware nor its processor offers a choice";
 
-/// Whether `p` can be chosen here.
-fn offered(controls: &[Control], p: Profile) -> bool {
-    controls.iter().any(|c| c.value(p).is_some())
+/// The control that says whether `p` is chosen: the first that has it.
+fn decides(controls: &[Control], p: Profile) -> Option<&Control> {
+    controls.iter().find(|c| c.value(p).is_some())
 }
 
-/// Writes the profile to every control that has it. A processor whose governor fixes the
-/// preference refuses the write: that is a failure only when nothing else took the profile.
-fn choose(controls: &[Control], p: Profile) -> Result<(), String> {
-    let mut taken = false;
-    let mut failed = None;
-    for c in controls {
-        let Some(value) = c.value(p) else { continue };
-        match std::fs::write(&c.file, value) {
-            Ok(()) => taken = true,
-            Err(e) => failed = failed.or(Some(format!("{}: {e}", c.file.display()))),
-        }
+/// Whether `p` can be chosen here.
+fn offered(controls: &[Control], p: Profile) -> bool {
+    decides(controls, p).is_some()
+}
+
+/// The profile of now. A firmware without `saver` goes on saying `balanced` when the processor
+/// has taken `saver`: so it is the one that was chosen, as long as the control that decides
+/// on it still has it, and otherwise what the first control says (None: a value of its own).
+fn current(root: &Path, controls: &[Control]) -> Option<Profile> {
+    let chosen = read(&root.join(CHOSEN)).and_then(|w| Profile::ALL.into_iter().find(|p| p.word() == w));
+    chosen.filter(|p| decides(controls, *p).is_some_and(|c| c.profile() == Some(*p))).or_else(|| controls.first()?.profile())
+}
+
+/// Writes one word for the next call to read.
+fn remember(root: &Path, file: &str, word: &str) -> Result<(), String> {
+    let path = root.join(file);
+    let written = std::fs::create_dir_all(path.parent().unwrap_or(root)).and_then(|()| std::fs::write(&path, format!("{word}\n")));
+    written.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Writes the profile to every control that has it. The one that decides comes first: when it
+/// refuses, nothing is changed and this has failed. A refusal of another one is none: a
+/// processor whose governor fixes the preference refuses every write.
+fn choose(root: &Path, controls: &[Control], p: Profile) -> Result<(), String> {
+    let mut takers = controls.iter().filter_map(|c| c.value(p).map(|value| (c, value)));
+    if let Some((c, value)) = takers.next() {
+        c.write(value).map_err(|e| format!("the profile was not changed: {e}"))?;
     }
-    match failed {
-        Some(e) if !taken => Err(format!("the profile was not changed: {e}")),
-        _ => Ok(()),
+    for (c, value) in takers {
+        let _ = c.write(value);
     }
+    remember(root, CHOSEN, p.word())
+}
+
+/// The profile a person chose. It also settles a change of the source that `auto` could not
+/// follow (a refusal): the next event must not take the choice away.
+fn choose_by_hand(root: &Path, p: Profile) -> Result<(), String> {
+    choose(root, &controls(root), p)?;
+    let (ac, battery) = supplies(root);
+    source(ac, battery.as_ref()).map_or(Ok(()), |(now, _)| remember(root, SOURCE, now))
 }
 
 #[derive(Debug, PartialEq)]
@@ -274,30 +310,30 @@ fn has_login_manager(root: &Path) -> Result<(), &'static str> {
     }
 }
 
-/// What `auto` does with what it finds: the word to remember, and the profile that a change
-/// to it brings.
-fn auto_step(ac: Option<bool>, battery: Option<&Battery>, last: &str) -> Option<(&'static str, Option<Profile>)> {
-    let (now, profile) = match (ac, battery) {
-        (Some(true), _) => ("ac", Some(Profile::Balanced)),
-        (Some(false), Some(b)) if b.percent < LOW => ("low", Some(Profile::Saver)),
-        (Some(false), _) => ("battery", None),
-        (None, _) => return None,
-    };
-    (now != last).then_some((now, profile))
+/// The word for the source of the power, and the profile that a change to it brings.
+fn source(ac: Option<bool>, battery: Option<&Battery>) -> Option<(&'static str, Option<Profile>)> {
+    match (ac?, battery) {
+        (true, _) => Some(("ac", Some(Profile::Balanced))),
+        (false, Some(b)) if b.percent < LOW => Some(("low", Some(Profile::Saver))),
+        (false, _) => Some(("battery", None)),
+    }
 }
 
 fn auto(root: &Path) -> Result<(), String> {
     let (ac, battery) = supplies(root);
-    let path = root.join(SOURCE);
-    let Some((now, profile)) = auto_step(ac, battery.as_ref(), &read(&path).unwrap_or_default()) else { return Ok(()) };
-    // The driver with the profiles may come after the battery's: then the next event decides.
-    let controls = controls(root);
-    if profile.is_some_and(|p| !offered(&controls, p)) {
+    let Some((now, profile)) = source(ac, battery.as_ref()) else { return Ok(()) };
+    if read(&root.join(SOURCE)).as_deref() == Some(now) {
         return Ok(());
     }
-    let written = std::fs::create_dir_all(path.parent().unwrap_or(root)).and_then(|()| std::fs::write(&path, format!("{now}\n")));
-    written.map_err(|e| format!("{}: {e}", path.display()))?;
-    profile.map_or(Ok(()), |p| choose(&controls, p))
+    if let Some(p) = profile {
+        // The driver with the profiles may come after the battery's: then the next event decides.
+        let controls = controls(root);
+        if !offered(&controls, p) {
+            return Ok(());
+        }
+        choose(root, &controls, p)?;
+    }
+    remember(root, SOURCE, now)
 }
 
 fn parse_power(args: &[String]) -> Result<(Action, bool), String> {
@@ -322,7 +358,7 @@ fn parse_power(args: &[String]) -> Result<(Action, bool), String> {
 fn show(root: &Path, json: bool, out: &mut dyn Write) {
     let controls = controls(root);
     let profiles: Vec<&str> = Profile::ALL.into_iter().filter(|p| offered(&controls, *p)).map(Profile::word).collect();
-    let profile = controls.first().map(|c| c.profile().map_or("custom", Profile::word));
+    let profile = (!controls.is_empty()).then(|| current(root, &controls).map_or("custom", Profile::word));
     let (ac, battery) = supplies(root);
     let suspend = can_suspend(root);
     if json {
@@ -456,7 +492,7 @@ fn power(root: &Path, args: &[String], way: Way, out: &mut dyn Write, err: &mut 
         return elevate("rang power", args, out, err);
     }
     let end = match action {
-        Action::Profile(p) => choose(&controls(root), p),
+        Action::Profile(p) => choose_by_hand(root, p),
         Action::Suspend => login_manager("suspend"),
         Action::Off => login_manager("poweroff"),
         _ => login_manager("reboot"),
@@ -641,6 +677,16 @@ mod tests {
             self
         }
 
+        /// From now on writing to this file fails, or no longer does.
+        fn refuses(&self, path: &str, yes: bool) -> &Fake {
+            let mark = Path::new(path).with_extension("refuses");
+            if yes {
+                return self.put(mark.to_str().unwrap(), "");
+            }
+            std::fs::remove_file(self.0.join(mark)).unwrap();
+            self
+        }
+
         fn get(&self, path: &str) -> String {
             read(&self.0.join(path)).unwrap()
         }
@@ -689,6 +735,7 @@ mod tests {
     }
 
     const PLATFORM: &str = "sys/firmware/acpi/platform_profile";
+    const ENERGY0: &str = "sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference";
     const ENERGY: &str = "sys/devices/system/cpu/cpufreq/policy1/energy_performance_preference";
 
     #[test]
@@ -747,13 +794,65 @@ mod tests {
         std::fs::remove_dir_all(f.0.join("sys/firmware")).unwrap();
         assert_eq!(f.power("profile performance", Way::Here).1, "The power profile is performance now.\n");
         assert_eq!(f.get(ENERGY), "performance");
-        // One control refuses: no error as long as another took it.
-        let policy0 = f.0.join("sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference");
-        let found = controls(&f.0);
-        std::fs::remove_file(&policy0).unwrap();
-        std::fs::create_dir(&policy0).unwrap();
-        assert_eq!(choose(&found, Profile::Saver), Ok(()));
-        assert!(choose(&found[..1], Profile::Saver).unwrap_err().starts_with("the profile was not changed: "));
+    }
+
+    #[test]
+    fn a_refusal_counts_when_it_is_of_the_control_that_decides() {
+        let f = Fake::laptop("refusal");
+        let shown = || f.power("--json", Way::Here).1.split('"').nth(3).unwrap().to_string();
+        // The firmware refuses, the processors would take it: a failure, and nothing is changed.
+        f.refuses(PLATFORM, true);
+        let (rc, out, err) = f.power("profile saver --json", Way::Here);
+        assert_eq!((rc, out.as_str()), (1, "{\"action\":\"profile\",\"available\":true,\"done\":false,\"profile\":\"saver\"}\n"));
+        assert!(err.starts_with("rang power: the profile was not changed: ") && err.contains(PLATFORM), "{err}");
+        assert_eq!((f.get(PLATFORM).as_str(), f.get(ENERGY).as_str(), shown().as_str()), ("balanced", "balance_performance", "balanced"));
+        // A processor refuses beside it: tolerated.
+        f.refuses(PLATFORM, false).refuses(ENERGY, true);
+        assert_eq!(f.power("profile saver", Way::Here).0, 0);
+        assert_eq!((f.get(PLATFORM).as_str(), f.get(ENERGY).as_str(), shown().as_str()), ("low-power", "balance_performance", "saver"));
+        // The firmware has no saver: the first processor decides, and what is shown is what was
+        // chosen, also when the firmware's word does not change.
+        f.refuses(ENERGY, false).put("sys/firmware/acpi/platform_profile_choices", "balanced performance");
+        for p in ["balanced", "saver", "balanced", "saver", "performance"] {
+            assert_eq!(f.power(&format!("profile {p}"), Way::Here).0, 0);
+            assert_eq!(shown(), p);
+        }
+        f.power("profile balanced", Way::Here);
+        f.refuses(ENERGY0, true);
+        let (rc, _, err) = f.power("profile saver", Way::Here);
+        assert!(rc == 1 && err.contains(ENERGY0), "{rc} {err}");
+        assert_eq!((f.get(PLATFORM).as_str(), shown().as_str()), ("balanced", "balanced"));
+        // Changed past rang, by a key of the machine: that is what is shown.
+        f.put(PLATFORM, "performance");
+        assert_eq!(shown(), "performance");
+    }
+
+    #[test]
+    fn auto_tries_again_after_a_refusal_and_never_against_the_person() {
+        let f = Fake::laptop("again");
+        let step = |ac: &str, percent: &str| {
+            f.supply("AC", &[("online", ac)]).supply("BAT0", &[("capacity", percent)]);
+            let (rc, _, err) = f.power("auto", Way::Here);
+            assert_eq!(rc == 0, err.is_empty(), "{err}");
+            (rc, f.get(PLATFORM))
+        };
+        f.put(PLATFORM, "performance");
+        assert_eq!(step("0", "40"), (0, "performance".into()));
+        f.refuses(PLATFORM, true);
+        assert_eq!(step("0", "29"), (1, "performance".into()));
+        assert_eq!(f.get(SOURCE), "battery", "the change is not done");
+        f.refuses(PLATFORM, false);
+        assert_eq!(step("0", "29"), (0, "low-power".into()), "the same state again");
+        f.power("profile performance", Way::Here);
+        assert_eq!(step("0", "28"), (0, "performance".into()), "chosen by hand since");
+        // Refused, then a choice by hand before the next event: the choice stays.
+        f.refuses(PLATFORM, true);
+        assert_eq!(step("1", "28"), (1, "performance".into()));
+        f.refuses(PLATFORM, false);
+        f.power("profile saver", Way::Here);
+        assert_eq!(step("1", "30"), (0, "low-power".into()));
+        assert_eq!(step("0", "50"), (0, "low-power".into()));
+        assert_eq!(step("1", "50"), (0, "balanced".into()), "the next change brings its profile");
     }
 
     #[test]
@@ -799,7 +898,7 @@ mod tests {
         std::fs::rename(f.0.join("later"), f.0.join("sys/firmware")).unwrap();
         assert_eq!(step("1", "80"), "balanced");
         // A machine with no battery and no adapter: nothing is written.
-        assert_eq!(auto_step(None, None, ""), None);
+        assert_eq!(source(None, None), None);
         assert_eq!(f.power("auto", Way::Doas).0, DENIED);
     }
 

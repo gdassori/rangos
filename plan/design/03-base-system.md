@@ -289,7 +289,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     password. It knows these words and nothing else. So any program of the account can turn the machine off, an
     agent too, until its sandbox (T06.5: no new privileges) stops doas; the text for agents says not to.
   - The udev rule runs `rang power auto`: it sets a profile only when the source of the power changes, so the
-    choice of the person stays until then.
+    choice of the person stays until then. A change whose profile was refused is tried again at the next event.
+  - The first control that has a profile (the firmware's, then each processor's) decides on it: when that one
+    refuses, nothing is changed and `rang` fails. A processor that refuses beside it is tolerated.
   - No `brightnessctl`: `rang` writes the value itself, needs no group `video`, and never sets a screen below its
     lowest step.
   - Not built: the notice at 10 % and the sleep at 4 % (`os-battery`, no task has it), and a lock when the machine

@@ -297,8 +297,12 @@ echo 600 > $f/light/panel/brightness; echo 1200 > $f/light/panel/max_brightness;
 echo 0 > $f/leds/x::kbd_backlight/brightness; echo 2 > $f/leds/x::kbd_backlight/max_brightness
 mount --bind $f/acpi /sys/firmware/acpi && mount --bind $f/light /sys/class/backlight && mount --bind $f/leds /sys/class/leds
 event() { udevadm trigger --action=change --subsystem-match=power_supply && udevadm settle; cat /sys/firmware/acpi/platform_profile; }
+# A firmware that refuses for a moment: nothing is written, and the same event later does it.
+mount -o remount,bind,ro /sys/firmware/acpi
+rang power profile performance --json; echo "REFUSED-RC: $?"
+echo "REFUSED: $(event) $(cat /run/os/power.source 2>&1)"
+mount -o remount,bind,rw /sys/firmware/acpi
 echo "LOW: $(event)"
-echo "ROOT-1: $?"
 ROOT
 ask power profile performance
 ask brightness; ask brightness 25%; ask brightness +10%; ask brightness 0%; ask brightness --keyboard +5%
@@ -317,7 +321,11 @@ ask power profile saver
             print(f"  rang {words} --json: {rc} {json.dumps(answer)}")
         check("rang power --json reads the battery and the mains power of the kernel: 20 %, discharging, no mains",
               a.get("power") == (0, {"profile": None, "profiles": [], "ac": False, "battery": {"percent": 20, "status": "discharging"}, "suspend": True}), out)
-        check("the kernel's event for a power supply brings the profile (the udev rule): saver below 30 %", field(out, "LOW") == "low-power", out)
+        check("a firmware that refuses the profile (read-only): exit 1, done is false, the file is named, and nothing is remembered",
+              field(out, "REFUSED-RC") == "1" and '{"action":"profile","available":true,"done":false,"profile":"performance"}' in out
+              and "the profile was not changed: /sys/firmware/acpi/platform_profile" in out
+              and (field(out, "REFUSED") or "").startswith("balanced ") and "No such file" in field(out, "REFUSED"), out)
+        check("the kernel's event for a power supply brings the profile (the udev rule), also after that refusal: saver below 30 %", field(out, "LOW") == "low-power", out)
         check("rang power profile performance --json, by the user, without a terminal and without a password, sets it",
               a.get("power profile performance") == (0, {"action": "profile", "available": True, "done": True, "profile": "performance"}), out)
         check("the next event leaves it alone; mains power brings balanced", field(out, "STAYS") == "performance" and field(out, "MAINS") == "balanced", out)
