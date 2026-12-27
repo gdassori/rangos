@@ -230,6 +230,12 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - The dispatcher of NetworkManager is in the image but not used: it knows nothing of the strength or of the carrier.
 - tmux options: `mouse on`, `set-clipboard on` (OSC 52 copy to foot or the terminal), `escape-time 10`,
   `history-limit 50000`, `default-terminal tmux-256color`.
+  Colours (F93, 2026-12-26): the dark palette of D08.7, set by `rang session` before the person's files are read,
+  so `~/.tmux.conf` has the last word. tmux 3.8 draws everything of its own (bar, panes, messages, menus, copy
+  mode) with ten named theme colours; those get the palette on a terminal of 256 colours or more, and the console's
+  own white, cyan and black on one with less (tmux would turn the accent into dark blue, 1.6:1). Every text is
+  7:1 or better. The error colour `#ff6b6b` is 6.5:1 on `#14161b`, too little for text: the alert of `os-status`
+  is black on it (7.6:1), bright white on red (7.7:1) on the console. T08.6 takes these values into the one file.
 - Console font: `os-locale` sets Terminus `ter-v28n` on framebuffers 2000 px wide or more (D03.7).
 - Rejected: screen/zellij (tmux is in the base, D4); a custom TUI shell (views cover it).
 
@@ -446,7 +452,8 @@ the TTY variants have it as well as the desktop.)
   for the programs started from the box. A file of the user that ends the shell, or that starts something else in
   its place on this console, does so here as it did in the shell of D08.1.
 - What a login has to be told stands above the box, a line each, from files named by `--notice`: the notice of a
-  full disk (`/run/os/disk.notice`, T04.6) and the services that did not start (F97). The files are read when the
+  full disk (`/run/os/disk.notice`, T04.6), that of the partition the machine starts from
+  (`/run/os/esp.notice`, F93) and the services that did not start (F97). The files are read when the
   launcher starts, each time a file in `/run/os` changes and with the clock, so a disk that fills up while the box
   is on the screen is told at once; a login shell alone tells it only when it starts. On a console of 25 rows the
   box moves down to make room and keeps the ten rows it needs.
