@@ -96,6 +96,11 @@ keeps the sessions, and the log is in memory (`logread`). `recipe.conf` names th
 each variant (`SERVICES_*`); the files only those two variants have are in `overlay-hw/`.
 Nothing listens on the network (`test/services.sh`).
 
+An installed system has the same network, whichever variant installed it, with the same files
+(`test/installed-network.sh`); its log is in `/var/log/messages`. A Wi-Fi network joined on the
+live medium comes along with its passphrase, in a file only root can read and which the history
+of `/etc` leaves out.
+
 The recipe also carries the version and the channel of the release it builds
 (`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
 the image says them in `VERSION`, `VERSION_ID` and `CHANNEL` of `/etc/os-release`.
@@ -299,7 +304,7 @@ machine draws itself. Until it is played the page shows a picture of the session
 
 The system in the film is what the installer installs. What an install does not bring yet is on
 the test disk only (`test/film-disk-guest.sh`): sway with the keys and colours of the design, the
-terminal, the browser, udev and the two views. Nothing of this boot is written to the disk.
+terminal, the browser and the two views. Nothing of this boot is written to the disk.
 
 A film that got stuck is told from a good one by what is on it: the recorder types the next key
 only when the text a person would wait for stands on the screen, read off its picture

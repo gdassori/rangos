@@ -143,15 +143,15 @@ check() {
 	fi
 
 	# The installer's own set, read from the installer itself.
-	base=$(sed -n 's/^BASE_PACKAGES="\(.*\)"$/\1/p' "$INSTALLER")
+	base=$installer_base
 	others=$(printf '%s\n' $base | grep '^linux-firmware' | grep -v -x "$NONE" | tr '\n' ' ' || true)
 	set -- $(closure "$NONE")
-	if [ -z "$base" ]; then
-		bad "BASE_PACKAGES of $INSTALLER was read"
+	if [ -z "$(installer_list BASE_PACKAGES)" ] || [ -z "$(installer_list NETWORK_PACKAGES)" ]; then
+		bad "BASE_PACKAGES and NETWORK_PACKAGES of $INSTALLER were read"
 	elif printf '%s\n' $base | grep -q -x "$NONE" && [ -z "$others" ] && [ "$1" = 0 ] && [ $# = 2 ]; then
-		ok "the installer's base set names $NONE (0 bytes in $branch) and no other firmware package: linux-lts does not pull the meta-package"
+		ok "the installer's fixed set names $NONE (0 bytes in $branch) and no other firmware package: linux-lts does not pull the meta-package"
 	else
-		bad "the installer's base set names $NONE (in $branch, 0 bytes) and no other firmware package (it names: $(printf '%s\n' $base | grep '^linux-firmware' | tr '\n' ' '))"
+		bad "the installer's fixed set names $NONE (in $branch, 0 bytes) and no other firmware package (it names: $(printf '%s\n' $base | grep '^linux-firmware' | tr '\n' ' '))"
 	fi
 
 	machines_below_quarter
@@ -263,7 +263,7 @@ measure() {
 
 	echo
 	echo "the set of R02.7: $BASELINE_SET"
-	echo "the installer's base set (BASE_PACKAGES of overlay/usr/sbin/installer): $installer_base"
+	echo "the installer's base set (BASE_PACKAGES and NETWORK_PACKAGES of overlay/usr/sbin/installer): $installer_base"
 	echo
 	echo "| set | what it is | firmware packages named | \`apk add --simulate\` | firmware packages resolved | firmware, installed | of the meta-package |"
 	echo "|---|---|---|---|---|---|---|"
@@ -339,7 +339,9 @@ measure() {
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-installer_base=$(sed -n 's/^BASE_PACKAGES="\(.*\)"$/\1/p' "$INSTALLER")
+# The two fixed lists of the installer: the base set, and the network, time and log (T11.21).
+installer_list() { sed -n "s/^$1=\"\(.*\)\"\$/\\1/p" "$INSTALLER"; }
+installer_base="$(installer_list BASE_PACKAGES) $(installer_list NETWORK_PACKAGES)"
 
 mode=${1:-}
 case $mode in

@@ -137,7 +137,7 @@ The files of release 0.1.0, as rendered:
 | `os-etc-git` | 780 | 390 | 400 | 289 |
 | `os-views` | 798 | 399 | 400 | 296 |
 | `os-commands` | 711 | 356 | 400 | 263 |
-| `os-network` | 659 | 330 | 400 | 244 |
+| `os-network` | 752 | 376 | 400 | 279 |
 | `os-priv` | 753 | 377 | 400 | 279 |
 | `os-troubleshoot` | 673 | 337 | 400 | 249 |
 

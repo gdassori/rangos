@@ -187,13 +187,45 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   file; user copies under `~/.config/PRODUCT_ID/views` shadow it, superseded path, was
   `/data/views`). If the view binary fails, the popup falls back to a plain shell.
 - Status line (`status-interval 5`, right side `#(os-status)`):
-  `agent:<id|off>  net:<wifi SSID 72%|eth|portal|off>  bat:<87%+|23%->  <HH:MM>`.
+  `agent:<id|off>  net:<SSID 72%|eth|portal|off>  bat:<87%+|23%-|n/a>  <HH:MM>`.
   `os-status` is a shell script (no polling of NM): it reads `/run/os/agent.state` (area 6 writes it; any
   registered agent id, e.g. `claude`, `smith`, or `off`, not a closed enum) and `/run/os/net.state` (written by `os-netstate`, below) and
-  `/sys/class/power_supply/BAT*/{capacity,status}`. Turns the field red under 15 % battery or `off` network.
-- `os-netstate` (OpenRC service, `supervise-daemon`): `nmcli monitor` piped to a writer that rewrites
-  `/run/os/net.state` on each event (event-driven; no per-5-second `nmcli` spawn). A dispatcher script
-  is not used because Alpine does not ship a dbus-activated NM dispatcher unit (not verified; T08.2).
+  `/sys/class/power_supply/BAT*/{capacity,status}`. The field is red under 15 % battery (not while it charges) or with `net:off`.
+  While `os-diskwatch` has a notice (`/run/os/disk.notice`, from 90 % of the disk on, D04.10) there is one field more before the
+  time, `disk:full`, red; the login shows the text.
+  tmux expands the output of `#(...)` once more (seen with 3.8a: `#{...}` and `#[...]` take effect, a nested
+  `#(...)` is dropped), so `os-status` doubles every `#` that comes out of a file. On a terminal it prints plain text.
+- **`/run/os/net.state`, the interface (T08.2).** One line, mode 644, replaced by a rename; no file means `off`.
+  Its last word says how to read it:
+
+  | Line | Meaning | `os-status` shows |
+  |---|---|---|
+  | `off` | no network card with a link and an address | `net:off`, red |
+  | `eth0 up` | that interface has a link and an address | `net:eth`; for a name that does not begin with `e`, the name |
+  | `<SSID> 72%` | Wi-Fi, as NetworkManager has it; the last word is the strength | the line |
+  | `portal` | connected, and NetworkManager reports a captive portal | `net:portal` |
+
+  The SSID is one line without control, invisible or reordering characters (each is a `?`), at most 20
+  characters (a longer one ends in `~`). It is not escaped for tmux or a shell: that is the reader's part.
+- `os-netstate` (OpenRC service, `supervise-daemon`, every variant and the installed system; the login comes after
+  every service, F97; this one does not wait for what brings the network up): `rang` under a second name
+  (`cli/src/netstate.rs`), one process with two sources, asleep until one of them has something:
+  - the kernel, through a netlink socket: links and addresses. It alone decides between `off` and connected.
+    NetworkManager cannot: it goes on saying "connected" for 6 s after a carrier is lost (seen with 1.58.1), and says nothing
+    while it restarts. core-vm has only this source; its busybox `ip` has no `monitor`, and iproute2 is not added for it;
+  - NetworkManager, where it is installed, for the SSID, the strength and the portal: its D-Bus signals, through one
+    `dbus-monitor` (superseded: was `nmcli monitor`, which has no event for the strength). A signal leads to one
+    `nmcli` call, at most one in 2 s, and one in 30 s for the radio's own; its content is not read. The bus outlives a restart of NetworkManager.
+    What it signals while `dbus-monitor` is away is lost, so there is one question each time it listens again,
+    known by the first thing it writes: it writes nothing before the bus has made it a monitor. (A question at its
+    start could come too early, and one after a fixed pause would be a guess.) It is started again after 1 s, 2 s and
+    so on up to 60 s, and the row begins again only after one that lived for 60 s.
+  - A question without an answer is asked again after 2, 4, 8 and 16 s, not while there is no link. So long the line
+    stays, which is what a restart of NetworkManager needs; then a name, a strength or `portal` that nobody confirms
+    gives way to `<if> up`, until the next signal or subscription leads to an answer.
+- Only interfaces of a network card count: a VPN or a bridge is not shown. With a cable and Wi-Fi the cable is shown.
+- `portal` needs the connectivity check of D03.5, which no variant configures yet: until then a portal reads as connected.
+- The dispatcher of NetworkManager is in the image but not used: it knows nothing of the strength or of the carrier.
 - tmux options: `mouse on`, `set-clipboard on` (OSC 52 copy to foot or the terminal), `escape-time 10`,
   `history-limit 50000`, `default-terminal tmux-256color`.
 - Console font: `os-locale` sets Terminus `ter-v28n` on framebuffers 2000 px wide or more (D03.7).
