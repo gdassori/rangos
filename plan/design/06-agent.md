@@ -417,8 +417,7 @@ by itself and the document says so.
     `/data/state/priv-allow.list`; root-owned 0600, outside the user-editable `/etc` git repo
     of area 5 D05.1a even though it lives under `/etc/PRODUCT_ID`). Lines, views-lexer syntax:
     ```
-    allow  pkg-add  apk:alpine-main apk:alpine-community     # T0 packages only (D05.7)
-    ask    pkg-add  *                                        # anything else
+    ask    pkg-add  *                                        # every package (ruling 1.46)
     ask    service restart os-llm
     deny   key-use  *   unless=human                         # never allowlistable
     ask    exec     *                                        # exact argv only if remembered
@@ -488,7 +487,7 @@ by itself and the document says so.
   relaxed to `allow` by the user once they trust the broker (the broker prompt remains).
 - A user typing `ao htop` in their own shell: the client detects a controlling TTY, but a
   TTY is not proof of a human (an agent can allocate a pty), so the broker **always** uses its VT
-  prompt for anything not allowlisted. To avoid prompting for the routine human case, packages from
+  prompt for anything not allowlisted. (Superseded by ruling 1.46: the shipped policy asks for every package.) To avoid prompting for the routine human case, packages from
   T0 (`allow pkg-add apk:alpine-*`) are allowlisted by the shipped policy: the cost of a wrongly
   installed Alpine package is low and logged, and the recipe diff is visible in git.
 - Why. Same-uid agent plus doas alone cannot distinguish a human from an agent; the only reliable

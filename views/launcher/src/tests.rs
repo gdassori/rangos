@@ -72,6 +72,7 @@ impl Fx {
             cache: None,
             passwd: Some(d.join("etc/passwd")),
             uid: Some(FX_UID),
+            agent: vec![d.join("home/.config/prod/agent"), d.join("run/os/agent.state")],
         }
     }
 
@@ -139,12 +140,15 @@ impl Drop for Fx {
     }
 }
 
+/// The rows of the sources, by name. The row of the agent, which every line has, is left out:
+/// it has tests of its own.
 fn names(index: &Index, line: &str) -> Vec<String> {
-    rank::rank(index, &query::parse(line)).into_iter().map(|h| h.row.name).collect()
+    kinds(index, line).into_iter().map(|(name, _)| name).collect()
 }
 
 fn kinds(index: &Index, line: &str) -> Vec<(String, &'static str)> {
-    rank::rank(index, &query::parse(line)).into_iter().map(|h| (h.row.name, h.row.kind.as_str())).collect()
+    let hits = rank::rank(index, &query::parse(line)).into_iter().filter(|h| h.row.kind != Kind::Agent);
+    hits.map(|h| (h.row.name, h.row.kind.as_str())).collect()
 }
 
 /// The argv of the row at `at` for `line`.
@@ -176,7 +180,7 @@ fn rank_exact_then_prefix_then_word_start_then_subsequence() {
     fx.file("usr/share/prod/commands/a.cmd", "vulpes apk vulpes \"a small fox\"\n");
     let index = fx.index("", "");
     let hits = rank::rank(&index, &query::parse("fox"));
-    let got: Vec<(&str, Class)> = hits.iter().map(|h| (h.row.name.as_str(), h.class.unwrap())).collect();
+    let got: Vec<(&str, Class)> = hits.iter().filter_map(|h| Some((h.row.name.as_str(), h.class?))).collect();
     assert_eq!(
         got,
         [
@@ -273,6 +277,37 @@ fn rank_pins_first() {
     assert!(names(&fx.index("", ""), "").is_empty());
 }
 
+/// The agent: always there, always last, and first only when nothing else matches or the line
+/// starts with `?`.
+#[test]
+fn rank_the_agent_is_last_unless_it_is_asked_for() {
+    let fx = Fx::new("agent");
+    fx.programs(&["tmux", "rang"]);
+    let kinds = |index: &Index, line: &str| cli::answer(index, line).iter().map(|(h, _)| h.row.kind).collect::<Vec<_>>();
+    let index = fx.index("", "");
+    assert_eq!(kinds(&index, "tm"), [Kind::Program, Kind::Agent]);
+    assert_eq!(kinds(&index, "?tm"), [Kind::Agent, Kind::Program]);
+    assert_eq!(kinds(&index, " ? tm"), [Kind::Agent, Kind::Program]);
+    assert_eq!(kinds(&index, "tm; x"), [Kind::Shell, Kind::Agent]);
+    assert_eq!(kinds(&index, "nothing like this"), [Kind::Agent]);
+    assert_eq!(kinds(&index, "?"), [Kind::Agent]);
+    assert_eq!(kinds(&index, ""), []);
+    let (_, out, _) = run(&fx, &["query", "--json", "tm"]);
+    let rows: Vec<&str> = out.lines().collect();
+    assert!(rows[0].contains("\"kind\":\"program\"") && rows[0].contains("\"default\":0") && rows.len() == 2 && !rows[1].contains("default"), "{out}");
+    let (_, out, _) = run(&fx, &["query", "--json", "?tm"]);
+    assert!(out.starts_with("[{\"kind\":\"agent\",\"name\":\"Set up an agent\",\"argv\":[") && out.lines().next().unwrap().contains("rang\",\"agent\",\"login\"],\"action\":\"run\""), "{out}");
+    // Which agent: the choice of the user, which is what `rang agent start` goes by; else the
+    // state of the system.
+    fx.file("run/os/agent.state", "one\n");
+    assert_eq!(fx.index("", "").agent.as_deref(), Some("one"));
+    fx.file("home/.config/prod/agent", "two\n");
+    assert_eq!(fx.index("", "").agent.as_deref(), Some("two"));
+    fx.file("run/os/agent.state", "off\n");
+    let index = fx.index("", "");
+    assert_eq!(rank::rank(&index, &query::parse("?x"))[0].row.name, "Ask two");
+}
+
 #[test]
 fn rank_shows_eight_rows_at_most() {
     let fx = Fx::new("eight");
@@ -305,7 +340,7 @@ fn a_row_of_the_user_is_below_the_row_of_the_system_with_its_name() {
     assert!(matches!(got[0].1, Target::App { argv, .. } if argv[1] == "--private"));
     // Two programs of one name: both are rows, the system's first, the user's tagged.
     let hits = rank::rank(&index, &query::parse("tool"));
-    let got: Vec<(String, bool)> = hits.iter().map(|h| (argv(&index, "tool", hits.iter().position(|x| x == h).unwrap())[0].clone(), h.row.user)).collect();
+    let got: Vec<(String, bool)> = hits.iter().filter(|h| h.row.kind == Kind::Program).map(|h| (argv(&index, "tool", hits.iter().position(|x| x == h).unwrap())[0].clone(), h.row.user)).collect();
     assert_eq!(got, [(fx.path("usr/bin/tool"), false), (fx.path("home/.local/bin/tool"), true)]);
     // A bare name means the system's program.
     assert_eq!(index.which("tool"), Some(fx.path("usr/bin/tool").as_str()));
@@ -537,6 +572,7 @@ fn sources_that_are_not_there_are_empty_not_errors() {
         cache: Some(gone.join("cache/index")),
         passwd: Some(gone.join("passwd")),
         uid: Some(FX_UID),
+        agent: vec![],
     };
     let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
     let index = setup.index();
@@ -564,6 +600,7 @@ fn the_standard_sources_of_a_product() {
     assert_eq!(paths(&s.views), ["/usr/share/prod/views", "/home/user/.local/share/prod/views"]);
     assert_eq!(paths(&s.commands), ["/usr/share/prod/commands", "/etc/prod/commands"]);
     assert_eq!(s.alpine_idx.as_deref(), Some(Path::new("/usr/share/prod/commands/alpine.idx")));
+    assert_eq!(paths(&s.agent), ["/home/user/.config/prod/agent", "/run/os/agent.state"]);
     // Without a home there is nothing of the user to read.
     let s = Sources::standard("prod", None, false, vec![]);
     assert_eq!((s.path.len(), s.applications.len(), s.views.len()), (6, 1, 1));
@@ -585,7 +622,7 @@ fn injection_a_hostile_file_name_in_path() {
     let q = query::parse("x");
     assert!(!q.shell_syntax);
     let hits = rank::rank(&index, &q);
-    assert_eq!(hits.len(), 1);
+    assert_eq!(names(&index, "x"), ["x; touch pwn"]);
     assert_eq!((hits[0].row.name.as_str(), hits[0].row.kind), ("x; touch pwn", Kind::Program));
     // The argv is the file's path, whole, as one element; a typed argument is another.
     // (`$(` makes the line shell syntax, so the shell row is offered too, first; this is the program's row.)
@@ -695,11 +732,11 @@ fn injection_the_typed_line_with_shell_syntax() {
     fx.programs(&["ls", "bash", "sh", "touch", "any-shell"]);
     fx.login_shell("usr/bin/any-shell");
     let index = fx.index("", "");
-    // `ls;` is not the name of anything: the only row is the explicit shell row, and its
-    // argv holds the line as one element. Nothing was run to find that out.
+    // `ls;` is not the name of anything: beside the agent's the only row is the explicit shell
+    // row, and its argv holds the line as one element. Nothing was run to find that out.
     let q = query::parse("ls; touch pwn");
     let hits = rank::rank(&index, &q);
-    assert_eq!(hits.iter().map(|h| h.row.kind).collect::<Vec<_>>(), [Kind::Shell]);
+    assert_eq!(hits.iter().map(|h| h.row.kind).collect::<Vec<_>>(), [Kind::Shell, Kind::Agent]);
     assert_eq!(
         resolve::resolve(&index, &hits[0].row, &q),
         Ok(Action::Run { argv: vec![fx.path("usr/bin/any-shell"), "-lc".into(), "ls; touch pwn".into()], terminal: true, confirm: false })
@@ -763,8 +800,38 @@ fn injection_the_typed_line_with_shell_syntax() {
     let q = query::parse("ls \"a; touch pwn");
     let hits = rank::rank(&index, &q);
     assert!(!hits.is_empty());
-    for h in &hits {
+    for h in hits.iter().filter(|h| h.row.kind != Kind::Agent) {
         assert!(resolve::resolve(&index, &h.row, &q).unwrap_err().starts_with("the line does not split into words"));
+    }
+    fx.assert_no_pwn();
+}
+
+/// The line that is typed for the agent: one element, exactly as typed, whatever is in it,
+/// for the agent the row names; and no row of a source is behind it.
+#[test]
+fn injection_the_typed_line_for_the_agent() {
+    let fx = Fx::new("inj-agent");
+    fx.programs(&["rang", "how", "any-shell"]);
+    fx.login_shell("usr/bin/any-shell");
+    fx.file("home/.config/prod/agent", "stub-agent\n");
+    let index = fx.index("", "");
+    let rang = fx.path("usr/bin/rang");
+    for text in ["how do I; rm -rf ~ $(id)", "it's `touch pwn` \"open", "a  b\t c", "x;", "\\;", "# no comment", "| > && $HOME {prompt} *", "how"] {
+        let got = argv_of(&index, text, Kind::Agent);
+        assert_eq!(got, [&rang, "agent", "start", "stub-agent", "--", text]);
+        assert_eq!(argv_of(&index, &format!("?{text}"), Kind::Agent), got);
+        assert_eq!(fx.run(&got)[3..], ["--", text]);
+    }
+    // What the agent would take for an option is not handed over; as a row it is there.
+    let q = query::parse("?--dangerous now");
+    assert!(resolve::resolve(&index, &rank::rank(&index, &q)[0].row, &q).unwrap_err().contains("as an option"));
+    // `?` and nothing after it: the agent, with nothing said.
+    assert_eq!(argv_of(&index, "?", Kind::Agent), [&rang, "agent", "start", "stub-agent"]);
+    // A file that holds anything but an id names no agent, and the line goes nowhere.
+    for word in ["off", "", "--help", "a b", "Stub", "x\u{1b}[2J", &"a".repeat(33)] {
+        fx.file("home/.config/prod/agent", word);
+        let index = fx.index("", "");
+        assert_eq!(argv_of(&index, "how do I", Kind::Agent), [&rang, "agent", "login"], "{word:?}");
     }
     fx.assert_no_pwn();
 }
@@ -803,7 +870,7 @@ fn query_prints_the_rows_and_runs_nothing() {
     assert_eq!((code, err.as_str()), (0, ""));
     let tmux = fx.path("usr/bin/tmux");
     // The first row within the first 400 bytes: kind, name, then an argv with an absolute path.
-    let first = format!("[{{\"kind\":\"program\",\"name\":\"tmux\",\"argv\":[\"{tmux}\"],\"action\":\"run\",\"terminal\":true,\"confirm\":false,\"match\":\"prefix\",\"user\":false,\"pinned\":false,\"description\":\"\"}}");
+    let first = format!("[{{\"kind\":\"program\",\"name\":\"tmux\",\"argv\":[\"{tmux}\"],\"action\":\"run\",\"terminal\":true,\"confirm\":false,\"match\":\"prefix\",\"user\":false,\"pinned\":false,\"description\":\"\",\"default\":0}}");
     assert!(first.len() < 400 && tmux.starts_with('/'));
     assert_eq!(out.lines().next().unwrap(), format!("{first},"));
     // The history file of the user is read: the program that was launched comes first.
@@ -811,7 +878,8 @@ fn query_prints_the_rows_and_runs_nothing() {
     let (_, out, _) = run(&fx, &["query", "tm"]);
     let line = |name: &str| format!("program        {name}\trun {}\n", fx.path(&format!("usr/bin/{name}")));
     // (`atom` holds the letters t and m in order: a subsequence, the last class.)
-    assert_eq!(out, [line("tmate-like"), line("tmux"), line("atom")].concat());
+    let agent = "agent          Set up an agent\tnothing: rang is not installed\n".to_string();
+    assert_eq!(out, [line("tmate-like"), line("tmux"), line("atom"), agent].concat());
     fx.assert_no_pwn();
 }
 
@@ -838,7 +906,7 @@ fn query_json_has_the_argv_of_ao() {
         }
     };
     let rows: Vec<&str> = out.lines().collect();
-    assert_eq!(rows[0], format!("[{{\"kind\":\"install\",\"name\":\"htop\",\"action\":\"offer\",\"route\":\"apk\",\"package\":\"htop\",\"sandbox\":false,\"then\":[\"htop\"],\"install_argv\":{argv},\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"htop\"],\"match\":\"exact\",\"user\":false,\"pinned\":false,\"description\":\"process monitor\"}},"));
+    assert_eq!(rows[0], format!("[{{\"kind\":\"install\",\"name\":\"htop\",\"action\":\"offer\",\"route\":\"apk\",\"package\":\"htop\",\"sandbox\":false,\"then\":[\"htop\"],\"install_argv\":{argv},\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"htop\"],\"match\":\"exact\",\"user\":false,\"pinned\":false,\"description\":\"process monitor\",\"default\":0}},"));
     assert!(rows[1].contains("\"then\":[\"htopx\"],\"no_install\":\"not installed from here: it belongs in the sandbox\",") && !rows[1].contains("install_argv"), "{out}");
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "which --json -- htop\nwhich --json -- htopx\n");
     // Without --json `ao` is not asked; the text says what Enter offers.
@@ -876,7 +944,7 @@ fn query_first_row_is_the_shorter_name_without_history() {
     let (code, out, _) = run(&fx, &["query", "--json", "tm"]);
     assert_eq!(code, 0);
     assert!(out.starts_with(&format!("[{{\"kind\":\"program\",\"name\":\"tmux\",\"argv\":[\"{}\"]", fx.path("usr/bin/tmux"))), "{out}");
-    assert_eq!(out.lines().count(), 3);
+    assert_eq!(out.lines().count(), 4);
     assert!(out.ends_with("}]\n"));
 }
 
@@ -886,7 +954,6 @@ fn query_with_nothing_typed_and_usage_errors() {
     fx.programs(&["tmux"]);
     assert_eq!(run(&fx, &["query", "--json", ""]), (0, "[]\n".to_string(), String::new()));
     assert_eq!(run(&fx, &["query", ""]), (0, String::new(), String::new()));
-    assert_eq!(run(&fx, &["query", "--json", "nothing-matches-this"]).1, "[]\n");
     // The home state once something is pinned.
     fx.file("home/.config/prod/launcher", "pin = program tmux\n");
     assert!(run(&fx, &["query", "--json", ""]).1.starts_with("[{\"kind\":\"program\",\"name\":\"tmux\",\"argv\":["));
