@@ -66,7 +66,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `networkmanager`, `chronyd`, `syslog`, `elogind`, `greetd`, `os-netstate`, `os-ready`); there
   is no `os-data`/`os-state` step (D03.9, superseded) because `/etc` and `/var` are already
   the persistent root, not a RAM overlay needing bind mounts from `/data`. `zram` swap is
-  started in `boot` (`zram-init`, X21.2); no hibernation, no resume cmdline.
+  started in `boot` (`os-zram`, D04.6); no hibernation, no resume cmdline.
 - `hwdrivers`, `udev-settle` and `acpid` are not enabled (D03.2, D03.7); `mdev` runs on core-vm only.
 - iwd is started by its own init script (`iwd` in `default`); on core-vm it exits because linux-virt
   has no cfg80211 (measured, spike S2: `iwd [stopped]`, harmless, disabled on core-vm).
@@ -109,8 +109,13 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   answers; `test/installed-network.sh` compares a start with a card and one without). One that fails has its
   line in `/var/log/messages`. `XDG_RUNTIME_DIR` comes from `pam_elogind` alone; the other module
   `base-session` would take, `pam_rundir`, is not installed.
-- Nothing listens on the network. chronyd holds a UDP socket on a random port while it looks up its
-  NTP pool, 5 s at most and again at each retry without a network; it serves no time (no `allow`).
+- Nothing listens on the network, nor on the local machine only (T03.3). The sockets that are allowed are a
+  list with port and reason, `test/sockets-guest.sh`, checked on the three live images and on the installed
+  system. It has one line: chronyd holds a UDP socket on a random port while it looks up its NTP pool, 5 s
+  at most and again at each retry without a network; it serves no time (no `allow`), and its command port
+  is closed (`cmdport 0`, in the package's own file: chronyc uses the Unix socket). NetworkManager's DHCP
+  client is connected to its server, so `ss -l` does not list it and it needs no line. A network with
+  DHCPv6 was not seen: its client may need one (UDP 546).
 - Why: one set of services in all variants keeps CI (core-vm) faithful to the product; variants
   differ by kernel, firmware and packages, not by init logic.
 - Rejected: s6/dinit (Alpine and OpenRC are ruled in D1); a separate `live` runlevel (the live
@@ -146,7 +151,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Rejected: seatd (no runtime dir, no logind API, no sleep handling: we would rebuild half of
   elogind in shell); polkit (not needed, D03.5).
 - Verified (T08.1, 2026-12-26, `test/greetd.sh`): on the installed system the session greetd opens has
-  `XDG_RUNTIME_DIR`, made by `pam_elogind`. Power key, lid and sleep are T03.4.
+  `XDG_RUNTIME_DIR`, made by `pam_elogind`.
+- Verified (T03.4, `test/power.sh`, installed disk in QEMU): `loginctl list-sessions` has that session;
+  `loginctl poweroff` and the power key end the machine, so `acpid` stays out (R03.3 did not happen); sleep and
+  waking work. The lid and a real laptop are not verified. Without polkit elogind refuses `loginctl suspend`,
+  `reboot` and `poweroff` to the user ("Access denied"): the user's way is `rang power` (D03.7).
 
 ### D03.4 Users and privilege: doas
 - Decision: `DEFAULT_USER` (recipe) is created by the installer: uid 1000, shell `/bin/bash`
@@ -168,7 +177,18 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Honest limit: the agent has the same uid as the user, so doas stops silent escalation, not a
   malicious same-uid process. The sandbox (6) is the boundary for that.
 - Rejected: sudo (size, sudoers surface); polkit (python/glib weight, JS rules); `su` only (no audit trail).
-- Verified: not yet. T03.4 checks per-tty `persist` behaviour on Alpine doas 6.8.2.
+- As built (T03.4, doas 6.8.2, measured). The rules are files the installer writes in `/etc/doas.d`:
+  `10-wheel.conf` (`permit persist :wheel`), `ao.conf` (D05.1), `power.conf` (D03.7). The account is in `wheel`
+  only; the other groups come with what needs them.
+  - `persist` is narrower than a tty: it belongs to one shell process on one terminal, for five minutes. A script
+    or a second shell on the same terminal is asked again. `doas -n` fails while a password would be needed, even
+    in those five minutes.
+  - A program without a terminal is refused ("a tty is required") and cannot give the password on stdin.
+  - Hole: for those five minutes a program of the same account that reaches the tmux socket can type
+    `doas <command>` into the shell that has the timestamp (`tmux send-keys`) and is root. The sandbox of an agent
+    (T06.5) must not have the tmux socket. The other way to type into a terminal, TIOCSTI, is off for everyone
+    (`dev.tty.legacy_tiocsti=0`).
+  - `priv-run` is in the image and on the disk; nothing calls it before T06.2.
 
 ### D03.5 Networking: NetworkManager + iwd, iproute2
 - Packages: networkmanager, networkmanager-wifi, networkmanager-cli, networkmanager-tui (nmtui,
@@ -223,7 +243,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   the status line (area 8). `rang net login` opens the portal page: Chromium on desktop, `links`
   (1.4 MiB, text mode) on TTY. Whether the periodic probe is on by default is Q03.1.
 - No listening sockets by default: no sshd, no mDNS, no firewall daemon in v1. Rule checked by
-  `ss -lntu` in the quality area (T03.3).
+  `ss -lntu` (T03.3; core-vm has no `ss`, so the test reads `netstat` there: the Done-check's command would
+  print 0 on it whatever listens).
 - Why: NM + iwd is the user's ruling; measured cost (spike S1): +9.87 MB xz in the initrd for NM,
   wifi, cli, iwd, iproute2, eudev, dbus (raw +32.2 MB); built image initrd 16.9 MB vs 7.0 MB.
 - Rejected: connman (ruling); wpa_supplicant backend (+11 MB raw, second Wi-Fi stack); systemd-resolved.
@@ -235,13 +256,30 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   Hardware clock is UTC. `hwclock` runs at boot and shutdown.
 - Floor: if the RTC is older than the image build time (`BUILD_DATE` in os-release, area 2), the clock
   is set to the build time first, so TLS and `apk` work on a machine with a dead RTC battery.
+- As built (T03.5, `test/clock.sh`):
+  - `BUILD_DATE` is the build's one timestamp (`SOURCE_DATE_EPOCH`, else the time of the commit, D02.6), in
+    seconds, so the image stays reproducible.
+  - Live medium, all variants: `/init` sets the floor before it mounts anything.
+  - Installed system: its os-release is not ours and its `/init` is not either, so the number is in
+    `/etc/conf.d/hwclock` (`templates/hwclock.in`), which the installer copies with the rest of
+    `/usr/share/os/installed`. The service hwclock applies it, and all that asks for the clock comes after
+    it; udev, before it, does not. It is the time of the medium, not of the install or of the last
+    shutdown: an install made with a clock in the future must not keep the machine there.
+  - The kernel sets the system's clock from the RTC by itself (`CONFIG_RTC_HCTOSYS`, both kernels). The
+    service no longer does it again (`clock_hctosys="NO"`): on the live medium that put the clock back
+    behind the floor for a moment.
+  - core-hw, desktop, installed: chronyd then steps the clock as soon as a server answers. `makestep`,
+    `rtcsync` and the pool are in the package's own `chrony.conf`, which is left as it is. The kernel writes
+    the right time to the RTC seconds later, so the next start is right without a network too.
+  - core-vm has no chronyd: the clock runs on from the RTC or from the floor, and nothing corrects it.
+  - Limit: a certificate younger than the build is refused until chronyd has a server.
 - Timezone: asked by the installer, stored as `/etc/localtime` (symlink target into `tzdata`,
   441 KiB; superseded path, was `/data/state/localtime` under the RAM-root design, D03.9).
   Live default UTC.
 - Why chrony over busybox ntpd: steps and slews, tracks RTC drift, NTS available later
   (`chrony-nts`, +33 KiB). Busybox ntpd has no `makestep` equivalent in a daemon and no RTC support.
 - Rejected: systemd-timesyncd (n/a); ntpd busybox (above).
-- Evidence: sizes from `apk info -s` and the xz size job; behaviour NOT verified (T03.5).
+- Evidence: sizes from `apk info -s` and the xz size job; behaviour: `test/clock.sh`.
 
 ### D03.7 Power, lid, battery, brightness
 - Decision: elogind handles power key, lid and sleep (`/etc/elogind/logind.conf`:
@@ -264,6 +302,27 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   to do; `acpid` is 86 KiB but a second owner of the same events. If T03.4 shows elogind cannot
   power off cleanly under OpenRC, acpid is the fallback (core-vm only needs the QEMU power button).
 - Rejected: tlp, power-profiles-daemon (dependencies above); `s2idle` forced off (no evidence).
+- As built (T03.4); this replaces what differs above.
+  - Verbs: `rang power [profile <saver|balanced|performance>|suspend|off|reboot]` and
+    `rang brightness [--keyboard] [<n>%|+<n>%|-<n>%]`. Sleep is `rang power suspend`; there is no `rang suspend`.
+  - What the machine does not have is an answer, not an error: exit 0, `"available":false` and a `reason` in words
+    (`rang power --json` has `null` for it, `suspend` false). Failing at something the machine has is an error. A
+    caller reads `done` or `available`, not the exit status alone.
+  - Root: `/usr/libexec/os/power-priv` behind `permit nopass`, because the keys of the machine do the same without a
+    password. It knows these words and nothing else. So any program of the account can turn the machine off, an
+    agent too, until its sandbox (T06.5: no new privileges) stops doas; the text for agents says not to.
+  - The udev rule runs `rang power auto`: it sets a profile only when the source of the power changes, so the
+    choice of the person stays until then. A change whose profile was refused is tried again at the next event.
+  - The first control that has a profile (the firmware's, then each processor's) decides on it: when that one
+    refuses, nothing is changed and `rang` fails. A processor that refuses beside it is tolerated.
+  - No `brightnessctl`: `rang` writes the value itself, needs no group `video`, and never sets a screen below its
+    lowest step.
+  - On the first console the rows `suspend`, `reboot` and `power off` of the launcher ask `y/N`, then hand the screen
+    to `rang power`: what it says stays there until a key, so that the box is not under the lines of the shutdown.
+  - Not built: the notice at 10 % and the sleep at 4 % (`os-battery`, no task has it), and a lock when the machine
+    wakes on the console. Until then a low battery is only the field `bat:9%-`, red in the tmux session and plain
+    under the box of the launcher. Whoever builds the notice writes it to a file in `/run/os` and names that in
+    `session-tty` (`--notice`, D08.10): on the first console no login shell comes first that would show it.
 
 ### D03.8 Logs
 - Decision: busybox `syslogd` + `klogd` (Alpine `syslog` service). Live medium (X21.1):

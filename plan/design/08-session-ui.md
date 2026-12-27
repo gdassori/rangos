@@ -182,8 +182,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   the person's own settings win; a server that runs already keeps its options. Inside the session the verb does
   nothing and exits 0; inside another session of the same server it switches to the layout; inside another tmux
   server it refuses (exit 1). With no terminal, or with `--json`, it starts the session and attaches nothing.
-  `--json`: `session`, `started`, `attached`, `windows`. The keys without prefix above are not bound yet.
-- Launcher: `tmux display-popup -E -w 80% -h 80% 'vw run /usr/share/PRODUCT_ID/views/launcher.view'` (area 7 owns the
+  `--json`: `session`, `started`, `attached`, `windows`. Of the keys without prefix above `M-Space` is bound
+  (T08.17, D08.10); the others are not bound yet.
+- Launcher (superseded by T08.17, 2026-12-27: command, size and fallback as in D08.10, "As built, T08.17"):
+  `tmux display-popup -E -w 80% -h 80% 'vw run /usr/share/PRODUCT_ID/views/launcher.view'` (area 7 owns the
   file; user copies under `~/.config/PRODUCT_ID/views` shadow it, superseded path, was
   `/data/views`). If the view binary fails, the popup falls back to a plain shell.
 - Status line (`status-interval 5`, right side `#(os-status)`):
@@ -602,7 +604,7 @@ for display as in D07.2's confirm modal.
 | `view` | `vw run <name>` as a text program on the TTY variants; `vw-gui <name>` on the desktop when T07.7 has delivered it, else `vw run` in foot (Q07.1). |
 | `system` | The `rang` verb of the row. `session` attaches the tmux layout; `shell` is the terminal (below); `agent` is `rang agent start`. |
 | `install · <route>` | Nothing is installed by the first Enter. The footer becomes a choice, D05.6's own: `[a] install`, `[t] try`, `Esc`. On `a` or `t` the launcher runs the argv that `ao which --json <name>` returns for that choice, as a text program (so `ao`'s own output, its password or broker prompt and its failure are in front of the user), and on exit 0 runs the command that was typed, with its arguments. `note` rows print their text; `alias` rows offer the real name. |
-| `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start -- <text>`, the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id of `/run/os/agent.state`); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
+| `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start -- <text>`, the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id; which one: "As built, T08.17"); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
 | Text with shell syntax (`\|`, `>`, `&&`, `;`, `$(`) | Not interpreted. A row `Run in a shell` appears; Enter opens the terminal and runs `<the account's login shell> -lc <the typed line>` there, the line as one argv element. The shell is the one the account database names for the current user (the seventh field of the user's line in `/etc/passwd`, looked up by uid; never a name written in the launcher, never `$SHELL`); when that field is empty, or names a file that is not there or cannot be run, the row says so and Enter runs nothing. Only text the user typed can reach this row, never text from a source. (Decided 2026-12-25 by the orchestrator, finding F71: this sentence said `bash -lc`, and no variant ships bash.) |
 | Nothing typed | Enter runs the selected home row. |
 
@@ -725,7 +727,7 @@ a mistyped command does not go to a model.
 | `Tab` | completes the first word to the selected row's name; again: next row |
 | `Up` / `Down`, `Ctrl-p` / `Ctrl-n` | move the selection; `Up` in an empty box recalls history lines |
 | `Enter` | the footer's action |
-| `Alt+Enter` (`M-Enter`) | run the row in a terminal; with an empty box: a shell |
+| `Alt+Enter` (`M-Enter`) | run the row in a terminal (not the agent's, which only `Enter` runs); with an empty box: a shell |
 | `Alt+1`..`9` | run row 1..9 |
 | `Ctrl-u` / `Ctrl-w` | clear the box / delete a word |
 | `Esc` | clear the box; on an empty box: hide (desktop, popup). On vt1 the launcher is home and has nowhere to hide |
@@ -786,11 +788,49 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   `see whether ao can install <name>`, not that it will.
 - After an install the command runs from the login `PATH` or, when it is not there, from where `ao which` finds it
   (the shims of mise). Only `a`, `t` and `Esc` answer the choice; other keys leave it.
-- System rows: `shell` and `agent` run. `session`, `suspend`, `keys` and `update` have a documented verb that does
+- System rows: `shell`, `session` and `agent` run, and since T03.4 `suspend`, `reboot` and `power off` (`rang power ...`;
+  these three ask `y/N` first). `keys` and `update` have a documented verb that does
   nothing yet: they are listed, say `not available yet`, and are never run; `query --json` has their argv with
-  `"action":"none"`. `lock`, `log out`, `reboot`, `power off`, `display` and `network` have no verb named anywhere:
-  they say so. The `y/N` of the power rows is built and tested on a stand-in, since none of the three verbs is.
+  `"action":"none"`. `lock`, `display` and `network` have no verb named anywhere:
+  they say so. `log out` ends the launcher that a login started ("On the first console").
   The table is `views/launcher/src/system.rs`; a test in `cli` fails when a verb is built and its row is not changed.
+
+**As built, T08.17 (2026-12-27).**
+- The agent's row is there for every typed line, below the eight others, and is the first one only when nothing
+  else matches or the line starts with `?` (which is not sent). `query --json` has `"default":0` on the first row.
+- The argv is `rang agent start <id> -- <line>`: the line as it was typed, without the blanks around it, not split
+  into words (an apostrophe in a question is no open quote). The id is that of the row, so that the text cannot
+  reach another agent when the choice changes meanwhile. A line that starts with `-` is refused, as `rang agent
+  ask` refuses it (D06.4): the agent would read an option.
+- Which agent: the choice of `rang agent use` (`~/.config/PRODUCT_ID/agent`, what `rang agent start` goes by), then
+  `/run/os/agent.state`. The state file alone is `off` after every boot, and the row would offer to set up an
+  agent that is chosen. With neither, the row is `Set up an agent`, runs `rang agent login`, and the text goes
+  nowhere.
+- Enter on the row is the only key that sends. `Alt+N` only selects it, `Alt+Enter` there says so and runs
+  nothing (`Alt` with a line feed is the same key), `Tab` passes over it, the selection never comes to it by itself
+  while there is another row, and on it the box shows the line as it is sent. The plain mode shows nothing before
+  Enter, so there only a line that starts with `?` is sent, and `Alt+N` or `Alt+Enter` on it says that only Enter
+  sends and drops the line. What was sent is not in the history file.
+- A pasted text runs nothing, on any row, and answers no question. The box asks the terminal to mark a paste
+  (bracketed paste) and takes that back whenever the terminal is not its own: on leaving, for a program, on a
+  signal, on a panic. The text goes into the line: a line end or a tab is a blank, line ends after the last word
+  and other control characters are left out, and what is over the 1024 characters of a line is cut, which the last
+  line says. On the line `[exit N] press a key` a paste is no key: what follows its first character would go into
+  the box. tmux marks a paste in its popup too. Where nothing marks it a line end is Enter, as before: in a
+  terminal that cannot (the console of the kernel, which has nothing to paste from), and for a text pasted while a
+  program had the terminal, which left it unread. The plain mode writes no escape sequence and asks for no mark.
+- The popup is `display-popup -EE -B -w 76 -h 20 -d <directory of the pane> /usr/libexec/os/os-launcher --popup`, as
+  an argv, bound before the person's own tmux files are read, which can so change it. Changed: there is no
+  fallback to a shell in the popup. The window under it is a shell already; with `-EE` a launcher that failed
+  stays there with what it said. In a terminal that cannot place the cursor (a `default-terminal` of `dumb`) or
+  with `--plain`, `--popup` is refused with a sentence: the line prompt runs a program in the foreground, which
+  would be in the popup and not in a window.
+- What is chosen runs in `tmux new-window -n <name> -- os-launcher run -- <argv>`. That small program is between
+  them because tmux gives an argv of one element to a shell, and because the output of a program that failed or
+  was over at once has to be held, as on the console. A `;` at the end of an element, which ends a command of tmux,
+  is escaped, and the name of the window has letters, digits and `-_.+` only (a name can hold a format of tmux,
+  and a format a command). The agent gets a new window `agent`, not the one of the layout: what runs there is not
+  asked to take a text. An install stays in the popup, for its questions; then the command opens its window.
 
 ## Interfaces
 
@@ -805,7 +845,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 - To 5 (D08.10): `ao which --json <name>` with `route`, `package`, `description`, `install_argv`, `try_argv`;
   the launcher reads the `.cmd` layers and `alpine.idx` of D05.6 for completion and never picks a route itself.
 - To 6 (D08.10): `rang agent start -- <text>` takes an initial prompt as one argv element; the launcher shows
-  the id from `/run/os/agent.state`.
+  the id of the person's choice, else that of `/run/os/agent.state` (T08.17).
 - To 9: lock screen and agent capture policy feed the threat model.
 - To 10: screenshot test of a headless sway (`WLR_BACKENDS=headless`) is a T-task.
 - To 11: the installer sets keymap, timezone, user and autologin mode.

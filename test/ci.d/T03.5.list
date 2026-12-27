@@ -1,0 +1,2 @@
+# T03.5: a hardware clock at 2000-01-01: core-vm, core-hw, desktop, an install and the installed system (six boots); chronyd finds a source.
+test/clock.sh

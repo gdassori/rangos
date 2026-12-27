@@ -91,7 +91,8 @@ enable() {
   ln -sf "/etc/init.d/$2" "$OUT/rootfs/etc/runlevels/$1/$2"
 }
 
-# render_os_release: fill templates/os-release.in from the recipe into out/os-release.
+# render_os_release: fill templates/os-release.in from the recipe and the build's one
+# timestamp (need_epoch) into out/os-release.
 render_os_release() {
   mkdir -p "$OUT"
   # Capitalized codename for PRETTY_NAME, e.g. betta -> Betta.
@@ -99,7 +100,7 @@ render_os_release() {
   sed -e "s|@PRODUCT_NAME@|$PRODUCT_NAME|g" -e "s|@PRODUCT_ID@|$PRODUCT_ID|g" \
     -e "s|@PRODUCT_VERSION@|$PRODUCT_VERSION|g" -e "s|@PRODUCT_CODENAME@|$PRODUCT_CODENAME|g" \
     -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" -e "s|@VARIANT@|$VARIANT|g" \
-    -e "s|@CHANNEL@|$CHANNEL|g" \
+    -e "s|@CHANNEL@|$CHANNEL|g" -e "s|@BUILD_DATE@|$EPOCH|g" \
     templates/os-release.in > "$OUT/os-release"
 }
 
@@ -785,10 +786,18 @@ rootfs() {
   # What the installed system has in common with the hardware variants (T11.21): the installer
   # copies it to the disk from here, whichever variant it runs on. Any other file of
   # overlay-hw/ is for the medium only.
-  for p in etc/NetworkManager etc/conf.d etc/network; do
+  for p in etc/NetworkManager etc/conf.d etc/network etc/elogind etc/init.d etc/sysctl.d etc/udev; do
     mkdir -p "$OUT/rootfs/usr/share/os/installed/$p" &&
       cp -R "overlay-hw/$p/." "$OUT/rootfs/usr/share/os/installed/$p/" || die "cannot copy overlay-hw/$p"
   done
+  # The clock is never older than the build (T03.5, D03.6), on the disk as on the variants
+  # that have the service hwclock.
+  sed "s|@BUILD_DATE@|$EPOCH|g" templates/hwclock.in > "$OUT/rootfs/usr/share/os/installed/etc/conf.d/hwclock" ||
+    die "cannot write the configuration of hwclock"
+  case " $SERVICES_BOOT " in *" hwclock "*)
+    install -m 644 "$OUT/rootfs/usr/share/os/installed/etc/conf.d/hwclock" "$OUT/rootfs/etc/conf.d/hwclock" ||
+      die "cannot install the configuration of hwclock" ;;
+  esac
   chown -R 0:0 "$OUT/rootfs/usr/share/os/installed" &&
     chmod -R u=rwX,go=rX "$OUT/rootfs/usr/share/os/installed" || die "cannot set the modes of usr/share/os/installed"
   # @DEFAULT_USER@ placeholders: the recipe's default user name (D04.7, T04.10).
@@ -867,6 +876,9 @@ rootfs() {
   # so not files of overlay/ (D02.15). On this medium only os-status is used.
   install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
     "$OUT/rootfs/usr/libexec/os/" || return 1
+  # What the daemon of `rang priv` runs an approved command with, on the installed system
+  # (T03.4, D03.4); the installer copies it.
+  install -m 755 cli/data/priv/priv-run "$OUT/rootfs/usr/libexec/os/priv-run" || return 1
   # The OS context an agent reads (T06.6, D06.5): /etc/claude-code/CLAUDE.md and the seven
   # skills, written from templates/agent/ with the recipe's product name, id and version,
   # then checked against the tools just built. A verb the text names and the tools do not

@@ -9,7 +9,7 @@
 pub mod look;
 
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{cursor, execute};
 use ratatui::layout::Rect;
@@ -29,11 +29,23 @@ pub fn enter(mouse: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// From here on the terminal marks a pasted text (`Event::Paste`), or with `false` no more: a
+/// line end in it is not the key Enter then. One that cannot mark it ignores this. `leave`
+/// takes it back too.
+pub fn mark_pastes(on: bool) -> io::Result<()> {
+    if on {
+        execute!(io::stdout(), EnableBracketedPaste)
+    } else {
+        execute!(io::stdout(), DisableBracketedPaste)
+    }
+}
+
 /// The terminal as `enter` found it. Safe to call when `enter` failed half-way, or twice.
 pub fn leave(mouse: bool) {
     if mouse {
         let _ = execute!(io::stdout(), DisableMouseCapture);
     }
+    let _ = mark_pastes(false);
     let _ = execute!(io::stdout(), LeaveAlternateScreen, cursor::Show);
     let _ = disable_raw_mode();
 }

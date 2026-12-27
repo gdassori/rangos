@@ -10,6 +10,8 @@
 //! | system actions | a table (`system`) | `system` |
 //! | installable commands | the layers of the commands database and `alpine.idx` | `install` |
 //!
+//! The row of the agent is made from the typed line (`rank`); which agent it names is read here.
+//!
 //! A name or a description is data from a file anyone may have written: `name` is kept as
 //! it was read, because it is matched and may become an argv element; `description` is only
 //! ever shown, so it is sanitised here (`view_core::sanitize`). A skin sanitises `name`
@@ -38,6 +40,8 @@ pub enum Kind {
     Shell,
     /// A directory, while a path is being typed: it completes, it does not run.
     Directory,
+    /// The typed line, for the agent: `Ask <id>`.
+    Agent,
 }
 
 impl Kind {
@@ -50,6 +54,7 @@ impl Kind {
             Kind::Install => "install",
             Kind::Shell => "shell",
             Kind::Directory => "directory",
+            Kind::Agent => "agent",
         }
     }
 
@@ -61,13 +66,15 @@ impl Kind {
             Kind::View => 1,
             Kind::System => 2,
             Kind::Install => 3,
+            Kind::Agent => 4,
         }
     }
 
     /// A program takes the words after its name as arguments. A view and a system action
-    /// take none: they are matched against the whole line (`power off`).
+    /// take none: they are matched against the whole line (`power off`). The agent's row takes
+    /// the line itself, not its words.
     pub fn takes_arguments(self) -> bool {
-        !matches!(self, Kind::View | Kind::System)
+        !matches!(self, Kind::View | Kind::System | Kind::Agent)
     }
 }
 
@@ -91,6 +98,8 @@ pub enum Target {
     /// The end of the session: the system action `log out`.
     LogOut,
     Directory,
+    /// The typed line as one argument of `rang agent start`, or `rang agent login`.
+    Agent,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -185,6 +194,8 @@ pub struct Sources {
     /// The account database and the uid of the user: where the login shell is read from.
     pub passwd: Option<PathBuf>,
     pub uid: Option<u32>,
+    /// The files that name the active agent, the one that wins first.
+    pub agent: Vec<PathBuf>,
 }
 
 impl Sources {
@@ -193,6 +204,7 @@ impl Sources {
         let share = Path::new("/usr/share");
         let mut path: Vec<PathBuf> = LOGIN_PATH.iter().map(PathBuf::from).collect();
         let (mut applications, mut views) = (vec![share.join("applications")], vec![share.join(id).join("views")]);
+        let agent = home.as_ref().map(|h| h.join(".config").join(id).join("agent"));
         if let Some(h) = &home {
             path.push(h.join(".local/bin"));
             applications.push(h.join(".local/share/applications"));
@@ -210,6 +222,9 @@ impl Sources {
             cache: None,
             passwd: Some(PathBuf::from("/etc/passwd")),
             uid: cache::me(),
+            // The choice of `rang agent use`, which is what `rang agent start` goes by; then
+            // the state of the system, which says `off` after every boot.
+            agent: agent.into_iter().chain([PathBuf::from("/run/os/agent.state")]).collect(),
         }
     }
 
@@ -408,6 +423,15 @@ fn parse_commands(files: &[PathBuf], alpine_idx: Option<&Path>) -> Vec<commands:
     out
 }
 
+/// The id in a file that names an agent, by the rule of its definition (D06.4): a file that
+/// says anything else, `off` among it, names none.
+fn agent_id(file: &Path) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    let id = text.trim();
+    let word = id.len() <= 32 && id.starts_with(|c: char| c.is_ascii_lowercase()) && id.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'));
+    (word && id != "off").then(|| id.to_string())
+}
+
 /// Every row, and what a bare program name means.
 #[derive(Debug, Clone, Default)]
 pub struct Index {
@@ -416,6 +440,8 @@ pub struct Index {
     pub home: Option<PathBuf>,
     /// The login shell of the account, as its line of the account database names it.
     pub shell: Option<String>,
+    /// The id of the active agent; none when none was set up.
+    pub agent: Option<String>,
 }
 
 impl Index {
@@ -515,7 +541,8 @@ impl Index {
 
         let passwd = s.passwd.as_ref().and_then(|p| fs::read_to_string(p).ok());
         let shell = passwd.zip(s.uid).and_then(|(db, uid)| crate::account::login_shell(&db, uid));
-        Index { rows, which: programs.which, home: s.home.clone(), shell }
+        let agent = s.agent.iter().find_map(|f| agent_id(f));
+        Index { rows, which: programs.which, home: s.home.clone(), shell, agent }
     }
 
     /// The absolute path a bare program name means, in the login `PATH`.

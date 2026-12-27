@@ -1,5 +1,9 @@
 #!/bin/busybox sh
 # Entry point for a root filesystem that is the initramfs: no switch_root.
+# The clock is never older than this image (D03.6): a machine whose clock has lost its battery
+# starts years ago, where no certificate is valid yet. Before anything gets a time stamp.
+. /etc/os-release
+[ "$(/bin/busybox date +%s)" -ge "$BUILD_DATE" ] || /bin/busybox date -s "@$BUILD_DATE" >/dev/null
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev 2>/dev/null || /bin/busybox mount -t tmpfs tmpfs /dev
