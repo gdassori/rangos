@@ -260,10 +260,13 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   Rejected: `wifi.iwd.autoconnect=no`, where NM joins by itself: when the first attempt
   after a lost link meets an access point that is not back yet, NM takes iwd's failure for a wrong
   passphrase and does not try again until somebody asks.
-- **After a lost link** iwd joins again, in about 20 s, or in about 90 s if an attempt at the vanished access
-  point failed first. Known hole, NM's (1.58.1): if iwd begins and gives up an attempt before NM has begun its
-  own activation, NM asks iwd to disconnect at the next attempt, and then nothing joins until the
-  user does. Seen on an emulated, overloaded machine only, where NM was two seconds behind iwd.
+- **After a lost link** iwd joins again, about 20 s after the network is back (`test/wifi.sh`). Known hole,
+  open: if the last scan is less than about 30 s old when the link is lost, the network just joined
+  included, the kernel still lists the access point. iwd tries it at once and fails, and NM (1.58.1)
+  mixes this short attempt up with the end of the old connection: it calls it a wrong passphrase, or asks iwd
+  to disconnect at the next one. Then nothing joins until the user does (`nmcli connection up <network>`
+  works). Seen in 10 of 11 rounds with such an attempt, in emulation, where NM is slow; whether a
+  fast machine has it is not known. Without such an attempt it joined in every round. No setting of iwd or NM was found that closes it.
 - **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
   behind it at its prompt. The installer deletes the profile its own attempt made, if it is certain
   which one that is (new, Wi-Fi, of that name, the only one), and says otherwise that the user may
