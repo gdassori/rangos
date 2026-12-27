@@ -1294,7 +1294,7 @@ TPM2 keyslot design (v1.1). Detail and decisions: `plan/design/04-storage.md`.
 
 ### T09.8 TPM2 sealing and NV counter design (v1.1) [M8]
 TPM2 sealing and NV counter design (v1.1). Detail and decisions: `plan/design/09-security.md`.
-- Status: [~] with the other agent, [pull request 94](https://github.com/gdassori/rangos/pull/94) at 4109e99 (design only). Read by the orchestrator 2026-12-27, one correction asked: a counter defined again goes on from the highest count the TPM has had, so an owner-defined one is enough; the protected deletion the note prefers needs platform authorisation, which an operating system on a PC does not get.
+- Status: [x] Done 2026-12-27, by the other agent, [pull request 94](https://github.com/gdassori/rangos/pull/94), squash 06571f0: `plan/design/09a-tpm2-nv.md`, design only. Reviewed by the orchestrator at 4109e99 and f7477d1; the one correction asked is in (an owner-defined counter, whose first count after a new definition is above every one that was reached; platform authority not needed), with the clauses of the TPM specification cited. Not tried on a TPM: the note's own validation table comes before any implementation.
 - Depends: T04.9
 - Done-check: design note reviewed.
 - Out of scope: implementation.
