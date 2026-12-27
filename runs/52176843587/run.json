@@ -1,0 +1,37 @@
+{
+  "ci": {
+    "branch": "main",
+    "event": "push",
+    "job_seconds": 765,
+    "steps_s": [
+      [
+        "build: setup",
+        1
+      ],
+      [
+        "build: build.sh check",
+        0
+      ],
+      [
+        "build: build.sh all, every variant",
+        750
+      ]
+    ]
+  },
+  "commit": "7abeb333c5aac4dbf53173165cba53150f16bcdf",
+  "date": "2026-12-27T22:15:30Z",
+  "film": {
+    "error": "the screen was not recorded (test/film-record.sh did not run to its end)",
+    "format": 2
+  },
+  "guest_uptime_s": {},
+  "id": "52176843587",
+  "images": {},
+  "pass": false,
+  "reason": "the job that builds the images ended with 'failure'",
+  "steps": {},
+  "timings_s": {},
+  "title": "",
+  "url": "",
+  "workflow_run_url": "https://github.com/gdassori/rangos/actions/runs/52176843587"
+}
