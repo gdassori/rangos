@@ -27,7 +27,8 @@ text.
   4. The recorder: the keys of what is typed; the button found on a picture of the question
      before leaving, and none on other pictures; a secret that shows in a picture, on the
      console or on the serial line stops the recording, and its words do not repeat it; the
-     launcher after the passphrase is the login, and a question before it is none; the
+     launcher after the passphrase is the login, and a question before it is none; the launcher
+     of the session is found with a program started before in its box, and without; the
      parts of the film are each recorded once, in the order of the list.
   5. The secrets: a made-up machine asks for them on its console, and the real recorder types them
      (the film itself types the passphrase only).
@@ -55,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -431,6 +433,42 @@ class FakeVm:
 
     def text(self):
         return self.said
+
+
+def test_launcher_of_the_session():
+    """The launcher sway shows at its start (T08.15): the box has what was started last from it,
+    or a hint. The part of the film is found in both, by the same text."""
+
+    class Looks(film_record.Operator):
+        """An operator whose window is there at once, and gone when its key is pressed."""
+
+        def __init__(self, rows):
+            picture = Picture(colour=NIGHT)
+            for n, row in enumerate(rows):
+                picture.text(AREA[0], AREA[1] + 21 * n, row, "terminal", LIGHT)
+            super().__init__(None, None, types.SimpleNamespace(error=None, latest=(2.0, picture.get()), now=lambda: 2.0))
+
+        def window(self, what, app_id, there=True, name="", timeout=0):
+            return {"area": AREA}
+
+        def pause(self, seconds):
+            pass
+
+        def move(self, x, y, seconds=0):
+            pass
+
+        def key(self, *keys):
+            pass
+
+    recent = "   sway          A tiling Wayland compositor                     program"
+    for what, row, enter in (("a program started before", recent, "Enter  run /usr/bin/sway"), ("nothing started yet", "   Type the name of a program.", "")):
+        op, said, stuck = Looks([" >", "", row, "", f" {enter:<54}Tab  M-Enter shell"]), io.StringIO(), ""
+        with contextlib.redirect_stdout(said):
+            try:
+                film_record.session(op)
+            except film_record.Stuck as e:
+                stuck = str(e)
+        check(f"sway is up, its launcher with {what} in the box: the part is found", [s["id"] for s in op.steps] == ["session"] and not stuck, stuck)
 
 
 def test_recorder(tmp):
@@ -813,6 +851,7 @@ def main():
         test_strong_ground(tmp, ci_film)
         test_none(tmp, ci_film)
         test_reader()
+        test_launcher_of_the_session()
         test_recorder(tmp)
         test_secrets(tmp)
         test_wrapper(tmp)
