@@ -284,8 +284,9 @@ fi
 # a. a run that fails half-way (an extra package that does not exist: `apk add` fails with
 #    the disk already laid out, the LUKS volume open and the target mounted) must give the
 #    target mounts and the mapping back (F31), so that
-# b. the real install, `installer run --answers` with the committed sample answers file,
-#    is not refused right after it, in the same boot;
+# b. the same boot detects the partial layout and refuses without extra confirmation;
+#    the explicitly confirmed `installer run --answers --wipe-and-restart` then succeeds.
+#    The completed layout must no longer be reported as partial (T11.15);
 # c. a test-only marker: qemu.py's diskboot mode (T02.15) waits for a ROOT-READY line on
 #    the console before it will even look for a login prompt, so re-open what installer run
 #    just closed and add it (never installer's own job, same as test/mkinstalled.sh's
@@ -309,7 +310,16 @@ if [ -e /dev/mapper/root ] || grep -q ' /mnt' /proc/mounts || [ -n "\$(ls /sys/c
 else
 	echo RELEASED=yes
 fi
-private_install /usr/sbin/installer run --answers /tmp/answers.toml; echo "RUN_RC=\$?"
+if partial_plan=\$(installer plan --disk /dev/vda --dry-run) &&
+    printf '%s\n' "\$partial_plan" | grep -q 'partial install found'; then echo PLAN_PARTIAL=yes; else echo PLAN_PARTIAL=no; fi
+private_install /usr/sbin/installer run --answers /tmp/answers.toml; echo "UNCONFIRMED_RC=\$?"
+private_install /usr/sbin/installer run --answers /tmp/answers.toml --wipe-and-restart; echo "RUN_RC=\$?"
+if completed_plan=\$(installer plan --disk /dev/vda --dry-run) &&
+    ! printf '%s\n' "\$completed_plan" | grep -q 'partial install found'; then
+    echo PLAN_COMPLETE=yes
+else
+    echo PLAN_COMPLETE=no
+fi
 (
 	set -e
 	cryptsetup luksOpen --key-file "$guest_pass" /dev/vda2 itest
@@ -355,7 +365,11 @@ else
 	bad "a run whose apk add fails exits 1"
 fi
 check "the failed run released the target mounts and the LUKS mapping" line "$out5" "RELEASED=yes"
-check "installer run --answers installs (right after the failed run)" line "$out5" "RUN_RC=0"
+check "installer plan detects the real failed install" line "$out5" "PLAN_PARTIAL=yes"
+check "retry without wipe-and-restart is refused" line "$out5" "UNCONFIRMED_RC=1"
+check "retry refusal requires explicit confirmation" has "$out5" "refusing without wipe-and-restart confirmation"
+check "installer run --answers --wipe-and-restart installs after the failed run" line "$out5" "RUN_RC=0"
+check "installer plan does not report a real completed install as partial" line "$out5" "PLAN_COMPLETE=yes"
 check "test-only ROOT-READY marker added" line "$out5" "MARKER_RC=0"
 
 # --- 6/7. boot the installed disk alone, twice (R19): / and /boot/efi are mounted as the

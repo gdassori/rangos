@@ -15,10 +15,13 @@
 #   installer plan --disk <disk> [--dry-run]
 #                               prints the erase list, the disk layout, and the firmware
 #                               packages picked for this machine with the reason for each;
-#                               never touches the disk, with or without --dry-run.
+#                               never writes the disk, with or without --dry-run. A partial
+#                               or unverifiable earlier installation requires --wipe-and-restart.
 #   installer run --answers <file>
 #                               scripted install; see the answers-file format below.
 #   installer run --disk <disk> --confirm-name <name> [--passphrase-file <f>] [...]
+#                               use --wipe-and-restart to explicitly erase a partial install,
+#                               in addition to the typed disk name.
 #                               the same install, options given individually instead of in
 #                               an answers file; what is not given comes from the wizard's
 #                               answers. --recovery-key-file <f> writes the recovery key to
@@ -59,7 +62,8 @@
 #                               (name, size, model, transport; tab-separated). The medium
 #                               this system was booted from is not among them.
 #   installer disk --disk <disk> --confirm-name <typed>
-#                               chooses the disk; refused unless <typed> is its name.
+#                               chooses the disk; on a partial install type
+#                               wipe-and-restart:<name> instead of its bare name.
 #   installer luks-set          asks for the disk passphrase on the terminal, twice,
 #   installer password-set      without echo (password-set: the account password). A view
 #                               has no terminal to ask on: called by one, the question is
@@ -89,6 +93,7 @@
 #   disk                 the block device to erase and install onto, e.g. "/dev/sda"
 #   confirm_name         must equal the disk's own name (`sda`, not the path) - the D11.1
 #                        typed erase confirmation; refuses before touching the disk otherwise
+#   wipe_and_restart     optional yes/no; explicit permission to erase a partial install
 #   passphrase_file      path to a file holding the LUKS passphrase; the passphrase itself
 #                        never goes in this answers file or on any argv (D11.1)
 #   hostname             the installed system's hostname
@@ -203,6 +208,87 @@ root_of() { case "$1" in *[0-9]) echo "${1}p2" ;; *) echo "${1}2" ;; esac; }
 # "/dev/sda" -> "sda".
 disk_name() { basename "$1"; }
 
+# The GPT names are written before either filesystem or the first /etc commit exists.
+# A completion record on the ESP is written only after the initial commit and all other
+# installation work are durable. It contains the root partition GUID, so an old marker
+# from a different layout cannot certify this one. The encrypted root is never unlocked
+# just to preview an erase. Earlier releases did not write this marker: their completeness
+# cannot be established without unlocking, so ask for the same extra confirmation.
+partition_name() { sed -n "s/^Partition name: '\(.*\)'$/\1/p"; }
+partition_guid() {
+	sed -n 's/^Partition unique GUID: //p' | tr 'A-F' 'a-f' |
+		grep -Ex '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' || true
+}
+install_record() { printf '%s/%s-install-complete\n' "$1" "$PRODUCT_ID"; }
+
+# Read only, isolated temporary mount. Never follow a mountpoint supplied by the disk.
+complete_install_record() (
+	esp_probe=$1 root_guid=$2
+	probe=$(mktemp -d) || exit 1
+	cleanup_probe() {
+		if mountpoint -q "$probe"; then umount "$probe" || return 1; fi
+		rmdir "$probe"
+	}
+	trap 'cleanup_probe' EXIT
+	trap 'exit 1' HUP INT TERM
+	mount -t vfat -o ro,noatime,nosuid,nodev,noexec "$esp_probe" "$probe" 2>/dev/null || exit 1
+	marker=$(head -c 38 "$(install_record "$probe")" 2>/dev/null) || exit 1
+	[ "$marker" = "$root_guid" ] || exit 1
+	umount "$probe" || exit 1
+)
+
+# Prints the two partition GUIDs only when a product layout is partial or cannot be
+# certified. A clean or foreign disk produces no output. The fingerprint binds the
+# wizard's extra confirmation to the layout it presented at the disk step.
+partial_install_id() (
+	p1=$(sgdisk -i 1 "$1" 2>/dev/null) || p1=
+	p2=$(sgdisk -i 2 "$1" 2>/dev/null) || p2=
+	n1=$(printf '%s\n' "$p1" | partition_name)
+	n2=$(printf '%s\n' "$p2" | partition_name)
+	if [ "$n1" != "${PRODUCT_ID}-esp" ] && [ "$n2" != "${PRODUCT_ID}-root" ]; then exit 0; fi
+	g1=$(printf '%s\n' "$p1" | partition_guid)
+	g2=$(printf '%s\n' "$p2" | partition_guid)
+	if [ "$n1" = "${PRODUCT_ID}-esp" ] && [ "$n2" = "${PRODUCT_ID}-root" ] &&
+		[ -n "$g2" ] && cryptsetup isLuks "$(root_of "$1")" 2>/dev/null &&
+		complete_install_record "$(esp_of "$1")" "$g2"; then
+		exit 0
+	fi
+	printf '%s:%s\n' "${g1:-unknown}" "${g2:-unknown}"
+)
+
+partial_install_notice() {
+	printf '%s\n' "  partial install found (or an earlier install cannot be verified)" \
+		"  wipe-and-restart: explicitly confirm this disk before erasing it" \
+		"  wizard: type wipe-and-restart:$(disk_name "$1"); CLI: --wipe-and-restart"
+}
+
+# Run under the installation lock, before any write to the disk. A subsequent
+# layout may have a different fingerprint, even when it is on the same device.
+require_partial_confirmation() {
+	partial=$(partial_install_id "$disk")
+	if [ -n "$partial" ] && [ "$wipe_and_restart" != yes ]; then
+		# Only the wizard's explicit confirmation of this exact layout counts.
+		if [ -z "$background" ] || [ -n "$answers" ] || [ "$(state_get disk)" != "$disk" ] ||
+			[ "$(state_get partial_confirmation)" != "$partial" ]; then
+			partial_install_notice "$disk" >&2
+			if [ -n "$background" ] && [ -z "$answers" ]; then
+				die "run: partial install found; back to disk selection: type wipe-and-restart:$want_name again, then return to install"
+			fi
+			die "run: partial install found; refusing without wipe-and-restart confirmation"
+		fi
+	fi
+}
+
+# Persist only after the root's first commit and all subsequent install work succeeded.
+# Flush the root before publishing the completion record, then flush the ESP record.
+mark_install_complete() {
+	root_guid=$(sgdisk -i 2 "$disk" | partition_guid)
+	[ -n "$root_guid" ] || die "cannot read the installed root partition GUID"
+	sync
+	printf '%s\n' "$root_guid" > "$(install_record "$target/boot/efi")"
+	sync
+}
+
 mirror_branch() {
 	MIRROR=https://dl-cdn.alpinelinux.org/alpine
 	BRANCH=v3.25
@@ -237,6 +323,7 @@ cmd_plan() {
 	root=$(root_of "$disk")
 	bytes=$(blockdev --getsize64 "$disk" 2>/dev/null || echo 0)
 	echo "installer: plan for $disk (nothing is changed)"
+	if [ -n "$(partial_install_id "$disk")" ]; then partial_install_notice "$disk"; fi
 	echo "  erase: the entire disk $disk (all existing partitions and data)"
 	echo "  size:  $bytes bytes"
 	echo "  new layout (GPT, D04.12):"
@@ -1380,6 +1467,7 @@ cmd_run() {
 	answers=
 	disk=
 	confirm_name=
+	wipe_and_restart=
 	passfile=
 	hostname_val=
 	user_val=
@@ -1403,6 +1491,7 @@ cmd_run() {
 			--disk=*) disk=${1#*=}; shift ;;
 			--confirm-name) [ $# -ge 2 ] || die "--confirm-name needs a name"; confirm_name=$2; shift 2 ;;
 			--confirm-name=*) confirm_name=${1#*=}; shift ;;
+			--wipe-and-restart) wipe_and_restart=yes; shift ;;
 			--recovery-key-file) [ $# -ge 2 ] || die "--recovery-key-file needs a file"; recfile=$2; shift 2 ;;
 			--passphrase-file) [ $# -ge 2 ] || die "--passphrase-file needs a file"; passfile=$2; shift 2 ;;
 			--hostname) [ $# -ge 2 ] || die "--hostname needs a value"; hostname_val=$2; shift 2 ;;
@@ -1419,6 +1508,7 @@ cmd_run() {
 		[ -f "$answers" ] || die "no such answers file: $answers"
 		disk=$(toml_get disk "$answers")
 		confirm_name=$(toml_get confirm_name "$answers")
+		[ -n "$wipe_and_restart" ] || wipe_and_restart=$(toml_get wipe_and_restart "$answers")
 		passfile=$(toml_get passphrase_file "$answers")
 		hostname_val=$(toml_get hostname "$answers")
 		user_val=$(toml_get user "$answers")
@@ -1436,6 +1526,7 @@ cmd_run() {
 		extra_pkgs=$(state_get packages_extra)
 		[ -n "$serial_console" ] || serial_console=$(state_get serial_console)
 	fi
+	yes_or_no "$wipe_and_restart" || die "run: wipe_and_restart is yes or no"
 	yes_or_no "$serial_console" || die "run: serial_console is yes or no, not '$serial_console'; refusing before touching the disk"
 	run_from=$(serial_line)
 
@@ -1471,6 +1562,8 @@ cmd_run() {
 	if mountpoint -q "$target" 2>/dev/null; then
 		die "run: $target is already a mount point; refusing before touching the disk"
 	fi
+
+	require_partial_confirmation
 
 	mirror_branch
 
@@ -1709,6 +1802,7 @@ ENTRY
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git
 	carry_wifi
+	mark_install_complete
 
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
 	log "done; $disk is ready to boot"
@@ -2036,7 +2130,7 @@ cmd_set() {
 				*) die "set luks: on or off, not '$2'" ;;
 			esac ;;
 		serial_console) yes_or_no "$2" || die "set serial_console: yes or no, not '$2'" ;;
-		disk | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
+		disk | confirm_name | partial_confirmation | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
 			die "set: $1 has a verb of its own (installer help)" ;;
 	esac
 	state_set "$1" "$2"
@@ -2197,9 +2291,16 @@ cmd_disk() {
 		die "disk: $d is not a disk to install onto"
 	fi
 	[ -n "$typed" ] || die "disk: no name typed; nothing is recorded"
-	[ "$typed" = "$name" ] || die "disk: '$typed' is not the selected disk's name ($name)"
+	partial=$(partial_install_id "$d")
+	if [ -n "$partial" ]; then
+		[ "$typed" = "wipe-and-restart:$name" ] ||
+			die "disk: partial install found; type wipe-and-restart:$name to choose it"
+	else
+		[ "$typed" = "$name" ] || die "disk: '$typed' is not the selected disk's name ($name)"
+	fi
 	state_set disk "$d"
-	state_set confirm_name "$typed"
+	state_set confirm_name "$name"
+	state_set partial_confirmation "$partial"
 	state_set said "ok: $d is chosen; nothing on it is changed yet"
 	exit 0
 }
@@ -2301,7 +2402,7 @@ cmd_show() {
 				'') echo "not started" ;;
 				running) echo "running: do not switch the machine off" ;;
 				done) echo "done: take the installation medium out, then restart" ;;
-				failed) echo "failed: the progress above ends with the reason; it can be run again" ;;
+				failed) echo "failed: see the progress above. To retry a partial install, go back to disk selection and explicitly confirm it again." ;;
 				killed) echo "stopped before its end: its process was killed; restart the machine before another install" ;;
 			esac ;;
 		*) die "show: unknown: $1" ;;
@@ -2351,7 +2452,7 @@ cmd_help() {
 	fi
 	case $1 in
 		network) echo "network: Ethernet connects by itself; Wi-Fi needs NetworkManager on the medium. The step can be skipped, but the install itself downloads packages (installer net-state to check)." ;;
-		disk) echo "disk: pick the disk to erase; type its exact name to choose it (installer plan --disk <disk> to preview, with the firmware picked for this machine; nothing is changed). The medium this installer runs from is not listed." ;;
+		disk) echo "disk: pick the disk to erase; type its exact name to choose it (for a partial install, type wipe-and-restart:<name>; installer plan --disk <disk> to preview, with the firmware picked for this machine; nothing is changed). The medium this installer runs from is not listed." ;;
 		luks) echo "luks: the disk-encryption passphrase, asked twice on the terminal, never shown; the disk is always encrypted." ;;
 		user) echo "user: the one account's name and password (asked on the terminal), plus the hostname." ;;
 		agent) echo "agent: optional; this version leaves the agent for the installed system." ;;

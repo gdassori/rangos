@@ -9,6 +9,7 @@ log progress "Progress" <- installer log
 text state "Install" <- installer show install  every 2s
 text key "Recovery key (write it down; shown only here)" <- installer recovery-key  every 2s
 text said "Installer" <- installer said  every 2s
+button "Back: disk selection" -> installer step disk
 button "Back: local model" -> installer step model
 button "Restart" -> installer reboot  confirm
 button "Power off" -> installer poweroff  confirm

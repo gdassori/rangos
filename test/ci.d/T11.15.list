@@ -1,0 +1,3 @@
+# Read-only partial-install detection and confirmation (T11.15).
+test/installer-partial.sh
+test/installer-partial-vm.sh
