@@ -393,8 +393,9 @@ rang launcher query --json "" > /tmp/launcher-empty.out 2>&1
 echo "LAUNCHER-EMPTY: rc=$? $(head -c 1 /tmp/launcher-empty.out)"
 echo "LAUNCHER-CACHE: $(stat -c '%a %U' "$HOME"/.cache/*/launcher/index 2>&1)"
 # T08.6: the installed user's CLI and other consumers share this exact palette.
-. /etc/os-release
-palette=/usr/share/$ID/theme/palette
+# The installed system's base os-release need not name this product: use the
+# recipe ID passed by the host, the same ID the installer uses for its data.
+palette=/usr/share/$product_id/theme/palette
 echo "THEME-PALETTE: $(stat -c '%a %U:%G' "$palette" 2>&1) $(sha256sum "$palette" | cut -d ' ' -f 1)"
 # T04.13: what the root-run boot script recorded about /etc/.git (see 5c above).
 R=/run/etc-git
@@ -437,6 +438,7 @@ echo ---etc-git-commit---
 cat $R/body
 GUEST
 )
+cmd=$(printf "product_id='%s'\n%s\n" "$PRODUCT_ID" "$cmd")
 
 n=1
 while [ "$n" -le 2 ]; do
