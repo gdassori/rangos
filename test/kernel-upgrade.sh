@@ -164,6 +164,14 @@ echo "FIRST-CMDLINE-FILES: $(find /etc -path /etc/.git -prune -o -type f -exec g
 echo "FIRST-HOOK: $(readlink -f /etc/kernel-hooks.d/50-boot-image.hook) $(stat -Lc '%a %U:%G' /etc/kernel-hooks.d/50-boot-image.hook)"
 echo "FIRST-TRACKED: $(g ls-files kernel kernel-hooks.d/50-boot-image.hook | tr '\n' ' ')"
 echo "FIRST-ETC: $(g status --porcelain --untracked-files=all | tr '\n' ' ')"
+# T08.2: the one test of an installed disk that has a network card and does nothing before this.
+i=0
+until [ "$(cat /run/os/net.state 2>/dev/null)" = "eth0 up" ] || [ "$i" -ge 10 ]; do i=$((i + 1)); sleep 1; done
+echo "FIRST-NETSTATE: $(cat /run/os/net.state) $(rc-service os-netstate status 2>&1 | sed 's/.*status: //')"
+echo "FIRST-STATUS: $(/usr/libexec/os/os-status | sed 's/[0-2][0-9]:[0-5][0-9]$/HH:MM/')"
+# The start of a process, in ticks since the start of the machine.
+since() { cut -d' ' -f22 "/proc/$(pidof "$1" | awk '{ print $NF }')/stat"; }
+if [ "$(since os-netstate)" -le "$(since greetd)" ]; then echo "FIRST-ORDER: os-netstate, greetd"; else echo "FIRST-ORDER: greetd, os-netstate"; fi
 echo "FIRST-OLD-INITRAMFS: $(ls /boot/initramfs* 2>/dev/null | wc -l)"
 
 # The other version: its repository, and the world file asks for it. Recorded by hand; what
@@ -200,6 +208,8 @@ other=$(tagval "$first" OTHER)
 v2="${other%-r*}-${other##*-r}-lts"
 check "boot 1: the installed disk boots the kernel the installer put in the image: $v1" \
 	all "$first" "NET: 1" "ROOT-RC: 0" "FIRST-IMAGE: $v1" "FIRST-MODULES: $v1 "
+check "boot 1: the status line of an installed system has its network, from a service that starts before the login (T08.2)" \
+	all "$first" "FIRST-NETSTATE: eth0 up started" "FIRST-STATUS: agent:off  net:eth  bat:n/a  HH:MM" "FIRST-ORDER: os-netstate, greetd"
 check "boot 1: no older image yet" all "$first" "FIRST-BEFORE: none" "FIRST-FILES: linux-lts.efi "
 check "the kernel command line the installer wrote is in one file, /etc/kernel/cmdline: in the image and in /proc/cmdline as there" \
 	all "$first" "FIRST-CMDLINE: that of /etc/kernel/cmdline" "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline" "FIRST-CMDLINE-FILES: /etc/kernel/cmdline "

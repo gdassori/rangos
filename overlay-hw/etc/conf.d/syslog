@@ -1,3 +1,7 @@
-# Live medium (D03.8): the log is a ring buffer of 256 KiB in memory, read with `logread`.
+# D03.8. With the root in memory (the live medium) the log is a ring buffer of 256 KiB, read
+# with `logread`; on an installed system it is /var/log/messages, 2 MiB and 8 older ones.
 # -t: the time a message arrives, not the one its sender wrote.
-SYSLOGD_OPTS="-t -C256"
+case $(awk '$2 == "/" { t = $3 } END { print t }' /proc/mounts) in
+	rootfs | tmpfs | ramfs) SYSLOGD_OPTS="-t -C256" ;;
+	*) SYSLOGD_OPTS="-t -s 2048 -b 8" ;;
+esac

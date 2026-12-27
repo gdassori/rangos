@@ -1,25 +1,66 @@
 #!/bin/sh
-# tmux status-right source (D08.2): `agent:<id|off>  net:<...|off>  bat:<...|n/a>  HH:MM`.
-# Reads files other services write; never polls NetworkManager or spawns per-interval work.
-# net.state (os-netstate, T08.2) and the battery sysfs are not this task's job: both degrade
-# to a plain "off"/"n/a" field when absent instead of failing the whole status line.
+# The right side of tmux's status line (D08.2): `agent:<id|off>  net:<...>  bat:<...>  HH:MM`.
+#   net   <SSID> 72% (Wi-Fi), eth (a cable), portal, off
+#   bat   87%+ (charging), 23%-, n/a (no battery)
+#   disk  full, and only while os-diskwatch has a notice (from 90 % on; a login shows its text)
+# It runs every five seconds: it reads files other services write (agent.state: `rang agent use`;
+# net.state: os-netstate, the lines are described in D08.2; disk.notice: os-diskwatch) and the battery's, and asks nothing
+# of a service. A file that is not there is "off" ("n/a" for the battery).
+# tmux expands what this prints (#{...}, #[...], #(...)), and the name of a Wi-Fi network is
+# anybody's choice. So every # that comes out of a file is doubled, which tmux shows as one #.
+# On a terminal it prints the same fields as plain text.
+# OS_STATUS_RUN, OS_STATUS_POWER: other directories, for the tests.
+run=${OS_STATUS_RUN:-/run/os}
+power=${OS_STATUS_POWER:-/sys/class/power_supply}
+tty=
+[ -t 1 ] && tty=1
 
-agent=$(cat /run/os/agent.state 2>/dev/null)
-[ -n "$agent" ] || agent=off
+# first <file>: its first line, or nothing, in $line.
+first() { line=; [ -r "$1" ] && read -r line < "$1"; }
 
-net=$(cat /run/os/net.state 2>/dev/null)
-[ -n "$net" ] || net=off
+# field <name> <value> [alert]: the field, safe for tmux; with a third word, in red.
+field() {
+	rest=$2 safe=
+	if [ -z "$tty" ]; then
+		while :; do
+			case $rest in
+				*"#"*) safe="$safe${rest%%"#"*}##"; rest=${rest#*"#"} ;;
+				*) break ;;
+			esac
+		done
+	fi
+	out=$1:$safe$rest
+	[ -z "${3:-}" ] || [ -n "$tty" ] || out="#[fg=white,bg=red]$out#[default]"
+	printf '%s  ' "$out"
+}
 
-bat=n/a
-for b in /sys/class/power_supply/BAT*; do
-	[ -d "$b" ] || continue
-	cap=$(cat "$b/capacity" 2>/dev/null) || continue
-	st=$(cat "$b/status" 2>/dev/null)
-	case "$st" in
-		Charging) bat="${cap}%+" ;;
-		*) bat="${cap}%-" ;;
-	esac
+first "$run/agent.state"
+field agent "${line:-off}"
+
+first "$run/net.state"
+case $line in
+	"" | off) field net off alert ;;
+	e*" up") field net eth ;;
+	*" up") field net "${line% up}" ;; # connected, and nothing more is known of it
+	*) field net "$line" ;;
+esac
+
+bat=n/a alert=
+for b in "$power"/BAT*; do
+	first "$b/capacity"
+	case $line in "" | *[!0-9]*) continue ;; esac
+	cap=$line
+	first "$b/status"
+	if [ "$line" = Charging ]; then
+		bat="$cap%+"
+	else
+		bat="$cap%-"
+		[ "$cap" -ge 15 ] || alert=1
+	fi
 	break
 done
+field bat "$bat" $alert
 
-printf 'agent:%s  net:%s  bat:%s  %s' "$agent" "$net" "$bat" "$(date +%H:%M)"
+[ ! -s "$run/disk.notice" ] || field disk full alert
+
+date +%H:%M
