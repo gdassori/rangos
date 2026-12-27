@@ -261,9 +261,13 @@ under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke t
 (`test/smoke-desktop.sh`: sway, a browser against `https://github.com`, then three views
 that `vw run` draws in a terminal window, a screenshot of each), and every test listed in
 `test/ci.list` and its drop-ins `test/ci.d/*.list`
-(a new test adds a file there, one per task). One of them, `test/matrix-test.sh`, runs the
-pull-request tier of the test matrix. Runs on `main` publish their report to
-GitHub Pages:
+(a new test adds a file there, one per task). The images of all variants are built once, in
+one job; the tests then run on them in ten jobs at the same time, and a last job, `test`,
+joins the results. `test/ci-parts.py` divides the tests by the durations in `test/ci-seconds`
+(`test/ci-parts.py plan` shows who runs what), and the run is red unless every line of the
+lists ran exactly once and passed, on the images that were built. One of the tests,
+`test/matrix-test.sh`, runs the pull-request tier of the test matrix. Runs on `main` publish
+their report to GitHub Pages:
 
 https://gdassori.github.io/rangos/
 
@@ -298,7 +302,7 @@ the report are not (`site/test.py` checks this without a VM).
 
 ### The film of a run
 
-After the tests, the job boots the installed disk of the graphical smoke test once more, in a
+After the graphical smoke test, its job boots the disk that test installed once more, in a
 virtual machine with a screen, and uses it as a person would: the passphrase (the only question of the login), sway,
 a terminal with `vw run services` and `vw run processes` (an action asks before it runs, and is
 answered no) and `rang session`, the launcher, the browser and a page, the logout and the login
