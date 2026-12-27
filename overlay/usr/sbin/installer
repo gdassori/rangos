@@ -643,7 +643,8 @@ install_locked() {
 # adds no file to the target, it keeps them there whatever becomes of that dependency.
 # kernel-hooks (T02.18, D02.9): runs what makes the boot image after every change of the
 # kernel, whoever made it (install_boot_image).
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
+# dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -857,7 +858,8 @@ usb[0-9]+	root:root 0660 ! */lib/mdev/usbdev
 MDEVCONF
 	echo 'mdev=/etc/mkinitfs/mdev.conf' >> "$target/etc/mkinitfs/mkinitfs.conf"
 	rm -f "$target/boot/initramfs-lts" "$target"/lib/modules/*/initramfs-suffix
-	in_target /usr/libexec/os/boot-image || die "the boot image of $target could not be made"
+	# --unchecked: nothing has booted from this disk, and its ESP was made a moment ago.
+	in_target /usr/libexec/os/boot-image --unchecked || die "the boot image of $target could not be made"
 	[ -s "$target$BOOT_IMAGE" ] || die "no boot image written"
 }
 
@@ -953,6 +955,51 @@ carry_wifi() {
 	[ "$cw_n" -eq 0 ] || log "Wi-Fi networks joined on this medium and carried over: $cw_n"
 	[ "$cw_unknown" -eq 0 ] || log "Wi-Fi networks not carried over, because this medium was never connected to them: $cw_unknown"
 	[ "$cw_failed" -eq 0 ] || log "WARNING: Wi-Fi networks joined on this medium that could not be carried over: $cw_failed. Join them again on the installed system: nmtui, or nmcli --ask device wifi connect <network>"
+}
+
+# install_login_text (F93): what a text login shows is this medium's own text, not that of the
+# packages alpine-release and alpine-baselayout, which own the two files. An upgrade of theirs
+# leaves a file under /etc that was changed as it is, and puts its own beside it (.apk-new).
+install_login_text() {
+	for t in issue motd; do
+		[ -s "/etc/$t" ] || die "no /etc/$t on this medium (it is part of the image)"
+		cp "/etc/$t" "$target/etc/$t"
+		chown 0:0 "$target/etc/$t"
+		chmod 644 "$target/etc/$t"
+	done
+}
+
+# install_esp_check (F93, D02.9): the check of the ESP before each mount at boot. A service of
+# its own and not the number in /etc/fstab: what it does with a damaged one is in the program.
+install_esp_check() {
+	[ -x /usr/libexec/os/esp-check ] || die "no /usr/libexec/os/esp-check on this medium (it is part of the image)"
+	cp /usr/libexec/os/esp-check "$target/usr/libexec/os/esp-check"
+	cat > "$target/etc/init.d/os-esp-check" <<'ESPCHECK'
+#!/sbin/openrc-run
+# Written by the installer. Checks the EFI system partition before it is mounted. The boot
+# waits for it and goes on whatever it finds: nothing needs this service.
+description="Check the EFI system partition"
+
+depend() {
+	need root
+	after fsck modules
+	before localmount
+	keyword -timeout
+}
+
+start() {
+	ebegin "Checking the EFI system partition"
+	/usr/libexec/os/esp-check
+	# Started, whatever it found: a service that failed is started again with the next runlevel,
+	# when the partition is mounted and cannot be checked. What it found is in
+	# /run/os/esp.notice, or it is in order and /run/esp.checked is there. Every login shows
+	# the notice, so the line "Did not start" (F97) does not name this service.
+	eend 0
+}
+ESPCHECK
+	chown 0:0 "$target/usr/libexec/os/esp-check" "$target/etc/init.d/os-esp-check"
+	chmod 755 "$target/usr/libexec/os/esp-check" "$target/etc/init.d/os-esp-check"
+	ln -sf /etc/init.d/os-esp-check "$target/etc/runlevels/boot/os-esp-check"
 }
 
 # install_mise_profile (T05.7, D05.4): the settings mise runs with on the installed system,
@@ -1283,9 +1330,11 @@ DISKCRON
 	sed -i 's|^CRON_OPTS="-c /etc/crontabs"$|CRON_OPTS="-c /etc/crontabs -l 9"|' "$target/etc/conf.d/crond"
 	ln -sf /etc/init.d/crond "$target/etc/runlevels/default/crond"
 	cat > "$target/etc/profile.d/diskwatch.sh" <<'DISKPROFILE'
-# Written by the installer. What os-diskwatch has to say while the disk is nearly full.
+# Written by the installer. What os-diskwatch has to say while the disk is nearly full, and
+# esp-check when the partition the machine starts from is damaged. The launcher on the first
+# console shows the same files: /usr/libexec/os/session-tty names them for it.
 case $- in
-	*i*) if [ -s /run/os/disk.notice ]; then cat /run/os/disk.notice; fi ;;
+	*i*) cat /run/os/disk.notice /run/os/esp.notice 2>/dev/null || : ;;
 esac
 DISKPROFILE
 	chown 0:0 "$target/etc/profile.d/diskwatch.sh"
@@ -1584,8 +1633,10 @@ run_install() {
 	[ -n "$espuuid" ] || die "no filesystem UUID for $esp"
 	cat > "$target/etc/fstab" <<FSTAB
 UUID=$rootuuid	/		ext4	rw,relatime		0 1
-UUID=$espuuid	/boot/efi	vfat	rw,relatime		0 2
+UUID=$espuuid	/boot/efi	vfat	rw,relatime		0 0
 FSTAB
+	# The 0 at the end of the ESP's line: it is checked by a service of its own
+	# (install_esp_check).
 	# No /etc/crypttab: the LUKS root is unlocked by the initramfs from the kernel command
 	# line baked into the UKI below (cryptroot=/cryptdm=), not from a crypttab entry (D11.1:
 	# "if the boot path uses it" - this one does not).
@@ -1662,6 +1713,8 @@ ENTRY
 	install_netstate
 
 	log "network at boot, the package front door (ao), the lookup for missing commands, and what an agent reads about this system"
+	install_login_text
+	install_esp_check
 	install_network
 	install_ao
 	install_mise_profile
