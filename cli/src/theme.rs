@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const PRODUCT_ID: &str = env!("RANG_PRODUCT_ID");
 const PALETTE: &str = include_str!("../data/theme.palette");
 const THEMES: [&str; 3] = ["os-dark", "os-light", "high-contrast"];
-const TOKENS: [&str; 12] = [
-    "background", "foreground", "accent", "warning", "error", "card",
+const TOKENS: [&str; 13] = [
+    "background", "foreground", "accent", "warning", "error", "success", "card",
     "selected", "hairline", "box_line", "muted", "fin_middle", "fin_end",
 ];
 const THEME_HELP: &str = "usage: rang theme [os-dark|os-light|contrast] [--json]\n";
@@ -110,11 +110,25 @@ fn config_dir() -> Result<PathBuf, String> {
 
 /// Resolve the active palette without changing the user's settings. A new
 /// session consumes the same canonical tokens as the generated fragments.
-pub(crate) fn current_colours() -> Result<Colours, String> {
-    let dir = config_dir()?;
-    let _lock = lock(&dir, false)?;
-    let state = read_state(&dir)?;
+pub(crate) fn current_colours(err: &mut dyn Write) -> Result<Colours, String> {
+    session_palette(config_dir().and_then(|dir| read_colours(&dir)), err)
+}
+
+fn read_colours(dir: &Path) -> Result<Colours, String> {
+    let _lock = lock(dir, false)?;
+    let state = read_state(dir)?;
     palette(&palette_source()?, &state.theme)
+}
+
+fn session_palette(colours: Result<Colours, String>, err: &mut dyn Write) -> Result<Colours, String> {
+    match colours {
+        Ok(colours) => Ok(colours),
+        Err(_) => {
+            // A colour preference is never a prerequisite to opening a session.
+            let _ = writeln!(err, "rang session: cannot read UI settings or palette; using os-dark");
+            palette(PALETTE, "os-dark")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -190,9 +204,9 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
     // No arbitrary strings from the user's config enter any generated command.
     vec![
         ("foot.ini", format!(
-            "# Managed by rang theme\n[main]\nfont=DejaVu Sans Mono:size={size:.2}\n[colors]\nbackground={}\nforeground={}\nselection-background={}\nselection-foreground={}\nregular7={}\ndim7={}\n",
+            "# Managed by rang theme\n[main]\nfont=DejaVu Sans Mono:size={size:.2}\n[colors-dark]\nbackground={}\nforeground={}\nselection-background={}\nselection-foreground={}\nregular1={}\nregular2={}\nregular7={}\nbright1={}\nbright2={}\ndim7={}\n",
             rgb("background"), rgb("foreground"), rgb("selected"), rgb("foreground"),
-            rgb("foreground"), rgb("muted"))),
+            rgb("error"), rgb("success"), rgb("foreground"), rgb("error"), rgb("success"), rgb("muted"))),
         ("sway.conf", format!(
             "# Managed by rang theme\nclient.focused {accent} {selected} {fg} {accent} {accent}\nclient.focused_inactive {line} {card} {fg} {line} {line}\nclient.unfocused {line} {bg} {fg} {line} {line}\nclient.urgent {error} {card} {fg} {error} {error}\noutput * scale {}\n",
             state.scale)),
@@ -204,11 +218,11 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
         ("tmux.conf", format!(
             "# Managed by rang theme\nset -g status-style 'fg={fg},bg={bg}'\nset -g window-status-current-style 'fg={fg},bg={selected},bold'\nset -g pane-border-style 'fg={line}'\nset -g pane-active-border-style 'fg={accent}'\nset -g message-style 'fg={fg},bg={card}'\n")),
         ("console.palette", {
-            // The three backgrounds occupy entries 0-7, as required by Linux VT SGR.
-            // The launcher marks the prompt and selected row in bright blue (entry 12).
-            // The console uses the plain accent for those marks in every theme.
-            let roles = ["background", "card", "selected", "warning", "accent", "error",
-                "box_line", "foreground", "muted", "warning", "accent", "error",
+            // Linux VT backgrounds can use entries 0-7 only. Reserve magenta/cyan
+            // for the surfaces; ordinary SGR 31/32 (e.g. git diff) remain readable.
+            // Entry 12 is the launcher's bright-blue accent mark.
+            let roles = ["background", "error", "success", "warning", "accent", "card",
+                "selected", "foreground", "muted", "error", "success", "warning",
                 "accent", "fin_end", "box_line", "foreground"];
             roles.iter().enumerate().map(|(i, role)| format!("\x1b]P{i:x}{}", rgb(role))).collect()
         }),
@@ -317,7 +331,11 @@ pub fn run(verb: &str, args: &[String], out: &mut dyn Write, err: &mut dyn Write
         let dir = config_dir()?;
         let changed = change != Change::Inspect;
         let _lock = lock(&dir, changed)?;
-        let mut state = read_state(&dir)?;
+        let (mut state, repair) = match read_state(&dir) {
+            Ok(state) => (state, false),
+            Err(_) if changed => (State::default(), true),
+            Err(reason) => return Err(reason),
+        };
         match change {
             Change::Inspect => {}
             Change::Theme(name) => state.theme = name,
@@ -325,7 +343,13 @@ pub fn run(verb: &str, args: &[String], out: &mut dyn Write, err: &mut dyn Write
             Change::Motion(on) => state.motion = on,
         }
         let colours = palette(&palette_source()?, &state.theme)?;
-        if changed { save(&dir, &state, &colours)?; }
+        if changed {
+            // save still checks the pointer and refuses an unmanaged path.
+            save(&dir, &state, &colours)?;
+            if repair {
+                let _ = writeln!(err, "rang {verb}: damaged UI settings replaced; unspecified settings reset to defaults");
+            }
+        }
         if json {
             writeln!(out, "{}", json_state(&state, &colours))
         } else {
@@ -366,6 +390,8 @@ mod tests {
         let colours = palette(PALETTE, &state.theme).unwrap();
         let generated: BTreeMap<_, _> = fragments(&state, &colours).into_iter().collect();
         assert!(generated["foot.ini"].contains("size=18.00"));
+        assert!(generated["foot.ini"].contains("[colors-dark]"));
+        assert!(!generated["foot.ini"].contains("[colors]"));
         assert!(generated["foot.ini"].contains("regular7=ffffff"));
         assert!(generated["foot.ini"].contains("dim7=ffffff"));
         assert!(generated["sway.conf"].contains("output * scale 1.5"));
@@ -386,7 +412,33 @@ mod tests {
             let generated: BTreeMap<_, _> = fragments(&state, &colours).into_iter().collect();
             let accent = colours["accent"].trim_start_matches('#');
             assert!(generated["console.palette"].contains(&format!("\x1b]Pc{accent}")), "{theme}");
+            for (index, role) in [(1, "error"), (2, "success"), (5, "card"), (6, "selected"),
+                                  (9, "error"), (10, "success")] {
+                let rgb = colours[role].trim_start_matches('#');
+                assert!(generated["console.palette"].contains(&format!("\x1b]P{index:x}{rgb}")), "{theme}/{role}");
+            }
         }
+    }
+
+    #[test]
+    fn damaged_settings_are_read_only_at_session_start() {
+        let dir = std::env::temp_dir().join(format!("theme-session-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let state = State { theme: "os-light".into(), ..State::default() };
+        save(&dir, &state, &palette(PALETTE, &state.theme).unwrap()).unwrap();
+        let ui = dir.join("theme/ui.conf");
+        fs::write(&ui, "scale=9\n").unwrap();
+        let pointer = fs::read_link(dir.join("theme")).unwrap();
+        for missing in [false, true] {
+            if missing { fs::remove_file(&ui).unwrap(); }
+            let mut err = Vec::new();
+            assert_eq!(session_palette(read_colours(&dir), &mut err).unwrap(), embedded_palette("os-dark"));
+            assert_eq!(String::from_utf8(err).unwrap().lines().count(), 1);
+            assert_eq!(fs::read_link(dir.join("theme")).unwrap(), pointer);
+            if missing { assert!(!ui.exists()); }
+            else { assert_eq!(fs::read_to_string(&ui).unwrap(), "scale=9\n"); }
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -16,7 +16,7 @@ Every command accepts `--json`. The object has `theme`, numeric `scale`, boolean
 `high_contrast` and `gradient`, `motion_ms` (120 or 0), and `palette` (the named sRGB
 colours). Launcher consumers should read these tokens instead of defining colours themselves. On a selected
 row use foreground for all text. The fin is decorative and never carries text. The
-foreground/muted/accent/warning/error against background/card and foreground against
+foreground/muted/accent/warning/error/success against background/card and foreground against
 selected must have contrast >= 7:1; the console box line against background >= 3:1.
 
 The user's settings are under the product directory in `XDG_CONFIG_HOME` (or
@@ -25,7 +25,15 @@ directory is an atomic pointer to one of two managed snapshots, and contains `fo
 `tmux.conf` and `console.palette`. Updates are serialized; if fragment generation fails, the previous snapshot stays active. These are managed files. User-authored application
 configuration is never overwritten. A consumer can include the relevant fragment,
 or pass the generated file to the respective program as its config. The console palette
-contains the Linux VT escape sequences, for use on a real virtual terminal only.
+contains the Linux VT escape sequences, for use on a real virtual terminal only. ANSI
+red/green (entries 1/2 and 9/10) are readable error/success text; the card and selected
+backgrounds occupy the less commonly used magenta/cyan slots 5/6. Foot 1.28 reads the
+generated `[colors-dark]` section for every selection.
+
+If managed settings are damaged, inspection reports the error, a new session warns once
+and uses the embedded dark palette, and an explicit theme/scale/motion command repairs
+the managed snapshot. Unspecified settings reset to defaults; an unmanaged pointer
+is not overwritten.
 
 Integration of these fragments into the default graphical session is part of the ongoing
 desktop/launcher work. This command does not restart applications or change unrelated

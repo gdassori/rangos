@@ -222,7 +222,7 @@ fn start(err: &mut dyn Write) -> Result<(), String> {
     let config = if ask(&["list-sessions"]).is_some() {
         None
     } else {
-        let palette = crate::theme::current_colours()?;
+        let palette = crate::theme::current_colours(err)?;
         Some(config(&shell, Path::new(STATUS).exists(), &own_files(), &palette))
     };
     let me = std::env::current_exe().map_err(|e| format!("cannot tell the path of this program: {e}"))?;

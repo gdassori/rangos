@@ -7,12 +7,12 @@ from pathlib import Path
 
 THEMES = ("os-dark", "os-light", "high-contrast")
 TOKENS = {
-    "background", "foreground", "accent", "warning", "error", "card",
+    "background", "foreground", "accent", "warning", "error", "success", "card",
     "selected", "hairline", "box_line", "muted", "fin_middle", "fin_end",
 }
 # On the selected row every text role uses foreground. The fin has no text.
 TEXT_PAIRS = [
-    (fg, bg) for fg in ("foreground", "muted", "accent", "warning", "error")
+    (fg, bg) for fg in ("foreground", "muted", "accent", "warning", "error", "success")
     for bg in ("background", "card")
 ] + [("foreground", "selected")]
 BOUNDARY_PAIRS = [("box_line", "background")]

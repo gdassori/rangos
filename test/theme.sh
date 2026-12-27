@@ -38,6 +38,19 @@ rc=0
 rang ui scale NaN --json || rc=$?
 test "$rc" -eq 2
 echo "AFTER=$(rang theme --json)"
+# A broken managed snapshot must be repairable, but inspection is read-only.
+printf "scale=9\n" > "$dir/ui.conf"
+rc=0
+rang theme --json >/dev/null 2>"$HOME/inspect.err" || rc=$?
+test "$rc" -eq 1
+grep -qx "scale=9" "$dir/ui.conf"
+rang theme os-light --json > "$HOME/repaired.json" 2>"$HOME/repair.err"
+grep -q "damaged UI settings replaced" "$HOME/repair.err"
+echo "REPAIRED=$(cat "$HOME/repaired.json")"
+rm "$dir/ui.conf"
+rang ui scale 1.5 --json > "$HOME/repaired.json" 2>"$HOME/repair.err"
+grep -q "damaged UI settings replaced" "$HOME/repair.err"
+echo "MISSING_REPAIRED=$(cat "$HOME/repaired.json")"
 ')
 printf '%s\n' "$out" > "$tmp/guest.log"
 python3 - "$tmp/guest.log" cli/data/theme.palette <<'PY'
@@ -52,7 +65,7 @@ for line in Path(sys.argv[1]).read_text().splitlines():
     key, _, value = line.partition("=")
     if key == "PALETTE_SUM":
         palette_sum = value
-    if key in ("DEFAULT", "CONTRAST", "SCALE", "MOTION", "LIGHT", "PERSIST", "AFTER"):
+    if key in ("DEFAULT", "CONTRAST", "SCALE", "MOTION", "LIGHT", "PERSIST", "AFTER", "REPAIRED", "MISSING_REPAIRED"):
         rows[key] = json.loads(value)
 assert palette_sum == hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest()
 assert rows["DEFAULT"]["theme"] == "os-dark"
@@ -65,5 +78,26 @@ assert rows["LIGHT"]["theme"] == "os-light"
 assert rows["LIGHT"]["scale"] == 1.5
 assert rows["LIGHT"]["motion_ms"] == 0
 assert rows["LIGHT"] == rows["PERSIST"] == rows["AFTER"]
-print("ok   - theme, contrast, scale and motion JSON, generated fragments and persisted settings")
+assert rows["REPAIRED"]["theme"] == "os-light"
+assert rows["REPAIRED"]["scale"] == 1.0 and rows["REPAIRED"]["motion_ms"] == 120
+assert rows["MISSING_REPAIRED"]["theme"] == "os-dark"
+assert rows["MISSING_REPAIRED"]["scale"] == 1.5
+print("ok   - theme, contrast, scale and motion JSON, generated fragments, persistence and explicit repair")
 PY
+
+# The desktop variant is the one containing foot. Check each actual generated configuration,
+# not just the keys in a text file.
+. ./recipe.conf
+desktop=out/desktop
+[ "$VARIANT" != desktop ] || desktop=out
+[ -s "$desktop/$PRODUCT_ID.efi" ] || VARIANT=desktop ./build.sh all
+IMAGE="$PWD/$desktop/$PRODUCT_ID.efi" test/run.sh '
+set -eu
+export XDG_CONFIG_HOME=$(mktemp -d)
+. /etc/os-release
+for theme in os-dark os-light contrast; do
+    rang theme "$theme" >/dev/null
+    foot --check-config -c "$XDG_CONFIG_HOME/$ID/theme/foot.ini"
+    echo "ok   - foot accepts $theme"
+done
+'

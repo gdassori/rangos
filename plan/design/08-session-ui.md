@@ -691,7 +691,9 @@ machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 5178
   foreground, SGR 30-37 for entries 0-7 and 90-97 for 8-15), 16 of 16 with the kernel's font and 16 of 16
   with `ter-v16n` (512 glyphs). `ESC ] R` restores the default. A background can name entries 0-7 only: SGR
   101 draws entry 1, not entry 9, so a token used as a background (card, selected row) has to be one of the
-  first eight entries.
+  first eight entries. T08.6 reserves slots 5 (card) and 6 (selected); normal red and green
+  (1 and 2, also bright 9 and 10) use the contrast-checked error and success tokens, so ordinary
+  diff text remains readable. Entry 12 is the launcher accent.
 - `Alt+Enter`. A program reading vt1 in raw mode gets the two bytes `1b 0d` (ESC, CR); Enter alone gives
   `0d`. `showkey -a` prints `27 0033 0x1b` and `13 0015 0x0d`. Keyboard in Unicode (UTF-8) mode, the
   kernel's default keymap (the image loads none).
