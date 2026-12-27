@@ -6,7 +6,10 @@
 #   2. the installed disk: files are planted in the caches of apk and mise, next to them, and
 #      behind links in them; the root file system is filled to 96 % and nothing is started by
 #      hand: cron has to. The clock is set forward to shortly before the next five minutes,
-#      so that the test does not wait for them. At the end the kernel is made to mark the
+#      so that the test does not wait for them. That is done twice. First the packages of the
+#      system are in the cache of apk, where the installer leaves them (T05.12): to empty it
+#      makes so much room that there is nothing to give notice of. Then the cache holds next
+#      to nothing, and the disk stays full: the notice. At the end the kernel is made to mark the
 #      file system as damaged, and the machine is switched off without a shutdown: the root
 #      is dirty in both ways there are;
 #   3. the live image against that disk: `rang repair`, with the refusals, the damage that
@@ -94,25 +97,33 @@ exec 2>&1
 rc-service crond status > /dev/null 2>&1; echo "CROND-RC=$?"
 echo "CRON-LINES: $(grep -c '/usr/libexec/os/os-diskwatch$' /etc/crontabs/root)"
 echo "NOTICE-BEFORE: $(ls /run/os/disk.notice 2>/dev/null | wc -l)"
+# An older generation, which has what is removed here: it needs that from the cache.
+ao rm --yes tmux > /run/rm.log 2>&1; echo "OLDER-RC=$?"
+network() { rang generations > /run/generations; grep -c 'needs the network: ' /run/generations; }
+echo "OLDER-NEEDS-NETWORK-BEFORE: $(network)"
 U=/home/@USER@
 plant() { mkdir -p "$(dirname "$1")"; head -c 100000 /dev/urandom > "$1"; }
-# What may go: the two caches.
-plant $U/.cache/mise/a; plant $U/.cache/mise/node/b
-plant /var/cache/apk/APKINDEX.0badcafe.tar.gz; plant /var/cache/apk/x-1.0-r0.0badcafe.apk
+deep=$(printf 'd/%.0s' $(seq 80))
+# What may go: the two caches, with links that lead out of them, and a directory far down.
+in_caches() {
+	plant $U/.cache/mise/a; plant $U/.cache/mise/node/b; plant $U/.cache/mise/${deep}deep
+	plant /var/cache/apk/APKINDEX.0badcafe.tar.gz; plant /var/cache/apk/x-1.0-r0.0badcafe.apk
+	ln -s $U/projects $U/.cache/mise/projects
+	ln -s /var/victim $U/.cache/mise/node/victim
+	chown -R -h @USER@: $U/.cache/mise/a $U/.cache/mise/node $U/.cache/mise/d $U/.cache/mise/projects
+}
 # What must stay, next to them ...
 plant $U/.cache/mise.toml; plant $U/.cache/other/a; plant $U/.local/share/mise/tool; plant $U/projects/p
 plant /var/cache/apk.other; plant /var/cache/misc/a
 # ... and behind links: from inside the cache, in place of it, and in place of what is above it.
 # The person's own files, which the account could delete, and root's, which only root could.
 plant /root/victim/a; plant /var/victim/mise/a; chmod -R 777 /var/victim
-ln -s $U/projects $U/.cache/mise/projects
-ln -s /var/victim $U/.cache/mise/node/victim
+in_caches
 for a in linkone linktwo; do adduser -D -h /srv/$a $a; done
 plant /srv/linkone/projects/p; mkdir -p /srv/linkone/.cache; ln -s /srv/linkone/projects /srv/linkone/.cache/mise
 ln -s /root/victim /srv/linktwo/.cache; mkdir /root/victim/mise; plant /root/victim/mise/a
 chown -R -h @USER@: $U; for a in linkone linktwo; do chown -R -h $a: /srv/$a; done
-# A directory far down in the cache, and one that another file system is mounted on.
-deep=$(printf 'd/%.0s' $(seq 80)); plant $U/.cache/mise/${deep}deep
+# A directory in the cache that another file system is mounted on.
 mkdir $U/.cache/mise/mounted; mount -t tmpfs -o mode=777 none $U/.cache/mise/mounted; plant $U/.cache/mise/mounted/a
 chown -R @USER@: $U/.cache/mise
 # A directory of root's in the cache: the account cannot empty it, and root does not either.
@@ -122,19 +133,54 @@ list() {
 		if [ -L "$f" ]; then echo "$f -> $(readlink "$f")"; else echo "$f $(sha256sum < "$f")"; fi
 	done
 }
+# full: the root file system is made 96 % full, and the clock is set to 3 s before a tick of cron.
+full() {
+	rm -f /fill
+	set -- $(df -P / | tail -n 1)
+	dd if=/dev/zero of=/fill bs=1024 count=$((($3 + $4) * 96 / 100 - $3)) 2>/dev/null
+	sync
+	df -P / | awk 'END { print $5 }' > /run/filled
+	# Not right after a tick of the real clock: busybox cron notices only at its next look, up
+	# to ten seconds later, that a job has ended, and does not start it again before that.
+	while [ $(($(date +%s) % 300)) -lt 15 ]; do sleep 1; done
+	now=$(date +%s)
+	date -s "@$(((now / 300 + 1) * 300 - 3))" > /dev/null
+}
+# compared: what the two lists differ in. busybox diff: "-<line>" is no longer there,
+# "+<line>" is new.
+compared() { diff /run/before /run/after | sed -n 's,^-\(/[^ ]*\) .*,GONE: \1,p; s,^+/,CHANGED: /,p'; }
+logged() { grep 'os-diskwatch' /var/log/messages; }
+
+# First, with the packages of the system in the cache.
+list > /run/before
+echo "REAL-PACKAGES: $(apk info | wc -l), not in the cache $(apk info -v | while read -r p; do ls /var/cache/apk/"$p".*.apk; done 2>&1 >/dev/null | wc -l)"
+full; echo "REAL-FILLED: $(cat /run/filled)"
+i=0
+until logged | grep -q emptied || [ "$i" -ge 90 ]; do i=$((i + 1)); sleep 1; done
+sleep 3
+echo "INFO the cache was empty after $i s"
+echo "INFO the disk is $(df -P / | awk 'END { print $5 }') full now"
+[ "$(df -P / | awk 'END { print $5 + 0 }')" -lt 90 ]; echo "REAL-ROOM=$?"
+echo "REAL-NOTICE: $(ls /run/os/disk.notice 2>/dev/null | wc -l)"
+list > /run/after
+# What has to be gone, from the first list: all of the cache of apk, and what was planted in
+# that of mise but for the two directories nobody may empty.
+sed 's/ .*//' /run/before | grep -e '^/var/cache/apk/' -e "^$U/.cache/mise/" | grep -v -e "^$U/.cache/mise/mounted/" -e "^$U/.cache/mise/roots/" | sed 's/^/GONE: /' > /run/want
+compared > /run/gone
+echo "INFO gone: $(grep -c ' /var/cache/apk/' /run/gone) files of the cache of apk, $(grep -vc ' /var/cache/apk/' /run/gone) others"
+if cmp -s /run/want /run/gone; then echo "REAL-GONE: what had to be, and nothing else"; else diff /run/want /run/gone | sed 's/^/REAL-GONE-DIFF: /'; fi
+logged | sed 's/^/REAL-LOG: /'
+logged | wc -l > /run/log.lines
+echo "OLDER-NEEDS-NETWORK: $(network)"
+sed 's/^/REAL-GENERATIONS: /' /run/generations
+
+# Then with next to nothing there.
+in_caches
 list > /run/before
 echo "PLANTED: $(wc -l < /run/before)"
 echo "PLANTED-LINKS: $(grep -c ' -> /[a-z]*/[a-z]*/projects$\| -> /var/victim$\| -> /root/victim$' /run/before)"
 
-set -- $(df -P / | tail -n 1)
-dd if=/dev/zero of=/fill bs=1024 count=$((($3 + $4) * 96 / 100 - $3)) 2>/dev/null
-sync
-echo "FILLED: $(df -P / | awk 'END { print $5 }')"
-# Not right after a tick of the real clock: busybox cron notices only at its next look, up
-# to ten seconds later, that a job has ended, and does not start it again before that.
-while [ $(($(date +%s) % 300)) -lt 15 ]; do sleep 1; done
-now=$(date +%s)
-date -s "@$(((now / 300 + 1) * 300 - 3))" > /dev/null
+full; echo "FILLED: $(cat /run/filled)"
 i=0
 until [ -s /run/os/disk.notice ] || [ "$i" -ge 90 ]; do i=$((i + 1)); sleep 1; done
 sleep 3
@@ -142,10 +188,9 @@ echo "INFO the notice was there after $i s"
 sed 's/^/NOTICE: /' /run/os/disk.notice
 echo "NOTICE-FILE: $(stat -c '%a %U' /run/os/disk.notice)"
 list > /run/after
-# busybox diff: "-<line>" is no longer there, "+<line>" is new.
-diff /run/before /run/after | sed -n 's,^-\(/[^ ]*\) .*,GONE: \1,p; s,^+/,CHANGED: /,p'
+compared
 echo "CACHE-DIRS: $(cd $U/.cache/mise && find . -type d | sort | tr '\n' ' ')"
-grep 'os-diskwatch' /var/log/messages | sed 's/^/LOG: /'
+logged | tail -n "+$(($(cat /run/log.lines) + 1))" | sed 's/^/LOG: /'
 ROOTSH
 echo "ROOT-RC=$?"
 echo "BANNER-BEGIN"; sh -lic true < /dev/null 2> /dev/null; echo "BANNER-END"
@@ -161,14 +206,23 @@ GUEST
 )
 script=$(printf '%s\n' "$script" | sed "s/@USER@/$DEFAULT_USER/g")
 rc=0
-out=$(CMD_TIMEOUT=${CMD_TIMEOUT:-240} qemu_py "$img" diskboot "$script" 2>&1) || rc=$?
+out=$(CMD_TIMEOUT=${CMD_TIMEOUT:-420} qemu_py "$img" diskboot "$script" 2>&1) || rc=$?
 scan "$out"
 printf '%s\n' "$out"
 check "the installed disk boots, and the commands ran to their end" eval '[ "$rc" -eq 0 ] && all "$out" ROOT-RC=0 BOOT2-END'
 check "Done-check: apk info -e e2fsprogs succeeds on the installed system" line "$out" "E2FSPROGS-RC=0"
 check "cron is running there and has the watcher twice, at every boot and every five minutes" all "$out" "CROND-RC=0" "CRON-LINES: 2"
 check "with room on the disk there is no notice" line "$out" "NOTICE-BEFORE: 0"
-check "the root file system is filled to 96 %" line "$out" "FILLED: 96%"
+check "at first every package of the system is in the cache of apk, and the disk is filled to 96 %" \
+	eval 'tagged "$out" REAL-PACKAGES | grep -qx "[1-9][0-9]*, not in the cache 0" && line "$out" "REAL-FILLED: 96%"'
+check "at 96 % cron empties that cache and that of mise: exactly what the first list has there, no other file is gone or changed" \
+	line "$out" "REAL-GONE: what had to be, and nothing else"
+check "that made room, under 90 %: there is no notice" all "$out" "REAL-ROOM=0" "REAL-NOTICE: 0"
+check "the system log has it, and how much came free" \
+	eval 'tagged "$out" REAL-LOG | grep -q "the disk is [1-8][0-9] % full, [0-9]* MiB left; emptied the cache of apk and of mise (in part): [0-9]* MiB freed$"'
+check "rang generations says that the older one needs the network now" \
+	all "$out" "OLDER-RC=0" "OLDER-NEEDS-NETWORK-BEFORE: 0" "OLDER-NEEDS-NETWORK: 1"
+check "the root file system is filled to 96 % again, with nothing left there that would help" line "$out" "FILLED: 96%"
 banner=$(printf '%s\n' "$out" | sed -n '/^BANNER-BEGIN$/,/^BANNER-END$/p')
 said=$(printf '%s\n' "$banner" | grep -c '^The disk is 9[56] % full: [0-9]* MiB left\.$') || true
 check "Done-check: at 96 % a login shell shows the banner" [ "$said" -eq 1 ]
