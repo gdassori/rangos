@@ -256,7 +256,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   chosen by `os-display` from the panel's physical size: scale = clamp(round(dpi/96 x 4)/4, 1, 2.5)
   (sway supports fractional scale); the user can pin it.
 - Input defaults: libinput touchpad `tap enabled`, `natural_scroll enabled`, `dwt enabled`;
-  keymap from the installer (`xkb_layout`); `repeat_delay 300`, `repeat_rate 40`.
+  keymap from the installer (D03.15: `XKB_DEFAULT_LAYOUT` and `_VARIANT` from the login shell, so no
+  `xkb_layout` line; one in the user's own configuration wins); `repeat_delay 300`, `repeat_rate 40`.
 - Idle: `swayidle` locks with `swaylock` after 10 min, DPMS off after 15, never suspend automatically on AC
   (the user opts in). Lock uses the account password (PAM).
 - Xwayland: not installed (1.7 MiB, not needed by Chromium Wayland); boxes that need X use their own.
