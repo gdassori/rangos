@@ -14,22 +14,27 @@ const KEYS: usize = 200;
 const WORK: Duration = Duration::from_millis(6);
 /// A key that comes is there in a few milliseconds; one that is stuck does not come at all.
 const LOST: Duration = Duration::from_secs(5);
-/// Waits of the length `vw run` has, with nothing to read, and what they may cost.
+/// Waits of the length `vw run` has, with nothing to read. What they cost is compared with as many
+/// of crossterm's own, which spin for the rest of a millisecond, in turns: a limit in milliseconds
+/// would measure the machine. Measured, 40 waits: 1.4 to 3.3 ms of the processor with
+/// `tui_kit::poll`, 31 to 38 ms with `event::poll`, on four cores, also with sixteen busy
+/// processes on them. At most half is asked for. The spin lasts as long on a slow machine: the
+/// work of a wait, some 0.05 ms here, reaches it on one about sixteen times slower.
 const WAITS: u32 = 40;
-const IDLE_MS: i64 = 12;
+const WAIT: Duration = Duration::from_millis(50);
 
-fn cpu_ms() -> i64 {
+fn cpu_us() -> i64 {
     // SAFETY: getrusage fills what it is given.
     let u = unsafe {
         let mut u = std::mem::zeroed::<libc::rusage>();
         libc::getrusage(libc::RUSAGE_SELF, &mut u);
         u
     };
-    (u.ru_utime.tv_sec + u.ru_stime.tv_sec) as i64 * 1000 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) as i64 / 1000
+    (u.ru_utime.tv_sec + u.ru_stime.tv_sec) as i64 * 1_000_000 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) as i64
 }
 
 /// The process on the terminal: says `(keys)` for what it read in one go, until `.`; after `i`
-/// what its waits cost.
+/// what its waits cost, and crossterm's.
 fn child() {
     ratatui::crossterm::terminal::enable_raw_mode().unwrap();
     let say = |s: String| {
@@ -52,12 +57,17 @@ fn child() {
             "" => {}
             "." => return,
             "i" => {
-                let (before, began) = (cpu_ms(), Instant::now());
+                let (mut ours, mut theirs) = (0, 0);
                 for _ in 0..WAITS {
-                    assert!(!tui_kit::poll(Duration::from_millis(50)).unwrap());
+                    let (start, began) = (cpu_us(), Instant::now());
+                    assert!(!tui_kit::poll(WAIT).unwrap());
+                    assert!(began.elapsed() >= WAIT, "a wait was shorter than asked for");
+                    let between = cpu_us();
+                    assert!(!event::poll(WAIT).unwrap());
+                    ours += between - start;
+                    theirs += cpu_us() - between;
                 }
-                let whole = began.elapsed() >= Duration::from_millis(50) * WAITS;
-                say(format!("(idle {} {whole})", cpu_ms() - before));
+                say(format!("(idle {ours} {theirs})"));
             }
             _ => {
                 say(format!("({keys})"));
@@ -120,9 +130,9 @@ fn main() {
 
     t.write("i");
     let idle = next(&mut t, Duration::from_secs(30)).unwrap_or_default();
-    let (ms, whole) = idle.strip_prefix("idle ").and_then(|s| s.split_once(' ')).expect("what the waits cost");
-    assert_eq!(whole, "true", "a wait was shorter than asked for");
-    assert!(ms.parse::<i64>().unwrap() <= IDLE_MS, "{WAITS} waits for nothing took {ms} ms of the processor, over {IDLE_MS}");
+    let (ours, theirs) = idle.strip_prefix("idle ").and_then(|s| s.split_once(' ')).expect("what the waits cost");
+    let (ours, theirs): (i64, i64) = (ours.parse().unwrap(), theirs.parse().unwrap());
+    assert!(ours * 2 <= theirs, "{WAITS} waits for nothing took {ours} us of the processor, crossterm's own {theirs}");
     t.write(".");
-    println!("keys: {KEYS} keys after a signal, none unread; {WAITS} idle waits took {ms} ms");
+    println!("keys: {KEYS} keys after a signal, none unread; {WAITS} idle waits took {ours} us, crossterm's own {theirs}");
 }
