@@ -218,7 +218,7 @@ mod tests {
     fn the_key_is_made_kept_exported_and_imported_and_opens_what_it_should() {
         let etc = std::env::temp_dir().join(format!("vaultd-{}", std::process::id()));
         if !Path::new("/usr/bin/age-plugin-batchpass").exists() || !Path::new("/proc/self").metadata().is_ok_and(|m| m.uid() == 0) {
-            eprintln!("no age with batchpass here, or not root: nothing to test");
+            let _ = writeln!(std::io::stderr(), "vault test the_key_is_made: SKIPPED, no age with batchpass, or not root");
             return;
         }
         let _ = std::fs::remove_dir_all(&etc);

@@ -530,6 +530,13 @@ mod tests {
         std::fs::write(etc.join(PUBLIC), "age1one\n").unwrap();
         Vault { store: etc.join(".passage/store"), etc }
     }
+    /// The build container has no git and no age: these tests say there that they were skipped,
+    /// and test/vault.sh does the same on an installed disk.
+    fn no_git(test: &str) -> bool {
+        let none = Command::new("git").arg("--version").output().is_err();
+        let _ = writeln!(io::stderr(), "vault test {test}: {}", if none { "SKIPPED, no git" } else { "ran, with git" });
+        none
+    }
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("vault-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -581,6 +588,9 @@ mod tests {
 
     #[test]
     fn an_entry_changed_on_two_machines_is_there_twice_and_nothing_is_lost() {
+        if no_git("an_entry_changed_on_two_machines") {
+            return;
+        }
         let d = dir("both");
         let (a, b) = two(&d, &["bank", "gone/a", "gone/b", "same"]);
         keep(&a, "bank", "bank of a");
@@ -611,6 +621,9 @@ mod tests {
 
     #[test]
     fn a_command_that_was_stopped_is_finished_or_undone_by_the_next() {
+        if no_git("a_command_that_was_stopped") {
+            return;
+        }
         let d = dir("stopped");
         let (a, b) = two(&d, &["bank"]);
         // Written, not committed.
@@ -633,6 +646,9 @@ mod tests {
 
     #[test]
     fn nothing_is_replaced_that_git_does_not_have() {
+        if no_git("nothing_is_replaced") {
+            return;
+        }
         let d = dir("have");
         let v = machine(&d, "a");
         assert_eq!(v.ready().unwrap_err().0, 1);
