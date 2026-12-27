@@ -271,6 +271,11 @@ design (9, 6); views (7).
   makes the image again.
 - Rejected: a boot entry per generation (X22); undoing a half-done rollback automatically (the
   cause, such as a full disk, would stop that too); refilling an emptied cache in the background.
+- Room for it: `installer run` asks apk for both sizes, and refuses a disk too small for the
+  packages, their files and the boot image (made in `/tmp` of the target) before touching it:
+  1240 MiB at least without firmware, some 2 GiB with that of a described machine. How the rest
+  is reckoned stands at `disk_room` in the installer. Rejected: one fixed smallest size, wrong
+  with the next package.
 
 ### D05.2 Apps sysroot: retired as the big-app route, repurposed as an optional sandbox (X21.6, X21.9 T05.9)
 

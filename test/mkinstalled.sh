@@ -55,15 +55,17 @@ ROOT=$(dirname "$TESTDIR")
 
 mkdir -p "$(dirname "$out")"
 rm -f "$out"
-# ESP 512 MiB (D04.12) + root; the target package set is ~180 MiB installed (measured,
-# linux-firmware-none - no real hardware to support in a VM), so 1.25 GiB total is ample
-# and still well inside the "4 GiB or less, sparse" host budget.
+# ESP 512 MiB (D04.12) + root: 1536 MiB leave 961 for it. Measured (T05.12, without firmware:
+# no real hardware to support in a VM): 547 of them in use at the worst moment of the install,
+# which is 226 of packages, 167 of their files, kept for `rang rollback`, 139 of boot-image in
+# /tmp and 15 of the rest; 419 once it is done. So over 400 are free for what comes next, and
+# it is still well inside the "4 GiB or less, sparse" host budget.
 # DESKTOP=1 (T10.13, opt-in): also installs sway/chromium/... (below) for the graphical
 # smoke test; those add ~450 MiB installed, so the nominal disk is bigger too. Still sparse
 # (seek, no real write), so the host only pays for the bytes actually used.
 # SIZE_MIB=<n> (env var, optional, T05.2): another size, for a test that installs more onto
 # the built disk later (test/ao.sh).
-size_mib=${SIZE_MIB:-1280}
+size_mib=${SIZE_MIB:-1536}
 desktop_pkgs=""
 if [ -n "${DESKTOP:-}" ]; then
 	size_mib=${SIZE_MIB:-3072}
