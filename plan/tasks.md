@@ -489,7 +489,7 @@ Boot time budget. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.3 No listening sockets [M3]
 No listening sockets. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] with a worker since 2026-12-27 (branch task/T03.5, together with T03.5).
+- Status: [~] [pull request 81](https://github.com/gdassori/rangos/pull/81) (T03.5 and T03.3 together), f7cc4b0, run 52110356301, read by the orchestrator, review asked. The Done-checks pass under emulation; `pool.ntp.org` as the source is for CI.
 - Depends: T03.9
 - Done-check: `test/run.sh 'ss -lntu | tail -n +2 | wc -l'` prints 0 (or only NM's DHCP client port, listed).
 - Out of scope: the service overlay itself (T03.9); the Wi-Fi hwsim test (T03.1).
@@ -503,7 +503,7 @@ elogind, doas, power. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.5 Time [M3]
 Time. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] with a worker since 2026-12-27 (branch task/T03.5, together with T03.3).
+- Status: [~] [pull request 81](https://github.com/gdassori/rangos/pull/81) (T03.5 and T03.3 together), f7cc4b0, run 52110356301, read by the orchestrator, review asked. The Done-checks pass under emulation; `pool.ntp.org` as the source is for CI.
 - Depends: T03.9
 - Done-check: with RTC set to 2000-01-01, boot gives a date at or after `BUILD_DATE`; `chronyc tracking` shows a source when online.
 - Out of scope: the service overlay (T03.9); power/lid/battery (T03.4); the boot-time budget (T03.2).
