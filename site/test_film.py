@@ -42,6 +42,7 @@ import json
 import os
 import shutil
 import struct
+import zlib
 
 import film
 
@@ -70,10 +71,17 @@ def mp4(seconds=20.0, width=1280, height=720, codec=b"avc1", profile=100, fastst
     return ftyp + (moov + mdat if faststart else mdat + moov)
 
 
-def png(width=1280, height=720):
-    """The first and the last chunk of a PNG file, all the site reads of a poster."""
-    return (film.PNG_SIGNATURE + struct.pack(">I4sIIBBBBBI", 13, b"IHDR", width, height, 8, 2, 0, 0, 0, 0)
-            + struct.pack(">I4sI", 0, b"IEND", 0xAE426082))
+def chunk(kind, data=b""):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(width=1280, height=720, rows=None, form=(8, 2, 0, 0, 0), parts=1):
+    """A whole PNG file, dark all over; rows: other data in place of its picture; parts: in so
+    many chunks."""
+    data = zlib.compress(b"\0" * (height * (1 + width * 3)) if rows is None else rows)
+    step = -(-len(data) // parts)
+    return (film.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">II", width, height) + bytes(form))
+            + b"".join(chunk(b"IDAT", data[i : i + step]) for i in range(0, len(data), step)) + chunk(b"IEND"))
 
 
 TESTS = [
@@ -512,7 +520,9 @@ def run(tmp, check, py):
     for what, words, change in (
         ("is not in the report", "is missing", no_file),
         ("is no PNG", "is not a PNG", with_poster(b"a picture\n" * 9)),
-        ("is cut short", "is not a PNG", with_poster(png()[:-6])),
+        ("is cut short", "is cut short", with_poster(png()[:-6])),
+        ("has a header and an end and nothing between them", "not a PNG of a header, a picture and an end",
+         with_poster(film.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", 1280, 720, 8, 2, 0, 0, 0)) + chunk(b"IEND"))),
         ("is of another size than the film", "not of the size", with_poster(png(640, 400))),
         ("is not the file the run recorded", "not the file the run recorded", with_poster(sha256="0" * 64)),
         ("has another name", "names no poster file", with_poster(file="../film-poster.png")),
@@ -528,6 +538,34 @@ def run(tmp, check, py):
               "add_run: no poster of the film: " in added[0].stderr and words in added[0].stderr and "<video" in page and " poster=" not in page
               and "film-poster.png" not in files_under(os.path.join(site, "runs", "600")) and r.returncode == 0,
               added[0].stderr.strip()[-300:] + r.stderr.strip()[-300:])
+
+    # The data of a PNG, on a small one: 3 x 2, two rows of 1 + 3 * 3 bytes.
+    whole = png(3, 2)
+    start = whole.index(b"IDAT")
+    wrong = {
+        "a byte of its picture changed": whole[: start + 9] + bytes([whole[start + 9] ^ 1]) + whole[start + 10 :],
+        "a chunk longer than the file": whole[: start - 4] + struct.pack(">I", 1 << 30) + whole[start:],
+        "nothing after its picture": whole[: -12],
+        "something after its end": whole + b"\0",
+        "another chunk after its end": whole + chunk(b"IDAT", b"x"),
+        "text in it": whole[:-12] + chunk(b"tEXt", b"Comment\0words") + whole[-12:],
+        "a row too few": png(3, 2, rows=b"\0" * 10),
+        "a byte too many": png(3, 2, rows=b"\0" * 21),
+        "far more than its picture": png(3, 2, rows=b"\0" * 50_000_000),
+        "rows of no known filter": png(3, 2, rows=b"\0" * 10 + b"\5" + b"\0" * 9),
+        "data that does not inflate": film.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0)) + chunk(b"IDAT", b"not deflate")
+        + chunk(b"IEND"),
+        "its data without the end": film.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\0" * 20)[:-3]) + chunk(b"IEND"),
+        "16 bits a colour": png(3, 2, form=(16, 2, 0, 0, 0)),
+        "its columns and rows exchanged": png(2, 3),
+    }
+    passed = [what for what, data in wrong.items() if not film.png_problem(data, 3, 2)]
+    check("film: a whole PNG is taken for a poster, also in several chunks",
+          film.png_problem(whole, 3, 2) == film.png_problem(png(3, 2, parts=3), 3, 2) == "")
+    check(f"film: and none with any of {len(wrong)} faults of its chunks or of its data", passed == [], str(passed))
+    check("film: nor one whose picture is over the bound, whatever the file weighs",
+          "more than the bound" in film.png_problem(png(8000, 1000), 8000, 1000))
 
     def poster_gone(site):
         os.remove(os.path.join(site, "runs", "600", "film-poster.png"))
