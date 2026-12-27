@@ -195,6 +195,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   time, `disk:full`, red; the login shows the text.
   tmux expands the output of `#(...)` once more (seen with 3.8a: `#{...}` and `#[...]` take effect, a nested
   `#(...)` is dropped), so `os-status` doubles every `#` that comes out of a file. On a terminal it prints plain text.
+  With `--plain` too: that is the line the launcher shows under its box (F98), asked for when a state file or
+  the minute changes, so what `net.state` means is known in one place.
 - **`/run/os/net.state`, the interface (T08.2).** One line, mode 644, replaced by a rename; no file means `off`.
   Its last word says how to read it:
 
@@ -315,6 +317,9 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   foreground `#d8dee9` (contrast about 13:1, estimate from the luminance formula; T08.6 checks all pairs at 7:1 or better).
   Accent `#6fb1ff`, warning `#f2c94c`, error `#ff6b6b`; none of the status colours is the only signal (text
   labels accompany colour).
+  For T08.6 (F98, 2026-12-26): foot draws `dim` text at 5.9:1 on this ground by itself. Its `dim7` has to be the
+  muted text of D08.10 (`#a9b4c6`, 8.6:1, seen on a picture) and its `regular7` the foreground, or foot does not
+  apply it. The film's test disk has both; no file of the product configures foot yet.
 - Accessibility v1: keyboard-only operation for everything in the table below; font and UI scale
   (`rang ui scale <1.0-2.5>` sets sway output scale and foot font size); high-contrast variant of the palette
   (`rang theme contrast`); 32 px cursor option; no flashing animations (sway has none). Screen readers
@@ -634,6 +639,11 @@ adds tokens to it rather than colours of its own.
   neither console font of D03.7, so on the console the selected-row mark is a glyph both fonts hold (U+2588
   `█` is measured present); the launcher task picks it from the measured set and its test asserts that it is
   stored on vt1.
+- Text styles (F98, 2026-12-26; `views/tui-kit/src/look.rs`, the launcher's and `vw run`'s). On the text console
+  `dim` and `reversed with bold` both give the dark grey of entry 8: 2.8:1 on black, 3.2:1 on the grey of a
+  reversed cell (seen on a picture of vt, kernel 7.3.11). So on the console (`TERM=linux`) muted text is plain
+  text, and nothing anywhere is reversed and bold; `dim` is for lines and for what cannot be used. Not solved:
+  inside tmux on the console a program does not know where it is, and `dim` is expected to stay dark there (not tried).
 - Shape. Desktop card: 680 px wide, 14 px corner radius, 1 px hairline, a soft shadow drawn by the client
   (sway draws none), rows 42 px. Text skin: 76 columns, square corners, one blank row above and below the list.
 - Motion. Desktop only: the card fades in and rises 8 px over 120 ms; the selection bar slides 80 ms; hiding

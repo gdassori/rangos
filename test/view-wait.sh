@@ -50,9 +50,9 @@ look() {
 # holds <condition>: is it true of $plain? A condition is "<n> <extended regex>" (at least
 # n lines of the screen match) or "awk <program>" (the program, fed the screen, exits 0).
 # No condition holds while the view says that a source has not delivered yet: `loading` in
-# the heading of a widget or after a line of text, `no data yet` in the title bar.
+# the heading of a widget or after a line of text, `no data yet` beside the title.
 holds() {
-	if printf '%s\n' "$plain" | grep -Eq 'no data yet|^(==|--) .* loading [=-]*$|\[loading\]'; then
+	if printf '%s\n' "$plain" | grep -Eq 'no data yet|^(├─)?(█|─) .* loading (─)*(┤)?$|\[loading\]'; then
 		return 1
 	fi
 	case $1 in

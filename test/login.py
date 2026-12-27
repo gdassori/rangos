@@ -238,7 +238,7 @@ def screen_of(out):
     return [text[i:i + cols].rstrip() for i in range(0, len(text), cols)], {c for c in cells if c}
 
 
-FIELDS = r"^ *agent:\S+ +net:.* bat:\S+ +\d\d:\d\d$"  # the last row, under the box
+FIELDS = r"^ *agent:\S+ +net:.* bat:\S+ +(disk:full +)?\d\d:\d\d$"  # the last row, under the box
 
 
 def beside_the_box(lines):

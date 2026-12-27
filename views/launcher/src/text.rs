@@ -212,20 +212,24 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
     };
     boxed.store(true, Ordering::SeqCst);
 
-    // The status fields: read now, when a state file changes, and when the minute does.
-    // A change wakes the loop the one way the terminal's event source can be woken from
-    // another thread: the signal it already listens to for a new size.
+    // The status fields: asked for now, when a state file changes, and when the minute does,
+    // by a thread, so that neither the first frame nor a key waits for them. An answer wakes
+    // the loop the one way the terminal's event source can be woken from another thread: the
+    // signal it already listens to for a new size, from the first poll on.
+    let _ = event::poll(Duration::ZERO);
     let places = Places::standard();
-    let stale = Arc::new(AtomicBool::new(false));
-    let flag = stale.clone();
-    status::watch(&places.state, move || {
-        flag.store(true, Ordering::SeqCst);
+    let (ask, told) = status::reader(places.clone(), || {
         // SAFETY: a signal to this process, handled by the terminal's event source.
         unsafe { libc::kill(libc::getpid(), libc::SIGWINCH) };
     });
-    let mut status_line = status::line(&places);
+    let _ = ask.send(());
+    let changed = ask.clone();
+    status::watch(&places.state, move || {
+        let _ = changed.send(());
+    });
+    let mut status_line = String::new();
 
-    let theme = Theme::default();
+    let theme = Theme::of_terminal();
     let mut st = State::new(opts.home, opts.dry_run);
     st.notices = status::notices(&opts.notices);
     let mut loaded: Option<Loaded> = None;
@@ -238,8 +242,9 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 (loaded, reading, read_at) = (Some(l), false, Instant::now());
             }
         }
-        if stale.swap(false, Ordering::SeqCst) {
-            status_line = status::line(&places);
+        if let Some(line) = told.try_iter().last() {
+            status_line = line;
+            // Asked for after a change in the directory that has the notice of the disk too.
             st.notices = status::notices(&opts.notices);
         }
         let drawn = terminal.draw(|f| {
@@ -262,7 +267,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             Ok(false) => {
                 // The minute changed (or the sources are still being read).
                 if !reading {
-                    stale.store(true, Ordering::SeqCst);
+                    let _ = ask.send(());
                 }
                 continue;
             }
@@ -367,7 +372,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                     break 'main 3;
                 }
                 boxed.store(true, Ordering::SeqCst);
-                stale.store(true, Ordering::SeqCst);
+                let _ = ask.send(());
                 break;
             }
             more = waiting.is_some() || matches!(event::poll(Duration::ZERO), Ok(true));
