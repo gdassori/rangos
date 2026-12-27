@@ -134,9 +134,9 @@ def boot(case):
     except Exception:
         case.check("the passphrase can be typed on the keyboard", False)
         return
-    # Anywhere on the screen: what the last services say may come after the prompt (F97).
+    # On the last line: the login comes after the services, which write nothing after it (F97).
     case.comes("and starts the system: the shell of the user is on the screen, and no question for a name or a password came before it",
-               PROMPT, never=LOGIN)
+               PROMPT + film_record.REST, last=True, never=LOGIN)
     case.silent("the serial line asked nothing and said nothing")
 
 

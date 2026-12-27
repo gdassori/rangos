@@ -204,7 +204,7 @@ fi
 
 . /etc/os-release
 V=/usr/share/$ID/installer
-T="tmux -L wizard$$"
+T="tmux -u -L wizard$$"
 tmp=$(mktemp -d /tmp/installer-views.XXXXXX)
 cleanup() { $T kill-server 2>/dev/null; rm -rf "$tmp"; }
 trap cleanup EXIT
@@ -264,7 +264,7 @@ focus() {
 	show
 	return 1
 }
-press() { focus ">[ $1 ]<" && key Enter; }
+press() { focus "█ $1  " && key Enter; }
 # paste_secret: types the passphrase file's content into the terminal, then Enter. tmux
 # reads the file itself: the passphrase is on no command line.
 paste_secret() { $T load-buffer -b secret "$PASS" && $T paste-buffer -b secret -t w && key Enter; }
@@ -386,7 +386,7 @@ press "Next: disk"
 # Step 2: disk.
 need "step 2 opens: disk" 20 "Install 2/7: disk"
 expect "the target is listed" 20 " $target "
-if screen | grep -Eq "^[> ] $decoy " && ! screen | grep -Eq "^[> ] $live "; then
+if screen | grep -Eq "^│ (█|>| ) $decoy " && ! screen | grep -Eq "^│ (█|>| ) $live "; then
 	ok "the table has the decoy and not the live medium"
 else
 	bad "the table of disks is not target + decoy"
@@ -394,13 +394,13 @@ fi
 # Select the target, whichever row it is.
 key g
 n=6
-while [ "$n" -gt 0 ] && ! screen | grep -q "^> $target "; do key j; n=$((n - 1)); sleep 0.3; done
-if screen | grep -q "^> $target "; then ok "the target's row is selected"; else bad "could not select the row of $target"; fi
+while [ "$n" -gt 0 ] && ! screen | grep -q "^│ █ $target "; do key j; n=$((n - 1)); sleep 0.3; done
+if screen | grep -q "^│ █ $target "; then ok "the target's row is selected"; else bad "could not select the row of $target"; fi
 expect "the plan of the selected disk is shown" 15 "erase: the entire disk /dev/$target"
 show
 
 # Wrong names: the decoy's, a made-up one, none. Each is refused, nothing is recorded.
-focus "> Name of the selected disk:"
+focus "█   Name of the selected disk:"
 text "$decoy"
 key Enter
 expect "typing the decoy's name for the target is refused" 10 "refused: disk: '$decoy' is not the selected disk's name ($target)"
@@ -431,7 +431,7 @@ else
 fi
 
 # The right name.
-focus "> Name of the selected disk:"
+focus "█   Name of the selected disk:"
 text "$target"
 key Enter
 expect "typing the target's own name chooses it" 10 "Chosen disk: /dev/$target"
@@ -442,7 +442,7 @@ press "Next: encryption"
 need "step 3 opens: encryption" 20 "Install 3/7: encryption"
 expect "no passphrase yet" 10 "Passphrase: not typed yet"
 expect "the switch is on" 10 "[x] Encrypt the disk"
-focus "> [x] Encrypt the disk"
+focus "█ [x] Encrypt the disk"
 key Space
 expect "switching it off asks first" 10 "Confirm: Encrypt the disk"
 if screen | grep -qF " installer set luks off "; then ok "with the exact command: installer set luks off"; else bad "the modal does not show the command"; show; fi
@@ -485,7 +485,7 @@ text "Root"
 key Enter
 expect "a name that is not a user name is refused" 10 "refused: user: 'Root' is not a user name"
 key C-u
-focus "> Hostname:"
+focus "█   Hostname:"
 text "$TESTHOST"
 key Enter
 expect "a hostname typed in the form is recorded" 10 "Recorded: user $TESTUSER, hostname $TESTHOST, password recorded"
@@ -502,7 +502,7 @@ press "Next: install"
 
 # Step 7: install.
 need "step 7 opens: install" 20 "Install 7/7: install"
-if wait_for 10 "> $target " && screen | grep -Eq "^> $target +$target +.* $TESTUSER +$TESTHOST *\$"; then
+if wait_for 10 "█ $target " && screen | grep -Eq "^│ █ $target +$target +.* $TESTUSER +$TESTHOST *│\$"; then
 	ok "the summary names the disk, the name typed for it, the user and the hostname"
 else
 	bad "the summary row is not there"
@@ -532,7 +532,7 @@ press "Erase the disk and install"
 need "the destructive step asks first" 10 "Confirm: Erase the disk and install"
 argv="installer run --disk /dev/$target --confirm-name=$target --background"
 if screen | grep -qF -- " $argv "; then ok "and shows the exact command: $argv"; else bad "the modal does not show: $argv"; fi
-expect "the default answer is No" 5 ">[ No ]<  [ Yes ]"
+expect "the default answer is No" 5 "█ No    [ Yes ]"
 show
 key n
 expect "n cancels" 10 "not run: cancelled"
@@ -566,7 +566,7 @@ if [ "$leaked" -eq 0 ]; then ok "no process had the passphrase on its command li
 expect "the view says so" 15 "Install: done"
 expect "the progress ends with the installer's last line" 15 "installer: done; /dev/$target is ready to boot"
 show
-if screen | grep -Eq 'Recovery key[^:]*: [A-HJ-NP-Z2-9]{24} *$'; then
+if screen | grep -Eq 'Recovery key[^:]*: [A-HJ-NP-Z2-9]{24} *│$'; then
 	ok "the view shows the recovery key (not printed here)"
 else
 	bad "the view does not show a recovery key"
