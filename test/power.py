@@ -6,7 +6,7 @@ The disk is started five times, and each start ends in another way:
      login on the first console, the swap in memory, what doas gives a terminal, another
      terminal and a program without one, what `rang power` and `rang brightness` answer
      there; `rang power suspend` puts it to sleep for real (the event comes from QEMU, which
-     wakes it again); `rang power reboot` ends it;
+     wakes it again); `rang power reboot`, from the launcher on the first console, ends it;
   2. the same machine with mains power that is off and a battery at 20 % (two ACPI devices,
      made below), and made-up files over /sys for the profiles and the lights, which no
      virtual machine has: the kernel's event brings the profile, the user sets the
@@ -294,8 +294,12 @@ echo "SLEPT: $(slept)"
               answers(out).get("power suspend") == (0, {"action": "suspend", "available": True, "done": True}), out)
         check("the machine was asleep (QEMU's event), was woken, and the shell goes on",
               m.event("SUSPEND", 1) and m.event("WAKEUP", 1) and field(out, "BEFORE") == "0" and field(out, "SLEPT") == "1", f"{m.events}\n{out}")
-        m.vm.send("rang power reboot\n")
-        m.ends("rang power reboot, by the user: the machine restarts", "guest-reset")
+        check("the launcher is on the first console", *m.shows("Tab +M-Enter shell"))
+        m.type("reboot\n")
+        check("`reboot`, typed in the launcher, is the row of the system and not the program: it asks first",
+              *m.shows("rang power reboot[?] .y/N"))
+        m.type("y")
+        m.ends("y: rang power reboot, by the user: the machine restarts", "guest-reset")
     finally:
         m.vm.close()
 
