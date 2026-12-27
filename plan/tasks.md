@@ -753,7 +753,7 @@ Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/
 
 ### T09.7 Root key ceremony + rotation runbook, with a drill [M4]
 Root key ceremony + rotation runbook, with a drill. Detail and decisions: `plan/design/09-security.md`.
-- Status: [~] With the other agent, [pull request 90](https://github.com/gdassori/rangos/pull/90) at 86e1d51, run 52160413401; being read by the orchestrator.
+- Status: [~] With the other agent, [pull request 90](https://github.com/gdassori/rangos/pull/90) at 86e1d51, run 52160413401; being read by the orchestrator. Reviewed 2026-12-27: one blocker, the test runs nothing and passes (docker without `-i`, so the script never arrives; a planted fault passes too). With standard input attached the orchestrator ran the whole drill, all cases pass and the planted fault is caught. The document is in order.
 - Depends: T09.1
 - Done-check: a document and a scripted drill that creates a root, issues a bundle with a subkey, rotates it, revokes the first and shows an old-client rejection of the revoked key (`os-verify` exit codes).
 - Out of scope: the manifest/verifier format itself (T09.1); the release workflow (T11.5).
@@ -1287,7 +1287,7 @@ Hardware report tooling: issue form, `rang hardware report`, `docs/hardware.md` 
 
 ### T04.9 TPM2 keyslot design (v1.1) [M8]
 TPM2 keyslot design (v1.1). Detail and decisions: `plan/design/04-storage.md`.
-- Status: [~] With the other agent, [pull request 91](https://github.com/gdassori/rangos/pull/91) at 6ff267f, a design note only; being read by the orchestrator.
+- Status: [~] With the other agent, [pull request 91](https://github.com/gdassori/rangos/pull/91) at 6ff267f, a design note only; being read by the orchestrator. Reviewed 2026-12-27, two cases missing: the recovery shell of the initramfs with the volume already open by the TPM, and no extend of a PCR after the attempt, so that a system started later in the same boot can unseal too.
 - Depends: T04.12 (was T04.3, retired by the re-design; 00-conflicts C2, applied 2026-12-24)
 - Done-check: written design note with PCR policy and the update procedure (no A/B: a kernel-upgrade-driven UKI rebuild via `secureboot-hook`), reviewed.
 - Out of scope: implementation.
