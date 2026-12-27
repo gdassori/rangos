@@ -720,6 +720,35 @@ fn keys_a_power_action_needs_a_y() {
     assert_eq!(Choice::Confirm(request).text(), format!("run {rang} power suspend? [y/N]"));
 }
 
+/// The name of an action, typed whole, is the action and not the program of that name: it asks.
+/// The program is the next row.
+#[test]
+fn keys_and_plain_the_name_of_a_power_action_asks_first() {
+    let fx = basic("skin-twins");
+    let twins = ["suspend", "reboot", "poweroff", "halt", "shutdown"];
+    fx.programs(&twins);
+    let loaded = fx.setup().load();
+    let rang = fx.path("usr/bin/rang");
+    for (line, verb) in twins.iter().zip(["suspend", "reboot", "off", "off", "off"]) {
+        let question = format!("run {rang} power {verb}? [y/N]");
+        let program = [fx.path(&format!("usr/bin/{line}"))];
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, line);
+        assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
+        assert_eq!(st.footer(), question);
+        st.key(Key::Enter, Some(&loaded));
+        st.key(Key::Down, Some(&loaded));
+        assert!(matches!(st.key(Key::Enter, Some(&loaded)), Step::Run(r) if r.argv == program), "{line}");
+
+        let (_, out, ran) = plain(&fx, format!("{line}\n\n").as_bytes());
+        assert!(out.contains(&question) && ran.is_empty(), "{line}: {out}");
+        let (_, _, ran) = plain(&fx, format!("{line}\ny").as_bytes());
+        assert_eq!(ran.iter().map(|r| &r.argv[..]).collect::<Vec<_>>(), [&[rang.clone(), "power".into(), verb.into()][..]], "{line}");
+        let (_, _, ran) = plain(&fx, format!("{line}\x1b2").as_bytes());
+        assert_eq!(ran.iter().map(|r| &r.argv[..]).collect::<Vec<_>>(), [&program[..]], "{line}");
+    }
+}
+
 /// The rows whose action this version does not take say so, before Enter and after it.
 #[test]
 fn keys_rows_that_are_not_available_yet() {

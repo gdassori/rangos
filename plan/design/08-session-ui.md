@@ -575,7 +575,7 @@ then prefix, then start of a word inside the name (`fox` in `fire-fox`), then su
 case-insensitively, a row's description is matched only from three characters on and counts as the lowest
 class; (2) inside a class, kind: `program`/`app`, `view`, `system`, `install`, in that order, so that an
 installed thing is never below an installable one of the same match quality, while an exact name that is not
-installed is above a loose match that is; (3) frecency from history, the formula of D07.7 so views and
+installed is above a loose match that is, and with one exception (F113, below); (3) frecency from history, the formula of D07.7 so views and
 programs age alike: `sum of 0.5^(age_days/10)` over the row's launches; pinned rows first; (4) shorter name,
 then name. At most 8 rows are shown (9 with the agent row); `Alt+1`..`9` pick one. With an empty box the list
 is the pins followed by the five highest frecency rows ("home" state). The ordering is a pure function of the
@@ -794,6 +794,14 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   `"action":"none"`. `lock`, `display` and `network` have no verb named anywhere:
   they say so. `log out` ends the launcher that a login started ("On the first console").
   The table is `views/launcher/src/system.rs`; a test in `cli` fails when a verb is built and its row is not changed.
+- The whole name of a system row is that row first (F113), before any program, view or pin of that name: a person who
+  typed `reboot` got `/sbin/reboot`, which asks nothing and which only root may run. The program is the next row.
+  `poweroff`, `halt` and `shutdown` name `power off`, `logout` names `log out`; `sleep` does not name `suspend`, it is
+  a program people run. Only the name alone: `reboot -f` and `reb` have the program first, as every other line has.
+- A row whose verb does nothing in this version stays below a program of its name (`display` of ImageMagick): it would
+  put a sentence before something that works. Its place changes when its verb is built. A machine that cannot do what
+  a built row says (the live medium has no login manager) is no reason for the program: the row asks, and `rang power`
+  says why it is not available, while the program would go around the question.
 
 **As built, T08.17 (2026-12-27).**
 - The agent's row is there for every typed line, below the eight others, and is the first one only when nothing

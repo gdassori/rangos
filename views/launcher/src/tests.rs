@@ -322,6 +322,55 @@ fn rank_shows_eight_rows_at_most() {
     assert_eq!(with_shell[0], "Run in a shell");
 }
 
+/// The whole name of a system action that does something, or a name it is known by, is that
+/// action first, whatever else has the name; and nothing else changes its place.
+#[test]
+fn rank_the_name_of_a_system_action_is_that_action_first() {
+    let fx = Fx::new("actions");
+    let twins = ["session", "shell", "agent", "suspend", "reboot", "poweroff", "halt", "shutdown", "logout"];
+    fx.programs(&["rang", "any-shell", "lock", "keys", "display", "network", "update", "rebooter", "tmux", "sleep"]);
+    fx.login_shell("usr/bin/any-shell");
+    fx.programs(&twins);
+    for name in twins {
+        fx.exe(&format!("home/.local/bin/{name}"));
+    }
+    fx.file("usr/share/prod/views/reboot.view", "view \"Restarts\"\n");
+    // What is launched and pinned says that the program is the favourite.
+    let history: String = twins.iter().map(|n| format!("{NOW}\tprogram\t{n}\t{n}\n").repeat(9)).collect();
+    let index = fx.index(&history, "pin = program reboot\npin = program halt\n");
+    let first = |line: &str, n: usize| rank::rank(&index, &query::parse(line)).iter().take(n).map(|h| (h.row.name.clone(), h.row.kind)).collect::<Vec<_>>();
+    for (line, action) in [
+        ("session", "session"),
+        ("shell", "shell"),
+        ("agent", "agent"),
+        ("suspend", "suspend"),
+        ("reboot", "reboot"),
+        ("Reboot ", "reboot"),
+        ("poweroff", "power off"),
+        ("halt", "power off"),
+        ("shutdown", "power off"),
+        ("logout", "log out"),
+    ] {
+        let program = line.trim().to_lowercase();
+        // The program of the system and that of the user stay, right below it.
+        assert_eq!(first(line, 3), [(action.to_string(), Kind::System), (program.clone(), Kind::Program), (program, Kind::Program)], "{line}");
+    }
+    assert_eq!(first("power off", 1), [("power off".to_string(), Kind::System)]);
+    let (_, out, _) = run(&fx, &["query", "--json", "halt"]);
+    let row = out.lines().next().unwrap();
+    assert!(row.starts_with("[{\"kind\":\"system\",\"name\":\"power off\",") && row.contains("\"confirm\":true,\"match\":\"exact\"") && row.contains("\"default\":0"), "{out}");
+    // An action that does nothing in this version is not put before a program that does.
+    for name in ["lock", "keys", "display", "network", "update"] {
+        assert_eq!(first(name, 2), [(name.to_string(), Kind::Program), (name.to_string(), Kind::System)]);
+    }
+    // Part of a name, a longer one, one with arguments, and any other name: as they were.
+    assert_eq!(first("reboo", 1), [("reboot".to_string(), Kind::Program)]);
+    assert_eq!(first("rebooter", 1), [("rebooter".to_string(), Kind::Program)]);
+    assert_eq!(first("reboot -f", 1), [("reboot".to_string(), Kind::Program)]);
+    assert_eq!(first("tm", 1), [("tmux".to_string(), Kind::Program)]);
+    assert_eq!(first("sleep", 1), [("sleep".to_string(), Kind::Program)]);
+}
+
 #[test]
 fn a_row_of_the_user_is_below_the_row_of_the_system_with_its_name() {
     let fx = Fx::new("user");
