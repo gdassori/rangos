@@ -175,7 +175,7 @@ check "it says what was found, and where the way out is" all "$third" \
 check "a login shell says it too" line "$third" 'LOGIN: What to do: docs/recovery.md, "The partition the machine starts from", with the live medium.'
 check "nothing was repaired: both images are there" [ "$(printf '%s\n' "$third" | grep -c "^FILE: ${image:-none} .*linux-lts\.efi")" = 2 ]
 check "boot-image writes nothing there: status 3" all "$third" "IMAGE-RC: 3" \
-	"IMAGE: boot-image: ERROR: the file system of /boot/efi is damaged, and nothing is written to it before it is repaired: docs/recovery.md, \"The partition the machine starts from\""
+	"IMAGE: boot-image: ERROR: nothing is written to /boot/efi now: The partition this machine starts from (/boot/efi) is damaged. What to do is in /run/os/esp.notice"
 
 # --- 4. the live medium, by the page ---
 steps=$(step_names | grep '^esp-' | tr '\n' ' ')

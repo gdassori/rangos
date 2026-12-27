@@ -43,6 +43,8 @@ if grep -q repaired /fix/vda1; then a=/fix/after; else a=/fix/before; fi
 echo "fsck.fat 4.2 (2021-01-31)"
 [ ! -s $a ] || { cat $a; echo; echo "Leaving filesystem unchanged."; }
 echo "/fix/vda1: 10 files, 18367/130811 clusters"
+[ ! -e /fix/killed ] || kill -9 $$
+[ ! -e /fix/status ] || exit "$(cat /fix/status)"
 [ ! -s $a ]
 STUB
 # Between the program and each tool: $FAIL is "<tool> <number of the call>", or "<tool> all", which
@@ -114,24 +116,52 @@ is "found in order later: the notice goes" "0 none" "$rc $(noticed)"
 fresh; printf '%s\n  Something new.\n' "$dirty" > /fix/before; run
 is "a line that is not known here is not taken for harmless" "1 -n notice" "$rc $(calls)$(noticed)"
 
-# Mounted: by the place, by the number of the partition whatever it is called there, or not known.
-mounted() { fresh; echo "$dirty" > /fix/before; "$@"; run; }
-MOUNTED="1  none esp-check: /boot/efi is not checked: it is mounted, or that cannot be told"
-at() { echo "$1" >> /fix/mountinfo; }
-mounted at "30 25 8:1 / /boot/efi rw - vfat /dev/sdx1 rw"; is "something is mounted at /boot/efi: left alone" "$MOUNTED" "$rc $(calls) $(noticed) $out"
-mounted at "30 25 254:1 / /mnt rw - vfat /dev/disk/by-uuid/AB-CD rw"; is "the partition is mounted somewhere else, under another name: left alone" "$MOUNTED" "$rc $(calls) $(noticed) $out"
-mounted unlink /fix/mountinfo; is "no table of the mounts: left alone" "$MOUNTED" "$rc $(calls) $(noticed) $out"
-mounted cp /dev/null /fix/mountinfo; is "an empty one too" "$MOUNTED" "$rc $(calls) $(noticed) $out"
-mounted unlink /fix/block/vda1/dev; is "the number of the partition is not known: left alone" "$MOUNTED" "$rc $(calls) $(noticed) $out"
+# The state cannot be told: nothing is written, and there is a notice, which says why, what to do,
+# and nothing of damage.
+untold() {
+	if [ "$rc $(noticed)$(calls)" = "1 notice${3:-}" ] && ! grep -q damaged $NOTICE &&
+		said "The partition this machine starts from (/boot/efi) was not checked: $2." &&
+		[ "$(head -n 1 $NOTICE)" = "The partition this machine starts from (/boot/efi) was not checked: $2." ] &&
+		grep -q '^What to do: ' $NOTICE && [ "$(cat /fix/vda1)" = "as it was" ]; then ok "$1"; else bad "$1: $rc $(noticed) $(calls) $out"; fi
+}
+# The lines of the harmless kind, and another status than the one for errors that can be repaired.
+for s in 2 6 127; do
+	fresh; echo "$dirty" > /fix/before; echo $s > /fix/status; run
+	untold "fsck.vfat ends with status $s: no answer, whatever it wrote" "fsck.vfat gave no answer (status $s)" "-n "
+done
+fresh; echo "$dirty" > /fix/before; : > /fix/killed; run
+untold "it was killed: no answer" "fsck.vfat gave no answer (status 137)" "-n "
 
-fresh; : > /fix/no-disk; run
-is "a partition that is not there: status 1, and it says so" "1 esp-check: /boot/efi is not checked: no partition is what /fix/fstab says" "$rc $out"
+# Mounted: by the place, or by the number of the partition whatever it is called there.
+at() { echo "$1" >> /fix/mountinfo; }
+mounted() { fresh; echo "$dirty" > /fix/before; "$@"; run; }
+MOUNTED="1  none esp-check: /boot/efi is mounted: it is checked only while it is not"
+mounted at "30 25 8:1 / /boot/efi rw - vfat /dev/sdx1 rw"; is "something is mounted at /boot/efi: left alone, no notice" "$MOUNTED" "$rc $(calls) $(noticed) $out"
+mounted at "30 25 254:1 / /mnt rw - vfat /dev/disk/by-uuid/AB-CD rw"; is "the partition is mounted somewhere else, under another name: left alone" "$MOUNTED" "$rc $(calls) $(noticed) $out"
+mkdir -p $(dirname $NOTICE); echo "of the boot" > $NOTICE; run
+is "a notice that is there stays as it is" "of the boot" "$(cat $NOTICE)"
+WHY="whether it is mounted cannot be told"
+garble() { echo garbled > "$1"; }
+mounted unlink /fix/mountinfo; untold "no table of the mounts" "$WHY"
+mounted cp /dev/null /fix/mountinfo; untold "an empty one" "$WHY"
+mounted garble /fix/mountinfo; untold "one that is something else" "$WHY"
+mounted at "garbled"; untold "one with a line that is something else" "$WHY"
+mounted sed -i 's# / / # / /mnt #' /fix/mountinfo; untold "one without the root" "$WHY"
+mounted unlink /fix/block/vda1/dev; untold "the number of the partition is not known" "$WHY"
+mounted garble /fix/block/vda1/dev; untold "it is no number" "$WHY"
+
+fresh; : > /fix/no-disk; run; untold "a partition that is not there" "no partition is what /fix/fstab says"
+fresh; unlink /fix/fstab; run; untold "no /etc/fstab" "/fix/fstab cannot be read"
 fresh; unlink /step/fsck.vfat; run; ln -s step /step/fsck.vfat
-is "without fsck.vfat it says which package is missing" "1 esp-check: /boot/efi is not checked: there is no fsck.vfat (package dosfstools)" "$rc $out"
+untold "no fsck.vfat" "there is no fsck.vfat"
+is "and it says how to get it" 1 "$(grep -c '^What to do: install it (ao dosfstools), and start again\.$' $NOTICE)"
+run; is "with it, the next look is clean, and the notice goes" "0 none" "$rc $(noticed)"
+fresh; sed -i '/efi/d' /fix/fstab; run; is "no line for the partition: status 0, not a word" "0||none" "$rc|$out|$(noticed)"
 
 # --- each call of each tool fails once, and each tool always ---
 # What has to hold, whatever fails: damage is never written to; what is harmless only after the
-# look at the mounts, and if it was not repaired the status is not 0; and it comes to its end.
+# look at the mounts, and if it was not repaired the status is not 0; without a notice only what
+# is known to be in order or mounted; and it comes to its end.
 # sweep <kind> <what may be on the partition afterwards>
 sweep() {
 	tried=0; wrong=
@@ -151,7 +181,8 @@ sweep() {
 				*:"as it was":1 | harmless:repaired:[01]) ;;
 				*) wrong="$wrong [$t $n: $now, status $rc]" ;;
 			esac
-			if [ "$1:$now:$rc" != harmless:repaired:0 ] && [ -z "$out" ]; then wrong="$wrong [$t $n: not a word]"; fi
+			if [ $rc -ne 0 ] && [ -z "$out" ]; then wrong="$wrong [$t $n: not a word]"; fi
+			if [ $rc -ne 0 ] && [ "$(noticed)" = none ] && ! printf '%s\n' "$out" | grep -q -e ' is mounted: ' -e "ERROR: cannot write $NOTICE"; then wrong="$wrong [$t $n: no notice]"; fi
 		done
 	done
 	if [ -z "$wrong" ] && [ $tried -gt 8 ]; then ok "$2 ($tried places)"; else bad "$2 ($tried places):$wrong"; fi

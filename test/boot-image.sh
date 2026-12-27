@@ -230,9 +230,12 @@ outcome "objcopy fails: the image does not show its initramfs" 1 "$UNTOUCHED" "E
 system; echo "cp 1" > $F/fail; run
 outcome "the copy to the ESP fails" 1 "$UNTOUCHED" "$NOT" "$AGAIN"
 is "and it says how much was needed and how much is free" "$(printf '%s\n' "$out" | grep -cE '^boot-image: ERROR: cannot write the image to /boot/efi: it needs [0-9]+ KiB, [0-9]+ KiB are free$')" 1
-# F93: the check at boot has found the file system of the ESP damaged.
-system; mkdir -p /run/os; echo damaged > /run/os/esp.notice; run
-outcome "the ESP is damaged: nothing is written to it" 3 "$UNTOUCHED" "ERROR: the file system of /boot/efi is damaged, and nothing is written to it before it is repaired: docs/recovery.md, \"The partition the machine starts from\"" "$NOT" "$AGAIN"
+# F93: the check at boot has found the ESP damaged, or could not check it.
+mkdir -p /run/os
+for first in "The partition this machine starts from (/boot/efi) is damaged." "The partition this machine starts from (/boot/efi) was not checked: there is no fsck.vfat."; do
+	system; printf '%s\nMore of it.\n' "$first" > /run/os/esp.notice; run
+	outcome "a notice about the ESP: nothing is written to it" 3 "$UNTOUCHED" "ERROR: nothing is written to /boot/efi now: $first What to do is in /run/os/esp.notice" "$NOT" "$AGAIN"
+done
 rm /run/os/esp.notice
 system; echo "sync 1" > $F/fail; run
 outcome "the sync after the copy fails" 1 "$UNTOUCHED" "ERROR: cannot sync /boot/efi after the new image was written beside the old one" "$NOT" "$AGAIN"

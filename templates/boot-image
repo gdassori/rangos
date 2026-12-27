@@ -28,8 +28,9 @@
 #     of the kernel it replaces, and an image without them would start a system that can
 #     load no driver: not of the network, nor of the file system of the ESP, which is what
 #     a repair needs. A second set of hard links to them is kept under $KEEP for that.
-# While $DAMAGED is there (the check of the ESP at boot has found damage, esp-check) nothing is
-# written to it: a new image on a damaged file system is how the good one is lost. Status 3.
+# While $NOTICE is there (the check of the ESP at boot, esp-check, has found damage or could not
+# tell) nothing is written to it: a new image on a damaged file system is how the good one is
+# lost. Status 3.
 # A failure says what is on the ESP after it, and ends with status 1, which kernel-hooks
 # repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
 # transaction of apk).
@@ -63,7 +64,7 @@ KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|in
 '|etc/(fstab|group|passwd|mdev\.conf|apk|(apk/keys|modprobe\.d|keymap)(/[^/]+)?))$'
 KEEP=/var/lib/boot-image/modules
 LOCK=/run/boot-image.lock
-DAMAGED=/run/os/esp.notice
+NOTICE=/run/os/esp.notice
 # Seconds. A run takes some ten; a slow machine a few minutes.
 LOCK_WAIT=300
 
@@ -216,9 +217,9 @@ make_image() {
 		state="no new boot image was written, and there is none on $ESP"
 	fi
 
-	if [ -e "$DAMAGED" ]; then
+	if [ -e "$NOTICE" ]; then
 		status=3
-		fail "the file system of $ESP is damaged, and nothing is written to it before it is repaired: docs/recovery.md, \"The partition the machine starts from\""
+		fail "nothing is written to $ESP now: $(head -n 1 "$NOTICE") What to do is in $NOTICE"
 	fi
 
 	ver=$(cat "$RELEASE" 2>/dev/null) || ver=
