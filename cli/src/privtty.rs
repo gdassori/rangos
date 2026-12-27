@@ -19,7 +19,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -356,10 +355,6 @@ pub fn run(err: &mut dyn Write) -> u8 {
         let _ = writeln!(err, "{NAME}: it is started by {}", crate::privd::NAME);
         return 2;
     };
-    if !Path::new(CHECK).exists() {
-        println!("refused: no {CHECK} to check the password with");
-        return 1;
-    }
     match question(account, seconds.parse().unwrap_or(0), words, text, always == "yes") {
         Ok(answer) => println!("{answer}"),
         Err(why) => println!("{why}"),

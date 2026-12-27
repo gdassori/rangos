@@ -511,13 +511,17 @@ by itself and the document says so.
     | answer the question | console 12 is root's; the account must be in `wheel` and in none of `input`, `tty`, `video`; a yes needs the password; keys of the first second are thrown away | a program with root needs no question |
     | switch the console away under the password, or draw over it | `VT_LOCKSWITCH` as long as the question stands; the question is the DRM master of every card, else refused with words | |
     | hide what it asks | every character that is not printable ASCII is written out, one word has one writing; exact argv, wrapped, never cut: too long for the console is refused; the reason stands last, "nobody has checked it" | the person has to read |
-    | change what was approved | the daemon keeps the argv; the program's whole path, links included, must be root's alone; fixed environment, `/`, no input | files among the arguments that the account can change are named in the question, not frozen |
+    | change what was approved | the daemon keeps the argv; the program's whole path, links included, must be root's alone; fixed environment, `/`, no input | files among the arguments that the account can change are named in the question, not frozen; such a request cannot be answered for always |
     | lie about who asks | uid and pid from the kernel, the files of the processes from `/proc`; names a program gives itself are not used | a chain can be hidden (a parent that ended, an interpreter for a script, a pid used again); it is information, nothing is decided by it |
     | wear the person down | one question at a time, 3 more wait, 20 a minute; after a no the account waits 5 s, doubled up to 10 min, a yes ends it | one bad program keeps a good one of the same account from asking; the message and `rang priv rules` name who caused it |
     | wait for the person to be away, kill, or sleep | 120 s, then no; asker or daemon gone, machine asleep, console resized: no | |
 
   - The lock of the console never outlives the question: the question gives it back, the daemon does when the question
     has ended in whatever way, and so does the service at its start and stop. `test/priv.sh` kills each with `kill -9`.
+  - Under sway with elogind (X10, R06.3), tried once by hand in a VM with an emulated screen (2026-12-27): at the switch
+    elogind takes the card away from sway, the question is readable on the screen, and after the answer sway has the card
+    and its picture again. No test in CI does this, and no real graphics card has been tried. `test/priv.sh` has the case of a
+    program that keeps the card: refused with words.
   - The password is checked with linux-pam's own `unix_chkpwd <account> nonull` (password on stdin), since a static program
     cannot load PAM. It checks the password and nothing else of the stack: not the expiry of the account, not
     `pam_nologin`, and no keyring is opened. The disk has no other module that decides about a password. One added later
