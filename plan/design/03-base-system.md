@@ -626,8 +626,8 @@ with `modprobe mac80211_hwsim radios=2`; hostapd on one radio inside a network n
 Note from spike S3: running iwd and hostapd in one namespace failed (iwd takes all phys).
 As built: `test/wifi.sh`, with an access point of both kinds and what D03.5 says of T03.1. hostapd, dnsmasq
 and iw are pinned in `test/wifi.lock` and reach the guest on a second disk, with the modules the
-image does not have, from the package of its own kernel: mac80211_hwsim, and until T02.17 also mac80211,
-libarc4, ccm and gcm. It covers T10.5 too.
+image does not have, from the package of its own kernel: mac80211_hwsim, mac80211, libarc4, ccm and gcm. T02.17
+does not change that: it puts the wireless drivers into a pack of their own, not into the image. It covers T10.5 too.
 
 ### T03.2 Boot time budget
 Depends: T03.9. Done-check: 3 boots of each variant, median `OS-READY` time recorded per variant with and

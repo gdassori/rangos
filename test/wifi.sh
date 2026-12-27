@@ -12,8 +12,8 @@
 #   - what the installer carries over to the disk is enough to join by itself at a first start;
 #   - the passphrase, a random one, is on no command line and in no log.
 # hostapd, dnsmasq and iw (test/wifi.lock) and the modules the image does not have, from the
-# package of its own kernel, come on a second disk; the image is the one that ships. Until the
-# wireless drivers are in it (T02.17) those are more than the simulated radio: they are listed.
+# package of its own kernel, come on a second disk; the image is the one that ships. It has no
+# part of the wireless drivers, so those are more than the simulated radio: they are listed.
 # Not tested: real hardware and its firmware.
 set -u
 fail=0
@@ -188,7 +188,8 @@ cd "$ROOT" || exit 1
 if [ "${1:-}" = make-kit ]; then
 	kit=$2 kver=$3 rootfs=$4
 	# The build's own way to a package: fetched at the lock's version, its SHA-256 the lock's,
-	# signed by a pinned Alpine key.
+	# signed by a pinned Alpine key. The mirror, its branch and ARCH are the recipe's.
+	. ./recipe.conf
 	OUT=/tmp/out APK=apk
 	sed -n '/^die() {/p; /^APK_CACHE=/p; /^ALPINE_KEYS_DIR=/p; /^WIFI_TEST_LOCK=/p
 		/^verify_alpine_keys() {/,/^}/p; /^lock_entries() {/,/^}/p; /^check_lock() {/,/^}/p
@@ -197,13 +198,14 @@ if [ "${1:-}" = make-kit ]; then
 	set -e
 	verify_alpine_keys
 	grep '^linux-lts ' recipe/core-hw.lock > /tmp/kernel.lock
-	for l in "$WIFI_TEST_LOCK" /tmp/kernel.lock; do fetch_locked "$l"; verify_signatures "$l"; done
+	for l in "$WIFI_TEST_LOCK" /tmp/kernel.lock; do fetch_locked "$l" >&2; verify_signatures "$l"; done
 	chown -R "$HOST_UID:$HOST_GID" out/.cache
 	mkdir -p /kit/root /kernel
 	apk add -q --root /kit/root --initdb --no-network --no-cache --no-scripts --repositories-file /dev/null \
 		--keys-dir "$ALPINE_KEYS_DIR" $(lock_files "$WIFI_TEST_LOCK")
 	# The simulated radio and all it needs, as far as the image has it not.
-	tar -xzf "$(lock_files /tmp/kernel.lock)" -C /kernel "lib/modules/$kver" 2>/dev/null
+	tar -xzf "$(lock_files /tmp/kernel.lock)" -C /kernel "lib/modules/$kver" 2>/dev/null ||
+		die "no lib/modules/$kver in the package linux-lts of recipe/core-hw.lock"
 	from=/kernel/lib/modules/$kver has=$rootfs/lib/modules/$kver
 	for m in $(sed -n 's/^\([^:]*\/mac80211_hwsim[.]ko[^:]*\):/\1/p; s/^\([^:]*\/[cg]cm[.]ko[^:]*\):.*/\1/p' "$from/modules.dep"); do
 		m=${m%.gz}
@@ -232,8 +234,11 @@ mkdir -p "$d"
 cleanup
 kver=$(ls "$hw/rootfs/lib/modules")
 echo "== the access point"
-modules=$(docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -v "$ROOT":/work -w /work \
-	"alpine:${ALPINE_BRANCH#v}" sh test/wifi.sh make-kit "$kitimg" "$kver" "$hw/rootfs") || exit 1
+made=$(docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -v "$ROOT":/work -w /work \
+	"alpine:${ALPINE_BRANCH#v}" sh test/wifi.sh make-kit "$kitimg" "$kver" "$hw/rootfs") || { bad "the disk of the access point is made"; exit 1; }
+modules=$(printf '%s\n' "$made" | sed -n 's/^MODULE=//p')
+check "the disk of the access point is made, with the simulated radio" eval \
+	'[ -s "$kitimg" ] && printf "%s\n" "$modules" | grep -qx mac80211_hwsim'
 check "no image has the packages of the access point" eval \
 	'! grep -hE "^(hostapd|dnsmasq|iw) " recipe/core-vm.lock recipe/core-hw.lock recipe/desktop.lock'
 echo "of $kver, and not in the image: $(echo $modules)"
