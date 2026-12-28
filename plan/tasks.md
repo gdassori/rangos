@@ -531,7 +531,7 @@ Boxes: podman rootless, distrobox, `ao --deb`. Detail and decisions: `plan/desig
 
 ### T05.8 External repository management [M3]
 External repository management. Detail and decisions: `plan/design/05-software.md`.
-- Status: [ ]
+- Status: [~] with a new worker since 2026-12-28, branch task/T05.8; read by the orchestrator before the first push.
 - Depends: T05.3, T03.10
 - Done-check: `rang repo add vscode ... --key key.asc` shows the fingerprint and needs confirmation; the repo works inside box `deb` only; a changed key makes `apt update` in the box fail until re-approved; `/data/logs/software.log` has one line per action.
 - Out of scope: apk third-party repositories.
