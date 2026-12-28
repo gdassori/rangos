@@ -1,0 +1,117 @@
+#!/bin/sh
+# session-sway (T08.3, D08.3): the desktop session. It runs as the user, from a login that has
+# made XDG_RUNTIME_DIR (elogind): the bus of the session, the colours, then sway, and when sway
+# ends the session is over, with the exit status of sway.
+#
+# All of it runs in the environment of the login shell, for what a login sets (the PATH, the
+# keyboard layout of /etc/profile.d/keyboard.sh, a configuration directory of the user's own):
+# the script starts itself again through it. What the session says goes to a file, the one of
+# the last session, and not to the console: a line there would show between sway and the login
+# screen. Only the reason why there is no desktop is told on both.
+state=$HOME/.local/state/@PRODUCT_ID@
+log=$state/sway.log
+socket=${XDG_RUNTIME_DIR:-}/bus
+
+if [ "${1:-}" != in-login ]; then
+	if [ ! -d "${XDG_RUNTIME_DIR:-}" ]; then
+		echo "session-sway: no XDG_RUNTIME_DIR: a desktop session starts from a login" >&2
+		exit 1
+	fi
+	# One desktop session of an account at a time: the lock is held from here to the end of the
+	# script. It is on what fd 9 has open, whoever else has it open too. The bus has: when this
+	# script is killed with KILL there is a session for as long as its bus lives, also when that
+	# does not listen yet. `over` ends the bus and then gives the lock back in so many words, so
+	# that a program that .profile left in the background, which has fd 9 as well, does not keep
+	# it; after a KILL, or when the login shell ends without coming back here, it does.
+	exec 9> "$XDG_RUNTIME_DIR/session-sway.lock"
+	# Where another bus listens at the address there is a session too: dbus-daemon would take the
+	# address from it without a word. A socket nobody listens on is left from before, and is
+	# replaced.
+	if ! flock -n 9 ||
+		awk -v path="$socket" '$4 == "00010000" && $8 == path { found = 1 } END { exit !found }' /proc/net/unix; then
+		echo "session-sway: a desktop session of this account runs already (its bus is $socket): log out there first" >&2
+		exit 1
+	fi
+	[ -x "${SHELL:-}" ] || SHELL=/bin/sh
+	export SHELL
+	{ mkdir -p "$state" && (: > "$log"); } 2>/dev/null || log=/dev/null
+	exec 3>&2
+	exec "$SHELL" -lc 'exec /usr/libexec/os/session-sway in-login' >> "$log" 2>&1
+fi
+
+say() {
+	echo "session-sway: $1" >&2
+	echo "session-sway: $1" >&3
+}
+bus='' sway=''
+# Ends what this script started, sway first, and waits for it, and nothing else; then another
+# session can start.
+over() {
+	trap '' HUP INT TERM
+	for pid in $sway $bus; do
+		kill "$pid" 2>/dev/null
+		wait "$pid"
+	done
+	flock -u 9
+	exit "$1"
+}
+trap 'over 129' HUP
+trap 'over 130' INT
+trap 'over 143' TERM
+# With job control: without it, what runs in the background ignores Ctrl-C, and so would every
+# program that sway starts.
+set -m
+
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway
+
+# The bus at an address that is known beforehand (boxes and portals find it there).
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$socket"
+# It writes its address when it listens; when it ends before that, the reading ends too: only the
+# bus has the end that is written to. Both ends are open before it starts (4 for both ways, which
+# waits for nobody), so that neither can wait for the other one to open its own.
+ready=$XDG_RUNTIME_DIR/session-sway.ready
+rm -f "$ready"
+mkfifo -m 600 "$ready" || { say "cannot write in $XDG_RUNTIME_DIR"; over 1; }
+exec 4<> "$ready" 5< "$ready"
+rm -f "$ready"
+# It keeps fd 9, the lock; the services it starts do not get it.
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile --print-address=4 3>&- 5<&- &
+bus=$!
+exec 4>&-
+address=
+read -t 10 -r address <&5
+exec 5<&-
+if [ -z "$address" ]; then
+	say "the bus of the session did not start: see $log"
+	over 1
+fi
+
+# One configuration directory for `rang theme`, which writes the colours, and for sway and foot,
+# which read them. foot's own file cannot name a variable: it gets one with the path in it.
+case ${XDG_CONFIG_HOME:-} in
+/*) ;;
+*) XDG_CONFIG_HOME=$HOME/.config ;;
+esac
+export XDG_CONFIG_HOME
+if [ "$XDG_CONFIG_HOME" != "$HOME/.config" ]; then
+	own=$XDG_RUNTIME_DIR/@PRODUCT_ID@/xdg
+	mkdir -p "$own/foot" && {
+		echo "include=$XDG_CONFIG_HOME/@PRODUCT_ID@/theme/foot.ini"
+		grep -v '^include=~/.config/@PRODUCT_ID@/' /etc/xdg/foot/foot.ini
+	} > "$own/foot/foot.ini" && export XDG_CONFIG_DIRS="$own:${XDG_CONFIG_DIRS:-/etc/xdg}"
+fi
+
+# The files sway and foot take their colours from, written anew from the palette of this
+# system for the theme of the user. Inspecting a damaged setting fails: then the first theme.
+theme=$(rang theme 2>/dev/null 3>&- 9>&-) || theme=os-dark
+rang theme "${theme%% *}" 3>&- 9>&-
+
+sway 3>&- 9>&- &
+sway=$!
+wait "$sway"
+status=$?
+sway=
+[ "$status" -eq 0 ] || say "sway ended with status $status: see $log"
+# Not left to the end of the login: an account whose boxes run on keeps its directory, and the
+# address would be taken at the next login.
+over "$status"

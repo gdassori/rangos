@@ -246,6 +246,31 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   (`exec os-launcher --resident --show`), resident for the whole session, shown at session start in its home
   state and toggled by the launcher key (D08.9). An empty sway with nothing to type into is no longer the
   first screen. Nothing else in this decision changes.
+- Built by T08.3 (`cli/data/session/session-sway`, `sway.config`, `foot.ini`; `build.sh` installs them where there is a
+  sway). Changed there, with the reason:
+  - sway is not `exec`ed: the script waits for it and then ends the bus. With lingering on (the boxes, area 5) the directory
+    outlives the login, and the address would be taken at the next one. The script ends with sway's status.
+  - What sway and its programs say goes to `~/.local/state/PRODUCT_ID/sway.log`, the one of the last session: on the
+    console it showed for a moment between sway and the login screen.
+  - The bus (review of T08.3, 2026-12-28). sway starts only once our own `dbus-daemon` has written that it listens (10 s
+    at most); if it does not, there is no desktop, and a line on the console says why. dbus-daemon takes the address of
+    another bus without a word. **A second desktop session of the same account is refused** while the first runs: the
+    script holds a lock (`$XDG_RUNTIME_DIR/session-sway.lock`) from its start to its end, and its bus holds it too, so
+    that after a KILL of the script there is a session for as long as that bus lives, whether it listens already or not;
+    a service that the bus starts does not get it. It also looks whether another bus listens at the address. The reason:
+    on one bus the portals and the notifications of both would show in the first, and its end would take the bus from
+    the second. A socket nobody listens on is replaced. A TERM or HUP to the script ends its sway and its bus, and waits
+    for both; no other bus is touched. Tested without a VM by `test/session-sway.sh`.
+  - All of the script runs in the environment of the login shell, `rang theme` as well as sway. The configuration directory
+    is `XDG_CONFIG_HOME` if that is absolute, else `~/.config`, for `rang theme`, sway, swaynag and foot alike. foot's
+    own file cannot name a variable: when the directory is another one, the session gives foot a file with the path in it,
+    in `$XDG_RUNTIME_DIR/PRODUCT_ID/xdg`, first in `XDG_CONFIG_DIRS`.
+  - `rang theme` writes the colours of sway, foot and swaynag anew before each session, and names the wallpaper of the
+    theme, which `swaybg` draws. `swaybg` and `font-dejavu` are packages of the desktop now: without a font foot
+    opens no window.
+  - The vendor configuration has the keys of D08.9 whose program exists. Not there yet: `os-display` (the scale is what
+    `rang ui scale` says), `os-session-audio`, idle and lock, notifications, and the login that starts this script
+    instead of the text session (D08.1).
 - `session-sway` (script in the overlay) does, in order: export `XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP=sway`, `XDG_SESSION_DESKTOP=sway`; require `XDG_RUNTIME_DIR` from elogind (abort with a message
   otherwise); start `dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus --nofork --nopidfile`
@@ -262,7 +287,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   (the user opts in). Lock uses the account password (PAM).
 - Xwayland: not installed (1.7 MiB, not needed by Chromium Wayland); boxes that need X use their own.
 - Evidence: sizes `apk info -s`: sway 496 KiB, foot 479, grim 38, slurp 38, wl-clipboard 77, mako 112, swaylock 64, swayidle 30.
-  The whole graphics set is dominated by Mesa (D03.11). Behaviour NOT verified: T08.3.
+  The whole graphics set is dominated by LLVM and Mesa (D03.11). Verified by T08.3 (`test/desktop.sh`, `test/session-sway.sh`): a login
+  reaches sway on a virtio-gpu card, foot opens with its key, grim takes a picture.
 - Rejected: seatd + profile snippet (D03.3); `dbus-run-session` (random socket path breaks boxes); a display manager other than greetd.
 
 ### D08.4 Terminal, notifications, clipboard
