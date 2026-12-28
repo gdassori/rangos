@@ -40,7 +40,7 @@
       "kind": "screen",
       "file": "vw-processes.ansi",
       "exit_status": 0,
-      "note": "Two lines of text (uname -sr, /proc/loadavg), a chart that gains one column a second (the memory available, flat on an idle machine), the processes, two buttons (a view written for the showcase, with the tools of the base image). No key was pressed.",
+      "note": "Two lines of text (uname -sr, /proc/loadavg), a chart that gains one value a second (the memory available, flat on an idle machine), the processes, two buttons (a view written for the showcase, with the tools of the base image). No key was pressed.",
       "shows": "data"
     },
     {
@@ -114,6 +114,42 @@
       "kind": "text",
       "file": "installer-help.txt",
       "exit_status": 0
+    },
+    {
+      "id": "login",
+      "title": "The login screen of an installed system",
+      "command": "logout",
+      "kind": "text",
+      "file": "login.txt",
+      "exit_status": 0,
+      "note": "The first console after a logout, read from the screen of the virtual machine. After a start of the machine at which the passphrase of the disk was typed, the user is logged in without it."
+    },
+    {
+      "id": "launcher-desktop",
+      "title": "The launcher on the desktop: as a login finds it",
+      "command": "rang launcher show",
+      "kind": "picture",
+      "file": "launcher-desktop.png",
+      "exit_status": 0,
+      "note": "Taken by test/launcher-desktop.sh with grim. The launcher is there when the session starts, and Mod+Space hides it and brings it back."
+    },
+    {
+      "id": "launcher-desktop-dark",
+      "title": "The launcher on the desktop: two letters typed",
+      "command": "rang launcher show",
+      "kind": "picture",
+      "file": "launcher-desktop-dark.png",
+      "exit_status": 0,
+      "note": "Taken by test/launcher-desktop.sh with grim. The launcher is there when the session starts, and Mod+Space hides it and brings it back."
+    },
+    {
+      "id": "launcher-desktop-light",
+      "title": "The launcher on the desktop: the light theme",
+      "command": "rang launcher show",
+      "kind": "picture",
+      "file": "launcher-desktop-light.png",
+      "exit_status": 0,
+      "note": "Taken by test/launcher-desktop.sh with grim. The launcher is there when the session starts, and Mod+Space hides it and brings it back."
     }
   ]
 }
