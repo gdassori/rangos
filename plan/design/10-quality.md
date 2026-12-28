@@ -68,8 +68,8 @@ each independent:
    default for views and the installer (D11.1). (ii) For graphical tests (desktop) QEMU's
    QMP socket: `screendump` for pixels and `send-key`/`input-send-event` for input; the
    assertion is a golden text from `grim` + OCR-free checks (window exists via `swaymsg -t get_tree`)
-   and an optional image diff with tolerance. A Python helper `test/tui.py` provides
-   `send("Tab Enter")`, `screen()` and `wait_for("regex", timeout)`.
+   and an optional image diff with tolerance. (The Python helper `test/tui.py` for (i) is
+   gone since F155: the tests that came after it have the same in shell, in the guest.)
 - Why. Fast, text-first tests are the ones that get written. Rejected: expect-only (brittle
   on full-screen apps); VNC scraping (slow, heavy).
 - Reproducing: `test/vm` is also the developer's local entry (`./vm` at repo root already exists).
