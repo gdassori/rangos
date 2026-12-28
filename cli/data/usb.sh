@@ -29,7 +29,10 @@ trust.json, a key named there SHA256SUMS, and the image has the sum in that.
   --key <root.pub>   the root key, for a copy of this script that has none
   --answer <text>    what you would type at the question; it names the disk
   --force            also a disk of more than 256 GB, or one inside the machine
-  --expired          also a release whose key has expired, as an old one's has
+  --expired          also a release whose key has expired, as an old one's has.
+                     A stolen key that was revoked since is then taken too, if
+                     an older trust.json is beside the image: only for a release
+                     whose day you know from the project itself
 Never taken: a disk that is mounted or in use in any other way, one that holds
 the running system, a partition, a disk that is too small.
 Linux only, as root. It needs minisign, and of the usual tools awk, base64,
@@ -172,7 +175,7 @@ check_release() {
 	for date in "$(value not_after "$entry")" "$(value valid_until "$bundle")"; do
 		[ "$(digits "$date" | wc -c)" -eq 14 ] || die "trust.json has a date that is none: $date"
 		[ -n "$expired" ] || [ "$(digits "$date")" -gt "$now" ] ||
-			die "the key of this release was good until $date only. That is as it should be for a release published before that day, and no other: look when it was, then give --expired"
+			die "the key of this release was good until $date only. That is as it should be for a release published before that day, and no other: ask the project, not the place you have it from, when it was, then give --expired"
 	done
 	wanted=
 	while read -r sum file; do [ "$file" != "${iso##*/}" ] || wanted=$sum; done < "$tmp/SHA256SUMS"

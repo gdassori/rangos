@@ -200,7 +200,7 @@ checks() {
 	refused "a revoked key" "$(id key), is revoked" with --expired
 	trust 2001-02-03T00:00:00Z ""; sums key
 	refused "a key that has expired" "good until 2001-02-03T00:00:00Z only" with
-	if with --expired > said 2>&1; then ok "the same with --expired: $(tail -n 1 said)"; else bad "--expired: $(cat said)"; fi
+	if with --expired > said 2>&1; then ok "the same with --expired, though a newer bundle, not here, has the key revoked: $(tail -n 1 said)"; else bad "--expired: $(cat said)"; fi
 	trust 2999-01-01T00:00:00Z "" 2001-02-03T00:00:00Z; sums key
 	refused "a bundle that has expired" "good until 2001-02-03T00:00:00Z only" with
 	good_release

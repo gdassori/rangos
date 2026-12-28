@@ -509,7 +509,9 @@ Beside the image it needs SHA256SUMS, trust.json and the signatures of both, fro
 release. The root key of the project is in this program; it has to have signed trust.json, a key
 named there SHA256SUMS, and the image must have the sum that is there. Otherwise nothing is
 written. A key is good for some months: for an old release you are told until when its key was,
-and say \-\-expired if it was published before that day.
+and say \-\-expired if it was published before that day. Take that day from the project itself:
+with \-\-expired a stolen key that was revoked since is taken too, if an older trust.json is
+beside the image.
 .PP
 You see which disk it is and what is on it, and type its name and its size. Refused is a disk
 that is mounted or in use in any way, the one this system was started from (and any with the same
