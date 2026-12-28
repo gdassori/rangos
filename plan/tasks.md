@@ -1159,7 +1159,7 @@ Portals and boxed apps. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.5 Agent window and screenshot helpers [M5]
 Agent window and screenshot helpers. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] PR 141 (62a9d34), read whole, no objection, with Codex; run 52341047773. First failed attempt: run 52341047773, part 8, test/desk.sh; cause shown: under KVM the kernel gives no relative movement of QEMU's own mouse, so the test drew nothing; it has a tablet now, the product did not change. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
+- Status: [~] PR 141 (62a9d34), read whole, no objection, with Codex; run 52357899668. First failed attempt: run 52341047773, part 8, test/desk.sh; cause shown: under KVM the kernel gives no relative movement of QEMU's own mouse, so the test drew nothing; it has a tablet now, the product did not change. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
 - Depends: T06.2, T08.3, T03.10
 - Done-check: from the sandbox `grim` and `swaymsg` fail (no socket); `rang shot --window` prompts the human and returns a PNG only after a yes; every call appears in syslog; `rang net login --json`, `rang clip read --json`, `rang clip write --json`, `rang win list --json`, `rang win act --json` and `rang win agent --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: the broker itself.
