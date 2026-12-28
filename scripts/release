@@ -149,8 +149,8 @@ def check(r, tag, tools):
 
 
 def booted(iso, tools):
-    """The UKI the firmware starts from <iso>: \\EFI\\BOOT\\BOOTX64.EFI of the ESP that both
-    the El Torito entry (a CD) and the partition table (a USB stick) lead to."""
+    """The UKI the firmware starts from <iso>: EFI/BOOT/BOOTX64.EFI of the ESP the El Torito
+    entry leads to. There is no other way in: the ISO has no partition table (T11.5)."""
     with open(iso, "rb") as f:
         def at(offset, size):
             f.seek(offset)
@@ -160,11 +160,6 @@ def booted(iso, tools):
         catalog = at(struct.unpack_from("<I", record, 71)[0] * 2048, 64)
         need(catalog[:2] == b"\1\xef" and catalog[32] == 0x88, "no EFI entry in the boot catalog")
         esp = struct.unpack_from("<I", catalog, 40)[0] * 2048
-        gpt = at(512, 512)
-        need(gpt[:8] == b"EFI PART", "no partition table")
-        table, count, size = struct.unpack_from("<QII", gpt, 72)
-        starts = [struct.unpack("<Q", at(table * 512 + i * size + 32, 8))[0] * 512 for i in range(count)]
-        need(esp in starts, "the partition table and the boot catalog do not name the same ESP")
     done = tools.run({"/iso": iso}, "mcopy", "-i", f"/iso@@{esp}", "::EFI/BOOT/BOOTX64.EFI", "-", stdin=subprocess.DEVNULL)
     need(done.returncode == 0, "cannot read the UKI")
     return done.stdout

@@ -110,6 +110,7 @@ for v in $VARIANTS; do
 	VARIANT=$v ./build.sh iso > "$tmp/build.log" 2>&1 || { cat "$tmp/build.log"; bad "$v: ./build.sh iso"; exit 1; }
 done
 accepted "the release" sign "$tag" "$key" "$tmp/release"
+[ -d "$tmp/release" ] || exit 1
 want=$({ for v in $VARIANTS; do for x in iso cdx.json; do echo "$PRODUCT_ID-$v-$PRODUCT_VERSION.$x"; done; done
 	printf '%s\n' SHA256SUMS SHA256SUMS.minisig trust.json trust.json.minisig; } | sort)
 [ "$(ls -A "$tmp/release")" = "$want" ] && ok "it has the ISO and the SBOM of each variant, the trust bundle, the sums and their signature" ||
