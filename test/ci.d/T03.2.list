@@ -1,0 +1,3 @@
+# T03.2: where the time of a boot goes, for each variant, with and without udev-settle (fifteen boots of the live medium), and the budget of core-vm (test/budgets.toml); first the judgement itself on made-up boots (no VM).
+test/boot-times-test.py
+test/boot-times.sh
