@@ -46,9 +46,10 @@ and release notes. Do not record secrets or passphrases there.
    Verify the detached signature on another machine with the pinned public
    key before publishing the two files together.
 
-The release job signs each channel's manifest with the current release subkey,
-not the root. The manifest binds its `trust_epoch`, validity window,
-rollback index/floor, ISO size and SHA-256. Two maintainers verify the
+The release job ([`docs/release.md`](release.md)) signs `SHA256SUMS` with the current
+release subkey, not the root; the signed trusted comment binds product, version,
+channel and commit. It signs no `<channel>.json` manifest (D11.5): the manifests in
+section 2 are those of the verifier and of the drill. Two maintainers verify the
 independently rebuilt artifact and the intended public bundle before publishing.
 
 ## 2. Verify and rotate the ISO release subkey
@@ -72,6 +73,11 @@ is an input, usage or state-write error. Do not install on either failure.
 The verified epoch and rollback floor are recorded by `--record`, at the
 verifier default `/var/lib/<id>/os-verify` unless a dedicated state directory
 is supplied. The ISO verification is separate from ongoing `apk upgrade`.
+
+`rang backup restore` leaves the two files of the default directory as they are, because an
+old snapshot would take them back. That is a rule of the default rules file: a machine with
+its own `backup.rules`, or a check with another `--state-dir` inside a tree that is backed
+up, needs a `local` line for each of the two files.
 
 For normal rotation, schedule the next ceremony before the 90-day expiry:
 

@@ -30,7 +30,7 @@ export TEST_IMAGE
 #     the module indexes, and its sed, awk and find run all through this script).
 # `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
 # the variants; a file there is used only if its SHA-256 is the lock's.
-BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools mtools rust systemd-efistub tar ukify xorriso xz zstd"
+BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools minisign mtools rust systemd-efistub tar ukify xorriso xz zstd"
 TOOLS_LOCK=recipe/tools.lock
 APK_CACHE=out/.cache/apk
 
@@ -109,8 +109,18 @@ desktop_packages() {
   done
 }
 
-# render_os_release: fill templates/os-release.in from the recipe and the build's one
-# timestamp (need_epoch) into out/os-release.
+# build_id: what this tree is, for BUILD_ID of os-release (T11.5): the commit, followed by
+# -dirty if anything in the tree is not as that commit has it, or "unknown" where there is no
+# git, or only that of a directory above this one. Like the time (need_epoch) it is worked
+# out off Alpine and handed over.
+build_id() {
+  id=$(git rev-parse HEAD 2>/dev/null) && up=$(git rev-parse --show-prefix) && [ -z "$up" ] || { echo unknown; return; }
+  changes=$(git --no-optional-locks status --porcelain --untracked-files=normal) && [ -z "$changes" ] || id=$id-dirty
+  echo "$id"
+}
+
+# render_os_release: fill templates/os-release.in from the recipe, the build's one
+# timestamp (need_epoch) and build_id into out/os-release.
 render_os_release() {
   mkdir -p "$OUT"
   # Capitalized codename for PRETTY_NAME, e.g. betta -> Betta.
@@ -119,6 +129,7 @@ render_os_release() {
     -e "s|@PRODUCT_VERSION@|$PRODUCT_VERSION|g" -e "s|@PRODUCT_CODENAME@|$PRODUCT_CODENAME|g" \
     -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" -e "s|@VARIANT@|$VARIANT|g" \
     -e "s|@CHANNEL@|$CHANNEL|g" -e "s|@BUILD_DATE@|$EPOCH|g" \
+    -e "s|@BUILD_ID@|${BUILD_ID:-$(build_id)}|g" \
     templates/os-release.in > "$OUT/os-release"
 }
 
@@ -1143,10 +1154,12 @@ if [ "$CMD" = verify-root ]; then verify_root; exit $?; fi
 if ! in_alpine; then
   command -v docker >/dev/null || die "docker not found"
   # SOURCE_DATE_EPOCH passes through when it is set; BUILD_EPOCH is the commit time the
-  # build falls back to (need_epoch), read here because the container has no git.
+  # build falls back to (need_epoch), read here because the container has no git, as is
+  # BUILD_ID.
   BUILD_EPOCH=$(git log -1 --format=%ct 2>/dev/null) || BUILD_EPOCH=
+  BUILD_ID=$(build_id)
   exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" -e CI \
-    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_VERIFY="${BUILD_VERIFY:-}" -e TEST_IMAGE="$TEST_IMAGE" \
+    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_ID="$BUILD_ID" -e BUILD_VERIFY="${BUILD_VERIFY:-}" -e TEST_IMAGE="$TEST_IMAGE" \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
 
