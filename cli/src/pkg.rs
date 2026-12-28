@@ -884,9 +884,9 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
 /// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv update [--json]
 /// <digest>` (module `update`), `ao-priv gc`, the
-/// `ao-priv etc-commit -- <message>` of `rang priv`, and the
-/// internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
-/// for the system as it is, for the installer's first commit; reads only). Root only.
+/// `ao-priv etc-commit -- <message>` of `rang priv`, `ao-priv etc-bundle` of `rang remote`
+/// (module `remote`; reads only), and the internal `ao-priv watch <pid> <starttime>` and
+/// `ao-priv world-lock` (prints the lock file for the system as it is, for the installer's first commit; reads only). Root only.
 /// Whatever the caller's half checked is checked again here: the words come through doas
 /// from a program the user runs.
 pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -894,7 +894,7 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") | Some("etc-commit") | Some("update") => None,
+        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") | Some("etc-commit") | Some("etc-bundle") | Some("update") => None,
         _ => {
             let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv update [--json] <digest> | ao-priv gc");
             return 2;
@@ -915,6 +915,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         }
         if args[0] == "update" {
             return update::run_priv(&args[1..], out, err);
+        }
+        if args[0] == "etc-bundle" && args.len() == 1 {
+            return crate::remote::bundle(out, err);
         }
         if args[0] == "apply" {
             return match parse_apply(&args[1..]) {
@@ -1018,7 +1021,7 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
 /// git on the `/etc` repository. Neither the system's nor a user's git configuration is
 /// read, only the repository's own (the installer keeps the commit identity there), and a
 /// path given to git is that path, never a pattern.
-fn git() -> Command {
+pub(crate) fn git() -> Command {
     let mut c = Command::new("git");
     c.env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
@@ -1027,6 +1030,8 @@ fn git() -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_LITERAL_PATHSPECS", "1")
+        // An object is what it is, not what `git replace` shows in its place.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .arg("-C")
         .arg(repo_dir());
     c
@@ -1080,7 +1085,7 @@ fn git_index_io(index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<Vec
     }
 }
 
-fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
     git_io(args, b"")
 }
 
@@ -1108,9 +1113,12 @@ pub(crate) fn head_paths() -> Result<BTreeSet<Vec<u8>>, String> {
 
 /// Those of `places` (files and directories), and of what is in them, that any commit on any
 /// branch or tag held. git compares only these places from commit to commit, and names a
-/// path in the commit that brought it in; a merge is compared with each of its parents.
-pub(crate) fn ever_committed(places: &[String]) -> Result<BTreeSet<Vec<u8>>, String> {
-    let mut args = vec!["--no-optional-locks", "log", "--all", "--full-history", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames", "--"];
+/// path in the commit that brought it in; a merge is compared with each of its parents. The
+/// commits of `also` are looked at wherever the branches are by now.
+pub(crate) fn ever_committed(places: &[String], also: &[&str]) -> Result<BTreeSet<Vec<u8>>, String> {
+    let mut args = vec!["--no-optional-locks", "log", "--all", "--full-history", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames"];
+    args.extend(also);
+    args.push("--");
     args.extend(places.iter().map(String::as_str));
     git_out(&args).map(|o| nul_paths(&o))
 }
@@ -3410,7 +3418,7 @@ mod tests {
         git_out(&["commit", "-q", "-m", "taken out"]).unwrap();
         assert_eq!(commit(&["passwd"]), Ok(true));
         assert_eq!(tree(), "apk/world\napk/world.lock\nmotd\nold.conf\npasswd\nshells\n");
-        assert_eq!(ever_committed(&places).unwrap(), held);
+        assert_eq!(ever_committed(&places, &[]).unwrap(), held);
         assert!(repo.at("shadow").exists());
 
         // one that only another branch holds is seen too
@@ -3419,7 +3427,7 @@ mod tests {
         git_out(&["add", "gshadow"]).unwrap();
         git_out(&["commit", "-q", "-m", "side"]).unwrap();
         git_out(&["checkout", "-q", "main"]).unwrap();
-        assert_eq!(ever_committed(&places).unwrap().len(), 4);
+        assert_eq!(ever_committed(&places, &[]).unwrap().len(), 4);
         repo.nothing_left();
         repo.ran();
     }
