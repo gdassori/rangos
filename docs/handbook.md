@@ -242,11 +242,11 @@ catalogue (an installed system does not ship a ready-made catalogue):
 
 ```sh
 vw catalog build
-vw catalog show rang
+vw catalog find "list processes"
 ```
 
-The catalogue returns command summaries, output options and examples where
-available. It is a starting point for reading the actual command help, not
+The search can find tools such as `ps` and `top`. The catalogue returns command
+summaries, output options and examples where available. It is a starting point for reading the actual command help, not
 proof that a particular operation is supported or safe.
 
 ## Troubleshooting everyday tasks
