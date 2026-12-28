@@ -227,18 +227,18 @@ Budgets are checked by `test/perf.sh` (also nightly trend). Each is an assertion
 tolerance; a regression above tolerance fails CI; limits are in `test/budgets.toml` and change by PR.
 | Metric | Budget (v1.0) | Today (measured) | How measured |
 |---|---|---|---|
-| `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 25 MB (ruling 1.43; was 22) | 23,613,440 bytes (2026-12-26, run 51947935362) | `stat -c %s out/<id>.efi` |
+| `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 25 MB (ruling 1.43; was 22) | 23,964,672 bytes (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI, without a tolerance |
 | `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | not built | same |
 | pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | not built | `stat` |
-| live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 25 MB / n/a | `stat` |
-| start of the kernel to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s, median of 3: a gate since T03.2 (X8, ruling 1.47; not the older 2.0 s from power on, which is not met) | 1.37 s (one run, 52129815725); from power on 2.2 to 3.1 s (19 runs before it) | `test/boot-times.sh`, every run of CI |
+| live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 28,688,384 bytes / n/a (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI (core-vm) |
+| start of the kernel to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s, median of 3: a gate since T03.2 (X8, ruling 1.47; not the older 2.0 s from power on, which is not met) | 1.37 s (one run, 52129815725); from power on 2.2 to 3.1 s (19 runs before it) | `test/boot-times.sh` and `test/perf.sh`, every run of CI |
 | the same, core-hw and desktop | no number yet: the rule below | 1.27 and 1.79 s (one run, 52129815725) | same |
 | start of the kernel to the login, **installed system**, KVM, disk + LUKS2, the passphrase typed at once (ruling 1.24/X21.2) | no number yet: the rule below | 4.8 to 5.5 s in 31 starts of one run (52129815725), middle 5.1, the console of the first screen no later than the login prompt of the serial line; about 3.2 s of them after the passphrase | the line `DISKBOOT: since the kernel's start` of the first start in `test/installed-network.sh`, which requires it. The other tests that start a disk print it too, but `test/installer.sh` and `test/backup.sh` do work of their own as the last service (15 and 36 s) |
-| RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate; live medium only, budget tied to the RAM root, X21.1) | 123 MB | `test/run.sh 'free -m'` |
+| RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate; live medium only, budget tied to the RAM root, X21.1) | 75 MiB core-vm (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI (core-vm) |
 | disk used after install, before any `ao add` (new, ruling 1.24) | estimate, no gate until first measured | not measured | `test/run.sh 'df -h /'` on the installed image |
-| `vw run --once` shipped view | <= 100 ms | not measured | `time` |
-| `ao which` lookup (renamed from "command-not-found lookup", ruling 1.27) | <= 5 ms (area 5 D05.6) | n/a | T05.5 |
-| agent-less view `check` | <= 20 ms/file | not measured | `time` |
+| `vw run --once` shipped view | <= 100 ms | 11.5 ms (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI |
+| `ao which` lookup (renamed from "command-not-found lookup", ruling 1.27) | <= 5 ms (area 5 D05.6) | 0.75 ms (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI |
+| agent-less view `check` | <= 20 ms/file | 0.14 ms/file (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI |
 - Boot times (T03.2). They count from the start of the kernel, by the guest's own clock: the
   time before it is the firmware's. The time from power on is recorded next to it.
   The rule for a variant that has no number: from the medians of five green runs on `main` the
