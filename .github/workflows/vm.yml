@@ -140,7 +140,27 @@ jobs:
           echo "$(date +%s) setup" >> "$RUNNER_TEMP/ci-marks"
           test/ci-kvm.sh
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      # A download that stands still ends only with the limit of the job, and the tests of this
+      # part never run (F140). So it has a limit of its own, and a second try.
+      - name: Download the images
+        id: images
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images
+          path: ${{ runner.temp }}/images
+
+      - name: Remove what is there of the images
+        if: steps.images.outcome != 'success'
+        run: |
+          echo "::warning::the download of the images failed or stood still; a second try (F140)"
+          rm -rf "$RUNNER_TEMP/images"
+
+      - name: Download the images, second try
+        if: steps.images.outcome != 'success'
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: images
           path: ${{ runner.temp }}/images
