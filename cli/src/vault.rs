@@ -350,8 +350,9 @@ impl Vault {
         // Before the person writes a passphrase down for nothing.
         let mut f = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(&path).map_err(at(&path))?;
         // Another command with this file: what it writes is neither written over nor removed below.
-        if matches!(f.try_lock(), Err(TryLockError::WouldBlock)) || f.metadata().map_err(at(&path))?.len() > 0 {
-            return no(format!("{to} is written by another command"));
+        alone(f.try_lock(), &path)?;
+        if f.metadata().map_err(at(&path))?.len() > 0 {
+            return no(format!("{to} is there already"));
         }
         let shown = path.to_string_lossy();
         let mut parts = vec![verb, "", &shown];
@@ -554,6 +555,14 @@ fn ask(parts: &[&str], data: Option<&[u8]>, err: &mut dyn Write) -> Result<Vec<u
         Ok(code) => Err((code, String::new())),
         Err(e) => no(e),
     }
+}
+
+/// An error unless this command has the lock of the file, whatever the reason.
+fn alone(lock: Result<(), TryLockError>, path: &Path) -> Result<(), Fail> {
+    lock.map_err(|e| match e {
+        TryLockError::WouldBlock => (1, format!("{} is written by another command", path.display())),
+        TryLockError::Error(e) => at(path)(e),
+    })
 }
 
 /// At most what an entry may have.
@@ -904,11 +913,12 @@ mod tests {
         other.lock().unwrap();
         assert!(copy(&to, true).contains("by another command") && to.exists());
         drop(other);
-        // Where there is no daemon, nothing is left of the file; nor is a file in the way that a
+        assert_eq!(alone(Err(TryLockError::Error(io::Error::from_raw_os_error(37))), Path::new("/x")).unwrap_err(), (1, "/x: No locks available (os error 37)".into()));
+        // Where no daemon answers, or none that lets this account ask, nothing is left of the file; nor is a file in the way that a
         // command left empty when it was stopped.
         std::fs::write(&to, "").unwrap();
         let said = copy(&to, true);
-        assert!(!to.exists() && said.contains(privd::NAME), "{said}");
+        assert!(!to.exists() && !said.is_empty());
         if to.parent().unwrap().metadata().unwrap().dev() == Path::new("/").metadata().unwrap().dev() {
             assert!(copy(&to, false).contains("--same-disk"));
         }

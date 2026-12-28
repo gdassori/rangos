@@ -28,7 +28,7 @@ stick="$ROOT/out/test/vault-stick.img"    # vault.py attaches it from this place
 copypassf="$ROOT/out/test/vault.copypass" # and writes the passphrase of the copy to this one,
 sums="$ROOT/out/test/vault.sums"          # and `<sha256> <entry>` for each entry to this one
 log="$ROOT/out/test/vault.log"
-cleanup() { rm -f "$img" "$passf" "$userpassf" "$stick" "$copypassf" "$sums" "$log"; }
+cleanup() { rm -f "$img" "$passf" "$userpassf" "$stick" "$copypassf" "$sums" "$log" "$log.err"; }
 cleanup
 trap cleanup EXIT INT TERM
 
@@ -55,8 +55,9 @@ else
 	bad "test/vault.py ran to its end with every check passing (exit status $rc)"
 fi
 
-# The plain passage, with what is on the stick and the passphrase, typed as a person would.
-docker run --rm -v "$stick:/stick.img:ro" -v "$copypassf:/copypass:ro" alpine:3.25 sh -c '
+# The plain passage, with what is on the stick and the passphrase, typed as a person would. What is
+# compared is stdout alone: docker says on stderr that it fetches the image, where it is not there yet.
+docker run --rm -v "$stick:/stick.img:ro" -v "$copypassf:/copypass:ro" "alpine:${ALPINE_BRANCH#v}" sh -c '
 apk add -q passage expect mtools || exit 9
 mcopy -i /stick.img ::copy ::vault.tar /tmp/ && mkdir /tmp/store && tar -xf /tmp/vault.tar -C /tmp/store || exit 8
 cat > /tmp/show.exp <<"X"
@@ -77,14 +78,14 @@ cd /tmp/store && find . -name "*.age" | sed "s|^\./||; s|\.age$||" | sort | whil
 	sed "1,/\[K/s/^.*\[K//" /tmp/entry | sed "1{/^\r*$/d}" > /tmp/text
 	last=$(tail -n 1 /tmp/text)
 	echo "$(head -c $(($(wc -c < /tmp/text) - ${#last} - 2)) /tmp/text | sha256sum | cut -d" " -f1) $name $last"
-done' > "$log" 2>&1
+done' > "$log" 2> "$log.err"
 rc=$?
 want=$(awk '{ print $1, $2, "vault-entry:", $3 }' "$sums" 2>/dev/null)
 if [ "$rc" -eq 0 ] && [ -n "$want" ] && [ "$(cat "$log")" = "$want" ]; then
 	ok "Done-check: the plain passage in a container, with the exported copy and its passphrase, reads every entry ($(wc -l < "$sums"))"
 else
 	bad "Done-check: the plain passage in a container, with the exported copy and its passphrase, reads every entry (exit status $rc)"
-	printf 'wanted:\n%s\ngot:\n' "$want"; cat "$log"
+	printf 'wanted:\n%s\ngot:\n' "$want"; cat "$log"; echo "its stderr:"; cat "$log.err"
 fi
 if [ "$fail" -eq 0 ]; then echo "vault.sh: all checks passed"; else echo "vault.sh: FAILURES above" >&2; fi
 exit $fail
