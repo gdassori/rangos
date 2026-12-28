@@ -1159,7 +1159,7 @@ Portals and boxed apps. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.5 Agent window and screenshot helpers [M5]
 Agent window and screenshot helpers. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-28 (branch task/T08.5, on top of T08.22); the design comes first
 - Depends: T06.2, T08.3, T03.10
 - Done-check: from the sandbox `grim` and `swaymsg` fail (no socket); `rang shot --window` prompts the human and returns a PNG only after a yes; every call appears in syslog; `rang net login --json`, `rang clip read --json`, `rang clip write --json`, `rang win list --json`, `rang win act --json` and `rang win agent --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: the broker itself.
@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [ ]
+- Status: [~] with the worker of T09.16 since 2026-12-28 (branch task/T09.18, on top of T08.22, PR 135)
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
