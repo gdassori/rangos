@@ -134,7 +134,7 @@ fn obey(word: &str, shown: &mut Option<Shown>, open: &mut dyn FnMut() -> io::Res
 /// (`session-sway`).
 fn config(dirs: &str) -> String {
     let files = dirs.split(':').filter(|d| d.starts_with('/')).map(|d| format!("{d}/foot/launcher.ini"));
-    files.into_iter().find(|f| Path::new(f).is_file()).unwrap_or_else(|| "/etc/xdg/foot/launcher.ini".to_string())
+    files.into_iter().find(|f| Path::new(f).is_file()).unwrap_or_else(|| format!("/usr/share/{PRODUCT_ID}/xdg/foot/launcher.ini"))
 }
 
 /// The terminal window with the launcher in it.
@@ -144,6 +144,10 @@ fn window() -> io::Result<Shown> {
     foot.arg(format!("--config={}", config(std::env::var("XDG_CONFIG_DIRS").as_deref().unwrap_or(""))));
     foot.arg(format!("--app-id={PRODUCT_ID}.launcher")).args(["--title=launcher", "--"]).arg(me);
     foot.args(["--window", "--notice", "/run/os/disk.notice", "--notice", "/run/os/esp.notice"]);
+    // What the login has to say (`session-tty`): the services that did not start.
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        foot.arg("--notice").arg(Path::new(&dir).join("os-login.notice"));
+    }
     foot.stdin(Stdio::null());
     Shown::start(foot)
 }
@@ -295,7 +299,7 @@ mod tests {
         let s = shown.unwrap();
         assert!(poll(&mut [reading(s.ended.as_raw_fd())], 5000));
         s.end();
-        assert_eq!(config(&format!("x:/nonexistent:{}", dir.display())), "/etc/xdg/foot/launcher.ini");
+        assert_eq!(config(&format!("x:/nonexistent:{}", dir.display())), format!("/usr/share/{PRODUCT_ID}/xdg/foot/launcher.ini"));
         std::fs::create_dir_all(dir.join("foot")).unwrap();
         std::fs::write(dir.join("foot/launcher.ini"), "").unwrap();
         assert_eq!(config(&format!("x:/nonexistent:{}", dir.display())), format!("{}/foot/launcher.ini", dir.display()));

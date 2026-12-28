@@ -4,9 +4,14 @@
 
 # Using Rang OS
 
+- [Getting started](getting-started.md)
 - [Agent definitions](agents.md)
+- [Command reference](reference.md)
+- [Writing views](views.md)
 - [Theme and UI scale](theme.md)
+- [Everyday use](handbook.md)
 - [Recovering an installed system](recovery.md)
+- [Administration and recovery](administration.md)
 
 # Policies and releases
 

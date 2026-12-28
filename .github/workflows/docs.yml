@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'docs/**'
+      - 'theme/**'
       - 'book.toml'
       - '.readthedocs.yaml'
       - 'scripts/check-book.py'
@@ -13,6 +14,7 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'theme/**'
       - 'book.toml'
       - '.readthedocs.yaml'
       - 'scripts/check-book.py'

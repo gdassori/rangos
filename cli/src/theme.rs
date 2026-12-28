@@ -211,6 +211,12 @@ fn launcher<'a>(rgb: &dyn Fn(&str) -> &'a str) -> String {
     out
 }
 
+/// What `output bg` of sway gets: the picture, or the colour alone on a system that has none (one
+/// installed from core-vm). Sway puts an error on the screen for a file that is not there.
+fn wallpaper(file: &str, ground: &str) -> String {
+    if Path::new(file).is_file() { format!("{file} fill {ground}") } else { format!("{ground} solid_color") }
+}
+
 fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
     let c = |key: &str| colours[key].as_str();
     let bg = c("background");
@@ -230,8 +236,8 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
             rgb("error"), rgb("success"), rgb("foreground"), rgb("error"), rgb("success"), rgb("muted"))),
         ("launcher.ini", launcher(&rgb)),
         ("sway.conf", format!(
-            "# Managed by rang theme\nclient.focused {accent} {selected} {fg} {accent} {accent}\nclient.focused_inactive {line} {card} {fg} {line} {line}\nclient.unfocused {line} {bg} {fg} {line} {line}\nclient.urgent {error} {card} {fg} {error} {error}\noutput * scale {}\noutput * bg /usr/share/{PRODUCT_ID}/wallpaper/{}.png fill {bg}\n",
-            state.scale, state.theme)),
+            "# Managed by rang theme\nclient.focused {accent} {selected} {fg} {accent} {accent}\nclient.focused_inactive {line} {card} {fg} {line} {line}\nclient.unfocused {line} {bg} {fg} {line} {line}\nclient.urgent {error} {card} {fg} {error} {error}\noutput * scale {}\noutput * bg {}\n",
+            state.scale, wallpaper(&format!("/usr/share/{PRODUCT_ID}/wallpaper/{}.png", state.theme), bg))),
         ("swaynag.conf", format!(
             "# Managed by rang theme\n[error]\nfont=DejaVu Sans Mono {size:.2}\nedge=bottom\nbackground={}\ntext={}\nborder={}\nborder-bottom={}\nbutton-background={}\nbutton-text={}\n",
             rgb("card"), rgb("foreground"), rgb("accent"), rgb("accent"), rgb("selected"), rgb("foreground"))),
@@ -420,7 +426,10 @@ mod tests {
         assert!(generated["foot.ini"].contains("regular7=ffffff"));
         assert!(generated["foot.ini"].contains("dim7=ffffff"));
         assert!(generated["sway.conf"].contains("output * scale 1.5"));
-        assert!(generated["sway.conf"].contains("/wallpaper/high-contrast.png fill #000000\n"));
+        // The machine of a test has no wallpaper: the colour alone.
+        assert!(generated["sway.conf"].contains("output * bg #000000 solid_color\n"));
+        let there = std::env::current_exe().unwrap().display().to_string();
+        assert_eq!(wallpaper(&there, "#000000"), format!("{there} fill #000000"));
         assert!(generated["launcher.ini"].contains("background=000000\nforeground=ffffff\n"));
         // The fin goes from its first colour to its last one; in high contrast it is one colour.
         assert!(generated["launcher.ini"].contains("\n232=99ccff\n") && generated["launcher.ini"].ends_with("\n255=99ccff\n"));
