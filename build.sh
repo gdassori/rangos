@@ -1021,23 +1021,27 @@ rootfs() {
   echo "built $OUT/initrd.img"
 }
 
-# rootfs_list <dir>: what a root filesystem holds, sorted by path: the mode and time of
-# every entry, the SHA-256 of every file, the target of every link. Not the owner: the
-# off-Alpine side of this script hands out/ to the caller when the container is done.
+# rootfs_list <dir> <list>: writes to <list> what a root filesystem holds, sorted by path: the
+# mode and time of every entry, the SHA-256 of every file, the target of every link. Not the
+# owner: the off-Alpine side of this script hands out/ to the caller when the container is
+# done. No pipes: whatever cannot be read, looked at or written makes it fail, or a list
+# without a file could pass for the list of all of them.
 rootfs_list() {
-  (cd "$1" && {
-    find . -mindepth 1 -exec stat -c '%n mode %a time %Y' {} +
-    find . -type f -exec sha256sum {} + | sed 's/^\([0-9a-f]*\)  \(.*\)$/\2 sha256 \1/'
-    find . -type l | while IFS= read -r p; do echo "$p -> $(readlink "$p")"; done
-  } | LC_ALL=C sort)
+  (cd "$1" \
+    && find . -mindepth 1 -exec stat -c '%n mode %a time %Y' {} + \
+    && find . -type f -exec sha256sum {} + \
+    && find . -type l -exec sh -c 'for p; do t=$(readlink "$p") || exit 1; echo "$p -> $t"; done' sh {} +
+  ) > "$2.read" \
+    && sed 's/^\([0-9a-f]\{64\}\)  \(.*\)$/\2 sha256 \1/' "$2.read" > "$2.lines" \
+    && LC_ALL=C sort "$2.lines" > "$2" && rm "$2.read" "$2.lines" && [ -s "$2" ]
 }
 
 # same_roots: do $OUT/rootfs and $OUT/.verify/rootfs hold the same? Says so, or lists what
-# differs and returns 1.
+# differs and returns 1. If one of them cannot be read whole there is no answer: exit 2.
 same_roots() {
   second=$OUT/.verify
-  rootfs_list "$OUT/rootfs" > "$second/.rootfs.first" && rootfs_list "$second/rootfs" > "$second/.rootfs.second" \
-    && [ -s "$second/.rootfs.first" ] || die "verify: cannot read the two root filesystems"
+  rootfs_list "$OUT/rootfs" "$second/.rootfs.first" || die "verify: not compared: cannot read all of $OUT/rootfs" 2
+  rootfs_list "$second/rootfs" "$second/.rootfs.second" || die "verify: not compared: cannot read all of $second/rootfs" 2
   if cmp -s "$second/.rootfs.first" "$second/.rootfs.second"; then
     echo "verify: $OUT/rootfs and $second/rootfs hold the same files, modes and times"
     return 0
@@ -1052,9 +1056,10 @@ same_roots() {
 # first, and the two are compared: content, modes, times, links. That finds what an install
 # script of a package or this script writes differently each time. The programs of cli/ and
 # views/ are not compiled again but taken from the first build, and nothing is packed: that
-# those are the same in two builds is for verify. Exit 0 if the two hold the same, 1 if not.
+# those are the same in two builds is for verify. Exit 0 if the two hold the same, 1 if not, 2
+# if there is no first, the second cannot be made or one of them cannot be read whole.
 verify_root() {
-  [ -d "$OUT/rootfs" ] && [ -d "$OUT/bin" ] || die "verify-root: no first build in $OUT: ./build.sh all"
+  [ -d "$OUT/rootfs" ] && [ -d "$OUT/bin" ] || die "verify-root: no first build in $OUT: ./build.sh all" 2
   echo "verify-root: first root: $OUT/rootfs, already there; the second goes into $OUT/.verify"
   BUILD_VERIFY=root sh "$SELF" rootfs || die "verify-root: the second root cannot be made" 2
   same_roots && return 0
