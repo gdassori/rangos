@@ -350,7 +350,7 @@ head -n 4 /tmp/chromium.log
 echo "INFO ao chromium printed $(wc -l < /tmp/chromium.log) lines; the last:"
 tail -n 3 /tmp/chromium.log
 if grep -qi 'sysroot\|bootstrap' /tmp/chromium.log; then echo CHROMIUM-BOOTSTRAP=mentioned; else echo CHROMIUM-BOOTSTRAP=none; fi
-if [ -e /data/apps/sysroot ]; then echo CHROMIUM-SECOND-ROOT=present; else echo CHROMIUM-SECOND-ROOT=absent; fi
+if [ -e "$HOME/.local/share/@ID@/sandboxes" ]; then echo CHROMIUM-SECOND-ROOT=present; else echo CHROMIUM-SECOND-ROOT=absent; fi
 present CHROMIUM-INFO chromium
 echo "CHROMIUM-OWNER: [$(apk info -W /usr/bin/chromium 2>/dev/null | head -n1)]"
 echo "CHROMIUM-VERSION: [$(chromium --version 2>/dev/null | head -n1)]"
