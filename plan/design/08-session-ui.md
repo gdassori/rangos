@@ -339,7 +339,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   in the core. Default font DejaVu Sans Mono 11 (D08.7).
 - As built (T08.5): `mako`, `libnotify` (`notify-send`) and `wl-clipboard` are packages of the desktop: 112, 74 and
   77 KiB installed, and nothing else comes with them (`apk --simulate` on the desktop set, 131 to 134 packages). sway
-  starts mako with the colours that `rang theme` writes. The agent has no `wl-copy`: it asks (D08.5).
+  starts mako with the colours that `rang theme` writes, and a notification stays for 10 s (by itself mako keeps
+  them for ever; `makoctl history` has the last ones). The agent has no `wl-copy`: it asks (D08.5).
 - Notifications: mako, speaking the standard `org.freedesktop.Notifications` on the session bus, so Chromium
   and boxed apps work unmodified. Agent and OS messages use `notify-send`. Views can show the history via
   `makoctl history` (area 7 may wrap it). Rejected: notifications as views (boxed and browser apps could not use them).
@@ -377,7 +378,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     what was agreed to is what is handed out. What was taken is held in memory, for the one request whose turn it is, is given
     to nobody, and is dropped at a no, at a timeout, and when the client goes away.
   - A yes until a window is closed holds for its `foreign_toplevel_identifier`, 128 random bits, never for its number or name;
-    a command to a window looks again after the yes whether the number is still that window. These answers are in the memory of
+    a command to a window looks again after the yes whether the number is still that window, once the desktop is back on
+    the screen: while another console is in front sway has no screen, and then no window in its tree. These answers are in the memory of
     the daemon only. `D` is a no to the verb, not to the number of one window.
   - The program of a window is what the kernel says; its app and title are what the program says: in quotes, cut after 100
     characters, in the question, the list, the log and the notification, where they are the title, in which nothing is markup.

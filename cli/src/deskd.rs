@@ -165,7 +165,10 @@ impl Desk {
         json::parse(&String::from_utf8_lossy(&body)).map_err(failed)
     }
 
+    /// Without a screen sway has no windows in its tree: right after a question, and as long as
+    /// another console is in front.
     fn windows(&self) -> Result<Vec<Window>, Failed> {
+        self.in_front()?;
         let mut found = Vec::new();
         collect(&self.ask(WINDOWS, "")?, "", &mut found);
         Ok(found)
@@ -488,8 +491,9 @@ pub fn act(act: &Act) -> Result<(), String> {
     }
     let desk = Desk::find(plan.uid).map_err(|e| e.1)?;
     if act.verb == "clip-write" {
+        // It serves the text from a file: in memory, and gone with the session.
         let mut c = desk.program("/usr/bin/wl-copy");
-        let done = sub::capture_fed(c.args(["--type", "text/plain;charset=utf-8"]), Some(act.data.clone()), 0, TIME);
+        let done = sub::capture_fed(c.env("TMPDIR", &desk.dir).args(["--type", "text/plain;charset=utf-8"]), Some(act.data.clone()), 0, TIME);
         return done.filter(|d| d.0).map(|_| ()).ok_or("wl-copy failed".into());
     }
     if let Some((program, args)) = plan.argv.split_first() {

@@ -191,7 +191,7 @@ def pictures(d, red):
     said = d.free(f"rang shot --window {red['id']} --json")
     size = d.picture(said.json.get("file", "/none"))
     check("a yes until the window is closed (A): no question, and the picture is of now", said.rc == "0" and "console 12" not in said.err and size and near(size[2], BLUE), f"{said.all} {size}")
-    check("and the desktop says so", d.until("makoctl list | grep -q 'got a picture of window'"), d.in_session("makoctl list; pgrep -a mako"))
+    check("and the desktop says so", d.until("{ makoctl list; makoctl history; } | grep -q 'got a picture of window'"), d.in_session("makoctl list; makoctl history; pgrep -a mako"))
     d.shot("desk-notification")
     other = d.paint("blue", BLUE)
     d.ask("other", f"rang shot --window {other['id']} --json")
@@ -201,6 +201,28 @@ def pictures(d, red):
     said = d.answer("other")
     check("a no: exit status 3 and no picture", said.rc == "3" and "file" not in said.json, said.all)
     d.back()
+    d.rested()
+
+    def mouse(*events):
+        d.qmp("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": e}} if isinstance(e, bool) else {"type": "rel", "data": {"axis": e[0], "value": e[1]}} for e in events])
+        time.sleep(0.5 * SLOW)
+
+    d.ask("region", "rang shot --region --json")
+    drawing = d.until("pgrep -x slurp") and d.until("{ makoctl list; makoctl history; } | grep -q 'a part of the screen'")
+    for event in (("x", -40), True, ("x", 60), ("y", 40), False):
+        mouse(event)
+    came, text = d.console("shot-region")
+    check("a part of the screen: the person draws it with the mouse, and is asked then", drawing and came and "that was drawn just now" in text, text)
+    d.yes()
+    said = d.answer("region")
+    size = d.picture(said.json.get("file", "/none"))
+    check(f"and its picture is that part: {size}", said.rc == "0" and size and 0 < size[0] < 1280 and 0 < size[1] < 800, said.all)
+    d.back()
+    d.ask("escape", "rang shot --region --json")
+    d.until("pgrep -x slurp")
+    d.key("esc")
+    said = d.answer("escape")
+    check("Escape there is a no", said.rc == "3" and "no part of the screen" in said.json.get("error", ""), said.all)
     d.rested()
 
     count = f"ls {SHOTS} | wc -l"
@@ -222,7 +244,7 @@ def clipboard(d):
     d.shell(f"cat > ~/clip <<'X'\n{secret}\nX")
     said = d.free("rang clip write --json < ~/clip")
     check("Done-check: rang clip write --json: exit status 0 and the documented fields, no question", said.rc == "0" and said.json == {"available": True, "bytes": 25} and "console 12" not in said.err, said.all)
-    check("a notification says so, without the text", d.until("makoctl list | grep -q 'on the clipboard'") and secret not in d.in_session("makoctl list"), d.in_session("makoctl list; pgrep -a mako"))
+    check("a notification says so, without the text", d.until("{ makoctl list; makoctl history; } | grep -q 'on the clipboard'") and secret not in d.in_session("makoctl list; makoctl history"), d.in_session("makoctl list; makoctl history; pgrep -a mako"))
     check("the text is on the clipboard of the session", secret in d.in_session("wl-paste"), "")
     d.ask("clip", "rang clip read --json")
     came, text = d.console("clip-read")
@@ -290,7 +312,6 @@ def the_agents_window(d):
     time.sleep(2 * SLOW)
     d.shot("desk-agent")
     d.key("meta_l", "a")
-    hidden = d.until(f"swaymsg -r -t get_tree | grep -q '\"app_id\": \"{ID}.agent\"' && ! grim -T none /dev/null 2>/dev/null") and d.window(agent, 5)
     time.sleep(1 * SLOW)
     hidden = d.window(agent, 5)
     check("the same key hides it, and it goes on", hidden and not hidden["visible"] and hidden["pid"] == first["pid"], d.windows())
@@ -328,7 +349,7 @@ def main(q, disk):
         if not check("the disk starts, and its passphrase is taken", d.boot(), d.vm.text()[-1500:]) or not check("the desktop is there", d.up(), d.why()):
             return 1
         d.in_session("rang launcher hide")
-        check("mako runs, in the colours of the theme", d.until("pgrep -f 'mako -c .*theme/mako.conf'"), d.why())
+        check("mako runs, in the colours of the theme", d.until("pgrep -f 'mako .*theme/mako.conf'"), d.why())
         red = d.paint("red", RED)
         if check("a window of one colour is there", red, d.why()):
             windows_of(d)
