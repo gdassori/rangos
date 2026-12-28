@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -540,12 +540,23 @@ sbom() {
   )
 }
 
+# first_programs <name>...: in the second build of verify-root, the programs of the first
+# build are put where this one would have built them. Fails in any other build.
+first_programs() {
+  [ "${BUILD_VERIFY:-}" = root ] || return 1
+  mkdir -p "$OUT/bin" || die "cannot create $OUT/bin"
+  for b in "$@"; do
+    install -m 755 "${OUT%/.verify}/bin/$b" "$OUT/bin/$b" || die "the first build has no program $b"
+  done
+}
+
 # views: run the unit tests, then build the static musl vw and os-launcher (the helper
 # `rang launcher` starts, D08.10) into out/bin/. The output of the unit tests is kept in
 # out/views-test.log: the end-to-end test of a task reads its crate's result there
 # (test/launcher.sh) instead of running the tests a second time.
 # PRODUCT_ID goes to the compiler: `vw catalog` names its directories after it (T07.4).
 views() {
+  if first_programs vw os-launcher; then return 0; fi
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
@@ -569,6 +580,7 @@ views() {
 # PRODUCT_ID goes to the compiler: `ao` names its state directories after it, also on the
 # installed system, whose own os-release does not carry it (T05.2).
 cli() {
+  if first_programs rang ao; then return 0; fi
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
@@ -981,7 +993,18 @@ rootfs() {
   # the root filesystem's own, set by the packages and by the lines above. Compression:
   # INITRD_COMPRESS, which names a fixed number of threads.
   touch -d "@$EPOCH" "$OUT/.epoch" || die "cannot create $OUT/.epoch"
-  find "$r" -newer "$OUT/.epoch" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $r"
+  set_times() { find "$r" -newer "$OUT/.epoch" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $r"; }
+  set_times
+  # The font caches (desktop), made again now that the times are set. fontconfig uses a cache
+  # only if the time in it is that of its font directory. The package's script made them as
+  # the fonts were unpacked, with the time of that moment: other bytes in each build, and none
+  # of them ever used (F132).
+  if [ -x "$r/usr/bin/fc-cache" ]; then
+    rm -rf "$r"/var/cache/fontconfig/*
+    chroot "$r" /usr/bin/fc-cache --system-only --force > /dev/null \
+      && [ -n "$(find "$r/var/cache/fontconfig" -type f -name '*.cache-*')" ] || die "cannot make the font caches of $r"
+    set_times
+  fi
   # The catalogue seed: one short entry per command on the image's PATH, which
   # `vw catalog find` reads. The vw built above writes it from the reviewed entries, the
   # descriptions of the commands database and the package descriptions of this root's apk
@@ -992,6 +1015,8 @@ rootfs() {
     --reviewed views/catalog --out "$cat_dir" || die "the catalogue build failed"
   touch -h -d "@$EPOCH" "$cat_dir" "$cat_dir/built.cat" "$cat_dir/built.stamps" || die "cannot set the times of $cat_dir"
   rm -f "$OUT/.epoch" "$OUT/initrd.img"
+  # verify-root compares the root filesystem itself: it needs no archive of it.
+  if [ "${BUILD_VERIFY:-}" = root ]; then return 0; fi
   (cd "$r" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort \
     | cpio -o -H newc --quiet --reproducible > "../.initrd.cpio") || die "cpio failed"
   $INITRD_COMPRESS < "$OUT/.initrd.cpio" > "$OUT/initrd.img" || die "$INITRD_COMPRESS failed"
@@ -999,15 +1024,50 @@ rootfs() {
   echo "built $OUT/initrd.img"
 }
 
-# rootfs_list <dir>: what a root filesystem holds, sorted by path: the mode and time of
-# every entry, the SHA-256 of every file, the target of every link. Not the owner: the
-# off-Alpine side of this script hands out/ to the caller when the container is done.
+# rootfs_list <dir> <list>: writes to <list> what a root filesystem holds, sorted by path: the
+# mode and time of every entry, the SHA-256 of every file, the target of every link. Not the
+# owner: the off-Alpine side of this script hands out/ to the caller when the container is
+# done. No pipes: whatever cannot be read, looked at or written makes it fail, or a list
+# without a file could pass for the list of all of them.
 rootfs_list() {
-  (cd "$1" && {
-    find . -mindepth 1 -exec stat -c '%n mode %a time %Y' {} +
-    find . -type f -exec sha256sum {} + | sed 's/^\([0-9a-f]*\)  \(.*\)$/\2 sha256 \1/'
-    find . -type l | while IFS= read -r p; do echo "$p -> $(readlink "$p")"; done
-  } | LC_ALL=C sort)
+  (cd "$1" \
+    && find . -mindepth 1 -exec stat -c '%n mode %a time %Y' {} + \
+    && find . -type f -exec sha256sum {} + \
+    && find . -type l -exec sh -c 'for p; do t=$(readlink "$p") || exit 1; echo "$p -> $t"; done' sh {} +
+  ) > "$2.read" \
+    && sed 's/^\([0-9a-f]\{64\}\)  \(.*\)$/\2 sha256 \1/' "$2.read" > "$2.lines" \
+    && LC_ALL=C sort "$2.lines" > "$2" && rm "$2.read" "$2.lines" && [ -s "$2" ]
+}
+
+# same_roots: do $OUT/rootfs and $OUT/.verify/rootfs hold the same? Says so, or lists what
+# differs and returns 1. If one of them cannot be read whole there is no answer: exit 2.
+same_roots() {
+  second=$OUT/.verify
+  rootfs_list "$OUT/rootfs" "$second/.rootfs.first" || die "verify: not compared: cannot read all of $OUT/rootfs" 2
+  rootfs_list "$second/rootfs" "$second/.rootfs.second" || die "verify: not compared: cannot read all of $second/rootfs" 2
+  if cmp -s "$second/.rootfs.first" "$second/.rootfs.second"; then
+    echo "verify: $OUT/rootfs and $second/rootfs hold the same files, modes and times"
+    return 0
+  fi
+  echo "verify: $OUT/rootfs (<) and $second/rootfs (>) differ in, first 20 lines:"
+  diff "$second/.rootfs.first" "$second/.rootfs.second" | grep '^[<>]' | head -n 20
+  return 1
+}
+
+# verify-root: the part of verify that costs little (F132). The root filesystem of the
+# variant is made a second time, in a container of its own, into out/.verify/ next to the
+# first, and the two are compared: content, modes, times, links. That finds what an install
+# script of a package or this script writes differently each time. The programs of cli/ and
+# views/ are not compiled again but taken from the first build, and nothing is packed: that
+# those are the same in two builds is for verify. Exit 0 if the two hold the same, 1 if not, 2
+# if there is no first, the second cannot be made or one of them cannot be read whole.
+verify_root() {
+  [ -d "$OUT/rootfs" ] && [ -d "$OUT/bin" ] || die "verify-root: no first build in $OUT: ./build.sh all" 2
+  echo "verify-root: first root: $OUT/rootfs, already there; the second goes into $OUT/.verify"
+  BUILD_VERIFY=root sh "$SELF" rootfs || die "verify-root: the second root cannot be made" 2
+  same_roots && return 0
+  echo "verify-root: if $OUT/rootfs was built from an older tree, rebuild it (./build.sh all) and try again"
+  return 1
 }
 
 # verify: D02.6's check that the build is reproducible. Two builds of this tree, each in
@@ -1030,14 +1090,7 @@ verify() {
   rc=0
   sh scripts/uki-diff "$uki" "$second/$PRODUCT_ID.efi" || rc=$?
   if [ "$rc" -eq 1 ] && [ -d "$OUT/rootfs" ] && [ -d "$second/rootfs" ]; then
-    rootfs_list "$OUT/rootfs" > "$second/.rootfs.first"
-    rootfs_list "$second/rootfs" > "$second/.rootfs.second"
-    if cmp -s "$second/.rootfs.first" "$second/.rootfs.second"; then
-      echo "verify: $OUT/rootfs and $second/rootfs hold the same files, modes and times"
-    else
-      echo "verify: $OUT/rootfs (<) and $second/rootfs (>) differ in, first 20 lines:"
-      diff "$second/.rootfs.first" "$second/.rootfs.second" | grep '^[<>]' | head -n 20
-    fi
+    same_roots || true
     echo "verify: if $uki was built from an older tree, rebuild it (./build.sh all) and verify again"
   fi
   if [ "$rc" -eq 0 ]; then
@@ -1053,9 +1106,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -1073,6 +1126,7 @@ case "$CMDLINE" in *os.test*) die "os.test is reserved for TEST_IMAGE=1, not CMD
 
 # verify runs the builds as commands of their own (a container each, off Alpine).
 if [ "$CMD" = verify ]; then verify; exit $?; fi
+if [ "$CMD" = verify-root ]; then verify_root; exit $?; fi
 
 if ! in_alpine; then
   command -v docker >/dev/null || die "docker not found"
