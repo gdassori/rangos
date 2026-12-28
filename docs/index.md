@@ -21,7 +21,7 @@ The image recipe defines three variants:
 | --- | --- |
 | `core-vm` | Virtual machines and automated tests |
 | `core-hw` | Laptop-oriented system without a graphical session |
-| `desktop` | Live image with a Wayland session (installed desktop is not yet available) |
+| `desktop` | Live image with a Wayland session (an installed system can have it too: a choice of the installer, from any of the three) |
 
 Start in a virtual machine. Do not assume that passing the virtual-machine
 tests establishes support for a particular physical computer. Installation

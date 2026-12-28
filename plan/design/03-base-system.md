@@ -449,6 +449,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 
   The desktop is 299.1 MiB over core-hw, and **180.4 MiB of that is LLVM**. `apk info -s`: `llvm23-libs` 180.0 MiB,
   `mesa` 43.0, `pipewire-libs` 5.5, `spirv-tools` 5.1, `sway-wallpapers` 4.8.
+  On an installation (T08.22, 2026-12-28, `installer plan` in a machine without firmware of its own): 314.9 MiB in 173
+  packages without the desktop, 613.3 MiB in 260 with it, 298.4 MiB and 87 packages more.
 - So llvmpipe and radeonsi **cannot be split off by the package set**. `mesa-dri-gallium` is links only; every gallium
   driver is in the one `libgallium` of `mesa`, which wlroots needs and which is linked to LLVM. Saving the 180.4 MiB
   takes a Mesa of our own, built without the two (what they weigh inside `libgallium` is not measured); a Radeon card

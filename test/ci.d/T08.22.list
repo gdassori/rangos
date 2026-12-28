@@ -1,0 +1,4 @@
+# T08.22: the desktop as a choice of the installer: the plan with its size, the answers, the packages asked for with it and without it (no VM).
+test/installer-desktop.sh
+# T08.22: an installation with the desktop: the login after the passphrase, after a logout, after a desktop that ended or did not start, and without a graphics card; `ao add` and `ao rm` of it (one install, two boots).
+test/desktop-installed.sh
