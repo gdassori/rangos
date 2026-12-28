@@ -136,9 +136,9 @@ class Vm:
             # With a screen nothing of this boot is written to it (snapshot), unless the test
             # goes on with the same disk (keep).
             args += ["-bios", FW, "-drive", f"file={image},format=raw,if=virtio" + (",snapshot=on" if screen and not keep else "")]
-        elif image.endswith(".iso") and os.environ.get("ISO_AS_DISK"):  # hybrid check: ISO as a raw USB stick
+        elif image.endswith(".iso") and os.environ.get("ISO_AS_DISK"):  # the ISO on a USB stick, which can be written to (F136)
             args += ["-bios", FW, "-device", "qemu-xhci",
-                     "-drive", f"file={image},format=raw,if=none,id=usb,readonly=on",
+                     "-drive", f"file={image},format=raw,if=none,id=usb,snapshot=on",
                      "-device", "usb-storage,drive=usb,bootindex=0"]
         elif image.endswith(".iso"):
             args += ["-bios", FW, "-drive", f"file={image},format=raw,media=cdrom,readonly=on"]
