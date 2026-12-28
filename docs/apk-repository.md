@@ -89,3 +89,58 @@ The test prints a final marker only after all checks pass; the host checks
 both the exit status and that marker. Real protected-key custody, actual
 channels, snapshots, installer pinning and production publication remain
 out of scope of this fixture.
+
+## Dated, lock-exact snapshots (T09.14)
+
+The input to each snapshot job is a canonical installed-system
+`world.lock` (T05.11), the architecture, and an already fetched local
+mirror of the exact requested APKs. Package identities include apk's own
+`C:` checksum, not just `name=version`. Supply the source verification
+keys from an independently trusted Alpine key set (and the verified Rang
+public key if a lock also references Rang packages); do not download keys
+from the mirror in the signing job. The source keys must not be writable
+by that mirror. In protected, reviewed signing CI, with Python 3, apk,
+abuild, OpenSSL and tar:
+
+```sh
+# repository is an existing private staging root; date is a UTC date.
+scripts/apk-snapshot "$key" "$trusted_source_keys" "$mirror/$ARCH" \
+    world.lock "$repository" "$ARCH" 2026-12-25
+```
+
+The job copies only the lock's exact package filenames, verifies each
+private copy against the source keys, indexes the original verified bytes
+and requires a bijection of name/version/architecture/checksum with the
+lock. For APK v2 it replaces the signature member using the project key
+without recompressing the control or data member. The existing T09.12
+stage command verifies the resulting packages against the project key and
+signs the new index; the final index is checked against the original lock
+again. A missing version, wrong checksum, wrong architecture, unsupported
+package format, invalid signature or interrupted staging fails without
+replacing or exposing a partial dated repository. This is not a general
+APK converter or a mirror crawler.
+
+The stage is `$repository/snapshots/YYYY-MM-DD/{keys,ARCH}`; clients use
+`apk --repository <snapshot URL> add name=version` with the independently
+pinned project public key and no fallback to a rolling mirror when
+replaying the lock. Publishing and the installer's selection of the
+snapshot date belong to the subsequent protected publication/rebuild
+integration; this command neither publishes nor accesses real secrets
+during ordinary PR tests.
+
+**Retention:** every successfully staged date is immutable and retained
+indefinitely by this command (no automatic expiry or replacement).
+A disconnected machine can still reference any old generation, so a
+publisher must not discard a date simply because it is old. An explicit
+future retention/garbage-collection policy would require evidence that no
+supported lock refers to the removed packages and a reviewed migration.
+The fixture stages two dates, removes the older package from the mirror,
+then checks both dates remain installable with their original checksum.
+A second invocation for an existing date is refused. A date represents one
+complete lock for the current recipe architecture; collect that day's
+intended lock before publication. Multi-architecture/multiple-lock union
+publication is not implemented here.
+
+Run `python3 test/apk-snapshot-test.py` for local format, trust-flow and
+cleanup regressions with stand-ins, and `test/apk-snapshot.sh` for a disposable
+real Alpine/apk signing and offline-install drill. Both are registered in CI.

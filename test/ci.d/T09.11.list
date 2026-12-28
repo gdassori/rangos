@@ -1,0 +1,2 @@
+# T09.11 / F4: release images have a normal serial login; test mode is explicit.
+test/release-serial.sh
