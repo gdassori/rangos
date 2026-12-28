@@ -17,12 +17,8 @@ fn base(s: &str) -> &str {
 /// Why a command looks destructive, if it does.
 pub fn destructive(c: &Command) -> Option<String> {
     let lits: Vec<String> = c.argv.iter().map(|w| w.literal().unwrap_or_default()).collect();
-    let mut i = 0;
-    while lits.get(i).map(|s| base(s)).is_some_and(|s| s == "sudo" || s == "doas") {
-        i += 1;
-    }
-    let cmd = base(lits.get(i)?);
-    let args = &lits[i + 1..];
+    let cmd = base(lits.first()?);
+    let args = &lits[1..];
     let has = |w: &str| args.iter().any(|a| a == w);
     let hit = ALWAYS_DESTRUCTIVE.contains(&cmd)
         || cmd.starts_with("mkfs")
@@ -36,6 +32,10 @@ pub fn destructive(c: &Command) -> Option<String> {
 fn lint_cmd(c: &Command, out: &mut Vec<Diag>) {
     let w0 = &c.argv[0];
     let first = w0.literal().unwrap_or_default();
+    if ["sudo", "doas"].contains(&base(&first)) {
+        out.push(Diag::err(w0.line, w0.col, format!("`{}` in a view: what needs root is an action with the modifier `root` at its end", base(&first))));
+        return;
+    }
     if SHELLS.contains(&base(&first)) && c.argv.get(1).is_some_and(|w| w.text == "-c") {
         out.push(Diag::warn(w0.line, w0.col, format!("`{} -c` runs a shell: avoid it if a plain argv works", base(&first))));
         if let Some(w) = c.argv[2..].iter().find(|w| w.placeholders().next().is_some()) {

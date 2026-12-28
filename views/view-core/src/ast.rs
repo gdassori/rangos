@@ -97,6 +97,8 @@ impl Source {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Action {
     pub cmd: Command,
+    /// Done as root, by the broker (D07.9); `confirm` is set with it.
+    pub root: bool,
     pub confirm: bool,
 }
 
