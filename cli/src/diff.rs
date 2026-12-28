@@ -528,7 +528,9 @@ mod tests {
         for path in ["cryptsetup-keys.d/home.key", "keys/home.bin"] {
             assert_eq!(kind(path), Some("a disk key"), "{path}");
         }
-        assert_eq!(kind("prod/secrets/db.key"), Some("a secret of this system"));
+        for path in ["prod/secrets/db.key", "prod/secrets/vault.key", "prod/secrets/vault.key.new"] {
+            assert_eq!(kind(path), Some("a secret of this system"));
+        }
         for path in ["passwd", "passwd-", "shadow.apk-new", "ssh/ssh_host_rsa_key.pub", "ssh/sshd_config", "ssh/ssh_config", "x/shadow", "prod/secrets.conf", "product/secrets/x", "iwd/main.conf", "keys/other", "NetworkManager/conf.d/10.conf", "motd"] {
             assert_eq!(kind(path), None, "{path}");
         }

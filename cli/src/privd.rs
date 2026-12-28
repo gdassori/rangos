@@ -11,13 +11,14 @@
 //! - ask until the person gives in, or hold others up: `Queue`;
 //! - make a rule that lets more through than was answered: `Rule`, `may_be_allowed`, `Act::once`,
 //!   and `certain`, which looks at every request anew, whatever a rule says;
+//! - get at a secret of the vault, or at its key, without that question: `vaultd`;
 //! - go away, or be somebody else, when the answer comes: `peer`, `account`, `Client::there`;
 //! - have an act nobody can find later: `Log`, and no act without its line on the disk.
 //!
 //! The order is fixed, and every step refuses or goes on: who it is, what it asks, its turn, what
 //! would be run, what the rules say, the question, the line in the log, the act, how it ended.
 //! What is run has a fixed environment, `/` as its directory and no input; no shell is involved.
-use crate::{agent::json_string, cnf, mise, pkg, privtty, sha256, sub, vendor};
+use crate::{agent::json_string, cnf, mise, pkg, privtty, sha256, sub, vaultd, vendor};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_int, c_void};
 use std::fs::{File, OpenOptions};
@@ -44,7 +45,7 @@ const TIMEOUT: u64 = 120;
 /// A rule of the list that lets something through is gone when it was not used for so many days.
 const UNUSED: u64 = 180;
 /// The verbs of D06.8 that are not built, and the task that brings each, where there is one.
-const NOT_BUILT: &[(&str, &str)] = &[("pkg-upgrade", "T11.6"), ("rollback", "T05.12"), ("net", ""), ("mount", ""), ("repo-trust", "T05.8"), ("key-use", "T11.14")];
+const NOT_BUILT: &[(&str, &str)] = &[("pkg-upgrade", "T11.6"), ("rollback", "T05.12"), ("net", ""), ("mount", ""), ("repo-trust", ""), ("key-use", "T11.14")];
 /// The groups whose members may type into any console or draw over it.
 const NOT_IN: &[&str] = &["input", "tty", "video"];
 
@@ -115,18 +116,22 @@ pub fn send(to: &mut dyn Write, parts: &[&str]) -> io::Result<()> {
 }
 
 pub fn receive(from: &mut dyn Read) -> Result<Vec<String>, String> {
-    let mut len = [0u8; 4];
-    let io = |e: io::Error| e.to_string();
-    from.read_exact(&mut len).map_err(io)?;
-    let len = u32::from_be_bytes(len) as usize;
     // The daemon's own question to `privtty` is longer than a request, never this long.
-    if len == 0 || len > 8 * MESSAGE {
+    let body = String::from_utf8(bytes(from, 8 * MESSAGE)?).map_err(|_| "the message is not UTF-8")?;
+    Ok(body.strip_suffix('\0').ok_or("the message is cut off")?.split('\0').map(str::to_string).collect())
+}
+
+/// Bytes, after their length; for a request of the vault they follow the message.
+fn bytes(from: &mut dyn Read, most: usize) -> Result<Vec<u8>, String> {
+    let mut len = [0u8; 4];
+    from.read_exact(&mut len).map_err(|e| e.to_string())?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > most {
         return Err("the message has no length that can be".into());
     }
     let mut body = vec![0; len];
-    from.read_exact(&mut body).map_err(io)?;
-    let body = String::from_utf8(body).map_err(|_| "the message is not UTF-8")?;
-    Ok(body.strip_suffix('\0').ok_or("the message is cut off")?.split('\0').map(str::to_string).collect())
+    from.read_exact(&mut body).map_err(|e| e.to_string())?;
+    Ok(body)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +139,8 @@ pub struct Request {
     pub verb: String,
     pub reason: String,
     pub args: Vec<String>,
+    /// An entry of the vault, or a copy of its key.
+    data: Vec<u8>,
 }
 
 impl Request {
@@ -144,7 +151,7 @@ impl Request {
         if long || reason.chars().count() > REASON {
             return Err(format!("too long: a request has at most {MESSAGE} bytes, its reason {REASON} characters"));
         }
-        Ok(Request { verb, reason, args: parts.collect() })
+        Ok(Request { verb, reason, args: parts.collect(), data: Vec::new() })
     }
 }
 
@@ -180,7 +187,7 @@ impl Rule {
         }
         let words: Vec<String> = words.into_iter().map(|w| w.0).collect();
         let verb = words.first().map_or("", String::as_str);
-        if !(verb.is_empty() && any || ["pkg-add", "pkg-del", "service", "exec", "etc-commit", "forget"].contains(&verb) || NOT_BUILT.iter().any(|n| n.0 == verb)) {
+        if !(verb.is_empty() && any || vaultd::VERBS.contains(&verb) || ["pkg-add", "pkg-del", "service", "exec", "etc-commit", "forget"].contains(&verb) || NOT_BUILT.iter().any(|n| n.0 == verb)) {
             return Err(format!("{} is no verb", quote(verb)));
         }
         if say == Say::Allow && (!may_be_allowed(verb) || any && verb == "exec") {
@@ -447,7 +454,7 @@ impl Log {
 }
 
 /// A new file in the place of `path`, 0600, on the disk when this returns.
-fn replace(path: &Path, text: &str) -> io::Result<()> {
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
     let new = path.with_extension("new");
     let _ = std::fs::remove_file(&new);
     let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
@@ -464,19 +471,23 @@ fn now() -> u64 {
 // --- what would be run -----------------------------------------------------------------------
 
 /// A request that can be asked about: exactly what is run, and what to tell the person of it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Act {
     pub verb: String,
     pub args: Vec<String>,
     /// The program and its arguments; none for `forget`, which the daemon does itself.
-    run: Vec<String>,
-    effect: Vec<String>,
+    pub run: Vec<String>,
+    pub effect: Vec<String>,
     /// Why the answer cannot be for always, if it cannot.
-    once: Option<String>,
+    pub once: Option<String>,
+    /// A passphrase that the question shows after the yes, to be typed back; empty: it reads one.
+    pub pass: Option<String>,
+    /// What came with a request of the vault; for an entry, decrypted.
+    pub data: Vec<u8>,
 }
 
 /// A program of the system with the environment every act gets, and nothing of the asker's.
-fn tool(program: &str) -> Command {
+pub fn tool(program: &str) -> Command {
     let mut c = Command::new(program_path(program).unwrap_or_else(|| program.into()));
     c.env_clear().envs([("PATH", PATH), ("HOME", "/root"), ("USER", "root"), ("LOGNAME", "root"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "dumb")]);
     c.current_dir("/").stdin(Stdio::null());
@@ -543,7 +554,7 @@ fn plan(r: &Request, list: &[Kept]) -> Result<Act, (u8, String)> {
     let usage = |s: &str| Err((2, format!("usage: rang priv {} {s}", r.verb)));
     let no = |s: String| Err((1, s));
     let ao = |word: &str| -> Vec<String> { [pkg::HELPER, word, "--"].iter().map(|s| s.to_string()).chain(r.args.iter().cloned()).collect() };
-    let mut act = Act { verb: r.verb.clone(), args: r.args.clone(), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(&r.verb)).then(|| format!("{} is asked each time", r.verb)) };
+    let mut act = Act { verb: r.verb.clone(), args: r.args.clone(), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(&r.verb)).then(|| format!("{} is asked each time", r.verb)), pass: None, data: r.data.clone() };
     match r.verb.as_str() {
         "pkg-add" | "pkg-del" => {
             let add = r.verb == "pkg-add";
@@ -609,6 +620,7 @@ fn plan(r: &Request, list: &[Kept]) -> Result<Act, (u8, String)> {
             let Some(kept) = kept.filter(|_| r.args.len() == 1) else { return no("there is no such rule: rang priv rules lists them".into()) };
             act.effect = vec![format!("this rule is gone, and the request it is about is asked again: {}", kept.rule)];
         }
+        verb if vaultd::VERBS.contains(&verb) => vaultd::plan(Path::new("/"), &mut act)?,
         verb => {
             return no(match NOT_BUILT.iter().find(|n| n.0 == verb) {
                 Some((_, "")) => format!("{verb} is not built yet"),
@@ -735,6 +747,8 @@ struct Verdict {
     decision: String,
     prompt: String,
     rule: Option<Rule>,
+    /// The passphrase that was typed, where one is.
+    typed: String,
 }
 
 struct Client(UnixStream);
@@ -819,8 +833,8 @@ impl Daemon {
         let words = std::fs::read_to_string(self.dir.join("words")).unwrap_or_default();
         let mut child = tool(PROMPT).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| format!("refused: {PROMPT}: {e}"))?;
         let mut hold = child.stdin.take();
-        let sent = hold.as_mut().is_some_and(|to| send(to, &[who, &timeout.to_string(), words.trim(), if act.once.is_none() { "yes" } else { "no" }, &text]).is_ok());
-        let end = Instant::now() + Duration::from_secs(timeout + 20);
+        let sent = hold.as_mut().is_some_and(|to| send(to, &[who, &timeout.to_string(), words.trim(), if act.once.is_none() { "yes" } else { "no" }, &text, act.pass.as_ref().map_or("", |p| if p.is_empty() { privtty::READ } else { p })]).is_ok());
+        let end = Instant::now() + Duration::from_secs(timeout + 20 + if act.pass.is_some() { privtty::WRITING } else { 0 });
         let mut gone = false;
         let mut kill = None;
         while let Ok(None) = child.try_wait() {
@@ -838,8 +852,10 @@ impl Daemon {
         privtty::release();
         let mut answer = String::new();
         let _ = child.stdout.take().map(|o| o.take(1000).read_to_string(&mut answer));
-        let said = |yes, decision: &str, rule| Ok(Verdict { yes, decision: decision.into(), prompt, rule });
-        match answer.trim_end() {
+        // Only the answer goes on to the log: what was typed is on a line of its own.
+        let (answer, typed) = answer.split_once('\n').unwrap_or((&answer, ""));
+        let said = |yes, decision: &str, rule| Ok(Verdict { yes, decision: decision.into(), prompt, rule, typed: typed.trim_end().into() });
+        match answer {
             _ if gone || !client.there() => Err("refused: who asked is gone".into()),
             "once" => said(true, "approved", None),
             "always" if act.once.is_none() => said(true, "approved, the answer was: always", Some(always)),
@@ -885,7 +901,7 @@ impl Daemon {
             Ok((act, list)) => (self.verdict(who, by, r, &act, &list, client), Some(act), DENIED),
             Err((code, why)) => (Err(why), None, code),
         };
-        let Verdict { yes, decision, prompt, rule } = verdict.unwrap_or_else(|why| Verdict { decision: why, ..Verdict::default() });
+        let Verdict { yes, decision, prompt, rule, typed } = verdict.unwrap_or_else(|why| Verdict { decision: why, ..Verdict::default() });
         let args: Vec<String> = act.as_ref().map_or(&r.args, |a| &a.args).iter().map(|a| js(a)).collect();
         let (written, kept) = self.record(&format!("\"event\":\"request\",\"uid\":{uid},\"by\":{},\"verb\":{},\"argv\":[{}],\"reason\":{},\"decision\":{},\"prompt\":\"{prompt}\"", js(by), js(&r.verb), args.join(","), js(&r.reason), js(&decision)), rule);
         if let Err(e) = kept {
@@ -907,7 +923,10 @@ impl Daemon {
             Ok(hash) => hash,
             Err(why) => return (DENIED, format!("refused: {why}")),
         };
-        if let Some(act) = act {
+        if let Some(mut act) = act {
+            if act.pass.as_ref().is_some_and(String::is_empty) {
+                act.pass = Some(typed);
+            }
             code = self.act(&act, client).unwrap_or_else(|e| {
                 client.tell(TOLD, format!("it could not be started: {e}").as_bytes());
                 1
@@ -922,6 +941,16 @@ impl Daemon {
     fn act(&self, act: &Act, client: &mut Client) -> Result<u8, String> {
         if act.verb == "forget" {
             return self.change(|list| list.retain(|k| Some(k.id.to_string()) != act.args.first().cloned())).map(|()| 0);
+        }
+        if vaultd::VERBS.contains(&act.verb.as_str()) {
+            // From here to the socket: a secret is in no file on the way.
+            return Ok(match vaultd::act(Path::new("/"), act) {
+                Ok(bytes) => u8::from(!client.tell(OUT, &bytes)),
+                Err(e) => {
+                    client.tell(TOLD, e.as_bytes());
+                    1
+                }
+            });
         }
         let text = |e: io::Error| e.to_string();
         let mut outputs = Vec::new();
@@ -975,11 +1004,30 @@ impl Daemon {
         (0, s)
     }
 
+    /// The end of `vault-init`, which was asked about: who has the bytes of the copy sends them
+    /// back, and the key becomes the key of this machine. With no bytes, `rang vault` asks whether
+    /// there is a key.
+    fn keep(&self, uid: u32, by: &str, copy: &[u8]) -> (u8, String) {
+        let root = Path::new("/");
+        let done = vaultd::settle(root).and_then(|_| vaultd::waiting(root, copy)).and_then(|key| {
+            self.write(&format!("\"event\":\"vault-keep\",\"uid\":{uid},\"by\":{}", js(by)))?;
+            vaultd::keep(root, &key)
+        });
+        done.map_or_else(|e| (1, e), |()| (0, String::new()))
+    }
+
     fn serve(&self, conn: UnixStream) {
         let Some((uid, pid)) = peer(&conn) else { return };
         let by = chain(pid);
         let mut client = Client(conn);
-        let (code, said) = match receive(&mut client.until()).and_then(Request::parse) {
+        let mut from = client.until();
+        let request = receive(&mut from).and_then(Request::parse).and_then(|mut r| {
+            if r.verb.starts_with("vault-") {
+                r.data = bytes(&mut from, vaultd::ENTRY).map_err(|_| "this is for rang vault to ask, with an entry or a copy")?;
+            }
+            Ok(r)
+        });
+        let (code, said) = match request {
             Err(e) => (2, format!("refused: {e}")),
             Ok(r) if matches!(r.verb.as_str(), "rules" | "audit") && r.args.is_empty() => {
                 let (code, text) = self.look(&r.verb);
@@ -989,6 +1037,7 @@ impl Daemon {
             Ok(r) => {
                 let file = |f| std::fs::read_to_string(f).unwrap_or_default();
                 match account(uid, &file("/etc/passwd"), &file("/etc/group")) {
+                    Ok(_) if r.verb == vaultd::KEEP => self.keep(uid, &by, &r.data),
                     Ok(who) => self.request(uid, &who, &by, &r, &mut client),
                     Err(e) => (DENIED, format!("refused: {e}")),
                 }
@@ -1055,6 +1104,7 @@ fn listen() -> io::Result<()> {
     words(&dir)?;
     let log = Log { file: "/var/log/priv.log".into(), head: dir.join("log.head") };
     let _ = log.mend(); // if not now, before the next line
+    let _ = vaultd::settle(Path::new("/")); // if not now, at the next request
     // Append-only, where the filesystem has that.
     let _ = OpenOptions::new().append(true).create(true).mode(0o600).open(&log.file).and_then(|_| tool("chattr").arg("+a").arg(&log.file).status());
     let daemon = Arc::new(Daemon { policy: format!("/etc/{id}/priv.policy").into(), dir, log, files: Mutex::default(), queue: Mutex::default() });
@@ -1087,7 +1137,7 @@ mod tests {
         words.iter().map(|s| s.to_string()).collect()
     }
     fn act(verb: &str, args: &[&str]) -> Act {
-        Act { verb: verb.into(), args: w(args), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(verb)).then(String::new) }
+        Act { verb: verb.into(), args: w(args), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(verb)).then(String::new), pass: None, data: Vec::new() }
     }
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("privd-{name}-{}", std::process::id()));
@@ -1127,7 +1177,7 @@ mod tests {
         assert!(Request::parse(w(&["exec"])).is_err());
         assert!(Request::parse(w(&["exec", &"r".repeat(REASON + 1)])).is_err());
         assert!(Request::parse(w(&["exec", "", &"a".repeat(MESSAGE)])).is_err());
-        assert_eq!(Request::parse(w(&["exec", "why", "id"])).unwrap(), Request { verb: "exec".into(), reason: "why".into(), args: w(&["id"]) });
+        assert_eq!(Request::parse(w(&["exec", "why", "id"])).unwrap(), Request { verb: "exec".into(), reason: "why".into(), args: w(&["id"]), data: Vec::new() });
     }
 
     const POLICY: &str = "# all\nask * \nallow service restart os-llm\nallow pkg-add *  # after the first line, so without effect\ndeny pkg-del git\n";
@@ -1147,6 +1197,24 @@ mod tests {
         assert_eq!(say(&open, "", &act("service", &["restart"])), Say::Ask);
         // No policy at all: everything is asked.
         assert_eq!(say(&Policy::parse("").unwrap(), "", &act("exec", &["/usr/bin/id"])), Say::Ask);
+    }
+
+    #[test]
+    fn nothing_of_the_vault_is_let_through_without_a_question_and_a_never_holds() {
+        for verb in vaultd::VERBS {
+            for rule in ["allow", "deny"] {
+                assert_eq!(Policy::parse(&format!("{rule} {verb} *")).is_err(), rule == "allow", "{verb}");
+                assert_eq!(parse_list(&format!("1 900 900 {rule} {verb} bank\n")).is_err(), rule == "allow", "{verb}");
+            }
+            let never = Rule::exact(Say::Deny, verb, &w(&["bank"])).to_string();
+            let policy = Policy::parse("ask *").unwrap();
+            assert_eq!(decide(&policy, &parse_list(&format!("1 900 900 {never}\n")).unwrap(), &act(verb, &["bank"]), 901).0, Say::Deny);
+            assert_eq!(decide(&policy, &[], &act(verb, &["bank"]), 901).0, Say::Ask);
+        }
+        // Its bytes come after the request, and no more of them than an entry has.
+        let sent = |n: usize| [&(n as u32).to_be_bytes()[..], &vec![0; n]].concat();
+        assert_eq!(bytes(&mut sent(vaultd::ENTRY).as_slice(), vaultd::ENTRY).unwrap().len(), vaultd::ENTRY);
+        assert!(bytes(&mut sent(vaultd::ENTRY + 1).as_slice(), vaultd::ENTRY).is_err() && bytes(&mut &sent(9)[..8], 9).is_err());
     }
 
     #[test]
@@ -1354,7 +1422,7 @@ mod tests {
     }
 
     fn planned(verb: &str, args: &[&str]) -> Result<Act, (u8, String)> {
-        plan(&Request { verb: verb.into(), reason: String::new(), args: w(args) }, &parse_list("4 1 1 allow pkg-add htop").unwrap())
+        plan(&Request { verb: verb.into(), reason: String::new(), args: w(args), data: Vec::new() }, &parse_list("4 1 1 allow pkg-add htop").unwrap())
     }
 
     #[test]
