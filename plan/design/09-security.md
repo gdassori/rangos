@@ -289,6 +289,7 @@ Built (T09.17, `cli/src/remote.rs`, `cli/src/tokens.rs`):
 - Addresses are https, ssh and a path. http is refused, being in clear, and so is an address with a user name in https, a password, a question mark or a known token, without repeating it: git would keep it in a file and show it to every program. The rule is applied again to what git makes of the address (`insteadOf`, a second push address) before each push and pull.
 - The login is git's business: a credential helper, an ssh key, or git's own question at the terminal. The helper of T09.16 is one line of the person's git configuration, and `rang remote` needs no change for it. The system has no ssh client; for an ssh address the message names the package.
 - Whoever runs as the person can read the three repositories and change git's configuration; these checks are against a mistake of the person, not against such a program.
+- Evidence: test/remote.sh (T09.17), on two installed disks with a git server over https beside them, and one by ssh in the first.
 
 ## Interfaces
 - 06 (W3, agent): provides the permission broker (every root action, `secrets/` reads) and the agent sandbox/egress policy that mitigate T3 and R09.9. The old "signing helper of D09.7" line is superseded: there is no agent-triggered signing step any more (D09.15), only package installs the broker still gates.
