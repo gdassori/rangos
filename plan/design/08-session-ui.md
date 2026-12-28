@@ -152,6 +152,35 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     runlevel. Whatever is slow there is waited for, and a
     service that never comes back keeps every login away, on this console as on the others, whose gettys have
     always been started in the same way.
+- The desktop on an installed system (T08.22, 2026-12-28).
+  - What it is. Its packages are those of `PACKAGES_desktop` that no other list brings, in
+    `/usr/share/PRODUCT_ID/desktop.packages`, which `build.sh` writes from the recipe; the installer
+    (`desktop = "yes"`, D11.1) and `ao add PRODUCT_ID-desktop` / `ao rm PRODUCT_ID-desktop` read it. **That name
+    becomes the real meta package (X21.4) once the repository of the project is published (T11.18)**: until then
+    `ao` puts the packages of the list in its place, and nothing else changes for the user then. The session files
+    (`session-sway`, the configurations, the wallpapers where the medium has them; without them the ground is
+    the colour of the theme) are on every installed system, also one without the desktop, so that adding the
+    packages later is all there is to it.
+  - Which session a login gets is asked at each login, by `session-tty`, and set nowhere: the desktop where sway
+    and `session-sway` are, or else the text session. `os-greetd` and the account's shell are as before.
+  - A desktop that ends with status 0 (a logout) or is told to end (HUP, INT, TERM) ends the session. Any other end
+    leads to the text session in the same login, with one line above the box: "The desktop did not start (status N)"
+    or "The desktop ended (status N)", and where its log is. What tells the two apart is a mark that sway leaves
+    when it has a screen and has read its configuration. The desktop is not started again before the next login,
+    so there is no loop.
+  - A machine without a graphics card. sway waits ten seconds for one and then ends. `session-tty` says on the
+    console that the desktop is being started, and, if `/dev/dri` has no card, that a text session comes if none does
+    in ten seconds. The wait is kept although `simpledrm` is in the kernel: when the driver of the card takes
+    over from it, the first card is gone before its own is there, and that can take seconds; and firmware that
+    leaves no framebuffer gives simpledrm nothing. That no machine needs the wait can therefore not be shown (from how
+    the kernel works; not measured on hardware).
+  - `ao rm` refuses to take `sway` away while a sway runs. The running one would go on, but its keys, its launcher
+    and the question before leaving start programs of those packages: no terminal, and no way out. The refusal
+    says to log out and do it on a text console.
+  - bluez is installed and its service is not enabled (F138): nothing of the desktop uses it yet, and it is a
+    daemon of root's that listens to a radio.
+  - Tests: `test/installer-desktop.sh` (the choice, no VM), `test/session-sway.sh` (the ends of a session, no VM),
+    `test/desktop-installed.sh` (one install, two machines).
 - Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
   `os.test=1`), with keys typed at the machine's keyboard and the console read back.
 
@@ -269,14 +298,20 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     theme, which `swaybg` draws. `swaybg` and `font-dejavu` are packages of the desktop now: without a font foot
     opens no window.
   - The vendor configuration has the keys of D08.9 whose program exists. Not there yet: `os-display` (the scale is what
-    `rang ui scale` says), `os-session-audio`, idle and lock, notifications, and the login that starts this script
-    instead of the text session (D08.1).
+    `rang ui scale` says), `os-session-audio`, idle and lock, notifications.
+  - Where the configuration is (T08.22, 2026-12-28; it was in `/etc/sway` and `/etc/xdg/foot`). Those are files of the
+    packages sway and foot: on an installed system `apk` would leave its own beside ours as `.apk-new`, or ours
+    would be a change in the git of `/etc` that nobody made. So nothing of the desktop is written to `/etc`:
+    `session-sway` starts sway with `/usr/share/PRODUCT_ID/sway/config`, and puts `/usr/share/PRODUCT_ID/xdg` first in
+    `XDG_CONFIG_DIRS` for foot. For every account of a machine, the administrator has `/etc/sway/config.d/*`, which
+    that file includes last. A user's own `~/.config/sway/config` (or `~/.sway/config`) counts alone; it can include
+    the file of the product and overrule it. foot does the same with `~/.config/foot/foot.ini`.
 - `session-sway` (script in the overlay) does, in order: export `XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP=sway`, `XDG_SESSION_DESKTOP=sway`; require `XDG_RUNTIME_DIR` from elogind (abort with a message
   otherwise); start `dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus --nofork --nopidfile`
   and export `DBUS_SESSION_BUS_ADDRESS` to that fixed address (boxes and portals find it without negotiation);
   start `os-session-audio` (D03.10); `exec sway --unsupported-gpu` is NOT used; `exec sway`.
-- Vendor config `/usr/share/PRODUCT_ID/sway/config`; `/etc/sway/config` is a one-line `include`; the user's
+- Vendor config `/usr/share/PRODUCT_ID/sway/config` (as built: started with it by `session-sway`, see above); the user's
   `~/.config/sway/config` (on `/home`, the installed root) includes the vendor file and overrides. Output scale is
   chosen by `os-display` from the panel's physical size: scale = clamp(round(dpi/96 x 4)/4, 1, 2.5)
   (sway supports fractional scale); the user can pin it.

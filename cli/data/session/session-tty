@@ -5,17 +5,27 @@
 # console as its terminal and the variables of the session (HOME, USER, SHELL,
 # XDG_RUNTIME_DIR, ...) set; when it ends, the login screen comes back.
 #
-# It runs the launcher (T08.15, D08.10). Alt+Enter there gives a shell, and `exit` brings the
-# launcher back. The launcher ends with status 0 for one reason, `log out`: then the session
-# ends. Any other end (it cannot use the terminal, it was killed, it is not there) gives the
-# login shell of the account in its place, after a line that says so. It is not started
-# again, so one that always fails is run once in a login and never in a loop.
+# Where the desktop is installed it runs that first (T08.22): sway is there, and session-sway,
+# which every system has. A logout there ends the session. When the desktop does not start, or
+# ends in another way, the text session below takes its place in the same login, with a line
+# above the box that says so. The desktop is not started again before the next login, so one
+# that always fails is run once in a login and never in a loop. A machine without a graphics
+# card goes the same way: sway waits ten seconds for one, because the driver of a card can take
+# some, and for that long the screen says so.
+#
+# The text session is the launcher (T08.15, D08.10). Alt+Enter there gives a shell, and `exit`
+# brings the launcher back. The launcher ends with status 0 for one reason, `log out`: then the
+# session ends. Any other end (it cannot use the terminal, it was killed, it is not there) gives
+# the login shell of the account in its place, after a line that says so. It is not started
+# again either.
 #
 # The launcher shows what the system has to say above its box, from files (--notice): the
 # notice of a full disk (rang disk-watch), that of the partition the machine starts from
-# (esp-check), and the line about the services that did not start (F97). A login shell shows
-# the first two by itself: /etc/profile.d/diskwatch.sh of the installer names them too.
+# (esp-check), and what this script has to say: the services that did not start (F97), and the
+# desktop. On the desktop it reads the same three. A login shell shows the first two by itself:
+# /etc/profile.d/diskwatch.sh of the installer names them too.
 LAUNCHER=/usr/libexec/os/os-launcher
+DESKTOP=/usr/libexec/os/session-sway
 DISK=/run/os/disk.notice
 ESP=/run/os/esp.notice
 
@@ -34,28 +44,45 @@ not_started() {
 [ -x "${SHELL:-}" ] || SHELL=/bin/sh
 export SHELL
 
+if [ -d "${XDG_RUNTIME_DIR:-}" ]; then
+	said=$XDG_RUNTIME_DIR/os-login.notice
+else
+	said=$(mktemp /tmp/os-login.XXXXXX) || said=/dev/null
+fi
 failed=$(not_started)
-[ -z "$failed" ] || failed="Did not start:$failed (see /var/log/messages)"
-said=
-if [ -n "$failed" ]; then
-	said=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/os-login.XXXXXX") && printf '%s\n' "$failed" > "$said"
+{ [ -z "$failed" ] || echo "Did not start:$failed (see /var/log/messages)"; } > "$said"
+terminal=$(stty -g)
+
+if [ -x "$DESKTOP" ] && command -v sway > /dev/null; then
+	printf '\033[m\033[2J\033[HStarting the desktop.\n'
+	set -- /dev/dri/card*
+	[ -e "$1" ] || echo "There is no graphics card yet: a text session starts if none comes in ten seconds."
+	# To a file, not a pipe: a program that .profile left behind would keep that open.
+	"$DESKTOP" 2>> "$said"
+	status=$?
+	case $status in
+		# After a logout, or when it was told to end.
+		0 | 129 | 130 | 143) rm -f "$said"; exit 0 ;;
+	esac
+	grep -q '^The desktop ' "$said" || echo "The desktop did not start (status $status)." >> "$said"
+	logger -t session-tty "$(grep '^The desktop ' "$said")" 2>/dev/null
+	stty "$terminal"
 fi
 
 # Through the login shell, which becomes the launcher: what a login sets (/etc/profile, the
 # files of the user) holds for the programs started from it. With job control, so that the
 # terminal comes back here when the launcher is killed while a program of its has it.
-terminal=$(stty -g)
 set -m
-"$SHELL" -lc "exec $LAUNCHER --home --notice $DISK --notice $ESP${said:+ --notice $said}"
+"$SHELL" -lc "exec $LAUNCHER --home --notice $DISK --notice $ESP --notice $said"
 status=$?
 set +m
-[ -z "$said" ] || rm -f "$said"
-[ "$status" -ne 0 ] || exit 0
+[ "$status" -ne 0 ] || { rm -f "$said"; exit 0; }
 
 logger -t session-tty "the launcher ended with status $status: a shell in its place" 2>/dev/null
 # A killed launcher leaves its box on the screen and the terminal as it had it.
 stty "$terminal"
 printf '\033[m\033[?25h\033[2J\033[H'
-[ -z "$failed" ] || echo "$failed"
+cat "$said"
+rm -f "$said"
 echo "The launcher ended (status $status). This is a shell: exit logs out."
 exec "$SHELL" -l

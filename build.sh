@@ -100,6 +100,15 @@ enable() {
   ln -sf "/etc/init.d/$2" "$OUT/rootfs/etc/runlevels/$1/$2"
 }
 
+# desktop_packages: what an installed system needs for the desktop (T08.22), a package per line:
+# those of the variant without what core-hw has and without greetd, which the installer gives
+# every system for its login and which must stay when the desktop goes.
+desktop_packages() {
+  for p in $PACKAGES_desktop; do
+    case " $PACKAGES_core_hw greetd " in *" $p "*) ;; *) echo "$p" ;; esac
+  done
+}
+
 # render_os_release: fill templates/os-release.in from the recipe and the build's one
 # timestamp (need_epoch) into out/os-release.
 render_os_release() {
@@ -907,20 +916,23 @@ rootfs() {
   # so not files of overlay/ (D02.15). On this medium only os-status is used.
   install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
     "$OUT/rootfs/usr/libexec/os/" || return 1
-  # The desktop session (T08.3, D08.3), where there is a sway: the script that starts it, the
-  # configuration of sway and foot, and the wallpaper of each theme (T08.21), which
-  # `rang theme` names in the file it writes for sway.
-  if [ -x "$OUT/rootfs/usr/bin/sway" ]; then
-    share=usr/share/$PRODUCT_ID
-    install -d -m 755 "$OUT/rootfs/$share/sway" "$OUT/rootfs/$share/wallpaper" &&
+  # The desktop session (T08.3, D08.3; T08.22): the script that starts it, the configuration of
+  # sway and foot, and the packages that make it. On every medium, because the installer copies
+  # them from it, and nothing of it in /etc: the packages have files of their own there. The
+  # wallpaper of each theme (T08.21) is not on core-vm, for its size; `rang theme` names the one
+  # that is there.
+  share=usr/share/$PRODUCT_ID
+  install -d -m 755 "$OUT/rootfs/$share/sway" "$OUT/rootfs/$share/xdg/foot" || return 1
+  if [ "$VARIANT" != core-vm ]; then
+    install -d -m 755 "$OUT/rootfs/$share/wallpaper" &&
       install -m 644 assets/wallpaper/*.png "$OUT/rootfs/$share/wallpaper/" || return 1
-    sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/sway.config > "$OUT/rootfs/$share/sway/config" &&
-      echo "include /$share/sway/config" > "$OUT/rootfs/etc/sway/config" &&
-      sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/foot.ini > "$OUT/rootfs/etc/xdg/foot/foot.ini" &&
-      sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/launcher.ini > "$OUT/rootfs/etc/xdg/foot/launcher.ini" &&
-      sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/session-sway > "$OUT/rootfs/usr/libexec/os/session-sway" &&
-      chmod 755 "$OUT/rootfs/usr/libexec/os/session-sway" || return 1
   fi
+  sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/sway.config > "$OUT/rootfs/$share/sway/config" &&
+    sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/foot.ini > "$OUT/rootfs/$share/xdg/foot/foot.ini" &&
+    sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/launcher.ini > "$OUT/rootfs/$share/xdg/foot/launcher.ini" &&
+    sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/session-sway > "$OUT/rootfs/usr/libexec/os/session-sway" &&
+    chmod 755 "$OUT/rootfs/usr/libexec/os/session-sway" &&
+    desktop_packages > "$OUT/rootfs/$share/desktop.packages" || return 1
   # `rang priv` on the installed system (T06.2, D06.8), which the installer copies: its daemon
   # and the question on console 12, two more names of rang, the service, the rules as shipped,
   # and what an approved command is run with (T03.4, D03.4). No runlevel of this medium has it.

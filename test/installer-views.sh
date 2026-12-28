@@ -509,6 +509,10 @@ else
 	show
 fi
 expect "nothing has started" 10 "Install: not started"
+press "With the desktop"
+expect "the button With the desktop is an answer, and the step shows it" 30 "Desktop: yes"
+press "Without the desktop"
+expect "and so is the other one" 10 "Desktop: no"
 
 # What the view polls (every 2 to 3 s, the same commands before and during the install) must
 # not open the target: an open partition makes the kernel refuse the table os-data-init

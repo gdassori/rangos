@@ -4,7 +4,7 @@
 use crate::agent::json_string;
 use std::io::Write;
 
-/// The configuration of the desktop, where there is one.
+/// The configuration of the desktop.
 const DESKTOP: &str = concat!("/usr/share/", env!("RANG_PRODUCT_ID"), "/sway/config");
 
 /// The table the launcher shows on F1.
@@ -104,7 +104,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             return 2;
         }
     };
-    print(std::fs::read_to_string(DESKTOP).ok().as_deref(), json, out);
+    // The configuration is on every system, the desktop only where sway is (T08.22).
+    let config = std::path::Path::new("/usr/bin/sway").exists().then(|| std::fs::read_to_string(DESKTOP).ok()).flatten();
+    print(config.as_deref(), json, out);
     0
 }
 

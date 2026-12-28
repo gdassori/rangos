@@ -2,8 +2,8 @@
 person uses it. Runs in the QEMU test container (`qemu.py film <disk> <outdir>`, started by
 test/film-record.sh); pure python3 stdlib.
 
-The disk is the DESKTOP=1 test disk (test/mkinstalled.sh, with test/film-disk-guest.sh for
-what the desktop of the product does not bring yet), attached so that nothing written in this
+The disk is the DESKTOP=1 test disk (test/mkinstalled.sh: an installation with the desktop,
+and what test/film-disk-guest.sh says the product does not bring yet), attached so that nothing written in this
 boot stays on it. The machine has a plain VGA screen (`-device VGA`, the kernel's bochs
 driver): sway draws on it through the kernel as on a real one, with software rendering, and
 its pointer is part of the picture. The picture is taken from outside, with QEMU's
@@ -78,20 +78,23 @@ WAIT = 30 * SLOW
 FRAMES_MAX_BYTES = 700 * 1024 * 1024
 # What may stand after a question of the console: nothing, or its cursor, which is like no letter.
 REST = rf"[\s_{film_read.UNKNOWN}]*$"
-BOX = r"Tab +M-Enter shell"  # the footer of the launcher's box, whatever is in it
+BOX = r"Esc (hide|clear)"  # the footer of the launcher's box, whatever is in it
 # From the last character of a secret to the picture that must not show it.
 ECHO = 0.5
 # A secret is typed when nothing but the cursor has changed for STILL seconds, waited for as
 # long as SETTLE; and so often at most is the machine started, if a question was disturbed.
 STILL, SETTLE, TAKES = 1.5, 10, 3
+# The app_id of the launcher's window; and the blanks foot leaves around the text of its windows,
+# left and top (`pad` in cli/data/session/foot.ini and launcher.ini).
+LAUNCHER = r"\.launcher$"
+PADS = {"terminal": (10, 8), "launcher": (0, 10)}
 # Asked for by the browser and shown by it; the smoke test loads the same one.
 PAGE, PAGE_TITLE = "github.com", "GitHub"
 
 # The parts of the film, in order: (id, what the page of the run calls it).
 STEPS = (
     ("passphrase", "The disk asks for its passphrase"),
-    ("login", "Logged in, with no second question"),
-    ("session", "sway is up, with the launcher"),
+    ("login", "Logged in, with no second question: the desktop, with the launcher"),
     ("terminal", "A terminal, with its key"),
     ("services", "vw run services"),
     ("filter", "The services, filtered"),
@@ -350,7 +353,7 @@ class Operator:
         self.vm, self.qmp, self.camera = vm, qmp, camera
         self.reader = film_read.Reader()
         self.steps = []
-        self.area = None  # of the text of the terminal window looked at; None: the console
+        self.look(None)
         self.pointer = (WIDTH // 2, HEIGHT // 2)
         self.random = random.Random(80)  # the same uneven hand in every run
         self.primed = False
@@ -366,24 +369,25 @@ class Operator:
         if self.camera.now() > LIMIT:
             raise Stuck(f"the recording took longer than {LIMIT:.0f} s")
 
+    def look(self, window):
+        """At the text of that window from here on; None: of the console."""
+        self.font, self.area = (window["font"], window["area"]) if window else ("console", None)
+
     def lines(self):
         """(the second of the newest picture, the text on it)"""
         self.alive()
         if not self.camera.latest:
             return 0.0, []
         at, picture = self.camera.latest
-        return at, self.reader.lines(picture, "terminal" if self.area else "console", self.area)
+        return at, self.reader.lines(picture, self.font, self.area)
 
-    def wait(self, what, pattern, timeout=WAIT, last=False, never=None):
+    def wait(self, what, pattern, timeout=WAIT, last=False):
         """Waits until the pattern is on a row of the screen (last: on the last row with
-        anything on it); returns the second it was there. what: for the reader of the page.
-        never: (what, pattern) of a row that must not come before it."""
+        anything on it); returns the second it was there. what: for the reader of the page."""
         end = time.monotonic() + timeout
         rx = re.compile(pattern)
         while True:
             at, lines = self.lines()
-            if never and any(re.search(never[1], line) for line in lines):
-                raise Stuck(f"{never[0]} came on the screen before {what}")
             if any(rx.search(line) for line in ([film_read.last_line(lines)] if last else lines)):
                 return at
             if time.monotonic() > end:
@@ -393,7 +397,7 @@ class Operator:
     def found(self, step, at, text="", note=""):
         """A part of the film is on the screen. text: what ci-film.py looks for in the film."""
         title = dict(STEPS)[step]
-        self.steps.append({"id": step, "title": title, "at": round(at, 3), "font": "terminal" if self.area else "console",
+        self.steps.append({"id": step, "title": title, "at": round(at, 3), "font": self.font,
                            "area": self.area, "text": text})
         print(f"FILM: {at:6.1f} s  {title}" + (f": {note or text}" if note or text else ""), flush=True)
 
@@ -405,7 +409,7 @@ class Operator:
             self.primed = True
 
     def windows(self):
-        """The windows of sway: [{app_id, name, area of the text}]."""
+        """The windows of sway: [{id, app_id, name, area and font of the text}]."""
         self.prime()
         out, _ = qemu.run_capture(self.vm, "SWAYSOCK=$(ls /run/user/1000/sway-ipc.* 2>/dev/null) swaymsg -r -t get_tree 2>/dev/null",
                                   timeout=20 * SLOW)
@@ -419,19 +423,23 @@ class Operator:
             todo += node.get("nodes", []) + node.get("floating_nodes", [])
             if node.get("pid"):
                 r, w = node["rect"], node["window_rect"]
-                # 10 and 8: the `pad` of foot.ini (test/film-disk-guest.sh).
-                found.append({"app_id": node.get("app_id") or "", "name": node.get("name") or "", "visible": node.get("visible"),
-                              "area": [r["x"] + w["x"] + 10, r["y"] + w["y"] + 8, w["width"] - 20, w["height"] - 16]})
+                app = node.get("app_id") or ""
+                font = "launcher" if re.search(LAUNCHER, app) else "terminal"
+                x, y = PADS[font]
+                found.append({"id": node["id"], "app_id": app, "name": node.get("name") or "", "visible": node.get("visible"), "font": font,
+                              "area": [r["x"] + w["x"] + x, r["y"] + w["y"] + y, w["width"] - 2 * x, w["height"] - 2 * y]})
         return found
 
-    def window(self, what, app_id, there=True, name="", timeout=WAIT):
+    def window(self, what, app_id, there=True, name="", other=None, timeout=WAIT):
         """Waits until sway has a window of that program on the screen (there=False: until
-        it has none); returns it, once two looks agree on its place."""
+        it has none), another one than the window `other`; returns it, once two looks agree
+        on its place."""
         end = time.monotonic() + timeout
         before = None
         while True:
             self.lines()  # the recording is alive
-            got = [w for w in self.windows() if re.search(app_id, w["app_id"]) and name in w["name"] and w["visible"]]
+            got = [w for w in self.windows() if re.search(app_id, w["app_id"]) and name in w["name"] and w["visible"]
+                   and not (other and w["id"] == other["id"])]
             if bool(got) == there and (not there or got[0]["area"] == before):
                 return got[0] if got else None
             before = got[0]["area"] if got else None
@@ -543,7 +551,7 @@ class Operator:
         if not picture or (self.typed_secret and (not self.area or self.camera.entry
                                                   or any(q.rows(picture) for q in self.camera.questions))):
             return ""
-        return "\n".join(self.reader.lines(picture, "terminal" if self.area else "console", self.area))
+        return "\n".join(self.reader.lines(picture, self.font, self.area))
 
     def move(self, x, y, seconds=0.6):
         """The mouse goes to (x, y) of the screen, slower at both ends."""
@@ -590,67 +598,43 @@ def unlock(op, passphrase):
     op.asked_at = at, op.secret(asked, question, passphrase)
 
 
-def rows(op):
-    """What is on the screen, row by row, without the cursor, which blinks: at the end of a row,
-    or inside one, as in the login screen, where a frame follows it. A row with nothing else
-    on it is none."""
-    lines = (re.sub(rf"[_{film_read.UNKNOWN}]", " ", line).rstrip() for line in op.lines()[1])
-    return [line for line in lines if line]
-
-
-def login(op):
-    """The login of the installed system (T08.1): the passphrase was the only question, the
-    user has the launcher (T08.15). The services have started by then: nothing is written to
-    the screen after the box (F97) but the status fields. Then `sway`, typed. When the login
-    starts the session itself, this function is what changes."""
-    question = ("a question for a name or a password", r"\blogin:|[Pp]assword:|Username:")
-    at = op.wait("the launcher of the user", BOX, timeout=60 * SLOW, never=question)
-    op.found("login", at, BOX, "the launcher; no question came before it")
-    before = [x for x in rows(op) if " bat:" not in x]
-    op.pause(3.0)
-    after = [x for x in rows(op) if " bat:" not in x]
-    if after != before:
-        raise Stuck(f"something was written on the screen after the launcher had come ({len(before)} rows, then {len(after)})")
-    op.type("sway\n", pace=0.15)
-
-
 def no_launcher(op):
     """Says in the log why the session may have no launcher: no title of a window, no text of
     the screen but the lines of sway's own log, nothing that was typed."""
     print("FILM: the windows of sway: " + ("; ".join(
         f"{w['app_id'] or 'no app_id'} {w['area']}{'' if w['visible'] else ', not on the screen'}" for w in op.windows()) or "none"))
     out, _ = qemu.run_capture(op.vm, r"""
-for p in sway seatd launcher foot; do
+for p in session-tty session-sway sway os-launcher foot; do
 	echo "$p: $(ps -o pid,user,stat,args | awk -v p="$p" 'NR > 1 && $4 !~ /awk/ && $0 ~ "(^|[ /])" p "( |$)" { print $1, $2, $3 }' | tr '\n' ';')"
 done
-for s in seatd elogind dbus udev; do rc-service "$s" status 2>&1 | sed "s/^/$s:/"; done
+for s in elogind dbus udev; do rc-service "$s" status 2>&1 | sed "s/^/$s:/"; done
 loginctl --no-legend list-sessions 2>&1 | sed 's/^/session: /'
 loginctl show-seat seat0 -p ActiveSession -p CanGraphical 2>&1 | sed 's/^/seat0: /'
 ls -lR /dev/dri 2>&1 | sed 's/^/nodes: /'
-echo "what sway wrote on the console, where the launcher started it (its lines begin with the time):"
-tr '\200-\377' '?' < /dev/vcs1 | fold -w "$(stty -F /dev/tty1 size | cut -d' ' -f2)" | grep -E '^[0-9][0-9:. -]+\[' | tail -n 25""", timeout=30 * SLOW)
+echo "the log of the session:"
+tail -n 25 /home/*/.local/state/*/sway.log""", timeout=30 * SLOW)
     print("\n".join("    " + line for line in (out or "(the shell on the serial line did not answer)").splitlines()))
 
 
-def session(op):
+def login(op):
+    """The login of the installed system (T08.1, T08.22): the passphrase was the only question.
+    Nothing is typed after it, and the desktop comes, with the launcher shown (D08.3)."""
     op.prime()  # nothing before this has asked the serial line for anything
     fault = qemu.gpu_fault(op.vm, timeout=20 * SLOW)
     if fault:
         raise Stuck(f"no desktop can start on the graphics card (F107): {fault}")
-    # D08.3: the session starts with the launcher shown.
     try:
-        launcher = op.window("the launcher", r"^os\.launcher$", timeout=60 * SLOW)
+        op.look(op.window("the launcher", LAUNCHER, timeout=60 * SLOW))
     except Stuck:
         no_launcher(op)
         raise
-    op.area = launcher["area"]
-    # In the box is what was started last from it, which is sway itself, or a hint: not waited for.
-    op.found("session", op.wait("the launcher", BOX), BOX)
+    # In the box is what was started last from it, or a hint: not waited for.
+    op.found("login", op.wait("the launcher", BOX), BOX, "the launcher on the desktop; nothing was typed after the passphrase")
     op.move(1180, 690)
     op.pause(1.2)
     op.key("esc")
-    op.window("the launcher", r"^os\.launcher$", there=False)
-    op.area = None
+    op.window("the launcher", LAUNCHER, there=False)
+    op.look(None)
     op.pause(0.6)
 
 
@@ -659,7 +643,7 @@ def terminal(op):
     # somewhere on the screen and reads as signs of its own.
     prompt = r"^\S+:\S+[$] ?\S?$"
     op.key("meta_l", "ret")
-    op.area = op.window("the terminal", r"^foot$")["area"]
+    op.look(op.window("the terminal", r"^foot$"))
     op.found("terminal", op.wait("the prompt in the terminal", prompt), prompt, "its prompt")
     op.pause(0.8)
 
@@ -726,38 +710,47 @@ def layout(op):
     op.pause(1.0)
 
 
-def launcher(op):
-    here = op.area
+def launcher(op, text):
+    """The box, with its key, and the first letters of what is started."""
     op.key("meta_l", "d")
-    op.area = op.window("the launcher", r"^os\.launcher$")["area"]
+    op.look(op.window("the launcher", LAUNCHER))
     op.wait("the launcher", BOX)
     op.pause(0.6)
-    op.type("to", pace=0.25)
+    op.type(text, pace=0.25)
+
+
+def program(op):
+    here = op.window("the terminal", r"^foot$")
+    launcher(op, "to")
     text = r"Enter +run /usr/bin/top"
     op.found("launcher", op.wait("the rows of the launcher", text), text)
     op.pause(1.2)
     op.key("tab")
     op.pause(1.0)
     op.key("ret")
+    # In a window of its own, next to the terminal.
+    op.window("the launcher", LAUNCHER, there=False)
+    op.look(op.window("the program the launcher started", r"^foot$", other=here))
     text = r"^Load average:"
     op.found("program", op.wait("the program the launcher started", text), text)
     op.pause(2.5)
     op.type("q")
-    op.wait("the launcher after its program", BOX)
+    op.window("the window of the program", r"^foot$", there=False, other=here)
+    op.look(op.window("the terminal", r"^foot$"))  # over the whole screen again
+    op.wait("the terminal", r"vw run processes")
     op.pause(0.8)
-    op.key("esc")
-    op.window("the launcher", r"^os\.launcher$", there=False)
-    op.area = here
-    op.pause(0.5)
 
 
 def browser(op):
-    here = op.area
+    here = op.window("the terminal", r"^foot$")
     op.key("meta_l", "2")
     op.pause(0.5)
-    op.key("meta_l", "i")
+    launcher(op, "chrom")
+    op.wait("the browser in the launcher", r"Enter +run \S*chromium")
+    op.pause(0.8)
+    op.key("ret")
     op.window("the browser", "chromium", timeout=60 * SLOW)
-    op.area = None
+    op.look(None)
     op.pause(1.5 * SLOW)
     op.found("browser", op.lines()[0], "", "its window")
     op.type(PAGE, pace=0.14)
@@ -775,12 +768,12 @@ def browser(op):
         op.pause(1.0)
 
     op.key("meta_l", "1")
-    op.area = here
+    op.look(here)
     text = r"vw run processes"
     op.found("switch", op.wait("the terminal", text), text, "the terminal is back")
     op.pause(1.3)
     op.key("meta_l", "2")
-    op.area = None
+    op.look(None)
     op.window("the browser", "chromium")
     op.pause(1.3)
 
@@ -798,9 +791,6 @@ def leave(op, user):
     op.move(*button, seconds=0.9)
     op.pause(0.5)
     op.button("left")
-    op.wait("the launcher after the session", BOX)
-    op.pause(1.5)
-    op.type("log out\n", pace=0.15)
     # The login screen, with the name of the account and the question for its password: from the
     # logout on it is asked for. It is not answered here (test/greetd.sh does that).
     name = rf"Username: +{re.escape(user)}\b"
@@ -877,10 +867,9 @@ def take(image, frames, scratch, secrets, number, whole=True):
             if not whole:
                 beside_the_question(op)
                 return {}, False
-            session(op)
             terminal(op)
             layout(op)
-            launcher(op)
+            program(op)
             browser(op)
             leave(op, user)
         except Exception as e:
