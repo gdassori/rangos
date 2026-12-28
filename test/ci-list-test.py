@@ -14,7 +14,9 @@ Usage: test/ci-list-test.py
      and a drop-in, in two drop-ins, twice in one file; both places are named), an empty
      drop-in, an unreadable one, a file in the drop-in directory not named `*.list`, a
      list that does not exist.
-  3. A list with no drop-in directory runs as before, and the lists of this repository
+  3. A command that ends with 0 and prints no line of a check that passed is a failure, with
+     the reason (F121).
+  4. A list with no drop-in directory runs as before, and the lists of this repository
      are valid and hold this test.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
@@ -65,6 +67,11 @@ def tree(tmp, name, files):
     return top
 
 
+def says(word):
+    """A made-up command that notes that it ran and has one check that passed."""
+    return f"echo {word} >> ran; echo 'ok   - {word}'"
+
+
 def ran(top):
     """What the made-up commands appended to <top>/ran, one word each."""
     try:
@@ -89,12 +96,12 @@ def refused(desc, top, *expected):
 
 def test_order(tmp):
     top = tree(tmp, "order", {
-        "t/ci.list": "# a comment\necho one >> ran\n\n  echo two >> ran  \n",
+        "t/ci.list": f"# a comment\n{says('one')}\n\n  {says('two')}  \n",
         "t/ci.d/README": "not a list\n",
-        "t/ci.d/a.list": "# lower case sorts after upper case in byte order\necho a >> ran\n",
-        "t/ci.d/B.list": "echo b1 >> ran; echo 'ok   - a check'; echo 'FAIL - a check'\n\necho b2 >> ran\n",
+        "t/ci.d/a.list": f"# lower case sorts after upper case in byte order\n{says('a')}\n",
+        "t/ci.d/B.list": f"{says('b1')}; echo 'FAIL - a check'\n\n{says('b2')}\n",
         "t/ci.d/T10.list": "echo t10 >> ran; exit 3\n",
-        "t/ci.d/T9.list": "echo t9 >> ran\n",
+        "t/ci.d/T9.list": says("t9") + "\n",
     })
     order = ["one", "two", "b1", "b2", "t10", "t9", "a"]
     summary = os.path.join(top, "summary.md")
@@ -121,7 +128,7 @@ def test_order(tmp):
           [x.get("cmd", "").split()[1] for x in results] == order, str(results))
     check("run: the JSON keeps its fields", all(sorted(x) == ["cmd", "fail", "ok", "result", "seconds"] for x in results))
     check("run: results and check counts of the drop-in commands",
-          [(x["result"], x["ok"], x["fail"]) for x in results[2:5]] == [("pass", 1, 1), ("pass", 0, 0), ("fail", 0, 0)],
+          [(x["result"], x["ok"], x["fail"]) for x in results[2:5]] == [("pass", 1, 1), ("pass", 1, 0), ("fail", 0, 0)],
           str(results[2:5]))
     for path, what in ((os.path.join(top, "out", "res.md"), "table"), (summary, "job summary")):
         try:
@@ -177,14 +184,55 @@ def test_errors(tmp):
     refused("a list that does not exist", top, "t/ci.list", "cannot be read")
 
 
+def test_silent(tmp):
+    """A command that ends with 0 and has no check that passed is a failure (F121)."""
+    silent = {"nothing": "true", "text and no check": "echo 'all is well'; echo 'okay - then'", "one FAIL line": "echo 'FAIL - a check'",
+              "that unittest ran nothing": "echo 'Ran 0 tests in 0.000s'; echo; echo OK",
+              "that unittest skipped all": "echo 'Ran 2 tests in 0.000s'; echo; echo 'OK (skipped=2)'",
+              "that unittest failed, behind `|| true`": f"{sys.executable} -c 'import unittest; unittest.main(argv=[\"x\", \"no_such_test\"])' || true",
+              "Ran, and no verdict": "echo 'Ran 1 test in 0.000s'",
+              "Ran twice, and one verdict of nothing": "echo 'Ran 5 tests in 0.000s'; echo 'Ran 0 tests in 0.000s'; echo OK",
+              "a verdict, and no Ran": "echo 'OK (skipped=1)'; echo OK",
+              "more tests skipped than run": "echo 'Ran 1 test in 0.000s'; echo; echo 'OK (skipped=2)'"}
+    for what, cmd in silent.items():
+        top = tree(tmp, "silent-" + what.replace(" ", "-"), {"t/ci.list": f"{cmd}\n{says('two')}\n"})
+        r = runner("t/ci.list", "out/res", cwd=top)
+        with open(os.path.join(top, "out", "res.json"), encoding="utf-8") as f:
+            results = [x["result"] for x in json.load(f)]
+        check(f"a command that ends with 0 and prints {what}: it failed, the next one runs and passes",
+              r.returncode == 1 and results == ["fail", "pass"] and f"ci-list: FAILED: {cmd}" in r.stdout and ran(top) == ["two"],
+              f"{r.returncode}: {results} {r.stdout[-300:]}")
+        check(f"a command that ends with 0 and prints {what}: the reason is said with its output",
+              "it ended with exit status 0 and printed no line `ok   - <check>`" in r.stdout.split("::endgroup::")[0], r.stdout[-300:])
+
+
+def test_unittest(tmp):
+    write(os.path.join(tmp, "units", "u.py"), "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n"
+          "    @unittest.skip('not here')\n    def test_c(self): pass\nunittest.main()\n")
+    write(os.path.join(tmp, "units", "bad.py"), "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): self.fail()\n"
+          "    def test_c(self): raise OSError\nunittest.main()\n")
+    write(os.path.join(tmp, "units", "t", "ci.list"),
+          f"{sys.executable} u.py\n{sys.executable} bad.py || true\n{sys.executable} bad.py; {sys.executable} u.py\n"
+          "echo 'Ran 3 tests in 0.1s'; echo 'a child: still here'; echo; echo 'OK (expected failures=1, skipped=1)'\n")
+    r = runner("t/ci.list", "out/res", cwd=os.path.join(tmp, "units"))
+    with open(os.path.join(tmp, "units", "out", "res.json"), encoding="utf-8") as f:
+        result, masked, mixed, between = json.load(f)
+    check("a test of Python's unittest passes, and the tests it ran are its checks, without a skipped one",
+          (result["result"], result["ok"], result["fail"]) == ("pass", 2, 0), r.stdout[-400:])
+    check("a unittest that failed behind `|| true`: none of its tests passed, one failed, and so did the command",
+          r.returncode == 1 and (masked["result"], masked["ok"], masked["fail"]) == ("fail", 0, 1), str(masked))
+    check("a unittest that failed and then one that passed: each with its own verdict", (mixed["ok"], mixed["fail"]) == (2, 1), str(mixed))
+    check("a line of another process between `Ran` and `OK` breaks nothing", (between["result"], between["ok"]) == ("pass", 2), str(between))
+
+
 def test_plain(tmp):
-    top = tree(tmp, "plain", {"t/ci.list": "echo one >> ran\necho two >> ran\n"})
+    top = tree(tmp, "plain", {"t/ci.list": f"{says('one')}\n{says('two')}\n"})
     r = runner("t/ci.list", "out/res", cwd=top)
     check("a list with no drop-in directory runs as before",
           r.returncode == 0 and ran(top) == ["one", "two"] and "ci-list: 2 of 2 test(s) passed" in r.stdout,
           f"{r.returncode}: {r.stdout[-200:]}{r.stderr.strip()}")
 
-    top = tree(tmp, "empty-dir", {"t/ci.list": "echo one >> ran\n", "t/ci.d/README": "no drop-in yet\n"})
+    top = tree(tmp, "empty-dir", {"t/ci.list": says("one") + "\n", "t/ci.d/README": "no drop-in yet\n"})
     r = runner("t/ci.list", "out/res", cwd=top)
     check("a drop-in directory with only a README adds nothing",
           r.returncode == 0 and ran(top) == ["one"] and "ci-list: 1 of 1 test(s) passed" in r.stdout,
@@ -210,6 +258,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ci-list-test-") as tmp:
         test_order(tmp)
         test_errors(tmp)
+        test_silent(tmp)
+        test_unittest(tmp)
         test_plain(tmp)
     print(f"ci-list-test: {'all checks passed' if not fails else f'{fails} check(s) FAILED'}")
     return 1 if fails else 0

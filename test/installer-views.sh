@@ -143,6 +143,7 @@ exit \$rc") || true
 awk '$2=="/" {print "ROOT:", $1, $3}' /proc/mounts
 echo "HOSTNAME: $(hostname)"
 echo "ID: $(id)"
+echo "KEYBOARD: $(/usr/libexec/os/keyboard show)"
 GUEST
 )
 	set +e
@@ -158,6 +159,7 @@ GUEST
 	fi
 	check "its root is /dev/mapper/${PRODUCT_ID}-root ext4" line "$out" "ROOT: /dev/mapper/${PRODUCT_ID}-root ext4"
 	check "its hostname is the one typed in the user step ($TESTHOST)" line "$out" "HOSTNAME: $TESTHOST"
+	check "its keyboard layout is the one chosen on the first screen" line "$out" "KEYBOARD: it"
 	if printf '%s\n' "$out" | grep -q "^ID: uid=[0-9]*($TESTUSER) .*(wheel)"; then
 		ok "$TESTUSER, the user of the answers file, is a member of wheel"
 	else
@@ -218,7 +220,7 @@ finish() {
 screen() { $T capture-pane -p -t w; }
 show() {
 	echo "--- screen ---"
-	screen | sed -e 's/\(Recovery key[^:]*:\).*/\1 (not printed)/' -e '/^$/d' -e 's/^/  | /'
+	screen | sed -e 's/\(\(Recovery key\|Three words\)[^:]*:\).*/\1 (not printed)/' -e '/^$/d' -e 's/^/  | /'
 	echo "--------------"
 }
 # wait_for <seconds> <fixed string>: until the screen shows it
@@ -356,6 +358,22 @@ text "/usr/libexec/os/installer-wizard /tmp/wizard-answers.toml; echo WIZARD_RC=
 key Enter
 need "the wizard opens on its first screen" 15 "Press Enter to start."
 if [ ! -e "$STATE" ]; then ok "nothing is created before Enter"; else bad "$STATE exists before Enter"; fi
+# The keyboard layout (F95): asked before anything else.
+expect "it says which keyboard layout there is" 5 "Keyboard layout: US English (us)."
+text "nosuch"
+key Enter
+expect "a layout there is not is refused" 10 "keyboard: there is no keyboard layout 'nosuch'"
+if [ ! -e "$STATE" ]; then ok "and nothing is recorded"; else bad "$STATE exists after a refused layout"; fi
+text "it"
+key Enter
+expect "another one is used at once" 10 "keyboard layout: Italian (it), on the screen and keyboard of this machine from now on"
+expect "this terminal is not the console, and it is said that it keeps its own" 10 "NOTE: this terminal (/dev/pts/"
+expect "a few characters can be tried" 10 "Try it: type a few characters"
+text "try @#"
+key Enter
+expect "the question again, with the layout chosen" 10 "Keyboard layout: Italian (it). For another one"
+if [ "$(ls /etc/keymap)" = it.bmap.gz ] && [ "$(installer show keyboard)" = "Italian (it)" ]; then ok "the medium has it"; else bad "the medium does not have it"; fi
+show
 key Enter
 
 # Step 1: network.
@@ -443,6 +461,7 @@ else
 	show
 	finish
 fi
+if screen | grep -qxF "Keyboard layout: Italian (it)."; then ok "with the name of the keyboard layout"; else bad "without the name of the keyboard layout"; show; fi
 paste_secret
 if wait_line 10 "Disk passphrase, again:"; then ok "it is asked a second time"; else bad "no second prompt"; show; fi
 if screen | grep -qF -f "$PASS"; then bad "the passphrase is on the screen"; else ok "what was typed is not on the screen"; fi
@@ -557,6 +576,12 @@ if [ -s "$STATE/recovery-key" ] && ! grep -qF -f "$STATE/recovery-key" "$STATE/i
 else
 	bad "no recovery key file, or the key is in the output of the install"
 fi
+words=$(cat "$STATE/priv-words" 2>/dev/null)
+if [ "$(echo "$words" | wc -w)" = 3 ] && screen | grep -qF "(write them down; shown only here): $words" && ! grep -qF "$words" "$STATE/install.log"; then
+	ok "the view shows the three words of rang priv on a line of their own, and the output of the install does not have them"
+else
+	bad "the three words of rang priv are not in the view, or are in the output of the install"
+fi
 head -c 24 "$STATE/recovery-key" > "$tmp/rk" 2>/dev/null
 case $target in *[0-9]) rootpart=/dev/${target}p2 ;; *) rootpart=/dev/${target}2 ;; esac
 if cryptsetup luksOpen --test-passphrase --key-file "$tmp/rk" "$rootpart" 2>/dev/null; then
@@ -584,12 +609,13 @@ expect "Ctrl-c leaves the wizard: exit status 130" 10 "WIZARD_RC=130"
 	set -e
 	cryptsetup luksOpen --key-file "$PASS" "$rootpart" itest
 	mount /dev/mapper/itest /mnt
+	[ "$(cat "/mnt/var/lib/$ID/priv/words")" = "$words" ]
 	printf '%s\n' '#!/bin/sh' '# Test scaffolding only, not part of the product: never installed by the installer.' \
 		'echo ROOT-READY > /dev/console' > /mnt/etc/local.d/report.start
 	chmod +x /mnt/etc/local.d/report.start
 	umount /mnt
 	cryptsetup luksClose itest
 )
-if [ $? -eq 0 ]; then ok "test-only ROOT-READY marker added to the installed disk"; else bad "could not add the test-only ROOT-READY marker"; fi
+if [ $? -eq 0 ]; then ok "the words shown are those of the installed disk; test-only ROOT-READY marker added to it"; else bad "the words shown are not those of the installed disk, or the test-only ROOT-READY marker could not be added"; fi
 
 finish

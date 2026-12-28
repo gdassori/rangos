@@ -10,7 +10,9 @@
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
-//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), and `rang repair` (T04.6, `repair`).
+//! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
+//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
+//! `ao --deb` with `rang box` (T05.3, `boxes`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -22,6 +24,7 @@ pub mod apkver;
 pub mod app;
 pub mod audit;
 pub mod backup;
+mod boxes;
 mod cnf;
 pub mod diff;
 pub mod diskwatch;
@@ -32,10 +35,14 @@ pub mod mise;
 pub mod netstate;
 pub mod pkg;
 pub mod power;
+pub mod privd;
+pub mod privcmd;
+pub mod privtty;
 pub mod repair;
 pub mod session;
 mod sha256;
 mod sub;
+pub mod theme;
 pub mod vendor;
 pub mod worldlock;
 
@@ -72,7 +79,7 @@ pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardwar
 /// their row of the table and stops there. A stub needs no entry. A built verb that is not
 /// listed is handed `--help` like any other word, below its row: it has to answer it.
 const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
-    &[("rang", "apply"), ("rang", "diff"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--app"), ("ao", "mise")];
+    &[("rang", "apply"), ("rang", "diff"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--deb"), ("ao", "--app"), ("ao", "mise")];
 
 pub const RANG: Table = Table {
     bin: "rang",
@@ -80,7 +87,7 @@ pub const RANG: Table = Table {
         Verb { name: "status", group: "system", summary: "one-line system status (channel, disk, agent)", task: "T03.10", run: None },
         Verb { name: "doctor", group: "system", summary: "diagnose common problems and sysroot drift", task: "T03.10", run: None },
         Verb { name: "hw", group: "hardware", summary: "hardware report (Wi-Fi, Bluetooth, firmware)", task: "T03.8", run: None },
-        Verb { name: "priv", group: "agent", summary: "run one command with elevated privilege", task: "T06.2", run: None },
+        Verb { name: "priv", group: "agent", summary: "ask the person at the machine for one action as root", task: "T06.2", run: Some(privcmd::run) },
         Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5", run: Some(backup::run_live) },
         Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: None },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
@@ -90,10 +97,10 @@ pub const RANG: Table = Table {
         Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11", run: Some(pkg::run_apply_user) },
         Verb { name: "diff", group: "software", summary: "where the system differs from its record: /etc, packages, files", task: "T05.13", run: Some(diff::run) },
         Verb { name: "repo", group: "software", summary: "add or remove an external apt repository", task: "T05.8", run: None },
-        Verb { name: "box", group: "software", summary: "manage podman/distrobox boxes", task: "T05.3", run: None },
+        Verb { name: "box", group: "software", summary: "list the boxes of .deb software, or make that box anew", task: "T05.3", run: Some(boxes::run_box) },
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
-        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: None },
-        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: None },
+        Verb { name: "theme", group: "session", summary: "switch or inspect the desktop theme and contrast", task: "T08.6", run: Some(|args, out, err| theme::run("theme", args, out, err)) },
+        Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: Some(|args, out, err| theme::run("ui", args, out, err)) },
         Verb { name: "session", group: "session", summary: "the tmux layout, the agent and a shell: start or go back to it", task: "T08.10", run: Some(session::run) },
         Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
         Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
@@ -115,7 +122,7 @@ pub const AO: Table = Table {
         Verb { name: "add", group: "software", summary: "install a package and record it in /etc (bare-word default)", task: "T05.2", run: Some(|args, out, err| add_or_try(pkg::Verb::Add, args, out, err)) },
         Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2", run: Some(|args, out, err| add_or_try(pkg::Verb::Try, args, out, err)) },
         Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Rm, args, out, err)) },
-        Verb { name: "--deb", group: "software", summary: "install a .deb into the Debian box", task: "T05.3", run: None },
+        Verb { name: "--deb", group: "software", summary: "install a .deb file or package in the box `deb`", task: "T05.3", run: Some(boxes::run_deb) },
         Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9", run: Some(app::run_live) },
         Verb { name: "mise", group: "software", summary: "install mise, and language toolchains through it", task: "T05.7", run: Some(mise::run) },
         Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2", run: None },
@@ -446,6 +453,7 @@ pub fn man_page(table: &Table) -> String {
         s += "The word mise is always this route when it is the first word of a request that is not a flag: \\(lqao \\-\\-yes mise\\(rq, \\(lqao \\-y mise node@22\\(rq and \\(lqao \\-\\-json mise\\(rq are \\(lqao mise\\(rq with those flags. Where a package name is expected the word is refused, with exit status 2 and nothing installed: \\(lqao add mise\\(rq, \\(lqao try mise\\(rq, \\(lqao htop mise\\(rq. The package repositories have a package of that name; it is not what this system takes its toolchains from, and the one way to ask ao for it is to name the route for packages: \\(lqao \\-\\-core mise\\(rq.\n";
         s += ".PP\n";
         s += "The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false, and the same for each language mise can also build from source, MISE_NODE_COMPILE, MISE_PYTHON_COMPILE, MISE_RUBY_COMPILE and MISE_ERLANG_COMPILE (prebuilt toolchains only: none of the four is compiled on this machine, and one with no prebuilt build for musl, as ruby and erlang have none today, fails with a message instead; a tool that is always built from its source, such as a crate asked for as cargo:\\fIname\\fR, is not covered), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \\(lqmise reshim\\(rq after \\(lqnpm install \\-g\\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system. \\(lqao mise \\fItool\\fR\\(rq gives mise these MISE_ settings itself, whatever the environment it is called from has (a service has read no login profile; a caller may ask for a compile); for a compile, call mise with the setting of that language set to true.\n";
+        s += &boxes::man_deb();
         s += &cnf::man();
     }
     if table.bin == "rang" {
@@ -454,6 +462,7 @@ pub fn man_page(table: &Table) -> String {
     if table.bin == "rang" {
         s += launcher::MAN;
         s += &session::man();
+        s += theme::MAN;
     }
     if table.bin == "rang" {
         s += ".SH APPLY\n";
@@ -463,6 +472,7 @@ pub fn man_page(table: &Table) -> String {
         s += ".PP\n";
         s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id. While the last commit holds one, \\fBapply\\fR refuses before it changes anything (see SECRETS IN THE HISTORY). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \\(lqleft uncommitted, cannot tell whose change\\(rq, names the paths (never a line of a file), \\-\\-json lists them as \\(lquncommitted\\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \\fBapply\\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \\(lqleft uncommitted, staged by somebody while this ran and left staged\\(rq names the path, and \\-\\-json lists it. While the commit is entered, \\fBapply\\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \\fBapply\\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
         s += DIFF_MAN;
+        s += &boxes::man_box();
         s += ".SH BACKUP\n";
         s += "\\fBrang backup\\fR \\fIcommand\\fR [\\-\\-root \\fIdir\\fR] [\\-\\-json], run as root, with the restic package installed. Commands: \\fBinit\\fR \\fIrepository\\fR [\\-\\-key\\-file \\fIfile\\fR] creates the repository or connects to an existing one and stores its key in a file only root can read; a generated key is shown once. \\fBrun\\fR takes a snapshot and applies the retention rules to the snapshots of this machine only; when the machine has no host name (etc/hostname) the snapshot is taken, retention is skipped, the command says so and still exits 0. \\fBlist\\fR lists the snapshots. \\fBrestore\\fR \\fIsnapshot\\fR [\\fIpath\\fR...] writes a snapshot (\\(lqlatest\\(rq or an id) back, or only the named paths; a file that belongs to the machine (the \\fBlocal\\fR rules: fstab, crypttab, machine\\-id, SSH host keys) is left as it is unless it is named itself \\- naming a directory above it does not restore it \\- and the command lists what it left. \\fBcheck\\fR verifies the repository. \\fBrules\\fR prints the include, exclude, local and keep rules in effect; a machine replaces them with its own rules file, but .claude/.credentials.json is never backed up, in any directory, and no rules file can change that. Exit status: 0 done, 1 failed (not initialised, no restic, restic failed), 2 usage error, 3 not root. \\fBrang backup \\-\\-help\\fR prints the same in short.\n";
     }
@@ -470,6 +480,7 @@ pub fn man_page(table: &Table) -> String {
         s += AUDIT_MAN;
         s += repair::MAN;
         s += power::MAN;
+        s += privcmd::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
@@ -749,9 +760,13 @@ mod tests {
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),
+                    ("rang", "priv") => privcmd::HELP.to_string(),
+                    ("rang", "box") => boxes::USAGE.to_string(),
                     ("rang", "power") => power::USAGE.to_string(),
                     ("rang", "brightness") => power::BRIGHTNESS_USAGE.to_string(),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
+                    ("rang", "theme") => own_help(|args, out, err| theme::run("theme", args, out, err)),
+                    ("rang", "ui") => own_help(|args, out, err| theme::run("ui", args, out, err)),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);

@@ -32,7 +32,7 @@ test/boot.sh out/rangos.efi
 
 The build installs what its lock files name and nothing else: the packages of the image from
 the variant's lock (`recipe.lock` for the default variant), the build tools (the compiler, the
-EFI stub, `ukify`, `cpio`, `xz`, what they depend on, and the packages the container image came
+EFI stub, `ukify`, `cpio`, `xz`, `zstd`, what they depend on, and the packages the container image came
 with) from `recipe/tools.lock`. A line is a package, its version and the SHA-256 of its `.apk`;
 the last line counts with or without a final newline, and a line that is not such a record
 stops the build. After the install the packages of the build container, and those of the image,
@@ -136,7 +136,8 @@ disk changes before the confirmation of step 7. The disk is chosen by typing its
 while its row is selected; any other name is refused, and the install checks the pair again.
 The disk is always encrypted (LUKS2). The passphrase and the account password are asked on a
 plain screen between two views, twice, without echo: they are never on a command line. The
-recovery key the install makes is shown once, in the last view, and kept nowhere else. The
+recovery key the install makes is shown once, in the last view, and kept nowhere else. So are the
+three words that tell a true question of `rang priv` for the password from a false one. The
 answers live in `/run/installer`, in memory: a restart forgets them.
 
 One install runs at a time, from the wizard or from a shell: a second one is refused and
@@ -265,9 +266,13 @@ under QEMU/KVM, runs the serial smoke commands and the graphical desktop smoke t
 (`test/smoke-desktop.sh`: sway, a browser against `https://github.com`, then three views
 that `vw run` draws in a terminal window, a screenshot of each), and every test listed in
 `test/ci.list` and its drop-ins `test/ci.d/*.list`
-(a new test adds a file there, one per task). One of them, `test/matrix-test.sh`, runs the
-pull-request tier of the test matrix. Runs on `main` publish their report to
-GitHub Pages:
+(a new test adds a file there, one per task). The images of all variants are built once, in
+one job; the tests then run on them in ten jobs at the same time, and a last job, `test`,
+joins the results. `test/ci-parts.py` divides the tests by the durations in `test/ci-seconds`
+(`test/ci-parts.py plan` shows who runs what), and the run is red unless every line of the
+lists ran exactly once and passed, on the images that were built. One of the tests,
+`test/matrix-test.sh`, runs the pull-request tier of the test matrix. Runs on `main` publish
+their report to GitHub Pages:
 
 https://gdassori.github.io/rangos/
 
@@ -302,7 +307,7 @@ the report are not (`site/test.py` checks this without a VM).
 
 ### The film of a run
 
-After the tests, the job boots the installed disk of the graphical smoke test once more, in a
+After the graphical smoke test, its job boots the disk that test installed once more, in a
 virtual machine with a screen, and uses it as a person would: the passphrase (the only question of the login), sway,
 a terminal with `vw run services` and `vw run processes` (an action asks before it runs, and is
 answered no) and `rang session`, the launcher, the browser and a page, the logout and the login
@@ -360,4 +365,4 @@ exception (`privacy-check: allow` on the line) or a local-only denylist entry.
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE).
+Apache-2.0, see [LICENSE](LICENSE). See also the [name and brand-use policy](TRADEMARK.md).

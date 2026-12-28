@@ -1185,7 +1185,9 @@ mod tests {
         let r = default_rules();
         let all = ["/etc/fstab", "/etc/crypttab", "/etc/machine-id", "/etc/ssh/ssh_host_*"];
         let k = |paths: &[&str]| kept_local(&r, &args(paths));
-        assert_eq!(k(&[]), all);
+        let of_priv = ["/var/lib/pid/priv/words", "/var/lib/pid/priv/log.head"];
+        assert_eq!(k(&[]), [&all[..], &of_priv[..]].concat());
+        assert_eq!(k(&["/var/lib/pid"]), of_priv);
         assert_eq!(k(&["/etc"]), all);
         assert_eq!(k(&["/etc/"]), all);
         assert_eq!(k(&["/etc/ssh"]), ["/etc/ssh/ssh_host_*"]);

@@ -67,7 +67,7 @@ verify_alpine_keys() {
 # may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
 RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST OVERLAYS INITRD_COMPRESS"
 RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
-VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
+VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT INITRD_COMPRESS NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
 # D01.8, D02.8 (docs/versions.md): the release channels. PRODUCT_VERSION is X.Y.Z, or
 # X.Y.0-beta.N, which only the beta channel may carry.
@@ -913,6 +913,9 @@ rootfs() {
   # where it reads them. The installer copies the directory onto the installed system.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d" || return 1
   install -m 644 cli/data/agents.d/*.agent "$OUT/rootfs/usr/share/$PRODUCT_ID/agents.d/" || return 1
+  # T08.6: the same canonical palette is embedded in rang and shipped for other consumers.
+  install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/theme" || return 1
+  install -m 644 cli/data/theme.palette "$OUT/rootfs/usr/share/$PRODUCT_ID/theme/palette" || return 1
   # The commands database (T05.5, D05.6) where `ao which` reads it (T05.6) and where
   # `vw catalog build` looks for it on the running system (F67), with the attribution of
   # the tldr-pages text in its descriptions (CC BY 4.0). The installer copies the
@@ -927,6 +930,19 @@ rootfs() {
   install -d -m 755 "$OUT/rootfs/etc/profile.d" "$OUT/rootfs/etc/bash" || return 1
   install -m 644 cli/data/shell/cnf.sh "$OUT/rootfs/etc/profile.d/cnf.sh" || return 1
   install -m 644 cli/data/shell/cnf-bash.sh "$OUT/rootfs/etc/bash/cnf.sh" || return 1
+  # The keyboard layouts (F95, D03.15): of the package kbd-bkeymaps only the console maps of
+  # the layouts that are offered stay in the image, under the names of the table. The
+  # installer copies all of this onto the installed system.
+  kb=$OUT/rootfs/usr/share/$PRODUCT_ID/keyboard
+  install -d -m 755 "$kb/maps" || return 1
+  install -m 644 cli/data/keyboard/layouts "$kb/layouts" || return 1
+  sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/keyboard/keyboard > "$OUT/rootfs/usr/libexec/os/keyboard" &&
+    chmod 755 "$OUT/rootfs/usr/libexec/os/keyboard" || return 1
+  install -m 644 cli/data/keyboard/keyboard.sh "$OUT/rootfs/etc/profile.d/keyboard.sh" || return 1
+  grep -v '^#' cli/data/keyboard/layouts | while read -r name map rest; do
+    install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1
+  done || { echo "build.sh: cannot install the console map of a layout of cli/data/keyboard/layouts" >&2; return 1; }
+  rm -rf "$OUT/rootfs/usr/share/bkeymaps"
   # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
   # /data/apps/sysroot from, same as the core's recipe.conf.
   mkdir -p "$OUT/rootfs/etc/os"
@@ -941,9 +957,14 @@ rootfs() {
   # so not files of overlay/ (D02.15). On this medium only os-status is used.
   install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
     "$OUT/rootfs/usr/libexec/os/" || return 1
-  # What the daemon of `rang priv` runs an approved command with, on the installed system
-  # (T03.4, D03.4); the installer copies it.
+  # `rang priv` on the installed system (T06.2, D06.8), which the installer copies: its daemon
+  # and the question on console 12, two more names of rang, the service, the rules as shipped,
+  # and what an approved command is run with (T03.4, D03.4). No runlevel of this medium has it.
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-privd" || return 1
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-priv-prompt" || return 1
   install -m 755 cli/data/priv/priv-run "$OUT/rootfs/usr/libexec/os/priv-run" || return 1
+  install -m 755 cli/data/priv/os-privd "$OUT/rootfs/etc/init.d/os-privd" || return 1
+  install -m 644 cli/data/priv/priv.policy "$OUT/rootfs/usr/share/$PRODUCT_ID/priv.policy" || return 1
   # The OS context an agent reads (T06.6, D06.5): /etc/claude-code/CLAUDE.md and the seven
   # skills, written from templates/agent/ with the recipe's product name, id and version,
   # then checked against the tools just built. A verb the text names and the tools do not
@@ -963,6 +984,13 @@ rootfs() {
   for sv in $SERVICES_SYSINIT; do enable sysinit "$sv"; done
   for sv in $SERVICES_BOOT; do enable boot "$sv"; done
   for sv in $SERVICES_DEFAULT; do enable default "$sv"; done
+  # OpenRC's cache of what every service depends on, where it looks for one at boot. Without it
+  # each boot reads all the scripts in /etc/init.d first, longer than any service takes to start
+  # (T03.2). OpenRC makes a new one by itself when a file it was made from is newer.
+  chroot "$r" /usr/libexec/rc/bin/rc-depend -u >/dev/null && [ -s "$r/run/openrc/deptree" ] \
+    || die "OpenRC cannot read the dependencies of its services"
+  mkdir -p "$r/var/cache/rc" && mv "$r/run/openrc/deptree" "$r/run/openrc/depconfig" "$r/var/cache/rc/" \
+    && rm -rf "$r/run/openrc" || die "cannot write $r/var/cache/rc"
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
   # Left by the installation above, and no part of the image (D02.6): apk.log is apk's
   # record of it (the build's command line, paths and clock); /etc/machine-id is a random

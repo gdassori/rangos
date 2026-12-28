@@ -256,7 +256,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   chosen by `os-display` from the panel's physical size: scale = clamp(round(dpi/96 x 4)/4, 1, 2.5)
   (sway supports fractional scale); the user can pin it.
 - Input defaults: libinput touchpad `tap enabled`, `natural_scroll enabled`, `dwt enabled`;
-  keymap from the installer (`xkb_layout`); `repeat_delay 300`, `repeat_rate 40`.
+  keymap from the installer (D03.15: `XKB_DEFAULT_LAYOUT` and `_VARIANT` from the login shell, so no
+  `xkb_layout` line; one in the user's own configuration wins); `repeat_delay 300`, `repeat_rate 40`.
 - Idle: `swayidle` locks with `swaylock` after 10 min, DPMS off after 15, never suspend automatically on AC
   (the user opts in). Lock uses the account password (PAM).
 - Xwayland: not installed (1.7 MiB, not needed by Chromium Wayland); boxes that need X use their own.
@@ -323,7 +324,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Theme: one dark palette `os-dark` and one light `os-light`, defined once in `/usr/share/PRODUCT_ID/theme/palette`
   and generated into foot, sway (`client.*`), mako, swaylock and tmux by `rang theme`. Dark background `#14161b`,
   foreground `#d8dee9` (contrast about 13:1, estimate from the luminance formula; T08.6 checks all pairs at 7:1 or better).
-  Accent `#6fb1ff`, warning `#f2c94c`, error `#ff6b6b`; none of the status colours is the only signal (text
+  Accent `#6fb1ff`, warning `#f2c94c`, error `#ff8585` (T08.6, F37: at least 7:1 against both background and card); none of the status colours is the only signal (text
   labels accompany colour).
   For T08.6 (F98, 2026-12-26): foot draws `dim` text at 5.9:1 on this ground by itself. Its `dim7` has to be the
   muted text of D08.10 (`#a9b4c6`, 8.6:1, seen on a picture) and its `regular7` the foreground, or foot does not
@@ -691,7 +692,9 @@ machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 5178
   foreground, SGR 30-37 for entries 0-7 and 90-97 for 8-15), 16 of 16 with the kernel's font and 16 of 16
   with `ter-v16n` (512 glyphs). `ESC ] R` restores the default. A background can name entries 0-7 only: SGR
   101 draws entry 1, not entry 9, so a token used as a background (card, selected row) has to be one of the
-  first eight entries.
+  first eight entries. T08.6 reserves slots 5 (card) and 6 (selected); normal red and green
+  (1 and 2, also bright 9 and 10) use the contrast-checked error and success tokens, so ordinary
+  diff text remains readable. Entry 12 is the launcher accent.
 - `Alt+Enter`. A program reading vt1 in raw mode gets the two bytes `1b 0d` (ESC, CR); Enter alone gives
   `0d`. `showkey -a` prints `27 0033 0x1b` and `13 0015 0x0d`. Keyboard in Unicode (UTF-8) mode, the
   kernel's default keymap (the image loads none).
@@ -1006,3 +1009,8 @@ The original wallpaper family uses thin fin curves at the edges, a clear central
 the dark and light fin palettes, and fewer solid accent curves in high contrast. SVG masters
 and 2560x1440 PNGs live in `assets/wallpaper/`; the authoring tool is not installed. T08.3
 will select the appropriate PNG when the desktop session consumes these assets.
+
+### T08.22 The desktop on an installed system: packages, session files, login (D08.1, D08.3)
+Depends: T08.3, T08.18, T08.1. Done-check: in `plan/tasks.md`. The installer copies the session files and adds the packages of
+`PACKAGES_desktop`; `os-greetd` starts `session-sway` where they are, and the text session where they are not, where there is no
+graphics card, or where sway has failed. Out of scope: Chromium in the image (D02.5); portals (T08.4); lock and idle.

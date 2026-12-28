@@ -129,9 +129,55 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   The same manager in CI and product removes a class of "works in the VM only" bugs.
   eudev also does the module autoload by modalias (`udev-trigger`), replacing `hwdrivers`.
 - Cost: boot to `OS-READY` went from 1.5 s (mdev, no network) to 3.1 s (eudev + dbus +
-  NetworkManager), 3 boots all 3.1 s, core-vm, KVM, q35 (spike S2). The split between udev and NM
-  is not measured; T03.2 measures it and removes `udev-settle` if it dominates.
-- X10 / QC4 (b), decided 2026-12-24 (ruling 1.23): eudev and elogind in core-hw and desktop; `core-vm` keeps the minimal stack (mdev, udhcpc) to hold the 2.0 s boot gate (X8); CI faithfulness comes from the core-hw tests, not from running the full stack in the fast CI variant. T03.2 measures where eudev+dbus+NM spend their 1.6 s on core-hw and desktop.
+  NetworkManager), 3 boots all 3.1 s, core-vm, KVM, q35 (spike S2). Where a boot spends its time
+  (T03.2, 2026-12-27; `test/boot-times.sh` measures it in every run of CI):
+  - Before T03.2, seconds from power on under KVM, 19 runs of CI of 2026-12-27, the faster of two
+    boots in each, without a network card: core-vm 2.2 to 3.1 (median 2.8), core-hw 3.4 to 4.7
+    (4.1), desktop 7.9 to 11.8 (9.5). The first line of OpenRC on the console came 1.4 to 2.2 s
+    (1.8) after the start of the kernel on core-hw and 5.4 to 8.1 s (6.5) on desktop: two thirds
+    of the boot of desktop were over before any service.
+  - Since T03.2, seconds under KVM, the median of three boots without a network card. One run of
+    CI (52129815725), so no more than a first look; the runner was neither fast nor slow (core-vm
+    2.7 s from power on). `test/services.sh` has core-hw at 2.8 s and desktop at 4.2 s from power
+    on in the same run, 3.3 and 5.3 s with a card.
+
+    | image | from power on | kernel to `OS-READY` | of it, up to init | udev, udev-trigger | dbus, elogind, NetworkManager | other services | OpenRC between them |
+    |---|---|---|---|---|---|---|---|
+    | core-vm | 2.70 | 1.37 | 1.01 | - | - | 0.28 | 0.07 |
+    | core-hw | 2.81 | 1.27 | 0.54 | 0.01 | 0.04 | 0.57 | 0.09 |
+    | core-hw with `udev-settle` | 3.06 | 1.56 | 0.54 | 0.60 | 0.02 | 0.29 | 0.10 |
+    | desktop | 4.16 | 1.79 | 1.05 | 0.02 | 0.02 | 0.58 | 0.10 |
+    | desktop with `udev-settle` | 4.46 | 2.09 | 1.06 | 0.63 | 0.03 | 0.28 | 0.10 |
+  - By phase, before and after, in emulation, where the guest's clock counts instructions (1 = 10^9) and is the
+    same on a busy machine. Not seconds: only the proportions hold, and a wait costs nothing.
+
+    | image | kernel to `OS-READY` | of it, up to init | udev, udev-trigger | dbus, elogind, NetworkManager | other services | OpenRC between them |
+    |---|---|---|---|---|---|---|
+    | core-vm before | 7.18 | 4.78 | - | - | 1.57 | 0.83 |
+    | core-vm | 6.87 | 4.78 | - | - | 1.58 | 0.51 |
+    | core-hw before | 12.98 | 9.54 | 0.19 | 0.16 | 1.69 | 1.40 |
+    | core-hw | 5.80 | 2.83 | 0.14 | 0.14 | 1.67 | 1.02 |
+    | core-hw with `udev-settle` | 6.42 | 2.84 | 1.07 | 0.18 | 1.40 | 0.93 |
+    | desktop before | 40.95 | 37.16 | 0.15 | 0.20 | 1.95 | 1.49 |
+    | desktop | 11.90 | 8.49 | 0.18 | 0.16 | 2.03 | 1.04 |
+    | desktop with `udev-settle` | 12.41 | 8.49 | 1.07 | 0.16 | 1.66 | 1.03 |
+  - So neither udev nor NetworkManager is where the time goes: both go on in the
+    background. `udev-settle` is not enabled and stays so: it would add 0.3 s to both variants.
+  - `os-data` is the longest service of both, 0.3 s, and 0.04 s after `udev-settle`. Nothing in it
+    waits for udev: most of it is `modprobe ext4` (measured in emulation), which with udev still
+    at work takes longer; what exactly it waits for is not known. It has to have the drives before
+    it looks for the disk of `/data`, and nothing but this chance sees to that. No change here.
+  - The time went into unpacking the image from xz: core-vm holds 43 MB, core-hw 92 MB, desktop
+    401 MB. The hardware variants are packed with zstd since T03.2 (D02.6).
+  - OpenRC read the 58 (core-vm) to 69 scripts of `/etc/init.d` for their dependencies at each
+    boot, a tenth of what follows the kernel. The build now does it once and leaves the result
+    where OpenRC looks for it (`/var/cache/rc`, what its own `savecache` does on an installed
+    system); OpenRC makes a new one when a script is newer.
+  - Not done: `rc_parallel`. All that it could shorten is what the services take after init, 0.7 s of
+    the 1.3 of core-hw and of the 1.8 of desktop, on two or more processors; it mixes their
+    messages on the console and shows every order that is missing between two services. Not
+    measured.
+- X10 / QC4 (b), decided 2026-12-24 (ruling 1.23): eudev and elogind in core-hw and desktop; `core-vm` keeps the minimal stack (mdev, udhcpc) to hold the 2.0 s boot gate (X8); CI faithfulness comes from the core-hw tests, not from running the full stack in the fast CI variant. T03.2 measured where eudev+dbus+NM spend their 1.6 s on core-hw and desktop: above.
 - Rejected: one service stack everywhere (X20, QC4 b overrides the "otherwise one stack everywhere" fallback); systemd-udevd (not on
   Alpine without systemd); keep mdev and run NM without udev (unsupported by NM).
 
@@ -188,7 +234,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     `doas <command>` into the shell that has the timestamp (`tmux send-keys`) and is root. The sandbox of an agent
     (T06.5) must not have the tmux socket. The other way to type into a terminal, TIOCSTI, is off for everyone
     (`dev.tty.legacy_tiocsti=0`).
-  - `priv-run` is in the image and on the disk; nothing calls it before T06.2.
+  - `priv-run` is in the image and on the disk; `os-privd` runs every approved command with it (T06.2, D06.8).
 
 ### D03.5 Networking: NetworkManager + iwd, iproute2
 - Packages: networkmanager, networkmanager-wifi, networkmanager-cli, networkmanager-tui (nmtui,
@@ -297,7 +343,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Brightness and keyboard backlight: `brightnessctl` (21 KiB, ships its udev rules, group `video`).
   Desktop binds XF86 keys (area 8); TTY uses `rang brightness`.
 - Console: `kbd` + `font-terminus` (2.2 MiB) via `os-locale`: `ter-v28n` when the framebuffer
-  is 2000 px wide or more, else `ter-v16n`. Keymap chosen at install, applied to console and sway.
+  is 2000 px wide or more, else `ter-v16n`. Keymap chosen at install, applied to console and sway (D03.15).
 - Why no acpid: elogind reads the power button and lid as input events, so acpid has nothing left
   to do; `acpid` is 86 KiB but a second owner of the same events. If T03.4 shows elogind cannot
   power off cleanly under OpenRC, acpid is the fallback (core-vm only needs the QEMU power button).
@@ -487,6 +533,41 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - USB tethering and wired Ethernet are tier 2 on purpose: they are the way in when Wi-Fi firmware is
   missing on a new machine.
 
+### D03.15 The keyboard layout (F95)
+- Decision. The installer asks for the layout on its first screen, before any secret is typed; Enter alone keeps
+  US. `installer keyboard <name>`, `run --keyboard <name>` and `keyboard = "<name>"` in the answers file say the
+  same. A name that is not in the table is refused before the disk is touched. The layout is in force from the
+  next key on, and a line can be typed to try it. Changing it later in the wizard forgets the secrets typed with
+  the old one: they are asked again. The secrets go first, then the layout is changed, then it is recorded, so a
+  change that fails halfway never leaves a secret of one layout beside the record of another.
+- On a text console a layout that cannot be loaded is refused, and the console is given the one it had. If that
+  fails too, which layout it has is "not known", and it is said. Enter does not leave the first screen while the
+  console has another layout than the one named there, or one that is not known (`installer keyboard-ready`). On
+  any other terminal it is taken for the installed system, and said that the screen could not be given it.
+- One place says it: the one file `/etc/keymap/<name>.bmap.gz`; none means US. `mkinitfs` copies it into the
+  boot image (D02.10), the service `loadkmap` loads it on the consoles, and `/etc/profile.d/keyboard.sh` exports
+  `XKB_DEFAULT_LAYOUT` and `XKB_DEFAULT_VARIANT` for sway. An install without a layout writes none of this.
+- One table, `/usr/share/PRODUCT_ID/keyboard/layouts`, has the two names of each layout, the console's and xkb's.
+  `test/keyboard-table.sh` checks that both exist, that all of ASCII is typed with the same keys on both sides,
+  and that what is offered can type it at all: layouts that cannot (Russian, Greek, ...) are not offered, for a
+  passphrase or a command could not be typed.
+- Signs on dead keys (`^`, `` ` ``, `~` on some layouts) take the key and then Space, on the console as in sway.
+- The recovery key has letters and digits only, no separators, and all of them are on every layout offered
+  without a dead key. On Lithuanian the digits 2 to 9 need AltGr.
+- Terminals that are not the console (a serial line, tmux, a terminal of sway, ssh) keep the layout of the
+  machine or program in front of them. The installer sets the layout all the same, for the console and the
+  installed system, and says so in a NOTE.
+- The live medium stays US until the installer's first screen; T04.11 (a file on the ESP) is another matter.
+- After the installation: `/usr/libexec/os/keyboard set <name>`, as root (`doas`, D03.4); it makes the boot image again. No
+  `rang` verb yet. The previous kernel's image keeps the layout it was made with.
+  Then it looks into the image the system starts from: `boot-image` can fail after the image was replaced, and end
+  well without having made one. Unless the image has the layout and `boot-image` ended well, it ends with status 1
+  and names both layouts the passphrase may be asked with, and the command to type again. Looking in was chosen
+  over comparing the image before and after: an image made again can be the same, and a changed one says nothing
+  about its layout.
+- Rejected: `setup-keymap` (asks on the terminal, one of two names, nothing for sway); a second file with the
+  xkb name (two places that can disagree); all 200 maps of the package on the disk.
+
 ### D03.14 `rang` and `ao` dispatcher skeleton (00-conflicts C14)
 - Decision. Every verb of `rang` (`status`, `doctor`, `hw`, `priv`, `backup`, `usb`, `agent`, `channel`, ...)
   and of `ao` (`add`, `try`, `rm`, `--deb`, `--app`, `--mise`, `search`, `list`, `info`, ...) is spread across
@@ -570,8 +651,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 
 - R03.1: iwd or NM fail on a real Intel BE200 (likelihood medium, impact high: no network, no install).
   Mitigation: T03.8 on the reference laptop before v0.4; tethering and Ethernet as the way out.
-- R03.2: boot time doubled (1.5 s to 3.1 s) by eudev + dbus + NM (likelihood certain, impact low). X8: core-vm stays <= 2.0 s; core-hw and desktop budgets are set after T03.2.
-  Mitigation: T03.2 measures and trims `udev-settle`.
+- R03.2: boot time doubled (1.5 s to 3.1 s) with eudev + dbus + NM (likelihood certain, impact low). Measured by T03.2 (D03.2): the image that carries them takes longer to unpack, the services themselves take little.
+  Mitigation: zstd for the hardware variants, OpenRC's dependencies in the image, and `test/boot-times.sh`, which holds core-vm to X8 and measures the others in every run of CI.
 - R03.3: elogind cannot power off or suspend under OpenRC with busybox init (medium, medium).
   Mitigation: T03.4; fallback acpid.
 - R03.4: user-added firmware is unsigned (low, medium). Mitigation: path is root-only, `rang hw add-firmware`
