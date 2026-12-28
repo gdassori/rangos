@@ -1,0 +1,13 @@
+version: 2
+
+build:
+  os: ubuntu-24.04
+  tools:
+    rust: "1.91"
+  jobs:
+    install:
+      - cargo install mdbook --version 0.4.52 --locked
+    build:
+      html:
+        - mkdir -p "$READTHEDOCS_OUTPUT/html"
+        - mdbook build --dest-dir "$READTHEDOCS_OUTPUT/html"
