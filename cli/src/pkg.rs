@@ -1107,9 +1107,12 @@ pub(crate) fn head_paths() -> Result<BTreeSet<Vec<u8>>, String> {
 
 /// Those of `places` (files and directories), and of what is in them, that any commit on any
 /// branch or tag held. git compares only these places from commit to commit, and names a
-/// path in the commit that brought it in; a merge is compared with each of its parents.
-pub(crate) fn ever_committed(places: &[String]) -> Result<BTreeSet<Vec<u8>>, String> {
-    let mut args = vec!["--no-optional-locks", "log", "--all", "--full-history", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames", "--"];
+/// path in the commit that brought it in; a merge is compared with each of its parents. The
+/// commits of `also` are looked at wherever the branches are by now.
+pub(crate) fn ever_committed(places: &[String], also: &[&str]) -> Result<BTreeSet<Vec<u8>>, String> {
+    let mut args = vec!["--no-optional-locks", "log", "--all", "--full-history", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames"];
+    args.extend(also);
+    args.push("--");
     args.extend(places.iter().map(String::as_str));
     git_out(&args).map(|o| nul_paths(&o))
 }
@@ -3386,7 +3389,7 @@ mod tests {
         git_out(&["commit", "-q", "-m", "taken out"]).unwrap();
         assert_eq!(commit(&["passwd"]), Ok(true));
         assert_eq!(tree(), "apk/world\napk/world.lock\nmotd\nold.conf\npasswd\nshells\n");
-        assert_eq!(ever_committed(&places).unwrap(), held);
+        assert_eq!(ever_committed(&places, &[]).unwrap(), held);
         assert!(repo.at("shadow").exists());
 
         // one that only another branch holds is seen too
@@ -3395,7 +3398,7 @@ mod tests {
         git_out(&["add", "gshadow"]).unwrap();
         git_out(&["commit", "-q", "-m", "side"]).unwrap();
         git_out(&["checkout", "-q", "main"]).unwrap();
-        assert_eq!(ever_committed(&places).unwrap().len(), 4);
+        assert_eq!(ever_committed(&places, &[]).unwrap().len(), 4);
         repo.nothing_left();
         repo.ran();
     }

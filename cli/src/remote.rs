@@ -57,7 +57,8 @@ terminal the push is refused.
 .PP
 \\fBpush system\\fR needs the password of doas: only root can read the history of /etc. After it your account can read it, and so can who
 reads the remote, files that only root can read in /etc included. Before such a file is sent for the first time you see its name and are
-asked: look for a password in it. So you are about files that came and went in the commits that are sent. Where there is no terminal the
+asked: look for a password in it. The remote is asked what it has: a new address, or a repository made anew, has nothing yet, and nor has
+one that does not answer. You are asked too about files that came and went in the commits that are sent. Where there is no terminal the
 push is refused. What is changed in /etc and not committed is not sent.
 \\fBpull system\\fR shows what the remote has and changes nothing.
 .PP
@@ -72,6 +73,8 @@ const NAMES: [&str; 3] = ["system", "config", "vault"];
 /// The branch, here and there.
 const MAIN: &str = "refs/heads/main";
 const THERE: &str = "refs/remotes/origin/main";
+/// The first line of a file of `git bundle`; the names in it follow, with their ids.
+const BUNDLE: &str = "# v2 git bundle\n";
 /// A file of the home is a file somebody writes: more is a mistake.
 const MOST: usize = 1 << 20;
 const LOGIN_IN_IT: &str = "an address must not have a login in it: git keeps it in a file, and shows it to every program of the machine. Give the address alone; if this was a password or a token, change it: the shell has it in its history";
@@ -345,26 +348,42 @@ fn masked(url: &str) -> String {
 pub(crate) fn bundle(out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let done = (|| -> Result<(), String> {
         let _lock = pkg::lock(&mut pkg::Io { out: &mut *out, err: &mut *err, json: true })?;
-        let head = || pkg::git_out(&["rev-parse", "--verify", "HEAD^{commit}"]).map(|id| String::from_utf8_lossy(&id).trim().to_string());
-        let looked_at = head()?;
-        let mut found: Vec<String> = diff::ever_secret()?.into_iter().map(|(path, kind)| format!("/etc/{}: {kind}", shown(&path))).collect();
-        found.extend(tokens::in_history(&pkg::git, &looked_at)?.iter().map(|f| format!("/etc/{f}")));
-        if !found.is_empty() {
-            return Err(format!("system: the history of /etc has secrets in it:\n  {}\nnothing was sent. rang(1), SECRETS IN THE HISTORY, says what to do", found.join("\n  ")));
-        }
         let changed = pkg::status_entries()?.len();
         if changed > 0 {
             let _ = writeln!(err, "rang remote: system: {changed} files of /etc differ from the last commit: that is not sent");
         }
-        out.flush().map_err(|e| e.to_string())?;
-        // A bundle takes the name of a branch, not of a commit; git by hand knows nothing of our lock.
-        if head()? != looked_at {
-            return Err("system: there is a new commit in /etc, which was not looked through; nothing was sent. Again: rang remote push system".into());
-        }
-        let done = pkg::git().args(["bundle", "create", "-q", "-", "HEAD"]).stdin(Stdio::null()).status();
-        if done.is_ok_and(|s| s.success()) { Ok(()) } else { Err("system: git cannot write the history of /etc (what it says is above)".into()) }
+        let secrets = |commit: &str| Ok(diff::ever_secret(commit)?.into_iter().map(|(path, kind)| format!("{}: {kind}", shown(&path))).collect());
+        give(&pkg::git, &secrets, out)
     })();
     done.map_or_else(|e| { let _ = writeln!(err, "rang remote: {e}"); 1 }, |()| 0)
+}
+
+/// Writes the last commit of /etc and all before it to `out`, as a bundle, once they were looked
+/// through. Git by hand knows nothing of our lock and can commit meanwhile. `git bundle` takes the
+/// name of a branch and no id, so the bundle is made here, from the id that was looked at: a commit
+/// that comes later is not in it.
+fn give(git: &dyn Fn() -> Command, secrets: &dyn Fn(&str) -> Result<Vec<String>, String>, out: &mut dyn Write) -> Result<(), String> {
+    let head = git().args(["rev-parse", "--verify", "HEAD^{commit}"]).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+    if !head.status.success() {
+        return Err(format!("system: /etc has no commit: {}", String::from_utf8_lossy(&head.stderr).trim()));
+    }
+    let commit = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    let mut found = tokens::in_history(git, &commit)?;
+    found.extend(secrets(&commit)?);
+    if !found.is_empty() {
+        return Err(format!("system: the history of /etc has secrets in it:\n  /etc/{}\nnothing was sent. rang(1), SECRETS IN THE HISTORY, says what to do", found.join("\n  /etc/")));
+    }
+    let failed = |e: std::io::Error| format!("system: the history of /etc cannot be written: {e}");
+    let mut pack = git().args(["pack-objects", "--revs", "--stdout", "-q", "--delta-base-offset"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(failed)?;
+    if let Some(mut to) = pack.stdin.take() {
+        writeln!(to, "{commit}").map_err(failed)?;
+    }
+    write!(out, "{BUNDLE}{commit} HEAD\n\n").map_err(failed)?;
+    if let Some(mut from) = pack.stdout.take() {
+        std::io::copy(&mut from, out).map_err(failed)?;
+    }
+    out.flush().map_err(failed)?;
+    if pack.wait().is_ok_and(|s| s.success()) { Ok(()) } else { Err("system: git cannot write the history of /etc (what it says is above)".into()) }
 }
 
 // --- the three ---------------------------------------------------------------------------------
@@ -599,7 +618,7 @@ impl Place {
         // doas asks for the password on the terminal, by itself.
         let done = Command::new("doas").arg(pkg::HELPER).arg("etc-bundle").current_dir("/").stdout(file).status();
         let taken = match done {
-            Ok(s) if s.success() => self.git("system", &["fetch", "-q", "--no-tags", &path.to_string_lossy(), &format!("+HEAD:{MAIN}")]).and_then(|_| self.word("system", &["rev-parse", "--verify", MAIN])),
+            Ok(s) if s.success() => self.take_in(&path),
             Ok(_) => no("system: root did not give the history of /etc (why is above); nothing was sent"),
             Err(e) => no(format!("system: doas: {e}; nothing was sent")),
         };
@@ -607,10 +626,31 @@ impl Place {
         taken
     }
 
+    /// The commit root looked at, which is the one its file names, once all of it is here.
+    fn take_in(&self, bundle: &Path) -> Result<String, Fail> {
+        let mut top = Vec::new();
+        File::open(bundle).and_then(|f| f.take(200).read_to_end(&mut top)).map_err(at(bundle))?;
+        let top = String::from_utf8_lossy(&top);
+        let Some((commit, _)) = top.strip_prefix(BUNDLE).and_then(|t| t.split_once(" HEAD\n\n")) else { return no("system: what root gave is not the history of /etc; nothing was sent") };
+        self.git("system", &["fetch", "-q", "--no-tags", &bundle.to_string_lossy(), &format!("+HEAD:{MAIN}")])?;
+        Ok(commit.into())
+    }
+
+    /// The last known commit of the remote, if every address that is pushed to has just that one now.
+    /// What was sent to another place, or to a repository that was made anew, was not sent there.
+    fn still_there(&self) -> Option<String> {
+        let there = self.commit_of("system", THERE)?;
+        // Git goes to the addresses of a push, and says of each whether there is anything to do.
+        let said = self.word("system", &["push", "--dry-run", "--no-verify", "--porcelain", "-v", "origin", &format!("{there}:{MAIN}")]).ok()?;
+        let lines = |start: &str| said.lines().filter(|l| l.starts_with(start)).count();
+        (lines("To ") > 0 && lines("To ") == lines("=\t")).then_some(there)
+    }
+
     /// The question before a file goes out that is closed to this account in /etc: a password in it
     /// has no form `tokens` could know, and the mode of the file is the one sign of it.
     fn may_show(&self, etc: &Path, commit: &str) -> Result<(), Fail> {
-        let (closed, gone) = self.closed(etc, commit)?;
+        let there = self.still_there();
+        let (closed, gone) = self.closed(etc, commit, there.as_deref())?;
         let mut what: Vec<String> = Vec::new();
         if !closed.is_empty() {
             what.push(format!("these files are sent for the first time, and your account cannot read them in /etc:\n  {}", closed.join("\n  ")));
@@ -618,7 +658,7 @@ impl Place {
         if !gone.is_empty() {
             // After the first push it is one or two, and a name says more than a number.
             let which = if gone.len() <= 10 { format!("\n  {}\n", gone.join("\n  ")) } else { format!(" {}. ", gone.len()) };
-            let range = if self.commit_of("system", THERE).is_some() { "origin/main..main" } else { "main" };
+            let range = if there.is_some() { "origin/main..main" } else { "main" };
             what.push(format!("files that were removed since are in the commits that are sent:{which}Nobody can tell any more who could read them; git --git-dir {} log --name-only {range} shows them", self.dir("system").display()));
         }
         if what.is_empty() {
@@ -628,12 +668,11 @@ impl Place {
     }
 
     /// The files of `commit` that this account cannot read below `etc`, or that are not there, and that
-    /// the last known commit of the remote does not have. And the files that only the commits before it
+    /// `there`, the commit the remote has, does not have. And the files that only the commits before it
     /// have, of those that are still to be sent: they came and went.
-    fn closed(&self, etc: &Path, commit: &str) -> Result<(Vec<String>, Vec<String>), Fail> {
+    fn closed(&self, etc: &Path, commit: &str, there: Option<&str>) -> Result<(Vec<String>, Vec<String>), Fail> {
         let paths = |args: &[&str]| self.git("system", args).map(|out| out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect::<BTreeSet<_>>());
-        let there = self.commit_of("system", THERE);
-        let sent = there.as_ref().map_or(Ok(BTreeSet::new()), |there| paths(&["ls-tree", "-r", "-z", "--name-only", there]))?;
+        let sent = there.map_or(Ok(BTreeSet::new()), |there| paths(&["ls-tree", "-r", "-z", "--name-only", there]))?;
         let now = paths(&["ls-tree", "-r", "-z", "--name-only", commit])?;
         // Of a link git has where it goes, and that is all there is to read.
         let links = paths(&["ls-tree", "-r", "-z", commit])?;
@@ -732,13 +771,14 @@ impl Place {
         if self.commit_of("config", commit).is_none() {
             return Ok(Files::new());
         }
-        let out = self.git("config", &["ls-tree", "-r", "-z", commit])?;
+        let out = self.git("config", &["ls-tree", "-r", "-l", "-z", commit])?;
         let out = String::from_utf8(out).map_err(|_| (1, "config: a name in the repository is not UTF-8".to_string()))?;
         out.split_terminator('\0').map(|l| {
             let (what, name) = l.split_once('\t').unwrap_or((l, ""));
             self.fine(name)?;
-            match what.split(' ').collect::<Vec<_>>()[..] {
-                [mode @ ("100644" | "100755"), "blob", id] => Ok((name.to_string(), (mode == "100755", id.to_string()))),
+            match what.split_whitespace().collect::<Vec<_>>()[..] {
+                [_, "blob", _, size] if size.parse::<usize>().map_or(true, |n| n > MOST) => no(format!("config: {} in the repository has more than {} KiB: nothing is taken from it", shown(name), MOST >> 10)),
+                [mode @ ("100644" | "100755"), "blob", id, _] => Ok((name.to_string(), (mode == "100755", id.to_string()))),
                 _ => no(format!("config: {} in the repository is a link or no file: nothing is taken from it", shown(name))),
             }
         }).collect()
@@ -1136,6 +1176,44 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    #[test]
+    fn a_commit_that_comes_after_the_look_is_not_given_out() {
+        if no_git("a_commit_that_comes_after") {
+            return;
+        }
+        let d = dir("after");
+        let (a, etc) = (home(&d, "a"), home(&d, "etc"));
+        let git = || etc.command("config");
+        etc.kept("x", "x\n");
+        let looked_at = etc.commit_of("config", MAIN).unwrap();
+        let token = made("glpat-", 20);
+        // Git by hand, at the last moment before the history is written.
+        let by_hand = |commit: &str| {
+            assert_eq!(commit, looked_at);
+            let id = String::from_utf8(etc.fed("config", &["hash-object", "-w", "--stdin"], token.clone().into()).unwrap()).unwrap();
+            etc.commit(&[("secret".to_string(), (false, id.trim().to_string()))].into(), &[looked_at.clone()], "by hand").unwrap();
+            Ok(vec![])
+        };
+        let mut out = Vec::new();
+        give(&git, &by_hand, &mut out).unwrap();
+        let later = etc.commit_of("config", MAIN).unwrap();
+        assert_ne!(later, looked_at);
+        let bundle = d.join("bundle");
+        std::fs::write(&bundle, &out).unwrap();
+        a.set("system", d.join("remote").to_str().unwrap(), &mut Vec::new()).unwrap();
+        assert_eq!(a.take_in(&bundle).unwrap(), looked_at);
+        assert_eq!((a.commit_of("system", MAIN), a.commit_of("system", &later)), (Some(looked_at), None));
+        assert!(a.word("system", &["cat-file", "--batch-all-objects", "--batch-check"]).unwrap().lines().count() == 3);
+        // The next look finds it, and then not a byte comes out; nor is half a file taken in.
+        let mut out = Vec::new();
+        let e = give(&git, &|_| Ok(vec![]), &mut out).unwrap_err();
+        assert!(e.contains("/etc/secret has a GitLab token in line 1") && out.is_empty(), "{e}");
+        assert!(give(&git, &|_| Ok(vec!["shadow: x".into()]), &mut out).is_err() && out.is_empty());
+        std::fs::write(&bundle, "x").unwrap();
+        assert!(a.take_in(&bundle).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     /// Who runs the tests can be root, who reads everything: here a file is closed because it is not
     /// there, or is something else; test/remote.sh has the modes.
     #[test]
@@ -1166,19 +1244,36 @@ mod tests {
         commit(&["open", "old", "sub/older"]);
         std::os::unix::fs::symlink("open", etc.join("a link now")).unwrap();
         let one = commit(&["open", "link", "sub/x", "a dir now", "a link now", "e\x1b[2J"]);
-        let (closed, gone) = a.closed(&etc, &one).unwrap();
+        let asked = |commit: &str| a.closed(&etc, commit, a.still_there().as_deref()).unwrap();
+        let first = asked(&one);
+        let (closed, gone) = first.clone();
         let named = |names: &[&str]| names.iter().map(|n| etc.join(n).to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert_eq!((closed.len(), gone), (4, named(&["old", "sub/older"])), "{closed:?}");
         assert!(named(&["a dir now", "a link now", "sub/x"]).iter().all(|n| closed.contains(n)) && !closed.concat().contains('\x1b'), "{closed:?}");
         a.git("system", &["push", "-q", "origin", &format!("{one}:{MAIN}")]).unwrap();
-        assert_eq!(a.closed(&etc, &one).unwrap(), (vec![], vec![]));
+        assert_eq!(asked(&one), (vec![], vec![]));
         a.may_show(&etc, &one).unwrap();
         let two = commit(&["open", "sub/x", "new"]);
-        assert_eq!(a.closed(&etc, &two).unwrap(), (named(&["new"]), vec![]));
+        assert_eq!(asked(&two), (named(&["new"]), vec![]));
         // One that came and went since; `link`, which the remote has, went too and is no news.
         commit(&["open", "sub/x", "secret"]);
         let three = commit(&["open", "sub/x"]);
-        assert_eq!(a.closed(&etc, &three).unwrap(), (vec![], named(&["new", "secret"])));
+        assert_eq!(asked(&three), (vec![], named(&["new", "secret"])));
+        // Another address, by hand, or one more: that place has nothing yet. Then the first one alone.
+        let bare = |name: &str| assert!(Command::new("git").args(["init", "-q", "--bare", "-b", "main"]).arg(d.join(name)).status().unwrap().success());
+        let to = |how: &[&str], name: &str| drop(a.git("system", &[&["remote", "set-url", "--push"][..], how, &["origin", d.join(name).to_str().unwrap()]].concat()).unwrap());
+        bare("other");
+        to(&[], "other");
+        assert_eq!(asked(&one), first);
+        to(&["--add"], "remote");
+        assert_eq!(asked(&one), first);
+        a.git("system", &["config", "--unset-all", "remote.origin.pushurl"]).unwrap();
+        assert_eq!(asked(&one), (vec![], vec![]));
+        // A repository that is gone, and one that was made anew in its place.
+        std::fs::remove_dir_all(d.join("remote")).unwrap();
+        assert_eq!(asked(&one), first);
+        bare("remote");
+        assert_eq!(asked(&one), first);
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -1203,9 +1298,11 @@ mod tests {
         std::fs::create_dir(d.join("out")).unwrap();
         std::os::unix::fs::symlink(d.join("out"), b.home.join("way")).unwrap();
         let own = ".local/share/os/remote/config.git/config";
-        for (line, why) in [(format!("120000 {id}\tl\0"), "a link or no file"), (format!("100644 {id}\tway/x\0"), "is a link"), (format!("100644 {id}\t.passage/store/x\0"), "the vault"), (format!("100644 {id}\t{own}\0"), "rang itself"), (format!("100644 {id}\ta\x1b[2Jb\0"), "plain name")] {
+        let big = String::from_utf8(a.fed("config", &["hash-object", "-w", "--stdin"], vec![b'x'; MOST + 1]).unwrap()).unwrap();
+        for (line, why) in [(format!("100644 {}\tbig\0", big.trim()), "big in the repository has more than 1024 KiB"), (format!("120000 {id}\tl\0"), "a link or no file"), (format!("100644 {id}\tway/x\0"), "is a link"), (format!("100644 {id}\t.passage/store/x\0"), "the vault"), (format!("100644 {id}\t{own}\0"), "rang itself"), (format!("100644 {id}\ta\x1b[2Jb\0"), "plain name")] {
             tree(format!("{line}100644 {id}\tx\0"));
-            let e = b.does(false, &[]).unwrap_err().1;
+            let (code, e) = b.does(false, &[]).unwrap_err();
+            assert_eq!((code, b.home.join("big").exists()), (1, false));
             assert!(e.contains(why) && !e.contains('\x1b') && b.read("x").is_empty(), "{e}");
         }
         assert!(std::fs::read_dir(d.join("out")).unwrap().next().is_none());
