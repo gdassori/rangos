@@ -688,7 +688,8 @@ const CONFIRM_MIN_W: u16 = MIN_W - 2;
 fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme) {
     match &mut m.modal {
         Modal::None => {}
-        Modal::Confirm { label, argv, yes, read, .. } => {
+        Modal::Confirm { widget, label, argv, yes, read } => {
+            let root = m.view.widgets[*widget].action.as_ref().is_some_and(|a| a.root);
             let text = sanitize::line(&runtime::display(argv));
             // As wide as the command, between the narrowest modal and the screen less a
             // margin; the screen itself is the last word (`max` then `min`, never `clamp`:
@@ -721,7 +722,8 @@ fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme
             let (top, complete, more) = (read.top, read.complete, lines.len() > page);
 
             let tw = inner.width.saturating_sub(1);
-            put(buf, inner.x + 1, inner.y, tw, "Run this command?", t.text);
+            let ask = if root { "Run this command as root?" } else { "Run this command?" };
+            put(buf, inner.x + 1, inner.y, tw, ask, t.text);
             for (n, l) in lines.iter().skip(top).take(page).enumerate() {
                 put(buf, inner.x + 1, inner.y + 2 + n as u16, tw, l, t.note);
             }
@@ -1416,6 +1418,22 @@ mod tests {
         assert!(!t.dir.join("marked").exists());
         t.typed("y");
         assert!(t.dir.join("marked").exists());
+    }
+
+    #[test]
+    fn a_root_action_goes_to_the_broker_and_nowhere_else() {
+        let src = "view \"R\"\nbutton \"Mark\" -> touch @D/marked root\n";
+        let mut t = T::new("root", 80, 14, &[], src);
+        t.m.broker = t.dir.join("priv.sock");
+        let s = t.keys(&[ENTER]);
+        assert!(has(&s, "Confirm: Mark") && has(&s, "Run this command as root?"), "{}", s.join("\n"));
+        let s = t.typed("y");
+        assert!(has(&s, "Mark: not run: no broker") && !has(&s, "o: output"), "{}", s.join("\n"));
+        // An imported view is not even asked about (D07.11).
+        t.m.confirm_all = true;
+        let s = t.keys(&[ENTER]);
+        assert!(!has(&s, "Confirm") && has(&s, "Mark: not run: an imported view gets nothing as root"), "{}", s.join("\n"));
+        assert!(!t.dir.join("marked").exists());
     }
 
     #[test]

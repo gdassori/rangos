@@ -13,6 +13,7 @@ button "Unmount" -> umount -- {fs.mnt!}  confirm
 
 - Kinds: text table list form field button toggle slider chart log image.
 - A source or action is a command and its arguments, never a shell line. The bar starts a stage (lines, json, sep, cols, skip), not a pipe.
+- An action that needs root ends with the word root, never starts with sudo or doas: the person answers on console 12.
 - After every edit: `vw check <file.view>`. It prints file:line:col and the error; fix those lines.
 - One snapshot: `vw run --once <file.view>`. On a terminal: `vw run <file.view>`.
 - If `vw` is not found, this system has no views: say so.

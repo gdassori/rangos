@@ -3,8 +3,9 @@
 //! and the result of actions; a renderer only draws it and translates input.
 //! Every command, source or action, is built by `runtime::argv` and run by `exec`.
 use crate::ast::*;
-use crate::{exec, runtime, sanitize, stages};
+use crate::{broker, exec, runtime, sanitize, stages};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -272,6 +273,8 @@ enum Msg {
     Rows { w: usize, status: exec::Status, rows: Result<stages::Rows, String>, stderr: Vec<u8> },
     LogLine { w: usize, line: String },
     LogEnd { w: usize, status: exec::Status, stderr: Vec<u8> },
+    /// How far the broker is with a `root` action.
+    Said { w: usize, text: String },
     Action { w: usize, out: exec::Output },
 }
 
@@ -292,6 +295,10 @@ pub struct Model {
     pub obscured: bool,
     /// Ask before every action, whatever the file says: an imported view (D07.11).
     pub confirm_all: bool,
+    /// What the broker is told of where a `root` action comes from: the view and its hash.
+    pub origin: String,
+    /// The socket of the broker.
+    pub broker: PathBuf,
     busy: bool,
     pending_slider: Option<usize>,
     tx: SyncSender<Msg>,
@@ -375,6 +382,8 @@ impl Model {
             quit: None,
             obscured: true, // until the first frame
             confirm_all: false,
+            origin: String::new(),
+            broker: broker::SOCKET.into(),
             busy: false,
             pending_slider: None,
             tx,
@@ -483,6 +492,10 @@ impl Model {
         };
         match self.argv(&action.cmd, over) {
             Err(r) => self.set_status(w, format!("not run: {r}"), false),
+            // D07.11: not before the person has taken the header out of the file.
+            Ok(_) if action.root && self.confirm_all => {
+                self.set_status(w, "not run: an imported view gets nothing as root".into(), false)
+            }
             Ok(argv) if action.confirm || self.confirm_all => {
                 let read = Reading::default();
                 self.modal = Modal::Confirm { widget: w, label: self.label(w), argv, yes: false, read };
@@ -499,9 +512,17 @@ impl Model {
         self.busy = true;
         self.set_status(w, "running".into(), true);
         let (tx, procs) = (self.tx.clone(), self.procs.clone());
+        let root = self.view.widgets[w].action.as_ref().is_some_and(|a| a.root);
+        let (broker, origin) = (self.broker.clone(), self.origin.clone());
         std::thread::spawn(move || {
             let lim = exec::Limits { timeout: ACTION_TIMEOUT, stdout: ACTION_OUTPUT, stderr: ACTION_OUTPUT };
-            let out = procs.run(&argv, &lim);
+            let out = if root {
+                broker::run(&broker, &origin, &argv, ACTION_OUTPUT, &mut |text| {
+                    let _ = tx.send(Msg::Said { w, text });
+                })
+            } else {
+                procs.run(&argv, &lim)
+            };
             let _ = tx.send(Msg::Action { w, out });
         });
     }
@@ -609,6 +630,7 @@ impl Model {
                     _ => {}
                 }
             }
+            Msg::Said { w, text } => self.set_status(w, sanitize::line(&text), true),
             Msg::Action { w, out } => {
                 self.busy = false;
                 let mut text = sanitize::decode(&out.stdout);
@@ -625,10 +647,13 @@ impl Model {
                     }
                     text.truncate(cut);
                 }
-                self.output = Some(text);
-                self.set_status(w, out.status.to_string(), false);
+                let ran = !matches!(out.status, exec::Status::Refused(_));
+                if ran {
+                    self.output = Some(text);
+                }
+                self.set_status(w, sanitize::line(&out.status.to_string()), false);
                 if let Some(s) = &mut self.status {
-                    s.ran = true;
+                    s.ran = ran;
                 }
                 if out.status.ok() {
                     // A submitted form starts empty again; the sources show the effect.

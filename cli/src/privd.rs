@@ -686,6 +686,8 @@ pub const TOLD: u8 = b'm';
 pub const OUT: u8 = b'o';
 pub const ERR: u8 = b'e';
 pub const EXIT: u8 = b'x';
+/// It runs now: the exit status that comes is that of the program. Without this it was not run.
+pub const RUNS: u8 = b'r';
 /// The exit status of what was refused (D03.14).
 pub const DENIED: u8 = 3;
 
@@ -936,7 +938,7 @@ impl Daemon {
         drop(files);
         let to = |n: usize| outputs[n].1.try_clone().map(|f: File| Stdio::from(f)).map_err(text);
         let mut child = tool(PRIV_RUN).arg("--").args(&act.run).stdout(to(0)?).stderr(to(1)?).spawn().map_err(text)?;
-        let mut listening = true;
+        let mut listening = client.tell(RUNS, b"");
         loop {
             let ended = child.try_wait().map_err(text)?;
             let mut buf = [0u8; 8192];
