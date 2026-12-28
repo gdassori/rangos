@@ -4,6 +4,8 @@
 # is missing). test/vw_gui.py drives the machine and looks at its pictures:
 #   out/test/view-{disk,processes,services,syslog,wifi}-{dark,light}.png   (in the report)
 #   out/test/view-confirm-dark.png                                         (in the report)
+#   out/test/view-failed-<n>.png    what a failed check looked at, also in out/ci/vw-gui, which the
+#                                   job of the CI hands on
 set -u
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
@@ -20,7 +22,7 @@ dir=out/desktop
 [ -s "$dir/$PRODUCT_ID.efi" ] || TEST_IMAGE=1 VARIANT=desktop ./build.sh all || { bad "the desktop image is built"; exit 1; }
 mkdir -p out/test
 log=out/test/vw-gui.log
-rm -f out/test/view-*.png "$log"
+rm -rf out/test/view-*.png out/ci/vw-gui "$log"
 
 for test in a_confirmation_shows_the_command_as_it_is_and_no_is_no a_long_command_is_read_to_its_end_before_yes_counts; do
 	if grep -qx "test draw::tests::$test ... ok" "$dir/views-test.log"; then
@@ -50,6 +52,7 @@ if [ "$rc" -eq 0 ] && grep -qx 'vw_gui.py: the end' "$log"; then
 else
 	bad "test/vw_gui.py ran to its end with every check passing (exit status $rc)"
 fi
+for f in out/test/view-failed-*.png; do [ ! -e "$f" ] || { mkdir -p out/ci/vw-gui && cp "$f" out/ci/vw-gui/; }; done
 
 if [ "$fail" -eq 0 ]; then
 	if python3 - "$PRODUCT_NAME" <<'PY'; then

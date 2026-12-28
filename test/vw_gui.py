@@ -7,7 +7,9 @@ what is written there, as the number of lines with letters in them against what 
 view prints at that moment.
 """
 import importlib.util
+import os
 import re
+import shutil
 import sys
 import time
 
@@ -62,6 +64,7 @@ class Picture:
     """What a window shows, as its pixels."""
 
     def __init__(self, name, colours):
+        self.name = name
         self.w, self.h, self.bpp, self.px = check_png.read_png(f"{desktop.OUT}/{name}.png")
         self.c = colours
         self.card_w = min(self.w - 32, WIDEST)
@@ -105,6 +108,23 @@ class Picture:
                   "card": ("card", middle, top + HEAD // 2), "line over the keys": ("hairline", middle, self.h - FOOT)}
         return [f"{what} at {x},{y}: {self.at(x, y)}, not {self.c[colour]}"
                 for what, (colour, x, y) in places.items() if not self.is_a(colour, x, y)]
+
+
+kept = 0
+
+
+def shown(desc, good, picture, looked):
+    """A check of a picture. If it fails, it says where it looked and what was there, and the picture
+    keeps a name of its own: the next one has the same."""
+    global kept
+    why = "no picture"
+    if picture and not good:
+        kept += 1
+        name = f"view-failed-{kept}"
+        shutil.copyfile(f"{desktop.OUT}/{picture.name}.png", f"{desktop.OUT}/{name}.png")
+        os.chown(f"{desktop.OUT}/{name}.png", int(os.environ.get("HOST_UID", 0)), int(os.environ.get("HOST_GID", 0)))
+        why = f"{looked}\nin {name}.png ({picture.w}x{picture.h}), where the card with the keyboard begins at y={picture.focused()}"
+    return check(desc, picture and good, why)
 
 
 def main(q, image):
@@ -178,6 +198,23 @@ def main(q, image):
             wrong.append(f"{n} rows, not {min(want, room)}")
         return wrong + ([] if picture.selected(first) == 0 else ["the first row is not the selected one"])
 
+    def rows(desc, picture, first, want, more=True):
+        """A check that <want> rows have letters, the first of them where it was when the view opened."""
+        n = picture.lines(first, ROW) if picture else 0
+        return shown(desc, n == want and more, picture, f"{n} rows with letters from y={first} on, {ROW} each, not {want}; the rest of the check: {bool(more)}")
+
+    def selected(desc, picture, first, want):
+        got = picture.selected(first) if picture else None
+        return shown(desc, got == want, picture, f"the selected row is {got} of those from y={first} on, {ROW} each, not {want}")
+
+    def dimmed(desc, picture, want, more=True):
+        got = asked(picture) if picture else None
+        return shown(desc, got == want and more, picture, f"the corner at 6,6 is {picture and picture.at(6, 6)}: dimmed {got}, not {want}; the rest of the check: {bool(more)}")
+
+    def asked(picture):
+        """A question is there: what is behind it is dimmed."""
+        return not picture.is_a("background", 6, 6)
+
     def victim():
         return d.root("pgrep -f '^/bin/sh /usr/local/bin/victim' | wc -l") == "1"
 
@@ -217,27 +254,27 @@ def main(q, image):
                 continue
             picture = settled(f"view-{view}-dark", window, lambda p, v=view: not shows(v, p))
             wrong = shows(view, picture) if picture else ["no picture"]
-            check("Done-check: grim shows it: the colours of the theme at their places, and what its command prints", not wrong, "\n".join(wrong))
+            shown("Done-check: grim shows it: the colours of the theme at their places, and what its command prints", not wrong, picture, "\n".join(wrong))
             if not picture:
                 continue
             first = (picture.focused() if view == "processes" else TITLE) + HEAD + COLS
             if view == "disk":
                 d.key("down")
                 p = settled("view", window, lambda p: p.selected(first) == 1)
-                check("a key: Down selects the second row", p.selected(first) == 1, p.selected(first))
+                selected("a key: Down selects the second row", p, first, 1)
                 # The one that does more than look: asked as root, with the command, and refused.
                 keys("tab", "ret")
-                p = settled("view", window, lambda p: not p.is_a("background", 6, 6))
-                check("Unmount asks first: the view is dimmed behind the question", not p.is_a("background", 6, 6))
+                p = settled("view", window, asked)
+                dimmed("Unmount asks first: the view is dimmed behind the question", p, True)
                 mounts = count("cat /proc/mounts")
                 d.key("esc")
-                p = settled("view", window, lambda p: p.is_a("background", 6, 6))
-                check("Esc takes the question away, and nothing is unmounted", p.is_a("background", 6, 6) and count("cat /proc/mounts") == mounts)
+                p = settled("view", window, lambda p: not asked(p))
+                dimmed("Esc takes the question away, and nothing is unmounted", p, False, count("cat /proc/mounts") == mounts)
             elif view == "services":
                 d.type("/dbus")
                 want = count("rc-status -s | grep dbus")
                 p = settled("view", window, lambda p: p.lines(first, ROW) == want)
-                check(f"a key: / and a word leave the rows with it ({want})", want > 0 and p.lines(first, ROW) == want, p.lines(first, ROW))
+                rows(f"a key: / and a word leave the rows with it ({want})", p, first, want, want > 0)
                 d.key("esc")
             elif view == "syslog":
                 d.key("tab")
@@ -249,7 +286,7 @@ def main(q, image):
             elif view == "wifi":
                 click(window, 400, first + 3 * ROW + ROW // 2)
                 p = settled("view", window, lambda p: p.selected(first) == 3)
-                check("a click selects the row under it", p.selected(first) == 3, p.selected(first))
+                selected("a click selects the row under it", p, first, 3)
                 keys("tab", "ret")
                 d.until("[ -s /tmp/nmcli-asked ]")
                 got = d.root("cat -v /tmp/nmcli-asked")
@@ -268,17 +305,14 @@ def main(q, image):
                 d.key("r")
                 d.type("/victim")
                 p = settled("view", window, lambda p: p.lines(first, ROW) == 1)
-                check("the filter leaves one row, the process this is about", p.lines(first, ROW) == 1 and victim(), p.lines(first, ROW))
+                rows("the filter leaves one row, the process this is about", p, first, 1, victim())
                 keys("ret", "tab", "ret")
-
-                def asked(p):
-                    return not p.is_a("background", 6, 6)
                 p = settled("view-confirm-dark", window, asked)
-                check("Terminate asks before it does anything", asked(p) and victim())
+                dimmed("Terminate asks before it does anything", p, True, victim())
                 d.key("n")
                 p = settled("view", window, lambda p: not asked(p))
                 time.sleep(2 * SLOW)
-                check("Done-check: refused with n, nothing runs", not asked(p) and victim())
+                dimmed("Done-check: refused with n, nothing runs", p, False, victim())
                 d.key("ret")
                 settled("view", window, asked)
                 d.key("ret")
@@ -289,13 +323,14 @@ def main(q, image):
                 p = settled("view", window, asked)
                 # The button No: left of Yes, in the lower right corner of the box.
                 right = (p.w + 664) // 2 - 20 - 92 - 8
-                rows = [y for y in range(p.h) if p.is_a("selected", right - 85, y) and p.is_a("accent", right - 92, y)]
+                no = [y for y in range(p.h) if p.is_a("selected", right - 85, y) and p.is_a("accent", right - 92, y)]
                 r, i = window["rect"], window["window_rect"]
-                if rows:
-                    click(window, right - 40, rows[len(rows) // 2])
+                shown("the button No is where a click goes", no, p, f"no line of the button at x={right - 92} and x={right - 85}")
+                if no:
+                    click(window, right - 40, no[len(no) // 2])
                 p = settled("view", window, lambda p: not asked(p))
                 time.sleep(2 * SLOW)
-                check("Done-check: a click on No refuses as well", rows and not asked(p) and victim(), rows)
+                dimmed("Done-check: a click on No refuses as well", p, False, no and victim())
                 d.key("ret")
                 settled("view", window, asked)
                 d.key("y")
@@ -342,7 +377,7 @@ done""", timeout=120)
                 continue
             picture = settled(f"view-{view}-light", window, lambda p, v=view: not shows(v, p))
             wrong = shows(view, picture) if picture else ["no picture"]
-            check("with its colours", not wrong, "\n".join(wrong))
+            shown("with its colours", not wrong, picture, "\n".join(wrong))
             d.key("q")
             closed()
         print("vw_gui.py: the end", flush=True)

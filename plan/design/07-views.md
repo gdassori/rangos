@@ -64,9 +64,9 @@ The binaries are `vw` and `vw-gui` (X1; closes F7: `view` collides with vim's `/
     green `·`, or muted text for what does not run. What needs a look is not: a full `█`, yellow
     (`starting`) or red with the word in bold (`crashed`). The colour is on the mark, never on the
     word, which is readable on any palette. The value an action gets is the cell as it came.
-  - A chart with one value is a bar on a scale from 0 to 100 for `%`, to the next 1, 2 or 5 times a
-    power of ten for the rest (at least to 1 without a unit). From two values on it is a line over
-    the whole width, 7 rows high. Its scale is from the least to the greatest value, both written at
+  - A chart whose source has no timer, with one value, is a bar on a scale from 0 to 100 for `%`, to the next 1, 2 or 5 times a
+    power of ten for the rest (at least to 1 without a unit). With a timer, or from two values on, it is a line over
+    the whole width, 7 rows high (the first value alone is a point at its right end). Its scale is from the least to the greatest value, both written at
     its left, but never less than a tenth of the greatest: 2 % is a fifth of the height, a value
     that does not change is a line in the middle (0 is at the bottom of 0 to 1). Without a unit it
     is never less than 1 wide either, and does not go past 0: a load of 0.01 or 0.02 is a line at
@@ -187,11 +187,17 @@ Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
   finding and checking a file) is in `view-core` (`ui.rs`, `open.rs`).
 - **Widgets.** The column of D07.2. table and list: rows in a card, numbers to the right, a click
   selects; log: monospaced lines that follow the end; chart: a line over time, or a bar for one
-  value; toggle, slider and field: drawn as such, moved with the keys (a toggle by a click too);
+  value where the source has no timer; toggle, slider and field: drawn as such, moved with the keys (a toggle by a click too);
   buttons side by side. The card with the keyboard has the accent on its edge, the line at the bottom
   has the result of the last action and the keys that do something now. A state has a coloured mark
   (a ring for what is off), never coloured text. `image` shows its path, as `vw` does: no decoder of
   pictures reads what a command names. No `egui_plot` or `egui_extras`.
+- **Nothing moves by itself under the pointer.** The one table, list or log of a view takes all the
+  height that is left, whether it has its rows yet or not; a chart with a timer has its full height
+  from the start, and draws its first value as a point at the right edge. Before that, the rows of
+  `processes` went down by the height of the chart when the second value came, a second after the view
+  opened. With more than one table or log each is as high as what it holds, and what is below the
+  first one moves when its rows come.
 - **Colours** are those of `rang theme --json` when the view opens (D08.10), the scale is the
   output's, fractions of one included.
 - **Confirmation.** The argv is the text `vw` shows (`runtime::display`, then `sanitize`), in a

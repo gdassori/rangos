@@ -14,7 +14,7 @@ use std::time::Instant;
 use tui_kit::look::{self, Frame, Look, Theme, BOTTOM, HLINE, MARK, TEE, TOP, VLINE};
 use tui_kit::{fill, put, width};
 use view_core::model::{Event, Grid, Key, Modal, Model, Reading, State};
-use view_core::ui::{bar_ends, hints, range, share, unit, Scale, HELP};
+use view_core::ui::{bar_ends, hints, over_time, range, share, unit, Scale, HELP};
 use view_core::{runtime, sanitize, Kind};
 
 /// Below this size the view only says so (and keeps running): nothing is shown, so no
@@ -93,7 +93,7 @@ fn needs(m: &Model, i: usize) -> usize {
         // All rows, not those the filter leaves: the view keeps its place while one types.
         State::Grid(g) => g.rows.len().max(1) + 1 + usize::from(m.view.widgets[i].kind == Kind::Table),
         State::Log(l) => l.lines.len().max(1) + 1,
-        State::Chart(c) if c.len() > 1 => CHART_ROWS,
+        State::Chart(c) if over_time(&m.view.widgets[i], c.len()) => CHART_ROWS,
         _ => 2,
     }
 }
@@ -303,7 +303,7 @@ fn draw_flex(buf: &mut Buffer, area: Rect, m: &mut Model, i: usize, now: Instant
             let plot = Rect::new(2, y + 1, w.saturating_sub(2), h.saturating_sub(1));
             match vals[..] {
                 [] => {}
-                [v] => bar(buf, plot, v, unit, base, t),
+                [v] if !over_time(&m.view.widgets[i], 1) => bar(buf, plot, v, unit, base, t),
                 _ => curve(buf, plot, &vals, unit, base, t),
             }
         }
@@ -331,7 +331,7 @@ fn bar(buf: &mut Buffer, r: Rect, v: f64, unit: &str, text: Style, t: &Theme) {
 }
 
 /// The values over time as a line, the last one at the right edge: they take the whole
-/// width, however many there are. Both ends of the scale are written at its left.
+/// width, however many there are; the first one alone is a point there. Both ends of the scale are written at its left.
 fn curve(buf: &mut Buffer, r: Rect, vals: &[f64], unit: &str, text: Style, t: &Theme) {
     let (lo, hi) = range(vals, unit);
     let scale = Scale::of(lo.abs().max(hi.abs()), unit);
@@ -357,7 +357,7 @@ fn curve(buf: &mut Buffer, r: Rect, vals: &[f64], unit: &str, text: Style, t: &T
         ((1.0 - (v - lo) / (hi - lo)) * f64::from(r.height.saturating_sub(1))).round() as u16
     };
     let mut before = None;
-    for x in 0..cells {
+    for x in if vals.len() == 1 { cells.saturating_sub(1) } else { 0 }..cells {
         // With more values than cells, the last one of those that share a cell.
         let now = row(vals[((x + 1) * vals.len()).div_ceil(cells) - 1]);
         let at = x0 + x as u16;
@@ -1126,6 +1126,20 @@ mod tests {
         let s = chart("small", "14043680\n13762806\n");
         let (from, to) = (find(&s, "┐"), find(&s, "└"));
         assert!(to - from <= 2 && from >= 3 && to <= 5, "{}", s.join("\n"));
+    }
+
+    /// With a timer there will be a second value: the first is a point at the right edge, and what is
+    /// below the chart stays where it is.
+    #[test]
+    fn a_chart_over_time_has_its_height_from_the_first_value_on() {
+        let src = "view \"C\"\nchart m \"Load\" <- cat @D/n every 300s\ntext \"below\"\n";
+        let at = |values: &str| {
+            let s = inside(&T::new("over-time", 80, 24, &[("n", values)], src).draw());
+            (find(&s, "below"), s)
+        };
+        let ((one, s), (two, _), (none, _)) = (at("3\n"), at("3\n3\n"), at(""));
+        assert_eq!((one, none), (two, two), "{}", s.join("\n"));
+        assert!(s[find(&s, "┤") + 3].ends_with(" ─") && s[1].starts_with("─ Load 3 ─"), "{}", s.join("\n"));
     }
 
     #[test]

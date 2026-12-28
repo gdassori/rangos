@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use view_core::model::{Event, Grid, Key, Modal, Model, Reading, State};
-use view_core::ui::{bar_ends, hints, range, share, state, unit, Scale, Tone, HELP};
+use view_core::ui::{bar_ends, hints, over_time, range, share, state, unit, Scale, Tone, HELP};
 use view_core::{runtime, sanitize, Kind};
 
 /// The smallest window that shows a view: a confirmation fits, with two lines of its command.
@@ -37,6 +37,8 @@ const CHART: f32 = 190.0;
 const BAR: f32 = 88.0;
 /// Least height of a table, list, log or chart that has more to show.
 const FLEX_MIN: usize = 120;
+/// More than any window has.
+const ALL: f32 = 1e6;
 /// Between the columns of a table where there is room, and the widest one of them.
 const BETWEEN: f32 = 26.0;
 const COLUMN_MAX: f32 = 420.0;
@@ -348,16 +350,20 @@ fn cell(pen: &Pen, at: Pos2, col: &Column, s: &str, font: FontId, colour: Color3
     pen.put(at + vec2(shift, 0.0), state.map_or(s, |s| s.1), font, colour, col.w - shift);
 }
 
-/// The height a table, list, log or chart has a use for.
+/// The height a table, list, log or chart has a use for. What only the data decides makes the things
+/// below it move under the pointer when the data comes: the one table, list or log of a view takes
+/// all there is.
 fn needs(m: &Model, i: usize) -> f32 {
+    let rows = |k: Kind| flexible(k) && k != Kind::Chart;
     match &m.w[i].state {
+        State::Grid(_) | State::Log(_) if m.view.widgets.iter().filter(|w| rows(w.kind)).count() == 1 => ALL,
         // All rows, not those the filter leaves: the view keeps its place while one types.
         State::Grid(g) => {
             let names = if m.view.widgets[i].kind == Kind::Table { COLS } else { 0.0 };
             HEAD + names + g.rows.len().max(1) as f32 * ROW + PAD
         }
         State::Log(l) => HEAD + l.lines.len().max(1) as f32 * LINE + PAD,
-        State::Chart(c) if c.len() > 1 => CHART,
+        State::Chart(c) if over_time(&m.view.widgets[i], c.len()) => CHART,
         _ => BAR,
     }
 }
@@ -543,7 +549,7 @@ fn flex(pen: &Pen, r: Rect, m: &mut Model, i: usize, now: Instant, pointer: Opti
             let values: Vec<f64> = c.iter().copied().collect();
             match values[..] {
                 [] => {}
-                [v] => bar(pen, inside, v, unit),
+                [v] if !over_time(&m.view.widgets[i], 1) => bar(pen, inside, v, unit),
                 _ => curve(pen, inside, &values, unit),
             }
             None
@@ -567,8 +573,8 @@ fn bar(pen: &Pen, r: Rect, v: f64, unit: &str) {
     pen.put_right(pos2(r.max.x, track.max.y + 12.0), &right, small(), t.muted, r.width() / 2.0);
 }
 
-/// The values over time as a line, the last one at the right edge, however many there are. Both
-/// ends of the scale are written at its left.
+/// The values over time as a line, the last one at the right edge, however many there are; the first
+/// one alone is a point there. Both ends of the scale are written at its left.
 fn curve(pen: &Pen, r: Rect, values: &[f64], unit: &str) {
     let t = pen.t;
     let (lo, hi) = range(values, unit);
@@ -580,11 +586,15 @@ fn curve(pen: &Pen, r: Rect, values: &[f64], unit: &str) {
         pen.put_right(pos2(x0 - 10.0, y), s, small(), t.muted, r.width() / 3.0);
         pen.p.hline(x0..=r.max.x, y, Stroke::new(1.0, t.hairline));
     }
-    let step = (r.max.x - x0) / (values.len() - 1) as f32;
+    let step = (r.max.x - x0) / (values.len() - 1).max(1) as f32;
     let points: Vec<Pos2> = values.iter().enumerate().map(|(n, v)| {
         let part = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
-        pos2(x0 + n as f32 * step, r.max.y - part * r.height())
+        pos2(r.max.x - (values.len() - 1 - n) as f32 * step, r.max.y - part * r.height())
     }).collect();
+    if let [one] = points[..] {
+        pen.p.circle_filled(one, 3.0, t.accent);
+        return;
+    }
     // What is under the line, in a breath of its colour.
     let mut under = Mesh::default();
     for p in &points {
@@ -1199,6 +1209,38 @@ mod tests {
         // Any click closes the help.
         t.typed("?");
         assert!(t.has("Keys") && t.click("Keys") && !t.has("Keys"));
+    }
+
+    /// Where the widgets and the first rows are.
+    fn places(t: &T) -> Vec<(Rect, Option<f32>)> {
+        t.ui.hits.iter().map(|h| (h.rect, h.rows.map(|r| r.0))).collect()
+    }
+
+    #[test]
+    fn nothing_moves_when_the_data_comes() {
+        // The view as it opens, with nothing yet, then with one value and all rows, then with two.
+        let src = "view \"M\"\ntext a \"A\" <- echo x\nchart c \"Load\" <- cat @D/n every 300s\n\
+                   table t <- cat @D/rows | cols n every 300s\nbutton \"Go\" -> true\n";
+        for size in [(900.0, 700.0), (900.0, 420.0), LEAST] {
+            let (view, _) = view_core::load(src);
+            let mut t = T::new("still", size, src);
+            let ready = std::mem::replace(&mut t.m, Model::new(view));
+            t.draw();
+            let empty = places(&t);
+            t.m = ready;
+            std::fs::write(t.dir.join("n"), "3\n").unwrap();
+            t.typed("r");
+            std::fs::write(t.dir.join("rows"), "row\n".repeat(50)).unwrap();
+            assert!(matches!(&t.m.w[1].state, State::Chart(c) if c.len() == 1));
+            let one = places(&t);
+            t.typed("r");
+            assert!(matches!(&t.m.w[1].state, State::Chart(c) if c.len() == 2));
+            assert!(matches!(&t.m.w[2].state, State::Grid(g) if g.rows.len() == 50));
+            assert_eq!((&empty, &one), (&one, &places(&t)), "{size:?}");
+        }
+        // Without a timer one value is all there will be: a bar, no higher than it has to be.
+        let t = T::new("bar", (900.0, 700.0), "view \"M\"\nchart c \"Load\" <- echo 3\n");
+        assert_eq!(t.ui.hits[0].rect.height(), BAR);
     }
 
     #[test]

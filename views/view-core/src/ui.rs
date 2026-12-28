@@ -3,7 +3,7 @@
 //! keys as they are told, how the height of a window is shared, how the numbers of a chart are
 //! written, and what a word says of the thing it names. Nothing here draws.
 use crate::model::{Model, State};
-use crate::Kind;
+use crate::{Kind, Widget};
 
 /// Every key of a view: what it is, then from column 35 on what it does.
 pub const HELP: &[&str] = &[
@@ -56,6 +56,12 @@ pub fn share(wants: &[usize], least: usize, room: usize) -> Vec<usize> {
         open -= 1;
     }
     got
+}
+
+/// Whether a chart is drawn over time: its source has a timer, or gave more than one value. It has
+/// that height from the start, so that nothing moves when the second value comes.
+pub fn over_time(wd: &Widget, values: usize) -> bool {
+    values > 1 || wd.source.as_ref().is_some_and(|s| s.every.is_some())
 }
 
 /// Units a chart's label can end with (`Memory available, kB`): shown after the value.
