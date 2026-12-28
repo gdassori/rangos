@@ -390,6 +390,7 @@ def test_run(tmp):
         check(f"one capture {name}: it does not reach the report, the good one does", [c.get("id") if isinstance(c, dict) else c for c in kept] == ["x"], str(kept))
         red(f"an index alone, one capture {name}", f"part {part_of[COMMANDS[1]]}: capture 1 of its showcase {want}", lambda d, entry=entry: alone(d, entry))
     red("a capture whose file is empty", "is empty: login.txt", lambda d: capture(d, {"id": "login", "file": "login.txt"}, files={"login.txt": ""}))
+    red("a picture that is none", "has a file that is no picture: login.png", lambda d: capture(d, {"id": "login", "file": "login.png"}, files={"login.png": "no\n"}))
     red("an index without captures", f"part {login} handed on a showcase whose index lists no captures", lambda d: capture(d, []))
     red("captures without an index", f"part {login} handed on a showcase whose index lists no captures",
         lambda d: os.remove(os.path.join(d, f"part-{login}", "ci", "showcase", "index.json")))

@@ -53,7 +53,7 @@ def run_body(site_root, run, repo, rel, heading):
     body += film.section(site_root, run, rel)
     body += lib.run_facts(run)
     body += lib.tests_section(run)
-    body += lib.showcase_section(lib.load_showcase(site_root, run))
+    body += lib.showcase_section(lib.load_showcase(site_root, run), rel=rel)
     body += lib.desktop_section(run, rel=rel)
     body += lib.build_section(run)
     return body

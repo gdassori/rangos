@@ -27,6 +27,9 @@ The last row, \\(lqAsk \\fIagent\\fR\\(rq, hands the typed line to the active ag
 .IP
 With \\fB\\-\\-plain\\fR, or when the terminal cannot place the cursor (TERM is dumb or not set, the input or the output is not a terminal), the launcher is a line prompt that writes no escape sequence: \\(lq> \\(rq and the line; Tab prints the rows as numbered lines; Enter runs the first, Alt+1 to Alt+9 (or Esc, then the digit) the one of that number, and the agent gets a line only when it starts with ?, and on Enter only; the choice of an install is a question of its own, where Enter is for nothing; Ctrl\\-d or the end of the input leaves. \\fB\\-\\-dry\\-run\\fR says what would run (\\(lqwould run: \\(rq and the argv) and runs nothing. \\fB\\-\\-print\\-timings\\fR prints on leaving, to the standard error, \\fBfirst_frame_ms\\fR (from the start of the program to its first frame) and \\fBrows_frame_ms\\fR (to the first frame that has the rows). \\fB\\-\\-home\\fR is for a launcher that is the first screen of its console: Esc in an empty box does not leave it, and the system action \\fBlog out\\fR does. The first console starts it so after a login: \\fBlog out\\fR ends the session, \\fBexit\\fR in a shell started from it comes back to it, and if it ends in any other way the login shell of the account is started in its place, with a line that says so. \\fB\\-\\-notice\\fR \\fIfile\\fR (as often as needed) shows the text of the file above the box, for as long as the file is there; the line prompt shows it once, when it starts. Exit status: 0 left, 2 usage, 3 the terminal could not be used.
 .TP
+.B rang launcher \\fRshow | hide | toggle
+On the desktop the launcher is a window of its own, there when the session starts and brought back by its key (\\fBrang keys\\fR). These say so to the program that keeps it, over a socket of the user in XDG_RUNTIME_DIR, and return when it is done. What is chosen in that window closes it: a text program and an install run in a terminal window, as in the popup of tmux, an application with a window of its own is started by itself (what it says is in ~/.local/state/\\fIid\\fR/sway.log), and Alt+Enter runs that in a terminal too. \\fBlog out\\fR asks, and ends the desktop with every window on it. Exit status: 0 done, 1 there is no such launcher, 2 usage.
+.TP
 .B rang launcher query \\fR[\\-\\-json] [\\-\\-] \\fItext\\fR
 Prints the rows the launcher shows for the typed line \\fItext\\fR (one argument: put it in quotes), best first, eight at most and the one of the agent, and what Enter would do on each. Nothing is run. With an empty text it prints the pinned rows and the five most used ones. A row is a \\fBprogram\\fR (an executable in the directories of the login PATH: /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin, /bin and ~/.local/bin; the PATH of the calling shell is not read), an \\fBapp\\fR (a .desktop file in /usr/share/applications or ~/.local/share/applications; one with Terminal=false is listed in a graphical session only), a \\fBview\\fR, a \\fBsystem\\fR action, or \\fBinstall\\fR (a command of the commands database that is not installed: Enter installs nothing, it offers the choice). The first word of the line is matched against the names, the other words are the program's arguments. The line is split into words with \\(aq..\\(aq and \\(dq..\\(dq and nothing else: no variable, glob, tilde or command substitution, no pipe.
 .IP
@@ -47,6 +50,7 @@ Files of the user: ~/.config/\\fIid\\fR/launcher (\\(lqpin = program tmux\\(rq p
 pub const HELP: &str = "\
 usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]
                      [--popup] [--notice <file>]
+       rang launcher show | hide | toggle
        rang launcher query [--json] [--] <text>
        rang launcher bench [--json]
 ";
@@ -101,7 +105,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(built, ["rang session", "rang agent start", "rang power suspend", "rang power reboot", "rang power off"]);
+        assert_eq!(built, ["rang session", "rang agent start", "rang power suspend", "rang power reboot", "rang power off", "rang keys"]);
     }
 
     #[test]
