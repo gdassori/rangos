@@ -1173,12 +1173,18 @@ mod tests {
             c.arg("1");
             assert!(f.b.while_it_moves(c, size));
         }
-        let me = std::process::id();
-        // Unknown for once when a child of another test ends between the listing and the reading.
-        let known = || (0..100).find_map(|_| bytes_read(me)).unwrap();
-        let before = known();
-        let read = std::fs::read("/proc/self/exe").unwrap().len() as u64;
-        assert!(known() - before >= read && bytes_read(u32::MAX) == Some(0));
+        // Of a process of its own: the children of this one are those of every test. What `cat` read is
+        // its parent's once it has ended, and that one, a child of `sh`, waits for a line.
+        let file = f.dir.join("big");
+        std::fs::write(&file, vec![0; LEAST as usize]).unwrap();
+        let mut c = Command::new("sh");
+        c.args(["-c", "(cat \"$1\" > /dev/null; echo; read -r x); :", "sh"]).arg(&file).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut c = c.spawn().unwrap();
+        std::io::Read::read_exact(c.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        let read = bytes_read(c.id());
+        drop(c.stdin.take());
+        c.wait().unwrap();
+        assert!(read >= Some(LEAST) && bytes_read(u32::MAX) == Some(0), "{read:?}");
     }
 
     #[test]
