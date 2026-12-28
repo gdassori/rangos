@@ -360,6 +360,8 @@ export PASSPHRASE_FILE=$passf LOGIN_USER=$DEFAULT_USER LOGIN_PASS_FILE=$userpass
 out=$(NET=1 CMD_TIMEOUT=180 qemu_py "$img" diskboot "$guest" 2>&1)
 if scan "$out"; then ok "the first start: the console has no passphrase"; echo "$out"; else bad "the first start: the console has the passphrase (withheld)"; fi
 with=$(printf '%s\n' "$out" | sed -n 's/^DISKBOOT: ROOT-READY \([0-9.]*\)s after the passphrase.*/\1/p')
+start=$(printf '%s\n' "$out" | sed -n "s/^DISKBOOT: since the kernel's start: //p")
+check "the time from the kernel to the login is measured (T03.2, D10.8): ${start:-none}" [ -n "$start" ]
 
 check "the checks in the guest ran to their end" eval 'line GUEST-END=1 && line ROOT-END=1'
 missing=

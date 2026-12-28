@@ -1,0 +1,3 @@
+# T09.12: disposable signed APK repository and isolated trust-refusal clients.
+python3 test/apk-repo-test.py
+test/apk-repo.sh

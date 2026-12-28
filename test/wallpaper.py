@@ -73,7 +73,7 @@ def check():
             require(pixels[start:start + len(row)] == row, f"{theme}: curve crosses the central safe area")
         require(any(pixels[i:i + stride] != color for i in range(0, len(pixels), 97 * stride)),
                 f"{theme}: blank raster")
-        print(f"OK: {theme}: source, palette, 2560x1440 opaque PNG, centre clear, {raster.stat().st_size} bytes")
+        print(f"ok   - {theme}: source, palette, 2560x1440 opaque PNG, centre clear, {raster.stat().st_size} bytes")
     require(total <= 1024 * 1024, f"wallpaper family exceeds 1 MiB: {total}")
     print(f"PASS: wallpaper family ({total} bytes)")
 

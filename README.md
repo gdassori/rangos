@@ -32,7 +32,7 @@ test/boot.sh out/rangos.efi
 
 The build installs what its lock files name and nothing else: the packages of the image from
 the variant's lock (`recipe.lock` for the default variant), the build tools (the compiler, the
-EFI stub, `ukify`, `cpio`, `xz`, what they depend on, and the packages the container image came
+EFI stub, `ukify`, `cpio`, `xz`, `zstd`, what they depend on, and the packages the container image came
 with) from `recipe/tools.lock`. A line is a package, its version and the SHA-256 of its `.apk`;
 the last line counts with or without a final newline, and a line that is not such a record
 stops the build. After the install the packages of the build container, and those of the image,
@@ -361,4 +361,4 @@ exception (`privacy-check: allow` on the line) or a local-only denylist entry.
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE).
+Apache-2.0, see [LICENSE](LICENSE). See also the [name and brand-use policy](TRADEMARK.md).
