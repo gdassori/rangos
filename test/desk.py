@@ -286,6 +286,8 @@ def acting(d, red):
     new = d.window("^foot$", 30)
     check("rang open starts an application of the system, as the account, without a question",
           said.rc == "0" and said.json == {"available": True, "done": True} and new and d.root(f"stat -c %U /proc/{new['pid']}") == d.user, said.all)
+    out = d.root(f"sed -n 's/^Groups:[[:space:]]*//p' /proc/{new['pid']}/status | tr ' ' '\\n' | sort -n | tr '\\n' ' '; echo; id -G {d.user} | tr ' ' '\\n' | sort -n | tr '\\n' ' '").split("\n") if new else []
+    check("with the groups of the account, and with none of root's", len(out) == 2 and out[0].split() == out[1].split() != [], out)
     said = d.free("rang open ../../../tmp/x --json")
     check("and nothing else", said.rc == "1" and "there is no application" in said.json.get("error", ""), said.all)
 

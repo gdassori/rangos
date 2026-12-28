@@ -208,9 +208,23 @@ impl Desk {
         c.envs([("XDG_RUNTIME_DIR", self.dir.as_str()), ("WAYLAND_DISPLAY", &self.wayland), ("SWAYSOCK", &self.socket)]);
         c.envs([("XDG_SESSION_TYPE", "wayland"), ("XDG_CURRENT_DESKTOP", "sway"), ("XDG_SESSION_DESKTOP", "sway")]);
         c.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/bus", self.dir));
-        // With `uid`, std takes away root's groups too. An id that is no number is nobody's.
-        c.uid(of(2).parse().unwrap_or(65534)).gid(of(3).parse().unwrap_or(65534));
         c.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        extern "C" {
+            fn setgroups(n: usize, list: *const u32) -> c_int;
+            fn setgid(gid: u32) -> c_int;
+            fn setuid(uid: u32) -> c_int;
+        }
+        // The account's own groups in place of root's: `uid` of std would leave it none, and in a
+        // terminal of `rang open` it could not ask for anything as root. An id that is no number is nobody's.
+        let (uid, gid) = (of(2).parse().unwrap_or(65534), of(3).parse().unwrap_or(65534));
+        let groups = groups(of(0), gid, &std::fs::read_to_string("/etc/group").unwrap_or_default());
+        // SAFETY: between fork and exec only three system calls are made, on memory that was made before.
+        unsafe {
+            c.pre_exec(move || match setgroups(groups.len(), groups.as_ptr()) == 0 && setgid(gid) == 0 && setuid(uid) == 0 {
+                true => Ok(()),
+                false => Err(io::Error::last_os_error()),
+            });
+        }
         c
     }
 
@@ -252,6 +266,12 @@ impl Desk {
             }
         }
     }
+}
+
+/// The groups of an account: its first one, and those of `/etc/group` that name it.
+fn groups(name: &str, first: u32, group: &str) -> Vec<u32> {
+    let named = group.lines().map(|l| l.split(':').collect::<Vec<_>>()).filter(|f| f.len() == 4 && f[3].split(',').any(|m| m == name));
+    std::iter::once(first).chain(named.filter_map(|f| f[2].parse().ok()).filter(|g| *g != first)).collect()
 }
 
 /// The sockets in `dir` whose name starts so, by their paths, each with a connection to it.
@@ -572,6 +592,13 @@ mod tests {
         for bad in [&b""[..], b"P6 1 1 255\n", b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x05\0"] {
             assert_eq!(size(bad), None);
         }
+    }
+
+    #[test]
+    fn a_program_has_the_groups_of_the_account() {
+        let group = "root:x:0:root\nwheel:x:10:root,ann\nann:x:1000:\nnetdev:x:28:annex,ann\nusers:x:100:annex\nbad:x\n";
+        assert_eq!(groups("ann", 1000, group), [1000, 10, 28]);
+        assert_eq!(groups("bob", 1001, group), [1001]);
     }
 
     #[test]
