@@ -6,7 +6,8 @@
 # extra virtio disk, after the first one (the ESP then comes third). Which name each disk
 # gets in the guest is for the test to find out (by size), not to assume.
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
-# needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
+# needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs). The harness
+# explicitly supplies os.test=1 in this mode; an actual UEFI boot uses its UKI cmdline.
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
 # LIVE_FIRST=1 (env var, optional, T10.11): the firmware boots the live image whatever
 # EXTRA_DISK holds. Needed as soon as that disk has a boot loader of its own (an installed
@@ -114,7 +115,7 @@ qemu_py() {
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
     -e LIVE_FIRST="${LIVE_FIRST:-}" -e DISK_BUS="${DISK_BUS:-}" -e RTC="${RTC:-}" \
-    -e CMDLINE="$CMDLINE" \
+    -e CMDLINE="$CMDLINE os.test=1" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \
     -e NEW_PASS_FILE="$new_pass_file" \
