@@ -192,7 +192,10 @@ check "Done-check: rang repo add shows the fingerprint gpg gives the key, the na
 	"rang repo: it can install and replace every package of that box, and what is installed there can read and change every file in your home. The system itself does not get it"
 check "Done-check: with nobody to ask, with --yes and with another fingerprint nothing is added" all "$out" "NOBODY-RC=2" "YES-RC=2" "OTHER-RC=1" "NOTHING: 0"
 check "a suite with a second line, a key over plain http and a file that is no key are refused" all "$out" "LINE-RC=1" "HTTP-RC=1" "NOKEY-RC=1"
-check "Done-check: confirmed on the terminal it is added" all "$out" "ADD-RC=0" "rang repo: vscode is there, and is tried when ao --deb makes the box"
+check "Done-check: it is added, with exit status 0" all "$out" "ADD-RC=0"
+# The guest's terminal does not echo the answer, so what comes next is on the line of the question.
+check "Done-check: the terminal was asked before" has "$(printf '%s' "$out" | tr '\r\n' '  ' | sed 's/\[y\/N\] y  */[y\/N] /g')" \
+	"rang repo: proceed? [y/N] rang repo: vscode is there, and is tried when ao --deb makes the box"
 check "a box that is made then has the repository: ao --deb finds its package by name" all "$out" "DEB-RC=0" "TOOL: debian first" "TOOL-RC=0" "UPDATE-RC=0"
 check "rang repo list names it and its key" all "$out" "vscode  deb http://127.0.0.1:8058 stable main" "  key $(grouped "$fpr1")" \
 	"JSON: [{\"name\":\"vscode\",\"url\":\"http://127.0.0.1:8058\",\"suite\":\"stable\",\"components\":[\"main\"],\"arch\":null,\"keys\":[\"$fpr1\"],\"error\":null}]"
