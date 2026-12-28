@@ -105,6 +105,7 @@ boot() {
 lib=$(cat <<'LIB'
 E=/boot/efi/Alpine/linux-lts.efi
 export HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+# SB_DIR is set by the harness from the recipe before this library.
 g() { /usr/bin/git -C /etc "$@"; }
 section() { objcopy -O binary --only-section="$1" "$2" /tmp/section 2>/dev/null && cat /tmp/section; rm -f /tmp/section; }
 sum() { if [ -e "$1" ]; then sha256sum < "$1" | cut -c1-16; else echo none; fi; }
@@ -117,6 +118,10 @@ facts() {
 	echo "$1-FILES: $(ls /boot/efi/Alpine | tr '\n' ' ')"
 	echo "$1-MODULES: $(for d in /lib/modules/*; do [ ! -s "$d/modules.dep" ] || echo "${d##*/}"; done | LC_ALL=C sort | tr '\n' ' ')"
 	echo "$1-PACKAGE: $(apk list -I linux-lts 2>/dev/null | cut -d' ' -f1)"
+	if sbverify --cert "$SB_DIR/db.crt" "$E" >/dev/null 2>&1; then echo "$1-SIGNATURE: verified"; else echo "$1-SIGNATURE: failed"; fi
+	if [ -e "$E.bak" ]; then
+		if sbverify --cert "$SB_DIR/db.crt" "$E.bak" >/dev/null 2>&1; then echo "$1-BEFORE-SIGNATURE: verified"; else echo "$1-BEFORE-SIGNATURE: failed"; fi
+	fi
 }
 mod() { modprobe "$2" 2>&1; if grep -q "^$2 " /proc/modules; then echo "$1: $2 loaded"; else echo "$1: $2 not loaded"; fi; }
 # image_like_conf <TAG>: the image holds the command line of the one file and the word that
@@ -154,6 +159,7 @@ boot "$net
 $(cat <<GUEST
 doas sh -s <<'ROOTSH'
 cat > /root/lib.sh <<'LIBFILE'
+SB_DIR=/etc/$PRODUCT_ID/secrets
 $lib
 LIBFILE
 older_repo=$older_repo
@@ -162,6 +168,21 @@ GUEST
 $(cat <<'GUEST'
 . /root/lib.sh
 facts FIRST
+# No private material or certificate prints here. The exact secret paths are separately
+# checked in the install commit and in the root-owned directory.
+echo "FIRST-SB-DIR: $(stat -c '%a %U:%G' "${SB_DIR%/*}") $(stat -c '%a %U:%G' "$SB_DIR")"
+for role in PK KEK db; do
+	if [ -s "$SB_DIR/$role.key" ] && [ -s "$SB_DIR/$role.crt" ]; then
+		echo "FIRST-SB-$role: $(stat -c '%a %U:%G' "$SB_DIR/$role.key") $(stat -c '%a %U:%G' "$SB_DIR/$role.crt")"
+	else echo "FIRST-SB-$role: missing"; fi
+done
+echo "FIRST-SB-TRACKED: $(g ls-files "${SB_DIR#/etc/}")"
+echo "FIRST-SB-IGNORED: $(if g check-ignore -q "${SB_DIR#/etc/}/db.key"; then echo yes; else echo no; fi)"
+missing=
+for word in init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on; do
+	case " $(grep '^[^#]' /etc/kernel/cmdline) " in *" $word "*) ;; *) missing="$missing $word" ;; esac
+done
+echo "FIRST-HARDENED: ${missing:-yes}"
 image_like_conf FIRST
 if [ "$(sed 's/ *$//' /proc/cmdline)" = "$(grep '^[^#]' /etc/kernel/cmdline) os.unlock=ask" ]; then echo "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline"; else echo "FIRST-PROC-CMDLINE: another one"; fi
 echo "FIRST-CMDLINE-FILES: $(find /etc -path /etc/.git -prune -o -type f -exec grep -l 'cryptroot=' {} + | tr '\n' ' ')"
@@ -218,6 +239,10 @@ check "boot 1: the status line of an installed system has its network, from a se
 check "boot 1: no older image yet" all "$first" "FIRST-BEFORE: none" "FIRST-FILES: linux-lts.efi "
 check "the kernel command line the installer wrote is in one file, /etc/kernel/cmdline: in the image and in /proc/cmdline as there" \
 	all "$first" "FIRST-CMDLINE: that of /etc/kernel/cmdline" "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline" "FIRST-CMDLINE-FILES: /etc/kernel/cmdline "
+check "T09.13: the machine keys are root-only, present, excluded from /etc history and the first UKI is signed" \
+	all "$first" "FIRST-SB-DIR: 755 root:root 700 root:root" "FIRST-SB-PK: 600 root:root 600 root:root" \
+	"FIRST-SB-KEK: 600 root:root 600 root:root" "FIRST-SB-db: 600 root:root 600 root:root" \
+	"FIRST-SB-TRACKED: " "FIRST-SB-IGNORED: yes" "FIRST-SIGNATURE: verified" "FIRST-HARDENED: yes"
 check "the image of the installer has the microcode first" line "$first" "FIRST-MICROCODE: first"
 check "in its initramfs mdev leaves the nodes in /dev to the kernel (F107)" line "$first" "FIRST-MDEV: leaves the nodes to the kernel"
 check "what makes the image hangs on the package: a link of /etc/kernel-hooks.d, root's; no second initramfs in /boot" \
@@ -228,6 +253,8 @@ check "there is another real version of linux-lts ($older_repo): $other" [ -n "$
 check "rang apply replaces linux-lts by it" all "$first" "COMMIT-RC: 0" "APPLY-RC: 0" "APPLY-PACKAGE: linux-lts-$other"
 check "Done-check: replacing linux-lts gives a new boot image without any further command: $v1 -> $v2" \
 	all "$first" "APPLY-IMAGE: $v2"
+check "T09.13: after the real kernel package replacement both current and previous UKIs verify under the same machine db cert" \
+	all "$first" "APPLY-SIGNATURE: verified" "APPLY-BEFORE-SIGNATURE: verified"
 check "Done-check: the image before it is kept beside it, the same bytes" \
 	all "$first" "APPLY-BEFORE: $v1" "APPLY-SUM-BEFORE: $s1" "APPLY-FILES: linux-lts.efi linux-lts.efi.bak "
 check "Done-check: the processor's microcode is still first in the image" line "$first" "APPLY-MICROCODE: first"
@@ -336,6 +363,8 @@ check "T08.1: with the image before it too, which has the word of its own build"
 check "the older image has its modules, which no installed package holds (network, ESP, by hand)" all "$third" "NET: 1" "THIRD-ESP: vfat" "THIRD-MOD: dummy loaded"
 check "apk upgrade to the newer version gives its image, and keeps the one before: $v2 -> $v1" \
 	all "$third" "UPGRADE-IMAGE: $v1" "UPGRADE-BEFORE: $v2" "UPGRADE-MICROCODE: first" "UPGRADE-CMDLINE: that of /etc/kernel/cmdline"
+check "T09.13: a second real kernel upgrade keeps both signatures valid" \
+	all "$third" "UPGRADE-SIGNATURE: verified" "UPGRADE-BEFORE-SIGNATURE: verified"
 check "the modules of two kernels are kept, not of more" line "$third" "UPGRADE-KEPT: 2"
 
 # --- 5. boot 4. ---

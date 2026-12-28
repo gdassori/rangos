@@ -104,3 +104,53 @@ if git -C "$etc" config --local --get-regexp '^(maintenance|gc)[.]'; then
 	die "the installer turned git's maintenance off in the repository itself"
 fi
 echo "PASS: installer package list (partial, empty, sorted) and package lock (unwritable, incomplete, committed); no secret or machine-local file in the first commit; no maintenance by git"
+
+# T09.13: actual OpenSSL generation, in a scratch target, without a disk or chroot.
+# Give OpenSSL the same paths relative to this target. No key contents go to the log.
+(
+	sed -n '/^install_machine_keys() {$/,/^}$/p' "$root/overlay/usr/sbin/installer" > "$tmp/machine-keys"
+	. "$tmp/machine-keys"
+	target=$tmp/keys-target
+	mkdir -p "$target/etc"
+	in_target() {
+		[ "$1" = openssl ] || return 2
+		shift
+		left=$#
+		while [ "$left" -gt 0 ]; do
+			a=$1; shift
+			case $a in "$sb_dir"/*) a=$target$a ;; esac
+			set -- "$@" "$a"
+			left=$((left - 1))
+		done
+		openssl "$@"
+	}
+	install_machine_keys
+	keys=$target/etc/$PRODUCT_ID/secrets
+	[ "$(stat -c %a "$target/etc/$PRODUCT_ID")" = 755 ]
+	[ "$(stat -c %a "$keys")" = 700 ]
+	for role in PK KEK db; do
+		[ "$(stat -c %a "$keys/$role.key")" = 600 ]
+		[ "$(stat -c %a "$keys/$role.crt")" = 600 ]
+		openssl pkey -in "$keys/$role.key" -pubout > "$tmp/$role.pub"
+		openssl x509 -in "$keys/$role.crt" -noout -pubkey > "$tmp/$role.certpub"
+		cmp -s "$tmp/$role.pub" "$tmp/$role.certpub"
+	done
+	if cmp -s "$tmp/PK.pub" "$tmp/KEK.pub"; then die "identical PK and KEK keys"; fi
+	if cmp -s "$tmp/KEK.pub" "$tmp/db.pub"; then die "identical KEK and db keys"; fi
+	if cmp -s "$tmp/PK.pub" "$tmp/db.pub"; then die "identical PK and db keys"; fi
+	before=$(sha256sum "$keys"/*)
+	if (install_machine_keys) > "$tmp/refused" 2>&1; then die "overwrote machine signing material"; fi
+	[ "$(sha256sum "$keys"/*)" = "$before" ]
+	grep -q 'refusing to replace machine' "$tmp/refused"
+	target=$tmp/keys-other
+	mkdir -p "$target/etc/$PRODUCT_ID"
+	ln -s "$keys" "$target/etc/$PRODUCT_ID/secrets"
+	if (install_machine_keys) > "$tmp/refused" 2>&1; then die "followed a linked secrets directory"; fi
+	[ "$(sha256sum "$keys"/*)" = "$before" ]
+	grep -q 'secrets directory.*is a link' "$tmp/refused"
+	rm "$target/etc/$PRODUCT_ID/secrets"
+	install_machine_keys
+	openssl x509 -in "$target/etc/$PRODUCT_ID/secrets/db.crt" -noout -pubkey > "$tmp/other.pub"
+	if cmp -s "$tmp/db.pub" "$tmp/other.pub"; then die "shared db key between installs"; fi
+	echo "PASS: independent machine keys and certificates, matching public keys, root-only modes, no replacement of existing material or linked secrets directory"
+)
