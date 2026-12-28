@@ -1044,7 +1044,7 @@ Repeatability test: machine A changed, machine B rebuilt from it, compared (ruli
 
 ### T11.19 `rang rebuild`: install a new machine from an `/etc` repository [M4]
 `rang rebuild`: install a new machine from an `/etc` repository (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.19
+- Status: [~] built 2026-12-28 (branch task/T11.19), test/rebuild.sh 37 checks here, under emulation. Held by my review: the summary before the yes says 'as in a fresh installation' for a repository that hides an administrator, a job of root or a rule of doas (four ways proven: a link in place of a directory, part of a crontab line, a second name for the group's number, .gitattributes). With the worker
 - Depends: T11.1, T05.11, T09.14
 - Done-check: `installer run --from <bundle or git url>` on a blank qcow2 reproduces a machine installed and changed earlier: the same `world.lock`, the same `/etc` tree except the machine-local files of X22 (hostname asked, new UUIDs, new SSH host keys), `rang diff` clean on first boot; the source repository contains no secret (checked).
 - Out of scope: user data (rang backup), dotfiles.
@@ -1159,7 +1159,7 @@ Portals and boxed apps. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.5 Agent window and screenshot helpers [M5]
 Agent window and screenshot helpers. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] with a worker since 2026-12-28 (branch task/T08.5, on top of T08.22); the design comes first
+- Status: [~] in review 2026-12-28: PR 141 (dc67d02), read whole, no objection; waits for its CI and Codex's review. test/desk.sh 52 checks here, under emulation. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
 - Depends: T06.2, T08.3, T03.10
 - Done-check: from the sandbox `grim` and `swaymsg` fail (no socket); `rang shot --window` prompts the human and returns a PNG only after a yes; every call appears in syslog; `rang net login --json`, `rang clip read --json`, `rang clip write --json`, `rang win list --json`, `rang win act --json` and `rang win agent --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: the broker itself.
@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [~] with the worker of T09.16 since 2026-12-28 (branch task/T09.18, on top of T08.22, PR 135)
+- Status: [~] built 2026-12-28 (branch task/T09.18): test/vault-launcher.sh 47 checks here, under emulation, on an installed desktop. Read whole, no objection; one repair of test/priv.py runs before the pull request
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
@@ -1269,7 +1269,7 @@ Release gate job (D10.6) and `docs/release.md`. Detail and decisions: `plan/desi
 
 ### T11.11 Site and docs: mdBook, landing, man page generation [M6]
 Site and docs: mdBook, landing, man page generation. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] Codex, since 2026-12-28, in six pull requests: 118 (mdBook and Read the Docs), 119 (getting started), 121 (user handbook), 122 (commands and views), 123 (administration, recovery, trust), 124 (contributors, link check; draft). Each text is compared with the code before it lands. The part that needs a release (T11.5) stays open. Compared with the code 2026-12-28: no blocker in 118; blockers in 119, 121, 122, 123 and 124, written on each. 123 lands after 126. Order: 118, the four, 124. 2026-12-28: T11.11a merged, PR 118, fa09159, run 52287450071, 105 of 105. The builds of Read the Docs are switched off after 25 failures without a configuration; the owner turns them on again. T11.11g (the look, PR 132, draft) read and looked at in a browser.. T11.11b (getting started) merged as f1191c3 (PR 119); 123 and 124 have no blocker, 121 and 122 one line each (F148). When T08.22 lands `docs/getting-started.md` has two sentences to change (the launcher as the first surface, the question of the installer for the desktop)
+- Status: [~] Codex, since 2026-12-28, in six pull requests: 118 (mdBook and Read the Docs), 119 (getting started), 121 (user handbook), 122 (commands and views), 123 (administration, recovery, trust), 124 (contributors, link check; draft). Each text is compared with the code before it lands. The part that needs a release (T11.5) stays open. Compared with the code 2026-12-28: no blocker in 118; blockers in 119, 121, 122, 123 and 124, written on each. 123 lands after 126. Order: 118, the four, 124. 2026-12-28: T11.11a merged, PR 118, fa09159, run 52287450071, 105 of 105. The builds of Read the Docs are switched off after 25 failures without a configuration; the owner turns them on again. T11.11g (the look, PR 132, draft) read and looked at in a browser. Merged: T11.11b (getting started, PR 119, f1191c3), T11.11c (handbook, PR 121, ef8f3f0, run 52335089477), T11.11d (commands and views, PR 122, 2c78b48, run 52335241574). T11.11e (administration, PR 123, 287e772, run 52335397687); 139 corrects getting started for the desktop of T08.22; 124 and 132 go last
 - Depends: T11.5
 - Done-check: `mdbook build` exit 0 in CI; Pages publishes; `man -l` renders pages for `vw` and `Rang OS`; docs in the image < 1 MB (`du -sk`).
 - Out of scope: the views/`vw` man-page content beyond generation (area 7); the hardware report docs generator (T10.9).
@@ -1474,6 +1474,8 @@ Open findings:
 - F146 (2026-12-28, the orchestrator, from the review of PR 130, low) OPEN B: `rang --version` does not exist (`rang: unknown flag: --version`), and D11.8 has it in the bug and hardware forms. It has to work on the installed disk too, where os-release is the base system's (F63).
 - F147 (2026-12-28, the orchestrator, from the review of PR 133, medium) OPEN B: the two copies of systemd-boot on the ESP are never renewed: after `apk upgrade` of the package the machine goes on starting the loader of the day of its installation, so a correction of security in it does not arrive. With T02.7 the copy is signed on the machine, so it wants a hook that signs, verifies and replaces it, as T02.18 does for the kernel, one path after the other so that one always starts.
 - F148 (B, low; found 2026-12-28 by the check of T11.11's pages): on an installed system `vw catalog build` makes no entry for `rang`, `ao` and `vw`: no apk package owns them (the installer copies them as plain files, `install_ao`), and the builder leaves out what nobody owns unless it came with the image (`views/vw/src/catalog.rs`, `inputs`). So the agent and `vw catalog find` do not know our own commands there, although the seed has entries for them. Goes away with the packages of T11.18; until then the builder could take the files that `install_ao` lists. Not owned
+- F149 (B, low; found 2026-12-28 in T09.18): on the desktop the first key pressed after any change of console does not arrive: sway 1.12 loses it, after a plain `chvt` too (measured under emulation). So the first key after every question on console 12 is lost, a Ctrl+V for the password too. Written in D09.16. To see: whether it is so on real hardware, and whether a newer sway or wlroots has it. Not owned
+- F150 (B, low; found 2026-12-28 in T09.18): after `rang vault copy` from the launcher the screen looks the same after a yes and after a no. With T08.5 (notify-send, mako) a notification can say 'copied, for 45 s'. To do when both are on main. Not owned
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
