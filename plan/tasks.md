@@ -796,7 +796,7 @@ Agent guidance profile in the installer (F1 pane). Detail and decisions: `plan/d
 
 ### T11.5 Release workflow: artifacts, `SHA256SUMS`, minisign signatures, manifest per channel, Pages publish, 2 GiB limit check [M4]
 Release workflow: artifacts, `SHA256SUMS`, minisign signatures, manifest per channel, Pages publish, 2 GiB limit check. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.5; read by the orchestrator before the first push. The dry-run on a tag of a test organization is replaced by a drill in CI with a throw-away key: nothing is published, no tag is made.
+- Status: [~] with a worker since 2026-12-28, branch task/T11.5; read by the orchestrator before the first push. The dry-run on a tag of a test organization is replaced by a drill in CI with a throw-away key: nothing is published, no tag is made. Read by the orchestrator at 5003767: no blocker; the drill passes here on real builds of the three variants (28 checks); one question on the form of the key file, then the push. `release.yml` itself runs only on a version tag and has never run.
 - Depends: T09.7, T10.1
 - Done-check: a dry-run on a tag in a test org publishes the ISO release artifacts; `minisign -V` verifies `SHA256SUMS.minisig`; tampering one byte fails verification (narrowed by ruling 1.24/X21.5; the update check moved to T11.17).
 - Out of scope: the manifest format itself (T09.1); the update client (T11.6).
@@ -1461,6 +1461,7 @@ Open findings:
 - F133 (2026-12-28, T08.18's worker, `cli/src/theme.rs`, from reading) OPEN B: `rang ui scale` changes the size of foot's font and the scale of sway's output, so the text of a terminal probably grows twice. To be looked at on the desktop; one of the two is enough. Unowned.
 - F134 (2026-12-28, T08.18's worker, low) OPEN B: the launcher on the console says `M-Enter shell` in its last line also when a line is typed, where that key runs the line; the desktop's says it right since T08.18. And what sway asks with swaynag can be answered with the mouse only (not tried). Unowned.
 - F135 (2026-12-28, orchestrator, low) DONE 2026-12-28 B: the plan gave `rang repo` to two things, the package repositories of T05.8 (D05.7, built, pull request 109) and the three git repositories of T09.17 (D09.17, not built), with an `add` in both. The second is `rang remote` now, in D09.17 and in the Done-check of T09.17.
+- F136 (2026-12-28, T11.5's worker, confirmed by the orchestrator, high) OPEN B: the ISO is not hybrid. Its first 32 KiB are zeros in every build looked at (core-vm and desktop, 2026-12-25 and 2026-12-28): no MBR signature, no GPT. `-isohybrid-gpt-basdat` of build.sh does nothing without `-isohybrid-mbr`. That it started as a USB disk in QEMU (task 2.4, T01.6) was OVMF reading El Torito from a disk, which the firmware of a real machine need not do: a stick written with dd may not start (T11.2, T11.7, R11.2). With T11.5's worker, branch task/F136; the test starts a copy whose El Torito record is destroyed.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
