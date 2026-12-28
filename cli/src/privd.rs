@@ -698,6 +698,8 @@ pub const TOLD: u8 = b'm';
 pub const OUT: u8 = b'o';
 pub const ERR: u8 = b'e';
 pub const EXIT: u8 = b'x';
+/// It runs now: the exit status that comes is that of the program. Without this it was not run.
+pub const RUNS: u8 = b'r';
 /// The exit status of what was refused (D03.14).
 pub const DENIED: u8 = 3;
 
@@ -758,7 +760,12 @@ impl Client {
         Until(&self.0, Instant::now() + Duration::from_secs(5))
     }
     fn tell(&mut self, kind: u8, bytes: &[u8]) -> bool {
-        self.until().write_all(&[&[kind], &(bytes.len() as u32).to_be_bytes()[..], bytes].concat()).is_ok()
+        let told = self.until().write_all(&[&[kind], &(bytes.len() as u32).to_be_bytes()[..], bytes].concat()).is_ok();
+        if !told {
+            // Never a word after one that is missing: without RUNS an exit status is a refusal.
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
+        }
+        told
     }
     /// It has said all it may say: anything but silence is the end of it.
     fn there(&mut self) -> bool {
@@ -965,7 +972,7 @@ impl Daemon {
         drop(files);
         let to = |n: usize| outputs[n].1.try_clone().map(|f: File| Stdio::from(f)).map_err(text);
         let mut child = tool(PRIV_RUN).arg("--").args(&act.run).stdout(to(0)?).stderr(to(1)?).spawn().map_err(text)?;
-        let mut listening = true;
+        let mut listening = client.tell(RUNS, b"");
         loop {
             let ended = child.try_wait().map_err(text)?;
             let mut buf = [0u8; 8192];
@@ -1160,6 +1167,20 @@ mod tests {
         for bad in ["\"a", "\"\\x\"", "\"\\u{110000}\"", "\"\\u{}\""] {
             assert!(split(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_client_that_missed_a_word_gets_no_other() {
+        let (to, mut from) = UnixStream::pair().unwrap();
+        let mut client = Client(to);
+        assert!(client.tell(TOLD, b"waiting"));
+        assert!(!client.tell(OUT, &vec![0; 8 << 20])); // nobody reads: it is given up after its time
+        // Now there is room again: an exit status here would be read as a refusal.
+        let mut all = Vec::new();
+        from.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let _ = from.read_to_end(&mut all);
+        assert!(!client.tell(EXIT, &[0]));
+        assert!(all.starts_with(b"m\0\0\0\x07waitingo") && from.read(&mut [0]).unwrap() == 0);
     }
 
     #[test]
