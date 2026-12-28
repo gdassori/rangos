@@ -48,17 +48,16 @@ dir() { if [ "$1" = "$VARIANT" ]; then echo out; else echo "out/$1"; fi; }
 # Throw-away keys, made by the minisign of a container: a root, the key of the release with a
 # passphrase, and one more. trust <not_after> <revoked>: the bundle, signed by the root.
 mkdir -p "$tmp/keys" keys/release
-minisign() { docker run --rm -i -v "$tmp/keys:/keys" -w /keys "$tools" minisign "$@"; }
-tools=release-drill-$$
-docker build -q -t "$tools" - > /dev/null <<END
-FROM alpine:${ALPINE_BRANCH#v}
-RUN apk add --no-cache minisign
-END
-trap 'docker rmi -f "$tools" > /dev/null 2>&1; rm -rf "$tmp"' EXIT
+# The minisign of recipe/tools.lock, from the files the build has fetched and checked.
+apks=$(awk '$1 == "minisign" || $1 == "libsodium" { print "/apk/" $1 "-" $2 ".apk" }' recipe/tools.lock)
+minisign() {
+	docker run --rm -i --network none -v "$ROOT/out/.cache/apk:/apk:ro" -v "$ROOT/keys/alpine:/pinned:ro" -v "$tmp/keys:/keys" -w /keys \
+		"alpine:${ALPINE_BRANCH#v}" sh -c 'apk add -q --no-network --no-cache --repositories-file /dev/null --keys-dir /pinned '"$(echo $apks)"' \
+			> /dev/null < /dev/null && { rc=0; minisign "$@" || rc=$?; chown -R '"$(id -u):$(id -g)"' /keys; exit $rc; }' sh "$@"
+}
 minisign -G -W -p root.pub -s root.key > /dev/null
 minisign -G -W -p other.pub -s other.key > /dev/null
 cat "$tmp/pass" "$tmp/pass" | minisign -G -p minisign.pub -s release.key > /dev/null 2>&1
-docker run --rm -v "$tmp/keys:/keys" "$tools" chown -R "$(id -u):$(id -g)" /keys
 id=$(sed -n '1s/.*minisign public key //p' "$tmp/keys/minisign.pub")
 trust() {
 	printf '{"schema":1,"product":"%s","epoch":1,"valid_until":"2999-01-01T00:00:00Z","keys":[{"id":"%s","public_key":"%s","not_after":"%s"}],"revoked":[%s]}\n' \
