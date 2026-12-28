@@ -2,6 +2,7 @@
 """Usage: scripts/release check <tag>
        scripts/release sign <tag> <key file> <new directory>
        scripts/release verify <directory>
+       scripts/release compare <tag> <directory>
 
 Makes and checks the files of a release of the ISO (T11.5, D11.5; docs/release.md).
 .github/workflows/release.yml runs it, and test/release.sh with a key of its own. Nothing
@@ -23,6 +24,9 @@ sign: check, then for each variant of the recipe the ISO and the SBOM that `./bu
     A key with a passphrase takes it from the standard input.
 verify: is SHA256SUMS signed by keys/release/minisign.pub, and does the directory hold the
     files it names, unchanged, and no other? Prints the trusted comment.
+compare: independently rebuilt ISO files in out/ must match every variant in the signed
+    manifest of this exact tag. The reference directory can be the signed draft artifact
+    or a download of the published release. Does not sign or publish anything.
 
 minisign, mtools and zstd are the packages of recipe/tools.lock, in a container without network.
 Exit 0: done. Exit 1: refused, with the reason. Exit 2: usage.
@@ -221,14 +225,52 @@ def check_sbom(path, variant, r, commit):
         need({"name": f"{r['PRODUCT_ID']}:{name}", "value": wanted} in about["properties"], f"it is not of {what}")
 
 
-def verify(directory, tools):
+def verified_manifest(directory, tools):
+    for name in (SUMS, SUMS + ".minisig"):
+        path = os.path.join(directory, name)
+        need(os.path.isfile(path) and not os.path.islink(path), f"{name} is missing or not a plain file")
     comment = tools.signed(os.path.join(KEYS, "minisign.pub"), os.path.join(directory, SUMS))
+    sums = {}
     with open(os.path.join(directory, SUMS), encoding="ascii") as f:
-        sums = {name: digest for digest, name in (line.rstrip("\n").split("  ", 1) for line in f)}
+        for line in f:
+            match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)\n?", line)
+            need(match is not None, f"invalid {SUMS} entry")
+            digest, name = match.groups()
+            need(name not in sums and name not in (SUMS, SUMS + ".minisig"), f"unexpected or duplicate {SUMS} entry: {name}")
+            sums[name] = digest
     need(set(os.listdir(directory)) == {*sums, SUMS, SUMS + ".minisig"}, f"the files are not those {SUMS} names")
     for name, digest in sums.items():
-        need(sha256(os.path.join(directory, name)) == digest, f"{name} is not the file {SUMS} names")
+        path = os.path.join(directory, name)
+        need(os.path.isfile(path) and not os.path.islink(path), f"{name} is missing or not a plain file")
+        need(sha256(path) == digest, f"{name} is not the file {SUMS} names")
+    return comment, sums
+
+
+def verify(directory, tools):
+    comment, sums = verified_manifest(directory, tools)
     return f"{len(sums)} files, signed: {comment}"
+
+
+def compare_isos(r, commit, comment, sums, out):
+    """Compare all independently rebuilt ISOs to authenticated manifest metadata."""
+    want = f"{r['PRODUCT_ID']} {r['PRODUCT_VERSION']} {r['CHANNEL']} {commit}"
+    need(comment == want, "signed manifest is not of this product, version, channel and commit")
+    names = {v: f"{r['PRODUCT_ID']}-{v}-{r['PRODUCT_VERSION']}" for v in r["VARIANTS"]}
+    expected = {f"{name}.{kind}" for name in names.values() for kind in ("iso", "cdx.json")}
+    expected.update(("trust.json", "trust.json.minisig"))
+    need(set(sums) == expected, "signed manifest does not name exactly the release files of all variants")
+    for variant, name in names.items():
+        path = os.path.join(out, "" if variant == r["VARIANT"] else variant, r["PRODUCT_ID"] + ".iso")
+        need(os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) > 0, f"{variant}: missing or empty independently rebuilt ISO (or not a plain file)")
+        digest = sha256(path)
+        need(digest == sums[name + ".iso"], f"{variant}: independently rebuilt ISO SHA-256 mismatch (got {digest}, expected {sums[name + '.iso']})")
+        print(f"ok   - {variant}: independently rebuilt ISO SHA-256 {digest}")
+
+
+def compare(r, tag, directory, tools):
+    commit = check(r, tag, tools)
+    comment, sums = verified_manifest(directory, tools)
+    compare_isos(r, commit, comment, sums, os.path.join(ROOT, "out"))
 
 
 def sign(r, tag, key, directory, tools):
@@ -279,7 +321,7 @@ def sign(r, tag, key, directory, tools):
 
 
 def main():
-    usage = {"check": 1, "sign": 3, "verify": 1}
+    usage = {"check": 1, "sign": 3, "verify": 1, "compare": 2}
     command, args = (sys.argv + [""])[1], sys.argv[2:]
     if usage.get(command) != len(args):
         print(__doc__.split("\n\n")[0], file=sys.stderr)
@@ -293,12 +335,15 @@ def main():
                 print(f"release: {args[0]} is this checkout, and keys/release is ready")
             elif command == "sign":
                 sign(r, *args, tools)
-            else:
+            elif command == "verify":
                 print(f"release: {args[0]}: {verify(*args, tools)}")
+            else:
+                compare(r, *args, tools)
     except (Refused, LookupError, ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"release: {error if isinstance(error, Refused) else repr(error)}", file=sys.stderr)
         return 1
     return 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

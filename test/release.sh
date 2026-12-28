@@ -163,6 +163,7 @@ out=$(minisign $V 2>&1) && printf '%s\n' "$out" | grep -qxF "Trusted comment: $P
 	ok "minisign -V: $(printf '%s\n' "$out" | tr '\n' ' ')" || bad "minisign -V: $out"
 mv "$tmp/keys/release" "$tmp/release"
 accepted "scripts/release verify" verify "$tmp/release"
+accepted "the drill ISO files match the signed release" compare "$tag" "$tmp/release"
 
 # flip <file> <offset>: another byte there. The offset in the signature is in its second line.
 flip() {
@@ -170,6 +171,14 @@ flip() {
 	[ "$b" -eq 65 ] && b=B || b=A
 	printf %s "$b" | dd of="$1" bs=1 seek="$2" conv=notrunc 2> /dev/null
 }
+# A mismatch in independently built output must fail even though the signed reference is whole.
+rebuilt="out/$PRODUCT_ID.iso"
+cp "$rebuilt" "$tmp/kept-rebuild"
+flip "$rebuilt" 5000000
+refused "a changed rebuilt ISO" "independently rebuilt ISO SHA-256 mismatch" compare "$tag" "$tmp/release"
+mv "$tmp/kept-rebuild" "$rebuilt"
+accepted "the restored drill ISO matches the signed release" compare "$tag" "$tmp/release"
+
 iso=$PRODUCT_ID-$VARIANT-$PRODUCT_VERSION.iso
 line1=$(head -n 1 "$tmp/release/SHA256SUMS.minisig" | wc -c)
 for case in "$iso 5000000" "trust.json 20" "SHA256SUMS 3" "SHA256SUMS.minisig $((line1 + 40))"; do

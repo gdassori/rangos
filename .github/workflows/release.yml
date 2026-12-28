@@ -88,10 +88,41 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # T09.9: independent fresh runner, no signing key or write permission. Rebuild the
+  # tagged release from source; never use the build job's images as our output.
+  rebuild:
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tagged source
+        run: scripts/release check "$GITHUB_REF_NAME"
+
+      - name: Rebuild every ISO independently
+        run: |
+          . ./recipe.conf
+          for v in $VARIANTS; do VARIANT=$v ./build.sh all; done
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/reference-release
+
+      - name: Compare all rebuilt ISOs against the signed release
+        run: |
+          set -o pipefail
+          scripts/release compare "$GITHUB_REF_NAME" "$RUNNER_TEMP/reference-release" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # The only job that may write to the repository, and it has no key. A draft: people see it
   # when a maintainer publishes it.
   publish:
-    needs: sign
+    needs: [sign, rebuild]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
