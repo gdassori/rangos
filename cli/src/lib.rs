@@ -49,6 +49,7 @@ pub mod theme;
 mod tokens;
 pub mod vault;
 mod vaultd;
+mod vaultwifi;
 pub mod vendor;
 pub mod worldlock;
 

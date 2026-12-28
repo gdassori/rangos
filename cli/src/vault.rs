@@ -12,7 +12,7 @@
 //! What a remote sends is only files: no link in it is followed (`Vault::path`), and nothing it says
 //! about how git should treat them is obeyed (`Vault::own`).
 //! The key becomes the key of this machine after its copy was read back from the medium (`copy`).
-use crate::vaultd::{public_at, ENTRY, KEEP};
+use crate::vaultd::{public_at, ENTRY, KEEP, WIFI_SAVE};
 use crate::{agent::json_string, privcmd, privd, sub};
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
@@ -34,7 +34,10 @@ usage: rang vault [--json] <command>
   rm <name>        remove an entry; git keeps what it was
   list             the names of the entries
   sync             bring in what other machines did, and send what this one did
---replace     (add) put the new secret in the place of the old one
+  wifi-save [<network>]  keep the Wi-Fi networks saved here, or that one
+  wifi-load [<network>]  give the networks in the vault, or that one, to NetworkManager
+  git <operation>  the credential helper: git config --global credential.helper '!rang vault git'
+--replace     (add, wifi-save) put the new secret in the place of the old one
 --pipe        (show) the output is a file or another program
 --same-disk   (init, export) the copy may be on the disk of this machine
 The vault is ~/.passage/store, a git repository; rang remote set vault says where
@@ -67,6 +70,16 @@ Another machine: \\fBrang vault import\\fR \\fIcopy\\fR, then \\fBrang remote se
 \\fBrang remote pull vault\\fR. \\fBsync\\fR is \\fBrang remote push vault\\fR (see REMOTE). It never forces anything: an
 entry that was changed on both machines keeps its name here, and the other one stays beside it as \\fIname\\fR.\\fIcommit\\fR.
 .PP
+\\fBgit\\fR gets its logins from the vault after \\(lqgit config \\-\\-global credential.helper '!rang vault git'\\(rq. The entry
+\\fBgit/\\fIhost\\fR is the one for https://\\fIhost\\fR, with the port if the address has one: the password or token is
+its first line, the user a line \\(lqlogin: \\fIname\\fR\\(rq below it, if the address does not say who. Each time console 12 asks, with the host. After a no
+git stops, and does not ask in the terminal. For any other host, and for an address without encryption, the vault has no answer and git goes on
+without it. It takes git 2.46 or newer.
+.PP
+\\fBwifi\\-save\\fR keeps the networks that have one passphrase as wifi/\\fInetwork\\fR; it asks nothing, since root encrypts them.
+\\fBwifi\\-load\\fR gives them back, on this machine or another one, after a question that says of each network whether it is new and
+whether a passphrase saved here is replaced. A network with a login of its own (802.1X) is not kept.
+.PP
 Who sees the repository reads the names of the entries, how many there are and when they changed. Git keeps every
 old version: \\fBrm\\fR takes nothing back. A secret that was printed is with the program that asked, and a program of the account
 can read what is typed or shown in its terminals, or remove the vault; the key it cannot read.
@@ -82,6 +95,8 @@ pub(crate) fn at(path: &Path) -> impl Fn(io::Error) -> Fail + '_ {
     move |e| (1, format!("{}: {e}", path.display()))
 }
 
+/// The commands that also do without the word that follows.
+const OPTIONAL: &[&str] = &["init", "wifi-save", "wifi-load"];
 /// The commands: how many words follow, and the flag there is.
 const COMMANDS: &[(&str, usize, &str)] = &[
     ("init", 1, "--same-disk"),
@@ -92,6 +107,9 @@ const COMMANDS: &[(&str, usize, &str)] = &[
     ("rm", 1, ""),
     ("list", 0, ""),
     ("sync", 0, ""),
+    ("wifi-save", 1, "--replace"),
+    ("wifi-load", 1, ""),
+    ("git", 1, ""),
 ];
 
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -102,8 +120,8 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     }
     let json = flags.contains(&"--json");
     flags.retain(|f| *f != "--json");
-    let command = COMMANDS.iter().find(|c| words.first() == Some(&c.0) && (words.len() == c.1 + 1 || words == ["init"]));
-    let Some((command, _, _)) = command.filter(|c| flags.iter().all(|f| *f == c.2) && !(json && c.0 == "show")) else {
+    let command = COMMANDS.iter().find(|c| words.first() == Some(&c.0) && (words.len() == c.1 + 1 || words.len() == 1 && OPTIONAL.contains(&c.0)));
+    let Some((command, _, _)) = command.filter(|c| flags.iter().all(|f| *f == c.2) && !(json && ["show", "git"].contains(&c.0))) else {
         let _ = write!(err, "{HELP}");
         return 2;
     };
@@ -120,6 +138,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         "add" => vault.add(word, flag),
         "show" => vault.show(word, flag, out, err).map(|()| String::new()),
         "rm" => vault.rm(word),
+        "wifi-save" => vault.wifi_save(words.get(1).copied(), flag, err),
+        "wifi-load" => vault.wifi_load(words.get(1).copied(), err),
+        "git" => vault.git_login(word, out, err).map(|()| String::new()),
         "list" => vault.list().map(|names| names.join("\n")),
         _ => vault.sync(),
     };
@@ -144,6 +165,47 @@ pub fn split(entry: &[u8]) -> (&[u8], Option<&str>) {
     let found = entry.windows(NAME_LINE.len()).rposition(|w| w == NAME_LINE.as_bytes());
     let name = |n: usize| std::str::from_utf8(&entry[n + NAME_LINE.len()..]).ok()?.strip_suffix('\n').filter(|s| !s.contains('\n'));
     found.and_then(|n| Some((&entry[..n], Some(name(n)?)))).unwrap_or((entry, None))
+}
+
+/// What an entry holds before it is encrypted.
+pub fn named(secret: &[u8], name: &str) -> Vec<u8> {
+    [secret, format!("{NAME_LINE}{name}\n").as_bytes()].concat()
+}
+
+/// Several entries in one message: the length of each, and its bytes.
+pub fn pack(parts: &[Vec<u8>]) -> Vec<u8> {
+    parts.iter().flat_map(|p| [&(p.len() as u32).to_be_bytes(), p.as_slice()].concat()).collect()
+}
+pub fn unpack(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut parts = Vec::new();
+    while !bytes.is_empty() {
+        let (len, rest) = bytes.split_first_chunk::<4>()?;
+        let (part, rest) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+        parts.push(part);
+        bytes = rest;
+    }
+    Some(parts)
+}
+
+/// The names and the entries in an answer of the daemon, all of them or none.
+fn entries(answer: &[u8]) -> Result<Vec<(&[u8], &[u8])>, Fail> {
+    let parts = unpack(answer).filter(|p| p.len() % 2 == 0).ok_or_else(|| (1, "the answer was cut: nothing of it is kept, ask again".to_string()))?;
+    Ok(parts.chunks_exact(2).map(|p| (p[0], p[1])).collect())
+}
+
+/// The entry of a Wi-Fi network: its name, unless that cannot be the name of a file.
+pub fn wifi_name(ssid: &str) -> String {
+    let name = format!("wifi/{}", ssid.replace('/', "_"));
+    if file(&name).is_ok() { name } else { format!("wifi/_{}_", ssid.replace('/', "_")) }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const OF: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let group = |c: &[u8]| {
+        let n = c.iter().chain([&0, &0]).take(3).fold(0, |n, b| n << 8 | usize::from(*b));
+        (0..4).map(|i| if i <= c.len() { char::from(OF[n >> (18 - 6 * i) & 63]) } else { '=' }).collect::<String>()
+    };
+    bytes.chunks(3).map(group).collect()
 }
 
 /// The file of an entry, below the store.
@@ -405,8 +467,7 @@ impl Vault {
         if there && !replace {
             return no(format!("there is an entry {name} already; --replace puts the new secret in its place"));
         }
-        let mut entry = secret()?;
-        entry.extend(format!("{NAME_LINE}{name}\n").bytes());
+        let entry = named(&secret()?, name);
         let mut age = Command::new("age");
         age.args(["-e", "-R"]).arg(&self.public);
         let Some((true, bytes)) = sub::capture_fed(&mut age, Some(entry), ENTRY, Duration::from_secs(60)) else { return no("age did not encrypt it; nothing was kept") };
@@ -444,6 +505,104 @@ impl Vault {
         std::fs::remove_file(&path).map_err(at(&path))?;
         self.settle(&format!("remove {name}"))?;
         Ok(format!("{name} is removed; git has what it was"))
+    }
+
+    /// The networks this machine has, or one. `os-privd` reads and encrypts them.
+    fn wifi_save(&self, only: Option<&str>, replace: bool, err: &mut dyn Write) -> Result<String, Fail> {
+        self.ready()?;
+        self.ours()?;
+        let mut parts = vec![WIFI_SAVE, ""];
+        parts.extend(only);
+        let (mut got, mut said) = (Vec::new(), Vec::new());
+        let mut code = privcmd::talk(&parts, Some(b""), &mut |kind, bytes| if kind == privd::OUT { got.extend_from_slice(bytes) } else { drop(writeln!(err, "rang vault: {}", String::from_utf8_lossy(bytes))) }).map_err(|e| (1, e))?;
+        for (name, entry) in entries(&got)? {
+            let name = String::from_utf8_lossy(name);
+            let file = file(&name)?;
+            let there = self.path(&file)?.exists();
+            if there && !replace {
+                code = 1;
+                said.push(format!("{} is there already and stays as it is; --replace puts what is saved here in its place", shown(&name)));
+                continue;
+            }
+            if there {
+                self.committed(&file)?;
+            }
+            self.put(&file, entry, there)?;
+            self.settle(&format!("{} {name}", if there { "replace" } else { "add" }))?;
+            said.push(format!("{} is kept{}", shown(&name), if there { "; git has the old one" } else { "" }));
+        }
+        if code == 0 { Ok(said.join("\n")) } else { Err((code, said.join("\n"))) }
+    }
+
+    /// The networks in the vault, or one, to NetworkManager.
+    fn wifi_load(&self, only: Option<&str>, err: &mut dyn Write) -> Result<String, Fail> {
+        self.own()?;
+        let all = self.list()?;
+        let names: Vec<String> = match only {
+            None => all.into_iter().filter(|n| n.starts_with("wifi/")).collect(),
+            Some(one) => vec![Some(format!("wifi/{one}")).filter(|n| all.contains(n)).unwrap_or_else(|| wifi_name(one))],
+        };
+        if names.is_empty() {
+            return no("there is no Wi-Fi network in the vault: rang vault wifi-save keeps those of a machine");
+        }
+        let mut said = String::new();
+        // So many fit into a question on a small console.
+        for (n, names) in names.chunks(6).enumerate() {
+            let entries: Vec<Vec<u8>> = names.iter().map(|n| self.path(&file(n)?).and_then(|p| read(File::open(&p), &p))).collect::<Result<_, _>>()?;
+            let parts: Vec<&str> = ["vault-wifi-load", ""].into_iter().chain(names.iter().map(String::as_str)).collect();
+            let got = ask(&parts, Some(&pack(&entries)), err).inspect_err(|_| if n > 0 {
+                let _ = writeln!(err, "rang vault: the networks of the {n} question(s) before this one are done");
+            })?;
+            said += &String::from_utf8_lossy(&got);
+        }
+        Ok(if said.is_empty() { "NetworkManager has them".into() } else { said })
+    }
+
+    /// The credential helper of git: `git help credential-helpers` has the protocol. Where the vault
+    /// has nothing to say it says nothing, and git goes on. Where it has an entry and does not give
+    /// it, `quit` ends git: after a mere failure git would ask in the terminal.
+    fn git_login(&self, operation: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Fail> {
+        let mut asked = Vec::new();
+        io::stdin().take(ENTRY as u64).read_to_end(&mut asked).map_err(|e| (1, e.to_string()))?;
+        let asked = String::from_utf8_lossy(&asked);
+        let Some(host) = self.git_host(&asked, err) else { return Ok(()) };
+        match operation {
+            "get" => {
+                let login = self.git_entry(&host, &asked, err);
+                let said = login.as_deref().unwrap_or("quit=1\n");
+                out.write_all(said.as_bytes()).and_then(|()| out.flush()).map_err(|e| (1, e.to_string()))?;
+                login.map(drop)
+            }
+            // `store`: git has a login that worked. Nothing is ever kept without being told.
+            "erase" => no(format!("https://{host} has refused a login. If it was git/{host}: rang vault add --replace git/{host}")),
+            _ => Ok(()),
+        }
+    }
+
+    /// The host git asks about, if it is one with an entry.
+    fn git_host(&self, asked: &str, err: &mut dyn Write) -> Option<String> {
+        let host = asked.lines().find_map(|l| l.strip_prefix("host="))?.to_lowercase();
+        self.store.join(file(&format!("git/{host}")).ok()?).symlink_metadata().ok()?;
+        if asked.lines().any(|l| l == "protocol=https") {
+            return Some(host);
+        }
+        let _ = writeln!(err, "rang vault: git/{host} is for https://{host} only, and this address is not encrypted");
+        None
+    }
+
+    fn git_entry(&self, host: &str, asked: &str, err: &mut dyn Write) -> Result<String, Fail> {
+        // Of a user and a password git tells every other helper, and the one called `store` writes
+        // them to a file, in clear. Of this form it does not: `ephemeral` is part of it.
+        if !asked.lines().any(|l| l == "capability[]=authtype") {
+            return no("this git is older than 2.46 and could give the login to other helpers: it gets none");
+        }
+        self.own()?;
+        let path = self.path(&file(&format!("git/{host}"))?)?;
+        let entry = ask(&["vault-git", "", host], Some(&read(File::open(&path), &path)?), err)?;
+        let secret = std::str::from_utf8(split(&entry).0).map_err(|_| (1, format!("git/{host} is no text")))?;
+        let user = asked.lines().find_map(|l| l.strip_prefix("username=")).or_else(|| secret.lines().skip(1).find_map(|l| l.strip_prefix("login: ")));
+        let login = base64(format!("{}:{}", user.unwrap_or("git"), secret.lines().next().unwrap_or("")).as_bytes());
+        Ok(format!("capability[]=authtype\nauthtype=Basic\ncredential={login}\nephemeral=1\n"))
     }
 
     fn list(&self) -> Result<Vec<String>, Fail> {
@@ -698,6 +857,49 @@ mod tests {
         for plain in [&b"pw"[..], b"pw\nmore\n", b"vault-entry: x\n", b"\nvault-entry: x", b"\nvault-entry: x\ny\n", b"\nvault-entry: \xff\n", b""] {
             assert_eq!(split(plain), (plain, None));
         }
+    }
+
+    #[test]
+    fn entries_in_one_message_come_out_as_they_went_in() {
+        let parts = [b"a".to_vec(), vec![], vec![0; 300]];
+        assert_eq!(unpack(&pack(&parts)).unwrap(), parts);
+        assert!(unpack(&pack(&parts)[..200]).is_none() && unpack(b"\0\0").is_none() && unpack(b"").unwrap().is_empty());
+        let answer = pack(&[b"a".to_vec(), b"1".to_vec(), b"b".to_vec(), b"2".to_vec()]);
+        assert_eq!(entries(&answer).unwrap(), [(&b"a"[..], &b"1"[..]), (b"b", b"2")]);
+        assert!(entries(b"").unwrap().is_empty());
+        // Cut inside a part, inside a length, and between a name and its entry.
+        for cut in [1, 3, 6] {
+            let (code, said) = entries(&answer[..answer.len() - cut]).unwrap_err();
+            assert_eq!((code, said.contains("was cut")), (1, true), "{cut}");
+        }
+        assert!(entries(&answer[..answer.len() - 5]).is_err());
+        for (of, is) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("git:\u{e9}\u{ff}?>", "Z2l0OsOpw78/Pg==")] {
+            assert_eq!(base64(of.as_bytes()), is);
+        }
+    }
+
+    #[test]
+    fn a_network_is_an_entry_whatever_it_is_called() {
+        for (ssid, name) in [("Home Net", "wifi/Home Net"), ("a/b", "wifi/a_b"), (".x", "wifi/_.x_"), ("-=x=-", "wifi/_-=x=-_"), ("x.age", "wifi/_x.age_"), ("../..", "wifi/_.._.._")] {
+            assert_eq!(wifi_name(ssid), name);
+            assert!(file(name).is_ok());
+        }
+    }
+
+    #[test]
+    fn git_is_answered_for_https_and_a_host_that_has_an_entry_and_never_by_a_mere_failure() {
+        let d = dir("git");
+        let v = machine(&d, "a");
+        std::fs::create_dir_all(v.store.join("git")).unwrap();
+        std::fs::write(v.store.join("git/git.example.org:8443.age"), "x").unwrap();
+        let host = |asked: &str| v.git_host(asked, &mut Vec::new());
+        assert_eq!(host("protocol=https\nhost=Git.example.org:8443\n").unwrap(), "git.example.org:8443");
+        for none in ["protocol=http\nhost=git.example.org:8443\n", "protocol=https\nhost=git.example.org\n", "protocol=https\nhost=../git/git.example.org:8443\n", "protocol=https\nhost=\n", "protocol=https\n", ""] {
+            assert_eq!(host(none), None, "{none}");
+        }
+        let old = v.git_entry("git.example.org:8443", "protocol=https\nhost=git.example.org:8443\n", &mut Vec::new());
+        assert!(old.unwrap_err().1.contains("older than 2.46"));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
