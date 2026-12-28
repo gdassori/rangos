@@ -760,7 +760,7 @@ Root key ceremony + rotation runbook, with a drill. Detail and decisions: `plan/
 
 ### T09.9 Independent rebuild verification job [M4]
 Independent rebuild verification job. Detail and decisions: `plan/design/09-security.md`. **Narrowed by ruling 1.24/1.29 (re-design 2026-12-24): scope is the ISO release build only.** There is no installed-system image to rebuild and compare any more (02 D02.6 narrows the same way).
-- Status: [~] Codex, task/T09.9: independent release-workflow rebuild/manifest comparison and fixtures; test tag and exact CI/review pending.
+- Status: [~] Codex, task/T09.9: independent pre-sign rebuild proof, signed-manifest comparison and fixtures; test tag and exact CI/review pending.
 - Depends: T02.2, T10.1
 - Done-check: a second CI runner rebuilds the tagged **ISO** release and fails the job on a hash mismatch against the published manifest; run once green on a test tag.
 - Out of scope: the reproducibility job in area 10 (T10.3); the release gate (T10.8).

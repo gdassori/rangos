@@ -181,9 +181,11 @@ never asks for root.
   `.cdx.json` (the SBOM) per variant, the trust bundle (`trust.json`, `.minisig`, 09 D09.3), `SHA256SUMS` and `SHA256SUMS.minisig`.
   - One script, `scripts/release`, makes and checks them; the workflow only says who may do what: `build` (reads), `sign` (reads,
     the environment `release`, the only job with the key), `rebuild` (reads, fresh runner, no key), `publish` (writes, no key).
-    `test/release.sh` runs the script in CI. T09.9 rebuilds all ISO variants from the same tag, verifies the signed reference
-    manifest, and compares each independently built ISO's SHA-256. A mismatch prevents draft upload; the job summary
-    records the compared digests. The same check can be repeated against the published assets.
+    `test/release.sh` runs the script in CI. T09.9 rebuilds all ISO variants from the same tag in parallel with `build`,
+    uploading only the identity and ISO digests. `sign` waits for both jobs and compares the SHA-256 of every staged ISO
+    to that proof before signing; a missing variant or mismatch prevents signing and draft upload. The independent job summary
+    records the digests. `scripts/release compare` can repeat the comparison against the published signed manifest.
+    The two runners share the CI provider and build inputs; independence is of execution, not a separate trust provider.
   - No JSON manifest, not even a reduced one: `SHA256SUMS` has the hashes, the names have variant and version, and minisign's
     signed trusted comment has product, version, channel and commit, which is what the rebuild (09 T09.9) and the USB writer
     (D11.2) need. A `valid_until` would have to be signed anew all the time for files that do not change.

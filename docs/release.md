@@ -1,11 +1,12 @@
 # A release of the ISO
 
 No release has been made yet, and no key exists. A version tag starts
-`.github/workflows/release.yml`: it builds every variant from scratch, checks and signs the
-files (`scripts/release`, whose head says what it checks and writes), independently rebuilds
-and compares every ISO on a second runner (T09.9), and uploads them to a
-**draft** release on GitHub. `test/release.sh` does the same in every run of CI, up to the
-upload, with a key it makes and throws away.
+`.github/workflows/release.yml`: it builds every variant from scratch, independently rebuilds every ISO on a second runner
+(T09.9), checks and compares their hashes before signing the files
+(`scripts/release`, whose head says what it checks and writes), and uploads them to a
+**draft** release on GitHub. `test/release.sh` exercises the proof/sign/compare path
+in CI with the drill's ISO files and a key it makes and throws away. It does not
+simulate two independent full release builds or upload anything.
 
 ## Once, before the first tag (by hand, by the owner)
 
@@ -31,8 +32,9 @@ At a rotation, `minisign.pub`, the two files of the bundle and the secret change
    with green CI. Then the tag `v<PRODUCT_VERSION>` on that commit.
 2. The job `sign` waits for a reviewer, who looks at the commit: is it the one that was
    reviewed, and what does it change in `scripts/release` and `.github/workflows/`?
+   Both build jobs must be green; check the independent ISO hashes in the `rebuild` job summary.
 3. The draft: download it and check it on another machine, in a checkout of the tag, with
-   `scripts/release verify <directory>`. Write the notes, and publish it. The separate read-only `rebuild` job must pass before the draft is uploaded.
+   `scripts/release verify <directory>`. Write the notes, and publish it.
    The full release gate (T10.8) does not exist yet.
 
 If a run fails, nothing was published; run it again, after deleting a draft it left. A
@@ -49,12 +51,17 @@ sha256sum --ignore-missing -c SHA256SUMS
 
 ## Independent rebuild
 
-The release workflow uses a fresh runner with no signing secrets to build the
-same tagged checkout, then downloads the signed reference files separately.
-`scripts/release compare` verifies the manifest signature, exact tag identity,
-all named reference files, and the SHA-256 of every rebuilt ISO against the
-signed manifest. A missing variant or mismatch fails the job and prevents draft
-upload. It never uses the first runner's build artifacts as the rebuilt output.
+The release workflow runs two builds in parallel, on separate fresh runners with
+no signing secrets. The independent job uploads only its exact tag identity and
+all ISO hashes (`scripts/release rebuild-hashes`). The signer can start only after
+both jobs succeed; it refuses a missing or incomplete proof, wrong tag identity,
+or any hash mismatch before signing. It compares the hashes of the staged ISO
+copies that will be included in the signed manifest. No first-runner build
+artifacts are inputs to the independent rebuild.
+
+The two runners share the same CI provider and pinned build inputs; this is
+independent execution, not independent trust in the provider or toolchain.
+A green live test tag is still required to close T09.9.
 
 To repeat after publication from a clean checkout of the exact tag (download
 the release files to a directory outside the checkout):
