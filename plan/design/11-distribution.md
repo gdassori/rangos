@@ -50,6 +50,14 @@ local-model catalogue (6), networking stack (3).
   | 5 | agent login | Claude Code device-flow URL and code, status | `claude` `/login` via `installer agent-login` | optional ("later"); credentials land in the new install's `~/.claude` (area 6). **Rewritten by ruling 1.24/X21.6**: `installer agent-login` first `apk add`s Claude Code from Anthropic's apk repository (pinned key, same mechanism as 09 D09.9/D09.13) into the target root if the network is up — there is no `agent` pack any more (X3/X20's pack-based design is retired with the rest of 02 D02.4); without network the step is skipped and Claude Code can be installed later with `ao` |
   | 6 | model offer | RAM detected, recommended model name and download size, free `/data` space | `installer model-plan` (catalogue from area 6) | default "later"; no download without a yes; requires step 1 |
   | 7 | install and done | progress `log` widget, final summary, "remove the stick and reboot" | `installer run` | **Rewritten by ruling 1.24**: partitions the disk, formats LUKS2+ext4 (area 4 D04.12), `apk add --root` the base/variant/desktop package set plus the hardware-picked `linux-firmware-<vendor>` packages (02 R02.7, X21.4), installs and configures systemd-boot + `secureboot-hook` (area 9 D09.15, `/etc/kernel-hooks.d/secureboot.conf`), creates the UEFI entry, optional Secure Boot enrolment (area 4/9), seeds `/etc` as a git repo (area 4 D04.14) |
+- The desktop is a choice (T08.22, 2026-12-28): `desktop = "yes"` or `"no"` in the answers file, `--desktop yes|no`, two
+  buttons in the last view. What happens when nobody says is one line of the installer, `DESKTOP_DEFAULT`, and that is
+  `no` until the owner decides. `installer plan` says which it is, and with it how much it adds, asked of `apk` (two
+  simulated installs; without a network it says that the size is not known); the view says it once, when the button
+  is pressed. Before it touches the disk `run` asks the index for exactly
+  the words of the install that follows, all of them at once, as soon as there is anything besides the fixed lists: firmware
+  (until then asked for alone), the desktop or `packages_extra` (until then not asked for). What can be had alone may not go
+  together with the rest. What it is: D08.1.
 - Erase confirmation. The disk view's install button has `confirm` and a typed-name form:
   `installer run --disk /dev/{disks.name} --confirm-name {typed}` which refuses unless `typed`
   equals the disk name. The modal shows the exact argv (07-views D07.2).

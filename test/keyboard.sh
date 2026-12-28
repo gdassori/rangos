@@ -38,13 +38,14 @@ echo "--- medium"
 }
 
 # On the disk, for the test only: a shell of root on the serial line, to look from outside;
-# sway with a terminal and nothing else, on the plain screen of the machine, and what a login
-# has to have for it until the desktop session comes (T08.3).
+# sway with a terminal and nothing else, on the plain screen of the machine, typed at the text
+# console: session-sway is taken away, or the login would start the desktop itself (T08.22).
 disk=$(cat <<SETUP
 sed -i 's|^#*ttyS0::.*|ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-shell -L ttyS0 115200 vt100|' /mnt/etc/inittab
 grep -q '^ttyS0::' /mnt/etc/inittab || echo 'ttyS0::respawn:/sbin/getty -n -l /usr/libexec/os-test-shell -L ttyS0 115200 vt100' >> /mnt/etc/inittab
 printf '#!/bin/sh\nexec /bin/sh -l\n' > /mnt/usr/libexec/os-test-shell
 chmod 755 /mnt/usr/libexec/os-test-shell
+rm /mnt/usr/libexec/os/session-sway
 chroot /mnt addgroup $DEFAULT_USER seat
 ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
 echo 'export WLR_RENDERER=pixman' > /mnt/etc/profile.d/test-sway.sh

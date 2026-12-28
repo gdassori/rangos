@@ -132,7 +132,7 @@ console (Ctrl-Alt-F2) is a root shell. The wizard is seven views, shown one afte
 | 4 | `user.view` | the one account: name, password, hostname |
 | 5 | `agent.view` | nothing yet: the agent is set up on the installed system (`rang agent start`) |
 | 6 | `model.view` | nothing yet: no local model is offered |
-| 7 | `install.view` | a confirmation that shows the exact command, then the install runs |
+| 7 | `install.view` | with the desktop or without; a confirmation that shows the exact command, then the install runs |
 
 The views hold no logic: each line of them calls `installer` (`/usr/sbin/installer`), which
 checks every answer and refuses what is wrong, with the reason on the screen. Nothing on any
@@ -152,9 +152,18 @@ is touched.
 The install picks the `linux-firmware-<vendor>` packages and the processor microcode of the
 machine it runs on, by the ids of its PCI and USB devices. `installer plan` (and the disk step)
 lists them with the device that needs each, and names every device it has no answer for; the
-install adds exactly those. If the package index cannot give them, the disk is not touched. The
+install adds exactly those. If the package index cannot give them, the desktop or a package of
+`packages_extra`, all together with the base system, the disk is not touched. The
 map from devices to packages is derived from the kernel and firmware packages of the pinned
 branch by [`scripts/firmware-map`](scripts/firmware-map).
+
+The desktop (sway, a terminal, the launcher in a window) is a choice; if nothing is said it is not
+installed. `installer plan --desktop yes` says how much it adds to the disk. On an installed system
+`ao add <product id>-desktop` brings it later and `ao rm <product id>-desktop` takes it away: the
+next login is then the desktop, or the text session. When the desktop does not start, on a machine
+without a graphics card for one, the login ends in the text session with a line that says so.
+Its configuration is in `/usr/share/<product id>`; `/etc/sway/config.d/` is for the administrator, and
+a `~/.config/sway/config` of one's own is used in its place.
 
 Without the wizard, from the shell of the live image:
 
@@ -319,7 +328,7 @@ the report are not (`site/test.py` checks this without a VM).
 ### The film of a run
 
 After the graphical smoke test, its job boots the disk that test installed once more, in a
-virtual machine with a screen, and uses it as a person would: the passphrase (the only question of the login), sway,
+virtual machine with a screen, and uses it as a person would: the passphrase (the only question of the login), the desktop,
 a terminal with `vw run services` and `vw run processes` (an action asks before it runs, and is
 answered no) and `rang session`, the launcher, the browser and a page, the logout and the login
 screen after it. Every key
@@ -332,9 +341,9 @@ it; a part of the list moves the film to its start. The film begins with the fir
 machine draws itself. Until it is played the page shows a picture of the session in use from it
 (`film-poster.png`: the launcher, or a view in the terminal); if there is none, the first frame.
 
-The system in the film is what the installer installs. What an install does not bring yet is on
-the test disk only (`test/film-disk-guest.sh`): sway with the keys and colours of the design, the
-terminal, the browser and the two views. Nothing of this boot is written to the disk.
+The system in the film is what the installer installs when the desktop is chosen. What an install
+does not bring yet is on the test disk only (`test/film-disk-guest.sh`): the browser and the two
+views. Nothing of this boot is written to the disk.
 
 A film that got stuck is told from a good one by what is on it: the recorder types the next key
 only when the text a person would wait for stands on the screen, read off its picture
