@@ -75,6 +75,7 @@ VERSION_ID=0.1.0
 VERSION_CODENAME=betta
 CHANNEL=stable
 BUILD_DATE=1798367140
+BUILD_ID=8462c5e...
 ```
 
 | Field | Content |
@@ -84,10 +85,11 @@ BUILD_DATE=1798367140
 | `PRETTY_NAME` | the product name followed by `VERSION` |
 | `CHANNEL` | `CHANNEL`: the channel the image was built for. Not a field of os-release(5); it is this product's own |
 | `BUILD_DATE` | the time of the build in seconds since 1970: `SOURCE_DATE_EPOCH`, or the time of the commit. The product's own too; the clock never starts before it (`test/clock.sh`) |
+| `BUILD_ID` | the commit the image was built from. With `-dirty` after it if the tree had changes or files the commit does not have; `unknown` if the source was no git checkout. `scripts/release sign` takes neither |
 
 Other places that carry the version, all from the same recipe value:
 
-- the SBOM (`./build.sh sbom`): `metadata.component.version`;
+- the SBOM (`./build.sh sbom`): `metadata.component.version`, and `BUILD_ID` as the property `<id>:build-id`;
 - the installer: the subject of the first commit of `/etc` on the installed disk
   (`install: <id> <VERSION_ID>`) and the title of the boot menu entry (`PRETTY_NAME`).
 
@@ -95,7 +97,8 @@ Places that do not carry it:
 
 - `rang`, `ao` and `vw` print no version. Their crates (`cli/`, `views/`) have their own version
   in `Cargo.toml`, set by hand, not read from the recipe;
-- the image file names and the ISO volume label.
+- the file names of a build and the ISO volume label. A release puts it in the names of its files
+  ([`docs/release.md`](release.md)).
 
 Not there yet:
 

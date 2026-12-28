@@ -209,6 +209,14 @@ fn checker_rule() {
 }
 
 #[test]
+fn sudo_and_doas_are_errors_wherever_a_command_stands() {
+    let src = "view \"t\"\ntable t <- doas cat /etc/shadow\nbutton \"b\" -> /usr/bin/sudo rm -- x root\nbutton \"c\" -> echo sudo\n";
+    let (_, d) = view_core::load(src);
+    let m: Vec<_> = d.iter().map(|x| (x.line, x.col, x.warn)).collect();
+    assert_eq!(m, [(2, 12, false), (3, 15, false)], "{d:?}");
+}
+
+#[test]
 fn checker_rule_covers_sources() {
     let src = "view \"t\"\ntable t <- ls | cols a\nlist l <- cat {t.a}\ntext x <- cat -- {t.a!}\n";
     let (_, d) = view_core::load(src);

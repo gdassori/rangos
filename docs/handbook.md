@@ -1,7 +1,9 @@
 # Everyday use
 
 This handbook describes the console, desktop launcher, software installation
-routes, and agent workflow of an installed Rang OS system. The system is useful
+routes, and agent workflow of Rang OS. The desktop launcher is on the desktop
+live image; on an installed system its availability depends on the desktop
+session being installed. The system is useful
 with or without an agent; you decide when an agent is started and what it is
 asked.
 
@@ -27,7 +29,7 @@ that could be installed. The last line explains what the selection will run.
 | Tab | Complete the name; press again to move through results |
 | Enter | Run the selected row |
 | Alt+Enter | In an empty box, open a login shell |
-| Esc | Clear the text |
+| Esc | Clear the text; in an empty box, hide the desktop launcher or leave the terminal launcher |
 | F1 | Show the current key reference |
 
 A text program runs in the foreground of the console. The launcher returns
@@ -115,7 +117,7 @@ These examples illustrate alternatives, not steps that you need to run in
 order. `ao htop` is shorthand for `ao add htop`. Permanent additions and
 removals are recorded in the system package set and configuration history.
 A temporary trial is not recorded in the permanent set; cleanup removes it
-when appropriate. To keep a package that is being tried:
+when this session ends or at the next boot. To keep a package that is being tried:
 
 ```sh
 ao try --promote htop
@@ -182,11 +184,6 @@ sandbox**. Software in it runs as your user account and can access that
 account's files. Install only software you trust. Box services and kernel
 modules are not a supported route.
 
-The apps-sysroot route is also implemented, but its own isolation and package
-selection semantics require a dedicated guide. Consult the exact help and
-implementation of the version you use rather than treating it like an
-ordinary system package operation.
-
 ## Configure an agent
 
 An agent definition describes how Rang OS checks, starts, and communicates
@@ -219,25 +216,33 @@ read [Agent definitions](agents.md).
 
 ### Ask from the launcher
 
-Type a question and select the `Ask <agent>` row, then press Enter. Beginning
+Type a question and select the `Ask <agent>` row, then press Enter. Without
+a chosen agent, the row says "Set up an agent". Beginning
 the line with `?` brings the agent row to the front. Nothing is sent while
 you are typing. A definition that cannot safely accept an initial message
 is refused rather than started with a misinterpreted argument.
 
 The agent runs with your account's permissions. Treat its output as a
 proposal, especially before changing the system, sending data elsewhere, or
-performing a privileged action. Follow the native approval prompts and
-never disclose verification words or other secrets to an agent.
+performing a privileged action. The genuine approval question appears on
+console 12 (Ctrl+Alt+F12) and shows the machine's three verification words.
+If the words are missing or wrong, type no password and do not approve.
+Read the operation, deny unexpected requests, and never disclose those words
+or other secrets to an agent. An ordinary terminal doas prompt has no such
+verification mechanism.
 
 ## Views and command discovery
 
 Rang OS uses small task-oriented views drawn by `vw`. The launcher can list
-known views; Enter on a view opens it.
+known views; Enter on a view opens it. An installed system does not yet
+come with a set of views: create or add your own before expecting those rows.
 
-To discover useful commands before writing a view, inspect the catalogue:
+To discover useful commands before writing a view, first build your user
+catalogue (an installed system does not ship a ready-made catalogue):
 
 ```sh
-vw catalog find "list processes"
+vw catalog build
+vw catalog show rang
 ```
 
 The catalogue returns command summaries, output options and examples where

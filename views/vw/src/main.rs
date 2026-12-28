@@ -2,6 +2,10 @@ mod catalog;
 mod run;
 mod sandbox;
 mod tui;
+// The one of `rang`: neither has a dependency for it.
+#[allow(dead_code)]
+#[path = "../../../cli/src/sha256.rs"]
+mod sha256;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
