@@ -125,7 +125,7 @@ The seven steps are:
 | Network | Establish a connection. Wired networking is the most reliable starting point. |
 | Disk | Select the blank virtual disk and type its device name exactly as requested. |
 | Encryption | Enter and confirm the disk passphrase. |
-| User | Choose the account name, password and hostname. |
+| User | Choose the account name, password, hostname and time zone: type a city or a country. Without one the system is on UTC. |
 | Agent | Continue: configure an agent after installation. |
 | Local model | Continue: local-model setup is not offered by this wizard. |
 | Install | Read the exact plan and authorize it only if the target is correct. |

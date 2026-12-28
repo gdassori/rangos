@@ -67,7 +67,7 @@ deb64=$(base64 -w0 < "$debd/test.deb")
 # --- 1. a fresh install. 5 GiB: the box is some 850 MiB, a reset has two of them for a
 # while, and asks for 1.5 GiB free (the image file is sparse). ---
 rc=0
-build=$(DOAS=1 SIZE_MIB=5120 USERPASS_OUT="$userpassf" "$TESTDIR/mkinstalled.sh" "$img" "$passf" 2>&1) || rc=$?
+build=$(TIMEZONE=Asia/Tokyo DOAS=1 SIZE_MIB=5120 USERPASS_OUT="$userpassf" "$TESTDIR/mkinstalled.sh" "$img" "$passf" 2>&1) || rc=$?
 echo "$build"
 if [ "$rc" -eq 0 ] && all "$build" "mkinstalled: done" && [ -s "$passf" ] && [ -s "$userpassf" ]; then
 	ok "a fresh disk is installed through the installer"
@@ -150,6 +150,7 @@ $T ao --deb --yes hello >/dev/null; echo "APT-RC=$?"
 $T hello </dev/null; echo "APT1-RC=$?"
 echo mine > "$HOME/mine"; echo mine > "$data/boxes/deb-home/mine"; echo mine > "$data/export/bin/mine"
 inbox BOX-HOME sh -c 'echo $HOME'
+inbox BOX-ZONE date +%Z
 inbox BOX-READS cat "$HOME/mine"
 inbox BOX-SHADOW sh -c 'cat /run/host/etc/shadow >/dev/null 2>&1; echo $?'
 
@@ -206,6 +207,7 @@ check "a package of the archive is installed by its name" all "$out" "APT-RC=0" 
 check "the box has a home of its own, sees the user's, and has no right the user has not" all "$out" \
 	"BOX-HOME: /home/$DEFAULT_USER/.local/share/$PRODUCT_ID/boxes/deb-home" "BOX-READS: mine" "BOX-SHADOW: 1" \
 	"BOX-HOME-RC=0" "BOX-READS-RC=0" "BOX-SHADOW-RC=0"
+check "F153: a program in the box, which has another C library, is in the time zone of the system" all "$out" "BOX-ZONE-RC=0" "BOX-ZONE: JST"
 check "rang box reset deb says what goes and changes nothing without an answer" all "$out" "BY-HAND-RC=0" "RESET-NOYES-RC=2" "SAME: 0" \
 	"goes: the box deb, with everything that was installed or changed in it by hand; programs that run in it are ended"
 check "Done-check: rang box reset deb makes it again, with its packages, and removes the old one" all "$out" "RESET-RC=0" "NEW: 1" "BY-HAND-LEFT: 1" \
