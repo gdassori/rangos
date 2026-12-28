@@ -60,7 +60,8 @@ class Machine(Installed):
         """As in test/priv.py, with one `doas` for all of it: here it asks for the password each time."""
         out = self.root(f"""n=0
 while :; do
-	text=$(cat /sys/class/tty/tty0/active; tr '\\200-\\377' '~' < /dev/vcs12 | fold -w "$(stty -F /dev/tty12 size | cut -d' ' -f2)")
+	text=$(tr '\\200-\\377' '~' < /dev/vcs12 | fold -w "$(stty -F /dev/tty12 size | cut -d' ' -f2)")
+	text=$(cat /sys/class/tty/tty0/active; printf '%s\\n' "$text") # after it: the question comes after the switch
 	printf '%s\\n' "$text" | grep -qF -- '{pattern}' && echo CAME && break
 	[ "$n" -lt {int(seconds * SLOW)} ] || break
 	n=$((n + 1)); sleep 1
