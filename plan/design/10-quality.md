@@ -228,7 +228,7 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 | Metric | Budget (v1.0) | Today (measured) | How measured |
 |---|---|---|---|
 | `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 25 MB (ruling 1.43; was 22) | 23,613,440 bytes (2026-12-26, run 51947935362) | `stat -c %s out/<id>.efi` |
-| `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | 43,132,928 bytes, over the estimate (2026-12-28, T02.17; 41.4 MB without the wired drivers) | same |
+| `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | 43,131,904 bytes, over the estimate (2026-12-28, T02.17; 41.4 MB without the wired drivers) | same |
 | pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | the network pack of T02.17 (D02.4), the only one: 64,995,328 bytes; the others are not built | `stat` |
 | live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 28.7 MB / 113.6 MB (2026-12-28) | `stat` |
 | start of the kernel to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s, median of 3: a gate since T03.2 (X8, ruling 1.47; not the older 2.0 s from power on, which is not met) | 1.37 s (one run, 52129815725); from power on 2.2 to 3.1 s (19 runs before it) | `test/boot-times.sh`, every run of CI |

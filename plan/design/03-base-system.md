@@ -438,14 +438,15 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   mechanism for its own `desktop` variant image; that is area 2's call, unaffected here.
 - Measured by T03.6 (2026-12-27, the packages of `recipe/desktop.lock`, disk space as apk counts it, without the
   kernel). There is no `${PRODUCT_ID}-desktop` package yet: what is measured is the closure of `PACKAGES` and
-  `PACKAGES_desktop` of `recipe.conf`, which is what that package has to depend on.
+  `PACKAGES_desktop` of `recipe.conf`, which is what that package has to depend on. The table was measured again on
+  2026-12-28, with the two firmware packages of the wired cards (T02.17): two packages and 0.1 MiB more in each row.
 
   | Set | Installed | Packages |
   |---|---|---|
-  | core-hw | 56.2 MiB | 114 |
-  | desktop | 355.3 MiB | 204 |
-  | desktop, nothing of it needing LLVM (no llvmpipe, no radeonsi) | 174.9 MiB | 204 (a stub for `llvm23-libs`) |
-  | desktop, without `mesa-dri-gallium` in the list | 355.2 MiB | 203 |
+  | core-hw | 56.3 MiB | 116 |
+  | desktop | 355.4 MiB | 206 |
+  | desktop, nothing of it needing LLVM (no llvmpipe, no radeonsi) | 175.0 MiB | 206 (a stub for `llvm23-libs`) |
+  | desktop, without `mesa-dri-gallium` in the list | 355.3 MiB | 205 |
 
   The desktop is 299.1 MiB over core-hw, and **180.4 MiB of that is LLVM**. `apk info -s`: `llvm23-libs` 180.0 MiB,
   `mesa` 43.0, `pipewire-libs` 5.5, `spirv-tools` 5.1, `sway-wallpapers` 4.8.
