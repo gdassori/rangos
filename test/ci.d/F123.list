@@ -1,0 +1,2 @@
+# A command and a file on their way to the guest, over a line that damages them (F123).
+test/guest-command-test.py
