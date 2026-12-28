@@ -1145,7 +1145,7 @@ Chromium launcher on the apps sysroot. Detail and decisions: `plan/design/05-sof
 
 ### T07.7 Wayland renderer spike then build (D07.4) [M5]
 Wayland renderer spike then build (D07.4). Detail and decisions: `plan/design/07-views.md`.
-- Status: [~] PR 145 (48051e5), with Codex; run 52379350938. Under emulation test/vw-gui.sh passes: the five views as windows in both themes, 4,179,208 bytes, 11.5 MiB of memory with a table open. Waits for the run and the review.
+- Status: [~] PR 145 (48051e5), with Codex; run 52379350938 red in one check (first failed attempt): the table moves down when the chart above it gets its second value; the worker corrects it. Under emulation test/vw-gui.sh passes: the five views as windows in both themes, 4,179,208 bytes, 11.5 MiB of memory with a table open. Then a green run and the review.
 - Depends: T07.3, T08.3
 - Done-check: hello window of egui built in Alpine runs under sway in QEMU; size and RSS recorded here; then the 5 shipped views render and `grim` screenshots are committed.
 - Out of scope: GPU performance.
