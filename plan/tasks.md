@@ -1065,7 +1065,7 @@ Dated snapshots of the Alpine packages in the project apk repository (ruling 1.3
 
 ### T09.16 The vault in use: git, the launcher, the installer's saved networks [M4]
 The vault in use: git, the launcher, the installer's saved networks. New 2026-12-27 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [ ]
+- Status: [~] with the worker of T09.15 since 2026-12-28, branch task/T09.16 on top of T09.15 (green, not merged yet); read by the orchestrator before the first push.
 - Depends: T09.15, T08.17
 - Done-check: `git push` over HTTPS to a test server gets its token from the vault after the question, and with the question denied fails without asking for it in the terminal; the launcher finds an entry by its name and puts the secret in the clipboard after the question, and 45 s later the clipboard no longer has it; the passphrase of a joined Wi-Fi network is kept in the vault on request and `rang vault` gives it back to NetworkManager on another disk.
 - Out of scope: ssh keys, unless a page of design shows that they cost little; the graphical skin of the launcher (T08.18).
