@@ -21,6 +21,7 @@ STANDINS = {
 echo "a word of sway"
 trap 'echo TERM >> {SEEN}/end; exit 0' TERM
 grep SigIgn /proc/self/status > {SEEN}/signals
+ls -l /proc/self/fd > {SEEN}/fds 2>/dev/null
 echo $$ > {SEEN}/pid
 env > {SEEN}/new && mv {SEEN}/new {SEEN}/env
 while [ ! -s {SEEN}/status ]; do sleep 0.1; done
@@ -75,6 +76,12 @@ def answers():
                            "org.freedesktop.DBus.GetId"], capture_output=True, check=False, user=1000).returncode == 0
 
 
+def wait_for(what, seconds=20):
+    end = time.time() + seconds
+    while not what() and time.time() < end:
+        time.sleep(0.05)
+
+
 def fresh():
     shutil.rmtree(SEEN, ignore_errors=True)
     os.makedirs(SEEN)
@@ -83,7 +90,7 @@ def fresh():
 
 class Session:
     def __init__(self):
-        self.said = ""
+        self.said, self.code = "", None
         self.pid, self.tty = pty.fork()
         if self.pid == 0:
             # As a login has them: python ignores two, and a container is started now and then
@@ -104,7 +111,7 @@ class Session:
     def status(self, seconds=20):
         """Its exit status (128 + the signal when one killed it), or None while it runs."""
         end = time.time() + seconds
-        while True:
+        while self.code is None:
             while select.select([self.tty], [], [], 0)[0]:
                 try:
                     self.said += os.read(self.tty, 4096).decode(errors="replace")
@@ -113,10 +120,12 @@ class Session:
             pid, status = os.waitpid(self.pid, os.WNOHANG)
             if pid:
                 code = os.waitstatus_to_exitcode(status)
-                return 128 - code if code < 0 else code
-            if time.time() >= end:
+                self.code = 128 - code if code < 0 else code
+            elif time.time() >= end:
                 return None
-            time.sleep(0.05)
+            else:
+                time.sleep(0.05)
+        return self.code
 
 
 def main():
@@ -152,6 +161,56 @@ def main():
     check("the session ends with the exit status of sway, and says so", status == 7 and "sway ended with status 7" in s.said, f"{status}: {s.said}")
     check("what sway said is in the log and not on the console", "a word of sway" in read(LOG) and "a word of sway" not in s.said, f"{s.said}\n{read(LOG)}")
     check("its bus has ended with it, before the login is over", not running(BUS), running(BUS))
+
+    # Two that start in the same moment: the login shell of each waits for both to be in it, or
+    # for the other to be refused.
+    fresh()
+    write(f"{HOME}/.profile", f"echo \"login $$\"; echo $$ >> {SEEN}/in; while [ ! -e {SEEN}/go ]; do sleep 0.05; done\n")
+    first = Session()
+    wait_for(lambda: read(f"{SEEN}/in"))
+    second = Session()
+    wait_for(lambda: read(f"{SEEN}/in").count("\n") > 1 or second.status(0) is not None)
+    status = second.code
+    write(f"{SEEN}/go", "")
+    up = first.up()
+    time.sleep(1)
+    check("of two sessions that start at once the second is refused, before its login shell starts",
+          status == 1 and "a desktop session of this account runs already" in second.said, f"{status}: {second.said}\n{read(f'{SEEN}/in')}")
+    check("and the first one runs whole: one bus, which answers, one sway, and its log from the start",
+          up and len(running(BUS)) == 1 and answers() and len(running("/usr/bin/sway")) == 1 and read(LOG).startswith(f"login {read(f'{SEEN}/in').split()[0]}\n"),
+          f"{running(BUS)} {running('/usr/bin/sway')}\n{read(LOG)}")
+    write(f"{SEEN}/status", "0")
+    first.status()
+    if status is None:
+        second.status()
+    for pid in running(BUS):
+        os.kill(pid, signal.SIGTERM)
+
+    # What outlives a session: a program that .profile left in the background.
+    fresh()
+    write(f"{HOME}/.profile", "setsid sleep 7201 &\n")
+    s = Session()
+    up = s.up()
+    fds = read(f"{SEEN}/fds")
+    write(f"{SEEN}/status", "0")
+    status = s.status()
+    os.remove(f"{HOME}/.profile")
+    check("sway does not get the lock of the session", up and "session-sway.lock" not in fds, fds)
+    left = len(running("sleep 7201"))
+    fresh()
+    s = Session()
+    check("a program that .profile started outlives the session, and the next login starts all the same",
+          status == 0 and left == 1 and s.up() and answers(), f"{status} {left}\n{s.said}\n{read(LOG)}")
+
+    # A KILL of the script leaves its sway and its bus: no session starts beside them.
+    os.kill(s.pid, signal.SIGKILL)
+    s.status()
+    second = Session()
+    status = second.status()
+    check("after a KILL of the script its bus runs on, and a login is refused", status == 1 and len(running(BUS)) == 1 and "runs already" in second.said, f"{status}: {second.said}")
+    for pid in running("/usr/bin/sway") + running(BUS) + running("sleep 7201"):
+        os.kill(pid, signal.SIGTERM)
+    wait_for(lambda: not running(BUS) and not running("/usr/bin/sway"))
 
     # Another bus of the account, at an address of its own.
     other = subprocess.Popen(["dbus-daemon", "--session", f"--address=unix:path={RUN}/other", "--nofork", "--nopidfile"], user=1000, group=1000)
