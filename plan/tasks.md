@@ -232,7 +232,7 @@ Fix F8 with the stub provider (decided, X14; first build task after approval). D
 
 ### T05.9 Optional `--sandbox` bwrap route [M1]
 Optional `--sandbox` bwrap route (rewritten for ruling 1.24/X21.6/X21.9: repurposed from "Apps sysroot bootstrap and `direct` launch mode without Chromium", which existed to let Claude Code, T06.1, install without waiting for sway; that dependency no longer exists since Claude Code is now a plain `core` install, D05.1/D05.2). Detail and decisions: `plan/design/05-software.md`.
-- Status: [~] Merged e15e703 (commit 3b2107c); in-VM done-check pending T03.12 (F14: the VM has no network). Orchestrator re-ran: build all=0; cli tests 23 pass; in the VM `ao --app jq` without /data -> one-line error, rc=1; `bwrap` and `/usr/bin/os-app` present. Worker (in an alpine container, not QEMU): bootstrap + jq, sysroot 6 MiB, second run no reinstall, `os-app jq --version` jq-1.8.2 via bwrap; direct export shares PID 1 mount ns; bubblewrap +19 KiB in the UKI.
+- Status: [~] Merged e15e703 (commit 3b2107c); in-VM done-check pending T03.12 (F14: the VM has no network). Orchestrator re-ran: build all=0; cli tests 23 pass; in the VM `ao --app jq` without /data -> one-line error, rc=1; `bwrap` and `/usr/bin/os-app` present. Worker (in an alpine container, not QEMU): bootstrap + jq, sysroot 6 MiB, second run no reinstall, `os-app jq --version` jq-1.8.2 via bwrap; direct export shares PID 1 mount ns; bubblewrap +19 KiB in the UKI. Taken up again 2026-12-28 with a worker, branch task/T05.9: `ao --sandbox` takes the place of `ao --app` and of the /data sysroot; read by the orchestrator before the first push.
 - Depends: none (bwrap is a core package; was T04.10, dropped by the re-design)
 - Done-check: in QEMU, `ao --sandbox jq` bootstraps `~/.local/share/PRODUCT_ID/sandboxes/jq` (`apk --root ... info -e jq` succeeds) and runs it through `bwrap`; `du -sm` of the bootstrap recorded.
 - Out of scope: Chromium and GPU inside the sandbox (that case is optional and unverified, R05.2), the launcher UI (8), any default app routing (nothing defaults to `--sandbox`, D05.1).
@@ -796,7 +796,7 @@ Agent guidance profile in the installer (F1 pane). Detail and decisions: `plan/d
 
 ### T11.5 Release workflow: artifacts, `SHA256SUMS`, minisign signatures, manifest per channel, Pages publish, 2 GiB limit check [M4]
 Release workflow: artifacts, `SHA256SUMS`, minisign signatures, manifest per channel, Pages publish, 2 GiB limit check. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-28, branch task/T11.5; read by the orchestrator before the first push. The dry-run on a tag of a test organization is replaced by a drill in CI with a throw-away key: nothing is published, no tag is made.
 - Depends: T09.7, T10.1
 - Done-check: a dry-run on a tag in a test org publishes the ISO release artifacts; `minisign -V` verifies `SHA256SUMS.minisig`; tampering one byte fails verification (narrowed by ruling 1.24/X21.5; the update check moved to T11.17).
 - Out of scope: the manifest format itself (T09.1); the update client (T11.6).
