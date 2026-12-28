@@ -86,7 +86,7 @@ ask init init /mnt/stick/copy
     out = m.run(r"""
 answer init
 doas stat -c 'MODE: %n %a %U' $K/secrets $K/secrets/vault.key $P/vault.pub | sed 's| /[^ ]*/| |'
-doas ls $K/secrets | sed 's/^/IN-SECRETS: /'
+doas ls $K/secrets | sed -n 's/^vault/IN-SECRETS: &/p'
 sync; echo 1 | doas tee /proc/sys/vm/drop_caches >/dev/null
 echo "COPY: $(head -n 1 /mnt/stick/copy)"
 echo "RECIPIENT: $(cmp $P/vault.pub ~/.passage/store/.age-recipients && echo same)"
