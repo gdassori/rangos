@@ -688,7 +688,8 @@ const CONFIRM_MIN_W: u16 = MIN_W - 2;
 fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme) {
     match &mut m.modal {
         Modal::None => {}
-        Modal::Confirm { label, argv, yes, read, .. } => {
+        Modal::Confirm { widget, label, argv, yes, read } => {
+            let root = m.view.widgets[*widget].action.as_ref().is_some_and(|a| a.root);
             let text = sanitize::line(&runtime::display(argv));
             // As wide as the command, between the narrowest modal and the screen less a
             // margin; the screen itself is the last word (`max` then `min`, never `clamp`:
@@ -721,7 +722,8 @@ fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme
             let (top, complete, more) = (read.top, read.complete, lines.len() > page);
 
             let tw = inner.width.saturating_sub(1);
-            put(buf, inner.x + 1, inner.y, tw, "Run this command?", t.text);
+            let ask = if root { "Run this command as root?" } else { "Run this command?" };
+            put(buf, inner.x + 1, inner.y, tw, ask, t.text);
             for (n, l) in lines.iter().skip(top).take(page).enumerate() {
                 put(buf, inner.x + 1, inner.y + 2 + n as u16, tw, l, t.note);
             }
@@ -1419,6 +1421,41 @@ mod tests {
     }
 
     #[test]
+    fn a_root_action_of_which_the_broker_does_not_say_whether_it_ran() {
+        let mut t = T::new("unknown", 80, 14, &[], "view \"M\"\nbutton \"Mark\" -> touch @D/marked  root\n");
+        t.m.broker = t.dir.join("priv.sock");
+        let l = std::os::unix::net::UnixListener::bind(&t.m.broker).unwrap();
+        // It takes the request, says that it asks, and is gone.
+        let gone = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = l.accept().unwrap();
+            let mut len = [0; 4];
+            c.read_exact(&mut len).unwrap();
+            c.read_exact(&mut vec![0; u32::from_be_bytes(len) as usize]).unwrap();
+            c.write_all(b"m\0\0\0\x07waiting").unwrap();
+        });
+        let s = t.keys(&[ENTER, Event::ch('y')]);
+        gone.join().unwrap();
+        assert!(has(&s, "Mark: not known whether it ran: look before you do it again") && !has(&s, "not run") && !has(&s, "o: output"), "{}", s.join("\n"));
+    }
+
+    #[test]
+    fn a_root_action_goes_to_the_broker_and_nowhere_else() {
+        let src = "view \"R\"\nbutton \"Mark\" -> touch @D/marked root\n";
+        let mut t = T::new("root", 80, 14, &[], src);
+        t.m.broker = t.dir.join("priv.sock");
+        let s = t.keys(&[ENTER]);
+        assert!(has(&s, "Confirm: Mark") && has(&s, "Run this command as root?"), "{}", s.join("\n"));
+        let s = t.typed("y");
+        assert!(has(&s, "Mark: not run: no broker") && !has(&s, "o: output"), "{}", s.join("\n"));
+        // An imported view is not even asked about (D07.11).
+        t.m.confirm_all = true;
+        let s = t.keys(&[ENTER]);
+        assert!(!has(&s, "Confirm") && has(&s, "Mark: not run: an imported view gets nothing as root"), "{}", s.join("\n"));
+        assert!(!t.dir.join("marked").exists());
+    }
+
+    #[test]
     fn y_runs_a_confirmed_action() {
         let mut t = T::new(
             "yes",
@@ -1481,6 +1518,25 @@ mod tests {
             t.typed("q");
             assert_eq!(t.m.quit, Some(Quit::Normal));
         }
+    }
+
+    /// Several rows of `df` are called tmpfs: a refresh does not put the selection on another one,
+    /// or an action would be about a row nobody chose.
+    #[test]
+    fn selection_stays_on_its_row_among_rows_with_the_same_key() {
+        let src = "view \"K\"\ntable t <- cat @D/f | sep ws | cols dev,used,mnt\nbutton \"Off\" -> echo off {t.mnt} confirm\n";
+        let mut t = T::new("samekey", 80, 16, &[("f", "tmpfs 0 /run\ntmpfs 5 /tmp\ntmpfs 0 /srv\n")], src);
+        t.typed("j");
+        for f in ["tmpfs 0 /run\ntmpfs 6 /tmp\ntmpfs 0 /srv\n", "new 1 /mnt\ntmpfs 0 /run\ntmpfs 0 /srv\ntmpfs 7 /tmp\n"] {
+            std::fs::write(t.dir.join("f"), f).unwrap();
+            let s = t.typed("r");
+            assert!(s.iter().any(|l| l.contains("█ tmpfs") && l.contains(" /tmp")), "{}", s.join("\n"));
+        }
+        assert!(has(&t.keys(&[Event::key(Key::Tab), ENTER]), "echo off /tmp"));
+        // Rows that are the same in every column: it does not move among them either.
+        std::fs::write(t.dir.join("f"), "x 1 /a\nx 1 /a\nx 1 /a\n").unwrap();
+        let s = inside(&t.keys(&[ESC, Event::key(Key::BackTab), Event::ch('r'), Event::ch('g'), Event::ch('j'), Event::ch('r')]));
+        assert!(s[4].starts_with("█ x"), "{}", s.join("\n"));
     }
 
     #[test]

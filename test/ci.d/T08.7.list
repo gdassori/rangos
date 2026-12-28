@@ -1,0 +1,2 @@
+# T08.7: documented keys and vendor sway binding uniqueness, host and live CLI.
+test/keybindings.sh
