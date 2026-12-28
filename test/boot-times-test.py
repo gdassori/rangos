@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Test of the judgement of test/boot-times.py (T03.2), without a VM: ./test/boot-times-test.py
+
+It runs whole, on a directory made up here in place of /work, and with a stand-in for test/qemu.py:
+a boot is a file of marks, and what is run in the guest runs here, on a made-up /run and /var, with
+a stand-in for OpenRC's rc-depend. Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
+Another file to test in place of test/boot-times.py can be given as the argument.
+"""
+import contextlib, io, json, os, subprocess, sys, tempfile, types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = sys.argv[1] if len(sys.argv) > 1 else HERE + "/boot-times.py"
+ENABLED = {"core-vm": ["modules", "os-ready"],
+           "core-hw": ["udev", "udev-trigger", "dbus", "elogind", "networkmanager", "os-ready"]}
+SAME = 'printf new >"$ROOT/run/openrc/deptree"'  # what rc-depend does; the image brings the same
+failed = 0
+
+
+def marks(variant, ready="1.80"):
+    """The marks of a good boot: each service takes 0.02 s. The first line is there in every boot:
+    OpenRC reads its configuration once for no service."""
+    lines = ["depend 0.45"]
+    for i, s in enumerate(ENABLED[variant][:-1]):
+        lines += [f"start {s} {0.5 + i / 10:.2f}", f"end {s} {0.52 + i / 10:.2f}"]
+    return "\n".join(lines + [f"start os-ready {ready}", "end os-ready 9.99"]) + "\n"
+
+
+def write(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(path, mode)
+
+
+def judge(variant="core-vm", readies=("1.80",) * 3, change=lambda text: text, depend=SAME,
+          kernel="[    0.400000] Run /init as init process\n[    0.300000] Freeing initrd memory: 1K\n", answer=None):
+    """(exit, what is printed, the numbers left for the report) of test/boot-times.py."""
+    with tempfile.TemporaryDirectory() as root:
+        write(root + "/recipe.conf", f'PRODUCT_ID=x\nVARIANTS="{variant}"\nVARIANT={variant}\n')
+        write(root + "/test/budgets.toml", "[tolerance]\ntimes = 1.15\n[boot]\ncore-vm = 2.0\n")
+        for level in ("sysinit", "boot"):
+            os.makedirs(f"{root}/out/rootfs/etc/runlevels/{level}")
+        for s in ENABLED[variant]:
+            write(f"{root}/out/rootfs/etc/runlevels/default/{s}", "")
+        write(root + "/bin/dmesg", f"#!/bin/sh\ncat <<'END'\n{kernel}END\n", 0o755)
+        write(root + "/usr/libexec/rc/bin/rc-depend", f"#!/bin/sh\n{depend}\n", 0o755)
+        left = iter(readies)
+
+        def start_vm(image, more_cmdline):
+            write(root + "/run/boot-times", change(marks(variant, next(left))))
+            for d in ("/var/cache/rc", "/run/openrc"):  # OpenRC starts with a copy of the image's
+                write(f"{root}{d}/deptree", "new")
+            return types.SimpleNamespace(t0=0, wait_for=lambda *_: True, close=lambda: None)
+
+        def run_capture(vm, cmd):
+            for d in ("/run/", "/var/", "/usr/"):
+                cmd = cmd.replace(d, root + d)
+            got = subprocess.run(["sh", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                 env={"ROOT": root, "PATH": root + "/bin:" + os.environ["PATH"]})
+            return answer(got.stdout) if answer else (got.stdout, got.returncode)
+
+        q = types.SimpleNamespace(Vm=start_vm, run_capture=run_capture, prime=lambda vm: True, BOOT_TIMEOUT=1,
+                                  time=types.SimpleNamespace(time=lambda: 3.0), fail=lambda vm, why: print("why:", why))
+        with open(SOURCE, encoding="utf-8") as f:
+            source = f.read().replace("/work", root)
+        module, out = {"__name__": "boot_times"}, io.StringIO()
+        with contextlib.redirect_stdout(out):
+            exec(compile(source, SOURCE, "exec"), module)
+            rc = module["main"](q, "")
+        path = root + "/out/ci/boot-times.json"
+        text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        return rc, out.getvalue(), text
+
+
+def check(what, rc, says, **how):
+    global failed
+    got, out, report = judge(**how)
+    good = got == rc and says in out and "NaN" not in report
+    failed |= not good
+    print(f"ok   - {what}" if good else f"FAIL - {what}: exit {got}, wanted {rc} and '{says}':\n{out}")
+    return report
+
+
+def without(line):
+    return lambda text: "".join(x for x in text.splitlines(True) if not x.startswith(line))
+
+
+hw = {"variant": "core-hw"}
+check("three good boots", 0, "ok   - core-vm: OS-READY 1.80 s")
+report = check("three good boots of a variant without a budget", 0, "no budget yet", **hw)
+if json.loads(report)["core-hw"][0]["dbus, elogind, NetworkManager"] < 0.05:
+    failed = 1
+    print("FAIL - the time of the three services is their sum")
+
+for what, depend in (("rc-depend fails, and the copy of the image's dependencies is still there", "exit 1"),
+                     ("rc-depend fails after it wrote the same dependencies", SAME + "; exit 1"),
+                     ("rc-depend says it is done and writes nothing", "exit 0")):
+    check(what, 1, "FAIL - core-vm: 3 boots", depend=depend)
+check("OpenRC finds other dependencies than the image brings", 1, "or the image brings others",
+      depend='printf other >"$ROOT/run/openrc/deptree"')
+check("OpenRC reads a script at boot", 1, "reads the dependencies", change=lambda text: "depend modules 0.45\n" + text)
+check("the command in the guest fails, with all the marks", 1, "FAIL - core-vm: 3 boots", answer=lambda out: (out, 17))
+check("the command in the guest does not end", 1, "FAIL - core-vm: 3 boots", answer=lambda out: (None, None))
+
+broken = "FAIL - core-hw: 3 boots"
+check("a service without an end", 1, broken, change=without("end networkmanager"), **hw)
+check("a service without a start", 1, broken, change=without("start udev "), **hw)
+check("an enabled service without any mark", 1, broken, change=lambda t: without("start dbus")(without("end dbus")(t)), **hw)
+check("a service that is not enabled, without an end", 1, broken, change=lambda t: "start cgroups 0.45\n" + t, **hw)
+check("no start of os-ready", 1, broken, change=without("start os-ready"), **hw)
+check("a service that ends before it starts", 1, broken, change=lambda t: t.replace("end dbus 0.72", "end dbus 0.69"), **hw)
+check("a service that ends after OS-READY", 1, broken, change=lambda t: t.replace("end dbus 0.72", "end dbus 1.95"), **hw)
+check("two services at the same time", 1, broken,
+      change=lambda t: t.replace("end udev 0.52", "end udev 1.70").replace("end dbus 0.72", "end dbus 1.70"), **hw)
+# udev from 0.50 to 0.60 s, and dbus from <begin> on; init at 0.40, OS-READY at 1.80.
+together = "at the same time: udev and dbus"
+for begin, rc, says, what in (("0.55", 1, together, "two services that overlap, with time to spare before OS-READY"),
+                              ("0.58", 1, together, "two that overlap by two hundredths"),
+                              ("0.59", 0, "ok   - core-hw: 3 boots", "two that overlap by a hundredth, the last digit of a mark"),
+                              ("0.60", 0, "ok   - core-hw: 3 boots", "two that touch")):
+    others = "".join(f"start {s} 0.{i}0\nend {s} 0.{i}2\n" for i, s in ((7, "udev-trigger"), (8, "elogind"), (9, "networkmanager")))
+    text = f"start udev 0.50\nend udev 0.60\nstart dbus {begin}\nend dbus 0.65\n{others}start os-ready 1.80\n"
+    check(what, rc, says, change=lambda _, text=text: text, **hw)
+check("a time that is not a number", 1, broken, change=lambda t: t.replace("end dbus 0.72", "end dbus nan"), **hw)
+check("the same start twice", 1, broken, change=lambda t: t + "start dbus 0.71\n", **hw)
+check("OS-READY before init", 1, broken, readies=("0.10",) * 3, **hw)
+check("the kernel does not say when it started init", 1, broken, kernel="[    0.300000] Freeing initrd memory: 1K\n", **hw)
+report = check("the kernel does not say when it had unpacked the initramfs: said, no number", 0, "| 0.40 | - |",
+               kernel="[    0.400000] Run /init as init process\n")
+if report and json.loads(report)["core-vm"][0]["initrd unpacked at"] is not None:
+    failed = 1
+    print("FAIL - the report has no number for it either")
+check("a variant without udev has no time of udev", 0, "| 0.30 | - | - | 0.02 |")
+
+check("the median at the budget", 0, "within the budget", readies=("1.90", "2.00", "2.90"))
+check("the median at 2.30 s, the end of the tolerance", 0, "by no more than a shared runner", readies=("1.90", "2.30", "2.90"))
+check("the median just above", 1, "FAIL - core-vm: OS-READY 2.31 s", readies=("1.90", "2.31", "2.90"))
+sys.exit(failed)

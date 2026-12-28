@@ -66,7 +66,7 @@ verify_alpine_keys() {
 # may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
 RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST OVERLAYS INITRD_COMPRESS"
 RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE"
-VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT"
+VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT INITRD_COMPRESS"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
 # D01.8, D02.8 (docs/versions.md): the release channels. PRODUCT_VERSION is X.Y.Z, or
 # X.Y.0-beta.N, which only the beta channel may carry.
@@ -932,6 +932,13 @@ rootfs() {
   for sv in $SERVICES_SYSINIT; do enable sysinit "$sv"; done
   for sv in $SERVICES_BOOT; do enable boot "$sv"; done
   for sv in $SERVICES_DEFAULT; do enable default "$sv"; done
+  # OpenRC's cache of what every service depends on, where it looks for one at boot. Without it
+  # each boot reads all the scripts in /etc/init.d first, longer than any service takes to start
+  # (T03.2). OpenRC makes a new one by itself when a file it was made from is newer.
+  chroot "$r" /usr/libexec/rc/bin/rc-depend -u >/dev/null && [ -s "$r/run/openrc/deptree" ] \
+    || die "OpenRC cannot read the dependencies of its services"
+  mkdir -p "$r/var/cache/rc" && mv "$r/run/openrc/deptree" "$r/run/openrc/depconfig" "$r/var/cache/rc/" \
+    && rm -rf "$r/run/openrc" || die "cannot write $r/var/cache/rc"
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
   # Left by the installation above, and no part of the image (D02.6): apk.log is apk's
   # record of it (the build's command line, paths and clock); /etc/machine-id is a random

@@ -1,6 +1,8 @@
 Drop-ins of test/ci.list: one file per task, named after its task id (T09.1.list), in the
 format of test/ci.list (comments, one shell command per line). test/ci-list.py runs the
 commands of test/ci.list first, then these files in the byte order of their names.
+A command passes if it ends with exit status 0 and prints at least one line "ok   - <check>"
+(or ran a test of Python's unittest); any other failed: it may have tested nothing (F121).
 A command listed twice anywhere, an empty or unreadable file, or a file here not named
 *.list is an error and nothing runs. Check with: python3 test/ci-list.py --list test/ci.list
 In CI the commands are divided over several machines (test/ci-parts.py), by the durations in
