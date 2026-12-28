@@ -82,6 +82,11 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
 | core-vm | every PR | every PR | nightly | n/a | n/a | n/a |
 | core-hw | every PR (linux-lts) | nightly | nightly (install -> reboot -> tests) | each release candidate | each release candidate | per report |
 | desktop | nightly (boot + sway up) | nightly | weekly | each release candidate | each release candidate | per report |
+- What runs (F159, 2026-12-28): the table says when a cell is meant to run. CI runs the "every PR"
+  cells, on every push (`test/matrix-test.sh`). No workflow has a schedule, so the nightly and weekly
+  cells run only when somebody starts them: two of them can be (`core-hw` and `desktop` iso,
+  `test/matrix run --nightly`), the others are `pending` in `test/matrix.toml`, each with its reason and
+  the tests that cover a part of it on every push.
 - "Every PR" cells must finish in 10 minutes total (budget, D10.3). Installed means the full
   installer run (D11.1) against a blank qcow2 with OVMF (D10.1's new `--disk` boot mode), then
   reboot and the same smoke tests, with and without LUKS2 and with and without Secure Boot
@@ -135,7 +140,7 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   What a test leaves for the report goes to out/ci and is joined there: no test reads what
   another one left. The part of the graphical smoke test records the film (F80), because the
   disk and its passphrase leave no machine; the job `test` makes it.
-- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes. T10.18 asks for
+- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes (there is no nightly run yet, D10.2). T10.18 asks for
   less than 25 minutes from the start of the first job to the end of the last test. With 82
   minutes of tests (the lists, the smoke test and the film) in ten parts it was 21.0 minutes in
   run 52137985131 (2026-12-27, no job waited for a runner): the build 9:50, the longest part
@@ -157,7 +162,8 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
 - Pinning: `recipe.lock` (exact `name-version-release` of every apk, produced by
   `build.sh lock`) is committed per release; release builds install exactly those versions
   from the mirror's archive (fallback: our mirror, D11.5) so a rebuild next year gets the same bytes.
-- Reproducibility check (job `repro`, per release candidate and nightly on `main`): build the image
+- Reproducibility check (as built: `test/reproducible.sh`, in every run of CI; planned as a job
+  `repro`, per release candidate and nightly on `main`): build the image
   twice in two fresh containers with the same `SOURCE_DATE_EPOCH` (the commit time),
   `TZ=UTC`, sorted cpio (`LC_ALL=C`, `--reproducible`), fixed mtimes, and compare `sha256`
   of `out/*.efi`. Pass = identical. Failure prints `diffoscope`'s first 200 lines as an artifact.

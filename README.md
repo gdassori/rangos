@@ -310,7 +310,9 @@ stays empty fails the test, and `site/check.py` refuses a site that shows an emp
 of the timings and sizes across runs.
 
 The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
-the tier it runs in (every pull request, nightly, weekly, each release candidate).
+the tier it is meant for (every pull request, nightly, weekly, each release candidate). CI runs
+the pull-request tier on every push; nothing starts the other tiers by itself, and a cell that
+is not written yet says so (`pending`).
 `test/matrix list` shows the cells, `test/matrix run --pr` runs those of the pull-request
 tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) and prints a
 table; a failing cell, or one that cannot run on the machine, makes it exit 1.
