@@ -157,7 +157,11 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     `/usr/share/PRODUCT_ID/desktop.packages`, which `build.sh` writes from the recipe; the installer
     (`desktop = "yes"`, D11.1) and `ao add PRODUCT_ID-desktop` / `ao rm PRODUCT_ID-desktop` read it. **That name
     becomes the real meta package (X21.4) once the repository of the project is published (T11.18)**: until then
-    `ao` puts the packages of the list in its place, and nothing else changes for the user then. The session files
+    `ao` puts the packages of the list in its place, and nothing else changes for the user then. `ao rm` of the name
+    takes every package of the list that `/etc/apk/world` has, also one that was asked for by its own name, and its
+    plan says so. The move to the real package has to put its name into `/etc/apk/world` where all of the list is
+    there, and take out the names of the list in the same commit, but for those the person wants to keep by name:
+    or they stay when the package goes. The session files
     (`session-sway`, the configurations, the wallpapers where the medium has them; without them the ground is
     the colour of the theme) are on every installed system, also one without the desktop, so that adding the
     packages later is all there is to it.
