@@ -739,7 +739,7 @@ systemd-boot signed install, `loader.conf`, UEFI entry + fallback path. Detail a
 
 ### T09.5 Verify lockdown + hardening cmdline on `linux-lts` [M4]
 Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/design/09-security.md`.
-- Status: [~] with Codex. Part 1 merged as d722b7c (PR 137; run 52315562373, 107 of 107): the seven sysctls of D09.11 hold in the Secure Boot guest and on an installed disk; measured: `linux-lts` has lockdown, `[none] integrity confidentiality`, so `[integrity]` is the goal and no alternative is needed. Open, part 2: the kernel parameters, in the recipe and in the installer's `/etc/kernel/cmdline`, with modules loading from the boot image and the disk, and the boot times before and after. It starts when T08.22 (PR 135) is in, since both touch the installer
+- Status: [~] with Codex. Part 1 merged as d722b7c (PR 137; run 52315562373, 107 of 107): the seven sysctls of D09.11 hold in the Secure Boot guest and on an installed disk; measured: `linux-lts` has lockdown, `[none] integrity confidentiality`, so `[integrity]` is the goal and no alternative is needed. Open, part 2: the kernel parameters, in the recipe and in the installer's `/etc/kernel/cmdline`, with modules loading from the boot image and the disk, and the boot times before and after. PR 140 (draft, e7d5acc), read, no blocker; first failed attempt: run 52337320240, part 9, only test/release.sh: `scripts/release` compares every ISO with the common command line; told
 - Depends: T02.7
 - Done-check: in QEMU with Secure Boot on, `cat /sys/kernel/security/lockdown` shows `[integrity]` (or the task records that Alpine lts cannot, with the alternative); `sysctl` list of D09.11 matches.
 - Out of scope: the signed loader install (T02.7); the secdb audit (T09.6).
@@ -1100,7 +1100,7 @@ Generations: `rang generations`, `rang rollback <gen>`, package cache of the las
 
 ### T11.17 `rang update check|apply|status` as an `apk` wrapper [M4]
 `rang update check|apply|status` as an `apk` wrapper against the two repositories (new, replaces T11.6) (D11.4, 09 D09.13/D09.14). Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] PR 138, c35285c: `rang update check|apply|status`; each look fetches every index anew, since `apk upgrade` goes on with an old one and ends with 0. Run 52321026618 green. Codex holds it, rightly: a repair ran before the packages of the upgrade were there, and the note of an update that was cut off was not durable nor enough to record it whole; with the worker. Not built: the daily timer and the word in `rang status`
+- Status: [~] PR 138, ed4e941: `rang update check|apply|status`; each look fetches every index anew, since `apk upgrade` goes on with an old one and ends with 0. Run 52321026618 of c35285c green; Codex's two points are corrected (1c3b9bc: everything is downloaded and verified before one transaction without network; the note of an update that was cut off is durable and enough to record it), read, and with Codex again; run 52347052986 green, 112 of 112, with the check of the certificates that could not be seen locally. Waits for Codex. Not built: the daily timer and the word in `rang status`
 - Depends: T11.5 (ISO unaffected), T09.12 (project repo), T03.10 (dispatcher skeleton)
 - Done-check: on an installed VM, `rang update check` reports a package available in a seeded project-repo branch without installing it (matches `apk upgrade --simulate`); `rang update apply` installs it and `apk info -e` confirms; pointing `/etc/apk/repositories` at a repo with a tampered index makes both commands fail with a signature error, not a silent install.
 - Out of scope: `rollback` (retired, 09 R09.10).
@@ -1145,7 +1145,7 @@ Chromium launcher on the apps sysroot. Detail and decisions: `plan/design/05-sof
 
 ### T07.7 Wayland renderer spike then build (D07.4) [M5]
 Wayland renderer spike then build (D07.4). Detail and decisions: `plan/design/07-views.md`.
-- Status: [ ]
+- Status: [~] started 2026-12-28 on branch task/T07.7: first the spike with its numbers, then the five views in windows of sway
 - Depends: T07.3, T08.3
 - Done-check: hello window of egui built in Alpine runs under sway in QEMU; size and RSS recorded here; then the 5 shipped views render and `grim` screenshots are committed.
 - Out of scope: GPU performance.
@@ -1159,7 +1159,7 @@ Portals and boxed apps. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.5 Agent window and screenshot helpers [M5]
 Agent window and screenshot helpers. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] in review 2026-12-28: PR 141 (dc67d02), read whole, no objection; waits for its CI and Codex's review. test/desk.sh 52 checks here, under emulation. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
+- Status: [~] PR 141 (dc67d02), read whole, no objection. First failed attempt: run 52341047773, part 8, test/desk.sh, only the region drawn with the mouse, probably a race of the test with slurp; with the worker, who proves the cause first. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
 - Depends: T06.2, T08.3, T03.10
 - Done-check: from the sandbox `grim` and `swaymsg` fail (no socket); `rang shot --window` prompts the human and returns a PNG only after a yes; every call appears in syslog; `rang net login --json`, `rang clip read --json`, `rang clip write --json`, `rang win list --json`, `rang win act --json` and `rang win agent --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: the broker itself.
@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [~] built 2026-12-28 (branch task/T09.18): test/vault-launcher.sh 47 checks here, under emulation, on an installed desktop. Read whole, no objection; one repair of test/priv.py runs before the pull request
+- Status: [~] PR 142, d489059, with Codex; run 52347593088. Read whole, no objection. test/vault-launcher.sh 47 checks on an installed desktop and test/priv.sh whole, both under emulation; a race of test/priv.py found and corrected on the way. First failed attempt: part 8, test/vault-launcher.sh: `show --briefly` ignores a key within 300 ms of the secret, which only KVM is fast enough to show; part 2 is red on F151, not caused by the task. Both with the worker, for one push
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
@@ -1476,6 +1476,7 @@ Open findings:
 - F148 (B, low; found 2026-12-28 by the check of T11.11's pages): on an installed system `vw catalog build` makes no entry for `rang`, `ao` and `vw`: no apk package owns them (the installer copies them as plain files, `install_ao`), and the builder leaves out what nobody owns unless it came with the image (`views/vw/src/catalog.rs`, `inputs`). So the agent and `vw catalog find` do not know our own commands there, although the seed has entries for them. Goes away with the packages of T11.18; until then the builder could take the files that `install_ao` lists. Not owned
 - F149 (B, low; found 2026-12-28 in T09.18): on the desktop the first key pressed after any change of console does not arrive: sway 1.12 loses it, after a plain `chvt` too (measured under emulation). So the first key after every question on console 12 is lost, a Ctrl+V for the password too. Written in D09.16. To see: whether it is so on real hardware, and whether a newer sway or wlroots has it. Not owned
 - F150 (B, low; found 2026-12-28 in T09.18): after `rang vault copy` from the launcher the screen looks the same after a yes and after a no. With T08.5 (notify-send, mako) a notification can say 'copied, for 45 s'. To do when both are on main. Not owned
+- F151 (B, 2026-12-28, run 52347593088, part 2): `rang vault wifi-load` said once that NetworkManager "has not taken" a new network, exit 1, although the next network and the next try of the same one were taken; `has()` in cli/src/vaultwifi.rs calls every failure of nmcli a refusal and throws its words away. The cause is not known yet; with the worker of T09.18.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
