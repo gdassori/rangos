@@ -531,9 +531,9 @@ Boxes: podman rootless, distrobox, `ao --deb`. Detail and decisions: `plan/desig
 
 ### T05.8 External repository management [M3]
 External repository management. Detail and decisions: `plan/design/05-software.md`.
-- Status: [~] with a new worker since 2026-12-28, branch task/T05.8; read by the orchestrator before the first push.
+- Status: [~] with a new worker since 2026-12-28, branch task/T05.8; read by the orchestrator before the first push. Code and test at 7db72df, not pushed: `test/repo.sh` whole in a container with a real box, every line of the Done-check, the installed disk replaced by a stand-in. Read by the orchestrator: one finding (two damaged key files stop each other's repair), with the worker; then one run in a VM. Decided: the question is not the broker's, for a box and its repositories are the account's own files (D05.7).
 - Depends: T05.3, T03.10
-- Done-check: `rang repo add vscode ... --key key.asc` shows the fingerprint and needs confirmation; the repo works inside box `deb` only; a changed key makes `apt update` in the box fail until re-approved; `/data/logs/software.log` has one line per action.
+- Done-check: `rang repo add vscode ... --key key.asc` shows the fingerprint and needs confirmation; the repo works inside box `deb` only; a changed key makes `apt update` in the box fail until re-approved; `~/.local/state/PRODUCT_ID/software.log` has one line per action (there is no `/data` any more, and nothing here is root's).
 - Out of scope: apk third-party repositories.
 
 ### T06.2 `os-privd`, `rang priv`, the prompt VT, policy, audit [M3]
