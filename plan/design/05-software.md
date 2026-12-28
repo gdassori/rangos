@@ -425,6 +425,17 @@ design (9, 6); views (7).
     package of the list that is not in the box (its file was missing at a reset) is known from the list of all packages.
   - A reset needs the network and is refused without. Only the box `deb` can be reset: of others nobody recorded the content.
     `rang box list` shows them; there is no `--box` or `--image` yet, `distrobox create` does that.
+  - *Every start of the box has a pipe of its own* (F125). `distrobox enter` on a box that does not run waits for "set up" on a
+    named pipe in its cache directory, called after the box. Of two that start one box at once each takes lines of the other's,
+    until one waits for ever: seen with two exported commands at once after a stop (7 rounds of 10), and with the `distrobox
+    enter` a killed reset leaves behind (1 of 12). So the exported script starts a stopped box with a call of its own, and that
+    call, like the one of `ao`, gets a new, empty `XDG_CACHE_HOME`; the command after it finds the box running and has the
+    person's. Not a lock: it would go with the killed request, while the `distrobox enter` that request started goes on
+    reading; and handed down to that program it would stay held by the box, for as long as the box runs.
+  - *What stands still is given up after 10 minutes*, not what is slow (F125): podman waits without an end for a server that is
+    there and says nothing. For the image that is the bytes podman reads, for the set-up of the box the bytes in it; less
+    than 64 KiB in 10 minutes counts as nothing. A request says before the download and before the set-up what it waits for.
+    3 hours stay as the limit for all of a step.
   - *1.5 GiB have to be free* before a box is made (the block on new boxes that D04.10 left to this task). Nothing here runs
     `podman system prune`.
   - *Packages of a vendor's repository* (`@microsoft` in the table of commands) need that repository in the box first: the

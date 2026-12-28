@@ -71,7 +71,10 @@ fpr1=$(cat "$fix/fpr1") fpr2=$(cat "$fix/fpr2")
 grouped() { echo "$1" | sed 's/..../& /g; s/ $//'; }
 www64=$(base64 -w0 < "$fix/www.tar.gz")
 
+export CMD_TIMEOUT=${CMD_TIMEOUT:-900}
+step=$((CMD_TIMEOUT / 3)) # seconds for one step in the guest: more than the longest, a new box
 script=$(cat <<'GUEST'
+T="timeout @STEP@"
 conf=$HOME/.config/@ID@/deb-repos
 log=$HOME/.local/state/@ID@/software.log
 # etc <TAG>: the state of the /etc repository, as root sees it.
@@ -110,17 +113,17 @@ echo "NOTHING: $(ls "$conf" "$log" 2>/dev/null | wc -l)"
 # Done-check: typed at the terminal, which asks. There is no box yet; the one that is made then
 # has the repository, and `ao --deb` finds its package by name.
 rang repo add vscode $url stable main --key www/key1.asc; echo "ADD-RC=$?"
-ao --deb --yes t058-tool; echo "DEB-RC=$?"
-t058-tool first </dev/null; echo "TOOL-RC=$?"
+$T ao --deb --yes t058-tool; echo "DEB-RC=$?"
+$T t058-tool first </dev/null; echo "TOOL-RC=$?"
 rang repo list
 echo "JSON: $(rang repo list --json)"
 
 # In this box only, and for this repository only.
 etc ETC-AFTER
 echo "ETC-NAMES-IT: $(doas grep -rl 127.0.0.1:8058 /etc 2>/dev/null | wc -l)"
-echo "NEW-CONTAINER: $(podman run --rm docker.io/library/debian:trixie sh -c 'ls /etc/apt/sources.list.d /etc/apt/keyrings | grep -c rang')"
+echo "NEW-CONTAINER: $($T podman run --rm docker.io/library/debian:trixie sh -c 'ls /etc/apt/sources.list.d /etc/apt/keyrings | grep -c rang')"
 # up: what a person types in the box.
-up() { podman exec --user root deb apt update 2>&1; echo "$1=$?"; }
+up() { $T podman exec --user root deb apt update 2>&1; echo "$1=$?"; }
 up UPDATE-RC
 # The same vendor under another name, for which nobody approved a key.
 podman exec --user root deb sh -c "printf 'Types: deb\nURIs: http://localhost:8058\nSuites: stable\nComponents: main\n' > /etc/apt/sources.list.d/own.sources"
@@ -156,7 +159,7 @@ echo "LOG-MODE: $(stat -c '%a %U' "$log")"
 kill $nc
 GUEST
 )
-script=$(printf '%s\nsync; echo "SYNCED=$?"' "$script" | sed -e "s|@ID@|$PRODUCT_ID|g" -e "s|@WWW@|$www64|" -e "s|@FPR1@|$fpr1|g" -e "s|@FPR2@|$fpr2|g" -e "s|@GROUPED2@|$(grouped "$fpr2")|")
+script=$(printf '%s\nsync; echo "SYNCED=$?"' "$script" | sed -e "s|@ID@|$PRODUCT_ID|g" -e "s|@WWW@|$www64|" -e "s|@STEP@|$step|" -e "s|@FPR1@|$fpr1|g" -e "s|@FPR2@|$fpr2|g" -e "s|@GROUPED2@|$(grouped "$fpr2")|")
 
 # --- 1. a fresh install, and the one boot. ---
 rc=0
@@ -171,7 +174,6 @@ else
 fi
 export PASSPHRASE_FILE=$passf LOGIN_USER=$DEFAULT_USER LOGIN_PASS_FILE=$userpassf NET=1
 export CONFIRM_PROMPT='rang repo: proceed\? \[y/N\] '
-export CMD_TIMEOUT=${CMD_TIMEOUT:-2400}
 out=$(qemu_py "$img" diskboot "$script") || true
 for f in "$passf" "$userpassf"; do
 	if printf '%s\n' "$out" | grep -qF -f "$f" || grep -qaF -f "$f" "$ROOT/out/test/serial.log"; then

@@ -821,15 +821,20 @@ mod tests {
         assert_eq!(f.call(&["hello"], true).0, 0);
         assert_eq!(f.repo(&["list"]).1, format!("vscode  deb {URL} stable main\n  key {}\n", grouped(TWO_IS)));
 
-        // Gone, after a question.
+        // Gone, after a question. Each start of the box has a cache directory of its own (F125).
+        std::fs::remove_file(f.dir.join("pipes")).unwrap();
+        assert_eq!(f.repo(&["add", "vscode", "--key", &k, "--fingerprint", TWO_IS]).0, 0);
         assert_eq!(f.repo(&["rm", "vscode"]).0, 2);
+        let pipes = std::fs::read_to_string(f.dir.join("pipes")).unwrap();
+        let own: std::collections::BTreeSet<&str> = pipes.lines().filter(|d| d.starts_with(std::env::temp_dir().to_str().unwrap()) && !std::path::Path::new(d).exists()).collect();
+        assert!(own.len() == 2 && pipes.lines().count() == 2, "{pipes}");
         assert!(f.b.repo_file("vscode").exists());
         assert_eq!(f.repo(&["rm", "other", "--yes"]).0, 1);
         let (code, _, err) = f.repo(&["rm", "vscode", "--yes"]);
         assert_eq!((code, err.as_str()), (0, ""));
         assert!(!f.script().contains("vscode") && f.b.repo_names().unwrap().is_empty() && !f.b.key_file("vscode").exists());
         let actions: Vec<String> = f.software().iter().map(|l| l.split('"').nth(7).unwrap().to_string()).collect();
-        assert_eq!(actions, ["repo-add", "repo-key", "repo-rm"]);
+        assert_eq!(actions, ["repo-add", "repo-key", "repo-add", "repo-rm"]);
         assert!(f.software()[1].contains(&format!("\"name\":\"vscode\",\"url\":\"{URL}\"")) && f.software()[1].contains(TWO_IS));
     }
 

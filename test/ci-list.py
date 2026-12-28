@@ -11,6 +11,11 @@ output (stdout and stderr together) is passed through to this script's stdout as
 inside a `::group::` block, and the lines a test prints for its own checks are counted:
 a line starting with `ok` followed by a blank is one passed check, a line starting with
 `FAIL` one failed check (the convention of test/installer.sh and the other tests here).
+What Python's unittest says at its end counts too: `Ran 7 tests in 0.1s` are seven passed
+checks once its own `OK` has followed, less those that `OK (skipped=2)` names; with `FAILED`
+in its place none passed, and at least one check failed. Lines of others may stand between.
+A command passes if it ends with exit status 0 and at least one check passed: one that ends
+with 0 and says of no check that it passed tested nothing, as far as anybody can see (F121).
 
 Drop-ins: the directory next to <list> named after it with `.d` in place of `.list`
 (test/ci.d for test/ci.list) holds more lists in the same format, one file per task, so
@@ -22,6 +27,12 @@ order, each file's lines in order. Nothing runs, and the exit status is 2, if:
   - the directory holds anything not named `*.list`, except the file `README`.
 A directory that does not exist is no drop-ins.
 
+A command that has not ended after LIMIT seconds, output and all, has failed (F125): it is
+ended with every process of its group and every container it started on a directory below
+this one, and the next command runs. Of the guest's serial log no character is printed, only
+which of the MARKERS came last: a console shows what is typed and what is for the user's eyes
+only, and no search for the known secrets finds all of that.
+
 `--list` runs nothing: it prints one `<file>:<line>: <command>` line per command, in the
 order they would run, after the same checks.
 
@@ -32,12 +43,31 @@ if any command failed, 0 otherwise, 2 on a usage error or a list error.
 import json
 import os
 import re
+import signal
+import stat
 import subprocess
 import sys
+import threading
 import time
 
 OK_RE = re.compile(rb"^ok\s")
 FAIL_RE = re.compile(rb"^FAIL\b")
+UNITTEST_RE = re.compile(rb"^Ran (\d+) tests? in ")
+VERDICT_RE = re.compile(rb"^(OK|FAILED|NO TESTS RAN)(?: \((?:.*\bskipped=(\d+))?.*\))?\s*$")
+SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check>`, nor did a test of unittest pass: did it test anything?"
+# Seconds a command may take: four times the slowest one under KVM (test/ci-seconds), and
+# half of what the job has (timeout-minutes of `part` in vm.yml). Longer without KVM.
+LIMIT = float(os.environ.get("CI_LIST_LIMIT", "1200"))
+GRACE = 10  # seconds a command has to end by itself after SIGTERM
+SERIAL = "out/test/serial.log"
+SERIAL_BYTES = 1 << 20  # how much of its end is looked at
+# Whole lines of the serial log, and what is said of them. Colours may come before one.
+MARKERS = (
+    (re.compile(rb"OS-READY"), "the guest was up"),
+    (re.compile(rb"@@B42@@"), "a script of the test had begun in the guest"),
+    (re.compile(rb"@@E\d{1,3}@@"), "a script of the test had ended in the guest"),
+)
+COLOUR_RE = re.compile(rb"^(?:\x1b\[[0-9;]*m)*")
 
 
 class ListError(Exception):
@@ -96,27 +126,143 @@ def entries(list_path):
     return found
 
 
+def serial_state():
+    """What tells one serial log from another, and one that has grown; None: there is none."""
+    try:
+        st = os.lstat(SERIAL)
+        return st.st_ino, st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def serial_marker(before):
+    """Where the guest stood, if the serial log is not as it was <before>, as text to print."""
+    if serial_state() in (None, before):
+        return "no serial log of this command"
+    try:
+        # A fifo or a device in its place is not waited for, a link not followed.
+        with open(os.open(SERIAL, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return f"{SERIAL} is not a file"
+            start = f.seek(max(0, st.st_size - SERIAL_BYTES))
+            # Not the piece of a line at either end: whole lines only.
+            lines = f.read(SERIAL_BYTES).split(b"\n")[1 if start else 0:-1]
+    except OSError as e:
+        return f"{SERIAL} cannot be read: {e.strerror}"
+    for line in reversed(lines):
+        for marker, label in MARKERS:
+            if marker.fullmatch(COLOUR_RE.sub(b"", line).rstrip(b"\r")):
+                return f"the last known marker in {SERIAL}: {label}"
+    return f"no known marker in {SERIAL}"
+
+
+def docker(*args):
+    """What a docker command prints; None if it failed, did not answer, or is not there."""
+    try:
+        r = subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def containers():
+    """The running containers, each with what it has mounted; None if that is not known."""
+    listed = docker("ps", "--no-trunc", "--format", "{{.ID}} {{.Mounts}}")
+    return None if listed is None else {name: mounts.split(",") for name, _, mounts in (x.partition(" ") for x in listed.splitlines())}
+
+
+def end_containers(before):
+    """Kills the containers that are not in <before> and have a file or a directory below the
+    current one mounted: on a machine with other work, those of others stay. Without both
+    lists none is killed. Returns whether they were there."""
+    now = containers() if before is not None else None
+    if now is None:
+        return False
+    here = os.path.realpath(".")
+    for name in now.keys() - before.keys():
+        if any(m == here or m.startswith(here + "/") for m in now[name]):
+            docker("kill", name)
+    return True
+
+
+def end(proc, before):
+    """Ends the command <proc>, the processes of its group and its containers. The client of
+    docker does not end by a signal while its container runs: the container goes too, and
+    once more after the last process that could have started another. Returns whether the
+    containers could be looked for that last time."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        looked = end_containers(before)
+        try:
+            proc.wait(GRACE)
+        except subprocess.TimeoutExpired:
+            pass
+    return looked
+
+
 def run_one(cmd):
     out = sys.stdout.buffer
     out.write(f"::group::{cmd}\n".encode())
     out.flush()
+    before = containers()
+    serial = serial_state()
     start = time.monotonic()
     ok = fail = 0
+    units = None  # what a `Ran N tests` said, until its verdict comes
     proc = subprocess.Popen(
-        ["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        ["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
     )
-    for line in proc.stdout:
-        out.write(line)
-        out.flush()
-        if OK_RE.match(line):
-            ok += 1
-        elif FAIL_RE.match(line):
+
+    def read():
+        nonlocal ok, fail, units
+        for line in proc.stdout:
+            out.write(line)
+            out.flush()
+            if OK_RE.match(line):
+                ok += 1
+            elif FAIL_RE.match(line):
+                fail += 1
+            elif m := UNITTEST_RE.match(line):
+                units = int(m.group(1))
+            elif units is not None and (m := VERDICT_RE.match(line)):
+                if m.group(1) == b"OK":
+                    ok += max(0, units - int(m.group(2) or 0))
+                elif m.group(1) == b"FAILED":
+                    fail = max(1, fail)  # unittest has a `FAIL: ` line for a failure, none for an error
+                units = None
+
+    reader = threading.Thread(target=read, daemon=True)
+    try:
+        reader.start()
+        reader.join(LIMIT)
+        hung = reader.is_alive()
+        if not hung:
+            try:
+                proc.wait(max(1, start + LIMIT - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                hung = True
+        if hung:
+            looked = end(proc, before)
+            reader.join(GRACE)
             fail += 1
-    rc = proc.wait()
+            if not looked:
+                out.write(b"\nci-list: docker did not say which containers run, or ran before: none was killed\n")
+            # After the end, which nothing here can keep from happening.
+            out.write(f"\nci-list: {serial_marker(serial)}\nFAIL - ci-list: `{cmd}` had not ended after {LIMIT:g} s and was stopped\n".encode())
+    except KeyboardInterrupt:  # the command has a process group of its own: ^C did not reach it
+        end(proc, before)
+        raise
+    rc = proc.returncode or int(hung)
     seconds = round(time.monotonic() - start)
+    if rc == 0 and ok <= 0:
+        out.write(f"ci-list: {SILENT}\n".encode())
     out.write(b"::endgroup::\n")
     out.flush()
-    return {"cmd": cmd, "result": "pass" if rc == 0 else "fail", "seconds": seconds, "ok": ok, "fail": fail}
+    return {"cmd": cmd, "result": "pass" if rc == 0 and ok > 0 else "fail", "seconds": seconds, "ok": ok, "fail": fail}
 
 
 def table(results):
