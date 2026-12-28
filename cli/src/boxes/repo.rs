@@ -413,6 +413,14 @@ impl Boxes {
         let found = self.look()?;
         let there = found.good().is_some();
         self.say_broken(&a.name, io).map_err(unchanged)?;
+        // What an add that fails puts back. A file that is there and cannot be read would be lost.
+        let files = [self.key_file(&a.name), self.repo_file(&a.name)];
+        let old = |f: &PathBuf| match std::fs::read(f) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(unchanged(format!("cannot read {}: {e}", f.display()))),
+        };
+        let before = [old(&files[0])?, old(&files[1])?];
         let was = self.record_of(&a.name);
         let repo = match asked {
             Some(r) => r,
@@ -448,8 +456,6 @@ impl Boxes {
             self.start()?;
         }
         // The key first: a record without its key is refused until the key is approved again.
-        let files = [self.key_file(&repo.name), self.repo_file(&repo.name)];
-        let before = files.each_ref().map(|f| std::fs::read(f).ok());
         let done = (|| {
             let synced = write(&files[0], &key, 0o644)?.and(write(&files[1], repo.text().as_bytes(), 0o644)?);
             if there {
@@ -836,6 +842,39 @@ mod tests {
         let actions: Vec<String> = f.software().iter().map(|l| l.split('"').nth(7).unwrap().to_string()).collect();
         assert_eq!(actions, ["repo-add", "repo-key", "repo-add", "repo-rm"]);
         assert!(f.software()[1].contains(&format!("\"name\":\"vscode\",\"url\":\"{URL}\"")) && f.software()[1].contains(TWO_IS));
+    }
+
+    #[test]
+    fn a_file_that_is_there_and_cannot_be_read_is_never_taken_for_none() {
+        let f = Fake::new("repo-unread");
+        let k = f.key(ONE);
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        let words = ["add", "vscode", URL, "stable", "main", "--key", &k, "--fingerprint", ONE_IS];
+        assert_eq!(f.repo(&words).0, 0);
+        let no_apt = "podman exec --user root --env RANG_REPO_ADD=1 deb apt-get -o Dir::Etc::sourcelist";
+        let files = [f.b.key_file("vscode"), f.b.repo_file("vscode")];
+        let good = files.each_ref().map(|f| std::fs::read(f).unwrap());
+        for (n, file) in files.iter().enumerate() {
+            // A link to a directory: root cannot read it either, but it can be replaced and removed.
+            std::fs::remove_file(file).unwrap();
+            std::os::unix::fs::symlink(&f.dir, file).unwrap();
+            f.fail(no_apt);
+            f.log();
+            let (code, _, err) = f.repo(&words);
+            assert!(code == 1 && err.contains(&format!("rang repo: cannot read {}: Is a directory", file.display())) && err.ends_with("; nothing was changed\n"), "{err}");
+            assert_eq!(std::fs::read_link(file).unwrap(), f.dir);
+            assert_eq!(std::fs::read(&files[1 - n]).unwrap(), good[1 - n]);
+            assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
+            std::fs::remove_file(file).unwrap();
+            std::fs::write(file, &good[n]).unwrap();
+        }
+        // A record that is read and makes no sense: it comes back when the add fails, and can be written anew.
+        std::fs::write(&files[1], b"nonsense \xff\n").unwrap();
+        assert_eq!(f.repo(&words).0, 1);
+        assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), [good[0].clone(), b"nonsense \xff\n".to_vec()]);
+        f.fail("");
+        assert_eq!(f.repo(&words).0, 0);
+        assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), good);
     }
 
     #[test]

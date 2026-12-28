@@ -753,7 +753,7 @@ popcon header). Entry count and file sizes are estimates until T05.5 runs the ge
       `APT::Update::Error-Mode "any"` with its first repository. A repository that cannot be reached is then an error as well;
       `ao --deb` goes on with the lists it has, as before. After apt's own message, which names the missing key, a hook of ours
       in the box says what to do. The new key is shown beside the approved one. A key the repository does not work with
-      is not kept: everything is put back.
+      is not kept: everything is put back. So an old key or record that is there and cannot be read stops the request first.
     - The key file in the home is not the approved one any more. The box has its own copy, so apt never uses the other file; a
       hook compares the two before an update and fails, and `ao --deb` and `rang box reset` refuse. `rang repo add` and
       `rang repo rm` of another repository do not: they name the one that is not in order, the box keeps what it has of it, and
