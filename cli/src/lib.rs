@@ -5,7 +5,7 @@
 //! `<verb> --help`), the man page and exit codes only.
 //! A verb's real logic belongs to the task named in its `task` field; until that
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
-//! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
+//! a one-line notice, and exits 0). Landed so far: `ao --sandbox` (T05.9, `sandbox`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
@@ -21,7 +21,6 @@ use std::process::ExitCode;
 pub mod agent;
 mod agentfile;
 pub mod apkver;
-pub mod app;
 pub mod audit;
 pub mod backup;
 mod boxes;
@@ -39,6 +38,7 @@ pub mod privd;
 pub mod privcmd;
 pub mod privtty;
 pub mod repair;
+mod sandbox;
 pub mod session;
 mod sha256;
 mod sub;
@@ -79,7 +79,7 @@ pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardwar
 /// their row of the table and stops there. A stub needs no entry. A built verb that is not
 /// listed is handed `--help` like any other word, below its row: it has to answer it.
 const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
-    &[("rang", "apply"), ("rang", "diff"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--deb"), ("ao", "--app"), ("ao", "mise")];
+    &[("rang", "apply"), ("rang", "diff"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--deb"), ("ao", "mise")];
 
 pub const RANG: Table = Table {
     bin: "rang",
@@ -123,7 +123,7 @@ pub const AO: Table = Table {
         Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2", run: Some(|args, out, err| add_or_try(pkg::Verb::Try, args, out, err)) },
         Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Rm, args, out, err)) },
         Verb { name: "--deb", group: "software", summary: "install a .deb file or package in the box `deb`", task: "T05.3", run: Some(boxes::run_deb) },
-        Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9", run: Some(app::run_live) },
+        Verb { name: "--sandbox", group: "software", summary: "run a package apart from your files, in a root of its own", task: "T05.9", run: Some(sandbox::run) },
         Verb { name: "mise", group: "software", summary: "install mise, and language toolchains through it", task: "T05.7", run: Some(mise::run) },
         Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2", run: None },
         Verb { name: "list", group: "software", summary: "list installed packages", task: "T05.2", run: None },
@@ -454,6 +454,7 @@ pub fn man_page(table: &Table) -> String {
         s += ".PP\n";
         s += "The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false, and the same for each language mise can also build from source, MISE_NODE_COMPILE, MISE_PYTHON_COMPILE, MISE_RUBY_COMPILE and MISE_ERLANG_COMPILE (prebuilt toolchains only: none of the four is compiled on this machine, and one with no prebuilt build for musl, as ruby and erlang have none today, fails with a message instead; a tool that is always built from its source, such as a crate asked for as cargo:\\fIname\\fR, is not covered), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \\(lqmise reshim\\(rq after \\(lqnpm install \\-g\\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system. \\(lqao mise \\fItool\\fR\\(rq gives mise these MISE_ settings itself, whatever the environment it is called from has (a service has read no login profile; a caller may ask for a compile); for a compile, call mise with the setting of that language set to true.\n";
         s += &boxes::man_deb();
+        s += &sandbox::man();
         s += &cnf::man();
     }
     if table.bin == "rang" {
@@ -762,6 +763,7 @@ mod tests {
                     ("rang", "repair") => repair::USAGE.to_string(),
                     ("rang", "priv") => privcmd::HELP.to_string(),
                     ("rang", "box") => boxes::USAGE.to_string(),
+                    ("ao", "--sandbox") => sandbox::USAGE.to_string(),
                     ("rang", "power") => power::USAGE.to_string(),
                     ("rang", "brightness") => power::BRIGHTNESS_USAGE.to_string(),
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),

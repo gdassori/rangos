@@ -647,7 +647,8 @@ install_locked() {
 # kernel, whoever made it (install_boot_image).
 # dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
 # podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc podman distrobox"
+# bubblewrap (T05.9, D05.2, 66 KiB): makes the sandboxes of `ao --sandbox`.
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc podman distrobox bubblewrap"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi

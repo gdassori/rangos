@@ -190,7 +190,7 @@ fn list_text(list: &List) -> String {
 }
 
 /// The commands among the files of a package (`dpkg-query -L`): name and path in the box.
-fn commands_in(files: &str) -> BTreeMap<String, String> {
+pub(crate) fn commands_in(files: &str) -> BTreeMap<String, String> {
     files
         .lines()
         .filter_map(|f| {
@@ -286,7 +286,7 @@ fn free_mib(df: &str) -> Option<u64> {
 
 /// Of a change that is in place: `Err` if it is not known to be safely on the disk too. That is
 /// no failed change: nothing may be put back for it, and nothing it replaces removed.
-type Synced = Result<(), String>;
+pub(crate) type Synced = Result<(), String>;
 
 /// Opens a directory, and makes it before if it is not there. One that cannot be opened cannot
 /// be synced later: this comes before any change in it.
@@ -302,7 +302,7 @@ fn sync_dir(dir: &std::fs::File, path: &Path) -> Synced {
 
 /// Writes `bytes` to `path` in one step, with the mode `mode`. `Err`: `path` is as it was. When
 /// it is `Synced`, what is done after it cannot get to the disk before it, whenever the power goes.
-fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<Synced, String> {
+pub(crate) fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<Synced, String> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     let open = open_dir(dir)?;
     let new = dir.join(format!(".new-{}", std::process::id()));

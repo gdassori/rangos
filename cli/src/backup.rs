@@ -25,8 +25,7 @@
 //! Exit status: 0 done; 1 the command failed (not initialised, no `restic`, `restic`
 //! failed); 2 usage error; 3 not run as root.
 //!
-//! Split like `app.rs`: argument, rule and command-line construction is pure and
-//! unit-tested here; `run_live` does the file and process work, which the end-to-end test
+//! Argument, rule and command-line construction is pure and unit-tested here; `run_live` does the file and process work, which the end-to-end test
 //! `test/backup.sh` covers on an installed system.
 use std::io::Write;
 use std::os::fd::AsFd;

@@ -29,8 +29,6 @@ installer "Install the system onto a disk: plan, run, wizard steps"
   sub plan run next step get set net-state help
   try installer net-state
   destructive run
-os-app "Run a program from the apps sysroot, optionally in a sandbox"
-  sub export
 
 # --- what the shipped views use ---
 ip@iproute2 "Show and change network interfaces, addresses, routes"
