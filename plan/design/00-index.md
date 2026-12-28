@@ -33,6 +33,7 @@ Where an area file contradicts them, the area file wins, and it says so explicit
 | - | Cross-area decisions X1-X17 (binding) | 00-cross-area.md | orchestrator |
 | - | Conflicts and gaps not covered by X1-X17 | 00-conflicts.md | consolidation |
 | 1a | Product name study (decided: Rang OS) | 01a-name.md | W5 |
+| 15 | Independent review at the exit of M1 and M2 (T10.10, 2026-12-28) | 15-review-m1-m2.md | fresh reader |
 
 ## Template for every area file
 

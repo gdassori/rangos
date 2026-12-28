@@ -333,7 +333,7 @@ CI KVM probe. Detail and decisions: `plan/design/10-quality.md`.
 
 ### T10.10 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary [M1]
 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary. Detail and decisions: `plan/design/10-quality.md`.
-- Status: [ ]
+- Status: [~] M1 and M2 reviewed 2026-12-28: `plan/design/15-review-m1-m2.md`. No blocker; nine findings of class B, F152 to F160, each carried below with an owner. Neither milestone can be closed yet: M1 waits for T01.1, T11.8 and T11.13, M2 for T05.12, T06.1, T06.6, T07.5, T11.4 and T11.15. M3 comes at its exit
 - Depends: none
 - Done-check: the review file is committed and every B finding is closed or carried with an owner.
 - Out of scope: fixing A findings.
@@ -1044,7 +1044,7 @@ Repeatability test: machine A changed, machine B rebuilt from it, compared (ruli
 
 ### T11.19 `rang rebuild`: install a new machine from an `/etc` repository [M4]
 `rang rebuild`: install a new machine from an `/etc` repository (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/11-distribution.md`.
-- Status: [~] built 2026-12-28 (branch task/T11.19), test/rebuild.sh 37 checks here, under emulation. Held by my review: the summary before the yes says 'as in a fresh installation' for a repository that hides an administrator, a job of root or a rule of doas (four ways proven: a link in place of a directory, part of a crontab line, a second name for the group's number, .gitattributes). With the worker
+- Status: [~] PR 143 (e8cfede), with Codex; run 52364531539 green. Waits for the review. Read whole twice; the seven ways round the review of a repository found the first time are closed. test/rebuild.sh 40 checks. Not verified: the disk installed from a bundle, from_packages = newest beyond the question. The UKI of core-vm is 24.2 MB of 25. One conflict with T11.17 in cli/src/lib.rs: both rows stay
 - Depends: T11.1, T05.11, T09.14
 - Done-check: `installer run --from <bundle or git url>` on a blank qcow2 reproduces a machine installed and changed earlier: the same `world.lock`, the same `/etc` tree except the machine-local files of X22 (hostname asked, new UUIDs, new SSH host keys), `rang diff` clean on first boot; the source repository contains no secret (checked).
 - Out of scope: user data (rang backup), dotfiles.
@@ -1159,7 +1159,7 @@ Portals and boxed apps. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.5 Agent window and screenshot helpers [M5]
 Agent window and screenshot helpers. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] PR 141 (62a9d34), read whole, no objection, with Codex; run 52357899668. First failed attempt: run 52341047773, part 8, test/desk.sh; cause shown: under KVM the kernel gives no relative movement of QEMU's own mouse, so the test drew nothing; it has a tablet now, the product did not change. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
+- Status: [~] PR 141 (62a9d34), read whole, no objection, with Codex; run 52357899668 green. Waits for the review. First failed attempt: run 52341047773, part 8, test/desk.sh; cause shown: under KVM the kernel gives no relative movement of QEMU's own mouse, so the test drew nothing; it has a tablet now, the product did not change. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
 - Depends: T06.2, T08.3, T03.10
 - Done-check: from the sandbox `grim` and `swaymsg` fail (no socket); `rang shot --window` prompts the human and returns a PNG only after a yes; every call appears in syslog; `rang net login --json`, `rang clip read --json`, `rang clip write --json`, `rang win list --json`, `rang win act --json` and `rang win agent --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: the broker itself.
@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [~] PR 142, d489059, with Codex; run 52347593088. Read whole, no objection. test/vault-launcher.sh 47 checks on an installed desktop and test/priv.sh whole, both under emulation; a race of test/priv.py found and corrected on the way. First failed attempt: part 8, test/vault-launcher.sh: `show --briefly` ignores a key within 300 ms of the secret, which only KVM is fast enough to show; part 2 is red on F151, not caused by the task. Both with the worker, for one push
+- Status: [~] PR 142 (c70495d), read whole, no objection, with Codex; run 52362571395 green, 112 of 112. Waits for the review. test/vault-launcher.sh 47 checks on an installed desktop, test/vault-use.sh 48 and test/priv.sh whole. First failed attempt: run 52347593088: `show --briefly` lost a key that came within 300 ms of the secret (corrected: the input is emptied before it is shown), and F151 (corrected here)
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
@@ -1476,7 +1476,16 @@ Open findings:
 - F148 (B, low; found 2026-12-28 by the check of T11.11's pages): on an installed system `vw catalog build` makes no entry for `rang`, `ao` and `vw`: no apk package owns them (the installer copies them as plain files, `install_ao`), and the builder leaves out what nobody owns unless it came with the image (`views/vw/src/catalog.rs`, `inputs`). So the agent and `vw catalog find` do not know our own commands there, although the seed has entries for them. Goes away with the packages of T11.18; until then the builder could take the files that `install_ao` lists. Not owned
 - F149 (B, low; found 2026-12-28 in T09.18): on the desktop the first key pressed after any change of console does not arrive: sway 1.12 loses it, after a plain `chvt` too (measured under emulation). So the first key after every question on console 12 is lost, a Ctrl+V for the password too. Written in D09.16. To see: whether it is so on real hardware, and whether a newer sway or wlroots has it. Not owned More of it 2026-12-28 (T08.5): after any question on console 12 the desktop has neither keyboard nor mouse until the first event, and more than one key can be lost to the window: `hello` arrived as `lo` under emulation. So it is seen by everybody who types right after a yes: to be done before T11.2, with a look at wlroots' libinput backend.
 - F150 (B, low; found 2026-12-28 in T09.18): after `rang vault copy` from the launcher the screen looks the same after a yes and after a no. With T08.5 (notify-send, mako) a notification can say 'copied, for 45 s'. To do when both are on main. Not owned
-- F151 (B, 2026-12-28, run 52347593088, part 2): `rang vault wifi-load` said once that NetworkManager "has not taken" a new network, exit 1, although the next network and the next try of the same one were taken; `has()` in cli/src/vaultwifi.rs calls every failure of nmcli a refusal and throws its words away. The cause is not known yet; with the worker of T09.18.
+- F151 (B, 2026-12-28, run 52347593088, part 2): `rang vault wifi-load` said once that NetworkManager "has not taken" a new network, exit 1, although the next network and the next try of the same one were taken; `has()` in cli/src/vaultwifi.rs calls every failure of nmcli a refusal and throws its words away. Cause, 2026-12-28: `nmcli -s` itself now and then has no passphrase of a profile that has one, and ends with 0 (26 of 1000 questions). Corrected in PR 142 (d0c85c4): the passphrase is not asked back; what `connection load` names on stderr and the list of profiles decide. 12 of 500 rounds failed before, 0 of 2000 after.
+- F152 (B, security; T10.10): the release live image gives a root shell without a password on the serial line: `build.sh` locks only the account of the recipe, so `root` and Enter at the login of ttyS0 is uid 0. Confirmed by the orchestrator on the booted image. README, docs/getting-started.md and T09.11 (F4) say the contrary, and test/release-serial.sh waits for the prompt only. With the worker of T10.10, first.
+- F153 (B; T10.10): the installed system is always on UTC: no view of the installer asks for the time zone, which D03.6 says it does, and one from the answers file is skipped, since the target has no `tzdata`. With the worker of T08.22.
+- F154 (B; T10.10): CI never runs `scripts/privacy-check` on the tree, only its self-test. The tree is clean today. With the worker of T10.10.
+- F155 (B; T10.10): four Done-checks have no test: the refusal of a changed Alpine key (T09.2), `/data` that outlives a restart (T04.10), `test/vm` and `test/tui.py` (T10.2), the control `--no-net` (T10.13). With the worker of T10.10; the key first.
+- F156 (B; T10.10): the README's "Build and run" ends at a login no one can use, does not say how to start the medium with a screen and a disk, nor that `core-vm` has no driver for e1000e and vmxnet3. Belongs to T11.13.
+- F157 (B, low; T10.10): test/ci-list.py passes a test that prints `FAIL` and ends with 0. With the worker of T10.10.
+- F158 (B, low; T10.10): test/ownership.sh looks at owners and not at modes, and only at a disk without the desktop. With the worker of T10.10.
+- F159 (B, low; T10.10): nothing runs the nightly and weekly cells of test/matrix.toml, and the reasons it gives for the pending ones are out of date. With the worker of T10.10 (the text); a schedule is for the orchestrator.
+- F160 (B, low; T10.10): the roadmap and D11 still name `secureboot-hook`; the code has its own `boot-image`. The marks of what is done in the roadmap are old. With the orchestrator.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
