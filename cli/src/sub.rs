@@ -4,7 +4,7 @@
 //! check after an install), or for its status alone, with the same limit on its time
 //! (`mise`: a download into a file).
 use std::io::{Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,11 @@ pub fn capture(c: &mut Command, max: usize, timeout: Duration) -> Option<(bool, 
 /// is never waited for: a program that does not read its input ends as any other, and
 /// the rest of the input goes nowhere.
 pub fn capture_fed(c: &mut Command, input: Option<Vec<u8>>, max: usize, timeout: Duration) -> Option<(bool, Vec<u8>)> {
+    capture_exit(c, input, max, timeout).map(|(status, out)| (status.success(), out))
+}
+
+/// `capture_fed`, with the status as it is: for a program that says something by it.
+pub fn capture_exit(c: &mut Command, input: Option<Vec<u8>>, max: usize, timeout: Duration) -> Option<(ExitStatus, Vec<u8>)> {
     let deadline = Instant::now() + timeout;
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     let mut child = spawn(c.stdin(stdin).stdout(Stdio::piped()), deadline)?;
@@ -102,7 +107,7 @@ pub fn capture_fed(c: &mut Command, input: Option<Vec<u8>>, max: usize, timeout:
         return None;
     }
     let out = kept.lock().map(|mut k| std::mem::take(&mut *k)).unwrap_or_default();
-    Some((status.success(), out))
+    Some((status, out))
 }
 
 /// Runs `c` with no stdin and returns whether it succeeded. Its stdout and stderr go where

@@ -188,11 +188,22 @@ pub struct Plan {
     writes: Vec<Profile>,
 }
 
+/// The old file while a new one is tried. One that is there from before can be the only copy of a
+/// passphrase: `write` could not put it back, or did not come to its end. Root has to look at it.
+fn old_file(root: &Path) -> Result<PathBuf, String> {
+    let old = root.join(DIR).join(".vault-wifi.old");
+    if old.symlink_metadata().is_ok() {
+        return Err(format!("{} is the old file of a network, left when it was not put back: nothing is written before root has moved it to its name or removed it", quote(&old.to_string_lossy())));
+    }
+    Ok(old)
+}
+
 /// What giving `nets` back does, for the question, and exactly.
 pub fn plan(root: &Path, nets: &[Network]) -> Result<(Vec<String>, Plan), String> {
     if !root.join(DIR).is_dir() {
         return Err("there is no NetworkManager here".into());
     }
+    old_file(root)?;
     let names: Vec<String> = nets.iter().map(|n| n.ssid.clone()).collect();
     let seen = saved(root, |s| names.iter().any(|n| n == s));
     let (mut writes, mut fates): (_, [Vec<String>; 6]) = (Vec::new(), Default::default());
@@ -237,22 +248,34 @@ pub fn plan(root: &Path, nets: &[Network]) -> Result<(Vec<String>, Plan), String
     Ok((says, Plan { nets: names, seen, writes }))
 }
 
-/// Asks NetworkManager with these arguments: whether that went well, and the answer. `None`: it hangs.
-type Nmcli<'a> = &'a mut dyn FnMut(&[&str]) -> Option<(bool, Vec<u8>)>;
+/// What came of an `nmcli` with some arguments.
+pub enum Said {
+    /// The exit status, and the answer.
+    Ended(i32, Vec<u8>),
+    Hangs,
+    /// This machine has none.
+    Absent,
+}
+type Nmcli<'a> = &'a mut dyn FnMut(&[&str]) -> Said;
+/// The exit status that `nmcli` has for this, and for nothing else.
+const NOT_RUNNING: i32 = 8;
 
-pub fn nmcli(args: &[&str]) -> Option<(bool, Vec<u8>)> {
+pub fn nmcli(args: &[&str]) -> Said {
     let mut c = tool("nmcli");
     if !Path::new(c.get_program()).is_absolute() {
-        return Some((false, Vec::new())); // there is none
+        return Said::Absent;
     }
-    sub::capture(c.args(args).stderr(std::process::Stdio::null()), 1 << 16, Duration::from_secs(20))
+    // Less than the 25 s after which D-Bus gives up: `nmcli` says "not running" then, also of a
+    // NetworkManager that runs and does not answer.
+    let ended = sub::capture_exit(c.args(args).stderr(std::process::Stdio::null()), None, 1 << 16, Duration::from_secs(20));
+    ended.map_or(Said::Hangs, |(status, out)| Said::Ended(status.code().unwrap_or(-1), out))
 }
 
 /// Whether NetworkManager has the passphrase of this profile from its file. `nmcli` ends with 0 also
 /// for a file that was not taken, and then finds the old profile, with the same UUID and the same
 /// file: only what it says the passphrase is tells the two apart.
 fn has((file, text, ssid): &Profile, nmcli: Nmcli) -> bool {
-    let mut get = |args: &[&str]| nmcli(args).filter(|r| r.0).map(|r| String::from_utf8_lossy(&r.1).into_owned()).unwrap_or_default();
+    let mut get = |args: &[&str]| if let Said::Ended(0, out) = nmcli(args) { String::from_utf8_lossy(&out).into_owned() } else { String::new() };
     let all = get(&["-e", "no", "-t", "-f", "UUID,FILENAME", "connection", "show"]);
     let Some((uuid, _)) = all.lines().filter_map(|l| l.split_once(':')).find(|l| l.1 == file.to_string_lossy()) else { return false };
     let is = get(&["-s", "-e", "no", "-g", "802-11-wireless-security.key-mgmt,802-11-wireless-security.psk", "connection", "show", "uuid", uuid]);
@@ -270,7 +293,8 @@ pub fn write(root: &Path, plan: &Plan, nmcli: Nmcli) -> Result<String, String> {
         return Err("the networks saved here have changed since the question: nothing was changed, ask again".into());
     }
     let dir = root.join(DIR);
-    let (new, old) = (dir.join(".vault-wifi"), dir.join(".vault-wifi.old"));
+    let (new, old) = (dir.join(".vault-wifi"), old_file(root)?);
+    let mut stranded = false;
     let (mut done, mut bad, mut late) = (Vec::new(), Vec::new(), 0);
     for write in &plan.writes {
         let (file, text, ssid) = write;
@@ -289,20 +313,23 @@ pub fn write(root: &Path, plan: &Plan, nmcli: Nmcli) -> Result<String, String> {
         }
         let _ = std::fs::File::open(&dir).and_then(|d| d.sync_all()); // without it, a power cut leaves the old one
         let path = file.to_string_lossy();
-        let loaded = nmcli(&["connection", "load", &path]).is_some_and(|r| r.0);
+        let loaded = matches!(nmcli(&["connection", "load", &path]), Said::Ended(0, _));
         if !(loaded && has(write, nmcli)) {
-            if !nmcli(&["-g", "RUNNING", "general"]).is_none_or(|(_, is)| is.starts_with(b"running")) {
+            // Only a clear answer: with any other the file could be one that is refused.
+            if matches!(nmcli(&["-g", "RUNNING", "general"]), Said::Ended(NOT_RUNNING, _) | Said::Absent) {
                 late += 1;
             } else if !std::fs::read_to_string(file).is_ok_and(|is| is == *text) {
                 bad.push(format!("{name} was changed by something else at the same time: it stays as it is now"));
                 continue;
             } else {
                 let back = if there { std::fs::rename(&old, file) } else { std::fs::remove_file(file) };
+                if let Err(e) = back {
+                    stranded = true;
+                    bad.push(format!("NetworkManager has not taken {name}, and what was there could not be put back: {e}. {}, and the rest was not done", if there { format!("The old file is {}", quote(&old.to_string_lossy())) } else { format!("The new file is still {}", quote(&path)) }));
+                    break;
+                }
                 nmcli(&["connection", "load", &path]);
-                bad.push(match back {
-                    Ok(()) => format!("NetworkManager has not taken {name}: nothing was changed for it"),
-                    Err(e) => format!("NetworkManager has not taken {name}, and its file could not be put back: {e}"),
-                });
+                bad.push(format!("NetworkManager has not taken {name}: nothing was changed for it"));
                 continue;
             }
         }
@@ -311,14 +338,15 @@ pub fn write(root: &Path, plan: &Plan, nmcli: Nmcli) -> Result<String, String> {
         now.sort();
         done.push(name);
     }
-    for file in [new, old] {
-        let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(new);
+    if !stranded {
+        let _ = std::fs::remove_file(old);
     }
     let late = (late > 0).then(|| format!("NetworkManager has not taken {late} of them now: it reads them when it starts"));
     if bad.is_empty() {
         return Ok(late.unwrap_or_default());
     }
-    bad.push(if done.is_empty() { "nothing was written".into() } else { format!("written: {}", done.join(", ")) });
+    bad.push(if done.is_empty() { format!("nothing {}was written", if stranded { "else " } else { "" }) } else { format!("written: {}", done.join(", ")) });
     bad.extend(late);
     Err(bad.join("; "))
 }
@@ -390,7 +418,7 @@ mod tests {
         let (says, writes) = plan(&root, &[net("x;y\\z", "another \\ one")]).unwrap();
         assert!(says[0].contains("WHICH IS REPLACED") && says[0].contains("only when told: "), "{says:?}");
         // Without a NetworkManager that runs, the file is there all the same, and only it.
-        assert!(write(&root, &writes, &mut |_| Some((false, vec![]))).unwrap().contains("reads them when it starts"));
+        assert!(write(&root, &writes, &mut |_| Said::Ended(NOT_RUNNING, vec![])).unwrap().contains("reads them when it starts"));
         assert_eq!(std::fs::read_dir(root.join(DIR)).unwrap().count(), 1);
         let now = std::fs::read_to_string(root.join(DIR).join("A B.nmconnection")).unwrap();
         assert_eq!(now, HOME.replace("psk=\\slead\\\\back;semi#1", "psk=another \\\\ one"));
@@ -414,13 +442,13 @@ mod tests {
         fails: bool,
     }
     impl Manager {
-        fn ask(&mut self, args: &[&str]) -> Option<(bool, Vec<u8>)> {
+        fn ask(&mut self, args: &[&str]) -> Said {
             let said = match args {
                 ["connection", "load", file] => {
                     let text = std::fs::read_to_string(file).ok();
                     if text.is_none() || !self.refuses.is_empty() && text.as_ref().is_some_and(|t| t.contains(self.refuses)) {
                         self.has.retain(|h| h.0 != *file || text.is_some());
-                        return Some((!self.fails, vec![]));
+                        return Said::Ended(i32::from(self.fails), vec![]);
                     }
                     self.has.retain(|h| h.0 != *file);
                     self.has.push((file.to_string(), text.unwrap()));
@@ -434,7 +462,7 @@ mod tests {
                 ["-g", "RUNNING", "general"] => "running\n".into(),
                 other => panic!("{other:?}"),
             };
-            Some((true, said.into_bytes()))
+            Said::Ended(0, said.into_bytes())
         }
     }
 
@@ -504,13 +532,38 @@ mod tests {
         // It took it, says nmcli, and has another passphrase; or it hangs.
         let (_, yes) = asks(&[kept.clone()]);
         let mut m = Manager::default();
-        let e = write(&root, &yes, &mut |args| if args[0] == "-s" { Some((true, b"wpa-psk\n11111111\n".to_vec())) } else { m.ask(args) }).unwrap_err();
+        let e = write(&root, &yes, &mut |args| if args[0] == "-s" { Said::Ended(0, b"wpa-psk\n11111111\n".to_vec()) } else { m.ask(args) }).unwrap_err();
         assert!(e.ends_with("Home: nothing was changed for it; nothing was written") && is("a") == home("11111111"), "{e}");
-        assert!(write(&root, &yes, &mut |_| None).is_err() && is("a") == home("11111111"));
+        // It hangs, or fails and does not say why (1 is a D-Bus that is not there): nobody knows that
+        // it does not run. That it does not, or that there is none, is known: the file stays.
+        for (said, stays) in [((|| Said::Hangs) as fn() -> Said, false), (|| Said::Ended(1, vec![]), false), (|| Said::Ended(-1, vec![]), false), (|| Said::Ended(0, vec![]), false), (|| Said::Absent, true), (|| Said::Ended(NOT_RUNNING, vec![]), true)] {
+            let (_, yes) = asks(&[kept.clone()]);
+            let is_ok = write(&root, &yes, &mut |_| said());
+            assert_eq!((is_ok.is_ok(), is("a")), (stays, home(if stays { "of the vault" } else { "11111111" })), "{is_ok:?}");
+            put("a", &home("11111111"));
+        }
+        let (_, yes) = asks(&[kept.clone()]);
         // Refused, but it is not our file any more.
         let e = write(&root, &yes, &mut |args| { put("a", &home("44444444")); m.refuses = "4444"; m.ask(args) }).unwrap_err();
         assert!(e.contains("changed by something else") && is("a") == home("44444444"), "{e}");
         assert_eq!(files(), 2);
+
+        // An old file that was not put back is the only copy: nothing goes over it, asked before or not.
+        let (_, yes) = asks(&[kept.clone()]);
+        put(".vault-wifi.old", &home("55555555"));
+        for e in [plan(&root, &[kept.clone()]).unwrap_err(), give(&yes, &mut m).unwrap_err()] {
+            assert!(e.contains(".vault-wifi.old is the old file of a network"), "{e}");
+        }
+        assert_eq!((is("a"), is(".vault-wifi.old")), (home("44444444"), home("55555555")));
+        std::fs::remove_file(at(".vault-wifi.old")).unwrap();
+        // Its name is taken by a directory meanwhile, so it cannot be put back: said, with the name.
+        let (_, yes) = asks(&[kept.clone(), net("Last", "12345678")]);
+        let e = write(&root, &yes, &mut |_| {
+            let _ = std::fs::remove_file(at(".vault-wifi.old"));
+            let _ = std::fs::create_dir(at(".vault-wifi.old"));
+            Said::Hangs
+        }).unwrap_err();
+        assert!(e.contains("could not be put back") && e.contains(".vault-wifi.old, and the rest was not done; nothing else was written") && at(".vault-wifi.old").exists(), "{e}");
         std::fs::remove_dir_all(root).unwrap();
     }
 
