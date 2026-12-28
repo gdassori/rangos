@@ -58,6 +58,9 @@ minisign() {
 minisign -G -W -p root.pub -s root.key > /dev/null
 minisign -G -W -p other.pub -s other.key > /dev/null
 cat "$tmp/pass" "$tmp/pass" | minisign -G -p minisign.pub -s release.key > /dev/null 2>&1
+# A secret of GitHub may have lost the last line end of the file: both keys sign without it.
+for k in release other; do printf %s "$(cat "$tmp/keys/$k.key")" > "$tmp/cut" && cat "$tmp/cut" > "$tmp/keys/$k.key"; done
+[ "$(tail -c 1 "$key" | wc -l)" -eq 0 ] || bad "the key file still ends with a line end"
 id=$(sed -n '1s/.*minisign public key //p' "$tmp/keys/minisign.pub")
 trust() {
 	printf '{"schema":1,"product":"%s","epoch":1,"valid_until":"2999-01-01T00:00:00Z","keys":[{"id":"%s","public_key":"%s","not_after":"%s"}],"revoked":[%s]}\n' \
