@@ -1194,7 +1194,7 @@ The desktop skin of D08.10: a layer surface drawn in software, with the card, th
 
 ### T08.20 Launcher look checks: contrast, reduced motion, high contrast, key table (D08.10) [M5]
 The look rules of D08.10 as tests: the launcher's palette tokens in the contrast script, motion off, high contrast, and the launcher keys in `rang keys` (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
-- Status: [ ]
+- Status: [~] Codex, task/T08.20: read-only configured UI policy query, all-theme positive/negative contrast checks, generated launcher palette and existing desktop key-table checks scheduled in the desktop VM. The foot-hosted skin does not animate; T08.19 owns surface rendering. Host policy and palette checks passed; exact guest CI evidence and independent review pending.
 - Depends: T08.6, T08.18
 - Done-check: the contrast script of T08.6 reads the launcher tokens from the palette file and exits non-zero when any text pair (foreground, muted, accent on background and card; foreground on the selected row) is under 7:1 or the console box line is under 3:1, in `os-dark`, `os-light` and high contrast (a planted `#777777` muted token makes it fail); `rang ui motion off --json` exits 0 and afterwards `rang launcher query --json --state` reports `"motion_ms":0`; with `rang theme contrast` the same state reports `"gradient":false`; `rang keys` prints the launcher rows of D08.9 and the key list of D08.10, checked by a diff against the docs file as in T08.7.
 - Out of scope: new palette colours beyond D08.10's tokens; icon themes; a screen reader (v1.1, Q08.3).
