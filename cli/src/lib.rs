@@ -12,7 +12,7 @@
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
 //! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
 //! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
-//! `ao --deb` with `rang box` (T05.3, `boxes`).
+//! `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7, `usb`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -48,6 +48,7 @@ mod sha256;
 mod sub;
 pub mod theme;
 mod tokens;
+mod usb;
 pub mod vault;
 mod vaultd;
 mod vaultwifi;
@@ -99,7 +100,7 @@ pub const RANG: Table = Table {
         Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5", run: Some(backup::run_live) },
         Verb { name: "vault", group: "data", summary: "passwords and tokens, encrypted one by one, in git", task: "T09.15", run: Some(vault::run) },
         Verb { name: "remote", group: "data", summary: "git remotes of your own: /etc, files of the home, the vault", task: "T09.17", run: Some(remote::run) },
-        Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: None },
+        Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: Some(usb::run) },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
         Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
         Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6", run: None },
@@ -498,6 +499,7 @@ pub fn man_page(table: &Table) -> String {
         s += vault::MAN;
         s += remote::MAN;
         s += rebuild::MAN;
+        s += usb::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
@@ -505,6 +507,7 @@ pub fn man_page(table: &Table) -> String {
     s += "0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.\n";
     if table.bin == "rang" {
         s += "\\fBrang repair\\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.\n";
+        s += "\\fBrang usb write\\fR: 0 written and read back, 1 nothing was written, 2 usage error, 4 the disk was written to and is not good.\n";
         s += "\\fBrang audit\\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.\n";
         s += "\\fBrang diff\\fR: 0 nothing differs, 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.\n";
     }
@@ -781,6 +784,7 @@ mod tests {
                     ("rang", "vault") => vault::HELP.to_string(),
                     ("rang", "remote") => remote::HELP.to_string(),
                     ("rang", "rebuild") => rebuild::HELP.to_string(),
+                    ("rang", "usb") => own_help(usb::run),
                     ("rang", "box") => boxes::USAGE.to_string(),
                     ("ao", "--sandbox") => sandbox::USAGE.to_string(),
                     ("rang", "repo") => own_help(boxes::run_repo),
