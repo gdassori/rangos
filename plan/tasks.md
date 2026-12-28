@@ -739,7 +739,7 @@ systemd-boot signed install, `loader.conf`, UEFI entry + fallback path. Detail a
 
 ### T09.5 Verify lockdown + hardening cmdline on `linux-lts` [M4]
 Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/design/09-security.md`.
-- Status: [~] with Codex. Part 1 merged as d722b7c (PR 137; run 52315562373, 107 of 107): the seven sysctls of D09.11 hold in the Secure Boot guest and on an installed disk; measured: `linux-lts` has lockdown, `[none] integrity confidentiality`, so `[integrity]` is the goal and no alternative is needed. Open, part 2: the kernel parameters, in the recipe and in the installer's `/etc/kernel/cmdline`, with modules loading from the boot image and the disk, and the boot times before and after. It starts when T08.22 (PR 135) is in, since both touch the installer
+- Status: [~] with Codex. Part 1 merged as d722b7c (PR 137; run 52315562373, 107 of 107): the seven sysctls of D09.11 hold in the Secure Boot guest and on an installed disk; measured: `linux-lts` has lockdown, `[none] integrity confidentiality`, so `[integrity]` is the goal and no alternative is needed. Open, part 2: the kernel parameters, in the recipe and in the installer's `/etc/kernel/cmdline`, with modules loading from the boot image and the disk, and the boot times before and after. PR 140 (draft, e7d5acc), read, no blocker; first failed attempt: run 52337320240, part 9, only test/release.sh: `scripts/release` compares every ISO with the common command line; told
 - Depends: T02.7
 - Done-check: in QEMU with Secure Boot on, `cat /sys/kernel/security/lockdown` shows `[integrity]` (or the task records that Alpine lts cannot, with the alternative); `sysctl` list of D09.11 matches.
 - Out of scope: the signed loader install (T02.7); the secdb audit (T09.6).
@@ -1044,7 +1044,7 @@ Repeatability test: machine A changed, machine B rebuilt from it, compared (ruli
 
 ### T11.19 `rang rebuild`: install a new machine from an `/etc` repository [M4]
 `rang rebuild`: install a new machine from an `/etc` repository (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.19
+- Status: [~] built 2026-12-28 (branch task/T11.19), test/rebuild.sh 37 checks here, under emulation. Held by my review: the summary before the yes says 'as in a fresh installation' for a repository that hides an administrator, a job of root or a rule of doas (four ways proven: a link in place of a directory, part of a crontab line, a second name for the group's number, .gitattributes). With the worker
 - Depends: T11.1, T05.11, T09.14
 - Done-check: `installer run --from <bundle or git url>` on a blank qcow2 reproduces a machine installed and changed earlier: the same `world.lock`, the same `/etc` tree except the machine-local files of X22 (hostname asked, new UUIDs, new SSH host keys), `rang diff` clean on first boot; the source repository contains no secret (checked).
 - Out of scope: user data (rang backup), dotfiles.
@@ -1100,7 +1100,7 @@ Generations: `rang generations`, `rang rollback <gen>`, package cache of the las
 
 ### T11.17 `rang update check|apply|status` as an `apk` wrapper [M4]
 `rang update check|apply|status` as an `apk` wrapper against the two repositories (new, replaces T11.6) (D11.4, 09 D09.13/D09.14). Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] PR 138, c35285c: `rang update check|apply|status`; each look fetches every index anew, since `apk upgrade` goes on with an old one and ends with 0. Run 52321026618 green. Codex holds it, rightly: a repair ran before the packages of the upgrade were there, and the note of an update that was cut off was not durable nor enough to record it whole; with the worker. Not built: the daily timer and the word in `rang status`
+- Status: [~] PR 138, ed4e941: `rang update check|apply|status`; each look fetches every index anew, since `apk upgrade` goes on with an old one and ends with 0. Run 52321026618 of c35285c green; Codex's two points are corrected (1c3b9bc: everything is downloaded and verified before one transaction without network; the note of an update that was cut off is durable and enough to record it), read, and with Codex again; run 52347052986 green, 112 of 112, with the check of the certificates that could not be seen locally. Waits for Codex. Not built: the daily timer and the word in `rang status`
 - Depends: T11.5 (ISO unaffected), T09.12 (project repo), T03.10 (dispatcher skeleton)
 - Done-check: on an installed VM, `rang update check` reports a package available in a seeded project-repo branch without installing it (matches `apk upgrade --simulate`); `rang update apply` installs it and `apk info -e` confirms; pointing `/etc/apk/repositories` at a repo with a tampered index makes both commands fail with a signature error, not a silent install.
 - Out of scope: `rollback` (retired, 09 R09.10).
@@ -1145,7 +1145,7 @@ Chromium launcher on the apps sysroot. Detail and decisions: `plan/design/05-sof
 
 ### T07.7 Wayland renderer spike then build (D07.4) [M5]
 Wayland renderer spike then build (D07.4). Detail and decisions: `plan/design/07-views.md`.
-- Status: [ ]
+- Status: [~] started 2026-12-28 on branch task/T07.7: first the spike with its numbers, then the five views in windows of sway
 - Depends: T07.3, T08.3
 - Done-check: hello window of egui built in Alpine runs under sway in QEMU; size and RSS recorded here; then the 5 shipped views render and `grim` screenshots are committed.
 - Out of scope: GPU performance.
@@ -1159,7 +1159,7 @@ Portals and boxed apps. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.5 Agent window and screenshot helpers [M5]
 Agent window and screenshot helpers. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] in review 2026-12-28: PR 141 (dc67d02), read whole, no objection; waits for its CI and Codex's review. test/desk.sh 52 checks here, under emulation. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
+- Status: [~] PR 141 (62a9d34), read whole, no objection, with Codex; run 52357899668 green. Waits for the review. First failed attempt: run 52341047773, part 8, test/desk.sh; cause shown: under KVM the kernel gives no relative movement of QEMU's own mouse, so the test drew nothing; it has a tablet now, the product did not change. Its sandbox is a stand-in made by the test until T06.5; a running agent in the window of Mod+a is not proven (guest offline)
 - Depends: T06.2, T08.3, T03.10
 - Done-check: from the sandbox `grim` and `swaymsg` fail (no socket); `rang shot --window` prompts the human and returns a PNG only after a yes; every call appears in syslog; `rang net login --json`, `rang clip read --json`, `rang clip write --json`, `rang win list --json`, `rang win act --json` and `rang win agent --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: the broker itself.
@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [~] with the worker of T09.16 since 2026-12-28 (branch task/T09.18, on top of T08.22, PR 135)
+- Status: [~] PR 142 (c70495d), read whole, no objection, with Codex; run 52362571395. test/vault-launcher.sh 47 checks on an installed desktop, test/vault-use.sh 48 and test/priv.sh whole, under emulation. First failed attempt: run 52347593088: `show --briefly` lost a key that came within 300 ms of the secret (corrected: the input is emptied before it is shown), and F151 (corrected here)
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
@@ -1474,6 +1474,9 @@ Open findings:
 - F146 (2026-12-28, the orchestrator, from the review of PR 130, low) OPEN B: `rang --version` does not exist (`rang: unknown flag: --version`), and D11.8 has it in the bug and hardware forms. It has to work on the installed disk too, where os-release is the base system's (F63).
 - F147 (2026-12-28, the orchestrator, from the review of PR 133, medium) OPEN B: the two copies of systemd-boot on the ESP are never renewed: after `apk upgrade` of the package the machine goes on starting the loader of the day of its installation, so a correction of security in it does not arrive. With T02.7 the copy is signed on the machine, so it wants a hook that signs, verifies and replaces it, as T02.18 does for the kernel, one path after the other so that one always starts.
 - F148 (B, low; found 2026-12-28 by the check of T11.11's pages): on an installed system `vw catalog build` makes no entry for `rang`, `ao` and `vw`: no apk package owns them (the installer copies them as plain files, `install_ao`), and the builder leaves out what nobody owns unless it came with the image (`views/vw/src/catalog.rs`, `inputs`). So the agent and `vw catalog find` do not know our own commands there, although the seed has entries for them. Goes away with the packages of T11.18; until then the builder could take the files that `install_ao` lists. Not owned
+- F149 (B, low; found 2026-12-28 in T09.18): on the desktop the first key pressed after any change of console does not arrive: sway 1.12 loses it, after a plain `chvt` too (measured under emulation). So the first key after every question on console 12 is lost, a Ctrl+V for the password too. Written in D09.16. To see: whether it is so on real hardware, and whether a newer sway or wlroots has it. Not owned More of it 2026-12-28 (T08.5): after any question on console 12 the desktop has neither keyboard nor mouse until the first event, and more than one key can be lost to the window: `hello` arrived as `lo` under emulation. So it is seen by everybody who types right after a yes: to be done before T11.2, with a look at wlroots' libinput backend.
+- F150 (B, low; found 2026-12-28 in T09.18): after `rang vault copy` from the launcher the screen looks the same after a yes and after a no. With T08.5 (notify-send, mako) a notification can say 'copied, for 45 s'. To do when both are on main. Not owned
+- F151 (B, 2026-12-28, run 52347593088, part 2): `rang vault wifi-load` said once that NetworkManager "has not taken" a new network, exit 1, although the next network and the next try of the same one were taken; `has()` in cli/src/vaultwifi.rs calls every failure of nmcli a refusal and throws its words away. Cause, 2026-12-28: `nmcli -s` itself now and then has no passphrase of a profile that has one, and ends with 0 (26 of 1000 questions). Corrected in PR 142 (d0c85c4): the passphrase is not asked back; what `connection load` names on stderr and the list of profiles decide. 12 of 500 rounds failed before, 0 of 2000 after.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
