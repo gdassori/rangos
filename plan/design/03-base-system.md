@@ -234,7 +234,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     `doas <command>` into the shell that has the timestamp (`tmux send-keys`) and is root. The sandbox of an agent
     (T06.5) must not have the tmux socket. The other way to type into a terminal, TIOCSTI, is off for everyone
     (`dev.tty.legacy_tiocsti=0`).
-  - `priv-run` is in the image and on the disk; nothing calls it before T06.2.
+  - `priv-run` is in the image and on the disk; `os-privd` runs every approved command with it (T06.2, D06.8).
 
 ### D03.5 Networking: NetworkManager + iwd, iproute2
 - Packages: networkmanager, networkmanager-wifi, networkmanager-cli, networkmanager-tui (nmtui,

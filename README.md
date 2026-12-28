@@ -132,7 +132,8 @@ disk changes before the confirmation of step 7. The disk is chosen by typing its
 while its row is selected; any other name is refused, and the install checks the pair again.
 The disk is always encrypted (LUKS2). The passphrase and the account password are asked on a
 plain screen between two views, twice, without echo: they are never on a command line. The
-recovery key the install makes is shown once, in the last view, and kept nowhere else. The
+recovery key the install makes is shown once, in the last view, and kept nowhere else. So are the
+three words that tell a true question of `rang priv` for the password from a false one. The
 answers live in `/run/installer`, in memory: a restart forgets them.
 
 One install runs at a time, from the wizard or from a shell: a second one is refused and
@@ -360,4 +361,4 @@ exception (`privacy-check: allow` on the line) or a local-only denylist entry.
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE).
+Apache-2.0, see [LICENSE](LICENSE). See also the [name and brand-use policy](TRADEMARK.md).

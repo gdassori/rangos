@@ -135,8 +135,8 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
      choice held in RAM (T04.11); `installer run` (11 D11.1 step 7) writes the machine's own `machine.conf` to the
      target ESP.
 - TPM2 (later, v1.1): keyslot 2 sealed to the PCR 7 + PCR 11 policy using `tpm2-tools` (Alpine: 711 KiB), with the
-  passphrase fallback unchanged. Not in v1.0 because PCR policy fragility across A/B updates needs a design of its own
-  (T04.9 designs it).
+  passphrase retained. Not in v1.0: the measured boot, end-of-unseal phase, fail-closed early recovery and
+  single-UKI update/re-enrolment procedure are designed in [T04.9](04a-tpm2-keyslot.md).
 - Why. A console prompt works on every laptop with no extra stack; unlocking in the initrd keeps the whole OS (including
   `/data` consumers) simple. Failing to a locked-but-bootable system is better than a dead laptop.
 - Rejected: the unlock inside an OpenRC service (needs a root FS first); a graphical prompt (Plymouth-like stack for no
@@ -180,7 +180,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | `commands/` | user | `~/.local/share/PRODUCT_ID/commands` | user and learned `*.cmd` (git, 05): `learned.cmd` | include |
   | `logs/` | root | `/var/log` | service logs (`messages*`, `rc.log`), `boot/<n>.dmesg`, update log, `software.log` (05), `agent-usage.jsonl`, `agent-tools.jsonl`, `priv.log` (06), `telemetry/` preview log (09) | exclude |
   | `apps/` | user | `~/.local/share/mise`, `~/.local/share/flatpak`, `apps/sysroot` (direct), `apps/export/` | mise installs, Flatpak, the apps sysroot (05), exported wrappers `export/<name>.app`, `export/bin` | exclude |
-  | `state/` | root | `/var/lib/PRODUCT_ID` | `layout-version`, `rollback-floor`, `trust-epoch`, `local-serial` (02), `hostname`, `localtime`, `firmware` (03 D03.9), `local-model` (06), `priv-allow.list` (06), backup config, telemetry consent | include (not `rollback-floor`) |
+  | `state/` | root | `/var/lib/PRODUCT_ID` | `layout-version`, `rollback-floor`, `trust-epoch`, `local-serial` (02), `hostname`, `localtime`, `firmware` (03 D03.9), `local-model` (06), `priv/` (06 D06.8), backup config, telemetry consent | include (not `rollback-floor`) |
   | `.first-run` | root | `/data/.first-run` (direct, flag file) | marker consumed by `rang first-run` (11); absence means the installer/first boot must still run it | exclude |
 
   `PRODUCT_ID` in these paths is substituted at build time (no product name in code). The user name is the one created at
@@ -359,7 +359,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | `~/.local/share/PRODUCT_ID/commands` | user | learned `*.cmd` (git, 05) | include |
   | `/var/log` | root | service logs, `agent-usage.jsonl`, `priv.log` (06), `telemetry/` preview log (09) | exclude |
   | `~/.local/share/mise`, `~/.local/share/flatpak`, the apps sysroot (05's call whether it stays or becomes the bwrap sandbox, X21.9/T05.9), `export/` | user | mise/Flatpak installs, exported wrappers | exclude |
-  | `/var/lib/PRODUCT_ID` | root | `hostname`, `localtime`, `firmware` (03), `local-model` (06), `priv-allow.list` (06), backup config, telemetry consent; `layout-version` kept at reduced scope (D04.8) | include |
+  | `/var/lib/PRODUCT_ID` | root | `hostname`, `localtime`, `firmware` (03), `local-model` (06), `priv/` (06 D06.8; its `words` and `log.head` stay with their machine), backup config, telemetry consent; `layout-version` kept at reduced scope (D04.8) | include |
   | `/var/lib/PRODUCT_ID/.first-run` | root | marker consumed by `rang first-run` (11) | exclude |
 
   Dropped entirely (ruling 1.24/1.29): `recipe/` (no recipe on the installed system), `rollback-floor`/`trust-epoch` under `state/`
