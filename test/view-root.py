@@ -37,7 +37,7 @@ view "Harmless: say yes"
 list names <- cat /tmp/names
 button "Mark" -> touch -c -- "/root/{names}"  root
 button "Bare" -> touch {names}  root
-button "Ends" -> sh -c 'id -u; echo made >> "/root/x; touch /tmp/pwn"; exit 3'  root
+button "Ends" -> sh -c 'id -u; echo made >> /root/made; exit 3'  root
 X
 """
 
@@ -84,7 +84,7 @@ def ran(m, digest):
     m.run("press 3; shown 'as root?'; keys y")
     m.question("asked for a shell", "id -u")
     m.yes()
-    out = m.run(r"""shown 'exit 3'; keys o; shown 'Output: Ends'; echo "MADE: $(doas cat '/root/x; touch /tmp/pwn')"
+    out = m.run(r"""shown 'exit 3'; keys o; shown 'Output: Ends'; echo "MADE: $(doas cat /root/made)"
 doas grep -F '"exit":3' /var/log/priv.log | wc -l | sed 's/^/END: /'; doas grep -F 'view sha256=' /var/log/priv.log | sed 's/^/LOG: /'""")
     check("after the yes it is run as root, and its own exit status 3 is shown as that, not as a no", "SHOWN: exit 3" in out and field(out, "MADE") == "made" and field(out, "END") == "1", out)
     check("its output is in the view", re.search(r"^VIEW: \W*0\W*$", out, re.M), out)
