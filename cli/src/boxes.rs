@@ -1147,7 +1147,7 @@ mod tests {
         let me = std::process::id();
         let before = bytes_read(me).unwrap();
         let read = std::fs::read("/proc/self/exe").unwrap().len() as u64;
-        assert!(bytes_read(me).unwrap() - before >= read && bytes_read(0).is_none_or(|n| n < before));
+        assert!(bytes_read(me).unwrap() - before >= read && bytes_read(u32::MAX) == Some(0));
     }
 
     #[test]
