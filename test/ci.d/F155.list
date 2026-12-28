@@ -1,0 +1,5 @@
+# F155: Done-checks that nothing watched. A changed Alpine key stops the build (T09.2); a home on
+# a data disk outlives a restart (T04.10); a machine that stays up between commands (T10.2).
+test/alpine-keys.sh
+test/data-disk.sh
+test/vm-session.sh
