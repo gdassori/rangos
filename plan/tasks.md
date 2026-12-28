@@ -1485,7 +1485,7 @@ Open findings:
 - F157 (B, low; T10.10): test/ci-list.py passes a test that prints `FAIL` and ends with 0. With the worker of T10.10.
 - F158 (B, low; T10.10): test/ownership.sh looks at owners and not at modes, and only at a disk without the desktop. With the worker of T10.10.
 - F159 (B, low; T10.10): nothing runs the nightly and weekly cells of test/matrix.toml, and the reasons it gives for the pending ones are out of date. With the worker of T10.10 (the text); a schedule is for the orchestrator.
-- F160 (B, low; T10.10): the roadmap and D11 still name `secureboot-hook`; the code has its own `boot-image`. The marks of what is done in the roadmap are old. With the orchestrator.
+- F160 (B, low; T10.10): the roadmap and D11 still name `secureboot-hook`; the code has its own `boot-image`. The marks of what is done in the roadmap are old. DONE 2026-12-28: the roadmap and D11's current text name `boot-image` (Q11.4, a decided question, keeps its words); the marks are gone, since the Status lines say it.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
