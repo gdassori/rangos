@@ -1232,7 +1232,7 @@ Gallery repo, `vw install`, provenance and untrusted mode (D07.11), `vw lint --p
 
 ### T07.9 `root` modifier and broker client (D07.9) [M6]
 `root` modifier and broker client (D07.9). Detail and decisions: `plan/design/07-views.md`.
-- Status: [ ]
+- Status: [~] with the worker of T06.2 and T09.15 since 2026-12-28, branch task/T07.9; read by the orchestrator before the first push.
 - Depends: T06.2, T07.2
 - Done-check: a `root` action reaches the broker with the argv and a view hash; without the broker it prints `not run: no broker`; `sudo` as a literal first word is a check error.
 - Out of scope: the gallery (T07.8); the broker itself (T06.2).
