@@ -918,7 +918,7 @@ Free text goes to the active agent only on an explicit Enter on the agent row, a
 `secureboot-hook` end-to-end on the installed system (D02.9). Detail and decisions: `plan/design/02-boot-image.md`.
 - Status: [~] PR 136 (Codex), ff19064: run 52314024316 green, 107 of 107, `test/kernel-upgrade.sh` 50 checks; my review has no blocker; not merged yet
 - Depends: T02.7, T09.4 (machine db key), T04.12 (redesigned installer disk layout)
-- Done-check (reworded 2026-12-28: D02.9 as built by T02.18 and T09.13 has one hook, `boot-image`, and no `secureboot.conf`): on an installed QEMU disk a real change of `linux-lts` makes a new `/boot/efi/Alpine/linux-lts.efi` that `sbverify --cert db.crt` accepts, and the image before it stays as `linux-lts.efi.bak`, the same bytes and still accepted; a second real change does so again; without the machine's key the hook refuses and both images stay as they were; `apk del linux-lts` runs the hook without error and both images stay.
+- Done-check: (reworded 2026-12-28: D02.9 as built by T02.18 and T09.13 has one hook, `boot-image`, and no `secureboot.conf`) on an installed QEMU disk a real change of `linux-lts` makes a new `/boot/efi/Alpine/linux-lts.efi` that `sbverify --cert db.crt` accepts, and the image before it stays as `linux-lts.efi.bak`, the same bytes and still accepted; a second real change does so again; without the machine's key the hook refuses and both images stay as they were; `apk del linux-lts` runs the hook without error and both images stay.
 - Out of scope: Secure Boot enrolment itself (T09.4).
 
 ### T02.15 mkinitfs with the `cryptsetup` feature boots a LUKS root [M2]
