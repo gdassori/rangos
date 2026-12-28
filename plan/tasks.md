@@ -1269,7 +1269,7 @@ Release gate job (D10.6) and `docs/release.md`. Detail and decisions: `plan/desi
 
 ### T11.11 Site and docs: mdBook, landing, man page generation [M6]
 Site and docs: mdBook, landing, man page generation. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] Codex, since 2026-12-28, in six pull requests: 118 (mdBook and Read the Docs), 119 (getting started), 121 (user handbook), 122 (commands and views), 123 (administration, recovery, trust), 124 (contributors, link check; draft). Each text is compared with the code before it lands. The part that needs a release (T11.5) stays open.
 - Depends: T11.5
 - Done-check: `mdbook build` exit 0 in CI; Pages publishes; `man -l` renders pages for `vw` and `Rang OS`; docs in the image < 1 MB (`du -sk`).
 - Out of scope: the views/`vw` man-page content beyond generation (area 7); the hardware report docs generator (T10.9).
