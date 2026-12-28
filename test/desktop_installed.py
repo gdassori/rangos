@@ -130,6 +130,7 @@ echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed '
         out, rc = d.as_user(f"ao rm --yes {ID}-desktop; echo \"RC: $?\"; {less}", 300)
         listed = " ".join(sorted(d.root(f"cat /usr/share/{ID}/desktop.packages").split()))
         check(f"ao rm {ID}-desktop takes exactly these packages away", "RC: 0" in out and f"LESS: {listed}\nMORE:" in out and out.rstrip().endswith("MORE:"), out)
+        check("and its plan says that packages once installed by their own name go too", "once installed by its own name" in out, out)
         d.type("log out\n")
         d.m.await_state("login", 30)
         d.password()

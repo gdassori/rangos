@@ -152,7 +152,8 @@ is touched.
 The install picks the `linux-firmware-<vendor>` packages and the processor microcode of the
 machine it runs on, by the ids of its PCI and USB devices. `installer plan` (and the disk step)
 lists them with the device that needs each, and names every device it has no answer for; the
-install adds exactly those. If the package index cannot give them, the disk is not touched. The
+install adds exactly those. If the package index cannot give them, the desktop or a package of
+`packages_extra`, all together with the base system, the disk is not touched. The
 map from devices to packages is derived from the kernel and firmware packages of the pinned
 branch by [`scripts/firmware-map`](scripts/firmware-map).
 

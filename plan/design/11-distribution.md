@@ -54,7 +54,10 @@ local-model catalogue (6), networking stack (3).
   buttons in the last view. What happens when nobody says is one line of the installer, `DESKTOP_DEFAULT`, and that is
   `no` until the owner decides. `installer plan` says which it is, and with it how much it adds, asked of `apk` (two
   simulated installs; without a network it says that the size is not known); the view says it once, when the button
-  is pressed. The packages are part of what `run` asks the index for before it touches the disk. What it is: D08.1.
+  is pressed. Before it touches the disk `run` asks the index for exactly
+  the words of the install that follows, all of them at once, as soon as there is anything besides the fixed lists: firmware
+  (until then asked for alone), the desktop or `packages_extra` (until then not asked for). What can be had alone may not go
+  together with the rest. What it is: D08.1.
 - Erase confirmation. The disk view's install button has `confirm` and a typed-name form:
   `installer run --disk /dev/{disks.name} --confirm-name {typed}` which refuses unless `typed`
   equals the disk name. The modal shows the exact argv (07-views D07.2).
