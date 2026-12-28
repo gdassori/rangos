@@ -10,3 +10,17 @@ times = 1.15
 # and not judged; how it gets its number is in D10.8.
 [boot]
 core-vm = 2.0
+
+# D10.8: core-vm live medium. Decimal MB for files, free -m for RAM (MiB).
+# No estimates are turned into gates for the other variants.
+[core-vm]
+uki_bytes = 25000000
+iso_bytes = 30000000
+ram_mib = 150
+vw_once_ms = 100
+ao_which_ms = 5
+vw_check_ms_per_file = 20
+
+# Sizes get +5%; RAM is a capacity budget, not a timing.
+[tolerance.sizes]
+factor = 1.05
