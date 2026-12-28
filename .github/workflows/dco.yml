@@ -23,4 +23,7 @@ jobs:
         env:
           DCO_BASE: ${{ github.event.pull_request.base.sha }}
           DCO_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/check-dco.py "$DCO_BASE" "$DCO_HEAD"
+          DCO_TARGET_REF: ${{ github.event.pull_request.base.ref }}
+        run: >-
+          python3 scripts/check-dco.py "$DCO_BASE" "$DCO_HEAD"
+          --current-base "refs/remotes/origin/$DCO_TARGET_REF"

@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of rang --version
+      description: VERSION, VARIANT_ID and BUILD_DATE from /etc/os-release (or rang --version when available)
     validations:
       required: true
   - type: checkboxes

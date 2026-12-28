@@ -23,6 +23,7 @@ class DcoTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.git("init", "-q", "-b", "main")
         self.base = self.commit("historical unsigned base")
+        self.git("switch", "-q", "-c", "contribution")
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, env=ENV,
@@ -32,9 +33,10 @@ class DcoTest(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", *(["-s"] if signed else []), "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def check(self, expected, base=None, head="HEAD"):
+    def check(self, expected, base=None, head="HEAD", current_base="main"):
         result = subprocess.run(
-            [sys.executable, str(CHECKER), self.base if base is None else base, head],
+            [sys.executable, str(CHECKER), self.base if base is None else base, head,
+             "--current-base", current_base],
             cwd=self.root, env=ENV, capture_output=True, text=True,
         )
         self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
@@ -65,6 +67,38 @@ class DcoTest(unittest.TestCase):
         bad = self.commit("unsigned")
         self.commit("signed", signed=True)
         self.assertIn(bad[:12], self.check(1))
+
+    def integration(self, signed):
+        introduced = self.commit("contribution", signed=signed)
+        self.git("switch", "-q", "main")
+        historical = self.commit("new target history")
+        self.git("switch", "-q", "contribution")
+        self.git("merge", "-q", "--no-ff", "main", "-m", "integrate target")
+        return introduced, historical
+
+    def test_merge_and_new_target_history_are_not_contributions(self):
+        _, historical = self.integration(signed=True)
+        output = self.check(0)
+        self.assertIn("1 commits have", output)
+        self.assertNotIn(historical[:12], output)
+
+    def test_unsigned_contribution_still_fails_after_integration(self):
+        introduced, historical = self.integration(signed=False)
+        output = self.check(1)
+        self.assertIn(introduced[:12], output)
+        self.assertNotIn(historical[:12], output)
+        self.assertIn("1 of 1 commits failed", output)
+
+    def test_missing_current_target_is_not_success(self):
+        self.commit("signed", signed=True)
+        self.assertIn("cannot inspect", self.check(2, current_base="no-such-target"))
+
+    def test_rewritten_target_is_not_success(self):
+        signed = self.commit("signed", signed=True)
+        self.git("switch", "-q", "main")
+        historical = self.commit("event base")
+        self.assertIn("cannot inspect", self.check(2, base=historical,
+                                                  head=signed, current_base=self.base))
 
     def test_unknown_revision_is_not_success(self):
         self.assertIn("cannot inspect", self.check(2, base="no-such-ref"))

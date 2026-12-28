@@ -19,8 +19,15 @@ def revision(ref):
     return git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip().decode("ascii")
 
 
-def check(base, head):
-    commits = git("rev-list", "--reverse", base + ".." + head).splitlines()
+def check(base, head, current_base):
+    # The event base may predate a normal integration of the target branch.
+    # Require the freshly fetched target to descend from the event's base.
+    # If history was replaced, an exact new event is needed instead.
+    git("merge-base", "--is-ancestor", base, current_base)
+    # Integration merges are reviewed in the PR diff. DCO checks each
+    # non-merge contribution, excluding commits already in the target.
+    commits = git("rev-list", "--reverse", "--no-merges", head,
+                  "--not", base, current_base).splitlines()
     bad = []
     for oid in commits:
         # Git parses the actual trailer block; similarly worded body text is
@@ -46,12 +53,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", help="base revision")
     parser.add_argument("head", help="head revision")
+    parser.add_argument("--current-base", required=True,
+                        help="fetched target branch revision")
     args = parser.parse_args()
     try:
         if git("rev-parse", "--is-shallow-repository").strip() != b"false":
             print("FAIL - dco: complete Git history is required", file=sys.stderr)
             return 2
-        return check(revision(args.base), revision(args.head))
+        return check(revision(args.base), revision(args.head), revision(args.current_base))
     except (OSError, ValueError, UnicodeError, subprocess.CalledProcessError):
         # Git diagnostics may contain local paths or identity data.
         print("FAIL - dco: cannot inspect the exact commit range", file=sys.stderr)
