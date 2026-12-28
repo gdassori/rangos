@@ -65,15 +65,16 @@ pub fn find(bytes: &[u8]) -> Option<(usize, &'static str)> {
     bytes.split(|b| *b == b'\n').enumerate().find_map(|(n, line)| Some((n + 1, in_line(line)?)))
 }
 
-/// The secrets in every commit `HEAD` has behind it, the messages included: a sentence for each,
-/// without the secret. `git` makes a git for the repository. An error if not all was looked at.
-pub fn in_history(git: &dyn Fn() -> Command) -> Result<Vec<String>, String> {
+/// The secrets in `commit` and every one it has behind it, the messages included: a sentence for
+/// each, without the secret. `git` makes a git for the repository, one that shows no replacement
+/// for an object (`git replace`): what is sent is the object. An error if not all was looked at.
+pub fn in_history(git: &dyn Fn() -> Command, commit: &str) -> Result<Vec<String>, String> {
     let out = |args: &[&str]| -> Result<String, String> {
         let o = git().args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
         if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&o.stderr).trim())) }
     };
     // `<id>`, or `<id> <path>` of a directory or a file. The same content is there once.
-    let objects = out(&["rev-list", "--objects", "HEAD"])?;
+    let objects = out(&["rev-list", "--objects", commit])?;
     let paths: BTreeMap<&str, &str> = objects.lines().map(|l| l.split_once(' ').unwrap_or((l, ""))).collect();
     let ids: String = paths.keys().flat_map(|id| [*id, "\n"]).collect();
     let mut cat = git().args(["cat-file", "--batch"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("git: {e}"))?;
@@ -95,8 +96,8 @@ pub fn in_history(git: &dyn Fn() -> Command) -> Result<Vec<String>, String> {
         }
         if let Some((line, what)) = find(&bytes) {
             found.push(if kind == "blob" {
-                let commit = out(&["log", "--format=%h", "--max-count=1", &format!("--find-object={id}"), "HEAD"])?;
-                format!("{} has {what} in line {line} (commit {})", paths.get(id).unwrap_or(&"").replace(char::is_control, "?"), commit.trim())
+                let of = out(&["log", "--format=%h", "--max-count=1", &format!("--find-object={id}"), commit])?;
+                format!("{} has {what} in line {line} (commit {})", paths.get(id).unwrap_or(&"").replace(char::is_control, "?"), of.trim())
             } else {
                 format!("the message of commit {} has {what}", &id[..10])
             });

@@ -1024,6 +1024,8 @@ pub(crate) fn git() -> Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_LITERAL_PATHSPECS", "1")
+        // An object is what it is, not what `git replace` shows in its place.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .arg("-C")
         .arg(repo_dir());
     c
@@ -1077,7 +1079,7 @@ fn git_index_io(index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<Vec
     }
 }
 
-fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
     git_io(args, b"")
 }
 

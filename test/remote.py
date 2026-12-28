@@ -117,13 +117,22 @@ r() { as=$1; shift; rang remote "$@" </dev/null >/tmp/r 2>&1; echo "RC $as: $?";
 """
 
 
+# The two questions of a push.
+ANYONE = r"send it all the same\? \[y/N\] "
+CLOSED = r"send them\? \[y/N\] "
+
+
 class Machine(vault.Machine):
     def __init__(self, q, disk, port):
         power.Machine.__init__(self, q, disk, ["-drive", f"file={STICK},if=virtio,format=raw", "-nic", "user,model=virtio-net-pci"])
         self.port = port
 
-    def run(self, script, timeout=90, confirm=""):
-        """With <confirm>, a question that matches it is answered with y, at the terminal."""
+    def run(self, script, timeout=90, confirm="", deny=""):
+        """A question that matches <confirm> is answered with y, at the terminal; the first one that
+        matches <deny> with n."""
+        if deny:
+            pos = len(self.vm.text())
+            threading.Thread(target=lambda: self.vm.wait_for(deny, timeout * SLOW, pos) and self.vm.send("n\n"), daemon=True).start()
         script = vault.SH.replace("@LONG@", str(int(60 * SLOW))) + SH.replace("@PORT@", str(self.port)) + script
         out, _ = self.q.run_capture(self.vm, script.replace("@USER@", self.user), timeout=timeout * SLOW, doas_secret=self.password, confirm=confirm)
         return out if out is not None else "(no answer in time)\n" + self.vm.text()[-3000:]
@@ -205,12 +214,32 @@ g reset -q $before; doas rm /etc/app.conf
     check("and while a commit has a token in a file: file, line and commit are named, not the token", rc(out, "token") == "1" and re.search(r"/etc/app\.conf has a GitLab token in line 3 \(commit \w+\)", said(out, "token")) and field(out, "TOKEN-SHOWN") == "0", out)
     check("nothing of it is on the server", head("system") == "" and on_server("system", "count-objects") == "0 objects, 0 kilobytes")
     out = m.run(r"""
-r push push system; echo "HEAD: $(g rev-parse HEAD)"; r state status
+echo x | doas tee /etc/app.conf >/dev/null; g add app.conf; g commit -q -m in; g rm -q app.conf; g commit -q -m out
+r closed push system
+""", 240)
+    print("\n".join("  | " + line for line in said(out, "closed").split("\n")))
+    asked = said(out, "closed")
+    check("Files only root can read are named before they are sent; without a terminal the push is refused, with the reason",
+          rc(out, "closed") == "1" and "/etc/doas.conf\n" in asked and "/etc/passwd" not in asked and "and files that were removed since, and are in older commits: 1. " in asked and "cannot be taken back. There is no terminal" in asked, out)
+    check("and nothing is sent", head("system") == "")
+    out = m.run('rang remote push system; echo "RC no: $?"', 240, deny=CLOSED)
+    check("a no at the terminal sends nothing", rc(out, "no") == "1" and "rang remote: system: nothing was sent" in out and head("system") == "", out)
+    out = m.run(r"""
+rang remote push system; echo "RC push: $?"; echo "HEAD: $(g rev-parse HEAD)"
+""", 240, confirm=CLOSED)
+    check("Done-check: rang remote push system, after a yes: the server has the history of /etc", rc(out, "push") == "0" and head("system") == field(out, "HEAD") != "", out)
+    out = m.run(r"""
+r same push system
+(umask 077; echo x > /tmp/app.secret); doas cp /tmp/app.secret /etc/app.secret; doas chmod 600 /etc/app.secret; g add app.secret; g commit -q -m new; r new push system
+""", 240)
+    check("the same files are not asked about again", rc(out, "same") == "0" and "first time" not in said(out, "same"), out)
+    check("a new file of mode 600 is, and it alone", rc(out, "new") == "1" and "/etc/app.secret" in said(out, "new") and "doas.conf" not in said(out, "new") and "removed since" not in said(out, "new"), out)
+    out = m.run(r"""
+rang remote push system; echo "RC push: $?"; echo "HEAD: $(g rev-parse HEAD)"; r state status
 echo "RAN: $(sort -u /tmp/ran | tr '\n' ' ')"; echo "ME: $(id -u) "; ls -A ~/.local/share/*/remote/system.git | sed 's/^/LEFT: /'
 setsid sh -c 'rang remote push system </dev/null' >/tmp/r 2>&1; echo "RC alone: $?"
-""", 240)
-    print("\n".join("  | " + line for line in said(out, "push").split("\n")))
-    check("Done-check: rang remote push system: the server has the history of /etc", rc(out, "push") == "0" and head("system") == field(out, "HEAD"), out)
+""", 240, confirm=CLOSED)
+    check("after a yes the server has it too", rc(out, "push") == "0" and head("system") == field(out, "HEAD"), out)
     check("the hooks of the person ran, and none of them as root", field(out, "RAN") == field(out, "ME") != "", out)
     check("the file root wrote is gone again", "LEFT: HEAD" in out and "LEFT: etc.bundle" not in out, out)
     check("a program without a terminal cannot have root hand it out", rc(out, "alone") == "1", out)
@@ -228,9 +257,9 @@ rang remote set config https://10.0.2.2:1/config.git; r down push config; rang r
     check("rang vault sync is no way around it", rc(out, "sync") == "1" and "ANYONE CAN READ" in said(out, "sync"), out)
     check("where it cannot be told the push is refused too, and says why", rc(out, "down") == "1" and "it cannot be told" in said(out, "down"), out)
     out = m.run("""for n in system config vault; do rang remote push $n; echo "RC $n: $?"; done
-for n in system config vault; do r back-$n set $n $U/$n.git; r again-$n push $n; done""", 240, confirm=r"send it all the same\? \[y/N\] ")
+for n in system config vault; do r back-$n set $n $U/$n.git; r known-$n pull $n; r again-$n push $n; done""", 240, confirm=f"(?:{ANYONE}|{CLOSED})")
     check("Done-check: confirmed at the terminal, each of the three is sent", all(rc(out, n) == "0" and head(f"open-{n}") == head(n) != "" for n in THREE), out)
-    check("and back to the remotes with a login", all(rc(out, f"again-{n}") == "0" for n in THREE), out)
+    check("and back to the remotes with a login: after a pull it is known what they have, and nothing is asked", all(rc(out, f"again-{n}") == "0" for n in THREE), out)
 
 
 def by_ssh(m):

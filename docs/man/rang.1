@@ -472,7 +472,9 @@ so you are when it cannot be told. For an ssh address, https:// with the same ho
 terminal the push is refused.
 .PP
 \fBpush system\fR needs the password of doas: only root can read the history of /etc. After it your account can read it, and so can who
-reads the remote, files that only root can read included; those are named. What is changed in /etc and not committed is not sent.
+reads the remote, files that only root can read in /etc included. Before such a file is sent for the first time you see its name and are
+asked: look for a password in it. Files that only older commits have are counted in the first question. Where there is no terminal the
+push is refused. What is changed in /etc and not committed is not sent.
 \fBpull system\fR shows what the remote has and changes nothing.
 .PP
 \fBpull config\fR names each file it would write and asks. A file that you changed here and that is another one there stays as it is, and
