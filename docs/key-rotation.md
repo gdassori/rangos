@@ -73,6 +73,11 @@ The verified epoch and rollback floor are recorded by `--record`, at the
 verifier default `/var/lib/<id>/os-verify` unless a dedicated state directory
 is supplied. The ISO verification is separate from ongoing `apk upgrade`.
 
+`rang backup restore` leaves the two files of the default directory as they are, because an
+old snapshot would take them back. That is a rule of the default rules file: a machine with
+its own `backup.rules`, or a check with another `--state-dir` inside a tree that is backed
+up, needs a `local` line for each of the two files.
+
 For normal rotation, schedule the next ceremony before the 90-day expiry:
 
 - Make a new release key and approve its public fingerprint. Sign a bundle

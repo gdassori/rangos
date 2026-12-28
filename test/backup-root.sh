@@ -134,8 +134,9 @@ else
 fi
 
 # What this machine needs to start (F143): the command line of its boot images, with the UUID
-# of its disk, and the keys it signs them with; next to them a secret that a restore brings.
-OWN="/etc/kernel/cmdline"
+# of its disk, and the keys it signs them with; and how far os-verify has come. Next to them
+# a secret that a restore brings.
+OWN="/etc/kernel/cmdline /var/lib/$P/os-verify/rollback-floor /var/lib/$P/os-verify/trust-epoch"
 for role in PK KEK db; do OWN="$OWN /etc/$P/secrets/$role.key /etc/$P/secrets/$role.crt"; done
 for f in $OWN "/etc/$P/secrets/backup-test.key"; do mk "$f" 'of the installation in the snapshot'; done
 
@@ -275,6 +276,12 @@ fi
 sed -i '/backup-test/d' /etc/fstab
 # shellcheck disable=SC2086
 echo "OWN-KEPT-UNDER-ETC=$(grep -lxF 'of this installation' $OWN | wc -l)"
+t RESTORE-STATE rang backup restore latest "/var/lib/$P"
+# shellcheck disable=SC2086
+echo "OWN-KEPT-UNDER-STATE=$(grep -lxF 'of this installation' $OWN | wc -l)"
+# one key by its name: that one comes back, the certificate next to it does not
+t RESTORE-ONE-KEY rang backup restore latest "/etc/$P/secrets" "/etc/$P/secrets/db.key"
+echo "ONE-KEY=$(cat "/etc/$P/secrets/db.key"), $(cat "/etc/$P/secrets/db.crt")"
 t RESTORE-RELATIVE rang backup restore latest relative/path
 t RESTORE-UNKNOWN rang backup restore ffffffff
 
