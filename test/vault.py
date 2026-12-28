@@ -115,8 +115,10 @@ tmux new-session -d -s t -x 100 -y 30 'rang vault add bank/card; echo "ENDS $?";
 pane() { i=0; until tmux capture-pane -p -t t | grep -q "$1" || [ $i -ge 20 ]; do i=$((i + 1)); sleep 1; done; }
 pane 'The secret'; tmux load-buffer $S/s1; tmux paste-buffer -t t; pane 'Once more'; tmux paste-buffer -t t; pane 'ENDS'
 tmux capture-pane -p -t t | sed 's/^/TYPED: /' | grep -vFf $S/s1; echo "SHOWN: $(tmux capture-pane -p -t t | grep -cFf $S/s1)"
-tmux send-keys -t t 'clear; rang vault add half; echo "STOPS $?"; stty | sed "s/^/TTY /"' Enter; pane 'The secret'; tmux send-keys -t t abc C-c; pane 'STOPS'; sleep 1
-echo "STOPPED: $(tmux capture-pane -p -t t | grep STOPS) $(tmux capture-pane -p -t t | grep -c -- '-echo')"
+# The question of the entry before has to be off the screen first: Ctrl+C for that one would stop the clear (F142).
+tmux send-keys -t t clear Enter; i=0; while tmux capture-pane -p -t t | grep -q 'The secret' && [ $i -lt 20 ]; do i=$((i + 1)); sleep 1; done
+tmux send-keys -t t 'rang vault add half; echo "STOPS $?"; stty | sed "s/^/TTY /"' Enter; pane '^The secret'; tmux send-keys -t t abc C-c; pane '^STOPS'; sleep 1
+echo "STOPPED: $(tmux capture-pane -p -t t | grep '^STOPS') $(tmux capture-pane -p -t t | grep -c -- '-echo')"
 echo "ACTIVE: $(doas cat /sys/class/tty/tty0/active)"
 rang vault add bank/card < $S/s2 2>&1 | sed 's/^/TWICE: /'
 rang vault list | sed 's/^/LIST: /'
