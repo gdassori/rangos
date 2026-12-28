@@ -89,7 +89,7 @@ apk info -e jq; echo "SYSTEM-HAS-RC=$?"
 echo "OWNER: $(stat -c %U "$S/jq") $(find "$S/jq" ! -user "$(id -un)" | wc -l)"
 echo "SIZE: $(du -sm "$S/jq" | cut -f1) MiB, $(apk --root "$S/jq" info 2>/dev/null | wc -l) packages"
 echo "WHICH: $(command -v jq)"
-echo '{"answer":42}' | jq -c .answer; echo "JQ-RC=$?"
+echo '{"answer":42}' | jq -M .answer; echo "JQ-RC=$?"
 # inside <words>: a shell line in the sandbox.
 inside() { ao --sandbox --run jq /bin/sh -c "$1"; }
 echo "FIRST-PROCESS: $(inside 'cat /proc/1/comm')"
@@ -145,7 +145,7 @@ root=$(stat -c %i "$S/jq")
 setsid sh -c 'echo $$ > "$HOME/w/pid"; exec ao --sandbox --yes jq' >/dev/null 2>&1 </dev/null &
 i=0; until [ -e "$S/.work/new" ] || [ "$i" -ge 600 ]; do i=$((i + 1)); sleep 0.1; done
 kill -9 "-$(cat "$HOME/w/pid")"; sleep 1
-echo "KILLED: $([ -e "$S/.work" ] && ! pgrep -x "ao|apk|bwrap" >/dev/null && echo "in the middle") $([ "$(stat -c %i "$S/jq")" = "$root" ] && echo "the same root") $(echo '[1]' | jq -c .)"
+echo "KILLED: $([ -e "$S/.work" ] && ! pgrep -x "ao|apk|bwrap" >/dev/null && echo "in the middle") $([ "$(stat -c %i "$S/jq")" = "$root" ] && echo "the same root") $(echo '[1]' | jq -Mc .)"
 ao --sandbox --yes --json jq 2>/dev/null; echo "AGAIN-RC=$?"
 echo "AGAIN: $([ "$(stat -c %i "$S/jq")" != "$root" ] && echo "a new root") $(cat "$S/jq.home/file") $([ -e "$S/.work" ] || echo "nothing else")"
 
@@ -155,7 +155,7 @@ echo "RM-LEFT: $(ls -d "$S"/jq* "$bin/jq" 2>/dev/null | wc -l)"
 echo "my own" > "$bin/jq"
 echo "BEGIN TAKEN"; ao --sandbox --yes jq 2>&1; echo "TAKEN-RC=$?"; echo "END TAKEN"
 echo "MINE: $(cat "$bin/jq")"
-echo '[2]' | ao --sandbox --run jq jq -c .; ao --sandbox --rm --yes jq >/dev/null 2>&1; echo "MINE-AFTER: $(cat "$bin/jq")"
+echo '[2]' | ao --sandbox --run jq jq -Mc .; ao --sandbox --rm --yes jq >/dev/null 2>&1; echo "MINE-AFTER: $(cat "$bin/jq")"
 ao --sandbox --run jq; echo "GONE-RC=$?"
 doas ao --sandbox --yes jq; echo "ROOT-RC=$?"
 system SYSTEM-AFTER
