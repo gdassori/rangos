@@ -354,10 +354,11 @@ GUEST
 out5=$("$TESTDIR/run.sh" "$script5") || true
 scan "$out5"
 echo "$out5"
-if line "$out5" "NO_PACKAGE_RC=1 /dev/vda" && has "$out5" "no-such-package-for-the-installer-test (no such package)"; then
-	ok "an extra package that does not exist is refused, by its name, before the disk is touched"
+if line "$out5" "NO_PACKAGE_RC=1 /dev/vda" && has "$out5" "no-such-package-for-the-installer-test (no such package)" &&
+	! has "$out5" "alpine-base (no such package)"; then
+	ok "an extra package that does not exist is refused, by its name and it alone, before the disk is touched"
 else
-	bad "an extra package that does not exist is refused, by its name, before the disk is touched"
+	bad "an extra package that does not exist is refused, by its name and it alone, before the disk is touched"
 fi
 if line "$out5" "FAILED_RUN_RC=1" && has "$out5" "apk add into /mnt failed after"; then
 	ok "a run whose apk add fails exits 1"
