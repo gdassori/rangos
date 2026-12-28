@@ -360,7 +360,7 @@ fn rank_the_name_of_a_system_action_is_that_action_first() {
     let row = out.lines().next().unwrap();
     assert!(row.starts_with("[{\"kind\":\"system\",\"name\":\"power off\",") && row.contains("\"confirm\":true,\"match\":\"exact\"") && row.contains("\"default\":0"), "{out}");
     // An action that does nothing in this version is not put before a program that does.
-    for name in ["lock", "keys", "display", "network", "update"] {
+    for name in ["lock", "display", "network", "update"] {
         assert_eq!(first(name, 2), [(name.to_string(), Kind::Program), (name.to_string(), Kind::System)]);
     }
     // Part of a name, a longer one, one with arguments, and any other name: as they were.
@@ -493,7 +493,7 @@ fn system_rows() {
     assert_eq!(argv(&index, "agent", 0), [rang.clone(), "agent".into(), "start".into()]);
     assert_eq!(action("session"), Ok(Action::Run { argv: vec![rang.clone(), "session".into()], terminal: true, confirm: false }));
     // A verb that does nothing yet: the argv is known, and it is not a command to run.
-    for (line, words, confirm) in [("keys", &["keys"][..], false), ("update", &["update"], false)] {
+    for (line, words, confirm) in [("update", &["update"][..], false)] {
         let argv: Vec<String> = std::iter::once(rang.clone()).chain(words.iter().map(|w| w.to_string())).collect();
         assert_eq!(action(line), Ok(Action::NotBuilt { argv: argv.clone(), confirm }), "{line}");
         let out = json::rows(&cli::answer(&index, line)[..1], &mut |_| None);
@@ -1015,8 +1015,8 @@ fn query_with_nothing_typed_and_usage_errors() {
         // The launcher itself takes flags only: the line is typed.
         (&["--bogus"][..], "rang launcher: unknown flag: --bogus"),
         (&["--plain", "tm"][..], "rang launcher: unexpected argument: tm"),
-        (&["show"][..], "rang launcher: the launcher's window on the desktop is not built yet"),
-        (&["toggle"][..], "rang launcher: the launcher's window on the desktop is not built yet"),
+        // One word, and nothing that would run anything.
+        (&["show", "tmux"][..], "rang launcher: unknown subcommand: show"),
     ] {
         let (code, out, err) = run(&fx, args);
         assert_eq!((code, out.as_str()), (2, ""), "{args:?}");

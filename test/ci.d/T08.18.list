@@ -1,0 +1,2 @@
+# T08.18: the launcher on the desktop: its window at the start of the session, its keys, what it starts, both themes (one boot).
+test/launcher-desktop.sh

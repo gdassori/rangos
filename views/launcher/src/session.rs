@@ -28,6 +28,9 @@ pub struct Opts {
     pub home: bool,
     /// In a popup of tmux: a program gets a window of its own, and the popup is over.
     pub popup: bool,
+    /// In a window of the desktop that is only for it (`resident`): a program gets a window of
+    /// its own, and this one is over.
+    pub window: bool,
     /// Files whose text is shown above the box, while they are there.
     pub notices: Vec<PathBuf>,
 }
@@ -43,6 +46,7 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
             "--print-timings" => o.timings = true,
             "--home" => o.home = true,
             "--popup" => o.popup = true,
+            "--window" => o.window = true,
             other if other.starts_with('-') => return Err(format!("unknown flag: {other}")),
             other => return Err(format!("unexpected argument: {other} (the line is typed, not given)")),
         }
