@@ -22,7 +22,8 @@ The report gives limits both before and after the documented tolerance:
 +5% for the estimated ISO size, +15% for timings, no extra UKI or RAM allowance.
 The UKI uses the hard 25,000,000-byte bound in ruling 1.43. The T03.2
 boot limit is read from the existing `[boot]` table, not copied. The other
-variants, installed boot/login and disk usage remain outside these gates.
+variants and the installed login have their budgets in the same file and are
+judged by `test/boot-times.sh` and `test/installed-network.sh`; disk usage has none yet.
 No release-gate or nightly scheduling change is made here; the normal CI
 drop-in measures the nightly run too when that workflow runs its full suite.
 

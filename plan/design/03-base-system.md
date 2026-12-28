@@ -692,7 +692,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 
 - R03.1: iwd or NM fail on a real Intel BE200 (likelihood medium, impact high: no network, no install).
   Mitigation: T03.8 on the reference laptop before v0.4; tethering and Ethernet as the way out.
-- R03.2: boot time doubled (1.5 s to 3.1 s) with eudev + dbus + NM (likelihood certain, impact low). Measured by T03.2 (D03.2): the image that carries them takes longer to unpack, the services themselves take little.
+- R03.2: boot time doubled (1.5 s to 3.1 s) with eudev + dbus + NM (likelihood certain, impact low). Measured by T03.2 (D03.2): the image that carries them takes longer to unpack, the services themselves take little. Held since by a budget for each variant (X8, D10.8).
   Mitigation: zstd for the hardware variants, OpenRC's dependencies in the image, and `test/boot-times.sh`, which holds core-vm to X8 and measures the others in every run of CI.
 - R03.3: elogind cannot power off or suspend under OpenRC with busybox init (medium, medium).
   Mitigation: T03.4; fallback acpid.
@@ -735,7 +735,7 @@ Note from spike S3: running iwd and hostapd in one namespace failed (iwd takes a
 
 ### T03.2 Boot time budget
 Depends: T03.9. Done-check: 3 boots of each variant, median `OS-READY` time recorded per variant with and
-without `udev-settle` and with the udev/NM split (X8: core-vm gate <= 2.0 s; core-hw and desktop get their budget from this measurement). Out of scope: other services.
+without `udev-settle` and with the udev/NM split (X8: core-vm gate <= 2.0 s; core-hw <= 1.7 s and desktop <= 2.6 s, from this measurement by the rule of D10.8). Out of scope: other services.
 
 ### T03.3 No listening sockets
 Depends: T03.9. Done-check: `test/run.sh 'ss -lntu | tail -n +2 | wc -l'` prints 0 (or only NM's DHCP client port, listed).

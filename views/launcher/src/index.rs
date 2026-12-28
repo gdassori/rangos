@@ -442,6 +442,8 @@ pub struct Index {
     pub shell: Option<String>,
     /// The id of the active agent; none when none was set up.
     pub agent: Option<String>,
+    /// This is a graphical session (`Sources::graphical`).
+    pub graphical: bool,
 }
 
 impl Index {
@@ -542,7 +544,7 @@ impl Index {
         let passwd = s.passwd.as_ref().and_then(|p| fs::read_to_string(p).ok());
         let shell = passwd.zip(s.uid).and_then(|(db, uid)| crate::account::login_shell(&db, uid));
         let agent = s.agent.iter().find_map(|f| agent_id(f));
-        Index { rows, which: programs.which, home: s.home.clone(), shell, agent }
+        Index { rows, which: programs.which, home: s.home.clone(), shell, agent, graphical: s.graphical }
     }
 
     /// The absolute path a bare program name means, in the login `PATH`.
