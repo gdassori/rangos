@@ -812,6 +812,9 @@ mod tests {
         names.iter().for_each(|n| keep(&a, n, &format!("{n} 1")));
         a.sync().unwrap();
         b.sync().unwrap();
+        // The two first commits are one and the same only when both were made in the same second; else `b`
+        // has joined two histories, and `a` needs that too to begin where `b` does.
+        a.sync().unwrap();
         assert_eq!(b.list().unwrap(), names);
         (a, b)
     }

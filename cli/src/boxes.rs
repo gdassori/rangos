@@ -1174,9 +1174,11 @@ mod tests {
             assert!(f.b.while_it_moves(c, size));
         }
         let me = std::process::id();
-        let before = bytes_read(me).unwrap();
+        // Unknown for once when a child of another test ends between the listing and the reading.
+        let known = || (0..100).find_map(|_| bytes_read(me)).unwrap();
+        let before = known();
         let read = std::fs::read("/proc/self/exe").unwrap().len() as u64;
-        assert!(bytes_read(me).unwrap() - before >= read && bytes_read(u32::MAX) == Some(0));
+        assert!(known() - before >= read && bytes_read(u32::MAX) == Some(0));
     }
 
     #[test]
