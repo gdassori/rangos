@@ -744,8 +744,14 @@ popcon header). Entry count and file sizes are estimates until T05.5 runs the ge
       in the box says what to do. The new key is shown beside the approved one. A key the repository does not work with
       is not kept: everything is put back.
     - The key file in the home is not the approved one any more. The box has its own copy, so apt never uses the other file; a
-      hook compares the two before an update and fails, and `ao --deb`, `rang box reset` and `rang repo add` of another
-      repository refuse. This shows a mistake or a careless program; who changes the record and the box too is not seen.
+      hook compares the two before an update and fails, and `ao --deb` and `rang box reset` refuse. `rang repo add` and
+      `rang repo rm` of another repository do not: they name the one that is not in order, the box keeps what it has of it, and
+      updates go on failing. So several of them (a backup restored by half) can be mended or removed one after the other. This shows
+      a mistake or a careless program; who changes the record and the box too is not seen.
+  - *`rang repo add` that is killed* half way leaves the record in the home, and perhaps not in the box. The hook compares
+    the record as well as the key, so an update in the box fails while it has an older address or key, and names the repository.
+    A new one that never got to the box is not named by anything: `ao --deb` just does not find its packages. Neither is
+    mended by itself: the person gives the same `rang repo add` again, or resets the box.
   - *`rang repo rm`* removes no package. It names what the box has installed from the repository, says that it gets no updates any
     more, and that `rang box reset deb` will fail while `deb.list` names a package only that repository has (the old box stays).
   - *The log* is `~/.local/state/PRODUCT_ID/software.log`, mode 0600: one JSON line for each `repo-add`, `repo-key` (another key for one that

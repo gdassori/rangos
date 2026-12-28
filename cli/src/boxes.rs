@@ -627,9 +627,8 @@ impl Boxes {
                 return Err("the old box cannot be set aside (podman says why above)".to_string());
             }
             self.make()?;
-            let repos = self.repos(None)?;
-            if !repos.is_empty() {
-                self.put_repos(&repos)?;
+            if !self.repos()?.is_empty() {
+                self.put_repos(None)?;
             }
             self.install(words, io)?;
             let id = self.look()?.new.ok_or("the new box is gone")?;
@@ -678,7 +677,7 @@ impl Boxes {
         let found = self.look()?;
         let there = found.good().is_some();
         let mut list = self.read_list()?;
-        self.repos(None).map_err(|e| format!("{e}; nothing was changed"))?;
+        self.repos().map_err(|e| format!("{e}; nothing was changed"))?;
         let asked: Vec<&str> = a.names.iter().chain(&a.files).map(String::as_str).collect();
         io.say(&format!("ao: route deb: {}", asked.join(" ")));
         if let Some((plan, _)) = found.left() {
@@ -793,7 +792,7 @@ impl Boxes {
         let names: Vec<&str> = list.keys().map(String::as_str).filter(|n| !missing.iter().any(|m| m == n)).collect();
         io.say(&format!("comes: a new box from {IMAGE}, with the packages of {}: {}", self.list.display(), if names.is_empty() { "none".to_string() } else { names.join(" ") }));
         self.say_missing(&missing, io);
-        self.repos(None).map_err(|e| format!("{e}; nothing was changed"))?;
+        self.repos().map_err(|e| format!("{e}; nothing was changed"))?;
         let repos = self.repo_names()?;
         if !repos.is_empty() {
             io.say(&format!("comes: the repositories of rang repo: {}", repos.join(" ")));

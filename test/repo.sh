@@ -139,8 +139,11 @@ up APPROVED-RC
 # Done-check: somebody puts another key file in the place of the approved one.
 cp www/key1.asc "$conf/vscode.gpg"
 echo "BEGIN REPLACED"; up REPLACED-RC; ao --deb --yes hello; echo "REPLACED-DEB-RC=$?"; echo "END REPLACED"
+# Another repository can be added meanwhile, and an update still fails for the first one.
+echo "BEGIN SECOND"; rang repo add second http://localhost:8058 stable main --key www/key2.asc --fingerprint @FPR2@; echo "SECOND-RC=$?"; up SECOND-UP-RC; echo "END SECOND"
 rang repo add vscode --key www/key2.asc --fingerprint "@GROUPED2@"; echo "MEND-RC=$?"
 up MENDED-RC
+rang repo rm second --yes; echo "SECOND-RM-RC=$?"
 
 # Gone: what was installed stays, and is named.
 echo "BEGIN RM"; rang repo rm vscode </dev/null; echo "RM-NOBODY-RC=$?"; echo "END RM"
@@ -179,7 +182,10 @@ done
 echo "$out"
 
 # --- 2. what it showed. ---
+conf="/home/$DEFAULT_USER/.config/$PRODUCT_ID/deb-repos"
 again="rang repo add vscode --key <file|https-url> shows a key and asks"
+notsame="rang repo: vscode is not in the box as $conf has it: $again"
+notapproved="$conf/vscode.gpg is not the key that was approved for the repository vscode: $again"
 check "the script of the boot ran to its end, as the ordinary user" all "$out" "SYNCED=0" "WHOAMI: $DEFAULT_USER"
 check "Done-check: rang repo add shows the fingerprint gpg gives the key, the name in it and what the repository may do" all "$(part NOBODY)" \
 	"rang repo: key: $(grouped "$fpr1")" "rang repo:      it calls itself: Vendor key 1" "rang repo: vscode for the box deb: deb http://127.0.0.1:8058 stable main" \
@@ -201,15 +207,17 @@ check "Done-check: a new key is shown beside the approved one, and until somebod
 	"rang repo: key: $(grouped "$fpr2")" "rang repo: THE KEY CHANGES; approved until now: $(grouped "$fpr1")"
 check "Done-check: approved on the terminal, apt update works again" all "$out" "AGAIN-RC=0" "APPROVED-RC=0"
 check "Done-check: with another key file in place of the approved one apt update in the box fails and says so" all "$(part REPLACED)" "REPLACED-RC=100" \
-	"rang repo: the key file of vscode is not the one that was approved: $again"
+	"$notsame"
 check "ao --deb refuses then too" all "$(part REPLACED)" "REPLACED-DEB-RC=1" \
-	"ao --deb: /home/$DEFAULT_USER/.config/$PRODUCT_ID/deb-repos/vscode.gpg is not the key that was approved for the repository vscode: $again; nothing was changed"
-check "approved again, by its fingerprint: both work" all "$out" "MEND-RC=0" "MENDED-RC=0"
+	"ao --deb: $notapproved; nothing was changed"
+check "another repository can be added then, the first one is named, and still nothing is quiet about it" all "$(part SECOND)" "SECOND-RC=0" "SECOND-UP-RC=100" \
+	"rang repo: another one is not in order, and is left as it is: $notapproved" "$notsame"
+check "approved again, by its fingerprint: both work" all "$out" "MEND-RC=0" "MENDED-RC=0" "SECOND-RM-RC=0"
 check "rang repo rm names what was installed from it, and does nothing without an answer" all "$(part RM)" "RM-NOBODY-RC=2" \
 	"rang repo: stays: what was installed from it, without updates from now on: t058-tool"
 check "removed: the package stays, the box and the configuration have nothing of it left" all "$out" "RM-RC=0" "TOOL: debian last" "TOOL2-RC=0" "GONE-RC=0" "LEFT: 0 0"
 check "Done-check: software.log has one line per action, and none for what was refused" sh -c \
-	'[ "$(printf "%s\n" "$1" | sed -n "s/^{\"ts\":\"[0-9TZ:-]*\",\"action\":\"\([a-z-]*\)\",\"name\":\"vscode\",.*}\$/\1/p" | tr "\n" " ")" = "repo-add repo-key repo-add repo-rm " ] && [ "$(printf "%s\n" "$1" | wc -l)" = 6 ]' sh "$(part LOG)"
+	'[ "$(printf "%s\n" "$1" | sed -n "s/^{\"ts\":\"[0-9TZ:-]*\",\"action\":\"\([a-z-]*\)\",\"name\":\"\([a-z]*\)\",.*}\$/\1 \2/p" | tr "\n" " ")" = "repo-add vscode repo-key vscode repo-add second repo-add vscode repo-rm second repo-rm vscode " ] && [ "$(printf "%s\n" "$1" | wc -l)" = 8 ]' sh "$(part LOG)"
 check "the log is the account's own" all "$out" "LOG-MODE: 600 $DEFAULT_USER"
 
 [ "$fail" -eq 0 ] || { echo "repo.sh: FAILED" >&2; exit 1; }

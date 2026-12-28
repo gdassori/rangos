@@ -5,8 +5,9 @@
 //! made anew gets it again: `~/.config/PRODUCT_ID/deb-repos/<name>.repo` (`Repo::text`) and
 //! beside it `<name>.gpg`, the key. In the box each is a `.sources` file that names its own copy
 //! of the key (`Signed-By`), so a key is trusted for its repository alone; `box_script` writes
-//! all of them, always together. A key file that has not the approved fingerprint stops every
-//! request of ours (`repos`) and `apt update` in the box, until a key was approved again.
+//! all of them, always together. One whose key file has not the approved fingerprint is not in
+//! order: `ao --deb` and a reset refuse then (`repos`), and `apt update` in the box fails, until
+//! a key was approved again. Each can be mended or removed whatever the state of the others.
 //!
 //! Approving is the person's part: there is no `--yes` for a key, only the answer on a terminal
 //! or the fingerprint itself on the command line (`approve`).
@@ -36,7 +37,7 @@ pub fn man() -> String {
     s += ".PP\n";
     s += "Before anything changes the command shows the fingerprint of every key in the file, calculated from the bytes it will keep, and asks. Compare it with the one the vendor publishes: the name in a key is what the key says of itself. A repository can install and replace every package of the box, and what is installed there can read and change every file in your home. There is no \\-\\-yes here: without a terminal, only \\-\\-fingerprint with the fingerprint itself, once for each key of the file, approves it.\n";
     s += ".PP\n";
-    s += "When a vendor signs with a new key, \\(lqapt update\\(rq in the box fails, and names the key it misses. \\(lqrang repo add \\fIname\\fR \\-\\-key \\fIfile\\fR|\\fIhttps\\-url\\fR\\(rq shows the new key beside the old one and asks again. The same command is needed when the key file in ~/.config/\\fIproduct id\\fR/deb\\-repos is not the approved one any more: until then \\(lqapt update\\(rq, \\fBao \\-\\-deb\\fR and \\fBrang box reset\\fR refuse.\n";
+    s += "When a vendor signs with a new key, \\(lqapt update\\(rq in the box fails, and names the key it misses. \\(lqrang repo add \\fIname\\fR \\-\\-key \\fIfile\\fR|\\fIhttps\\-url\\fR\\(rq shows the new key beside the old one and asks again. The same command is needed when the key file in ~/.config/\\fIproduct id\\fR/deb\\-repos is not the approved one any more, and when \\fBrang repo add\\fR was interrupted: until then \\(lqapt update\\(rq in the box fails, and with a wrong key file \\fBao \\-\\-deb\\fR and \\fBrang box reset\\fR refuse. Other repositories can be added, mended and removed meanwhile.\n";
     s += ".PP\n";
     s += "\\fBrang repo rm\\fR \\fIname\\fR takes the repository and its key out of the box. What was installed from it stays, without updates, and is named before the question; \\(lqrang box reset deb\\(rq cannot put it back then. \\fBrang repo list\\fR prints the repositories and their keys. What was added, given another key or removed is one line each in ~/.local/state/\\fIproduct id\\fR/software.log.\n";
     s
@@ -155,10 +156,13 @@ fn again(name: &str) -> String {
 }
 
 /// The script that root of the box runs: it makes the box have these repositories and no other of
-/// ours. It is read whole before any of it is done. `dir`: where the account has the key files.
-fn box_script(repos: &[(Repo, Vec<u8>)], dir: &Path) -> String {
-    let mut s = String::from("main() {\nset -e\numask 022\ncd /etc/apt\nmkdir -p keyrings\nrm -f keyrings/rang-repo-* sources.list.d/rang-repo-* apt.conf.d/90rang-repo rang-repo.sh\n");
-    let mut same = String::new();
+/// ours. It is read whole before any of it is done. `dir`: where the account has its files.
+/// `broken`: those that are not in order. The box keeps what it has of them, and updates fail.
+fn box_script(repos: &[(Repo, Vec<u8>)], broken: &[String], dir: &Path) -> String {
+    let dir = dir.to_string_lossy().replace('\'', "'\\''");
+    let names: Vec<&str> = repos.iter().map(|(r, _)| r.name.as_str()).chain(broken.iter().map(String::as_str)).collect();
+    let mut s = String::from("main() {\nset -e\numask 022\ncd /etc/apt\nmkdir -p keyrings\nrm -f apt.conf.d/90rang-repo rang-repo.sh\n");
+    s += &format!("for f in keyrings/rang-repo-* sources.list.d/rang-repo-*; do\n\tn=${{f#*/rang-repo-}}\n\tcase ' {} ' in *\" ${{n%.*}} \"*) ;; *) rm -f \"$f\" ;; esac\ndone\n", broken.join(" "));
     for (r, key) in repos {
         let (name, octal) = (&r.name, key.iter().map(|b| format!("\\{b:03o}")).collect::<String>());
         s += &format!("printf '{octal}' > keyrings/rang-repo-{name}.gpg\ncat > sources.list.d/rang-repo-{name}.sources <<'END'\n");
@@ -171,16 +175,20 @@ fn box_script(repos: &[(Repo, Vec<u8>)], dir: &Path) -> String {
             s += &format!("Architectures: {a}\n");
         }
         s += &format!("Signed-By: /etc/apt/keyrings/rang-repo-{name}.gpg\nEND\n");
-        let file = dir.join(format!("{name}.gpg")).to_string_lossy().replace('\'', "'\\''");
-        same += &format!("\tcmp -s /etc/apt/keyrings/rang-repo-{name}.gpg '{file}' || {{ bad=1; echo 'rang repo: the key file of {name} is not the one that was approved: {}' >&2; }}\n", again(name));
+        // What the box has is compared with the account's file later on: a change that did not come
+        // to its end is noticed.
+        s += &format!("cp '{dir}/{name}.repo' keyrings/rang-repo-{name}.repo\n");
     }
-    if !repos.is_empty() {
-        let names: Vec<&str> = repos.iter().map(|(r, _)| r.name.as_str()).collect();
+    if !names.is_empty() {
+        let same: String = names
+            .iter()
+            .map(|n| format!("\t{{ cmp -s keyrings/rang-repo-{n}.gpg '{dir}/{n}.gpg' && cmp -s keyrings/rang-repo-{n}.repo '{dir}/{n}.repo'; }} || {{ bad=1; echo 'rang repo: {n} is not in the box as {dir} has it: {}' >&2; }}\n", again(n)))
+            .collect();
         // Without the first line `apt update` ends well when a signature is not good and there are
         // older lists. A list that could not be verified is left in `partial`.
         s += "cat > apt.conf.d/90rang-repo <<'END'\nAPT::Update::Error-Mode \"any\";\nAPT::Update::Pre-Invoke { \"sh /etc/apt/rang-repo.sh before\"; };\nAPT::Update::Post-Invoke { \"sh /etc/apt/rang-repo.sh after\"; };\nEND\n";
         s += &format!(
-            "cat > rang-repo.sh <<'END'\n# Written by rang repo; apt runs it around every update of its lists.\ncase $1 in\nbefore)\n\tbad=0\n{same}\texit $bad ;;\nafter)\n\tset -- /var/lib/apt/lists/partial/*Release\n\t[ ! -e \"$1\" ] || echo 'rang repo: apt cannot verify a repository (above). If it misses a key, the vendor has a new one, or somebody else signs in its place. Look the fingerprint up at the vendor, then: {} (repositories: {})' >&2 ;;\nesac\nEND\n",
+            "cat > rang-repo.sh <<'END'\n# Written by rang repo; apt runs it around every update of its lists.\ncd /etc/apt\ncase $1 in\nbefore)\n\t[ -z \"$RANG_REPO_ADD\" ] || exit 0\n\tbad=0\n{same}\texit $bad ;;\nafter)\n\tset -- /var/lib/apt/lists/partial/*Release\n\t[ ! -e \"$1\" ] || echo 'rang repo: apt cannot verify a repository (above). If it misses a key, the vendor has a new one, or somebody else signs in its place. Look the fingerprint up at the vendor, then: {} (repositories: {})' >&2 ;;\nesac\nEND\n",
             again("<name>"),
             names.join(" ")
         );
@@ -341,7 +349,7 @@ impl Boxes {
 
     /// A repository and its key, if the key file is the approved one.
     fn approved(&self, name: &str) -> Result<(Repo, Vec<u8>), String> {
-        let repo = self.record_of(name)?.ok_or(format!("there is no repository {name}"))?;
+        let repo = self.record_of(name).map_err(|e| format!("{e}; rang repo rm {name} removes it, rang repo add {name} with its address, its suite and its key writes it anew"))?.ok_or(format!("there is no repository {name}"))?;
         let key = std::fs::read(self.key_file(name)).unwrap_or_default();
         match pgp::keys(&key) {
             Ok(k) if k.iter().map(|k| &k.fingerprint).eq(&repo.keys) => Ok((repo, key)),
@@ -349,19 +357,35 @@ impl Boxes {
         }
     }
 
-    /// All repositories but `without`. One whose key is not the approved one is an error.
-    pub(super) fn repos(&self, without: Option<&str>) -> Result<Vec<(Repo, Vec<u8>)>, String> {
-        self.repo_names()?.iter().filter(|n| Some(n.as_str()) != without).map(|n| self.approved(n)).collect()
+    /// All repositories. One that is not in order is an error.
+    pub(super) fn repos(&self) -> Result<Vec<(Repo, Vec<u8>)>, String> {
+        self.repo_names()?.iter().map(|n| self.approved(n)).collect()
     }
 
-    /// Makes the running box have these repositories.
-    pub(super) fn put_repos(&self, repos: &[(Repo, Vec<u8>)]) -> Result<(), String> {
+    /// Makes the running box have the repositories, but `without`.
+    pub(super) fn put_repos(&self, without: Option<&str>) -> Result<(), String> {
+        let (mut repos, mut broken) = (Vec::new(), Vec::new());
+        for n in self.repo_names()?.into_iter().filter(|n| Some(n.as_str()) != without) {
+            match self.approved(&n) {
+                Ok(r) => repos.push(r),
+                Err(_) => broken.push(n),
+            }
+        }
         let mut c = Command::new(&self.podman);
         c.args(["exec", "-i", "--user", "root", BOX, "sh"]).current_dir(&self.home);
-        match sub::capture_fed(&mut c, Some(box_script(repos, &self.repos).into_bytes()), OUTPUT, SHORT) {
+        match sub::capture_fed(&mut c, Some(box_script(&repos, &broken, &self.repos).into_bytes()), OUTPUT, SHORT) {
             Some((true, _)) => Ok(()),
             _ => Err("the repositories cannot be written in the box (what it says is above)".to_string()),
         }
+    }
+
+    /// Names the repositories that are not in order, but `name`, which the request is about. They
+    /// do not stop it: with two of them neither could be mended.
+    fn say_broken(&self, name: &str, io: &mut Io) -> Result<(), String> {
+        for why in self.repo_names()?.iter().filter(|n| *n != name).filter_map(|n| self.approved(n).err()) {
+            io.say(&format!("rang repo: another one is not in order, and is left as it is: {why}"));
+        }
+        Ok(())
     }
 
     /// One line per action: when, what, and the repository as it is approved.
@@ -388,7 +412,7 @@ impl Boxes {
         let _lock = self.lock("rang repo", io)?;
         let found = self.look()?;
         let there = found.good().is_some();
-        self.repos(Some(&a.name)).map_err(unchanged)?;
+        self.say_broken(&a.name, io).map_err(unchanged)?;
         let was = self.record_of(&a.name);
         let repo = match asked {
             Some(r) => r,
@@ -429,9 +453,10 @@ impl Boxes {
         let done = (|| {
             let synced = write(&files[0], &key, 0o644)?.and(write(&files[1], repo.text().as_bytes(), 0o644)?);
             if there {
-                self.put_repos(&self.repos(None)?)?;
+                self.put_repos(None)?;
                 let only = format!("Dir::Etc::sourcelist=/etc/apt/sources.list.d/rang-repo-{}.sources", repo.name);
-                if !self.apt(&["-o", &only, "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"]) {
+                // Another one that is not in order is no reason against this one.
+                if !self.podman(&["exec", "--user", "root", "--env", "RANG_REPO_ADD=1", BOX, "apt-get", "-o", &only, "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"]) {
                     return Err("the box cannot use the repository (apt says why above)".to_string());
                 }
             }
@@ -442,9 +467,9 @@ impl Boxes {
                 Some(b) => write(f, b, 0o644).map(|_| ()),
                 None => std::fs::remove_file(f).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).map_err(|e| format!("cannot remove {}: {e}", f.display())),
             });
-            match undone.and_then(|_| if there { self.put_repos(&self.repos(None)?) } else { Ok(()) }) {
+            match undone.and_then(|_| if there { self.put_repos(None) } else { Ok(()) }).and_then(|_| if before[1].is_some() { self.approved(&repo.name).map(|_| ()) } else { Ok(()) }) {
                 Ok(()) => format!("{e}; everything is as it was"),
-                Err(e2) => format!("{e}; and what was there before is not back: {e2}"),
+                Err(e2) => format!("{e}; and what was there before is not in order: {e2}"),
             }
         })?;
         self.log(match &was { Some(w) if w.keys != repo.keys => "repo-key", _ => "repo-add" }, &repo.json())?;
@@ -462,7 +487,7 @@ impl Boxes {
         if !valid_name(name) || !self.repo_file(name).exists() {
             return Err(format!("there is no repository {}: rang repo list; nothing was changed", printable(name)).into());
         }
-        let others = self.repos(Some(name)).map_err(|e| format!("{e}; nothing was changed"))?;
+        self.say_broken(name, io)?;
         let there = found.good().is_some();
         // One that cannot be read can still go.
         let repo = self.record_of(name).ok().flatten();
@@ -491,7 +516,7 @@ impl Boxes {
         if there {
             self.settle(&found)?;
             self.start()?;
-            self.put_repos(&others)?;
+            self.put_repos(Some(name))?;
         }
         let dir = open_dir(&self.repos)?;
         for f in [self.repo_file(name), self.key_file(name)] {
@@ -653,7 +678,11 @@ mod tests {
         };
         let all: Vec<u8> = (0..=255).collect();
         let flat = Repo { name: "flat".into(), suite: "./".into(), components: Vec::new(), arch: None, ..vscode() };
-        let script = box_script(&[(vscode(), all.clone()), (flat, b"%s".to_vec())], &keys);
+        for (n, key) in [("vscode", &all[..]), ("flat", b"%s"), ("lost", b"l")] {
+            std::fs::write(keys.join(format!("{n}.gpg")), key).unwrap();
+            std::fs::write(keys.join(format!("{n}.repo")), n).unwrap();
+        }
+        let script = box_script(&[(vscode(), all.clone()), (flat.clone(), b"%s".to_vec())], &[], &keys);
         // Cut off anywhere, it does nothing.
         sh(&script[..script.len() / 2], &[]);
         assert!(!apt.join("keyrings").exists());
@@ -666,11 +695,14 @@ mod tests {
 
         // What apt runs before an update: silent while the key files are the same.
         let hook = std::fs::read_to_string(apt.join("rang-repo.sh")).unwrap();
-        std::fs::write(keys.join("vscode.gpg"), &all).unwrap();
-        std::fs::write(keys.join("flat.gpg"), "%s").unwrap();
         assert_eq!(sh(&hook, &["before"]), (true, String::new()));
+        let not_same = |n: &str| format!("rang repo: {n} is not in the box as {} has it: rang repo add {n} --key <file|https-url> shows a key and asks\n", keys.display());
+        // An address that did not get to the box, and then a key that is not the box's.
+        std::fs::write(keys.join("flat.repo"), "newer").unwrap();
+        assert_eq!(sh(&hook, &["before"]), (false, not_same("flat")));
+        std::fs::write(keys.join("flat.repo"), "flat").unwrap();
         std::fs::write(keys.join("vscode.gpg"), "other").unwrap();
-        assert_eq!(sh(&hook, &["before"]), (false, "rang repo: the key file of vscode is not the one that was approved: rang repo add vscode --key <file|https-url> shows a key and asks\n".to_string()));
+        assert_eq!(sh(&hook, &["before"]), (false, not_same("vscode")));
         // And after it: only where apt left a list it could not verify.
         assert_eq!(sh(&hook, &["after"]), (true, String::new()));
         std::fs::create_dir(apt.join("partial")).unwrap();
@@ -678,7 +710,14 @@ mod tests {
         let (ok, said) = sh(&hook, &["after"]);
         assert!(ok && said.contains("the vendor has a new one") && said.contains("rang repo add <name> --key") && said.contains("(repositories: vscode flat)"), "{said}");
 
-        assert_eq!(sh(&box_script(&[], &keys), &[]), (true, String::new()));
+        // Those that are not in order: the box keeps what it has, and no update is quiet about them.
+        assert_eq!(sh(&box_script(&[(flat, b"%s".to_vec())], &args(&["vscode", "lost"]), &keys), &[]), (true, String::new()));
+        assert_eq!(std::fs::read(apt.join("keyrings/rang-repo-vscode.gpg")).unwrap(), all);
+        assert!(source("vscode").contains(URL));
+        let hook = std::fs::read_to_string(apt.join("rang-repo.sh")).unwrap();
+        assert_eq!(sh(&hook, &["before"]), (false, not_same("vscode") + &not_same("lost")));
+
+        assert_eq!(sh(&box_script(&[], &[], &keys), &[]), (true, String::new()));
         for (d, left) in [("keyrings", &[][..]), ("sources.list.d", &["debian.sources"]), ("apt.conf.d", &[])] {
             let there: Vec<_> = std::fs::read_dir(apt.join(d)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
             assert_eq!(there, left, "{d}");
@@ -746,7 +785,7 @@ mod tests {
         f.log();
         // apt does not take it: everything is as it was.
         let words = ["add", "vscode", URL, "stable", "main", "--key", &k, "--fingerprint", ONE_IS];
-        f.fail("podman exec --user root --env DEBIAN_FRONTEND=noninteractive deb apt-get -y -o Dpkg::Options::=--force-confold -o Dir::Etc::sourcelist");
+        f.fail("podman exec --user root --env RANG_REPO_ADD=1 deb apt-get -o Dir::Etc::sourcelist");
         let (code, _, err) = f.repo(&words);
         assert!(code == 1 && err.ends_with("the box cannot use the repository (apt says why above); everything is as it was\n"), "{err}");
         assert!(!f.b.repo_file("vscode").exists() && !f.b.key_file("vscode").exists() && f.software().is_empty() && !f.script().contains("vscode"));
@@ -771,7 +810,6 @@ mod tests {
             let (code, _, err) = f.call(words, true);
             assert!(code == 1 && err.contains("is not the key that was approved for the repository vscode: rang repo add vscode --key") && err.ends_with("nothing was changed\n"), "{err}");
         }
-        assert!(f.repo(&["add", "other", URL, "stable", "main", "--key", &k, "--fingerprint", ONE_IS]).2.contains("vscode.gpg is not the key"));
         assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
         let (code, out, _) = f.repo(&["list", "--json"]);
         assert!(code == 0 && out.contains("\"error\":\"") && out.contains("is not the key that was approved"), "{out}");
@@ -793,6 +831,39 @@ mod tests {
         let actions: Vec<String> = f.software().iter().map(|l| l.split('"').nth(7).unwrap().to_string()).collect();
         assert_eq!(actions, ["repo-add", "repo-key", "repo-rm"]);
         assert!(f.software()[1].contains(&format!("\"name\":\"vscode\",\"url\":\"{URL}\"")) && f.software()[1].contains(TWO_IS));
+    }
+
+    #[test]
+    fn two_that_are_not_in_order_can_be_mended_and_removed_one_after_the_other() {
+        let f = Fake::new("repo-two");
+        let k = f.key(ONE);
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        let add = |n: &str| f.repo(&["add", n, URL, "stable", "main", "--key", &k, "--fingerprint", ONE_IS]);
+        let mend = |n: &str| f.repo(&["add", n, "--key", &k, "--fingerprint", ONE_IS]);
+        // One lost its key, the other has a strange one.
+        let spoil = || {
+            std::fs::remove_file(f.b.key_file("a")).unwrap();
+            std::fs::write(f.b.key_file("b"), pgp::binary(TWO.as_bytes()).unwrap()).unwrap();
+        };
+        assert_eq!((add("a").0, add("b").0), (0, 0));
+        spoil();
+        let (code, out, err) = mend("a");
+        assert!(code == 0 && out.contains("another one is not in order, and is left as it is: ") && out.contains("rang repo add b --key"), "{out}{err}");
+        // The box got the one, and still has a word to say about the other.
+        assert!(f.script().contains("rang-repo-a.sources") && !f.script().contains("rang-repo-b.sources") && f.script().contains("rang repo add b --key"));
+        assert_eq!(f.call(&["hello"], true).0, 1);
+        let (code, out, _) = mend("b");
+        assert!(code == 0 && !out.contains("not in order"), "{out}");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+
+        // One that is not there yet can be added as well.
+        spoil();
+        assert_eq!(add("c").0, 0);
+        assert!(f.repo(&["rm", "a", "--yes"]).1.contains("rang repo add b --key"));
+        assert_eq!(f.call(&["hello"], true).0, 1);
+        assert_eq!(f.repo(&["rm", "b", "--yes"]).0, 0);
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        assert_eq!(f.b.repo_names().unwrap(), ["c"]);
     }
 
     #[test]
