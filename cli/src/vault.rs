@@ -529,8 +529,8 @@ impl Vault {
             return no("there is no Wi-Fi network in the vault: rang vault wifi-save keeps those of a machine");
         }
         let mut said = String::new();
-        // Each question has room for so many.
-        for names in names.chunks(20) {
+        // So many fit into a question on a small console.
+        for names in names.chunks(6) {
             let entries: Vec<Vec<u8>> = names.iter().map(|n| self.path(&file(n)?).and_then(|p| read(File::open(&p), &p))).collect::<Result<_, _>>()?;
             let parts: Vec<&str> = ["vault-wifi-load", ""].into_iter().chain(names.iter().map(String::as_str)).collect();
             said += &String::from_utf8_lossy(&ask(&parts, Some(&pack(&entries)), err)?);

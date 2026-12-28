@@ -180,9 +180,9 @@ fn opened(key: &str, entry: &[u8]) -> Result<Vec<u8>, String> {
     age("age", &["-d", "-i", "FD"], key, entry).map_err(|_| "the key of this machine does not open this entry".into())
 }
 
-fn networks(entries: &[u8]) -> Result<Vec<vaultwifi::Network>, String> {
-    let net = |e: &&[u8]| vaultwifi::Network::from_entry(vault::split(e).0).ok_or("an entry that is not a Wi-Fi network as rang vault wifi-save writes it");
-    Ok(vault::unpack(entries).unwrap_or_default().iter().map(net).collect::<Result<_, _>>()?)
+/// The networks in decrypted entries, or which of them is none.
+fn networks(entries: &[u8]) -> Result<Vec<vaultwifi::Network>, usize> {
+    vault::unpack(entries).unwrap_or_default().iter().enumerate().map(|(n, e)| vaultwifi::Network::from_entry(vault::split(e).0).ok_or(n)).collect()
 }
 
 /// The networks saved here, or the one called `only`, encrypted: the name of each entry and its
@@ -248,7 +248,7 @@ pub fn plan(root: &Path, act: &mut Act) -> Result<(), (u8, String)> {
                 return no(format!("this is not the entry {}, whatever its file is called", quote(name)));
             }
             act.data = vault::pack(&entries);
-            act.effect = networks(&act.data).and_then(|nets| vaultwifi::plan(root, &nets)).map_err(failed)?.0;
+            act.effect = networks(&act.data).map_err(|n| format!("{} is not a Wi-Fi network as rang vault wifi-save writes it", quote(&names[n]))).and_then(|nets| vaultwifi::plan(root, &nets)).map_err(failed)?.0;
         }
         _ => return Err((2, "usage: rang vault --help".into())),
     }
@@ -276,7 +276,7 @@ pub fn act(root: &Path, act: &Act) -> Result<Vec<u8>, String> {
             take(root, &key, &public).map(|()| Vec::new())
         }
         "vault-wifi-load" => {
-            let (says, writes) = vaultwifi::plan(root, &networks(&act.data)?)?;
+            let (says, writes) = vaultwifi::plan(root, &networks(&act.data).unwrap_or_default())?;
             if says != act.effect {
                 return Err("the networks saved here have changed since the question: nothing was changed, ask again".into());
             }
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(parts[0], b"wifi/Home");
         let load = |name: &str| act_of(&root, "vault-wifi-load", &[name], &vault::pack(&[parts[1].to_vec()]));
         assert!(load("wifi/Other").unwrap_err().1.starts_with("this is not the entry"));
-        assert!(load("wifi/Home").unwrap().effect[0].ends_with("nothing changes"));
+        assert!(load("wifi/Home").unwrap().effect[0].ends_with("nothing changes: Home"));
         std::fs::remove_file(nets.join("home")).unwrap();
         let new = load("wifi/Home").unwrap();
         // Saved by somebody else since the question: nothing is written.
@@ -404,7 +404,7 @@ mod tests {
         assert!(act(&root, &new).unwrap_err().contains("have changed since the question"));
         std::fs::remove_file(nets.join("home")).unwrap();
         act(&root, &new).unwrap();
-        assert!(load("wifi/Home").unwrap().effect[0].ends_with("nothing changes"));
+        assert!(load("wifi/Home").unwrap().effect[0].ends_with("nothing changes: Home"));
 
         // The public half is put right when it is missing, half done or of another key.
         for wrong in [None, Some((public.as_str(), 0o600)), Some(("age1other\n", 0o644))] {

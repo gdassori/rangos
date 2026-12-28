@@ -183,31 +183,45 @@ pub fn plan(root: &Path, nets: &[Network]) -> Result<(Vec<String>, Writes), Stri
     if !root.join(DIR).is_dir() {
         return Err("there is no NetworkManager here".into());
     }
-    let (saved, mut says, mut writes) = (saved(root), Vec::new(), Writes::new());
-    for (n, net) in nets.iter().enumerate() {
-        let name = quote(&net.ssid);
-        if nets[..n].iter().any(|other| other.ssid == net.ssid) {
-            return Err(format!("two of these entries are for the network {name}: name one of them"));
+    let (saved, mut writes, mut fates): (_, Writes, [Vec<String>; 6]) = (saved(root), Vec::new(), Default::default());
+    for net in nets {
+        let mut is = |fate: usize| {
+            let name = quote(&net.ssid);
+            if !fates[fate].contains(&name) {
+                fates[fate].push(name);
+            }
+        };
+        if nets.iter().filter(|other| other.ssid == net.ssid).count() > 1 {
+            is(5);
+            continue;
         }
         let here: Vec<_> = saved.iter().filter(|s| s.2 == net.ssid).collect();
         if here.is_empty() {
             let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid").map_err(|e| e.to_string())?;
-            says.push(format!("{name}: a new network. THIS MACHINE CONNECTS TO IT BY ITSELF, from now on, where it is near"));
+            is(0);
             writes.push((root.join(DIR).join(format!("{}.nmconnection", uuid.trim())), net.new_profile(uuid.trim())));
         }
         for (file, text, _) in here {
             match Network::of(text, &net.ssid) {
-                Ok(old) if (&old.psk, &old.kind) == (&net.psk, &net.kind) => says.push(format!("{name}: saved here with this passphrase already, nothing changes")),
-                Err(OWN) => return Err(format!("the network {name} is saved here with a login of its own, which stays: nothing was changed")),
+                Ok(old) if (&old.psk, &old.kind) == (&net.psk, &net.kind) => is(3),
+                Err(OWN) => is(4),
                 _ => {
-                    let by_itself = !value(text, "connection", "autoconnect").is_some_and(|a| ["false", "0", "no"].contains(&a.trim()));
-                    says.push(format!("{name}: SAVED HERE WITH ANOTHER PASSPHRASE, OR NONE. IT IS REPLACED, and not kept. The other settings stay: it connects {}", if by_itself { "by itself" } else { "only when told" }));
+                    let told = value(text, "connection", "autoconnect").is_some_and(|a| ["false", "0", "no"].contains(&a.trim()));
+                    is(1 + usize::from(told));
                     writes.push((file.clone(), net.into(text)));
                 }
             }
         }
     }
-    Ok((says, writes))
+    const SAYS: [&str; 6] = [
+        "New here, and THIS MACHINE CONNECTS TO IT BY ITSELF from now on",
+        "Saved here with another passphrase or none, WHICH IS REPLACED and not kept; the machine connects by itself",
+        "Saved here with another passphrase or none, WHICH IS REPLACED and not kept; the machine connects only when told",
+        "Saved here with this passphrase already, nothing changes",
+        "Saved here with a login of its own, which stays: nothing changes",
+        "NOT DONE, two of these entries are for it: name one of them",
+    ];
+    Ok((SAYS.iter().zip(fates).filter(|(_, names)| !names.is_empty()).map(|(says, names)| format!("{says}: {}", names.join(", "))).collect(), writes))
 }
 
 /// Writes the files and has NetworkManager read them. A file is changed whole or not at all.
@@ -286,14 +300,14 @@ mod tests {
         let root = dir("plan");
         let put = |name: &str, text: &str| std::fs::write(root.join(DIR).join(name), text).unwrap();
         let (says, writes) = plan(&root, &[net("new", "12345678")]).unwrap();
-        assert!(says[0].starts_with("new: a new network. THIS MACHINE CONNECTS TO IT BY ITSELF") && writes.len() == 1);
+        assert!(says[0].starts_with("New here, and THIS MACHINE CONNECTS TO IT BY ITSELF") && says[0].ends_with(": new") && writes.len() == 1);
         put("A B.nmconnection", HOME);
         put(".vault-wifi", HOME);
         let same = Network::of(HOME, "x;y\\z").unwrap();
         let (says, writes) = plan(&root, &[same.clone()]).unwrap();
-        assert!(says[0].ends_with("already, nothing changes") && writes.is_empty());
+        assert!(says[0].contains("already, nothing changes: ") && writes.is_empty());
         let (says, writes) = plan(&root, &[net("x;y\\z", "another \\ one")]).unwrap();
-        assert!(says[0].contains("IT IS REPLACED") && says[0].ends_with("only when told"), "{says:?}");
+        assert!(says[0].contains("WHICH IS REPLACED") && says[0].contains("only when told: "), "{says:?}");
         // Without a NetworkManager that runs, the file is there all the same, and only it.
         write(&root, writes).unwrap();
         assert_eq!(std::fs::read_dir(root.join(DIR)).unwrap().count(), 1);
@@ -304,8 +318,9 @@ mod tests {
         put("work", &profile("work", "[wifi-security]\nkey-mgmt=wpa-eap\n"));
         let (_, writes) = plan(&root, &[net("open", "12345678")]).unwrap();
         assert_eq!(Network::of(&writes[0].1, "open"), Ok(net("open", "12345678")));
-        assert!(plan(&root, &[net("work", "12345678")]).unwrap_err().contains("login of its own"));
-        assert!(plan(&root, &[net("n", "12345678"), net("n", "87654321")]).unwrap_err().contains("two of these"));
+        let (says, writes) = plan(&root, &[net("work", "12345678"), net("n", "12345678"), net("n", "87654321"), net("a", "12345678"), net("b c", "12345678")]).unwrap();
+        assert_eq!((says.len(), writes.len()), (3, 2));
+        assert!(says[0].ends_with(": a, \"b c\"") && says[1].contains("login of its own, which stays") && says[2].starts_with("NOT DONE") && says[2].ends_with(": n"), "{says:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
 

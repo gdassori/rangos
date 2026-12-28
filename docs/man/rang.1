@@ -431,6 +431,16 @@ Another machine: \fBrang vault import\fR \fIcopy\fR, then \(lqgit clone \fIaddre
 machine names that address with \(lqgit \-C ~/.passage/store remote add origin \fIaddress\fR\(rq. \fBsync\fR never forces anything: an
 entry that was changed on both machines keeps its name here, and the other one stays beside it as \fIname\fR.\fIcommit\fR.
 .PP
+\fBgit\fR gets its logins from the vault after \(lqgit config \-\-global credential.helper '!rang vault git'\(rq. The entry
+\fBgit/\fIhost\fR is the one for https://\fIhost\fR, with the port if the address has one: the password or token is
+its first line, the user a line \(lqlogin: \fIname\fR\(rq below it, if the address does not say who. Each time console 12 asks, with the host. After a no
+git stops, and does not ask in the terminal. For any other host, and for an address without encryption, the vault has no answer and git goes on
+without it. It takes git 2.46 or newer.
+.PP
+\fBwifi\-save\fR keeps the networks that have one passphrase as wifi/\fInetwork\fR; it asks nothing, since root encrypts them.
+\fBwifi\-load\fR gives them back, on this machine or another one, after a question that says of each network whether it is new and
+whether a passphrase saved here is replaced. A network with a login of its own (802.1X) is not kept.
+.PP
 Who sees the repository reads the names of the entries, how many there are and when they changed. Git keeps every
 old version: \fBrm\fR takes nothing back. A secret that was printed is with the program that asked, and a program of the account
 can read what is typed or shown in its terminals, or remove the vault; the key it cannot read.
