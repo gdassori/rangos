@@ -192,7 +192,7 @@ mv $S/find $S/look; sleep 2; echo "WATCHED: $(wc -l < $S/seen) $(sort -u $S/seen
 """, 240)
     sums = [field(out, "SUM 1"), field(out, "SUM 2")]
     check("NetworkManager has the networks, and one passphrase starts with a blank", "NOT-MODIFIED" not in out and sums[1] and sums[1] == field(out, "IS"), out)
-    check("Done-check: rang vault wifi-save keeps one network, or all, each as an entry and a commit, and asks nothing", field(out, "ONE") == '"wifi/Home Net" is kept' and field(out, "ALL") == "1 2" and field(out, "ACTIVE") == "tty1"
+    check("Done-check: rang vault wifi-save keeps one network, or all, each as an entry and a commit, and asks nothing", field(out, "ONE") == "wifi/Home Net is kept" and field(out, "ALL") == "1 2" and field(out, "ACTIVE") == "tty1"
           and len(re.findall(r"^LIST: wifi/", out, re.M)) == 2 and "LIST: wifi/Home Net" in out, out)
     check("an entry that is there stays, and it says so", re.search(r'^SAID: .*wifi/Home Net.* is there already and stays as it is', out, re.M) and "AGAIN: " in out and "git has the old one" in field(out, "AGAIN"), out)
     check("the network with a login of its own is named and not kept", re.search(r"^SAID: .*Work is not kept: it has a login of its own", out, re.M), out)
