@@ -20,8 +20,9 @@ Usage: test/ci-list-test.py
      are valid and hold this test.
   5. A command that hangs (F125): it is stopped at the limit with the whole of its process
      group and with its container, but with no other container; it counts as a failure, the
-     commands after it run; the end of the serial log is printed, unless a secret is in it
-     or the log is an older command's.
+     commands after it run; of the serial log nothing is printed but the last marker of the
+     tests, and nothing of an older command's. Whatever is in the place of that log, the
+     command is ended; and without a list of the containers from before, none is killed.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import json
@@ -53,13 +54,13 @@ def write(path, text):
         f.write(text)
 
 
-def runner(*args, cwd, summary="", **env):
+def runner(*args, cwd, summary="", limit=None, **env):
     """The runner in <cwd>. Its own output is captured, never passed on: the `ok` lines and
     the `::group::` markers of the made-up commands are not checks of this test."""
     return subprocess.run(
         [sys.executable, RUNNER, *args],
         cwd=cwd, env={**os.environ, "GITHUB_STEP_SUMMARY": summary, **env},
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, check=False, timeout=limit,
     )
 
 
@@ -260,12 +261,12 @@ def test_plain(tmp):
 
 
 # Stands in for docker: a container is a file in $BOXES with its mount; `run` waits until it
-# is gone, whatever signal comes, as the client does while the container runs.
+# is gone, whatever signal comes, as the client does while the container runs. `ps` fails the
+# first time if the command said so.
 DOCKER = """#!/bin/sh
 case $1 in
   run) trap '' TERM; echo "$PWD/out" > "$BOXES/mine"; while [ -e "$BOXES/mine" ]; do sleep 0.1; done; exit 137 ;;
-  ps) ls "$BOXES" ;;
-  inspect) for c; do :; done; cat "$BOXES/$c" ;;
+  ps) ! rm "$BOXES.fail" 2>/dev/null || exit 1; cd "$BOXES" && for c in *; do echo "$c $(cat "$c")"; done ;;
   kill) rm "$BOXES/$2" ;;
 esac
 """
@@ -275,8 +276,9 @@ def test_hang(tmp):
     hang = "echo hang >> ran; echo 'ok   - one'; {} sleep 300 & echo $! > pid; docker run; echo after >> ran; sleep 300"
     top = tree(tmp, "hang", {
         "t/ci.list": hang.format("") + "\nmkdir -p out/test; echo old-line > out/test/serial.log; " + says("two") + "\n",
-        "t/ci.d/a.list": hang.format("umask 077; echo hunter22 > out/test/a.pass; printf 'x\\n\\033[1mlast\\033[0m line\\r\\nok   - ::error::serial\\n' > out/test/serial.log;") + "\n",
-        "t/ci.d/b.list": hang.format("umask 077; echo hunter22 > out/test/b.pass; echo 'typed hunter22' > out/test/serial.log;") + " \n",
+        # A secret with a colour in it, in base64, and one that is in no file; then one in the clear.
+        "t/ci.d/a.list": hang.format("umask 077; mkdir -p out/test; echo hunter22 > out/test/a.pass; printf 'DEB-RC=0\\r\\n\\033[0mRUN-RC=143\\r\\nhun\\033[1mter22\\r\\naHVudGVyMjI=\\r\\nKEY: 4711\\r\\nX-RC=0 more\\r\\n' > out/test/serial.log;") + "\n",
+        "t/ci.d/b.list": hang.format("umask 077; echo hunter22 > out/test/b.pass; echo 'typed hunter22' > out/test/serial.log;") + "\n",
         "t/ci.d/c.list": hang.format(":;") + "\n" + says("three") + "\n",
         "bin/docker": DOCKER, "boxes/other": "/somewhere/else\n", "boxes/near": f"{tmp}/hang-not\n",
     })
@@ -308,10 +310,43 @@ def test_hang(tmp):
         check("a hang: one block per command", False, r.stdout)
         return
     check("a hang: without a serial log it says so", "ci-list: no serial log of this command" in parts[0], parts[0])
-    check("a hang: the end of the serial log, in lines that are no checks and no commands of the runner",
-          "serial| last line\nserial| ok   - ::error::serial\n" in parts[2], parts[2])
-    check("a hang: a serial log with a secret of out/test is withheld", "withheld" in parts[3] and "serial| " not in parts[3], parts[3])
-    check("a hang: the log of an earlier command is not taken for its own", "no serial log" in parts[4] and "serial| " not in parts[4], parts[4])
+    check("a hang: the last marker of the tests in the serial log is said", "ci-list: the last marker in out/test/serial.log: RUN-RC=143\n" in parts[2], parts[2])
+    said = [x for part in parts[2:4] for x in part.split("\n", 1)[1].splitlines() if "FAIL - ci-list" not in x]
+    check("a hang: no other line of the serial log is printed, plain, coloured or encoded",
+          not [x for x in said if any(w in x for w in ("hun", "ter22", "aHVu", "4711", "more"))], str(said))
+    check("a hang: a serial log without a marker", "ci-list: no marker in out/test/serial.log\n" in parts[3], parts[3])
+    check("a hang: the log of an earlier command is not taken for its own", "no serial log" in parts[4], parts[4])
+
+
+def test_hang_odd(tmp):
+    """What is in the way of the diagnosis is not in the way of the end (F125)."""
+    odd = {
+        "a fifo": ("mkfifo out/test/serial.log", "is not a file"),
+        "a link": ("echo DEB-RC=0 > other; ln -s ../../other out/test/serial.log", "cannot be read"),
+        "a directory": ("mkdir out/test/serial.log", "cannot be read"),
+    }
+    for what, (cmd, says_so) in odd.items():
+        top = tree(tmp, "odd-" + what.replace(" ", "-"), {"t/ci.list": f"mkdir -p out/test; {cmd}; sleep 300\n{says('two')}\n"})
+        try:
+            r = runner("t/ci.list", "out/res", cwd=top, limit=30, CI_LIST_LIMIT="1").stdout
+        except subprocess.TimeoutExpired:
+            r = "the runner itself hangs"
+        check(f"a hang with {what} in the place of the serial log: it is stopped, and the next command runs",
+              ran(top) == ["two"] and says_so in r and "marker" not in r, r)
+
+    for when, before in (("before the command", True), ("when it is to be ended", False)):
+        top = tree(tmp, "no-list-" + when.split()[0], {
+            "t/ci.list": ("" if before else "touch boxes.fail; ") + "sleep 300\n",
+            "bin/docker": DOCKER, "boxes/old": "", **({"boxes.fail": ""} if before else {}),
+        })
+        write(os.path.join(top, "boxes", "old"), os.path.realpath(top) + "/out\n")
+        os.chmod(os.path.join(top, "bin/docker"), 0o755)
+        r = runner("t/ci.list", "out/res", cwd=top, limit=60, CI_LIST_LIMIT="1", BOXES=os.path.join(top, "boxes"),
+                   PATH=os.path.join(top, "bin") + ":" + os.environ["PATH"])
+        check(f"a hang where docker does not list the containers {when}: one that was there stays",
+              os.listdir(os.path.join(top, "boxes")) == ["old"] and "had not ended" in r.stdout, r.stdout)
+        if before:
+            check("a hang without a list of the containers from before: that none was killed is said", "none was killed" in r.stdout, r.stdout)
 
 
 def main():
@@ -322,6 +357,7 @@ def main():
         test_unittest(tmp)
         test_plain(tmp)
         test_hang(tmp)
+        test_hang_odd(tmp)
     print(f"ci-list-test: {'all checks passed' if not fails else f'{fails} check(s) FAILED'}")
     return 1 if fails else 0
 

@@ -29,8 +29,9 @@ A directory that does not exist is no drop-ins.
 
 A command that has not ended after LIMIT seconds, output and all, has failed (F125): it is
 ended with every process of its group and every container it started on a directory below
-this one, its last lines on the guest's serial line are printed, and the next command runs.
-Those lines go by the rule of the tests (F30): if a secret of out/test is in them, none is.
+this one, and the next command runs. Of the guest's serial log only the last line that is a
+marker of the tests is printed (MARKER_RE), never another: a console shows what is typed and
+what is for the user's eyes only, and no search for the known secrets finds all of that.
 
 `--list` runs nothing: it prints one `<file>:<line>: <command>` line per command, in the
 order they would run, after the same checks.
@@ -59,7 +60,10 @@ SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check
 LIMIT = float(os.environ.get("CI_LIST_LIMIT", "1200"))
 GRACE = 10  # seconds a command has to end by itself after SIGTERM
 SERIAL = "out/test/serial.log"
-SERIAL_LINES = 60
+SERIAL_BYTES = 1 << 20  # how much of its end is looked at
+# A whole line of the serial log: the guest is up; its script began or ended; the exit status
+# of one step (`DEB-RC=0`). Colours may come before it.
+MARKER_RE = re.compile(rb"^(?:\x1b\[[0-9;]*m)*(OS-READY|@@[BE]\d{1,3}@@|[A-Z][A-Z0-9_-]{0,31}=\d{1,3})\r*$", re.MULTILINE)
 
 
 class ListError(Exception):
@@ -118,90 +122,84 @@ def entries(list_path):
     return found
 
 
-def secrets():
-    """The lines of every small file below out/test that only its owner can read: how the
-    tests keep a passphrase or a password. None if one of them cannot be read."""
-    found = set()
-    for directory, _, names in os.walk(os.path.dirname(SERIAL)):
-        for name in names:
-            path = os.path.join(directory, name)
-            try:
-                st = os.lstat(path)
-                if stat.S_ISREG(st.st_mode) and not st.st_mode & 0o077 and st.st_size <= 4096:
-                    with open(path, "rb") as f:
-                        found.update(line.strip() for line in f if line.strip())
-            except FileNotFoundError:
-                pass
-            except OSError:
-                return None
-    return found
-
-
 def serial_state():
     """What tells one serial log from another, and one that has grown; None: there is none."""
     try:
-        st = os.stat(SERIAL)
+        st = os.lstat(SERIAL)
         return st.st_ino, st.st_mtime_ns, st.st_size
     except OSError:
         return None
 
 
-def serial_tail(before, hidden):
-    """The last lines of the serial log, if it is not as it was <before>, as text to print."""
+def serial_marker(before):
+    """Where the guest stood, if the serial log is not as it was <before>, as text to print."""
     if serial_state() in (None, before):
-        return "ci-list: no serial log of this command\n"
+        return "no serial log of this command"
     try:
-        with open(SERIAL, "rb") as f:
-            log = f.read()
+        # A fifo or a device in its place is not waited for, a link not followed.
+        with open(os.open(SERIAL, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return f"{SERIAL} is not a file"
+            f.seek(max(0, st.st_size - SERIAL_BYTES))
+            found = MARKER_RE.findall(f.read(SERIAL_BYTES))
     except OSError as e:
-        return f"ci-list: {SERIAL} cannot be read: {e.strerror}\n"
-    if hidden is None or any(h in log for h in hidden):
-        return f"ci-list: a secret of out/test is in {SERIAL}, or could not be looked for: withheld\n"
-    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", log.decode("utf-8", "replace"))
-    lines = ["".join(c for c in line if c.isprintable())[:200] for line in re.split(r"[\r\n]+", text)]
-    lines = [line for line in lines if line.strip()][-SERIAL_LINES:]
-    return f"ci-list: the last {len(lines)} lines of {SERIAL}:\n" + "".join(f"serial| {line}\n" for line in lines)
+        return f"{SERIAL} cannot be read: {e.strerror}"
+    return f"the last marker in {SERIAL}: {found[-1].decode()}" if found else f"no marker in {SERIAL}"
 
 
 def docker(*args):
-    """What a docker command prints; "" if there is no docker, or it does not answer."""
+    """What a docker command prints; None if it failed, did not answer, or is not there."""
     try:
-        return subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+        r = subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def containers():
+    """The running containers, each with what it has mounted; None if that is not known."""
+    listed = docker("ps", "--no-trunc", "--format", "{{.ID}} {{.Mounts}}")
+    return None if listed is None else {name: mounts.split(",") for name, _, mounts in (x.partition(" ") for x in listed.splitlines())}
 
 
 def end_containers(before):
     """Kills the containers that are not in <before> and have a file or a directory below the
-    current one mounted: on a machine with other work, those of others stay."""
+    current one mounted: on a machine with other work, those of others stay. Without both
+    lists none is killed. Returns whether they were there."""
+    now = containers() if before is not None else None
+    if now is None:
+        return False
     here = os.path.realpath(".")
-    for name in set(docker("ps", "-q", "--no-trunc").split()) - before:
-        mounts = docker("inspect", "--format", "{{range .Mounts}}{{println .Source}}{{end}}", name).splitlines()
-        if any(m == here or m.startswith(here + "/") for m in mounts):
+    for name in now.keys() - before.keys():
+        if any(m == here or m.startswith(here + "/") for m in now[name]):
             docker("kill", name)
+    return True
 
 
 def end(proc, before):
     """Ends the command <proc>, the processes of its group and its containers. The client of
     docker does not end by a signal while its container runs: the container goes too, and
-    once more after the last process that could have started another."""
+    once more after the last process that could have started another. Returns whether the
+    containers could be looked for that last time."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(proc.pid, sig)
         except (ProcessLookupError, PermissionError):
             pass
-        end_containers(before)
+        looked = end_containers(before)
         try:
             proc.wait(GRACE)
         except subprocess.TimeoutExpired:
             pass
+    return looked
 
 
 def run_one(cmd):
     out = sys.stdout.buffer
     out.write(f"::group::{cmd}\n".encode())
     out.flush()
-    before = set(docker("ps", "-q", "--no-trunc").split())
+    before = containers()
     serial = serial_state()
     start = time.monotonic()
     ok = fail = 0
@@ -239,12 +237,13 @@ def run_one(cmd):
             except subprocess.TimeoutExpired:
                 hung = True
         if hung:
-            # Before the command ends: it takes its secret files with it.
-            tail = serial_tail(serial, secrets())
-            end(proc, before)
+            looked = end(proc, before)
             reader.join(GRACE)
             fail += 1
-            out.write(f"\n{tail}FAIL - ci-list: `{cmd}` had not ended after {LIMIT:g} s and was stopped\n".encode())
+            if not looked:
+                out.write(b"\nci-list: docker did not say which containers run, or ran before: none was killed\n")
+            # After the end, which nothing here can keep from happening.
+            out.write(f"\nci-list: {serial_marker(serial)}\nFAIL - ci-list: `{cmd}` had not ended after {LIMIT:g} s and was stopped\n".encode())
     except KeyboardInterrupt:  # the command has a process group of its own: ^C did not reach it
         end(proc, before)
         raise
