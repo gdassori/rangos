@@ -21,7 +21,7 @@ include /home
 # The whole /etc tree with its git history, /etc/PRODUCT_ID/secrets included: the snapshot is
 # encrypted on this machine before it leaves it.
 include /etc
-# Machine state: hostname, localtime, firmware, local-model, priv-allow.list, backup config.
+# Machine state: hostname, localtime, firmware, local-model, priv/allow.list, backup config.
 include /var/lib/PRODUCT_ID
 
 # --- not a rule: .claude/.credentials.json, the login token of the agent, is tied to this
@@ -55,6 +55,9 @@ local /etc/crypttab
 # Identity of this machine.
 local /etc/machine-id
 local /etc/ssh/ssh_host_*
+# The three words of `rang priv`, and what its log on this machine ends with (D06.8).
+local /var/lib/PRODUCT_ID/priv/words
+local /var/lib/PRODUCT_ID/priv/log.head
 
 # --- retention (D04.11) ---
 keep daily 7

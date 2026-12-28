@@ -138,7 +138,7 @@ The files of release 0.1.0, as rendered:
 | `os-views` | 798 | 399 | 400 | 296 |
 | `os-commands` | 711 | 356 | 400 | 263 |
 | `os-network` | 752 | 376 | 400 | 279 |
-| `os-priv` | 753 | 377 | 400 | 279 |
+| `os-priv` | 786 | 393 | 400 | 291 |
 | `os-troubleshoot` | 673 | 337 | 400 | 249 |
 
 The real counts have not been taken (no key where this was written). The last column is

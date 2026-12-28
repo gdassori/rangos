@@ -15,7 +15,7 @@ diagnose common problems and sysroot drift (owned by T03.10).
 hardware report (Wi-Fi, Bluetooth, firmware) (owned by T03.8).
 .TP
 .B priv
-run one command with elevated privilege (owned by T06.2).
+ask the person at the machine for one action as root (owned by T06.2).
 .TP
 .B backup
 back up and restore user data and /etc (restic) (owned by T04.5).
@@ -353,6 +353,56 @@ by so much, by one step at least. A screen is never made darker than its lowest 
 off. With \-\-keyboard it is the light of the keyboard, which can be turned off. The fields
 with \-\-json: available, device (its name in /sys, or null), percent (after the change, or
 null) and reason when available is false. A screen on a cable is not in it.
+.SH PRIV
+.B rang priv
+[\-\-json] [\-\-reason \fItext\fR] \fIrequest\fR
+.PP
+Asks for one action as root. It is for the programs of the account, a coding agent for one:
+the person at the machine is asked, on console 12, and says yes with the password of the
+account, or no. No other key, and nothing the program can do, is a yes. A person who wants
+something done as root types \fBao\fR or \fBdoas\fR.
+.PP
+.nf
+pkg\-add \fIpackage\fR...   pkg\-del \fIpackage\fR...
+service start|stop|restart \fIservice\fR
+etc\-commit \fImessage\fR
+exec \-\- \fIprogram\fR [\fIargument\fR...]
+forget \fInumber\fR
+.fi
+.PP
+The program of \fBexec\fR has to be one that only root can change; it gets the arguments as they
+are, a fixed environment, / as its directory and no input. The question names a file among the
+arguments that the account can change until it is used, where it finds one: a yes to such a request is
+a yes to whatever the file holds then. It does not find all, least of all in what is given to a shell.
+.PP
+The answers: \fBa\fR this once; \fBA\fR always, for this exact request (not offered for etc\-commit, forget, a
+package that brings the signing key of its vendor, and an exec with an argument that is more than a plain
+word, a directory, a path to nothing, or may lead to something the account can change); \fBd\fR no; \fBD\fR no, and never ask
+again. After a no, or none in 120 seconds, the account waits 5 seconds before anything is asked for it
+again, twice as long each time, 10 minutes at most; a yes ends that.
+.PP
+\fBrang priv rules\fR lists what was answered for always, with the day of the last use; one that lets something
+through ends when it was not used for 180 days. \fBrang priv audit\fR checks /var/log/priv.log,
+where each line holds the hash of the line before: it finds a changed line, a missing one and a
+missing end. It cannot find what root did with care: root can write the whole log anew. The hash of each line
+is in the system log too.
+.PP
+What is asked without a rule, and the time for an answer, is in priv.policy in the directory of
+the product in /etc: lines \(lqallow|ask|deny \fIrequest\fR\(rq and \(lqtimeout \fIseconds\fR\(rq. As shipped, everything is asked.
+.PP
+Exit status: that of what was run; 1 it failed; 2 usage error; 3 denied, or no answer.
+.SH THE QUESTION ON CONSOLE 12, AND A FALSE ONE
+A program of the account can draw anything on the terminal it has, a question that looks like
+this one too, and read the password that is typed there. The real question shows \fBthree words
+of this machine\fR, which the installer shows at its end and only root can read. Write them down then. A
+question without these words is false: type no password, and look for the program that drew it.
+.PP
+Who has not noted the words can take them from a real question, but cannot be sure that the first one is
+real. No command shows them, since the program would read them too. From the installation medium, with the disk
+opened, they are in var/lib/\fIproduct\fR/priv/words.
+.PP
+This does not protect the password elsewhere: a program that reads what you type to
+\fBdoas\fR in its terminal has it, and is root with it.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
