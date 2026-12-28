@@ -232,8 +232,8 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 | pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | not built | `stat` |
 | live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 28,688,384 bytes / n/a (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI (core-vm) |
 | start of the kernel to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s, median of 3: a gate since T03.2 (X8, ruling 1.47; not the older 2.0 s from power on, which is not met) | 1.37 s (one run, 52129815725); from power on 2.2 to 3.1 s (19 runs before it) | `test/boot-times.sh` and `test/perf.sh`, every run of CI |
-| the same, core-hw and desktop | no number yet: the rule below | 1.27 and 1.79 s (one run, 52129815725) | same |
-| start of the kernel to the login, **installed system**, KVM, disk + LUKS2, the passphrase typed at once (ruling 1.24/X21.2) | no number yet: the rule below | 4.8 to 5.5 s in 31 starts of one run (52129815725), middle 5.1, the console of the first screen no later than the login prompt of the serial line; about 3.2 s of them after the passphrase | the line `DISKBOOT: since the kernel's start` of the first start in `test/installed-network.sh`, which requires it. The other tests that start a disk print it too, but `test/installer.sh` and `test/backup.sh` do work of their own as the last service (15 and 36 s) |
+| the same, core-hw and desktop | <= 1.7 s and <= 2.6 s, median of 3: gates since 2026-12-28, by the rule below | 1.23 to 1.52 s, middle 1.36, and 1.78 to 2.25 s, middle 2.01 (five runs, below) | `test/boot-times.sh`, every run of CI |
+| start of the kernel to the login, **installed system**, KVM, disk + LUKS2, the passphrase typed at once (ruling 1.24/X21.2) | <= 6.5 s to the login prompt, one boot: a gate since 2026-12-28, by the rule below | 4.8 to 5.4 s, middle 5.2 (five runs, below); 4.8 to 5.5 s in 31 starts of one run before (52129815725), middle 5.1, the console of the first screen no later than the login prompt of the serial line; about 3.2 s of them after the passphrase | the line `DISKBOOT: since the kernel's start` of the first start in `test/installed-network.sh`, which requires and judges it. The other tests that start a disk print it too, but `test/installer.sh` and `test/backup.sh` do work of their own as the last service (15 and 36 s) |
 | RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate; live medium only, budget tied to the RAM root, X21.1) | 75 MiB core-vm (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI (core-vm) |
 | disk used after install, before any `ao add` (new, ruling 1.24) | estimate, no gate until first measured | not measured | `test/run.sh 'df -h /'` on the installed image |
 | `vw run --once` shipped view | <= 100 ms | 11.5 ms (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI |
@@ -246,6 +246,24 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
   and 1.26 times the middle one from the start of the kernel to the first line of OpenRC (core-hw,
   desktop), and 1.5 times the fastest, so one run alone cannot give the number. With the
   tolerance of 15 % a good image then stays green on a machine slower than any seen.
+  The first five green runs that measured, seconds from the start of the kernel:
+
+  | run on `main` | core-hw | desktop | installed system, login prompt |
+  |---|---|---|---|
+  | 52198130648 | 1.37 | 2.05 | 4.8 |
+  | 52212470094 | 1.52 | 2.25 | 5.2 |
+  | 52213967499 | 1.23 | 1.79 | 5.4 |
+  | 52219122760 | 1.36 | 2.01 | 5.3 |
+  | 52220650542 | 1.28 | 1.78 | 4.8 |
+  | the middle one | 1.36 | 2.01 | 5.2 |
+  | times 1.25, rounded up: the budget | 1.7 | 2.6 | 6.5 |
+  | red from, with the tolerance | 1.96 | 3.00 | 7.5 |
+
+  Two changes were on their way when these were set. T09.13 (pull request 108) adds kernel
+  parameters to the installed system (`init_on_alloc=1`, `slab_nomerge`, `page_alloc.shuffle=1`,
+  `randomize_kstack_offset=on`), some of which cost time: its number is looked at again after
+  that. T02.17 adds drivers and firmware to core-hw and desktop; its own run (52213784509)
+  measured 1.37 and 1.93 s, within these.
 - The live medium: median of 3 boots. The others, once `test/perf.sh` exists: median of 5 boots; the first boot after image change is discarded; the number and the commit are
   appended to `perf/history.tsv` (a graph in the docs site, D11.6). Tolerance: +5% on sizes,
   +15% on timings (noise on shared runners).

@@ -99,7 +99,7 @@ MORE_STARTS_SECONDS = 80
 SHOWCASE = "test/showcase.sh"
 # The files of captures and the pictures that site/add_run.py takes; it leaves out any other
 # without a word.
-CAPTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi)")
+CAPTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi|png)")
 PICTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.png")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # What a test counts as that no run has timed yet: about what one with an installed disk
@@ -515,6 +515,8 @@ def capture_problem(cap, directory):
         return f"({cap['id']}) has no file the report can take: {json.dumps(cap.get('file'))[:80]}"
     if not size(os.path.join(directory, cap["file"])):
         return f"({cap['id']}) has a file that was not handed on, or is empty: {cap['file']}"
+    if cap["file"].endswith(".png") and not is_png(os.path.join(directory, cap["file"])):
+        return f"({cap['id']}) has a file that is no picture: {cap['file']}"
     return ""
 
 

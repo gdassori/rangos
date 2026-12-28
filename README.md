@@ -54,7 +54,8 @@ The build is reproducible: two builds of the same commit in the same image mode 
 byte for byte. The only time in them is `SOURCE_DATE_EPOCH`, by default the time of the commit.
 `./build.sh verify` checks it: it builds a second time, from scratch, into `out/.verify/`, and
 prints `UKI identical` and the SHA-256, or the first section of the UKI that differs
-(`scripts/uki-diff` compares two UKIs).
+(`scripts/uki-diff` compares two UKIs). `./build.sh verify-root` is the short form: it makes only the
+root filesystem again, with the programs already compiled, and names the files that differ.
 
 `./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
 (`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
@@ -215,7 +216,12 @@ login. `M-Enter` gives a shell there and `exit` comes back; the row `log out` en
 the launcher ends in any other way there is a shell in its place, and a line that says so
 (`/usr/libexec/os/session-tty`). The login shell of the account is not changed.
 
-Of the system actions `session`, `shell`, `agent`, `log out`, `suspend`, `reboot` and `power off` work
+On the desktop the launcher is a window that is there when the session starts. `Mod+Space` or
+`Mod+d` hides it and brings it back (`rang launcher toggle`, also `show` and `hide`), and what is
+chosen has a window of its own: a text program in a terminal, an application by itself.
+`rang keys` prints the keys of the desktop and of the launcher.
+
+Of the system actions `session`, `shell`, `agent`, `keys`, `log out`, `suspend`, `reboot` and `power off` work
 today, the last three after a `y`; the others are listed, say that they are not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
 details:
 
