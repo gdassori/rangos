@@ -78,7 +78,8 @@ WAIT = 30 * SLOW
 FRAMES_MAX_BYTES = 700 * 1024 * 1024
 # What may stand after a question of the console: nothing, or its cursor, which is like no letter.
 REST = rf"[\s_{film_read.UNKNOWN}]*$"
-BOX = r"Esc (hide|clear)"  # the footer of the launcher's box, whatever is in it
+BOX = r"Tab +M-Enter shell"  # the footer of the launcher's box on the console, whatever is in it
+WINDOW = r"Esc (hide|clear)"  # and in its window on the desktop
 # From the last character of a secret to the picture that must not show it.
 ECHO = 0.5
 # A secret is typed when nothing but the cursor has changed for STILL seconds, waited for as
@@ -381,13 +382,16 @@ class Operator:
         at, picture = self.camera.latest
         return at, self.reader.lines(picture, self.font, self.area)
 
-    def wait(self, what, pattern, timeout=WAIT, last=False):
+    def wait(self, what, pattern, timeout=WAIT, last=False, never=None):
         """Waits until the pattern is on a row of the screen (last: on the last row with
-        anything on it); returns the second it was there. what: for the reader of the page."""
+        anything on it); returns the second it was there. what: for the reader of the page.
+        never: (what, pattern) of a row that must not come before it."""
         end = time.monotonic() + timeout
         rx = re.compile(pattern)
         while True:
             at, lines = self.lines()
+            if never and any(re.search(never[1], line) for line in lines):
+                raise Stuck(f"{never[0]} came on the screen before {what}")
             if any(rx.search(line) for line in ([film_read.last_line(lines)] if last else lines)):
                 return at
             if time.monotonic() > end:
@@ -598,6 +602,14 @@ def unlock(op, passphrase):
     op.asked_at = at, op.secret(asked, question, passphrase)
 
 
+def rows(op):
+    """What is on the screen, row by row, without the cursor, which blinks: at the end of a row,
+    or inside one, as in the login screen, where a frame follows it. A row with nothing else
+    on it is none."""
+    lines = (re.sub(rf"[_{film_read.UNKNOWN}]", " ", line).rstrip() for line in op.lines()[1])
+    return [line for line in lines if line]
+
+
 def no_launcher(op):
     """Says in the log why the session may have no launcher: no title of a window, no text of
     the screen but the lines of sway's own log, nothing that was typed."""
@@ -629,7 +641,7 @@ def login(op):
         no_launcher(op)
         raise
     # In the box is what was started last from it, or a hint: not waited for.
-    op.found("login", op.wait("the launcher", BOX), BOX, "the launcher on the desktop; nothing was typed after the passphrase")
+    op.found("login", op.wait("the launcher", WINDOW), WINDOW, "the launcher on the desktop; nothing was typed after the passphrase")
     op.move(1180, 690)
     op.pause(1.2)
     op.key("esc")
@@ -714,7 +726,7 @@ def launcher(op, text):
     """The box, with its key, and the first letters of what is started."""
     op.key("meta_l", "d")
     op.look(op.window("the launcher", LAUNCHER))
-    op.wait("the launcher", BOX)
+    op.wait("the launcher", WINDOW)
     op.pause(0.6)
     op.type(text, pace=0.25)
 

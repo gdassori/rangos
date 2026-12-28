@@ -552,6 +552,17 @@ def test_recorder(tmp):
           kept(picture=window, steps=[part]) and not kept(steps=[part]))
     check("no recording either when the secrets are not known or the console cannot be read", kept(secrets=("", "x")) and kept(console=None))
 
+    # The cursor of a field with a frame around it: there in one picture, gone in the next.
+    field = [Picture(colour=NIGHT).text(400, 320, "|  Username: user" + cursor, colour=LIGHT).text(800, 320, "|", colour=LIGHT) for cursor in ("", "_")]
+    field.append(Picture(colour=NIGHT).text(400, 320, "|  Username: user", colour=LIGHT).text(800, 320, "|", colour=LIGHT))
+    field[2].box(536, 334, 8, 2, LIGHT)
+    op, seen = film_record.Operator(FakeVm(), None, None), []
+    for picture in field:
+        op.lines = lambda picture=picture: (0, film_read.Reader().lines(picture.get()))
+        seen.append((op.lines()[1], film_record.rows(op)))
+    check("a cursor that blinks inside a row is no change of the screen", seen[0][0] != seen[1][0] and seen[0][0] != seen[2][0]
+          and seen[0][1] == seen[1][1] == seen[2][1], str([s for _, s in seen]))
+
     with open(film_record.__file__, encoding="utf-8") as f:
         source = f.read()
     order = re.findall(r'op\.found\("([a-z-]+)"', source)
@@ -609,7 +620,7 @@ class Console:
             self.say(typed)
         if self.stage == "passphrase" and self.hang != "passphrase":
             assert typed == PASSPHRASE
-            self.say("\nmounted\nstarting\n" + ("" if self.hang == "login" else "desktop\n> "))
+            self.say("\nmounted\nstarting\n" + ("" if self.hang == "login" else "Tab  M-Enter shell\n> "))
             self.stage = "command"
         elif self.stage == "command":
             self.say("\nPassword: ")
@@ -657,7 +668,7 @@ def record(tmp, machine, parts=answer_password, takes=1):
     taken as done, but for the first: that is what `parts` does."""
     out = tempfile.mkdtemp(dir=tmp)
     kept, real = [], zlib.compress
-    names = {"login": lambda op: (op.wait("the desktop", "desktop"), op.type("next\n"), parts(op)), "terminal": lambda op: None, "layout": lambda op: None,
+    names = {"login": lambda op: (op.wait("the desktop", film_record.BOX), op.type("next\n"), parts(op)), "terminal": lambda op: None, "layout": lambda op: None,
              "program": lambda op: None, "browser": lambda op: None, "leave": lambda op, user: op.pause(0.3)}
     before = {name: getattr(film_record, name, None) for name in names}
     # Every picture that goes into frames.bin is compressed first, by nothing else.
