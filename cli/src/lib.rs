@@ -39,12 +39,14 @@ pub mod power;
 pub mod privd;
 pub mod privcmd;
 pub mod privtty;
+mod remote;
 pub mod repair;
 mod sandbox;
 pub mod session;
 mod sha256;
 mod sub;
 pub mod theme;
+mod tokens;
 pub mod vault;
 mod vaultd;
 pub mod vendor;
@@ -94,6 +96,7 @@ pub const RANG: Table = Table {
         Verb { name: "priv", group: "agent", summary: "ask the person at the machine for one action as root", task: "T06.2", run: Some(privcmd::run) },
         Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5", run: Some(backup::run_live) },
         Verb { name: "vault", group: "data", summary: "passwords and tokens, encrypted one by one, in git", task: "T09.15", run: Some(vault::run) },
+        Verb { name: "remote", group: "data", summary: "git remotes of your own: /etc, files of the home, the vault", task: "T09.17", run: Some(remote::run) },
         Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: None },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
         Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
@@ -491,6 +494,7 @@ pub fn man_page(table: &Table) -> String {
         s += power::MAN;
         s += privcmd::MAN;
         s += vault::MAN;
+        s += remote::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
@@ -772,6 +776,7 @@ mod tests {
                     ("rang", "repair") => repair::USAGE.to_string(),
                     ("rang", "priv") => privcmd::HELP.to_string(),
                     ("rang", "vault") => vault::HELP.to_string(),
+                    ("rang", "remote") => remote::HELP.to_string(),
                     ("rang", "box") => boxes::USAGE.to_string(),
                     ("ao", "--sandbox") => sandbox::USAGE.to_string(),
                     ("rang", "repo") => own_help(boxes::run_repo),

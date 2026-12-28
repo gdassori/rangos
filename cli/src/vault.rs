@@ -37,7 +37,8 @@ usage: rang vault [--json] <command>
 --replace     (add) put the new secret in the place of the old one
 --pipe        (show) the output is a file or another program
 --same-disk   (init, export) the copy may be on the disk of this machine
-The vault is ~/.passage/store, a git repository; its remote is the one named origin.
+The vault is ~/.passage/store, a git repository; rang remote set vault says where
+its remote is.
 Exit status: 0 done; 1 failed; 2 usage error; 3 denied or no answer.
 ";
 pub const MAN: &str = "\
@@ -62,8 +63,8 @@ The copy reads: PASSAGE_IDENTITIES_FILE=\\fIcopy\\fR passage show \\fIname\\fR, 
 \\(lqvault\\-entry: \\fIname\\fR\\(rq, which rang vault leaves out: a secret that is a whole file has to lose this line, and the
 line end before it.
 .PP
-Another machine: \\fBrang vault import\\fR \\fIcopy\\fR, then \\(lqgit clone \\fIaddress\\fR ~/.passage/store\\(rq. The first
-machine names that address with \\(lqgit \\-C ~/.passage/store remote add origin \\fIaddress\\fR\\(rq. \\fBsync\\fR never forces anything: an
+Another machine: \\fBrang vault import\\fR \\fIcopy\\fR, then \\fBrang remote set vault\\fR \\fIaddress\\fR, as on the first machine, and
+\\fBrang remote pull vault\\fR. \\fBsync\\fR is \\fBrang remote push vault\\fR (see REMOTE). It never forces anything: an
 entry that was changed on both machines keeps its name here, and the other one stays beside it as \\fIname\\fR.\\fIcommit\\fR.
 .PP
 Who sees the repository reads the names of the entries, how many there are and when they changed. Git keeps every
@@ -73,11 +74,11 @@ If somebody else has the key, change every secret that was ever in the vault, an
 remove secrets/vault.key in the directory of the product in /etc, and vault.pub in that in /var/lib, as root, and start with \\fBinit\\fR.
 ";
 
-type Fail = (u8, String);
-fn no<T>(s: impl Into<String>) -> Result<T, Fail> {
+pub(crate) type Fail = (u8, String);
+pub(crate) fn no<T>(s: impl Into<String>) -> Result<T, Fail> {
     Err((1, s.into()))
 }
-fn at(path: &Path) -> impl Fn(io::Error) -> Fail + '_ {
+pub(crate) fn at(path: &Path) -> impl Fn(io::Error) -> Fail + '_ {
     move |e| (1, format!("{}: {e}", path.display()))
 }
 
@@ -110,7 +111,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         let _ = writeln!(err, "rang vault: HOME is not set");
         return 1;
     };
-    let vault = Vault { store: Path::new(&home).join(".passage/store"), public: public_at(Path::new("/")) };
+    let vault = Vault::of(Path::new(&home));
     let (word, flag) = (words.get(1).copied().unwrap_or(""), !flags.is_empty());
     let done = match *command {
         "init" => vault.init(word, flag, err),
@@ -159,13 +160,23 @@ fn shown(name: &str) -> String {
     if name.chars().any(char::is_control) { privd::quote(name) } else { name.into() }
 }
 
-struct Vault {
+pub(crate) struct Vault {
     store: PathBuf,
     /// The public half of the key of this machine.
     public: PathBuf,
 }
 
 impl Vault {
+    pub(crate) fn of(home: &Path) -> Vault {
+        Vault { store: home.join(".passage/store"), public: public_at(Path::new("/")) }
+    }
+
+    /// An empty vault, on a machine that has a key and no vault (`rang remote set vault`).
+    pub(crate) fn for_the_key(&self) -> Result<(), Fail> {
+        self.key()?;
+        self.init("", false, &mut Vec::new()).map(drop)
+    }
+
     fn git(&self, args: &[&str]) -> Result<Vec<u8>, Fail> {
         let mut c = Command::new("git");
         c.arg("-C").arg(&self.store).args(["-c", "user.name=rang vault", "-c", "user.email=vault@localhost", "-c", "commit.gpgsign=false"]);
@@ -199,7 +210,7 @@ impl Vault {
     fn own(&self) -> Result<(), Fail> {
         const RULES: &str = "* -text -merge -filter -ident !working-tree-encoding\n";
         if !self.store.join(".git").is_dir() {
-            return no(if self.public.exists() { "there is a key and no vault: git clone it to ~/.passage/store, or rang vault init" } else { "there is no vault: rang vault init, or rang vault import" });
+            return no(if self.public.exists() { "there is a key and no vault: rang remote set vault <address>, then rang remote pull vault; or rang vault init for a new one" } else { "there is no vault: rang vault init, or rang vault import" });
         }
         let info = self.store.join(".git/info");
         if std::fs::read_to_string(info.join("attributes")).is_ok_and(|now| now == RULES) {
@@ -383,7 +394,7 @@ impl Vault {
 
     fn import(&self, from: &str, err: &mut dyn Write) -> Result<String, Fail> {
         ask(&["vault-import", ""], Some(&read(File::open(from), Path::new(from))?), err)?;
-        Ok(if self.store.exists() { "the key is there".into() } else { "the key is there. Next: git clone <address> ~/.passage/store; or rang vault init for an empty vault".into() })
+        Ok(if self.store.exists() { "the key is there".into() } else { "the key is there. Next: rang remote set vault <address> and rang remote pull vault; or rang vault init for an empty vault".into() })
     }
 
     fn add(&self, name: &str, replace: bool) -> Result<String, Fail> {
@@ -443,9 +454,18 @@ impl Vault {
     }
 
     fn sync(&self) -> Result<String, Fail> {
+        self.exchange(true)
+    }
+
+    /// Brings in what the remote has, and with `send` sends it what is here (`rang remote pull` and
+    /// `push`).
+    pub(crate) fn exchange(&self, send: bool) -> Result<String, Fail> {
         self.ready()?;
-        if self.git(&["remote", "get-url", "origin"]).is_err() {
-            return no("the vault has no remote: git -C ~/.passage/store remote add origin <address>");
+        let Ok(url) = self.word(&["remote", "get-url", "--push", "--all", "origin"]) else {
+            return no("the vault has no remote: rang remote set vault <address>");
+        };
+        if send {
+            crate::remote::may_send("vault", &url)?;
         }
         let mut said = Vec::new();
         let mut last = Ok(());
@@ -456,7 +476,7 @@ impl Vault {
             if last.is_ok() && self.git(&["rev-parse", "-q", "--verify", &theirs]).is_ok() {
                 last = self.merge(&theirs, &mut said);
             }
-            if last.is_err() {
+            if last.is_err() || !send {
                 break;
             }
             last = self.git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{BRANCH}")]).map(drop);
@@ -471,7 +491,7 @@ impl Vault {
             said.push(e);
             return Err((code, said.join("\n")));
         }
-        said.push("the vault here and its remote are the same".into());
+        said.push(if send { "the vault here and its remote are the same" } else { "all of the remote is here" }.into());
         Ok(said.join("\n"))
     }
 
