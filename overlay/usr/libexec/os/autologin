@@ -3,7 +3,7 @@
 # owns the real per-user login on vt1); it stays a root, no-password autologin only when the
 # kernel cmdline carries os.test=1 (closes F4 otherwise: DEFAULT_USER's password is locked
 # pre-installer, D03.4, so a normal getty prompt below never succeeds).
-if grep -qw 'os.test=1' /proc/cmdline 2>/dev/null; then
+if grep -Eq '(^|[[:space:]])os[.]test=1([[:space:]]|$)' /proc/cmdline 2>/dev/null; then
 	exec /sbin/getty -n -l /usr/libexec/os/shell -L 115200 ttyS0 vt100
 fi
 exec /sbin/getty -L 115200 ttyS0 vt100
