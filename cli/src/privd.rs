@@ -1016,6 +1016,16 @@ impl Daemon {
         done.map_or_else(|e| (1, e), |()| (0, String::new()))
     }
 
+    /// The Wi-Fi networks for the vault: encrypted, so nothing is asked. It is in the log.
+    fn wifi(&self, uid: u32, by: &str, only: &[String], client: &mut Client) -> (u8, String) {
+        let done = vaultd::wifi(Path::new("/"), only.first().map(String::as_str)).and_then(|(entries, names, said)| {
+            self.write(&format!("\"event\":\"{}\",\"uid\":{uid},\"by\":{},\"entries\":[{}]", vaultd::WIFI_SAVE, js(by), names.iter().map(|n| js(n)).collect::<Vec<_>>().join(",")))?;
+            client.tell(OUT, &entries);
+            Ok((u8::from(!said.is_empty()), said.join("\n")))
+        });
+        done.unwrap_or_else(|e| (1, e))
+    }
+
     fn serve(&self, conn: UnixStream) {
         let Some((uid, pid)) = peer(&conn) else { return };
         let by = chain(pid);
@@ -1038,6 +1048,7 @@ impl Daemon {
                 let file = |f| std::fs::read_to_string(f).unwrap_or_default();
                 match account(uid, &file("/etc/passwd"), &file("/etc/group")) {
                     Ok(_) if r.verb == vaultd::KEEP => self.keep(uid, &by, &r.data),
+                    Ok(_) if r.verb == vaultd::WIFI_SAVE => self.wifi(uid, &by, &r.args, &mut client),
                     Ok(who) => self.request(uid, &who, &by, &r, &mut client),
                     Err(e) => (DENIED, format!("refused: {e}")),
                 }

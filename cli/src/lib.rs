@@ -45,6 +45,7 @@ mod sub;
 pub mod theme;
 pub mod vault;
 mod vaultd;
+mod vaultwifi;
 pub mod vendor;
 pub mod worldlock;
 
