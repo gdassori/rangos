@@ -613,8 +613,8 @@ cli() {
 
 # os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
 # binary for every variant, so it always goes to out/bin/os-verify, whatever VARIANT is.
-# os-verify is not in the image yet (its first users are the release tooling and the USB
-# writer), so `all` does not build it and verify/Cargo.lock is not in the SBOM's list.
+# os-verify is not in the image: nothing there uses it (the USB writer needs only minisign,
+# D11.2), so `all` does not build it and verify/Cargo.lock is not in the SBOM's list.
 # --locked: its one registry crate must be exactly what verify/Cargo.lock pins (version
 # and checksum), or the build stops.
 # Not to be confused with `./build.sh verify`, the reproducible-build check (T02.2).

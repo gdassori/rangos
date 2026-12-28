@@ -739,7 +739,7 @@ systemd-boot signed install, `loader.conf`, UEFI entry + fallback path. Detail a
 
 ### T09.5 Verify lockdown + hardening cmdline on `linux-lts` [M4]
 Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/design/09-security.md`.
-- Status: [ ]
+- Status: [~] with Codex. Part 1 merged as d722b7c (PR 137; run 52315562373, 107 of 107): the seven sysctls of D09.11 hold in the Secure Boot guest and on an installed disk; measured: `linux-lts` has lockdown, `[none] integrity confidentiality`, so `[integrity]` is the goal and no alternative is needed. Open, part 2: the kernel parameters, in the recipe and in the installer's `/etc/kernel/cmdline`, with modules loading from the boot image and the disk, and the boot times before and after. It starts when T08.22 (PR 135) is in, since both touch the installer
 - Depends: T02.7
 - Done-check: in QEMU with Secure Boot on, `cat /sys/kernel/security/lockdown` shows `[integrity]` (or the task records that Alpine lts cannot, with the alternative); `sysctl` list of D09.11 matches.
 - Out of scope: the signed loader install (T02.7); the secdb audit (T09.6).
@@ -817,7 +817,7 @@ Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-ima
 
 ### T11.7 `usb.sh` / `rang usb write` with verification [M4]
 `usb.sh` / `rang usb write` with verification. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] PR 134, 45d88dc: `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Codex's three points and the first failed run (52302602862: the test's preparation, not the program) are corrected; waits for run 52314992584 and Codex's second look. A real stick is not tried: for the owner
+- Status: [~] merged as c1b1d96 (PR 134, run 52314992584 green, 108 of 108; Codex's second look without a blocker): `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Open: a real stick, for the owner
 - Depends: T11.5, T03.10
 - Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
 - Out of scope: the live-USB persistence layout (T04.7); the release workflow (T11.5).
@@ -916,9 +916,9 @@ Free text goes to the active agent only on an explicit Enter on the agent row, a
 
 ### T02.14 `secureboot-hook` end-to-end on the installed system [M4]
 `secureboot-hook` end-to-end on the installed system (D02.9). Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [ ]
+- Status: [x] 2026-12-28 merged as 71d3dc5 (PR 136, Codex; run 52314024316 green, 107 of 107): `test/kernel-upgrade.sh` 50 checks: two real changes of linux-lts, both images signed and the older one the same bytes; without the machine's key the hook refuses (status 1) and nothing changes; `apk del linux-lts` ends with 0, runs the hook and leaves both images
 - Depends: T02.7, T09.4 (machine db key), T04.12 (redesigned installer disk layout)
-- Done-check: in a QEMU disk installed with a classic layout, write `/etc/kernel-hooks.d/secureboot.conf` with `cmdline=` and the machine's `db.{crt,key}`, `apk add linux-lts` (or trigger a version bump) and confirm `/boot/efi/Alpine/linux-lts.efi` is created and `sbverify --cert db.crt` against it passes; a second kernel upgrade produces `linux-lts.efi.bak` from the first and overwrites `linux-lts.efi`; `apk del linux-lts` runs the hook's removal path without error.
+- Done-check: (reworded 2026-12-28: D02.9 as built by T02.18 and T09.13 has one hook, `boot-image`, and no `secureboot.conf`) on an installed QEMU disk a real change of `linux-lts` makes a new `/boot/efi/Alpine/linux-lts.efi` that `sbverify --cert db.crt` accepts, and the image before it stays as `linux-lts.efi.bak`, the same bytes and still accepted; a second real change does so again; without the machine's key the hook refuses and both images stay as they were; `apk del linux-lts` runs the hook without error and both images stay.
 - Out of scope: Secure Boot enrolment itself (T09.4).
 
 ### T02.15 mkinitfs with the `cryptsetup` feature boots a LUKS root [M2]
@@ -1100,7 +1100,7 @@ Generations: `rang generations`, `rang rollback <gen>`, package cache of the las
 
 ### T11.17 `rang update check|apply|status` as an `apk` wrapper [M4]
 `rang update check|apply|status` as an `apk` wrapper against the two repositories (new, replaces T11.6) (D11.4, 09 D09.13/D09.14). Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.17
+- Status: [~] PR 138, c35285c: `rang update check|apply|status`; each look fetches every index anew, since `apk upgrade` goes on with an old one and ends with 0. Run 52321026618 green. Codex holds it, rightly: a repair ran before the packages of the upgrade were there, and the note of an update that was cut off was not durable nor enough to record it whole; with the worker. Not built: the daily timer and the word in `rang status`
 - Depends: T11.5 (ISO unaffected), T09.12 (project repo), T03.10 (dispatcher skeleton)
 - Done-check: on an installed VM, `rang update check` reports a package available in a seeded project-repo branch without installing it (matches `apk upgrade --simulate`); `rang update apply` installs it and `apk info -e` confirms; pointing `/etc/apk/repositories` at a repo with a tampered index makes both commands fail with a signature error, not a silent install.
 - Out of scope: `rollback` (retired, 09 R09.10).
@@ -1202,7 +1202,7 @@ The look rules of D08.10 as tests: the launcher's palette tokens in the contrast
 
 ### T08.22 The desktop on an installed system: packages, session files, login [M5]
 D08.1 has `session-sway` as what a login starts on the desktop; no task brought it to an installed disk (seen by the worker of T08.3, 2026-12-27). Detail and decisions: `plan/design/08-session-ui.md` (D08.1, D08.3).
-- Status: [~] built, 68e16c0, PR 135, read by the orchestrator without an objection; `test/desktop-installed.sh` 27 ok, `test/installer-desktop.sh` 18, the film from an installation, all under emulation. Waits for its run, the first with KVM, and Codex's review. `DESKTOP_DEFAULT=no` until the owner decides. Run 52303430459, with KVM: 107 of 108, `test/desktop-installed.sh` 27 of 27 with `ao add` from the network, the film in 251 s; red is `test/agent-plugin.sh`, whose list of the installer's steps lacks the new one (first failed run). With the worker, together with Codex's two points: the check before the disk is touched has to ask for the whole install, and `ao rm` has to say that it takes packages asked for by name
+- Status: [x] 2026-12-28 merged as 009fe0b (PR 135; run 52330785052 green, 108 of 108; Codex's second look without a blocker): `test/desktop-installed.sh` 28 checks with KVM on an installed disk (session, launcher, terminal, logout, `ao add` and `ao rm` of the desktop from the network), `test/installer-desktop.sh` 23, `test/installer.sh` 73; the film of the run is made from the installation. Open for the owner: whether a new installation has the desktop unless told otherwise (`DESKTOP_DEFAULT`, `no` until then). No real graphics card tried
 - Depends: T08.3, T08.18, T08.1
 - Done-check: an installation with the desktop has the packages of `PACKAGES_desktop` and the session files, and the plan of the installer says so with its size; after the disk's passphrase the login reaches sway with the launcher (`test/check-png.py` on grim's picture), and after a logout the login screen leads there again; without a graphics card, or when sway fails, the login ends in the text session and not in a loop; an installation without the desktop is what it is today, package for package; the film (ruling 1.44) shows this session and no longer the test's own.
 - Out of scope: Chromium in the image (D02.5); portals (T08.4); lock and idle.
@@ -1269,7 +1269,7 @@ Release gate job (D10.6) and `docs/release.md`. Detail and decisions: `plan/desi
 
 ### T11.11 Site and docs: mdBook, landing, man page generation [M6]
 Site and docs: mdBook, landing, man page generation. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] Codex, since 2026-12-28, in six pull requests: 118 (mdBook and Read the Docs), 119 (getting started), 121 (user handbook), 122 (commands and views), 123 (administration, recovery, trust), 124 (contributors, link check; draft). Each text is compared with the code before it lands. The part that needs a release (T11.5) stays open. Compared with the code 2026-12-28: no blocker in 118; blockers in 119, 121, 122, 123 and 124, written on each. 123 lands after 126. Order: 118, the four, 124. 2026-12-28: T11.11a merged, PR 118, fa09159, run 52287450071, 105 of 105. The builds of Read the Docs are switched off after 25 failures without a configuration; the owner turns them on again. T11.11g (the look, PR 132, draft) read and looked at in a browser.
+- Status: [~] Codex, since 2026-12-28, in six pull requests: 118 (mdBook and Read the Docs), 119 (getting started), 121 (user handbook), 122 (commands and views), 123 (administration, recovery, trust), 124 (contributors, link check; draft). Each text is compared with the code before it lands. The part that needs a release (T11.5) stays open. Compared with the code 2026-12-28: no blocker in 118; blockers in 119, 121, 122, 123 and 124, written on each. 123 lands after 126. Order: 118, the four, 124. 2026-12-28: T11.11a merged, PR 118, fa09159, run 52287450071, 105 of 105. The builds of Read the Docs are switched off after 25 failures without a configuration; the owner turns them on again. T11.11g (the look, PR 132, draft) read and looked at in a browser.. T11.11b (getting started) merged as f1191c3 (PR 119); 123 and 124 have no blocker, 121 and 122 one line each (F148). When T08.22 lands `docs/getting-started.md` has two sentences to change (the launcher as the first surface, the question of the installer for the desktop)
 - Depends: T11.5
 - Done-check: `mdbook build` exit 0 in CI; Pages publishes; `man -l` renders pages for `vw` and `Rang OS`; docs in the image < 1 MB (`du -sk`).
 - Out of scope: the views/`vw` man-page content beyond generation (area 7); the hardware report docs generator (T10.9).
@@ -1473,6 +1473,7 @@ Open findings:
 - F145 (2026-12-28, the worker of F141, low) OPEN B: `installer disks` leaves out a disk of which it cannot be told whether it is the boot medium, without a word; the reason is only in what `os-data-init --is-boot-medium` says. Somebody whose disk has a broken filesystem does not find it in the list and does not learn why. The list should name it with the reason, as a disk that cannot be chosen.
 - F146 (2026-12-28, the orchestrator, from the review of PR 130, low) OPEN B: `rang --version` does not exist (`rang: unknown flag: --version`), and D11.8 has it in the bug and hardware forms. It has to work on the installed disk too, where os-release is the base system's (F63).
 - F147 (2026-12-28, the orchestrator, from the review of PR 133, medium) OPEN B: the two copies of systemd-boot on the ESP are never renewed: after `apk upgrade` of the package the machine goes on starting the loader of the day of its installation, so a correction of security in it does not arrive. With T02.7 the copy is signed on the machine, so it wants a hook that signs, verifies and replaces it, as T02.18 does for the kernel, one path after the other so that one always starts.
+- F148 (B, low; found 2026-12-28 by the check of T11.11's pages): on an installed system `vw catalog build` makes no entry for `rang`, `ao` and `vw`: no apk package owns them (the installer copies them as plain files, `install_ao`), and the builder leaves out what nobody owns unless it came with the image (`views/vw/src/catalog.rs`, `inputs`). So the agent and `vw catalog find` do not know our own commands there, although the seed has entries for them. Goes away with the packages of T11.18; until then the builder could take the files that `install_ao` lists. Not owned
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.

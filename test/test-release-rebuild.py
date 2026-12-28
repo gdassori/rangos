@@ -49,6 +49,7 @@ class RebuildTest(unittest.TestCase):
             self.reference(f"fixture-{variant}-1.2.3.cdx.json", b"fixture sbom")
         self.reference("trust.json", b"fixture trust")
         self.reference("trust.json.minisig", b"fixture signature")
+        self.reference("usb.sh", b"fixture script")
         self.write_manifest()
 
     def output(self, variant):
@@ -104,6 +105,10 @@ class RebuildTest(unittest.TestCase):
     def test_reference_must_name_all_and_only_release_files(self):
         incomplete = dict(self.sums)
         del incomplete["fixture-desktop-1.2.3.iso"]
+        with self.assertRaisesRegex(Refused, "all variants"):
+            self.checked(sums=incomplete)
+        incomplete = dict(self.sums)
+        del incomplete["usb.sh"]
         with self.assertRaisesRegex(Refused, "all variants"):
             self.checked(sums=incomplete)
         extra = dict(self.sums, extra="1" * 64)
@@ -181,6 +186,10 @@ class RebuildTest(unittest.TestCase):
         # staging, proof/manifest checks and cleanup execute in this fixture.
         for variant in self.recipe["VARIANTS"]:
             self.output(variant).with_suffix(".cdx.json").write_bytes(b"fixture sbom")
+        script = self.root / "cli/data/usb.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/bin/sh\nROOT_KEY=\n")
+        (self.ref / "root.pub").write_text("comment\nfixture-root\n")
         key = self.root / "fixture.key"
         key.write_bytes(b"stand-in, not a real key")
         proof = self.root / "rebuild.proof"
@@ -217,6 +226,10 @@ class RebuildTest(unittest.TestCase):
             sign(self.recipe, "v1.2.3", str(key), str(new), str(proof), tools)
             tools.run.assert_called_once()
             self.assertTrue((new / "SHA256SUMS.minisig").is_file())
+            # T11.7: the script has the root key in it, and its sum is of the file with the key.
+            data = (new / "usb.sh").read_bytes()
+            self.assertEqual(b"#!/bin/sh\nROOT_KEY=fixture-root\n", data)
+            self.assertIn(f"{hashlib.sha256(data).hexdigest()}  usb.sh", (new / "SHA256SUMS").read_text().splitlines())
 
     def test_non_plain_reference_file_rejected(self):
         path = self.ref / "fixture-desktop-1.2.3.iso"
