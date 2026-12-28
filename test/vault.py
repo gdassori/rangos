@@ -115,10 +115,10 @@ tmux new-session -d -s t -x 100 -y 30 'rang vault add bank/card; echo "ENDS $?";
 pane() { i=0; until tmux capture-pane -p -t t | grep -q "$1" || [ $i -ge 20 ]; do i=$((i + 1)); sleep 1; done; [ $i -lt 20 ]; }
 pane 'The secret'; tmux load-buffer $S/s1; tmux paste-buffer -t t; pane 'Once more'; tmux paste-buffer -t t; pane 'ENDS'
 tmux capture-pane -p -t t | sed 's/^/TYPED: /' | grep -vFf $S/s1; echo "SHOWN: $(tmux capture-pane -p -t t | grep -cFf $S/s1)"
-# The question of the entry before has to be off the screen first: Ctrl+C for that one would stop the clear (F142).
-# A screen that does not come to that gets no keys, and the check below fails.
-tmux send-keys -t t clear Enter; i=0; while tmux capture-pane -p -t t | grep -q 'The secret' && [ $i -lt 20 ]; do i=$((i + 1)); sleep 1; done
-[ $i -lt 20 ] && tmux send-keys -t t 'rang vault add half; echo "STOPS $?"; stty | sed "s/^/TTY /"' Enter && pane '^The secret' && tmux send-keys -t t abc C-c && pane '^STOPS' || echo "SCREEN: not as expected"; sleep 1
+# In a pane of its own, with nothing of the entry before on the screen, and not typed into a shell: one that
+# has just drawn its prompt can lose the first keys (F142). A screen that does not come to the question gets
+# no Ctrl+C, and the check below fails.
+tmux respawn-pane -k -t t 'rang vault add half; echo "STOPS $?"; stty | sed "s/^/TTY /"; exec sh' && pane '^The secret' && tmux send-keys -t t abc C-c && pane '^STOPS' || echo "SCREEN: not as expected"; sleep 1
 echo "STOPPED: $(tmux capture-pane -p -t t | grep '^STOPS') $(tmux capture-pane -p -t t | grep -c -- '-echo')"
 echo "ACTIVE: $(doas cat /sys/class/tty/tty0/active)"
 rang vault add bank/card < $S/s2 2>&1 | sed 's/^/TWICE: /'
@@ -139,7 +139,7 @@ ask no show --pipe bank/card
     out = m.run("answer no")
     check("Done-check: denied, it exits 3 and prints nothing", m.rc("no", out) == "3" and field(out, "BYTES no") == "0", out)
     m.rested()
-    m.run("tmux kill-server; tmux new-session -d -s t -x 100 -y 30 'rang vault show bank/card; echo \"ENDS $?\"; exec sh'")
+    m.run("tmux respawn-pane -k -t t 'rang vault show bank/card; echo \"ENDS $?\"; exec sh'")
     m.question("asked again", "gets the secret of bank/card")
     m.yes()
     out = m.run(r"""
