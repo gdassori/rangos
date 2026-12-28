@@ -208,8 +208,11 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
             rgb("background"), rgb("foreground"), rgb("selected"), rgb("foreground"),
             rgb("error"), rgb("success"), rgb("foreground"), rgb("error"), rgb("success"), rgb("muted"))),
         ("sway.conf", format!(
-            "# Managed by rang theme\nclient.focused {accent} {selected} {fg} {accent} {accent}\nclient.focused_inactive {line} {card} {fg} {line} {line}\nclient.unfocused {line} {bg} {fg} {line} {line}\nclient.urgent {error} {card} {fg} {error} {error}\noutput * scale {}\n",
-            state.scale)),
+            "# Managed by rang theme\nclient.focused {accent} {selected} {fg} {accent} {accent}\nclient.focused_inactive {line} {card} {fg} {line} {line}\nclient.unfocused {line} {bg} {fg} {line} {line}\nclient.urgent {error} {card} {fg} {error} {error}\noutput * scale {}\noutput * bg /usr/share/{PRODUCT_ID}/wallpaper/{}.png fill {bg}\n",
+            state.scale, state.theme)),
+        ("swaynag.conf", format!(
+            "# Managed by rang theme\n[error]\nfont=DejaVu Sans Mono {size:.2}\nedge=bottom\nbackground={}\ntext={}\nborder={}\nborder-bottom={}\nbutton-background={}\nbutton-text={}\n",
+            rgb("card"), rgb("foreground"), rgb("accent"), rgb("accent"), rgb("selected"), rgb("foreground"))),
         ("mako.conf", format!(
             "# Managed by rang theme\nbackground-color={card}\ntext-color={fg}\nborder-color={accent}\nfont=DejaVu Sans {size:.2}\n[urgency=critical]\nborder-color={error}\n")),
         ("swaylock.conf", format!(
@@ -395,6 +398,8 @@ mod tests {
         assert!(generated["foot.ini"].contains("regular7=ffffff"));
         assert!(generated["foot.ini"].contains("dim7=ffffff"));
         assert!(generated["sway.conf"].contains("output * scale 1.5"));
+        assert!(generated["sway.conf"].contains("/wallpaper/high-contrast.png fill #000000\n"));
+        assert!(generated["swaynag.conf"].contains("text=ffffff"));
         assert!(generated["mako.conf"].contains("background-color=#000000"));
         assert!(generated["swaylock.conf"].contains("text-color=ffffff"));
         assert!(generated["tmux.conf"].contains("fg=#ffffff,bg=#000000"));
