@@ -52,9 +52,13 @@ sign-efi-sig-list -k KEK.key -c KEK.crt db db.esl db.auth >/dev/null
 # /boot/efi and /etc/<id>/secrets here are solely container-local.
 sed -n '/^install_boot_loader() {$/,/^}$/p' /installer-source > "$work/loader-function"
 . "$work/loader-function"
-target=""
-BOOT_IMAGE=/boot/efi/EFI/test/signed.efi
-PRETTY_NAME="T02.7 machine-signed loader, release UKI"
+# The extracted installer function reads these variables.
+# shellcheck disable=SC2034
+{
+    target=""
+    BOOT_IMAGE=/boot/efi/EFI/test/signed.efi
+    PRETTY_NAME="T02.7 machine-signed loader, release UKI"
+}
 log() { echo "$*"; }
 die() { echo "FAIL - $*"; exit 1; }
 in_target() { "$@"; }

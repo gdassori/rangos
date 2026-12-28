@@ -732,7 +732,7 @@ Secure Boot enrolment in OVMF. Detail and decisions: `plan/design/09-security.md
 
 ### T02.7 systemd-boot signed install, `loader.conf`, UEFI entry + fallback path [M4]
 systemd-boot signed install, `loader.conf`, UEFI entry + fallback path. Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [~] Codex, task/T02.7: signing and verifying both installed systemd-boot paths with the machine db key, registering the canonical entry when EFI variables permit, fixture and CI acceptance pending.
+- Status: [~] Codex, task/T02.7: signing and verifying both installed systemd-boot paths with the machine db key, registering the canonical entry when EFI variables permit, and pruning only obsolete same-product entries for the confirmed erased ESP. Corrected the guest checker for both libefivar path formats; fixture and new exact CI acceptance pending.
 - Depends: T09.4
 - Done-check: OVMF boots with Secure Boot on and the signed loader; the boot entry list shows one `PRODUCT_NAME` entry; deleting the entry still boots through `\EFI\BOOT\BOOTX64.EFI`.
 - Out of scope: Secure Boot enrolment itself (T09.4); the hardware matrix (T02.10).

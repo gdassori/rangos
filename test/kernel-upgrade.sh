@@ -72,17 +72,26 @@ entry_check=$(cat <<'CHECK'
 ev=/mnt/sys/firmware/efi/efivars
 mounted_here=no
 if ! mountpoint -q "$ev"; then mount -t efivarfs efivarfs "$ev"; mounted_here=yes; fi
+# Use the product's exact partition-qualified matcher, not a second parser.
 # The label is from the booted medium, not Alpine's os-release in the target.
+sed -n '/^esp_partuuid() {$/,/^}$/p; /^boot_entries_for_esp() {$/,/^}$/p' /usr/sbin/installer > /tmp/test-boot-entry
+. /tmp/test-boot-entry
+guid=$(esp_partuuid /dev/vda)
+[ -n "$guid" ] || { echo "FAIL - no valid GPT ESP GUID"; exit 1; }
 entries=$(chroot /mnt efibootmgr -v)
-entry=$(printf '%s\n' "$entries" | awk -v label="$NAME" 'index($0, label) && tolower($0) ~ /hd\(1,gpt,/ && tolower($0) ~ /file\(\\efi\\systemd\\systemd-bootx64\.efi\)/ { print substr($0, 5, 4) }')
-[ "$(printf '%s\n' "$entry" | grep -cE '^[0-9A-Fa-f]{4}$')" -eq 1 ]
+printf '%s\n' "$entries"
+entry=$(printf '%s\n' "$entries" | boot_entries_for_esp "$guid" "$NAME")
+if [ "$(printf '%s\n' "$entry" | grep -cE '^[0-9A-Fa-f]{4}$')" -ne 1 ]; then
+	echo "FAIL - expected one named canonical entry on the fixture ESP"; exit 1
+fi
 echo "T02.7: one named canonical UEFI entry"
 chroot /mnt efibootmgr -b "$entry" -B >/dev/null
 remaining=$(chroot /mnt efibootmgr -v)
 if printf '%s\n' "$remaining" | grep -q "^Boot$entry"; then
-    echo "FAIL - deleted fixture entry still present"; exit 1
+	echo "FAIL - deleted fixture entry still present"; exit 1
 fi
 if [ "$mounted_here" = yes ]; then umount "$ev"; fi
+rm -f /tmp/test-boot-entry
 echo "T02.7: test entry deleted"
 CHECK
 )
@@ -100,7 +109,7 @@ scan "$build"
 printf '%s\n' "$build"
 if [ "$build_rc" -eq 0 ] && line "$build" "mkinstalled: done" && [ -s "$patterns" ]; then
 	ok "a disk is installed through the installer"
-    check "installer registered one canonical entry; the disposable VM test deleted it" all "$build" "T02.7: one named canonical UEFI entry" "T02.7: test entry deleted"
+	check "installer registered one canonical entry; the disposable VM test deleted it" all "$build" "T02.7: one named canonical UEFI entry" "T02.7: test entry deleted"
 else
 	bad "a disk is installed through the installer"
 	echo "kernel-upgrade.sh: no installed disk, nothing to test" >&2
@@ -195,9 +204,9 @@ b=/boot/efi/EFI/systemd/systemd-bootx64.efi
 if cmp -s "$a" "$b" && sbverify --cert "$SB_DIR/db.crt" "$a" >/dev/null 2>&1 &&
    sbverify --cert "$SB_DIR/db.crt" "$b" >/dev/null 2>&1 &&
    grep -qx 'editor no' /boot/efi/loader/loader.conf; then
-    echo "FIRST-LOADER: verified identical paths, editor disabled"
+	echo "FIRST-LOADER: verified identical paths, editor disabled"
 else
-    echo "FIRST-LOADER: failed"
+	echo "FIRST-LOADER: failed"
 fi
 # No private material or certificate prints here. The exact secret paths are separately
 # checked in the install commit and in the root-owned directory.

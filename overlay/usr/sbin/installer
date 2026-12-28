@@ -1784,10 +1784,50 @@ efi ${BOOT_IMAGE#/boot/efi}.bak
 ENTRY
 }
 
+# esp_partuuid <disk>: read just the GPT metadata of partition 1, our ESP. No
+# filesystem probing, no writes. An unknown/non-ESP partition, a missing or
+# malformed GUID, or an unreadable table means no candidate for deletion.
+esp_partuuid() {
+	esp_info=$(LC_ALL=C sgdisk -i 1 "$1" 2>/dev/null) || return 0
+	printf '%s\n' "$esp_info" | awk '
+		/^Partition GUID code: / { types++; esp = (tolower($4) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b") }
+		/^Partition unique GUID: / { ids++; id = tolower($4) }
+		END {
+			n = split(id, part, "-")
+			if (types != 1 || ids != 1 || !esp || n != 5 || length(part[1]) != 8 || length(part[2]) != 4 ||
+			    length(part[3]) != 4 || length(part[4]) != 4 || length(part[5]) != 12 ||
+			    id == "00000000-0000-0000-0000-000000000000") exit
+			for (i = 1; i <= n; i++) if (part[i] !~ /^[0-9a-f]+$/) exit
+			print id
+		}'
+}
+
+# boot_entries_for_esp <partuuid> <label>: exact entries of this product on the
+# chosen partition, from efibootmgr -v. libefivar prints both bare file paths
+# and File(...) device nodes. Never match a GUID substring in a name or in
+# another part of the device path.
+boot_entries_for_esp() {
+	[ -n "$1" ] || return 0
+	awk -v guid="$1" -v label="$2" '
+		BEGIN { head = "hd(1,gpt," tolower(guid) ","; loader = "\\efi\\systemd\\systemd-bootx64.efi" }
+		/^Boot[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]\*?[[:space:]]+/ {
+			number = substr($0, 5, 4)
+			line = substr($0, 9); sub(/^\*?[[:space:]]+/, "", line)
+			if (substr(line, 1, length(label)) != label ||
+			    substr(line, length(label)+1, 1) !~ /[[:space:]]/) next
+			line = substr(line, length(label)+1); sub(/^[[:space:]]+/, "", line)
+			line = tolower(line)
+			if (index(line, head) != 1 || !match(line, /^hd\([^)]*\)\//)) next
+			file = substr(line, RLENGTH+1); sub(/[[:space:]]+$/, "", file)
+			if (file == loader || file == "file(" loader ")") print number
+		}'
+}
+
 # Register the entry only at the end of the installation. Firmware that is absent,
 # read-only, full or refuses updates is not a reason to destroy the installed system:
-# the verified removable-media path remains available. Do not remove any other entry
-# (another disk may have the same product name). Enrolment is separate.
+# the verified removable-media path remains available. Remove only our obsolete
+# entries on the old ESP whose disk the user confirmed for erasure, never those of
+# another disk even if it has the same product name. Enrolment is separate.
 register_boot_loader() {
 	ev="$target/sys/firmware/efi/efivars"
 	if [ ! -d "$ev" ]; then
@@ -1798,7 +1838,23 @@ register_boot_loader() {
 		log "UEFI variables unavailable; using the signed fallback loader"
 		return 0
 	fi
-	if in_target efibootmgr --create --disk "$disk" --part 1 --label "${NAME:-$PRETTY_NAME}" \
+	label=${NAME:-$PRETTY_NAME}
+	new_esp_partuuid=$(esp_partuuid "$disk")
+	if [ -n "${old_esp_partuuid:-}" ] && [ -n "$new_esp_partuuid" ] &&
+	   [ "$old_esp_partuuid" != "$new_esp_partuuid" ]; then
+		if entries=$(in_target efibootmgr -v); then
+			for entry in $(printf '%s\n' "$entries" | boot_entries_for_esp "$old_esp_partuuid" "$label"); do
+				if in_target efibootmgr --bootnum "$entry" --delete-bootnum >/dev/null; then
+					log "removed obsolete UEFI boot entry $entry for the erased ESP"
+				else
+					log "firmware refused removal of obsolete UEFI boot entry $entry"
+				fi
+			done
+		else
+			log "could not read UEFI entries; leaving existing entries alone"
+		fi
+	fi
+	if in_target efibootmgr --create --disk "$disk" --part 1 --label "$label" \
 		--loader '\EFI\systemd\systemd-bootx64.efi' >/dev/null; then
 		log "UEFI boot entry registered for $disk"
 	else
@@ -1826,6 +1882,9 @@ run_install() {
 	printf '%s\n' "$fw_text"
 	firmware_available
 
+	# Keep only the old ESP's identity, before lay_out erases it. No NVRAM
+	# change is made until the new disk is installed and verified.
+	old_esp_partuuid=$(esp_partuuid "$disk")
 	log "laying out $disk (os-data-init, D04.12)"
 	lay_out
 
