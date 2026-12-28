@@ -317,6 +317,15 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   next to a RAM root; it *is* the system. (Any already-written tooling that greps for `PRODUCT_ID-data` must be updated; flagged for
   05/11 as a global rename, not re-litigated per area.)
   Two install modes (D04.1 whole-disk / free-space) and ext4-inside-LUKS (D04.3) are otherwise unchanged.
+- Which disk is erased (F141, 2026-12-28, `test/boot-medium.sh`, `test/usb-stick.sh`). `os-data-init` first asks whether the disk is the medium
+  the system was booted from, and `installer disks` asks it the same. Three answers: it is; everything there is to look at was read and
+  it is not; it cannot be told, with the reason. Only the second one lets a disk be offered and erased.
+  - With the EFI variable `LoaderDevicePartUUID`: is that GUID in the main GPT or in its backup? Both are read by the script itself. A disk
+    without a GPT, or with a damaged one, is a plain no. Without the variable: every partition the kernel has is read at its start, a FAT is mounted
+    read-only and its boot loaders are read to the end. A partition that cannot be read or a FAT that is broken then means "cannot be told".
+  - Why not the status of the tools: on a disk with a sector that cannot be read (QEMU's `blkdebug`) `sgdisk -p` ends with 0 and an empty table
+    if that hits both headers, or one of a blank disk; busybox `blkid` says nothing and ends with 0; `grep -q` ends with "no match"; and a
+    directory the FAT driver cannot read is an empty one, which only the kernel's log tells.
 - Why. Ruling 1.24's "classic Alpine install on an encrypted disk" is, mechanically, almost the same partition table this area had
   already designed for `/data` — only the semantics of partition 2 change (it is now `/`, not a side volume) and the ESP shrinks
   because there is no 2-slot/pack budget (02 D02.9) to protect. Reusing the shape was cheaper than inventing a new one.
