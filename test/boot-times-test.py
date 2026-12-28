@@ -75,7 +75,7 @@ def judge(variant="core-vm", readies=("1.80",) * 3, change=lambda text: text, de
 def check(what, rc, says, **how):
     global failed
     got, out, report = judge(**how)
-    good = got == rc and says in out and "NaN" not in report
+    good = got == rc and says in out and "NaN" not in report and '": -' not in report
     failed |= not good
     print(f"ok   - {what}" if good else f"FAIL - {what}: exit {got}, wanted {rc} and '{says}':\n{out}")
     return report
@@ -121,6 +121,29 @@ for begin, rc, says, what in (("0.55", 1, together, "two services that overlap, 
     others = "".join(f"start {s} 0.{i}0\nend {s} 0.{i}2\n" for i, s in ((7, "udev-trigger"), (8, "elogind"), (9, "networkmanager")))
     text = f"start udev 0.50\nend udev 0.60\nstart dbus {begin}\nend dbus 0.65\n{others}start os-ready 1.80\n"
     check(what, rc, says, change=lambda _, text=text: text, **hw)
+# F131: the boot of core-vm in run 52202885966. The kernel started init at 1.020054 s, and
+# /proc/uptime, cut off to a hundredth, said 1.02 when the first service started.
+F131 = """depend 1.02
+start devfs 1.02\nend devfs 1.03\nstart dmesg 1.04\nend dmesg 1.04\nstart sysfs 1.04\nend sysfs 1.06
+start mdev 1.06\nend mdev 1.08\nstart hwdrivers 1.08\nend hwdrivers 1.18\nstart modules 1.19\nend modules 1.25
+start fsck 1.25\nend fsck 1.26\nstart root 1.26\nend root 1.26\nstart localmount 1.27\nend localmount 1.27
+start bootmisc 1.28\nend bootmisc 1.29\nstart hostname 1.29\nend hostname 1.29\nstart networking 1.30\nend networking 1.32
+start os-agent-state 1.32\nend os-agent-state 1.33\nstart os-data 1.33\nend os-data 1.36
+start os-netstate 1.37\nend os-netstate 1.38\nstart os-ready 1.38\nend os-ready 1.39
+"""
+log = "[    1.012499] Freeing initrd memory: 1K\n[    1.020054] Run /init as init process\n"
+check("init and the first service in the same hundredth of a second", 0,
+      "| 1.38 | 1.02 | 1.01 | - | - | 0.30 | 0.06 |", change=lambda _: F131, kernel=log)
+check("the first service a hundredth before init", 1, "out of order: devfs", kernel=log,
+      change=lambda _: F131.replace("start devfs 1.02", "start devfs 1.01"))
+check("os-ready a hundredth before the end of the last service", 1, "out of order: os-netstate", kernel=log,
+      change=lambda _: F131.replace("start os-ready 1.38", "start os-ready 1.37"))
+check("init before the initramfs was unpacked", 1, "out of order: the phases", change=lambda _: F131,
+      kernel=log.replace("1.012499", "1.030001"))
+check("services that fill all the time, two of them a hundredth over each other: nothing between, not less", 0,
+      "| 0.80 | 0.79 | - | - | 1.01 | 0.00 |",
+      kernel=log.replace("1.012499", "0.792499").replace("1.020054", "0.800054"),
+      change=lambda _: "start modules 0.80\nend modules 1.31\nstart os-data 1.30\nend os-data 1.80\nstart os-ready 1.80\n")
 check("a time that is not a number", 1, broken, change=lambda t: t.replace("end dbus 0.72", "end dbus nan"), **hw)
 check("the same start twice", 1, broken, change=lambda t: t + "start dbus 0.71\n", **hw)
 check("OS-READY before init", 1, broken, readies=("0.10",) * 3, **hw)
