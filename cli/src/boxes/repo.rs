@@ -327,12 +327,13 @@ impl Boxes {
     }
 
     pub(super) fn repo_names(&self) -> Result<Vec<String>, String> {
-        let mut names = Vec::new();
-        match std::fs::read_dir(&self.repos) {
-            Ok(files) => names.extend(files.flatten().filter_map(|f| f.file_name().to_str()?.strip_suffix(".repo").filter(|n| valid_name(n)).map(str::to_string))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // One entry that cannot be read is an error too: a repository left out here goes from the box.
+        let files = match std::fs::read_dir(&self.repos).and_then(|files| files.collect::<Result<Vec<_>, _>>()) {
+            Ok(files) => files,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(format!("cannot read {}: {e}", self.repos.display())),
-        }
+        };
+        let mut names: Vec<String> = files.iter().filter_map(|f| f.file_name().to_str()?.strip_suffix(".repo").filter(|n| valid_name(n)).map(str::to_string)).collect();
         names.sort();
         Ok(names)
     }
@@ -350,10 +351,14 @@ impl Boxes {
     /// A repository and its key, if the key file is the approved one.
     fn approved(&self, name: &str) -> Result<(Repo, Vec<u8>), String> {
         let repo = self.record_of(name).map_err(|e| format!("{e}; rang repo rm {name} removes it, rang repo add {name} with its address, its suite and its key writes it anew"))?.ok_or(format!("there is no repository {name}"))?;
-        let key = std::fs::read(self.key_file(name)).unwrap_or_default();
+        let file = self.key_file(name);
+        let key = std::fs::read(&file).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => format!("{} is missing: {}", file.display(), again(name)),
+            _ => format!("cannot read {}: {e}", file.display()),
+        })?;
         match pgp::keys(&key) {
             Ok(k) if k.iter().map(|k| &k.fingerprint).eq(&repo.keys) => Ok((repo, key)),
-            _ => Err(format!("{} is not the key that was approved for the repository {name}: {}", self.key_file(name).display(), again(name))),
+            _ => Err(format!("{} is not the key that was approved for the repository {name}: {}", file.display(), again(name))),
         }
     }
 
@@ -490,9 +495,15 @@ impl Boxes {
     pub(super) fn repo_rm(&self, name: &str, yes: bool, io: &mut Io) -> Result<(), Failed> {
         let _lock = self.lock("rang repo", io)?;
         let found = self.look()?;
-        if !valid_name(name) || !self.repo_file(name).exists() {
-            return Err(format!("there is no repository {}: rang repo list; nothing was changed", printable(name)).into());
+        let none = || format!("there is no repository {}: rang repo list; nothing was changed", printable(name));
+        if !valid_name(name) {
+            return Err(none().into());
         }
+        // The file itself, not what a link names: what `repo_names` lists can be removed.
+        std::fs::symlink_metadata(self.repo_file(name)).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => none(),
+            _ => format!("cannot read {}: {e}; nothing was changed", self.repo_file(name).display()),
+        })?;
         self.say_broken(name, io)?;
         let there = found.good().is_some();
         // One that cannot be read can still go.
@@ -865,6 +876,9 @@ mod tests {
             assert_eq!(std::fs::read_link(file).unwrap(), f.dir);
             assert_eq!(std::fs::read(&files[1 - n]).unwrap(), good[1 - n]);
             assert!(f.log().lines().all(|l| l.starts_with("podman ps ")));
+            // ao --deb gives that reason too, and does not call it another key.
+            let (code, _, err) = f.call(&["hello"], true);
+            assert!(code == 1 && err.contains(&format!("cannot read {}: Is a directory", file.display())) && !err.contains("is not the key"), "{err}");
             std::fs::remove_file(file).unwrap();
             std::fs::write(file, &good[n]).unwrap();
         }
@@ -875,6 +889,15 @@ mod tests {
         f.fail("");
         assert_eq!(f.repo(&words).0, 0);
         assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), good);
+
+        std::fs::remove_file(&files[0]).unwrap();
+        assert!(f.call(&["hello"], true).2.contains(&format!("{} is missing: rang repo add vscode --key", files[0].display())));
+        assert!(f.repo(&["rm", "other", "--yes"]).2.contains("there is no repository other"));
+        // The directory cannot be searched: that is not "there is none".
+        std::fs::rename(&f.b.repos, f.dir.join("aside")).unwrap();
+        std::fs::write(&f.b.repos, "").unwrap();
+        let (code, _, err) = f.repo(&["rm", "vscode", "--yes"]);
+        assert!(code == 1 && err.contains(&format!("cannot read {}: Not a directory", files[1].display())) && err.ends_with("; nothing was changed\n"), "{err}");
     }
 
     #[test]
