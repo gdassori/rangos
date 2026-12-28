@@ -8,11 +8,14 @@
 //!   and a shell. Its programs see it read-only;
 //! - `sandboxes/<package>.home`: the home its programs see, and may write to;
 //! - `sandboxes/.work`: what a request makes or removes; the next request empties it;
+//! - `sandboxes/.unfinished`: the request that is changing a sandbox at this moment;
 //! - `export/bin`: a script per command, in the directory `ao --deb` has for its own (D05.3).
 //!
 //! A root is never changed in place: each request makes a new one and puts it in the place of
-//! the old one when it is whole. So the same request again is the update, and an interrupted
-//! one leaves the sandbox as it was. apk downloads as the account, with the repositories and
+//! the old one when it is whole. So the same request again is the update. What changes a sandbox
+//! is written down first, and the next request of any kind looks there before all else: an
+//! interrupted update leaves the old root with its commands or the new one with its own, and an
+//! interrupted removal is ended. apk downloads as the account, with the repositories and
 //! the keys of the system, before anything of a package has run; it installs in a namespace
 //! that has no network and can write to `.work/cell` alone, and so do the scripts of the packages.
 //! They are root in there, so all of `.work/cell` is theirs: the new root is taken out of their
@@ -59,7 +62,7 @@ pub fn man() -> String {
     s += ".PP\n";
     s += "Each command of the package gets a script in ~/.local/share/\\fIproduct id\\fR/export/bin, the last directory of the PATH: where the system, or you in ~/.local/bin, have a command of that name, that one runs when you type it, and \\fBao\\fR says so. A file of that name which is not from this sandbox is left as it is, and named. \\(lqao \\-\\-sandbox \\-\\-run \\fIpackage command\\fR\\(rq starts the one in the sandbox in any case; without a command, a shell in there; and \\-\\-net after \\-\\-run gives that one start the network.\n";
     s += ".PP\n";
-    s += "The packages are downloaded by the system's apk, from the repositories in /etc/apk/repositories, and must be signed by a key in /etc/apk/keys; a sandbox has no say in either. Their install scripts run in a sandbox too, without a network. \\fBrang apply\\fR, \\fBrang diff\\fR and an upgrade of the system know nothing of sandboxes: the same request again makes the root anew with the newest packages, and decides about the network anew; the home stays. Until the new root is complete the old one is kept, so that a request that fails or is interrupted leaves the sandbox as it was. \\(lqao \\-\\-sandbox \\-\\-rm \\fIpackage\\fR\\(rq removes the root, the home with everything in it, and the commands. End the programs of a sandbox before either. Backups leave sandboxes out.\n";
+    s += "The packages are downloaded by the system's apk, from the repositories in /etc/apk/repositories, and must be signed by a key in /etc/apk/keys; a sandbox has no say in either. Their install scripts run in a sandbox too, without a network. \\fBrang apply\\fR, \\fBrang diff\\fR and an upgrade of the system know nothing of sandboxes: the same request again makes the root anew with the newest packages, and decides about the network anew; the home stays. Until the new root is complete the old one is kept, and a request that fails leaves the sandbox as it was. One that is interrupted while it exchanges them is ended by the next request, whatever that is: the sandbox has its old root or its new one then, with the commands of that one, and an interrupted removal is a removal. \\(lqao \\-\\-sandbox \\-\\-rm \\fIpackage\\fR\\(rq removes the root, the home with everything in it, and the commands. End the programs of a sandbox before either. Backups leave sandboxes out.\n";
     s += ".PP\n";
     s += "The program bwrap makes the sandbox: where it is missing, \\(lqao bubblewrap\\(rq installs it.\n";
     s
@@ -155,6 +158,62 @@ fn own_dir(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// What `.unfinished` says. The first line is `rm <package>` or `update <package> <net|no-net>
+/// <inode of the new root>`; for an update the paths of the commands follow, one per line.
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Remove { package: String },
+    Update { package: String, net: bool, root: u64, commands: Vec<(String, String)> },
+}
+
+impl Change {
+    fn text(&self) -> String {
+        match self {
+            Change::Remove { package } => format!("rm {package}\n"),
+            Change::Update { package, net, root, commands } => {
+                let paths: String = commands.iter().map(|(_, path)| format!("{path}\n")).collect();
+                format!("update {package} {} {root}\n{paths}", if *net { "net" } else { "no-net" })
+            }
+        }
+    }
+    fn read(text: &str) -> Option<Change> {
+        let (first, paths) = text.split_once('\n')?;
+        let words: Vec<&str> = first.split(' ').collect();
+        let package = words.get(1).filter(|p| pkg::valid_name(p))?.to_string();
+        match words[..] {
+            ["rm", _] => Some(Change::Remove { package }),
+            ["update", _, net @ ("net" | "no-net"), root] => Some(Change::Update { package, net: net == "net", root: root.parse().ok()?, commands: boxes::commands_in(paths).into_iter().collect() }),
+            _ => None,
+        }
+    }
+}
+
+/// How the change of the sandbox `package` ended.
+struct Ended {
+    package: String,
+    how: How,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum How {
+    /// The new root is in its place; somebody else has the names of these commands.
+    New { taken: Vec<String> },
+    /// All is as before the request.
+    AsItWas,
+    Removed,
+}
+
+/// Called before each change to what a sandbox consists of: where the tests interrupt a request.
+fn step() {
+    #[cfg(test)]
+    tests::step();
+}
+
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    step();
+    std::fs::rename(from, to)
+}
+
 struct Sandboxes {
     /// `~/.local/share/PRODUCT_ID/sandboxes`
     dir: PathBuf,
@@ -189,6 +248,9 @@ impl Sandboxes {
     }
     fn work(&self) -> PathBuf {
         self.dir.join(".work")
+    }
+    fn unfinished(&self) -> PathBuf {
+        self.dir.join(".unfinished")
     }
 
     fn lock(&self, io: &mut Io) -> Result<Lock, String> {
@@ -231,8 +293,18 @@ impl Sandboxes {
         Ok(())
     }
 
-    /// Makes the root of `package`, `.work/root`, and returns its commands: name and path.
-    fn make(&self, package: &str) -> Result<Vec<(String, String)>, String> {
+    /// Empties `.work`, unless a change is unfinished that may need what is in it.
+    fn clear(&self) -> Result<(), String> {
+        if self.unfinished().symlink_metadata().is_ok() {
+            return Err(format!("{} names a request that is not ended", self.unfinished().display()));
+        }
+        step();
+        self.wipe(&self.work())
+    }
+
+    /// Makes the root of `package`, `.work/root`, and returns its inode and its commands: name
+    /// and path.
+    fn make(&self, package: &str) -> Result<(u64, Vec<(String, String)>), String> {
         let cell = self.work().join("cell");
         let (new, cache, root) = (cell.join("new"), cell.join("cache"), self.work().join("root"));
         std::fs::create_dir_all(&new).and_then(|_| std::fs::create_dir_all(&cache)).map_err(|e| format!("cannot make {}: {e}", new.display()))?;
@@ -276,7 +348,7 @@ impl Sandboxes {
         let mut c = self.inside(&root, &[&self.apk, &"info", &"--contents", &"--root", &root, &package]);
         let list = c.stdin(Stdio::null()).stderr(Stdio::inherit()).output().ok().filter(|o| o.status.success()).ok_or(format!("apk does not say what is in {package}"))?;
         let files: String = String::from_utf8_lossy(&list.stdout).lines().map(|l| format!("/{l}\n")).collect();
-        Ok(boxes::commands_in(&files).into_iter().collect())
+        Ok((me.ino(), boxes::commands_in(&files).into_iter().collect()))
     }
 
     /// Whether `file` is a script of the sandbox `package`.
@@ -290,6 +362,7 @@ impl Sandboxes {
     fn publish(&self, package: &str, commands: &[(String, String)], net: bool) -> Result<Vec<String>, String> {
         for e in std::fs::read_dir(&self.exports).into_iter().flatten().flatten() {
             if Self::ours(&e.path(), package) && !commands.iter().any(|(name, _)| e.file_name() == name.as_str()) {
+                step();
                 std::fs::remove_file(e.path()).map_err(|err| format!("cannot remove {}: {err}", e.path().display()))?;
             }
         }
@@ -299,14 +372,78 @@ impl Sandboxes {
             if file.symlink_metadata().is_ok() && !Self::ours(&file, package) {
                 taken.push(name.clone());
             } else {
+                step();
                 boxes::write(&file, script(package, path, net).as_bytes(), 0o755)??;
             }
         }
         Ok(taken)
     }
 
+    /// Writes down what is about to change; `settle` ends it.
+    fn begin(&self, change: &Change) -> Result<(), String> {
+        step();
+        Ok(boxes::write(&self.unfinished(), change.text().as_bytes(), 0o600)??)
+    }
+
+    /// Ends the change that `.unfinished` names, if there is one: of this request, or of one that
+    /// was interrupted, wherever that was. Done again, each part of it changes nothing. For the
+    /// holder of the lock.
+    fn settle(&self) -> Result<Option<Ended>, String> {
+        let file = self.unfinished();
+        let text = match std::fs::read_to_string(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            read => read.map_err(|e| format!("cannot read {}: {e}", file.display()))?,
+        };
+        let change = Change::read(&text).ok_or_else(|| format!("{} does not say which request was interrupted", file.display()))?;
+        let old = self.work().join("old");
+        let (package, how) = match change {
+            Change::Remove { package } => {
+                self.publish(&package, &[], false)?;
+                let (root, home) = (self.root(&package), self.home(&package));
+                if own_dir(&root)? {
+                    std::fs::create_dir_all(self.work()).and_then(|_| rename(&root, &old)).map_err(|e| format!("cannot set {} aside: {e}", root.display()))?;
+                }
+                step();
+                self.wipe(&home)?;
+                (package, How::Removed)
+            }
+            Change::Update { package, net, root: new, commands } => {
+                let (root, home) = (self.root(&package), self.home(&package));
+                let how = if root.symlink_metadata().is_ok_and(|m| m.is_dir() && m.ino() == new) {
+                    std::fs::create_dir_all(&home).map_err(|e| format!("cannot make {}: {e}", home.display()))?;
+                    How::New { taken: self.publish(&package, &commands, net)? }
+                } else {
+                    // The commands are still those of the old root: they change after it.
+                    if own_dir(&old)? {
+                        rename(&old, &root).map_err(|e| format!("the root of the sandbox {package} is in {} and cannot be put back to {}: {e}", old.display(), root.display()))?;
+                    }
+                    How::AsItWas
+                };
+                (package, how)
+            }
+        };
+        step();
+        std::fs::remove_file(&file).map_err(|e| format!("cannot remove {}: {e}", file.display()))?;
+        Ok(Some(Ended { package, how }))
+    }
+
+    /// What every request does first, under the lock: ends what an interrupted one left, and says so.
+    fn recover(&self, io: &mut Io) -> Result<Option<Ended>, String> {
+        let ended = self.settle().map_err(|e| format!("a request was interrupted, and this one cannot end it: {e}; nothing else was changed"))?;
+        if let Some(Ended { package, how }) = &ended {
+            io.fail(&match how {
+                How::New { .. } => format!("ao --sandbox: a request for the sandbox {package} was interrupted: its new root is in place, with its commands"),
+                How::AsItWas => format!("ao --sandbox: a request for the sandbox {package} was interrupted: the sandbox is as it was before"),
+                How::Removed => format!("ao --sandbox: the removal of the sandbox {package} was interrupted: it is ended now"),
+            });
+            let _ = self.clear();
+        }
+        Ok(ended)
+    }
+
     fn install(&self, package: &str, net: bool, yes: bool, io: &mut Io) -> Result<(), Failed> {
         let _lock = self.lock(io)?;
+        self.recover(io)?;
         let (root, home, work) = (self.root(package), self.home(package), self.work());
         let there = own_dir(&root).and_then(|there| own_dir(&home).map(|_| there)).map_err(|e| format!("{e}; nothing was changed"))?;
         io.say(&format!("ao: route sandbox: {package}"));
@@ -319,21 +456,24 @@ impl Sandboxes {
         io.say("ao: that protects your files from a program that is curious or goes wrong; not from one that attacks the kernel, which it shares with the system");
         io.confirm(yes).map_err(Failed::Said)?;
         let after = if there { "the sandbox is as it was" } else { "nothing was installed" };
-        let commands = self.wipe(&work).and_then(|_| self.make(package)).and_then(|commands| {
-            std::fs::create_dir_all(&home).map_err(|e| format!("cannot make {}: {e}", home.display()))?;
+        let made = self.clear().and_then(|_| self.make(package)).and_then(|(new, commands)| {
+            self.begin(&Change::Update { package: package.to_string(), net, root: new, commands: commands.clone() })?;
             if there {
-                std::fs::rename(&root, work.join("old")).map_err(|e| format!("cannot set {} aside: {e}", root.display()))?;
+                rename(&root, &work.join("old")).map_err(|e| format!("cannot set {} aside: {e}", root.display()))?;
             }
-            std::fs::rename(work.join("root"), &root).map_err(|e| {
-                let _ = std::fs::rename(work.join("old"), &root);
-                format!("cannot put {} in place: {e}", root.display())
-            })?;
+            rename(&work.join("root"), &root).map_err(|e| format!("cannot put {} in place: {e}", root.display()))?;
             Ok(commands)
         });
-        // Whatever cannot be removed here, the next request tries again and says so.
-        let _ = self.wipe(&work);
-        let commands = commands.map_err(|e| format!("{e}; {after}"))?;
-        let taken = self.publish(package, &commands, net).map_err(|e| format!("{package} is in the sandbox, but not all of its commands are in {}: {e}", self.exports.display()))?;
+        // Forward, or back after an error. What cannot be done here, the next request tries again.
+        let ended = self.settle();
+        let _ = self.clear();
+        let (commands, taken) = match (made, ended) {
+            (Ok(commands), Ok(Some(Ended { how: How::New { taken }, .. }))) => (commands, taken),
+            (Ok(_), Ok(_)) => return Err(format!("somebody else changed {} meanwhile; {after}", root.display()).into()),
+            (Ok(_), Err(e)) => return Err(format!("{package} is in the sandbox, but it is not complete: {e}; the next request goes on with it").into()),
+            (Err(e), Ok(_)) => return Err(format!("{e}; {after}").into()),
+            (Err(e), Err(back)) => return Err(format!("{e}; {back}; the next request tries again").into()),
+        };
         let names: Vec<String> = commands.into_iter().map(|(name, _)| name).collect();
         io.say(&format!("ao: installed in the sandbox {package}{}", if names.is_empty() { "; no command came with it".to_string() } else { format!("; its commands: {}", names.join(" ")) }));
         for name in &taken {
@@ -364,26 +504,22 @@ impl Sandboxes {
 
     fn remove(&self, package: &str, yes: bool, io: &mut Io) -> Result<(), Failed> {
         let _lock = self.lock(io)?;
-        let (root, home, work) = (self.root(package), self.home(package), self.work());
+        let ended = self.recover(io)?;
+        let (root, home) = (self.root(package), self.home(package));
         let mut there = Vec::new();
         for d in [&root, &home] {
             if own_dir(d).map_err(|e| format!("{e}; nothing was changed"))? {
                 there.push(d);
             }
         }
-        if there.is_empty() {
+        // This request again, after it was interrupted: that was all of it.
+        let done = there.is_empty() && ended.is_some_and(|e| e.package == package && e.how == How::Removed);
+        if there.is_empty() && !done {
             return Err(format!("there is no sandbox {package}; nothing was changed").into());
         }
-        io.say(&format!("goes: the sandbox {package}: {}, with every file in {}, and its commands", there.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(" and "), if there.len() == 2 { "both" } else { "it" }));
-        io.confirm(yes).map_err(Failed::Said)?;
-        self.wipe(&work)?;
-        self.publish(package, &[], false)?;
-        if there.contains(&&root) {
-            // Gone in one step: a root that is half removed is never taken for a sandbox.
-            std::fs::create_dir_all(&work).and_then(|_| std::fs::rename(&root, work.join("old"))).map_err(|e| format!("cannot set {} aside: {e}", root.display()))?;
+        if !done {
+            self.take_away(package, &there, yes, io)?;
         }
-        self.wipe(&home)?;
-        self.wipe(&work)?;
         io.say(&format!("ao: removed: the sandbox {package}"));
         if io.json {
             let _ = writeln!(io.out, "{{\"ok\":true,\"verb\":\"sandbox-rm\",\"package\":\"{package}\"}}");
@@ -391,17 +527,40 @@ impl Sandboxes {
         Ok(())
     }
 
-    /// Becomes the program `words` of the sandbox, or a shell in there. Returns only when it cannot.
-    fn run(&self, package: &str, net: bool, words: &[String]) -> String {
+    fn take_away(&self, package: &str, there: &[&PathBuf], yes: bool, io: &mut Io) -> Result<(), Failed> {
+        io.say(&format!("goes: the sandbox {package}: {}, with every file in {}, and its commands", there.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(" and "), if there.len() == 2 { "both" } else { "it" }));
+        io.confirm(yes).map_err(Failed::Said)?;
+        self.clear()?;
+        self.begin(&Change::Remove { package: package.to_string() })?;
+        self.settle().map_err(|e| format!("the sandbox {package} is not all gone: {e}; the next request goes on with it"))?;
+        Ok(self.clear()?)
+    }
+
+    /// The root and the home a program of the sandbox is to be started with. Waits for a request
+    /// that is changing a sandbox at this moment, and ends one that was interrupted.
+    fn ready(&self, package: &str, net: bool, io: &mut Io) -> Result<(PathBuf, PathBuf), String> {
         let (root, home) = (self.root(package), self.home(package));
-        match own_dir(&root).and_then(|there| own_dir(&home).map(|_| there)) {
-            Ok(true) => {}
-            Ok(false) => return format!("the sandbox {package} is not there: ao --sandbox{} {package} makes it", if net { " --net" } else { "" }),
+        // Twice: an update may set the root aside right after the first look for one.
+        for _ in 0..2 {
+            if self.unfinished().symlink_metadata().is_ok() {
+                let _lock = self.lock(io)?;
+                self.recover(io)?;
+            }
+            own_dir(&home)?;
+            if own_dir(&root)? {
+                std::fs::create_dir_all(&home).map_err(|e| format!("cannot make {}: {e}", home.display()))?;
+                return Ok((root, home));
+            }
+        }
+        Err(format!("the sandbox {package} is not there: ao --sandbox{} {package} makes it", if net { " --net" } else { "" }))
+    }
+
+    /// Becomes the program `words` of the sandbox, or a shell in there. Returns only when it cannot.
+    fn run(&self, package: &str, net: bool, words: &[String], io: &mut Io) -> String {
+        let (root, home) = match self.ready(package, net, io) {
+            Ok(dirs) => dirs,
             Err(e) => return e,
-        }
-        if let Err(e) = std::fs::create_dir_all(&home) {
-            return format!("cannot make {}: {e}", home.display());
-        }
+        };
         let kept: Vec<(&str, OsString)> = KEPT.iter().filter_map(|n| Some((*n, std::env::var_os(n)?))).collect();
         // Off for the whole system; where it is not, a session without the terminal does it too,
         // at the price of job control.
@@ -444,7 +603,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let done = Sandboxes::of_account().map_err(Failed::Why).and_then(|s| match &request {
         Request::Install { package, net, yes, .. } => s.install(package, *net, *yes, &mut io),
         Request::Remove { package, yes, .. } => s.remove(package, *yes, &mut io),
-        Request::Run { package, net, words } => Err(Failed::Why(s.run(package, *net, words))),
+        Request::Run { package, net, words } => Err(Failed::Why(s.run(package, *net, words, &mut io))),
     });
     match done {
         Ok(()) => 0,
@@ -459,6 +618,33 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// What a test does at each `step` of its requests.
+        static AT_STEP: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+    pub(super) fn step() {
+        AT_STEP.with_borrow_mut(|f| f.iter_mut().for_each(|f| f()));
+    }
+    /// `request`, with `at_step` before each change.
+    fn with_steps<T>(at_step: impl FnMut() + 'static, request: impl FnOnce() -> T) -> std::thread::Result<T> {
+        AT_STEP.set(Some(Box::new(at_step)));
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(request));
+        AT_STEP.set(None);
+        done
+    }
+    /// Kills `request` right before its `n`th change: nothing of it runs after that. False if
+    /// it ends before.
+    fn killed(mut n: usize, request: impl FnOnce() -> String) -> bool {
+        let kill = move || {
+            n -= 1;
+            if n == 0 {
+                std::panic::resume_unwind(Box::new("killed"));
+            }
+        };
+        with_steps(kill, request).map(|done| assert_eq!(done, "ok")).is_err()
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -556,6 +742,43 @@ mod tests {
             };
             (done, String::from_utf8(out).unwrap())
         }
+        /// Whether a program of the sandbox can be started, or why not.
+        fn ready(&self, package: &str, net: bool) -> String {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let done = self.s.ready(package, net, &mut Io { out: &mut out, err: &mut err, json: false });
+            assert_eq!(out, b"", "stdout is the program's");
+            done.map_or_else(|e| e, |_| "ok".to_string())
+        }
+        /// The root of a sandbox and its scripts, as one text: empty when nothing of it is left.
+        fn state(&self, package: &str) -> String {
+            let scripts = self.names("export/bin").into_iter().map(|n| self.text(&format!("export/bin/{n}")));
+            let root = self.s.root(package).join("usr/bin").join(package);
+            std::fs::read_to_string(root).map(|t| format!("root {}\n", t.len())).into_iter().chain(scripts.filter(|t| t.contains(&format!(" of the sandbox {package}. ")))).collect()
+        }
+        /// A sandbox jq with the commands jq and jqx and a file in its home, and what is to come
+        /// next: jq and jqy, with a network.
+        fn with_jq(test: &str) -> Fake {
+            let f = Fake::new(test);
+            f.put("extra", "usr/bin/jqx\n");
+            assert_eq!(f.call("jq", Some(false), true).0, "ok");
+            f.put("data/sandboxes/jq.home/mine", "x");
+            f.put("extra", "usr/bin/jqy\n");
+            f
+        }
+        /// The next request after one that was interrupted.
+        fn next(&self, which: &str) -> String {
+            match which {
+                "run" => self.ready("jq", false),
+                "another" => self.call("htop", Some(false), true).0,
+                "same" => self.call("jq", Some(true), true).0,
+                _ => self.call("jq", None, true).0,
+            }
+        }
+        /// The names a request leaves in `sandboxes` when nothing is unfinished.
+        fn left(&self, which: &str, jq: &[&str]) -> bool {
+            let more: &[&str] = if which == "another" { &["htop", "htop.home"] } else { &[] };
+            self.names("sandboxes") == args(&[&[".lock"], more, jq].concat())
+        }
         /// The names in a directory below the data directory.
         fn names(&self, dir: &str) -> Vec<String> {
             let mut v: Vec<String> = std::fs::read_dir(self.dir.join("data").join(dir)).into_iter().flatten().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
@@ -643,7 +866,7 @@ mod tests {
         assert_eq!((f.names("sandboxes"), f.names("export/bin")), (args(&[".lock", "yq", "yq.home"]), args(&["jq", "yq"])));
         assert_eq!(f.text("export/bin/jq"), theirs);
         assert_eq!(f.call("jq", None, true).0, "there is no sandbox jq; nothing was changed");
-        assert_eq!(f.s.run("jq", true, &[]), "the sandbox jq is not there: ao --sandbox --net jq makes it");
+        assert_eq!(f.ready("jq", true), "the sandbox jq is not there: ao --sandbox --net jq makes it");
     }
 
     #[test]
@@ -675,13 +898,175 @@ mod tests {
             std::os::unix::fs::symlink(&elsewhere, &place).unwrap();
             let why = format!("{} is not a directory", place.display());
             f.log();
-            for done in [f.s.run("jq", false, &[]), f.call("jq", Some(false), true).0, f.call("jq", None, true).0] {
+            for done in [f.ready("jq", false), f.call("jq", Some(false), true).0, f.call("jq", None, true).0] {
                 assert!(done.starts_with(&why), "{done}");
             }
             assert_eq!(f.log(), "");
             assert!(untouched() && place.symlink_metadata().unwrap().is_symlink());
             std::fs::remove_file(&place).unwrap();
             std::fs::rename(f.dir.join("aside"), &place).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_is_written_down_before_a_change_is_read_back() {
+        let commands = vec![("jq".to_string(), "/usr/bin/jq".to_string()), ("jqx".to_string(), "/bin/jqx".to_string())];
+        for change in [Change::Remove { package: "jq".into() }, Change::Update { package: "jq".into(), net: true, root: 7, commands }, Change::Update { package: "g++".into(), net: false, root: 7, commands: Vec::new() }] {
+            assert_eq!(Change::read(&change.text()), Some(change));
+        }
+        for bad in ["", "rm jq", "rm ../x\n", "rm jq x\n", "update jq\n", "update jq net x\n", "update jq maybe 7\n", "make jq net 7\n"] {
+            assert_eq!(Change::read(bad), None, "{bad:?}");
+        }
+        // What cannot be read stops every request, and nothing is touched.
+        let f = Fake::with_jq("unread");
+        let before = f.state("jq");
+        f.put("data/sandboxes/.unfinished", "?");
+        for which in ["run", "another", "same", "rm"] {
+            assert!(f.next(which).contains(".unfinished does not say which request was interrupted"), "{which}");
+        }
+        assert_eq!(f.state("jq"), before);
+    }
+
+    #[test]
+    fn an_update_killed_before_any_of_its_changes_leaves_one_root_with_its_own_commands() {
+        let f = Fake::with_jq("kill-none");
+        let old = f.state("jq");
+        assert_eq!(f.next("same"), "ok");
+        let new = f.state("jq");
+        assert!(old.contains("jqx") && !old.contains("--net") && new.contains("jqy") && !new.contains("jqx") && new.matches("--run --net").count() == 2, "{old}{new}");
+        for which in ["run", "another", "same", "rm"] {
+            let mut seen = Vec::new();
+            for n in 1.. {
+                let at = format!("{which}, killed before change {n}");
+                let f = Fake::with_jq(&format!("kill-{which}-{n}"));
+                if !killed(n, || f.next("same")) {
+                    break;
+                }
+                assert_eq!(f.next(which), "ok", "{at}");
+                let state = f.state("jq");
+                match which {
+                    "rm" => assert!(state.is_empty() && f.left(which, &[]), "{at}: {state}"),
+                    "same" => assert!(state.lines().skip(1).eq(new.lines().skip(1)) && f.left(which, &["jq", "jq.home"]), "{at}: {state}"),
+                    _ => assert!((state == old || state == new) && (which == "run" || f.left(which, &["jq", "jq.home"])), "{at}: {state}"),
+                }
+                assert_eq!(f.text("sandboxes/jq.home/mine"), if which == "rm" { "" } else { "x" }, "{at}");
+                seen.push(state == new);
+            }
+            assert!(seen.len() >= 8, "{which}: {seen:?}");
+            // Back up to the exchange, forward from there on.
+            assert!(["same", "rm"].contains(&which) || (seen.is_sorted() && seen.first() != seen.last()), "{which}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_recovery_that_is_killed_too_is_ended_by_the_next_request() {
+        let f = Fake::with_jq("twice-none");
+        let old = f.state("jq");
+        assert_eq!(f.next("same"), "ok");
+        let new = f.state("jq");
+        for n in 1.. {
+            for m in 1.. {
+                let f = Fake::with_jq(&format!("twice-{n}-{m}"));
+                if !killed(n, || f.next("same")) {
+                    return;
+                }
+                if !killed(m, || f.next("run")) {
+                    break;
+                }
+                assert_eq!(f.next("another"), "ok", "{n}, {m}");
+                let state = f.state("jq");
+                assert!((state == old || state == new) && f.left("another", &["jq", "jq.home"]), "{n}, {m}: {state}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_request_that_is_killed_leaves_all_of_a_sandbox_or_nothing() {
+        for which in ["run", "another", "same", "rm"] {
+            let mut seen = Vec::new();
+            for n in 1.. {
+                let f = Fake::new(&format!("first-{which}-{n}"));
+                if !killed(n, || f.next("same")) {
+                    break;
+                }
+                let (done, state) = (f.next(which), f.state("jq"));
+                let there = !state.is_empty();
+                match which {
+                    "same" => assert!(done == "ok" && there, "{n}: {done}"),
+                    "rm" => assert!(!there && (done == "ok" || done.starts_with("there is no sandbox")), "{n}: {done}"),
+                    _ => assert!((done == "ok") == (there || which == "another"), "{which}, {n}: {done}"),
+                }
+                assert!(!there || (state.starts_with("root ") && state.contains("--run --net jq /usr/bin/jq ")), "{which}, {n}: {state}");
+                assert!(["run", "rm"].contains(&which) || f.left(which, if there { &["jq", "jq.home"] } else { &[] }), "{which}, {n}: {:?}", f.names("sandboxes"));
+                assert!(!f.s.unfinished().exists(), "{which}, {n}");
+                seen.push(there);
+            }
+            assert!(seen.is_sorted(), "{which}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_removal_that_is_killed_is_ended_and_its_root_does_not_come_back() {
+        let ends = |n: &usize| {
+            let f = Fake::with_jq("rm-last");
+            !killed(*n, || f.next("rm"))
+        };
+        let last = (1..).find(ends).unwrap() - 1;
+        for which in ["run", "another", "rm"] {
+            let mut seen = Vec::new();
+            for n in 1.. {
+                let f = Fake::with_jq(&format!("rm-{which}-{n}"));
+                let old = f.state("jq");
+                if !killed(n, || f.next("rm")) {
+                    break;
+                }
+                let (done, state) = (f.next(which), f.state("jq"));
+                let gone = state.is_empty();
+                assert!(gone || (which != "rm" && state == old && f.text("sandboxes/jq.home/mine") == "x"), "{which}, {n}: {state}");
+                match which {
+                    "run" if gone => assert!(done.starts_with("the sandbox jq is not there"), "{n}: {done}"),
+                    // At the very end only `.work` was left to empty.
+                    "rm" if done != "ok" => assert_eq!((done.as_str(), n), ("there is no sandbox jq; nothing was changed", last)),
+                    _ => assert_eq!(done, "ok", "{which}, {n}"),
+                }
+                assert!(which != "another" || f.left(which, if gone { &[] } else { &["jq", "jq.home"] }), "{which}, {n}: {:?}", f.names("sandboxes"));
+                seen.push(gone);
+            }
+            assert!(seen.len() >= 6 && seen.is_sorted() && seen.last() == Some(&true), "{which}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn an_exchange_that_fails_puts_the_old_root_back_or_says_where_it_is() {
+        for in_the_way in [false, true] {
+            let f = Fake::with_jq(&format!("exchange-{in_the_way}"));
+            let before = f.state("jq");
+            let (root, work) = (f.s.root("jq"), f.s.work());
+            let between = {
+                let (root, work) = (root.clone(), work.clone());
+                move || {
+                    if work.join("old").is_dir() && !root.exists() {
+                        let _ = std::fs::remove_dir_all(work.join("root"));
+                        if in_the_way {
+                            std::fs::create_dir_all(root.join("x")).unwrap();
+                        }
+                    }
+                }
+            };
+            let done = with_steps(between, || f.call("jq", Some(true), true).0).unwrap();
+            if in_the_way {
+                let place = format!("the root of the sandbox jq is in {} and cannot be put back to {}: ", work.join("old").display(), root.display());
+                assert!(done.starts_with("cannot put ") && done.contains(&place), "{done}");
+                // Nobody touches it until there is room for it.
+                for which in ["run", "another", "same", "rm"] {
+                    assert!(f.next(which).contains(&place), "{which}");
+                }
+                std::fs::remove_dir_all(&root).unwrap();
+                assert_eq!(f.next("run"), "ok");
+            } else {
+                assert!(done.starts_with("cannot put ") && done.ends_with("; the sandbox is as it was"), "{done}");
+            }
+            assert_eq!(f.state("jq"), before);
         }
     }
 }

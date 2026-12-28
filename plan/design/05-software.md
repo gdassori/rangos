@@ -315,11 +315,26 @@ design (9, 6); views (7).
     other way round).
   - **Update and interruption.** A root is never changed in place. Each request makes a new one in
     `.work` and exchanges it for the old one when it is whole; the home stays, and the network is
-    decided again. A request that fails or is killed leaves the sandbox as it was, and the
-    next one empties `.work`. (Between the two renames of the exchange is a moment in which a
-    kill leaves no root: the home is there, and the same request makes the root.) `apk upgrade`
-    and `rang apply` know nothing of sandboxes: who has one updates it. Programs that run
-    should be ended first.
+    decided again. A request that fails leaves the sandbox as it was. For one that is killed the
+    order is this, under one lock:
+    1. the new root is made in `.work/root`: until here nothing of the sandbox has changed;
+    2. `sandboxes/.unfinished` is written, in one piece: the package, the network, the inode of
+       the new root and its commands;
+    3. the old root goes to `.work/old`, and the new one to its place;
+    4. the scripts of the commands are written, `.unfinished` is removed, `.work` is emptied.
+
+    Every request, `--run` and one for another package included, first looks for `.unfinished`
+    and ends what it names before anything of `.work` is wiped. If the root in place is the new
+    one, by its inode, it goes on from there: its commands are written again, with its network.
+    If not, the old root goes back, and the scripts are still those of that one. A removal is
+    written down too, before it takes anything away, and is only ever ended: its root does not
+    come back. `ao` says which it was. `--run` takes the lock only if there is something to end.
+    If the old root cannot be put back, every request says where it is and touches nothing.
+    Rejected: an exchange of the two in one step (`renameat2`), which needs a crate or unsafe
+    code and leaves the commands to be put right all the same. The unit tests kill each request
+    before each of its changes.
+    `apk upgrade` and `rang apply` know nothing of sandboxes: who has one updates it. Programs
+    that run should be ended first.
   - **What it is good for, as `ao` and ao(1) say it.** It protects the files and the session from a
     program that is curious or goes wrong. It does not protect from one that attacks the kernel,
     which it shares, and sets no limit to memory, processor or disk. A program with a window does
