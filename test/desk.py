@@ -23,6 +23,9 @@ spec.loader.exec_module(check_png)
 
 SHOTS = "~/Pictures/Screenshots/agent"
 RED, BLUE = (0xA0, 0x20, 0x20), (0x20, 0x20, 0xA0)
+# A pointer that is told where to be, as test/film_record.py has one. The kernel reads QEMU's own
+# mouse in another way under KVM than without it: there it takes no relative movement, only buttons.
+TABLET = ("-device", "qemu-xhci", "-device", "usb-tablet")
 # `agent <name> <shell>` runs it in the sandbox and leaves its output, errors and status in
 # /tmp/d.<name>.*; `answer <name>` waits for that.
 SH = r"""
@@ -97,8 +100,9 @@ printf '%s\\n' "$text" | sed 's/ *$//'""", seconds + 60)
 
     def rested(self):
         """After a no the account waits, and 20 requests in a minute are the most; root starts the
-        daemon anew, which forgets both, and what was answered for the session."""
-        self.root("rc-service -q os-privd restart; i=0; until [ -S /run/os/priv.sock ] || [ $i -ge 20 ]; do i=$((i + 1)); sleep 1; done")
+        daemon anew, which forgets both, and what was answered for the session. The file of the
+        last daemon's socket is there until the new one listens."""
+        self.root("rc-service -q os-privd restart; i=0; until grep -q ' 00010000 .* /run/os/priv.sock$' /proc/net/unix || [ $i -ge 20 ]; do i=$((i + 1)); sleep 1; done")
 
     def paint(self, name, colour):
         """A window of one colour, which a line in /tmp/<name>.colour changes; its title is bait."""
@@ -122,6 +126,33 @@ rm -f /tmp/{name}.*""")
         w, h, bpp, pixels = check_png.read_png(local)
         at = ((h * 3 // 4) * w + w // 2) * bpp
         return w, h, tuple(pixels[at:at + 3])
+
+    def point(self, *events):
+        """The mouse: a place on the screen to go to, or True and False for its left button."""
+        for e in events:
+            e = [("btn", {"button": "left", "down": e})] if isinstance(e, bool) else [("abs", {"axis": a, "value": -(-v * 0x8000 // size)}) for a, v, size in (("x", e[0], 1280), ("y", e[1], 800))]
+            self.qmp("input-send-event", events=[{"type": t, "data": data} for t, data in e])
+
+    def on_screen(self, at, test):
+        """Waits until the colours of the 8 x 8 points at <at>, pointer included, are as <test> says."""
+        return self.until(f"""c=" $(grim -c -g '{at} 8x8' -t ppm - 2>/dev/null | tail -c 192 | od -An -v -tx1 -w3 | tr -d ' ' | sort -u | tr '\\n' ' ')"; {test}""")
+
+    def choosing(self, x, y):
+        """slurp waits for the person: the screen, BLUE in its middle, is lighter; then the mouse
+        goes to <x>, <y>, and is seen there. After a question sway has no mouse and no keyboard until
+        the first of them says something, and slurp gets both from it only then."""
+        light = self.on_screen("350,400", '[ "$c" = " 5858b8 " ]')
+        self.point((x, y))
+        return light and self.on_screen(f"{x},{y}", '[ "$(echo $c | wc -w)" -gt 1 ]')
+
+    def seen(self, app_id, visible):
+        """The window with that app_id once it is on the screen, or is not; or what it is by then."""
+        end = time.time() + 20 * SLOW
+        while True:
+            found = self.window(app_id)
+            if not found or found["visible"] == visible or time.time() > end:
+                return found
+            time.sleep(0.5)
 
     def logs(self):
         return self.root("cat /var/log/messages* /var/log/priv.log")
@@ -203,26 +234,29 @@ def pictures(d, red):
     d.back()
     d.rested()
 
-    def mouse(*events):
-        d.qmp("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": e}} if isinstance(e, bool) else {"type": "rel", "data": {"axis": e[0], "value": e[1]}} for e in events])
-        time.sleep(0.5 * SLOW)
-
     d.ask("region", "rang shot --region --json")
-    drawing = d.until("pgrep -x slurp") and d.until("{ makoctl list; makoctl history; } | grep -q 'a part of the screen'")
-    for event in (("x", -40), True, ("x", 60), ("y", 40), False):
-        mouse(event)
+    told = d.until("{ makoctl list; makoctl history; } | grep -q 'a part of the screen'")
+    ready = d.choosing(200, 300)
+    d.point(True, (500, 500))
+    # What is drawn has its own colour again.
+    drawn = d.on_screen("350,400", '[ "$c" = " 2020a0 " ]')
+    d.point(False)
     came, text = d.console("shot-region")
-    check("a part of the screen: the person draws it with the mouse, and is asked then", drawing and came and "that was drawn just now" in text, text)
+    check("a part of the screen: the person draws it with the mouse, and is asked then", told and ready and drawn and came and "that was drawn just now" in text,
+          f"told {told}, ready {ready}, drawn {drawn}\n{text}")
     d.yes()
     said = d.answer("region")
     size = d.picture(said.json.get("file", "/none"))
-    check(f"and its picture is that part: {size}", said.rc == "0" and size and 0 < size[0] < 1280 and 0 < size[1] < 800, said.all)
+    check(f"and its picture is that part: {size}", said.rc == "0" and size and abs(size[0] - 300) < 4 and abs(size[1] - 200) < 4 and near(size[2], BLUE), said.all)
     d.back()
+    began = time.time()
     d.ask("escape", "rang shot --region --json")
-    d.until("pgrep -x slurp")
+    ready = d.choosing(250, 300)
     d.key("esc")
+    ended = d.until("! pgrep -x slurp >/dev/null", 10)
+    took = time.time() - began
     said = d.answer("escape")
-    check("Escape there is a no", said.rc == "3" and "no part of the screen" in said.json.get("error", ""), said.all)
+    check("Escape there is a no, before the time for it is over (60 s)", ready and ended and took < 60 and said.rc == "3" and "no part of the screen" in said.json.get("error", ""), f"ready {ready}, ended {ended}, {took:.0f} s\n{said.all}")
     d.rested()
 
     count = f"ls {SHOTS} | wc -l"
@@ -232,7 +266,8 @@ def pictures(d, red):
     check("the whole screen is asked about each time", came and "no yes for always" in text, text)
     d.root("pkill -x rang; pkill -x timeout")
     back = d.back()
-    log = d.root("grep shot-output /var/log/priv.log | tail -n 1; ls /run/os/priv.vt 2>/dev/null; pgrep -f os-priv-prompt")
+    log = d.root(f"i=0; until grep shot-output /var/log/priv.log | grep -q 'who asked is gone' || [ $i -ge {int(20 * SLOW)} ]; do i=$((i + 1)); sleep 1; done; "
+                 "grep shot-output /var/log/priv.log | tail -n 1; ls /run/os/priv.vt 2>/dev/null; pgrep -f os-priv-prompt")
     check("the program that asked is gone while the question stands: the question ends, and nothing is handed out",
           back and "who asked is gone" in log and "priv-prompt" not in log and d.shell(count) == before, log)
     d.rested()
@@ -269,11 +304,11 @@ def acting(d, red):
     check("Done-check: rang win act --json: exit status 0 and the documented fields; the window is moved", said.rc == "0" and said.json == {"available": True, "done": True} and not said_tree["red"]["visible"], f"{said.all}\n{said_tree}")
 
     # The window of the agent itself: a terminal that is not in front.
-    d.root("cat > /tmp/own <<'OWN'\nsleep 4; for a in '' attention 'move 5'; do rang win agent $a --json; echo \"RC $?\"; done > /tmp/own.new 2>&1; mv /tmp/own.new /tmp/own.out; sleep 1000\nOWN\nrm -f /tmp/own.out")
+    d.root("cat > /tmp/own <<'OWN'\nuntil [ -e /tmp/own.go ]; do sleep 0.2; done; for a in '' attention 'move 5'; do rang win agent $a --json; echo \"RC $?\"; done > /tmp/own.new 2>&1; mv /tmp/own.new /tmp/own.out; sleep 1000\nOWN\nrm -f /tmp/own.out /tmp/own.go")
     calls["rang win agent"] = calls.get("rang win agent", 0) + 3
     d.in_session("setsid foot --app-id=own sh /tmp/own >/dev/null 2>&1 & sleep 1")
     own = d.window("^own$", 30)
-    d.in_session("swaymsg '[app_id=\"^blue$\"] focus'")
+    d.in_session("swaymsg '[app_id=\"^blue$\"] focus' && : > /tmp/own.go")
     out = d.in_session(f"i=0; until [ -e /tmp/own.out ] || [ $i -gt {int(40 * SLOW)} ]; do i=$((i + 1)); sleep 1; done; cat /tmp/own.out")
     lines = out.split("\n")
     first = json.loads(lines[0]) if lines[0].startswith("{") else {}
@@ -299,7 +334,8 @@ def network(d):
     host = said.json.get("host")
     d.root(f"""cp /etc/hosts /tmp/hosts; echo '127.0.0.1 {host}' > /etc/hosts; cat /tmp/hosts >> /etc/hosts
 printf 'HTTP/1.0 302 Found\\r\\nLocation: http://192.0.2.1/login?a=1\\r\\n\\r\\n' > /tmp/portal
-(nc -l -p 80 < /tmp/portal > /tmp/asked 2>&1 &)""")
+(nc -l -p 80 < /tmp/portal > /tmp/asked 2>&1 &)
+i=0; until netstat -ltn | grep -q ':80 ' || [ $i -ge 20 ]; do i=$((i + 1)); sleep 1; done""")
     said = d.free("rang net login --json")
     asked = d.root("cat /tmp/hosts > /etc/hosts; cat /tmp/asked; pkill -x nc; rm -f /tmp/portal /tmp/asked /tmp/hosts")
     check("a network that answers with a page of its own: portal, and its address", said.rc == "0" and said.json.get("state") == "portal" and said.json.get("url") == "http://192.0.2.1/login?a=1" and asked.startswith("GET /"), f"{said.all}\n{asked}")
@@ -309,16 +345,16 @@ def the_agents_window(d):
     agent = rf"^{ID}\.agent$"
     d.in_session("rang launcher hide; swaymsg '[app_id=\"^blue$\"] focus'")
     d.key("meta_l", "a")
-    first = d.window(agent, 30)
+    d.window(agent, 30)
+    first = d.seen(agent, True)
     check("Mod+a opens the window of the agent, floating, in front", first and first["visible"] and first["is_floating"], d.windows())
-    time.sleep(2 * SLOW)
+    time.sleep(2 * SLOW)  # for the picture, which nothing here judges
     d.shot("desk-agent")
     d.key("meta_l", "a")
-    time.sleep(1 * SLOW)
-    hidden = d.window(agent, 5)
+    hidden = d.seen(agent, False)
     check("the same key hides it, and it goes on", hidden and not hidden["visible"] and hidden["pid"] == first["pid"], d.windows())
     d.key("meta_l", "a")
-    time.sleep(1 * SLOW)
+    d.seen(agent, True)
     again = [w for w in d.windows() if re.search(agent, w.get("app_id") or "")]
     check("and shows the same one again", len(again) == 1 and again[0]["visible"] and again[0]["pid"] == first["pid"], again)
     d.key("meta_l", "a")
@@ -346,7 +382,7 @@ def without_a_desktop(d):
 
 
 def main(q, disk):
-    d = Desk(q, disk)
+    d = Desk(q, disk, more=TABLET)
     try:
         if not check("the disk starts, and its passphrase is taken", d.boot(), d.vm.text()[-1500:]) or not check("the desktop is there", d.up(), d.why()):
             return 1
