@@ -29,9 +29,9 @@ A directory that does not exist is no drop-ins.
 
 A command that has not ended after LIMIT seconds, output and all, has failed (F125): it is
 ended with every process of its group and every container it started on a directory below
-this one, and the next command runs. Of the guest's serial log only the last line that is a
-marker of the tests is printed (MARKER_RE), never another: a console shows what is typed and
-what is for the user's eyes only, and no search for the known secrets finds all of that.
+this one, and the next command runs. Of the guest's serial log no character is printed, only
+which of the MARKERS came last: a console shows what is typed and what is for the user's eyes
+only, and no search for the known secrets finds all of that.
 
 `--list` runs nothing: it prints one `<file>:<line>: <command>` line per command, in the
 order they would run, after the same checks.
@@ -61,9 +61,13 @@ LIMIT = float(os.environ.get("CI_LIST_LIMIT", "1200"))
 GRACE = 10  # seconds a command has to end by itself after SIGTERM
 SERIAL = "out/test/serial.log"
 SERIAL_BYTES = 1 << 20  # how much of its end is looked at
-# A whole line of the serial log: the guest is up; its script began or ended; the exit status
-# of one step (`DEB-RC=0`). Colours may come before it.
-MARKER_RE = re.compile(rb"^(?:\x1b\[[0-9;]*m)*(OS-READY|@@[BE]\d{1,3}@@|[A-Z][A-Z0-9_-]{0,31}=\d{1,3})\r*$", re.MULTILINE)
+# Whole lines of the serial log, and what is said of them. Colours may come before one.
+MARKERS = (
+    (re.compile(rb"OS-READY"), "the guest was up"),
+    (re.compile(rb"@@B42@@"), "a script of the test had begun in the guest"),
+    (re.compile(rb"@@E\d{1,3}@@"), "a script of the test had ended in the guest"),
+)
+COLOUR_RE = re.compile(rb"^(?:\x1b\[[0-9;]*m)*")
 
 
 class ListError(Exception):
@@ -141,11 +145,16 @@ def serial_marker(before):
             st = os.fstat(f.fileno())
             if not stat.S_ISREG(st.st_mode):
                 return f"{SERIAL} is not a file"
-            f.seek(max(0, st.st_size - SERIAL_BYTES))
-            found = MARKER_RE.findall(f.read(SERIAL_BYTES))
+            start = f.seek(max(0, st.st_size - SERIAL_BYTES))
+            # Not the piece of a line at either end: whole lines only.
+            lines = f.read(SERIAL_BYTES).split(b"\n")[1 if start else 0:-1]
     except OSError as e:
         return f"{SERIAL} cannot be read: {e.strerror}"
-    return f"the last marker in {SERIAL}: {found[-1].decode()}" if found else f"no marker in {SERIAL}"
+    for line in reversed(lines):
+        for marker, label in MARKERS:
+            if marker.fullmatch(COLOUR_RE.sub(b"", line).rstrip(b"\r")):
+                return f"the last known marker in {SERIAL}: {label}"
+    return f"no known marker in {SERIAL}"
 
 
 def docker(*args):

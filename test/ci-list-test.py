@@ -20,8 +20,8 @@ Usage: test/ci-list-test.py
      are valid and hold this test.
   5. A command that hangs (F125): it is stopped at the limit with the whole of its process
      group and with its container, but with no other container; it counts as a failure, the
-     commands after it run; of the serial log nothing is printed but the last marker of the
-     tests, and nothing of an older command's. Whatever is in the place of that log, the
+     commands after it run; of the serial log nothing is printed, only which known marker of
+     the tests came last, and nothing of an older command's. Whatever is in the place of that log, the
      command is ended; and without a list of the containers from before, none is killed.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
@@ -277,7 +277,7 @@ def test_hang(tmp):
     top = tree(tmp, "hang", {
         "t/ci.list": hang.format("") + "\nmkdir -p out/test; echo old-line > out/test/serial.log; " + says("two") + "\n",
         # A secret with a colour in it, in base64, and one that is in no file; then one in the clear.
-        "t/ci.d/a.list": hang.format("umask 077; mkdir -p out/test; echo hunter22 > out/test/a.pass; printf 'DEB-RC=0\\r\\n\\033[0mRUN-RC=143\\r\\nhun\\033[1mter22\\r\\naHVudGVyMjI=\\r\\nKEY: 4711\\r\\nX-RC=0 more\\r\\n' > out/test/serial.log;") + "\n",
+        "t/ci.d/a.list": hang.format("umask 077; mkdir -p out/test; echo hunter22 > out/test/a.pass; printf 'OS-READY\\r\\n\\033[0m@@B42@@\\r\\nhun\\033[1mter22\\r\\naHVudGVyMjI=\\r\\nKEY: 4711\\r\\nX-RC=0 more\\r\\n' > out/test/serial.log;") + "\n",
         "t/ci.d/b.list": hang.format("umask 077; echo hunter22 > out/test/b.pass; echo 'typed hunter22' > out/test/serial.log;") + "\n",
         "t/ci.d/c.list": hang.format(":;") + "\n" + says("three") + "\n",
         "bin/docker": DOCKER, "boxes/other": "/somewhere/else\n", "boxes/near": f"{tmp}/hang-not\n",
@@ -310,11 +310,11 @@ def test_hang(tmp):
         check("a hang: one block per command", False, r.stdout)
         return
     check("a hang: without a serial log it says so", "ci-list: no serial log of this command" in parts[0], parts[0])
-    check("a hang: the last marker of the tests in the serial log is said", "ci-list: the last marker in out/test/serial.log: RUN-RC=143\n" in parts[2], parts[2])
+    check("a hang: the last marker of the tests in the serial log is said", "ci-list: the last known marker in out/test/serial.log: a script of the test had begun in the guest\n" in parts[2], parts[2])
     said = [x for part in parts[2:4] for x in part.split("\n", 1)[1].splitlines() if "FAIL - ci-list" not in x]
     check("a hang: no other line of the serial log is printed, plain, coloured or encoded",
           not [x for x in said if any(w in x for w in ("hun", "ter22", "aHVu", "4711", "more"))], str(said))
-    check("a hang: a serial log without a marker", "ci-list: no marker in out/test/serial.log\n" in parts[3], parts[3])
+    check("a hang: a serial log without a marker", "ci-list: no known marker in out/test/serial.log\n" in parts[3], parts[3])
     check("a hang: the log of an earlier command is not taken for its own", "no serial log" in parts[4], parts[4])
 
 
@@ -322,7 +322,7 @@ def test_hang_odd(tmp):
     """What is in the way of the diagnosis is not in the way of the end (F125)."""
     odd = {
         "a fifo": ("mkfifo out/test/serial.log", "is not a file"),
-        "a link": ("echo DEB-RC=0 > other; ln -s ../../other out/test/serial.log", "cannot be read"),
+        "a link": ("echo OS-READY > other; ln -s ../../other out/test/serial.log", "cannot be read"),
         "a directory": ("mkdir out/test/serial.log", "cannot be read"),
     }
     for what, (cmd, says_so) in odd.items():
@@ -333,6 +333,24 @@ def test_hang_odd(tmp):
             r = "the runner itself hangs"
         check(f"a hang with {what} in the place of the serial log: it is stopped, and the next command runs",
               ran(top) == ["two"] and says_so in r and "marker" not in r, r)
+
+    # <n> bytes of filling put the start of the last MiB between `x` and the word after it.
+    cut = "(printf 'OS-READY\\n%s'; head -c {} /dev/zero | tr '\\0' '\\n') > out/test/serial.log"
+    none, up = "ci-list: no known marker in ", "ci-list: the last known marker in out/test/serial.log: the guest was up\n"
+    for what, cmd, expected in (
+        ("PIN=123", "echo PIN=123 > out/test/serial.log", none),
+        ("PIN=123 where the tail begins", cut.replace("%s", "xPIN=123\\n").format((1 << 20) - len("PIN=123\n")), none),
+        ("a marker where the tail begins, in the middle of a line", cut.replace("%s", "xOS-READY\\n").format((1 << 20) - len("OS-READY\n")), none),
+        ("PIN=123 without a line end", "printf 'OS-READY\\nPIN=123' > out/test/serial.log", up),
+        ("a marker without a line end", "printf 'OS-READY\\n@@B42@@' > out/test/serial.log", up),
+        ("something behind a marker", "printf 'OS-READY\\n@@B42@@ 123\\n@@E123@@4\\n' > out/test/serial.log", up),
+        ("the exit status of a script", "echo @@E123@@ > out/test/serial.log", "the last known marker in out/test/serial.log: a script of the test had ended in the guest\n"),
+    ):
+        top = tree(tmp, "tail-" + what.replace(" ", "-"), {"t/ci.list": f"mkdir -p out/test; {cmd}; sleep 300\n"})
+        r = runner("t/ci.list", "out/res", cwd=top, limit=60, CI_LIST_LIMIT="1").stdout
+        said = "\n".join(x for x in r.split("\n", 1)[1].splitlines() if "sleep 300" not in x) + "\n"
+        check(f"a hang with {what} in the serial log: only what is known is said, in words of the runner",
+              expected in said and "123" not in said and "PIN" not in said, said)
 
     for when, before in (("before the command", True), ("when it is to be ended", False)):
         top = tree(tmp, "no-list-" + when.split()[0], {
