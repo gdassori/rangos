@@ -41,7 +41,7 @@ echo 'cryptroot=UUID=x root=/dev/mapper/x' > /etc/kernel/cmdline
 : > /etc/mkinitfs/mkinitfs.conf
 mkdir -p /usr/share/mkinitfs; echo init > /usr/share/mkinitfs/initramfs-init; echo findfs > /sbin/nlplug-findfs
 # The script as it is, but for the time it waits: seconds, not minutes.
-sed 's/^LOCK_WAIT=.*/LOCK_WAIT=3/' /boot-image > /bi && chmod 755 /bi
+sed -e 's/^LOCK_WAIT=.*/LOCK_WAIT=3/' -e 's/@PRODUCT_ID@/testos/g' /boot-image > /bi && chmod 755 /bi
 
 # The stand-ins. An image is its kernel's version on the first line, then its initrd.
 # $F/calls: each call of mv, sync and cp that concerns the ESP. $F/fail: those to fail, one
@@ -82,6 +82,18 @@ case $3 in
 	*.uname) head -n1 "$4" > "$5" ;;
 	*.initrd) [ ! -e /fix/fail.initrd ] || exit 1; tail -n +2 "$4" > "$5" ;;
 esac
+STUB
+# A signature stand-in: the signed output has a marker, and verification checks it.
+# Real PE signing and verification are tested on the installed disk by kernel-upgrade.sh.
+cat > /stub/sbsign <<'STUB'
+#!/bin/sh
+[ ! -e /fix/fail.sbsign ] || exit 1
+[ "$1" = --key ] && [ -s "$2" ] && [ "$3" = --cert ] && [ -s "$4" ] && [ "$5" = --output ] || exit 1
+cat "$7" > "$6" && printf '\nsigned\n' >> "$6"
+STUB
+cat > /stub/sbverify <<'STUB'
+#!/bin/sh
+[ ! -e /fix/fail.sbverify ] && [ "$1" = --cert ] && [ -s "$2" ] && [ "$(tail -n1 "$3")" = signed ]
 STUB
 cat > /stub/step <<'STUB'
 #!/bin/sh
@@ -129,6 +141,9 @@ installed() {
 }
 # system: the image of B is in use, that of A is the one before it, C has just been installed.
 system() {
+	mkdir -p /etc/testos/secrets
+	chmod 700 /etc/testos/secrets
+	(umask 077; echo key > /etc/testos/secrets/db.key; echo cert > /etc/testos/secrets/db.crt)
 	rm -f /fix/fail /fix/fail.* /fix/hold /fix/mkinitfs.runs /fix/extra /fix/init /fix/findfs /fix/cmdline /fix/second /fix/break /fix/gzip.calls /fix/gzip.late /run/boot-image.lock
 	rm -f "/boot/efi/Alpine/$N" "/boot/efi/Alpine/$N.bak" "/boot/efi/Alpine/$N.new"
 	rm -rf /var/lib/boot-image /tmp/boot-image.*
@@ -172,6 +187,7 @@ DONE="$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
 # --- 1. Nothing fails. ---
 system; run
 outcome "control: the new image is in place and the one before it is kept" 0 "$NEW" "$DONE"
+is "control: the published image is the signed output" "$(tail -n1 "$D/$N")" signed
 is "control: the ESP is synced after the copy and after each rename" "$(tr '\n' ' ' < $F/calls)" "cp sync mv sync mv sync "
 is "control: the modules of the two images are there, no others, and no temporary directory" \
 	"$(mods /lib/modules)$(mods $KEEP)$(ls -d /tmp/boot-image.* 2>/dev/null)" "$B $C $B $C "
@@ -232,6 +248,16 @@ system; : > $F/fail.efi-mkuki; run
 outcome "efi-mkuki fails" 1 "$UNTOUCHED" "ERROR: efi-mkuki could not make the image of kernel $C" "$NOT" "$AGAIN"
 system; : > $F/fail.initrd; run
 outcome "objcopy fails: the image does not show its initramfs" 1 "$UNTOUCHED" "ERROR: the image of kernel $C does not hold its initramfs" "$NOT"
+system; rm /etc/testos/secrets/db.key; run
+outcome "missing key: refuses, no unsigned replacement" 1 "$UNTOUCHED" "ERROR: no machine db signing material in /etc/testos/secrets" "$NOT" "$AGAIN"
+system; : > /etc/testos/secrets/db.crt; run
+outcome "empty certificate: refuses, no unsigned replacement" 1 "$UNTOUCHED" "ERROR: no machine db signing material in /etc/testos/secrets" "$NOT" "$AGAIN"
+system; : > $F/fail.sbsign; run
+outcome "sbsign fails: refuses before publication" 1 "$UNTOUCHED" "ERROR: cannot sign the image of kernel $C" "$NOT" "$AGAIN"
+is "sbsign failure did not write the ESP" "$(cat $F/calls)" ""
+system; : > $F/fail.sbverify; run
+outcome "sbverify fails: refuses before publication" 1 "$UNTOUCHED" "ERROR: cannot verify the signed image of kernel $C" "$NOT" "$AGAIN"
+is "sbverify failure did not write the ESP" "$(cat $F/calls)" ""
 system; echo "cp 1" > $F/fail; run
 outcome "the copy to the ESP fails" 1 "$UNTOUCHED" "$NOT" "$AGAIN"
 is "and it says how much was needed and how much is free" "$(printf '%s\n' "$out" | grep -cE '^boot-image: ERROR: cannot write the image to /boot/efi: it needs [0-9]+ KiB, [0-9]+ KiB are free$')" 1

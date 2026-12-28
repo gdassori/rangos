@@ -986,12 +986,12 @@ The project's own apk repository (new): `abuild-keygen`-style key generation, CI
 - Done-check: a test repo built and signed in CI, `apk add --repository <test-repo>` against a root with only the pinned public key installed succeeds; the same `apk add` against a root with an unrelated key, or a repo with one byte of the index flipped, fails with a signature error.
 - Out of scope: the installer's own key-pinning step (T09.13); Alpine's own repo keys (unaffected).
 
-### T09.13 `secureboot-hook` configured end-to-end by the installer [M4]
-`secureboot-hook` configured end-to-end by the installer (new, D09.15): write `secureboot.conf` (`cmdline=` with D09.11's hardening parameters, `signing_cert`/`signing_key` pointing at `/etc/PRODUCT_ID/secrets/`). Detail and decisions: `plan/design/09-security.md`.
-- Status: [ ]
+### T09.13 Machine UKI signing configured end-to-end by the installer [M4]
+The installed-system half of D09.15, as revised by the newer D02.9/T02.18 ruling: the installer generates machine PK, KEK and db keypairs under `/etc/PRODUCT_ID/secrets/` (X22), writes the hardened `/etc/kernel/cmdline`, and the one guarded `boot-image` hook signs and verifies every UKI before publishing it. No second UKI hook or `secureboot.conf`.
+- Status: [~] Codex, branch task/T09.13-codex, 2026-12-28. Host installer fixture verifies real independent OpenSSL keypairs, matching public keys, root-only modes and no replacement of existing material; updated boot-image fixture and kernel-upgrade drill await push CI.
 - Depends: T09.4, T04.12
-- Done-check: after `installer run`, `cat /etc/kernel-hooks.d/secureboot.conf` shows a non-empty `cmdline` and the two key paths resolving to existing files; a kernel apk operation afterwards produces a `sbverify`-clean UKI (02 T02.14 is the boot-side half of this check).
-- Out of scope: Secure Boot enrolment itself (T09.4); the hook's boot-time behaviour (T02.14).
+- Done-check: after `installer run`, `/etc/kernel/cmdline` is non-empty with D09.11 hardening (lockdown capability remains T09.5); PK, KEK and db key/cert files exist in the root-only secrets directory, excluded from the /etc repository; the first UKI and both UKIs after a real kernel apk replacement verify under the same machine db cert. Missing key/cert, signing or verification failure must not change the working images. The existing T02.18 end-to-end and failure fixture cover these checks; no duplicate command in CI.
+- Out of scope: firmware enrolment (T09.4); signed boot loader (T02.7); Secure Boot on / removal-path end-to-end follow-up (T02.14); lockdown capability (T09.5).
 
 ### T10.11 Recovery test [M2]
 Recovery test (new, ruling 1.24/1.28; replaces the retired A/B rollback test, D10.6 item 8). Detail and decisions: `plan/design/10-quality.md`.
