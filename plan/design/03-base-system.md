@@ -390,9 +390,44 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   into the root like any other package (X21.4), sized by disk space, not by a RAM/pack
   budget. The **live medium** (X21.1) still boots root in RAM and may keep the pack
   mechanism for its own `desktop` variant image; that is area 2's call, unaffected here.
-- Not measured: mesa size with only the Intel drivers; Alpine ships one mesa-dri-gallium. T03.6 measures
-  whether `mesa-dri-gallium` without llvmpipe/radeon can be split by the package set (recipe knob for
-  the live medium; for the installed system it is simply which packages the installer selects).
+- Measured by T03.6 (2026-12-27, the packages of `recipe/desktop.lock`, disk space as apk counts it, without the
+  kernel). There is no `${PRODUCT_ID}-desktop` package yet: what is measured is the closure of `PACKAGES` and
+  `PACKAGES_desktop` of `recipe.conf`, which is what that package has to depend on.
+
+  | Set | Installed | Packages |
+  |---|---|---|
+  | core-hw | 56.2 MiB | 114 |
+  | desktop | 355.3 MiB | 204 |
+  | desktop, nothing of it needing LLVM (no llvmpipe, no radeonsi) | 174.9 MiB | 204 (a stub for `llvm23-libs`) |
+  | desktop, without `mesa-dri-gallium` in the list | 355.2 MiB | 203 |
+
+  The desktop is 299.1 MiB over core-hw, and **180.4 MiB of that is LLVM**. `apk info -s`: `llvm23-libs` 180.0 MiB,
+  `mesa` 43.0, `pipewire-libs` 5.5, `spirv-tools` 5.1, `sway-wallpapers` 4.8.
+- So llvmpipe and radeonsi **cannot be split off by the package set**. `mesa-dri-gallium` is links only; every gallium
+  driver is in the one `libgallium` of `mesa`, which wlroots needs and which is linked to LLVM. Saving the 180.4 MiB
+  takes a Mesa of our own, built without the two (what they weigh inside `libgallium` is not measured); a Radeon card
+  and a machine without a GPU driver then have no OpenGL. Not done: it is a package to maintain, for disk space.
+- The command, in a checkout after `VARIANT=desktop ./build.sh all` (which leaves the locked packages in
+  `out/.cache/apk`); a line `OK: <size> in <n> packages` for each row of the table, in its order:
+
+  ```sh
+  docker run --rm -i -v "$PWD:/src:ro" alpine:3.25 sh -eu <<'EOF'
+  . /src/recipe.conf
+  mkdir /repo && cd /repo
+  grep -v '^#' /src/recipe/desktop.lock | while read -r n v sum; do
+    echo "$sum  /src/out/.cache/apk/$n-$v.apk" | sha256sum -c -s && cp "/src/out/.cache/apk/$n-$v.apk" .
+  done
+  apk mkndx --allow-untrusted -o Packages.adb ./*.apk > /dev/null 2>&1
+  apk mkpkg -o /stub-1.apk --info name:stub --info version:1 --info arch:x86_64 --info provides:so:libLLVM.so.23.1=23.1
+  root="apk --root /r --arch x86_64 --allow-untrusted --no-cache --repositories-file /dev/null"
+  size() { rm -rf /r; mkdir /r; $root add --initdb > /dev/null; $root --repository /repo/Packages.adb add --simulate "$@" | tail -n 1; }
+  size $PACKAGES $PACKAGES_core_hw
+  size $PACKAGES $PACKAGES_desktop
+  size /stub-1.apk $PACKAGES $PACKAGES_desktop
+  size $PACKAGES $(echo "$PACKAGES_desktop" | sed 's/mesa-dri-gallium//')
+  apk --root /src/out/desktop/rootfs --no-network info -s llvm23-libs mesa pipewire-libs spirv-tools sway-wallpapers
+  EOF
+  ```
 
 ### D03.12 Hardware: modules and firmware selection (superseded mechanism, same facts)
 - Superseded by ruling 1.24 (X21.4): the `mod`/`fw-*` dm-verity squashfs packs (old X2) are

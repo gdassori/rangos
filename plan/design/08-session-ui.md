@@ -246,6 +246,18 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   (`exec os-launcher --resident --show`), resident for the whole session, shown at session start in its home
   state and toggled by the launcher key (D08.9). An empty sway with nothing to type into is no longer the
   first screen. Nothing else in this decision changes.
+- Built by T08.3 (`cli/data/session/session-sway`, `sway.config`, `foot.ini`; `build.sh` installs them where there is a
+  sway). Changed there, with the reason:
+  - sway is not `exec`ed: the script waits for it and then ends the bus. With lingering on (the boxes, area 5) the directory
+    outlives the login, and the address would be taken at the next one. The script ends with sway's status.
+  - What sway and its programs say goes to `~/.local/state/PRODUCT_ID/sway.log`, the one of the last session: on the
+    console it showed for a moment between sway and the login screen.
+  - `rang theme` writes the colours of sway, foot and swaynag anew before each session, and names the wallpaper of the
+    theme, which `swaybg` draws. `swaybg` and `font-dejavu` are packages of the desktop now: without a font foot
+    opens no window.
+  - The vendor configuration has the keys of D08.9 whose program exists. Not there yet: `os-display` (the scale is what
+    `rang ui scale` says), `os-session-audio`, idle and lock, notifications, and the login that starts this script
+    instead of the text session (D08.1).
 - `session-sway` (script in the overlay) does, in order: export `XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP=sway`, `XDG_SESSION_DESKTOP=sway`; require `XDG_RUNTIME_DIR` from elogind (abort with a message
   otherwise); start `dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus --nofork --nopidfile`
@@ -262,7 +274,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   (the user opts in). Lock uses the account password (PAM).
 - Xwayland: not installed (1.7 MiB, not needed by Chromium Wayland); boxes that need X use their own.
 - Evidence: sizes `apk info -s`: sway 496 KiB, foot 479, grim 38, slurp 38, wl-clipboard 77, mako 112, swaylock 64, swayidle 30.
-  The whole graphics set is dominated by Mesa (D03.11). Behaviour NOT verified: T08.3.
+  The whole graphics set is dominated by LLVM and Mesa (D03.11). Verified by T08.3 (`test/desktop.sh`): a login
+  reaches sway on a virtio-gpu card, foot opens with its key, grim takes a picture.
 - Rejected: seatd + profile snippet (D03.3); `dbus-run-session` (random socket path breaks boxes); a display manager other than greetd.
 
 ### D08.4 Terminal, notifications, clipboard

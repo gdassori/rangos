@@ -1,0 +1,38 @@
+#!/bin/sh
+# session-sway (T08.3, D08.3): the desktop session. It runs as the user, from a login that has
+# made XDG_RUNTIME_DIR (elogind): the bus of the session, the colours, then sway, and when sway
+# ends the session is over, with the exit status of sway.
+#
+# sway starts through the login shell, for what a login sets (the PATH, the keyboard layout of
+# /etc/profile.d/keyboard.sh). What it and its programs say goes to a file, the one of the last
+# session, and not to the console: a line there would show between sway and the login screen.
+if [ ! -d "${XDG_RUNTIME_DIR:-}" ]; then
+	echo "session-sway: no XDG_RUNTIME_DIR: a desktop session starts from a login" >&2
+	exit 1
+fi
+[ -x "${SHELL:-}" ] || SHELL=/bin/sh
+export SHELL
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway
+
+. /etc/os-release
+state=$HOME/.local/state/$ID
+log=$state/sway.log
+{ mkdir -p "$state" && (: > "$log"); } 2>/dev/null || log=/dev/null
+
+# The bus at an address that is known beforehand (boxes and portals find it there).
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile >> "$log" 2>&1 &
+bus=$!
+
+# The files sway and foot take their colours from, written anew from the palette of this
+# system for the theme of the user. Inspecting a damaged setting fails: then the first theme.
+theme=$(rang theme 2>/dev/null) || theme=os-dark
+rang theme "${theme%% *}" >> "$log" 2>&1
+
+"$SHELL" -lc 'exec sway' >> "$log" 2>&1
+status=$?
+# Not left to the end of the login: an account whose boxes run on keeps its directory, and the
+# address would be taken at the next login.
+kill "$bus" 2>/dev/null
+[ "$status" -eq 0 ] || echo "sway ended with status $status: see $log" >&2
+exit "$status"

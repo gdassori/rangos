@@ -892,6 +892,18 @@ rootfs() {
   # so not files of overlay/ (D02.15). On this medium only os-status is used.
   install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
     "$OUT/rootfs/usr/libexec/os/" || return 1
+  # The desktop session (T08.3, D08.3), where there is a sway: the script that starts it, the
+  # configuration of sway and foot, and the wallpaper of each theme (T08.21), which
+  # `rang theme` names in the file it writes for sway.
+  if [ -x "$OUT/rootfs/usr/bin/sway" ]; then
+    share=usr/share/$PRODUCT_ID
+    install -m 755 cli/data/session/session-sway "$OUT/rootfs/usr/libexec/os/session-sway" &&
+      install -d -m 755 "$OUT/rootfs/$share/sway" "$OUT/rootfs/$share/wallpaper" &&
+      install -m 644 assets/wallpaper/*.png "$OUT/rootfs/$share/wallpaper/" || return 1
+    sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/sway.config > "$OUT/rootfs/$share/sway/config" &&
+      echo "include /$share/sway/config" > "$OUT/rootfs/etc/sway/config" &&
+      sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/foot.ini > "$OUT/rootfs/etc/xdg/foot/foot.ini" || return 1
+  fi
   # `rang priv` on the installed system (T06.2, D06.8), which the installer copies: its daemon
   # and the question on console 12, two more names of rang, the service, the rules as shipped,
   # and what an approved command is run with (T03.4, D03.4). No runlevel of this medium has it.

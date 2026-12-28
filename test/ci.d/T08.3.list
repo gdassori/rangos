@@ -1,0 +1,2 @@
+# T08.3: the desktop image boots to sway on a virtio-gpu card, a terminal opens with its key, grim takes a picture (one boot).
+test/desktop.sh
