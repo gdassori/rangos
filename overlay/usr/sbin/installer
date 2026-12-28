@@ -645,10 +645,12 @@ install_locked() {
 # adds no file to the target, it keeps them there whatever becomes of that dependency.
 # kernel-hooks (T02.18, D02.9): runs what makes the boot image after every change of the
 # kernel, whoever made it (install_boot_image).
+# openssl and sbsigntool (T09.13): installed-system-only machine keys and signing/verification
+# of every UKI; no private key is ever in the live image.
 # dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
 # podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
 # age (T09.15, D09.16; 14.4 MiB installed): encrypts and decrypts the entries of `rang vault`.
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc podman distrobox age"
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox age"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -824,6 +826,37 @@ root_locked() {
 	esac
 }
 
+# install_machine_keys (T09.13, D09.3/D09.4): local signing authority, not enrolment.
+# The secrets directory is excluded from /etc's git history (X22); generate on this disk,
+# never in a live image or in the ESP. Refuse to replace an existing key or certificate.
+install_machine_keys() {
+	sb_dir=/etc/$PRODUCT_ID/secrets
+	[ ! -L "$target/etc/$PRODUCT_ID" ] && [ ! -L "$target$sb_dir" ] ||
+		die "the secrets directory of $target is a link"
+	# Other configuration under /etc/PRODUCT_ID is not secret (e.g. commands).
+	mkdir -p "$target/etc/$PRODUCT_ID" &&
+		chown 0:0 "$target/etc/$PRODUCT_ID" && chmod 755 "$target/etc/$PRODUCT_ID" ||
+		die "cannot make the configuration directory of $target"
+	(umask 077; mkdir -p "$target$sb_dir") || die "cannot make the secrets directory of $target"
+	chown 0:0 "$target$sb_dir" && chmod 700 "$target$sb_dir" || die "cannot protect the secrets directory of $target"
+	for role in PK KEK db; do
+		for part in key crt; do
+			[ ! -e "$target$sb_dir/$role.$part" ] && [ ! -L "$target$sb_dir/$role.$part" ] ||
+				die "refusing to replace machine $role signing material"
+		done
+	done
+	for role in PK KEK db; do
+		# The key is for the life of this install, without a person's name or a hostname.
+		(umask 077; in_target openssl req -new -x509 -newkey rsa:3072 -nodes -sha256 -days 36500 \
+			-subj "/CN=$PRODUCT_ID machine $role/" -keyout "$sb_dir/$role.key" \
+			-out "$sb_dir/$role.crt" >/dev/null 2>&1) || die "cannot generate machine $role signing material"
+		[ -s "$target$sb_dir/$role.key" ] && [ -s "$target$sb_dir/$role.crt" ] ||
+			die "machine $role signing material is incomplete"
+		chmod 600 "$target$sb_dir/$role.key" "$target$sb_dir/$role.crt" ||
+			die "cannot protect machine $role signing material"
+	done
+}
+
 # install_boot_image <kernel command line> (T02.18, D02.9): the program that makes the boot
 # image, the link by which kernel-hooks runs it after every change of the kernel, and the
 # first image, made by that same program: there is one way to make it. The command line is
@@ -833,7 +866,7 @@ install_boot_image() {
 	[ -x /usr/libexec/os/boot-image ] || die "no /usr/libexec/os/boot-image on this medium (it is part of the image)"
 	[ -d "$target/etc/kernel-hooks.d" ] || die "no kernel-hooks in $target (it is part of the base package set)"
 	mkdir -p "$target/usr/libexec/os" "$target/etc/kernel"
-	cp /usr/libexec/os/boot-image "$target/usr/libexec/os/boot-image"
+	sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" /usr/libexec/os/boot-image > "$target/usr/libexec/os/boot-image"
 	chown 0:0 "$target/usr/libexec/os/boot-image"
 	chmod 755 "$target/usr/libexec/os/boot-image"
 	ln -sf /usr/libexec/os/boot-image "$target/etc/kernel-hooks.d/50-boot-image.hook"
@@ -1775,7 +1808,9 @@ FSTAB
 	log "initramfs + UKI"
 	luksuuid=$(uuid_of "$root")
 	[ -n "$luksuuid" ] || die "no LUKS UUID for $root"
-	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
+	install_machine_keys
+	# D09.11: lockdown=integrity awaits the kernel capability check (T09.5).
+	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on"
 
 	log "boot loader (systemd-boot)"
 	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
