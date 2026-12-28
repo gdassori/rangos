@@ -12,7 +12,8 @@ inside a `::group::` block, and the lines a test prints for its own checks are c
 a line starting with `ok` followed by a blank is one passed check, a line starting with
 `FAIL` one failed check (the convention of test/installer.sh and the other tests here).
 What Python's unittest says at its end counts too: `Ran 7 tests in 0.1s` are seven passed
-checks if the command ends with 0, less those that `OK (skipped=2)` names.
+checks once its own `OK` has followed, less those that `OK (skipped=2)` names; with `FAILED`
+in its place none passed, and at least one check failed. Lines of others may stand between.
 A command passes if it ends with exit status 0 and at least one check passed: one that ends
 with 0 and says of no check that it passed tested nothing, as far as anybody can see (F121).
 
@@ -51,8 +52,8 @@ import time
 OK_RE = re.compile(rb"^ok\s")
 FAIL_RE = re.compile(rb"^FAIL\b")
 UNITTEST_RE = re.compile(rb"^Ran (\d+) tests? in ")
-SKIPPED_RE = re.compile(rb"^OK \(.*\bskipped=(\d+)")
-SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check>`, nor ran a test of unittest: did it test anything?"
+VERDICT_RE = re.compile(rb"^(OK|FAILED|NO TESTS RAN)(?: \((?:.*\bskipped=(\d+))?.*\))?\s*$")
+SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check>`, nor did a test of unittest pass: did it test anything?"
 # Seconds a command may take: four times the slowest one under KVM (test/ci-seconds), and
 # half of what the job has (timeout-minutes of `part` in vm.yml). Longer without KVM.
 LIMIT = float(os.environ.get("CI_LIST_LIMIT", "1200"))
@@ -203,7 +204,8 @@ def run_one(cmd):
     before = set(docker("ps", "-q", "--no-trunc").split())
     serial = serial_state()
     start = time.monotonic()
-    ok = fail = units = 0
+    ok = fail = 0
+    units = None  # what a `Ran N tests` said, until its verdict comes
     proc = subprocess.Popen(
         ["sh", "-c", cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
     )
@@ -218,9 +220,13 @@ def run_one(cmd):
             elif FAIL_RE.match(line):
                 fail += 1
             elif m := UNITTEST_RE.match(line):
-                units += int(m.group(1))
-            elif m := SKIPPED_RE.match(line):
-                units -= int(m.group(1))
+                units = int(m.group(1))
+            elif units is not None and (m := VERDICT_RE.match(line)):
+                if m.group(1) == b"OK":
+                    ok += max(0, units - int(m.group(2) or 0))
+                elif m.group(1) == b"FAILED":
+                    fail = max(1, fail)  # unittest has a `FAIL: ` line for a failure, none for an error
+                units = None
 
     reader = threading.Thread(target=read, daemon=True)
     try:
@@ -243,13 +249,12 @@ def run_one(cmd):
         end(proc, before)
         raise
     rc = proc.returncode or int(hung)
-    ok += units if rc == 0 else 0
     seconds = round(time.monotonic() - start)
-    if rc == 0 and not ok:
+    if rc == 0 and ok <= 0:
         out.write(f"ci-list: {SILENT}\n".encode())
     out.write(b"::endgroup::\n")
     out.flush()
-    return {"cmd": cmd, "result": "pass" if rc == 0 and ok else "fail", "seconds": seconds, "ok": ok, "fail": fail}
+    return {"cmd": cmd, "result": "pass" if rc == 0 and ok > 0 else "fail", "seconds": seconds, "ok": ok, "fail": fail}
 
 
 def table(results):

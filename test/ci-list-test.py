@@ -193,7 +193,12 @@ def test_silent(tmp):
     """A command that ends with 0 and has no check that passed is a failure (F121)."""
     silent = {"nothing": "true", "text and no check": "echo 'all is well'; echo 'okay - then'", "one FAIL line": "echo 'FAIL - a check'",
               "that unittest ran nothing": "echo 'Ran 0 tests in 0.000s'; echo; echo OK",
-              "that unittest skipped all": "echo 'Ran 2 tests in 0.000s'; echo; echo 'OK (skipped=2)'"}
+              "that unittest skipped all": "echo 'Ran 2 tests in 0.000s'; echo; echo 'OK (skipped=2)'",
+              "that unittest failed, behind `|| true`": f"{sys.executable} -c 'import unittest; unittest.main(argv=[\"x\", \"no_such_test\"])' || true",
+              "Ran, and no verdict": "echo 'Ran 1 test in 0.000s'",
+              "Ran twice, and one verdict of nothing": "echo 'Ran 5 tests in 0.000s'; echo 'Ran 0 tests in 0.000s'; echo OK",
+              "a verdict, and no Ran": "echo 'OK (skipped=1)'; echo OK",
+              "more tests skipped than run": "echo 'Ran 1 test in 0.000s'; echo; echo 'OK (skipped=2)'"}
     for what, cmd in silent.items():
         top = tree(tmp, "silent-" + what.replace(" ", "-"), {"t/ci.list": f"{cmd}\n{says('two')}\n"})
         r = runner("t/ci.list", "out/res", cwd=top)
@@ -209,12 +214,20 @@ def test_silent(tmp):
 def test_unittest(tmp):
     write(os.path.join(tmp, "units", "u.py"), "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n"
           "    @unittest.skip('not here')\n    def test_c(self): pass\nunittest.main()\n")
-    write(os.path.join(tmp, "units", "t", "ci.list"), f"{sys.executable} u.py\n")
+    write(os.path.join(tmp, "units", "bad.py"), "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): self.fail()\n"
+          "    def test_c(self): raise OSError\nunittest.main()\n")
+    write(os.path.join(tmp, "units", "t", "ci.list"),
+          f"{sys.executable} u.py\n{sys.executable} bad.py || true\n{sys.executable} bad.py; {sys.executable} u.py\n"
+          "echo 'Ran 3 tests in 0.1s'; echo 'a child: still here'; echo; echo 'OK (expected failures=1, skipped=1)'\n")
     r = runner("t/ci.list", "out/res", cwd=os.path.join(tmp, "units"))
     with open(os.path.join(tmp, "units", "out", "res.json"), encoding="utf-8") as f:
-        result = json.load(f)[0]
+        result, masked, mixed, between = json.load(f)
     check("a test of Python's unittest passes, and the tests it ran are its checks, without a skipped one",
-          r.returncode == 0 and (result["result"], result["ok"], result["fail"]) == ("pass", 2, 0), r.stdout[-400:])
+          (result["result"], result["ok"], result["fail"]) == ("pass", 2, 0), r.stdout[-400:])
+    check("a unittest that failed behind `|| true`: none of its tests passed, one failed, and so did the command",
+          r.returncode == 1 and (masked["result"], masked["ok"], masked["fail"]) == ("fail", 0, 1), str(masked))
+    check("a unittest that failed and then one that passed: each with its own verdict", (mixed["ok"], mixed["fail"]) == (2, 1), str(mixed))
+    check("a line of another process between `Ran` and `OK` breaks nothing", (between["result"], between["ok"]) == ("pass", 2), str(between))
 
 
 def test_plain(tmp):
