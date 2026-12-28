@@ -87,6 +87,14 @@ echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed '
         out = d.root(f"stat -c '%a %U:%G %n' /usr/libexec/os/session-sway /usr/share/{ID}/sway/config /usr/share/{ID}/xdg/foot/*; ls /etc/runlevels/*/bluetooth 2>/dev/null; echo LOOKED")
         want = ["755 root:root /usr/libexec/os/session-sway"] + [f"644 root:root /usr/share/{ID}/{f}" for f in ("sway/config", "xdg/foot/foot.ini", "xdg/foot/launcher.ini")]
         check("Done-check: the session files are there, root's; the service of bluetooth is not enabled", out.split("\n") == want + ["LOOKED"], out)
+        # The audit of test/ownership.sh, on the disk that has the most packages (F158).
+        with open("/work/test/ownership-guest.sh", encoding="utf-8") as f, open("/work/test/ownership.allow", encoding="utf-8") as g:
+            audit, allowed = f.read(), {x.split("|")[0] for x in g}
+        out = d.root(audit + "audit FRESH\nmkdir -m 777 /var/tmp/planted; audit PLANTED; rmdir /var/tmp/planted", 120)
+        odd = {tag: [x for x in re.findall(rf"^{tag}: (.*)$", out, re.M) if x not in allowed] for tag in ("FRESH", "PLANTED")}
+        check("outside /home nothing belongs to another account than root, may be written by one, or runs as root for one (test/ownership.allow aside)",
+              "FRESH_RC=0" in out and not odd["FRESH"], odd["FRESH"] or out)
+        check("control: a directory that everybody may write is named", odd["PLANTED"] == ["/var/tmp/planted"], out)
         out = d.root("git -C /etc status --porcelain --untracked-files=all | sed 's/^/ETC: /'")
         check("/etc has nothing uncommitted after the login but what the test itself put there",
               not [x for x in re.findall(r"^ETC: .. (.*)$", out, re.M) if x not in ("local.d/report.start", "doas.d/20-wheel.conf")], out)

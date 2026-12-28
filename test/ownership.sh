@@ -1,18 +1,20 @@
 #!/bin/sh
 # T10.12, the ownership audit as a release gate (Diary F15): on a freshly installed system
 # no file outside /home belongs to a non-root account. A file of the login user in /etc or
-# /usr would be a root escalation for the user and for the agent, which runs as that user.
+# /usr would be a root escalation for the user and for the agent, which runs as that user. So
+# would a file of root that others may write, and a new set-user-ID program of root (F158).
 #
 #   1. test/mkinstalled.sh builds the plain (non-desktop) disk through `installer run`;
 #   2. the disk boots alone, the user logs in, becomes root and runs
-#          find / -xdev ! -user 0 ! -path "/home/*"
-#      which must print nothing but the entries of the allow-list below. -xdev keeps the
-#      audit on the one filesystem that holds / and /home (not /proc, /sys, /dev, /run).
-#      `-user 0` is the plan's `-uid 0`: the installed system's find (busybox) has no -uid
-#      and takes a numeric id with -user;
-#   3. negative control, same boot: the login user creates a file under /var/tmp, the
-#      audit runs again, and the gate must fail on exactly that file; the file is removed
-#      and a third audit must be clean again;
+#      test/ownership-guest.sh, a `find / -xdev` for owners and modes, which must print
+#      nothing but the entries of test/ownership.allow. -xdev keeps the audit on the one
+#      filesystem that holds / and /home (not /proc, /sys, /dev, /run). `-user 0` is the
+#      plan's `-uid 0`: the installed system's find (busybox) has no -uid and takes a
+#      numeric id with -user. The disk with the desktop: test/desktop-installed.sh;
+#   3. negative control, same boot: the login user creates a file under /var/tmp, and root
+#      one of each mode the audit is for, and what looks like one and is none (a directory
+#      with the sticky bit, a link); the audit runs again, and the gate must fail on exactly
+#      those; they are removed and a third audit must be clean again;
 #   4. no account of the installed system has an empty password field (F152): the account
 #      databases are read in the same boot, and root's field is emptied in a copy as the control.
 #
@@ -30,17 +32,6 @@ TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
 . "$TESTDIR/common.sh"
-
-# The allow-list: entries the audit may print, because a system account owns them by
-# design. One per line, "<absolute path>|<reason>"; matched as whole paths, no patterns,
-# no directories standing for their content. Anything else the audit prints fails the test.
-ALLOWED=$(cat <<'LIST'
-/var/lib/chrony|package chrony: the drift file of the clock; chronyd gives root up and runs as the account chrony (T11.21)
-/var/log/chrony|package chrony: the statistics chronyd can write, as the same account (T11.21)
-/var/cache/tuigreet|package greetd-tuigreet: the cache of the login screen, which runs as the account greetd (T08.1)
-/var/lib/greetd|package greetd: the home of the account greetd (T08.1)
-LIST
-)
 
 fail=0
 ok() { echo "ok   - $1"; }
@@ -64,14 +55,14 @@ cleanup
 # Every allow-list entry is an absolute path with a reason.
 allow_ok=1
 : > "$allowf"
-printf '%s\n' "$ALLOWED" | while IFS= read -r entry; do
-	[ -n "$entry" ] || continue
+allowed=$(grep -v '^#' "$TESTDIR/ownership.allow")
+printf '%s\n' "$allowed" | while IFS= read -r entry; do
 	case "$entry" in
 		/*"|"?*) printf '%s\n' "${entry%%|*}" ;;
 		*) echo "bad allow-list entry: $entry" >&2 ;;
 	esac
 done > "$allowf"
-[ "$(grep -c . "$allowf" || true)" = "$(printf '%s\n' "$ALLOWED" | grep -c . || true)" ] || allow_ok=0
+[ -s "$allowf" ] && [ "$(wc -l < "$allowf")" -eq "$(printf '%s\n' "$allowed" | wc -l)" ] || allow_ok=0
 check "every allow-list entry is an absolute path with a reason" [ "$allow_ok" -eq 1 ]
 
 # scan <captured output>: neither it nor the serial log of the run that produced it may
@@ -118,7 +109,10 @@ fi
 # The root shell reads its script from the here-document; doas reads the password from the
 # tty, not from standard input. ---
 PLANT=/var/tmp/ownership-audit-negative-control
-cmd=$(sed -e "s|@USER@|$DEFAULT_USER|g" -e "s|@PLANT@|$PLANT|g" <<'GUEST'
+cmd=$(sed -e "s|@USER@|$DEFAULT_USER|g" -e "s|@PLANT@|$PLANT|g" -e "/^@AUDIT@\$/{
+r $TESTDIR/ownership-guest.sh
+d
+}" <<'GUEST'
 [ ! -e /tmp/cmd.sh ] || exit 1
 doas sh -s <<'ROOTSH'
 U=@USER@
@@ -137,20 +131,19 @@ empty NOPASS_SHADOW /etc/shadow
 (umask 077; sed 's/^root:[^:]*:/root::/' /etc/shadow > /run/ownership-shadow)
 empty NOPASS_PLANTED /run/ownership-shadow
 rm -f /run/ownership-shadow
-# audit <TAG>: one "<TAG>: <entry>" line per entry (find's own errors included: they fail
-# the gate too), then "<TAG>_RC=<find's status>".
-audit() {
-	found=$(find / -xdev ! -user 0 ! -path "/home/*" 2>&1); rc=$?
-	[ -z "$found" ] || printf '%s\n' "$found" | sed "s|^|$1: |"
-	echo "$1_RC=$rc"
-}
+@AUDIT@
 audit FRESH
-rm -f "$PLANT"
+rm -rf "$PLANT"*
 su -s /bin/sh "$U" -c ": > $PLANT"; echo "PLANT_RC=$?"
 echo "PLANT_OWNER=$(stat -c %U "$PLANT" 2>&1)"
+(set -e; umask 022
+ for f in "$PLANT-all" "$PLANT-setuid" "$PLANT-setgid" "$PLANT-root-group"; do : > "$f"; done
+ mkdir "$PLANT-dir" "$PLANT-group" "$PLANT-sticky"; ln -s nowhere "$PLANT-link"
+ chmod 666 "$PLANT-all"; chmod 777 "$PLANT-dir"; chmod 1777 "$PLANT-sticky"; chmod 664 "$PLANT-root-group"
+ chgrp wheel "$PLANT-group"; chmod 775 "$PLANT-group"; chmod 4755 "$PLANT-setuid"; chmod 2755 "$PLANT-setgid"); echo "MODES_RC=$?"
 audit PLANTED
-rm -f "$PLANT"; echo "UNPLANT_RC=$?"
-if [ -e "$PLANT" ]; then echo PLANT_LEFT=yes; else echo PLANT_LEFT=no; fi
+rm -rf "$PLANT"*; echo "UNPLANT_RC=$?"
+if ls "$PLANT"* >/dev/null 2>&1; then echo PLANT_LEFT=yes; else echo PLANT_LEFT=no; fi
 audit AFTER
 ROOTSH
 echo "DOAS_RC=$?"
@@ -199,40 +192,41 @@ gate() {
 }
 
 if gate FRESH; then
-	ok "fresh install: nothing outside /home is owned by a non-root account (allow-list aside)"
+	ok "fresh install: outside /home nothing belongs to another account than root, may be written by one, or runs as root for one (allow-list aside)"
 else
-	bad "fresh install: nothing outside /home is owned by a non-root account (allow-list aside)"
-	printf '%s\n' "$offenders" | sed 's/^/  not root-owned: /'
+	bad "fresh install: outside /home nothing belongs to another account than root, may be written by one, or runs as root for one (allow-list aside)"
+	printf '%s\n' "$offenders" | sed 's/^/  found: /'
 fi
 
-# Negative control: the planted file must make the same gate fail, on exactly that file.
-if line "$out" "PLANT_RC=0" && line "$out" "PLANT_OWNER=$DEFAULT_USER"; then
-	ok "negative control: $DEFAULT_USER created $PLANT"
+# Negative control: what was planted must make the same gate fail, on exactly that.
+if line "$out" "PLANT_RC=0" && line "$out" "PLANT_OWNER=$DEFAULT_USER" && line "$out" "MODES_RC=0"; then
+	ok "negative control: $DEFAULT_USER created $PLANT, and root files of its own with bad modes and good ones"
 else
-	bad "negative control: $DEFAULT_USER created $PLANT"
+	bad "negative control: $DEFAULT_USER created $PLANT, and root files of its own with bad modes and good ones"
 fi
 if gate PLANTED; then
-	bad "negative control: the gate fails with the planted file"
+	bad "negative control: the gate fails with the planted files"
 else
-	ok "negative control: the gate fails with the planted file"
+	ok "negative control: the gate fails with the planted files"
 fi
 check "negative control: the audit ran to the end (status 0)" line "$out" "PLANTED_RC=0"
-if [ "$offenders" = "$PLANT" ]; then
-	ok "negative control: the audit reports exactly the planted file"
+planted=$(printf '%s\n' "$PLANT" "$PLANT-all" "$PLANT-dir" "$PLANT-group" "$PLANT-setgid" "$PLANT-setuid")
+if [ "$(printf '%s\n' "$offenders" | LC_ALL=C sort)" = "$planted" ]; then
+	ok "negative control: it names the file of $DEFAULT_USER and those that others may write or that run as root, and not the sticky directory, the link and the file of root's group"
 else
-	bad "negative control: the audit reports exactly the planted file"
+	bad "negative control: it names exactly the file of $DEFAULT_USER and those that others may write or that run as root"
 	printf '%s\n' "$offenders" | sed 's/^/  reported: /'
 fi
 if line "$out" "UNPLANT_RC=0" && line "$out" "PLANT_LEFT=no"; then
-	ok "negative control: the planted file is removed"
+	ok "negative control: the planted files are removed"
 else
-	bad "negative control: the planted file is removed"
+	bad "negative control: the planted files are removed"
 fi
 if gate AFTER; then
-	ok "the audit is clean again once the planted file is gone"
+	ok "the audit is clean again once they are gone"
 else
-	bad "the audit is clean again once the planted file is gone"
-	printf '%s\n' "$offenders" | sed 's/^/  not root-owned: /'
+	bad "the audit is clean again once they are gone"
+	printf '%s\n' "$offenders" | sed 's/^/  found: /'
 fi
 
 check "no generated secret in any captured output or serial log" [ "$leaked" -eq 0 ]

@@ -100,7 +100,8 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   after a deliberately broken UKI" check, which has no equivalent now, ruling 1.24/1.28: a
   broken `apk upgrade` is recovered from the live USB plus `rang backup`, tested by T10.11
   below, not by a rollback smoke check); `vw check` on shipped views; on the installed cells,
-  the ownership audit of Diary F15 (`find / -xdev ! -uid 0 ! -path '/home/*'`, empty result).
+  the ownership audit of Diary F15 (`find / -xdev ! -uid 0 ! -path '/home/*'`, empty result; since
+  F158 also what others may write and the set-user-ID programs, against `test/ownership.allow`).
 - Matrix changes need a PR to this file's table (the table is also `test/matrix.toml`).
 - Rejected: full cross product on every PR (cost); testing only `core-vm`.
 
