@@ -140,6 +140,10 @@ check("os-ready a hundredth before the end of the last service", 1, "out of orde
       change=lambda _: F131.replace("start os-ready 1.38", "start os-ready 1.37"))
 check("init before the initramfs was unpacked", 1, "out of order: the phases", change=lambda _: F131,
       kernel=log.replace("1.012499", "1.030001"))
+check("init 45 microseconds before the initramfs was unpacked: one clock, so that is an order", 1, "out of order: the phases",
+      change=lambda _: F131, kernel=log.replace("1.012499", "1.020099"))
+check("init 53 microseconds after it", 0, "| 1.38 | 1.02 | 1.02 | - | - | 0.30 | 0.06 |",
+      change=lambda _: F131, kernel=log.replace("1.012499", "1.020001"))
 check("services that fill all the time, two of them a hundredth over each other: nothing between, not less", 0,
       "| 0.80 | 0.79 | - | - | 1.01 | 0.00 |",
       kernel=log.replace("1.012499", "0.792499").replace("1.020054", "0.800054"),

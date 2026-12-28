@@ -46,16 +46,17 @@ def phases(total, marks, enabled):
     The services are timed by /proc/uptime, which is cut off to a hundredth of a second, and init
     and the initramfs by the kernel's log, in microseconds. All of them are cut off alike here and
     compared and subtracted in whole hundredths: init at 1.020054 and a service at 1.02 are at the
-    same time (F131)."""
-    start, end = {}, {}
+    same time (F131). Only the two of the kernel's log are compared with each other as they are."""
+    start, end, exact = {}, {}, {}
     for line in re.findall(r"(?m)^(?:start|end) .*$", marks):
-        m = re.fullmatch(r"(start|end) (\S+) (\d+)\.(\d\d)\d*\s*", line)
+        m = re.fullmatch(r"(start|end) (\S+) ((\d+)\.(\d\d)\d*)\s*", line)
         if not m:
             raise ValueError(f"not a time: {line}")
         at = start if m[1] == "start" else end
         if m[2] in at:
             raise ValueError(f"twice: {line}")
-        at[m[2]] = int(m[3] + m[4])
+        at[m[2]] = int(m[4] + m[5])
+        exact[m[1], m[2]] = float(m[3])
     if "init" not in start or "os-ready" not in start:
         raise ValueError("no start of init or of os-ready")
     init, ready = start.pop("init"), start.pop("os-ready")
@@ -66,7 +67,7 @@ def phases(total, marks, enabled):
         raise ValueError("no start or no end of " + ", ".join(lost))
     took = {s: end[s] - start[s] for s in start}
     wrong = [s for s in start if not init <= start[s] <= end[s] <= ready]
-    if wrong or not (unpacked or 0) <= init <= ready <= total * 100:
+    if wrong or exact.get(("end", "initrd"), 0) > exact["start", "init"] or not init <= ready <= total * 100:
         raise ValueError("out of order: " + (", ".join(wrong) or "the phases"))
     # OpenRC starts one service after the other (rc_parallel is off).
     order = sorted(start, key=lambda s: (start[s], end[s]))
