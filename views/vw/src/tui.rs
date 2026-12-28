@@ -1501,6 +1501,25 @@ mod tests {
         }
     }
 
+    /// Several rows of `df` are called tmpfs: a refresh does not put the selection on another one,
+    /// or an action would be about a row nobody chose.
+    #[test]
+    fn selection_stays_on_its_row_among_rows_with_the_same_key() {
+        let src = "view \"K\"\ntable t <- cat @D/f | sep ws | cols dev,used,mnt\nbutton \"Off\" -> echo off {t.mnt} confirm\n";
+        let mut t = T::new("samekey", 80, 16, &[("f", "tmpfs 0 /run\ntmpfs 5 /tmp\ntmpfs 0 /srv\n")], src);
+        t.typed("j");
+        for f in ["tmpfs 0 /run\ntmpfs 6 /tmp\ntmpfs 0 /srv\n", "new 1 /mnt\ntmpfs 0 /run\ntmpfs 0 /srv\ntmpfs 7 /tmp\n"] {
+            std::fs::write(t.dir.join("f"), f).unwrap();
+            let s = t.typed("r");
+            assert!(s.iter().any(|l| l.contains("█ tmpfs") && l.contains(" /tmp")), "{}", s.join("\n"));
+        }
+        assert!(has(&t.keys(&[Event::key(Key::Tab), ENTER]), "echo off /tmp"));
+        // Rows that are the same in every column: it does not move among them either.
+        std::fs::write(t.dir.join("f"), "x 1 /a\nx 1 /a\nx 1 /a\n").unwrap();
+        let s = inside(&t.keys(&[ESC, Event::key(Key::BackTab), Event::ch('r'), Event::ch('g'), Event::ch('j'), Event::ch('r')]));
+        assert!(s[4].starts_with("█ x"), "{}", s.join("\n"));
+    }
+
     #[test]
     fn selection_follows_the_row_key_and_filter_narrows_rows() {
         let mut t = T::new(

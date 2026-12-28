@@ -102,14 +102,17 @@ impl Grid {
         }
     }
 
-    /// New rows from a refresh: the selection follows its row key (first column).
+    /// New rows from a refresh: the selection follows its row key (first column). Of several rows
+    /// with that key it takes the one that has most in common with the row it was on.
     fn set(&mut self, r: stages::Rows) {
-        let key = self.sel.and_then(|s| self.rows.get(s)).and_then(|r| r.first()).cloned();
         let old = self.sel;
+        let was = old.and_then(|s| self.rows.get(s)).cloned().unwrap_or_default();
         self.cols = r.cols;
         self.rows = r.rows;
-        self.sel = key
-            .and_then(|k| self.rows.iter().position(|r| r.first() == Some(&k)))
+        let same = |i: usize| self.rows[i].iter().zip(&was).filter(|(a, b)| a == b).count();
+        self.sel = (0..self.rows.len())
+            .filter(|&i| !was.is_empty() && self.rows[i].first() == was.first())
+            .min_by_key(|&i| (std::cmp::Reverse(same(i)), i.abs_diff(old.unwrap_or(0))))
             .or(old)
             .filter(|_| !self.rows.is_empty())
             .map(|i| i.min(self.rows.len() - 1));

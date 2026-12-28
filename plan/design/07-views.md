@@ -91,7 +91,8 @@ The binaries are `vw` and `vw-gui` (X1; closes F7: `view` collides with vim's `/
   waits at most `min(max(every, 2s), 30s)` (a source without `every` runs once at start),
   applies the stages, and posts the rows. Overlap is skipped: a slow source delays its next
   tick, never doubles. While a refresh is running the widget keeps its old rows and its selection
-  is kept by row key (first column value), not index. A failed refresh keeps the old rows,
+  is kept by row key (first column value), not index; of several rows with that key it stays on the
+  one that has most in common with the row it was on. A failed refresh keeps the old rows,
   dims them, and shows `stale (exit 3, 12s ago)` in the widget header. `log` streams
   line-by-line into a 2000-line ring buffer, follows the tail until the user scrolls up, and the
   process is killed (SIGTERM, then SIGKILL after 2 s) when the view exits. `chart` keeps the
