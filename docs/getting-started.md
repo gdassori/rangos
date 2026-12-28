@@ -16,7 +16,7 @@ The recipe targets x86-64 computers that boot with UEFI.
 | --- | --- | --- |
 | `core-vm` | First boot, VMs, and automated tests | `linux-virt` |
 | `core-hw` | Hardware-oriented console system | `linux-lts` |
-| `desktop` | Hardware-oriented system with a Wayland desktop | `linux-lts` |
+| `desktop` | Hardware-oriented live image with a Wayland desktop | `linux-lts` |
 
 Choose `core-vm` for this guide. The hardware variants are tested against
 virtual hardware; successful boot tests do not establish support for the
@@ -73,15 +73,14 @@ handing an image to anybody. The two image modes share output paths.
 
 ## 3. Boot in a virtual machine
 
-For a quick boot smoke test of the default image:
+For a quick boot smoke test of a default-variant development test image (see above):
 
 ```sh
-. ./recipe.conf
-test/boot.sh "out/$PRODUCT_ID.efi"
+( . ./recipe.conf; test/boot.sh "out/$PRODUCT_ID.efi" )
 ```
 
 The helper runs QEMU with UEFI firmware and checks for the readiness signal.
-For an interactive serial boot, use:
+For an interactive serial boot of the **development test image**, use:
 
 ```sh
 ./vm
@@ -89,14 +88,23 @@ For an interactive serial boot, use:
 
 Exit QEMU with Ctrl+A, then X. This helper boots the image without a separate
 installation target. A successful serial boot does not mean the installer has
-been run.
+been run. On a normal image the serial login cannot be used before installation; use the graphical console instead. Rebuild the normal image before the installation walkthrough.
 
 To follow the graphical console wizard, create a fresh x86-64 VM in a
 UEFI-capable hypervisor, attach the normal-mode ISO as the boot medium, and
-attach a blank virtual disk as the installation target. Enable network access
-for the guest (a virtual wired Ethernet adapter is suitable). Do not attach
+attach a blank virtual disk as the installation target. Use UEFI with Secure Boot off **in this disposable VM only** for the unsigned live image; installed boot signing is separate. Enable network access for the guest (choose a virtio-net or Intel e1000 adapter for core-vm). Do not attach
 host disks or disks containing data you want to retain. Use the VM's
 screen and keyboard rather than its serial console for this walkthrough.
+
+On the live medium, use the second console to inspect its image metadata:
+
+```sh
+cat /etc/os-release
+```
+
+The `VARIANT_ID`, `VERSION_ID`, and `CHANNEL` fields identify what was built.
+A channel value alone does not make an untagged image a supported release.
+These are live-image metadata, not installed-system metadata.
 
 ## 4. Install to the virtual disk
 
@@ -127,9 +135,7 @@ name. It does not modify the target disk before the final confirmation.
 Passphrases and account passwords are requested without echo and are not
 passed on a command line.
 
-After installation, record the displayed recovery key and the approval
-verification words privately, separate from the disk. Do not put them into a
-screenshot, log, repository, or agent prompt. They are shown only once.
+Before restarting, record the displayed recovery key (for recovering access to the encrypted disk) and the three approval verification words (for recognizing genuine approval requests) privately, separate from the disk. Do not put them into a screenshot, log, repository, or agent prompt. They are shown only once.
 
 When the VM is ready to boot its installed system, detach the installer ISO
 or adjust the VM's boot order. Keep the live medium for
@@ -153,26 +159,15 @@ controller; do not use an example path as proof of which disk is safe.
 ## 5. First login
 
 Boot the installed system, unlock the encrypted disk using the installation
-passphrase, and log in with the account you created. The root account of the
-installed system is locked.
+passphrase. If the disk was opened using only the passphrase and the installed system permits automatic login, the first session starts without another password prompt: anyone who knows the disk passphrase can enter that account. Otherwise log in with your account password. The root account of the installed system is locked.
 
 In the console variants, the launcher is the first surface after login.
 Use Alt+Enter to open a shell; exit the shell to return to the launcher.
-The desktop variant provides a Wayland session with the launcher available
-through Mod+Space or Mod+d. Use the installed system's key reference:
+On the desktop live image, the Wayland launcher is available through Mod+Space or Mod+d. An installed system with desktop support has the desktop session; an installed system without it starts at the console launcher. Use the system's key reference:
 
 ```sh
 rang keys
 ```
-
-To inspect the image's variant and version from a shell:
-
-```sh
-cat /etc/os-release
-```
-
-The `VARIANT_ID`, `VERSION_ID`, and `CHANNEL` fields identify what was built.
-A channel value alone does not make an untagged image a supported release.
 
 To see the agents known to the system:
 
