@@ -12,7 +12,9 @@
 #      and takes a numeric id with -user;
 #   3. negative control, same boot: the login user creates a file under /var/tmp, the
 #      audit runs again, and the gate must fail on exactly that file; the file is removed
-#      and a third audit must be clean again.
+#      and a third audit must be clean again;
+#   4. no account of the installed system has an empty password field (F152): the account
+#      databases are read in the same boot, and root's field is emptied in a copy as the control.
 #
 # Root: the installer gives the user one way to root only, the root half of `ao` through
 # `doas` (T05.2), and locks the root account (this test only prints the state of its
@@ -127,6 +129,14 @@ if [ "$(stat -c %d /)" = "$(stat -c %d /home)" ]; then echo HOME_FS=same; else e
 echo "SCANNED=$(find / -xdev | wc -l)"
 echo "HOME_OWNED=$(find /home -xdev -user "$U" | wc -l)"
 awk -F: '$1=="root" {print "INFO root password field: " ($2=="" ? "empty" : ($2 ~ /^[!*]/ ? "locked" : "set"))}' /etc/shadow
+# empty <TAG> <file>: one "<TAG>: <account>" line per account of it with an empty password
+# field, then "<TAG>_ACCOUNTS=<how many accounts it has>".
+empty() { awk -F: -v t="$1" '$2 == "" { print t ": " $1 } END { print t "_ACCOUNTS=" NR }' "$2"; }
+empty NOPASS_PASSWD /etc/passwd
+empty NOPASS_SHADOW /etc/shadow
+(umask 077; sed 's/^root:[^:]*:/root::/' /etc/shadow > /run/ownership-shadow)
+empty NOPASS_PLANTED /run/ownership-shadow
+rm -f /run/ownership-shadow
 # audit <TAG>: one "<TAG>: <entry>" line per entry (find's own errors included: they fail
 # the gate too), then "<TAG>_RC=<find's status>".
 audit() {
@@ -168,6 +178,17 @@ check "the audited filesystem is the installed root (/dev/mapper/${PRODUCT_ID}-r
 check "/home is on that same filesystem (the audit excludes it by path, not by -xdev)" line "$out" "HOME_FS=same"
 check "the audit walks a whole system (1000 entries or more)" atleast "$(tagval "$out" SCANNED)" 1000
 check "$DEFAULT_USER owns files under /home (ownership is visible to the audit)" atleast "$(tagval "$out" HOME_OWNED)" 1
+
+# nopass <TAG>: the accounts with an empty field, on one line.
+nopass() { printf '%s\n' "$out" | sed -n "s/^$1: //p" | tr '\n' ' '; }
+for db in PASSWD SHADOW; do
+	if atleast "$(tagval "$out" "NOPASS_${db}_ACCOUNTS")" 10 && [ -z "$(nopass "NOPASS_$db")" ]; then
+		ok "no account has an empty password field ($db: $(tagval "$out" "NOPASS_${db}_ACCOUNTS") accounts)"
+	else
+		bad "accounts with an empty password field ($db): $(nopass "NOPASS_$db")"
+	fi
+done
+check "negative control: root is named when its field is empty" [ "$(nopass NOPASS_PLANTED)" = "root " ]
 
 # gate <TAG>: the release gate itself. Status 0 only if that audit ran to the end with
 # status 0 and printed nothing outside the allow-list; $offenders holds what it printed

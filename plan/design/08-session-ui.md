@@ -63,6 +63,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   session").
 - The serial console used by the test harness stays a root autologin only when the kernel cmdline has
   `os.test=1` (closes F4; area 2 carries the flag, now on the installed-system's cmdline too, X21.3).
+  Without it the serial line of the medium asks for a login that lets nobody in: the build locks every
+  account, root's included (F152). The first two consoles of the screen need none.
 - Rejected: getty autologin (no PAM session, no `XDG_RUNTIME_DIR` through elogind); always-ask login (friction
   after LUKS); `agetty` + `login` (no greetd `initial_session`); keeping tmux as the boot-time
   `initial_session` (X21.9 explicitly retires this, T08.8).

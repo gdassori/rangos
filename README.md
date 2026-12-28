@@ -30,7 +30,8 @@ test/boot.sh out/rangos.efi
 ./vm                  # interactive boot, exit with Ctrl-A X
 ```
 
-By default images have a normal serial login prompt, not a passwordless root shell.
+By default the serial line of an image shows a login prompt that lets nobody in: every
+account of the medium is locked, and the installer and a root shell are on the screen.
 For development tests only, explicitly build with `TEST_IMAGE=1 ./build.sh all` (and use
 the same flag for `verify` and any other rebuild). CI uses this mode. Never distribute
 the test artifacts; run the default release build again from a clean checkout for release.
