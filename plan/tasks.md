@@ -732,7 +732,7 @@ Secure Boot enrolment in OVMF. Detail and decisions: `plan/design/09-security.md
 
 ### T02.7 systemd-boot signed install, `loader.conf`, UEFI entry + fallback path [M4]
 systemd-boot signed install, `loader.conf`, UEFI entry + fallback path. Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [ ]
+- Status: [x] Codex. Merged 2026-12-28, PR 133, 4c3ed5a; run 52303484472, 106 of 106: `test/secure-boot.sh` 6 (OVMF with Secure Boot on starts the loader signed with the machine's key), `test/kernel-upgrade.sh` 42 (one entry of the product; it is deleted, and the disk starts through the fallback path), `test/installer-boot-loader.sh` 11 (a reinstallation removes the entry of the erased disk and no other). Reviewed by the orchestrator. The loader is not renewed with its package: F147
 - Depends: T09.4
 - Done-check: OVMF boots with Secure Boot on and the signed loader; the boot entry list shows one `PRODUCT_NAME` entry; deleting the entry still boots through `\EFI\BOOT\BOOTX64.EFI`.
 - Out of scope: Secure Boot enrolment itself (T09.4); the hardware matrix (T02.10).
@@ -817,7 +817,7 @@ Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-ima
 
 ### T11.7 `usb.sh` / `rang usb write` with verification [M4]
 `usb.sh` / `rang usb write` with verification. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.7. cc8ef74 read by the orchestrator, no objection: one script for the release and for `rang usb write`, checked from the root key down; `test/usb-write.sh` 88 ok, `test/usb-guest.sh` in an emulated VM. Waits for PR 131, which changes `scripts/release` too: its `compare` has to know `usb.sh`. A real stick is not tried: for the owner. PR 131 is in and merged here; 50b0461 pushed, PR 134, waits for its run and Codex's review
+- Status: [~] PR 134, 45d88dc: `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Codex's three points and the first failed run (52302602862: the test's preparation, not the program) are corrected; waits for run 52314992584 and Codex's second look. A real stick is not tried: for the owner
 - Depends: T11.5, T03.10
 - Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
 - Out of scope: the live-USB persistence layout (T04.7); the release workflow (T11.5).
@@ -1159,7 +1159,7 @@ Portals and boxed apps. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.5 Agent window and screenshot helpers [M5]
 Agent window and screenshot helpers. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-28 (branch task/T08.5, on top of T08.22); the design comes first
 - Depends: T06.2, T08.3, T03.10
 - Done-check: from the sandbox `grim` and `swaymsg` fail (no socket); `rang shot --window` prompts the human and returns a PNG only after a yes; every call appears in syslog; `rang net login --json`, `rang clip read --json`, `rang clip write --json`, `rang win list --json`, `rang win act --json` and `rang win agent --json` each exit 0 with the documented fields (`test/run.sh` where possible).
 - Out of scope: the broker itself.
@@ -1202,7 +1202,7 @@ The look rules of D08.10 as tests: the launcher's palette tokens in the contrast
 
 ### T08.22 The desktop on an installed system: packages, session files, login [M5]
 D08.1 has `session-sway` as what a login starts on the desktop; no task brought it to an installed disk (seen by the worker of T08.3, 2026-12-27). Detail and decisions: `plan/design/08-session-ui.md` (D08.1, D08.3).
-- Status: [~] with the worker of T08.18 since 2026-12-28, the design first; the desktop is not installed by default until the owner has answered. whether a new installation has the desktop unless told otherwise is the owner's to say; the rest does not wait for it. Design accepted by the orchestrator 2026-12-28: the session files are on every installed disk under /usr/share, the desktop is a set of packages (`ao add PRODUCT_ID-desktop`, or an answer to the installer), 298.5 MiB and 88 packages more by apk's simulation; without graphics, or when sway fails, the login goes on to the text session.
+- Status: [~] built, 68e16c0, PR 135, read by the orchestrator without an objection; `test/desktop-installed.sh` 27 ok, `test/installer-desktop.sh` 18, the film from an installation, all under emulation. Waits for its run, the first with KVM, and Codex's review. `DESKTOP_DEFAULT=no` until the owner decides. Run 52303430459, with KVM: 107 of 108, `test/desktop-installed.sh` 27 of 27 with `ao add` from the network, the film in 251 s; red is `test/agent-plugin.sh`, whose list of the installer's steps lacks the new one (first failed run). With the worker, together with Codex's two points: the check before the disk is touched has to ask for the whole install, and `ao rm` has to say that it takes packages asked for by name
 - Depends: T08.3, T08.18, T08.1
 - Done-check: an installation with the desktop has the packages of `PACKAGES_desktop` and the session files, and the plan of the installer says so with its size; after the disk's passphrase the login reaches sway with the launcher (`test/check-png.py` on grim's picture), and after a logout the login screen leads there again; without a graphics card, or when sway fails, the login ends in the text session and not in a loop; an installation without the desktop is what it is today, package for package; the film (ruling 1.44) shows this session and no longer the test's own.
 - Out of scope: Chromium in the image (D02.5); portals (T08.4); lock and idle.
@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [ ]
+- Status: [~] with the worker of T09.16 since 2026-12-28 (branch task/T09.18, on top of T08.22, PR 135)
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).

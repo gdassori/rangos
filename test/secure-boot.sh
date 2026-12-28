@@ -12,15 +12,16 @@ if [ "${SECURE_BOOT_TEST:-}" != container ]; then
         (cd "$ROOT" && VARIANT=core-hw ./build.sh all)
     fi
     [ -s "$image" ] || { echo "FAIL - no core-hw UKI: $image"; exit 1; }
-    # Bind read-only test code and the unsigned UKI only. No host ESP, keys,
+    # Bind read-only test code, the installer source and unsigned UKI only. No host ESP, keys,
     # credentials, Docker socket or /dev other than KVM enter the container.
     exec docker run --rm --device /dev/kvm -e SECURE_BOOT_TEST=container \
         -v "$ROOT/test:/tests:ro" -v "$ROOT/recipe.conf:/recipe.conf:ro" \
+        -v "$ROOT/overlay/usr/sbin/installer:/installer-source:ro" \
         -v "$image:/unsigned.efi:ro" \
         "alpine:${ALPINE_BRANCH#v}" sh /tests/secure-boot.sh
 fi
 
-[ "$TESTDIR" = /tests ] && [ -s /unsigned.efi ] || {
+[ "$TESTDIR" = /tests ] && [ -s /unsigned.efi ] && [ -s /installer-source ] || {
     echo "FAIL - fixture container inputs missing"; exit 1;
 }
 # All the packages here belong to the test builder, never to the product image.
@@ -46,10 +47,29 @@ cat release.esl machine.esl > db.esl
 sign-efi-sig-list -k PK.key -c PK.crt PK PK.esl PK.auth >/dev/null
 sign-efi-sig-list -k PK.key -c PK.crt KEK KEK.esl KEK.auth >/dev/null
 sign-efi-sig-list -k KEK.key -c KEK.crt db db.esl db.auth >/dev/null
-loader=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
-sbsign --key release.key --cert release.crt --output loader.efi "$loader"
+# Exercise the exact installer signing/config block with disposable machine keys
+# inside this test container. It never uses the real installer's disk/NVRAM path.
+# /boot/efi and /etc/<id>/secrets here are solely container-local.
+sed -n '/^install_boot_loader() {$/,/^}$/p' /installer-source > "$work/loader-function"
+. "$work/loader-function"
+# The extracted installer function reads these variables.
+# shellcheck disable=SC2034
+{
+    target=""
+    BOOT_IMAGE=/boot/efi/EFI/test/signed.efi
+    PRETTY_NAME="T02.7 machine-signed loader, release UKI"
+}
+log() { echo "$*"; }
+die() { echo "FAIL - $*"; exit 1; }
+in_target() { "$@"; }
+mkdir -p "/etc/$PRODUCT_ID/secrets"
+cp machine.key "/etc/$PRODUCT_ID/secrets/db.key"
+cp machine.crt "/etc/$PRODUCT_ID/secrets/db.crt"
+install_boot_loader
+cmp /boot/efi/EFI/BOOT/BOOTX64.EFI /boot/efi/EFI/systemd/systemd-bootx64.efi
+sbverify --cert machine.crt /boot/efi/EFI/BOOT/BOOTX64.EFI
+sbverify --cert machine.crt /boot/efi/EFI/systemd/systemd-bootx64.efi
 sbsign --key release.key --cert release.crt --output signed.efi /unsigned.efi
-sbverify --cert release.crt loader.efi
 sbverify --cert release.crt signed.efi
 if sbverify --cert release.crt /unsigned.efi > unsigned.verify 2>&1; then
     echo "FAIL - the original UKI already verifies with the new disposable release key"; exit 1
@@ -101,15 +121,15 @@ mv disk.img setup.img
 
 # The named key set is kept as specified. systemd-boot automatically enrolls
 # only the special "auto" set with force, so give it the very same auth bytes.
-cp loader.efi esp/EFI/BOOT/BOOTX64.EFI
+cp -R /boot/efi/. esp/
 mkdir -p "esp/loader/keys/$PRODUCT_ID" esp/loader/keys/auto esp/loader/entries esp/EFI/test
 for name in PK KEK db; do
     cp "$name.auth" "esp/loader/keys/$PRODUCT_ID/$name.auth"
     cp "$name.auth" "esp/loader/keys/auto/$name.auth"
 done
 cp signed.efi esp/EFI/test/signed.efi
-printf 'default test.conf\ntimeout 0\neditor no\nsecure-boot-enroll force\n' > esp/loader/loader.conf
-printf 'title T09.4 release UKI\nefi /EFI/test/signed.efi\n' > esp/loader/entries/test.conf
+# Enrolment belongs to T09.4, not the installer loader block under test.
+printf 'secure-boot-enroll force\n' >> esp/loader/loader.conf
 make_disk
 mv disk.img enroll.img
 
