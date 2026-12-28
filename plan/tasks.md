@@ -817,7 +817,7 @@ Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-ima
 
 ### T11.7 `usb.sh` / `rang usb write` with verification [M4]
 `usb.sh` / `rang usb write` with verification. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] PR 134, 45d88dc: `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Codex's three points and the first failed run (52302602862: the test's preparation, not the program) are corrected; waits for run 52314992584 and Codex's second look. A real stick is not tried: for the owner
+- Status: [~] PR 134, 45d88dc: `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Codex's three points and the first failed run (52302602862: the test's preparation, not the program) are corrected; run 52314992584 is green, 108 of 108, Codex's second look found no blocker; not merged yet. A real stick is not tried: for the owner
 - Depends: T11.5, T03.10
 - Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
 - Out of scope: the live-USB persistence layout (T04.7); the release workflow (T11.5).
