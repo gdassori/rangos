@@ -5,6 +5,8 @@
 # EXTRA_DISK2=<path to raw image> (env var, optional, only with EXTRA_DISK; T11.3): a second
 # extra virtio disk, after the first one (the ESP then comes third). Which name each disk
 # gets in the guest is for the test to find out (by size), not to assume.
+# BAD_SECTOR=<n> (env var, optional, only with EXTRA_DISK2; F141): every read of that second
+# disk's sector n (of 512 bytes) ends with an I/O error, in the guest, the way a bad disk does.
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
 # needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs). The harness
 # explicitly supplies os.test=1 in this mode; an actual UEFI boot uses its UKI cmdline.
@@ -74,7 +76,7 @@ qemu_py() {
     [ -n "${EXTRA_DISK:-}" ] || { echo "EXTRA_DISK2 needs EXTRA_DISK" >&2; return 1; }
     [ -e "$EXTRA_DISK2" ] || { echo "no such file: $EXTRA_DISK2" >&2; return 1; }
     extra_disk_mount="$extra_disk_mount -v $(realpath "$EXTRA_DISK2"):/image/extra-disk2.img"
-    extra_disk_env="$extra_disk_env -e EXTRA_DISK2=/image/extra-disk2.img"
+    extra_disk_env="$extra_disk_env -e EXTRA_DISK2=/image/extra-disk2.img -e BAD_SECTOR=${BAD_SECTOR:-}"
   fi
   passphrase_file=""
   if [ -n "${PASSPHRASE_FILE:-}" ]; then

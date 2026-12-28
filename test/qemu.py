@@ -136,9 +136,9 @@ class Vm:
             # With a screen nothing of this boot is written to it (snapshot), unless the test
             # goes on with the same disk (keep).
             args += ["-bios", FW, "-drive", f"file={image},format=raw,if=virtio" + (",snapshot=on" if screen and not keep else "")]
-        elif image.endswith(".iso") and os.environ.get("ISO_AS_DISK"):  # hybrid check: ISO as a raw USB stick
+        elif image.endswith(".iso") and os.environ.get("ISO_AS_DISK"):  # the ISO on a USB stick, which can be written to (F136)
             args += ["-bios", FW, "-device", "qemu-xhci",
-                     "-drive", f"file={image},format=raw,if=none,id=usb,readonly=on",
+                     "-drive", f"file={image},format=raw,if=none,id=usb,snapshot=on",
                      "-device", "usb-storage,drive=usb,bootindex=0"]
         elif image.endswith(".iso"):
             args += ["-bios", FW, "-drive", f"file={image},format=raw,media=cdrom,readonly=on"]
@@ -164,7 +164,12 @@ class Vm:
             # A second one (T11.3: the disk an install must leave alone).
             extra_disk2 = os.environ.get("EXTRA_DISK2")
             if extra_disk2:
-                args += ["-drive", f"file={extra_disk2},format=raw,if=none,id=extra2",
+                drive = f"file={extra_disk2},format=raw"
+                if os.environ.get("BAD_SECTOR"):  # its reads end with EIO (F141)
+                    drive = (f"driver=raw,file.driver=blkdebug,file.image.driver=file,file.image.filename={extra_disk2}"
+                             ",file.inject-error.0.event=none,file.inject-error.0.iotype=read,file.inject-error.0.errno=5"
+                             f",file.inject-error.0.sector={os.environ['BAD_SECTOR']}")
+                args += ["-drive", f"{drive},if=none,id=extra2",
                          "-device", "virtio-blk-pci,drive=extra2"]
         args += live_device
         args += extra  # more arguments of QEMU, for a script of the "drive" mode (T08.1)
