@@ -38,7 +38,8 @@
 #                               --keyboard <name>: the keyboard layout of the installed
 #                               system, from the question for the passphrase on (F95).
 #                               The firmware packages are those `plan` shows; if the
-#                               package index cannot give them the disk is not touched.
+#                               package index cannot give them, the desktop or an extra
+#                               package, the disk is not touched.
 #                               --desktop yes|no: with the desktop or without (T08.22);
 #                               `plan` takes it too and says what it needs on the disk.
 #   plan and run also take --described-machine <file>, for tests only: the firmware is
@@ -539,18 +540,26 @@ simulate() {
 	rm -rf "$sim_root"
 }
 
-# picks_available: refuses, before the first write to the disk, a pick the package index
-# cannot give: the firmware of this machine, and the desktop.
+# package_set: every package an install asks apk for, as one line: the fixed lists, the firmware
+# of this machine, the desktop, packages_extra. What two of them name is installed once.
+package_set() {
+	echo "$(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $fw_packages $desktop_packages ${extra_pkgs:-}"
+}
+
+# picks_available: refuses, before the first write to the disk, an install the package index
+# cannot give. Asked is for the whole of it, the words of the real `apk add`: what can be
+# had alone may not go together with the rest. An install with the fixed lists only asks nothing.
 picks_available() {
 	pa_what=
-	[ -z "$fw_packages" ] || pa_what="the firmware packages of this machine ($fw_packages)"
-	[ -z "$desktop_packages" ] || pa_what="${pa_what:+$pa_what and }the packages of the desktop ($desktop_packages)"
+	[ -z "$fw_packages" ] || pa_what=", the firmware packages of this machine ($fw_packages)"
+	[ -z "$desktop_packages" ] || pa_what="$pa_what, the packages of the desktop ($desktop_packages)"
+	[ -z "$extra_pkgs" ] || pa_what="$pa_what, those of packages_extra ($extra_pkgs)"
 	[ -n "$pa_what" ] || return 0
 	# One word per package, like the install itself.
-	# shellcheck disable=SC2086
-	simulate $fw_packages $desktop_packages || {
+	# shellcheck disable=SC2046
+	simulate $(package_set) || {
 		printf '%s\n' "$sim" >&2
-		die "run: the package index of $BRANCH cannot give $pa_what; refusing before touching the disk"
+		die "run: the package index of $BRANCH cannot give what this install asks for: the base system${pa_what}; the reason is above; refusing before touching the disk"
 	}
 }
 
@@ -1862,13 +1871,12 @@ run_install() {
 
 	log "installing packages into $target (apk --root)"
 	i=0
-	# base_packages/NETWORK_PACKAGES/.../fw_packages/desktop_packages/extra_pkgs: deliberately
-	# unquoted, one word (package name) per apk argument - all are space-separated lists, never a single
-	# glob-able path. What two of the lists name is installed once.
-	# shellcheck disable=SC2086
+	# Deliberately unquoted: one word (package name) per apk argument, never a single glob-able
+	# path. The same words picks_available has asked for.
+	# shellcheck disable=SC2046
 	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
-		add $(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $fw_packages $desktop_packages $extra_pkgs
+		add $(package_set)
 	do
 		i=$((i + 1))
 		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"

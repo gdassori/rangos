@@ -640,8 +640,8 @@ impl Io<'_> {
 
 /// `ao add|try|rm ...` as typed by the user (or by root). Exit codes: D03.14.
 pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let req = match parse(verb, args) {
-        Ok(r) => with_companions(r),
+    let (typed, req) = match parse(verb, args) {
+        Ok(r) => (r.names.clone(), with_companions(r)),
         Err(e) => {
             let _ = writeln!(err, "ao {}: {e}", verb.word());
             return 2;
@@ -695,7 +695,12 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     }
     if !req.promote {
         match preflight(&req) {
-            Ok(summary) => io.say(&summary),
+            Ok(summary) => {
+                io.say(&summary);
+                if let Some(note) = desktop_note(&req, &typed, &format!("{}-desktop", product_id())) {
+                    io.say(&note);
+                }
+            }
             Err(msg) => {
                 io.fail(&msg);
                 return 1;
@@ -806,6 +811,14 @@ fn with_desktop(names: Vec<String>, desktop: &str, set: &str, world: Option<&str
         }
     }
     all
+}
+
+/// What the plan of an `ao rm` says when the name of the desktop was `typed` and its packages took
+/// the place: the world file does not tell which of them somebody had asked for by name, so all go.
+fn desktop_note(req: &Request, typed: &[String], desktop: &str) -> Option<String> {
+    let stood = |names: &[String]| names.iter().any(|n| n == desktop);
+    (req.verb == Verb::Rm && stood(typed) && !stood(&req.names))
+        .then(|| format!("ao: {desktop} stands for all the packages of the route line, also one that was once installed by its own name; to keep one, name the others"))
 }
 
 /// Refuses to take sway away under a desktop that runs: it would run on, but neither its keys
@@ -2940,6 +2953,21 @@ mod tests {
         assert_eq!(of(&["sway", "foot"], None), ["sway", "foot"]);
         assert_eq!(of(&["os-desktop"], Some("bash\nfoot>1\n")), ["foot"]);
         assert_eq!(of(&["os-desktop"], Some("bash\n")), ["os-desktop"]);
+    }
+
+    #[test]
+    fn removing_the_desktop_takes_packages_asked_for_by_name_too_and_says_so() {
+        // foot was there before the desktop: the world file has the same line for both.
+        let typed = args(&["os-desktop"]);
+        let mut req = parse(Verb::Rm, &typed).unwrap();
+        req.names = with_desktop(req.names, "os-desktop", "sway\nfoot\n", Some("bash\nfoot\nsway\n"));
+        assert_eq!(req.names, ["sway", "foot"]);
+        assert!(desktop_note(&req, &typed, "os-desktop").unwrap().contains("installed by its own name"));
+        // Named one by one there is nothing to say, nor when none is installed, nor at an install.
+        assert_eq!(desktop_note(&req, &args(&["sway", "foot"]), "os-desktop"), None);
+        assert_eq!(desktop_note(&parse(Verb::Rm, &typed).unwrap(), &typed, "os-desktop"), None);
+        let add = Request { verb: Verb::Add, ..req };
+        assert_eq!(desktop_note(&add, &typed, "os-desktop"), None);
     }
 
     #[test]
