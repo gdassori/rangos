@@ -9,6 +9,7 @@
 - [Command reference](reference.md)
 - [Writing views](views.md)
 - [Theme and UI scale](theme.md)
+- [Everyday use](handbook.md)
 - [Recovering an installed system](recovery.md)
 
 # Policies and releases
