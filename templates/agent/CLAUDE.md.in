@@ -30,5 +30,5 @@ Read the one that fits the task, at `/usr/share/@PRODUCT_ID@/agent/skills/<name>
 - os-views: write and check a view
 - os-commands: which package has a missing command
 - os-network: addresses, routes, interfaces
-- os-priv: what needs root, and what to do then
+- os-priv: what needs root or the desktop, and what to do then
 - os-troubleshoot: services, logs, disk, memory

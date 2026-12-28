@@ -288,6 +288,13 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Captive portals: NM connectivity check (`[connectivity] uri=...`). State `portal` is shown in
   the status line (area 8). `rang net login` opens the portal page: Chromium on desktop, `links`
   (1.4 MiB, text mode) on TTY. Whether the periodic probe is on by default is Q03.1.
+  As built (T08.5, `cli/src/netlogin.rs`): `rang net login` asks by itself and does not wait for NetworkManager to say
+  `portal`. It sends one plain HTTP request, only when it is run, to the first host in `/etc/apk/repositories`, for the first
+  bytes of the package list: the packages come from there, so no other party learns that this machine is there. The list means
+  `open`, any other page or a redirect elsewhere `portal`, no answer `offline`, an error `unclear`. The page opens in chromium
+  or firefox on the desktop or in `links` on a terminal where one is installed (none is in the image), and its address is
+  printed. NetworkManager's own check, and with it the word `portal` in the status line, is not configured yet: Q03.1 says
+  when it is to ask, and it is no part of T08.5.
 - No listening sockets by default: no sshd, no mDNS, no firewall daemon in v1. Rule checked by
   `ss -lntu` (T03.3; core-vm has no `ss`, so the test reads `netstat` there: the Done-check's command would
   print 0 on it whatever listens).

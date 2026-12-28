@@ -1,11 +1,12 @@
 ---
 name: os-priv
-description: What needs root on this system and what to do then. Use when a command fails with permission denied, or a task needs root.
+description: What needs root on this system and what to do then. Use when a command fails with permission denied, or a task needs root, a screenshot, a window or the clipboard.
 ---
 
 - You run as the user's account. The root account is locked and has no password.
 - `rang power` needs no password: suspend, restart or turn off only when asked.
 - For the rest ask the person: `rang priv --reason <text> <request>`. They approve it on console 12 with the password; you never type it.
 - Also `rang priv pkg-add <package>`, `rang priv pkg-del <package>`, `rang priv service restart <service>`, `rang priv exec -- <program> <args>`; more in `rang priv --help`.
+- The desktop is out of your reach too: `rang shot`, `rang win`, `rang open` and `rang clip` ask the person in the same way; each has `--help`.
 - Exit 3: refused, or no answer in 120 s. Do not ask again: say what is needed and why, and stop.
 - Do not try `doas`, `su` or any other way around this.
