@@ -133,7 +133,6 @@ impl Step {
             _ => return None,
         };
         // `jq@edge`: a package of a tagged repository.
-        // `jq@edge`: a package of a tagged repository.
         let name = name.split('@').next()?;
         let version = |v: &str| v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~+-".contains(&b));
         (valid_name(name) && version(from) && version(to)).then(|| Step { what, name: name.into(), from: from.into(), to: to.into() })

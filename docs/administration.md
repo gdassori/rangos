@@ -173,12 +173,21 @@ verification key through an independently established project source.
 Do not accept a checksum or a public key bundled alongside an untrusted
 image as the only basis of trust.
 
-The apk-based update interface is under development. The planned operations
-are `rang update check`, `rang update apply`, and `rang update status`.
-Check the source revision, release notes and test evidence for your installed
-version before relying on them: a successful `rang update --help` alone
-does not establish implementation. The design is not an ISO slot upgrade:
-there is no automatic rollback to an older package set. The ISO and repository signing flows are distinct; see
+An installed system is updated package by package, from the repositories in
+`/etc/apk/repositories`:
+
+```sh
+rang update check     # what is there; needs no root and changes nothing
+rang update apply     # shows the list, asks, and does it
+rang update status    # the last update, and whether one was cut off or a restart is due
+```
+
+`apply` downloads and verifies every package before it replaces the first one,
+and records what changed as one commit of the `/etc` repository. If it was
+interrupted, `rang update apply` again finishes it. This is not an ISO slot
+upgrade: there is no automatic rollback to an older package set, so have a
+backup. Nothing updates the system by itself. The ISO and
+repository signing flows are distinct; see
 [Releasing the ISO](release.md) and [Signed package repository](apk-repository.md).
 
 ## Recover a damaged installation
