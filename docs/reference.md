@@ -1,6 +1,6 @@
 # Command reference
 
-Rang OS exposes its system tools as command-line programs. This page is an
+Rang OS exposes its system tools as command-line programs. This page is a
 guide to finding the command interface for your version, not a replacement
 for its manuals.
 
@@ -13,10 +13,9 @@ rang agent --help
 installer help
 ```
 
-`rang` and `ao` also expose `--man`, which prints a roff manual generated
-by their dispatcher. The repository maintains fuller manual pages under
-`docs/man/` (`rang.1` and `ao.1`). Use the matching version when looking up
-details. The installer belongs to the live medium.
+`rang --man` and `ao --man` print the corresponding roff manual pages
+from the repository (`docs/man/rang.1` and `docs/man/ao.1`). Use the matching
+version when looking up details. The installer belongs to the live medium.
 
 **Development caveat:** the dispatcher may list a verb before its
 implementation lands. A placeholder can exit successfully or print an empty
@@ -47,6 +46,7 @@ The software installation and command lookup interface.
 | `rm PACKAGE` | Remove a system package |
 | `which COMMAND` | Inspect a command's availability and install route |
 | `--deb` | Put compatible software into the user-owned box |
+| `--sandbox` | Run compatible software in a separate package root |
 | `mise` | Install mise or a development toolchain |
 
 A bare package name is shorthand for `add`. Read and approve the proposed

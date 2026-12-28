@@ -127,13 +127,13 @@ permission boundary.
 
 The CLI catalogue is designed to give a compact, machine-oriented description
 of useful commands. An installed system does not have a prebuilt catalogue;
-build the user catalogue before querying it. For example, the reviewed
-entry for the Rang system front door:
+build the user catalogue before querying it. For example, discover a command
+for filesystem space and inspect its entry:
 
 ```sh
 vw catalog build
-vw catalog find "system front door"
-vw catalog show rang
+vw catalog find "filesystem space"
+vw catalog show df
 ```
 
 Use the returned entries with the command's own help. When authoring a view
