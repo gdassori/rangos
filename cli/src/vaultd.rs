@@ -9,8 +9,13 @@
 //! account has, no group, the key in a pipe, no way to a new file or to other rights, and limits
 //! on its memory and time. The key and a passphrase are never on an argv, in an environment or in
 //! a file but `vault.key`.
+//!
+//! There is one key, and it is never replaced: `take` is the only way to it, for an answer that comes
+//! late as well. That there is a copy of it is the care of `rang vault` (`vault`), not of this side:
+//! `keep` is content with the bytes of the copy, which any program that asked for an `init` was given.
 use crate::privd::{quote, replace, tool, Act};
 use crate::{backup, pkg, sha256, sub, vault};
+use std::sync::{Mutex, PoisonError};
 use std::ffi::{c_int, c_ulong};
 use std::fs::{DirBuilder, File, Permissions};
 use std::io::{Read, Write};
@@ -28,7 +33,11 @@ pub const KEEP: &str = "vault-keep";
 pub const ENTRY: usize = 64 * 1024;
 /// In `secrets`, which is root's alone and in no history of /etc (X22).
 const KEY: &str = "vault.key";
+/// A new key whose copy was not seen again yet: this, and the hash of that copy. Each `init` has its own.
 const NEW: &str = "vault.key.new";
+/// Held to look whether there is a key and to change that.
+static KEYS: Mutex<()> = Mutex::new(());
+const THERE: &str = "this machine has the key of a vault already: rang vault export makes another copy of it";
 /// The uid and gid `age` runs with: no account has it, and none can reach its memory.
 const AGE: u32 = 64209;
 const TIME: Duration = Duration::from_secs(120);
@@ -115,17 +124,54 @@ fn passphrase() -> std::io::Result<String> {
     Ok((0..6).map(|n| &all[4 * n..4 * n + 4]).collect::<Vec<_>>().join("-"))
 }
 
-/// The key to `name` in `secrets`, then what is public of it.
-fn write(root: &Path, name: &str, key: &str) -> Result<(), String> {
-    let at = |e: std::io::Error| format!("{name}: {e}");
-    DirBuilder::new().recursive(true).mode(0o700).create(secrets(root)).map_err(at)?;
-    replace(&secrets(root).join(name), key).map_err(at)?;
-    if name == KEY { publish(root, key) } else { Ok(()) }
+/// `key` in a file beside the place of the key, on the disk; not if there is a key. Under the lock.
+fn beside(root: &Path, key: &str) -> Result<PathBuf, String> {
+    let dir = secrets(root);
+    if dir.join(KEY).exists() {
+        return Err(THERE.into());
+    }
+    let new = dir.join(NEW);
+    DirBuilder::new().recursive(true).mode(0o700).create(&dir).and_then(|()| replace(&new, key)).map_err(|e| format!("{NEW}: {e}"))?;
+    Ok(new)
 }
 
-fn publish(root: &Path, key: &str) -> Result<(), String> {
+/// `key`, and what is `public` of it, become those of this machine; not if there is a key.
+fn take(root: &Path, key: &str, public: &str) -> Result<(), String> {
+    let _keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+    let new = beside(root, key)?;
+    let dir = secrets(root);
+    // Unlike a rename, a link does not take the place of a file.
+    std::fs::hard_link(&new, dir.join(KEY)).and_then(|()| File::open(&dir)?.sync_all()).map_err(|e| format!("{KEY}: {e}"))?;
+    // No other new key can become the key of this machine any more.
+    for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(NEW)) {
+        let _ = std::fs::remove_file(f.path());
+    }
+    publish(root, public)
+}
+
+fn publish(root: &Path, public: &str) -> Result<(), String> {
     let path = public_at(root);
-    replace(&path, &public(key)?).and_then(|()| std::fs::set_permissions(&path, Permissions::from_mode(0o644))).map_err(|e| format!("{}: {e}", path.display()))
+    replace(&path, public).and_then(|()| std::fs::set_permissions(&path, Permissions::from_mode(0o644))).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The key of this machine, if there is one. What is public of it is put right first: after a power
+/// cut between the two files, a backup that was put back, or a key that root took away.
+pub fn settle(root: &Path) -> Result<Option<String>, String> {
+    let _keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+    let path = public_at(root);
+    let key = match std::fs::read_to_string(secrets(root).join(KEY)) {
+        Ok(key) => key,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(path);
+            return Ok(None);
+        }
+        Err(e) => return Err(format!("{KEY}: {e}")),
+    };
+    let public = public(&key)?;
+    if !(std::fs::read_to_string(&path).is_ok_and(|now| now == public) && path.metadata().is_ok_and(|m| m.permissions().mode() & 0o777 == 0o644)) {
+        publish(root, &public)?;
+    }
+    Ok(Some(key))
 }
 
 /// What a request is about, or why it cannot be: the exit status and a line.
@@ -133,14 +179,10 @@ pub fn plan(root: &Path, act: &mut Act) -> Result<(), (u8, String)> {
     let no = |s: String| Err((1, s));
     let failed = |e: String| (1, e);
     act.once = Some("this is asked each time".into());
-    let key = std::fs::read_to_string(secrets(root).join(KEY)).ok();
-    if let Some(key) = key.as_ref().filter(|_| !public_at(root).exists()) {
-        // A power cut between the two files, or a backup that was put back.
-        publish(root, key).map_err(failed)?;
-    }
+    let key = settle(root).map_err(failed)?;
     let (verb, args) = (act.verb.as_str(), act.args.clone());
     match (verb, args.as_slice(), key) {
-        ("vault-init" | "vault-import", _, Some(_)) => return no("this machine has the key of a vault already: rang vault export makes another copy of it".into()),
+        ("vault-init" | "vault-import", _, Some(_)) => return no(THERE.into()),
         ("vault-export" | "vault-show", _, None) => return no("this machine has no key of a vault: rang vault init, or rang vault import".into()),
         ("vault-init" | "vault-export", [to, on @ ..], _) if on.is_empty() || on == ["same-disk"] => {
             act.pass = Some(passphrase().map_err(|e| failed(e.to_string()))?);
@@ -170,7 +212,8 @@ pub fn plan(root: &Path, act: &mut Act) -> Result<(), (u8, String)> {
     Ok(())
 }
 
-/// Does it, after the yes, and returns what goes to who asked.
+/// Does it, after the yes, and returns what goes to who asked. Since the question somebody else may
+/// have had an answer: there can be a key now.
 pub fn act(root: &Path, act: &Act) -> Result<Vec<u8>, String> {
     let pass = act.pass.as_deref().unwrap_or("");
     match act.verb.as_str() {
@@ -178,32 +221,36 @@ pub fn act(root: &Path, act: &Act) -> Result<Vec<u8>, String> {
             let key = text(age("age-keygen", &[], "", b"")?)?;
             let copy = copy(&key, pass)?;
             // Not the key of this machine before `keep` has seen the copy again.
-            write(root, NEW, &format!("{}\n{key}", sha256::hex(&copy)))?;
+            let _keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+            let name = pending(root, &copy);
+            std::fs::rename(beside(root, &key)?, &name).map_err(|e| format!("{}: {e}", name.display()))?;
             Ok(copy)
         }
         "vault-export" => copy(&std::fs::read_to_string(secrets(root).join(KEY)).map_err(|e| e.to_string())?, pass),
         "vault-import" => {
             let key = open(&act.data, pass).map_err(|_| "this passphrase does not open this copy")?;
-            public(&key).map_err(|_| "there is no key in this copy")?;
-            write(root, KEY, &key).map(|()| Vec::new())
+            let public = public(&key).map_err(|_| "there is no key in this copy")?;
+            take(root, &key, &public).map(|()| Vec::new())
         }
         _ => Ok(act.data.clone()),
     }
 }
 
-/// The new key whose copy is `copy`, if there is one.
-pub fn waiting(root: &Path, copy: &[u8]) -> Option<String> {
-    let new = std::fs::read_to_string(secrets(root).join(NEW)).ok()?;
-    new.split_once('\n').filter(|(of, _)| *of == sha256::hex(copy)).map(|(_, key)| key.to_string())
+fn pending(root: &Path, copy: &[u8]) -> PathBuf {
+    secrets(root).join(format!("{NEW}-{}", sha256::hex(copy)))
+}
+
+/// The new key whose copy is `copy`, if there is one and the machine has none yet.
+pub fn waiting(root: &Path, copy: &[u8]) -> Result<String, String> {
+    if secrets(root).join(KEY).exists() {
+        return Err(THERE.into());
+    }
+    std::fs::read_to_string(pending(root, copy)).map_err(|_| "there is no key, and this is not the copy of a new one: rang vault init <copy>, or rang vault import <copy>".into())
 }
 
 /// The new key becomes the key of this machine.
 pub fn keep(root: &Path, key: &str) -> Result<(), String> {
-    if secrets(root).join(KEY).exists() {
-        return Err("this machine has the key of a vault already".into());
-    }
-    write(root, KEY, key)?;
-    std::fs::remove_file(secrets(root).join(NEW)).map_err(|e| e.to_string())
+    take(root, key, &public(key)?)
 }
 
 #[cfg(test)]
@@ -220,6 +267,29 @@ mod tests {
     fn a_passphrase_is_120_bits_in_symbols_that_every_keyboard_has() {
         let (one, two) = (passphrase().unwrap(), passphrase().unwrap());
         assert!(one != two && one.len() == 29 && one.split('-').all(|g| g.len() == 4 && g.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())), "{one}");
+    }
+
+    #[test]
+    fn a_key_is_taken_once_and_what_is_public_is_of_that_one() {
+        let root = std::env::temp_dir().join(format!("vaultd-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(public_at(&root).parent().unwrap()).unwrap();
+        // Of a key that somebody took away; and two inits that did not end.
+        std::fs::write(public_at(&root), "old").unwrap();
+        assert_eq!((settle(&root), public_at(&root).exists()), (Ok(None), false));
+        for copy in ["1", "2"] {
+            std::fs::rename(beside(&root, copy).unwrap(), pending(&root, copy.as_bytes())).unwrap();
+        }
+        assert_eq!((waiting(&root, b"1").unwrap(), waiting(&root, b"2").unwrap()), ("1".into(), "2".into()));
+        // All at once: one has it.
+        let won: Vec<usize> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8).map(|n| (n, root.clone())).map(|(n, root)| s.spawn(move || take(&root, &format!("key {n}"), &format!("public {n}")))).collect();
+            all.into_iter().enumerate().filter_map(|(n, t)| t.join().unwrap().map_or_else(|e| { assert_eq!(e, THERE); None }, |()| Some(n))).collect()
+        });
+        let of = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+        assert_eq!((won.len(), of(secrets(&root).join(KEY)), of(public_at(&root))), (1, format!("key {}", won[0]), format!("public {}", won[0])));
+        assert_eq!((std::fs::read_dir(secrets(&root)).unwrap().count(), waiting(&root, b"1").unwrap_err().as_str()), (1, THERE));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// With the real `age`, as root: what the image and a container of test/vault.sh have.
@@ -240,9 +310,9 @@ mod tests {
         assert!(init.once.is_some() && init.effect.last().unwrap().contains("LOST WITH THE DISK"));
         let copy = act(&root, &init).unwrap();
         // No key before the copy was seen again.
-        assert!(!secrets(&root).join(KEY).exists() && !public_at(&root).exists() && waiting(&root, &copy[1..]).is_none());
+        assert!(!secrets(&root).join(KEY).exists() && !public_at(&root).exists() && waiting(&root, &copy[1..]).is_err());
         keep(&root, &waiting(&root, &copy).unwrap()).unwrap();
-        assert!(!secrets(&root).join(NEW).exists());
+        assert_eq!(std::fs::read_dir(secrets(&root)).unwrap().count(), 1);
         let mode = |f: PathBuf| f.metadata().unwrap().mode() & 0o777;
         assert_eq!((mode(secrets(&root).join(KEY)), mode(secrets(&root)), mode(public_at(&root))), (0o600, 0o700, 0o644));
         let key = std::fs::read_to_string(secrets(&root).join(KEY)).unwrap();
@@ -261,10 +331,16 @@ mod tests {
             assert_eq!(act_of(&root, "vault-show", &["bank"], bad).unwrap_err().0, 1);
         }
 
-        // The public half is made again when it is missing: after a power cut, or a backup.
-        std::fs::remove_file(public_at(&root)).unwrap();
-        show("a", "pw");
-        assert_eq!(std::fs::read_to_string(public_at(&root)).unwrap(), public);
+        // The public half is put right when it is missing, half done or of another key.
+        for wrong in [None, Some((public.as_str(), 0o600)), Some(("age1other\n", 0o644))] {
+            std::fs::remove_file(public_at(&root)).unwrap();
+            if let Some((text, mode)) = wrong {
+                std::fs::write(public_at(&root), text).unwrap();
+                std::fs::set_permissions(public_at(&root), Permissions::from_mode(mode)).unwrap();
+            }
+            assert_eq!(settle(&root).unwrap().unwrap(), key);
+            assert_eq!((std::fs::read_to_string(public_at(&root)).unwrap(), mode(public_at(&root))), (public.clone(), 0o644));
+        }
 
         // Another machine.
         let export = act_of(&root, "vault-export", &["/mnt/y"], b"").unwrap();
@@ -276,9 +352,48 @@ mod tests {
         assert_eq!(import.pass.as_deref(), Some(""));
         import.pass = init.pass;
         assert!(act(&root, &import).is_err() && !secrets(&root).join(KEY).exists());
-        import.pass = export.pass;
+        import.pass.clone_from(&export.pass);
         act(&root, &import).unwrap();
         assert_eq!(std::fs::read_to_string(secrets(&root).join(KEY)).unwrap(), key);
+
+        // Asked when there was no key, answered when there is one: the first stays, whoever comes late.
+        let bare = || {
+            std::fs::remove_dir_all(secrets(&root)).unwrap();
+            let init = || act_of(&root, "vault-init", &["/mnt/x"], b"").unwrap();
+            let mut import = act_of(&root, "vault-import", &[], &second).unwrap();
+            import.pass.clone_from(&export.pass);
+            (init(), init(), import)
+        };
+        let has = || {
+            let of = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+            let key = of(secrets(&root).join(KEY));
+            assert_eq!((of(public_at(&root)), std::fs::read_dir(secrets(&root)).unwrap().count()), (super::public(&key).unwrap(), 1));
+            key
+        };
+        // import and import; and an init that was only asked about.
+        let (one, _, import) = bare();
+        act(&root, &import).unwrap();
+        assert_eq!((act(&root, &import).unwrap_err().as_str(), act(&root, &one).unwrap_err().as_str(), has()), (THERE, THERE, key.clone()));
+        // The end of an init, then an import; and the other way round.
+        let (one, _, import) = bare();
+        let copy = act(&root, &one).unwrap();
+        let new = waiting(&root, &copy).unwrap();
+        keep(&root, &new).unwrap();
+        assert_eq!((act(&root, &import).unwrap_err().as_str(), has()), (THERE, new));
+        let (one, _, import) = bare();
+        let copy = act(&root, &one).unwrap();
+        let new = waiting(&root, &copy).unwrap();
+        act(&root, &import).unwrap();
+        assert_eq!((keep(&root, &new).unwrap_err().as_str(), waiting(&root, &copy).unwrap_err().as_str(), has()), (THERE, THERE, key.clone()));
+        // Two inits: neither has the key of the other, and who ends first has the key.
+        for first in [0, 1] {
+            let (one, two, _) = bare();
+            let copies = [act(&root, &one).unwrap(), act(&root, &two).unwrap()];
+            let keys = copies.each_ref().map(|c| waiting(&root, c).unwrap());
+            assert_eq!([&one, &two].map(|a| open(&copies[usize::from(a.pass == two.pass)], a.pass.as_ref().unwrap()).unwrap()), keys);
+            keep(&root, &keys[first]).unwrap();
+            assert_eq!((keep(&root, &keys[1 - first]).unwrap_err().as_str(), has()), (THERE, keys[first].clone()));
+        }
 
         // What it runs as: nobody's id, no group, no new file.
         let ran = age("sh", &["-c", "id -u; id -G; cat \"$0\"; ulimit -d; (echo x >/tmp/vaultd-new) 2>/dev/null; wc -c </tmp/vaultd-new; true", "FD"], "hidden\n", b"").unwrap();

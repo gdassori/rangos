@@ -6,15 +6,16 @@
 //! `os-privd` (`vaultd`), which asks the person before it decrypts anything.
 //!
 //! Nothing is lost: an entry is replaced or removed only when git has it as it is on the disk
-//! (`Vault::committed`), a file that was written and not committed is committed by the next
-//! command (`Vault::settle`), and of an entry changed on two machines both stay (`Vault::merge`).
+//! (`Vault::committed`), a new one never takes the place of anything (`Vault::put`), a file that was
+//! written and not committed is committed by the next command (`Vault::settle`), and of an entry
+//! changed on two machines both stay (`Vault::merge`).
 //! What a remote sends is only files: no link in it is followed (`Vault::path`), and nothing it says
 //! about how git should treat them is obeyed (`Vault::own`).
 //! The key becomes the key of this machine after its copy was read back from the medium (`copy`).
 use crate::vaultd::{public_at, ENTRY, KEEP};
 use crate::{agent::json_string, privcmd, privd, sub};
 use std::collections::BTreeMap;
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -50,7 +51,9 @@ asks on console 12, as \\fBrang priv\\fR does, and names the entry; no answer ho
 .PP
 \\fBinit\\fR makes the key, and a passphrase. The passphrase is shown on console 12, once, to be written on paper and typed
 back; the copy of the key goes to the file that is named, on a medium that is not the disk of
-this machine, and is read back from it. Before that there is no vault. \\fBWith the disk, or the key, and without that copy
+this machine, and is read back from it. Before that there is no vault. Look that the file is there before the stick is put away:
+a program that asks in the place of \\fBrang vault\\fR can leave you without it, and \\fBrang vault export\\fR makes another one as long as
+this machine has the key. \\fBWith the disk, or the key, and without that copy
 and its passphrase every secret is lost\\fR: nobody can open them. Mount a USB stick first, with
 \\fBdoas mount\\fR; it has to be yours to write to. Without a stick, \\-\\-same\\-disk lets the copy be on the disk, where it is of no use
 when the disk fails: carry it away. As long as it is there, \\fBrang vault\\fR says so.
@@ -208,7 +211,7 @@ impl Vault {
             let kept = self.git(&["cat-file", "blob", &of])?;
             // As the .gitattributes of the commit says: the one on the disk was changed by itself too.
             if now != kept && self.git(&["--attr-source=HEAD", "cat-file", "--filters", &of]).is_ok_and(|made| made == now) {
-                self.put(Path::new(&file), &kept)?;
+                self.put(Path::new(&file), &kept, true)?;
             }
         }
         std::fs::create_dir_all(&info).and_then(|()| std::fs::write(info.join("attributes"), RULES)).map_err(at(&info))
@@ -255,19 +258,26 @@ impl Vault {
         no(format!("git does not have {} as it is on the disk; nothing was changed", path.display()))
     }
 
-    /// A new file in the place of `file`, on the disk when this returns. Until then it is in .git,
-    /// where a remote can put nothing.
-    fn put(&self, file: &Path, bytes: &[u8]) -> Result<(), Fail> {
+    /// Makes `file`, on the disk when this returns. Until then it is in .git, where a remote can put
+    /// nothing. Only `over`, for a caller that knows that git has what is there, does it take the
+    /// place of something.
+    fn put(&self, file: &Path, bytes: &[u8], over: bool) -> Result<(), Fail> {
         let path = self.path(file)?;
         let dir = path.parent().unwrap_or(&self.store);
-        let new = self.store.join(".git/vault.new");
+        let new = self.store.join(format!(".git/vault.new.{}", std::process::id()));
         let write = || {
             DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
             let _ = std::fs::remove_file(&new);
             let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
             f.write_all(bytes)?;
             f.sync_all()?;
-            std::fs::rename(&new, &path)?;
+            if over {
+                std::fs::rename(&new, &path)?;
+            } else {
+                // Unlike a rename, a link does not take the place of a file.
+                let made = std::fs::hard_link(&new, &path);
+                std::fs::remove_file(&new).and(made)?;
+            }
             File::open(dir)?.sync_all()
         };
         write().map_err(at(&path))
@@ -289,29 +299,36 @@ impl Vault {
     }
 
     fn init(&self, to: &str, same_disk: bool, err: &mut dyn Write) -> Result<String, Fail> {
+        let mut said = Vec::new();
+        // After a power cut there can be a key without its public half, and the other way round when
+        // root took a key away: the daemon looks, and puts that right.
+        match ask(&[KEEP, ""], Some(b""), &mut said) {
+            Err((code, e)) if !e.is_empty() && !self.public.exists() => return Err((code, e)),
+            _ => {}
+        }
         let has_key = self.public.exists();
         if has_key && self.store.join(".git").exists() {
             return no("there is a vault already: rang vault export makes another copy of its key");
         }
         if !has_key {
             if to.is_empty() {
-                return no("there is no key: rang vault init <copy>, or rang vault import <copy>");
+                return no(String::from_utf8_lossy(&said).replace("rang vault: ", "").trim());
             }
             if self.store.exists() {
                 return no(format!("{} is there, for a key this machine does not have: rang vault import", self.store.display()));
             }
             let copy = self.copy("vault-init", to, same_disk, err)?;
-            let kept = ask(&[KEEP, ""], Some(&copy), err);
-            if let Err((code, e)) = kept.or_else(|e| self.key().map(|_| Vec::new()).map_err(|_| e)) {
-                return Err((code, format!("{e}\nThe key was not kept. rang vault init, without a file, looks again; if it finds none, {to} is a copy of nothing")));
-            }
+            // Also when there is a key now: it can be the one of another init, or of an import.
+            ask(&[KEEP, ""], Some(&copy), err).map_err(|(code, e)| (code, format!("{e}\nDO NOT RELY ON {to}: it can be the copy of nothing. rang vault init, without a file, looks whether there is a key; if there is, rang vault export makes a copy of it").trim_start().into()))?;
         }
         DirBuilder::new().recursive(true).mode(0o700).create(&self.store).map_err(at(&self.store))?;
         self.git(&["init", "-q", "-b", BRANCH])?;
         self.own()?;
-        self.put(Path::new(RECIPIENTS), self.key()?.as_bytes())?;
+        self.settle("what was there")?;
+        self.put(Path::new(RECIPIENTS), self.key()?.as_bytes(), true)?;
         self.settle("a new vault")?;
-        Ok(if has_key { "the vault is there; the key was".into() } else { format!("the vault is there. {to} is the copy of its key: keep it and the paper with the passphrase in two places, neither of them this machine") })
+        let unused = if to.is_empty() { "" } else { ". No copy of it was written: rang vault export" };
+        Ok(if has_key { format!("the vault is there; the key was{unused}") } else { format!("the vault is there. {to} is the copy of its key: keep it and the paper with the passphrase in two places, neither of them this machine") })
     }
 
     /// Has a copy of the key made and writes it to `to`. Returns what was read back.
@@ -332,6 +349,10 @@ impl Vault {
         }
         // Before the person writes a passphrase down for nothing.
         let mut f = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(&path).map_err(at(&path))?;
+        // Another command with this file: what it writes is neither written over nor removed below.
+        if matches!(f.try_lock(), Err(TryLockError::WouldBlock)) || f.metadata().map_err(at(&path))?.len() > 0 {
+            return no(format!("{to} is written by another command"));
+        }
         let shown = path.to_string_lossy();
         let mut parts = vec![verb, "", &shown];
         parts.extend(here.then_some("same-disk"));
@@ -372,9 +393,6 @@ impl Vault {
         if there && !replace {
             return no(format!("there is an entry {name} already; --replace puts the new secret in its place"));
         }
-        if there {
-            self.committed(&file)?;
-        }
         let mut entry = secret()?;
         entry.extend(format!("{NAME_LINE}{name}\n").bytes());
         let mut age = Command::new("age");
@@ -383,7 +401,10 @@ impl Vault {
         if bytes.len() > ENTRY {
             return no(format!("too long: an entry has at most {ENTRY} bytes, encrypted; nothing was kept"));
         }
-        self.put(&file, &bytes)?;
+        if there {
+            self.committed(&file)?;
+        }
+        self.put(&file, &bytes, there)?;
         self.settle(&format!("{} {name}", if there { "replace" } else { "add" }))?;
         self.committed(&file)?;
         Ok(format!("{name} is kept{}", if there { "; git has the old one" } else { "" }))
@@ -453,6 +474,12 @@ impl Vault {
         Ok(said.join("\n"))
     }
 
+    /// Whether nothing has this name: on the disk, in the index, here or on the other side.
+    fn free(&self, file: &str) -> Result<bool, Fail> {
+        let known = |of: &str| self.git(&["cat-file", "-e", &format!("{of}:{file}")]).is_ok();
+        Ok(self.store.join(file).symlink_metadata().is_err() && self.git(&["ls-files", "-z", "--", file])?.is_empty() && !known("HEAD") && !known("MERGE_HEAD"))
+    }
+
     /// Brings `theirs` in. What was changed on both sides cannot be merged, being encrypted: ours
     /// keeps its name, and theirs gets one of its own.
     fn merge(&self, theirs: &str, said: &mut Vec<String>) -> Result<(), Fail> {
@@ -476,12 +503,19 @@ impl Vault {
                 let name = path.strip_suffix(".age").unwrap_or(path);
                 let say = shown(name);
                 if let Some(blob) = ours.or(their) {
-                    self.put(Path::new(path), &self.git(&["cat-file", "blob", blob])?)?;
+                    // Git put there what it has; before the merge everything was committed (`ready`).
+                    self.put(Path::new(path), &self.git(&["cat-file", "blob", blob])?, true)?;
                 }
                 if let (Some(_), Some(blob)) = (ours, their) {
-                    let other = format!("{name}.{commit}");
-                    let file = format!("{other}{}", &path[name.len()..]);
-                    self.put(Path::new(&file), &self.git(&["cat-file", "blob", blob])?)?;
+                    let mut other = format!("{name}.{commit}");
+                    let file = |other: &str| format!("{other}{}", &path[name.len()..]);
+                    let mut n = 1;
+                    while !self.free(&file(&other))? {
+                        n += 1;
+                        other = format!("{name}.{commit}.{n}");
+                    }
+                    let file = file(&other);
+                    self.put(Path::new(&file), &self.git(&["cat-file", "blob", blob])?, false)?;
                     said.push(format!("{say} was changed on two machines. BOTH ARE KEPT: {say} is the one of this machine, {} the other one", shown(&other)));
                     paths.push(file);
                 } else {
@@ -602,7 +636,7 @@ mod tests {
         d
     }
     fn keep(v: &Vault, name: &str, text: &str) {
-        v.put(&file(name).unwrap(), text.as_bytes()).unwrap();
+        v.put(&file(name).unwrap(), text.as_bytes(), true).unwrap();
         v.settle(&format!("add {name}")).unwrap();
     }
     fn holds(v: &Vault, name: &str) -> String {
@@ -677,6 +711,72 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// The commit in the name is the last one of the remote. A name with it can be on this side; that
+    /// it is on the other side, in that very commit, is for the next test, which asks `free`.
+    #[test]
+    fn the_name_for_the_other_one_of_two_is_never_that_of_a_third() {
+        if no_git("the_name_for_the_other_one") {
+            return;
+        }
+        let d = dir("third");
+        let (a, b) = two(&d, &["bank", "card", "mail", "wifi"]);
+        for n in ["bank", "wifi", "mail", "card"] {
+            keep(&a, n, &format!("{n} of a"));
+            keep(&b, n, &format!("{n} of b"));
+        }
+        std::fs::write(a.store.join(RECIPIENTS), "age1a\n").unwrap();
+        std::fs::write(b.store.join(RECIPIENTS), "age1b\n").unwrap();
+        a.settle("x").unwrap();
+        a.git(&["push", "-q", "origin", "HEAD:refs/heads/main"]).unwrap();
+        let commit = a.word(&["rev-parse", "--short=10", "HEAD"]).unwrap();
+        // In the way: entries, a directory, a file git does not know, and a link.
+        let on = |name: &str| format!("{name}.{commit}");
+        keep(&b, &on("bank"), "a third");
+        keep(&b, &format!("{}.2", on("bank")), "a fourth");
+        std::fs::create_dir(b.store.join(format!("{}.age", on("wifi")))).unwrap();
+        std::fs::write(b.store.join(format!("{RECIPIENTS}.{commit}")), "mine").unwrap();
+        std::os::unix::fs::symlink("nowhere", b.store.join(format!("{}.age", on("card")))).unwrap();
+        let said = b.sync().unwrap();
+        for (name, other) in [("bank", format!("{}.3", on("bank"))), ("wifi", format!("{}.2", on("wifi"))), ("card", format!("{}.2", on("card"))), ("mail", on("mail"))] {
+            assert!(said.contains(&format!("BOTH ARE KEPT: {name} is the one of this machine, {other} the other one")), "{said}");
+            assert_eq!((holds(&b, name), holds(&b, &other)), (format!("{name} of b"), format!("{name} of a")));
+        }
+        assert_eq!((holds(&b, &on("bank")), holds(&b, &format!("{}.2", on("bank")))), ("a third".into(), "a fourth".into()));
+        let of = |f: String| std::fs::read_to_string(b.store.join(f)).unwrap();
+        assert_eq!((of(format!("{RECIPIENTS}.{commit}")), of(format!("{RECIPIENTS}.{commit}.2")), of(RECIPIENTS.into())), ("mine".into(), "age1a\n".into(), "age1b\n".into()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_the_index_or_one_of_the_two_sides_has_is_not_free() {
+        if no_git("a_name_that_the_index") {
+            return;
+        }
+        let d = dir("free");
+        let (a, b) = two(&d, &["bank", "of-both"]);
+        keep(&a, "bank", "1");
+        keep(&a, "of-them", "1");
+        a.rm("of-both").unwrap();
+        a.sync().unwrap();
+        keep(&b, "bank", "2");
+        keep(&b, "of-us", "1");
+        b.git(&["fetch", "-q", "origin"]).unwrap();
+        assert!(b.git(&["merge", "-q", "-m", "sync", "origin/main"]).is_err());
+        // Not on the disk: `of-both` is only in HEAD now, `staged` only in the index, and `of-them`,
+        // out of the index, only on their side.
+        std::fs::write(b.store.join("staged.age"), "1").unwrap();
+        b.git(&["add", "staged.age"]).unwrap();
+        b.git(&["rm", "-q", "--cached", "of-them.age"]).unwrap();
+        for f in ["staged.age", "of-them.age", "of-us.age"] {
+            std::fs::remove_file(b.store.join(f)).unwrap();
+        }
+        assert!(!b.store.join("of-both.age").exists());
+        for (f, free) in [("of-both.age", false), ("staged.age", false), ("of-them.age", false), ("of-us.age", false), ("bank.age", false), ("other.age", true)] {
+            assert_eq!(b.free(f).unwrap(), free, "{f}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn a_command_that_was_stopped_is_finished_or_undone_by_the_next() {
         if no_git("a_command_that_was_stopped") {
@@ -685,7 +785,7 @@ mod tests {
         let d = dir("stopped");
         let (a, b) = two(&d, &["bank"]);
         // Written, not committed.
-        a.put(Path::new("late.age"), b"late").unwrap();
+        a.put(Path::new("late.age"), b"late", false).unwrap();
         // No secret in clear goes along with it.
         std::fs::write(a.store.join("clear.txt"), "clear").unwrap();
         a.ready().unwrap();
@@ -735,10 +835,10 @@ mod tests {
         b.committed(Path::new("crlf2.age")).unwrap();
         for name in ["link", "dir/mine"] {
             let f = file(name).unwrap();
-            assert!(b.put(&f, b"x").unwrap_err().1.contains("is a link"));
+            assert!(b.put(&f, b"x", true).unwrap_err().1.contains("is a link"));
             assert!(b.rm(name).unwrap_err().1.contains("is a link") && b.show(name, true, &mut Vec::new(), &mut Vec::new()).unwrap_err().1.contains("is a link"));
         }
-        b.put(Path::new("bank.age"), b"new").unwrap();
+        b.put(Path::new("bank.age"), b"new", true).unwrap();
         assert_eq!(std::fs::read_to_string(home.join("mine.age")).unwrap(), "mine");
         b.sync().unwrap();
 
@@ -746,7 +846,7 @@ mod tests {
         let c = machine(&d, "c");
         let clone = Command::new("git").args(["-c", "core.autocrlf=true", "clone", "-q", "-b", "main", "-c", "core.autocrlf=true"]).arg(d.join("remote")).arg(&c.store).status();
         assert!(clone.unwrap().success() && holds_not(&c, "crlf", crlf));
-        c.put(Path::new("wifi.age"), b"by hand").unwrap();
+        c.put(Path::new("wifi.age"), b"by hand", true).unwrap();
         c.ready().unwrap();
         assert_eq!((holds(&c, "crlf"), holds(&c, "crlf2"), holds(&c, "wifi")), (crlf.into(), crlf.into(), "by hand".into()));
         c.sync().unwrap();
@@ -773,7 +873,15 @@ mod tests {
         assert!(v.add("bank", false).unwrap_err().1.contains("--replace"));
         // Somebody told git to leave entries out.
         std::fs::write(v.store.join(".gitignore"), "*.age\n").unwrap();
-        v.put(Path::new("x.age"), b"1").unwrap();
+        v.put(Path::new("x.age"), b"1", false).unwrap();
+        // What is new takes the place of nothing, not of a link either; and leaves nothing in .git.
+        std::os::unix::fs::symlink("nowhere", v.store.join("way")).unwrap();
+        std::fs::create_dir(v.store.join("dir.age")).unwrap();
+        for way in ["bank.age", "way", "dir.age"] {
+            assert!(v.put(Path::new(way), b"2", false).is_err(), "{way}");
+        }
+        assert_eq!(holds(&v, "bank"), "1");
+        assert!(!std::fs::read_dir(v.store.join(".git")).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().starts_with("vault.new")));
         assert!(v.committed(Path::new("x.age")).is_err());
         v.rm("x").unwrap();
         assert_eq!(v.git(&["show", "HEAD~1:x.age"]).unwrap(), b"1");
@@ -791,6 +899,11 @@ mod tests {
         let to = v.public.with_file_name("copy");
         let copy = |to: &Path, same| v.copy("vault-init", to.to_str().unwrap(), same, &mut Vec::new()).unwrap_err().1;
         assert!(copy(&v.public, true).ends_with("is there already"));
+        // Nor one that another command is about to write: it stays.
+        let other = File::create(&to).unwrap();
+        other.lock().unwrap();
+        assert!(copy(&to, true).contains("by another command") && to.exists());
+        drop(other);
         // Where there is no daemon, nothing is left of the file; nor is a file in the way that a
         // command left empty when it was stopped.
         std::fs::write(&to, "").unwrap();

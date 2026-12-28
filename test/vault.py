@@ -171,7 +171,10 @@ ask import import /mnt/stick/copy
     m.yes()
     m.type_back(passphrase)
     out = m.run(r"""
-answer import; echo "SAME-KEY: $(doas cmp $K/secrets/vault.key /root/vault.key && doas cmp $P/vault.pub /root/vault.pub && echo yes)"; doas rm /root/vault.key /root/vault.pub
+answer import; echo "SAME-KEY: $(doas cmp $K/secrets/vault.key /root/vault.key && doas cmp $P/vault.pub /root/vault.pub && echo yes)"
+doas rm $P/vault.pub; HOME=~/three rang vault init 2>&1 | sed 's/^/HALF: /'; echo "PUBLIC: $(doas cmp $P/vault.pub /root/vault.pub && echo same)"
+doas rm $P/vault.pub; doas rc-service os-privd restart >/dev/null 2>&1; i=0; until [ -e $P/vault.pub ] || [ $i -ge 30 ]; do i=$((i + 1)); sleep 1; done
+echo "STARTED: $(doas cmp $P/vault.pub /root/vault.pub && echo same)"; rm -rf ~/three; doas rm /root/vault.key /root/vault.pub
 mkdir -p ~/two/.passage; git clone -q -b main ~/remote ~/two/.passage/store
 HOME=~/two rang vault add --replace bank/card < $S/s2; HOME=~/two rang vault sync; echo "TWO: $?"
 rang vault add --replace bank/card < $S/s3; echo "REPLACED: $?"
@@ -181,6 +184,7 @@ echo "OTHER: $(rang vault list | grep '^bank/card\.')"
 ask mine show --pipe bank/card
 """, 180)
     check("the copy and its passphrase give a machine the key", m.rc("import", out) == "0" and field(out, "SAME-KEY") == "yes", out)
+    check("a key without its public half, as a power cut leaves it: init finds it, and so does the daemon at its start", "HALF: the vault is there; the key was" in out and (field(out, "PUBLIC"), field(out, "STARTED")) == ("same", "same"), out)
     other = field(out, "OTHER") or "none"
     check("Done-check: after a second machine changed the same entry, rang vault sync keeps both and says so", (field(out, "TWO"), field(out, "SYNC")) == ("0", "0")
           and f"BOTH ARE KEPT: bank/card is the one of this machine, {other} the other one" in out and re.findall(r"^LIST: (.*)$", out, re.M) == ["bank/card", other, "mail/me"], out)

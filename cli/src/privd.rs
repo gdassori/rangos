@@ -1005,10 +1005,14 @@ impl Daemon {
     }
 
     /// The end of `vault-init`, which was asked about: who has the bytes of the copy sends them
-    /// back, and the key becomes the key of this machine.
+    /// back, and the key becomes the key of this machine. With no bytes, `rang vault` asks whether
+    /// there is a key.
     fn keep(&self, uid: u32, by: &str, copy: &[u8]) -> (u8, String) {
-        let Some(key) = vaultd::waiting(Path::new("/"), copy) else { return (1, "this is not the copy of a new key: rang vault init".into()) };
-        let done = self.write(&format!("\"event\":\"vault-keep\",\"uid\":{uid},\"by\":{}", js(by))).and_then(|_| vaultd::keep(Path::new("/"), &key));
+        let root = Path::new("/");
+        let done = vaultd::settle(root).and_then(|_| vaultd::waiting(root, copy)).and_then(|key| {
+            self.write(&format!("\"event\":\"vault-keep\",\"uid\":{uid},\"by\":{}", js(by)))?;
+            vaultd::keep(root, &key)
+        });
         done.map_or_else(|e| (1, e), |()| (0, String::new()))
     }
 
@@ -1100,6 +1104,7 @@ fn listen() -> io::Result<()> {
     words(&dir)?;
     let log = Log { file: "/var/log/priv.log".into(), head: dir.join("log.head") };
     let _ = log.mend(); // if not now, before the next line
+    let _ = vaultd::settle(Path::new("/")); // if not now, at the next request
     // Append-only, where the filesystem has that.
     let _ = OpenOptions::new().append(true).create(true).mode(0o600).open(&log.file).and_then(|_| tool("chattr").arg("+a").arg(&log.file).status());
     let daemon = Arc::new(Daemon { policy: format!("/etc/{id}/priv.policy").into(), dir, log, files: Mutex::default(), queue: Mutex::default() });

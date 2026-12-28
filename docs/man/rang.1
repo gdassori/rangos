@@ -416,7 +416,9 @@ asks on console 12, as \fBrang priv\fR does, and names the entry; no answer hold
 .PP
 \fBinit\fR makes the key, and a passphrase. The passphrase is shown on console 12, once, to be written on paper and typed
 back; the copy of the key goes to the file that is named, on a medium that is not the disk of
-this machine, and is read back from it. Before that there is no vault. \fBWith the disk, or the key, and without that copy
+this machine, and is read back from it. Before that there is no vault. Look that the file is there before the stick is put away:
+a program that asks in the place of \fBrang vault\fR can leave you without it, and \fBrang vault export\fR makes another one as long as
+this machine has the key. \fBWith the disk, or the key, and without that copy
 and its passphrase every secret is lost\fR: nobody can open them. Mount a USB stick first, with
 \fBdoas mount\fR; it has to be yours to write to. Without a stick, \-\-same\-disk lets the copy be on the disk, where it is of no use
 when the disk fails: carry it away. As long as it is there, \fBrang vault\fR says so.
