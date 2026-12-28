@@ -7,10 +7,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$ROOT/out/test"
 tmp=$(mktemp -d "$ROOT/out/test/apk-channels.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
-docker run --rm --tmpfs /work:rw,nosuid,nodev,noexec,mode=0700 \
-    -e ID="$PRODUCT_ID" -e ARCH="$ARCH" -v "$ROOT/scripts:/scripts:ro" -v "$ROOT/packaging:/packaging:ro" \
-    -v "$ROOT/test/fixtures/apk-channels/build.sh:/build.sh:ro" -v "$tmp:/out" \
-    "alpine:${ALPINE_BRANCH#v}" sh -eu /build.sh
+sh "$ROOT/test/fixtures/apk-channels/build.sh" "$tmp"
 # The extra disk is /dev/vda in test/run.sh. The repository files are static
 # and the guest trusts only the disposable pin. Test stable's own working
 # index before rejecting the beta-only package (not merely a broken repo).

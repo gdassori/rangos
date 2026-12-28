@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from apk_identity import body_digest
 
 CHANNELS = ("stable", "beta")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -22,7 +23,8 @@ KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+@-]*\.rsa\.pub")
 APK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]*\.apk")
 INPUTS = ("packaging", "scripts/apk-build-channels", "scripts/apk-channels",
           "scripts/apk-repo", "scripts/apk-site-stage", "keys/apk", "recipe.conf",
-          ".github/workflows/vm.yml")
+          "scripts/apk_identity.py", "scripts/apk-release-stage", "recipe/tools.lock",
+          ".github/workflows/apk-release.yml")
 
 
 def require(ok, message):
@@ -73,6 +75,36 @@ def validate(source, arch, pin, digest):
             regular(p)
 
 
+def file_sha(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def immutable(source, target, arch, pin):
+    """Check all channel identities before replacing any paths."""
+    seen = {}
+    for previous in (target, source):
+        for channel in CHANNELS:
+            repo = previous / channel / arch
+            if not repo.exists():
+                continue
+            directory(repo)
+            for package in repo.glob("*.apk"):
+                regular(package)
+                checksum = body_digest(package)
+                require(seen.setdefault(package.name, checksum) == checksum,
+                        f"published version changed: {package.name}")
+                old = target / channel / arch / package.name
+                if previous == source and old.exists():
+                    old_pin = target / "keys" / pin.name
+                    # The builder reuses already-published bytes before creating
+                    # the signed index when the pin is unchanged. Check that
+                    # guarantee, do not alter index/file pairs here.
+                    if old_pin.is_file() and not old_pin.is_symlink() and old_pin.read_bytes() == pin.read_bytes():
+                        require(file_sha(old) == file_sha(package),
+                                f"published bytes not reused: {channel}/{package.name}")
+
+
 def stage(source, site, arch, pin, digest):
     validate(source, arch, pin, digest)
     directory(site)
@@ -93,6 +125,7 @@ def stage(source, site, arch, pin, digest):
     marker = target / "source.sha256"
     if marker.exists() or marker.is_symlink():
         regular(marker)
+    immutable(source, target, arch, pin)
     with tempfile.TemporaryDirectory(prefix=".apk-stage-", dir=site) as tmp:
         replacement = Path(tmp) / "public"
         shutil.copytree(source, replacement)

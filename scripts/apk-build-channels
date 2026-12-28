@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from apk_identity import body_digest
 
 CHANNELS = ("stable", "beta")
 NAME = re.compile(r"[a-z0-9][a-z0-9+._-]{0,127}")
@@ -37,7 +38,7 @@ def regular(path):
     require(path.is_file() and not path.is_symlink(), f"not a regular file: {path}")
 
 
-def metadata(package):
+def metadata(package, product):
     real_dir(package)
     manifest = package / "package.json"
     regular(manifest)
@@ -50,15 +51,17 @@ def metadata(package):
     data = json.loads(manifest.read_text(encoding="utf-8"), object_pairs_hook=unique)
     require(isinstance(data, dict) and set(data) == {"name", "version", "description", "license", "epoch"},
             f"unexpected metadata fields: {package}")
+    require(isinstance(data["name"], str), "package name must be text")
+    data["name"] = data["name"].replace("@PRODUCT_ID@", product)
     for key, pattern in (("name", NAME), ("version", VERSION), ("description", TEXT), ("license", TEXT)):
         require(isinstance(data[key], str) and pattern.fullmatch(data[key]), f"invalid {key}: {package}")
-    require(data["name"] == package.name, f"package name does not match directory: {package}")
+    require(data["name"] == package.name.replace("@PRODUCT_ID@", product), f"package name does not match directory: {package}")
     require(type(data["epoch"]) is int and 0 < data["epoch"] < 2**31, f"invalid build epoch: {package}")
     require({p.name for p in package.iterdir()} == {"package.json", "payload"}, f"unexpected package entry: {package}")
     return data
 
 
-def payload_files(package):
+def payload_files(package, product):
     root = package / "payload"
     real_dir(root)
     files = []
@@ -66,7 +69,7 @@ def payload_files(package):
     # than silently omitting data. Only the data-package area is supported.
     def walk(directory):
         for path in sorted(directory.iterdir()):
-            rel = path.relative_to(root)
+            rel = Path(*(p.replace("@PRODUCT_ID@", product) for p in path.relative_to(root).parts))
             require(all(COMPONENT.fullmatch(p) for p in rel.parts), f"invalid payload path: {rel}")
             mode = path.lstat().st_mode
             if stat.S_ISDIR(mode):
@@ -82,7 +85,8 @@ def payload_files(package):
     return files
 
 
-def inventory(root):
+def inventory(root, product):
+    require(NAME.fullmatch(product), "invalid product id")
     real_dir(root)
     result = {}
     for channel in CHANNELS:
@@ -90,12 +94,16 @@ def inventory(root):
         real_dir(directory)
         recipes = []
         paths = set()
+        names = set()
         for package in sorted(directory.iterdir()):
-            info = metadata(package)
-            files = payload_files(package)
-            overlap = paths.intersection(rel for _, rel in files)
-            require(not overlap, f"overlapping payloads within {channel}: {sorted(str(x) for x in overlap)}")
-            paths.update(rel for _, rel in files)
+            info = metadata(package, product)
+            require(info["name"] not in names, f"duplicate package name: {info['name']}")
+            names.add(info["name"])
+            files = payload_files(package, product)
+            for _, rel in files:
+                require(not any(rel == old or rel in old.parents or old in rel.parents for old in paths),
+                        f"overlapping payloads within {channel}: {rel}")
+                paths.add(rel)
             recipes.append((info, files))
         require(recipes, f"empty channel: {channel}")
         result[channel] = recipes
@@ -116,10 +124,18 @@ def stream_tar(directory, names, epoch, destination, kind):
     with raw.open("wb") as out:
         subprocess.run(["tar", "--format=" + ("pax" if kind == "hash" else "ustar"),
                         "--sort=name", f"--mtime=@{epoch}", "--owner=0", "--group=0", "--numeric-owner",
-                        *(["--pax-option=delete=atime,delete=ctime"] if kind == "hash" else []),
+                        *(["--pax-option=exthdr.name=%d/PaxHeaders/%f,atime:=0,ctime:=0"] if kind == "hash" else []),
                         "-C", str(directory), "-cf", "-", *names], check=True, stdout=out)
     with raw.open("rb") as src, filtered.open("wb") as out:
-        rc = subprocess.run(["abuild-tar", "--" + kind], stdin=src, stdout=out).returncode
+        # abuild-tar --cut truncates when both descriptors are regular
+        # files. Its one small control member fits in memory; run() feeds
+        # it through a pipe and checks the actual child status. For the
+        # potentially large data tar, keep the already tested file input.
+        command = ["abuild-tar", "--" + kind]
+        if kind == "cut":
+            rc = subprocess.run(command, input=src.read(), stdout=out).returncode
+        else:
+            rc = subprocess.run(command, stdin=src, stdout=out).returncode
     # Alpine abuild-tar --hash can return 1 despite producing a complete tar;
     # the subsequent apk verify and real fixture must still accept the bytes.
     require((rc == 0 or kind == "hash" and rc == 1) and filtered.stat().st_size > 0,
@@ -129,7 +145,7 @@ def stream_tar(directory, names, epoch, destination, kind):
             shutil.copyfileobj(src, zipped)
 
 
-def make_package(info, files, key, work, dest):
+def make_package(info, files, key, work, dest, url, verify_keys):
     work.mkdir()
     payload = work / "data"
     payload.mkdir()
@@ -151,21 +167,47 @@ def make_package(info, files, key, work, dest):
     control.mkdir()
     (control / ".PKGINFO").write_text(
         f"pkgname = {info['name']}\npkgver = {info['version']}\npkgdesc = {info['description']}\n"
-        f"url = https://github.com/gdassori/rangos\nbuilddate = {info['epoch']}\nsize = {size}\n"
+        f"url = {url}\nbuilddate = {info['epoch']}\nsize = {size}\n"
         f"arch = noarch\norigin = {info['name']}\nlicense = {info['license']}\n"
         f"datahash = {hashlib.sha256(data.read_bytes()).hexdigest()}\n", encoding="utf-8")
     zeros(control)
     signed = work / "control.tar.gz"
     stream_tar(control, [".PKGINFO"], info["epoch"], signed, "cut")
     subprocess.run(["abuild-sign", "-k", str(key), str(signed)], check=True, stdout=subprocess.DEVNULL)
-    with (dest / f"{info['name']}-{info['version']}.apk").open("xb") as out:
+    package = dest / f"{info['name']}-{info['version']}.apk"
+    with package.open("xb") as out:
         for part in (signed, data):
             with part.open("rb") as src:
                 shutil.copyfileobj(src, out)
+    # --hash can end with status 1 when it has produced a valid data tar.
+    # Prove the resulting package is valid immediately; never accept just rc 1.
+    subprocess.run(["apk", "--keys-dir", str(verify_keys), "verify", str(package)],
+                   check=True, stdout=subprocess.DEVNULL)
+    return package
+
+
+def reuse(package, channel, arch, previous, key, verify_keys):
+    if previous is None:
+        return
+    old = previous / channel / arch / package.name
+    if not old.exists() and not old.is_symlink():
+        return
+    regular(old)
+    require(body_digest(old) == body_digest(package), f"published version changed: {channel}/{package.name}")
+    old_pin = previous / "keys" / (key.name + ".pub")
+    if old_pin.is_file() and not old_pin.is_symlink() and old_pin.read_bytes() == Path(str(key) + ".pub").read_bytes():
+        # Keep the byte-identical published package before building the index,
+        # so the index describes the exact package bytes we publish.
+        shutil.copyfile(old, package)
+        subprocess.run(["apk", "--keys-dir", str(verify_keys), "verify", str(package)],
+                       check=True, stdout=subprocess.DEVNULL)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--product-id", required=True)
+    parser.add_argument("--repo-url", default="https://example.invalid/fixture")
+    parser.add_argument("--previous", type=Path, help="published public tree, read-only")
     parser.add_argument("--check", action="store_true", help="validate the reviewed recipes, without signing")
     parser.add_argument("packaging", type=Path)
     parser.add_argument("key", type=Path, nargs="?")
@@ -173,7 +215,8 @@ def main():
     parser.add_argument("destination", type=Path, nargs="?")
     args = parser.parse_args()
     try:
-        recipes = inventory(args.packaging)
+        recipes = inventory(args.packaging, args.product_id)
+        require(re.fullmatch(r"https://[A-Za-z0-9._/-]+", args.repo_url), "invalid repository URL")
         if args.check:
             require(args.key is None and args.arch is None and args.destination is None, "check needs only the packaging directory")
             print("ok   - reviewed stable and beta recipe inventories validated")
@@ -186,11 +229,16 @@ def main():
         require(not args.destination.exists() and not args.destination.is_symlink(), "destination already exists")
         with tempfile.TemporaryDirectory(prefix="apk-build-") as temp:
             work = Path(temp)
+            verify_keys = work / "verify-keys"
+            verify_keys.mkdir()
+            shutil.copyfile(Path(str(key) + ".pub"), verify_keys / (key.name + ".pub"))
             for channel, packages in recipes.items():
                 dest = work / channel
                 dest.mkdir()
                 for info, files in packages:
-                    make_package(info, files, key, work / (channel + "-" + info["name"]), dest)
+                    package = make_package(info, files, key, work / (channel + "-" + info["name"]), dest,
+                                           args.repo_url, verify_keys)
+                    reuse(package, channel, args.arch, args.previous, key, verify_keys)
             script = Path(__file__).resolve().with_name("apk-channels")
             subprocess.run(["sh", str(script), str(key), args.arch, str(args.destination),
                             str(work / "stable"), str(work / "beta")], check=True)

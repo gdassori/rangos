@@ -1,0 +1,2 @@
+# F132: the root filesystem of the desktop is made a second time and is the same, and its font caches are used (no VM).
+test/verify-root.sh
