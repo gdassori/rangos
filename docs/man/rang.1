@@ -145,6 +145,9 @@ The order: a name equal to the word, then a name starting with it, then a word i
 .IP
 What Enter would run is an argv whose first element is an absolute path; every other element is a word of the line or of the row's own command, never a string read by a shell. The one exception is the row \(lqRun in a shell\(rq, shown first when the line holds |, >, &&, ; or $( outside quotes: it hands the line, as one argument after \-lc, to the login shell of the account, which is read from /etc/passwd for the user the launcher runs as (when that names no shell that can be run, the row says so and runs nothing). With \-\-json the output is an array, one row per line, each with \fBkind\fR, \fBname\fR and, for a row that runs something, \fBargv\fR first; \fBaction\fR is run, offer, alias, note or none (with \fBerror\fR saying why; the \fBargv\fR of a system action that is not built is there too). For an offer \fBao\fR is asked: the row has \fBinstall_argv\fR and \fBtry_argv\fR as \(lqao which \-\-json\(rq gives them, or \fBno_install\fR with the reason. The first row, on which Enter acts when no other was chosen, has \fBdefault\fR with its place, 0.
 .TP
+.B rang launcher query --json --state
+Reports the current configured theme, palette, gradient and motion duration from the same read-only UI state as rang theme --json. It does not open a window or measure a frame. The foot-hosted skin uses the generated palette and does not animate; the surface skin is a separate task.
+.TP
 .B rang launcher bench \fR[\-\-json]
 Measures the launcher on a made-up system of 15000 rows written under the temporary directory and removed afterwards: \fBindex_ms\fR, the time to read all the rows when they were read before (the 95th percentile of 20 runs; budget 30), and \fBkeystroke_p95_ms\fR, the time from a typed line to its rows (the 95th percentile of 600 lines; budget 16). Exit status 1 when over a budget. It uses no network.
 .PP
