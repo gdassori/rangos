@@ -11,14 +11,15 @@
 //! compositor, over which nothing is ever said, is closed then).
 use crate::cli::PRODUCT_ID;
 use crate::window::FOOT;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use view_core::sanitize;
 
 /// The three words.
@@ -26,6 +27,10 @@ pub const WORDS: [&str; 3] = ["show", "hide", "toggle"];
 
 /// A caller that says nothing, or a box that does not end, is waited for this long.
 const PATIENCE: Duration = Duration::from_secs(2);
+
+/// The one before, of a desktop that is just ending, is waited for this long: it waits
+/// `PATIENCE` for its box.
+const BEFORE: Duration = Duration::from_secs(5);
 
 fn runtime() -> Result<PathBuf, String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
@@ -143,19 +148,43 @@ fn window() -> io::Result<Shown> {
     Shown::start(foot)
 }
 
-/// The socket, which only the user can reach. One that nobody answers on is left from before.
-fn listen(path: &Path) -> Result<UnixListener, String> {
-    if UnixStream::connect(path).is_ok() {
-        return Err("it is running already".to_string());
+/// The socket, which only the user can reach, and the lock that makes its owner the only one:
+/// taken before the socket is touched, given back after it is removed. The file of the lock
+/// stays. (The lock is not inherited: std opens files with close-on-exec.)
+struct Place {
+    listener: UnixListener,
+    path: PathBuf,
+    _alone: File,
+}
+
+impl Drop for Place {
+    // The fields are dropped after this, the lock with them.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
     }
-    let _ = std::fs::remove_file(path);
-    let bound = || {
-        std::fs::create_dir_all(path.parent().unwrap_or(path))?;
-        let listener = UnixListener::bind(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(listener)
-    };
-    bound().map_err(|e: io::Error| format!("{}: {e}", path.display()))
+}
+
+/// Takes the place, or waits for as long as `wait` until it is free.
+fn listen(path: PathBuf, wait: Duration) -> Result<Place, String> {
+    let lock = path.with_extension("lock");
+    let of = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+    std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(|e| of(&path, e))?;
+    let alone = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(&lock).map_err(|e| of(&lock, e))?;
+    let end = Instant::now() + wait;
+    loop {
+        match alone.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            Err(TryLockError::WouldBlock) => return Err("it is running already".to_string()),
+            Err(TryLockError::Error(e)) => return Err(of(&lock, e)),
+        }
+    }
+    // What is there now is of one that was killed.
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).map_err(|e| of(&path, e))?;
+    let place = Place { listener, path, _alone: alone };
+    std::fs::set_permissions(&place.path, std::fs::Permissions::from_mode(0o600)).map_err(|e| of(&place.path, e))?;
+    Ok(place)
 }
 
 /// One caller: its word, what comes of it, and the answer.
@@ -180,9 +209,9 @@ pub fn run(show: bool, err: &mut dyn Write) -> u8 {
     let started = runtime().and_then(|dir| {
         let display = std::env::var_os("WAYLAND_DISPLAY").ok_or("WAYLAND_DISPLAY is not set: this is no graphical session")?;
         let desktop = UnixStream::connect(dir.join(display)).map_err(|e| format!("the desktop does not answer: {e}"))?;
-        Ok((listen(&socket(&dir))?, desktop, socket(&dir)))
+        Ok((listen(socket(&dir), BEFORE)?, desktop))
     });
-    let (listener, desktop, path) = match started {
+    let (place, desktop) = match started {
         Ok(started) => started,
         Err(why) => {
             let _ = writeln!(err, "rang launcher: {why}");
@@ -195,7 +224,7 @@ pub fn run(show: bool, err: &mut dyn Write) -> u8 {
     }
     loop {
         let ended = shown.as_ref().map_or(-1, |s: &Shown| s.ended.as_raw_fd());
-        let mut fds = [reading(listener.as_raw_fd()), reading(desktop.as_raw_fd()), reading(ended)];
+        let mut fds = [reading(place.listener.as_raw_fd()), reading(desktop.as_raw_fd()), reading(ended)];
         if !poll(&mut fds, -1) {
             continue;
         }
@@ -208,7 +237,7 @@ pub fn run(show: bool, err: &mut dyn Write) -> u8 {
             }
         }
         if fds[0].revents != 0 {
-            if let Ok((caller, _)) = listener.accept() {
+            if let Ok((caller, _)) = place.listener.accept() {
                 serve(caller, &mut shown, &mut window);
             }
         }
@@ -216,7 +245,6 @@ pub fn run(show: bool, err: &mut dyn Write) -> u8 {
     if let Some(s) = shown {
         s.end();
     }
-    let _ = std::fs::remove_file(path);
     0
 }
 
@@ -252,14 +280,14 @@ mod tests {
     fn a_word_over_the_socket_and_a_box_that_ends_by_itself() {
         let dir = std::env::temp_dir().join(format!("launcher-resident-{}", std::process::id()));
         let path = socket(&dir);
-        let listener = listen(&path).unwrap();
+        let place = listen(path.clone(), Duration::ZERO).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let at = path.clone();
         let caller = std::thread::spawn(move || [ask(&at, "show").unwrap(), ask(&at, "").unwrap(), ask(&at, "run").unwrap()]);
         let mut shown = None;
         let mut briefly = || Shown::start(Command::new("/bin/true"));
         for _ in 0..3 {
-            serve(listener.accept().unwrap().0, &mut shown, &mut briefly);
+            serve(place.listener.accept().unwrap().0, &mut shown, &mut briefly);
         }
         let no = "the words are show, hide, toggle\n";
         assert_eq!(caller.join().unwrap(), ["", no, no]);
@@ -267,15 +295,73 @@ mod tests {
         let s = shown.unwrap();
         assert!(poll(&mut [reading(s.ended.as_raw_fd())], 5000));
         s.end();
-        // A second one is refused while there is an answer, and takes a socket that has none.
-        assert_eq!(listen(&path).unwrap_err(), "it is running already");
-        // (A child that another test starts at this moment has the old one open until its exec.)
-        drop(listener);
-        assert!((0..500).any(|_| listen(&path).is_ok() || { std::thread::sleep(Duration::from_millis(10)); false }));
         assert_eq!(config(&format!("x:/nonexistent:{}", dir.display())), "/etc/xdg/foot/launcher.ini");
         std::fs::create_dir_all(dir.join("foot")).unwrap();
         std::fs::write(dir.join("foot/launcher.ini"), "").unwrap();
         assert_eq!(config(&format!("x:/nonexistent:{}", dir.display())), format!("{}/foot/launcher.ini", dir.display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Of several that start at once, over a socket that one before them left, one wins, and
+    /// it is the one that is heard.
+    #[test]
+    fn of_several_that_start_at_once_there_is_one() {
+        let dir = std::env::temp_dir().join(format!("launcher-at-once-{}", std::process::id()));
+        for round in 0..50 {
+            let path = socket(&dir.join(round.to_string()));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            drop(UnixListener::bind(&path).unwrap());
+            let start = std::sync::Barrier::new(8);
+            let got: Vec<_> = std::thread::scope(|s| {
+                let one = || {
+                    start.wait();
+                    listen(path.clone(), Duration::ZERO)
+                };
+                let all: Vec<_> = (0..8).map(|_| s.spawn(one)).collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            let (won, lost): (Vec<_>, Vec<_>) = got.into_iter().partition(Result::is_ok);
+            assert_eq!(won.len(), 1, "round {round}");
+            assert!(lost.into_iter().all(|l| l.err().unwrap() == "it is running already"));
+            let place = won.into_iter().next().unwrap().unwrap();
+            let caller = std::thread::spawn(move || ask(&path, "hide").unwrap());
+            place.listener.set_nonblocking(true).unwrap();
+            assert!(poll(&mut [reading(place.listener.as_raw_fd())], 5000), "round {round}: its socket is another one's");
+            serve(place.listener.accept().unwrap().0, &mut None, &mut sleeper);
+            assert_eq!(caller.join().unwrap(), "");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The desktop is left and entered again: the next one waits for the one before, and has a
+    /// socket of its own then. The box does not hold the lock, nor does what else is started.
+    #[test]
+    fn the_next_one_waits_for_the_one_before_and_not_for_its_box() {
+        let dir = std::env::temp_dir().join(format!("launcher-next-{}", std::process::id()));
+        let path = socket(&dir);
+        let first = listen(path.clone(), Duration::ZERO).unwrap();
+        let held = |pid: &str| {
+            let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
+            fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == path.with_extension("lock")))
+        };
+        let box_of_first = sleeper().unwrap();
+        assert!(held("self") && !held(&box_of_first.child.id().to_string()));
+        assert_eq!(listen(path.clone(), Duration::from_millis(100)).err().unwrap(), "it is running already");
+        assert!(path.exists());
+        let next = std::thread::scope(|s| {
+            let next = s.spawn(|| listen(path.clone(), BEFORE));
+            std::thread::sleep(Duration::from_millis(200));
+            drop(first);
+            next.join().unwrap().unwrap()
+        });
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(next);
+        assert!(!path.exists() && path.with_extension("lock").exists());
+        box_of_first.end();
+        // No other failure of the lock is taken for "running already", or for none.
+        std::fs::remove_file(path.with_extension("lock")).unwrap();
+        std::fs::create_dir(path.with_extension("lock")).unwrap();
+        assert!(listen(path.clone(), BEFORE).err().unwrap().contains("launcher.lock: "));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

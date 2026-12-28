@@ -885,7 +885,9 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   emulated, where one look with grim takes 0.3 s of it; not measured yet on a real processor. The test prints the
   number on every run, so CI (KVM) has it. The budget of 50 ms is that of the surface skin (T08.19), which stays.
   `rang launcher show|hide|toggle` answers when it is done, status 1 and the reason if it is not. The launcher's keys
-  start the resident process again if it is gone.
+  start the resident process again if it is gone. There is one of it: it holds a lock (`launcher.lock`, next to the
+  socket) from before it touches the socket until it has removed it. A second one waits 5 s, for the case that the
+  desktop was left and entered again and the first is still ending its window, and then says that it is running already.
 - The window floats in the middle of the screen, on every workspace, with the keyboard, also over a fullscreen window.
   Changed from the fallback above: a border of 1 px in the accent colour, and DejaVu Sans Mono 13 pt with lines of
   20 pt, so that the 76 columns are 760 px wide at scale 1. The colours are those of `rang theme`, which writes

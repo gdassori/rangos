@@ -192,7 +192,11 @@ def main(q, image):
               got[-1] == "session leader: yes" and d.root("ls /tmp/taken-apart 2>/dev/null; echo LOOKED") == "LOOKED", got)
 
         # In the light theme, as a user changes it. The box takes it the next time it opens.
+        resident = "pgrep -f '^/usr/libexec/os/os-launcher --resident'"
+        before = d.root(resident)
         said = d.in_session("rang theme os-light && swaymsg reload; swaymsg '[app_id=\"^(foot|fixture.window)$\"] kill'")
+        after = d.root(resident)
+        check("a reload of sway keeps the resident process, and starts no other", before.isdigit() and after == before, f"{before}\n{after}")
         open_box("di")
         check("the launcher opens in the light theme too", d.shot("launcher-desktop-light"), said)
         d.key("esc")
