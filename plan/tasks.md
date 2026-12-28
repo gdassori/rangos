@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [~] built 2026-12-28 (branch task/T09.18): test/vault-launcher.sh 47 checks here, under emulation, on an installed desktop. Read whole, no objection; one repair of test/priv.py runs before the pull request
+- Status: [~] PR 142, d489059, with Codex; run 52347593088. Read whole, no objection. test/vault-launcher.sh 47 checks on an installed desktop and test/priv.sh whole, both under emulation; a race of test/priv.py found and corrected on the way
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
