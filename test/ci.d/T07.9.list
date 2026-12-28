@@ -1,0 +1,2 @@
+# T07.9 on an installed disk (one install, one start): an action of a view with the modifier `root` goes to the broker with its argv and the hash of the view, and what the person answers is shown in the view.
+test/view-root.sh
