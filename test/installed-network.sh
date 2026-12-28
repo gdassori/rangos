@@ -9,7 +9,8 @@
 #      never joined, wired, a link); no test has a radio (an association is T03.1);
 #   4. that disk started with a network card: the services, `nmcli -t device`, the one manager,
 #      the files of overlay-hw/, the profile and who may read it, no commit and no log with
-#      the passphrase, what listens on the network (T03.3), and `rang diff`;
+#      the passphrase, what listens on the network (T03.3), and `rang diff`; the time from the
+#      kernel to the login against its budget (T03.2, test/budgets.toml);
 #   5. started again without the card: it takes no longer with it than without.
 # That an install over cable carries nothing over is checked in test/ao.sh, whose disk is one.
 #
@@ -362,6 +363,7 @@ if scan "$out"; then ok "the first start: the console has no passphrase"; echo "
 with=$(printf '%s\n' "$out" | sed -n 's/^DISKBOOT: ROOT-READY \([0-9.]*\)s after the passphrase.*/\1/p')
 start=$(printf '%s\n' "$out" | sed -n "s/^DISKBOOT: since the kernel's start: //p")
 check "the time from the kernel to the login is measured (T03.2, D10.8): ${start:-none}" [ -n "$start" ]
+if verdict=$(python3 "$TESTDIR/boot-times.py" "$start" 2>&1); then ok "$verdict"; else bad "$verdict"; fi
 
 check "the checks in the guest ran to their end" eval 'line GUEST-END=1 && line ROOT-END=1'
 missing=
