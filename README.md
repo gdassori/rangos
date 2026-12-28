@@ -10,8 +10,8 @@ The design (see `plan/`; being revised, see `plan/tasks.md`):
   disk).
 - A Korn shell login; agents (Claude Code with your own subscription login, or `smith`, a small
   built-in agent for local models and other providers) are programs you start, not the shell.
-- `ao` installs software: Alpine packages, big apps in an apps sysroot on `/data`, `.deb` packages
-  in Debian boxes, and developer tools through mise.
+- `ao` installs software: Alpine packages, `.deb` packages in Debian boxes, developer tools through
+  mise, and, if you ask for it, a package in a sandbox that does not see your files.
 - `vw` renders small views (TUI or Wayland) on top of command-line tools, so the agent can build a
   UI for a task with very few tokens.
 
@@ -256,6 +256,7 @@ the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
 
 - [`docs/getting-started.md`](docs/getting-started.md): choose an image, build, boot, and install in a disposable VM.
 - [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.
+- [`docs/release.md`](docs/release.md): how a release is made, signed and checked.
 - [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
   by default, and the page lists every field it may carry and what is never collected. Nothing
   is collected or sent today: the client, the schema and the backend are not written.

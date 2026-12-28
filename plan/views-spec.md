@@ -8,7 +8,7 @@ Files end in `.view`. UTF-8, one statement per line.
 
 ```
 view "Title"                        # first statement, once
-<kind> [id] ["label"] [<- SOURCE] [-> ACTION] [every Ns|Nm] [confirm]
+<kind> [id] ["label"] [<- SOURCE] [-> ACTION] [every Ns|Nm] [confirm] [root]
 kinds: text table list form field button toggle slider chart log image
 SOURCE = cmd args... [| stage]...   stages: lines | json | sep C|ws | cols a,b | skip N
 ACTION = cmd args...                {id.field} {id} = one argv element each
@@ -22,7 +22,8 @@ text "str" | text id <- SOURCE
 Rules: no shell (`;` `&&` `>` `$()` are literal args); `|` is a view stage, not a pipe;
 quotes only group (`'..'` literal, `".."` with `\"` `\\`); `{{` `}}` = literal braces;
 `#` starts a comment; ids `[a-z][a-z0-9_]*`, unique; `confirm` on destructive actions;
-`every`/`confirm` go last. Without `cols`, rows have one field `line`.
+`root` = as root, asked first;
+`every`/`confirm`/`root` go last. Without `cols`, rows have one field `line`.
 
 ## Lexical rules
 
@@ -55,8 +56,10 @@ Head = `[id] ["label"]`, plus `min max` (integers, min < max) for `slider`.
 | slider | req | opt | opt | req | action gets the number |
 
 Modifiers (last on the line, any order): `every 5s` / `every 2m` (refresh period, only with
-a source; without it a source runs once, `log` is streamed) and `confirm` (ask before running,
-only with an action). To pass them as plain arguments, quote them.
+a source; without it a source runs once, `log` is streamed), `confirm` (ask before running,
+only with an action) and `root` (views 1.1, T07.9: the action is done as root, by the approval broker;
+`confirm` is implied). To pass them as plain arguments, quote them: `-> id root` is `id`, as root. Without an
+action on the line `root` is a plain argument (`<- ps -u root`).
 
 ## Commands: argv without a shell
 
@@ -103,14 +106,13 @@ A file with syntax errors is not semantically checked (avoids cascades).
 Errors: unterminated quote; missing/duplicate `view` header; unknown keyword; missing or
 unexpected id/label/`<-`/`->`; `|` outside a source; unknown stage; `sep` without `cols`;
 bad `every` interval; `confirm` without action; `every` without source; command name
-containing a placeholder; `field` outside a `form`; duplicate id; unknown id in a
+containing a placeholder; `sudo` or `doas` as the command (`root` is the way); `field` outside a `form`; duplicate id; unknown id in a
 placeholder; `{id.field}` with a field not in `cols` (skipped for `json` without `cols`);
 `{id}` on a table; a field on a widget that has none; self reference.
 
 Warnings: destructive command in an action without `confirm` (rm, dd, mkfs*, wipefs, fdisk,
 parted, shred, truncate, poweroff, reboot, halt, shutdown, umount, kill*, swapoff,
-`nmcli radio ... off`, `rc-service ... stop|restart`, `apk del`, `ip link ... down`, also
-behind sudo/doas); `sh|bash|ash|dash|zsh -c` (and a placeholder inside its script, an
+`nmcli radio ... off`, `rc-service ... stop|restart`, `apk del`, `ip link ... down`); `sh|bash|ash|dash|zsh -c` (and a placeholder inside its script, an
 injection risk); unquoted shell syntax words (`;` `&&` `||` `&` `>` `>>` `<` `2>&1`,
 `$(`) which are passed literally.
 

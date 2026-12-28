@@ -1,0 +1,2 @@
+# T05.9: ao --sandbox on an installed disk (one disk, one boot; jq comes from the package mirror).
+test/sandbox.sh

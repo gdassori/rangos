@@ -1,0 +1,2 @@
+# F141: a disk is erased only if it was looked at completely and is not the boot medium (no VM).
+test/boot-medium.sh

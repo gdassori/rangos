@@ -142,6 +142,14 @@ pub(crate) fn never_commit<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> 
     paths.into_iter().filter(|path| kind(path).is_some()).cloned().collect()
 }
 
+/// The secrets of X22 that any commit on any branch holds, or `commit` and those before it, and
+/// what each is.
+pub(crate) fn ever_secret(commit: &str) -> Result<Vec<(String, &'static str)>, String> {
+    let kind = kinds_here();
+    let ever = pkg::ever_committed(&places(&pkg::product_id(), &keys_here()), &[commit])?;
+    Ok(ever.iter().filter_map(|path| Some((String::from_utf8_lossy(path).into_owned(), kind(path)?))).collect())
+}
+
 /// The secrets among what is staged.
 pub(crate) fn staged_secrets(status: &[StatusEntry]) -> Vec<Vec<u8>> {
     never_commit(status.iter().filter(|e| e.puts_in()).map(|e| &e.path))
@@ -390,7 +398,7 @@ fn look_at_the_record(r: &mut Report) {
                 _ => status.iter().map(|e| e.path.clone()).collect(),
             };
             r.etc = Some(etc_changes(status, &pending));
-            let ever = || pkg::ever_committed(&places(&pkg::product_id(), &keys_here()));
+            let ever = || pkg::ever_committed(&places(&pkg::product_id(), &keys_here()), &[]);
             match pkg::head_paths().and_then(|committed| ever().map(|ever| (committed, ever))) {
                 Ok((committed, ever)) => r.secrets = Some(secrets(status, &committed, &ever, &kinds_here())),
                 Err(e) => r.not_checked("secrets", e),
