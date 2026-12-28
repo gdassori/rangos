@@ -57,7 +57,7 @@ terminal the push is refused.
 .PP
 \\fBpush system\\fR needs the password of doas: only root can read the history of /etc. After it your account can read it, and so can who
 reads the remote, files that only root can read in /etc included. Before such a file is sent for the first time you see its name and are
-asked: look for a password in it. Files that only older commits have are counted in the first question. Where there is no terminal the
+asked: look for a password in it. So you are about files that came and went in the commits that are sent. Where there is no terminal the
 push is refused. What is changed in /etc and not committed is not sent.
 \\fBpull system\\fR shows what the remote has and changes nothing.
 .PP
@@ -615,8 +615,11 @@ impl Place {
         if !closed.is_empty() {
             what.push(format!("these files are sent for the first time, and your account cannot read them in /etc:\n  {}", closed.join("\n  ")));
         }
-        if gone > 0 {
-            what.push(format!("files that were removed since, and are in older commits: {gone}. Nobody can tell any more who could read them; git --git-dir {} log --name-only shows them", self.dir("system").display()));
+        if !gone.is_empty() {
+            // After the first push it is one or two, and a name says more than a number.
+            let which = if gone.len() <= 10 { format!("\n  {}\n", gone.join("\n  ")) } else { format!(" {}. ", gone.len()) };
+            let range = if self.commit_of("system", THERE).is_some() { "origin/main..main" } else { "main" };
+            what.push(format!("files that were removed since are in the commits that are sent:{which}Nobody can tell any more who could read them; git --git-dir {} log --name-only {range} shows them", self.dir("system").display()));
         }
         if what.is_empty() {
             return Ok(());
@@ -625,9 +628,9 @@ impl Place {
     }
 
     /// The files of `commit` that this account cannot read below `etc`, or that are not there, and that
-    /// the last known commit of the remote does not have. And how many files only older commits
-    /// have, if nothing was sent yet.
-    fn closed(&self, etc: &Path, commit: &str) -> Result<(Vec<String>, usize), Fail> {
+    /// the last known commit of the remote does not have. And the files that only the commits before it
+    /// have, of those that are still to be sent: they came and went.
+    fn closed(&self, etc: &Path, commit: &str) -> Result<(Vec<String>, Vec<String>), Fail> {
         let paths = |args: &[&str]| self.git("system", args).map(|out| out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect::<BTreeSet<_>>());
         let there = self.commit_of("system", THERE);
         let sent = there.as_ref().map_or(Ok(BTreeSet::new()), |there| paths(&["ls-tree", "-r", "-z", "--name-only", there]))?;
@@ -639,9 +642,10 @@ impl Place {
             let path = etc.join(OsStr::from_bytes(name));
             path.symlink_metadata().is_ok_and(|m| if links.contains(name) { m.is_symlink() } else { m.is_file() && File::open(&path).is_ok() })
         };
-        let closed = now.difference(&sent).filter(|p| !open(p)).map(|p| shown(&etc.join(OsStr::from_bytes(p)).to_string_lossy())).collect();
-        let gone = if there.is_some() { 0 } else { paths(&["log", "--root", "-m", "--no-renames", "--format=", "--name-only", "-z", commit])?.difference(&now).count() };
-        Ok((closed, gone))
+        let range = there.map_or(commit.to_string(), |there| format!("{there}..{commit}"));
+        let passed = paths(&["log", "--root", "-m", "--no-renames", "--format=", "--name-only", "-z", &range])?;
+        let name = |p: &Vec<u8>| shown(&etc.join(OsStr::from_bytes(p)).to_string_lossy());
+        Ok((now.difference(&sent).filter(|p| !open(p)).map(name).collect(), passed.iter().filter(|p| !now.contains(*p) && !sent.contains(*p)).map(name).collect()))
     }
 
     fn fetch(&self, name: &str) -> Result<Option<String>, Fail> {
@@ -1164,13 +1168,17 @@ mod tests {
         let one = commit(&["open", "link", "sub/x", "a dir now", "a link now", "e\x1b[2J"]);
         let (closed, gone) = a.closed(&etc, &one).unwrap();
         let named = |names: &[&str]| names.iter().map(|n| etc.join(n).to_string_lossy().into_owned()).collect::<Vec<_>>();
-        assert_eq!((closed.len(), gone), (4, 2), "{closed:?}");
+        assert_eq!((closed.len(), gone), (4, named(&["old", "sub/older"])), "{closed:?}");
         assert!(named(&["a dir now", "a link now", "sub/x"]).iter().all(|n| closed.contains(n)) && !closed.concat().contains('\x1b'), "{closed:?}");
         a.git("system", &["push", "-q", "origin", &format!("{one}:{MAIN}")]).unwrap();
-        assert_eq!(a.closed(&etc, &one).unwrap(), (vec![], 0));
+        assert_eq!(a.closed(&etc, &one).unwrap(), (vec![], vec![]));
         a.may_show(&etc, &one).unwrap();
         let two = commit(&["open", "sub/x", "new"]);
-        assert_eq!(a.closed(&etc, &two).unwrap(), (named(&["new"]), 0));
+        assert_eq!(a.closed(&etc, &two).unwrap(), (named(&["new"]), vec![]));
+        // One that came and went since; `link`, which the remote has, went too and is no news.
+        commit(&["open", "sub/x", "secret"]);
+        let three = commit(&["open", "sub/x"]);
+        assert_eq!(a.closed(&etc, &three).unwrap(), (vec![], named(&["new", "secret"])));
         std::fs::remove_dir_all(d).unwrap();
     }
 

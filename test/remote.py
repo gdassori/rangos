@@ -220,7 +220,7 @@ r closed push system
     print("\n".join("  | " + line for line in said(out, "closed").split("\n")))
     asked = said(out, "closed")
     check("Files only root can read are named before they are sent; without a terminal the push is refused, with the reason",
-          rc(out, "closed") == "1" and "/etc/doas.conf\n" in asked and "/etc/passwd" not in asked and "and files that were removed since, and are in older commits: 1. " in asked and "cannot be taken back. There is no terminal" in asked, out)
+          rc(out, "closed") == "1" and "/etc/doas.conf\n" in asked and "/etc/passwd" not in asked and "and files that were removed since are in the commits that are sent:\n  /etc/app.conf\n" in asked and "cannot be taken back. There is no terminal" in asked, out)
     check("and nothing is sent", head("system") == "")
     out = m.run('rang remote push system; echo "RC no: $?"', 240, deny=CLOSED)
     check("a no at the terminal sends nothing", rc(out, "no") == "1" and "rang remote: system: nothing was sent" in out and head("system") == "", out)
@@ -231,9 +231,11 @@ rang remote push system; echo "RC push: $?"; echo "HEAD: $(g rev-parse HEAD)"
     out = m.run(r"""
 r same push system
 (umask 077; echo x > /tmp/app.secret); doas cp /tmp/app.secret /etc/app.secret; doas chmod 600 /etc/app.secret; g add app.secret; g commit -q -m new; r new push system
+g rm -q --cached app.secret; g commit -q -m gone; r gone push system; g reset -q HEAD~1
 """, 240)
     check("the same files are not asked about again", rc(out, "same") == "0" and "first time" not in said(out, "same"), out)
     check("a new file of mode 600 is, and it alone", rc(out, "new") == "1" and "/etc/app.secret" in said(out, "new") and "doas.conf" not in said(out, "new") and "removed since" not in said(out, "new"), out)
+    check("a file that came and went between two pushes is named too", rc(out, "gone") == "1" and "are sent:\n  /etc/app.secret\n" in said(out, "gone") and "origin/main..main" in said(out, "gone") and "first time" not in said(out, "gone"), out)
     out = m.run(r"""
 rang remote push system; echo "RC push: $?"; echo "HEAD: $(g rev-parse HEAD)"; r state status
 echo "RAN: $(sort -u /tmp/ran | tr '\n' ' ')"; echo "ME: $(id -u) "; ls -A ~/.local/share/*/remote/system.git | sed 's/^/LEFT: /'
