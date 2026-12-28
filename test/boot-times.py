@@ -1,5 +1,7 @@
 """Where the time of a boot goes, and the budget of each variant (T03.2, D10.8, X8). Runs in the
 QEMU test container, as the script of the "drive" mode of test/qemu.py; see test/boot-times.sh.
+On the host, test/installed-network.sh: boot-times.py <what diskboot of test/qemu.py measured>
+judges the start of an installed system. Prints the verdict; exits 1 if it is too slow.
 
 Boots the live medium of every variant BOOTS times as it is, and those with udev as many times
 more with `udev-settle` in the sysinit runlevel, in turn. The image is the one that was built:
@@ -12,7 +14,7 @@ Two clocks. "from power on" is this machine's: from the start of QEMU to OS-READ
 line, as test/boot.sh counts it. "from the kernel" is the guest's uptime at that moment. The
 difference is the firmware's, the boot loader's and the unpacking of the kernel.
 """
-import json, os, re, statistics, tomllib
+import json, os, re, statistics, sys, tomllib
 
 BOOTS = 3
 MARKS = "/run/boot-times"
@@ -133,6 +135,16 @@ def verdict(got, limit, tolerance):
     return False, f"over the budget of {limit} s and its tolerance"
 
 
+def installed(measured, budgets):
+    """(whether the time is accepted, the sentence), from the words after "since the kernel's
+    start: " of the line DISKBOOT."""
+    m = re.fullmatch(r"login prompt (\d+\.\d)s, first console \d+\.\ds", measured)
+    if not m or float(m[1]) == 0:
+        return False, f"the installed system: no time to the login prompt in '{measured}'"
+    good, words = verdict(float(m[1]), budgets["installed"]["login_prompt"], budgets["tolerance"]["times"])
+    return good, f"the installed system: login prompt {m[1]} s after the start of the kernel, one boot: {words}"
+
+
 def tables(runs):
     """The markdown of the report: `runs` is [(variant and case, [the boots])]."""
     head = [k for k in runs[0][1][0] if k not in ("services", "cache")]
@@ -198,3 +210,10 @@ def main(q, image):
         with open("/work/out/ci/boot-times.json", "w", encoding="utf-8") as f:
             json.dump(dict(runs), f, indent=1, allow_nan=False)
     return int(fail)
+
+
+if __name__ == "__main__":
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "budgets.toml"), "rb") as f:
+        good, said = installed(sys.argv[1], tomllib.load(f))
+    print(said)
+    sys.exit(not good)

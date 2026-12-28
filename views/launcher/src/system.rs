@@ -26,7 +26,7 @@ pub const SYSTEM: [(&str, &str, Sys, bool); 12] = [
     ("suspend", "suspend the machine", Sys::Verb { argv: &["rang", "power", "suspend"], built: true }, true),
     ("reboot", "restart the machine", Sys::Verb { argv: &["rang", "power", "reboot"], built: true }, true),
     ("power off", "switch the machine off", Sys::Verb { argv: &["rang", "power", "off"], built: true }, true),
-    ("keys", "the key bindings", Sys::Verb { argv: &["rang", "keys"], built: false }, false),
+    ("keys", "the key bindings", Sys::Verb { argv: &["rang", "keys"], built: true }, false),
     ("display", "screens and scale", Sys::NotYet, false),
     ("network", "connections", Sys::NotYet, false),
     ("update", "check for an update of the system", Sys::Verb { argv: &["rang", "update"], built: false }, false),

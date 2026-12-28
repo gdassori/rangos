@@ -28,8 +28,8 @@ METRICS = (
 COMMANDS = {k for k, _, _, n, _ in METRICS if n == 5}
 SAMPLE_RE = re.compile(r"PERF (\w+) (\d+\.\d{2}) (\d+\.\d{2}) ([1-9]\d*)")
 PENDING = (
-    "core-hw and desktop (live): measured separately by T03.2; budgets not set here.",
-    "Installed login and disk usage: no budget yet; installed packs retired (X21.4).",
+    "core-hw and desktop (live): start judged by test/boot-times.sh (T03.2); no other budget.",
+    "Installed system: login judged by test/installed-network.sh (T03.2); disk usage: no budget yet; packs retired (X21.4).",
 )
 
 

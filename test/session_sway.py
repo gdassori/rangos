@@ -130,7 +130,7 @@ class Session:
 
 def main():
     subprocess.run(["adduser", "-D", "-u", "1000", "u"], check=True)
-    for where, name in ((SCRIPT, "session-sway"), ("/etc/xdg/foot/foot.ini", "foot.ini")):
+    for where, name in ((SCRIPT, "session-sway"), ("/etc/xdg/foot/foot.ini", "foot.ini"), ("/etc/xdg/foot/launcher.ini", "launcher.ini")):
         write(where, read(f"/src/cli/data/session/{name}").replace("@PRODUCT_ID@", ID), 0o755)
     for name, text in STANDINS.items():
         write(f"/usr/bin/{name}", text, 0o755)
@@ -289,6 +289,8 @@ def main():
     check("and foot gets a file that includes the colours from there, with the rest of the system's own",
           dirs and dirs[0][1:] == ["/etc/xdg"] and [line for line in foot.split("\n") if line and line[0] != "#"]
           == [f"include={settings}/{ID}/theme/foot.ini", "pad=10x8"], f"{dirs}\n{foot}")
+    launcher = read(dirs[0][0] + "/foot/launcher.ini") if dirs else ""
+    check("and so does the launcher's window", f"\ninclude={settings}/{ID}/theme/launcher.ini\n" in "\n" + launcher and "~/.config" not in launcher, launcher)
     write(f"{SEEN}/status", "0")
     status = s.status()
     check("a session that ends well says nothing on the console", status == 0 and not s.said.strip(), f"{status}: {s.said}")

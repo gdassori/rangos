@@ -87,7 +87,7 @@ if [ -z "$address" ]; then
 fi
 
 # One configuration directory for `rang theme`, which writes the colours, and for sway and foot,
-# which read them. foot's own file cannot name a variable: it gets one with the path in it.
+# which read them. foot's own files cannot name a variable: it gets some with the path in them.
 case ${XDG_CONFIG_HOME:-} in
 /*) ;;
 *) XDG_CONFIG_HOME=$HOME/.config ;;
@@ -95,10 +95,14 @@ esac
 export XDG_CONFIG_HOME
 if [ "$XDG_CONFIG_HOME" != "$HOME/.config" ]; then
 	own=$XDG_RUNTIME_DIR/@PRODUCT_ID@/xdg
-	mkdir -p "$own/foot" && {
-		echo "include=$XDG_CONFIG_HOME/@PRODUCT_ID@/theme/foot.ini"
-		grep -v '^include=~/.config/@PRODUCT_ID@/' /etc/xdg/foot/foot.ini
-	} > "$own/foot/foot.ini" && export XDG_CONFIG_DIRS="$own:${XDG_CONFIG_DIRS:-/etc/xdg}"
+	mkdir -p "$own/foot"
+	for name in foot.ini launcher.ini; do
+		{
+			echo "include=$XDG_CONFIG_HOME/@PRODUCT_ID@/theme/$name"
+			grep -v '^include=~/.config/@PRODUCT_ID@/' "/etc/xdg/foot/$name"
+		} > "$own/foot/$name"
+	done
+	export XDG_CONFIG_DIRS="$own:${XDG_CONFIG_DIRS:-/etc/xdg}"
 fi
 
 # The files sway and foot take their colours from, written anew from the palette of this

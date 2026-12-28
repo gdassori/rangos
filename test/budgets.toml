@@ -10,6 +10,13 @@ times = 1.15
 # and not judged; how it gets its number is in D10.8.
 [boot]
 core-vm = 2.0
+core-hw = 1.7
+desktop = 2.6
+
+# The installed system: seconds from the start of the kernel to the login prompt, one boot under
+# KVM. Read by test/boot-times.py for test/installed-network.sh.
+[installed]
+login_prompt = 6.5
 
 # D10.8: core-vm live medium. Decimal MB for files, free -m for RAM (MiB).
 # No estimates are turned into gates for the other variants.
