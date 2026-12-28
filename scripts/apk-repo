@@ -1,0 +1,118 @@
+#!/bin/sh
+# Stage an architecture of the project's signed apk repository. The publishing
+# workflow supplies packages built/signed with the protected repository key.
+# Never put the private key in the staging tree, never replace a destination.
+set -eu
+umask 077
+die() { printf 'apk-repo: %s\n' "$*" >&2; exit 1; }
+[ "$#" -ge 4 ] || { echo 'usage: scripts/apk-repo KEY.rsa ARCH NEW-REPO SIGNED.apk [SIGNED.apk ...]' >&2; exit 2; }
+key=$1 arch=$2 dest=$3; shift 3
+case "$key" in /*) ;; *) key=$PWD/$key ;; esac
+case "$dest" in /*) ;; *) dest=$PWD/$dest ;; esac
+case "$arch" in ''|*[!a-zA-Z0-9_]* ) die 'invalid architecture' ;; esac
+case "$key" in *.rsa) ;; *) die 'expected an abuild .rsa key file' ;; esac
+[ -f "$key" ] && [ ! -L "$key" ] && [ -f "$key.pub" ] && [ ! -L "$key.pub" ] || die 'key pair must be regular files'
+key=$(realpath "$key")
+keyname=${key##*/}
+case "$keyname" in -*|*[!a-zA-Z0-9._+@-]*) die 'invalid key basename' ;; esac
+# The name participates in apk's signature identity. Preserve it exactly.
+# Require the publisher to create the parent deliberately. An already existing
+# channel is never changed; making a publication atomic is T11.18's job.
+[ ! -e "$dest" ] && [ ! -L "$dest" ] || die 'destination already exists'
+parent=$(realpath "$(dirname "$dest")")
+[ -d "$parent" ] || die 'destination parent does not exist'
+name=$(basename "$dest")
+case "$name" in ''|.|..|-*|*[!a-zA-Z0-9._-]*) die 'invalid destination name' ;; esac
+dest=$parent/$name
+stage=$(mktemp -d "$parent/.apk-repo.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$stage/keys" "$stage/$arch"
+# Check the public/private halves before any package is accepted. A protected
+# CI-mounted key must already be readable without prompting; no key text or
+# passphrase is printed, passed in the argument vector, or copied into output.
+openssl rsa -in "$key" -passin pass: -pubout -outform DER -out "$stage/private-public.der" 2>/dev/null || die 'cannot read signing key'
+openssl rsa -pubin -in "$key.pub" -pubout -outform DER -out "$stage/pinned-public.der" 2>/dev/null || die 'cannot read public key'
+cmp -s "$stage/private-public.der" "$stage/pinned-public.der" || die 'key pair does not match'
+rm -f "$stage/private-public.der" "$stage/pinned-public.der"
+cp "$key.pub" "$stage/keys/$keyname.pub"
+expected=$#
+: > "$stage/files.txt"
+for package do
+    case "$package" in /*) ;; *) package=$PWD/$package ;; esac
+    [ -f "$package" ] && [ ! -L "$package" ] || die 'package must be a regular file'
+    file=${package##*/}
+    case "$file" in -*|*[!a-zA-Z0-9._+~-]*|.apk) die 'invalid package filename' ;; *.apk) ;; *) die 'expected .apk package' ;; esac
+    [ ! -e "$stage/$arch/$file" ] || die 'duplicate package filename'
+    cp "$package" "$stage/$arch/$file"
+    printf '%s\n' "$file" >> "$stage/files.txt"
+    # Verify the exact staged bytes, not a file the caller can still change.
+    # This is deliberately not the build.sh ephemeral lockfile repository:
+    # no --allow-untrusted, and no system or vendor keys in this trust set.
+    apk --keys-dir "$stage/keys" verify "$stage/$arch/$file" >/dev/null || die "package not signed by repository key: $file"
+done
+# Index the staged bytes using the same single-key trust set. Validate the
+# architecture before --rewrite-arch (no wrong-architecture package hidden by
+# rewriting the metadata). An empty index cannot be a release.
+(
+    cd "$stage/$arch" &&
+    apk --no-network --keys-dir "$stage/keys" index -o APKINDEX.tar.gz ./*.apk >/dev/null &&
+    tar -xOzf APKINDEX.tar.gz APKINDEX > "$stage/index.txt"
+) || die 'cannot build repository index'
+# Validate one complete index record per exact staged file, with one each of
+# P, V and A. apk locates packages by P-V.apk, not by the input's basename.
+# Reject renamed files, duplicate package identities and dropped records.
+check_index() {
+    LC_ALL=C awk -v arch="$arch" -v expected="$expected" -v rewrite="$1" -v files="$stage/files.txt" '
+        BEGIN {
+            while ((getline f < files) > 0) { wanted[f] = 1; count++ }
+            close(files)
+        }
+        function finish( name) {
+            if (!record) return
+            n++
+            name = p "-" v ".apk"
+            if (np != 1 || nv != 1 || na != 1 || p == "" || v == "" ||
+                (a != arch && (rewrite == 1 || a != "noarch")) ||
+                !(name in wanted) || seen[name]++) bad = 1
+            record = np = nv = na = 0
+            p = v = a = ""
+        }
+        /^$/ { finish(); next }
+        { record = 1 }
+        /^P:/ { p = substr($0, 3); np++ }
+        /^V:/ { v = substr($0, 3); nv++ }
+        /^A:/ { a = substr($0, 3); na++ }
+        END {
+            finish()
+            for (f in wanted) if (seen[f] != 1) bad = 1
+            exit !(count == expected && n == expected && !bad)
+        }
+    ' "$stage/index.txt"
+}
+check_index 0 || die 'incomplete index, wrong package architecture, or package filename does not match signed metadata'
+# apk uses A: to select the download directory. All verified packages in
+# this tree, including noarch packages, must point to its target ARCH.
+# Recheck the rewritten index before signing so no filenames disappear.
+(
+    cd "$stage/$arch" &&
+    rm -f APKINDEX.tar.gz &&
+    apk --no-network --keys-dir "$stage/keys" index --rewrite-arch "$arch" -o APKINDEX.tar.gz ./*.apk >/dev/null &&
+    tar -xOzf APKINDEX.tar.gz APKINDEX > "$stage/index.txt"
+) || die 'cannot rewrite index architecture'
+check_index 1 || die 'rewritten index does not match staged packages'
+rm -f "$stage/index.txt" "$stage/files.txt"
+(
+    cd "$stage/$arch" &&
+    abuild-sign -k "$key" APKINDEX.tar.gz >/dev/null
+) || die 'cannot sign repository index'
+[ -s "$stage/$arch/APKINDEX.tar.gz" ] || die 'signed index missing'
+chmod 755 "$stage" "$stage/keys" "$stage/$arch"
+chmod 644 "$stage/keys/$keyname.pub" "$stage/$arch/"*.apk "$stage/$arch/APKINDEX.tar.gz"
+# -n is fail-closed in the presence of a destination created concurrently.
+# Some mv implementations return zero when -n skips; require it to consume
+# the staging directory too. -T prevents accidentally nesting into a dir.
+mv -T -n "$stage" "$dest" || die 'cannot commit staged repository'
+[ ! -e "$stage" ] || die 'destination appeared during staging'
+trap - EXIT HUP INT TERM
+printf 'ok   - signed repository staged for %s\n' "$arch"
