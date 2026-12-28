@@ -315,10 +315,15 @@ fn this_boot() -> String {
     read("/proc/sys/kernel/random/boot_id").trim().to_string()
 }
 
+/// The kernel that is installed and the one that runs, if they are not the same.
+fn other_kernel() -> Option<(String, String)> {
+    let (installed, running) = (read(KERNEL).trim().to_string(), read("/proc/sys/kernel/osrelease").trim().to_string());
+    (!installed.is_empty() && installed != running).then_some((installed, running))
+}
+
 /// Why the machine has to be started again, if it has.
 fn restart() -> Option<String> {
-    let (installed, running) = (read(KERNEL).trim().to_string(), read("/proc/sys/kernel/osrelease").trim().to_string());
-    if !installed.is_empty() && installed != running {
+    if let Some((installed, running)) = other_kernel() {
         return Some(format!("kernel {installed} is installed, {running} is running"));
     }
     let of = read(done()).lines().nth(2).unwrap_or_default().to_string();
@@ -532,7 +537,8 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         let what = if left.is_empty() { "apk reports an error".into() } else { format!("apk could not do all of it; not done: {}", count_and_names(&left)) };
         return Err((1, format!("{what} (its own messages are above). What was done is recorded; when the cause is gone, rang update apply does the rest")));
     }
-    let no_image = !image_new && (kernel_new || resumed && restart.is_some());
+    // What the one that was cut off did about the image is not known.
+    let no_image = !image_new && (kernel_new || resumed && other_kernel().is_some());
     if no_image {
         io.fail(&format!("rang update apply: no boot image was made of the new kernel {}: the machine may still start the one before. As root, /usr/libexec/os/boot-image makes it, or says why it cannot", read(KERNEL).trim()));
     }

@@ -74,7 +74,7 @@ i=0; until wget -q -O /tmp/m.pub http://{HOST}/keys/main.rsa.pub || [ $i -ge 60 
 wget -q -O /tmp/s.pub http://{HOST}/keys/stable.rsa.pub
 doas install -m 644 /tmp/m.pub /etc/apk/keys/main.rsa.pub; doas install -m 644 /tmp/s.pub /etc/apk/keys/stable.rsa.pub
 printf 'http://{HOST}/main\\nhttp://{HOST}/stable\\n' | doas tee /etc/apk/repositories > /dev/null
-doas git -C /etc add apk; doas git -C /etc commit -qm 'the repositories of the test'
+doas git -C /etc add apk local.d; doas git -C /etc commit -qm 'the repositories of the test'
 try_ ADD ao --yes t-base t-tool
 try_ CHECK alone rang update check
 try_ STATUS rang update status
@@ -115,21 +115,27 @@ try_ UPDATE doas apk update; try_ APK apk upgrade --simulate
 
 
 def tampered(m):
+    # The second time the name stays, and what is behind it changes: apk has the last good index of
+    # that name in its cache then, and by itself goes on with it.
     for name, repo in (("Alpine's", "main"), ("the project's", "stable")):
-        out = m.run(f"""
+        for how, url in (("a repository with a tampered index in the place of", f"{repo}-bad"), ("the index tampered with behind the name of", repo)):
+            if url == repo:
+                serve("main-bad" if repo == "main" else "main2", "stable-bad" if repo == "stable" else "stable2")
+            out = m.run(f"""
 echo "BEFORE: $(apk info -v 2>/dev/null | sort | sha256sum)"
-doas sed -i 's|/{repo}$|/{repo}-bad|' /etc/apk/repositories
+doas sed -i 's|/{repo}$|/{url}|' /etc/apk/repositories
 try_ CHECK alone rang update check; try_ APPLY rang update apply --yes
 try_ UPDATE doas apk update; try_ APK doas apk upgrade --simulate
 doas git -C /etc restore apk/repositories
 echo "AFTER: $(apk info -v 2>/dev/null | sort | sha256sum)"
 """)
-        for verb in ("CHECK", "APPLY"):
-            text = said(out, verb)
-            check(f"Done-check: with a tampered index of {name} repository alone, rang update {verb.lower()} fails with a signature error (4)",
-                  rc(out, verb) == "4" and "signature error" in text and f"/{repo}-bad/" in text and "BAD signature" in text and "up to date" not in text, out)
-        check("Done-check: and nothing was installed", field(out, "BEFORE") == field(out, "AFTER"), out)
-        print(f"  (apk by itself: apk update ends with {rc(out, 'UPDATE')}, the apk upgrade --simulate after it with {rc(out, 'APK')})", flush=True)
+            serve("main2", "stable2")
+            for verb in ("CHECK", "APPLY"):
+                text = said(out, verb)
+                check(f"Done-check: {how} {name} alone: rang update {verb.lower()} fails with a signature error (4)",
+                      rc(out, verb) == "4" and "signature error" in text and f"/{url}/" in text and "BAD signature" in text and "up to date" not in text, out)
+            check("Done-check: and nothing was installed", field(out, "BEFORE") == field(out, "AFTER"), out)
+            print(f"  (apk by itself: apk update ends with {rc(out, 'UPDATE')}, the apk upgrade --simulate after it with {rc(out, 'APK')})", flush=True)
     serve("main2", "nothing-there")
     out = m.run("try_ CHECK alone rang update check; try_ APPLY rang update apply --yes")
     check("a repository that is not there is an error too, and not taken for up to date (4)",
@@ -153,7 +159,7 @@ echo "AFTER: $(state)"
     out = m.yes("""
 echo 'edited by somebody' | doas tee -a /etc/motd > /dev/null
 rang update apply; echo "APPLY-RC: $?"
-echo "INFO: $(apk info -e t-base t-tool t-new t-old | tr '\\n' ' ')"; echo "VERSIONS: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"
+echo "INFO: $(apk info -e t-base t-tool t-new t-old | sort | tr '\\n' ' ')"; echo "VERSIONS: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"
 echo "COMMIT: $(doas git -C /etc log -1 --format=%s)"; echo "FILES: $(doas git -C /etc show --format= --name-only | tr '\\n' ' ')"
 echo "LEFT: $(doas git -C /etc status --porcelain | tr '\\n' ' ')"; echo "CACHE: $(doas ls /var/cache/*/update 2>&1 | grep -c 'No such')"
 doas git -C /etc restore motd
