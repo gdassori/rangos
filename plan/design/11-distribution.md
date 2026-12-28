@@ -392,8 +392,14 @@ never asks for root.
   Without `efibootmgr` among its packages the firmware gets no entry of its own (T02.7), and the fallback path starts the disk.
 - **This machine's own**: the `local` rules of `cli/data/backup.rules` (one list, for a restore and for this) and the
   host name, which has to be given. The serial console is by the answers; keyboard and time zone are the repository's
-  unless given. The kernel's command line is this disk's: words the other machine had added are not taken; its version stays in the
-  history (`git -C /etc show <commit>:kernel/cmdline`), as do further lines of its `fstab`.
+  unless given. **The kernel's command line is the one the installer of this medium writes**, whole, as in any installation:
+  nothing of `/etc/kernel/cmdline` in the repository is taken, neither words the other machine had added nor fewer
+  hardening words of an older release (T09.5). The old one stays in the history (`git -C /etc show <commit>:kernel/cmdline`),
+  as do further lines of its `fstab`.
+- **Every other file of `/etc` is as in the repository, also where this medium has a newer one.** An `/etc` from before
+  `sysctl.d/60-hardening.conf` (T09.5) gives a machine without that file; the installer names it under "not in the repository,
+  removed". Rejected: files of the medium on top, which would make it another `/etc` than the one asked for. The same
+  question is open for a machine that is only updated, and has to get one answer for both.
 - **Accounts** keep their numbers: `passwd` and `group` are there before the packages, whose scripts then find them.
   The repository has no password. The person gives one, for the account the login is for; every other account is
   locked, root as always. To be typed or brought: that password, the passphrase, Wi-Fi (the medium's is carried over),
