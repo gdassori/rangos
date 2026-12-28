@@ -254,6 +254,7 @@ the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
 
 ## Documentation
 
+- [`docs/getting-started.md`](docs/getting-started.md): choose an image, build, boot, and install in a disposable VM.
 - [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.
 - [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
   by default, and the page lists every field it may carry and what is never collected. Nothing
