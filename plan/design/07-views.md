@@ -308,6 +308,12 @@ already use for their own `/data/*` paths:
     is `not run:` and the reason in words: `denied`, `no answer in 120 s`, `refused: ...`, `no broker`. The
     client status 3 stands for all of these and can be the program's as well; so the daemon says when the
     program starts (one more kind of message, `RUNS`), and nothing is guessed from a number.
+  - `not run` stands only for what is certain: nobody was there to ask, the view refused it itself, the request
+    did not reach the broker whole (it runs none that is cut), or the broker's own refusal came to its end. The
+    broker starts the program and then says so; when it goes away after it had the request and before that,
+    the view shows `not known whether it ran: look before you do it again`, and when it goes away later `the broker
+    went away, the command may still run`. `rang priv` makes the same difference. The broker says nothing more
+    to a client that missed a word of it.
   - The view waits without a limit of its own. The broker ends a question after its time; once it runs, the
     broker carries it to its end whatever becomes of the view, and a "timeout" here would be false. To leave the
     view takes an open question away.

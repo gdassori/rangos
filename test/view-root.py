@@ -16,8 +16,9 @@ from power import SLOW, check, field  # noqa: E402
 # In every script: `keys <key>` types into the view, `shown <text>` waits for the text on its screen
 # and prints that, `press <button> [<key> <text>]` opens the view anew, has the key choose the row
 # that then looks like the text, and presses the button. What a key needs is waited for, never a
-# time: before the rows are there a key has nothing to move in. Every start is a tmux server of its
-# own, since one that was told to end may still take the next call, and end.
+# time: before the rows are there a key has nothing to move in. When it does not come, the script ends
+# there and sends no more keys. Every start is a tmux server of its own, since one that was told to
+# end may still take the next call, and end.
 SH = r"""
 V=~/root.view
 T() { tmux -u -L "view$(wc -l < /tmp/starts)" "$@"; }
@@ -26,7 +27,7 @@ shown() {
 	i=0; until s=$(T capture-pane -p -t v 2>/dev/null); printf '%s\n' "$s" | grep -qF -- "$1" && echo "SHOWN: $1" || [ $i -ge @LONG@ ]; do i=$((i + 1)); sleep 1; done
 	printf '%s\n' "$s" | sed 's/^/VIEW: /'
 }
-seen() { shown "$1" | grep -q '^SHOWN: ' || { echo "NOT SEEN: $1"; T capture-pane -p -t v | sed 's/^/VIEW: /'; }; }
+seen() { screen=$(shown "$1"); case $screen in SHOWN:*) ;; *) echo "NOT SEEN: $1"; printf '%s\n' "$screen"; exit 1 ;; esac; }
 press() {
 	T kill-server 2>/dev/null; echo >> /tmp/starts; T new-session -d -s v -x 110 -y 30 "vw run $V; echo LEFT; sleep 1000"
 	seen '█ x; touch'; seen '  -rf'; [ $# -eq 1 ] || { keys "$2"; seen "$3"; }
@@ -50,7 +51,10 @@ X
 
 class Machine(priv.Machine):
     def run(self, script, timeout=90):
-        return super().run(SH.replace("@LONG@", str(int(30 * SLOW))) + script, timeout)
+        out = super().run(SH.replace("@LONG@", str(int(30 * SLOW))) + script, timeout)
+        if "NOT SEEN: " in out:
+            check("the view shows what the next key needs", False, out)
+        return out
 
 
 def checked(m):

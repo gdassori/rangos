@@ -650,7 +650,7 @@ impl Model {
                     }
                     text.truncate(cut);
                 }
-                let ran = !matches!(out.status, exec::Status::Refused(_));
+                let ran = !matches!(out.status, exec::Status::Refused(_) | exec::Status::Unknown);
                 if ran {
                     self.output = Some(text);
                 }

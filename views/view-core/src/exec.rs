@@ -35,6 +35,8 @@ pub enum Status {
     Refused(String),
     /// The broker ended while it ran.
     Lost,
+    /// The broker had the request and ended before it said whether it runs.
+    Unknown,
 }
 
 impl Status {
@@ -71,6 +73,7 @@ impl fmt::Display for Status {
             Status::Failed(e) => write!(f, "cannot run: {e}"),
             Status::Refused(why) => write!(f, "not run: {why}"),
             Status::Lost => write!(f, "the broker went away, the command may still run"),
+            Status::Unknown => write!(f, "not known whether it ran: look before you do it again"),
         }
     }
 }

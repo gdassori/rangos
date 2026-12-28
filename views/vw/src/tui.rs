@@ -1421,6 +1421,25 @@ mod tests {
     }
 
     #[test]
+    fn a_root_action_of_which_the_broker_does_not_say_whether_it_ran() {
+        let mut t = T::new("unknown", 80, 14, &[], "view \"M\"\nbutton \"Mark\" -> touch @D/marked  root\n");
+        t.m.broker = t.dir.join("priv.sock");
+        let l = std::os::unix::net::UnixListener::bind(&t.m.broker).unwrap();
+        // It takes the request, says that it asks, and is gone.
+        let gone = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = l.accept().unwrap();
+            let mut len = [0; 4];
+            c.read_exact(&mut len).unwrap();
+            c.read_exact(&mut vec![0; u32::from_be_bytes(len) as usize]).unwrap();
+            c.write_all(b"m\0\0\0\x07waiting").unwrap();
+        });
+        let s = t.keys(&[ENTER, Event::ch('y')]);
+        gone.join().unwrap();
+        assert!(has(&s, "Mark: not known whether it ran: look before you do it again") && !has(&s, "not run") && !has(&s, "o: output"), "{}", s.join("\n"));
+    }
+
+    #[test]
     fn a_root_action_goes_to_the_broker_and_nowhere_else() {
         let src = "view \"R\"\nbutton \"Mark\" -> touch @D/marked root\n";
         let mut t = T::new("root", 80, 14, &[], src);
