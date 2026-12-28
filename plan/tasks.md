@@ -1072,7 +1072,7 @@ The vault in use: git and the saved networks. New 2026-12-27 (ruling 1.48). Deta
 
 ### T09.17 Three repositories with a remote of one's own: system, configuration, vault [M4]
 Three repositories with a remote of one's own: system, configuration, vault. New 2026-12-27 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.17.
-- Status: [~] with the worker of T05.8 since 2026-12-28, branch task/T09.17; read by the orchestrator before the first push. Read at e0e3cee: goes back for one thing before the push: files of /etc only root can read are asked about before they leave, not named afterwards.
+- Status: [~] 2026-12-28, [pull request 127](https://github.com/gdassori/rangos/pull/127), c333bd3, run 52264563977; the other agent is asked to review. One correction follows after that run: a file of `/etc` that only root can read, committed and removed between two pushes, has to be named before it is sent.
 - Depends: T09.15, T05.13
 - Done-check: `rang remote set <system|config|vault> <url>`, `rang remote status`, `rang remote push` and `rang remote pull` work with a git server in the test; `rang remote add ~/.config/x` puts one file under `config`, and a file with a private key or a known kind of token in it is refused by name; a push of `system` is refused while a secret file of X22 is in any of its commits; a push to a remote that can be read without a login is refused with the reason, for all three, unless it is confirmed; on a second disk the three addresses, the login for them, and the exported key with its passphrase bring back the configuration files and the vault.
 - Out of scope: the packages and `/etc` of the second machine (`rang rebuild`, T11.19, takes them from the same remote); user data (`rang backup`).
