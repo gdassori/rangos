@@ -739,7 +739,7 @@ systemd-boot signed install, `loader.conf`, UEFI entry + fallback path. Detail a
 
 ### T09.5 Verify lockdown + hardening cmdline on `linux-lts` [M4]
 Verify lockdown + hardening cmdline on `linux-lts`. Detail and decisions: `plan/design/09-security.md`.
-- Status: [ ]
+- Status: [~] with Codex, PR 137 (draft), 4f274aa: the seven sysctls of D09.11 hold in the Secure Boot guest and on an installed disk (run 52315562373, 107 of 107); measured: `linux-lts` has lockdown, `[none] integrity confidentiality`, so `[integrity]` is the goal and no alternative is needed. My review: no blocker for this part; the kernel parameters come as a PR of their own
 - Depends: T02.7
 - Done-check: in QEMU with Secure Boot on, `cat /sys/kernel/security/lockdown` shows `[integrity]` (or the task records that Alpine lts cannot, with the alternative); `sysctl` list of D09.11 matches.
 - Out of scope: the signed loader install (T02.7); the secdb audit (T09.6).
