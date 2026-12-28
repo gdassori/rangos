@@ -30,7 +30,7 @@ export TEST_IMAGE
 #     the module indexes, and its sed, awk and find run all through this script).
 # `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
 # the variants; a file there is used only if its SHA-256 is the lock's.
-BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools mtools rust systemd-efistub tar ukify xorriso xz zstd"
+BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools minisign mtools rust systemd-efistub tar ukify xorriso xz zstd"
 TOOLS_LOCK=recipe/tools.lock
 APK_CACHE=out/.cache/apk
 
