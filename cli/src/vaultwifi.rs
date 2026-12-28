@@ -7,6 +7,7 @@
 use crate::privd::{quote, replace, tool};
 use crate::{sub, vault};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 const DIR: &str = "etc/NetworkManager/system-connections";
@@ -137,15 +138,18 @@ impl Network {
     }
 }
 
-/// The Wi-Fi profiles of this machine: the file, the text, the name of the network.
-fn saved(root: &Path) -> Vec<(PathBuf, String, String)> {
+/// A Wi-Fi profile: the file, the text, the name of the network.
+type Profile = (PathBuf, String, String);
+
+/// The profiles of this machine, of the networks that are `wanted`.
+fn saved(root: &Path, wanted: impl Fn(&str) -> bool) -> Vec<Profile> {
     let files = std::fs::read_dir(root.join(DIR)).into_iter().flatten().flatten();
     // NetworkManager reads no file whose name starts with a dot either.
     let files = files.filter(|f| f.file_type().is_ok_and(|t| t.is_file()) && !f.file_name().to_string_lossy().starts_with('.'));
     let read = |f: std::fs::DirEntry| {
         let text = std::fs::read_to_string(f.path()).ok()?;
         let name = ssid(&text)?;
-        Some((f.path(), text, name))
+        wanted(&name).then(|| (f.path(), text, name))
     };
     let mut found: Vec<_> = files.filter_map(read).collect();
     found.sort();
@@ -156,7 +160,7 @@ fn saved(root: &Path) -> Vec<(PathBuf, String, String)> {
 /// cannot be kept, a line for each. Two networks that would have one name are numbered.
 pub fn entries(root: &Path, only: Option<&str>) -> (Vec<(String, String)>, Vec<String>) {
     let (mut nets, mut said, mut names): (Vec<Network>, Vec<String>, Vec<String>) = Default::default();
-    for (_, text, ssid) in saved(root).iter().filter(|s| only.is_none_or(|o| o == s.2)) {
+    for (_, text, ssid) in &saved(root, |s| only.is_none_or(|o| o == s)) {
         match Network::of(text, ssid) {
             Ok(net) if nets.contains(&net) => {}
             Ok(net) => {
@@ -174,43 +178,51 @@ pub fn entries(root: &Path, only: Option<&str>) -> (Vec<(String, String)>, Vec<S
     (names.into_iter().zip(nets).map(|(name, net)| (name, net.entry())).collect(), said)
 }
 
-/// The files to write, and their text.
-type Writes = Vec<(PathBuf, String)>;
+/// What a yes to a `wifi-load` is given to. The words of the question are a summary, and can be the
+/// same for something else.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    nets: Vec<String>,
+    /// Every profile that these networks had here.
+    seen: Vec<Profile>,
+    writes: Vec<Profile>,
+}
 
-/// What giving `nets` back does, for the question, and the files to write. It is made again after
-/// the yes: when it says something else then, nothing is written.
-pub fn plan(root: &Path, nets: &[Network]) -> Result<(Vec<String>, Writes), String> {
+/// What giving `nets` back does, for the question, and exactly.
+pub fn plan(root: &Path, nets: &[Network]) -> Result<(Vec<String>, Plan), String> {
     if !root.join(DIR).is_dir() {
         return Err("there is no NetworkManager here".into());
     }
-    let (saved, mut writes, mut fates): (_, Writes, [Vec<String>; 6]) = (saved(root), Vec::new(), Default::default());
+    let names: Vec<String> = nets.iter().map(|n| n.ssid.clone()).collect();
+    let seen = saved(root, |s| names.iter().any(|n| n == s));
+    let (mut writes, mut fates): (_, [Vec<String>; 6]) = (Vec::new(), Default::default());
     for net in nets {
-        let mut is = |fate: usize| {
-            let name = quote(&net.ssid);
-            if !fates[fate].contains(&name) {
-                fates[fate].push(name);
+        let name = quote(&net.ssid);
+        if names.iter().filter(|n| **n == net.ssid).count() > 1 {
+            if !fates[5].contains(&name) {
+                fates[5].push(name);
             }
-        };
-        if nets.iter().filter(|other| other.ssid == net.ssid).count() > 1 {
-            is(5);
             continue;
         }
-        let here: Vec<_> = saved.iter().filter(|s| s.2 == net.ssid).collect();
+        let (here, mut is): (Vec<_>, [usize; 5]) = (seen.iter().filter(|s| s.2 == net.ssid).collect(), [0; 5]);
         if here.is_empty() {
             let uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid").map_err(|e| e.to_string())?;
-            is(0);
-            writes.push((root.join(DIR).join(format!("{}.nmconnection", uuid.trim())), net.new_profile(uuid.trim())));
+            is[0] += 1;
+            writes.push((root.join(DIR).join(format!("{}.nmconnection", uuid.trim())), net.new_profile(uuid.trim()), net.ssid.clone()));
         }
-        for (file, text, _) in here {
+        for (file, text, _) in &here {
             match Network::of(text, &net.ssid) {
-                Ok(old) if (&old.psk, &old.kind) == (&net.psk, &net.kind) => is(3),
-                Err(OWN) => is(4),
+                Ok(old) if (&old.psk, &old.kind) == (&net.psk, &net.kind) => is[3] += 1,
+                Err(OWN) => is[4] += 1,
                 _ => {
                     let told = value(text, "connection", "autoconnect").is_some_and(|a| ["false", "0", "no"].contains(&a.trim()));
-                    is(1 + usize::from(told));
-                    writes.push((file.clone(), net.into(text)));
+                    is[1 + usize::from(told)] += 1;
+                    writes.push((file.clone(), net.into(text), net.ssid.clone()));
                 }
             }
+        }
+        for (fate, n) in is.into_iter().enumerate().filter(|(_, n)| *n > 0) {
+            fates[fate].push(if here.len() > 1 { format!("{name} ({n} of its {} profiles)", here.len()) } else { name.clone() });
         }
     }
     const SAYS: [&str; 6] = [
@@ -221,25 +233,94 @@ pub fn plan(root: &Path, nets: &[Network]) -> Result<(Vec<String>, Writes), Stri
         "Saved here with a login of its own, which stays: nothing changes",
         "NOT DONE, two of these entries are for it: name one of them",
     ];
-    Ok((SAYS.iter().zip(fates).filter(|(_, names)| !names.is_empty()).map(|(says, names)| format!("{says}: {}", names.join(", "))).collect(), writes))
+    let says = SAYS.iter().zip(fates).filter(|(_, names)| !names.is_empty()).map(|(says, names)| format!("{says}: {}", names.join(", "))).collect();
+    Ok((says, Plan { nets: names, seen, writes }))
 }
 
-/// Writes the files and has NetworkManager read them. A file is changed whole or not at all.
-pub fn write(root: &Path, writes: Writes) -> Result<String, String> {
-    let dir = root.join(DIR);
-    let mut unread = 0;
-    for (file, text) in writes {
-        let new = dir.join(".vault-wifi");
-        replace(&new, &text).and_then(|()| std::fs::rename(&new, &file)).and_then(|()| std::fs::File::open(&dir)?.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let nmcli = |args: &[&str]| sub::capture(tool("nmcli").args(args).stderr(std::process::Stdio::null()), 4096, Duration::from_secs(20));
-        nmcli(&["connection", "load", &file.to_string_lossy()]);
-        // It exits 0 also for a file it did not take.
-        let uuid = value(&text, "connection", "uuid").unwrap_or("").trim();
-        if !nmcli(&["-g", "connection.uuid", "connection", "show", "uuid", uuid]).is_some_and(|(done, is)| done && String::from_utf8_lossy(&is).trim() == uuid) {
-            unread += 1;
-        }
+/// Asks NetworkManager with these arguments: whether that went well, and the answer. `None`: it hangs.
+type Nmcli<'a> = &'a mut dyn FnMut(&[&str]) -> Option<(bool, Vec<u8>)>;
+
+pub fn nmcli(args: &[&str]) -> Option<(bool, Vec<u8>)> {
+    let mut c = tool("nmcli");
+    if !Path::new(c.get_program()).is_absolute() {
+        return Some((false, Vec::new())); // there is none
     }
-    Ok(if unread == 0 { String::new() } else { format!("NetworkManager has not taken {unread} of them now: it reads them when it starts") })
+    sub::capture(c.args(args).stderr(std::process::Stdio::null()), 1 << 16, Duration::from_secs(20))
+}
+
+/// Whether NetworkManager has the passphrase of this profile from its file. `nmcli` ends with 0 also
+/// for a file that was not taken, and then finds the old profile, with the same UUID and the same
+/// file: only what it says the passphrase is tells the two apart.
+fn has((file, text, ssid): &Profile, nmcli: Nmcli) -> bool {
+    let mut get = |args: &[&str]| nmcli(args).filter(|r| r.0).map(|r| String::from_utf8_lossy(&r.1).into_owned()).unwrap_or_default();
+    let all = get(&["-e", "no", "-t", "-f", "UUID,FILENAME", "connection", "show"]);
+    let Some((uuid, _)) = all.lines().filter_map(|l| l.split_once(':')).find(|l| l.1 == file.to_string_lossy()) else { return false };
+    let is = get(&["-s", "-e", "no", "-g", "802-11-wireless-security.key-mgmt,802-11-wireless-security.psk", "connection", "show", "uuid", uuid]);
+    Network::of(text, ssid).is_ok_and(|net| is == format!("{}\n{}\n", net.kind, net.psk))
+}
+
+/// Writes the files, each whole or not at all, and has NetworkManager take them: a file that it does
+/// not take is as before then. Nothing is written over what the question did not see: that is looked
+/// at again before each file. The error says what was written all the same.
+pub fn write(root: &Path, plan: &Plan, nmcli: Nmcli) -> Result<String, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut now = plan.seen.clone();
+    if saved(root, |s| plan.nets.iter().any(|n| n == s)) != now {
+        return Err("the networks saved here have changed since the question: nothing was changed, ask again".into());
+    }
+    let dir = root.join(DIR);
+    let (new, old) = (dir.join(".vault-wifi"), dir.join(".vault-wifi.old"));
+    let (mut done, mut bad, mut late) = (Vec::new(), Vec::new(), 0);
+    for write in &plan.writes {
+        let (file, text, ssid) = write;
+        let name = if plan.writes.iter().filter(|w| w.2 == *ssid).count() == 1 { quote(ssid) } else { format!("{} in {}", quote(ssid), quote(&file.file_name().unwrap_or_default().to_string_lossy())) };
+        let there = now.iter().any(|s| s.0 == *file);
+        // The old file keeps a name until NetworkManager has the new one.
+        let _ = std::fs::remove_file(&old);
+        let ready = replace(&new, text).and_then(|()| if there { std::fs::hard_link(file, &old) } else { Ok(()) });
+        if !saved(root, |s| s == ssid).iter().eq(now.iter().filter(|s| s.2 == *ssid)) {
+            bad.push(format!("{name} has changed since the question: it stays as it is now, and the rest was not done"));
+            break;
+        }
+        if let Err(e) = ready.and_then(|()| std::fs::rename(&new, file)) {
+            bad.push(format!("{name} is not written: {e}, and the rest was not done"));
+            break;
+        }
+        let _ = std::fs::File::open(&dir).and_then(|d| d.sync_all()); // without it, a power cut leaves the old one
+        let path = file.to_string_lossy();
+        let loaded = nmcli(&["connection", "load", &path]).is_some_and(|r| r.0);
+        if !(loaded && has(write, nmcli)) {
+            if !nmcli(&["-g", "RUNNING", "general"]).is_none_or(|(_, is)| is.starts_with(b"running")) {
+                late += 1;
+            } else if !std::fs::read_to_string(file).is_ok_and(|is| is == *text) {
+                bad.push(format!("{name} was changed by something else at the same time: it stays as it is now"));
+                continue;
+            } else {
+                let back = if there { std::fs::rename(&old, file) } else { std::fs::remove_file(file) };
+                nmcli(&["connection", "load", &path]);
+                bad.push(match back {
+                    Ok(()) => format!("NetworkManager has not taken {name}: nothing was changed for it"),
+                    Err(e) => format!("NetworkManager has not taken {name}, and its file could not be put back: {e}"),
+                });
+                continue;
+            }
+        }
+        now.retain(|s| s.0 != *file);
+        now.push(write.clone());
+        now.sort();
+        done.push(name);
+    }
+    for file in [new, old] {
+        let _ = std::fs::remove_file(file);
+    }
+    let late = (late > 0).then(|| format!("NetworkManager has not taken {late} of them now: it reads them when it starts"));
+    if bad.is_empty() {
+        return Ok(late.unwrap_or_default());
+    }
+    bad.push(if done.is_empty() { "nothing was written".into() } else { format!("written: {}", done.join(", ")) });
+    bad.extend(late);
+    Err(bad.join("; "))
 }
 
 #[cfg(test)]
@@ -300,16 +381,16 @@ mod tests {
         let root = dir("plan");
         let put = |name: &str, text: &str| std::fs::write(root.join(DIR).join(name), text).unwrap();
         let (says, writes) = plan(&root, &[net("new", "12345678")]).unwrap();
-        assert!(says[0].starts_with("New here, and THIS MACHINE CONNECTS TO IT BY ITSELF") && says[0].ends_with(": new") && writes.len() == 1);
+        assert!(says[0].starts_with("New here, and THIS MACHINE CONNECTS TO IT BY ITSELF") && says[0].ends_with(": new") && writes.writes.len() == 1);
         put("A B.nmconnection", HOME);
         put(".vault-wifi", HOME);
         let same = Network::of(HOME, "x;y\\z").unwrap();
         let (says, writes) = plan(&root, &[same.clone()]).unwrap();
-        assert!(says[0].contains("already, nothing changes: ") && writes.is_empty());
+        assert!(says[0].contains("already, nothing changes: ") && writes.writes.is_empty());
         let (says, writes) = plan(&root, &[net("x;y\\z", "another \\ one")]).unwrap();
         assert!(says[0].contains("WHICH IS REPLACED") && says[0].contains("only when told: "), "{says:?}");
         // Without a NetworkManager that runs, the file is there all the same, and only it.
-        write(&root, writes).unwrap();
+        assert!(write(&root, &writes, &mut |_| Some((false, vec![]))).unwrap().contains("reads them when it starts"));
         assert_eq!(std::fs::read_dir(root.join(DIR)).unwrap().count(), 1);
         let now = std::fs::read_to_string(root.join(DIR).join("A B.nmconnection")).unwrap();
         assert_eq!(now, HOME.replace("psk=\\slead\\\\back;semi#1", "psk=another \\\\ one"));
@@ -317,10 +398,119 @@ mod tests {
         put("open", &profile("open", ""));
         put("work", &profile("work", "[wifi-security]\nkey-mgmt=wpa-eap\n"));
         let (_, writes) = plan(&root, &[net("open", "12345678")]).unwrap();
-        assert_eq!(Network::of(&writes[0].1, "open"), Ok(net("open", "12345678")));
+        assert_eq!(Network::of(&writes.writes[0].1, "open"), Ok(net("open", "12345678")));
         let (says, writes) = plan(&root, &[net("work", "12345678"), net("n", "12345678"), net("n", "87654321"), net("a", "12345678"), net("b c", "12345678")]).unwrap();
-        assert_eq!((says.len(), writes.len()), (3, 2));
+        assert_eq!((says.len(), writes.writes.len()), (3, 2));
         assert!(says[0].ends_with(": a, \"b c\"") && says[1].contains("login of its own, which stays") && says[2].starts_with("NOT DONE") && says[2].ends_with(": n"), "{says:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// What NetworkManager has in its memory, by file, and which files it takes. As the real one it
+    /// ends well when it refuses a file and forgets one that is gone.
+    #[derive(Default)]
+    struct Manager {
+        has: Vec<(String, String)>,
+        refuses: &'static str,
+        fails: bool,
+    }
+    impl Manager {
+        fn ask(&mut self, args: &[&str]) -> Option<(bool, Vec<u8>)> {
+            let said = match args {
+                ["connection", "load", file] => {
+                    let text = std::fs::read_to_string(file).ok();
+                    if text.is_none() || !self.refuses.is_empty() && text.as_ref().is_some_and(|t| t.contains(self.refuses)) {
+                        self.has.retain(|h| h.0 != *file || text.is_some());
+                        return Some((!self.fails, vec![]));
+                    }
+                    self.has.retain(|h| h.0 != *file);
+                    self.has.push((file.to_string(), text.unwrap()));
+                    String::new()
+                }
+                ["-e", "no", "-t", "-f", "UUID,FILENAME", "connection", "show"] => self.has.iter().enumerate().map(|(n, h)| format!("{n}:{}\n", h.0)).collect(),
+                ["-s", "-e", "no", "-g", _, "connection", "show", "uuid", n] => {
+                    let net = Network::of(&self.has[n.parse::<usize>().unwrap()].1, "x").unwrap();
+                    format!("{}\n{}\n", net.kind, net.psk)
+                }
+                ["-g", "RUNNING", "general"] => "running\n".into(),
+                other => panic!("{other:?}"),
+            };
+            Some((true, said.into_bytes()))
+        }
+    }
+
+    #[test]
+    fn a_yes_is_for_the_files_that_were_seen_and_one_that_is_refused_is_as_before() {
+        let root = dir("write");
+        let at = |name: &str| root.join(DIR).join(name);
+        let is = |name: &str| std::fs::read_to_string(at(name)).unwrap();
+        let home = |psk: &str| profile("Home", &format!("[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n"));
+        let put = |name: &str, text: &str| std::fs::write(at(name), text).unwrap();
+        let files = || std::fs::read_dir(root.join(DIR)).unwrap().count();
+        let asks = |nets: &[Network]| plan(&root, nets).unwrap();
+        let give = |yes: &Plan, m: &mut Manager| write(&root, yes, &mut |args| m.ask(args));
+        let kept = net("Home", "of the vault");
+
+        // Two profiles of one network: the question says so. The same words for another set of files,
+        // or for other texts, are another plan.
+        put("a", &home("11111111"));
+        put("b", &home("22222222"));
+        let (says, yes) = asks(&[kept.clone()]);
+        assert!(says[0].ends_with(": Home (2 of its 2 profiles)") && yes.writes.len() == 2, "{says:?}");
+        std::fs::rename(at("b"), at("c")).unwrap();
+        for changed in ["22222222", "33333333"] {
+            put("c", &home(changed));
+            assert_eq!(asks(&[kept.clone()]).0, says);
+            assert!(give(&yes, &mut Manager::default()).unwrap_err().contains("nothing was changed, ask again"));
+            assert_eq!((is("a"), is("c")), (home("11111111"), home(changed)));
+        }
+        // One more is no longer what was asked, nor one less.
+        std::fs::remove_file(at("c")).unwrap();
+        assert!(give(&yes, &mut Manager::default()).is_err());
+
+        // It is taken; and a passphrase that is there already is in one of two only.
+        assert_eq!(give(&asks(&[kept.clone()]).1, &mut Manager::default()), Ok(String::new()));
+        assert_eq!((is("a"), files()), (home("of the vault"), 1));
+        put("b", &home("22222222"));
+        let (says, _) = asks(&[kept.clone()]);
+        assert!(says[0].ends_with(": Home (1 of its 2 profiles)") && says[1].ends_with("nothing changes: Home (1 of its 2 profiles)"), "{says:?}");
+        std::fs::remove_file(at("b")).unwrap();
+
+        // Changed after the first look, while another one is written: the rest is not done.
+        put("a", &home("11111111"));
+        let (_, yes) = asks(&[net("New", "12345678"), kept.clone()]);
+        let mut m = Manager::default();
+        let e = write(&root, &yes, &mut |args| { put("a", &home("33333333")); m.ask(args) }).unwrap_err();
+        assert!(e.starts_with("Home has changed since the question") && e.ends_with("written: New"), "{e}");
+        assert_eq!((is("a"), files()), (home("33333333"), 2));
+        // The same for a network that was new.
+        let (_, yes) = asks(&[net("New", "87654321"), net("Newer", "12345678")]);
+        let e = write(&root, &yes, &mut |args| { put("z", &profile("Newer", "")); m.ask(args) }).unwrap_err();
+        assert!(e.starts_with("Newer has changed") && e.ends_with("written: New"), "{e}");
+        assert_eq!((is("z"), files()), (profile("Newer", ""), 3));
+        std::fs::remove_file(at("z")).unwrap();
+
+        // Refused, and the old profile is found with its UUID and its file: the old file is back, a
+        // new one is gone, and what else was asked for is done.
+        for fails in [true, false] {
+            put("a", &home("11111111"));
+            let mut m = Manager { fails, ..Manager::default() };
+            m.ask(&["connection", "load", &at("a").to_string_lossy()]);
+            m.refuses = "of the vault";
+            let (_, yes) = asks(&[kept.clone(), net("New", if fails { "aaaaaaaa" } else { "bbbbbbbb" }), net("Newest", "of the vault")]);
+            let e = give(&yes, &mut m).unwrap_err();
+            assert_eq!(e, "NetworkManager has not taken Home: nothing was changed for it; NetworkManager has not taken Newest: nothing was changed for it; written: New");
+            assert_eq!((is("a"), files(), m.has.len()), (home("11111111"), 2, 2));
+        }
+        // It took it, says nmcli, and has another passphrase; or it hangs.
+        let (_, yes) = asks(&[kept.clone()]);
+        let mut m = Manager::default();
+        let e = write(&root, &yes, &mut |args| if args[0] == "-s" { Some((true, b"wpa-psk\n11111111\n".to_vec())) } else { m.ask(args) }).unwrap_err();
+        assert!(e.ends_with("Home: nothing was changed for it; nothing was written") && is("a") == home("11111111"), "{e}");
+        assert!(write(&root, &yes, &mut |_| None).is_err() && is("a") == home("11111111"));
+        // Refused, but it is not our file any more.
+        let e = write(&root, &yes, &mut |args| { put("a", &home("44444444")); m.refuses = "4444"; m.ask(args) }).unwrap_err();
+        assert!(e.contains("changed by something else") && is("a") == home("44444444"), "{e}");
+        assert_eq!(files(), 2);
         std::fs::remove_dir_all(root).unwrap();
     }
 

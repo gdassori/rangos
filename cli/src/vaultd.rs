@@ -248,7 +248,7 @@ pub fn plan(root: &Path, act: &mut Act) -> Result<(), (u8, String)> {
                 return no(format!("this is not the entry {}, whatever its file is called", quote(name)));
             }
             act.data = vault::pack(&entries);
-            act.effect = networks(&act.data).map_err(|n| format!("{} is not a Wi-Fi network as rang vault wifi-save writes it", quote(&names[n]))).and_then(|nets| vaultwifi::plan(root, &nets)).map_err(failed)?.0;
+            (act.effect, act.wifi) = networks(&act.data).map_err(|n| format!("{} is not a Wi-Fi network as rang vault wifi-save writes it", quote(&names[n]))).and_then(|nets| vaultwifi::plan(root, &nets)).map_err(failed)?;
         }
         _ => return Err((2, "usage: rang vault --help".into())),
     }
@@ -275,13 +275,7 @@ pub fn act(root: &Path, act: &Act) -> Result<Vec<u8>, String> {
             let public = public(&key).map_err(|_| "there is no key in this copy")?;
             take(root, &key, &public).map(|()| Vec::new())
         }
-        "vault-wifi-load" => {
-            let (says, writes) = vaultwifi::plan(root, &networks(&act.data).unwrap_or_default())?;
-            if says != act.effect {
-                return Err("the networks saved here have changed since the question: nothing was changed, ask again".into());
-            }
-            vaultwifi::write(root, writes).map(String::into_bytes)
-        }
+        "vault-wifi-load" => vaultwifi::write(root, &act.wifi, &mut vaultwifi::nmcli).map(String::into_bytes),
         _ => Ok(act.data.clone()),
     }
 }
@@ -409,6 +403,16 @@ mod tests {
         std::fs::remove_file(nets.join("home")).unwrap();
         act(&root, &new).unwrap();
         assert!(load("wifi/Home").unwrap().effect[0].ends_with("nothing changes: Home"));
+        // The same words, and another file: the yes was not for that one.
+        std::fs::remove_dir_all(&nets).unwrap();
+        std::fs::create_dir_all(&nets).unwrap();
+        let other = |psk: &str| std::fs::write(nets.join("home"), format!("[wifi]\nssid=Home\n[wifi-security]\nkey-mgmt=sae\npsk={psk}\n")).unwrap();
+        other("one");
+        let asked = load("wifi/Home").unwrap();
+        other("two");
+        assert_eq!(load("wifi/Home").unwrap().effect, asked.effect);
+        assert!(act(&root, &asked).unwrap_err().contains("have changed since the question"));
+        assert!(std::fs::read_to_string(nets.join("home")).unwrap().contains("psk=two\n"));
 
         // The public half is put right when it is missing, half done or of another key.
         for wrong in [None, Some((public.as_str(), 0o600)), Some(("age1other\n", 0o644))] {

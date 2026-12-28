@@ -536,10 +536,13 @@ impl Vault {
         }
         let mut said = String::new();
         // So many fit into a question on a small console.
-        for names in names.chunks(6) {
+        for (n, names) in names.chunks(6).enumerate() {
             let entries: Vec<Vec<u8>> = names.iter().map(|n| self.path(&file(n)?).and_then(|p| read(File::open(&p), &p))).collect::<Result<_, _>>()?;
             let parts: Vec<&str> = ["vault-wifi-load", ""].into_iter().chain(names.iter().map(String::as_str)).collect();
-            said += &String::from_utf8_lossy(&ask(&parts, Some(&pack(&entries)), err)?);
+            let got = ask(&parts, Some(&pack(&entries)), err).inspect_err(|_| if n > 0 {
+                let _ = writeln!(err, "rang vault: the networks of the {n} question(s) before this one are done");
+            })?;
+            said += &String::from_utf8_lossy(&got);
         }
         Ok(if said.is_empty() { "NetworkManager has them".into() } else { said })
     }

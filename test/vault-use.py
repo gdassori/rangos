@@ -232,8 +232,19 @@ ask one wifi-load 'Home Net'""")
     text = m.question("a network that is there, with another passphrase", "vault-wifi-load")
     check("the question says that the passphrase there is replaced, and that it connects only when told", re.search(r"WHICHISREPLACEDandnotkept;themachineconnectsonlywhentold:.HomeNet", flat(text)), text)
     m.yes()
-    out = m.run(f"""answer one; echo "NOW: $(sum "$(net {uuid} 802-11-wireless-security.psk)") $(net {uuid} connection.autoconnect) $(doas nmcli -g TYPE connection show | grep -c wireless)" """)
+    out = m.run(f"""answer one; echo "NOW: $(sum "$(net {uuid} 802-11-wireless-security.psk)") $(net {uuid} connection.autoconnect) $(doas nmcli -g TYPE connection show | grep -c wireless)"
+doas nmcli connection modify uuid {uuid} wifi-sec.psk somethingelse; f=$(doas nmcli -e no -t -f UUID,FILENAME connection show | sed -n 's/^{uuid}://p')
+doas sed -i 's/^method=auto$/method=manual/' "$f"; echo "MANUAL: $(doas grep -c '^method=manual$' "$f")"; echo "FILE: $(doas cat "$f" | sha256sum | cut -d' ' -f1)"
+ask refused wifi-load 'Home Net'""")
     check("the passphrase is that of the vault again, in the same profile, which connects only when told still", m.rc("one", out) == "0" and field(out, "NOW") == f"{sums[0]} no 2", out)
+    # Now its file has addresses to be set by hand, and none is there: NetworkManager takes no such file.
+    file = field(out, "FILE")
+    m.question("a network whose file NetworkManager does not take", "vault-wifi-load")
+    m.yes()
+    after = m.run(f"""answer refused; f=$(doas nmcli -e no -t -f UUID,FILENAME connection show | sed -n 's/^{uuid}://p'); echo "FILE: $(doas cat "$f" | sha256sum | cut -d' ' -f1)"
+echo "HAS: $(net {uuid} 802-11-wireless-security.psk)"; echo "HIDDEN: $(doas ls -A /etc/NetworkManager/system-connections | grep -c '^[.]')" """)
+    check("a file that NetworkManager does not take is as it was before, with the passphrase that was there, and it says so",
+          int(field(out, "MANUAL") or "0") > 0 and m.rc("refused", after) == "1" and "has not taken" in after and field(after, "FILE") == file and field(after, "HAS") == "somethingelse" and field(after, "HIDDEN") == "0", out + after)
 
 
 def on(q, disk, name, does):
