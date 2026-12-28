@@ -115,7 +115,7 @@ for v in $VARIANTS; do
 	mkdir -p "$(dir "$v")/kernel"
 	for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json" initrd.img kernel/vmlinuz; do cp "$ROOT/$(dir "$v")/$f" "$(dir "$v")/$f"; done
 done
-refused "the images of CI, with os.test=1" "os.test=1" sign "$tag" "$key" "$tmp/no"
+refused "the images of CI, with os.test=1" "os.test=1" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 
 # What a build without git says it is made from, here in a directory below a checkout.
 mkdir -p out/tarball "$tmp/bin"
@@ -133,9 +133,9 @@ commit=$(git rev-parse HEAD)
 echo > overlay/new-file
 iso "$VARIANT"
 rm overlay/new-file
-refused "an image of a changed tree" "the BUILD_ID of its UKI is $commit-dirty" sign "$tag" "$key" "$tmp/no"
+refused "an image of a changed tree" "the BUILD_ID of its UKI is $commit-dirty" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 iso "$VARIANT"
-refused "an older root filesystem in a new UKI" "the BUILD_ID of its root filesystem is $(built "$VARIANT")" sign "$tag" "$key" "$tmp/no"
+refused "an older root filesystem in a new UKI" "the BUILD_ID of its root filesystem is $(built "$VARIANT")" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 # The same root filesystems, as this commit would have them: the lines keep their length, so
 # the archive is right as it is. Packed faster than by the recipe.
 start=$(date +%s)
@@ -147,9 +147,15 @@ for v in $VARIANTS; do
 	iso "$v"
 done
 echo "root filesystems and ISOs of the drill's commit: $(($(date +%s) - start)) s"
-refused "the SBOM of another commit" "cdx.json: it is not of commit $commit" sign "$tag" "$key" "$tmp/no"
+refused "the SBOM of another commit" "cdx.json: it is not of commit $commit" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 for v in $VARIANTS; do sed -i "s/$(built "$v")/$commit/" "$(dir "$v")/$PRODUCT_ID.cdx.json"; done
-accepted "the release" sign "$tag" "$key" "$tmp/release"
+accepted "all independent ISO hashes" rebuild-hashes "$tag" "$tmp/rebuild.proof"
+refused "no independent proof" "independent rebuild proof is missing" sign "$tag" "$key" "$tmp/no" "$tmp/missing.proof"
+sed '$d' "$tmp/rebuild.proof" > "$tmp/incomplete.proof"
+refused "a proof missing a variant" "does not name every ISO variant" sign "$tag" "$key" "$tmp/no" "$tmp/incomplete.proof"
+sed '2s/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$tmp/rebuild.proof" > "$tmp/wrong.proof"
+refused "a different independent ISO hash" "independently rebuilt ISO SHA-256 mismatch" sign "$tag" "$key" "$tmp/no" "$tmp/wrong.proof"
+accepted "the release" sign "$tag" "$key" "$tmp/release" "$tmp/rebuild.proof"
 [ -d "$tmp/release" ] || exit 1
 want=$({ for v in $VARIANTS; do for x in iso cdx.json; do echo "$PRODUCT_ID-$v-$PRODUCT_VERSION.$x"; done; done
 	printf '%s\n' SHA256SUMS SHA256SUMS.minisig trust.json trust.json.minisig; } | sort)
@@ -163,6 +169,7 @@ out=$(minisign $V 2>&1) && printf '%s\n' "$out" | grep -qxF "Trusted comment: $P
 	ok "minisign -V: $(printf '%s\n' "$out" | tr '\n' ' ')" || bad "minisign -V: $out"
 mv "$tmp/keys/release" "$tmp/release"
 accepted "scripts/release verify" verify "$tmp/release"
+accepted "the drill ISO files match the signed release" compare "$tag" "$tmp/release"
 
 # flip <file> <offset>: another byte there. The offset in the signature is in its second line.
 flip() {
@@ -170,6 +177,14 @@ flip() {
 	[ "$b" -eq 65 ] && b=B || b=A
 	printf %s "$b" | dd of="$1" bs=1 seek="$2" conv=notrunc 2> /dev/null
 }
+# A mismatch in independently built output must fail even though the signed reference is whole.
+rebuilt="out/$PRODUCT_ID.iso"
+cp "$rebuilt" "$tmp/kept-rebuild"
+flip "$rebuilt" 5000000
+refused "a changed rebuilt ISO" "independently rebuilt ISO SHA-256 mismatch" compare "$tag" "$tmp/release"
+mv "$tmp/kept-rebuild" "$rebuilt"
+accepted "the restored drill ISO matches the signed release" compare "$tag" "$tmp/release"
+
 iso=$PRODUCT_ID-$VARIANT-$PRODUCT_VERSION.iso
 line1=$(head -n 1 "$tmp/release/SHA256SUMS.minisig" | wc -c)
 for case in "$iso 5000000" "trust.json 20" "SHA256SUMS 3" "SHA256SUMS.minisig $((line1 + 40))"; do
@@ -185,26 +200,26 @@ sed -i '3s/stable\|beta/other/' "$tmp/release/SHA256SUMS.minisig"
 refused "another trusted comment" "verification failed" verify "$tmp/release"
 
 # What a real release must not be made of.
-refused "a directory that is there" "exists already" sign "$tag" "$key" "$tmp/release"
-refused "no key (a secret that is not set is an empty file)" "missing or empty" sign "$tag" /dev/null "$tmp/no"
-refused "another key than minisign.pub" "SHA256SUMS is not signed by minisign.pub: Signature key id" sign "$tag" "$tmp/keys/other.key" "$tmp/no"
+refused "a directory that is there" "exists already" sign "$tag" "$key" "$tmp/release" "$tmp/rebuild.proof"
+refused "no key (a secret that is not set is an empty file)" "missing or empty" sign "$tag" /dev/null "$tmp/no" "$tmp/rebuild.proof"
+refused "another key than minisign.pub" "SHA256SUMS is not signed by minisign.pub: Signature key id" sign "$tag" "$tmp/keys/other.key" "$tmp/no" "$tmp/rebuild.proof"
 set -- $VARIANTS
 other=$2
 mv "$(dir "$other")/$PRODUCT_ID.iso" "$tmp/kept"
-refused "a variant without an ISO" "no out/$other/$PRODUCT_ID.iso" sign "$tag" "$key" "$tmp/no"
+refused "a variant without an ISO" "no out/$other/$PRODUCT_ID.iso" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 truncate -s 2G "$(dir "$other")/$PRODUCT_ID.iso"
-refused "an ISO of 2 GiB" "not under 2 GiB" sign "$tag" "$key" "$tmp/no"
+refused "an ISO of 2 GiB" "not under 2 GiB" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 cp "out/$PRODUCT_ID.iso" "$(dir "$other")/$PRODUCT_ID.iso"
-refused "the ISO of another variant" "the VARIANT_ID of its UKI is $VARIANT, not $other" sign "$tag" "$key" "$tmp/no"
+refused "the ISO of another variant" "the VARIANT_ID of its UKI is $VARIANT, not $other" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 mv "$tmp/kept" "$(dir "$other")/$PRODUCT_ID.iso"
 # The start of the ESP in the second entry of the partition table (sectors 2 and on).
 cp "out/$PRODUCT_ID.iso" "$tmp/kept"
 printf '\001' | dd of="out/$PRODUCT_ID.iso" bs=1 seek=$((1024 + 128 + 32)) conv=notrunc 2> /dev/null
-refused "an ISO whose partition table leads elsewhere than its boot catalog" "do not lead to one ESP" sign "$tag" "$key" "$tmp/no"
+refused "an ISO whose partition table leads elsewhere than its boot catalog" "do not lead to one ESP" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 mv "$tmp/kept" "out/$PRODUCT_ID.iso"
 cp "out/$PRODUCT_ID.cdx.json" "$(dir "$other")/$PRODUCT_ID.cdx.json"
-refused "the SBOM of another variant" "cdx.json: it is not of" sign "$tag" "$key" "$tmp/no"
+refused "the SBOM of another variant" "cdx.json: it is not of" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 commit
 [ "$(git log -2 --format=%ct | sort -u | wc -l)" -eq 1 ] || bad "the two commits have not one time"
-refused "images of another commit of the same time" "the BUILD_ID of its UKI is $commit" sign "$tag" "$key" "$tmp/no"
+refused "images of another commit of the same time" "the BUILD_ID of its UKI is $commit" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 exit "$fail"
