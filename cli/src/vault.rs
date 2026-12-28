@@ -542,8 +542,9 @@ impl Vault {
     /// has nothing to say it says nothing, and git goes on. Where it has an entry and does not give
     /// it, `quit` ends git: after a mere failure git would ask in the terminal.
     fn git_login(&self, operation: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Fail> {
-        let mut asked = String::new();
-        io::stdin().take(ENTRY as u64).read_to_string(&mut asked).map_err(|e| (1, e.to_string()))?;
+        let mut asked = Vec::new();
+        io::stdin().take(ENTRY as u64).read_to_end(&mut asked).map_err(|e| (1, e.to_string()))?;
+        let asked = String::from_utf8_lossy(&asked);
         let Some(host) = self.git_host(&asked, err) else { return Ok(()) };
         match operation {
             "get" => {
