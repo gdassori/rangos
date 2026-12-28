@@ -126,6 +126,7 @@ echo "PASS: installer package list (partial, empty, sorted) and package lock (un
 	}
 	install_machine_keys
 	keys=$target/etc/$PRODUCT_ID/secrets
+	[ "$(stat -c %a "$target/etc/$PRODUCT_ID")" = 755 ]
 	[ "$(stat -c %a "$keys")" = 700 ]
 	for role in PK KEK db; do
 		[ "$(stat -c %a "$keys/$role.key")" = 600 ]

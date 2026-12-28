@@ -649,7 +649,8 @@ install_locked() {
 # of every UKI; no private key is ever in the live image.
 # dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
 # podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox"
+# age (T09.15, D09.16; 14.4 MiB installed): encrypts and decrypts the entries of `rang vault`.
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox age"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -832,6 +833,10 @@ install_machine_keys() {
 	sb_dir=/etc/$PRODUCT_ID/secrets
 	[ ! -L "$target/etc/$PRODUCT_ID" ] && [ ! -L "$target$sb_dir" ] ||
 		die "the secrets directory of $target is a link"
+	# Other configuration under /etc/PRODUCT_ID is not secret (e.g. commands).
+	mkdir -p "$target/etc/$PRODUCT_ID" &&
+		chown 0:0 "$target/etc/$PRODUCT_ID" && chmod 755 "$target/etc/$PRODUCT_ID" ||
+		die "cannot make the configuration directory of $target"
 	(umask 077; mkdir -p "$target$sb_dir") || die "cannot make the secrets directory of $target"
 	chown 0:0 "$target$sb_dir" && chmod 700 "$target$sb_dir" || die "cannot protect the secrets directory of $target"
 	for role in PK KEK db; do

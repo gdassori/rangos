@@ -170,7 +170,7 @@ $(cat <<'GUEST'
 facts FIRST
 # No private material or certificate prints here. The exact secret paths are separately
 # checked in the install commit and in the root-owned directory.
-echo "FIRST-SB-DIR: $(stat -c '%a %U:%G' "$SB_DIR")"
+echo "FIRST-SB-DIR: $(stat -c '%a %U:%G' "${SB_DIR%/*}") $(stat -c '%a %U:%G' "$SB_DIR")"
 for role in PK KEK db; do
 	if [ -s "$SB_DIR/$role.key" ] && [ -s "$SB_DIR/$role.crt" ]; then
 		echo "FIRST-SB-$role: $(stat -c '%a %U:%G' "$SB_DIR/$role.key") $(stat -c '%a %U:%G' "$SB_DIR/$role.crt")"
@@ -240,7 +240,7 @@ check "boot 1: no older image yet" all "$first" "FIRST-BEFORE: none" "FIRST-FILE
 check "the kernel command line the installer wrote is in one file, /etc/kernel/cmdline: in the image and in /proc/cmdline as there" \
 	all "$first" "FIRST-CMDLINE: that of /etc/kernel/cmdline" "FIRST-PROC-CMDLINE: that of /etc/kernel/cmdline" "FIRST-CMDLINE-FILES: /etc/kernel/cmdline "
 check "T09.13: the machine keys are root-only, present, excluded from /etc history and the first UKI is signed" \
-	all "$first" "FIRST-SB-DIR: 700 root:root" "FIRST-SB-PK: 600 root:root 600 root:root" \
+	all "$first" "FIRST-SB-DIR: 755 root:root 700 root:root" "FIRST-SB-PK: 600 root:root 600 root:root" \
 	"FIRST-SB-KEK: 600 root:root 600 root:root" "FIRST-SB-db: 600 root:root 600 root:root" \
 	"FIRST-SB-TRACKED: " "FIRST-SB-IGNORED: yes" "FIRST-SIGNATURE: verified" "FIRST-HARDENED: yes"
 check "the image of the installer has the microcode first" line "$first" "FIRST-MICROCODE: first"

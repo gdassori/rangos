@@ -295,10 +295,10 @@ make_image() {
 	# verified against this machine's own db certificate.
 	[ -s "$SIGNING_DIR/db.key" ] && [ -s "$SIGNING_DIR/db.crt" ] ||
 		fail "no machine db signing material in $SIGNING_DIR"
-	sbsign --key "$SIGNING_DIR/db.key" --cert "$SIGNING_DIR/db.crt" --output "$tmp/signed.efi" "$tmp/image" ||
-		fail "cannot sign the image of kernel $ver"
-	sbverify --cert "$SIGNING_DIR/db.crt" "$tmp/signed.efi" ||
-		fail "cannot verify the signed image of kernel $ver"
+	sbsign --key "$SIGNING_DIR/db.key" --cert "$SIGNING_DIR/db.crt" --output "$tmp/signed.efi" "$tmp/image" > "$tmp/sign.log" 2>&1 ||
+		{ cat "$tmp/sign.log" >&2; fail "cannot sign the image of kernel $ver"; }
+	sbverify --cert "$SIGNING_DIR/db.crt" "$tmp/signed.efi" > "$tmp/sign.log" 2>&1 ||
+		{ cat "$tmp/sign.log" >&2; fail "cannot verify the signed image of kernel $ver"; }
 	mv -f "$tmp/signed.efi" "$tmp/image" || fail "cannot select the signed image of kernel $ver"
 
 	# On the ESP: beside, compare, rename.
