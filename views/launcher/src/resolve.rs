@@ -128,6 +128,8 @@ pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
         }
         Target::Shell => Action::Run { argv: shell_argv(login_shell(index)?, Some(q)), terminal: true, confirm: false },
         Target::LoginShell => shell(index)?,
+        // The desktop's session ends with its compositor, and every window with it: asked first.
+        Target::LogOut if index.graphical => Action::Run { argv: vec![which(index, "swaymsg")?, "exit".into()], terminal: true, confirm: true },
         // The launcher a login started is left instead (`state::leaves`): there is no argv.
         Target::LogOut => return Err("only the launcher that a login started can end the session".into()),
         Target::Directory => return Err("a directory".into()),

@@ -93,11 +93,13 @@ greetd --config /tmp/greetd.toml > /tmp/greetd.log 2>&1 &""")
 
     def windows(self):
         """The windows of sway: [{app_id, pid, floating, rect, visible, ...}]."""
-        out = self.in_session("swaymsg -r -t get_tree")
-        try:
-            todo = [(json.loads(out), False)]
-        except ValueError:
-            return []
+        todo = []
+        for _ in range(5):  # swaymsg gives up after three seconds, which a slow machine needs at times
+            try:
+                todo = [(json.loads(self.in_session("swaymsg -r -t get_tree")), False)]
+                break
+            except ValueError:
+                time.sleep(1)
         found = []
         while todo:
             node, floating = todo.pop()
@@ -126,9 +128,9 @@ greetd --config /tmp/greetd.toml > /tmp/greetd.log 2>&1 &""")
             c = film_record.SHIFTED.get(c, c)
             self.key(*shift, film_record.NAMED.get(c, c))
 
-    def shot(self, name, where="/tmp/s.png"):
+    def shot(self, name, where="/tmp/s.png", args=""):
         """What grim draws, as out/test/<name>.png. Returns its size in bytes, or None."""
-        said = self.in_session(f"rm -f {where}; grim {where}")
+        said = self.in_session(f"rm -f {where}; grim {args} {where}")
         size = self.q.pull_file(self.vm, where, f"{OUT}/{name}.png")
         if size:
             os.chown(f"{OUT}/{name}.png", int(os.environ.get("HOST_UID", 0)), int(os.environ.get("HOST_GID", 0)))
@@ -156,6 +158,9 @@ def main(q, image):
         check(f"Done-check: swaymsg -t get_version works: sway {version.group(1) if version else '?'}", version, out)
         out = d.in_session("swaymsg -p -t get_outputs | head -n 3")
         check("sway draws on the card, not on a headless output: Virtual-1", "Output Virtual-1 " in out, out + "\n" + d.why())
+        # The launcher is there when the session starts (test/launcher-desktop.sh).
+        d.window(r"\.launcher$")
+        d.in_session("rang launcher hide")
         # The wallpaper comes a moment after sway: one colour is a picture of a few kilobytes.
         check("the wallpaper is drawn", d.until("grim /tmp/s.png && [ $(wc -c < /tmp/s.png) -gt 20000 ]"), d.why())
         d.shot("desktop-empty")

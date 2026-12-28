@@ -21,7 +21,7 @@ selected must have contrast >= 7:1; the console box line against background >= 3
 
 The user's settings are under the product directory in `XDG_CONFIG_HOME` (or
 `~/.config`). `theme/ui.conf` stores theme, scale and motion. The generated `theme/`
-directory is an atomic pointer to one of two managed snapshots, and contains `foot.ini`, `sway.conf`, `swaynag.conf`, `mako.conf`, `swaylock.conf`,
+directory is an atomic pointer to one of two managed snapshots, and contains `foot.ini`, `launcher.ini` (the window of the launcher), `sway.conf`, `swaynag.conf`, `mako.conf`, `swaylock.conf`,
 `tmux.conf` and `console.palette`. Updates are serialized; if fragment generation fails, the previous snapshot stays active. These are managed files. User-authored application
 configuration is never overwritten. A consumer can include the relevant fragment,
 or pass the generated file to the respective program as its config. The console palette
@@ -36,7 +36,7 @@ the managed snapshot. Unspecified settings reset to defaults; an unmanaged point
 is not overwritten.
 
 The desktop session writes the fragments anew when it starts and includes those of sway,
-foot and swaynag (`cli/data/session/`). This command does not restart applications or change
+foot, the launcher's window and swaynag (`cli/data/session/`). This command does not restart applications or change
 unrelated user configs. Changes to the generated configuration take effect when consumers load it. A new tmux server started by `rang session` uses the selected canonical palette; an existing server and the user's own tmux configuration are left alone.
 
 Run `python3 test/theme-contrast.py` on a checkout to verify all pairs with the
