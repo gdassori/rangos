@@ -1046,9 +1046,10 @@ mod tests {
                 let (root, work) = (root.clone(), work.clone());
                 move || {
                     if work.join("old").is_dir() && !root.exists() {
-                        let _ = std::fs::remove_dir_all(work.join("root"));
                         if in_the_way {
                             std::fs::create_dir_all(root.join("x")).unwrap();
+                        } else {
+                            let _ = std::fs::remove_dir_all(work.join("root"));
                         }
                     }
                 }
