@@ -1100,7 +1100,7 @@ Generations: `rang generations`, `rang rollback <gen>`, package cache of the las
 
 ### T11.17 `rang update check|apply|status` as an `apk` wrapper [M4]
 `rang update check|apply|status` as an `apk` wrapper against the two repositories (new, replaces T11.6) (D11.4, 09 D09.13/D09.14). Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.17
+- Status: [~] PR 138, 770f4c2: `rang update check|apply|status`; each look fetches every index anew, since `apk upgrade` goes on with an old one and ends with 0. `test/update.sh` passes in emulation with all clauses of the Done-check; waits for its first CI run and Codex's review. Not built: the daily timer and the word in `rang status`
 - Depends: T11.5 (ISO unaffected), T09.12 (project repo), T03.10 (dispatcher skeleton)
 - Done-check: on an installed VM, `rang update check` reports a package available in a seeded project-repo branch without installing it (matches `apk upgrade --simulate`); `rang update apply` installs it and `apk info -e` confirms; pointing `/etc/apk/repositories` at a repo with a tampered index makes both commands fail with a signature error, not a silent install.
 - Out of scope: `rollback` (retired, 09 R09.10).
