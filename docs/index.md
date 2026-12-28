@@ -40,7 +40,7 @@
 | --- | --- |
 | `core-vm` | Virtual machines and automated tests |
 | `core-hw` | Laptop-oriented system without a graphical session |
-| `desktop` | Live image with a Wayland session; installed desktop was not yet available at the foundation review |
+| `desktop` | Live image with a Wayland session; installed desktop is not yet available |
 
 <div class="rang-note" role="note"><p><strong>Start in a virtual machine.</strong> Rang OS is in development. A development build is not a released or certified system. Installation erases the selected disk; back up important data before using real hardware.</p></div>
 

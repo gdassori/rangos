@@ -18,6 +18,8 @@ html.light {
   --rang-border: #8a94a6;
   --rang-muted: #3d4656;
   --rang-accent: #0b4a94;
+  --table-header-bg: #e6ecf7;
+  --table-alternate-bg: #ffffff;
 }
 html.navy {
   --bg: #14161b;
@@ -30,6 +32,8 @@ html.navy {
   --rang-border: #677286;
   --rang-muted: #a9b4c6;
   --rang-accent: #6fb1ff;
+  --table-header-bg: #252a35;
+  --table-alternate-bg: #1b1e25;
 }
 .content main {
   line-height: 1.7;
@@ -69,8 +73,6 @@ html.navy {
 html.light .rang-fin--light, html.navy .rang-fin--dark { display: block; }
 .rang-hero .rang-hero-copy {
   max-width: 56ch;
-  background: var(--rang-card);
-  border-radius: 6px;
   padding: 0.2em 0.55em;
 }
 .content main .rang-hero h2 {
@@ -97,7 +99,7 @@ html.light .rang-fin--light, html.navy .rang-fin--dark { display: block; }
 .content main .rang-button:hover { text-decoration: underline; }
 .rang-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 36rem), 1fr));
   gap: 1.2rem;
   margin: 1.2rem 0 2.5rem;
 }
