@@ -510,13 +510,15 @@ iso() {
     || die "mkfs.vfat failed"
   mmd -i "$esp" ::EFI ::EFI/BOOT
   mcopy -i "$esp" "$OUT/$PRODUCT_ID.efi" ::EFI/BOOT/BOOTX64.EFI
-  # UEFI only: El Torito EFI entry + the same ESP as a GPT partition (hybrid, dd-able).
+  # UEFI only. One copy of the ESP, found in two ways: through the El Torito entry on a CD,
+  # and on a USB stick written with dd through a GPT with a protective MBR, whose GUIDs
+  # xorriso makes from SOURCE_DATE_EPOCH (F136, test/usb-stick.sh).
   tree=$OUT/.isotree; rm -rf "$tree"; mkdir -p "$tree"
   mkdir -p "$tree/EFI"; cp "$esp" "$tree/EFI/esp.img"
   # xorriso records the times of the files it is given: the epoch, not when they were made.
   find "$tree" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $tree"
   xorriso -as mkisofs -V "$label" -o "$OUT/$PRODUCT_ID.iso" \
-    -eltorito-platform efi -e EFI/esp.img -no-emul-boot -isohybrid-gpt-basdat \
+    -eltorito-platform efi -e EFI/esp.img -no-emul-boot -efi-boot-part --efi-boot-image \
     "$tree" >/dev/null 2>&1 || die "xorriso failed"
   rm -rf "$esp" "$tree"
   echo "built $OUT/$PRODUCT_ID.iso"
