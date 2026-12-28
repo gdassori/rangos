@@ -682,6 +682,9 @@ mod tests {
         names.iter().for_each(|n| keep(&a, n, &format!("{n} 1")));
         a.sync().unwrap();
         b.sync().unwrap();
+        // The two first commits are one and the same only when both were made in the same second; else `b`
+        // has joined two histories, and `a` needs that too to begin where `b` does.
+        a.sync().unwrap();
         assert_eq!(b.list().unwrap(), names);
         (a, b)
     }
@@ -932,7 +935,8 @@ mod tests {
         let other = File::create(&to).unwrap();
         other.lock().unwrap();
         assert!(copy(&to, true).contains("by another command") && to.exists());
-        drop(other);
+        // Not `drop`: a child that another test starts at this moment has the file, and its lock, as well.
+        other.unlock().unwrap();
         assert_eq!(alone(Err(TryLockError::Error(io::Error::from_raw_os_error(37))), Path::new("/x")).unwrap_err(), (1, "/x: No locks available (os error 37)".into()));
         // Where no daemon answers, or none that lets this account ask, nothing is left of the file; nor is a file in the way that a
         // command left empty when it was stopped.
