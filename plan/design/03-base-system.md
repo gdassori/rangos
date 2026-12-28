@@ -436,9 +436,44 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   into the root like any other package (X21.4), sized by disk space, not by a RAM/pack
   budget. The **live medium** (X21.1) still boots root in RAM and may keep the pack
   mechanism for its own `desktop` variant image; that is area 2's call, unaffected here.
-- Not measured: mesa size with only the Intel drivers; Alpine ships one mesa-dri-gallium. T03.6 measures
-  whether `mesa-dri-gallium` without llvmpipe/radeon can be split by the package set (recipe knob for
-  the live medium; for the installed system it is simply which packages the installer selects).
+- Measured by T03.6 (2026-12-27, the packages of `recipe/desktop.lock`, disk space as apk counts it, without the
+  kernel). There is no `${PRODUCT_ID}-desktop` package yet: what is measured is the closure of `PACKAGES` and
+  `PACKAGES_desktop` of `recipe.conf`, which is what that package has to depend on.
+
+  | Set | Installed | Packages |
+  |---|---|---|
+  | core-hw | 56.2 MiB | 114 |
+  | desktop | 355.3 MiB | 204 |
+  | desktop, nothing of it needing LLVM (no llvmpipe, no radeonsi) | 174.9 MiB | 204 (a stub for `llvm23-libs`) |
+  | desktop, without `mesa-dri-gallium` in the list | 355.2 MiB | 203 |
+
+  The desktop is 299.1 MiB over core-hw, and **180.4 MiB of that is LLVM**. `apk info -s`: `llvm23-libs` 180.0 MiB,
+  `mesa` 43.0, `pipewire-libs` 5.5, `spirv-tools` 5.1, `sway-wallpapers` 4.8.
+- So llvmpipe and radeonsi **cannot be split off by the package set**. `mesa-dri-gallium` is links only; every gallium
+  driver is in the one `libgallium` of `mesa`, which wlroots needs and which is linked to LLVM. Saving the 180.4 MiB
+  takes a Mesa of our own, built without the two (what they weigh inside `libgallium` is not measured); a Radeon card
+  and a machine without a GPU driver then have no OpenGL. Not done: it is a package to maintain, for disk space.
+- The command, in a checkout after `VARIANT=desktop ./build.sh all` (which leaves the locked packages in
+  `out/.cache/apk`); a line `OK: <size> in <n> packages` for each row of the table, in its order:
+
+  ```sh
+  docker run --rm -i -v "$PWD:/src:ro" alpine:3.25 sh -eu <<'EOF'
+  . /src/recipe.conf
+  mkdir /repo && cd /repo
+  grep -v '^#' /src/recipe/desktop.lock | while read -r n v sum; do
+    echo "$sum  /src/out/.cache/apk/$n-$v.apk" | sha256sum -c -s && cp "/src/out/.cache/apk/$n-$v.apk" .
+  done
+  apk mkndx --allow-untrusted -o Packages.adb ./*.apk > /dev/null 2>&1
+  apk mkpkg -o /stub-1.apk --info name:stub --info version:1 --info arch:x86_64 --info provides:so:libLLVM.so.23.1=23.1
+  root="apk --root /r --arch x86_64 --allow-untrusted --no-cache --repositories-file /dev/null"
+  size() { rm -rf /r; mkdir /r; $root add --initdb > /dev/null; $root --repository /repo/Packages.adb add --simulate "$@" | tail -n 1; }
+  size $PACKAGES $PACKAGES_core_hw
+  size $PACKAGES $PACKAGES_desktop
+  size /stub-1.apk $PACKAGES $PACKAGES_desktop
+  size $PACKAGES $(echo "$PACKAGES_desktop" | sed 's/mesa-dri-gallium//')
+  apk --root /src/out/desktop/rootfs --no-network info -s llvm23-libs mesa pipewire-libs spirv-tools sway-wallpapers
+  EOF
+  ```
 
 ### D03.12 Hardware: modules and firmware selection (superseded mechanism, same facts)
 - Superseded by ruling 1.24 (X21.4): the `mod`/`fw-*` dm-verity squashfs packs (old X2) are
@@ -489,9 +524,15 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Selection algorithm run by the installer (`os-hwfw`), union of:
   1. **Opened firmware**: `os-fwtrace` (live only, started in sysinit before `udev-trigger`) runs
      `inotifywait -m -r -e open /lib/firmware` (inotify-tools 55 KiB; `INOTIFY_USER=y`) and logs
-     every path the kernel opens, including failed API-version probes. This is exact for what loaded
-     during the live session. NOT yet verified that kernel-initiated opens raise inotify events on
-     squashfs: spike T03.7 decides; the fallback is (2) plus dmesg lines.
+     the paths opened, including unsuccessful API-version probes. An open is a request, not by
+     itself proof of a successful load. T03.7 (2026-12-28): in a QEMU/TCG linux-lts 7.3.11-r0
+     initramfs, kernel requests did raise IN_OPEN, including compressed firmware
+     (`e100/d101s_ucode.bin.zst` for i82559er, `e100/d102e_ucode.bin.zst` for i82551;
+     cfg80211 opened regulatory.db and its signature). See
+     [the review evidence and reproduction](../notes/firmware-trace.md). Not verified on
+     squashfs, iwlwifi or physical hardware. Keep (2) plus dmesg lines as the fallback
+     for an inconclusive trace; the implemented T11.20 package picker uses modaliases
+     and driver firmware names independently of this proposed watcher.
   2. **Modalias match**: for every device present, `modinfo -F firmware <bound module>` intersected with
      files in the pack, restricted to the same family prefix as an opened file when one exists
      (so `iwlwifi-bz-b0-fm-c0-*` is kept in full, other `iwlwifi-*` cfgs are not). This covers firmware
@@ -657,7 +698,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   Mitigation: T03.4; fallback acpid.
 - R03.4: user-added firmware is unsigned (low, medium). Mitigation: path is root-only, `rang hw add-firmware`
   verifies the Alpine package signature and logs hashes.
-- R03.5: kernel-opens do not raise inotify events (medium, medium). Mitigation: modalias fallback, T03.7.
+- R03.5: kernel-opens may not raise inotify events on every target filesystem (medium, medium).
+  T03.7 observed them for compressed e100 firmware and regulatory data on a linux-lts
+  initramfs in QEMU/TCG; squashfs, iwlwifi and physical hardware remain unverified.
+  Mitigation: modalias and driver-name package mapping (T11.20), supplementary dmesg
+  evidence where available, and do not infer a successful load from an open alone.
 - R03.6: the desktop meta package is 75+ MB (certain, medium): disk space, download/update
   time on `apk upgrade` (superseded framing: was "desktop pack is 75+ MB xz" under the pack
   mechanism; same weight, now paid as a normal package install). Mitigation: D03.11, T03.6.

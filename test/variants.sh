@@ -130,7 +130,7 @@ for v in $VARIANTS; do
     expect "$v: udev and udev-trigger in sysinit" eval 'sysinit "$v" udev && sysinit "$v" udev-trigger'
     expect "$v: neither mdev nor hwdrivers in sysinit (F16)" eval 'no sysinit "$v" mdev && no sysinit "$v" hwdrivers'
   fi
-  for p in sway foot grim slurp greetd pipewire bluez; do
+  for p in sway swaybg foot font-dejavu grim slurp greetd pipewire bluez; do
     if [ "$v" = desktop ]; then expect "$v: has $p" has_pkg "$v" "$p"; else expect "$v: has no $p" no has_pkg "$v" "$p"; fi
   done
 done

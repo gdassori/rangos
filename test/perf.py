@@ -17,7 +17,7 @@ import tomllib
 
 HERE = Path(__file__).resolve().parent
 METRICS = (
-    ("uki_bytes", "Live UKI", "bytes", 1, "size"),
+    ("uki_bytes", "Live UKI", "bytes", 1, "none"),
     ("iso_bytes", "Live ISO", "bytes", 1, "size"),
     ("boot_s", "Kernel start to OS-READY", "s", 3, "time"),
     ("ram_mib", "RAM used (free -m, 2G)", "MiB", 3, "none"),
@@ -26,6 +26,7 @@ METRICS = (
     ("vw_check_ms_per_file", "vw check (shipped installer views, no agent)", "ms/file", 5, "time"),
 )
 COMMANDS = {k for k, _, _, n, _ in METRICS if n == 5}
+SAMPLE_RE = re.compile(r"PERF (\w+) (\d+\.\d{2}) (\d+\.\d{2}) ([1-9]\d*)")
 PENDING = (
     "core-hw and desktop (live): measured separately by T03.2; budgets not set here.",
     "Installed login and disk usage: no budget yet; installed packs retired (X21.4).",
@@ -44,9 +45,9 @@ def command_samples(output):
     for line in output.splitlines():
         if not line.startswith("PERF "):
             continue
-        match = re.fullmatch(r"PERF (\w+) (\d+\.\d{2}) (\d+\.\d{2}) ([1-9]\d*)", line)
+        match = SAMPLE_RE.fullmatch(line)
         if not match or match[1] not in found:
-            raise ValueError(f"bad guest sample: {line}")
+            raise ValueError("bad guest sample record")
         label, start, end, count = match.groups()
         count = int(count)
         if count % 40 or (label != "vw_check_ms_per_file" and count != 40):
@@ -57,7 +58,8 @@ def command_samples(output):
         elapsed = (int(end.replace(".", "")) - int(start.replace(".", ""))) * 10
         found[label].append(positive(elapsed / count, label))
     if any(len(values) != 6 for values in found.values()):
-        raise ValueError("expected six batches of each command (one warmup, five samples)")
+        counts = ", ".join(f"{key}={len(found[key])}" for key in sorted(found))
+        raise ValueError(f"expected six batches of each command (one warmup, five samples); got {counts}")
     return {key: values[1:] for key, values in found.items()}
 
 
@@ -141,6 +143,7 @@ def main(q, image):
         if got is None:
             return 1
         boot.append(got["from the kernel"])
+        print(f"PERF-BOOT {len(boot)} {boot[-1]:.12g} s", flush=True)
     # The ordinary boots (without the instrumentation) measure live RAM.
     # Do not let command runs perturb the RAM samples.
     for i in range(4):
@@ -154,12 +157,23 @@ def main(q, image):
                 q.fail(vm, "perf: free -m did not give RAM used")
                 return 1
             ram.append(int(out))
+            print(f"PERF-RAM {len(ram)} {ram[-1]} MiB", flush=True)
             if i == 3:
                 out, rc = q.run_capture(vm, (HERE / "perf-guest.sh").read_text(), timeout=240)
+                # Show validated, structured numeric records even when judging
+                # later fails. Do not copy arbitrary console lines into the log.
+                for line in (out or "").splitlines():
+                    match = SAMPLE_RE.fullmatch(line)
+                    if match and match[1] in COMMANDS:
+                        print(line, flush=True)
                 if rc != 0:
                     q.fail(vm, "perf: guest command measurement failed")
                     return 1
-                commands = command_samples(out)
+                try:
+                    commands = command_samples(out)
+                except ValueError as exc:
+                    print(f"FAIL - perf: {exc}", flush=True)
+                    return 1
         finally:
             vm.close()
     print("PERF-SAMPLES " + json.dumps({"boot_s": boot[1:], "ram_mib": ram[1:], **commands}))
@@ -194,6 +208,11 @@ def cli():
             samples.update(uki_bytes=[a.uki.stat().st_size], iso_bytes=[a.iso.stat().st_size])
         with a.budgets.open("rb") as f:
             rows = evaluate(samples, tomllib.load(f))
+        # F121: CI must see explicit per-check outcomes, not just exit status.
+        for _, label, unit, got, limit, maximum, ok in rows:
+            print(f"{'ok   -' if ok else 'FAIL -'} {label}: {got:.12g} {unit} "
+                  f"(effective limit {maximum:.12g} {unit})")
+        print()
         print(table(rows))
         if a.log:
             write_results(rows, samples, a.commit, a.history, a.report)

@@ -19,7 +19,8 @@ the command batch is warmed once and five batch means are collected and their me
 CLI measurement. RAM is collected before running those commands.
 
 The report gives limits both before and after the documented tolerance:
-+5% for file sizes, +15% for timings, no extra RAM allowance. The T03.2
++5% for the estimated ISO size, +15% for timings, no extra UKI or RAM allowance.
+The UKI uses the hard 25,000,000-byte bound in ruling 1.43. The T03.2
 boot limit is read from the existing `[boot]` table, not copied. The other
 variants, installed boot/login and disk usage remain outside these gates.
 No release-gate or nightly scheduling change is made here; the normal CI
@@ -43,4 +44,5 @@ test/perf.sh --check out/ci/perf.json --budgets /tmp/lower-budgets.toml
 
 Replay is for diagnosis and never appends history. `test/perf-test.py`
 exercises this exact CLI with synthetic samples, tolerance boundaries,
-invalid/missing samples, warmup/batch parsing and per-run history.
+invalid/missing samples, warmup/batch parsing, the actual guest shell loop
+with isolated command/clock stand-ins, the F121 CI runner and per-run history.

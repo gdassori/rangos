@@ -39,7 +39,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The one box this module makes and resets.
 const BOX: &str = "deb";
@@ -52,6 +52,11 @@ const ROOM_MIB: u64 = 1536;
 /// A download on a slow line, or a large package, may take this long.
 const LONG: Duration = Duration::from_secs(3 * 3600);
 const SHORT: Duration = Duration::from_secs(300);
+/// A download, and the set-up of the box, are given up when nothing has moved for this long:
+/// less than `LEAST` bytes. A slow line goes on; a server that is there and says nothing does
+/// not (F125: podman would wait for it without an end, and apt-get for hours).
+const STILL: Duration = Duration::from_secs(600);
+const LEAST: u64 = 64 << 10;
 /// More than any answer of podman that is read here has.
 const OUTPUT: usize = 16 << 20;
 /// The package lists of the box are fetched again when they are older (D05.3: once a day).
@@ -197,11 +202,18 @@ fn commands_in(files: &str) -> BTreeMap<String, String> {
 
 /// The script of an exported command. distrobox would offer to make a box that is missing,
 /// from an image of its own choice, and would enter one that is not ours: that is looked at
-/// first.
+/// first. A box that does not run is started by a call of its own, with a directory of its own:
+/// distrobox waits for the end of the start on a named pipe in its cache directory, called after
+/// the box, and of two that start one box at once with one pipe each takes lines of the other's,
+/// until one of them waits for ever (F125).
 fn script(name: &str, path: &str, label: &str) -> String {
     format!(
         "#!/bin/sh\n{MARK}: {path} of the box {BOX}. rang box reset {BOX} writes it again.\n\
-         [ -n \"$(podman ps -aq --filter 'name=^{BOX}$' --filter 'label={label}')\" ] || {{ echo \"{name}: the box {BOX} is not there: rang box reset {BOX} makes it again\" >&2; exit 127; }}\n\
+         case $(podman ps -a --filter 'name=^{BOX}$' --filter 'label={label}' --format '{{{{.State}}}}') in\n\
+         '') echo \"{name}: the box {BOX} is not there: rang box reset {BOX} makes it again\" >&2; exit 127 ;;\n\
+         running) ;;\n\
+         *) d=$(mktemp -d) && XDG_CACHE_HOME=$d distrobox enter --no-workdir --name {BOX} -- true </dev/null >&2; s=$?; rm -rf \"$d\"; [ $s = 0 ] || exit $s ;;\n\
+         esac\n\
          exec distrobox enter --name {BOX} -- {path} \"$@\"\n"
     )
 }
@@ -305,6 +317,16 @@ fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<Synced, String> {
     Ok(sync_dir(&open, dir))
 }
 
+/// The bytes the process `pid` and its children have read: podman does its work in a child.
+/// Nearly all that `podman pull` reads comes from the network. `None` if it cannot be known.
+fn bytes_read(pid: u32) -> Option<u64> {
+    let of = |p: u32| std::fs::read_to_string(format!("/proc/{p}/io")).ok()?.lines().find_map(|l| l.strip_prefix("rchar: ")?.parse::<u64>().ok());
+    // The parent is the second field after the name, which is in parentheses.
+    let parent = |p: u32| std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<u32>().ok();
+    let all = std::fs::read_dir("/proc").ok()?.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok());
+    all.filter(|p| *p == pid || parent(*p) == Some(pid)).map(of).sum()
+}
+
 /// What the module works with: the places of the account, and the two programs.
 struct Boxes {
     home: PathBuf,
@@ -318,6 +340,8 @@ struct Boxes {
     sync: PathBuf,
     /// The label our box has from its creation on, whatever its name.
     label: String,
+    /// `STILL`
+    still: Duration,
 }
 
 impl Boxes {
@@ -336,7 +360,7 @@ impl Boxes {
     }
 
     fn at(home: PathBuf, id: &str, podman: PathBuf, distrobox: PathBuf) -> Boxes {
-        Boxes { data: home.join(".local/share").join(id), list: home.join(".config").join(id).join("deb.list"), label: format!("{id}.box={BOX}"), home, podman, distrobox, sync: PathBuf::from("sync") }
+        Boxes { data: home.join(".local/share").join(id), list: home.join(".config").join(id).join("deb.list"), label: format!("{id}.box={BOX}"), home, podman, distrobox, sync: PathBuf::from("sync"), still: STILL }
     }
 
     fn box_home(&self) -> PathBuf {
@@ -375,13 +399,38 @@ impl Boxes {
     /// Runs one of the two programs, in the home. What it prints is progress: it goes to
     /// stderr, stdout has the answer of this program only.
     fn run(&self, program: &Path, args: &[&str], limit: Duration) -> bool {
+        sub::status(&mut self.command(program, args), limit) == Some(true)
+    }
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
         let mut c = Command::new(program);
         c.args(args).current_dir(&self.home).env("PWD", &self.home);
         match std::io::stderr().as_fd().try_clone_to_owned() {
             Ok(fd) => c.stdout(fd),
             Err(_) => c.stdout(Stdio::null()),
         };
-        sub::status(&mut c, limit) == Some(true)
+        c
+    }
+    /// Runs `c` for as long as `size`, which gets its process id, moves; what cannot be measured
+    /// counts as moving.
+    fn while_it_moves(&self, mut c: Command, size: &dyn Fn(u32) -> Option<u64>) -> bool {
+        let (mut seen, mut moved, mut asked) = (0, Instant::now(), Instant::now());
+        let mut still = false;
+        let done = sub::status_while(&mut c, LONG, &mut |pid| {
+            if asked.elapsed() < self.still / 20 {
+                return true;
+            }
+            match size(pid) {
+                Some(n) if n.abs_diff(seen) < LEAST => {}
+                n => (seen, moved) = (n.unwrap_or(0), Instant::now()),
+            }
+            asked = Instant::now();
+            still = moved.elapsed() >= self.still;
+            !still
+        });
+        if still {
+            eprintln!("ao: nothing has moved for {} minutes: stopped", self.still.as_secs() / 60);
+        }
+        done == Some(true)
     }
     fn podman(&self, args: &[&str]) -> bool {
         self.run(&self.podman, args, LONG)
@@ -470,15 +519,16 @@ impl Boxes {
 
     /// Gets the image, the first thing that needs the network and before anything new is made.
     /// `done`: what `settle` had to do before.
-    fn pull(&self, done: Option<&str>) -> Result<(), String> {
-        if self.podman(&["pull", IMAGE]) {
+    fn pull(&self, done: Option<&str>, io: &mut Io) -> Result<(), String> {
+        io.say(&format!("ao: downloading {IMAGE}; ^C stops it, and so do {} minutes without anything arriving", STILL.as_secs() / 60));
+        if self.while_it_moves(self.command(&self.podman, &["pull", IMAGE]), &bytes_read) {
             return Ok(());
         }
         Err(format!("{IMAGE} cannot be downloaded (podman says why above): a new box needs the network; {}", done.map_or("nothing was changed".to_string(), |d| format!("{d}, and nothing else was changed"))))
     }
 
     /// Makes the box and has distrobox set it up, which installs what it needs in there.
-    fn make(&self) -> Result<(), String> {
+    fn make(&self, io: &mut Io) -> Result<(), String> {
         let home = self.box_home();
         std::fs::create_dir_all(&home).map_err(|e| format!("cannot make {}: {e}", home.display()))?;
         let home = home.to_string_lossy();
@@ -486,12 +536,22 @@ impl Boxes {
         if !self.run(&self.distrobox, &["create", "--yes", "--no-entry", "--name", BOX, "--image", IMAGE, "--home", &home, "--additional-flags", &format!("--label {}", self.label)], LONG) {
             return Err("distrobox cannot make the box (what it says is above)".to_string());
         }
+        io.say("ao: setting up the box: it downloads about 130 MB of packages, and the line \"Installing basic packages\" stands still until they are installed");
         self.start()
     }
 
-    /// Starts the box if it is not running, and waits until it is set up.
+    /// Starts the box if it is not running, and waits until it is set up. As in `script`, with a
+    /// directory of its own for the pipe distrobox waits on: a person may start the box at the
+    /// same time, and what a killed request started goes on.
     fn start(&self) -> Result<(), String> {
-        if self.run(&self.distrobox, &["enter", "--no-workdir", "--name", BOX, "--", "true"], LONG) {
+        let made = sub::capture(Command::new("mktemp").arg("-d"), OUTPUT, SHORT).filter(|(ok, _)| *ok).and_then(|(_, d)| String::from_utf8(d).ok());
+        let dir = PathBuf::from(made.ok_or("mktemp cannot make a directory")?.trim_end());
+        let mut c = self.command(&self.distrobox, &["enter", "--no-workdir", "--name", BOX, "--", "true"]);
+        c.env("XDG_CACHE_HOME", &dir);
+        // The box grows with all that is downloaded and unpacked in it.
+        let started = self.while_it_moves(c, &|_| self.ask(&["container", "inspect", "--size", "--format", "{{.SizeRw}}", BOX])?.trim().parse().ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        if started {
             return Ok(());
         }
         Err("the box does not start: distrobox cannot set it up (without a network a new box never is)".to_string())
@@ -607,7 +667,7 @@ impl Boxes {
             if old && !(self.podman(&["stop", "--time", "2", &was.id]) && self.podman(&["rename", &was.id, OLD])) {
                 return Err("the old box cannot be set aside (podman says why above)".to_string());
             }
-            self.make()?;
+            self.make(io)?;
             self.install(words, io)?;
             let id = self.look()?.new.ok_or("the new box is gone")?;
             // The files of the new box have to be on the disk before the state names it.
@@ -679,7 +739,7 @@ impl Boxes {
         if there {
             self.start()?;
         } else {
-            self.pull(found.left().map(|(_, done)| done))?;
+            self.pull(found.left().map(|(_, done)| done), io)?;
             state = self.replace(&state, &back, &list, io)?.0;
         }
         // The files, copied to where the box and the next reset find them; under their
@@ -773,7 +833,7 @@ impl Boxes {
         self.room()?;
         io.confirm_as("rang box", yes).map_err(Failed::Said)?;
         let state = self.settle(&found)?;
-        self.pull(found.left().map(|(_, done)| done))?;
+        self.pull(found.left().map(|(_, done)| done), io)?;
         let (_, commands) = self.replace(&state, &words, &list, io)?;
         io.say(&format!("rang box: the box {BOX} is new; its commands: {}", if commands.is_empty() { "none".to_string() } else { commands.join(" ") }));
         if io.json {
@@ -944,20 +1004,22 @@ mod tests {
             std::fs::write(dir.join("containers"), "").unwrap();
             // `containers` has a line per container: id, name, label. `full` has the ids of those a
             // package was installed in. A program fails when `fail` holds the start of its words,
-            // or when it is the call `dead` or a later one (what a kill leaves behind).
+            // or when it is the call `dead` or a later one (what a kill leaves behind). It stands
+            // still when `hang` holds the start of its words.
             let head = format!(
                 "#!/bin/sh\ncd '{}'\nn=${{0##*/}}\necho \"$n $*\" >> log; echo >> calls\n\
                  if [ -s fail ]; then f=$(cat fail); case \"$n $*\" in \"$f\"*) exit 1 ;; esac; fi\n\
+                 if [ -s hang ]; then h=$(cat hang); case \"$n $*\" in \"$h\"*) exec sleep 60 ;; esac; fi\n\
                  if [ -s dead ] && [ $(wc -l < calls) -ge $(cat dead) ]; then exit 1; fi\n",
                 dir.display()
             );
             let podman = "case $1 in ps) cat containers ;; images) echo sha256:old-image ;;\n\
                           rm) for l; do :; done; awk -v c=\"$l\" '$1 != c && $2 != c' containers > new; mv new containers ;;\n\
                           rename) awk -v c=\"$2\" -v n=\"$3\" '$1 == c || $2 == c { $2 = n } 1' containers > new; mv new containers ;;\n\
-                          container) echo old-image ;;\n\
+                          container) case \"$*\" in *--size*) echo 850000000 ;; *) echo old-image ;; esac ;;\n\
                           exec) case \"$*\" in *dpkg-deb*) sed -n 's/^Package: //p' \"$5\" ;; *'dpkg-query -W'*) echo installed hello; echo installed tool; echo config-files left ;;\n\
                           *'-L hello') echo /usr/bin/hello ;; *'-L tool') echo /usr/bin/tool ;; *' install -- '*) awk '$2 == \"deb\" { print $1 }' containers >> full ;; esac ;; esac\n";
-            let distrobox = "[ $1 != create ] || { echo >> made; l=; case \"$*\" in *'--additional-flags --label pid.box=deb') l=deb ;; esac; echo \"box$(wc -l < made | tr -d ' ') deb $l\" >> containers; }\n";
+            let distrobox = "[ $1 != enter ] || echo \"$XDG_CACHE_HOME\" >> pipes\n[ $1 != create ] || { echo >> made; l=; case \"$*\" in *'--additional-flags --label pid.box=deb') l=deb ;; esac; echo \"box$(wc -l < made | tr -d ' ') deb $l\" >> containers; }\n";
             for (name, body) in [("podman", podman), ("distrobox", distrobox), ("sync", "")] {
                 // `cp` writes the file that is run: a file this process had open for writing may be
                 // busy, by the child of another test (as with the lock, in `call`).
@@ -1060,6 +1122,58 @@ mod tests {
         }
         assert_eq!(f.names(), "");
         assert!(!f.b.list.exists() && f.exports().is_empty());
+    }
+
+    #[test]
+    fn a_download_or_a_set_up_that_stands_still_is_given_up() {
+        let mut f = Fake::new("still");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        f.b.still = Duration::from_millis(400);
+        for (hang, says) in [("podman pull", "needs the network; nothing was changed"), ("distrobox enter", "the old box is back, as it was")] {
+            std::fs::write(f.dir.join("hang"), hang).unwrap();
+            let t = Instant::now();
+            let (code, _, err) = f.call(&[], true);
+            assert!(code == 1 && err.contains(says) && t.elapsed() < Duration::from_secs(30), "{:?}: {err}", t.elapsed());
+            assert_eq!((f.names().as_str(), f.exports()), ("box1 deb deb\n", vec!["hello".to_string()]));
+        }
+        // As long as it moves, or nobody can say whether it does, it goes on.
+        let mut n = 0u64;
+        let size = std::cell::RefCell::new(|| { n += LEAST; n });
+        for size in [&(|_: u32| Some(size.borrow_mut()())) as &dyn Fn(u32) -> Option<u64>, &|_| None] {
+            let mut c = Command::new("sleep");
+            c.arg("1");
+            assert!(f.b.while_it_moves(c, size));
+        }
+        let me = std::process::id();
+        let before = bytes_read(me).unwrap();
+        let read = std::fs::read("/proc/self/exe").unwrap().len() as u64;
+        assert!(bytes_read(me).unwrap() - before >= read && bytes_read(u32::MAX) == Some(0));
+    }
+
+    #[test]
+    fn every_start_of_the_box_has_a_pipe_of_its_own() {
+        // F125: distrobox waits on a pipe in its cache directory, called after the box.
+        let f = Fake::new("pipe");
+        assert_eq!(f.call(&["hello"], true).0, 0);
+        let pipes = std::fs::read_to_string(f.dir.join("pipes")).unwrap();
+        assert!(pipes.lines().count() == 1 && pipes.starts_with(std::env::temp_dir().to_str().unwrap()) && !Path::new(pipes.trim_end()).exists(), "{pipes}");
+        // Two exported commands at once, in a box that is stopped, and then in one that runs.
+        for (state, starts) in [("exited", 2), ("running", 0)] {
+            for (name, text) in [("podman", format!("echo {state}")), ("distrobox", "case \"$*\" in *' -- true') echo \"$XDG_CACHE_HOME\" >> starts; echo out; sleep 0.3 ;; *) echo \"$XDG_CACHE_HOME $*\" ;; esac".to_string())] {
+                std::fs::write(f.dir.join("text"), format!("#!/bin/sh\ncd '{}'\n{text}\n", f.dir.display())).unwrap();
+                assert!(Command::new("sh").current_dir(&f.dir).args(["-c", "cp text new && mv new \"$1\"&& chmod 755 \"$1\"", "sh", name]).status().unwrap().success());
+            }
+            let _ = std::fs::remove_file(f.dir.join("starts"));
+            let path = format!("{}:{}", f.dir.display(), std::env::var("PATH").unwrap());
+            let two: Vec<_> = (0..2).map(|_| Command::new("sh").arg(f.b.exports().join("hello")).arg("a b").env("PATH", &path).env("XDG_CACHE_HOME", "/the/persons/own").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap()).collect();
+            for c in two {
+                let o = c.wait_with_output().unwrap();
+                assert_eq!((o.status.code(), String::from_utf8(o.stdout).unwrap().as_str()), (Some(0), "/the/persons/own enter --name deb -- /usr/bin/hello a b\n"));
+            }
+            let dirs = std::fs::read_to_string(f.dir.join("starts")).unwrap_or_default();
+            let own: std::collections::BTreeSet<&str> = dirs.lines().filter(|d| *d != "/the/persons/own" && !Path::new(d).exists()).collect();
+            assert_eq!(own.len(), starts, "{state}: {dirs}");
+        }
     }
 
     #[test]

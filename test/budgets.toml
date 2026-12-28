@@ -14,6 +14,7 @@ core-vm = 2.0
 # D10.8: core-vm live medium. Decimal MB for files, free -m for RAM (MiB).
 # No estimates are turned into gates for the other variants.
 [core-vm]
+# Ruling 1.43 is a hard bound; no size tolerance on the UKI.
 uki_bytes = 25000000
 iso_bytes = 30000000
 ram_mib = 150
@@ -21,6 +22,6 @@ vw_once_ms = 100
 ao_which_ms = 5
 vw_check_ms_per_file = 20
 
-# Sizes get +5%; RAM is a capacity budget, not a timing.
+# Estimated ISO size gets +5%; the UKI and RAM limits are strict.
 [tolerance.sizes]
 factor = 1.05

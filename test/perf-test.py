@@ -3,8 +3,10 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
+import shlex
 import tempfile
 import tomllib
 import unittest
@@ -41,12 +43,14 @@ class Gate(unittest.TestCase):
 
     def test_tolerance(self):
         samples = copy.deepcopy(SAMPLES)
-        samples["uki_bytes"] = [26_250_000]
+        samples["uki_bytes"] = [25_000_000]
+        samples["iso_bytes"] = [31_500_000]
         samples["boot_s"] = [2.3] * 3
         self.assertTrue(all(r[-1] for r in perf.evaluate(samples, BUDGETS)))
-        samples["uki_bytes"] = [26_250_001]
+        samples["uki_bytes"] = [25_000_001]
+        samples["iso_bytes"] = [31_500_001]
         samples["boot_s"] = [2.301] * 3
-        self.assertEqual([r[0] for r in perf.evaluate(samples, BUDGETS) if not r[-1]], ["uki_bytes", "boot_s"])
+        self.assertEqual([r[0] for r in perf.evaluate(samples, BUDGETS) if not r[-1]], ["uki_bytes", "iso_bytes", "boot_s"])
 
     def test_invalid_sample(self):
         for value in (0, -1, True, float("inf"), float("nan"), "1", None):
@@ -72,11 +76,104 @@ class Gate(unittest.TestCase):
         got = perf.command_samples("\n".join(lines))
         self.assertEqual(got["vw_once_ms"], [10] * 5)
         self.assertAlmostEqual(got["vw_check_ms_per_file"][0], 400 / 280)
+        with self.assertRaisesRegex(ValueError, "ao_which_ms=1.*vw_check_ms_per_file=1.*vw_once_ms=1"):
+            perf.command_samples("\n".join(lines[:3]))
         for bad in (lines[:-1], lines + [lines[0]], ["PERF junk"] + lines,
                     [line.replace(" 280", " 281") for line in lines],
                     [line.replace("10.40", "10.00") for line in lines]):
             with self.assertRaises(ValueError):
                 perf.command_samples("\n".join(bad))
+
+    def test_guest_script_exact_loop_with_standins(self):
+        # The production script's only argument is an isolated root for this
+        # fixture. Fake commands advance a deterministic centisecond clock;
+        # no host views, network, installer or privileged process is touched.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "etc").mkdir()
+            (root / "etc/os-release").write_text("ID=fixture\nVARIANT_ID=core-vm\n")
+            views = root / "usr/share/fixture/installer"
+            views.mkdir(parents=True)
+            for name in ("user.view", "other.view"):
+                (views / name).write_text("fixture\n")
+            (root / "proc").mkdir()
+            clock = root / "proc/uptime"
+            calls = root / "calls"
+            counter = root / "counter"
+            clock.write_text("0.00 0.00\n")
+            counter.write_text("0\n")
+            bindir = root / "bin"
+            bindir.mkdir()
+            stub = bindir / "stub"
+            stub.write_text("""#!/bin/sh
+set -eu
+case ${0##*/}:$1 in
+    vw:run)
+        [ "$#" -eq 3 ] && [ "$2" = --once ] &&
+            [ "$3" = "$FIXTURE_ROOT/usr/share/fixture/installer/user.view" ]
+        echo 'view Install 4/7: user'
+        key=run ;;
+    vw:check)
+        [ "$#" -eq 3 ] &&
+            [ "$2" = "$FIXTURE_ROOT/usr/share/fixture/installer/other.view" ] &&
+            [ "$3" = "$FIXTURE_ROOT/usr/share/fixture/installer/user.view" ]
+        key=check ;;
+    ao:which)
+        [ "$#" -eq 2 ] && [ "$2" = htop ]
+        echo 'htop: command not found (try: ao htop)' >&2
+        key=which ;;
+    *) exit 99 ;;
+esac
+read -r ticks < "$COUNTER"
+ticks=$((ticks + 1))
+[ "$ticks" -ne "${FAIL_AT:-0}" ] || exit 42
+printf '%s\n' "$ticks" > "$COUNTER"
+printf '%d.%02d 0.00\n' "$((ticks / 100))" "$((ticks % 100))" > "$CLOCK"
+printf '%s\n' "$key" >> "$CALLS"
+""")
+            stub.chmod(0o755)
+            for name in ("vw", "ao"):
+                (bindir / name).symlink_to(stub.name)
+            env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}",
+                       FIXTURE_ROOT=str(root), CLOCK=str(clock), COUNTER=str(counter), CALLS=str(calls))
+            cmd = ["sh", str(HERE / "perf-guest.sh"), str(root)]
+            result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # One validation call plus 6 batches of 40 for each command.
+            self.assertEqual(calls.read_text().splitlines().count("run"), 241)
+            self.assertEqual(calls.read_text().splitlines().count("check"), 241)
+            self.assertEqual(calls.read_text().splitlines().count("which"), 241)
+            self.assertEqual(len(result.stdout.splitlines()), 18)
+            samples = perf.command_samples(result.stdout)
+            self.assertEqual(samples, {"vw_once_ms": [10] * 5, "ao_which_ms": [10] * 5,
+                                       "vw_check_ms_per_file": [5] * 5})
+            # A command failure during the timed batch must stop the script.
+            counter.write_text("0\n")
+            clock.write_text("0.00 0.00\n")
+            failed = subprocess.run(cmd, env=dict(env, FAIL_AT="5"), capture_output=True, text=True, timeout=10)
+            self.assertEqual(failed.returncode, 42)
+            with self.assertRaises(ValueError):
+                perf.command_samples(failed.stdout)
+
+    def test_ci_runner_recognizes_each_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = root / "good.json"
+            bad = root / "bad.json"
+            good.write_text(json.dumps(SAMPLES))
+            samples = copy.deepcopy(SAMPLES)
+            samples["uki_bytes"] = [25_000_001]
+            bad.write_text(json.dumps(samples))
+            listing = root / "test.list"
+            listing.write_text("\n".join(shlex.join([str(HERE / "perf.sh"), "--check", str(f)])
+                                          for f in (good, bad)) + "\n")
+            result = subprocess.run(["python3", str(HERE / "ci-list.py"), str(listing), str(root / "result")],
+                                    cwd=root, env=dict(os.environ, GITHUB_STEP_SUMMARY=""),
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            rows = json.loads((root / "result.json").read_text())
+            self.assertEqual([(r["result"], r["ok"], r["fail"]) for r in rows],
+                             [("pass", 7, 0), ("fail", 6, 1)])
 
     def test_real_cli_lowered_file_and_history(self):
         with tempfile.TemporaryDirectory() as tmp:
