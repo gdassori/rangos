@@ -95,7 +95,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     args.next_if_eq(&"--");
     let parts: Vec<&str> = [verb, reason].into_iter().chain(args).collect();
     let (mut told, mut output) = (String::new(), Vec::new());
-    let code = talk(&parts, &mut |kind, bytes| {
+    let code = talk(&parts, None, &mut |kind, bytes| {
         let _ = match kind {
             privd::OUT if json => output.write_all(bytes),
             privd::OUT => out.write_all(bytes).and_then(|()| out.flush()),
@@ -117,13 +117,17 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     code
 }
 
-/// Sends the request and hands on what comes back, until the exit status does.
-fn talk(parts: &[&str], heard: &mut dyn FnMut(u8, &[u8])) -> Result<u8, String> {
+/// Sends the request, with the bytes that go with one of the vault, and hands on what comes back,
+/// until the exit status does.
+pub fn talk(parts: &[&str], data: Option<&[u8]>, heard: &mut dyn FnMut(u8, &[u8])) -> Result<u8, String> {
     let mut to = UnixStream::connect(privd::SOCKET).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => "only an account of the group wheel can ask".to_string(),
         _ => format!("{} does not answer ({e}): rc-service {} status", privd::NAME, privd::NAME),
     })?;
     privd::send(&mut to, parts).map_err(|e| e.to_string())?;
+    if let Some(data) = data {
+        to.write_all(&[&(data.len() as u32).to_be_bytes(), data].concat()).map_err(|e| e.to_string())?;
+    }
     let mut head = [0u8; 5];
     loop {
         to.read_exact(&mut head).map_err(|_| format!("{} has gone away before it was done", privd::NAME))?;
