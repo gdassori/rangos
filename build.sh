@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -11,6 +11,15 @@ CMD=${1:-}
 
 # die <message> [<exit code>]
 die() { echo "build.sh: $1" >&2; exit "${2:-1}"; }
+
+# T09.11: only an explicit build flag may produce an image with serial root autologin.
+# Do not silently interpret a misspelled value as either mode.
+TEST_IMAGE=${TEST_IMAGE-0}
+case "$TEST_IMAGE" in
+  0|1) ;;
+  *) die "TEST_IMAGE must be 0 (release, default) or 1 (test)" 2 ;;
+esac
+export TEST_IMAGE
 
 # D02.6: the build is reproducible. Everything it installs, in the image and in the build
 # container, is named in a lock file with the SHA-256 of its .apk:
@@ -161,6 +170,8 @@ check_file() {
         if (!(vn in seen)) fail(fname ":" NR ": undefined variable $" vn " referenced by " key)
         rest = substr(rest, RSTART + RLENGTH)
       }
+      if (key == "CMDLINE" && index(val, "os.test"))
+        fail(fname ":" NR ": os.test is reserved for TEST_IMAGE=1, not CMDLINE")
       if (key == "PRODUCT_ID" && val !~ /^[a-z][a-z0-9_-]*$/) fail(fname ":" NR ": bad value for PRODUCT_ID")
       if (key == "ALPINE_BRANCH" && val !~ /^v[0-9]+\.[0-9]+$/) fail(fname ":" NR ": bad value for ALPINE_BRANCH")
       if ((key == "BOOT_TRIES" || key == "IMAGE_SERIAL") && val !~ /^[0-9]+$/) fail(fname ":" NR ": bad value for " key)
@@ -466,21 +477,25 @@ lock() {
 }
 
 efi() {
-  [ -f "$OUT/initrd.img" ] && [ -f "$OUT/kernel/vmlinuz" ] || rootfs
+  { [ -f "$OUT/initrd.img" ] && [ -f "$OUT/kernel/vmlinuz" ]; } || rootfs || return 1
   need_epoch
   install_tools
   rm -f "$OUT/$PRODUCT_ID.efi"
   render_os_release
+  image_cmdline=$CMDLINE
+  [ "$TEST_IMAGE" != 1 ] || image_cmdline="$image_cmdline os.test=1"
   # The EFI stub and ukify are the locked ones, the sections go in ukify's own fixed order,
   # and the only time in the file is SOURCE_DATE_EPOCH (D02.6).
   ukify build --linux "$OUT/kernel/vmlinuz" --initrd "$OUT/initrd.img" \
-    --cmdline "$CMDLINE" --os-release "@$OUT/os-release" \
+    --cmdline "$image_cmdline" --os-release "@$OUT/os-release" \
     --output "$OUT/$PRODUCT_ID.efi" || die "ukify failed"
   echo "built $OUT/$PRODUCT_ID.efi"
 }
 
 iso() {
-  [ -f "$OUT/$PRODUCT_ID.efi" ] || { rootfs && efi; }
+  # Never wrap a pre-existing test UKI in a release ISO (or the reverse). The
+  # rootfs and kernel can be reused; the UKI must be built in the requested mode.
+  efi || return 1
   need_epoch
   install_tools
   esp=$OUT/.esp.img
@@ -1048,6 +1063,8 @@ if [ "$CMD" = check ]; then check; exit $?; fi
 # checks first, so a mistyped key or value stops the build here instead of being ignored.
 check_recipe recipe.conf user.conf || exit 2
 select_variant
+# Check the actual value too, including any recipe variable expansions.
+case "$CMDLINE" in *os.test*) die "os.test is reserved for TEST_IMAGE=1, not CMDLINE" 2 ;; esac
 # The second build of `verify` goes next to the first, in its own directory.
 [ -z "${BUILD_VERIFY:-}" ] || OUT=$OUT/.verify
 
@@ -1060,7 +1077,7 @@ if ! in_alpine; then
   # build falls back to (need_epoch), read here because the container has no git.
   BUILD_EPOCH=$(git log -1 --format=%ct 2>/dev/null) || BUILD_EPOCH=
   exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" -e CI \
-    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_VERIFY="${BUILD_VERIFY:-}" \
+    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_VERIFY="${BUILD_VERIFY:-}" -e TEST_IMAGE="$TEST_IMAGE" \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
 
@@ -1080,6 +1097,6 @@ case "$CMD" in
   os-verify) os_verify || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;
-  all) { check && rootfs && efi && iso && sbom; } || rc=$? ;;
+  all) { check && rootfs && iso && sbom; } || rc=$? ;;
 esac
 exit $rc

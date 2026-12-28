@@ -244,11 +244,15 @@ def sync(vm, tag, timeout=20):
     return vm.wait_for(rf"{tag}42", timeout, pos)
 
 
-def prime(vm):
+def prime(vm, stop_at_login=False):
     """Wait for a shell on the serial console and silence local echo. Returns True/False."""
     for _ in range(10):  # the getty may still be starting: retry until a shell answers
         if sync(vm, "SYNC"):
             break
+        # run.sh is for an already open test shell. A real login prompt is
+        # not a slow shell: stop rather than repeatedly typing commands as usernames.
+        if stop_at_login and re.search(r"(?m)^[\w.-]+ login:[ \t]*", vm.text()):
+            return False
     else:
         return False
     vm.send("stty -echo\n")
@@ -478,7 +482,7 @@ def push_guest_files(vm):
 
 def run(vm, cmd):
     """Fresh-VM mode (run.sh): prime, run once, print, return rc."""
-    if not prime(vm):
+    if not prime(vm, stop_at_login=True):
         return fail(vm, "no shell on the serial console")
     if not push_guest_files(vm):
         return fail(vm, "could not copy $GUEST_FILES into the guest")
