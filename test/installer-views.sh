@@ -511,6 +511,8 @@ fi
 expect "nothing has started" 10 "Install: not started"
 press "With the desktop"
 expect "the button With the desktop is an answer, and the step shows it" 30 "Desktop: yes"
+# Until apk has answered no other button does anything.
+expect "with how much it adds to the disk" 100 " MiB more on the disk, in "
 press "Without the desktop"
 expect "and so is the other one" 10 "Desktop: no"
 
