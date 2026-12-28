@@ -14,7 +14,9 @@
 //! the old one when it is whole. So the same request again is the update, and an interrupted
 //! one leaves the sandbox as it was. apk downloads as the account, with the repositories and
 //! the keys of the system, before anything of a package has run; it installs in a namespace
-//! that has no network and can write to `.work` alone, and so do the scripts of the packages.
+//! that has no network and can write to `.work/cell` alone, and so do the scripts of the packages.
+//! They are root in there, so all of `.work/cell` is theirs: the new root is taken out of their
+//! reach and looked at before anything else follows its name.
 use crate::boxes;
 use crate::pkg::{self, Io, Lock, LockError};
 use std::ffi::OsString;
@@ -140,6 +142,19 @@ fn script(package: &str, path: &str, net: bool) -> String {
     format!("#!/bin/sh\n{MARK}{path} of the sandbox {package}. ao --sandbox{net} {package} writes it again.\nexec /usr/bin/ao --sandbox --run{net} {package} {path} \"$@\"\n")
 }
 
+/// Where a program's own places are mounted in the root: directories, not links, in every root.
+const MOUNTS: [&str; 9] = ["etc", "proc", "dev", "tmp", "run", "var", "var/tmp", "home", "home/user"];
+
+/// Whether `path` is there, as a directory itself: a link leads out of the sandbox.
+fn own_dir(path: &Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_dir() => Ok(true),
+        Ok(_) => Err(format!("{} is not a directory", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
 struct Sandboxes {
     /// `~/.local/share/PRODUCT_ID/sandboxes`
     dir: PathBuf,
@@ -208,7 +223,7 @@ impl Sandboxes {
     /// Removes `dir` and all that is in it, also what its owner made unreadable. A program that
     /// still runs in there may exchange a directory for a link meanwhile: it leads nowhere.
     fn wipe(&self, dir: &Path) -> Result<(), String> {
-        if dir.symlink_metadata().is_ok() {
+        if own_dir(dir)? {
             // `dir` itself stays: it is a mount point in there.
             Self::succeeds(self.inside(dir, &[&"sh", &"-c", &"chmod -R u+rwX \"$1\"; find \"$1\" -mindepth 1 -delete", &"sh", &dir]).stderr(Stdio::null()));
             std::fs::remove_dir(dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))?;
@@ -216,10 +231,12 @@ impl Sandboxes {
         Ok(())
     }
 
-    /// Makes the root of `package` in `.work/new`, and returns its commands: name and path.
+    /// Makes the root of `package`, `.work/root`, and returns its commands: name and path.
     fn make(&self, package: &str) -> Result<Vec<(String, String)>, String> {
-        let (new, cache) = (self.work().join("new"), self.work().join("cache"));
+        let cell = self.work().join("cell");
+        let (new, cache, root) = (cell.join("new"), cell.join("cache"), self.work().join("root"));
         std::fs::create_dir_all(&new).and_then(|_| std::fs::create_dir_all(&cache)).map_err(|e| format!("cannot make {}: {e}", new.display()))?;
+        let me = new.symlink_metadata().map_err(|e| format!("cannot read {}: {e}", new.display()))?;
         // The keys and the repositories are the system's, by their paths: apk would look for
         // both in the root otherwise. Both runs check every signature.
         let from = |c: &mut Command, repositories: &str| {
@@ -235,19 +252,28 @@ impl Sandboxes {
         if !Self::succeeds(c.args(BASE).arg(package)) {
             return Err(format!("{package} cannot be downloaded (apk says why above)"));
         }
-        let mut c = self.inside(&self.work(), &[&self.apk, &"add", &"--usermode", &"--no-network", &"--sync=yes"]);
+        let mut c = self.inside(&cell, &[&self.apk, &"add", &"--usermode", &"--no-network", &"--sync=yes"]);
         from(&mut c, "/etc/apk/repositories");
         if !Self::succeeds(c.args(BASE).arg(package)) {
             return Err(format!("{package} cannot be installed (apk says why above)"));
         }
-        // What a program expects and no package brings: a mount point for its home and for the
-        // name servers, and a name for the account.
-        let me = std::fs::metadata(&new).map_err(|e| format!("cannot read {}: {e}", new.display()))?;
-        let finish = "cd \"$1\" && mkdir -p home/user && rm -f etc/resolv.conf && : > etc/resolv.conf && echo \"user:x:$2:$3::/home/user:/bin/sh\" >> etc/passwd && echo \"user:x:$3:\" >> etc/group";
-        if !Self::succeeds(&mut self.inside(&self.work(), &[&"sh", &"-c", &finish, &"sh", &new, &me.uid().to_string(), &me.gid().to_string()])) {
+        // First out of the reach of the scripts, of one that still runs too, and then the look:
+        // is it the directory that was made above?
+        std::fs::rename(&new, &root).map_err(|e| format!("{package} left no root behind: {e}"))?;
+        if !root.symlink_metadata().is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == (me.dev(), me.ino())) {
+            return Err(format!("a script of {package}, or of what it needs, put something else in the place of its root"));
+        }
+        // What a program expects and no package brings: mount points, for its home and for the
+        // name servers among them, and a name for the account.
+        let finish = "cd \"$1\" && mkdir -p home/user proc dev tmp run var/tmp && rm -f etc/resolv.conf && : > etc/resolv.conf && echo \"user:x:$2:$3::/home/user:/bin/sh\" >> etc/passwd && echo \"user:x:$3:\" >> etc/group";
+        if !Self::succeeds(&mut self.inside(&root, &[&"sh", &"-c", &finish, &"sh", &root, &me.uid().to_string(), &me.gid().to_string()])) {
             return Err("the new root cannot be finished (sh says why above)".to_string());
         }
-        let mut c = self.inside(&self.work(), &[&self.apk, &"info", &"--contents", &"--root", &new, &package]);
+        // bwrap would follow a link here when it mounts.
+        if let Some(d) = MOUNTS.iter().find(|d| !own_dir(&root.join(d)).unwrap_or(false)) {
+            return Err(format!("{d} in its root is not a directory"));
+        }
+        let mut c = self.inside(&root, &[&self.apk, &"info", &"--contents", &"--root", &root, &package]);
         let list = c.stdin(Stdio::null()).stderr(Stdio::inherit()).output().ok().filter(|o| o.status.success()).ok_or(format!("apk does not say what is in {package}"))?;
         let files: String = String::from_utf8_lossy(&list.stdout).lines().map(|l| format!("/{l}\n")).collect();
         Ok(boxes::commands_in(&files).into_iter().collect())
@@ -282,7 +308,7 @@ impl Sandboxes {
     fn install(&self, package: &str, net: bool, yes: bool, io: &mut Io) -> Result<(), Failed> {
         let _lock = self.lock(io)?;
         let (root, home, work) = (self.root(package), self.home(package), self.work());
-        let there = root.is_dir();
+        let there = own_dir(&root).and_then(|there| own_dir(&home).map(|_| there)).map_err(|e| format!("{e}; nothing was changed"))?;
         io.say(&format!("ao: route sandbox: {package}"));
         io.say(&if there {
             format!("ao: plan: make the root {} anew, with the newest packages; the home of the sandbox stays", root.display())
@@ -298,7 +324,7 @@ impl Sandboxes {
             if there {
                 std::fs::rename(&root, work.join("old")).map_err(|e| format!("cannot set {} aside: {e}", root.display()))?;
             }
-            std::fs::rename(work.join("new"), &root).map_err(|e| {
+            std::fs::rename(work.join("root"), &root).map_err(|e| {
                 let _ = std::fs::rename(work.join("old"), &root);
                 format!("cannot put {} in place: {e}", root.display())
             })?;
@@ -339,7 +365,12 @@ impl Sandboxes {
     fn remove(&self, package: &str, yes: bool, io: &mut Io) -> Result<(), Failed> {
         let _lock = self.lock(io)?;
         let (root, home, work) = (self.root(package), self.home(package), self.work());
-        let there: Vec<&PathBuf> = [&root, &home].into_iter().filter(|d| d.is_dir()).collect();
+        let mut there = Vec::new();
+        for d in [&root, &home] {
+            if own_dir(d).map_err(|e| format!("{e}; nothing was changed"))? {
+                there.push(d);
+            }
+        }
         if there.is_empty() {
             return Err(format!("there is no sandbox {package}; nothing was changed").into());
         }
@@ -347,7 +378,7 @@ impl Sandboxes {
         io.confirm(yes).map_err(Failed::Said)?;
         self.wipe(&work)?;
         self.publish(package, &[], false)?;
-        if root.is_dir() {
+        if there.contains(&&root) {
             // Gone in one step: a root that is half removed is never taken for a sandbox.
             std::fs::create_dir_all(&work).and_then(|_| std::fs::rename(&root, work.join("old"))).map_err(|e| format!("cannot set {} aside: {e}", root.display()))?;
         }
@@ -363,8 +394,10 @@ impl Sandboxes {
     /// Becomes the program `words` of the sandbox, or a shell in there. Returns only when it cannot.
     fn run(&self, package: &str, net: bool, words: &[String]) -> String {
         let (root, home) = (self.root(package), self.home(package));
-        if !root.is_dir() {
-            return format!("the sandbox {package} is not there: ao --sandbox{} {package} makes it", if net { " --net" } else { "" });
+        match own_dir(&root).and_then(|there| own_dir(&home).map(|_| there)) {
+            Ok(true) => {}
+            Ok(false) => return format!("the sandbox {package} is not there: ao --sandbox{} {package} makes it", if net { " --net" } else { "" }),
+            Err(e) => return e,
         }
         if let Err(e) = std::fs::create_dir_all(&home) {
             return format!("cannot make {}: {e}", home.display());
@@ -486,14 +519,17 @@ mod tests {
             let apk = "for l; do [ \"$p\" != --root ] || r=$l; p=$l; done\n\
                        if [ -s fail ]; then f=$(cat fail); case \"$*\" in *\"$f\"*) exit 1 ;; esac; fi\n\
                        case $1 in info) echo \"$l-1 contains:\"; echo usr/bin/$l; cat extra ;;\n\
-                       add) case \"$*\" in *--initdb*) exit 0 ;; esac; mkdir -p \"$r/usr/bin\" \"$r/etc\"; echo >> made; cat made > \"$r/usr/bin/$l\" ;; esac\n";
+                       add) case \"$*\" in *--initdb*) exit 0 ;; esac; mkdir -p \"$r/usr/bin\" \"$r/etc\"; echo >> made; cat made > \"$r/usr/bin/$l\"\n\
+                       case $(cat swap) in root) mv \"$r\" \"$r.moved\"; ln -s \"$PWD/elsewhere\" \"$r\" ;; tmp) ln -s \"$PWD/elsewhere\" \"$r/tmp\" ;; esac ;; esac\n";
             let bwrap = "while [ \"$1\" != -- ]; do shift; done; shift; cd /; exec \"$@\"\n";
             for (name, body) in [("apk", apk), ("bwrap", bwrap)] {
                 // `cp` writes the file that is run, as in the tests of `boxes`.
                 std::fs::write(dir.join("text"), format!("#!/bin/sh\ncd '{}'\necho \"{name} $*\" >> log\n{body}", dir.display())).unwrap();
                 assert!(Command::new("sh").current_dir(&dir).args(["-c", "cp text \"$1\" && chmod 755 \"$1\"", "sh", name]).status().unwrap().success());
             }
-            std::fs::write(dir.join("extra"), "").unwrap();
+            for name in ["extra", "swap"] {
+                std::fs::write(dir.join(name), "").unwrap();
+            }
             let s = Sandboxes::at(&dir.join("data"), dir.join("apk"), dir.join("bwrap"));
             Fake { dir, s }
         }
@@ -582,7 +618,7 @@ mod tests {
         assert_eq!((f.text("sandboxes/jq/usr/bin/jq"), f.names("export/bin")), (before, args(&["jq"])));
         // What a kill leaves goes with the next request, of any package.
         f.put("fail", "");
-        std::fs::create_dir_all(f.s.work().join("new/half")).unwrap();
+        std::fs::create_dir_all(f.s.work().join("cell/new/half")).unwrap();
         assert_eq!(f.call("htop", Some(false), true).0, "ok");
         assert_eq!(f.names("sandboxes"), args(&[".lock", "htop", "htop.home", "jq", "jq.home"]));
     }
@@ -608,5 +644,44 @@ mod tests {
         assert_eq!(f.text("export/bin/jq"), theirs);
         assert_eq!(f.call("jq", None, true).0, "there is no sandbox jq; nothing was changed");
         assert_eq!(f.s.run("jq", true, &[]), "the sandbox jq is not there: ao --sandbox --net jq makes it");
+    }
+
+    #[test]
+    fn a_link_is_never_taken_for_a_root_or_a_home() {
+        let f = Fake::new("link");
+        let elsewhere = f.dir.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("etc")).unwrap();
+        f.put("elsewhere/mine", "x");
+        let untouched = || std::fs::read_dir(&elsewhere).unwrap().count() == 2 && std::fs::read_dir(elsewhere.join("etc")).unwrap().count() == 0;
+        // A script of the package leaves a link where its root was, or in it where a mount goes.
+        for (swap, why) in [("root", "something else in the place of its root"), ("tmp", "tmp in its root is not a directory")] {
+            f.put("swap", swap);
+            let (done, _) = f.call("jq", Some(false), true);
+            assert!(done.contains(why) && done.ends_with("; nothing was installed"), "{swap}: {done}");
+            assert!(untouched(), "{swap}");
+            assert_eq!((f.names("sandboxes"), f.names("export/bin")), (args(&[".lock"]), args(&[])), "{swap}");
+        }
+        f.put("swap", "");
+        assert_eq!(f.call("jq", Some(false), true).0, "ok");
+        let before = f.text("sandboxes/jq/usr/bin/jq");
+        f.put("swap", "root");
+        assert!(f.call("jq", Some(false), true).0.ends_with("; the sandbox is as it was"));
+        assert_eq!((f.text("sandboxes/jq/usr/bin/jq"), f.names("sandboxes")), (before, args(&[".lock", "jq", "jq.home"])));
+
+        // One that is there already is neither run, nor made anew, nor removed.
+        f.put("swap", "");
+        for place in [f.s.home("jq"), f.s.root("jq")] {
+            std::fs::rename(&place, f.dir.join("aside")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &place).unwrap();
+            let why = format!("{} is not a directory", place.display());
+            f.log();
+            for done in [f.s.run("jq", false, &[]), f.call("jq", Some(false), true).0, f.call("jq", None, true).0] {
+                assert!(done.starts_with(&why), "{done}");
+            }
+            assert_eq!(f.log(), "");
+            assert!(untouched() && place.symlink_metadata().unwrap().is_symlink());
+            std::fs::remove_file(&place).unwrap();
+            std::fs::rename(f.dir.join("aside"), &place).unwrap();
+        }
     }
 }

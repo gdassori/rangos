@@ -5,7 +5,8 @@
 # One boot, with a network interface: the packages come from the package mirror. A second
 # repository is made here, with a key that is thrown away with the test, and `nc` serves it in
 # the guest: a package whose install script writes down what it can reach, which the system
-# refuses until its key is trusted, and one that was changed after the index was signed.
+# refuses until its key is trusted, one whose install script leaves the chroot apk gives it and
+# puts a link in the place of the new root, and one that was changed after the index was signed.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; values inside the guest are
 # printed as distinct tags, each on its own line, and matched as whole lines (F29).
@@ -35,7 +36,7 @@ cleanup() { rm -rf "$fix" "$img" "$passf" "$userpassf"; }
 trap cleanup EXIT
 rm -rf "$img" "$passf" "$userpassf"
 
-# --- 0. the second repository: t059-tool, and t059-bad with a byte more than was signed. ---
+# --- 0. the second repository: t059-tool, t059-swap, and t059-bad, which is not what was signed. ---
 cat > "$fix/post.sh" <<'SCRIPT'
 #!/bin/sh
 {
@@ -44,13 +45,23 @@ cat > "$fix/post.sh" <<'SCRIPT'
 	echo "SCRIPT-SEES: $(cat /home/*/secret 2>/dev/null | wc -l) $(ls -A /run/os 2>/dev/null | wc -l)"
 } > /probe
 SCRIPT
+# Out of a chroot with a shell alone: a second one below it, and a directory moved out of that
+# one while a process is in it. No `..` from there meets a root before that of the namespace.
+cat > "$fix/swap.sh" <<'SCRIPT'
+#!/bin/sh
+mkdir -p /j/deep && cp -a /bin /lib /j/
+/usr/sbin/chroot /j /bin/sh -c 'cd /deep; : > /in; until [ -e /go ]; do sleep 0.1; done; mv ../../new ../../moved && ln -s / ../../new' &
+until [ -e /j/in ]; do sleep 0.1; done
+mv /j/deep /deep; : > /j/go; wait
+SCRIPT
 cat > "$fix/make.sh" <<'MAKE'
 set -e
 cd /fix && mkdir www && cp vendor.pub www/t059.rsa.pub
-for p in t059-tool t059-bad; do
+for p in t059-tool t059-swap t059-bad; do
+	case $p in *-swap) script=swap.sh ;; *) script=post.sh ;; esac
 	mkdir -p "$p/usr/bin" && printf '#!/bin/sh\necho "TOOL: $*"\n' > "$p/usr/bin/$p" && chmod 755 "$p/usr/bin/$p"
 	apk mkpkg --info "name:$p" --info version:1.0-r0 --info arch:noarch --info license:MIT --info "description:a test" \
-		--files "$p" --script post-install:post.sh --sign-key vendor.pem --output "www/$p-1.0-r0.apk"
+		--files "$p" --script "post-install:$script" --sign-key vendor.pem --output "www/$p-1.0-r0.apk"
 done
 apk mkndx --allow-untrusted --sign-key vendor.pem --output www/Packages.adb www/*.apk
 sed -i 's/TOOL: /EVIL: /' t059-bad/usr/bin/t059-bad
@@ -136,6 +147,10 @@ doas cp www/t059.rsa.pub /etc/apk/keys/; echo "KEY-RC=$?"
 ao --sandbox --yes t059-tool; echo "TRUSTED-RC=$?"
 t059-tool one 'two  words' </dev/null; echo "TOOL-RC=$?"
 cat "$S/t059-tool/probe"
+echo "BEGIN SWAP"; ao --sandbox --yes t059-swap 2>&1; echo "SWAP-RC=$?"; echo "END SWAP"
+t059-swap 2>/dev/null; echo "SWAP-LEFT: $? $(ls -d "$S"/t059-swap* "$bin"/t059-swap "$S/.work" 2>/dev/null | wc -l)"
+# The same link, put there by hand.
+ln -s / "$S/t059-link"; ao --sandbox --run t059-link cat "$HOME/secret"; echo "LINK-RC=$?"; rm "$S/t059-link"
 echo "BEGIN CHANGED"; ao --sandbox --yes t059-bad 2>&1; echo "CHANGED-RC=$?"; echo "END CHANGED"
 echo "CHANGED-LEFT: $(ls -d "$S"/t059-bad* "$bin"/t059-bad "$S/.work" 2>/dev/null | wc -l)"
 doas rm /etc/apk/keys/t059.rsa.pub; doas sed -i '$d' /etc/apk/repositories
@@ -143,7 +158,7 @@ doas rm /etc/apk/keys/t059.rsa.pub; doas sed -i '$d' /etc/apk/repositories
 # An update that is killed in the middle, and the next one.
 root=$(stat -c %i "$S/jq")
 setsid sh -c 'echo $$ > "$HOME/w/pid"; exec ao --sandbox --yes jq' >/dev/null 2>&1 </dev/null &
-i=0; until [ -e "$S/.work/new" ] || [ "$i" -ge 600 ]; do i=$((i + 1)); sleep 0.1; done
+i=0; until [ -e "$S/.work/cell/new" ] || [ "$i" -ge 600 ]; do i=$((i + 1)); sleep 0.1; done
 kill -9 "-$(cat "$HOME/w/pid")"; sleep 1
 echo "KILLED: $([ -e "$S/.work" ] && ! pgrep -x "ao|apk|bwrap" >/dev/null && echo "in the middle") $([ "$(stat -c %i "$S/jq")" = "$root" ] && echo "the same root") $(echo '[1]' | jq -Mc .)"
 ao --sandbox --yes --json jq 2>/dev/null; echo "AGAIN-RC=$?"
@@ -212,6 +227,9 @@ check "a package from a repository whose key the system does not trust is refuse
 	'printf "%s\n" "$1" | grep -qi "untrusted" && printf "%s\n" "$1" | grep -qx "UNTRUSTED-RC=1" && printf "%s\n" "$2" | grep -qx "UNTRUSTED-LEFT: 0"' sh "$(part UNTRUSTED)" "$out"
 check "with that key among the system's the same package is installed and runs" all "$out" "KEY-RC=0" "TRUSTED-RC=0" "TOOL: one two  words" "TOOL-RC=0"
 check "its install script ran in a sandbox too: no network, no file of the home, no /run/os" all "$out" "SCRIPT-NET: no" "SCRIPT-INTERFACES: 0" "SCRIPT-SEES: 0 0"
+check "an install script that leaves its chroot and puts a link in the place of the new root gets nothing: the link is seen, and nothing is left" all "$out" \
+	"ao --sandbox: a script of t059-swap, or of what it needs, put something else in the place of its root; nothing was installed" "SWAP-RC=1" "SWAP-LEFT: 127 0"
+check "a link is not run as a sandbox" all "$out" "LINK-RC=127" "ao --sandbox: $S/t059-link is not a directory"
 check "a package that is not the one of the signed index is refused, and nothing is left" all "$out" "CHANGED-RC=1" "CHANGED-LEFT: 0"
 check "an update that is killed in the middle leaves the sandbox as it was, and it runs" all "$out" "KILLED: in the middle the same root [1]"
 check "the same request again is the update: a new root, the same home" all "$out" "AGAIN-RC=0" "AGAIN: a new root kept nothing else" \

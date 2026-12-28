@@ -282,8 +282,16 @@ design (9, 6); views (7).
   - **Scripts of packages.** A chroot does not hold a process that is root in its namespace, so
     apk itself runs in bwrap. First, outside, `apk cache download` fetches the packages and checks
     them, and runs none of their code; then `apk add --no-network` installs them where there is no
-    network, no home and no `/run`, and only `.work` can be written to. apk is the system's and
-    the root is new each time, so nothing a package left can meet apk outside.
+    network, no home and no `/run`, and only `.work/cell` can be written to. apk is the system's
+    and the root is new each time, so nothing a package left can meet apk outside.
+    The scripts can write to all of `.work/cell`, so a name in it says nothing afterwards: one
+    can move the new root away and leave a link to `/` there (`test/sandbox.sh` has a package
+    that does it). So `ao` first moves the root to `.work/root`, where no script reaches, even one
+    that still runs, and takes it only if it is the directory it made (same device and
+    inode); then the places bwrap mounts on must be directories in it, not links. Of what the
+    scripts wrote, only the list of files is used outside, and of that only plain names in the
+    directories for commands. A link in the place of a root or of a home is not run, updated or
+    removed.
   - **What a program sees.** Its own root, read-only; its home, as `/home/user`, account `user`;
     an empty `/tmp`, `/var/tmp` and `/run`; a `/dev` of its own; its own processes; of the environment
     the terminal, the language and the time zone. Not: the real home, `/run/os/priv.sock` and the
