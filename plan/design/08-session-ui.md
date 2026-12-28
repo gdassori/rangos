@@ -747,6 +747,9 @@ adds tokens to it rather than colours of its own.
   motion at all. Nothing flashes (D08.7).
 - High contrast (`rang theme contrast`): the fin becomes the solid accent, hairlines become 2 px in the
   foreground colour, the card loses its transparency.
+- Configured policy inspection (T08.20): `rang launcher query --json --state` reads the same atomic UI state as
+  `rang theme --json`; it is read-only and reports `motion_ms` and `gradient`. The foot-hosted skin uses
+  its generated palette and does not animate. This query is not a measurement of the layer surface (T08.19).
 
 **Console capabilities, measured (T08.12, 2026-12-25).** On vt1 of the booted image in the CI virtual
 machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 51787757925, the lines between
@@ -871,8 +874,9 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 **As built, T08.16 (2026-12-26).**
 - The argv of the choice are the `install_argv` and `try_argv` of `ao which --json`, which has the package as
   `target` (the field `package` asked for above is not added a second time). `ao` is asked on Enter, never while
-  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. What `ao` cannot
-  install (`@box`, a route that is a stub) has no choice: the footer gives `ao`'s reason, and before Enter it says
+  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. An entry marked
+  `@box` has no `[t]` either (since T05.9: `ao --sandbox`). What `ao` cannot
+  install (a repository it does not have) has no choice: the footer gives `ao`'s reason, and before Enter it says
   `see whether ao can install <name>`, not that it will.
 - After an install the command runs from the login `PATH` or, when it is not there, from where `ao which` finds it
   (the shims of mise). Only `a`, `t` and `Esc` answer the choice; other keys leave it.

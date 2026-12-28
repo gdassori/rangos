@@ -16,7 +16,7 @@ local-model catalogue (6), networking stack (3).
 - 1.18: "dobbiamo supportare rete on install, o la distro non puo' lavorare ... wifi e ethernet"
   [network at install time, Wi-Fi and Ethernet] and "e vogliamo il comando 'ip'".
 - 1.6: Claude Code logged in with the user's subscription, device flow on the TTY, no API key.
-- Hybrid ISO today: 25 MB, ESP exposed as GPT (xorriso `-isohybrid-gpt-basdat`; design.md D2/2.5),
+- Hybrid ISO: 25 MB, ESP exposed as GPT (until 2026-12-28 this was only believed: there was no partition table, F136),
   boots as CD-ROM and as a USB disk in QEMU (task 2.4). Real USB not yet verified (task 5.2).
 
 ## Evidence base
@@ -104,7 +104,15 @@ local-model catalogue (6), networking stack (3).
 - Requirement on views: `vw run --until <path>` exits 0 when the file appears (T07.3 adds it).
 
 ### D11.2 Writing the USB stick
-- The ISO is a hybrid image: `dd`-able as is (GPT + ESP, 25 MB `core-vm`; `core-hw`/`desktop` larger).
+- The ISO is a hybrid image: `dd`-able as is (GPT + ESP, 29 MB `core-vm`; `core-hw`/`desktop` larger).
+  Since F136: a protective MBR and a GPT (xorriso `-efi-boot-part --efi-boot-image`) whose one ESP is the very file the
+  El Torito entry leads to, so there is one copy and the ISO grew by 32 KiB. The rest of the ISO is in two more entries
+  ("Gap0", "Gap1", read-only basic data). The GUIDs come from the time of the build: the same in every copy of one build,
+  so all sticks of one build count as the live medium and none is offered as a target; nor is a disk of which it cannot be
+  told whether it is the medium (D04.12, F141). On a stick larger than the ISO the
+  backup GPT is where the main one says it is, at the end of the image and not of the stick: the firmware and the kernel
+  take the main one, `sgdisk -v` names it as a problem. Rejected: `-append_partition` (the same table and size, but the
+  ESP is then no file of the ISO any more).
   Instructions on the site, one block per OS, each ending in the checksum and signature check:
   | Host | Tool | Command or steps |
   |---|---|---|
@@ -123,7 +131,9 @@ local-model catalogue (6), networking stack (3).
 - Why. A single dd-able image keeps instructions short; our script closes the "wrote to the wrong
   disk" and "corrupt download" failure modes. Rejected: a graphical writer of our own (a GUI per
   OS); a Windows `.exe`.
-- Evidence: hybrid layout measured (design.md 2.4, 2.5); real USB boot **not verified** (task 5.2, T11.2).
+- Evidence: `test/usb-stick.sh`, every run of CI: the table of every variant by `sgdisk -v` and by its bytes, and starts as a
+  USB disk with the El Torito record destroyed. The earlier evidence (design.md 2.4, 2.5) was OVMF reading El Torito from a
+  disk. Real USB boot **not verified** (task 5.2, T11.2).
 
 ### D11.3 First run
 After the first boot of an installed system the user lands in the agent window (D4) and sees
@@ -307,7 +317,7 @@ never asks for root.
 
 ## Risks
 - R11.1 Installer erases the wrong disk. Likelihood low, impact very high. Mitigation: hide the live media, typed disk name, argv shown, tests with decoy disks (T11.3). Unaffected (arguably higher stakes now: the target disk also becomes the running system immediately via apk, not a reviewable image copy).
-- R11.2 Hybrid ISO fails on real firmware. Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
+- R11.2 Hybrid ISO fails on real firmware (certain in part until F136: it had no partition table). Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
 - R11.3 Wi-Fi fails at install on some chipsets (firmware missing in the live pack). Likelihood medium, impact high. Mitigation: live media carries the full firmware set (area 3; "live pack" wording kept loosely since the live medium was never actually split into packs, 02 D02.4 note); tethering via USB Ethernet documented. Unaffected otherwise.
 - R11.4 Superseded in part by ruling 1.24: "block updates" no longer means "no new signed manifest" (there is none to fetch, D11.4) but "no `apk update`/`apk upgrade` against our repo or Alpine's mirror"; likelihood and mitigation (a mirror, no hard dependency to boot) are otherwise unchanged. The ISO half (GitHub Releases rate limits for downloading the installer) is unaffected.
 - R11.5 Narrowed by ruling 1.24: now about the **ISO's** minisign key (D11.5) and the **apk repo** key (09 D09.13) separately — two keys where there used to be one manifest key doing this job; loss/leak of either is still low-likelihood/very-high-impact, mitigated by 09's rotation/revocation (D09.3 extended to D09.13).

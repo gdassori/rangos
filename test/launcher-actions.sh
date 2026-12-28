@@ -10,11 +10,11 @@
 #      test/launcher-actions-guest.sh. `rang launcher query --json` for htop against
 #      `ao which --json htop`, and for each system row; then the launcher in a tmux
 #      terminal, driven with keys: the choice, Esc, `a` (ao, its question, the password,
-#      htop), `t`, a view, an entry nothing can install, and system rows.
+#      htop), `t`, a view, an entry nothing can install, one of the sandbox, and system rows.
 #
 # The fixtures, root's: the file views/examples/disk.view as a shipped view (in
 # /usr/share/<product id>/views: no image ships a view yet, F63), and an entry of the
-# sandbox in /etc/<product id>/commands, which has no install line.
+# sandbox in /etc/<product id>/commands.
 # Host the guest contacts: the package mirror (`ao htop`, `ao try jq`).
 #
 # Secrets (F30): the password of the user is typed by qemu.py at a prompt of the guest
