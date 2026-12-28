@@ -151,7 +151,7 @@ Repository for every task: `~/src/personal/oldname`, base `main`, one branch per
 
 ### T01.2 `TRADEMARK.md` and brand-use policy [M1]
 `TRADEMARK.md` and brand-use policy. Detail and decisions: `plan/design/01-product.md`.
-- Status: [ ]
+- Status: [x] Done 2026-12-28, by the other agent, [pull request 98](https://github.com/gdassori/rangos/pull/98), squash ad20548; run 52188403396 on 7f4cfd9 green, 76 of 76. Read by the orchestrator against D01.7: the file exists, the README links it, it claims no registration and no clearance while the checks of 01a are open.
 - Depends: none
 - Done-check: file exists, README links it, no product claim before the checks of 01a pass.
 - Out of scope: legal registration.
