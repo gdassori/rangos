@@ -272,6 +272,7 @@ updates this file.
   `EFI/BOOT/BOOTX64.EFI = oldname.efi` (xorriso, present on the host).
   Measured 2026-12-22 (task 2.4): oldname.iso 53854208 B (51.4 MiB) for a 47 MB UKI; the FAT ESP
   image is the El Torito EFI image and is also exposed as a GPT ESP (xorriso -isohybrid-gpt-basdat).
+  Correction 2026-12-28 (F136): it was not, the ISO had no partition table; it has one since (11 D11.2).
 
 Naming (task R.1): all product identity comes from `recipe.conf` (`PRODUCT_NAME`, `PRODUCT_ID`,
 `PRODUCT_VERSION`, `DEFAULT_USER`, `HOSTNAME=$PRODUCT_ID`); the code carries no product name. Images are

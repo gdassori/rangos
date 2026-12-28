@@ -16,7 +16,7 @@ local-model catalogue (6), networking stack (3).
 - 1.18: "dobbiamo supportare rete on install, o la distro non puo' lavorare ... wifi e ethernet"
   [network at install time, Wi-Fi and Ethernet] and "e vogliamo il comando 'ip'".
 - 1.6: Claude Code logged in with the user's subscription, device flow on the TTY, no API key.
-- Hybrid ISO today: 25 MB, ESP exposed as GPT (xorriso `-isohybrid-gpt-basdat`; design.md D2/2.5),
+- Hybrid ISO: 25 MB, ESP exposed as GPT (until 2026-12-28 this was only believed: there was no partition table, F136),
   boots as CD-ROM and as a USB disk in QEMU (task 2.4). Real USB not yet verified (task 5.2).
 
 ## Evidence base
@@ -99,26 +99,68 @@ local-model catalogue (6), networking stack (3).
 - Requirement on views: `vw run --until <path>` exits 0 when the file appears (T07.3 adds it).
 
 ### D11.2 Writing the USB stick
-- The ISO is a hybrid image: `dd`-able as is (GPT + ESP, 25 MB `core-vm`; `core-hw`/`desktop` larger).
+- The ISO is a hybrid image: `dd`-able as is (GPT + ESP, 29 MB `core-vm`; `core-hw`/`desktop` larger).
+  Since F136: a protective MBR and a GPT (xorriso `-efi-boot-part --efi-boot-image`) whose one ESP is the very file the
+  El Torito entry leads to, so there is one copy and the ISO grew by 32 KiB. The rest of the ISO is in two more entries
+  ("Gap0", "Gap1", read-only basic data). The GUIDs come from the time of the build: the same in every copy of one build,
+  so all sticks of one build count as the live medium and none is offered as a target; nor is a disk of which it cannot be
+  told whether it is the medium (D04.12, F141). On a stick larger than the ISO the
+  backup GPT is where the main one says it is, at the end of the image and not of the stick: the firmware and the kernel
+  take the main one, `sgdisk -v` names it as a problem. Rejected: `-append_partition` (the same table and size, but the
+  ESP is then no file of the ISO any more).
   Instructions on the site, one block per OS, each ending in the checksum and signature check:
   | Host | Tool | Command or steps |
   |---|---|---|
-  | Linux | our command, or `dd` | `rang usb write <iso> /dev/sdX` (script shipped in the repo and on the site as `usb.sh`; also inside the OS); plain: `sudo dd if=<iso> of=/dev/sdX bs=4M conv=fsync status=progress` |
-  | macOS | our script, or `dd` | `usb.sh <iso> /dev/diskN` (uses `diskutil unmountDisk` and `/dev/rdiskN`); or Etcher |
+  | Linux | our command, or `dd` | `rang usb write <iso> /dev/sdX` (as a file of the release: `sudo sh usb.sh <iso> /dev/sdX`); plain: `sudo dd if=<iso> of=/dev/sdX bs=4M conv=fsync status=progress` |
+  | macOS | `dd` | `usb.sh` is for Linux and says so (T11.7): check with minisign and `shasum -a 256`, then `diskutil unmountDisk` and `dd` to `/dev/rdiskN`; or Etcher |
   | Windows | Rufus in "DD Image mode", or Etcher | https://rufus.ie/en/ , https://etcher.balena.io/ |
-- `rang usb write` (POSIX shell, no root until the final write): (1) verifies the `sha256` against `SHA256SUMS` and the
-  `minisign` signature of that file with the project public key embedded in the script;
-  (2) lists only removable disks (`lsblk -o NAME,RM,SIZE,MODEL`; refuses a mounted system disk,
-  refuses anything over 256 GB unless `--force`); (3) asks to type the device name; (4) writes
-  with `dd ... conv=fsync`; (5) reads back and compares the first 64 MiB hash (full readback with
-  `--verify`); (6) `sync`, eject. No network access except an optional `--download` of the latest
-  stable ISO and its signature from the manifest (D11.5).
+- `usb.sh` and `rang usb write` as built (T11.7, 2026-12-28): one implementation, the script `cli/data/usb.sh`. `scripts/release`
+  puts it among the files of a release, and `rang usb write` runs the same text from inside the program, so nothing has to be
+  installed for it. The other way round was rejected: somebody on another system has the release and not our program. It
+  needs a Linux with minisign and the usual tools (`--help` names them), of busybox or of GNU and util-linux.
+  - The key: the script has the **root** key in it (`ROOT_KEY=`, from `keys/release/root.pub`), not the release key: that one
+    changes every 90 days, and the copy in an installed system would soon know none of the new releases. From the root it is the
+    way of 09 D09.3: the root signs `trust.json`, a key of that signs `SHA256SUMS`, that has the sum of the ISO; a revoked key is
+    refused. All of it, and minisign itself, has to be there, or nothing is written: no flag goes around the signature. The
+    repository has the line empty until the owner has made the keys; `--key <root.pub>` until then. A script that has a key
+    refuses another one: who can talk somebody into an option must not be able to change whom the script believes.
+  - An expired key is refused unless `--expired` is given: a release may well be older than 90 days and still the newest, but
+    without the limit a stolen old key would be good for ever. What the script cannot see: it takes the `trust.json` beside the
+    image and remembers no epoch, unlike os-verify, so whoever has a stolen key can put a bundle there from before it was revoked.
+    The limit is then the day the key or that bundle expires, and with `--expired` there is none: its text says so. The person is told the day and has to look when the release was made.
+  - It runs as root from the start. The earlier idea, root for the last step only, needs a second process that has to be told
+    what the first has checked; here one process holds the disk open and locked (`flock`, which udev respects, so no automounter
+    comes in between) from the first look to the last byte read, and writes through that one descriptor. While it is open the
+    kernel gives its name to no other disk.
+  - Only what was checked is written, and exactly as much. The image is opened once. The check reads it in pieces of 16 MiB, each
+    into one private file, and notes the sum and the length of each while it sums the whole; the writing reads a piece into that
+    file again and writes the file only if both are the same. An image that is changed or grows after the check stops it before
+    the first byte of that piece. A private copy of the whole image was rejected: on a live system it is hundreds of MiB of memory.
+  - Refused, whatever is said: a disk mounted or used as swap, itself or a partition; one open through LUKS, LVM, a RAID, a loop
+    device or as part of a btrfs; what only the kernel knows to be in use (another mount namespace, a ZFS pool: BLKRRPART), and
+    any other error of that question; a loop device made without partitions (`losetup` without `-P`), for there the kernel answers
+    EINVAL before it looks who has it; the
+    medium the system runs from (`os-data-init --is-boot-medium`, F141), and with it, on a live system, any disk that has the
+    same image on it, whole or in part: the partitions of every copy have the same numbers, and nobody can tell which copy it
+    was. The error says so, and the way out: another system, or zeros over the old image; a partition; a write-protected disk, one with sectors
+    of other than 512 bytes, one that is too small. Only with `--force`: more than 256 GB, or neither on USB nor removable nor an
+    SD card nor a loop device.
+  - The question shows model, size, serial number and what is on each partition, and wants `erase sdb 15.5 GB` typed. Without a
+    terminal `--answer` with those words is the only yes: it names the disk, and a disk of another size under that name is
+    refused.
+  - The whole image is read back past the kernel's memory (O_DIRECT) and its SHA-256 compared with the signed one, so an ISO that
+    was changed after the check is found too; a difference is told with its byte. 64 MiB, as first planned, would leave most of
+    `desktop` unread, and reading is quick. A stick that fails, is pulled out, or a run that is stopped: status 4, and that no
+    machine must be started from it.
+  - Not built: `--download`, and the ejecting. All is on the stick when it was read back.
 - Persistent partition on the stick: not offered (the installer copies from the stick; `/data` is on
   the laptop disk). Ventoy and multiboot sticks: not supported in v1.0 (UKI-in-ISO layout unverified).
 - Why. A single dd-able image keeps instructions short; our script closes the "wrote to the wrong
   disk" and "corrupt download" failure modes. Rejected: a graphical writer of our own (a GUI per
   OS); a Windows `.exe`.
-- Evidence: hybrid layout measured (design.md 2.4, 2.5); real USB boot **not verified** (task 5.2, T11.2).
+- Evidence: `test/usb-stick.sh`, every run of CI: the table of every variant by `sgdisk -v` and by its bytes, and starts as a
+  USB disk with the El Torito record destroyed. The earlier evidence (design.md 2.4, 2.5) was OVMF reading El Torito from a
+  disk. Real USB boot **not verified** (task 5.2, T11.2).
 
 ### D11.3 First run
 After the first boot of an installed system the user lands in the agent window (D4) and sees
@@ -167,6 +209,32 @@ never asks for root.
   no `rollback_index`/`min_rollback_index`/`trust_epoch` to publish any more. It may still exist in a reduced form purely to
   describe *the ISO* (a release's version, its sha256, its `minisig`) if 09/10 want one for the release workflow's own bookkeeping,
   but it is no longer consumed by a per-machine updater.
+- The release of the ISO as built (T11.5, 2026-12-28; `docs/release.md`). The files of 1. are `<id>-<variant>-<version>.iso` and
+  `.cdx.json` (the SBOM) per variant, the trust bundle (`trust.json`, `.minisig`, 09 D09.3), `usb.sh` (D11.2), `SHA256SUMS` and `SHA256SUMS.minisig`.
+  - One script, `scripts/release`, makes and checks them; the workflow only says who may do what: `build` (reads), `sign` (reads,
+    the environment `release`, the only job with the key), `rebuild` (reads, fresh runner, no key), `publish` (writes, no key).
+    `test/release.sh` runs the script in CI. T09.9 rebuilds all ISO variants from the same tag in parallel with `build`,
+    uploading only the identity and ISO digests. `sign` waits for both jobs and compares the SHA-256 of every staged ISO
+    to that proof before signing; a missing variant or mismatch prevents signing and draft upload. The independent job summary
+    records the digests. `scripts/release compare` can repeat the comparison against the published signed manifest.
+    The two runners share the CI provider and build inputs; independence is of execution, not a separate trust provider.
+  - No JSON manifest, not even a reduced one: `SHA256SUMS` has the hashes, the names have variant and version, and minisign's
+    signed trusted comment has product, version, channel and commit, which is what the rebuild (09 T09.9) and the USB writer
+    (D11.2) need. A `valid_until` would have to be signed anew all the time for files that do not change.
+  - The script refuses an ISO by what it boots: the UKI is read from the one ESP that the El Torito entry and
+    the partition table must both lead to, and its command line must be the
+    recipe's (no `os.test=1`, T09.11), its `os-release` of this version, variant, channel and commit.
+    The commit is `BUILD_ID`, which the build takes from git (`-dirty` after it for a changed tree, `unknown` without git):
+    the time of the commit does not tell two commits of one second apart. It is read in the UKI and in the root filesystem
+    inside it, since a new UKI can be made around an older root, and in the SBOM.
+    There is no flag that lets a test image through: the test makes release images of CI's root filesystems instead.
+  - The upload is a draft: a person looks at it, and the rebuild can compare it, before anybody can download it.
+  - Nothing goes to GitHub Pages: the files are on the release, and `gh-pages` belongs to the reports of CI (`vm.yml`).
+  - The limit is confirmed: each file under 2 GiB, 1000 files per release, no limit on the total or the traffic (GitHub's
+    documentation, "About releases", read on 2026-12-28).
+  - Not there: `sources.txt` and the licence texts (with the owner, T01.1), the separate reproducibility report asset
+    (T09.9 records comparison evidence in the runner's summary), and the `.apk`
+    files of the locks (02 D02.6 wants them kept per release: they are needed once the mirror drops a version).
 - Why. `apk`'s own repository format and signature check already solve "serve signed packages, verify them on the client" for the
   installed system (09 D09.13/D09.14); building a second bespoke manifest format on top, as the old design did, duplicated work
   that only made sense when there was an A/B floor to publish.
@@ -177,7 +245,7 @@ never asks for root.
 - Release artifacts per version, uploaded by the release workflow:
   `<id>-<variant>-<version>.efi`, `.iso`, pack images `<pack>-<id8>.sqfs` (area 2, X2), `SHA256SUMS`,
   `SHA256SUMS.minisig`, `sbom.json`, `sources.txt`, and the reproducibility report (D10.4).
-  GitHub Releases limits an asset to 2 GiB (estimate from memory; T11.5 verifies): our files
+  GitHub Releases limits an asset to 2 GiB (confirmed, see above): our files
   are far smaller (20-250 MB).
 - Manifest `manifest/<channel>.json` (`stable.json`, `beta.json`), served by GitHub Pages at
   `https://<org>.github.io/<repo>/updates/`, signed detached with minisign (key and rotation in
@@ -302,7 +370,7 @@ never asks for root.
 
 ## Risks
 - R11.1 Installer erases the wrong disk. Likelihood low, impact very high. Mitigation: hide the live media, typed disk name, argv shown, tests with decoy disks (T11.3). Unaffected (arguably higher stakes now: the target disk also becomes the running system immediately via apk, not a reviewable image copy).
-- R11.2 Hybrid ISO fails on real firmware. Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
+- R11.2 Hybrid ISO fails on real firmware (certain in part until F136: it had no partition table). Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
 - R11.3 Wi-Fi fails at install on some chipsets (firmware missing in the live pack). Likelihood medium, impact high. Mitigation: live media carries the full firmware set (area 3; "live pack" wording kept loosely since the live medium was never actually split into packs, 02 D02.4 note); tethering via USB Ethernet documented. Unaffected otherwise.
 - R11.4 Superseded in part by ruling 1.24: "block updates" no longer means "no new signed manifest" (there is none to fetch, D11.4) but "no `apk update`/`apk upgrade` against our repo or Alpine's mirror"; likelihood and mitigation (a mirror, no hard dependency to boot) are otherwise unchanged. The ISO half (GitHub Releases rate limits for downloading the installer) is unaffected.
 - R11.5 Narrowed by ruling 1.24: now about the **ISO's** minisign key (D11.5) and the **apk repo** key (09 D09.13) separately — two keys where there used to be one manifest key doing this job; loss/leak of either is still low-likelihood/very-high-impact, mitigated by 09's rotation/revocation (D09.3 extended to D09.13).

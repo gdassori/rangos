@@ -14,7 +14,7 @@
 //! late as well. That there is a copy of it is the care of `rang vault` (`vault`), not of this side:
 //! `keep` is content with the bytes of the copy, which any program that asked for an `init` was given.
 use crate::privd::{quote, replace, tool, Act};
-use crate::{backup, pkg, sha256, sub, vault};
+use crate::{backup, pkg, sha256, sub, vault, vaultwifi};
 use std::sync::{Mutex, PoisonError};
 use std::ffi::{c_int, c_ulong};
 use std::fs::{DirBuilder, File, Permissions};
@@ -26,9 +26,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The requests that are asked about, each time.
-pub const VERBS: &[&str] = &["vault-init", "vault-import", "vault-export", "vault-show"];
+pub const VERBS: &[&str] = &["vault-init", "vault-import", "vault-export", "vault-show", "vault-git", "vault-wifi-load"];
 /// The end of `vault-init`: the copy was written and read back.
 pub const KEEP: &str = "vault-keep";
+/// The Wi-Fi networks of this machine, encrypted. Nothing is asked: no secret leaves this process.
+pub const WIFI_SAVE: &str = "vault-wifi-save";
 /// The most bytes of an entry, encrypted, and of what comes out of it.
 pub const ENTRY: usize = 64 * 1024;
 /// In `secrets`, which is root's alone and in no history of /etc (X22).
@@ -174,6 +176,29 @@ pub fn settle(root: &Path) -> Result<Option<String>, String> {
     Ok(Some(key))
 }
 
+fn opened(key: &str, entry: &[u8]) -> Result<Vec<u8>, String> {
+    age("age", &["-d", "-i", "FD"], key, entry).map_err(|_| "the key of this machine does not open this entry".into())
+}
+
+/// The networks in decrypted entries, or which of them is none.
+fn networks(entries: &[u8]) -> Result<Vec<vaultwifi::Network>, usize> {
+    vault::unpack(entries).unwrap_or_default().iter().enumerate().map(|(n, e)| vaultwifi::Network::from_entry(vault::split(e).0).ok_or(n)).collect()
+}
+
+/// The networks saved here, or the one called `only`, encrypted: the name of each entry and its
+/// bytes in turn, the names, and a line for each network that cannot be kept.
+pub fn wifi(root: &Path, only: Option<&str>) -> Result<(Vec<u8>, Vec<String>, Vec<String>), String> {
+    let key = settle(root)?.ok_or("this machine has no key of a vault: rang vault init, or rang vault import")?;
+    let public = public(&key)?;
+    let (entries, said) = vaultwifi::entries(root, only);
+    let mut parts = Vec::new();
+    for (name, text) in &entries {
+        parts.push(name.clone().into_bytes());
+        parts.push(age("age", &["-e", "-R", "FD"], &public, vault::named(text.as_bytes(), name).as_slice())?);
+    }
+    Ok((vault::pack(&parts), entries.into_iter().map(|(name, _)| name).collect(), said))
+}
+
 /// What a request is about, or why it cannot be: the exit status and a line.
 pub fn plan(root: &Path, act: &mut Act) -> Result<(), (u8, String)> {
     let no = |s: String| Err((1, s));
@@ -183,7 +208,7 @@ pub fn plan(root: &Path, act: &mut Act) -> Result<(), (u8, String)> {
     let (verb, args) = (act.verb.as_str(), act.args.clone());
     match (verb, args.as_slice(), key) {
         ("vault-init" | "vault-import", _, Some(_)) => return no(THERE.into()),
-        ("vault-export" | "vault-show", _, None) => return no("this machine has no key of a vault: rang vault init, or rang vault import".into()),
+        ("vault-export" | "vault-show" | "vault-git" | "vault-wifi-load", _, None) => return no("this machine has no key of a vault: rang vault init, or rang vault import".into()),
         ("vault-init" | "vault-export", [to, on @ ..], _) if on.is_empty() || on == ["same-disk"] => {
             act.pass = Some(passphrase().map_err(|e| failed(e.to_string()))?);
             act.effect = vec![
@@ -200,12 +225,30 @@ pub fn plan(root: &Path, act: &mut Act) -> Result<(), (u8, String)> {
             act.effect = vec!["the key in a copy becomes the key of this machine: what you add is encrypted for it".into(), "after your yes you type the passphrase of the copy, here".into()];
         }
         ("vault-show", [name], Some(key)) => {
-            act.data = age("age", &["-d", "-i", "FD"], &key, &act.data).map_err(|_| failed("the key of this machine does not open this entry".into()))?;
+            act.data = opened(&key, &act.data).map_err(failed)?;
             act.effect = vec![match vault::split(&act.data).1 {
                 Some(inside) if inside == *name => format!("whoever asks gets the secret of {}, in clear", quote(name)),
                 Some(inside) => format!("CAREFUL: IT IS THE SECRET OF {}, whatever it is called above", quote(inside)),
                 None => "CAREFUL: the entry does not say what it is. The name above is only what the asker says".into(),
             }];
+        }
+        // What asks is a program: nobody reads a warning in time, so another entry is refused.
+        ("vault-git", [host], Some(key)) => {
+            act.data = opened(&key, &act.data).map_err(failed)?;
+            let name = format!("git/{host}");
+            if vault::split(&act.data).1 != Some(&name) {
+                return no(format!("this is not the entry {}, whatever its file is called", quote(&name)));
+            }
+            act.effect = vec![format!("git, or whatever asks in its place, gets the login for {}, in clear: the secret of {}", quote(&format!("https://{host}")), quote(&name))];
+        }
+        ("vault-wifi-load", names @ [_, ..], Some(key)) => {
+            let entries = vault::unpack(&act.data).filter(|e| e.len() == names.len()).ok_or_else(|| (2, "usage: rang vault --help".into()))?;
+            let entries: Vec<Vec<u8>> = entries.iter().map(|e| opened(&key, e)).collect::<Result<_, _>>().map_err(failed)?;
+            if let Some((name, _)) = names.iter().zip(&entries).find(|(name, e)| vault::split(e).1 != Some(name)) {
+                return no(format!("this is not the entry {}, whatever its file is called", quote(name)));
+            }
+            act.data = vault::pack(&entries);
+            (act.effect, act.wifi) = networks(&act.data).map_err(|n| format!("{} is not a Wi-Fi network as rang vault wifi-save writes it", quote(&names[n]))).and_then(|nets| vaultwifi::plan(root, &nets)).map_err(failed)?;
         }
         _ => return Err((2, "usage: rang vault --help".into())),
     }
@@ -232,6 +275,7 @@ pub fn act(root: &Path, act: &Act) -> Result<Vec<u8>, String> {
             let public = public(&key).map_err(|_| "there is no key in this copy")?;
             take(root, &key, &public).map(|()| Vec::new())
         }
+        "vault-wifi-load" => vaultwifi::write(root, &act.wifi, &mut vaultwifi::nmcli).map(String::into_bytes),
         _ => Ok(act.data.clone()),
     }
 }
@@ -330,6 +374,45 @@ mod tests {
         for bad in [&b""[..], b"pw", &copy, &entry("pw")[..100]] {
             assert_eq!(act_of(&root, "vault-show", &["bank"], bad).unwrap_err().0, 1);
         }
+
+        // For git and for NetworkManager, only the entry of that very name.
+        let git = |text: &str| act_of(&root, "vault-git", &["git.example.org"], &entry(text));
+        assert_eq!(git("t\nvault-entry: git/git.example.org\n").unwrap().effect, ["git, or whatever asks in its place, gets the login for https://git.example.org, in clear: the secret of git/git.example.org"]);
+        // Anybody can make an entry with any name: the host is quoted like every word of who asks.
+        let odd = "a.example  Effect:   nothing\u{202e}";
+        let said = act_of(&root, "vault-git", &[odd], &entry(&format!("t\nvault-entry: git/{odd}\n"))).unwrap().effect;
+        assert_eq!(said, [r#"git, or whatever asks in its place, gets the login for "https://a.example  Effect:   nothing\u{202e}", in clear: the secret of "git/a.example  Effect:   nothing\u{202e}""#]);
+        for other in ["t\nvault-entry: git/other\n", "t\nvault-entry: bank\n", "t\n"] {
+            assert!(git(other).unwrap_err().1.starts_with("this is not the entry git/git.example.org"));
+        }
+        let nets = root.join("etc/NetworkManager/system-connections");
+        std::fs::create_dir_all(&nets).unwrap();
+        std::fs::write(nets.join("home"), "[connection]\nuuid=u\n[wifi]\nssid=Home\n[wifi-security]\nkey-mgmt=sae\npsk=phrase\n").unwrap();
+        let (packed, names, said) = wifi(&root, None).unwrap();
+        assert_eq!((names, said, packed.windows(6).any(|w| w == b"phrase")), (vec!["wifi/Home".to_string()], vec![], false));
+        let parts = vault::unpack(&packed).unwrap();
+        assert_eq!(parts[0], b"wifi/Home");
+        let load = |name: &str| act_of(&root, "vault-wifi-load", &[name], &vault::pack(&[parts[1].to_vec()]));
+        assert!(load("wifi/Other").unwrap_err().1.starts_with("this is not the entry"));
+        assert!(load("wifi/Home").unwrap().effect[0].ends_with("nothing changes: Home"));
+        std::fs::remove_file(nets.join("home")).unwrap();
+        let new = load("wifi/Home").unwrap();
+        // Saved by somebody else since the question: nothing is written.
+        std::fs::write(nets.join("home"), "[wifi]\nssid=Home\n").unwrap();
+        assert!(act(&root, &new).unwrap_err().contains("have changed since the question"));
+        std::fs::remove_file(nets.join("home")).unwrap();
+        act(&root, &new).unwrap();
+        assert!(load("wifi/Home").unwrap().effect[0].ends_with("nothing changes: Home"));
+        // The same words, and another file: the yes was not for that one.
+        std::fs::remove_dir_all(&nets).unwrap();
+        std::fs::create_dir_all(&nets).unwrap();
+        let other = |psk: &str| std::fs::write(nets.join("home"), format!("[wifi]\nssid=Home\n[wifi-security]\nkey-mgmt=sae\npsk={psk}\n")).unwrap();
+        other("one");
+        let asked = load("wifi/Home").unwrap();
+        other("two");
+        assert_eq!(load("wifi/Home").unwrap().effect, asked.effect);
+        assert!(act(&root, &asked).unwrap_err().contains("have changed since the question"));
+        assert!(std::fs::read_to_string(nets.join("home")).unwrap().contains("psk=two\n"));
 
         // The public half is put right when it is missing, half done or of another key.
         for wrong in [None, Some((public.as_str(), 0o600)), Some(("age1other\n", 0o644))] {

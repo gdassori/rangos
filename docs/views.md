@@ -65,6 +65,9 @@ button "Files" -> apk info -L -- {pkgs.package!}
 Selecting a package and activating Files asks apk to list that package's
 files. This example comes from the tested showcase fixture. The input to
 the action is the selected field rather than the display position of a row.
+The `!` marks a raw placeholder; the checker requires a literal `--` before
+it to end option parsing. Use raw placeholders only with commands that
+support that separator, and review the command and its inputs.
 
 ### Common elements
 
@@ -108,8 +111,12 @@ fixture instead of guessing raw-placeholder behavior.
 
 If a view can change state, require a deliberate action and use
 `confirm` on destructive actions. Review the exact command presented in
-the confirmation. A confirmation, parser check, or lack of warnings is
-not a sandbox and does not make an untrusted command safe.
+the confirmation. An action marked `root` requests privileged execution
+through the approval broker and implies `confirm`; do not mark actions root
+merely to avoid an ordinary permission check. A genuine broker approval
+shows the machine's three words on console 12 (Ctrl+Alt+F12); if the words
+are missing or wrong, type no password. A confirmation, parser check, or
+lack of warnings is not a sandbox and does not make an untrusted command safe.
 
 Do not put secrets in a view. Do not run an imported view until you have
 read its sources as well as every action and understood their effects.
@@ -119,11 +126,14 @@ permission boundary.
 ## 5. Discover more commands
 
 The CLI catalogue is designed to give a compact, machine-oriented description
-of useful commands.
+of useful commands. An installed system does not have a prebuilt catalogue;
+build the user catalogue before querying it. For example, the reviewed
+entry for the Rang system front door:
 
 ```sh
-vw catalog find "filesystem space"
-vw catalog show df
+vw catalog build
+vw catalog find "system front door"
+vw catalog show rang
 ```
 
 Use the returned entries with the command's own help. When authoring a view
