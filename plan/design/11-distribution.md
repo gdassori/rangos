@@ -183,7 +183,8 @@ never asks for root.
   - No JSON manifest, not even a reduced one: `SHA256SUMS` has the hashes, the names have variant and version, and minisign's
     signed trusted comment has product, version, channel and commit, which is what the rebuild (09 T09.9) and the USB writer
     (D11.2) need. A `valid_until` would have to be signed anew all the time for files that do not change.
-  - The script refuses an ISO by what it boots: the UKI is read through the El Torito entry, and its command line must be the
+  - The script refuses an ISO by what it boots: the UKI is read from the one ESP that the El Torito entry and
+    the partition table must both lead to, and its command line must be the
     recipe's (no `os.test=1`, T09.11), its `os-release` of this version, variant, channel and commit.
     There is no flag that lets a test image through: the test makes release images of CI's root filesystems instead.
   - The upload is a draft: a person looks at it, and the rebuild can compare it, before anybody can download it.

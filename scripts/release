@@ -38,6 +38,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 KEYS = os.path.join(ROOT, "keys", "release")
@@ -45,6 +46,8 @@ KEYS = os.path.join(ROOT, "keys", "release")
 # releases", Storage and bandwidth quotas, read on 2026-12-28.
 LIMIT = 2 * 1024 ** 3
 SUMS = "SHA256SUMS"
+# The type of an EFI system partition, as a GPT has it.
+ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
 
 
 class Refused(Exception):
@@ -149,8 +152,8 @@ def check(r, tag, tools):
 
 
 def booted(iso, tools):
-    """The UKI the firmware starts from <iso>: EFI/BOOT/BOOTX64.EFI of the ESP the El Torito
-    entry leads to. There is no other way in: the ISO has no partition table (T11.5)."""
+    """The UKI the firmware starts from <iso>: EFI/BOOT/BOOTX64.EFI of the one ESP that both the
+    El Torito entry (a CD) and the partition table (a USB stick, F136) lead to."""
     with open(iso, "rb") as f:
         def at(offset, size):
             f.seek(offset)
@@ -160,6 +163,12 @@ def booted(iso, tools):
         catalog = at(struct.unpack_from("<I", record, 71)[0] * 2048, 64)
         need(catalog[:2] == b"\1\xef" and catalog[32] == 0x88, "no EFI entry in the boot catalog")
         esp = struct.unpack_from("<I", catalog, 40)[0] * 2048
+        gpt = at(512, 512)
+        need(gpt[:8] == b"EFI PART", "no partition table")
+        table, count, size = struct.unpack_from("<QII", gpt, 72)
+        entries = [at(table * 512 + i * size, size) for i in range(count)]
+        starts = [struct.unpack_from("<Q", e, 32)[0] * 512 for e in entries if e[:16] == ESP]
+        need(starts == [esp], "the partition table and the boot catalog do not lead to one ESP")
     done = tools.run({"/iso": iso}, "mcopy", "-i", f"/iso@@{esp}", "::EFI/BOOT/BOOTX64.EFI", "-", stdin=subprocess.DEVNULL)
     need(done.returncode == 0, "cannot read the UKI")
     return done.stdout

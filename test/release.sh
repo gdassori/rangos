@@ -160,6 +160,11 @@ refused "an ISO of 2 GiB" "not under 2 GiB" sign "$tag" "$key" "$tmp/no"
 cp "out/$PRODUCT_ID.iso" "$(dir "$other")/$PRODUCT_ID.iso"
 refused "the ISO of another variant" "VARIANT_ID is $VARIANT, not $other" sign "$tag" "$key" "$tmp/no"
 mv "$tmp/kept" "$(dir "$other")/$PRODUCT_ID.iso"
+# The start of the ESP in the second entry of the partition table (sectors 2 and on).
+cp "out/$PRODUCT_ID.iso" "$tmp/kept"
+printf '\001' | dd of="out/$PRODUCT_ID.iso" bs=1 seek=$((1024 + 128 + 32)) conv=notrunc 2> /dev/null
+refused "an ISO whose partition table leads elsewhere than its boot catalog" "do not lead to one ESP" sign "$tag" "$key" "$tmp/no"
+mv "$tmp/kept" "out/$PRODUCT_ID.iso"
 cp "out/$PRODUCT_ID.cdx.json" "$(dir "$other")/$PRODUCT_ID.cdx.json"
 refused "the SBOM of another variant" "cdx.json: it is not of" sign "$tag" "$key" "$tmp/no"
 time=$((time + 1)); commit
