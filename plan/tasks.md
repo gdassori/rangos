@@ -588,7 +588,7 @@ Fuzz targets (D10.5). Detail and decisions: `plan/design/10-quality.md`.
 
 ### T10.7 `test/perf.sh`, `budgets.toml`, history [M3]
 `test/perf.sh`, `budgets.toml`, history. Detail and decisions: `plan/design/10-quality.md`.
-- Status: [~] With the other agent, [pull request 102](https://github.com/gdassori/rangos/pull/102) at c53cdde, run 52202885966. Review: two findings, the test prints no `ok` line (F121: it counts as failed) and the 25 MB of ruling 1.43 are held with a tolerance of 5 %. A worker started here by mistake was stopped before it changed anything.
+- Status: [~] With the other agent, [pull request 102](https://github.com/gdassori/rangos/pull/102) at c53cdde, run 52202885966. Review: two findings, the test prints no `ok` line (F121: it counts as failed) and the 25 MB of ruling 1.43 are held with a tolerance of 5 %. A worker started here by mistake was stopped before it changed anything. The run is red twice: part 4 is the branch's (one counter used by a function and by the loop that calls it; cause sent to the other agent; first attempt), part 10 is F131 and not the task's.
 - Depends: T10.2
 - Done-check: `test/perf.sh` prints the table of D10.8 for `core-vm` and fails with exit 1 when `budgets.toml` is lowered below the measurement.
 - Out of scope: the boot-time measurement itself (T03.2); the release gate job (T10.8).
