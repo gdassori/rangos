@@ -510,7 +510,7 @@ Time. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.7 Firmware trace spike [M3]
 Firmware trace spike. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] With the other agent, [pull request 100](https://github.com/gdassori/rangos/pull/100) at 8dabdc6: a note that documents the fallback. Review: the fallback is not needed. Run by the orchestrator in a VM without KVM, linux-lts 7.3.11-r0: `inotifywait` on /lib/firmware lists what the kernel opens, `regulatory.db` for cfg80211 and `e100/d101s_ucode.bin.zst` and `e100/d102e_ucode.bin.zst` for the network cards i82559er and i82551. The note, R03.5 and D03.12 are to say so; then done.
+- Status: [x] 2026-12-28, [pull request 100](https://github.com/gdassori/rangos/pull/100), 8e422db, `plan/notes/firmware-trace.md` (by the other agent; design and notes only, no CI run). Evidence: run by the orchestrator in a VM without KVM, linux-lts 7.3.11-r0: with a driver that calls `request_firmware`, `inotifywait -m -r -e open /lib/firmware` lists the `.zst` files the kernel opens (`e100/d101s_ucode.bin.zst`, `e100/d102e_ucode.bin.zst`). Not verified: squashfs, iwlwifi, real hardware.
 - Depends: T03.9
 - Done-check: on the lts image with a real iwlwifi device (or a driver that calls `request_firmware`), `inotifywait -m -e open /lib/firmware` lists the loaded `.ucode.zst`; else document the fallback.
 - Out of scope: installer integration.
@@ -588,7 +588,7 @@ Fuzz targets (D10.5). Detail and decisions: `plan/design/10-quality.md`.
 
 ### T10.7 `test/perf.sh`, `budgets.toml`, history [M3]
 `test/perf.sh`, `budgets.toml`, history. Detail and decisions: `plan/design/10-quality.md`.
-- Status: [~] with a new worker since 2026-12-28, branch task/T10.7; read by the orchestrator before the first push.
+- Status: [~] With the other agent, [pull request 102](https://github.com/gdassori/rangos/pull/102) at c53cdde, run 52202885966. Review: two findings, the test prints no `ok` line (F121: it counts as failed) and the 25 MB of ruling 1.43 are held with a tolerance of 5 %. A worker started here by mistake was stopped before it changed anything.
 - Depends: T10.2
 - Done-check: `test/perf.sh` prints the table of D10.8 for `core-vm` and fails with exit 1 when `budgets.toml` is lowered below the measurement.
 - Out of scope: the boot-time measurement itself (T03.2); the release gate job (T10.8).
