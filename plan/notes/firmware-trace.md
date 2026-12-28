@@ -1,27 +1,67 @@
-# T03.7 — opened firmware: fallback and limits
+# T03.7 — opened firmware: VM observation, fallback and limits
 
-2026-12-28. This is the documented fallback alternative of T03.7's done-check,
-not a successful trace from a real device. Scope: the spike in D03.12, not an
-installer change.
+2026-12-28. The kernel-open trace was observed with a firmware-requesting
+driver in an emulated linux-lts guest, as allowed by T03.7's done-check.
+The package-selection fallback remains what the installer implements today.
+Scope: the spike in D03.12, not an installer change.
 
 ## What was observed
 
-- There is no target linux-lts image with a real iwlwifi (or other firmware-loading)
-  device available in this cloud session, nor KVM or inotifywait on the test host.
-  No physical-device state was changed. The effect of kernel-initiated opens on
-  inotify, including on the live medium's firmware filesystem, is **unverified**.
-  In particular, no loaded kernel firmware filename was obtained.
-- Positive control on the cloud host: an inotify watch with mask IN_OPEN (0x20)
-  on a temporary directory, followed by a normal userspace read of a synthetic
-  file named `test-firmware.ucode.zst`, returned IN_OPEN with that exact
-  basename. This checks only that normal userspace opens are visible there;
-  it says nothing about a kernel firmware request, compression, or the target
-  filesystem.
-- The current product (T11.20) already has an independent package-selection
-  path, without requiring an opened-firmware trace. This is the fallback to
-  use for package selection now. Do not equate the selected package, the set of
-  candidate firmware files, or a filename opened during a failed probe with
-  the blob the device successfully loaded.
+The initial Codex cloud-host check had no target linux-lts guest, QEMU, KVM
+or inotifywait. A positive control used inotify with mask IN_OPEN (0x20)
+on a temporary directory, followed by a normal userspace read of a synthetic
+file named `test-firmware.ucode.zst`: the event carried that exact basename.
+This alone did not establish that a kernel request produces the event.
+
+**New cross-agent evidence:** in the
+[review of PR 100](https://github.com/gdassori/rangos/pull/100#issuecomment-8135159261),
+Claude reports a controlled QEMU/TCG guest on 2026-12-28. The watch was
+established before loading modules; no network was attached for traffic.
+The kernel was linux-lts 7.3.11-r0. On the guest's initramfs,
+`inotifywait -m -r -e open /lib/firmware` reported:
+
+| Request | Device | Paths under /lib/firmware observed |
+|---|---|---|
+| userspace cat (positive control) | none | regulatory.db |
+| modprobe cfg80211 | none | regulatory.db, regulatory.db.p7s |
+| modprobe e100; ip link set eth0 up | emulated i82559er | e100/d101s_ucode.bin.zst |
+| same | emulated i82551 | e100/d102e_ucode.bin.zst |
+| same (negative control) | emulated i82559c | none |
+
+The device links came up in the three e100 cases and the kernel log had
+no firmware complaint. The first e100 cases demonstrate kernel-initiated
+opens for compressed firmware files with no physical device and no KVM.
+The third did not request a file; its reason was not investigated.
+An open event is evidence of a request, not by itself proof of a
+successful load; correlate it with the driver outcome. This is the
+alternative-driver arm of the done-check, not an iwlwifi observation.
+The result is attributed to Claude's review: Codex has not independently
+repeated the guest run. No physical hardware, iwlwifi .ucode.zst or
+squashfs firmware filesystem has been verified.
+
+## Repeating the emulated control
+
+Use a disposable initramfs with the same v3.25 package inputs that the
+review used: linux-lts 7.3.11-r0, linux-firmware-none,
+linux-firmware-e100, wireless-regdb 2025.10.07-r0, inotify-tools, and
+a minimal /init. Have /proc, /sys and /dev available for module loading.
+Boot the unpacked kernel/initramfs with QEMU `-accel tcg -cpu max -m 512`.
+Attach one emulated test NIC at a time (the review used
+`-device i82559er`, `-device i82551`, `-device i82559c`; no external
+network is required). In a fresh guest for each case, establish the
+recursive watch before the corresponding request:
+
+```sh
+inotifywait -m -r -e open /lib/firmware
+```
+
+Wait until the watches are established, then use a separate console or
+init script to perform the userspace cat control, load cfg80211, or load
+e100 and bring up eth0 as in the table. Use a fresh guest/driver instance
+so a cached firmware request cannot be mistaken for a missing event.
+Compare the observations with the table, device state and kernel
+messages. These are instructions to reproduce the reviewer-reported
+test, not a locally executed image build or a new VM CI run.
 
 ## Fallback on the current system
 
@@ -123,5 +163,7 @@ request is established independently; use the fallback above. Record only
 necessary firmware names, kernel version, filesystem type and the test
 outcome; do not copy raw device-identifying logs into the repository.
 
-Until that test is made, the physical trace remains unverified. The
-documented fallback is the deliverable of this spike.
+The VM trace is positive on initramfs and addresses the alternative-driver
+arm of T03.7. Until the physical test is made, the iwlwifi and physical
+trace remain unverified; so does a kernel-open trace on squashfs. Keep
+the documented fallback for package selection and any inconclusive trace.

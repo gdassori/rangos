@@ -443,9 +443,15 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Selection algorithm run by the installer (`os-hwfw`), union of:
   1. **Opened firmware**: `os-fwtrace` (live only, started in sysinit before `udev-trigger`) runs
      `inotifywait -m -r -e open /lib/firmware` (inotify-tools 55 KiB; `INOTIFY_USER=y`) and logs
-     every path the kernel opens, including failed API-version probes. This is exact for what loaded
-     during the live session. NOT yet verified that kernel-initiated opens raise inotify events on
-     squashfs: spike T03.7 decides; the fallback is (2) plus dmesg lines.
+     the paths opened, including unsuccessful API-version probes. An open is a request, not by
+     itself proof of a successful load. T03.7 (2026-12-28): in a QEMU/TCG linux-lts 7.3.11-r0
+     initramfs, kernel requests did raise IN_OPEN, including compressed firmware
+     (`e100/d101s_ucode.bin.zst` for i82559er, `e100/d102e_ucode.bin.zst` for i82551;
+     cfg80211 opened regulatory.db and its signature). See
+     [the review evidence and reproduction](../notes/firmware-trace.md). Not verified on
+     squashfs, iwlwifi or physical hardware. Keep (2) plus dmesg lines as the fallback
+     for an inconclusive trace; the implemented T11.20 package picker uses modaliases
+     and driver firmware names independently of this proposed watcher.
   2. **Modalias match**: for every device present, `modinfo -F firmware <bound module>` intersected with
      files in the pack, restricted to the same family prefix as an opened file when one exists
      (so `iwlwifi-bz-b0-fm-c0-*` is kept in full, other `iwlwifi-*` cfgs are not). This covers firmware
@@ -611,7 +617,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   Mitigation: T03.4; fallback acpid.
 - R03.4: user-added firmware is unsigned (low, medium). Mitigation: path is root-only, `rang hw add-firmware`
   verifies the Alpine package signature and logs hashes.
-- R03.5: kernel-opens do not raise inotify events (medium, medium). Mitigation: modalias fallback, T03.7.
+- R03.5: kernel-opens may not raise inotify events on every target filesystem (medium, medium).
+  T03.7 observed them for compressed e100 firmware and regulatory data on a linux-lts
+  initramfs in QEMU/TCG; squashfs, iwlwifi and physical hardware remain unverified.
+  Mitigation: modalias and driver-name package mapping (T11.20), supplementary dmesg
+  evidence where available, and do not infer a successful load from an open alone.
 - R03.6: the desktop meta package is 75+ MB (certain, medium): disk space, download/update
   time on `apk upgrade` (superseded framing: was "desktop pack is 75+ MB xz" under the pack
   mechanism; same weight, now paid as a normal package install). Mitigation: D03.11, T03.6.
