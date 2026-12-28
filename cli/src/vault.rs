@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -511,7 +511,8 @@ impl Vault {
             if !terminal || !io::stdin().is_terminal() || std::env::var("TERM").map_or(true, |t| t.is_empty() || t == "dumb") {
                 return Err((2, "this is no terminal that can take the secret off its screen again: rang vault show, without --briefly".into()));
             }
-            return briefly(&self.asked(name, err)?, out);
+            let tty = io::stdin().as_fd().try_clone_to_owned().map_err(|e| (1, e.to_string()))?;
+            return briefly(&tty.into(), &self.asked(name, err)?, out);
         }
         if !terminal && !flags.contains(&"--pipe") {
             return Err((2, "the output is no terminal: the secret would be in a file or with another program. --pipe if that is meant".into()));
@@ -856,21 +857,29 @@ fn held(mut c: Command, line: &[u8], limit: Duration) -> Result<bool, Fail> {
     given.map(|()| true).map_err(failed)
 }
 
-/// `stty` on the terminal that is the stdin; what it says.
-fn stty(args: &[&str]) -> Option<Vec<u8>> {
-    Command::new("stty").args(args).stdin(Stdio::inherit()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout)
+/// `stty` on a terminal; what it says.
+fn stty(tty: impl Into<Stdio>, args: &[&str]) -> Option<Vec<u8>> {
+    Command::new("stty").args(args).stdin(tty).output().ok().filter(|o| o.status.success()).map(|o| o.stdout)
 }
 
+extern "C" {
+    fn tcflush(fd: i32, queue: i32) -> i32;
+}
+const TCIFLUSH: i32 = 0;
+
 /// The secret on a screen of its own, or on the only one a console has, until a key or for `BRIEFLY`.
-fn briefly(secret: &[u8], out: &mut dyn Write) -> Result<(), Fail> {
+fn briefly(mut tty: &File, secret: &[u8], out: &mut dyn Write) -> Result<(), Fail> {
+    let stty = |args: &[&str]| stty(tty.try_clone().ok()?, args);
     // No key ends the program with the secret on the screen, and none is waited for more than 1 s.
     let quiet = ["-echo", "-isig", "-icanon", "min", "0", "time", "10"];
     let Some(was) = stty(&["-g"]).filter(|_| stty(&quiet).is_some()) else { return no("the terminal cannot be told to wait for a key") };
     let shown = [b"\x1b[?1049h\x1b[H\x1b[2J", secret, format!("\n\n[any key, or {} s: it goes away]", BRIEFLY.as_secs()).as_bytes()].concat();
+    // What was typed ahead goes; every key from here on takes the secret away, also the first moment.
+    // SAFETY: tcflush takes no pointer, and the descriptor is open.
+    unsafe { tcflush(tty.as_raw_fd(), TCIFLUSH) };
     let shown = out.write_all(&shown).and_then(|()| out.flush());
     let start = Instant::now();
-    // A key of before the question, typed ahead, is not the one.
-    while shown.is_ok() && start.elapsed() < BRIEFLY && (matches!(io::stdin().read(&mut [0; 64]), Ok(0)) || start.elapsed() < Duration::from_millis(300)) {}
+    while shown.is_ok() && start.elapsed() < BRIEFLY && matches!(tty.read(&mut [0; 64]), Ok(0)) {}
     let gone = out.write_all(b"\x1b[H\x1b[2J\x1b[?1049l").and_then(|()| out.flush());
     stty(&[String::from_utf8_lossy(&was).trim()]);
     shown.and(gone).map_err(|e| (1, e.to_string()))
@@ -881,7 +890,7 @@ fn secret() -> Result<Vec<u8>, Fail> {
     let stdin = io::stdin();
     let secret = if stdin.is_terminal() {
         // Ctrl+C ends the line and is its last byte: the terminal is put right whatever is typed.
-        let Some(was) = stty(&["-g"]).filter(|_| stty(&["-echo", "-isig", "eol", "^C"]).is_some()) else { return no("the terminal cannot be told not to show what is typed") };
+        let Some(was) = stty(Stdio::inherit(), &["-g"]).filter(|_| stty(Stdio::inherit(), &["-echo", "-isig", "eol", "^C"]).is_some()) else { return no("the terminal cannot be told not to show what is typed") };
         let line = |what: &str| -> io::Result<Vec<u8>> {
             let _ = write!(io::stderr(), "{what}");
             let mut from = stdin.lock();
@@ -891,7 +900,7 @@ fn secret() -> Result<Vec<u8>, Fail> {
             Ok(line)
         };
         let typed = line("The secret (not shown): ").and_then(|one| if one.ends_with(b"\n") && one.len() > 1 { Ok((line("Once more: ")?, one)) } else { Ok((Vec::new(), one)) });
-        stty(&[String::from_utf8_lossy(&was).trim()]);
+        stty(Stdio::inherit(), &[String::from_utf8_lossy(&was).trim()]);
         let (two, mut one) = typed.map_err(|e| (1, e.to_string()))?;
         if one != two {
             return no("not the same twice, or none; nothing was kept");
@@ -1135,6 +1144,59 @@ mod tests {
             assert_eq!(b.free(f).unwrap(), free, "{f}");
         }
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The two ends of a new terminal: the keyboard and the screen of the person, and that of the program.
+    fn terminal() -> (File, File) {
+        extern "C" {
+            fn ioctl(fd: i32, request: i32, ...) -> i32;
+        }
+        const TIOCSPTLCK: i32 = 0x4004_5431;
+        const TIOCGPTPEER: i32 = 0x5441;
+        let person = File::options().read(true).write(true).open("/dev/ptmx").unwrap();
+        // SAFETY: the first request reads one int, the second gives a new descriptor, which is ours.
+        let program = unsafe {
+            assert_eq!(ioctl(person.as_raw_fd(), TIOCSPTLCK, &0i32), 0);
+            let fd = ioctl(person.as_raw_fd(), TIOCGPTPEER, 0o402); // O_RDWR | O_NOCTTY
+            assert!(fd >= 0);
+            std::os::fd::FromRawFd::from_raw_fd(fd)
+        };
+        (person, program)
+    }
+
+    #[test]
+    fn a_key_typed_ahead_does_not_take_the_secret_away_and_the_first_one_after_it_does() {
+        /// The screen: the key comes from it, in the very moment that the secret is there.
+        struct Screen<'a>(&'a File, bool, Option<Instant>);
+        impl Write for Screen<'_> {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                if b.windows(6).any(|w| w == b"secret") {
+                    self.2 = Some(Instant::now());
+                    if self.1 {
+                        self.0.write_all(b"x")?;
+                    }
+                }
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for at_once in [true, false] {
+            let (mut person, program) = terminal();
+            person.write_all(b"ahead\n").unwrap();
+            let mut late = person.try_clone().unwrap();
+            let mut screen = Screen(&person, at_once, None);
+            // The one that comes later is there for the case that nothing else ends it.
+            let key = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                let _ = late.write_all(b"y");
+            });
+            briefly(&program, b"secret", &mut screen).unwrap();
+            let shown = screen.2.unwrap().elapsed();
+            assert_eq!(shown < Duration::from_secs(1), at_once, "{shown:?}");
+            key.join().unwrap();
+        }
     }
 
     #[test]

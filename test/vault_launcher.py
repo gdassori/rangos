@@ -24,6 +24,7 @@ from desktop_installed import ID, Installed
 from power import field
 
 ROW = "bank/card"
+EMPTY = r"^ *\u2502 > +\u2502"  # the box of the launcher on the console, with nothing typed
 # For scripts of the account in its session. $S has the secrets: s1 is the first line of bank/card, s2 the second one.
 SH = r"""
 S=/dev/shm
@@ -89,8 +90,20 @@ printf '%s\\n' "$text" | sed 's/^/12: /; s/ *$//'""", seconds + 60)
                         "echo \"ACTIVE: $(cat /sys/class/tty/tty0/active)\"; echo \"LEFT: $(tr -d ' \\0' < /dev/vcs12 | wc -c)\"")
         window = self.window(r"^foot$")
         check(desc, field(out, "ACTIVE") == "tty1" and field(out, "LEFT") == "0" and window and window["focused"], f"{out}\n{window}")
+        time.sleep(1 * SLOW)  # sway has its keyboard again a moment after its console
         # The first key after any change of console, `chvt` too, does not arrive in sway (1.12): one that is none.
         self.key("shift")
+
+    def on_screen(self, pattern, seconds=20):
+        """The first console, once <pattern> is on it: (whether it came, its lines). What `await` knows
+        is the state of the login, which is "launcher" also while a program of its has the screen."""
+        end = time.time() + seconds * SLOW
+        while True:
+            lines, _ = login.screen_of(self.root("screen"))
+            came = bool(re.search(pattern, "\n".join(lines), re.M))
+            if came or time.time() > end:
+                return came, lines
+            time.sleep(0.5)
 
     def choose(self):
         """The launcher is shown, `card` typed: its first row is the entry."""
@@ -143,7 +156,6 @@ def refused(d):
     out = d.desk("wait_for ended; running; pgrep -x swaynag; timeout 10 wl-paste -n 2>&1; said")
     check("and the clipboard is as it was: empty", out.split("\n") == ["Nothing is copied", "rang vault: denied"], out)
 
-
     # Whatever else keeps it from the clipboard is said on the desktop: the launcher is gone by then.
     d.daemon(False)
     d.choose()
@@ -167,6 +179,7 @@ def allowed(d):
     check("marked as a password, for a program that keeps what is copied", "x-kde-passwordManagerHint" in out, out)
     d.type("cat > /dev/shm/typed\n")
     d.key("ctrl", "shift", "v")
+    time.sleep(1 * SLOW)  # foot reads the clipboard at its own pace, and the keys after it are not held back
     d.type("\n")
     d.key("ctrl", "d")
     d.type("clear\n")
@@ -224,10 +237,9 @@ def console(d):
     check("the desktop has ended: the launcher is on the console", good, out)
 
     def typed():
+        d.on_screen(EMPTY)
         d.type("card")
-        time.sleep(1 * SLOW)
-        lines, _ = login.screen_of(d.root("screen"))
-        return "\n".join(lines)
+        return "\n".join(d.on_screen(rf"{ROW} +a secret")[1])
 
     shown = typed()
     check("Done-check: on the text console, which has no clipboard, the launcher says what it does instead: the secret is shown there, for 45 s at most",
@@ -236,7 +248,7 @@ def console(d):
     # there <n>: the secret is on the first console, within n seconds; gone <n>: it is not any more.
     there = f"""text() {{ tr -d '\\0' < /dev/vcs1; }}
 there() {{ n=0; until text | grep -qFf /dev/shm/find || [ $n -ge $1 ]; do n=$((n + 1)); sleep 1; done; [ $n -lt $1 ] && echo THERE; }}
-gone() {{ n=0; while text | grep -qFf /dev/shm/find && [ $n -lt $1 ]; do n=$((n + 1)); sleep 1; done; [ $n -lt $1 ] && echo "GONE after $n s"; }}
+gone() {{ n=0; s=$(cut -d. -f1 /proc/uptime); while text | grep -qFf /dev/shm/find && [ $n -lt $1 ]; do n=$((n + 1)); sleep 1; done; [ $n -lt $1 ] && echo "GONE after $(($(cut -d. -f1 /proc/uptime) - s)) s"; }}
 """
     for key in (True, False):
         if not key:
@@ -249,26 +261,26 @@ gone() {{ n=0; while text | grep -qFf /dev/shm/find && [ $n -lt $1 ]; do n=$((n 
             check("after the yes the secret is on the console, in the place of the box", out == "THERE", out)
             d.type("x")
             out = d.root(there + f"gone {int(10 * SLOW)}")
-            good, text = d.m.await_state("launcher", 20, "screen")
-            check("a key takes it away, and the launcher is there again", out.startswith("GONE") and good and login.is_the_box(login.screen_of(text)[0]), out + "\n" + text)
+            good, lines = d.on_screen(EMPTY)
+            check("a key takes it away, and the launcher is there again", out.startswith("GONE") and good and login.is_the_box(lines), out + "\n" + "\n".join(lines))
         else:
             out = d.root(there + f"there {int(30 * SLOW)}; gone 60", 120)
-            check("without a key it is gone after 45 s", out.startswith("THERE\nGONE"), out)
-    d.m.await_state("launcher", 20)
+            after = re.match(r"THERE\nGONE after (\d+) s$", out)
+            check("without a key it is gone after 45 s", after and 35 <= int(after[1]) <= 50, out)
     typed()
     d.type("\n")
     d.question("a no there", f"gets the secret of {ROW}")
     d.type("d")
-    lines, _ = login.screen_of(d.root("sleep 3; screen"))
-    check("says so, until a key is pressed", "rang vault: denied" in lines and any("[exit 3] press a key" in x for x in lines), "\n".join(lines))
+    good, lines = d.on_screen(r"\[exit 3\] press a key")
+    check("says so, until a key is pressed", good and "rang vault: denied" in lines, "\n".join(lines))
     d.type("x")
 
 
 def nowhere(d):
     """Not in an argv, not in a history, not in a log: not in any file there is."""
-    d.m.await_state("launcher", 20)
+    d.on_screen(EMPTY)
     d.type("true\n")
-    time.sleep(3 * SLOW)
+    d.on_screen(r"\[exit 0\] press a key")
     d.type("x")
     out = d.root(rf"""sync
 h=$(ls /home/{d.user}/.local/state/*/launcher/history.tsv); echo "HISTORY: $(cut -f 2-4 "$h" | sort -u | tr '\t\n' ' ,')"
