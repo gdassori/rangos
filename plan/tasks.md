@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [~] PR 142 (c70495d), read whole, no objection, with Codex; run 52362571395. test/vault-launcher.sh 47 checks on an installed desktop, test/vault-use.sh 48 and test/priv.sh whole, under emulation. First failed attempt: run 52347593088: `show --briefly` lost a key that came within 300 ms of the secret (corrected: the input is emptied before it is shown), and F151 (corrected here)
+- Status: [~] PR 142 (c70495d), read whole, no objection, with Codex; run 52362571395 green, 112 of 112. Waits for the review. test/vault-launcher.sh 47 checks on an installed desktop, test/vault-use.sh 48 and test/priv.sh whole. First failed attempt: run 52347593088: `show --briefly` lost a key that came within 300 ms of the secret (corrected: the input is emptied before it is shown), and F151 (corrected here)
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
