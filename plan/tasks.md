@@ -1044,7 +1044,7 @@ Repeatability test: machine A changed, machine B rebuilt from it, compared (ruli
 
 ### T11.19 `rang rebuild`: install a new machine from an `/etc` repository [M4]
 `rang rebuild`: install a new machine from an `/etc` repository (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.19
+- Status: [~] built 2026-12-28 (branch task/T11.19), test/rebuild.sh 37 checks here, under emulation. Held by my review: the summary before the yes says 'as in a fresh installation' for a repository that hides an administrator, a job of root or a rule of doas (four ways proven: a link in place of a directory, part of a crontab line, a second name for the group's number, .gitattributes). With the worker
 - Depends: T11.1, T05.11, T09.14
 - Done-check: `installer run --from <bundle or git url>` on a blank qcow2 reproduces a machine installed and changed earlier: the same `world.lock`, the same `/etc` tree except the machine-local files of X22 (hostname asked, new UUIDs, new SSH host keys), `rang diff` clean on first boot; the source repository contains no secret (checked).
 - Out of scope: user data (rang backup), dotfiles.
@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [~] with the worker of T09.16 since 2026-12-28 (branch task/T09.18, on top of T08.22, PR 135)
+- Status: [~] built 2026-12-28 (branch task/T09.18): test/vault-launcher.sh 47 checks here, under emulation, on an installed desktop. Read whole, no objection; one repair of test/priv.py runs before the pull request
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
@@ -1474,6 +1474,8 @@ Open findings:
 - F146 (2026-12-28, the orchestrator, from the review of PR 130, low) OPEN B: `rang --version` does not exist (`rang: unknown flag: --version`), and D11.8 has it in the bug and hardware forms. It has to work on the installed disk too, where os-release is the base system's (F63).
 - F147 (2026-12-28, the orchestrator, from the review of PR 133, medium) OPEN B: the two copies of systemd-boot on the ESP are never renewed: after `apk upgrade` of the package the machine goes on starting the loader of the day of its installation, so a correction of security in it does not arrive. With T02.7 the copy is signed on the machine, so it wants a hook that signs, verifies and replaces it, as T02.18 does for the kernel, one path after the other so that one always starts.
 - F148 (B, low; found 2026-12-28 by the check of T11.11's pages): on an installed system `vw catalog build` makes no entry for `rang`, `ao` and `vw`: no apk package owns them (the installer copies them as plain files, `install_ao`), and the builder leaves out what nobody owns unless it came with the image (`views/vw/src/catalog.rs`, `inputs`). So the agent and `vw catalog find` do not know our own commands there, although the seed has entries for them. Goes away with the packages of T11.18; until then the builder could take the files that `install_ao` lists. Not owned
+- F149 (B, low; found 2026-12-28 in T09.18): on the desktop the first key pressed after any change of console does not arrive: sway 1.12 loses it, after a plain `chvt` too (measured under emulation). So the first key after every question on console 12 is lost, a Ctrl+V for the password too. Written in D09.16. To see: whether it is so on real hardware, and whether a newer sway or wlroots has it. Not owned
+- F150 (B, low; found 2026-12-28 in T09.18): after `rang vault copy` from the launcher the screen looks the same after a yes and after a no. With T08.5 (notify-send, mako) a notification can say 'copied, for 45 s'. To do when both are on main. Not owned
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
