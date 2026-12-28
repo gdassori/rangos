@@ -1,7 +1,7 @@
 # Release key ceremony and rotation (T09.7)
 
 This is the operator runbook for D09.2, D09.3, D09.6 and D09.13 in
-[the security design](../plan/design/09-security.md). The root of trust for an
+[the security design](https://github.com/gdassori/rangos/blob/main/plan/design/09-security.md). The root of trust for an
 ISO release and the key for packages are **different**. Secure Boot keys are a
 third, independent authority; do not use any of these keys for firmware or
 machine enrolment. This is not a release workflow (T11.5/T11.18), a key

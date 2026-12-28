@@ -1,0 +1,2 @@
+# T09.9: independent ISO rebuild comparison and reference manifest host fixtures.
+python3 test/test-release-rebuild.py

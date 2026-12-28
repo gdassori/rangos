@@ -204,7 +204,12 @@ never asks for root.
 - The release of the ISO as built (T11.5, 2026-12-28; `docs/release.md`). The files of 1. are `<id>-<variant>-<version>.iso` and
   `.cdx.json` (the SBOM) per variant, the trust bundle (`trust.json`, `.minisig`, 09 D09.3), `SHA256SUMS` and `SHA256SUMS.minisig`.
   - One script, `scripts/release`, makes and checks them; the workflow only says who may do what: `build` (reads), `sign` (reads,
-    the environment `release`, the only job with the key), `publish` (writes, no key). `test/release.sh` runs the script in CI.
+    the environment `release`, the only job with the key), `rebuild` (reads, fresh runner, no key), `publish` (writes, no key).
+    `test/release.sh` runs the script in CI. T09.9 rebuilds all ISO variants from the same tag in parallel with `build`,
+    uploading only the identity and ISO digests. `sign` waits for both jobs and compares the SHA-256 of every staged ISO
+    to that proof before signing; a missing variant or mismatch prevents signing and draft upload. The independent job summary
+    records the digests. `scripts/release compare` can repeat the comparison against the published signed manifest.
+    The two runners share the CI provider and build inputs; independence is of execution, not a separate trust provider.
   - No JSON manifest, not even a reduced one: `SHA256SUMS` has the hashes, the names have variant and version, and minisign's
     signed trusted comment has product, version, channel and commit, which is what the rebuild (09 T09.9) and the USB writer
     (D11.2) need. A `valid_until` would have to be signed anew all the time for files that do not change.
@@ -219,7 +224,8 @@ never asks for root.
   - Nothing goes to GitHub Pages: the files are on the release, and `gh-pages` belongs to the reports of CI (`vm.yml`).
   - The limit is confirmed: each file under 2 GiB, 1000 files per release, no limit on the total or the traffic (GitHub's
     documentation, "About releases", read on 2026-12-28).
-  - Not there: `sources.txt` and the licence texts (with the owner, T01.1), the reproducibility report (T09.9), and the `.apk`
+  - Not there: `sources.txt` and the licence texts (with the owner, T01.1), the separate reproducibility report asset
+    (T09.9 records comparison evidence in the runner's summary), and the `.apk`
     files of the locks (02 D02.6 wants them kept per release: they are needed once the mirror drops a version).
 - Why. `apk`'s own repository format and signature check already solve "serve signed packages, verify them on the client" for the
   installed system (09 D09.13/D09.14); building a second bespoke manifest format on top, as the old design did, duplicated work
