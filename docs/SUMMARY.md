@@ -4,6 +4,7 @@
 
 # Using Rang OS
 
+- [Getting started](getting-started.md)
 - [Agent definitions](agents.md)
 - [Theme and UI scale](theme.md)
 - [Recovering an installed system](recovery.md)

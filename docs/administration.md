@@ -108,8 +108,10 @@ after a disk loss.
 
 `rang vault wifi-save` saves selected or existing NetworkManager network
 credentials into the vault; `rang vault wifi-load` restores them through
-NetworkManager. Read the help and review genuine approval prompts before
-moving credentials. Do not print or share Wi-Fi passwords.
+NetworkManager. Loading can replace a passphrase already saved on this
+machine; the previous value is not retained by that operation. Read the
+help and review genuine approval prompts before moving credentials. Do not
+print or share Wi-Fi passwords.
 
 Treat backup repository credentials, encryption keys and recovery keys as
 sensitive. Never include them in screenshots, support reports, issue
@@ -125,10 +127,14 @@ Use `rang remote status` to inspect the configured locations and consult
 sent until explicitly requested. System and config are **not encrypted
 at the destination**: use private repositories controlled by you, and
 review their history for confidential data before sending. The automatic
-secret checks cannot recognize all secrets. A system pull only displays
-what the remote has; a config pull may change local files and asks first.
-Only allow trusted writers to the remote. Vault repository contents
-remain encrypted, but the separate key and passphrase must be protected.
+secret checks cannot recognize all secrets. A system push can send committed
+files ordinarily readable only by root; before such a file is sent for the
+first time, the command names it and asks for approval. A system pull only
+displays what the remote has; a config pull may change local files and asks
+first. Only allow trusted writers to the remote. Vault secret values remain
+encrypted, but the repository reveals entry names, their number and change
+history, which may themselves be sensitive (for example, Wi-Fi network names).
+Keep the vault repository private and protect the separate key and passphrase.
 
 ## Inspect pending security fixes
 
@@ -167,10 +173,12 @@ verification key through an independently established project source.
 Do not accept a checksum or a public key bundled alongside an untrusted
 image as the only basis of trust.
 
-Use the help and manual of the installed version to confirm that its update
-verbs are implemented before running them. The design is an apk-based
-update, not an ISO slot upgrade: there is no automatic rollback to an older
-package set. The ISO and repository signing flows are distinct; see
+The apk-based update interface is under development. The planned operations
+are `rang update check`, `rang update apply`, and `rang update status`.
+Check the source revision, release notes and test evidence for your installed
+version before relying on them: a successful `rang update --help` alone
+does not establish implementation. The design is not an ISO slot upgrade:
+there is no automatic rollback to an older package set. The ISO and repository signing flows are distinct; see
 [Releasing the ISO](release.md) and [Signed package repository](apk-repository.md).
 
 ## Recover a damaged installation
