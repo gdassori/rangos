@@ -17,6 +17,8 @@ sign: check, then for each variant of the recipe the ISO and the SBOM that `./bu
     <new directory>, whole or not at all:
       <id>-<variant>-<version>.iso, .cdx.json   for each variant
       trust.json, trust.json.minisig            the trust bundle
+      usb.sh                                    what writes an ISO to a USB stick (cli/data/usb.sh,
+                                                T11.7), with the root key in it
       SHA256SUMS, SHA256SUMS.minisig            the sums of all the others, signed; the
                                                 trusted comment names product, version,
                                                 channel and commit
@@ -237,6 +239,7 @@ def sign(r, tag, key, directory, tools):
     commit = check(r, tag, tools)
     epoch = output("git", "log", "-1", "--format=%ct").strip()
     files = {name: os.path.join(KEYS, name) for name in ("trust.json", "trust.json.minisig")}
+    files["usb.sh"] = os.path.join(ROOT, "cli", "data", "usb.sh")
     for variant in r["VARIANTS"]:
         out = os.path.join(ROOT, "out", "" if variant == r["VARIANT"] else variant, r["PRODUCT_ID"])
         name = f"{r['PRODUCT_ID']}-{variant}-{r['PRODUCT_VERSION']}"
@@ -250,6 +253,13 @@ def sign(r, tag, key, directory, tools):
             need(os.path.isfile(source), f"{name}: no {os.path.relpath(source, ROOT)}")
             need(0 < os.path.getsize(source) < LIMIT, f"{name} is empty or not under 2 GiB, the limit of GitHub")
             shutil.copyfile(source, os.path.join(stage, name))
+        with open(os.path.join(KEYS, "root.pub"), encoding="ascii") as f:
+            root = f.read().splitlines()[1]
+        with open(os.path.join(stage, "usb.sh"), "r+", encoding="ascii") as f:
+            script = f.read()
+            need(script.count("\nROOT_KEY=\n") == 1, "usb.sh has no place for the root key")
+            f.seek(0)
+            f.write(script.replace("\nROOT_KEY=\n", f"\nROOT_KEY={root}\n"))
         for variant in r["VARIANTS"]:
             name = f"{r['PRODUCT_ID']}-{variant}-{r['PRODUCT_VERSION']}"
             for kind, checked in (("iso", lambda p: check_iso(p, variant, r, epoch, commit, tools)),
