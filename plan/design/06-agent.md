@@ -543,7 +543,7 @@ by itself and the document says so.
     wrong, the machine slept: before, the person was back on their window at once, and what they still typed of the
     password went there. Now:
     - The answer goes out at once and is a no for good; the asker and the log have it while the console still stands.
-    - If any key was pressed since the question came up, console 12 stays, switching locked, says why it is over, and drops every
+    - If any key was pressed since the question was shown, console 12 stays, switching locked, says why it is over, and drops every
       key. Escape leads back; Enter does not, since it is the end of a password. An `a` counts as a key: who has pressed it is
       about to type the password.
     - If none was, the person is back by themselves after 2 s in which the same is on the screen. A key in these 2 s counts: a program

@@ -364,6 +364,12 @@ def typed_on(m):
         m.type("x")
         check("then the person is where they were, and what they type arrives again", came and typed() == n + 1)
         m.rested()
+    # Console 12 is empty between two questions, and what is typed there then is not for the next one.
+    m.run("doas timeout 10 chvt 12")
+    m.type("abc")
+    m.run(f"doas timeout 10 chvt 9; doas sed -i 's/^ask/timeout {limit}\\nask/' /etc/*/priv.policy; ask late exec -- id; answer late; doas sed -i '/^timeout/d' /etc/*/priv.policy", 180)
+    check("a question nobody has typed into goes away by itself, whatever was typed on console 12 before it", back(2 * limit) is not None)
+    m.rested()
     m.run("doas sh -c 'pkill -x cat; rm /run/typed; chvt 1'")
     m.freed("after all of it")
 

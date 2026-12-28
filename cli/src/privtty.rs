@@ -72,7 +72,8 @@ const O_NOCTTY: i32 = 0o400;
 const SIGWINCH: c_int = 28;
 const POLLIN: i16 = 1;
 const TCGETS: c_int = 0x5401;
-const TCSETS: c_int = 0x5402;
+/// Sets it, and drops what was typed until then.
+const TCSETSF: c_int = 0x5404;
 const TIOCGWINSZ: c_int = 0x5413;
 const VT_GETSTATE: c_int = 0x5603;
 const VT_ACTIVATE: c_int = 0x5606;
@@ -354,7 +355,7 @@ struct Keys<'a> {
     end: Instant,
     /// The clock that goes on while the machine sleeps, less the one that does not.
     ahead: f64,
-    /// Whether any key came.
+    /// Whether any key came, also in the first second.
     typed: bool,
 }
 
@@ -520,12 +521,12 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
     }
     let mut t = Termios::default();
     let mut size = [0u16; 4];
-    // SAFETY: TCGETS and TCSETS take the kernel's termios, TIOCGWINSZ writes four u16.
+    // SAFETY: TCGETS and TCSETSF take the kernel's termios, TIOCGWINSZ writes four u16.
     let bad = unsafe {
         let got = ioctl(tty.as_raw_fd(), TCGETS, &mut t as *mut Termios);
         (t.iflag, t.lflag) = (0, 0); // no echo, no lines, no signals: each key as it is
         (t.cc[5], t.cc[6]) = (0, 1); // VTIME, VMIN
-        got < 0 || ioctl(tty.as_raw_fd(), TCSETS, &t as *const Termios) < 0 || ioctl(tty.as_raw_fd(), TIOCGWINSZ, size.as_mut_ptr()) < 0
+        got < 0 || ioctl(tty.as_raw_fd(), TCSETSF, &t as *const Termios) < 0 || ioctl(tty.as_raw_fd(), TIOCGWINSZ, size.as_mut_ptr()) < 0
     };
     let (rows, cols) = (usize::from(size[0]), usize::from(size[1]));
     if bad || cols < LEAST.0 || rows < LEAST.1 {
@@ -553,7 +554,7 @@ fn answer(account: &str, seconds: u64, words: &str, can_always: bool, pass: &str
     let mut tty = keys.tty;
     let mut say = |s: &str| tty.write_all(clean(s).replace('\n', "\r\n").as_bytes()).map_err(|e| refused(&e.to_string()));
     let start = Instant::now();
-    // What was typed before, or without having read it, does not count.
+    // What was typed without having read it does not count.
     let early = loop {
         if let Err(why) = keys.next() {
             break why;
