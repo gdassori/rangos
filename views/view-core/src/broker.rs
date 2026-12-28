@@ -118,10 +118,14 @@ mod tests {
             ("gone", &[(b'm', "waiting")], "not run: the broker went away"),
             ("lost", &[(b'r', "")], "the broker went away, the command may still run"),
         ] {
-            let (path, _t) = broker(name, frames);
+            let (path, t) = broker(name, frames);
             assert_eq!(run(&path, "", &words(&["id"]), 9, &mut |_| {}).status.to_string(), want);
-            // Its end closes the socket and leaves the name: nobody listens there any more.
-            _t.join().unwrap();
+            // Its end closes the socket and leaves the name: nobody listens there any more, once a
+            // child that another test starts at this moment has let go of its copy of it.
+            t.join().unwrap();
+            while UnixStream::connect(&path).is_ok() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             assert_eq!(run(&path, "", &words(&["id"]), 9, &mut |_| {}).status.to_string(), "not run: no broker");
             std::fs::remove_file(&path).unwrap();
             assert_eq!(run(&path, "", &words(&["id"]), 9, &mut |_| {}).status.to_string(), "not run: no broker");
