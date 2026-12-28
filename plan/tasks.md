@@ -1107,7 +1107,7 @@ Generations: `rang generations`, `rang rollback <gen>`, package cache of the las
 
 ### T11.18 Project apk repository publishing workflow [M4]
 Project apk repository publishing workflow (new, D11.5 #2): builds and signs the repo (T09.12's key) for `stable` and `beta` branches on every merge to the packaging tree, publishes as static files. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] Codex, task/T11.18-codex (2026-12-28), [pull request 115](https://github.com/gdassori/rangos/pull/115). First push run 52239340412, 93/95, red on abuild-tar control and the report dependency check (first failed attempt). Claude review: correct control pipe/PAX, ordinary runner, immutable package versions, separate protected release workflow and product recipe expansion. Second-head changes implement all six, restore vm.yml unchanged, and share the offline ordinary-user builder with the real disposable acceptance drill. Host regressions and CI inventory checked; real Docker/KVM must be verified by the next push. Production remains disabled until owner provisions protected environment and approved pin.
 - Depends: T09.12
 - Done-check: CI publishes a test package to a test `beta` branch; a VM with `/etc/apk/repositories` pointed at it installs the package via `apk add`; the same VM pointed at `stable` does not see it.
 - Out of scope: the update client (T11.17); Alpine's own repos (unaffected).
