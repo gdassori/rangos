@@ -1216,7 +1216,7 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
-- Status: [~] PR 142, d489059, with Codex; run 52347593088. Read whole, no objection. test/vault-launcher.sh 47 checks on an installed desktop and test/priv.sh whole, both under emulation; a race of test/priv.py found and corrected on the way. The run is red in part 2 on test/vault-use.sh only so far, not caused by the task: F151, with the worker; its correction comes in this branch
+- Status: [~] PR 142, d489059, with Codex; run 52347593088. Read whole, no objection. test/vault-launcher.sh 47 checks on an installed desktop and test/priv.sh whole, both under emulation; a race of test/priv.py found and corrected on the way. First failed attempt: part 8, test/vault-launcher.sh: `show --briefly` ignores a key within 300 ms of the secret, which only KVM is fast enough to show; part 2 is red on F151, not caused by the task. Both with the worker, for one push
 - Depends: T09.16, T08.18, T08.22
 - Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
 - Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
