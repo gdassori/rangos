@@ -626,7 +626,8 @@ lookup prints only where that line does what it says. `ao <pkg>` is printed as
 `ao --core mise` (T05.7: `ao add mise` is refused, D05.4), and the answers of the question
 run `ao` with `--core` too. An `@box` entry gets the line of its
 route, `ao --sandbox <pkg>`, since T05.9, but no question: the keys of the question are `ao add`
-and `ao try`. A `deb` entry has no line and the reason said instead while `ao --deb` is a stub. A `mise` entry has its line, `ao mise <tool>`, since T05.7;
+and `ao try`. A `deb` entry of
+a vendor's repository has no line, and says the two steps instead (D05.7). A `mise` entry has its line, `ao mise <tool>`, since T05.7;
 whether a route is built is read from `ao`'s table, and the lookup starts no route. `--json` has `install` (the same line) or
 `no_install` (the reason). Added 2026-12-26, T08.16: with `install` come `install_argv` and,
 for a package of the system, `try_argv`: the command as a list of words, `/usr/bin/ao` first
