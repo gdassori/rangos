@@ -377,17 +377,30 @@ never asks for root.
   1. What is refused whatever the person says: another kind of entry than a file, a program or a link (submodules; git
      knows no devices and no setuid), a name with `..`, `.git` or control characters, more than 16 MiB in a file,
      64 MiB or 20 000 files in all; a link where the installation writes; no `/etc` of this system (its world,
-     lock, accounts, `os-greetd`, `priv.policy`); an account whose password field is not `x`; a world that is
+     lock, accounts, `os-greetd`, `priv.policy`); an account whose password field is not `x`, two accounts with one number; a world that is
      not the lock's. **A secret in any commit** (the files of X22, a token, a private key: the look of `rang remote
      push`, D09.17) is refused too, by name: who could read the repository has it already.
-  2. What is shown: address, commit, date, subject; every account, member of a group, rule of doas, service,
-     job of root, source of packages and key that a fresh installation does not have; and the files changed since
-     the first commit, by the repository's own word. What is fresh is a list in the code; `test/rebuild.sh` fails
-     when an installation has more. The review does not judge what is in a script.
+  2. What is shown: address, commit, date, subject; the files changed since the first commit, by the repository's own
+     word; every file, by name, that a fresh installation does not have, and every link that leads elsewhere. Last, where
+     no long list pushes it off the screen: what is new, against a fresh installation, among the accounts that can log
+     in or are root, the members of groups, the rules of doas, the lines of `inittab` and of root's crontab, the numbers
+     containers may use (`subuid`), the services that start, the package sources and keys, and `priv.policy`; and files in
+     directories whose files root runs by themselves (`local.d`, `periodic`, `dispatcher.d` and so on).
+     - Fresh is data: `cli/data/fresh/` has the names of all files of a fresh `/etc` (without the desktop, and without the keys of apk, which are compared by content), its accounts, groups,
+       `inittab` and crontab. `test/rebuild.sh` fails when an installation has more, and says what to add.
+     - Whole lines are compared, and only a line whose first character is `#` is a comment. A group goes by its number, over
+       its line and the own group of each account. What two programs could read in two ways is refused: a name or a number
+       that is there twice, a number with a sign or a leading zero, a link in place of a directory of `/etc` or of a file that
+       the review reads.
+     - What is looked at is what is written: `.git/info/attributes` takes away what a `.gitattributes` says (`ident`, `eol`,
+       filters, `working-tree-encoding`), and `rang rebuild lay` compares each file on the disk with its blob.
+     - **Not compared: what is IN scripts and settings** (`init.d`, `conf.d`, `profile`, `pam.d`, `udev`, `sshd_config` and all
+       others). Before the packages are there nothing says what is usual in them, and each of them can make somebody
+       root. The review says so in the same place, and never that all is as in a fresh installation. After the packages are
+       in, and before the first start, the installer names every file that differs: that list needs nobody's word.
+       Rejected: sums of all fresh files in `rang`, which would be out of date with every update of a package.
   3. The yes is for that commit: typed at the terminal, or `from_commit` with the whole id. A branch that moved in
      between is refused.
-  After the packages are in, and before the first start, every file that differs from the fresh installation is
-  named: that list needs nobody's word.
 - **Packages** are pinned by the checksum in the lock, not only by version, and checked with the keys of the medium
   and those pinned in `rang` for a vendor. A key only the repository brings is a refusal, with `from_keys = "yes"`
   as the way on: with it, whoever has its other half can install anything. Alpine's mirror keeps only

@@ -515,8 +515,10 @@ installer names those files. Files of the home and the vault are not in it.
 .PP
 Whoever can write to the repository decides who is root on the new machine. Before a disk is
 touched the last commit is checked (kinds of files, names, sizes, that it is an /etc of this
-system, no secret in any commit) and shown, with what a fresh installation does not have
-where that is decided. The install goes on after a yes on the terminal, or with the id of that
+system, no secret in any commit) and shown: which accounts, members of groups, rules of doas,
+lines of inittab and of root's crontab, services, package sources and keys a fresh installation
+does not have, and which files, by name. What is in scripts and settings is not compared; the files
+that differ are named when the packages are in, before the first start. The install goes on after a yes on the terminal, or with the id of that
 commit (\-\-from\-commit). Packages are checked with the keys of the medium and those pinned in
 \fBrang\fR; keys only the repository brings count with \-\-from\-keys yes. When a version of
 world.lock is gone from its source the install is refused; with \-\-from\-packages newest it takes

@@ -50,7 +50,7 @@ cd "$GIT"; export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_
 new() { cp -R system.git "open-$1.git"; export GIT_DIR="$GIT/open-$1.git" GIT_INDEX_FILE=/tmp/index; rm -f /tmp/index; git read-tree main; }
 put() { git update-index --add --cacheinfo "$1,$(git hash-object -w --stdin),$2"; }
 made() { git update-ref refs/heads/main "$(git commit-tree -p main -m made "$(git write-tree)")"; }
-new kinds; git update-index --add --cacheinfo "160000,$(git rev-parse main),mod"; printf /tmp/x | put 120000 hostname; made
+new kinds; git update-index --add --cacheinfo "160000,$(git rev-parse main),mod"; printf /tmp/x | put 120000 hostname; printf /etc/x | put 120000 periodic; made
 new secret; echo 'root:x:1::::::' | put 100644 shadow; made; git read-tree main~1; made
 new key; echo other | put 100644 apk/keys/other.rsa.pub; made
 new gone; git show main:apk/world.lock | sed 's/^jq=[^ ]*/jq=0.1-r0/' > /tmp/lock; put 100644 apk/world.lock < /tmp/lock; made
@@ -115,7 +115,8 @@ in_old ssh-keygen -A >/dev/null; in_old dbus-uuidgen --ensure=/etc/machine-id
 ln -s /etc/init.d/sshd /tmp/m/etc/runlevels/default/sshd
 echo 'permit nopass :wheel as root cmd /usr/bin/uptime' > /tmp/m/etc/doas.d/30-uptime.conf
 in_old adduser -D -s /bin/sh visitor
-echo changed > /tmp/m/etc/motd; (umask 077; echo mine > /tmp/m/etc/app.conf); rm /tmp/m/etc/securetty; echo "RM: $?"
+echo 'motd ident' > /tmp/m/etc/.gitattributes  # by this git would write a name of its own for $Id$
+echo 'changed $Id$' > /tmp/m/etc/motd; (umask 077; echo mine > /tmp/m/etc/app.conf); rm /tmp/m/etc/securetty; echo "RM: $?"
 g add -A && g commit -q -m "changed by hand"; echo "COMMIT: $(g rev-parse HEAD)"; echo "COUNT: $(g rev-list --count HEAD)"
 in_old /usr/libexec/os/ao-priv etc-bundle > /tmp/etc.bundle; echo "BUNDLE: $?"
 (umask 077; echo "username=me"; echo "password=$(cat /tmp/needle)") > /tmp/m/tmp/login; cp /tmp/server.crt /tmp/m/tmp/server.crt
@@ -149,12 +150,16 @@ cmp {NEW} /dev/zero 2>&1 | sed 's/^/CMP: /'; ls /tmp | sed 's/^/TMP: /'
     print("\n".join("  | " + line for line in said(out, "bundle").split("\n")))
     look = said(out, "bundle")
     check("a bundle without a yes: nothing is installed, and the id is there to say yes with", rc(out, "bundle") == "1" and f'from_commit = "{commit}"' in look and "refusing before touching the disk" in look, out)
-    shown = look.partition("NOT in a fresh installation")[2].partition("  changed since")[0].split("\n")[1:]
+    new = look.partition("  NEW there:")[2].partition("  NOT compared:")
     check("the review names what decides who is root and is not in a fresh installation, and nothing else",
-          sorted(line.strip() for line in shown if line.strip()) == ["a rule in doas.d/30-uptime.conf: permit nopass :wheel as root cmd /usr/bin/uptime", "a second account that can log in: visitor (it gets no password here)", "a service that starts: default/sshd"], look)
+          sorted(line.strip() for line in new[0].split("\n") if line.strip()) == ["a rule in doas.d/30-uptime.conf: permit nopass :wheel as root cmd /usr/bin/uptime", "a second account that can log in: visitor (it gets no password here)", "a service that starts: default/sshd"], look)
+    check("and says what it does not look at", "IN scripts and settings" in new[2] and "as in a fresh installation" not in look, look)
+    names = re.sub(r" \(\d+\)", "", look.partition("(without the desktop) does not have: ")[2].partition("\n")[0])
+    check("and names every file that a fresh installation does not have, and no other (its files are in cli/data/fresh/files)",
+          names == ".gitattributes app.conf conf.d/sshd doas.d/30-uptime.conf init.d/sshd runlevels/default/sshd -> /etc/init.d/sshd ssh/", look)
     check("and the files that changed since the first commit", all(f" {f}" in look.partition("changed since its first commit")[2] for f in ("app.conf", "motd", "securetty", "apk/world.lock")), look)
     check("another commit than the one that was looked at is refused", rc(out, "other") == "1" and f"is {commit}, not the 0000" in said(out, "other"), out)
-    check("a submodule and a link where the installation writes are refused, by name", rc(out, "kinds") == "1" and "mod is a repository of its own" in said(out, "kinds") and "hostname is a link" in said(out, "kinds"), out)
+    check("a submodule and links where the installation writes or the review looks are refused, by name", rc(out, "kinds") == "1" and "periodic is a link" in said(out, "kinds") and "mod is a repository of its own" in said(out, "kinds") and "hostname is a link" in said(out, "kinds"), out)
     check("Done-check: a repository with a secret in an old commit is refused, by name", rc(out, "secret") == "1" and "shadow: " in said(out, "secret"), out)
     check("a key only the repository brings is refused until the person allows it", rc(out, "key") == "1" and "other.rsa.pub, NOT a key of this medium" in said(out, "key") and "from_keys" in said(out, "key"), out)
     check("a version that is gone from the mirror is named, and nothing is installed", rc(out, "gone") == "1" and "gone: jq-0.1-r0" in said(out, "gone") and "from_packages" in said(out, "gone"), out)
@@ -207,6 +212,7 @@ shut
     differ = {d for d in field(out, "DIFF").split() if not re.fullmatch(r"[+-]\./(machine-id|shadow-|ssh/ssh_host_\w+_key(\.pub)?)", d)}
     check("Done-check: the same /etc, file by file with modes and owners, but for what is this machine's own", differ == want, f"more: {differ - want}, missing: {want - differ}\n{out}")
     check("a file whose mode git does not keep is the same, readable by all, and named", " 644 0:0 ./app.conf" in field(out, "APP") and re.search(r"only in the repository: .*app\.conf", said), out)
+    check("a .gitattributes of the repository changes no byte of a file", "./motd" not in field(out, "DIFF") and "./.gitattributes" not in field(out, "DIFF"), out)
     check("the home is made as on the old machine", field(out, "HOME") == field(old, "HOME") != "", out)
     check("only the account of the person has a password", field(out, "SHADOW") == os.environ["LOGIN_USER"], out)
     check("the login is in no arguments and no environment of a process (one put there is seen)", field(out, "SEES") not in ("", "0") and re.fullmatch(r"0 in \d+", field(out, "LEAKS")), out)
@@ -239,7 +245,7 @@ echo "RUNS: $(echo $(jq -n 1) $(doas -n /usr/bin/uptime >/dev/null 2>&1; echo $?
         check("Done-check: new UUIDs, those of this disk", len(uuids) == 2 and set(uuids) <= set(field(out, "REAL").split()) and not any(u in field(old, "OWN") for u in uuids), out)
         check("Done-check: a new machine id and new SSH host keys", all(len(field(out, k)) >= 32 and field(out, k) not in field(old, "OWN") for k in ("ID", "KEY")), out)
         check("the history of the old machine, and one commit with what is this machine's own", field(out, "COUNT") == str(int(field(old, "COUNT")) + 1) and field(out, "OWN") == "fstab hostname kernel/cmdline" and field(out, "STATUS") == "0", out)
-        check("the package, the rule for doas and the files of the old machine are there, and what it did without is not", field(out, "RUNS") == "1 0 changed 1", out)
+        check("the package, the rule for doas and the files of the old machine are there, and what it did without is not", field(out, "RUNS") == "1 0 changed $Id$ 1", out)
     finally:
         m.vm.close()
 
