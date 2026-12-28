@@ -14,10 +14,10 @@
 //! The daemon's end of stdin closes when the client is gone or the daemon is: that is a no. The
 //! console is given back (`release`) by this process, by the daemon when this process has ended,
 //! however it did, and by the service at its start and its stop.
-use std::ffi::{c_int, c_ulong};
+use std::ffi::{c_char, c_int, c_ulong};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,6 +127,55 @@ pub fn release() {
         }
     }
     let _ = std::fs::remove_file(CAME_FROM);
+}
+
+/// The last `event<n>` in what inotify says of a directory: each is a watch, a mask, a cookie, the
+/// length of the name, and the name with NULs after it.
+fn last_opened(mut said: &[u8]) -> Option<String> {
+    let mut last = None;
+    while let Some((head, rest)) = said.split_at_checked(16) {
+        let len = u32::from_ne_bytes([head[12], head[13], head[14], head[15]]) as usize;
+        let Some((name, more)) = rest.split_at_checked(len) else { break };
+        let name = String::from_utf8_lossy(name).trim_end_matches('\0').to_string();
+        if name.strip_prefix("event").is_some_and(|n| n.parse::<u32>().is_ok()) {
+            last = Some(name);
+        }
+        said = more;
+    }
+    last
+}
+
+/// For as long as the daemon runs: whoever opens an input device is followed by a uevent of one,
+/// which changes nothing (F149). After a change of console sway opens its keyboards and mice again,
+/// but its library, wlroots 0.20, takes them only when libinput has something to read: until the
+/// next key there is no keyboard, and that key, with those right behind it, reaches no window. A
+/// uevent of the subsystem is something to read too, and libinput listens for them before it opens
+/// the first device.
+pub fn wake_inputs() -> io::Result<()> {
+    extern "C" {
+        fn inotify_init1(flags: c_int) -> c_int;
+        fn inotify_add_watch(fd: c_int, path: *const c_char, mask: u32) -> c_int;
+    }
+    const IN_OPEN: u32 = 0x20;
+    // SAFETY: a new descriptor (IN_CLOEXEC), which gets one owner; the path is a C string.
+    let mut opened = unsafe {
+        let fd = inotify_init1(0o2000000);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let opened = File::from_raw_fd(fd);
+        if inotify_add_watch(fd, c"/dev/input".as_ptr(), IN_OPEN) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        opened
+    };
+    let mut said = [0; 4096];
+    loop {
+        let n = opened.read(&mut said)?;
+        if let Some(name) = last_opened(&said[..n]) {
+            let _ = std::fs::write(format!("/sys/class/input/{name}/device/uevent"), "change");
+        }
+    }
 }
 
 struct Release;
@@ -427,6 +476,19 @@ mod tests {
         let all: String = (0..=0x2fff).chain([0x1F600, 0xE0001]).filter_map(char::from_u32).collect();
         assert!(clean(&all).bytes().all(|b| (b' '..=b'~').contains(&b) || b == b'\n'));
         assert_eq!(clean("a\x1b[2Jb\u{202e}c\u{9b}d\r\te"), "a?[2Jb?c?d??e");
+    }
+
+    #[test]
+    fn of_what_is_opened_only_an_input_device_counts() {
+        let event = |name: &str, room: usize| {
+            let mut e = [1u32, 0x20, 0, room as u32].map(u32::to_ne_bytes).concat();
+            e.extend(name.bytes().chain(std::iter::repeat(0)).take(room));
+            e
+        };
+        let all = [event("event1", 16), event("", 0), event("event12", 16), event("mice", 16), event("eventful", 16)].concat();
+        assert_eq!(last_opened(&all).as_deref(), Some("event12"));
+        assert_eq!(last_opened(&all[..40]).as_deref(), Some("event1"));
+        assert_eq!(last_opened(&[event("", 0), event("mouse0", 16), event("event../..", 16)].concat()), None);
     }
 
     #[test]

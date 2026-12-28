@@ -1132,6 +1132,7 @@ fn listen() -> io::Result<()> {
     // the first login: a console that is made later takes the font of the one on the screen.
     privtty::release();
     let _held = privtty::console();
+    let _ = std::thread::Builder::new().spawn(privtty::wake_inputs);
     std::fs::create_dir_all("/run/os")?;
     let _ = std::fs::remove_file(SOCKET);
     let listener = UnixListener::bind(SOCKET)?;
