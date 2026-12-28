@@ -11,7 +11,9 @@
 //!
 //! Two halves, as for `ao`: the caller's shows the list and asks; the root half (`ao-priv
 //! update <digest>`) looks again, and goes on only when its list is the one that was
-//! shown. Everything is downloaded before the first package is touched (`--cache-predownload`).
+//! shown. Everything is downloaded before the first package is touched, and what follows is
+//! one transaction of apk without network. `--cache-predownload` alone would not do: it leaves
+//! out a package that is installed again in the same version, which is what a repair is.
 use super::*;
 use crate::{agent::json_string, cnf, sha256};
 use std::os::unix::fs::DirBuilderExt;
@@ -53,8 +55,8 @@ in /etc/apk/keys, which apk verifies. There is no way back to the versions befor
 .PP
 \\fBcheck\\fR downloads the index of every repository anew, into a directory of its own that is
 removed at the end, and prints what would be upgraded, installed, downgraded, repaired
-(what apk could not write the last time) and removed. It needs
-no root and changes nothing on the system. Each repository is listed with the date its index was
+(what apk could not write the last time) and removed. What it calls stuck needs a repair too, but no
+repository has its version. It needs no root and changes nothing on the system. Each repository is listed with the date its index was
 made, which is signed with it: a mirror that hands out an old index passes every check of a
 signature, and this date is where it shows. A repository where little happens has an old index too.
 .PP
@@ -65,25 +67,30 @@ in that case, with the last index that was good, and reports success.
 .PP
 \\fBapply\\fR prints the same list, asks, and does it as root, through doas; without a terminal it
 has to be told \\-\\-yes. The root half makes the list again and does nothing if it is another one
-than was shown. All packages are downloaded before the first is replaced. What changed is one commit
+than was shown. All packages, those for a repair too, are downloaded and verified before the first
+is replaced; if one is missing, nothing is changed. What changed is one commit
 in the /etc repository (\\(lqupdate: 3 upgraded\\(rq), with /etc/apk/world.lock; an edit of somebody
 in /etc is left out of it and stays. An edit of /etc/apk/world that is not committed is refused:
 that is for \\fBrang apply\\fR.
 .PP
 If apk stops in the middle, the message says what was done and what was not; what was done is
-recorded, and \\fBapply\\fR again does the rest. After a power cut or a kill, \\fBstatus\\fR says
-that an update was cut off; \\fBapply\\fR again finishes and records it. When a new boot image was
+recorded, and \\fBapply\\fR again does the rest; the exit status is 1 as long as something is left.
+After a power cut or a kill, \\fBstatus\\fR says that an update was cut off; \\fBapply\\fR again
+finishes and records it, by a note made before the first change. If that note cannot be read, nothing is
+changed. If it is damaged, the changes in /etc that cannot be accounted for are named and not
+committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
 made, for a new kernel mostly, \\fBapply\\fR and \\fBstatus\\fR say that a restart is needed; if the
 new image could not be made, the exit status is 5.
 .PP
 Exit status of \\fBcheck\\fR: 0 up to date; 1 there is something to do; 2 usage error; 4 not known.
 Of \\fBapply\\fR: 0 done, or nothing to do; 1 failed or not confirmed; 2 usage error, or nobody to
 ask; 3 denied; 4 not known, nothing was changed; 5 done and recorded, without a new boot image. Of
-\\fBstatus\\fR: 0; 2 usage error.
+\\fBstatus\\fR: 0; 1 whether an update was cut off is not known; 2 usage error.
 ";
 
 /// One thing apk would do: `upgrade`, `install`, `downgrade`, `reinstall` or `remove`; or
-/// `repair`: apk could not write all of a package before, and there is no newer one (`broken`).
+/// `repair`: apk could not write all of a package before, and there is no newer one (`broken`);
+/// or `stuck`: such a one, of a version that no repository has.
 #[derive(Debug, Clone, PartialEq)]
 struct Step {
     what: &'static str,
@@ -103,9 +110,16 @@ impl Step {
         }
     }
 
+    /// What has to be downloaded for it: `jq=1.8.2-r0`.
+    fn package(&self) -> Option<String> {
+        (!self.to.is_empty() && self.what != "stuck").then(|| format!("{}={}", self.name, self.to))
+    }
+
     /// apk's line for a step: `(2/4) Upgrading jq (1.8.1-r0 -> 1.8.2-r0)`.
     fn parse(line: &str) -> Option<Step> {
-        let (verb, rest) = line.split_once(") ")?.1.split_once(' ')?;
+        let line = line.split_once(") ")?.1;
+        let (skipped, line) = line.strip_prefix("[APK unavailable, skipped] ").map_or((false, line), |l| (true, l));
+        let (verb, rest) = line.split_once(' ')?;
         let (name, versions) = rest.split_once(" (")?;
         let versions = versions.strip_suffix(')')?;
         let (from, to) = versions.split_once(" -> ").unwrap_or((versions, versions));
@@ -113,10 +127,12 @@ impl Step {
             "Upgrading" => ("upgrade", from, to),
             "Downgrading" => ("downgrade", from, to),
             "Installing" => ("install", "", to),
+            "Reinstalling" if skipped => ("stuck", from, to),
             "Reinstalling" | "Replacing" => ("reinstall", from, to),
             "Purging" => ("remove", from, ""),
             _ => return None,
         };
+        // `jq@edge`: a package of a tagged repository.
         // `jq@edge`: a package of a tagged repository.
         let name = name.split('@').next()?;
         let version = |v: &str| v.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~+-".contains(&b));
@@ -147,17 +163,24 @@ struct Repository {
     dated: Option<(String, u64)>,
 }
 
+/// The steps, and the one command of apk that takes them all.
+#[derive(Debug, PartialEq)]
+struct Plan {
+    steps: Vec<Step>,
+    command: Vec<String>,
+}
+
 /// What an update would do now, and the indexes that this rests on.
 #[derive(Debug)]
 struct Look {
-    steps: Vec<Step>,
+    plan: Plan,
     repositories: Vec<Repository>,
 }
 
 impl Look {
     /// Stands for the list that was shown to somebody.
     fn digest(&self) -> String {
-        sha256::hex(self.steps.iter().map(|s| format!("{} {} {}\n", s.what, s.name, s.versions())).collect::<String>().as_bytes())
+        sha256::hex(self.plan.steps.iter().map(|s| format!("{} {} {}\n", s.what, s.name, s.versions())).collect::<String>().as_bytes())
     }
 
     fn print(&self, io: &mut Io) {
@@ -167,8 +190,8 @@ impl Look {
                 None => format!("{}: index of an unknown date", clean(&r.url)),
             });
         }
-        for what in ["upgrade", "install", "reinstall", "repair", "downgrade", "remove"] {
-            let of: Vec<&Step> = self.steps.iter().filter(|s| s.what == what).collect();
+        for what in ["upgrade", "install", "reinstall", "repair", "stuck", "downgrade", "remove"] {
+            let of: Vec<&Step> = self.plan.steps.iter().filter(|s| s.what == what).collect();
             if !of.is_empty() {
                 io.say(&format!("{what} ({}):", of.len()));
                 of.iter().for_each(|s| io.say(&format!("  {} {}", s.name, s.versions())));
@@ -178,7 +201,7 @@ impl Look {
 
     fn json(&self) -> String {
         let repositories: Vec<String> = self.repositories.iter().map(|r| format!("{{\"url\":{},\"index\":{}}}", json_string(&r.url), r.dated.as_ref().map_or("null".into(), |d| format!("\"{}Z\"", d.0.replace(' ', "T"))))).collect();
-        let steps: Vec<String> = self.steps.iter().map(|s| format!("{{\"do\":\"{}\",\"package\":\"{}\",\"from\":\"{}\",\"to\":\"{}\"}}", s.what, s.name, s.from, s.to)).collect();
+        let steps: Vec<String> = self.plan.steps.iter().map(|s| format!("{{\"do\":\"{}\",\"package\":\"{}\",\"from\":\"{}\",\"to\":\"{}\"}}", s.what, s.name, s.from, s.to)).collect();
         format!("\"repositories\":[{}],\"steps\":[{}]", repositories.join(","), steps.join(","))
     }
 }
@@ -231,20 +254,52 @@ fn dated(cache: &Path, url: &str) -> Option<(String, u64)> {
     Some((format!("{} {}", words[3], words[4].get(..5)?), seconds(words[3], words[4])?))
 }
 
+/// Runs apk for an answer: whether it ended well, what it said, and its errors. `said`: a file for these.
+fn ask(said: &Path, args: &[&str], more: &[&Path]) -> Result<(bool, String, String), String> {
+    let file = std::fs::File::create(said).map_err(|e| format!("cannot write {}: {e}", said.display()))?;
+    let mut c = Command::new("apk");
+    c.args(args).args(more).stderr(file);
+    let (ok, out) = sub::capture(&mut c, MOST, LONGEST).ok_or_else(|| format!("apk could not be run, or was not done after {} seconds", LONGEST.as_secs()))?;
+    if out.len() > MOST {
+        return Err("apk says more than can be read".into());
+    }
+    Ok((ok, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&std::fs::read(said).unwrap_or_default()).into_owned()))
+}
+
+/// What apk would do with the indexes in `dir`, whatever the repositories have by now.
+/// Without `network` it has only the packages that are in `dir` too.
+fn plan(dir: &Path, network: bool) -> Result<Plan, String> {
+    let db = installed_db()?;
+    let broken = broken(&db);
+    let simulate = |command: &[String]| -> Result<Vec<Step>, String> {
+        let mut args = vec!["--cache-max-age", "100000", "--simulate"];
+        args.extend((!network).then_some("--no-network"));
+        args.extend(command.iter().map(String::as_str));
+        let (ok, out, err) = ask(&dir.join("said"), &args, &[Path::new("--cache-dir"), &dir.join("cache")])?;
+        // `1 error; 50 MiB in 46 packages` and nothing else: that is what is broken already.
+        if !ok && (broken.is_empty() || !err.is_empty() || !out.lines().last().is_some_and(|l| l.contains(" error"))) {
+            return Err(no_index(&err));
+        }
+        steps(&out)
+    };
+    let mut command = vec!["upgrade".to_string(), "--preupgrade=no".into()];
+    let mut steps = simulate(&command)?;
+    // `apk upgrade` leaves alone what is broken and has no newer version. `apk fix` takes both, and
+    // orders them as they need each other.
+    let mut fix = broken.clone();
+    fix.extend(steps.iter().filter(|s| !s.from.is_empty()).map(|s| s.name.clone()));
+    fix.retain(|name| !steps.iter().any(|s| s.name == *name && s.to.is_empty()));
+    if broken.iter().any(|name| fix.contains(name)) {
+        command = ["fix", "--upgrade", "--reinstall"].map(str::to_string).into_iter().chain(fix).collect();
+        steps = simulate(&command)?;
+        steps.iter_mut().filter(|s| s.what == "reinstall" && broken.contains(&s.name)).for_each(|s| s.what = "repair");
+    }
+    Ok(Plan { steps, command })
+}
+
 /// Asks apk what an upgrade would do, with indexes that are fetched now into `dir`, an
 /// empty directory. Changes nothing outside of it.
 fn look(dir: &Path) -> Result<Look, String> {
-    let said = dir.join("said");
-    let apk = |args: &[&str], more: &[&Path]| -> Result<(bool, String, String), String> {
-        let file = std::fs::File::create(&said).map_err(|e| format!("cannot write {}: {e}", said.display()))?;
-        let mut c = Command::new("apk");
-        c.args(args).args(more).stderr(file);
-        let (ok, out) = sub::capture(&mut c, MOST, LONGEST).ok_or_else(|| format!("apk could not be run, or was not done after {} seconds", LONGEST.as_secs()))?;
-        if out.len() > MOST {
-            return Err("apk says more than can be read".into());
-        }
-        Ok((ok, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&std::fs::read(&said).unwrap_or_default()).into_owned()))
-    };
     // `apk update` wants a database it can lock: an empty one, in a root that has nothing
     // but the way to the repositories and the keys of the system.
     let (root, cache) = (dir.join("root"), dir.join("cache"));
@@ -257,7 +312,7 @@ fn look(dir: &Path) -> Result<Look, String> {
         std::os::unix::fs::symlink("/etc/apk", root.join("etc/apk"))
     };
     made().map_err(|e| format!("cannot prepare {}: {e}", dir.display()))?;
-    let (ok, out, err) = apk(&["update", "--root"], &[&root, Path::new("--cache-dir"), &cache])?;
+    let (ok, out, err) = ask(&dir.join("said"), &["update", "--root"], &[&root, Path::new("--cache-dir"), &cache])?;
     if !ok || index_unreachable(&err) {
         return Err(no_index(&err));
     }
@@ -265,21 +320,8 @@ fn look(dir: &Path) -> Result<Look, String> {
     if urls.is_empty() {
         return Err(format!("no repository is named in {}", vendor::REPOSITORIES));
     }
-    // From the same files, whatever the repositories have by now.
-    let (ok, out, err) = apk(&["upgrade", "--simulate", "--preupgrade=no", "--cache-max-age", "100000", "--cache-dir"], &[&cache])?;
-    let db = installed_db()?;
-    let broken = broken(&db);
-    // `1 error; 50 MiB in 46 packages` and nothing else: that is what is broken already.
-    if !ok && (broken.is_empty() || !err.is_empty() || !out.lines().last().is_some_and(|l| l.contains(" error"))) {
-        return Err(no_index(&err));
-    }
-    let mut steps = steps(&out)?;
-    for p in pkgs_of(&db)?.into_iter().filter(|p| broken.contains(&p.name)) {
-        if !steps.iter().any(|s| s.name == p.name) {
-            steps.push(Step { what: "repair", name: p.name, from: p.version.clone(), to: p.version });
-        }
-    }
-    Ok(Look { steps, repositories: urls.iter().map(|u| Repository { url: u.to_string(), dated: dated(&cache, u) }).collect() })
+    let repositories = urls.iter().map(|u| Repository { url: u.to_string(), dated: dated(&cache, u) }).collect();
+    Ok(Look { plan: plan(dir, true)?, repositories })
 }
 
 /// What apk said when it had no index it could use, or could not resolve the upgrade.
@@ -299,10 +341,123 @@ fn state(name: &str) -> PathBuf {
     Path::new("/var/lib").join(product_id()).join(name)
 }
 
-/// There from before apk changes a package until the change is recorded. It holds the paths of
-/// `/etc` that had changes before that, each ended by a NUL.
+/// There from before apk changes a package until the change is recorded (`Begun`).
 fn begun() -> PathBuf {
     state("update.begun")
+}
+
+/// Whether an update was cut off.
+fn cut_off() -> Result<bool, String> {
+    begun().try_exists().map_err(|e| format!("whether an update was cut off is not known: {}: {e}", begun().display()))
+}
+
+/// How things were before the first change of an update, as `begun` keeps it: what it takes to
+/// tell afterwards which changes in `/etc` are the update's (`transaction_paths`), once apk's
+/// database no longer has the packages that were replaced or removed.
+#[derive(Debug, Default, PartialEq)]
+struct Begun {
+    /// The paths of `/etc` that had changes already.
+    dirty: BTreeSet<Vec<u8>>,
+    /// Apk's database, cut down: every package with its version, and the files of those only
+    /// that the update is about.
+    db: String,
+    /// The scripts of these.
+    scripts: Vec<(String, String)>,
+    /// Not made from what there was before, but after a cut with a note that was of no use.
+    late: bool,
+}
+
+/// The lines of the packages in apk's database `db` that begin with one of `keys`.
+fn excerpt(db: &str, keys: &[&str]) -> Vec<String> {
+    db.split("\n\n").map(|p| p.lines().filter(|l| keys.iter().any(|k| l.starts_with(k))).map(|l| format!("{l}\n")).collect::<String>()).filter(|p| !p.is_empty()).collect()
+}
+
+impl Begun {
+    fn new(dirty: BTreeSet<Vec<u8>>, db: &str) -> Begun {
+        Begun { dirty, db: excerpt(db, &["C:", "P:", "V:", "f:"]).join("\n"), ..Begun::default() }
+    }
+
+    /// Adds the files and scripts of the packages `names` from the database `db` and the store
+    /// `scripts`, where these still have the version there was before.
+    fn add(&mut self, db: &str, scripts: &[(String, String)], names: &BTreeSet<&str>) {
+        let field = |p: &str, key: &str| p.lines().find_map(|l| l.strip_prefix(key)).unwrap_or_default().to_string();
+        let is = excerpt(db, &["C:", "P:", "V:", "f:", "F:", "R:"]);
+        let mut packages = excerpt(&self.db, &[""]);
+        for p in &mut packages {
+            let same = |other: &&String| ["P:", "V:", "C:"].iter().all(|key| field(p, key) == field(other, key));
+            if names.contains(field(p, "P:").as_str()) && !p.lines().any(|l| l.starts_with("F:")) {
+                let now = is.iter().find(same);
+                // It is another one by now, and nobody wrote down what this one had.
+                self.late |= now.is_none();
+                if let Some(now) = now {
+                    let package = format!("{}-{}", field(p, "P:"), field(p, "V:"));
+                    let new: Vec<_> = scripts.iter().filter(|s| worldlock::script_package(&s.0) == Some(&package) && !self.scripts.contains(s)).cloned().collect();
+                    self.scripts.extend(new);
+                    *p = now.clone();
+                }
+            }
+        }
+        self.db = packages.join("\n");
+    }
+
+    /// Each part after its name and its length; `end` says that all of it is there.
+    fn encode(&self) -> Vec<u8> {
+        let dirty = self.dirty.iter().flat_map(|p| [p, &b"\0"[..]].concat()).collect();
+        let mut parts = vec![(if self.late { "late" } else { "before" }, Vec::new()), ("dirty", dirty), ("db", self.db.clone().into_bytes())];
+        parts.extend(self.scripts.iter().map(|(entry, text)| ("script", format!("{entry}\0{text}").into_bytes())));
+        parts.push(("end", Vec::new()));
+        parts.iter().flat_map(|(name, bytes)| [format!("{name} {}\n", bytes.len()).as_bytes(), bytes, b"\n"].concat()).collect()
+    }
+
+    fn decode(mut rest: &[u8]) -> Option<Begun> {
+        let mut b = Begun::default();
+        loop {
+            let line = rest.split(|c| *c == b'\n').next()?;
+            let (name, len) = std::str::from_utf8(line).ok()?.split_once(' ')?;
+            let from = line.len() + 1;
+            let to = from.checked_add(len.parse().ok()?)?;
+            let bytes = rest.get(from..to)?;
+            rest = rest.get(to..)?.strip_prefix(b"\n")?;
+            let text = || String::from_utf8(bytes.to_vec()).ok();
+            match name {
+                "before" => {}
+                "late" => b.late = true,
+                "dirty" => b.dirty = nul_paths(bytes),
+                "db" => b.db = text()?,
+                "script" => b.scripts.push(text()?.split_once('\0').map(|(entry, script)| (entry.into(), script.into()))?),
+                "end" => return (rest.is_empty() && pkgs_of(&b.db).is_ok()).then_some(b),
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// `write_atomic`, and on the disk when it returns: the file, its name in its directory, and
+/// the name of the directory, which may be new.
+fn write_durable(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
+    let _ = path.parent().map(std::fs::create_dir_all);
+    write_atomic(path, content, mode, None)?;
+    path.ancestors().skip(1).take(2).try_for_each(sync_dir)
+}
+
+fn sync_dir(dir: &Path) -> Result<(), String> {
+    std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{} could not be written to the disk ({e})", dir.display()))
+}
+
+/// The end of an update: `last` is kept for `status`, and `begun` goes, unless the next apply still
+/// needs it. It goes last, and only when all that was done is on the disk: until then
+/// this is an update that was cut off.
+fn end(last: &str, finished: bool) -> Result<(), String> {
+    write_durable(&done(), last.as_bytes(), 0o644)?;
+    if !finished {
+        return Ok(());
+    }
+    if !Command::new("sync").status().is_ok_and(|s| s.success()) {
+        return Err("sync failed".into());
+    }
+    let marker = begun();
+    std::fs::remove_file(&marker).map_err(|e| format!("{} could not be removed ({e})", marker.display()))?;
+    marker.parent().map_or(Ok(()), sync_dir)
 }
 
 /// The last update: when it was, what it did, and which boot (by the kernel's id of it)
@@ -372,14 +527,20 @@ fn list(apply: bool, yes: bool, io: &mut Io) -> u8 {
         }
     };
     look.print(io);
-    let cut = begun().exists();
+    let cut = match cut_off() {
+        Ok(cut) => cut,
+        Err(e) => {
+            io.fail(&format!("{who}: {e}; nothing was changed"));
+            return if apply { 1 } else { EXIT_NO_VERDICT };
+        }
+    };
     if cut {
         io.say(&format!("{who}: the last update was cut off{}", if apply { ": this one finishes and records it" } else { "; rang update apply finishes it" }));
     }
-    if look.steps.is_empty() {
+    if look.plan.steps.is_empty() {
         io.say(&format!("{who}: up to date: the repositories have nothing newer for this system"));
     }
-    if apply && (cut || !look.steps.is_empty()) {
+    if apply && (cut || !look.plan.steps.is_empty()) {
         if let Err(status) = io.confirm_as(who, yes) {
             return status;
         }
@@ -390,18 +551,25 @@ fn list(apply: bool, yes: bool, io: &mut Io) -> u8 {
         let words = [Some("update"), io.json.then_some("--json"), Some(&digest)];
         return elevate(who, &words.into_iter().flatten().collect::<Vec<_>>(), io);
     }
-    if !look.steps.is_empty() {
-        io.say(&format!("{who}: {} package(s) to change; nothing was changed: rang update apply does it", look.steps.len()));
+    if !look.plan.steps.is_empty() {
+        io.say(&format!("{who}: {} package(s) to change; nothing was changed: rang update apply does it", look.plan.steps.len()));
     }
     if io.json {
         let _ = writeln!(io.out, "{{\"ok\":true,\"verb\":\"update {}\",{},\"cut_off\":{cut}}}", if apply { "apply" } else { "check" }, look.json());
     }
-    u8::from(!apply && !look.steps.is_empty())
+    u8::from(!apply && !look.plan.steps.is_empty())
 }
 
 /// `status`: what is known without the network and without root.
 fn status(io: &mut Io) -> u8 {
-    let (last, cut, restart) = (read(done()), begun().exists(), restart());
+    let cut = match cut_off() {
+        Ok(cut) => cut,
+        Err(e) => {
+            io.fail(&format!("rang update status: {e}"));
+            return 1;
+        }
+    };
+    let (last, restart) = (read(done()), restart());
     let mut last = last.lines();
     let last = last.next().and_then(|t| t.parse::<u64>().ok()).map(|t| (format!("{} {:02}:{:02}", cnf::date(t), t / 3600 % 24, t / 60 % 60), clean(last.next().unwrap_or_default())));
     if io.json {
@@ -465,48 +633,67 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     if look.digest() != digest {
         return Err(unchanged("what the repositories have is not what was shown any more: look again".into()));
     }
-    // An update that was cut off left files in /etc as well: they are looked at as this one's.
-    let marker = begun();
-    let _ = marker.parent().map(std::fs::create_dir_all);
-    let resumed = match std::fs::read(&marker) {
-        Ok(paths) => {
-            b.dirty = nul_paths(&paths);
-            true
-        }
-        Err(_) => write_atomic(&marker, &b.dirty.iter().flat_map(|p| [p, &b"\0"[..]].concat()).collect::<Vec<u8>>(), 0o600, None).map(|()| false).map_err(unchanged)?,
+    let kept = match std::fs::read(begun()) {
+        Ok(kept) => Some(kept),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(unchanged(format!("an update was cut off, and what it began with cannot be read ({}: {e})", begun().display()))),
     };
+    if !look.plan.steps.is_empty() {
+        // `fetch` verifies what it gets, and takes a package by its name and version, from every
+        // repository that has it (`apk cache download` would want a choice between the providers of what
+        // it depends on). The names are those that apk gives the files of its cache.
+        let packages: Vec<String> = look.plan.steps.iter().filter_map(Step::package).collect();
+        let cache = dir.0.join("cache");
+        let cache = cache.to_string_lossy();
+        let args = ["--cache-dir", &cache, "--cache-max-age", "100000", "fetch", "--all-matches", "--pkgname-spec", "${name}-${version}.${hash:8}.apk", "--output", &cache];
+        // Asked again without network, apk leaves out what it has not got.
+        let all_here = (packages.is_empty() || apk(io, &args, &packages)) && plan(&dir.0, false).map_err(unchanged)? == look.plan;
+        if !all_here {
+            return Err(unchanged("not every package could be downloaded and verified (apk's own messages are above)".into()));
+        }
+    }
     let (kernel, image) = (read(KERNEL), image());
     let db = installed_db().map_err(unchanged)?;
     let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
-    let mut was = pkgs_of(&db).map_err(unchanged)?;
-    if let (true, Some((_, lock))) = (resumed, &b.lock) {
-        // What the one that was cut off began with is what the last commit recorded.
-        let tried = try_only(&extras).map_err(unchanged)?;
-        was.retain(|p| tried.contains(&p.name));
-        was.extend(lock.pkgs.iter().cloned());
-    }
-    let taken = Taken { texts: head_texts().map_err(unchanged)?, scripts: script_store(), db, pkgs: was.clone() };
-    let cache = dir.0.join("cache");
-    let cache = cache.to_string_lossy();
-    let args = |applet| ["--no-progress", "--cache-dir", &cache, "--cache-max-age", "100000", "--cache-packages", "--cache-predownload", applet];
-    let repair: Vec<String> = look.steps.iter().filter(|s| s.what == "repair").map(|s| s.name.clone()).collect();
-    if !repair.is_empty() {
-        apk(io, &args("fix"), &repair);
-    }
-    // Its status says as well whether that worked.
-    let ok = look.steps.is_empty() || apk(io, &args("upgrade"), &[]);
+    let resumed = kept.is_some();
+    let mut begin = match (kept.and_then(|kept| Begun::decode(&kept)), &b.lock) {
+        // An update that was cut off left files in /etc as well: they are looked at as this one's.
+        (Some(begin), _) => begin,
+        (None, Some((_, lock))) if resumed => {
+            // The last commit still has the packages the one that was cut off began with, but not their files.
+            let tried = try_only(&extras).map_err(unchanged)?;
+            let was: Vec<Pkg> = pkgs_of(&db).map_err(unchanged)?.into_iter().filter(|p| tried.contains(&p.name)).chain(lock.pkgs.iter().cloned()).collect();
+            let was: Vec<String> = was.iter().map(|p| format!("C:{}\nP:{}\nV:{}\n", p.checksum, p.name, p.version)).collect();
+            Begun { db: was.join("\n"), late: true, ..Begun::default() }
+        }
+        _ => Begun { late: resumed, ..Begun::new(if resumed { BTreeSet::new() } else { b.dirty.clone() }, &db) },
+    };
+    begin.add(&db, &script_store(), &look.plan.steps.iter().map(|s| s.name.as_str()).collect());
+    b.dirty = begin.dirty.clone();
+    let was = pkgs_of(&begin.db).map_err(unchanged)?;
+    // What a package that was broken gets now is the update's too, though its version stays.
+    let was_broken = broken(&begin.db);
+    let replaced = was.iter().cloned().map(|p| Pkg { checksum: if was_broken.contains(&p.name) { String::new() } else { p.checksum }, ..p }).collect();
+    let taken = Taken { texts: head_texts().map_err(unchanged)?, scripts: begin.scripts.clone(), db: begin.db.clone(), pkgs: replaced };
+    write_durable(&begun(), &begin.encode(), 0o600).map_err(unchanged)?;
+
+    let ok = look.plan.steps.is_empty() || {
+        let cache = dir.0.join("cache");
+        let args = ["--no-progress", "--no-network", "--cache-dir", &cache.to_string_lossy(), "--cache-max-age", "100000"];
+        let status = apk_status(io, &args, &look.plan.command);
+        status.ok_or((1, "apk was stopped in the middle, and what it did is not known; rang update apply finishes and records it".into()))? == 0
+    };
     drop(dir);
 
-    let now_there = installed_pkgs().map_err(|e| (1, format!("the update ran, and what it did is not known: {e}")))?;
-    if !ok && worldlock::same_set(&was, &now_there) && image == self::image() {
-        // As it was before, unless something in /etc says otherwise.
-        let _ = dirty_paths().is_ok_and(|now| now == b.dirty) && std::fs::remove_file(&marker).is_ok();
-        return Err(unchanged("apk could not download or replace the packages (its own messages are above)".into()));
-    }
-    let broken = installed_db().map(|db| broken(&db)).unwrap_or_default();
-    let left: Vec<String> = look.steps.iter().filter(|s| !s.is_done(&now_there) || broken.contains(&s.name)).map(|s| s.name.clone()).collect();
+    let unknown = |e| (1, format!("the update ran, and what it did is not known: {e}; rang update apply finishes and records it"));
+    let db = installed_db().map_err(unknown)?;
+    let (now_there, broken) = (pkgs_of(&db).map_err(unknown)?, broken(&db));
+    let mut left: BTreeSet<String> = look.plan.steps.iter().filter(|s| !s.is_done(&now_there)).map(|s| s.name.clone()).collect();
+    left.extend(broken.iter().cloned());
+    let left: Vec<String> = left.into_iter().collect();
+    let repaired = was.iter().filter(|p| was_broken.contains(&p.name) && !broken.contains(&p.name) && now_there.contains(p)).count();
     let counted = |n: (usize, usize, usize)| {
-        let parts: Vec<String> = [(n.2, "upgraded"), (n.0, "installed"), (n.1, "removed")].iter().filter(|p| p.0 > 0).map(|(n, what)| format!("{n} {what}")).collect();
+        let parts: Vec<String> = [(n.2, "upgraded"), (repaired, "repaired"), (n.0, "installed"), (n.1, "removed")].iter().filter(|p| p.0 > 0).map(|(n, what)| format!("{n} {what}")).collect();
         let stopped = if left.is_empty() { String::new() } else { format!(", {} not done", left.len()) };
         format!("update: {}{stopped}", if parts.is_empty() { "no package changed".into() } else { parts.join(", ") })
     };
@@ -521,11 +708,9 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     let said = recorded.message.trim_start_matches("update: ").to_string();
     // A restart that an update before this one asked for is still due.
     let last = format!("{}\n{said}\n{}\n", now(), if image_new || restart().is_some() { this_boot() } else { String::new() });
-    // The marker goes last: until then this is an update that was cut off.
-    let kept = write_atomic(&done(), last.as_bytes(), 0o644, None).and_then(|()| std::fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display())));
-    if let Err(e) = kept {
-        io.fail(&format!("rang update apply: note: rang update status will not be right: {e}"));
-    }
+    // Changes that apk made and did not get to write down are for the next apply to account for.
+    let finished = ok || recorded.uncommitted().is_empty();
+    let kept = end(&last, finished);
     io.say(&format!("rang update apply: {said}; {}", recorded.sha.as_ref().map_or(format!("nothing to record in {ETC}"), |sha| format!("recorded in {ETC} as {sha}"))));
     say_left("rang update apply", &recorded.sorted, io);
     say_staged("rang update apply", &recorded.staged, io);
@@ -533,14 +718,24 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     if let Some(why) = &restart {
         io.say(&format!("rang update apply: restart needed: {why}"));
     }
-    if !ok {
-        let what = if left.is_empty() { "apk reports an error".into() } else { format!("apk could not do all of it; not done: {}", count_and_names(&left)) };
-        return Err((1, format!("{what} (its own messages are above). What was done is recorded; when the cause is gone, rang update apply does the rest")));
-    }
     // What the one that was cut off did about the image is not known.
     let no_image = !image_new && (kernel_new || resumed && other_kernel().is_some());
     if no_image {
         io.fail(&format!("rang update apply: no boot image was made of the new kernel {}: the machine may still start the one before. As root, /usr/libexec/os/boot-image makes it, or says why it cannot", read(KERNEL).trim()));
+    }
+    let mut problems = Vec::new();
+    if !ok || !left.is_empty() {
+        let what = if left.is_empty() { "apk reports an error".into() } else { format!("apk could not do all of it; not done: {}", count_and_names(&left)) };
+        problems.push(format!("{what} (its own messages are above). What was done is recorded; when the cause is gone, rang update apply does the rest"));
+    }
+    if begin.late && !recorded.uncommitted().is_empty() {
+        problems.push(format!("the record is incomplete: what was there before the update that was cut off is not known, so these may be its changes, and are not committed: {}", path_list(&recorded.uncommitted().into_iter().map(String::into_bytes).collect::<Vec<_>>())));
+    }
+    if let Err(e) = kept {
+        problems.push(format!("the end of the update could not be written down, so rang update status is not right: {e}. When the cause is gone, rang update apply does that"));
+    }
+    if !problems.is_empty() {
+        return Err((1, problems.join("; ")));
     }
     if io.json {
         let (installed, removed, upgraded) = &recorded.delta;
@@ -590,6 +785,47 @@ mod tests {
     }
 
     #[test]
+    fn what_is_downloaded_for_a_step() {
+        let of = |l: &str| steps(l).unwrap().iter().map(|s| (s.what, s.package().unwrap_or_default())).collect::<Vec<_>>();
+        assert_eq!(of("(1/3) Upgrading a (1-r0 -> 2-r0)\n(2/3) Installing b@edge (1-r0)\n(3/3) Purging c (1-r0)\n"), [("upgrade", "a=2-r0".into()), ("install", "b=1-r0".into()), ("remove", String::new())]);
+        assert_eq!(of("(1/2) Reinstalling a (1-r0)\n(2/2) [APK unavailable, skipped] Reinstalling b (1-r0)\n"), [("reinstall", "a=1-r0".into()), ("stuck", String::new())]);
+    }
+
+    const DB: &str = "C:Q1a=\nP:a\nV:1-r0\nT:text\nF:etc\nR:a.conf\na:0:0:644\nF:usr/bin\nR:a\n\nC:Q1b=\nP:b\nV:1-r0\nF:etc/b\nR:b.conf\nf:f\n\nC:Q1c=\nP:c\nV:1-r0\nF:etc\nR:c.conf\n\n";
+
+    #[test]
+    fn what_an_update_began_with_is_kept_whole_or_not_taken() {
+        let scripts = [("a-1-r0.Q1a=.post-deinstall".to_string(), "#!/bin/sh\ndeluser a\n".to_string()), ("c-1-r0.Q1c=.trigger".into(), "c".into())];
+        let mut b = Begun::new(BTreeSet::from([b"motd".to_vec(), b"with\nline".to_vec()]), DB);
+        b.add(DB, &scripts, &BTreeSet::from(["a", "b", "not-there"]));
+        assert_eq!(pkgs_of(&b.db), pkgs_of(DB));
+        assert_eq!(broken(&b.db), BTreeSet::from(["b".into()]));
+        assert_eq!(worldlock::owned_paths(&b.db, &BTreeSet::from(["a", "b", "c"])), ["etc/a.conf", "usr/bin/a", "etc/b/b.conf"].map(String::from).into());
+        assert!(!b.db.contains("text") && b.scripts == scripts[..1] && !b.late);
+        let bytes = b.encode();
+        assert_eq!(Begun::decode(&bytes).as_ref(), Some(&b));
+        for end in 0..bytes.len() {
+            assert_eq!(Begun::decode(&bytes[..end]), None, "{end}");
+        }
+        assert_eq!(Begun::decode(&[&bytes[..], b"x"].concat()), None);
+        assert_eq!(Begun::decode(b"motd\0"), None);
+    }
+
+    #[test]
+    fn after_a_cut_the_files_of_before_stay_and_new_packages_are_added() {
+        let mut b = Begun::new(BTreeSet::new(), DB);
+        b.add(DB, &[], &BTreeSet::from(["a"]));
+        // The cut one replaced a and removed b, which it had not noted; c is as it was.
+        let now = "C:Q1x=\nP:a\nV:2-r0\nF:etc\nR:new.conf\n\nC:Q1c=\nP:c\nV:1-r0\nF:etc\nR:c.conf\n\n";
+        b.add(now, &[], &BTreeSet::from(["a", "c"]));
+        assert_eq!(worldlock::owned_paths(&b.db, &BTreeSet::from(["a", "b", "c"])), ["etc/a.conf", "etc/c.conf", "usr/bin/a"].map(String::from).into());
+        assert_eq!(pkgs_of(&b.db), pkgs_of(DB));
+        assert!(!b.late);
+        b.add(now, &[], &BTreeSet::from(["b"]));
+        assert!(b.late, "nobody knows what b had");
+    }
+
+    #[test]
     fn a_step_is_done_when_the_database_says_so() {
         let pkgs = |l: &[(&str, &str)]| l.iter().map(|(n, v)| Pkg { name: n.to_string(), version: v.to_string(), checksum: "x".into() }).collect::<Vec<_>>();
         let done = |on: &[Pkg]| steps(LIST).unwrap().iter().map(|s| s.is_done(on)).collect::<Vec<_>>();
@@ -599,7 +835,7 @@ mod tests {
 
     #[test]
     fn the_digest_is_of_the_list_and_of_all_of_it() {
-        let of = |s: &str| Look { steps: steps(s).unwrap(), repositories: Vec::new() }.digest();
+        let of = |s: &str| Look { plan: Plan { steps: steps(s).unwrap(), command: Vec::new() }, repositories: Vec::new() }.digest();
         assert_eq!(of(LIST), of(&LIST.replace("50.4 MiB", "50.5 MiB")));
         assert_ne!(of(LIST), of(&LIST.replace("1.1-r0", "1.1-r1")));
         assert_ne!(of(LIST), of(&LIST.replace("Purging", "Installing")));

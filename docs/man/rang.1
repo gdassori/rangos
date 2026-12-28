@@ -192,8 +192,8 @@ in /etc/apk/keys, which apk verifies. There is no way back to the versions befor
 .PP
 \fBcheck\fR downloads the index of every repository anew, into a directory of its own that is
 removed at the end, and prints what would be upgraded, installed, downgraded, repaired
-(what apk could not write the last time) and removed. It needs
-no root and changes nothing on the system. Each repository is listed with the date its index was
+(what apk could not write the last time) and removed. What it calls stuck needs a repair too, but no
+repository has its version. It needs no root and changes nothing on the system. Each repository is listed with the date its index was
 made, which is signed with it: a mirror that hands out an old index passes every check of a
 signature, and this date is where it shows. A repository where little happens has an old index too.
 .PP
@@ -204,21 +204,25 @@ in that case, with the last index that was good, and reports success.
 .PP
 \fBapply\fR prints the same list, asks, and does it as root, through doas; without a terminal it
 has to be told \-\-yes. The root half makes the list again and does nothing if it is another one
-than was shown. All packages are downloaded before the first is replaced. What changed is one commit
+than was shown. All packages, those for a repair too, are downloaded and verified before the first
+is replaced; if one is missing, nothing is changed. What changed is one commit
 in the /etc repository (\(lqupdate: 3 upgraded\(rq), with /etc/apk/world.lock; an edit of somebody
 in /etc is left out of it and stays. An edit of /etc/apk/world that is not committed is refused:
 that is for \fBrang apply\fR.
 .PP
 If apk stops in the middle, the message says what was done and what was not; what was done is
-recorded, and \fBapply\fR again does the rest. After a power cut or a kill, \fBstatus\fR says
-that an update was cut off; \fBapply\fR again finishes and records it. When a new boot image was
+recorded, and \fBapply\fR again does the rest; the exit status is 1 as long as something is left.
+After a power cut or a kill, \fBstatus\fR says that an update was cut off; \fBapply\fR again
+finishes and records it, by a note made before the first change. If that note cannot be read, nothing is
+changed. If it is damaged, the changes in /etc that cannot be accounted for are named and not
+committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
 made, for a new kernel mostly, \fBapply\fR and \fBstatus\fR say that a restart is needed; if the
 new image could not be made, the exit status is 5.
 .PP
 Exit status of \fBcheck\fR: 0 up to date; 1 there is something to do; 2 usage error; 4 not known.
 Of \fBapply\fR: 0 done, or nothing to do; 1 failed or not confirmed; 2 usage error, or nobody to
 ask; 3 denied; 4 not known, nothing was changed; 5 done and recorded, without a new boot image. Of
-\fBstatus\fR: 0; 2 usage error.
+\fBstatus\fR: 0; 1 whether an update was cut off is not known; 2 usage error.
 .SH DIFF
 .B rang diff
 [\-\-json]

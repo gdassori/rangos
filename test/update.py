@@ -74,6 +74,8 @@ i=0; until wget -q -O /tmp/m.pub http://{HOST}/keys/main.rsa.pub || [ $i -ge 60 
 wget -q -O /tmp/s.pub http://{HOST}/keys/stable.rsa.pub
 doas install -m 644 /tmp/m.pub /etc/apk/keys/main.rsa.pub; doas install -m 644 /tmp/s.pub /etc/apk/keys/stable.rsa.pub
 printf 'http://{HOST}/main\\nhttp://{HOST}/stable\\n' | doas tee /etc/apk/repositories > /dev/null
+printf '#!/bin/sh\\n[ "$1" != post-commit ] || [ ! -e /run/t-cut ] || sleep 600\\n' > /tmp/t-cut
+doas install -D -m 755 /tmp/t-cut /etc/apk/commit_hooks.d/t-cut
 doas git -C /etc add apk local.d; doas git -C /etc commit -qm 'the repositories of the test'
 try_ ADD ao --yes t-base t-tool
 try_ CHECK alone rang update check
@@ -143,7 +145,7 @@ echo "AFTER: $(apk info -v 2>/dev/null | sort | sha256sum)"
 
 
 def applies(m):
-    serve("main2", "stable-gone")
+    serve("main2", "stable2-gone")
     out = m.run("""
 echo "BEFORE: $(state)"
 try_ ALONE alone rang update apply
@@ -173,36 +175,104 @@ try_ STATUS rang update status; try_ AGAIN alone rang update check
     check("then check says up to date (0)", rc(out, "AGAIN") == "0" and "up to date" in said(out, "AGAIN"), out)
 
 
+# All that a package of the test has or changes, and what apk has written down.
+WHOLE = """
+whole() { { state; doas sha256sum /lib/apk/db/installed; find /usr/share/t /etc/t-* -type f | sort | xargs sha256sum; } | sha256sum; }
+"""
+RECORDED = """
+echo "VERSIONS: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"; echo "COMMIT: $(doas git -C /etc log -1 --format=%s)"
+echo "FILES: $(doas git -C /etc show --format= --name-status | tr '\\t\\n' ' ')"; echo "LEFT: $(doas git -C /etc status --porcelain | tr '\\n' ' ')"
+"""
+
+
 def middle(m):
     serve("main2", "stable3")
     out = m.run("""
+doas mkdir /usr/share/t/wall
 try_ APPLY rang update apply --yes
 echo "COMMIT: $(doas git -C /etc log -1 --format=%s)"; echo "LEFT: $(doas git -C /etc status --porcelain | tr '\\n' ' ')"
 try_ CHECK alone rang update check
+doas rmdir /usr/share/t/wall
 """, 300)
     check("apk cannot write one of two packages: it is named, what was done is recorded (1), and check has it on its list",
           rc(out, "APPLY") == "1" and "not done: 1 (t-new)" in said(out, "APPLY") and field(out, "COMMIT") == "update: 2 upgraded, 1 not done" and field(out, "LEFT") == ""
           and rc(out, "CHECK") == "1" and re.search(r"repair \(1\):\n  t-new 1\.1-r0", said(out, "CHECK")), out)
-    serve("main2", "stable4")
-    out = m.run("""
-doas touch /run/t-slow
-doas sh -c 'rang update apply --yes > /run/cut 2>&1 &
-i=0; until grep -q "Executing t-new" /run/cut || [ $i -ge 300 ]; do i=$((i + 1)); sleep 1; done; sleep 1
-pkill -9 -x rang; pkill -9 -x apk; pkill -9 -f "^sleep 600"'
-doas rm /run/t-slow; doas sed 's/^/CUT| /' /run/cut
+    # Now t-new could be repaired and t-base upgraded. Each of the two is missing once.
+    for main, stable, missing in (("main6-gone", "stable3", "the upgrade"), ("main6", "stable3-gone", "the package to be repaired")):
+        serve(main, stable)
+        out = m.run(WHOLE + """
+echo "BEFORE: $(whole)"
+try_ APPLY rang update apply --yes
+echo "AFTER: $(whole)"
+""", 300)
+        text = said(out, "APPLY")
+        check(f"a repair and an upgrade, and {missing} cannot be downloaded: neither is done, nothing was changed (1)",
+              rc(out, "APPLY") == "1" and "repair (1)" in text and "upgrade (1)" in text and "nothing was changed" in text and field(out, "BEFORE") == field(out, "AFTER") != "", out)
+    serve("main6", "stable3")
+    out = m.run("doas mkdir /usr/share/t/wall; try_ APPLY rang update apply --yes; doas rmdir /usr/share/t/wall" + RECORDED + "try_ AGAIN rang update apply --yes\n", 300)
+    check("a repair that fails is named, and is no success (1); the upgrade with it is done and recorded",
+          rc(out, "APPLY") == "1" and "not done: 1 (t-new)" in said(out, "APPLY") and field(out, "VERSIONS") == "t-base-1.2-r0 t-new-1.1-r0 t-tool-1.2-r0 "
+          and field(out, "COMMIT") == "update: 1 upgraded, 1 not done" and field(out, "LEFT") == "", out)
+    check("when the cause is gone, apply repairs it (0)", rc(out, "AGAIN") == "0" and "1 repaired" in said(out, "AGAIN"), out)
+
+
+# `cut`: starts an update as root, and kills it when a script of the test has begun to wait.
+CUT = """
+cut() { doas sh -c 'rang update apply --yes > /run/cut 2>&1 &
+i=0; until pgrep -f "^sleep 600" > /dev/null || [ $i -ge 300 ]; do i=$((i + 1)); sleep 1; done; sleep 1
+pkill -9 -x rang; pkill -9 -x apk; pkill -9 -f "^sleep 600"'; doas sed 's/^/CUT| /' /run/cut; }
+"""
+
+
+def cut(m):
+    serve("main6", "stable4")
+    out = m.run(CUT + """
+doas touch /run/t-slow; cut; doas rm /run/t-slow
 try_ STATUS rang update status; try_ CHECK alone rang update check
 try_ APPLY rang update apply --yes; try_ AFTER rang update status
-echo "VERSIONS: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"
-echo "COMMIT: $(doas git -C /etc log -1 --format=%s)"; echo "LEFT: $(doas git -C /etc status --porcelain | tr '\\n' ' ')"
-""", 600)
+""" + RECORDED, 600)
     check("an update that is killed in the middle: status and check say that it was cut off",
           "was cut off" in said(out, "STATUS") and "was cut off" in said(out, "CHECK") and rc(out, "CHECK") == "1", out)
-    check("apply again finishes and records it (0), with the package that could not be written before",
-          rc(out, "APPLY") == "0" and field(out, "VERSIONS") == "t-base-1.1-r0 t-new-1.2-r0 t-tool-1.3-r0 " and field(out, "COMMIT") == "update: 2 upgraded" and field(out, "LEFT") == "" and "cut off" not in said(out, "AFTER"), out)
+    check("apply again finishes and records it (0)",
+          rc(out, "APPLY") == "0" and field(out, "VERSIONS") == "t-base-1.2-r0 t-new-1.2-r0 t-tool-1.3-r0 " and field(out, "COMMIT") == "update: 2 upgraded" and field(out, "LEFT") == "" and "cut off" not in said(out, "AFTER"), out)
+    # Killed when apk's database has the new state already, and nothing of what the packages had before.
+    serve("main6", "stable5")
+    out = m.run(CUT + """
+doas touch /run/t-cut; cut; doas rm /run/t-cut
+echo "THERE: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"; echo "DIRTY: $(doas git -C /etc status --porcelain | tr '\\n' ' ')"
+try_ APPLY rang update apply --yes
+""" + RECORDED, 600)
+    check("killed after apk replaced one package with a file in /etc and removed another, before that was recorded",
+          field(out, "THERE") == "t-base-1.2-r0 t-tool-1.4-r0 " and "D t-new.conf" in field(out, "DIRTY") and "M t-tool.conf" in field(out, "DIRTY"), out)
+    check("apply again records it (0): the commit has the changes of both packages in /etc, and nothing is left over",
+          rc(out, "APPLY") == "0" and field(out, "COMMIT") == "update: 1 upgraded, 1 removed" and field(out, "FILES") == "M apk/world.lock D t-new.conf M t-tool.conf " and field(out, "LEFT") == "", out)
+
+
+def notes(m):
+    out = m.run(WHOLE + """
+d=$(ls -d /var/lib/*/update.done); d=${d%/*}
+doas mkdir $d/update.begun
+echo "BEFORE: $(whole)"; try_ UNREAD rang update apply --yes; echo "AFTER: $(whole)"
+doas rmdir $d/update.begun
+echo damaged | doas tee $d/update.begun > /dev/null; echo 'edited by somebody' | doas tee -a /etc/motd > /dev/null
+try_ DAMAGED rang update apply --yes
+doas git -C /etc restore motd
+echo damaged | doas tee $d/update.begun > /dev/null; doas rm $d/update.done; doas mkdir $d/update.done
+try_ UNWRITTEN rang update apply --yes; try_ CUT rang update status
+doas rmdir $d/update.done
+try_ LAST rang update apply --yes; try_ STATUS rang update status
+""", 600)
+    check("the note of an update that was cut off cannot be read: apply stops and changes nothing (1)",
+          rc(out, "UNREAD") == "1" and "cannot be read" in said(out, "UNREAD") and "nothing was changed" in said(out, "UNREAD") and field(out, "BEFORE") == field(out, "AFTER") != "", out)
+    check("it is damaged: the paths that nobody can account for are named, and the record is not called complete (1)",
+          rc(out, "DAMAGED") == "1" and re.search(r"record is incomplete: .*: motd$", said(out, "DAMAGED"), re.M), out)
+    check("the end of an update cannot be written down: no success (1), and it still counts as cut off; when the cause is gone, apply ends it (0)",
+          rc(out, "UNWRITTEN") == "1" and "could not be written down" in said(out, "UNWRITTEN") and "was cut off" in said(out, "CUT")
+          and rc(out, "LAST") == "0" and "cut off" not in said(out, "STATUS"), out)
 
 
 def kernel(m):
-    serve("main5", "stable4")
+    serve("main5", "stable5")
     out = m.run("""
 image() { doas sha256sum /boot/efi/Alpine/linux-lts.efi | cut -d' ' -f1; }
 echo "BEFORE: $(image)"
@@ -221,7 +291,7 @@ def main(q, image):
     m = Machine(q, image)
     try:
         if m.start("the installed disk") and m.login() and setup(m):
-            for part in (looks, tampered, applies, middle, kernel):
+            for part in (looks, tampered, applies, middle, cut, notes, kernel):
                 part(m)
             m.vm.send("rang power off\n")
             m.ends("it is turned off", "guest-shutdown")

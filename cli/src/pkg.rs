@@ -1979,12 +1979,17 @@ fn say_staged(who: &str, staged: &[Vec<u8>], io: &mut Io) {
 /// `--json`): one line per package, no progress bar. `--wait`: another apk may hold the
 /// database lock for a moment.
 fn apk(io: &Io, args: &[&str], names: &[String]) -> bool {
+    apk_status(io, args, names) == Some(0)
+}
+
+/// `apk`, with its exit status; `None` when it was stopped by a signal, or did not start.
+fn apk_status(io: &Io, args: &[&str], names: &[String]) -> Option<i32> {
     let mut c = Command::new("apk");
     c.args(["--wait", "60"]).args(args).args(names).stdin(Stdio::null());
     if io.json {
         c.stdout(Stdio::from(std::io::stderr()));
     }
-    c.status().map(|s| s.success()).unwrap_or(false)
+    c.status().ok()?.code()
 }
 
 /// After a failed `apk add`: removes again whichever of `names` it still put into the
