@@ -1022,3 +1022,8 @@ The original wallpaper family uses thin fin curves at the edges, a clear central
 the dark and light fin palettes, and fewer solid accent curves in high contrast. SVG masters
 and 2560x1440 PNGs live in `assets/wallpaper/`; the authoring tool is not installed. T08.3
 will select the appropriate PNG when the desktop session consumes these assets.
+
+### T08.22 The desktop on an installed system: packages, session files, login (D08.1, D08.3)
+Depends: T08.3, T08.18, T08.1. Done-check: in `plan/tasks.md`. The installer copies the session files and adds the packages of
+`PACKAGES_desktop`; `os-greetd` starts `session-sway` where they are, and the text session where they are not, where there is no
+graphics card, or where sway has failed. Out of scope: Chromium in the image (D02.5); portals (T08.4); lock and idle.
