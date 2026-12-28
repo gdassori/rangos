@@ -104,7 +104,13 @@ def make_job(tmp, name, passed):
         f.write("usage: rang <verb>\n")
     with open(os.path.join(showcase, "stray.txt"), "w", encoding="utf-8") as f:
         f.write(EXTRA_MARK + "\n")
+    with open(os.path.join(showcase, "launcher.png"), "wb") as f:
+        f.write(PNG)
+    with open(os.path.join(showcase, "no-picture.png"), "w", encoding="utf-8") as f:
+        f.write(EXTRA_MARK + "\n")
     index = {"vw_mode": "check", "captures": [
+        {"id": "launcher", "title": "a picture", "command": "sway", "kind": "picture", "file": "launcher.png", "exit_status": 0},
+        {"id": "no-picture", "title": "none", "command": "sway", "kind": "picture", "file": "no-picture.png", "exit_status": 0},
         {"id": "rang-help", "title": "rang", "command": "rang --help", "kind": "text",
          "file": "rang-help.txt", "exit_status": 0}]}
     with open(os.path.join(showcase, "index.json"), "w", encoding="utf-8") as f:
@@ -144,11 +150,13 @@ def test_allow_list(tmp):
         check(f"{name} run: build.py succeeds", r.returncode == 0, r.stderr.strip())
         r = py("site/check.py", site)
         check(f"{name} run: check.py accepts the site", r.returncode == 0, r.stderr.strip())
-        want = ["index.html", "run.json", "showcase/index.json", "showcase/rang-help.txt"]
+        want = ["index.html", "run.json", "showcase/index.json", "showcase/launcher.png", "showcase/rang-help.txt"]
         if passed:
             want.append("01-desktop.png")
         got = files_under(os.path.join(site, "runs", run_id))
         check(f"{name} run: runs/{run_id}/ holds exactly the allowed files", got == sorted(want), f"got {got}")
+        with open(os.path.join(site, "index.html"), encoding="utf-8") as f:
+            check(f"{name} run: the picture of the showcase is on the first page", f'<img src="runs/{run_id}/showcase/launcher.png"' in f.read())
         hits = marker_hits(site)
         check(f"{name} run: neither marker string is anywhere in the site", not hits, ", ".join(hits))
 
