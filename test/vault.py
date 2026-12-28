@@ -112,11 +112,14 @@ doas sh -c 'while [ -e /dev/shm/find ]; do cat /proc/[0-9]*/cmdline /proc/[0-9]*
 log() { git -C ~/.passage/store log --format=%h | wc -l; }
 n=$(log); rang vault add mail/me < $S/file; echo "ADD: $? $(($(log) - n))"
 tmux new-session -d -s t -x 100 -y 30 'rang vault add bank/card; echo "ENDS $?"; exec sh'
-pane() { i=0; until tmux capture-pane -p -t t | grep -q "$1" || [ $i -ge 20 ]; do i=$((i + 1)); sleep 1; done; }
+pane() { i=0; until tmux capture-pane -p -t t | grep -q "$1" || [ $i -ge 20 ]; do i=$((i + 1)); sleep 1; done; [ $i -lt 20 ]; }
 pane 'The secret'; tmux load-buffer $S/s1; tmux paste-buffer -t t; pane 'Once more'; tmux paste-buffer -t t; pane 'ENDS'
 tmux capture-pane -p -t t | sed 's/^/TYPED: /' | grep -vFf $S/s1; echo "SHOWN: $(tmux capture-pane -p -t t | grep -cFf $S/s1)"
-tmux send-keys -t t 'clear; rang vault add half; echo "STOPS $?"; stty | sed "s/^/TTY /"' Enter; pane 'The secret'; tmux send-keys -t t abc C-c; pane 'STOPS'; sleep 1
-echo "STOPPED: $(tmux capture-pane -p -t t | grep STOPS) $(tmux capture-pane -p -t t | grep -c -- '-echo')"
+# In a pane of its own, with nothing of the entry before on the screen, and not typed into a shell: one that
+# has just drawn its prompt can lose the first keys (F142). A screen that does not come to the question gets
+# no Ctrl+C, and the check below fails.
+tmux respawn-pane -k -t t 'rang vault add half; echo "STOPS $?"; stty | sed "s/^/TTY /"; exec sh' && pane '^The secret' && tmux send-keys -t t abc C-c && pane '^STOPS' || echo "SCREEN: not as expected"; sleep 1
+echo "STOPPED: $(tmux capture-pane -p -t t | grep '^STOPS') $(tmux capture-pane -p -t t | grep -c -- '-echo')"
 echo "ACTIVE: $(doas cat /sys/class/tty/tty0/active)"
 rang vault add bank/card < $S/s2 2>&1 | sed 's/^/TWICE: /'
 rang vault list | sed 's/^/LIST: /'
@@ -125,7 +128,7 @@ ask no show --pipe bank/card
 """)
     check("Done-check: rang vault add asks no question, and git log of the vault has one more commit", field(out, "ADD") == "0 1" and field(out, "ACTIVE") == "tty1", out)
     check("a secret that is typed is asked for twice and never shown", "TYPED: ENDS 0" in out and field(out, "SHOWN") == "0", out)
-    check("Ctrl+C at that keeps nothing, and the terminal shows again what is typed", field(out, "STOPPED") == "STOPS 1 0", out)
+    check("Ctrl+C at that keeps nothing, and the terminal shows again what is typed", field(out, "STOPPED") == "STOPS 1 0" and "SCREEN: not" not in out, out)
     check("an entry that is there is not replaced", "TWICE: rang vault: there is an entry bank/card already" in out and re.findall(r"^LIST: (.*)$", out, re.M) == ["bank/card", "mail/me"], out)
     check("show refuses an output that is no terminal", (field(out, "NO-TERMINAL") or "").startswith("2 rang vault: the output is no terminal"), out)
     text = m.question("Done-check: rang vault show bank/card asks on console 12, and the question names the entry", "gets the secret of bank/card, in clear")
@@ -136,7 +139,7 @@ ask no show --pipe bank/card
     out = m.run("answer no")
     check("Done-check: denied, it exits 3 and prints nothing", m.rc("no", out) == "3" and field(out, "BYTES no") == "0", out)
     m.rested()
-    m.run("tmux kill-server; tmux new-session -d -s t -x 100 -y 30 'rang vault show bank/card; echo \"ENDS $?\"; exec sh'")
+    m.run("tmux respawn-pane -k -t t 'rang vault show bank/card; echo \"ENDS $?\"; exec sh'")
     m.question("asked again", "gets the secret of bank/card")
     m.yes()
     out = m.run(r"""

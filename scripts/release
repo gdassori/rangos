@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Usage: scripts/release check <tag>
+       scripts/release sign <tag> <key file> <new directory>
+       scripts/release verify <directory>
+
+Makes and checks the files of a release of the ISO (T11.5, D11.5; docs/release.md).
+.github/workflows/release.yml runs it, and test/release.sh with a key of its own. Nothing
+here creates a tag, uploads or publishes.
+
+check: is this checkout what <tag> names? A clean tree, `v` and the recipe's version, and
+    the tag at HEAD. And is keys/release ready: root.pub, trust.json with its signature by
+    the root (D09.3), and minisign.pub, a key that bundle lists, not expired or revoked?
+sign: check, then for each variant of the recipe the ISO and the SBOM that `./build.sh all`
+    left in out/. What an ISO boots must be a release image (the recipe's command line and
+    nothing more, so no os.test=1) of this version, variant, channel and commit: the UKI says
+    so, and the root filesystem in it too, for one can be older than the other. Writes
+    <new directory>, whole or not at all:
+      <id>-<variant>-<version>.iso, .cdx.json   for each variant
+      trust.json, trust.json.minisig            the trust bundle
+      SHA256SUMS, SHA256SUMS.minisig            the sums of all the others, signed; the
+                                                trusted comment names product, version,
+                                                channel and commit
+    A key with a passphrase takes it from the standard input.
+verify: is SHA256SUMS signed by keys/release/minisign.pub, and does the directory hold the
+    files it names, unchanged, and no other? Prints the trusted comment.
+
+minisign, mtools and zstd are the packages of recipe/tools.lock, in a container without network.
+Exit 0: done. Exit 1: refused, with the reason. Exit 2: usage.
+"""
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import uuid
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+KEYS = os.path.join(ROOT, "keys", "release")
+# "Each file included in a release must be under 2 GiB": GitHub's documentation, "About
+# releases", Storage and bandwidth quotas, read on 2026-12-28.
+LIMIT = 2 * 1024 ** 3
+SUMS = "SHA256SUMS"
+# The type of an EFI system partition, as a GPT has it.
+ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
+
+
+class Refused(Exception):
+    pass
+
+
+def need(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def output(*command):
+    return subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def recipe():
+    """The recipe as the build reads it, and the lock file of each variant."""
+    keys = "PRODUCT_ID PRODUCT_VERSION CHANNEL CMDLINE VARIANT VARIANTS ALPINE_BRANCH ALPINE_MIRROR ARCH".split()
+    script = ". ./recipe.conf\n" + "".join(f'printf "%s\\n" "${k}"\n' for k in keys)
+    script += ('for v in $VARIANTS; do s=$(printf %s "$v" | tr - _)\n'
+               'eval "printf \'%s\\n\' \\"\\${LOCK_FILE_$s-$LOCK_FILE}\\""; done\n')
+    lines = output("env", "-i", "PATH=" + os.environ["PATH"], "sh", "-euc", script).splitlines()
+    r = dict(zip(keys, lines))
+    r["VARIANTS"] = r["VARIANTS"].split()
+    r["locks"] = dict(zip(r["VARIANTS"], lines[len(keys):], strict=True))
+    return r
+
+
+def sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+class Tools:
+    """minisign, mtools and zstd as recipe/tools.lock has them, each run in a container."""
+
+    def __init__(self, r, directory):
+        self.directory, self.image = directory, "alpine:" + r["ALPINE_BRANCH"].removeprefix("v")
+        with open(os.path.join(ROOT, "recipe", "tools.lock"), encoding="ascii") as f:
+            lock = {p[0]: p[1:] for p in map(str.split, f) if p and p[0] != "#"}
+        for name in ("libsodium", "minisign", "mtools", "libgcc", "libstdc++", "zstd", "zstd-libs"):
+            version, wanted = lock[name]
+            file = f"{name}-{version}.apk"
+            for repository in ("main", "community") * 3:
+                url = f"{r['ALPINE_MIRROR']}/{r['ALPINE_BRANCH']}/{repository}/{r['ARCH']}/{file}"
+                try:
+                    with urllib.request.urlopen(url, timeout=60) as answer:
+                        data = answer.read()
+                    break
+                except OSError as error:
+                    problem = error
+                    time.sleep(1)
+            else:
+                raise Refused(f"cannot fetch {file}: {problem}")
+            need(hashlib.sha256(data).hexdigest() == wanted, f"{file} is not the file recipe/tools.lock names")
+            with open(os.path.join(directory, file), "wb") as f:
+                f.write(data)
+
+    def run(self, mounts, *command, **options):
+        """<mounts>: {path in the container: path here}; read-only but for /new."""
+        mounts = {"/apk": self.directory, "/keys": os.path.join(ROOT, "keys", "alpine"), **mounts}
+        volumes = [a for to, path in mounts.items()
+                   for a in ("-v", f"{os.path.realpath(path)}:{to}" + ("" if to == "/new" else ":ro"))]
+        install = ("apk add -q --no-network --no-cache --repositories-file /dev/null --keys-dir /keys"
+                   ' /apk/*.apk >/dev/null </dev/null && exec "$@"')
+        return subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", *volumes, self.image,
+                               "sh", "-c", install, "sh", *command], stdout=subprocess.PIPE, **options)
+
+    def signed(self, public, path):
+        """The trusted comment of <path>.minisig, a signature of <path> by the key <public>."""
+        done = self.run({"/key.pub": public, "/signed": os.path.dirname(path)}, "minisign", "-V", "-p", "/key.pub",
+                        "-m", "/signed/" + os.path.basename(path), stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        said = (done.stderr + done.stdout).decode(errors="replace").strip()
+        need(done.returncode == 0, f"{os.path.basename(path)} is not signed by {os.path.basename(public)}: {said}")
+        return said.split("Trusted comment: ", 1)[1]
+
+
+def check(r, tag, tools):
+    need(tag == "v" + r["PRODUCT_VERSION"], f"the tag is '{tag}', the recipe's version {r['PRODUCT_VERSION']}")
+    need(not output("git", "status", "--porcelain"), "the tree is not clean (git status)")
+    commit = output("git", "rev-parse", "HEAD").strip()
+    at = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT,
+                        stdout=subprocess.PIPE, text=True).stdout.strip()
+    need(at == commit, f"the tag {tag} is not at HEAD")
+
+    for name in ("root.pub", "minisign.pub", "trust.json", "trust.json.minisig"):
+        need(os.path.isfile(os.path.join(KEYS, name)), f"no keys/release/{name} (docs/release.md)")
+    trust = os.path.join(KEYS, "trust.json")
+    tools.signed(os.path.join(KEYS, "root.pub"), trust)
+    with open(trust, encoding="utf-8") as f:
+        bundle = json.load(f)
+    with open(os.path.join(KEYS, "minisign.pub"), encoding="utf-8") as f:
+        public = f.read().splitlines()[1]
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    need(bundle["product"] == r["PRODUCT_ID"], "trust.json is of another product")
+    need(bundle["valid_until"] > now, "trust.json has expired")
+    entry = next((k for k in bundle["keys"] if k["public_key"] == public), None)
+    need(entry, "trust.json does not list minisign.pub")
+    need(entry["not_after"] > now, "minisign.pub has expired, says trust.json")
+    need(entry["id"] not in bundle["revoked"], "minisign.pub is revoked, says trust.json")
+    return commit
+
+
+def booted(iso, tools):
+    """The UKI the firmware starts from <iso>: EFI/BOOT/BOOTX64.EFI of the one ESP that both the
+    El Torito entry (a CD) and the partition table (a USB stick, F136) lead to."""
+    with open(iso, "rb") as f:
+        def at(offset, size):
+            f.seek(offset)
+            return f.read(size)
+        record = at(17 * 2048, 2048)
+        need(record[:7] == b"\0CD001\1" and record[7:30] == b"EL TORITO SPECIFICATION", "no El Torito boot record")
+        catalog = at(struct.unpack_from("<I", record, 71)[0] * 2048, 64)
+        need(catalog[:2] == b"\1\xef" and catalog[32] == 0x88, "no EFI entry in the boot catalog")
+        esp = struct.unpack_from("<I", catalog, 40)[0] * 2048
+        gpt = at(512, 512)
+        need(gpt[:8] == b"EFI PART", "no partition table")
+        table, count, size = struct.unpack_from("<QII", gpt, 72)
+        entries = [at(table * 512 + i * size, size) for i in range(count)]
+        starts = [struct.unpack_from("<Q", e, 32)[0] * 512 for e in entries if e[:16] == ESP]
+        need(starts == [esp], "the partition table and the boot catalog do not lead to one ESP")
+    done = tools.run({"/iso": iso}, "mcopy", "-i", f"/iso@@{esp}", "::EFI/BOOT/BOOTX64.EFI", "-", stdin=subprocess.DEVNULL)
+    need(done.returncode == 0, "cannot read the UKI")
+    return done.stdout
+
+
+def sections(uki, name):
+    """The content of every section <name> of a PE file."""
+    pe = struct.unpack_from("<I", uki, 60)[0]
+    need(uki[:2] == b"MZ" and uki[pe:pe + 4] == b"PE\0\0", "what it boots is not a PE file")
+    count, optional = struct.unpack_from("<H12xH", uki, pe + 6)
+    found = []
+    for i in range(count):
+        title, length, _, raw, offset = struct.unpack_from("<8sIIII", uki, pe + 24 + optional + 40 * i)
+        if title.rstrip(b"\0") == name:
+            found.append(uki[offset:offset + min(length, raw)])
+    return found
+
+
+def root_os_release(initrd, tools):
+    """etc/os-release of the root filesystem, a cpio archive packed with xz or zstd (INITRD_COMPRESS).
+    What follows the archive comes with it: zeros, or a second archive, which the kernel would unpack over the first."""
+    unpack = "zstd -dc" if initrd[:4] == b"\x28\xb5\x2f\xfd" else "xzcat"
+    done = tools.run({}, "sh", "-o", "pipefail", "-c", unpack + " | { cpio -i --to-stdout etc/os-release 2>/dev/null && cat; }",
+                     input=initrd)
+    need(done.returncode == 0, "cannot read its root filesystem")
+    return done.stdout
+
+
+def check_iso(iso, variant, r, epoch, commit, tools):
+    uki = booted(iso, tools)
+    command = [text.rstrip(b"\0").decode() for text in sections(uki, b".cmdline")]
+    need(command == [r["CMDLINE"]], f"not a release image, its command line is {command}")
+    release, initrd = sections(uki, b".osrel"), sections(uki, b".initrd")
+    need(len(release) == len(initrd) == 1, "not one os-release and one root filesystem in it")
+    # `./build.sh iso` takes the root filesystem that is there, whatever commit that is of.
+    for place, text in (("UKI", release[0]), ("root filesystem", root_os_release(initrd[0], tools))):
+        fields = dict(line.split("=", 1) for line in text.rstrip(b"\0").decode().splitlines())
+        for key, wanted in (("BUILD_ID", commit), ("BUILD_DATE", epoch), ("ID", r["PRODUCT_ID"]), ("VARIANT_ID", variant),
+                            ("VERSION_ID", r["PRODUCT_VERSION"]), ("CHANNEL", r["CHANNEL"])):
+            need(fields.get(key) == wanted, f"the {key} of its {place} is {fields.get(key)}, not {wanted}")
+
+
+def check_sbom(path, variant, r, commit):
+    with open(path, encoding="utf-8") as f:
+        about = json.load(f)["metadata"]
+    need(about["component"]["version"] == r["PRODUCT_VERSION"], "it is of another version")
+    for name, wanted, what in (("recipe-lock-sha256", sha256(os.path.join(ROOT, r["locks"][variant])), r["locks"][variant]),
+                               ("build-id", commit, "commit " + commit)):
+        need({"name": f"{r['PRODUCT_ID']}:{name}", "value": wanted} in about["properties"], f"it is not of {what}")
+
+
+def verify(directory, tools):
+    comment = tools.signed(os.path.join(KEYS, "minisign.pub"), os.path.join(directory, SUMS))
+    with open(os.path.join(directory, SUMS), encoding="ascii") as f:
+        sums = {name: digest for digest, name in (line.rstrip("\n").split("  ", 1) for line in f)}
+    need(set(os.listdir(directory)) == {*sums, SUMS, SUMS + ".minisig"}, f"the files are not those {SUMS} names")
+    for name, digest in sums.items():
+        need(sha256(os.path.join(directory, name)) == digest, f"{name} is not the file {SUMS} names")
+    return f"{len(sums)} files, signed: {comment}"
+
+
+def sign(r, tag, key, directory, tools):
+    need(not os.path.lexists(directory), f"{directory} exists already")
+    need(os.path.isfile(key) and os.path.getsize(key), "the key file is missing or empty")
+    commit = check(r, tag, tools)
+    epoch = output("git", "log", "-1", "--format=%ct").strip()
+    files = {name: os.path.join(KEYS, name) for name in ("trust.json", "trust.json.minisig")}
+    for variant in r["VARIANTS"]:
+        out = os.path.join(ROOT, "out", "" if variant == r["VARIANT"] else variant, r["PRODUCT_ID"])
+        name = f"{r['PRODUCT_ID']}-{variant}-{r['PRODUCT_VERSION']}"
+        for kind in ("iso", "cdx.json"):
+            files[f"{name}.{kind}"] = f"{out}.{kind}"
+
+    stage = tempfile.mkdtemp(dir=os.path.dirname(os.path.realpath(directory)), prefix=".release.")
+    try:
+        # The copies are what is checked and signed.
+        for name, source in files.items():
+            need(os.path.isfile(source), f"{name}: no {os.path.relpath(source, ROOT)}")
+            need(0 < os.path.getsize(source) < LIMIT, f"{name} is empty or not under 2 GiB, the limit of GitHub")
+            shutil.copyfile(source, os.path.join(stage, name))
+        for variant in r["VARIANTS"]:
+            name = f"{r['PRODUCT_ID']}-{variant}-{r['PRODUCT_VERSION']}"
+            for kind, checked in (("iso", lambda p: check_iso(p, variant, r, epoch, commit, tools)),
+                                  ("cdx.json", lambda p: check_sbom(p, variant, r, commit))):
+                try:
+                    checked(os.path.join(stage, f"{name}.{kind}"))
+                except (Refused, LookupError, ValueError, struct.error) as error:
+                    raise Refused(f"{name}.{kind}: {error}") from error
+            print(f"release: {name}: a release image of this commit")
+        with open(os.path.join(stage, SUMS), "w", encoding="ascii") as f:
+            f.writelines(f"{sha256(os.path.join(stage, name))}  {name}\n" for name in sorted(files))
+        comment = f"{r['PRODUCT_ID']} {r['PRODUCT_VERSION']} {r['CHANNEL']} {commit}"
+        # minisign writes the signature with the owner of the container: it is made again here.
+        with tempfile.TemporaryDirectory() as new:
+            done = tools.run({"/key": key, "/sums": os.path.join(stage, SUMS), "/new": new},
+                             "minisign", "-S", "-s", "/key", "-m", "/sums", "-x", "/new/sig", "-t", comment)
+            need(done.returncode == 0, "minisign cannot sign with this key")
+            shutil.copyfile(os.path.join(new, "sig"), os.path.join(stage, SUMS + ".minisig"))
+        # Also: is the key the private half of minisign.pub?
+        told = verify(stage, tools)
+        os.chmod(stage, 0o755)
+        os.rename(stage, directory)
+        print(f"release: {directory}: {told}")
+    except BaseException:
+        shutil.rmtree(stage)
+        raise
+
+
+def main():
+    usage = {"check": 1, "sign": 3, "verify": 1}
+    command, args = (sys.argv + [""])[1], sys.argv[2:]
+    if usage.get(command) != len(args):
+        print(__doc__.split("\n\n")[0], file=sys.stderr)
+        return 2
+    try:
+        r = recipe()
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Tools(r, directory)
+            if command == "check":
+                check(r, *args, tools)
+                print(f"release: {args[0]} is this checkout, and keys/release is ready")
+            elif command == "sign":
+                sign(r, *args, tools)
+            else:
+                print(f"release: {args[0]}: {verify(*args, tools)}")
+    except (Refused, LookupError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"release: {error if isinstance(error, Refused) else repr(error)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+sys.exit(main())

@@ -5,6 +5,7 @@
 # Using Rang OS
 
 - [Agent definitions](agents.md)
+- [Theme and UI scale](theme.md)
 - [Recovering an installed system](recovery.md)
 
 # Policies and releases
@@ -15,3 +16,10 @@
 # Contributing
 
 - [Building this documentation](building-documentation.md)
+- [Agent context and skills](agent-context.md)
+
+# Maintainer runbooks
+
+- [Releasing the ISO](release.md)
+- [Release keys and rotation](key-rotation.md)
+- [Signed package repository](apk-repository.md)

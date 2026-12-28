@@ -3,16 +3,17 @@ name: os-views
 description: Write, check or fix a view, a small text interface over commands, run by vw. Use for a panel or a dashboard.
 ---
 
-A view is a text file ending in .view:
+A view is a file ending in .view:
 
 ```view
 view "Disk"
 table fs <- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt  every 10s
-button "Unmount" -> umount -- {fs.mnt!}  confirm
+button "Unmount" -> umount -- {fs.mnt!}  root
 ```
 
 - Kinds: text table list form field button toggle slider chart log image.
-- A source or action is a command and its arguments, never a shell line. The bar starts a stage (lines, json, sep, cols, skip), not a pipe.
-- After every edit: `vw check <file.view>`. It prints file:line:col and the error; fix those lines.
-- One snapshot: `vw run --once <file.view>`. On a terminal: `vw run <file.view>`.
-- If `vw` is not found, this system has no views: say so.
+- A source or action is a command with arguments, never a shell line. A bar starts a stage (lines, json, sep, cols, skip), not a pipe.
+- A last word root: run as root, if the person agrees. Never sudo or doas.
+- After every edit: `vw check <file.view>`; fix the lines it names.
+- Once: `vw run --once <file.view>`. Live: `vw run <file.view>`.
+- No `vw`: this system has no views; say so.

@@ -18,7 +18,7 @@
 //! The order is fixed, and every step refuses or goes on: who it is, what it asks, its turn, what
 //! would be run, what the rules say, the question, the line in the log, the act, how it ended.
 //! What is run has a fixed environment, `/` as its directory and no input; no shell is involved.
-use crate::{agent::json_string, cnf, mise, pkg, privtty, sha256, sub, vaultd, vendor};
+use crate::{agent::json_string, cnf, mise, pkg, privtty, sha256, sub, vaultd, vaultwifi, vendor};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_int, c_void};
 use std::fs::{File, OpenOptions};
@@ -484,6 +484,8 @@ pub struct Act {
     pub pass: Option<String>,
     /// What came with a request of the vault; for an entry, decrypted.
     pub data: Vec<u8>,
+    /// The files that a `vault-wifi-load` is about, and what was in them.
+    pub wifi: vaultwifi::Plan,
 }
 
 /// A program of the system with the environment every act gets, and nothing of the asker's.
@@ -554,7 +556,7 @@ fn plan(r: &Request, list: &[Kept]) -> Result<Act, (u8, String)> {
     let usage = |s: &str| Err((2, format!("usage: rang priv {} {s}", r.verb)));
     let no = |s: String| Err((1, s));
     let ao = |word: &str| -> Vec<String> { [pkg::HELPER, word, "--"].iter().map(|s| s.to_string()).chain(r.args.iter().cloned()).collect() };
-    let mut act = Act { verb: r.verb.clone(), args: r.args.clone(), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(&r.verb)).then(|| format!("{} is asked each time", r.verb)), pass: None, data: r.data.clone() };
+    let mut act = Act { verb: r.verb.clone(), args: r.args.clone(), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(&r.verb)).then(|| format!("{} is asked each time", r.verb)), pass: None, data: r.data.clone(), wifi: vaultwifi::Plan::default() };
     match r.verb.as_str() {
         "pkg-add" | "pkg-del" => {
             let add = r.verb == "pkg-add";
@@ -698,6 +700,8 @@ pub const TOLD: u8 = b'm';
 pub const OUT: u8 = b'o';
 pub const ERR: u8 = b'e';
 pub const EXIT: u8 = b'x';
+/// It runs now: the exit status that comes is that of the program. Without this it was not run.
+pub const RUNS: u8 = b'r';
 /// The exit status of what was refused (D03.14).
 pub const DENIED: u8 = 3;
 
@@ -758,7 +762,12 @@ impl Client {
         Until(&self.0, Instant::now() + Duration::from_secs(5))
     }
     fn tell(&mut self, kind: u8, bytes: &[u8]) -> bool {
-        self.until().write_all(&[&[kind], &(bytes.len() as u32).to_be_bytes()[..], bytes].concat()).is_ok()
+        let told = self.until().write_all(&[&[kind], &(bytes.len() as u32).to_be_bytes()[..], bytes].concat()).is_ok();
+        if !told {
+            // Never a word after one that is missing: without RUNS an exit status is a refusal.
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
+        }
+        told
     }
     /// It has said all it may say: anything but silence is the end of it.
     fn there(&mut self) -> bool {
@@ -965,7 +974,7 @@ impl Daemon {
         drop(files);
         let to = |n: usize| outputs[n].1.try_clone().map(|f: File| Stdio::from(f)).map_err(text);
         let mut child = tool(PRIV_RUN).arg("--").args(&act.run).stdout(to(0)?).stderr(to(1)?).spawn().map_err(text)?;
-        let mut listening = true;
+        let mut listening = client.tell(RUNS, b"");
         loop {
             let ended = child.try_wait().map_err(text)?;
             let mut buf = [0u8; 8192];
@@ -1016,6 +1025,16 @@ impl Daemon {
         done.map_or_else(|e| (1, e), |()| (0, String::new()))
     }
 
+    /// The Wi-Fi networks for the vault: encrypted, so nothing is asked. It is in the log.
+    fn wifi(&self, uid: u32, by: &str, only: &[String], client: &mut Client) -> (u8, String) {
+        let done = vaultd::wifi(Path::new("/"), only.first().map(String::as_str)).and_then(|(entries, names, said)| {
+            self.write(&format!("\"event\":\"{}\",\"uid\":{uid},\"by\":{},\"entries\":[{}]", vaultd::WIFI_SAVE, js(by), names.iter().map(|n| js(n)).collect::<Vec<_>>().join(",")))?;
+            client.tell(OUT, &entries);
+            Ok((u8::from(!said.is_empty()), said.join("\n")))
+        });
+        done.unwrap_or_else(|e| (1, e))
+    }
+
     fn serve(&self, conn: UnixStream) {
         let Some((uid, pid)) = peer(&conn) else { return };
         let by = chain(pid);
@@ -1038,6 +1057,7 @@ impl Daemon {
                 let file = |f| std::fs::read_to_string(f).unwrap_or_default();
                 match account(uid, &file("/etc/passwd"), &file("/etc/group")) {
                     Ok(_) if r.verb == vaultd::KEEP => self.keep(uid, &by, &r.data),
+                    Ok(_) if r.verb == vaultd::WIFI_SAVE => self.wifi(uid, &by, &r.args, &mut client),
                     Ok(who) => self.request(uid, &who, &by, &r, &mut client),
                     Err(e) => (DENIED, format!("refused: {e}")),
                 }
@@ -1137,7 +1157,7 @@ mod tests {
         words.iter().map(|s| s.to_string()).collect()
     }
     fn act(verb: &str, args: &[&str]) -> Act {
-        Act { verb: verb.into(), args: w(args), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(verb)).then(String::new), pass: None, data: Vec::new() }
+        Act { verb: verb.into(), args: w(args), run: Vec::new(), effect: Vec::new(), once: (!may_be_allowed(verb)).then(String::new), pass: None, data: Vec::new(), wifi: vaultwifi::Plan::default() }
     }
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("privd-{name}-{}", std::process::id()));
@@ -1160,6 +1180,20 @@ mod tests {
         for bad in ["\"a", "\"\\x\"", "\"\\u{110000}\"", "\"\\u{}\""] {
             assert!(split(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_client_that_missed_a_word_gets_no_other() {
+        let (to, mut from) = UnixStream::pair().unwrap();
+        let mut client = Client(to);
+        assert!(client.tell(TOLD, b"waiting"));
+        assert!(!client.tell(OUT, &vec![0; 8 << 20])); // nobody reads: it is given up after its time
+        // Now there is room again: an exit status here would be read as a refusal.
+        let mut all = Vec::new();
+        from.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let _ = from.read_to_end(&mut all);
+        assert!(!client.tell(EXIT, &[0]));
+        assert!(all.starts_with(b"m\0\0\0\x07waitingo") && from.read(&mut [0]).unwrap() == 0);
     }
 
     #[test]

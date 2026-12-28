@@ -110,6 +110,11 @@ pub fn run(o: &Opts) -> u8 {
     }
     let mut model = Model::new(view);
     model.confirm_all = view_core::imported(&src);
+    // The hash is of what was read, not of what the file is later. It stands first: a request
+    // has room for 300 characters.
+    let file = std::fs::canonicalize(&path).unwrap_or(path);
+    let origin = format!("view sha256={} {}", crate::sha256::hex(src.as_bytes()), file.display());
+    model.origin = origin.chars().take(300).collect();
     if o.once {
         let (snapshot, ok) = model.run_once();
         print!("{snapshot}");

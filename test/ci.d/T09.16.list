@@ -1,0 +1,2 @@
+# T09.16 on two installed disks (one install, two starts), with an HTTPS server of git in the test: git push gets its token from the vault after the question on console 12 and does not ask in the terminal after a no, git's own `store` gets nothing, and the passphrases of the saved Wi-Fi networks go through the vault to NetworkManager on the other disk.
+test/vault-use.sh

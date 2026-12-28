@@ -21,7 +21,7 @@ The image recipe defines three variants:
 | --- | --- |
 | `core-vm` | Virtual machines and automated tests |
 | `core-hw` | Laptop-oriented system without a graphical session |
-| `desktop` | Laptop-oriented system with a Wayland session |
+| `desktop` | Live image with a Wayland session (installed desktop is not yet available) |
 
 Start in a virtual machine. Do not assume that passing the virtual-machine
 tests establishes support for a particular physical computer. Installation
@@ -41,7 +41,6 @@ hardware.
 - [Building this documentation](building-documentation.md) explains how to
   build and contribute to the book.
 
-The repository's README contains the current build, boot, and installation
-instructions while the dedicated tutorials and command reference are being
-written. The design and task plan describe intended behavior, not a guarantee
-that every feature is implemented.
+The repository README describes the current build and installation workflow.
+Use the chapters in the sidebar for detailed guidance. The design and task plan
+describe intended behavior, not a guarantee that every feature is implemented.

@@ -2,7 +2,11 @@
 
 The source of this book lives in `docs/`, alongside the source code. The book
 configuration is `book.toml` at the repository root. The table of contents is
-`docs/SUMMARY.md`; add a chapter there when you add a public documentation page.
+`docs/SUMMARY.md`; add a chapter there when you add a public documentation page. The book includes
+top-level user guides, policies and maintainer runbooks. Raw man-page sources
+under `docs/man/`, example agent definitions under `docs/agents/`, transcripts,
+and plain-text keyboard reference files are repository resources, not standalone
+book chapters.
 
 ## Build locally
 

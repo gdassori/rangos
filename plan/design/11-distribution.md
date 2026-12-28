@@ -16,7 +16,7 @@ local-model catalogue (6), networking stack (3).
 - 1.18: "dobbiamo supportare rete on install, o la distro non puo' lavorare ... wifi e ethernet"
   [network at install time, Wi-Fi and Ethernet] and "e vogliamo il comando 'ip'".
 - 1.6: Claude Code logged in with the user's subscription, device flow on the TTY, no API key.
-- Hybrid ISO today: 25 MB, ESP exposed as GPT (xorriso `-isohybrid-gpt-basdat`; design.md D2/2.5),
+- Hybrid ISO: 25 MB, ESP exposed as GPT (until 2026-12-28 this was only believed: there was no partition table, F136),
   boots as CD-ROM and as a USB disk in QEMU (task 2.4). Real USB not yet verified (task 5.2).
 
 ## Evidence base
@@ -99,7 +99,15 @@ local-model catalogue (6), networking stack (3).
 - Requirement on views: `vw run --until <path>` exits 0 when the file appears (T07.3 adds it).
 
 ### D11.2 Writing the USB stick
-- The ISO is a hybrid image: `dd`-able as is (GPT + ESP, 25 MB `core-vm`; `core-hw`/`desktop` larger).
+- The ISO is a hybrid image: `dd`-able as is (GPT + ESP, 29 MB `core-vm`; `core-hw`/`desktop` larger).
+  Since F136: a protective MBR and a GPT (xorriso `-efi-boot-part --efi-boot-image`) whose one ESP is the very file the
+  El Torito entry leads to, so there is one copy and the ISO grew by 32 KiB. The rest of the ISO is in two more entries
+  ("Gap0", "Gap1", read-only basic data). The GUIDs come from the time of the build: the same in every copy of one build,
+  so all sticks of one build count as the live medium and none is offered as a target; nor is a disk of which it cannot be
+  told whether it is the medium (D04.12, F141). On a stick larger than the ISO the
+  backup GPT is where the main one says it is, at the end of the image and not of the stick: the firmware and the kernel
+  take the main one, `sgdisk -v` names it as a problem. Rejected: `-append_partition` (the same table and size, but the
+  ESP is then no file of the ISO any more).
   Instructions on the site, one block per OS, each ending in the checksum and signature check:
   | Host | Tool | Command or steps |
   |---|---|---|
@@ -118,7 +126,9 @@ local-model catalogue (6), networking stack (3).
 - Why. A single dd-able image keeps instructions short; our script closes the "wrote to the wrong
   disk" and "corrupt download" failure modes. Rejected: a graphical writer of our own (a GUI per
   OS); a Windows `.exe`.
-- Evidence: hybrid layout measured (design.md 2.4, 2.5); real USB boot **not verified** (task 5.2, T11.2).
+- Evidence: `test/usb-stick.sh`, every run of CI: the table of every variant by `sgdisk -v` and by its bytes, and starts as a
+  USB disk with the El Torito record destroyed. The earlier evidence (design.md 2.4, 2.5) was OVMF reading El Torito from a
+  disk. Real USB boot **not verified** (task 5.2, T11.2).
 
 ### D11.3 First run
 After the first boot of an installed system the user lands in the agent window (D4) and sees
@@ -167,6 +177,26 @@ never asks for root.
   no `rollback_index`/`min_rollback_index`/`trust_epoch` to publish any more. It may still exist in a reduced form purely to
   describe *the ISO* (a release's version, its sha256, its `minisig`) if 09/10 want one for the release workflow's own bookkeeping,
   but it is no longer consumed by a per-machine updater.
+- The release of the ISO as built (T11.5, 2026-12-28; `docs/release.md`). The files of 1. are `<id>-<variant>-<version>.iso` and
+  `.cdx.json` (the SBOM) per variant, the trust bundle (`trust.json`, `.minisig`, 09 D09.3), `SHA256SUMS` and `SHA256SUMS.minisig`.
+  - One script, `scripts/release`, makes and checks them; the workflow only says who may do what: `build` (reads), `sign` (reads,
+    the environment `release`, the only job with the key), `publish` (writes, no key). `test/release.sh` runs the script in CI.
+  - No JSON manifest, not even a reduced one: `SHA256SUMS` has the hashes, the names have variant and version, and minisign's
+    signed trusted comment has product, version, channel and commit, which is what the rebuild (09 T09.9) and the USB writer
+    (D11.2) need. A `valid_until` would have to be signed anew all the time for files that do not change.
+  - The script refuses an ISO by what it boots: the UKI is read from the one ESP that the El Torito entry and
+    the partition table must both lead to, and its command line must be the
+    recipe's (no `os.test=1`, T09.11), its `os-release` of this version, variant, channel and commit.
+    The commit is `BUILD_ID`, which the build takes from git (`-dirty` after it for a changed tree, `unknown` without git):
+    the time of the commit does not tell two commits of one second apart. It is read in the UKI and in the root filesystem
+    inside it, since a new UKI can be made around an older root, and in the SBOM.
+    There is no flag that lets a test image through: the test makes release images of CI's root filesystems instead.
+  - The upload is a draft: a person looks at it, and the rebuild can compare it, before anybody can download it.
+  - Nothing goes to GitHub Pages: the files are on the release, and `gh-pages` belongs to the reports of CI (`vm.yml`).
+  - The limit is confirmed: each file under 2 GiB, 1000 files per release, no limit on the total or the traffic (GitHub's
+    documentation, "About releases", read on 2026-12-28).
+  - Not there: `sources.txt` and the licence texts (with the owner, T01.1), the reproducibility report (T09.9), and the `.apk`
+    files of the locks (02 D02.6 wants them kept per release: they are needed once the mirror drops a version).
 - Why. `apk`'s own repository format and signature check already solve "serve signed packages, verify them on the client" for the
   installed system (09 D09.13/D09.14); building a second bespoke manifest format on top, as the old design did, duplicated work
   that only made sense when there was an A/B floor to publish.
@@ -177,7 +207,7 @@ never asks for root.
 - Release artifacts per version, uploaded by the release workflow:
   `<id>-<variant>-<version>.efi`, `.iso`, pack images `<pack>-<id8>.sqfs` (area 2, X2), `SHA256SUMS`,
   `SHA256SUMS.minisig`, `sbom.json`, `sources.txt`, and the reproducibility report (D10.4).
-  GitHub Releases limits an asset to 2 GiB (estimate from memory; T11.5 verifies): our files
+  GitHub Releases limits an asset to 2 GiB (confirmed, see above): our files
   are far smaller (20-250 MB).
 - Manifest `manifest/<channel>.json` (`stable.json`, `beta.json`), served by GitHub Pages at
   `https://<org>.github.io/<repo>/updates/`, signed detached with minisign (key and rotation in
@@ -302,7 +332,7 @@ never asks for root.
 
 ## Risks
 - R11.1 Installer erases the wrong disk. Likelihood low, impact very high. Mitigation: hide the live media, typed disk name, argv shown, tests with decoy disks (T11.3). Unaffected (arguably higher stakes now: the target disk also becomes the running system immediately via apk, not a reviewable image copy).
-- R11.2 Hybrid ISO fails on real firmware. Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
+- R11.2 Hybrid ISO fails on real firmware (certain in part until F136: it had no partition table). Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
 - R11.3 Wi-Fi fails at install on some chipsets (firmware missing in the live pack). Likelihood medium, impact high. Mitigation: live media carries the full firmware set (area 3; "live pack" wording kept loosely since the live medium was never actually split into packs, 02 D02.4 note); tethering via USB Ethernet documented. Unaffected otherwise.
 - R11.4 Superseded in part by ruling 1.24: "block updates" no longer means "no new signed manifest" (there is none to fetch, D11.4) but "no `apk update`/`apk upgrade` against our repo or Alpine's mirror"; likelihood and mitigation (a mirror, no hard dependency to boot) are otherwise unchanged. The ISO half (GitHub Releases rate limits for downloading the installer) is unaffected.
 - R11.5 Narrowed by ruling 1.24: now about the **ISO's** minisign key (D11.5) and the **apk repo** key (09 D09.13) separately — two keys where there used to be one manifest key doing this job; loss/leak of either is still low-likelihood/very-high-impact, mitigated by 09's rotation/revocation (D09.3 extended to D09.13).

@@ -1,6 +1,6 @@
 # Signed package repository (T09.12)
 
-The repository uses the third key family of [D09.13](../plan/design/09-security.md#d0913-the-projects-own-apk-repository-key-ruling-124x214-x215):
+The repository uses the third key family of [D09.13](https://github.com/gdassori/rangos/blob/main/plan/design/09-security.md#d0913-the-projects-own-apk-repository-key-ruling-124x214-x215):
 an **abuild-format RSA package/index key**, not the ISO manifest key or the
 machine Secure Boot key. `stable` and `beta` are branches of a single trust
 domain, not separately keyed repositories. This document and the staging

@@ -91,7 +91,8 @@ The binaries are `vw` and `vw-gui` (X1; closes F7: `view` collides with vim's `/
   waits at most `min(max(every, 2s), 30s)` (a source without `every` runs once at start),
   applies the stages, and posts the rows. Overlap is skipped: a slow source delays its next
   tick, never doubles. While a refresh is running the widget keeps its old rows and its selection
-  is kept by row key (first column value), not index. A failed refresh keeps the old rows,
+  is kept by row key (first column value), not index; of several rows with that key it stays on the
+  one that has most in common with the row it was on. A failed refresh keeps the old rows,
   dims them, and shows `stale (exit 3, 12s ago)` in the widget header. `log` streams
   line-by-line into a 2000-line ring buffer, follows the tail until the user scrolls up, and the
   process is killed (SIGTERM, then SIGKILL after 2 s) when the view exits. `chart` keeps the
@@ -282,13 +283,41 @@ already use for their own `/data/*` paths:
 - Rejected: a database (not readable, not diffable); one file for all usage and views.
 
 ### D07.9 Security
-- Actions run as the **user**. A view cannot contain `sudo` or `doas` as a literal first word of
-  an action: the checker errors (`privileged actions are declared with 'root'`). Views 1.1 adds the
-  modifier `root` (last on the line, with `confirm` implied): the runtime then does not exec
-  the argv itself but submits it to the **area-6 approval broker**, which shows its own
-  prompt (argv, source "view <name>", hash of the view file), applies the policy, and runs it.
-  Interface needed from area 6: a client call taking an argv and a context string, returning the
-  exit status and output. Until it exists, `root` actions are refused (`not run: no broker`).
+- Actions run as the **user**. `sudo` or `doas` as the first word of a command, by name or by path, is an
+  error of `vw check`, in a source as well: neither has a terminal to ask on there, and where a rule of doas
+  lets it through without a password, a timer would run as root. It is a hint for who writes the view, no
+  barrier: `env doas` passes, and runs into the same doas as any program of the user.
+- **The modifier `root`** (views 1.1; last on the line, `confirm` implied). The view asks, with the argv, and
+  after its yes does not run it: it hands it to the approval broker (D06.8, `view-core/src/broker.rs`). As
+  built (T07.9; it wins over the sketch of D06.8 and the one that stood here):
+  - It becomes the verb `exec`, always, with the argv the runtime rule made (D07.3), word for word: no shell, a
+    value of a row is one argument, one that could be an option is refused before anybody is asked. It is never
+    turned into another verb (`rc-service x start` into `service start x`): what the view shows is what is
+    asked and what is run. The broker puts the whole path of the program in the place of its name, looked up
+    where root's programs are and not in the `PATH` of the user, and refuses one that others can change.
+  - The question shows the real argv and, from the kernel, `/usr/bin/vw` as who asks. That it comes from a view
+    is the reason of the request, `view sha256=<hash> <file>`, under "It says, and nobody has checked it": any
+    program of the user can send the same words, and the daemon opens no file of the user to look. The hash
+    is of the bytes `vw` read, not of what the file is later. It is in the log with the argv, so that a request
+    can be matched with a version of the view afterwards; it is no reason for a yes. The title and the
+    labels, which are what a bad view would say, are not in the question.
+  - No rule comes with it: the shipped policy asks for everything. An "always" the person gives is the
+    broker's, for that exact argv, whoever asks for it; the view still asks first.
+  - What the view shows: the broker's own line while it waits (`waiting for the person at the machine: the
+    question is on console 12`), then `running as root`, then the exit status of the program. What was not run
+    is `not run:` and the reason in words: `denied`, `no answer in 120 s`, `refused: ...`, `no broker`. The
+    client status 3 stands for all of these and can be the program's as well; so the daemon says when the
+    program starts (one more kind of message, `RUNS`), and nothing is guessed from a number.
+  - `not run` stands only for what is certain: nobody was there to ask, the view refused it itself, the request
+    did not reach the broker whole (it runs none that is cut), or the broker's own refusal came to its end. The
+    broker starts the program and then says so; when it goes away after it had the request and before that,
+    the view shows `not known whether it ran: look before you do it again`, and when it goes away later `the broker
+    went away, the command may still run`. `rang priv` makes the same difference. The broker says nothing more
+    to a client that missed a word of it.
+  - The view waits without a limit of its own. The broker ends a question after its time; once it runs, the
+    broker carries it to its end whatever becomes of the view, and a "timeout" here would be false. To leave the
+    view takes an open question away.
+  - An imported view (D07.11) gets nothing as root: refused before the question.
 - No shell anywhere: the runtime uses `execvp`; `sh -c` stays a warning in `check`; the shipped
   views and gallery policy forbid it (CI lint, D07.10).
 - Environment of children: cleaned (`PATH`, `HOME`, `LANG`, `TERM` only, plus the tty-less
@@ -309,7 +338,7 @@ already use for their own `/data/*` paths:
   `power` (battery), `audio` and `bluetooth` (desktop). The installer views live in the installer
   package (D11.1), not in the launcher.
 - `vw lint --policy` (CI and gallery): fails on `sh|bash -c`, `curl|wget` in actions, any literal
-  `sudo|doas`, a `root` action without `confirm`, a source with `every` < 2s, a file over 80
+  `sudo|doas`, a source with `every` < 2s, a file over 80
   lines, a missing `#! vw` for views using 1.1 syntax.
 
 ### D07.11 Sharing (optional, v1.0 minimal)

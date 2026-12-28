@@ -23,6 +23,9 @@ back up and restore user data and /etc (restic) (owned by T04.5).
 .B vault
 passwords and tokens, encrypted one by one, in git (owned by T09.15).
 .TP
+.B remote
+git remotes of your own: /etc, files of the home, the vault (owned by T09.17).
+.TP
 .B usb
 write and verify an installer image to a USB disk (owned by T11.7).
 .TP
@@ -141,6 +144,9 @@ Prints the rows the launcher shows for the typed line \fItext\fR (one argument: 
 The order: a name equal to the word, then a name starting with it, then a word inside the name starting with it, then a name holding its letters in order, then (from three letters on) a description holding it; inside each of these, programs and apps, then views, then system actions, then what can be installed; then pinned rows, then the rows used most and most recently, then the shorter name. The whole name of a system action that does something in this version is that action first, above a program with the same name, which is the next row: \fBreboot\fR asks and runs \fBrang power reboot\fR. \fBpoweroff\fR, \fBhalt\fR and \fBshutdown\fR are names of \fBpower off\fR, \fBlogout\fR of \fBlog out\fR. With arguments, or not typed in full, the program is first. A row from the user's own directories is marked \fBuser\fR and comes after a row of the system with the same name.
 .IP
 What Enter would run is an argv whose first element is an absolute path; every other element is a word of the line or of the row's own command, never a string read by a shell. The one exception is the row \(lqRun in a shell\(rq, shown first when the line holds |, >, &&, ; or $( outside quotes: it hands the line, as one argument after \-lc, to the login shell of the account, which is read from /etc/passwd for the user the launcher runs as (when that names no shell that can be run, the row says so and runs nothing). With \-\-json the output is an array, one row per line, each with \fBkind\fR, \fBname\fR and, for a row that runs something, \fBargv\fR first; \fBaction\fR is run, offer, alias, note or none (with \fBerror\fR saying why; the \fBargv\fR of a system action that is not built is there too). For an offer \fBao\fR is asked: the row has \fBinstall_argv\fR and \fBtry_argv\fR as \(lqao which \-\-json\(rq gives them, or \fBno_install\fR with the reason. The first row, on which Enter acts when no other was chosen, has \fBdefault\fR with its place, 0.
+.TP
+.B rang launcher query --json --state
+Reports the current configured theme, palette, gradient and motion duration from the same read-only UI state as rang theme --json. It does not open a window or measure a frame. The foot-hosted skin uses the generated palette and does not animate; the surface skin is a separate task.
 .TP
 .B rang launcher bench \fR[\-\-json]
 Measures the launcher on a made-up system of 15000 rows written under the temporary directory and removed afterwards: \fBindex_ms\fR, the time to read all the rows when they were read before (the 95th percentile of 20 runs; budget 30), and \fBkeystroke_p95_ms\fR, the time from a typed line to its rows (the 95th percentile of 600 lines; budget 16). Exit status 1 when over a budget. It uses no network.
@@ -409,7 +415,8 @@ is in the system log too.
 What is asked without a rule, and the time for an answer, is in priv.policy in the directory of
 the product in /etc: lines \(lqallow|ask|deny \fIrequest\fR\(rq and \(lqtimeout \fIseconds\fR\(rq. As shipped, everything is asked.
 .PP
-Exit status: that of what was run; 1 it failed; 2 usage error; 3 denied, or no answer.
+Exit status: that of what was run; 1 it failed, or the daemon went away and the message says what is not known;
+2 usage error; 3 denied, or no answer.
 .SH THE QUESTION ON CONSOLE 12, AND A FALSE ONE
 A program of the account can draw anything on the terminal it has, a question that looks like
 this one too, and read the password that is typed there. The real question shows \fBthree words
@@ -443,15 +450,53 @@ The copy reads: PASSAGE_IDENTITIES_FILE=\fIcopy\fR passage show \fIname\fR, with
 \(lqvault\-entry: \fIname\fR\(rq, which rang vault leaves out: a secret that is a whole file has to lose this line, and the
 line end before it.
 .PP
-Another machine: \fBrang vault import\fR \fIcopy\fR, then \(lqgit clone \fIaddress\fR ~/.passage/store\(rq. The first
-machine names that address with \(lqgit \-C ~/.passage/store remote add origin \fIaddress\fR\(rq. \fBsync\fR never forces anything: an
+Another machine: \fBrang vault import\fR \fIcopy\fR, then \fBrang remote set vault\fR \fIaddress\fR, as on the first machine, and
+\fBrang remote pull vault\fR. \fBsync\fR is \fBrang remote push vault\fR (see REMOTE). It never forces anything: an
 entry that was changed on both machines keeps its name here, and the other one stays beside it as \fIname\fR.\fIcommit\fR.
+.PP
+\fBgit\fR gets its logins from the vault after \(lqgit config \-\-global credential.helper '!rang vault git'\(rq. The entry
+\fBgit/\fIhost\fR is the one for https://\fIhost\fR, with the port if the address has one: the password or token is
+its first line, the user a line \(lqlogin: \fIname\fR\(rq below it, if the address does not say who. Each time console 12 asks, with the host. After a no
+git stops, and does not ask in the terminal. For any other host, and for an address without encryption, the vault has no answer and git goes on
+without it. It takes git 2.46 or newer.
+.PP
+\fBwifi\-save\fR keeps the networks that have one passphrase as wifi/\fInetwork\fR; it asks nothing, since root encrypts them.
+\fBwifi\-load\fR gives them back, on this machine or another one, after a question that says of each network whether it is new and
+whether a passphrase saved here is replaced. A network with a login of its own (802.1X) is not kept.
 .PP
 Who sees the repository reads the names of the entries, how many there are and when they changed. Git keeps every
 old version: \fBrm\fR takes nothing back. A secret that was printed is with the program that asked, and a program of the account
 can read what is typed or shown in its terminals, or remove the vault; the key it cannot read.
 If somebody else has the key, change every secret that was ever in the vault, and then make a new one: move ~/.passage away,
 remove secrets/vault.key in the directory of the product in /etc, and vault.pub in that in /var/lib, as root, and start with \fBinit\fR.
+.SH REMOTE
+\fBrang remote\fR keeps three git repositories in places of your own: \fBsystem\fR (/etc with the list of the installed
+packages), \fBconfig\fR (the files of your home that you name one by one) and \fBvault\fR (\fBrang vault\fR). None has a remote
+until you give it one with \fBset\fR, and nothing is sent until you type \fBpush\fR. A push never forces anything.
+.PP
+An address is https://, ssh:// or user@host:path, or the path of a directory (a stick). One with a password or a token in it is
+refused. The login is the one git finds by itself (a credential helper, a key of ssh) or asks for in the terminal.
+.PP
+Before a push every commit is looked through, not only the last one. \fBsystem\fR is refused while a commit has a file that
+\fBrang diff\fR calls a secret, and it and \fBconfig\fR while one has a private key or a token of a known form; the file, the line and the
+commit are named, never the secret. A password has no form: it is not found. A secret that was sent has to be changed where it is used.
+.PP
+Then the remote is asked for its contents without any login. If it answers, anyone can read what you send, and you are asked;
+so you are when it cannot be told. For an ssh address, https:// with the same host and path is asked too. Where there is no
+terminal the push is refused.
+.PP
+\fBpush system\fR needs the password of doas: only root can read the history of /etc. After it your account can read it, and so can who
+reads the remote, files that only root can read in /etc included. Before such a file is sent for the first time you see its name and are
+asked: look for a password in it. The remote is asked what it has: a new address, or a repository made anew, has nothing yet, and nor has
+one that does not answer. You are asked too about files that came and went in the commits that are sent. Where there is no terminal the
+push is refused. What is changed in /etc and not committed is not sent.
+\fBpull system\fR shows what the remote has and changes nothing.
+.PP
+\fBpull config\fR names each file it would write and asks. A file that you changed here and that is another one there stays as it is, and
+nothing is written before you said which one is right, with \-\-mine or \-\-theirs. What \-\-theirs replaces is kept, and its place named.
+\fBWho can write to that remote can run programs as you\fR, with a .profile for one.
+.PP
+A new machine: \fBrang vault import\fR \fIcopy\fR; \fBrang remote set\fR for each address; \fBrang remote pull\fR.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS

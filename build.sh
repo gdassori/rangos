@@ -30,7 +30,7 @@ export TEST_IMAGE
 #     the module indexes, and its sed, awk and find run all through this script).
 # `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
 # the variants; a file there is used only if its SHA-256 is the lock's.
-BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools mtools rust systemd-efistub tar ukify xorriso xz zstd"
+BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools minisign mtools rust systemd-efistub tar ukify xorriso xz zstd"
 TOOLS_LOCK=recipe/tools.lock
 APK_CACHE=out/.cache/apk
 
@@ -100,8 +100,18 @@ enable() {
   ln -sf "/etc/init.d/$2" "$OUT/rootfs/etc/runlevels/$1/$2"
 }
 
-# render_os_release: fill templates/os-release.in from the recipe and the build's one
-# timestamp (need_epoch) into out/os-release.
+# build_id: what this tree is, for BUILD_ID of os-release (T11.5): the commit, followed by
+# -dirty if anything in the tree is not as that commit has it, or "unknown" where there is no
+# git, or only that of a directory above this one. Like the time (need_epoch) it is worked
+# out off Alpine and handed over.
+build_id() {
+  id=$(git rev-parse HEAD 2>/dev/null) && up=$(git rev-parse --show-prefix) && [ -z "$up" ] || { echo unknown; return; }
+  changes=$(git --no-optional-locks status --porcelain --untracked-files=normal) && [ -z "$changes" ] || id=$id-dirty
+  echo "$id"
+}
+
+# render_os_release: fill templates/os-release.in from the recipe, the build's one
+# timestamp (need_epoch) and build_id into out/os-release.
 render_os_release() {
   mkdir -p "$OUT"
   # Capitalized codename for PRETTY_NAME, e.g. betta -> Betta.
@@ -110,6 +120,7 @@ render_os_release() {
     -e "s|@PRODUCT_VERSION@|$PRODUCT_VERSION|g" -e "s|@PRODUCT_CODENAME@|$PRODUCT_CODENAME|g" \
     -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" -e "s|@VARIANT@|$VARIANT|g" \
     -e "s|@CHANNEL@|$CHANNEL|g" -e "s|@BUILD_DATE@|$EPOCH|g" \
+    -e "s|@BUILD_ID@|${BUILD_ID:-$(build_id)}|g" \
     templates/os-release.in > "$OUT/os-release"
 }
 
@@ -510,13 +521,15 @@ iso() {
     || die "mkfs.vfat failed"
   mmd -i "$esp" ::EFI ::EFI/BOOT
   mcopy -i "$esp" "$OUT/$PRODUCT_ID.efi" ::EFI/BOOT/BOOTX64.EFI
-  # UEFI only: El Torito EFI entry + the same ESP as a GPT partition (hybrid, dd-able).
+  # UEFI only. One copy of the ESP, found in two ways: through the El Torito entry on a CD,
+  # and on a USB stick written with dd through a GPT with a protective MBR, whose GUIDs
+  # xorriso makes from SOURCE_DATE_EPOCH (F136, test/usb-stick.sh).
   tree=$OUT/.isotree; rm -rf "$tree"; mkdir -p "$tree"
   mkdir -p "$tree/EFI"; cp "$esp" "$tree/EFI/esp.img"
   # xorriso records the times of the files it is given: the epoch, not when they were made.
   find "$tree" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $tree"
   xorriso -as mkisofs -V "$label" -o "$OUT/$PRODUCT_ID.iso" \
-    -eltorito-platform efi -e EFI/esp.img -no-emul-boot -isohybrid-gpt-basdat \
+    -eltorito-platform efi -e EFI/esp.img -no-emul-boot -efi-boot-part --efi-boot-image \
     "$tree" >/dev/null 2>&1 || die "xorriso failed"
   rm -rf "$esp" "$tree"
   echo "built $OUT/$PRODUCT_ID.iso"
@@ -905,8 +918,8 @@ rootfs() {
     install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1
   done || { echo "build.sh: cannot install the console map of a layout of cli/data/keyboard/layouts" >&2; return 1; }
   rm -rf "$OUT/rootfs/usr/share/bkeymaps"
-  # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
-  # /data/apps/sysroot from, same as the core's recipe.conf.
+  # apps-sysroot.conf: the mirror and the branch of recipe.conf, for the installer and
+  # `rang audit` on this medium. Its name is from the apps sysroot it was made for (D05.2).
   mkdir -p "$OUT/rootfs/etc/os"
   sed -e "s|@ALPINE_MIRROR@|$ALPINE_MIRROR|g" -e "s|@ALPINE_BRANCH@|$ALPINE_BRANCH|g" \
     templates/apps-sysroot.conf.in > "$OUT/rootfs/etc/os/apps-sysroot.conf"
@@ -1129,10 +1142,12 @@ if [ "$CMD" = verify-root ]; then verify_root; exit $?; fi
 if ! in_alpine; then
   command -v docker >/dev/null || die "docker not found"
   # SOURCE_DATE_EPOCH passes through when it is set; BUILD_EPOCH is the commit time the
-  # build falls back to (need_epoch), read here because the container has no git.
+  # build falls back to (need_epoch), read here because the container has no git, as is
+  # BUILD_ID.
   BUILD_EPOCH=$(git log -1 --format=%ct 2>/dev/null) || BUILD_EPOCH=
+  BUILD_ID=$(build_id)
   exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" -e CI \
-    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_VERIFY="${BUILD_VERIFY:-}" -e TEST_IMAGE="$TEST_IMAGE" \
+    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_ID="$BUILD_ID" -e BUILD_VERIFY="${BUILD_VERIFY:-}" -e TEST_IMAGE="$TEST_IMAGE" \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
 
