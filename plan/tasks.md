@@ -1173,7 +1173,7 @@ Theme and contrast. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.7 Keybinding table check [M5]
 Keybinding table check. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [ ]
+- Status: [~] Codex, branch task/T08.7: documented exact currently shipped desktop/launcher help; check the vendor sway binding file in all modes and actual CLI in desktop/core-vm. Planned but unbound D08.9 rows explicitly retained, not implemented in this check. Host checks precede push; exact VM evidence and independent review pending.
 - Depends: T08.3, T03.10
 - Done-check: `rang keys` output equals the table of D08.9 (checked by a diff against a docs file) and the configuration of sway has no key twice (counted in the file, `swaymsg -t get_binding_state` only names the mode: corrected 2026-12-27).
 - Out of scope: the desktop boot itself (T08.3); portals (T08.4).
