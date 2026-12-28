@@ -247,6 +247,18 @@ mod tests {
         }
     }
 
+    /// Not a test: what the next one starts, this binary again. It says the words after its own
+    /// name, the terminal it was told, and whether its session is its own.
+    #[test]
+    fn says_what_it_got() {
+        // SAFETY: a system call about this process, which only reads.
+        let lead = if unsafe { libc::getsid(0) } == std::process::id() as libc::pid_t { "leader" } else { "" };
+        let words: Vec<String> = std::env::args().skip_while(|a| a != ME).skip(1).collect();
+        println!("got {words:?} {:?} {lead}.", std::env::var("TERM").ok());
+    }
+
+    const ME: &str = "window::tests::says_what_it_got";
+
     #[test]
     fn a_detached_program_has_a_session_of_its_own_and_the_words_of_its_argv() {
         let dir = std::env::temp_dir().join(format!("launcher-detached-{}", std::process::id()));
@@ -254,15 +266,16 @@ mod tests {
         let log = dir.join("sway.log");
         std::fs::write(&log, "").unwrap();
         let setup = Setup { history: Some(dir.join("launcher/history.tsv")), ..Setup::default() };
-        let argv = ["/bin/sh", "-c", "read -r _ _ _ _ _ sid _ < /proc/$$/stat; [ \"$sid\" = $$ ] && lead=leader; printf '%s|' \"$@\" \"$TERM\" \"$lead\"; echo", "sh", "a b", "$(id)"];
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let argv = [&me, "--exact", "--nocapture", ME, "a b", "$(id)"];
         detached(&setup, &argv.map(String::from)).unwrap();
         let end = Instant::now() + std::time::Duration::from_secs(5);
         let mut said = String::new();
-        while !said.ends_with('\n') && Instant::now() < end {
+        while !said.contains("leader.") && Instant::now() < end {
             std::thread::sleep(std::time::Duration::from_millis(10));
             said = std::fs::read_to_string(&log).unwrap();
         }
-        assert_eq!(said, "a b|$(id)||leader|\n");
+        assert!(said.contains(r#"got ["a b", "$(id)"] None leader."#), "{said}");
         assert!(detached(&setup, &["/nonexistent/x".to_string()]).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
