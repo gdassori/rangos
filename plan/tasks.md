@@ -1063,12 +1063,12 @@ Dated snapshots of the Alpine packages in the project apk repository (ruling 1.3
 - Done-check: on an installed disk, as the user: `rang vault init` makes the key and does not end before the copy to keep elsewhere has been written and read back; `rang vault add <name>` asks no question and `git log` of the vault has one more commit; `rang vault show <name>` prints the secret only after the question of `rang priv` on its own console, which names the entry; denied, it exits 3 and prints nothing; a program of the same user can neither read the key nor answer the question; the plain `passage` in a container with the exported copy and its passphrase reads every entry; no secret is on an argv, in a log or in a file that is not encrypted; after a second machine changed the same entry, `rang vault sync` keeps both and says so.
 - Out of scope: graphical programs that ask for a keyring (Secret Service); one-time codes; hardware keys; browser passwords.
 
-### T09.16 The vault in use: git, the launcher, the installer's saved networks [M4]
-The vault in use: git, the launcher, the installer's saved networks. New 2026-12-27 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
+### T09.16 The vault in use: git and the saved networks [M4]
+The vault in use: git and the saved networks. New 2026-12-27 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
 - Status: [~] with the worker of T09.15 since 2026-12-28, branch task/T09.16 on top of T09.15 (green, not merged yet); read by the orchestrator before the first push.
-- Depends: T09.15, T08.17
-- Done-check: `git push` over HTTPS to a test server gets its token from the vault after the question, and with the question denied fails without asking for it in the terminal; the launcher finds an entry by its name and puts the secret in the clipboard after the question, and 45 s later the clipboard no longer has it; the passphrase of a joined Wi-Fi network is kept in the vault on request and `rang vault` gives it back to NetworkManager on another disk.
-- Out of scope: ssh keys, unless a page of design shows that they cost little; the graphical skin of the launcher (T08.18).
+- Depends: T09.15
+- Done-check: `git push` over HTTPS to a test server gets its token from the vault after the question, and with the question denied fails without asking for it in the terminal; the passphrase of a joined Wi-Fi network is kept in the vault on request and `rang vault` gives it back to NetworkManager on another disk.
+- Out of scope: ssh keys, unless a page of design shows that they cost little; the launcher (T09.18, split off 2026-12-28: it needs an installed desktop, where `age`, sway and the clipboard are together).
 
 ### T09.17 Three repositories with a remote of one's own: system, configuration, vault [M4]
 Three repositories with a remote of one's own: system, configuration, vault. New 2026-12-27 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.17.
@@ -1213,6 +1213,13 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 - Depends: T08.11
 - Done-check: `python3 test/wallpaper.py` validates the vector masters and the palette, three opaque 2560x1440 PNGs with a clear 1280x720 centre, visible curves and a total size <= 1 MiB; high contrast uses a solid accent. Inspect the three wallpapers before review.
 - Out of scope: desktop runtime integration (T08.3); icon themes, a logo, added runtime packages or core image contents.
+
+### T09.18 The vault in the launcher [M5]
+The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
+- Status: [ ]
+- Depends: T09.16, T08.18, T08.22
+- Done-check: on an installed desktop the launcher finds an entry of the vault by its name, without the key; Enter asks on console 12 and after the yes the secret is in the clipboard, 45 s later it is not, also if the launcher has ended meanwhile, and what was copied after it stays; the secret is in no argv, history or log; on the text console, which has no clipboard, the launcher says what it does instead.
+- Out of scope: a graphical skin of its own; a keyring for graphical programs (ruling 1.48).
 
 ## M5 - public beta
 
