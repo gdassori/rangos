@@ -1044,7 +1044,7 @@ Repeatability test: machine A changed, machine B rebuilt from it, compared (ruli
 
 ### T11.19 `rang rebuild`: install a new machine from an `/etc` repository [M4]
 `rang rebuild`: install a new machine from an `/etc` repository (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/11-distribution.md`.
-- Status: [~] built 2026-12-28 (branch task/T11.19), test/rebuild.sh 37 checks here, under emulation. Held by my review: the summary before the yes says 'as in a fresh installation' for a repository that hides an administrator, a job of root or a rule of doas (four ways proven: a link in place of a directory, part of a crontab line, a second name for the group's number, .gitattributes). With the worker
+- Status: [~] PR 143 (e8cfede), with Codex; run 52364531539. Read whole twice; the seven ways round the review of a repository found the first time are closed. test/rebuild.sh 40 checks under emulation. Not verified: the disk installed from a bundle, from_packages = newest beyond the question. The UKI of core-vm is 24.2 MB of 25. One conflict with T11.17 in cli/src/lib.rs: both rows stay
 - Depends: T11.1, T05.11, T09.14
 - Done-check: `installer run --from <bundle or git url>` on a blank qcow2 reproduces a machine installed and changed earlier: the same `world.lock`, the same `/etc` tree except the machine-local files of X22 (hostname asked, new UUIDs, new SSH host keys), `rang diff` clean on first boot; the source repository contains no secret (checked).
 - Out of scope: user data (rang backup), dotfiles.
