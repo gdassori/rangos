@@ -6,6 +6,8 @@
 
 - [Getting started](getting-started.md)
 - [Agent definitions](agents.md)
+- [Command reference](reference.md)
+- [Writing views](views.md)
 - [Theme and UI scale](theme.md)
 - [Recovering an installed system](recovery.md)
 
