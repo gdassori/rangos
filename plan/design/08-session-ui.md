@@ -170,7 +170,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     so there is no loop.
   - A machine without a graphics card. sway waits ten seconds for one and then ends. `session-tty` says on the
     console that the desktop is being started, and, if `/dev/dri` has no card, that a text session comes if none does
-    in ten seconds. The wait is kept although `simpledrm` is in the kernel: when the driver of the card takes
+    in ten seconds. Measured in a virtual machine without one: sway gives up after 10.2 s, and the text session is there
+    13.5 s after the login (under emulation). The wait is kept although `simpledrm` is in the kernel: when the driver of the card takes
     over from it, the first card is gone before its own is there, and that can take seconds; and firmware that
     leaves no framebuffer gives simpledrm nothing. That no machine needs the wait can therefore not be shown (from how
     the kernel works; not measured on hardware).
@@ -181,6 +182,9 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     daemon of root's that listens to a radio.
   - Tests: `test/installer-desktop.sh` (the choice, no VM), `test/session-sway.sh` (the ends of a session, no VM),
     `test/desktop-installed.sh` (one install, two machines).
+  - The film of a run (ruling 1.44) shows this session. Its disk is installed from the core-hw image, for the wallpapers.
+    That costs the test nothing that counts: core-hw starts as fast as core-vm (D10.8), and during an install with the
+    desktop and a browser 1.5 of the machine's 2 GiB of memory stay free.
 - Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
   `os.test=1`), with keys typed at the machine's keyboard and the console read back.
 
