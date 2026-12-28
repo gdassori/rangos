@@ -142,6 +142,13 @@ pub(crate) fn never_commit<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> 
     paths.into_iter().filter(|path| kind(path).is_some()).cloned().collect()
 }
 
+/// The secrets of X22 that any commit on any branch holds, and what each is.
+pub(crate) fn ever_secret() -> Result<Vec<(String, &'static str)>, String> {
+    let kind = kinds_here();
+    let ever = pkg::ever_committed(&places(&pkg::product_id(), &keys_here()))?;
+    Ok(ever.iter().filter_map(|path| Some((String::from_utf8_lossy(path).into_owned(), kind(path)?))).collect())
+}
+
 /// The secrets among what is staged.
 pub(crate) fn staged_secrets(status: &[StatusEntry]) -> Vec<Vec<u8>> {
     never_commit(status.iter().filter(|e| e.puts_in()).map(|e| &e.path))

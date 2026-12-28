@@ -23,6 +23,9 @@ back up and restore user data and /etc (restic) (owned by T04.5).
 .B vault
 passwords and tokens, encrypted one by one, in git (owned by T09.15).
 .TP
+.B remote
+git remotes of your own: /etc, files of the home, the vault (owned by T09.17).
+.TP
 .B usb
 write and verify an installer image to a USB disk (owned by T11.7).
 .TP
@@ -435,8 +438,8 @@ The copy reads: PASSAGE_IDENTITIES_FILE=\fIcopy\fR passage show \fIname\fR, with
 \(lqvault\-entry: \fIname\fR\(rq, which rang vault leaves out: a secret that is a whole file has to lose this line, and the
 line end before it.
 .PP
-Another machine: \fBrang vault import\fR \fIcopy\fR, then \(lqgit clone \fIaddress\fR ~/.passage/store\(rq. The first
-machine names that address with \(lqgit \-C ~/.passage/store remote add origin \fIaddress\fR\(rq. \fBsync\fR never forces anything: an
+Another machine: \fBrang vault import\fR \fIcopy\fR, then \fBrang remote set vault\fR \fIaddress\fR, as on the first machine, and
+\fBrang remote pull vault\fR. \fBsync\fR is \fBrang remote push vault\fR (see REMOTE). It never forces anything: an
 entry that was changed on both machines keeps its name here, and the other one stays beside it as \fIname\fR.\fIcommit\fR.
 .PP
 Who sees the repository reads the names of the entries, how many there are and when they changed. Git keeps every
@@ -444,6 +447,31 @@ old version: \fBrm\fR takes nothing back. A secret that was printed is with the 
 can read what is typed or shown in its terminals, or remove the vault; the key it cannot read.
 If somebody else has the key, change every secret that was ever in the vault, and then make a new one: move ~/.passage away,
 remove secrets/vault.key in the directory of the product in /etc, and vault.pub in that in /var/lib, as root, and start with \fBinit\fR.
+.SH REMOTE
+\fBrang remote\fR keeps three git repositories in places of your own: \fBsystem\fR (/etc with the list of the installed
+packages), \fBconfig\fR (the files of your home that you name one by one) and \fBvault\fR (\fBrang vault\fR). None has a remote
+until you give it one with \fBset\fR, and nothing is sent until you type \fBpush\fR. A push never forces anything.
+.PP
+An address is https://, ssh:// or user@host:path, or the path of a directory (a stick). One with a password or a token in it is
+refused. The login is the one git finds by itself (a credential helper, a key of ssh) or asks for in the terminal.
+.PP
+Before a push every commit is looked through, not only the last one. \fBsystem\fR is refused while a commit has a file that
+\fBrang diff\fR calls a secret, and it and \fBconfig\fR while one has a private key or a token of a known form; the file, the line and the
+commit are named, never the secret. A password has no form: it is not found. A secret that was sent has to be changed where it is used.
+.PP
+Then the remote is asked for its contents without any login. If it answers, anyone can read what you send, and you are asked;
+so you are when it cannot be told. For an ssh address, https:// with the same host and path is asked too. Where there is no
+terminal the push is refused.
+.PP
+\fBpush system\fR needs the password of doas: only root can read the history of /etc. After it your account can read it, and so can who
+reads the remote, files that only root can read included; those are named. What is changed in /etc and not committed is not sent.
+\fBpull system\fR shows what the remote has and changes nothing.
+.PP
+\fBpull config\fR names each file it would write and asks. A file that you changed here and that is another one there stays as it is, and
+nothing is written before you said which one is right, with \-\-mine or \-\-theirs. What \-\-theirs replaces is kept, and its place named.
+\fBWho can write to that remote can run programs as you\fR, with a .profile for one.
+.PP
+A new machine: \fBrang vault import\fR \fIcopy\fR; \fBrang remote set\fR for each address; \fBrang remote pull\fR.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS

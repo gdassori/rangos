@@ -881,9 +881,9 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
 /// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv gc`, the
-/// `ao-priv etc-commit -- <message>` of `rang priv`, and the
-/// internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
-/// for the system as it is, for the installer's first commit; reads only). Root only.
+/// `ao-priv etc-commit -- <message>` of `rang priv`, `ao-priv etc-bundle` of `rang remote`
+/// (module `remote`; reads only), and the internal `ao-priv watch <pid> <starttime>` and
+/// `ao-priv world-lock` (prints the lock file for the system as it is, for the installer's first commit; reads only). Root only.
 /// Whatever the caller's half checked is checked again here: the words come through doas
 /// from a program the user runs.
 pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -891,7 +891,7 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") | Some("etc-commit") => None,
+        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") | Some("etc-commit") | Some("etc-bundle") => None,
         _ => {
             let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv gc");
             return 2;
@@ -909,6 +909,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let Some(verb) = verb else {
         if args[0] == "diff" {
             return crate::diff::run(&args[1..], out, err);
+        }
+        if args[0] == "etc-bundle" && args.len() == 1 {
+            return crate::remote::bundle(out, err);
         }
         if args[0] == "apply" {
             return match parse_apply(&args[1..]) {
@@ -1012,7 +1015,7 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
 /// git on the `/etc` repository. Neither the system's nor a user's git configuration is
 /// read, only the repository's own (the installer keeps the commit identity there), and a
 /// path given to git is that path, never a pattern.
-fn git() -> Command {
+pub(crate) fn git() -> Command {
     let mut c = Command::new("git");
     c.env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
