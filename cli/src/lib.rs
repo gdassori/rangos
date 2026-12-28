@@ -30,6 +30,7 @@ pub mod diff;
 pub mod diskwatch;
 pub mod etcown;
 pub mod json;
+mod keys;
 pub mod launcher;
 pub mod mise;
 pub mod netstate;
@@ -103,6 +104,7 @@ pub const RANG: Table = Table {
         Verb { name: "ui", group: "session", summary: "adjust UI scale", task: "T08.6", run: Some(|args, out, err| theme::run("ui", args, out, err)) },
         Verb { name: "session", group: "session", summary: "the tmux layout, the agent and a shell: start or go back to it", task: "T08.10", run: Some(session::run) },
         Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
+        Verb { name: "keys", group: "session", summary: "the key bindings of the desktop and of the launcher", task: "T08.7", run: Some(keys::run) },
         Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
         Verb { name: "brightness", group: "hardware", summary: "the brightness of the screen and of the keyboard", task: "T03.4", run: Some(power::run_brightness) },
         Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5", run: None },
@@ -463,6 +465,7 @@ pub fn man_page(table: &Table) -> String {
         s += launcher::MAN;
         s += &session::man();
         s += theme::MAN;
+        s += keys::MAN;
     }
     if table.bin == "rang" {
         s += ".SH APPLY\n";
@@ -767,6 +770,7 @@ mod tests {
                     ("rang", "cnf") | ("ao", "which") => cnf::USAGE.to_string(),
                     ("rang", "theme") => own_help(|args, out, err| theme::run("theme", args, out, err)),
                     ("rang", "ui") => own_help(|args, out, err| theme::run("ui", args, out, err)),
+                    ("rang", "keys") => own_help(keys::run),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);

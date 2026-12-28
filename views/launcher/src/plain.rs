@@ -18,6 +18,7 @@ use crate::resolve::{self, Action};
 use crate::session::{self, Opts};
 use crate::state::{self, Choice, Request, Then, Verdict};
 use crate::status;
+use crate::window;
 use std::io::{Read, Write};
 use view_core::{runtime, sanitize};
 
@@ -40,6 +41,21 @@ impl Read for Unbuffered {
                 return Err(e);
             }
         }
+    }
+}
+
+/// What the prompt says of a graphical program once it was started.
+fn opened(setup: &Setup, opts: &Opts, request: &Request) -> String {
+    let shown = sanitize::line(&runtime::display(&request.argv));
+    if opts.dry_run {
+        return format!("would run: {shown}");
+    }
+    match window::detached(setup, &request.argv) {
+        Ok(()) => {
+            session::record(setup, request);
+            format!("started {shown}")
+        }
+        Err(e) => format!("cannot run {shown}: {e}"),
     }
 }
 
@@ -335,6 +351,7 @@ pub fn run(opts: &Opts, load: &mut dyn FnMut(&Setup) -> Loaded, setup: &Setup, i
                 Verdict::Run(argv) => {
                     go!(of_row(hit, argv, line));
                 }
+                Verdict::Open(argv) => say!("{}\n", opened(setup, opts, &of_row(hit, argv, line))),
                 Verdict::Confirm(argv) => choice = Some(Choice::Confirm(of_row(hit, argv, line))),
                 Verdict::Ask(words) => {
                     let then = Then { words, line };

@@ -208,7 +208,12 @@ login. `M-Enter` gives a shell there and `exit` comes back; the row `log out` en
 the launcher ends in any other way there is a shell in its place, and a line that says so
 (`/usr/libexec/os/session-tty`). The login shell of the account is not changed.
 
-Of the system actions `session`, `shell`, `agent`, `log out`, `suspend`, `reboot` and `power off` work
+On the desktop the launcher is a window that is there when the session starts. `Mod+Space` or
+`Mod+d` hides it and brings it back (`rang launcher toggle`, also `show` and `hide`), and what is
+chosen has a window of its own: a text program in a terminal, an application by itself.
+`rang keys` prints the keys of the desktop and of the launcher.
+
+Of the system actions `session`, `shell`, `agent`, `keys`, `log out`, `suspend`, `reboot` and `power off` work
 today, the last three after a `y`; the others are listed, say that they are not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
 details:
 
