@@ -708,6 +708,9 @@ adds tokens to it rather than colours of its own.
   motion at all. Nothing flashes (D08.7).
 - High contrast (`rang theme contrast`): the fin becomes the solid accent, hairlines become 2 px in the
   foreground colour, the card loses its transparency.
+- Configured policy inspection (T08.20): `rang launcher query --json --state` reads the same atomic UI state as
+  `rang theme --json`; it is read-only and reports `motion_ms` and `gradient`. The foot-hosted skin uses
+  its generated palette and does not animate. This query is not a measurement of the layer surface (T08.19).
 
 **Console capabilities, measured (T08.12, 2026-12-25).** On vt1 of the booted image in the CI virtual
 machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 51787757925, the lines between
