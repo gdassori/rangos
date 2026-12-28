@@ -156,23 +156,52 @@ Problem: a substituted value that begins with `-` can be read as an option by th
   `./` (only valid for paths).
 
 ### D07.4 Wayland renderer (egui)
-- Decision. `vw-gui <file|name>` renders the same files from the same `Model`, using egui through
-  `eframe` on Wayland (winit), one top-level window per view, sway app_id `PRODUCT_ID.view.<name>`
-  so sway rules can float or tile it. Layout identical to D07.2 (vertical stack; buttons in one
-  row). Widget map: table -> `egui_extras::TableBuilder` (click selects), list -> selectable
-  labels, chart -> `egui_plot`, log -> scroll area following the tail, image -> texture
-  loaded from the path, toggle/slider/field native widgets, confirm -> modal with the same argv text.
-  Keyboard: same keys where meaningful (Tab, Enter, Space, `r`, `q`, `/`).
-- Build. Linking egui needs EGL/GL and Wayland libraries, so the binary cannot be the
-  fully static musl `vw`. It is dynamic against Alpine's musl and `mesa`, packaged separately
-  in `desktop` only. Fallback if GL is unavailable (VMs): egui's software path (e.g. the
-  `softbuffer`-based backend) selected at runtime. Sizes and the working backend
-  are **estimates** until T07.7 builds a hello window in Alpine and runs it under sway in QEMU
-  (target: <= 15 MB binary, <= 80 MB RSS for a table view).
-- Screenshots: `grim` of the window in tests (area 8, 10).
-- Rejected: webview/browser (token cost, weight, D7); GTK/Qt (heavy); Slint (extra DSL); a foot-
-  hosted TUI only (valid for v1.0 fallback: if T07.7 fails, `desktop` ships the TUI inside foot,
-  the language is unchanged, see Q07.1).
+Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
+- **Decision.** `vw-gui <file|name>` draws the same files from the same `Model` in one top-level window,
+  sway app_id `PRODUCT_ID.view.<name>` so that a rule of sway can float or tile it. egui measures and
+  shapes the text and makes the triangles; **our own code puts them on pixels in memory (`wl_shm`)**
+  and speaks to the compositor (`wayland-client`, the Rust one). No GL, no `eframe`, no winit, no
+  library of the system: the binary is as static as `vw`, needs no package that `desktop` does not
+  have (the DejaVu fonts, read at the start), and is the same on a machine without a graphics card.
+- **What was compared** (the same Alpine as the image; a table; the desktop image in QEMU without a
+  GPU, 1280x800, emulated and so several times slower than a machine; targets: 15 MB, 80 MB):
+
+@TABLE@
+
+  The memory of the GL and Vulkan paths is the software driver that a machine without a GPU loads; the
+  target is missed with it by any window that asks for GL. A machine with a GPU was not measured.
+  Not tried: `softbuffer` under winit (it keeps winit, and egui's part that draws would still have to
+  be written: the one there is, `egui_software_backend`, stops at an older egui).
+- **What is whose.** The model has every key, click, prompt and process, as for the terminal
+  (D07.1); no widget of egui is used, so that none can hold a text or press a button by a rule of its
+  own. The renderer gives it keys, and clicks on what its last picture had. What both renderers tell
+  the same way (the keys, the shares of the height, the numbers of a chart, the words of a state,
+  finding and checking a file) is in `view-core` (`ui.rs`, `open.rs`).
+- **Widgets.** The column of D07.2. table and list: rows in a card, numbers to the right, a click
+  selects; log: monospaced lines that follow the end; chart: a line over time, or a bar for one
+  value; toggle, slider and field: drawn as such, moved with the keys (a toggle by a click too);
+  buttons side by side. The card with the keyboard has the accent on its edge, the line at the bottom
+  has the result of the last action and the keys that do something now. A state has a coloured mark
+  (a ring for what is off), never coloured text. `image` shows its path, as `vw` does: no decoder of
+  pictures reads what a command names. No `egui_plot` or `egui_extras`.
+- **Colours** are those of `rang theme --json` when the view opens (D08.10), the scale is the
+  output's, fractions of one included.
+- **Confirmation.** The argv is the text `vw` shows (`runtime::display`, then `sanitize`), in a
+  monospaced box, broken at any character; Yes counts once all of it has been on the screen, "No" has
+  the keyboard. A click on Yes or No is the key `y` or `n` for the model, and is none in the first
+  half second, so that the second click of a double one answers nothing. A key that is held down
+  presses and answers nothing. Below 250x240 points it says "window too small" and nothing runs.
+- **On screen or resting.** The model moves on with the pictures the compositor takes. A window that
+  is not shown (another workspace) gets no request for the next one, and its sources rest.
+- **Opening one.** Enter on a view in the launcher starts `vw-gui <name>` where there is a graphical
+  session and the program is installed, and `vw run <name>` in foot, as before, where not (D08.10).
+  A `vw-gui` that cannot show its first picture (no font, a compositor without what it needs, a file
+  that fails the check) and was not started in a terminal, becomes `foot` with `vw run` of the same
+  view, which shows the view or says why not.
+- **Only in `desktop`.** The other variants neither build nor fetch it; the installer copies it from a
+  medium that has it. A desktop installed from another medium opens views in foot.
+- Rejected: webview/browser (token cost, weight, D7); GTK/Qt (heavy); Slint (extra DSL);
+  libxkbcommon for the keymap (a C library to link; `kbvm` reads the same keymaps).
 
 ### D07.5 CLI catalogue format
 - Purpose. Let the agent (or local model) find the right command and its machine-readable
@@ -325,7 +354,8 @@ already use for their own `/data/*` paths:
   Resource limits: 1 MiB stdout, timeouts of D07.2, no stdin (`/dev/null`).
 - Sanitising of output (D07.2) and the F6 rule (D07.3) are in `view-core`, shared.
 - Sources run unattended on a timer. A hostile view could poll a command forever, so: minimum
-  `every 1s`, at most 8 sources per view refresh concurrently, a view not focused (desktop) pauses.
+  `every 1s`, at most 8 sources per view refresh concurrently, a view that is not on the
+  screen (desktop) pauses. (Not one without the keyboard: beside another window it is there to be read.)
 - A view that was not authored on this machine is **untrusted** (D07.11).
 - Threat covered: injection through data (SSID, file names, process names); terminal escape
   injection; leading-dash option injection; a malicious shared view. Not covered: a malicious
@@ -369,7 +399,7 @@ already use for their own `/data/*` paths:
 - Area 1: telemetry counters (views opened/generated).
 
 ## Risks
-- R07.1 egui on Wayland needs GL: dynamic linking, VM software path, size may exceed budget. Likelihood medium, impact medium. Mitigation: T07.7 early; fallback is the TUI in foot.
+- R07.1 CLOSED by T07.7: egui is drawn in software, without GL (D07.4). What is left: we own 200 lines that fill triangles and 450 that speak Wayland; an egui release can change what they are given.
 - R07.2 The F6 rule refuses legitimate values (a file named `-x`). Likelihood low, impact low. Mitigation: raw placeholder with `--`.
 - R07.3 The grammar grows (1.1: `!`, `root`) and the agent prompt grows past 339 tokens. Likelihood medium, impact low. Mitigation: measure in T07.5; budget 400 tokens.
 - R07.4 `--help` scanning of the catalogue is wrong for many tools. Likelihood high, impact low. Mitigation: it is a hint; hand-reviewed core entries; failures only cost a repair round.

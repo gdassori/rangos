@@ -110,6 +110,17 @@ fn run(target: &str) -> Result<u8, u8> {
     code
 }
 
+/// Whether a key counts again while it is held down: one that moves or types does, one that
+/// presses, answers or closes something does not.
+fn repeats(model: &Model, key: Key, ctrl: bool) -> bool {
+    match key {
+        Key::Enter | Key::Esc => false,
+        Key::Char(c) if ctrl => matches!(c, 'n' | 'p'),
+        Key::Char(c) => (model.typing() && model.modal == Modal::None) || "jkhlHL".contains(c),
+        _ => true,
+    }
+}
+
 fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicUsize) -> Result<u8, String> {
     let mut raster = raster::Raster::default();
     let mut last = vec![];
@@ -151,10 +162,7 @@ fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicU
                 In::Resized => (model.obscured, wanted) = (true, true),
                 In::Redraw => wanted = true,
                 In::Key { key, ctrl, shift, again } => {
-                    // A key that is held down moves or types; it presses and answers nothing.
-                    let moves = !matches!(key, Key::Enter | Key::Char(' ')) || model.typing();
-                    let asks = matches!(model.modal, Modal::Confirm { .. }) && matches!(key, Key::Char('y' | 'Y' | 'n' | 'N') | Key::Esc);
-                    if !again || (moves && key != Key::Enter && !asks) {
+                    if !again || repeats(model, key, ctrl) {
                         model.handle(view_core::model::Event::Key { key, ctrl, shift }, now);
                     }
                 }
@@ -173,6 +181,20 @@ fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicU
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_that_is_held_down_answers_nothing() {
+        let (view, _) = view_core::load("view \"V\"\nform f \"F\" -> true {a} confirm\n  field a \"A\"\n");
+        let mut model = Model::new(view);
+        model.obscured = false;
+        let y = |m: &Model| repeats(m, Key::Char('y'), false);
+        assert!(model.typing() && y(&model) && !repeats(&model, Key::Enter, false));
+        model.handle(view_core::model::Event::key(Key::Enter), Instant::now());
+        assert!(matches!(model.modal, Modal::Confirm { .. }) && !y(&model) && repeats(&model, Key::Down, false));
+        assert!(!repeats(&model, Key::Esc, false) && !repeats(&model, Key::Char('c'), true));
+    }
+
     #[test]
     fn the_app_id_has_the_name_of_the_view() {
         for (target, name) in [("disk", "disk"), ("/tmp/a b/My view.view", "My-view"), ("", "")] {
