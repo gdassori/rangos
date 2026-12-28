@@ -732,7 +732,7 @@ Secure Boot enrolment in OVMF. Detail and decisions: `plan/design/09-security.md
 
 ### T02.7 systemd-boot signed install, `loader.conf`, UEFI entry + fallback path [M4]
 systemd-boot signed install, `loader.conf`, UEFI entry + fallback path. Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [ ]
+- Status: [x] Codex. Merged 2026-12-28, PR 133, 4c3ed5a; run 52303484472, 106 of 106: `test/secure-boot.sh` 6 (OVMF with Secure Boot on starts the loader signed with the machine's key), `test/kernel-upgrade.sh` 42 (one entry of the product; it is deleted, and the disk starts through the fallback path), `test/installer-boot-loader.sh` 11 (a reinstallation removes the entry of the erased disk and no other). Reviewed by the orchestrator. The loader is not renewed with its package: F147
 - Depends: T09.4
 - Done-check: OVMF boots with Secure Boot on and the signed loader; the boot entry list shows one `PRODUCT_NAME` entry; deleting the entry still boots through `\EFI\BOOT\BOOTX64.EFI`.
 - Out of scope: Secure Boot enrolment itself (T09.4); the hardware matrix (T02.10).
@@ -817,7 +817,7 @@ Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-ima
 
 ### T11.7 `usb.sh` / `rang usb write` with verification [M4]
 `usb.sh` / `rang usb write` with verification. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.7. cc8ef74 read by the orchestrator, no objection: one script for the release and for `rang usb write`, checked from the root key down; `test/usb-write.sh` 88 ok, `test/usb-guest.sh` in an emulated VM. Waits for PR 131, which changes `scripts/release` too: its `compare` has to know `usb.sh`. A real stick is not tried: for the owner. PR 131 is in and merged here; 50b0461 pushed, PR 134, waits for its run and Codex's review. Codex's review holds it for three points (only checked bytes written, `--key` beside a pinned key, an unexplained failure of the partition reread); with the worker
+- Status: [~] PR 134, 45d88dc: `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Codex's three points and the first failed run (52302602862: the test's preparation, not the program) are corrected; waits for run 52314992584 and Codex's second look. A real stick is not tried: for the owner
 - Depends: T11.5, T03.10
 - Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
 - Out of scope: the live-USB persistence layout (T04.7); the release workflow (T11.5).
@@ -1202,7 +1202,7 @@ The look rules of D08.10 as tests: the launcher's palette tokens in the contrast
 
 ### T08.22 The desktop on an installed system: packages, session files, login [M5]
 D08.1 has `session-sway` as what a login starts on the desktop; no task brought it to an installed disk (seen by the worker of T08.3, 2026-12-27). Detail and decisions: `plan/design/08-session-ui.md` (D08.1, D08.3).
-- Status: [~] built, 68e16c0, PR 135, read by the orchestrator without an objection; `test/desktop-installed.sh` 27 ok, `test/installer-desktop.sh` 18, the film from an installation, all under emulation. Waits for its run, the first with KVM, and Codex's review. `DESKTOP_DEFAULT=no` until the owner decides
+- Status: [~] built, 68e16c0, PR 135, read by the orchestrator without an objection; `test/desktop-installed.sh` 27 ok, `test/installer-desktop.sh` 18, the film from an installation, all under emulation. Waits for its run, the first with KVM, and Codex's review. `DESKTOP_DEFAULT=no` until the owner decides. Run 52303430459, with KVM: 107 of 108, `test/desktop-installed.sh` 27 of 27 with `ao add` from the network, the film in 251 s; red is `test/agent-plugin.sh`, whose list of the installer's steps lacks the new one (first failed run). With the worker, together with Codex's two points: the check before the disk is touched has to ask for the whole install, and `ao rm` has to say that it takes packages asked for by name
 - Depends: T08.3, T08.18, T08.1
 - Done-check: an installation with the desktop has the packages of `PACKAGES_desktop` and the session files, and the plan of the installer says so with its size; after the disk's passphrase the login reaches sway with the launcher (`test/check-png.py` on grim's picture), and after a logout the login screen leads there again; without a graphics card, or when sway fails, the login ends in the text session and not in a loop; an installation without the desktop is what it is today, package for package; the film (ruling 1.44) shows this session and no longer the test's own.
 - Out of scope: Chromium in the image (D02.5); portals (T08.4); lock and idle.
