@@ -1173,7 +1173,7 @@ Theme and contrast. Detail and decisions: `plan/design/08-session-ui.md`.
 
 ### T08.7 Keybinding table check [M5]
 Keybinding table check. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] Codex, branch task/T08.7: documented exact currently shipped desktop/launcher help; check the vendor sway binding file in all modes and actual CLI in desktop/core-vm. Planned but unbound D08.9 rows explicitly retained, not implemented in this check. Host checks precede push; exact VM evidence and independent review pending.
+- Status: [x] 2026-12-28, by Codex: [pull request 120](https://github.com/gdassori/rangos/pull/120), 6366b38. Run 52256465910, 97 of 97: `test/keybindings.sh` (what `rang keys` prints in the desktop image and in core-vm is what `docs/keys-desktop.txt` and `docs/keys-tty.txt` say; 51 bindings in the configuration of sway, none twice in a mode; one that is there twice is refused). Bindings of D08.9 that are designed and not made are named there as planned; no test holds that list to the rest.
 - Depends: T08.3, T03.10
 - Done-check: `rang keys` output equals the table of D08.9 (checked by a diff against a docs file) and the configuration of sway has no key twice (counted in the file, `swaymsg -t get_binding_state` only names the mode: corrected 2026-12-27).
 - Out of scope: the desktop boot itself (T08.3); portals (T08.4).
