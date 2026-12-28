@@ -163,12 +163,18 @@ passphrase. If the disk was opened using only the passphrase and the installed s
 
 On a system without the desktop, the launcher on the console is the first surface after login.
 Use Alt+Enter to open a shell; exit the shell to return to the launcher.
-With the desktop, the first login opens the graphical session, with the launcher in a window; Mod+Space or Mod+d opens it again.
+With the desktop, the first login opens the graphical session, with the launcher in a window; Mod+Space or Mod+d opens it again. When it cannot start, for example without a graphics card that can show it, the login ends in the text session, with a line that says so.
 
 The desktop is a choice of the installer, whichever image you started from. On a system that is
-online, `ao add <product id>-desktop` adds it later and `ao rm <product id>-desktop` takes it away;
-the product id is `PRODUCT_ID` in `recipe.conf`.
-The next login is then the other kind of session. In both, this prints the keys:
+online, `ao add <product id>-desktop` adds it later; the product id is `PRODUCT_ID` in `recipe.conf`.
+The next login is then the graphical session.
+
+`ao rm <product id>-desktop` takes it away. It refuses while the desktop runs: log out first, and
+type it on a text console (Ctrl+Alt+F2). Read its plan before you answer: it removes every package of
+the desktop, also one that you had installed by its own name before. To keep one, name the others
+instead.
+
+In both kinds of session, this prints the keys:
 
 ```sh
 rang keys
