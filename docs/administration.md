@@ -29,7 +29,8 @@ configuration history. It reports paths and metadata, not file contents.
 
 A non-root invocation cannot inspect all parts of the system. In JSON,
 an unchecked section is null rather than an empty result. An incomplete
-report is not evidence that the machine is clean.
+report is not evidence that the machine is clean. For the full read-only report,
+use `doas rang diff` (or `doas rang diff --json`) as an administrator.
 
 The `rang apply` command reconciles packages against the requested package
 list. It can install and remove packages. It refuses certain inconsistent or
@@ -51,8 +52,15 @@ Keep:
   separately and securely.
 
 Rang OS has a `rang backup` command backed by restic. It requires the
-restic package and administrator privileges. Initialize or connect to a
-trusted backup repository before attempting to take snapshots.
+restic package and administrator privileges. Install restic with `ao restic`
+if necessary. Initialize or connect to a trusted backup repository before
+attempting to take snapshots. Use `doas rang backup init` with the repository
+address as described in the help. A new repository key is displayed only
+once and is also stored on the installed disk. **Keep a secure off-device
+copy of that key before taking a snapshot.** Losing the disk and that key
+means losing access to its backups, even if the repository survives.
+Keep the repository address and access credentials separately. No snapshot
+is taken automatically; run a backup explicitly and verify its result.
 
 | Subcommand | What it does |
 | --- | --- |
@@ -61,32 +69,66 @@ trusted backup repository before attempting to take snapshots.
 | `run` | Take a snapshot and apply the applicable retention rules |
 | `list` | List available snapshots |
 | `check` | Verify the repository |
-| `restore` | Write selected data from a snapshot back to a system |
+| `restore` | Write a snapshot back (all included data unless explicit paths are supplied; machine-local exceptions below) |
 
 The command's help describes repository arguments and the restore options.
-From an authorized administrative session, use `rang backup rules` to
-review what will actually be backed up before creating a snapshot.
+Use the read-only `rang backup rules` to review what will actually be backed
+up. The other subcommands require root: for example, `doas rang backup run`
+takes a snapshot, `doas rang backup list` lists them, and
+`doas rang backup check` checks the repository. Read the help for
+`doas rang backup restore` before using it. A bare snapshot selection
+restores the entire snapshot except the applicable machine-local rules;
+specify individual paths for a limited restore.
 
 A successful snapshot is not a tested restoration. Use disposable test data
 and a separate test system to verify that important files can be restored.
 A restore can overwrite data, and retention can remove older snapshots.
 
-Some machine-specific configuration, such as the disk mapping and machine
-identity, is deliberately left local during an ordinary restore. Agent
-credentials may be excluded. Inspect the rules and do not assume that the
-backup will migrate every part of the system.
+The default machine-local rules keep the disk mapping, machine identity,
+`/etc/kernel/cmdline`, the machine's Secure Boot signing material and
+persistent ISO-verifier trust state on an ordinary restore, including when
+a parent directory is selected. Explicitly naming a machine-local file
+overrides that protection. Custom rules or non-default state locations
+may differ. The Claude credentials file is always excluded; inspect other
+inclusion and exclusion rules. Do not treat a backup as a general migration
+of a machine's identity.
 
 ### Personal secrets and backups
 
-The vault stores personal secrets encrypted individually. Encryption is
-not a reason to publish the vault and its key together. If a backup contains
-the vault and its decryption key, anyone with access to that backup and its
-repository key may be able to open the secrets.
+The vault stores personal secrets encrypted individually. By default the
+backup snapshots contain both the vault (including its history) and its
+decryption key: anyone with the backup repository key can read the stored
+secrets. Protect the backup accordingly. Keep a separate encrypted copy of
+the vault data, and an off-device copy of its key with its own passphrase:
+`rang vault init <copy>` makes a new vault key and its copy,
+`rang vault export <copy>` makes another protected key copy. The key copy
+alone is not the vault data. Verify recovery with disposable data; a vault
+repository without the key copy and its passphrase cannot recover secrets
+after a disk loss.
+
+`rang vault wifi-save` saves selected or existing NetworkManager network
+credentials into the vault; `rang vault wifi-load` restores them through
+NetworkManager. Read the help and review genuine approval prompts before
+moving credentials. Do not print or share Wi-Fi passwords.
 
 Treat backup repository credentials, encryption keys and recovery keys as
 sensitive. Never include them in screenshots, support reports, issue
 attachments or agent prompts. Do not rely on configuration history to
 archive credentials.
+
+### Synchronize repositories
+
+`rang remote` can configure separate Git repositories for `system` (the
+committed /etc history), `config` (explicit home files), and `vault`.
+Use `rang remote status` to inspect the configured locations and consult
+`rang remote --help` before setting, pushing or pulling one. Nothing is
+sent until explicitly requested. System and config are **not encrypted
+at the destination**: use private repositories controlled by you, and
+review their history for confidential data before sending. The automatic
+secret checks cannot recognize all secrets. A system pull only displays
+what the remote has; a config pull may change local files and asks first.
+Only allow trusted writers to the remote. Vault repository contents
+remain encrypted, but the separate key and passphrase must be protected.
 
 ## Inspect pending security fixes
 
@@ -114,8 +156,9 @@ software. An unavailable or mismatched database is not a clean result.
 ## Versions, channels and updates
 
 Read [Versions and channels](versions.md) before selecting an image.
-A recipe version and channel in `/etc/os-release` are not proof that the
-release pipeline signed or approved that image.
+The recipe version and channel in the **live image**'s `/etc/os-release`
+are not proof that the release pipeline signed or approved that image;
+these fields are not installed-system metadata.
 
 A development build should be traced to its reviewed source commit and
 build evidence. When the project publishes signed release artifacts, use
@@ -124,10 +167,11 @@ verification key through an independently established project source.
 Do not accept a checksum or a public key bundled alongside an untrusted
 image as the only basis of trust.
 
-The channel and update command families are still placeholders in the
-development dispatcher reviewed for this guide. Do not rely on
-`rang update` to perform an upgrade or rollback until a released version
-documents and implements that workflow.
+Use the help and manual of the installed version to confirm that its update
+verbs are implemented before running them. The design is an apk-based
+update, not an ISO slot upgrade: there is no automatic rollback to an older
+package set. The ISO and repository signing flows are distinct; see
+[Releasing the ISO](release.md) and [Signed package repository](apk-repository.md).
 
 ## Recover a damaged installation
 
@@ -160,10 +204,12 @@ provider or using a compatible software box does not itself establish an
 isolation boundary.
 
 Rang OS implements an approval broker, `rang priv`, for explicit requests
-for privileged operations. Check the trusted, native approval prompt and
-the exact requested operation; deny an unexpected request. Keep the
-verification words displayed during installation private. Do not approve a
-request based on an imitation of the prompt in an ordinary terminal or UI.
+for privileged operations. A genuine broker approval appears on console 12
+(Ctrl+Alt+F12) and shows the three verification words of this machine.
+If the words are absent or wrong, type no password and do not approve.
+Check the exact requested operation and deny unexpected requests. Keep
+the words recorded during installation private. An ordinary terminal
+`doas` password prompt does not have this verification mechanism.
 
 The agent definition's declared capabilities and network needs are not a
 guarantee of sandboxing. See [Agent definitions](agents.md).

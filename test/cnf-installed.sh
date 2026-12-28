@@ -121,7 +121,7 @@ mkdir -p "$mine" && echo 'quuxly note "a line of the person"' > "$mine/learned.c
 echo "MINE-FILE: $(stat -c '%U' "$mine/learned.cmd" 2>/dev/null) $HOME"
 got=$(rang cnf quuxly < /dev/null 2>&1); echo "MINE-AFTER: rc=$? [$got]"
 rm -f "$mine/learned.cmd"; echo "MINE-REMOVED=$?"
-# The install line: an entry of the sandbox has none; a package named as a verb of ao.
+# The install line: an entry of the sandbox has that route; a package named as a verb of ao.
 printf '%s\n' 'boxdemo apk chromium @box "A browser"' 'whichdemo apk which "Locate a program"' > "$mine/demo.cmd"; echo "DEMO-WRITTEN=$?"
 got=$(rang cnf boxdemo < /dev/null 2>&1); echo "BOX-LINE: rc=$? [$got]"
 got=$(rang cnf --json boxdemo < /dev/null 2>&1); echo "BOX-JSON: rc=$? [$got]"
@@ -195,14 +195,13 @@ if all "$out" "MINE-BEFORE: rc=1 [quuxly: command not found]" "MINE-WRITTEN=0" "
 else
 	bad "the person's layer is read from the home of the account: a line written to ~/.local/share/$PRODUCT_ID/commands/learned.cmd answers a name that had no answer before"
 fi
-sandbox="the package chromium belongs in the sandbox, and ao has no sandbox route yet (T05.9)"
-if all "$out" "DEMO-WRITTEN=0" "DEMO-REMOVED=0" "BOX-LINE: rc=0 [boxdemo: command not found ($sandbox)]" \
-	"BOX-JSON: rc=0 [{\"command\":\"boxdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"chromium\",\"no_install\":\"$sandbox\",\"description\":\"A browser\"}]" \
+if all "$out" "DEMO-WRITTEN=0" "DEMO-REMOVED=0" "BOX-LINE: rc=0 [boxdemo: command not found (try: ao --sandbox chromium)]" \
+	"BOX-JSON: rc=0 [{\"command\":\"boxdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"chromium\",\"install\":\"ao --sandbox chromium\",\"install_argv\":[\"/usr/bin/ao\",\"--sandbox\",\"chromium\"],\"description\":\"A browser\"}]" \
 	"WHICH-LINE: rc=0 [whichdemo: command not found (try: ao add -- which)]" \
 	"WHICH-JSON: rc=0 [{\"command\":\"whichdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"which\",\"install\":\"ao add -- which\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"which\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"which\"],\"description\":\"Locate a program\"}]"; then
-	ok "the install line does what it says, in words and as JSON: an entry of the sandbox (@box) has none ($sandbox); a package named which gets 'ao add -- which'"
+	ok "the install line does what it says, in words and as JSON: an entry of the sandbox (@box) gets 'ao --sandbox chromium'; a package named which gets 'ao add -- which'"
 else
-	bad "the install line does what it says, in words and as JSON: an entry of the sandbox (@box) has none; a package named which gets 'ao add -- which'"
+	bad "the install line does what it says, in words and as JSON: an entry of the sandbox (@box) gets 'ao --sandbox chromium'; a package named which gets 'ao add -- which'"
 fi
 if [ "$leaked" -eq 0 ]; then
 	ok "no generated secret in any captured output or serial log"

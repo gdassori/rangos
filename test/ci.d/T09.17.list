@@ -1,0 +1,2 @@
+# T09.17 on two installed disks (one install, two starts) and a git server beside them: rang remote, the three repositories sent with a login, what a push refuses (a secret in any commit, a remote anyone can read), and a second machine that gets the files and the vault back.
+test/remote.sh

@@ -133,6 +133,13 @@ else
 	echo ETC-GIT-KEY-LINES=no-repository
 fi
 
+# What this machine needs to start (F143): the command line of its boot images, with the UUID
+# of its disk, and the keys it signs them with; and how far os-verify has come. Next to them
+# a secret that a restore brings.
+OWN="/etc/kernel/cmdline /var/lib/$P/os-verify/rollback-floor /var/lib/$P/os-verify/trust-epoch"
+for role in PK KEK db; do OWN="$OWN /etc/$P/secrets/$role.key /etc/$P/secrets/$role.crt"; done
+for f in $OWN "/etc/$P/secrets/backup-test.key"; do mk "$f" 'of the installation in the snapshot'; done
+
 # --- run; meanwhile, look for the key in the command line and the environment of every
 # process, over and over (root can read them all). PROC-SAW-RESTIC says that at least one
 # look fell while restic was running. ---
@@ -226,6 +233,7 @@ rm -rf "$H"
 if [ -e "$H" ]; then echo HOME-DELETED=no; else echo HOME-DELETED=yes; fi
 rm -f "/var/lib/$P/hostname"
 echo '# backup-test: a line the snapshot does not have' >> /etc/fstab
+for f in $OWN "/etc/$P/secrets/backup-test.key"; do mk "$f" 'of this installation'; done
 t RESTORE rang backup restore latest
 says RESTORE '/etc/fstab'
 diff -r "$REF" "$H" > "$R/diff.txt" 2>&1
@@ -248,6 +256,9 @@ fi
 # a file that belongs to the machine (a `local` rule): kept by a full restore, written
 # back when it is named
 echo "FSTAB-MARKER-AFTER-RESTORE=$(grep -c 'backup-test' /etc/fstab)"
+# shellcheck disable=SC2086
+echo "OWN-KEPT=$(grep -lxF 'of this installation' $OWN | wc -l) of $(echo $OWN | wc -w)"
+echo "OTHER-SECRET=$(cat "/etc/$P/secrets/backup-test.key")"
 t RESTORE-NAMED rang backup restore latest /etc/fstab
 echo "FSTAB-MARKER-AFTER-NAMED-RESTORE=$(grep -c 'backup-test' /etc/fstab)"
 # a named directory above it: the directory is written back, the machine's own file in it
@@ -263,6 +274,14 @@ else
 	echo PARENT-FILE=not-restored
 fi
 sed -i '/backup-test/d' /etc/fstab
+# shellcheck disable=SC2086
+echo "OWN-KEPT-UNDER-ETC=$(grep -lxF 'of this installation' $OWN | wc -l)"
+t RESTORE-STATE rang backup restore latest "/var/lib/$P"
+# shellcheck disable=SC2086
+echo "OWN-KEPT-UNDER-STATE=$(grep -lxF 'of this installation' $OWN | wc -l)"
+# one key by its name: that one comes back, the certificate next to it does not
+t RESTORE-ONE-KEY rang backup restore latest "/etc/$P/secrets" "/etc/$P/secrets/db.key"
+echo "ONE-KEY=$(cat "/etc/$P/secrets/db.key"), $(cat "/etc/$P/secrets/db.crt")"
 t RESTORE-RELATIVE rang backup restore latest relative/path
 t RESTORE-UNKNOWN rang backup restore ffffffff
 
