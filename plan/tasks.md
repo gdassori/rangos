@@ -361,7 +361,7 @@ Release procedure for a milestone tag (from old plan 5.3): README with build and
 
 ### T11.8 Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINERS [M1]
 Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINERS. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] Codex, PR 130, a01d55b: read by the orchestrator. Waits for the owner: how the commits of the agents, which carry no trailers (ruling 1.40), are treated by the `dco` check. To correct: merge commits and commits of `main` counted, two commands in `CONTRIBUTING.md`, F146
 - Depends: none
 - Done-check: a test PR without sign-off fails the `dco` check; issue forms render in the repo.
 - Out of scope: the release workflow (T11.5); the privacy guard (T11.12).
@@ -1471,6 +1471,7 @@ Open findings:
 - F143 (2026-12-28, found by the review of pull request 123, high) OPEN B, in work on pull request 126: a whole snapshot restored on another installation wrote back `/etc/kernel/cmdline`, with the UUID of the old disk, and the Secure Boot keys of the old installation. The next boot image made there would look for a disk that is not there. D04.11 says that the keys stay new; the `local` rules did not name them.
 - F144 (2026-12-28, the worker of T05.9, low) OPEN B: `bench::tests::a_warm_build_gives_the_rows_of_a_cold_one` (`views/launcher/src/bench.rs`) failed once in a local build on a busy machine and passed in the next one. It expects a file to count as changed a moment ago; suspected, not shown: the time that passes on a slow machine. The cause is shown: with 3 seconds more in the middle the test fails. In work: PR 129, with F140. DONE 2026-12-28: PR 129, b563c3c, run 52268050882.
 - F145 (2026-12-28, the worker of F141, low) OPEN B: `installer disks` leaves out a disk of which it cannot be told whether it is the boot medium, without a word; the reason is only in what `os-data-init --is-boot-medium` says. Somebody whose disk has a broken filesystem does not find it in the list and does not learn why. The list should name it with the reason, as a disk that cannot be chosen.
+- F146 (2026-12-28, the orchestrator, from the review of PR 130, low) OPEN B: `rang --version` does not exist (`rang: unknown flag: --version`), and D11.8 has it in the bug and hardware forms. It has to work on the installed disk too, where os-release is the base system's (F63).
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
