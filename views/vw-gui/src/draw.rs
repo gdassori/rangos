@@ -290,7 +290,7 @@ struct Column {
 
 /// `12`, `3.4%`, `1.2G`.
 fn number(s: &str) -> bool {
-    let s = s.trim().trim_end_matches(['%', 'B', 'K', 'M', 'G', 'T']);
+    let s = s.trim().trim_end_matches(['%', 'B', 'i', 'K', 'k', 'M', 'm', 'G', 'g', 'T']);
     s.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
@@ -1220,7 +1220,7 @@ mod tests {
         };
         // Numbers end at one place; a word that is a state leaves room for its mark in all rows.
         assert!((right("1.5G") - right("20")).abs() < 1.0);
-        assert!(number("3.4%") && number("-1") && !number("%") && !number("inf") && !number("1.2.3"));
+        assert!(number("3.4%") && number("-1") && !number("%") && !number("inf") && !number("1.2.3") && number("123m") && number("4.5GiB"));
         assert!(t.at("started").x > t.at("size").x);
         // Without room a text is cut, and it shows; a number is not.
         t.size = LEAST;

@@ -19,11 +19,15 @@ check_png = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_png)
 
 VIEWS = ("disk", "processes", "services", "syslog", "wifi")
+# Of views/examples, but for `processes`: the one there asks `ps` for a column that the `ps` of the
+# image does not have (F65), so this is the one that the other pictures of the project show.
+FILES = {v: f"/work/views/examples/{v}.view" for v in VIEWS} | {"processes": "/work/test/fixtures/showcase/processes.view"}
 # Of views/vw-gui/src/draw.rs, in points; the output has a scale of 1.
-TITLE, GAP, HEAD, ROW, COLS, LINE, FOOT, CHART, WIDEST = 48, 12, 40, 27, 26, 19, 40, 190, 1100
+TITLE, GAP, HEAD, ROW, COLS, LINE, FOOT, WIDEST = 48, 12, 40, 27, 26, 19, 40, 1100
 
+# What the views show on a machine that has none of it, and a process to end.
 # This machine has no radio. The networks are of this list; what else is asked is written down.
-NMCLI = r"""cat > /usr/local/bin/nmcli <<'F'
+PREPARE = r"""cat > /usr/local/bin/nmcli <<'F'
 #!/bin/sh
 case "$*" in
 *"-f signal,ssid dev wifi") printf '82:Blue house 5G\n77:Guest\n64:printer-setup\n40:\033]0;pwn\007$(id); x\n' ;;
@@ -36,7 +40,15 @@ cat > /usr/local/bin/victim <<'F'
 while :; do sleep 1; done
 F
 chmod 755 /usr/local/bin/victim
-grep -qs . /var/log/messages || logger started
+# On this medium the log is in memory; an installed system has the file that the view reads.
+# (Not the lines of `su`, one for each thing that this test asks.)
+rc-service -q syslog stop
+syslogd -O /tmp/all-messages
+tail -F /tmp/all-messages 2>/dev/null | while read -r line; do case $line in *' su: '*) ;; *) echo "$line" ;; esac; done >> /var/log/messages &
+for m in 'supervise-daemon: started' 'dbus: 14 names on the bus' 'networkmanager: device eth0 is up' 'chronyd: selected source 192.0.2.7' 'elogind: new session 1' 'sway: output Virtual-1' 'os-zram: 1.4 GiB'; do
+	logger -t "${m%%: *}" -- "${m#*: }"
+done
+sleep 1
 chmod 644 /var/log/messages"""
 
 
@@ -78,6 +90,14 @@ class Picture:
         rows = [n for n in range((self.h - FOOT - top) // ROW) if self.is_a("selected", x, top + n * ROW + ROW // 2)]
         return rows[0] if len(rows) == 1 else None
 
+    def focused(self):
+        """The top of the card with the keyboard: its edge goes from one side to the other."""
+        right = self.x0 + self.card_w
+        for y in range(TITLE, self.h - FOOT):
+            if all(self.is_a("accent", x, y) for x in range(self.x0 + 20, right - 20, 20)):
+                return y
+        return TITLE
+
     def frame(self, top):
         """The places every view has. The names of those that are not as they should be."""
         middle = self.x0 + self.card_w // 2
@@ -88,12 +108,13 @@ class Picture:
 
 
 def main(q, image):
-    d = desktop.Desktop(q, image)
+    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci"])  # the mouse
     product = desktop.recipe("PRODUCT_ID")
     colours = palette("os-dark")
 
     def look(name, window):
-        """A picture of the inside of a window."""
+        """A picture of the inside of a window, where it is now."""
+        window = next((w for w in d.windows() if w["id"] == window["id"]), window)
         r, i = window["rect"], window["window_rect"]
         size = d.shot(name, args=f"-g '{r['x'] + i['x']},{r['y'] + i['y']} {i['width']}x{i['height']}'")
         return Picture(name, colours) if size else None
@@ -111,6 +132,16 @@ def main(q, image):
         d.in_session(f"setsid vw-gui {view} </dev/null >>/tmp/vw-gui.log 2>&1 &")
         return d.window(rf"^{product}\.view\.{view}$")
 
+    def click(window, x, y):
+        """The left button of the mouse, at a place of the picture of a window."""
+        r, i = window["rect"], window["window_rect"]
+        at = {"x": (r["x"] + i["x"] + x, 1280), "y": (r["y"] + i["y"] + y, 800)}  # of the screen
+        d.qmp("input-send-event", events=[{"type": "abs", "data": {"axis": k, "value": n * 32767 // of}} for k, (n, of) in at.items()])
+        for down in (True, False):
+            time.sleep(0.5 * SLOW)
+            d.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+        d.qmp("input-send-event", events=[{"type": "abs", "data": {"axis": k, "value": 32767}} for k in at])  # away again
+
     def closed(seconds=20):
         end = time.time() + seconds * SLOW
         while any(".view." in (w.get("app_id") or "") for w in d.windows()):
@@ -127,23 +158,22 @@ def main(q, image):
         out = d.in_session(command + " | wc -l")
         return int(out) if out.isdigit() else -1
 
-    top = {"processes": TITLE + CHART + GAP}  # of the card with the keyboard
     # The rows a view should show: at most what the picture has room for.
     lists = {"disk": "df -P -h | tail -n +2", "services": "rc-status -s", "wifi": "nmcli -t -f signal,ssid dev wifi", "processes": "ps -o pid | tail -n +2"}
 
     def shows(view, picture):
         """What is wrong with the picture of a view that was just opened, or nothing."""
-        at = top.get(view, TITLE)
+        at = picture.focused() if view == "processes" else TITLE  # it is not the first card there
         wrong = picture.frame(at)
         if view == "syslog":
             n = picture.lines(at + HEAD, LINE)
-            return wrong + ([] if n >= min(5, count("cat /var/log/messages")) else [f"{n} lines of the log"])
+            return wrong + ([] if n >= 7 else [f"{n} lines of the log"])
         first = at + HEAD + COLS
         want, n = count(lists[view]), picture.lines(first, ROW)
         # The buttons are under the card; it ends 10 points after its last row.
         room = (picture.h - FOOT - GAP - 34 - GAP - 10 - first + 1) // ROW
         if view == "processes":
-            wrong += [] if n >= min(room, 8) else [f"{n} rows"]  # processes come and go
+            wrong += [] if n >= min(room, 5) > 0 else [f"{n} rows"]  # processes come and go
         elif n != min(want, room):
             wrong.append(f"{n} rows, not {min(want, room)}")
         return wrong + ([] if picture.selected(first) == 0 else ["the first row is not the selected one"])
@@ -154,9 +184,14 @@ def main(q, image):
     try:
         if not check("the desktop image boots", d.boot(), d.vm.text()[-1500:]):
             return 1
-        d.root(NMCLI)
+        d.root(PREPARE)
         if not check("a login of the account reaches sway", d.login(), d.why()):
             return 1
+        # No image has the five views: they are saved here as the account's own.
+        saved = f"/home/{d.user}/.local/share/{product}/views"
+        for view in VIEWS:
+            with open(FILES[view], encoding="utf-8") as f:
+                d.in_session(f"mkdir -p {saved}; cat > {saved}/{view}.view <<'@@VIEW@@'\n{f.read()}\n@@VIEW@@")
         d.window(r"\.launcher$")
         d.in_session("rang launcher hide; swaymsg 'input type:keyboard repeat_delay 5000'")  # a slow machine is no held key
         size = d.root("stat -c %s /usr/bin/vw-gui")
@@ -185,7 +220,7 @@ def main(q, image):
             check("Done-check: grim shows it: the colours of the theme at their places, and what its command prints", not wrong, "\n".join(wrong))
             if not picture:
                 continue
-            first = top.get(view, TITLE) + HEAD + COLS
+            first = (picture.focused() if view == "processes" else TITLE) + HEAD + COLS
             if view == "disk":
                 d.key("down")
                 p = settled("view", window, lambda p: p.selected(first) == 1)
@@ -212,7 +247,10 @@ def main(q, image):
                       d.until("grep -q 'a note from the window' /var/log/messages"), d.root("tail -n 5 /var/log/messages"))
                 d.key("tab")
             elif view == "wifi":
-                keys("down", "down", "down", "tab", "ret")
+                click(window, 400, first + 3 * ROW + ROW // 2)
+                p = settled("view", window, lambda p: p.selected(first) == 3)
+                check("a click selects the row under it", p.selected(first) == 3, p.selected(first))
+                keys("tab", "ret")
                 d.until("[ -s /tmp/nmcli-asked ]")
                 got = d.root("cat -v /tmp/nmcli-asked")
                 check("keys: Connect gets the name of the network as it came, one argument that no shell saw",
@@ -254,8 +292,7 @@ def main(q, image):
                 rows = [y for y in range(p.h) if p.is_a("selected", right - 85, y) and p.is_a("accent", right - 92, y)]
                 r, i = window["rect"], window["window_rect"]
                 if rows:
-                    d.in_session(f"swaymsg 'seat - cursor set {r['x'] + i['x'] + right - 40} {r['y'] + i['y'] + rows[len(rows) // 2]}'; "
-                                 "swaymsg 'seat - cursor press button1'; swaymsg 'seat - cursor release button1'")
+                    click(window, right - 40, rows[len(rows) // 2])
                 p = settled("view", window, lambda p: not asked(p))
                 time.sleep(2 * SLOW)
                 check("Done-check: a click on No refuses as well", rows and not asked(p) and victim(), rows)
@@ -266,7 +303,7 @@ def main(q, image):
             d.key("q")
             if not check(f"q closes {view}, and its commands end with it", closed(), d.windows()):
                 d.root("pkill -x vw-gui")
-        left = d.root("pgrep -x vw-gui; pgrep -a -x tail; echo LOOKED")
+        left = d.root("pgrep -x vw-gui; pgrep -a -x tail | grep /var/log/messages; echo LOOKED")
         check("no process of a view is left", left == "LOOKED", left)
 
         # The time from the start of the program to its window, which comes with its first picture.

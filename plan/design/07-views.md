@@ -166,7 +166,15 @@ Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
 - **What was compared** (the same Alpine as the image; a table; the desktop image in QEMU without a
   GPU, 1280x800, emulated and so several times slower than a machine; targets: 15 MB, 80 MB):
 
-@TABLE@
+  | | Binary | Crates | RSS (its own part) | Start to window | Packages beyond the image |
+  |---|---|---|---|---|---|
+  | `eframe` + glow (GL, llvmpipe) | 4 345 560 B, dynamic | 126 | 119 MiB (39) | 2.2 s | `wayland-libs-egl` |
+  | `eframe` + wgpu (Vulkan, lavapipe) | 7 432 992 B, dynamic | 153 | 145 MiB (49) | 3.2 s | the same, `vulkan-loader`, `mesa-vulkan-swrast` (13 MiB) |
+  | **`vw-gui`: egui, our pixels, `wl_shm`** | **4 179 208 B, static** | **85** | **11.5 MiB (3.8)** | **0.42 s** | **none** |
+  | for scale: `vw` in foot | 1 057 352 B, static | 69 | 13.8 MiB (4.1), foot alone | 0.78 s | none |
+
+  (The last of three starts, 2026-12-28. The same four in a container on the machine itself, not
+  emulated: 214, 348, 41-55 and 48-81 ms.)
 
   The memory of the GL and Vulkan paths is the software driver that a machine without a GPU loads; the
   target is missed with it by any window that asks for GL. A machine with a GPU was not measured.
@@ -200,6 +208,10 @@ Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
   view, which shows the view or says why not.
 - **Only in `desktop`.** The other variants neither build nor fetch it; the installer copies it from a
   medium that has it. A desktop installed from another medium opens views in foot.
+- **Not there yet.** No image has the views of `views/examples` in `/usr/share/PRODUCT_ID/views`, so
+  the launcher has rows for the account's own views only; and the example `processes` asks `ps` for a
+  column the image's does not have (F65). `test/vw-gui.sh` saves the views for the account first, and
+  shows the `processes` of `test/fixtures/showcase`. Its pictures: `plan/notes/vw-gui-*.png`.
 - Rejected: webview/browser (token cost, weight, D7); GTK/Qt (heavy); Slint (extra DSL);
   libxkbcommon for the keymap (a C library to link; `kbvm` reads the same keymaps).
 

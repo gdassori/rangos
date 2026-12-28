@@ -17,7 +17,7 @@ bad() { echo "FAIL - $1"; fail=1; }
 
 dir=out/desktop
 [ "$VARIANT" != desktop ] || dir=out
-[ -s "$dir/$PRODUCT_ID.efi" ] || VARIANT=desktop ./build.sh all || { bad "the desktop image is built"; exit 1; }
+[ -s "$dir/$PRODUCT_ID.efi" ] || TEST_IMAGE=1 VARIANT=desktop ./build.sh all || { bad "the desktop image is built"; exit 1; }
 mkdir -p out/test
 log=out/test/vw-gui.log
 rm -f out/test/view-*.png "$log"
@@ -64,7 +64,7 @@ shots = [(f"view-{v}-{t}", v, f"The view {v} in a window, {t}") for t in ("dark"
 for name, view, title in [*shots, ("view-confirm-dark", "processes", "A view asks before it runs a command")]:
     index["captures"] = [c for c in index["captures"] if c["id"] != name] + [{
         "id": name, "title": title, "command": f"vw-gui {view}",
-        "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU.",
+        "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own.",
         "kind": "picture", "file": f"{name}.png", "exit_status": 0}]
     shutil.copyfile(f"out/test/{name}.png", f"{out}/{name}.png")
 with open(out + "/index.json", "w", encoding="utf-8") as f:
