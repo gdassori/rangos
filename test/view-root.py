@@ -122,6 +122,16 @@ def unanswered(m):
     check("Done-check: without the broker the view says: not run: no broker", "Mark: not run: no broker" in out, out)
 
 
+def shipped(m):
+    """F162: `disk`, a view of the product, by its name: its Unmount, from the row to the broker."""
+    m.run(r"""T kill-server 2>/dev/null; echo >> /tmp/starts; T new-session -d -s v -x 110 -y 30 "vw run disk; sleep 1000"
+seen '/boot/efi'; keys /; keys -l boot/efi; seen ' 1/'; keys Enter; seen '█ /dev/'; keys Tab; seen '█ Unmount'; keys Enter; seen 'as root?'; keys y""")
+    m.question("F162: Unmount of the shipped view disk is asked on console 12, with the mount point of the row", "umount -- /boot/efi")
+    m.yes()
+    out = m.run("shown 'Unmount: ok'; grep -c ' /boot/efi ' /proc/mounts | sed 's/^/MOUNTED: /'; doas mount /boot/efi; echo \"AGAIN: $?\"")
+    check("F162: and the yes unmounts it", field(out, "MOUNTED") == "0" and field(out, "AGAIN") == "0", out)
+
+
 def main(q, image):
     m = Machine(q, image)
     try:
@@ -129,6 +139,7 @@ def main(q, image):
             checked(m)
             ran(m, asked(m))
             not_asked(m)
+            shipped(m)
             unanswered(m)
             m.vm.send("rang power off\n")
             m.ends("the machine is turned off", "guest-shutdown")

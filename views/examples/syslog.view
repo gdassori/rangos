@@ -1,4 +1,5 @@
+# The log is a file on an installed system, and in memory on the live medium.
 view "System log"
-log messages <- tail -n 100 -f /var/log/messages
+log messages <- sh -c 'f=/var/log/messages; [ -e $f ] && exec tail -n 100 -F $f; exec logread -f'
 form note "Add a note" -> logger -t view -- {msg!}
   field msg "Message"

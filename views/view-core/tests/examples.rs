@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 // Shared example files live in views/examples, one level above this crate (view-core),
-// alongside vw: both crates' tests read from the same fixtures.
+// alongside vw: both crates' tests read from the same fixtures. The images have them as the
+// views of the product (F162).
 fn files(dir: &str) -> Vec<std::path::PathBuf> {
     let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(dir);
     let mut v: Vec<_> = fs::read_dir(d)
@@ -20,6 +21,12 @@ fn examples_are_clean() {
     assert_eq!(f.len(), 5);
     for p in f {
         let (_, d) = view_core::load(&fs::read_to_string(&p).unwrap());
+        // syslog.view needs a shell: the log is in one of two places. Nothing is put into its line.
+        if p.file_name().is_some_and(|n| n == "syslog.view") {
+            assert_eq!(d.len(), 1, "{}: {:?}", p.display(), d);
+            assert!(d[0].warn && d[0].msg.starts_with("`sh -c` runs a shell"), "{:?}", d);
+            continue;
+        }
         // wifi.view keeps one F6 warning: its command gives `--` no end-of-options
         // meaning, so the SSID stays a plain placeholder and the runtime rule guards it.
         if p.file_name().is_some_and(|n| n == "wifi.view") {

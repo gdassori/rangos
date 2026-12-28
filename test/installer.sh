@@ -394,6 +394,10 @@ printf 'view "Installed system"\ntext host "Hostname" <- hostname\n' > /tmp/vw-c
 vw run --once /tmp/vw-check.view > /tmp/vw-check.out 2>&1
 echo "VW-RUN: rc=$? $(grep -cxF "  $(hostname)" /tmp/vw-check.out)"
 sed 's/^/VW-OUT: /' /tmp/vw-check.out
+# F162: and the views of the product. `wifi` has its data without a radio, `syslog` the log file.
+echo "VIEWS: $(cd /usr/share/$product_id/views && stat -c '%a %U:%G %n' *.view | tr '\n' ' ')$(cat /usr/share/$product_id/views/*.view | sha256sum | cut -d ' ' -f 1)"
+logger -t f162 'a line in the file'
+for v in disk processes services syslog wifi; do vw run --once $v > /tmp/vw-check.out 2>&1; echo "VIEW-RUN $v: $?"; sed 's/^/VW-OUT: /' /tmp/vw-check.out; done
 # T08.13: the installer copies the launcher's helper too, the program `rang launcher`
 # starts. git is a program of this system: the first row for `git` is git, with an argv
 # from an absolute path; nothing typed is not an error; and the cache the query leaves
@@ -491,6 +495,12 @@ while [ "$n" -le 2 ]; do
 	# --- F66: the views runtime is on the installed system ---
 	check "boot $n: /usr/bin/vw is on the installed system, 755 root:root" line "$out" "VW-BINARY: 755 root:root"
 	check "boot $n: vw run --once draws a view there, with the data of its source" line "$out" "VW-RUN: rc=0 1"
+	# --- F162: the views of the product are there, and have their data for the account ---
+	check "boot $n: the five views are installed unchanged, root's and mode 644" line "$out" "VIEWS: $(for v in disk processes services syslog wifi; do printf '644 root:root %s.view ' "$v"; done)$(cat "$ROOT"/views/examples/*.view | sha256sum | cut -d ' ' -f 1)"
+	for v in disk processes services syslog wifi; do
+		check "boot $n: vw run --once $v has its data for $TESTUSER" line "$out" "VIEW-RUN $v: 0"
+	done
+	check "boot $n: syslog shows the log of this system" has "$out" " f162: a line in the file"
 	# --- T08.13: the launcher's helper is on the installed system and answers there ---
 	check "boot $n: /usr/libexec/os/os-launcher is on the installed system, 755 root:root" line "$out" "LAUNCHER-BINARY: 755 root:root"
 	check "boot $n: rang launcher query --json git: the first row is the program git, argv from an absolute path" \

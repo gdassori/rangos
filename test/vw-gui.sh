@@ -39,6 +39,7 @@ for other in $VARIANTS; do
 	if [ -e "$d/rootfs/usr/bin/vw-gui" ]; then bad "vw-gui is not in $other"; else ok "vw-gui is not in $other"; fi
 done
 
+(cd views/examples && sha256sum -- *.view) > out/views.sha256
 # In a subshell: qemu_py sets an EXIT trap of its own.
 (
 	unset NET GUEST_FILES DIRECT EXTRA_DISK
