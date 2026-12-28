@@ -186,6 +186,12 @@ pub fn unpack(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
     Some(parts)
 }
 
+/// The names and the entries in an answer of the daemon, all of them or none.
+fn entries(answer: &[u8]) -> Result<Vec<(&[u8], &[u8])>, Fail> {
+    let parts = unpack(answer).filter(|p| p.len() % 2 == 0).ok_or_else(|| (1, "the answer was cut: nothing of it is kept, ask again".to_string()))?;
+    Ok(parts.chunks_exact(2).map(|p| (p[0], p[1])).collect())
+}
+
 /// The entry of a Wi-Fi network: its name, unless that cannot be the name of a file.
 pub fn wifi_name(ssid: &str) -> String {
     let name = format!("wifi/{}", ssid.replace('/', "_"));
@@ -498,8 +504,8 @@ impl Vault {
         parts.extend(only);
         let (mut got, mut said) = (Vec::new(), Vec::new());
         let mut code = privcmd::talk(&parts, Some(b""), &mut |kind, bytes| if kind == privd::OUT { got.extend_from_slice(bytes) } else { drop(writeln!(err, "rang vault: {}", String::from_utf8_lossy(bytes))) }).map_err(|e| (1, e))?;
-        for entry in unpack(&got).unwrap_or_default().chunks_exact(2) {
-            let name = String::from_utf8_lossy(entry[0]);
+        for (name, entry) in entries(&got)? {
+            let name = String::from_utf8_lossy(name);
             let file = file(&name)?;
             let there = self.path(&file)?.exists();
             if there && !replace {
@@ -510,7 +516,7 @@ impl Vault {
             if there {
                 self.committed(&file)?;
             }
-            self.put(&file, entry[1], there)?;
+            self.put(&file, entry, there)?;
             self.settle(&format!("{} {name}", if there { "replace" } else { "add" }))?;
             said.push(format!("{} is kept{}", shown(&name), if there { "; git has the old one" } else { "" }));
         }
@@ -835,6 +841,15 @@ mod tests {
         let parts = [b"a".to_vec(), vec![], vec![0; 300]];
         assert_eq!(unpack(&pack(&parts)).unwrap(), parts);
         assert!(unpack(&pack(&parts)[..200]).is_none() && unpack(b"\0\0").is_none() && unpack(b"").unwrap().is_empty());
+        let answer = pack(&[b"a".to_vec(), b"1".to_vec(), b"b".to_vec(), b"2".to_vec()]);
+        assert_eq!(entries(&answer).unwrap(), [(&b"a"[..], &b"1"[..]), (b"b", b"2")]);
+        assert!(entries(b"").unwrap().is_empty());
+        // Cut inside a part, inside a length, and between a name and its entry.
+        for cut in [1, 3, 6] {
+            let (code, said) = entries(&answer[..answer.len() - cut]).unwrap_err();
+            assert_eq!((code, said.contains("was cut")), (1, true), "{cut}");
+        }
+        assert!(entries(&answer[..answer.len() - 5]).is_err());
         for (of, is) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("git:\u{e9}\u{ff}?>", "Z2l0OsOpw78/Pg==")] {
             assert_eq!(base64(of.as_bytes()), is);
         }

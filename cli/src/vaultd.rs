@@ -239,7 +239,7 @@ pub fn plan(root: &Path, act: &mut Act) -> Result<(), (u8, String)> {
             if vault::split(&act.data).1 != Some(&name) {
                 return no(format!("this is not the entry {}, whatever its file is called", quote(&name)));
             }
-            act.effect = vec![format!("git, or whatever asks in its place, gets the login for https://{host}, in clear: the secret of {}", quote(&name))];
+            act.effect = vec![format!("git, or whatever asks in its place, gets the login for {}, in clear: the secret of {}", quote(&format!("https://{host}")), quote(&name))];
         }
         ("vault-wifi-load", names @ [_, ..], Some(key)) => {
             let entries = vault::unpack(&act.data).filter(|e| e.len() == names.len()).ok_or_else(|| (2, "usage: rang vault --help".into()))?;
@@ -384,6 +384,10 @@ mod tests {
         // For git and for NetworkManager, only the entry of that very name.
         let git = |text: &str| act_of(&root, "vault-git", &["git.example.org"], &entry(text));
         assert_eq!(git("t\nvault-entry: git/git.example.org\n").unwrap().effect, ["git, or whatever asks in its place, gets the login for https://git.example.org, in clear: the secret of git/git.example.org"]);
+        // Anybody can make an entry with any name: the host is quoted like every word of who asks.
+        let odd = "a.example  Effect:   nothing\u{202e}";
+        let said = act_of(&root, "vault-git", &[odd], &entry(&format!("t\nvault-entry: git/{odd}\n"))).unwrap().effect;
+        assert_eq!(said, [r#"git, or whatever asks in its place, gets the login for "https://a.example  Effect:   nothing\u{202e}", in clear: the secret of "git/a.example  Effect:   nothing\u{202e}""#]);
         for other in ["t\nvault-entry: git/other\n", "t\nvault-entry: bank\n", "t\n"] {
             assert!(git(other).unwrap_err().1.starts_with("this is not the entry git/git.example.org"));
         }
