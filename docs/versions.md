@@ -95,7 +95,8 @@ Places that do not carry it:
 
 - `rang`, `ao` and `vw` print no version. Their crates (`cli/`, `views/`) have their own version
   in `Cargo.toml`, set by hand, not read from the recipe;
-- the image file names and the ISO volume label.
+- the file names of a build and the ISO volume label. A release puts it in the names of its files
+  ([`docs/release.md`](release.md)).
 
 Not there yet:
 
