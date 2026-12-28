@@ -409,7 +409,8 @@ is in the system log too.
 What is asked without a rule, and the time for an answer, is in priv.policy in the directory of
 the product in /etc: lines \(lqallow|ask|deny \fIrequest\fR\(rq and \(lqtimeout \fIseconds\fR\(rq. As shipped, everything is asked.
 .PP
-Exit status: that of what was run; 1 it failed; 2 usage error; 3 denied, or no answer.
+Exit status: that of what was run; 1 it failed, or the daemon went away and the message says what is not known;
+2 usage error; 3 denied, or no answer.
 .SH THE QUESTION ON CONSOLE 12, AND A FALSE ONE
 A program of the account can draw anything on the terminal it has, a question that looks like
 this one too, and read the password that is typed there. The real question shows \fBthree words
