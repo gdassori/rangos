@@ -65,8 +65,29 @@ scan() {
 }
 
 # --- 1. the installed disk. Room for two kernels, their packages and what is made of them. ---
+# Read the actual installed guest's efivars while still in the same disposable
+# OVMF session that registered the entry, and remove only that test entry.
+# The later disk-only boot has no live medium or named entry.
+entry_check=$(cat <<'CHECK'
+ev=/mnt/sys/firmware/efi/efivars
+mounted_here=no
+if ! mountpoint -q "$ev"; then mount -t efivarfs efivarfs "$ev"; mounted_here=yes; fi
+# The label is from the booted medium, not Alpine's os-release in the target.
+entries=$(chroot /mnt efibootmgr -v)
+entry=$(printf '%s\n' "$entries" | awk -v label="$NAME" 'index($0, label) && tolower($0) ~ /hd\(1,gpt,/ && tolower($0) ~ /file\(\\efi\\systemd\\systemd-bootx64\.efi\)/ { print substr($0, 5, 4) }')
+[ "$(printf '%s\n' "$entry" | grep -cE '^[0-9A-Fa-f]{4}$')" -eq 1 ]
+echo "T02.7: one named canonical UEFI entry"
+chroot /mnt efibootmgr -b "$entry" -B >/dev/null
+remaining=$(chroot /mnt efibootmgr -v)
+if printf '%s\n' "$remaining" | grep -q "^Boot$entry"; then
+    echo "FAIL - deleted fixture entry still present"; exit 1
+fi
+if [ "$mounted_here" = yes ]; then umount "$ev"; fi
+echo "T02.7: test entry deleted"
+CHECK
+)
 set +e
-build=$(DOAS=1 SIZE_MIB=2560 PACKAGES_EXTRA=amd-ucode USERPASS_OUT="$userpassf" "$TESTDIR/mkinstalled.sh" "$img" "$passf" 2>&1)
+build=$(DISK_SETUP="$entry_check" DOAS=1 SIZE_MIB=2560 PACKAGES_EXTRA=amd-ucode USERPASS_OUT="$userpassf" "$TESTDIR/mkinstalled.sh" "$img" "$passf" 2>&1)
 build_rc=$?
 set -e
 if [ -s "$passf" ] && [ -s "$userpassf" ]; then
@@ -79,6 +100,7 @@ scan "$build"
 printf '%s\n' "$build"
 if [ "$build_rc" -eq 0 ] && line "$build" "mkinstalled: done" && [ -s "$patterns" ]; then
 	ok "a disk is installed through the installer"
+    check "installer registered one canonical entry; the disposable VM test deleted it" all "$build" "T02.7: one named canonical UEFI entry" "T02.7: test entry deleted"
 else
 	bad "a disk is installed through the installer"
 	echo "kernel-upgrade.sh: no installed disk, nothing to test" >&2
@@ -168,6 +190,15 @@ GUEST
 $(cat <<'GUEST'
 . /root/lib.sh
 facts FIRST
+a=/boot/efi/EFI/BOOT/BOOTX64.EFI
+b=/boot/efi/EFI/systemd/systemd-bootx64.efi
+if cmp -s "$a" "$b" && sbverify --cert "$SB_DIR/db.crt" "$a" >/dev/null 2>&1 &&
+   sbverify --cert "$SB_DIR/db.crt" "$b" >/dev/null 2>&1 &&
+   grep -qx 'editor no' /boot/efi/loader/loader.conf; then
+    echo "FIRST-LOADER: verified identical paths, editor disabled"
+else
+    echo "FIRST-LOADER: failed"
+fi
 # No private material or certificate prints here. The exact secret paths are separately
 # checked in the install commit and in the root-owned directory.
 echo "FIRST-SB-DIR: $(stat -c '%a %U:%G' "${SB_DIR%/*}") $(stat -c '%a %U:%G' "$SB_DIR")"
@@ -243,6 +274,7 @@ check "T09.13: the machine keys are root-only, present, excluded from /etc histo
 	all "$first" "FIRST-SB-DIR: 755 root:root 700 root:root" "FIRST-SB-PK: 600 root:root 600 root:root" \
 	"FIRST-SB-KEK: 600 root:root 600 root:root" "FIRST-SB-db: 600 root:root 600 root:root" \
 	"FIRST-SB-TRACKED: " "FIRST-SB-IGNORED: yes" "FIRST-SIGNATURE: verified" "FIRST-HARDENED: yes"
+check "T02.7: disk-only fallback boot succeeded and both installed loader paths verify" line "$first" "FIRST-LOADER: verified identical paths, editor disabled"
 check "the image of the installer has the microcode first" line "$first" "FIRST-MICROCODE: first"
 check "in its initramfs mdev leaves the nodes in /dev to the kernel (F107)" line "$first" "FIRST-MDEV: leaves the nodes to the kernel"
 check "what makes the image hangs on the package: a link of /etc/kernel-hooks.d, root's; no second initramfs in /boot" \

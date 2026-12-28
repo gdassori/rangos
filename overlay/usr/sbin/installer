@@ -651,7 +651,7 @@ install_locked() {
 # podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
 # bubblewrap (T05.9, D05.2, 66 KiB): makes the sandboxes of `ao --sandbox`.
 # age (T09.15, D09.16; 14.4 MiB installed): encrypts and decrypts the entries of `rang vault`.
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox bubblewrap age"
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efibootmgr efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox bubblewrap age"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -1742,6 +1742,70 @@ console_args() {
 	if [ "$serial_console" = yes ]; then echo "console=tty0 console=ttyS0,115200"; else echo "console=tty0 loglevel=4"; fi
 }
 
+# install_boot_loader (T02.7, D02.2): use the existing machine db signing authority.
+# Both paths are built even when the firmware does not expose writable NVRAM.
+install_boot_loader() {
+	log "boot loader (systemd-boot, signed with this machine's db key)"
+	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
+	# Sign and verify on the encrypted root, then install the very same signed bytes
+	# in each of the two ESP paths. Never copy a private key to the ESP.
+	loader=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+	sb_dir=/etc/$PRODUCT_ID/secrets
+	stage=$(mktemp -d "$target/tmp/boot-loader.XXXXXX") || die "cannot stage the signed boot loader"
+	signed=${stage#"$target"}/loader.efi
+	if ! in_target sbsign --key "$sb_dir/db.key" --cert "$sb_dir/db.crt" --output "$signed" "$loader" ||
+	   ! in_target sbverify --cert "$sb_dir/db.crt" "$signed"; then
+		rm -rf "$stage"
+		die "cannot sign or verify the boot loader with this machine's db key"
+	fi
+	for destination in /boot/efi/EFI/BOOT/BOOTX64.EFI /boot/efi/EFI/systemd/systemd-bootx64.efi; do
+		if ! cp "$target$signed" "$target$destination" ||
+		   ! in_target sbverify --cert "$sb_dir/db.crt" "$destination"; then
+			rm -rf "$stage"
+			die "cannot install and verify the signed boot loader at $destination"
+		fi
+	done
+	rm -rf "$stage"
+	cat > "$target/boot/efi/loader/loader.conf" <<LOADERCONF
+default $PRODUCT_ID.conf
+timeout 0
+console-mode keep
+editor no
+LOADERCONF
+	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID.conf" <<ENTRY
+title $PRETTY_NAME
+efi ${BOOT_IMAGE#/boot/efi}
+ENTRY
+	# The image a later kernel replaced (T02.18). There is none yet: the loader leaves out an
+	# entry whose file is missing, and starts this one if the first one's is.
+	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID-previous.conf" <<ENTRY
+title $PRETTY_NAME (previous kernel)
+efi ${BOOT_IMAGE#/boot/efi}.bak
+ENTRY
+}
+
+# Register the entry only at the end of the installation. Firmware that is absent,
+# read-only, full or refuses updates is not a reason to destroy the installed system:
+# the verified removable-media path remains available. Do not remove any other entry
+# (another disk may have the same product name). Enrolment is separate.
+register_boot_loader() {
+	ev="$target/sys/firmware/efi/efivars"
+	if [ ! -d "$ev" ]; then
+		log "UEFI variables unavailable; using the signed fallback loader"
+		return 0
+	fi
+	if ! mountpoint -q "$ev" && ! own_mount -t efivarfs efivarfs "$ev"; then
+		log "UEFI variables unavailable; using the signed fallback loader"
+		return 0
+	fi
+	if in_target efibootmgr --create --disk "$disk" --part 1 --label "${NAME:-$PRETTY_NAME}" \
+		--loader '\EFI\systemd\systemd-bootx64.efi' >/dev/null; then
+		log "UEFI boot entry registered for $disk"
+	else
+		log "UEFI boot entry refused by firmware; using the signed fallback loader"
+	fi
+}
+
 # run_install: the install itself, once cmd_run has refused what it must refuse. Everything
 # it needs is in the variables cmd_run has set.
 run_install() {
@@ -1813,26 +1877,7 @@ FSTAB
 	# D09.11: lockdown=integrity awaits the kernel capability check (T09.5).
 	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on"
 
-	log "boot loader (systemd-boot)"
-	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
-	cp "$target/usr/lib/systemd/boot/efi/systemd-bootx64.efi" "$target/boot/efi/EFI/BOOT/BOOTX64.EFI"
-	cp "$target/usr/lib/systemd/boot/efi/systemd-bootx64.efi" "$target/boot/efi/EFI/systemd/systemd-bootx64.efi"
-	cat > "$target/boot/efi/loader/loader.conf" <<LOADERCONF
-default $PRODUCT_ID.conf
-timeout 0
-console-mode keep
-editor no
-LOADERCONF
-	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID.conf" <<ENTRY
-title $PRETTY_NAME
-efi ${BOOT_IMAGE#/boot/efi}
-ENTRY
-	# The image a later kernel replaced (T02.18). There is none yet: the loader leaves out an
-	# entry whose file is missing, and starts this one if the first one's is.
-	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID-previous.conf" <<ENTRY
-title $PRETTY_NAME (previous kernel)
-efi ${BOOT_IMAGE#/boot/efi}.bak
-ENTRY
+	install_boot_loader
 
 	log "hostname, runlevels, console"
 	echo "$hostname_val" > "$target/etc/hostname"
@@ -1891,6 +1936,7 @@ ENTRY
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git
 	carry_wifi
+	register_boot_loader
 
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
 	if [ -n "$background" ]; then
