@@ -649,8 +649,9 @@ install_locked() {
 # of every UKI; no private key is ever in the live image.
 # dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
 # podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
+# bubblewrap (T05.9, D05.2, 66 KiB): makes the sandboxes of `ao --sandbox`.
 # age (T09.15, D09.16; 14.4 MiB installed): encrypts and decrypts the entries of `rang vault`.
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox age"
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox bubblewrap age"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -2384,7 +2385,10 @@ disk_size() {
 # os-data-init knows how to tell (T04.12) and refuses that disk itself, too. The answer
 # does not change while the disk stays plugged in, and finding it can mean mounting a
 # partition read-only: once the wizard has made $STATE_DIR it is kept there, per disk as
-# the kernel numbers it (diskseq: a disk plugged in again is a new one).
+# the kernel numbers it (diskseq: a disk plugged in again is a new one). Also true, and not
+# kept, if it cannot be told (status 2, as of a disk that just went away, or one with a sector
+# that cannot be read where the answer is): no disk is offered for erasing on a question that
+# failed (F141).
 live_medium() {
 	lm_seq=$(cat "/sys/block/$1/diskseq" 2>/dev/null || true)
 	lm_file=
@@ -2399,7 +2403,9 @@ live_medium() {
 	# mount a partition of it, and with a partition open the kernel refuses the new partition
 	# table os-data-init has just written (F64). A disk not known by then is not listed.
 	if install_locked; then return 0; fi
-	if /usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" >/dev/null 2>&1; then lm=yes; else lm=no; fi
+	lm_rc=0
+	/usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" >/dev/null 2>&1 || lm_rc=$?
+	case $lm_rc in 0) lm=yes ;; 1) lm=no ;; *) return 0 ;; esac
 	if [ -n "$lm_file" ] && mkdir -p "$STATE_DIR/live" 2>/dev/null; then
 		echo "$lm" > "$lm_file"
 	fi

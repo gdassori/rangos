@@ -320,6 +320,15 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   next to a RAM root; it *is* the system. (Any already-written tooling that greps for `PRODUCT_ID-data` must be updated; flagged for
   05/11 as a global rename, not re-litigated per area.)
   Two install modes (D04.1 whole-disk / free-space) and ext4-inside-LUKS (D04.3) are otherwise unchanged.
+- Which disk is erased (F141, 2026-12-28, `test/boot-medium.sh`, `test/usb-stick.sh`). `os-data-init` first asks whether the disk is the medium
+  the system was booted from, and `installer disks` asks it the same. Three answers: it is; everything there is to look at was read and
+  it is not; it cannot be told, with the reason. Only the second one lets a disk be offered and erased.
+  - With the EFI variable `LoaderDevicePartUUID`: is that GUID in the main GPT or in its backup? Both are read by the script itself. A disk
+    without a GPT, or with a damaged one, is a plain no. Without the variable: every partition the kernel has is read at its start, a FAT is mounted
+    read-only and its boot loaders are read to the end. A partition that cannot be read or a FAT that is broken then means "cannot be told".
+  - Why not the status of the tools: on a disk with a sector that cannot be read (QEMU's `blkdebug`) `sgdisk -p` ends with 0 and an empty table
+    if that hits both headers, or one of a blank disk; busybox `blkid` says nothing and ends with 0; `grep -q` ends with "no match"; and a
+    directory the FAT driver cannot read is an empty one, which only the kernel's log tells.
 - Why. Ruling 1.24's "classic Alpine install on an encrypted disk" is, mechanically, almost the same partition table this area had
   already designed for `/data` — only the semantics of partition 2 change (it is now `/`, not a side volume) and the ESP shrinks
   because there is no 2-slot/pack budget (02 D02.9) to protect. Reusing the shape was cheaper than inventing a new one.
@@ -361,7 +370,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | `~/.local/share/PRODUCT_ID/catalog` | user | CLI catalogue entries (07 D07.5) | include |
   | `~/.local/share/PRODUCT_ID/commands` | user | learned `*.cmd` (git, 05) | include |
   | `/var/log` | root | service logs, `agent-usage.jsonl`, `priv.log` (06), `telemetry/` preview log (09) | exclude |
-  | `~/.local/share/mise`, `~/.local/share/flatpak`, the apps sysroot (05's call whether it stays or becomes the bwrap sandbox, X21.9/T05.9), `export/` | user | mise/Flatpak installs, exported wrappers | exclude |
+  | `~/.local/share/mise`, `~/.local/share/flatpak`, `~/.local/share/PRODUCT_ID/sandboxes` (the optional sandboxes of `ao --sandbox`, D05.2), `export/` | user | mise/Flatpak installs, exported wrappers | exclude |
   | `/var/lib/PRODUCT_ID` | root | `hostname`, `localtime`, `firmware` (03), `local-model` (06), `priv/` (06 D06.8; its `words` and `log.head` stay with their machine), backup config, telemetry consent; `layout-version` kept at reduced scope (D04.8) | include |
   | `/var/lib/PRODUCT_ID/.first-run` | root | marker consumed by `rang first-run` (11) | exclude |
 
@@ -380,7 +389,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   on the installed system, so D04.10's old "slot deletion rule" is gone.
 - 03: services expecting the real paths of D04.14 (no more bind mounts), zram-init, suspend, tmpfs limits (live medium only),
   keymap/regdom now ordinary `/etc` config (02 D02.9 note) instead of NetworkManager state read from a `secrets/` bind mount.
-- 05: `boxes/`, apps sysroot/bwrap sandbox (T05.9, 05's call), `commands/`; apk cache; and now also `/etc` git history (D02.11,
+- 05: `boxes/`, `sandboxes/` (D05.2), `commands/`; apk cache; and now also `/etc` git history (D02.11,
   D04.14) since `ao` is what commits it.
 - 06: model quota and sizing against `/var/lib/PRODUCT_ID/models`; credentials in `~/.claude`, unaffected.
 - 07: `views/` is still a git repo here, unaffected.

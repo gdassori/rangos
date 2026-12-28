@@ -832,8 +832,9 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 **As built, T08.16 (2026-12-26).**
 - The argv of the choice are the `install_argv` and `try_argv` of `ao which --json`, which has the package as
   `target` (the field `package` asked for above is not added a second time). `ao` is asked on Enter, never while
-  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. What `ao` cannot
-  install (`@box`, a route that is a stub) has no choice: the footer gives `ao`'s reason, and before Enter it says
+  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. An entry marked
+  `@box` has no `[t]` either (since T05.9: `ao --sandbox`). What `ao` cannot
+  install (a repository it does not have) has no choice: the footer gives `ao`'s reason, and before Enter it says
   `see whether ao can install <name>`, not that it will.
 - After an install the command runs from the login `PATH` or, when it is not there, from where `ao which` finds it
   (the shims of mise). Only `a`, `t` and `Esc` answer the choice; other keys leave it.

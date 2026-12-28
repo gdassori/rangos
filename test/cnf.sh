@@ -29,7 +29,7 @@
 # is asked; what an agent says reaches the terminal with its control characters made
 # harmless (a sequence that would set the title of the terminal does not); an agent that
 # needs the network is never asked by the lookup; the install line does what it says (an
-# entry of the sandbox has none, a package named `which` gets `ao add -- which`, the one
+# entry of the sandbox has that route, a package named `which` gets `ao add -- which`, the one
 # named `mise` `ao --core mise`, the word `mise` itself `ao mise`, a command of a toolchain
 # `ao mise <tool>`, with no mise started by the lookup); the PATH
 # is read as the shell reads it, and a near name is suggested only if it is a command.
@@ -422,26 +422,25 @@ fi
 # --- The install line is a command that does what it says (the person's layer has three
 # entries for it: one of the sandbox, one for the package `which`, a verb of ao, and one for
 # the package `mise`, a route of ao). ---
-sandbox="the package chromium belongs in the sandbox, and ao has no sandbox route yet (T05.9)"
 mkdir -p "$mine"
 printf '%s\n' 'boxdemo apk chromium @box "A browser kept in the sandbox"' 'whichdemo apk which "Locate a program"' 'misedemo apk mise "Runtimes"' > "$mine/demo.cmd"
 typed box boxdemo
 if ended box 127 && vw cmd check "$mine/demo.cmd" > "$tmp/check" 2>&1 &&
   [ "$(printed box)" = "boxdemo: command not found.
 boxdemo is in the package chromium: A browser kept in the sandbox
-There is no install line: $sandbox." ]; then
-  ok "typing a name whose entry is of the sandbox (@box) shows no line that installs into the core and asks nothing: 'There is no install line: $sandbox.'"
+Install with: ao --sandbox chromium" ]; then
+  ok "typing a name whose entry is of the sandbox (@box) shows the line of that route, 'Install with: ao --sandbox chromium', and asks nothing"
 else
-  bad "typing a name whose entry is of the sandbox (@box) shows no line that installs into the core and asks nothing"; cat "$tmp/check"
+  bad "typing a name whose entry is of the sandbox (@box) shows the line of that route and asks nothing"; cat "$tmp/check"
 fi
 show
 rang cnf boxdemo < /dev/null > "$tmp/out" 2> "$tmp/err"; got=$?
 rang cnf --json boxdemo > "$tmp/json" 2>> "$tmp/err"; got=$got$?
-if [ "$got" = 00 ] && [ ! -s "$tmp/out" ] && [ "$(cat "$tmp/err")" = "boxdemo: command not found ($sandbox)" ] &&
-  [ "$(cat "$tmp/json")" = "{\"command\":\"boxdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"chromium\",\"no_install\":\"$sandbox\",\"description\":\"A browser kept in the sandbox\"}" ]; then
-  ok "the same without a terminal, in one line, and as JSON, where no_install says why there is no install: $(cat "$tmp/json")"
+if [ "$got" = 00 ] && [ ! -s "$tmp/out" ] && [ "$(cat "$tmp/err")" = "boxdemo: command not found (try: ao --sandbox chromium)" ] &&
+  [ "$(cat "$tmp/json")" = "{\"command\":\"boxdemo\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"chromium\",\"install\":\"ao --sandbox chromium\",\"install_argv\":[\"/usr/bin/ao\",\"--sandbox\",\"chromium\"],\"description\":\"A browser kept in the sandbox\"}" ]; then
+  ok "the same without a terminal, in one line, and as JSON: $(cat "$tmp/json")"
 else
-  bad "the same without a terminal, in one line, and as JSON, where no_install says why there is no install"; cat "$tmp/out" "$tmp/err" "$tmp/json"
+  bad "the same without a terminal, in one line, and as JSON"; cat "$tmp/out" "$tmp/err" "$tmp/json"
 fi
 question_which="[a] ao add -- which   [t] ao try which (gone when the session ends)   [N] nothing:"
 typed whichdemo whichdemo
