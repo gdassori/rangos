@@ -96,6 +96,7 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
   updates are `apk upgrade` against Alpine's signed index plus the project's own signed repo (D09.13), with no custom anti-rollback
   floor beyond what `apk` itself provides. Everything below describes the ISO's own release manifest (still useful: it is what the
   installer and the USB writer verify before writing media, 11 D11.5), not a per-machine update check.
+  The USB writer checks `SHA256SUMS` (there is no manifest, D11.5) by a key of the trust bundle, and that by the root key it has in it (11 D11.2).
 - Decision. 09 owns the one manifest format (00-conflicts C8); 11 hosts it and 02's on-ESP copy cites it, neither
   invents its own fields or file names. File name, settled here: one file per channel, `<channel>.json` (`stable.json`,
   `beta.json`, X5), served by 11 under `manifest/`; the same JSON, detached-signed (`.minisig`), is staged on the ESP

@@ -8,6 +8,7 @@
 #   - the kernel and root filesystem of every variant, made into an ISO as a release is (without
 #     TEST_IMAGE), are checked, named and signed, and `minisign -V` agrees. They are not built
 #     again: in the root filesystem of CI, BUILD_DATE and BUILD_ID are made those of the drill;
+#   - the usb.sh among them writes one of its ISOs to a disk (T11.7);
 #   - one byte changed in an artifact, in SHA256SUMS or in the signature is found;
 #   - what is no release of this tag, or signed by no key of the trust bundle, is refused.
 # Needs out/ of every variant (./build.sh all, in a tree without changes), docker and the network; no KVM.
@@ -158,8 +159,8 @@ refused "a different independent ISO hash" "independently rebuilt ISO SHA-256 mi
 accepted "the release" sign "$tag" "$key" "$tmp/release" "$tmp/rebuild.proof"
 [ -d "$tmp/release" ] || exit 1
 want=$({ for v in $VARIANTS; do for x in iso cdx.json; do echo "$PRODUCT_ID-$v-$PRODUCT_VERSION.$x"; done; done
-	printf '%s\n' SHA256SUMS SHA256SUMS.minisig trust.json trust.json.minisig; } | sort)
-[ "$(ls -A "$tmp/release")" = "$want" ] && ok "it has the ISO and the SBOM of each variant, the trust bundle, the sums and their signature" ||
+	printf '%s\n' SHA256SUMS SHA256SUMS.minisig trust.json trust.json.minisig usb.sh; } | sort)
+[ "$(ls -A "$tmp/release")" = "$want" ] && ok "it has the ISO and the SBOM of each variant, the trust bundle, usb.sh, the sums and their signature" ||
 	{ bad "the files of the release:"; ls -lA "$tmp/release"; }
 (cd "$tmp/release" && sha256sum --quiet -c SHA256SUMS) && [ "$(wc -l < "$tmp/release/SHA256SUMS")" -eq "$(($(printf '%s\n' "$want" | wc -l) - 2))" ] &&
 	ok "sha256sum -c SHA256SUMS: every file but the two of the signature" || bad "sha256sum -c SHA256SUMS"
@@ -170,6 +171,20 @@ out=$(minisign $V 2>&1) && printf '%s\n' "$out" | grep -qxF "Trusted comment: $P
 mv "$tmp/keys/release" "$tmp/release"
 accepted "scripts/release verify" verify "$tmp/release"
 accepted "the drill ISO files match the signed release" compare "$tag" "$tmp/release"
+
+# T11.7: usb.sh of the release, with no key given and nothing else of the project, on a loop
+# device: the last variant, which has more than 64 MiB. test/usb-write.sh has what it refuses.
+for v in $VARIANTS; do last=$PRODUCT_ID-$v-$PRODUCT_VERSION.iso; done
+truncate -s 4G "$tmp/stick"
+out=$(docker run --rm --privileged --network none -v /dev:/dev -v "$ROOT/out/.cache/apk:/apk:ro" -v "$ROOT/keys/alpine:/pinned:ro" \
+	-v "$tmp:/t" -w /t "alpine:${ALPINE_BRANCH#v}" sh -c 'apk add -q --no-network --no-cache --repositories-file /dev/null --keys-dir /pinned '"$(echo $apks)"' > /dev/null
+		disk=$(losetup -f) && losetup -P "$disk" stick || exit 9
+		rc=0; sh release/usb.sh "release/$1" "$disk" --answer "erase ${disk#/dev/} 4.3 GB" || rc=$?
+		losetup -d "$disk"; exit $rc' sh "$last" 2>&1) && rc=0 || rc=$?
+size=$(($(wc -c < "$tmp/release/$last")))
+if [ "$rc" -eq 0 ] && [ "$size" -gt $((64 * 1048576)) ] && cmp -n "$size" "$tmp/stick" "$tmp/release/$last"; then ok "usb.sh of the release writes $last: $(printf '%s\n' "$out" | tail -n 1)"
+else bad "usb.sh of the release (status $rc, $size bytes): $out"; fi
+rm "$tmp/stick"
 
 # flip <file> <offset>: another byte there. The offset in the signature is in its second line.
 flip() {
