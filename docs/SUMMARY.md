@@ -11,6 +11,7 @@
 - [Theme and UI scale](theme.md)
 - [Everyday use](handbook.md)
 - [Recovering an installed system](recovery.md)
+- [Administration and recovery](administration.md)
 
 # Policies and releases
 
