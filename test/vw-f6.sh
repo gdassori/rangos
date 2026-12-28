@@ -1,5 +1,5 @@
 #!/bin/sh
-# T07.2 end-to-end: `vw check` and finding F6 (D07.3). Uses the vw binary `./build.sh all`
+# T07.2 end-to-end: `vw check` and finding F6 (D07.3), and the modifier `root` (T07.9, D07.9). Uses the vw binary `./build.sh all`
 # (or `./build.sh views`) left in out/bin; VW=<path> overrides it. No VM: vw is static.
 # The table-driven unit tests of the runtime rule run inside `./build.sh views` (cargo test).
 set -u
@@ -26,6 +26,9 @@ expect raw 0 '' 'rm -- {t.a!}'
 expect prefix 0 '' 'rm /data/x/{t.a}'
 expect noescape 1 'error: F6' 'rm {t.a!}'
 expect warn 0 'warning: F6' 'ls {t.a}'
+expect sudo 1 'error: `sudo` in a view' 'sudo id'
+expect doas 1 'error: `doas` in a view' '/usr/bin/doas id'
+expect root 0 '' 'umount -- {t.a!} root'
 for f in "$ROOT"/views/examples/*.view; do
   "$VW" check "$f" || { echo "FAIL - $f has errors"; fail=1; }
 done
