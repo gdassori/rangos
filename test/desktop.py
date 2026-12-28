@@ -171,6 +171,9 @@ def main(q, image):
         time.sleep(2 * SLOW)
         n = d.shot("desktop")
         check(f"Done-check: grim /tmp/s.png writes a PNG that is not empty ({n} bytes)", n)
+        # A cache that does not have the time of its font directory is made again, in the home (F132).
+        out = d.in_session("fc-list | wc -l; find ~ -name '*.cache-*'; echo LOOKED")
+        check("foot takes the font caches of the image: none is made in the home", re.fullmatch(r"[1-9]\d*\s+LOOKED", out), out)
         out = d.in_session("dbus-send --bus=unix:path=$XDG_RUNTIME_DIR/bus --print-reply --dest=org.freedesktop.DBus / "
                            "org.freedesktop.DBus.GetId && echo ANSWERS")
         check("the bus of the session answers at its fixed address", "ANSWERS" in out, out)
