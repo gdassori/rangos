@@ -52,6 +52,12 @@ exclude /var/lib/PRODUCT_ID/.first-run
 # File system UUIDs of this disk.
 local /etc/fstab
 local /etc/crypttab
+# The same UUID on the command line that goes into every boot image made here.
+local /etc/kernel/cmdline
+# The keys this machine signs its boot images with: its firmware trusts these and no others.
+local /etc/PRODUCT_ID/secrets/PK.*
+local /etc/PRODUCT_ID/secrets/KEK.*
+local /etc/PRODUCT_ID/secrets/db.*
 # Identity of this machine.
 local /etc/machine-id
 local /etc/ssh/ssh_host_*

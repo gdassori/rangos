@@ -133,6 +133,12 @@ else
 	echo ETC-GIT-KEY-LINES=no-repository
 fi
 
+# What this machine needs to start (F143): the command line of its boot images, with the UUID
+# of its disk, and the keys it signs them with; next to them a secret that a restore brings.
+OWN="/etc/kernel/cmdline"
+for role in PK KEK db; do OWN="$OWN /etc/$P/secrets/$role.key /etc/$P/secrets/$role.crt"; done
+for f in $OWN "/etc/$P/secrets/backup-test.key"; do mk "$f" 'of the installation in the snapshot'; done
+
 # --- run; meanwhile, look for the key in the command line and the environment of every
 # process, over and over (root can read them all). PROC-SAW-RESTIC says that at least one
 # look fell while restic was running. ---
@@ -226,6 +232,7 @@ rm -rf "$H"
 if [ -e "$H" ]; then echo HOME-DELETED=no; else echo HOME-DELETED=yes; fi
 rm -f "/var/lib/$P/hostname"
 echo '# backup-test: a line the snapshot does not have' >> /etc/fstab
+for f in $OWN "/etc/$P/secrets/backup-test.key"; do mk "$f" 'of this installation'; done
 t RESTORE rang backup restore latest
 says RESTORE '/etc/fstab'
 diff -r "$REF" "$H" > "$R/diff.txt" 2>&1
@@ -248,6 +255,9 @@ fi
 # a file that belongs to the machine (a `local` rule): kept by a full restore, written
 # back when it is named
 echo "FSTAB-MARKER-AFTER-RESTORE=$(grep -c 'backup-test' /etc/fstab)"
+# shellcheck disable=SC2086
+echo "OWN-KEPT=$(grep -lxF 'of this installation' $OWN | wc -l) of $(echo $OWN | wc -w)"
+echo "OTHER-SECRET=$(cat "/etc/$P/secrets/backup-test.key")"
 t RESTORE-NAMED rang backup restore latest /etc/fstab
 echo "FSTAB-MARKER-AFTER-NAMED-RESTORE=$(grep -c 'backup-test' /etc/fstab)"
 # a named directory above it: the directory is written back, the machine's own file in it
@@ -263,6 +273,8 @@ else
 	echo PARENT-FILE=not-restored
 fi
 sed -i '/backup-test/d' /etc/fstab
+# shellcheck disable=SC2086
+echo "OWN-KEPT-UNDER-ETC=$(grep -lxF 'of this installation' $OWN | wc -l)"
 t RESTORE-RELATIVE rang backup restore latest relative/path
 t RESTORE-UNKNOWN rang backup restore ffffffff
 

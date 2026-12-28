@@ -348,6 +348,8 @@ check "a full restore keeps this machine's /etc/fstab and says so; naming it res
 	lines "$out" "FSTAB-MARKER-AFTER-RESTORE=1" "RESTORE-SAYS=yes" "RESTORE-NAMED rc=0" "FSTAB-MARKER-AFTER-NAMED-RESTORE=0"
 check "naming /etc restores /etc, keeps this machine's /etc/fstab and says so" \
 	lines "$out" "RESTORE-PARENT rc=0" "PARENT-FILE=restored" "FSTAB-MARKER-AFTER-PARENT-RESTORE=1" "RESTORE-PARENT-SAYS=yes"
+check "a restore keeps what this machine needs to start (F143): the command line of its boot images, the six files of its signing keys; another secret comes back" \
+	lines "$out" "OWN-KEPT=7 of 7" "OWN-KEPT-UNDER-ETC=7" "OTHER-SECRET=of the installation in the snapshot"
 
 # --- a repository shared by two machines ---
 check "the machine with a host name has two snapshots in the shared repository" \

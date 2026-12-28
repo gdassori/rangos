@@ -956,6 +956,10 @@ mod tests {
         assert_eq!(r.exclude.len(), 12, "an exclude was added: name it in this test too");
         assert!(r.machine.contains(&"/etc/fstab".to_string()));
         assert!(r.machine.contains(&"/etc/ssh/ssh_host_*".to_string()));
+        // What this machine needs to start (F143): the disk its boot images open, their keys.
+        for own in ["/etc/kernel/cmdline", "/etc/pid/secrets/PK.*", "/etc/pid/secrets/KEK.*", "/etc/pid/secrets/db.*"] {
+            assert!(r.machine.contains(&own.to_string()), "missing local {own}");
+        }
         // D04.11: --keep-daily 7 --keep-weekly 4 --keep-monthly 6.
         assert_eq!(
             r.keep,
@@ -1185,7 +1189,8 @@ mod tests {
     #[test]
     fn kept_local_says_what_a_restore_leaves_alone() {
         let r = default_rules();
-        let all = ["/etc/fstab", "/etc/crypttab", "/etc/machine-id", "/etc/ssh/ssh_host_*"];
+        let start = ["/etc/kernel/cmdline", "/etc/pid/secrets/PK.*", "/etc/pid/secrets/KEK.*", "/etc/pid/secrets/db.*"];
+        let all = [&["/etc/fstab", "/etc/crypttab"][..], &start, &["/etc/machine-id", "/etc/ssh/ssh_host_*"]].concat();
         let k = |paths: &[&str]| kept_local(&r, &args(paths));
         let of_priv = ["/var/lib/pid/priv/words", "/var/lib/pid/priv/log.head"];
         assert_eq!(k(&[]), [&all[..], &of_priv[..]].concat());
@@ -1193,8 +1198,9 @@ mod tests {
         assert_eq!(k(&["/etc"]), all);
         assert_eq!(k(&["/etc/"]), all);
         assert_eq!(k(&["/etc/ssh"]), ["/etc/ssh/ssh_host_*"]);
-        assert_eq!(k(&["/etc", "/etc/fstab"]), ["/etc/crypttab", "/etc/machine-id", "/etc/ssh/ssh_host_*"]);
-        assert_eq!(k(&["/etc", "/etc/ssh/ssh_host_ed25519_key.pub"]), ["/etc/fstab", "/etc/crypttab", "/etc/machine-id"]);
+        assert_eq!(k(&["/etc", "/etc/fstab"]), all[1..]);
+        assert_eq!(k(&["/etc/pid", "/etc/pid/secrets/db.key"]), start[1..3]);
+        assert_eq!(k(&["/etc", "/etc/ssh/ssh_host_ed25519_key.pub"]), all[..all.len() - 1]);
         // A name the pattern does not match is not "named itself".
         assert_eq!(k(&["/etc/ssh", "/etc/ssh/sshd_config"]), ["/etc/ssh/ssh_host_*"]);
         assert!(k(&["/home/user"]).is_empty());

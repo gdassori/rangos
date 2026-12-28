@@ -292,6 +292,8 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   `--keep-daily 7 --keep-weekly 4 --keep-monthly 6`). Backups of secrets are restic-encrypted client-side. Restore on a fresh machine: the installer's
   and first-run's "restore from backup" step runs `rang backup restore` into the new `/data` tree before the first login, then
   re-creates machine-specific items (SSH host keys, local SB keys stay *new*; user-level keys are restored).
+  What stays new is the `local` rules of `cli/data/backup.rules`: also `/etc/fstab`, `/etc/crypttab`, `/etc/machine-id` and
+  `/etc/kernel/cmdline`, which has the UUID of the disk in it (F143).
   Exclude from the `home/<user>/` include class: `~/.claude/.credentials.json` (06 D06.2; the login token is tied to the
   machine and must not travel in a backup, 00-conflicts C19).
 - Why. restic is one static binary with no runtime, encrypted and deduplicated by default, with the backends the audience uses. The
