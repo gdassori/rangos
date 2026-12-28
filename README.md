@@ -361,4 +361,4 @@ exception (`privacy-check: allow` on the line) or a local-only denylist entry.
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE).
+Apache-2.0, see [LICENSE](LICENSE). See also the [name and brand-use policy](TRADEMARK.md).
