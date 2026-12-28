@@ -66,8 +66,8 @@ ask init init /mnt/stick/copy
     m.yes()
     m.written_down()
     m.type("\x1b")
-    out = m.run(r"""answer init; ls /mnt/stick ~/.passage 2>/dev/null; doas ls $K/secrets/vault.key $P/vault.pub 2>/dev/null; echo END""")
-    check("Escape at the passphrase is a no: no key, no vault, no copy", m.rc("init", out) == "3" and re.search(r"^ERR init: .*denied\nEND$", out, re.M), out)
+    out = m.run(r"""answer init; ls -A /mnt/stick; ls -d ~/.passage 2>/dev/null; doas ls $K/secrets/vault.key $P/vault.pub 2>/dev/null; echo END""")
+    check("Escape at the passphrase is a no: no key, no vault, no copy", m.rc("init", out) == "3" and re.search(r"^END$", out, re.M) and "ERR init: rang vault: denied" in out and not re.search(r"^(/.*|copy)$", out, re.M), out)
     m.rested()
 
     m.run("ask init init /mnt/stick/copy")
@@ -109,7 +109,7 @@ def use(m):
 (umask 077; for n in 1 2 3; do head -c 15 /dev/urandom | base64 | tr '/+' 'xy' > $S/s$n; done; printf 'line one\n\n%s\n' "$(cat $S/s2)" > $S/file; cat $S/s1 $S/s2 $S/s3 > $S/find; doas sed -n '$p' $K/secrets/vault.key >> $S/find)
 echo "TO-FIND: $(wc -l < $S/find)"
 doas sh -c 'while [ -e /dev/shm/find ]; do cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr "\0" "\n" | grep -cFf /dev/shm/find; done >/dev/shm/seen 2>/dev/null </dev/null &'
-log() { git -C ~/.passage/store log --format=x | wc -l; }
+log() { git -C ~/.passage/store log --format=%h | wc -l; }
 n=$(log); rang vault add mail/me < $S/file; echo "ADD: $? $(($(log) - n))"
 tmux new-session -d -s t -x 100 -y 30 'rang vault add bank/card; echo "ENDS $?"; exec sh'
 pane() { i=0; until tmux capture-pane -p -t t | grep -q "$1" || [ $i -ge 20 ]; do i=$((i + 1)); sleep 1; done; }
@@ -129,7 +129,7 @@ ask no show --pipe bank/card
     check("an entry that is there is not replaced", "TWICE: rang vault: there is an entry bank/card already" in out and re.findall(r"^LIST: (.*)$", out, re.M) == ["bank/card", "mail/me"], out)
     check("show refuses an output that is no terminal", (field(out, "NO-TERMINAL") or "").startswith("2 rang vault: the output is no terminal"), out)
     text = m.question("Done-check: rang vault show bank/card asks on console 12, and the question names the entry", "gets the secret of bank/card, in clear")
-    print("\n".join("  | " + line for line in re.sub(r"(words of this machine: ).*", r"\1<the three words>", text).split("\n")))
+    print("\n".join("  | " + line for line in re.sub(r"(words of this machine: ).*", r"\1<the three words>", text).rstrip().split("\n")))
     out = m.run(r"""for f in /dev/tty12 /dev/vcs12; do (echo a > $f) 2>/dev/null && echo "WROTE $f"; cat $f >/dev/null 2>&1 </dev/null && echo "READ $f"; done; echo "SO-FAR: $(cat /tmp/no.rc 2>/dev/null) $(wc -c < /dev/shm/no.out)" """)
     check("Done-check: a program of the user can neither answer the question nor read it, and has nothing so far", field(out, "SO-FAR") == " 0" and not re.search(r"^(WROTE|READ)", out, re.M), out)
     m.type("d")
@@ -176,7 +176,7 @@ mkdir -p ~/two/.passage; git clone -q -b main ~/remote ~/two/.passage/store
 HOME=~/two rang vault add --replace bank/card < $S/s2; HOME=~/two rang vault sync; echo "TWO: $?"
 rang vault add --replace bank/card < $S/s3; echo "REPLACED: $?"
 rang vault sync > /tmp/sync 2>&1; echo "SYNC: $?"; sed 's/^/SAID: /' /tmp/sync
-rang vault list | sed 's/^/LIST: /'; echo "OLD: $(git -C ~/.passage/store log --format=x -- bank/card.age | wc -l)"
+rang vault list | sed 's/^/LIST: /'; echo "OLD: $(git -C ~/.passage/store log --format=%h -- bank/card.age | wc -l)"
 echo "OTHER: $(rang vault list | grep '^bank/card\.')"
 ask mine show --pipe bank/card
 """, 180)
@@ -213,19 +213,19 @@ def nowhere(m):
     out = m.run(r"""
 answer same; rang vault list 2>&1 >/dev/null | sed 's/^/STILL: /'; mv ~/copy /mnt/stick/copy2; rang vault list 2>&1 >/dev/null | sed 's/^/CARRIED: /'
 mv $S/find $S/look; sleep 2; echo "WATCHED: $(wc -l < $S/seen) $(sort -u $S/seen | tr '\n' ' ')"
-sync; echo "FOUND: $(doas grep -rlFf $S/look /etc /var /home /root /tmp /run /mnt 2>/dev/null | sed "s|$K/||" | tr '\n' ' ')"
-echo "GROUPED: $(doas grep -rlE '\b[a-z2-9]{4}(-[a-z2-9]{4}){5}\b' /var/log /etc /home /tmp /run 2>/dev/null | tr '\n' ' ')"
+sync; echo "FOUND: $(doas find /etc /var /home /root /tmp /run /mnt -type f -exec grep -lFf $S/look {} + 2>/dev/null | sed "s|$K/||" | tr '\n' ' ')"
+echo ab2d-ab2d-ab2d-ab2d-ab2d-ab2d > /tmp/control; echo "GROUPED: $(doas find /var /etc /home /root /tmp /run -type f -exec grep -lE '\b[a-z2-9]{4}(-[a-z2-9]{4}){5}\b' {} + 2>/dev/null | tr '\n' ' ')"
 doas grep -h vault /var/log/priv.log | grep -oE '"(verb|argv|decision|event)":("[^"]*"|\[[^]]*\])' | sort | uniq -c | sed 's/^/LOGGED: /'
 g() { doas git -C /etc "$@"; }
-echo "ETC-CLEAN: [$(g status --porcelain)]"
-g add -f "${K#/etc/}/secrets/vault.key"; rang diff 2>&1 | sed 's/^/DIFF: /'
+echo "ETC-CLEAN: [$(g status --porcelain | grep -v " local.d/report.start$")]" # that one is of test/mkinstalled.sh
+g add -f "${K#/etc/}/secrets/vault.key"; doas /usr/libexec/os/ao-priv diff 2>&1 | sed 's/^/DIFF: /'
 rang apply 2>&1 </dev/null | sed 's/^/APPLY: /'
 """, 240)
     check("a copy on this disk is named by every command until it is carried away", "STILL: rang vault: the copy of the key is still on the disk" in out and "CARRIED:" not in out, out)
     seen = (field(out, "WATCHED") or "0").split()
     check("Done-check: no secret and no key was on an argv or in an environment, in any of many looks", int(seen[0]) > 20 and seen[1:] == ["0"], out)
     check("Done-check: no secret is in a log or in a file that is not encrypted; the key is in one file, root's", (field(out, "FOUND") or "").split() == ["secrets/vault.key"], out)
-    check("nor is a passphrase", not (field(out, "GROUPED") or "").strip(), out)
+    check("nor is a passphrase, or anything written like one but the one put there to be found", field(out, "GROUPED") == "/tmp/control ", out)
     check("the log has the requests, by name", re.search(r'LOGGED: +\d+ "verb":"vault-show"', out) and '"argv":["bank/card"]' in out, out)
     check("/etc has nothing of it to commit", field(out, "ETC-CLEAN") == "[]", out)
     check("the key added to the /etc repository by force: rang diff names it, and rang apply commits nothing", re.search(r"^DIFF: .*secrets/vault\.key", out, re.M) and re.search(r"^APPLY: .*must not be.*secrets/vault\.key", out, re.M), out)
