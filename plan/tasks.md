@@ -1107,7 +1107,7 @@ Generations: `rang generations`, `rang rollback <gen>`, package cache of the las
 
 ### T11.18 Project apk repository publishing workflow [M4]
 Project apk repository publishing workflow (new, D11.5 #2): builds and signs the repo (T09.12's key) for `stable` and `beta` branches on every merge to the packaging tree, publishes as static files. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] Codex, task/T11.18-codex (2026-12-28): reviewed stable/beta packaging inventories; real signed APK builder and isolated main-only opt-in release path integrated with the serialized Pages publisher. Host channel/recipe/site regressions 17/17; actual disposable VM drill registered, awaiting push CI. Real production activation needs an independently approved public pin, protected environment and owner provisioning; no release credentials accessed.
 - Depends: T09.12
 - Done-check: CI publishes a test package to a test `beta` branch; a VM with `/etc/apk/repositories` pointed at it installs the package via `apk add`; the same VM pointed at `stable` does not see it.
 - Out of scope: the update client (T11.17); Alpine's own repos (unaffected).

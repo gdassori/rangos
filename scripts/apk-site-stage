@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Check a signed public artifact's exact layout before staging a site checkout.
+
+The signing job verifies APKs/indexes; this separate no-key/no-network step
+checks the trusted same-run artifact, source and public pin. Only a disposable
+site checkout is changed; the existing serialized publisher commits it once.
+"""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+CHANNELS = ("stable", "beta")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+ARCH = re.compile(r"[a-zA-Z0-9_]+")
+KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+@-]*\.rsa\.pub")
+APK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~-]*\.apk")
+INPUTS = ("packaging", "scripts/apk-build-channels", "scripts/apk-channels",
+          "scripts/apk-repo", "scripts/apk-site-stage", "keys/apk", "recipe.conf",
+          ".github/workflows/vm.yml")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def directory(path):
+    require(stat.S_ISDIR(path.lstat().st_mode), f"not a real directory: {path}")
+
+
+def regular(path):
+    require(stat.S_ISREG(path.lstat().st_mode) and path.stat().st_size > 0,
+            f"not a nonempty regular file: {path}")
+
+
+def exact(path, names):
+    directory(path)
+    require(set(p.name for p in path.iterdir()) == set(names), f"unexpected entries: {path}")
+
+
+def fingerprint(ref):
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", ref, "--", *INPUTS])
+    return hashlib.sha256(tree).hexdigest()
+
+
+def validate(source, arch, pin, digest):
+    require(ARCH.fullmatch(arch) and DIGEST.fullmatch(digest), "invalid arch or source digest")
+    regular(pin)
+    require(KEY.fullmatch(pin.name), "invalid public pin name")
+    exact(source, ("keys", *CHANNELS, "source.sha256"))
+    marker = source / "source.sha256"
+    regular(marker)
+    require(marker.read_bytes() == (digest + "\n").encode(), "source marker mismatch")
+    exact(source / "keys", (pin.name,))
+    public = source / "keys" / pin.name
+    regular(public)
+    require(public.read_bytes() == pin.read_bytes(), "public pin mismatch")
+    for channel in CHANNELS:
+        exact(source / channel, (arch,))
+        repo = source / channel / arch
+        directory(repo)
+        files = list(repo.iterdir())
+        require(any(APK.fullmatch(p.name) for p in files), f"no APKs in {channel}")
+        regular(repo / "APKINDEX.tar.gz")
+        for p in files:
+            require(p.name == "APKINDEX.tar.gz" or APK.fullmatch(p.name), f"unexpected public file: {p}")
+            regular(p)
+
+
+def stage(source, site, arch, pin, digest):
+    validate(source, arch, pin, digest)
+    directory(site)
+    target = site / "apk"
+    if target.exists() or target.is_symlink():
+        directory(target)
+    else:
+        target.mkdir()
+    # Preflight existing paths before doing anything destructive. No snapshots,
+    # unrelated website files, or other architectures are touched silently.
+    for name in ("keys", *CHANNELS):
+        path = target / name
+        if path.exists() or path.is_symlink():
+            directory(path)
+            if name in CHANNELS:
+                exact(path, (arch,))
+                directory(path / arch)
+    marker = target / "source.sha256"
+    if marker.exists() or marker.is_symlink():
+        regular(marker)
+    with tempfile.TemporaryDirectory(prefix=".apk-stage-", dir=site) as tmp:
+        replacement = Path(tmp) / "public"
+        shutil.copytree(source, replacement)
+        validate(replacement, arch, pin, digest)
+        for name in ("keys", *CHANNELS, "source.sha256"):
+            dest = target / name
+            if dest.is_dir():
+                shutil.rmtree(dest)
+            elif dest.exists():
+                dest.unlink()
+            (replacement / name).rename(dest)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fingerprint", metavar="REF")
+    parser.add_argument("source", nargs="?", type=Path)
+    parser.add_argument("site", nargs="?", type=Path)
+    parser.add_argument("arch", nargs="?")
+    parser.add_argument("pin", nargs="?", type=Path)
+    parser.add_argument("digest", nargs="?")
+    args = parser.parse_args()
+    try:
+        if args.fingerprint:
+            require(args.source is None, "fingerprint takes only a ref")
+            print(fingerprint(args.fingerprint))
+        else:
+            require(all((args.source, args.site, args.arch, args.pin, args.digest)), "five stage arguments required")
+            stage(args.source, args.site, args.arch, args.pin, args.digest)
+            print("ok   - public channel release staged in site checkout")
+        return 0
+    except (OSError, ValueError, subprocess.CalledProcessError) as err:
+        print(f"apk-site-stage: {err}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

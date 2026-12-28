@@ -298,8 +298,103 @@ jobs:
   # (with pass: false) instead of disappearing from the history. Pushes only on main; a
   # pull-request run (or any other ref) is a dry run that prints what it would have
   # published and checks the result, but writes nothing to gh-pages.
-  publish:
+  # T11.18: production signing is deliberately off until the owner provisions
+  # the approved public pin and the protected main-only environment. Ordinary
+  # branch/fork runs exercise the same builder with disposable keys in KVM.
+  apk-plan:
     needs: test
+    if: ${{ needs.test.result == 'success' && github.repository == 'gdassori/rangos' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.APK_PUBLISH_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      digest: ${{ steps.plan.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare reviewed inputs with the published source marker
+        id: plan
+        run: |
+          set -euo pipefail
+          digest=$(python3 scripts/apk-site-stage --fingerprint HEAD)
+          # A failed fetch is an error, not permission to sign. On first
+          # publication only, an existing gh-pages without the marker is new.
+          git fetch --depth=1 origin gh-pages
+          previous=""
+          if git cat-file -e FETCH_HEAD:apk/source.sha256 2>/dev/null; then
+            previous=$(git show FETCH_HEAD:apk/source.sha256)
+            [[ "$previous" =~ ^[0-9a-f]{64}$ ]]
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          if [ "$previous" = "$digest" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  apk-release:
+    needs: apk-plan
+    if: ${{ needs.apk-plan.outputs.changed == 'true' && github.repository == 'gdassori/rangos' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: apk-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the signing tools without the key
+        run: |
+          set -euo pipefail
+          . ./recipe.conf
+          printf 'FROM alpine:%s\nRUN apk add --no-cache abuild openssl tar python3\n' "${ALPINE_BRANCH#v}" |
+            docker build --tag rangos-apk-release-tools -
+          python3 scripts/apk-build-channels --check packaging
+      - name: Build and verify both channels offline
+        env:
+          KEY_NAME: ${{ vars.APK_SIGNING_KEY_NAME }}
+          PIN_SHA256: ${{ vars.APK_PUBLIC_SHA256 }}
+          PRIVATE_KEY_B64: ${{ secrets.APK_SIGNING_KEY_B64 }}
+          SOURCE_DIGEST: ${{ needs.apk-plan.outputs.digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          . ./recipe.conf
+          [[ "$KEY_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+@-]*\.rsa$ ]]
+          [[ "$PIN_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [ -n "$PRIVATE_KEY_B64" ]
+          [ "$SOURCE_DIGEST" = "$(python3 scripts/apk-site-stage --fingerprint HEAD)" ]
+          pin="keys/apk/$KEY_NAME.pub"
+          [ -f "$pin" ] && [ ! -L "$pin" ]
+          [ "$(sha256sum "$pin" | cut -d' ' -f1)" = "$PIN_SHA256" ]
+          keydir=$(mktemp -d "$RUNNER_TEMP/apk-key.XXXXXX")
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s' "$PRIVATE_KEY_B64" | base64 -d > "$keydir/$KEY_NAME"
+          unset PRIVATE_KEY_B64
+          cp "$pin" "$keydir/$KEY_NAME.pub"
+          mkdir "$RUNNER_TEMP/apk-public"
+          docker run --rm --network none \
+            -v "$keydir:/keys:ro" -v "$PWD/scripts:/scripts:ro" \
+            -v "$PWD/packaging:/packaging:ro" -v "$RUNNER_TEMP/apk-public:/out" \
+            rangos-apk-release-tools python3 /scripts/apk-build-channels \
+            /packaging "/keys/$KEY_NAME" "$ARCH" /out/repository
+          rm -rf "$keydir"
+          trap - EXIT
+          printf '%s\n' "$SOURCE_DIGEST" > "$RUNNER_TEMP/apk-public/repository/source.sha256"
+          # Fail before artifact upload on any unexpected file or mismatched pin.
+          mkdir "$RUNNER_TEMP/apk-checked"
+          python3 scripts/apk-site-stage "$RUNNER_TEMP/apk-public/repository" "$RUNNER_TEMP/apk-checked" "$ARCH" "$pin" "$SOURCE_DIGEST"
+      - name: Upload only the public static tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-publication
+          path: ${{ runner.temp }}/apk-checked/apk/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [test, apk-release]
     if: ${{ always() && needs.test.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -367,6 +462,24 @@ jobs:
             git -C site-pub init -q -b gh-pages
             git -C site-pub commit -q --allow-empty -m "gh-pages: initial empty branch"
           fi
+
+      - name: Download this run's signed public channels
+        if: env.PUSH == 'true' && needs.apk-release.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-publication
+          path: ${{ runner.temp }}/apk-publication
+
+      - name: Stage both channels without changing dated snapshots or report history
+        if: env.PUSH == 'true' && needs.apk-release.result == 'success'
+        env:
+          KEY_NAME: ${{ vars.APK_SIGNING_KEY_NAME }}
+        run: |
+          set -euo pipefail
+          . ./recipe.conf
+          [[ "$KEY_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+@-]*\.rsa$ ]]
+          digest=$(python3 scripts/apk-site-stage --fingerprint HEAD)
+          python3 scripts/apk-site-stage "$RUNNER_TEMP/apk-publication" site-pub "$ARCH" "keys/apk/$KEY_NAME.pub" "$digest"
 
       - name: Add this run to the site, regenerate it, and check it
         env:

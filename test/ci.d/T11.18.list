@@ -1,0 +1,4 @@
+# T11.18: channel staging guards with disposable inputs, no release key or production output.
+python3 test/apk-channels-test.py
+python3 test/apk-build-channels-test.py
+test/apk-channels.sh
