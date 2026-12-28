@@ -19,7 +19,7 @@ run as root and needs the package minisign. \\(lqrang usb \\-\\-help\\(rq has th
 it lists those it would take. It has no \\-\\-json.
 .PP
 Beside the image it needs SHA256SUMS, trust.json and the signatures of both, from the same
-release. The root key of the project is in this program; it has to have signed trust.json, a key
+release. The root key of the project is in this program, and \\-\\-key takes no other; it has to have signed trust.json, a key
 named there SHA256SUMS, and the image must have the sum that is there. Otherwise nothing is
 written. A key is good for some months: for an old release you are told until when its key was,
 and say \\-\\-expired if it was published before that day. Take that day from the project itself:

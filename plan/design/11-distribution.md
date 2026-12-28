@@ -122,7 +122,8 @@ local-model catalogue (6), networking stack (3).
     changes every 90 days, and the copy in an installed system would soon know none of the new releases. From the root it is the
     way of 09 D09.3: the root signs `trust.json`, a key of that signs `SHA256SUMS`, that has the sum of the ISO; a revoked key is
     refused. All of it, and minisign itself, has to be there, or nothing is written: no flag goes around the signature. The
-    repository has the line empty until the owner has made the keys; `--key <root.pub>` until then.
+    repository has the line empty until the owner has made the keys; `--key <root.pub>` until then. A script that has a key
+    refuses another one: who can talk somebody into an option must not be able to change whom the script believes.
   - An expired key is refused unless `--expired` is given: a release may well be older than 90 days and still the newest, but
     without the limit a stolen old key would be good for ever. What the script cannot see: it takes the `trust.json` beside the
     image and remembers no epoch, unlike os-verify, so whoever has a stolen key can put a bundle there from before it was revoked.
@@ -131,8 +132,14 @@ local-model catalogue (6), networking stack (3).
     what the first has checked; here one process holds the disk open and locked (`flock`, which udev respects, so no automounter
     comes in between) from the first look to the last byte read, and writes through that one descriptor. While it is open the
     kernel gives its name to no other disk.
+  - Only what was checked is written, and exactly as much. The image is opened once. The check reads it in pieces of 16 MiB, each
+    into one private file, and notes the sum and the length of each while it sums the whole; the writing reads a piece into that
+    file again and writes the file only if both are the same. An image that is changed or grows after the check stops it before
+    the first byte of that piece. A private copy of the whole image was rejected: on a live system it is hundreds of MiB of memory.
   - Refused, whatever is said: a disk mounted or used as swap, itself or a partition; one open through LUKS, LVM, a RAID, a loop
-    device or as part of a btrfs; what only the kernel knows to be in use (another mount namespace, a ZFS pool: BLKRRPART); the
+    device or as part of a btrfs; what only the kernel knows to be in use (another mount namespace, a ZFS pool: BLKRRPART), and
+    any other error of that question; a loop device made without partitions (`losetup` without `-P`), for there the kernel answers
+    EINVAL before it looks who has it; the
     medium the system runs from (`os-data-init --is-boot-medium`, F141), and with it, on a live system, any disk that has the
     same image on it, whole or in part: the partitions of every copy have the same numbers, and nobody can tell which copy it
     was. The error says so, and the way out: another system, or zeros over the old image; a partition; a write-protected disk, one with sectors

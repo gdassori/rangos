@@ -63,7 +63,7 @@ sudo sh usb.sh <the ISO> /dev/sdX    # checks, asks, writes, and reads all of it
 On an installed system `doas rang usb write` is the same script (`sh usb.sh --help`, D11.2). It
 checks the ISO, but nothing in it can say whether the script itself is ours: from a place you do
 not trust, check it like the ISO, as above, before you run it. `--key root.pub` names the root
-key, for the copy in this repository (`cli/data/usb.sh`), which has none in it.
+key, for the copy in this repository (`cli/data/usb.sh`), which has none in it; a script with a key takes no other.
 
 What the script cannot see: it takes the `trust.json` that lies beside the image and remembers no
 newer one. Somebody with a stolen release key can put a bundle there from before the key was

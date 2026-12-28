@@ -4,9 +4,11 @@
 # is this script inside the program (cli/src/usb.rs). See usage() for what it does and needs.
 #
 # What holds the parts together: the disk is opened once (descriptor 3), and everything is
-# written through that. As long as it is open the kernel gives the name to no other disk, so
-# one that is plugged in after this one was pulled out is never written to. The lock on it
-# keeps udev, and so the automounter of a desktop, away until the end.
+# written and read through that. As long as it is open the kernel gives the name to no other
+# disk, so one that is plugged in after this one was pulled out is never written to. The lock
+# on it keeps udev, and so the automounter of a desktop, away until the end. The image is
+# opened once too (descriptor 4), and a piece of it is written only from a private copy that
+# has the sum the piece had when the whole was checked (take).
 set -u
 LC_ALL=C
 PATH=$PATH:/usr/sbin:/sbin
@@ -26,7 +28,8 @@ back. All that was on the disk is lost. Without <disk> it lists those it takes.
 SHA256SUMS, trust.json and the .minisig of both, from the same release, have to
 be beside the image. Nothing is written unless the root key has signed
 trust.json, a key named there SHA256SUMS, and the image has the sum in that.
-  --key <root.pub>   the root key, for a copy of this script that has none
+  --key <root.pub>   the root key, for a copy of this script that has none; one
+                     that has a key takes no other
   --answer <text>    what you would type at the question; it names the disk
   --force            also a disk of more than 256 GB, or one inside the machine
   --expired          also a release whose key has expired, as an old one's has.
@@ -117,6 +120,8 @@ unfit() {
 			*) echo "perhaps what this system was started from: $said"; return ;;
 		esac
 	fi
+	# Of a loop device that has no partitions the kernel does not say whether it is in use (free).
+	[ "$(read_sys loop/partscan)" != 0 ] || { echo "a loop device made without partitions, of which nobody can tell whether it is in use: make it with losetup -P"; return; }
 	# Its partition table counts in sectors of 512 bytes: no machine would start from it.
 	[ "$(read_sys queue/logical_block_size)" = 512 ] || { echo "a disk whose sectors are not of 512 bytes, which the image is not made for"; return; }
 	[ -z "$force" ] || return
@@ -181,15 +186,30 @@ check_release() {
 	while read -r sum file; do [ "$file" != "${iso##*/}" ] || wanted=$sum; done < "$tmp/SHA256SUMS"
 	[ -n "$wanted" ] || die "SHA256SUMS has no ${iso##*/}: the image must have the name it has in the release"
 	say "SHA256SUMS is signed ($(sed -n 's/^Trusted comment: //p' "$tmp/said" | text)); the sum of ${iso##*/} ..."
-	[ "$(sha256sum < "$iso" | cut -d' ' -f1)" = "$wanted" ] || die "${iso##*/} is not the file SHA256SUMS names: it is damaged, or not whole, or another"
+	# The sum of each piece is kept, for the writing: what is in $tmp/piece is part of both sums.
+	at=0
+	: > "$tmp/pieces"
+	whole=$(while [ "$at" -lt "$mib" ]; do
+		take "$at" >> "$tmp/pieces" && cat "$tmp/piece" || exit
+		at=$((at + 16))
+	done | sha256sum | cut -d' ' -f1)
+	[ "$(wc -l < "$tmp/pieces")" -eq $(((mib + 15) / 16)) ] || die "${iso##*/} cannot be read, or there is no room for 16 MiB of it in $tmp: $(said)"
+	[ "$whole" = "$wanted" ] && [ "$(awk '{ n += $2 } END { printf "%.0f", n }' "$tmp/pieces")" = "$length" ] ||
+		die "${iso##*/} is not the file SHA256SUMS names: it is damaged, or not whole, or another"
 }
+
+# take <MiB>: the piece of the image from there, 16 MiB or what is left, into $tmp/piece. Says its SHA-256 and length.
+take() { dd if=/proc/self/fd/4 of="$tmp/piece" bs=1M skip="$1" count=16 2>"$tmp/said" && echo "$(sha256sum < "$tmp/piece" | cut -d' ' -f1) $(wc -c < "$tmp/piece")"; }
 
 # free: nobody has it, as far as can be seen here, and as the kernel says, which also knows of
 # other mount namespaces and of the disks of a ZFS pool. Its partition table is read
-# again for that, and nothing written.
+# again for that, and nothing written. Any other error than "busy" is no yes either.
 free() {
 	why=$(unfit)
-	[ -n "$why" ] || case $(blockdev --rereadpt "/dev/$name" 2>&1) in *busy*) why="in use: the kernel says so, not by whom" ;; esac
+	[ -n "$why" ] || kernel=$(blockdev --rereadpt /proc/self/fd/3 2>&1) || case $kernel in
+		*busy*) why="in use: the kernel says so, not by whom" ;;
+		*) why="perhaps in use: the kernel does not say ($kernel)" ;;
+	esac
 	[ -z "$why" ] || die "$disk is $why"
 }
 
@@ -200,7 +220,7 @@ gone() { [ -e "$sys" ] || echo ": it was pulled out"; }
 read_back() {
 	at=0
 	while [ "$at" -lt "$mib" ]; do
-		dd if="/dev/$name" bs=1M skip="$at" count=16 iflag=direct 2>/dev/null || return
+		dd if=/proc/self/fd/3 bs=1M skip="$at" count=16 iflag=direct 2>/dev/null || return
 		at=$((at + 16))
 		progress read "$at"
 	done | head -c "$length"
@@ -237,10 +257,15 @@ for t in awk base64 blkid blockdev cmp dd flock od sha256sum stat; do
 	command -v "$t" >/dev/null || die "there is no $t here"
 done
 command -v minisign >/dev/null || die "there is no minisign here, and without it nobody can tell whose image this is. The package has that name (ao add minisign, or your own package manager)"
-[ -z "$key_file" ] || ROOT_KEY=$(sed -n 2p "$key_file") || die "cannot read $key_file"
+if [ -n "$key_file" ]; then
+	key=$(sed -n 2p "$key_file") || die "cannot read $key_file"
+	[ -z "$ROOT_KEY" ] || [ "$key" = "$ROOT_KEY" ] || die "$key_file is another root key than the one in this script, which takes no other"
+	ROOT_KEY=$key
+fi
 [ -n "$ROOT_KEY" ] || die "this copy of the script has no root key in it: give --key <root.pub>, the file keys/release/root.pub of the project's repository"
-[ -f "$iso" ] && [ -r "$iso" ] || die "there is no file $iso"
-length=$(($(wc -c < "$iso")))
+[ -f "$iso" ] || die "there is no file $iso"
+command exec 4<"$iso" || die "$iso cannot be read"
+length=$(($(wc -c < /proc/self/fd/4)))
 mib=$(((length + 1048575) / 1048576))
 
 [ -b "$disk" ] || die "$disk is not a disk"
@@ -254,7 +279,7 @@ until flock -n 3; do
 done
 free
 [ "$bytes" -ge "$length" ] || die "$disk is too small: $(size "$bytes"), and the image has $(size "$length")"
-dd if="/dev/$name" of=/dev/null bs=1M count=1 iflag=direct 2>/dev/null || die "$disk cannot be read, or this dd has no iflag=direct"
+dd if=/proc/self/fd/3 of=/dev/null bs=1M count=1 iflag=direct 2>/dev/null || die "$disk cannot be read, or this dd has no iflag=direct"
 
 tmp=$(mktemp -d) || die "no temporary directory"
 check_release
@@ -269,17 +294,18 @@ fi
 [ "$answer" = "$phrase" ] || die "that was not \"$phrase\""
 
 free
-command exec 4<"$iso" || die "cannot read $iso"
-begun=.
 at=0
 while [ "$at" -lt "$mib" ]; do
-	dd bs=1M count=16 conv=fsync <&4 >&3 2>"$tmp/said" || die "writing failed after $at of $mib MiB$(gone): $(said)"
+	[ "$(take "$at")" = "$(sed -n $((at / 16 + 1))p "$tmp/pieces")" ] ||
+		die "${iso##*/} is not what it was when it was checked: the piece from MiB $at on is another now, or cannot be read, and was not written"
+	begun=.
+	dd bs=1M conv=fsync <"$tmp/piece" >&3 2>"$tmp/said" || die "writing failed after $at of $mib MiB$(gone): $(said)"
 	at=$((at + 16))
 	progress written "$at"
 done
 if [ "$(read_back | sha256sum | cut -d' ' -f1)" != "$wanted" ]; then
 	[ ! -t 2 ] || echo >&2
-	place=$(read_back 2>/dev/null | cmp - "$iso" 2>&1)
+	place=$(read_back 2>/dev/null | cmp -n "$length" - /proc/self/fd/4 2>&1)
 	byte=$(printf '%s\n' "$place" | sed -n 's/.*differ: [a-z]* \([0-9]*\).*/\1/p')
 	if [ -n "$byte" ]; then die "$disk has not what was written to it: the first difference is at byte $byte, in MiB $(((byte - 1) / 1048576 + 1)) of $mib"
 	elif [ -n "$place" ]; then die "$disk cannot be read to the end of the image$(gone): $place"

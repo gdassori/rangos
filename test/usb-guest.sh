@@ -25,9 +25,10 @@ iso=out/$PRODUCT_ID.iso name=$PRODUCT_ID-$VARIANT-$PRODUCT_VERSION.iso
 
 # A release with keys of its own, minisign for the guest, and what the guest runs, on a disk.
 mkdir "$tmp/r" "$tmp/r/stub"
-cp "$iso" "$tmp/r/$name" || exit 1
+cp "$iso" "$tmp/r/$name" && cp out/bin/rang "$tmp/r/" || exit 1
+project=$(sed -n 2p keys/release/root.pub 2> /dev/null)
 cat > "$tmp/r/guest.sh" << 'GUEST'
-usb() { rang usb write --key root.pub *.iso "$@" 2>&1 < /dev/null; }
+usb() { ./rang usb write --key root.pub *.iso "$@" 2>&1 < /dev/null; }
 write() { what=$1; shift; said=$(usb "$@"); echo "$what: $?: $(printf '%s\n' "$said" | tail -n 1)"; }
 i=0; until [ -b /dev/sda3 ] || [ "$i" -ge 300 ]; do i=$((i + 1)); sleep 0.1; done
 apk add -q --no-progress --no-network --force-non-repository --repositories-file /dev/null ./*.apk 2>&1
@@ -68,8 +69,8 @@ STUB
 chmod 755 "$tmp/r/stub/dd"
 apks=$(cat recipe.lock recipe/tools.lock | awk '$1 ~ /^(minisign|libsodium|e2fsprogs|e2fsprogs-libs|libcom_err|libuuid|libblkid|libeconf)$/ { print $1 "-" $2 ".apk" }' | sort -u)
 for f in $apks; do case $f in minisign* | libsodium*) cp "out/.cache/apk/$f" "$tmp/r/" ;; esac; done
-docker run --rm -i --network none -v "$ROOT/out/.cache/apk:/apk:ro" -v "$ROOT/keys/alpine:/keys:ro" -v "$tmp:/t" -w /t/r "alpine:${ALPINE_BRANCH#v}" sh -eu -s "$name" "$PRODUCT_ID" $apks << 'MAKE' || exit 1
-name=$1 id=$2; shift 2
+docker run --rm -i --network none -v "$ROOT/out/.cache/apk:/apk:ro" -v "$ROOT/keys/alpine:/keys:ro" -v "$tmp:/t" -w /t/r "alpine:${ALPINE_BRANCH#v}" sh -eu -s "$name" "$PRODUCT_ID" "${project:-there is no key in it}" $apks << 'MAKE' || exit 1
+name=$1 id=$2 project=$3; shift 3
 for f; do set -- "$@" "/apk/$f"; shift; done
 apk add -q --no-network --no-cache --repositories-file /dev/null --keys-dir /keys "$@" > /dev/null
 for k in root key; do minisign -G -W -p "$k.pub" -s "/tmp/$k.key" > /dev/null; done
@@ -77,6 +78,8 @@ printf '{"schema":1,"product":"%s","epoch":1,"valid_until":"2999-01-01T00:00:00Z
 	"$id" "$(sed -n '1s/.* //p' key.pub)" "$(sed -n 2p key.pub)" > trust.json
 minisign -S -s /tmp/root.key -m trust.json > /dev/null
 sha256sum "$name" trust.json > SHA256SUMS
+# The rang of the build. If it has the key of the project in it, that is replaced: it takes no other.
+sed -i "s|$project|$(sed -n 2p root.pub)|g" rang
 minisign -S -s /tmp/key.key -m SHA256SUMS > /dev/null
 mkfs.ext4 -q -d /t/r /t/release.img 160M
 MAKE

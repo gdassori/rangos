@@ -178,7 +178,7 @@ for v in $VARIANTS; do last=$PRODUCT_ID-$v-$PRODUCT_VERSION.iso; done
 truncate -s 4G "$tmp/stick"
 out=$(docker run --rm --privileged --network none -v /dev:/dev -v "$ROOT/out/.cache/apk:/apk:ro" -v "$ROOT/keys/alpine:/pinned:ro" \
 	-v "$tmp:/t" -w /t "alpine:${ALPINE_BRANCH#v}" sh -c 'apk add -q --no-network --no-cache --repositories-file /dev/null --keys-dir /pinned '"$(echo $apks)"' > /dev/null
-		disk=$(losetup -f) && losetup "$disk" stick || exit 9
+		disk=$(losetup -f) && losetup -P "$disk" stick || exit 9
 		rc=0; sh release/usb.sh "release/$1" "$disk" --answer "erase ${disk#/dev/} 4.3 GB" || rc=$?
 		losetup -d "$disk"; exit $rc' sh "$last" 2>&1) && rc=0 || rc=$?
 size=$(($(wc -c < "$tmp/release/$last")))
