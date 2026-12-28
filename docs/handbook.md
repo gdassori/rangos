@@ -94,12 +94,14 @@ confirming a change.
 
 ### System packages
 
-Search the Alpine package repositories and inspect a package:
+The current dispatcher lists `ao search`, `ao info` and `ao list`, but these
+verbs are placeholders in this development tree. Use the native, read-only
+package queries to inspect packages instead:
 
 ```sh
-ao search htop
-ao info htop
-ao list
+apk search htop
+apk info htop
+apk info
 ```
 
 Install a package permanently, or try it for the session:
@@ -180,9 +182,10 @@ sandbox**. Software in it runs as your user account and can access that
 account's files. Install only software you trust. Box services and kernel
 modules are not a supported route.
 
-The book does not yet document an apps-sysroot workflow: consult the help of
-the version you have installed rather than assuming a planned route is
-available.
+The apps-sysroot route is also implemented, but its own isolation and package
+selection semantics require a dedicated guide. Consult the exact help and
+implementation of the version you use rather than treating it like an
+ordinary system package operation.
 
 ## Configure an agent
 
