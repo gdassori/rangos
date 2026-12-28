@@ -1145,7 +1145,7 @@ Chromium launcher on the apps sysroot. Detail and decisions: `plan/design/05-sof
 
 ### T07.7 Wayland renderer spike then build (D07.4) [M5]
 Wayland renderer spike then build (D07.4). Detail and decisions: `plan/design/07-views.md`.
-- Status: [ ]
+- Status: [~] started 2026-12-28 on branch task/T07.7: first the spike with its numbers, then the five views in windows of sway
 - Depends: T07.3, T08.3
 - Done-check: hello window of egui built in Alpine runs under sway in QEMU; size and RSS recorded here; then the 5 shipped views render and `grim` screenshots are committed.
 - Out of scope: GPU performance.
