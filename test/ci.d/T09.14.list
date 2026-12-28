@@ -1,0 +1,3 @@
+# T09.14 lock-exact immutable repository snapshots
+python3 test/apk-snapshot-test.py
+test/apk-snapshot.sh
