@@ -1,6 +1,7 @@
 # Summary
 
 [Welcome to Rang OS](index.md)
+[Architecture](architecture.md)
 
 # Using Rang OS
 
