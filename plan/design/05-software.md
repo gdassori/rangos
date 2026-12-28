@@ -438,8 +438,9 @@ design (9, 6); views (7).
     3 hours stay as the limit for all of a step.
   - *1.5 GiB have to be free* before a box is made (the block on new boxes that D04.10 left to this task). Nothing here runs
     `podman system prune`.
-  - *Packages of a vendor's repository* (`@microsoft` in the table of commands) wait for `rang repo` (T05.8): the lookup of a
-    missing command says so and does not offer a line that would fail.
+  - *Packages of a vendor's repository* (`@microsoft` in the table of commands) need that repository in the box first: the
+    lookup of a missing command names the two steps, `rang repo add` and `ao --deb` (T05.8, D05.7), and offers no single line,
+    which would fail for who has not done the first.
 
 ### D05.4 mise: a binary and its data on `/home`, a small runtime in the core (path superseded)
 
@@ -721,6 +722,54 @@ popcon header). Entry count and file sizes are estimates until T05.5 runs the ge
   - A key change on an existing repository is an error until the user re-approves.
   - Everything an add did (repo, key hash, package, version, route) is appended to
     `/data/logs/software.log` (area 4 owns the path, area 9 the format).
+- As built (T05.8), where the lines above were silent, or speak of the `/data` layout and of the recipe:
+  - *Form.* `rang repo add <name> <url> <suite> [<component>...] --key <file|https-url> [--arch <arch>]`, the words of the
+    `deb` line a vendor publishes; `rang repo add <name> --key ...` for another key; `rang repo rm <name>`; `rang repo list`.
+    The words end up in a file apt reads, so each is one word of letters, digits and a few signs: no blank, no line end, no
+    bracket, no `$`. The address is http or https (what apt fetches is checked by signature either way) and has no account in it.
+  - *Where.* What was approved is the account's, as the box is: `~/.config/PRODUCT_ID/deb-repos/<name>.repo` (address, suite,
+    components, approved fingerprints) and `<name>.gpg`, beside `deb.list`, in the backup of the home. Nothing runs as root,
+    `/etc` does not change, and there is no `@REPO` line: the table of commands says where a package is, not what a person
+    trusts. In the box each repository is a `.sources` file with `Signed-By` and a copy of the key under `/etc/apt/keyrings`;
+    all are written together when one changes, and into every new box before its packages. A box is not made for a repository.
+  - *The fingerprint is ours*: `cli/src/pgp.rs` reads the key file and calculates it, because the system has no OpenPGP
+    program and the question comes before there is a box. What is stored is the bytes it read, without the text around them,
+    so no other program finds a key there that was not shown. All keys of a file are shown. Refused: secret keys, keys
+    of another version than 4, anything that is not wholly public keys, more than 256 KiB. A name in a key is what the key says
+    of itself, and the text says to compare the fingerprint with the vendor's. A key from an address: https only, and a
+    redirect to http is refused.
+  - *Who approves.* The answer at the terminal. There is no `--yes`: agents and scripts put it behind every command, and here
+    it would approve a key nobody read. Without a terminal only `--fingerprint <fingerprint>` does, once for each key of
+    the file; another one is refused. That stops an accident. It does not stop a program of the account that means to: it can
+    copy the fingerprint that was shown, answer on a terminal it opened itself, or write the two files, or the box, directly.
+  - *Not through the broker* (this replaces "through the broker when called by an agent" above). The question on console 12 is
+    the only one a program of the account cannot answer by itself, but it protects what only root can do. The repository, the
+    key and the box belong to the account, and any of its programs can write them without asking anybody; and what a
+    package does in the box, as the account, that program can do already. A question there would be asked of the honest caller
+    only, would look like a protection, and would have a person type the password for something that needs no root. The verb
+    `repo-trust` of the broker stays for a key of the system itself (apk), which is not built.
+  - *A changed key* makes `apt update` in the box fail, with exit status 100, until a key was approved again, in both cases:
+    - The vendor signs with another key. By itself apt only warns, and ends with 0, when it has older lists: the box gets
+      `APT::Update::Error-Mode "any"` with its first repository. A repository that cannot be reached is then an error as well;
+      `ao --deb` goes on with the lists it has, as before. After apt's own message, which names the missing key, a hook of ours
+      in the box says what to do. The new key is shown beside the approved one. A key the repository does not work with
+      is not kept: everything is put back. So an old key or record that is there and cannot be read stops the request first.
+    - The key file in the home is not the approved one any more. The box has its own copy, so apt never uses the other file; a
+      hook compares the two before an update and fails, and `ao --deb` and `rang box reset` refuse. `rang repo add` and
+      `rang repo rm` of another repository do not: they name the one that is not in order, the box keeps what it has of it, and
+      updates go on failing. So several of them (a backup restored by half) can be mended or removed one after the other. This shows
+      a mistake or a careless program; who changes the record and the box too is not seen.
+  - *`rang repo add` that is killed* half way leaves the record in the home, and perhaps not in the box. The hook compares
+    the record as well as the key, so an update in the box fails while it has an older address or key, and names the repository.
+    A new one that never got to the box is not named by anything: `ao --deb` just does not find its packages. Neither is
+    mended by itself: the person gives the same `rang repo add` again, or resets the box.
+  - *`rang repo rm`* removes no package. It names what the box has installed from the repository, says that it gets no updates any
+    more, and that `rang box reset deb` will fail while `deb.list` names a package only that repository has (the old box stays).
+  - *The log* is `~/.local/state/PRODUCT_ID/software.log`, mode 0600: one JSON line for each `repo-add`, `repo-key` (another key for one that
+    was there) and `repo-rm`, with the time, the address and the fingerprints; nothing for a request that was refused. Not `/var/log/software.log`:
+    that directory is root's, and no root is involved. Nothing else writes such a log: for packages of the system the commits of `/etc` are the record.
+  - *Not done*: T1 of the table. The table of commands has the address and the SHA-256 of Microsoft's key file, but not where
+    that file is, so `rang repo add microsoft` alone cannot work yet.
 - Why. The distro's own trust root stays small (Alpine's keys + our image key); everything else
   is confined to boxes where a malicious package cannot touch the core.
 - Rejected: global apt keys; trusting by URL only; allowing the agent to add a repository without
@@ -864,7 +913,7 @@ the table below from `w3/s5.log`.
   Depends: T05.3, T03.10 (dispatcher skeleton).
   Done-check: `rang repo add vscode ... --key key.asc` shows the fingerprint and needs confirmation; the
   repo works inside box `deb` only; a changed key makes `apt update` in the box fail until re-approved;
-  `/var/log/software.log` has one line per action.
+  `~/.local/state/PRODUCT_ID/software.log` (was `/var/log/software.log`, D05.7 "As built") has one line per action.
   Out of scope: apk third-party repositories.
 - T05.9 Optional `--sandbox` bwrap route (rewritten for ruling 1.24/X21.6/X21.9: repurposed
   from "Apps sysroot bootstrap and `direct` launch mode without Chromium", which existed to
