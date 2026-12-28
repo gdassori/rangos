@@ -367,7 +367,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | `~/.local/share/PRODUCT_ID/catalog` | user | CLI catalogue entries (07 D07.5) | include |
   | `~/.local/share/PRODUCT_ID/commands` | user | learned `*.cmd` (git, 05) | include |
   | `/var/log` | root | service logs, `agent-usage.jsonl`, `priv.log` (06), `telemetry/` preview log (09) | exclude |
-  | `~/.local/share/mise`, `~/.local/share/flatpak`, the apps sysroot (05's call whether it stays or becomes the bwrap sandbox, X21.9/T05.9), `export/` | user | mise/Flatpak installs, exported wrappers | exclude |
+  | `~/.local/share/mise`, `~/.local/share/flatpak`, `~/.local/share/PRODUCT_ID/sandboxes` (the optional sandboxes of `ao --sandbox`, D05.2), `export/` | user | mise/Flatpak installs, exported wrappers | exclude |
   | `/var/lib/PRODUCT_ID` | root | `hostname`, `localtime`, `firmware` (03), `local-model` (06), `priv/` (06 D06.8; its `words` and `log.head` stay with their machine), backup config, telemetry consent; `layout-version` kept at reduced scope (D04.8) | include |
   | `/var/lib/PRODUCT_ID/.first-run` | root | marker consumed by `rang first-run` (11) | exclude |
 
@@ -386,7 +386,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   on the installed system, so D04.10's old "slot deletion rule" is gone.
 - 03: services expecting the real paths of D04.14 (no more bind mounts), zram-init, suspend, tmpfs limits (live medium only),
   keymap/regdom now ordinary `/etc` config (02 D02.9 note) instead of NetworkManager state read from a `secrets/` bind mount.
-- 05: `boxes/`, apps sysroot/bwrap sandbox (T05.9, 05's call), `commands/`; apk cache; and now also `/etc` git history (D02.11,
+- 05: `boxes/`, `sandboxes/` (D05.2), `commands/`; apk cache; and now also `/etc` git history (D02.11,
   D04.14) since `ao` is what commits it.
 - 06: model quota and sizing against `/var/lib/PRODUCT_ID/models`; credentials in `~/.claude`, unaffected.
 - 07: `views/` is still a git repo here, unaffected.

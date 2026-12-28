@@ -907,8 +907,8 @@ rootfs() {
     install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1
   done || { echo "build.sh: cannot install the console map of a layout of cli/data/keyboard/layouts" >&2; return 1; }
   rm -rf "$OUT/rootfs/usr/share/bkeymaps"
-  # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
-  # /data/apps/sysroot from, same as the core's recipe.conf.
+  # apps-sysroot.conf: the mirror and the branch of recipe.conf, for the installer and
+  # `rang audit` on this medium. Its name is from the apps sysroot it was made for (D05.2).
   mkdir -p "$OUT/rootfs/etc/os"
   sed -e "s|@ALPINE_MIRROR@|$ALPINE_MIRROR|g" -e "s|@ALPINE_BRANCH@|$ALPINE_BRANCH|g" \
     templates/apps-sysroot.conf.in > "$OUT/rootfs/etc/os/apps-sysroot.conf"

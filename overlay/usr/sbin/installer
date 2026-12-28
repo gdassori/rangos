@@ -649,8 +649,9 @@ install_locked() {
 # of every UKI; no private key is ever in the live image.
 # dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
 # podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
+# bubblewrap (T05.9, D05.2, 66 KiB): makes the sandboxes of `ao --sandbox`.
 # age (T09.15, D09.16; 14.4 MiB installed): encrypts and decrypts the entries of `rang vault`.
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox age"
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox bubblewrap age"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
