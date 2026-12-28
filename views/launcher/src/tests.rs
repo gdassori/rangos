@@ -327,8 +327,8 @@ fn rank_shows_eight_rows_at_most() {
 #[test]
 fn rank_the_name_of_a_system_action_is_that_action_first() {
     let fx = Fx::new("actions");
-    let twins = ["session", "shell", "agent", "suspend", "reboot", "poweroff", "halt", "shutdown", "logout"];
-    fx.programs(&["rang", "any-shell", "lock", "keys", "display", "network", "update", "rebooter", "tmux", "sleep"]);
+    let twins = ["session", "shell", "agent", "suspend", "reboot", "poweroff", "halt", "shutdown", "logout", "update"];
+    fx.programs(&["rang", "any-shell", "lock", "keys", "display", "network", "rebooter", "tmux", "sleep"]);
     fx.login_shell("usr/bin/any-shell");
     fx.programs(&twins);
     for name in twins {
@@ -350,6 +350,7 @@ fn rank_the_name_of_a_system_action_is_that_action_first() {
         ("halt", "power off"),
         ("shutdown", "power off"),
         ("logout", "log out"),
+        ("update", "update"),
     ] {
         let program = line.trim().to_lowercase();
         // The program of the system and that of the user stay, right below it.
@@ -360,7 +361,7 @@ fn rank_the_name_of_a_system_action_is_that_action_first() {
     let row = out.lines().next().unwrap();
     assert!(row.starts_with("[{\"kind\":\"system\",\"name\":\"power off\",") && row.contains("\"confirm\":true,\"match\":\"exact\"") && row.contains("\"default\":0"), "{out}");
     // An action that does nothing in this version is not put before a program that does.
-    for name in ["lock", "display", "network", "update"] {
+    for name in ["lock", "display", "network"] {
         assert_eq!(first(name, 2), [(name.to_string(), Kind::Program), (name.to_string(), Kind::System)]);
     }
     // Part of a name, a longer one, one with arguments, and any other name: as they were.
@@ -492,15 +493,13 @@ fn system_rows() {
     };
     assert_eq!(argv(&index, "agent", 0), [rang.clone(), "agent".into(), "start".into()]);
     assert_eq!(action("session"), Ok(Action::Run { argv: vec![rang.clone(), "session".into()], terminal: true, confirm: false }));
+    assert_eq!(argv(&index, "update", 0), [rang.clone(), "update".into(), "check".into()]);
     // A verb that does nothing yet: the argv is known, and it is not a command to run.
-    for (line, words, confirm) in [("update", &["update"][..], false)] {
-        let argv: Vec<String> = std::iter::once(rang.clone()).chain(words.iter().map(|w| w.to_string())).collect();
-        assert_eq!(action(line), Ok(Action::NotBuilt { argv: argv.clone(), confirm }), "{line}");
-        let out = json::rows(&cli::answer(&index, line)[..1], &mut |_| None);
-        let list = argv.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(",");
-        let want = format!("[{{\"kind\":\"system\",\"name\":\"{line}\",\"argv\":[{list}],\"action\":\"none\",\"confirm\":{confirm},\"error\":\"rang {} does nothing in this version: nothing was run\",", words[0]);
-        assert!(out.starts_with(&want), "{out}");
-    }
+    let mut later = rank::rank(&index, &query::parse("update"))[0].row.clone();
+    later.target = Target::System { argv: Some(&["rang", "later"]), built: false, confirm: false };
+    let not_built = resolve::resolve(&index, &later, &query::parse("update")).unwrap();
+    assert_eq!(not_built, Action::NotBuilt { argv: vec![rang.clone(), "later".into()], confirm: false });
+    assert_eq!(not_built.why_not().as_deref(), Some("rang later does nothing in this version: nothing was run"));
     // The three power rows run their verb and ask first, and no other row does.
     for (line, word) in [("suspend", "suspend"), ("reboot", "reboot"), ("power off", "off")] {
         assert_eq!(action(line), Ok(Action::Run { argv: vec![rang.clone(), "power".into(), word.into()], terminal: true, confirm: true }), "{line}");

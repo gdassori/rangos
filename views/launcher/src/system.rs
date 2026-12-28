@@ -29,7 +29,7 @@ pub const SYSTEM: [(&str, &str, Sys, bool); 12] = [
     ("keys", "the key bindings", Sys::Verb { argv: &["rang", "keys"], built: true }, false),
     ("display", "screens and scale", Sys::NotYet, false),
     ("network", "connections", Sys::NotYet, false),
-    ("update", "check for an update of the system", Sys::Verb { argv: &["rang", "update"], built: false }, false),
+    ("update", "check for an update of the system", Sys::Verb { argv: &["rang", "update", "check"], built: true }, false),
 ];
 
 /// Other names of an action: commands a person knows it by. Typed whole they are its name.

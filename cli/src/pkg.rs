@@ -66,6 +66,8 @@
 //!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
+pub mod update;
+
 use crate::etcown;
 use crate::sub;
 use crate::vendor::{self, KeyState, Vendor};
@@ -880,7 +882,8 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 // ---------------------------------------------------------------------------
 
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
-/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv gc`, the
+/// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv update [--json]
+/// <digest>` (module `update`), `ao-priv gc`, the
 /// `ao-priv etc-commit -- <message>` of `rang priv`, and the
 /// internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
 /// for the system as it is, for the installer's first commit; reads only). Root only.
@@ -891,9 +894,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") | Some("etc-commit") => None,
+        Some("apply") | Some("diff") | Some("gc") | Some("watch") | Some("world-lock") | Some("etc-commit") | Some("update") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv gc");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv update [--json] <digest> | ao-priv gc");
             return 2;
         }
     };
@@ -909,6 +912,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let Some(verb) = verb else {
         if args[0] == "diff" {
             return crate::diff::run(&args[1..], out, err);
+        }
+        if args[0] == "update" {
+            return update::run_priv(&args[1..], out, err);
         }
         if args[0] == "apply" {
             return match parse_apply(&args[1..]) {
@@ -1540,19 +1546,19 @@ fn transaction_paths(b: &Before, taken: &Taken) -> Result<(etcown::Sorted, BTree
     Ok((sorted, held))
 }
 
-/// After an apply: one line for the conflicts, and one for whatever else changed in `/etc`
+/// After an apply or an update (`who`): one line for the conflicts, and one for whatever else changed in `/etc`
 /// while it ran and is not established as its own. Neither is committed; all of it is as
 /// it was made. Paths only: never a line of a file.
-fn say_left(sorted: &etcown::Sorted, io: &mut Io) {
+fn say_left(who: &str, sorted: &etcown::Sorted, io: &mut Io) {
     if !sorted.conflicts.is_empty() {
         io.say(&format!(
-            "rang apply: conflict: somebody staged changes to {} while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C {ETC} status)",
+            "{who}: conflict: somebody staged changes to {} while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C {ETC} status)",
             path_list(&sorted.conflicts)
         ));
     }
     if !sorted.left.is_empty() {
         io.say(&format!(
-            "rang apply: left uncommitted, cannot tell whose change: {}: changed in {ETC} while this ran, and neither apk's database nor a package script accounts for the change; nothing of it was touched. As root, commit it or take it back (git -C {ETC} status): rang apply refuses until then",
+            "{who}: left uncommitted, cannot tell whose change: {}: changed in {ETC} while this ran, and neither apk's database nor a package script accounts for the change; nothing of it was touched. As root, commit it or take it back (git -C {ETC} status): rang apply refuses until then",
             path_list(&sorted.left)
         ));
     }
@@ -2452,6 +2458,49 @@ fn undo_apply(io: &Io, b: &Before, base: &str, was: &[Pkg]) -> Vec<String> {
     left
 }
 
+/// What a transaction of apk did, recorded: the commit (none when nothing differs), its message, the
+/// packages installed, removed and replaced, and the paths of `/etc` as they were sorted.
+struct Transaction {
+    sha: Option<String>,
+    staged: Vec<Vec<u8>>,
+    message: String,
+    delta: (Vec<String>, Vec<String>, Vec<String>),
+    sorted: etcown::Sorted,
+}
+
+impl Transaction {
+    /// The paths of `/etc` that changed while it ran and are not in the commit.
+    fn uncommitted(&self) -> Vec<String> {
+        self.sorted.conflicts.iter().chain(&self.sorted.left).chain(&self.staged).map(|p| String::from_utf8_lossy(p).into_owned()).collect()
+    }
+}
+
+/// Records what a transaction of apk did since `b`, `taken` and the packages `was`, in one
+/// commit, less what is only being tried (`extras`). `message` is given the world file of
+/// the commit and how many packages were installed, removed and replaced.
+fn record_transaction(b: &Before, taken: &Taken, was: &[Pkg], extras: &[String], message: &dyn Fn(&str, (usize, usize, usize)) -> String) -> Result<Transaction, NotRecorded> {
+    // Only what is established as this transaction's (`etcown`). An edit somebody
+    // made meanwhile is not this commit's, least of all one they staged.
+    let (mut sorted, held) = transaction_paths(b, taken)?;
+    let after = read_world()?;
+    let world = world_content(world_without(&after, extras), &after);
+    let lock = lock_text(&after, &world)?;
+    let delta = worldlock::delta(was, &installed_pkgs()?);
+    let message = message(&world, (delta.0.len(), delta.1.len(), delta.2.len()));
+    let (sha, staged) = match commit(&held, &world, &lock, &message)? {
+        Some(Recorded { sha, staged }) => (Some(sha), staged),
+        None => (None, Vec::new()),
+    };
+    // A path of the commit that differs from it now was changed after it was read:
+    // the commit holds what was read, the later change is nobody's that is known.
+    // (A path somebody staged meanwhile is named for that, by `say_staged`.)
+    if let Ok(dirty) = dirty_paths() {
+        sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
+        sorted.left.sort();
+    }
+    Ok(Transaction { sha, staged, message, delta, sorted })
+}
+
 /// The root half of `rang apply`: makes the installed packages match the world file, then
 /// commits the world file and the lock file, and with them what the packages apk installed,
 /// removed or replaced doing so own or made under `/etc` (`transaction_paths`), nothing else:
@@ -2551,30 +2600,11 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
             return Err(after_undo(format!("rang apply: apk could not make the installed packages match {WORLD} (its own messages are above); {back}"), &left));
         }
     }
-    let recorded = (|| -> Result<_, NotRecorded> {
-        // Only what is established as this transaction's (`etcown`). An edit somebody
-        // made meanwhile is not this commit's, least of all one they staged.
-        let (mut sorted, held) = transaction_paths(&b, &taken)?;
-        let after = read_world()?;
-        let world = world_content(world_without(&after, &extras), &after);
-        let lock = lock_text(&after, &world)?;
-        let (installed, removed, changed) = worldlock::delta(&was, &installed_pkgs()?);
-        let message = apply_message(&b.head, &world, (installed.len(), removed.len(), changed.len()));
-        let (sha, staged) = match commit(&held, &world, &lock, &message)? {
-            Some(Recorded { sha, staged }) => (Some(sha), staged),
-            None => (None, Vec::new()),
-        };
-        // A path of the commit that differs from it now was changed after it was read:
-        // the commit holds what was read, the later change is nobody's that is known.
-        // (A path somebody staged meanwhile is named for that, by `say_staged`.)
-        if let Ok(dirty) = dirty_paths() {
-            sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
-            sorted.left.sort();
-        }
-        Ok((sha, staged, message, installed, removed, changed, sorted))
-    })();
+    let recorded = record_transaction(&b, &taken, &was, &extras, &|world, counts| apply_message(&b.head, world, counts));
     match recorded {
-        Ok((sha, staged, message, installed, removed, changed, sorted)) => {
+        Ok(done) => {
+            let uncommitted = done.uncommitted();
+            let Transaction { sha, staged, message, delta: (installed, removed, changed), sorted } = done;
             let mut did = Vec::new();
             for (word, names) in [("installed", &installed), ("removed", &removed), ("replaced by another version", &changed)] {
                 if !names.is_empty() {
@@ -2586,9 +2616,8 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
                 Some(sha) => io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}")),
                 None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
             }
-            say_left(&sorted, io);
+            say_left("rang apply", &sorted, io);
             say_staged("rang apply", &staged, io);
-            let uncommitted = sorted.conflicts.iter().chain(&sorted.left).chain(&staged).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
             Ok(Applied { installed, removed, commit: sha, uncommitted })
         }
         Err(e) => {
