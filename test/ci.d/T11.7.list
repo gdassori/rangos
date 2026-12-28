@@ -1,0 +1,3 @@
+# T11.7: writing a release to a USB stick: on loop devices (no VM), and in the live system.
+test/usb-write.sh
+test/usb-guest.sh

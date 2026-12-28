@@ -1,7 +1,7 @@
 //! Hands the product id of the recipe to the crate at build time (`RANG_PRODUCT_ID`), so
 //! that no source file names it: the paths `rang backup` uses (`/etc/<id>/secrets`,
 //! `/var/lib/<id>`) are "substituted at build time" (plan/design/04-storage.md D04.14).
-//! The value is the `PRODUCT_ID=` line of `../recipe.conf`.
+//! The value is the `PRODUCT_ID=` line of `../recipe.conf`. And the root key of the releases.
 use std::path::Path;
 
 fn main() {
@@ -19,4 +19,18 @@ fn main() {
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
     assert!(valid, "{}: no usable PRODUCT_ID= line", recipe.display());
     println!("cargo:rustc-env=RANG_PRODUCT_ID={id}");
+
+    // `RANG_ROOT_KEY`: the public root key of the releases (D09.3), the second line of its
+    // file, for `rang usb write`. Empty as long as the project has none (docs/release.md).
+    let keys = Path::new(&dir).join("../keys");
+    println!("cargo:rerun-if-changed={}", keys.display());
+    let file = keys.join("release/root.pub");
+    let key = match std::fs::read_to_string(&file) {
+        Ok(text) => text.lines().nth(1).unwrap_or_default().to_string(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return println!("cargo:rustc-env=RANG_ROOT_KEY="),
+        Err(e) => panic!("cannot read {}: {e}", file.display()),
+    };
+    let base64 = |b: u8| b.is_ascii_alphanumeric() || b"+/=".contains(&b);
+    assert!(key.len() == 56 && key.bytes().all(base64), "{}: no minisign public key", file.display());
+    println!("cargo:rustc-env=RANG_ROOT_KEY={key}");
 }

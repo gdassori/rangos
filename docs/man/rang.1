@@ -497,10 +497,32 @@ nothing is written before you said which one is right, with \-\-mine or \-\-thei
 \fBWho can write to that remote can run programs as you\fR, with a .profile for one.
 .PP
 A new machine: \fBrang vault import\fR \fIcopy\fR; \fBrang remote set\fR for each address; \fBrang remote pull\fR.
+.SH USB
+.B rang usb write
+[\fIoptions\fR] \fIimage.iso\fR [\fIdisk\fR]
+.PP
+Writes the image of a release over the whole of a USB stick and reads all of it back. It is
+run as root and needs the package minisign. \(lqrang usb \-\-help\(rq has the options. Without a disk
+it lists those it would take. It has no \-\-json.
+.PP
+Beside the image it needs SHA256SUMS, trust.json and the signatures of both, from the same
+release. The root key of the project is in this program, and \-\-key takes no other; it has to have signed trust.json, a key
+named there SHA256SUMS, and the image must have the sum that is there. Otherwise nothing is
+written. A key is good for some months: for an old release you are told until when its key was,
+and say \-\-expired if it was published before that day. Take that day from the project itself:
+with \-\-expired a stolen key that was revoked since is taken too, if an older trust.json is
+beside the image.
+.PP
+You see which disk it is and what is on it, and type its name and its size. Refused is a disk
+that is mounted or in use in any way, the one this system was started from (and any with the same
+image on it, for nobody can tell them apart), a partition, and one that is too small. If the
+stick is pulled out or fails while it is written, or the command is stopped, what was on it is
+lost and no machine must be started from it; write it anew.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
 0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.
 \fBrang repair\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.
+\fBrang usb write\fR: 0 written and read back, 1 nothing was written, 2 usage error, 4 the disk was written to and is not good.
 \fBrang audit\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.
 \fBrang diff\fR: 0 nothing differs, 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.
