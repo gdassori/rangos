@@ -25,8 +25,9 @@
 #                            luksClose'd cleanly before exiting.
 #   --is-boot-medium         only answers a question, changes nothing and needs no
 #                            passphrase: exit status 0 if <disk> holds the medium this
-#                            system was booted from, 1 if it does not (T11.3: the installer
-#                            does not list that disk).
+#                            system was booted from, 1 if it does not, 2 if that cannot be
+#                            said, as of a disk that cannot be read (T11.3: the installer
+#                            lists a disk only on 1).
 #
 # Who releases: with exit status 0 and --target, the caller owns the mount at <dir> and the
 # mapping /dev/mapper/root. In every other case (a failure, INT, TERM, HUP, at any point)
@@ -36,7 +37,7 @@
 
 set -eu
 
-die() { echo "os-data-init: $*" >&2; exit 1; }
+die() { echo "os-data-init: $*" >&2; if [ -n "${QUERY:-}" ]; then exit 2; fi; exit 1; }
 
 . /etc/os-release 2>/dev/null || die "cannot read /etc/os-release"
 [ -n "${ID:-}" ] || die "no ID in /etc/os-release"
@@ -143,6 +144,8 @@ is_boot_medium() {
 }
 
 if [ -n "$QUERY" ]; then
+	# is_boot_medium takes a disk that cannot be read for one without partitions.
+	dd if="$DISK" of=/dev/null bs=512 count=1 2>/dev/null || die "cannot read $DISK"
 	if is_boot_medium "$DISK" 2>/dev/null; then exit 0; fi
 	exit 1
 fi
