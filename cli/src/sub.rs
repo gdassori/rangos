@@ -109,12 +109,18 @@ pub fn capture_fed(c: &mut Command, input: Option<Vec<u8>>, max: usize, timeout:
 /// `c` says; set them before the call. `None` if it could not be started or was not over
 /// after `timeout`: it is killed then, and the call never lasts longer.
 pub fn status(c: &mut Command, timeout: Duration) -> Option<bool> {
+    status_while(c, timeout, &mut |_| true)
+}
+
+/// `status`, for a program that may take long as long as it gets on: `goes_on` is asked again
+/// and again, with the program's process id, and the program is killed when it says no.
+pub fn status_while(c: &mut Command, timeout: Duration, goes_on: &mut dyn FnMut(u32) -> bool) -> Option<bool> {
     let deadline = Instant::now() + timeout;
     let mut child = spawn(c.stdin(Stdio::null()), deadline)?;
     loop {
         match child.try_wait() {
             Ok(Some(s)) => return Some(s.success()),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline && goes_on(child.id()) => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -209,6 +215,9 @@ mod tests {
         assert_eq!(status(Command::new("/nonexistent/program").stdout(Stdio::null()), Duration::from_secs(1)), None);
         let t = Instant::now();
         assert_eq!(status(&mut quiet("exec sleep 30"), Duration::from_millis(200)), None);
+        // ... or when it does not get on any more.
+        let mut asked = 0;
+        assert_eq!(status_while(&mut quiet("exec sleep 30"), Duration::from_secs(20), &mut |pid| { asked += 1; pid > 0 && asked < 5 }), None);
         assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
     }
 

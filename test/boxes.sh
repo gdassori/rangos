@@ -9,7 +9,11 @@
 #      the terminal (qemu.py answers their questions), what a reset may not touch, and one
 #      that is killed half way;
 #   3. boot 2, the same disk with no network interface: the exported command still answers,
-#      from a box that has to start first; what needs the network says so and changes nothing.
+#      from a box that has to start first, and so do two of them at once (F125); what needs the
+#      network says so and changes nothing.
+#
+# Whatever can wait for the network or for another program runs under `timeout` ($T) and prints
+# its exit status with a tag of its own: 143 says that this is the step that did not end (F125).
 #
 # Hosts the guest contacts: registry-1.docker.io, auth.docker.io and the storage host they
 # name (the images), deb.debian.org (the packages of the box); the build of the disk asks the
@@ -74,14 +78,15 @@ else
 fi
 export PASSPHRASE_FILE=$passf LOGIN_USER=$DEFAULT_USER LOGIN_PASS_FILE=$userpassf
 export CONFIRM_PROMPT='(ao|rang box): proceed\? \[y/N\] '
-export CMD_TIMEOUT=${CMD_TIMEOUT:-2400}
+export CMD_TIMEOUT=${CMD_TIMEOUT:-900}
+step=$((CMD_TIMEOUT / 3)) # seconds for one step in the guest: more than the longest, a reset
 
 # boot <script>: boots the installed disk alone, logs in as the user, runs the script. Sets
 # $out and $rc. A secret in the output or on the serial line is a failure of its own. Every
 # script ends with a sync: the machine is switched off, not shut down.
 boot() {
 	rc=0
-	out=$(qemu_py "$img" diskboot "$(printf '%s\nsync; echo "SYNCED=$?"' "$1" | sed -e "s|@ID@|$PRODUCT_ID|g" -e "s|@DEB@|$deb64|")") || rc=$?
+	out=$(qemu_py "$img" diskboot "$(printf '%s\nsync; echo "SYNCED=$?"' "$1" | sed -e "s|@ID@|$PRODUCT_ID|g" -e "s|@DEB@|$deb64|" -e "s|@STEP@|$step|g")") || rc=$?
 	for f in "$passf" "$userpassf"; do
 		if printf '%s\n' "$out" | grep -qF -f "$f" || grep -qaF -f "$f" "$ROOT/out/test/serial.log"; then
 			bad "no password is in the output of a boot"
@@ -94,6 +99,10 @@ boot() {
 # --- 2. boot 1, with a network interface. ---
 script1=$(cat <<'GUEST'
 data=$HOME/.local/share/@ID@
+T="timeout @STEP@"
+# inbox <TAG> <command...>: what the command prints in the box, by way of a file: what a stopped
+# distrobox leaves behind would hold a pipe open.
+inbox() { tag=$1; shift; $T distrobox enter deb -- "$@" </dev/null >/tmp/inbox 2>/dev/null; echo "$tag-RC=$?"; echo "$tag: $(cat /tmp/inbox)"; }
 # etc <TAG>: the state of the /etc repository, as root sees it.
 etc() { echo "$1: $(doas sh -c 'HOME=/root git -C /etc rev-parse HEAD; HOME=/root git -C /etc status --porcelain' | sha256sum)"; }
 echo "WHOAMI: $(id -un) $(id -u)"
@@ -108,7 +117,7 @@ echo "INFO size without podman and distrobox: $(apk del -s podman distrobox 2>/d
 etc ETC-BEFORE
 
 # Rootless podman.
-podman run --rm docker.io/library/alpine echo ok > /tmp/run.out; echo "RUN-RC=$?"
+$T podman run --rm docker.io/library/alpine echo ok > /tmp/run.out; echo "RUN-RC=$?"
 echo "RUN: [$(cat /tmp/run.out)]"
 echo "DRIVER: $(podman info | grep graphDriverName)"
 echo "ROOTLESS: $(podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}} {{.Store.RunRoot}}')"
@@ -116,18 +125,18 @@ echo "BY-ROOT: $(ps -o user,comm | grep -c '^root.*\(conmon\|crun\|pasta\)')"
 
 # Requests that are refused, and make no box.
 mkdir -p "$HOME/w" && cd "$HOME/w" && echo '@DEB@' | base64 -d > test.deb && echo '<html>' > page.deb
-for w in https://example.invalid/x.deb ./none.deb ./page.deb 'foo=1' '-foo' 'x;id'; do ao --deb --yes "$w"; echo "REFUSED: $w $?"; done
-ao --deb ./test.deb </dev/null; echo "NOYES-RC=$?"
+for w in https://example.invalid/x.deb ./none.deb ./page.deb 'foo=1' '-foo' 'x;id'; do $T ao --deb --yes "$w"; echo "REFUSED: $w $?"; done
+$T ao --deb ./test.deb </dev/null; echo "NOYES-RC=$?"
 doas ao --deb --yes "$HOME/w/test.deb"; echo "ROOT-RC=$?"
 rang box list; echo "LIST-RC=$?"
-rang box reset deb; echo "RESET-NONE-RC=$?"
+$T rang box reset deb; echo "RESET-NONE-RC=$?"
 
 # Done-check: ao --deb ./test.deb, typed at the terminal.
-ao --deb ./test.deb; echo "DEB-RC=$?"
+$T ao --deb ./test.deb; echo "DEB-RC=$?"
 rm test.deb
 echo "LIST: $(rang box list | tr -s ' ')"
 echo "WHERE: $(command -v t053-hello)"
-t053-hello 'a b' '$x' </dev/null; echo "HELLO-RC=$?"
+$T t053-hello 'a b' '$x' </dev/null; echo "HELLO-RC=$?"
 # The exports are the last directory: a command of the same name of the person's own wins.
 echo "LAST: ${PATH##*:}"
 mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\necho OWN\n' > "$HOME/.local/bin/t053-hello"; chmod 755 "$HOME/.local/bin/t053-hello"
@@ -137,39 +146,39 @@ echo "LABEL: $(podman container inspect --format '{{index .Config.Labels "@ID@.b
 etc ETC-AFTER
 
 # A package of the archive, and what the box is to the home: reachable, but not its HOME.
-ao --deb --yes hello >/dev/null; echo "APT-RC=$?"
-hello </dev/null
+$T ao --deb --yes hello >/dev/null; echo "APT-RC=$?"
+$T hello </dev/null; echo "APT1-RC=$?"
 echo mine > "$HOME/mine"; echo mine > "$data/boxes/deb-home/mine"; echo mine > "$data/export/bin/mine"
-echo "BOX-HOME: $(distrobox enter deb -- sh -c 'echo $HOME' </dev/null 2>/dev/null)"
-echo "BOX-READS: $(distrobox enter deb -- cat "$HOME/mine" </dev/null 2>/dev/null)"
-echo "BOX-SHADOW: $(distrobox enter deb -- sh -c 'cat /run/host/etc/shadow >/dev/null 2>&1; echo $?' </dev/null 2>/dev/null)"
+inbox BOX-HOME sh -c 'echo $HOME'
+inbox BOX-READS cat "$HOME/mine"
+inbox BOX-SHADOW sh -c 'cat /run/host/etc/shadow >/dev/null 2>&1; echo $?'
 
 # Done-check: rang box reset deb.
-podman exec --user root deb touch /by-hand; echo "BY-HAND-RC=$?"
-rang box reset deb </dev/null; echo "RESET-NOYES-RC=$?"
+$T podman exec --user root deb touch /by-hand; echo "BY-HAND-RC=$?"
+$T rang box reset deb </dev/null; echo "RESET-NOYES-RC=$?"
 echo "SAME: $(podman container inspect --format '{{.Id}}' deb | sed 's/^/CREATED: /' | cmp -s - /tmp/id1; echo $?)"
-rang box reset deb; echo "RESET-RC=$?"
+$T rang box reset deb; echo "RESET-RC=$?"
 echo "NEW: $(podman container inspect --format '{{.Id}}' deb | sed 's/^/CREATED: /' | cmp -s - /tmp/id1; echo $?)"
-podman exec deb test -e /by-hand; echo "BY-HAND-LEFT: $?"
+$T podman exec deb test -e /by-hand; echo "BY-HAND-LEFT: $?"
 echo "CONTAINERS: [$(podman ps -a --format '{{.Names}}' | tr '\n' ' ')]"
-t053-hello again </dev/null; echo "HELLO2-RC=$?"
-hello </dev/null; echo "APT2-RC=$?"
+$T t053-hello again </dev/null; echo "HELLO2-RC=$?"
+$T hello </dev/null; echo "APT2-RC=$?"
 echo "KEPT: $(cat "$HOME/mine" "$data/boxes/deb-home/mine" "$data/export/bin/mine" | tr '\n' ' ')"
 echo "LABEL2: $(podman container inspect --format '{{index .Config.Labels "@ID@.box"}}' deb)"
 
 # A reset that is killed while the new box is made: the next request undoes it, after a yes.
-podman exec --user root deb touch /by-hand
+$T podman exec --user root deb touch /by-hand; echo "BY-HAND2-RC=$?"
 old=$(podman container inspect --format '{{.Id}}' deb)
 rang box reset deb --yes >/dev/null 2>&1 &
-i=0; until podman container exists deb.before-reset && podman container exists deb || [ "$i" -ge 900 ]; do i=$((i + 1)); sleep 1; done
+i=0; until podman container exists deb.before-reset && podman container exists deb || [ "$i" -ge @STEP@ ]; do i=$((i + 1)); sleep 1; done
 kill -9 $!; echo "KILLED=$?"
 names() { podman ps -a --format '{{.Names}}' | sort | tr '\n' ' '; }
 echo "HALF: [$(names)]"
-ao --deb hello </dev/null; echo "HALF-NOYES-RC=$?"
+$T ao --deb hello </dev/null; echo "HALF-NOYES-RC=$?"
 echo "HALF-STILL: [$(names)]"
-ao --deb --yes hello >/dev/null; echo "UNDO-RC=$?"
+$T ao --deb --yes hello >/dev/null; echo "UNDO-RC=$?"
 echo "UNDONE: [$(names)]"
-echo "OLD-BACK: $([ "$(podman container inspect --format '{{.Id}}' deb)" = "$old" ]; echo $?) $(podman exec deb test -e /by-hand; echo $?)"
+echo "OLD-BACK: $([ "$(podman container inspect --format '{{.Id}}' deb)" = "$old" ]; echo $?) $($T podman exec deb test -e /by-hand; echo $?)"
 echo "INFO the box and its image: $(podman system df 2>/dev/null | tr -s ' ' | tr '\n' ';')"
 GUEST
 )
@@ -193,9 +202,10 @@ check "the exports are the last directory of the PATH: a command of that name in
 	"LAST: /home/$DEFAULT_USER/.local/share/$PRODUCT_ID/export/bin" "OWN-WINS: OWN"
 before=$(printf '%s\n' "$out" | sed -n 's/^ETC-BEFORE: //p'); after=$(printf '%s\n' "$out" | sed -n 's/^ETC-AFTER: //p')
 check "/etc is as it was before: the same commit, the same files" [ "${before:-none}" = "$after" ]
-check "a package of the archive is installed by its name" all "$out" "APT-RC=0" "Hello, world!"
+check "a package of the archive is installed by its name" all "$out" "APT-RC=0" "APT1-RC=0" "Hello, world!"
 check "the box has a home of its own, sees the user's, and has no right the user has not" all "$out" \
-	"BOX-HOME: /home/$DEFAULT_USER/.local/share/$PRODUCT_ID/boxes/deb-home" "BOX-READS: mine" "BOX-SHADOW: 1"
+	"BOX-HOME: /home/$DEFAULT_USER/.local/share/$PRODUCT_ID/boxes/deb-home" "BOX-READS: mine" "BOX-SHADOW: 1" \
+	"BOX-HOME-RC=0" "BOX-READS-RC=0" "BOX-SHADOW-RC=0"
 check "rang box reset deb says what goes and changes nothing without an answer" all "$out" "BY-HAND-RC=0" "RESET-NOYES-RC=2" "SAME: 0" \
 	"goes: the box deb, with everything that was installed or changed in it by hand; programs that run in it are ended"
 check "Done-check: rang box reset deb makes it again, with its packages, and removes the old one" all "$out" "RESET-RC=0" "NEW: 1" "BY-HAND-LEFT: 1" \
@@ -208,19 +218,32 @@ check "a reset touches no file of the user" all "$out" "KEPT: mine mine mine "
 
 # --- 3. boot 2, with no network interface. ---
 script2=$(cat <<'GUEST'
-t053-hello offline </dev/null; echo "HELLO3-RC=$?"
-rang box reset deb --yes; echo "RESET-OFF-RC=$?"
-t053-hello still </dev/null; echo "HELLO4-RC=$?"
+T="timeout @STEP@"
+# Two exported commands at once in a box that is stopped, as in `a | b` after a restart.
+for n in 1 2 3 4 5; do
+	[ "$n" = 1 ] || podman stop -t 2 deb >/dev/null
+	$T t053-hello "one-$n" </dev/null >/tmp/one 2>&1 & one=$!
+	$T t053-hello "two-$n" </dev/null >/tmp/two 2>&1 & two=$!
+	wait "$one"; a=$?; wait "$two"; b=$?
+	cat /tmp/one /tmp/two; echo "BOTH: $n $a $b"
+	[ "$a $b" = "7 7" ] || break
+done
+podman stop -t 2 deb >/dev/null; echo "STOPPED=$?"
+$T t053-hello offline </dev/null; echo "HELLO3-RC=$?"
+$T rang box reset deb --yes; echo "RESET-OFF-RC=$?"
+$T t053-hello still </dev/null; echo "HELLO4-RC=$?"
 podman rm -f -t 2 deb >/dev/null
-t053-hello gone </dev/null; echo "HELLO5-RC=$?"
-ao --deb --yes hello; echo "DEB-OFF-RC=$?"
+$T t053-hello gone </dev/null; echo "HELLO5-RC=$?"
+$T ao --deb --yes hello; echo "DEB-OFF-RC=$?"
 echo "CONTAINERS-OFF: [$(podman ps -a --format '{{.Names}}' | tr '\n' ' ')]"
 GUEST
 )
 unset NET
 boot "$script2"
 check "the script of the second boot ran to its end" all "$out" "SYNCED=0"
-check "after a restart and without a network the command answers" all "$out" "HELLO: debian $DEFAULT_USER 1 [offline]" "HELLO3-RC=7"
+check "after a restart, and four times after a stop, two exported commands at once both answer" all "$out" "BOTH: 1 7 7" "BOTH: 2 7 7" "BOTH: 3 7 7" "BOTH: 4 7 7" "BOTH: 5 7 7" \
+	"HELLO: debian $DEFAULT_USER 1 [one-5]" "HELLO: debian $DEFAULT_USER 1 [two-5]"
+check "without a network the command answers from a box that was stopped" all "$out" "STOPPED=0" "HELLO: debian $DEFAULT_USER 1 [offline]" "HELLO3-RC=7"
 check "a reset without a network is refused in plain words, and the box stays" all "$out" "RESET-OFF-RC=1" "HELLO: debian $DEFAULT_USER 1 [still]" "HELLO4-RC=7" \
 	"rang box: docker.io/library/debian:trixie cannot be downloaded (podman says why above): a new box needs the network; nothing was changed"
 check "a command whose box was removed says how to get it back" all "$out" "HELLO5-RC=127" "t053-hello: the box deb is not there: rang box reset deb makes it again"
