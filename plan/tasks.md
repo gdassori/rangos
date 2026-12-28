@@ -588,7 +588,7 @@ Fuzz targets (D10.5). Detail and decisions: `plan/design/10-quality.md`.
 
 ### T10.7 `test/perf.sh`, `budgets.toml`, history [M3]
 `test/perf.sh`, `budgets.toml`, history. Detail and decisions: `plan/design/10-quality.md`.
-- Status: [ ]
+- Status: [~] with a new worker since 2026-12-28, branch task/T10.7; read by the orchestrator before the first push.
 - Depends: T10.2
 - Done-check: `test/perf.sh` prints the table of D10.8 for `core-vm` and fails with exit 1 when `budgets.toml` is lowered below the measurement.
 - Out of scope: the boot-time measurement itself (T03.2); the release gate job (T10.8).
