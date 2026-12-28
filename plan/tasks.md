@@ -510,7 +510,7 @@ Time. Detail and decisions: `plan/design/03-base-system.md`.
 
 ### T03.7 Firmware trace spike [M3]
 Firmware trace spike. Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [ ]
+- Status: [~] With the other agent, [pull request 100](https://github.com/gdassori/rangos/pull/100) at 8dabdc6: a note that documents the fallback. Review: the fallback is not needed. Run by the orchestrator in a VM without KVM, linux-lts 7.3.11-r0: `inotifywait` on /lib/firmware lists what the kernel opens, `regulatory.db` for cfg80211 and `e100/d101s_ucode.bin.zst` and `e100/d102e_ucode.bin.zst` for the network cards i82559er and i82551. The note, R03.5 and D03.12 are to say so; then done.
 - Depends: T03.9
 - Done-check: on the lts image with a real iwlwifi device (or a driver that calls `request_firmware`), `inotifywait -m -e open /lib/firmware` lists the loaded `.ucode.zst`; else document the fallback.
 - Out of scope: installer integration.
@@ -1130,7 +1130,7 @@ Launcher data, ranking, archive (D07.7, D07.8). Detail and decisions: `plan/desi
 
 ### T08.3 Desktop variant boots to sway [M5]
 Desktop variant boots to sway. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] [pull request 99](https://github.com/gdassori/rangos/pull/99), head 5adb009, run 52192519432 queued, review asked. Read by the orchestrator: one small finding, corrected with T08.18 (the name of the state directory comes from os-release). `test/desktop.sh` passes under emulation, says the worker: a login reaches sway on virtio-gpu, `swaymsg -t get_version` 1.12, foot opens with its key, grim's picture is not empty. Review of 5adb009 by the other agent: two findings, confirmed, with the worker (the session does not check that its bus came up, nor end it on TERM; a configuration directory that is not the default one is not followed). That run is green, 77 of 77, `test/desktop.sh` with 15 ok under KVM, every line of the Done-check among them; the two corrections and one more run are left.
+- Status: [~] [pull request 99](https://github.com/gdassori/rangos/pull/99), head 5adb009, run 52192519432 queued, review asked. Read by the orchestrator: one small finding, corrected with T08.18 (the name of the state directory comes from os-release). `test/desktop.sh` passes under emulation, says the worker: a login reaches sway on virtio-gpu, `swaymsg -t get_version` 1.12, foot opens with its key, grim's picture is not empty. Review of 5adb009 by the other agent: two findings, confirmed, with the worker (the session does not check that its bus came up, nor end it on TERM; a configuration directory that is not the default one is not followed). That run is green, 77 of 77, `test/desktop.sh` with 15 ok under KVM, every line of the Done-check among them; the two corrections and one more run are left. Corrected and pushed at c3e9414 with main in it, read by the orchestrator, no finding, run 52199911113, recheck asked.
 - Depends: T03.6, T02.8
 - Done-check: headless QEMU (`virtio-gpu`), session reaches sway, `swaymsg -t get_version` works, `foot` window opens, `grim /tmp/s.png` writes a non-empty PNG.
 - Out of scope: real GPU.
