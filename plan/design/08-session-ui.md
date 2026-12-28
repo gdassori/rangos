@@ -254,11 +254,13 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     console it showed for a moment between sway and the login screen.
   - The bus (review of T08.3, 2026-12-28). sway starts only once our own `dbus-daemon` has written that it listens (10 s
     at most); if it does not, there is no desktop, and a line on the console says why. dbus-daemon takes the address of
-    another bus without a word. **A second desktop session of the same account is refused** while the first runs: the script
-    holds a lock (`$XDG_RUNTIME_DIR/session-sway.lock`) from its start to its end, and also looks whether a bus listens at
-    the address, for one that a killed session left. The reason: on one bus the portals and the notifications of both would
-    show in the first, and its end would take the bus from the second. A socket nobody listens on is replaced. A TERM or HUP
-    to the script ends its sway and its bus, and waits for both; no other bus is touched. Tested without a VM by `test/session-sway.sh`.
+    another bus without a word. **A second desktop session of the same account is refused** while the first runs: the
+    script holds a lock (`$XDG_RUNTIME_DIR/session-sway.lock`) from its start to its end, and its bus holds it too, so
+    that after a KILL of the script there is a session for as long as that bus lives, whether it listens already or not;
+    a service that the bus starts does not get it. It also looks whether another bus listens at the address. The reason:
+    on one bus the portals and the notifications of both would show in the first, and its end would take the bus from
+    the second. A socket nobody listens on is replaced. A TERM or HUP to the script ends its sway and its bus, and waits
+    for both; no other bus is touched. Tested without a VM by `test/session-sway.sh`.
   - All of the script runs in the environment of the login shell, `rang theme` as well as sway. The configuration directory
     is `XDG_CONFIG_HOME` if that is absolute, else `~/.config`, for `rang theme`, sway, swaynag and foot alike. foot's
     own file cannot name a variable: when the directory is another one, the session gives foot a file with the path in it,

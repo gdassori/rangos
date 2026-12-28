@@ -18,14 +18,15 @@ if [ "${1:-}" != in-login ]; then
 		exit 1
 	fi
 	# One desktop session of an account at a time: the lock is held from here to the end of the
-	# script. It is on what fd 9 has open, whoever else has it open too: `over` gives it back in so
-	# many words, so that a program that .profile left in the background, which has fd 9 as well,
-	# does not keep it. Only when the login shell ends without coming back here, or this script is
-	# killed with KILL, does the lock last as long as such a program.
+	# script. It is on what fd 9 has open, whoever else has it open too. The bus has: when this
+	# script is killed with KILL there is a session for as long as its bus lives, also when that
+	# does not listen yet. `over` ends the bus and then gives the lock back in so many words, so
+	# that a program that .profile left in the background, which has fd 9 as well, does not keep
+	# it; after a KILL, or when the login shell ends without coming back here, it does.
 	exec 9> "$XDG_RUNTIME_DIR/session-sway.lock"
-	# After a KILL the lock is free, and the bus and the sway of that session may run on: so where
-	# a bus listens, there is a session too. dbus-daemon would take the address from it without a
-	# word. A socket nobody listens on is left from before, and is replaced.
+	# Where another bus listens at the address there is a session too: dbus-daemon would take the
+	# address from it without a word. A socket nobody listens on is left from before, and is
+	# replaced.
 	if ! flock -n 9 ||
 		awk -v path="$socket" '$4 == "00010000" && $8 == path { found = 1 } END { exit !found }' /proc/net/unix; then
 		echo "session-sway: a desktop session of this account runs already (its bus is $socket): log out there first" >&2
@@ -65,15 +66,21 @@ export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=swa
 
 # The bus at an address that is known beforehand (boxes and portals find it there).
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$socket"
-# It writes its address when it listens; when it ends before that, the reading ends too.
+# It writes its address when it listens; when it ends before that, the reading ends too: only the
+# bus has the end that is written to. Both ends are open before it starts (4 for both ways, which
+# waits for nobody), so that neither can wait for the other one to open its own.
 ready=$XDG_RUNTIME_DIR/session-sway.ready
 rm -f "$ready"
 mkfifo -m 600 "$ready" || { say "cannot write in $XDG_RUNTIME_DIR"; over 1; }
-dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile --print-address=4 4> "$ready" 3>&- 9>&- &
-bus=$!
-address=
-read -t 10 -r address < "$ready"
+exec 4<> "$ready" 5< "$ready"
 rm -f "$ready"
+# It keeps fd 9, the lock; the services it starts do not get it.
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork --nopidfile --print-address=4 3>&- 5<&- &
+bus=$!
+exec 4>&-
+address=
+read -t 10 -r address <&5
+exec 5<&-
 if [ -z "$address" ]; then
 	say "the bus of the session did not start: see $log"
 	over 1

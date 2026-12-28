@@ -202,6 +202,22 @@ def main():
     check("a program that .profile started outlives the session, and the next login starts all the same",
           status == 0 and left == 1 and s.up() and answers(), f"{status} {left}\n{s.said}\n{read(LOG)}")
 
+    # What the bus starts for a service has the file descriptors of its own only.
+    service = f"{HOME}/.local/share/dbus-1/services/test.Fds.service"
+    write("/usr/bin/service", f"#!/bin/sh\nls -l /proc/self/fd > {SEEN}/new && mv {SEEN}/new {SEEN}/service\n", 0o755)
+    write(service, "[D-BUS Service]\nName=test.Fds\nExec=/usr/bin/service\n")
+    ask = ["dbus-send", f"--bus=unix:path={RUN}/bus", "--print-reply", "--dest=org.freedesktop.DBus", "/", "org.freedesktop.DBus"]
+    subprocess.run(ask[:-1] + [ask[-1] + ".ReloadConfig"], capture_output=True, check=False, user=1000)
+    subprocess.run(ask[:-1] + [ask[-1] + ".StartServiceByName", "string:test.Fds", "uint32:0"], capture_output=True, check=False, user=1000)
+    wait_for(lambda: os.path.exists(f"{SEEN}/service"))
+    fds = read(f"{SEEN}/service")
+    # Only the account itself may look into its processes here.
+    locked = [subprocess.run(["readlink", f"/proc/{pid}/fd/9"], capture_output=True, text=True, check=False, user=1000, group=1000).stdout.strip()
+              for pid in running(BUS)]
+    check("the bus has the lock of the session, and a service that it starts does not",
+          locked == [f"{RUN}/session-sway.lock"] and fds and "session-sway.lock" not in fds, f"{locked}\n{fds}")
+    os.remove(service)
+
     # A KILL of the script leaves its sway and its bus: no session starts beside them.
     os.kill(s.pid, signal.SIGKILL)
     s.status()
@@ -211,6 +227,31 @@ def main():
     for pid in running("/usr/bin/sway") + running(BUS) + running("sleep 7201"):
         os.kill(pid, signal.SIGTERM)
     wait_for(lambda: not running(BUS) and not running("/usr/bin/sway"))
+
+    # The same KILL before the bus listens: there is nothing at the address, and the lock says it.
+    os.rename("/usr/bin/dbus-daemon", "/usr/bin/dbus-daemon.real")
+    fresh()
+    write("/usr/bin/dbus-daemon", f"#!/bin/sh\ntouch {SEEN}/held\nwhile [ ! -e {SEEN}/go ]; do sleep 0.05 9>&-; done\nexec /usr/bin/dbus-daemon.real \"$@\"\n", 0o755)
+    s = Session()
+    wait_for(lambda: os.path.exists(f"{SEEN}/held"))
+    os.kill(s.pid, signal.SIGKILL)
+    s.status()
+    left = len(running(BUS))
+    os.rename("/usr/bin/dbus-daemon.real", "/usr/bin/dbus-daemon")
+    second = Session()
+    wait_for(lambda: second.status(0) is not None or os.path.exists(f"{SEEN}/env"))
+    check("after a KILL of the script before its bus listens a login is refused",
+          left == 1 and second.code == 1 and "runs already" in second.said, f"{left} {second.code}: {second.said}")
+    if second.code is None:
+        os.kill(second.pid, signal.SIGTERM)
+    for pid in running(BUS):
+        os.kill(pid, signal.SIGTERM)
+    wait_for(lambda: not running(BUS) and second.status(0) is not None)
+    fresh()
+    s = Session()
+    check("and when that bus has ended, a session starts", s.up() and answers(), f"{s.said}\n{read(LOG)}")
+    write(f"{SEEN}/status", "0")
+    s.status()
 
     # Another bus of the account, at an address of its own.
     other = subprocess.Popen(["dbus-daemon", "--session", f"--address=unix:path={RUN}/other", "--nofork", "--nopidfile"], user=1000, group=1000)
