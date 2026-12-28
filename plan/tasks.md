@@ -361,7 +361,7 @@ Release procedure for a milestone tag (from old plan 5.3): README with build and
 
 ### T11.8 Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINERS [M1]
 Repo hygiene: `CONTRIBUTING.md`, templates, DCO check, CoC, SECURITY, MAINTAINERS. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] Codex, task/T11.8: governance files, four issue forms and PR template, read-only DCO pull-request check and local Git fixture tests. No fabricated sign-offs. GitHub form rendering, unsigned-PR check and independent review pending; repository settings and confidential conduct alias require maintainer provisioning.
 - Depends: none
 - Done-check: a test PR without sign-off fails the `dco` check; issue forms render in the repo.
 - Out of scope: the release workflow (T11.5); the privacy guard (T11.12).

@@ -1,0 +1,23 @@
+name: View submission
+description: Propose a view for the gallery
+title: "[View]: "
+body:
+  - type: input
+    id: view-name
+    attributes:
+      label: View name
+    validations:
+      required: true
+  - type: textarea
+    id: purpose
+    attributes:
+      label: What does the view do?
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: vw check output
+      description: Paste the reviewed output for the proposed view. Include its source or link if it can be shared publicly.
+    validations:
+      required: true
