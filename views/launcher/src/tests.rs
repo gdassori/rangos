@@ -73,6 +73,7 @@ impl Fx {
             passwd: Some(d.join("etc/passwd")),
             uid: Some(FX_UID),
             agent: vec![d.join("home/.config/prod/agent"), d.join("run/os/agent.state")],
+            vault: Some(d.join("home/.passage/store")),
         }
     }
 
@@ -601,6 +602,47 @@ fn a_path_being_typed() {
     assert!(names(&index, "/no/such/dir/x").is_empty());
 }
 
+/// The entries of the vault are rows by their names alone. What Enter runs has the name and nothing
+/// else, no history and no pin brings them up, and choosing one is not written down.
+#[test]
+fn the_entries_of_the_vault() {
+    let fx = Fx::new("vault");
+    fx.programs(&["rang", "bank"]);
+    for name in ["bank/card", "bank/my key", "wifi/caf\u{e9}", ".git/x", "-x", "bank/.hidden", "bad\u{1b}name"] {
+        fx.file(&format!("home/.passage/store/{name}.age"), "sealed");
+    }
+    fx.file("home/.passage/store/notes.txt", "x");
+    fx.file("home/outside/o.age", "x");
+    std::os::unix::fs::symlink(fx.dir.join("home/outside"), fx.dir.join("home/.passage/store/link")).unwrap();
+    std::os::unix::fs::symlink(fx.dir.join("home/outside/o.age"), fx.dir.join("home/.passage/store/one.age")).unwrap();
+    let rang = fx.path("usr/bin/rang");
+    let history = History::parse(&format!("{}\tvault\tbank/card\tcard\n", NOW - 60));
+    for (graphical, does) in [(true, &["copy"][..]), (false, &["show", "--briefly"])] {
+        let mut index = Index::build(&fx.sources(graphical));
+        index.apply(&history, &Settings::parse("pin = vault bank/card\n"), NOW);
+        let mut names: Vec<_> = index.rows.iter().filter(|r| r.kind == Kind::Vault).map(|r| r.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["bank/card", "bank/my key", "wifi/caf\u{e9}"]);
+        assert!(!rank::rank(&index, &query::parse("")).iter().any(|h| h.row.kind == Kind::Vault));
+        for (line, name) in [("card", "bank/card"), ("bank/my key", "bank/my key"), ("caf\u{e9}", "wifi/caf\u{e9}")] {
+            let q = query::parse(line);
+            let hit = &rank::rank(&index, &q)[0];
+            assert_eq!((hit.row.kind, hit.row.name.as_str()), (Kind::Vault, name), "{line}");
+            let argv: Vec<String> = [&rang, "vault"].into_iter().chain(does.iter().copied()).chain([name]).map(String::from).collect();
+            assert_eq!(resolve::resolve(&index, &hit.row, &q), Ok(Action::Run { argv, terminal: !graphical, confirm: false }));
+        }
+        // A program comes first, and no entry is found by what every row of them says.
+        assert_eq!(rank::rank(&index, &query::parse("bank"))[0].row.kind, Kind::Program);
+        assert!(!rank::rank(&index, &query::parse("secret")).iter().any(|h| h.row.kind == Kind::Vault));
+    }
+    let setup = fx.setup();
+    let of = |kind: Kind| crate::state::Request { argv: vec![], kind: kind.as_str(), key: "bank/card".into(), line: "card".into(), then: None };
+    crate::session::record(&setup, &of(Kind::Vault));
+    assert!(!setup.history.as_ref().unwrap().exists());
+    crate::session::record(&setup, &of(Kind::Program));
+    assert!(setup.history.as_ref().unwrap().exists());
+}
+
 /// A system with programs and nothing else (an installed disk today: no applications
 /// directory, no views, no commands database, no package index, no history, no settings):
 /// the rows are the programs and the system actions, and a query is not an error.
@@ -622,6 +664,7 @@ fn sources_that_are_not_there_are_empty_not_errors() {
         passwd: Some(gone.join("passwd")),
         uid: Some(FX_UID),
         agent: vec![],
+        vault: None,
     };
     let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
     let index = setup.index();

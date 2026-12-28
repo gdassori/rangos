@@ -57,8 +57,9 @@ pub fn parse(args: &[String]) -> Result<Opts, String> {
 /// Write a launch to the history of this user. Not being able to is not an error of the
 /// launch: the home of a live session may not be writable.
 pub fn record(setup: &Setup, request: &Request) {
-    // What is said to the agent is not the launcher's to keep (D08.10, "Security").
-    if request.kind == Kind::Agent.as_str() {
+    // What is said to the agent, and which secret was used, are not the launcher's to keep
+    // (D08.10, "Security").
+    if Kind::is_private(request.kind) {
         return;
     }
     if let (Some(path), false) = (&setup.history, request.line.is_empty()) {

@@ -9,6 +9,7 @@
 //! | views | the `.view` files of the shipped and the saved views | `view` |
 //! | system actions | a table (`system`) | `system` |
 //! | installable commands | the layers of the commands database and `alpine.idx` | `install` |
+//! | entries of the vault | the names of the files in `~/.passage/store` | `vault` |
 //!
 //! The row of the agent is made from the typed line (`rank`); which agent it names is read here.
 //!
@@ -42,6 +43,8 @@ pub enum Kind {
     Directory,
     /// The typed line, for the agent: `Ask <id>`.
     Agent,
+    /// An entry of `rang vault`: its name, never what is in it.
+    Vault,
 }
 
 impl Kind {
@@ -55,26 +58,33 @@ impl Kind {
             Kind::Shell => "shell",
             Kind::Directory => "directory",
             Kind::Agent => "agent",
+            Kind::Vault => "vault",
         }
     }
 
     /// The order of the kinds inside a match class: what is installed, then views, then
-    /// system actions, then what could be installed.
+    /// system actions, then the entries of the vault, then what could be installed.
     pub fn group(self) -> u8 {
         match self {
             Kind::Program | Kind::App | Kind::Shell | Kind::Directory => 0,
             Kind::View => 1,
             Kind::System => 2,
-            Kind::Install => 3,
-            Kind::Agent => 4,
+            Kind::Vault => 3,
+            Kind::Install => 4,
+            Kind::Agent => 5,
         }
     }
 
-    /// A program takes the words after its name as arguments. A view and a system action
-    /// take none: they are matched against the whole line (`power off`). The agent's row takes
+    /// A program takes the words after its name as arguments. A view, a system action and an
+    /// entry of the vault take none: they are matched against the whole line (`power off`). The agent's row takes
     /// the line itself, not its words.
     pub fn takes_arguments(self) -> bool {
-        !matches!(self, Kind::View | Kind::System | Kind::Agent)
+        !matches!(self, Kind::View | Kind::System | Kind::Vault | Kind::Agent)
+    }
+
+    /// What is chosen of these is written down nowhere: neither the row nor the typed line.
+    pub fn is_private(kind: &str) -> bool {
+        kind == Kind::Agent.as_str() || kind == Kind::Vault.as_str()
     }
 }
 
@@ -100,6 +110,8 @@ pub enum Target {
     Directory,
     /// The typed line as one argument of `rang agent start`, or `rang agent login`.
     Agent,
+    /// The entry of the row's name.
+    Vault,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -196,6 +208,8 @@ pub struct Sources {
     pub uid: Option<u32>,
     /// The files that name the active agent, the one that wins first.
     pub agent: Vec<PathBuf>,
+    /// The vault of the user: `<name>.age` for each entry.
+    pub vault: Option<PathBuf>,
 }
 
 impl Sources {
@@ -210,7 +224,9 @@ impl Sources {
             applications.push(h.join(".local/share/applications"));
             views.push(h.join(".local/share").join(id).join("views"));
         }
+        let vault = home.as_ref().map(|h| h.join(".passage/store"));
         Sources {
+            vault,
             path,
             home,
             applications,
@@ -432,6 +448,22 @@ fn agent_id(file: &Path) -> Option<String> {
     (word && id != "off").then(|| id.to_string())
 }
 
+/// The names of the entries below `dir`, a directory of the vault, that `rang vault` takes: no
+/// link is followed, since a remote can send one, and no name starts with a dot or a dash.
+fn scan_vault(dir: &Path, before: &str, out: &mut Vec<String>) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (Ok(name), Ok(kind)) = (e.file_name().into_string(), e.file_type()) else { continue };
+        if name.starts_with(['.', '-']) || name.chars().any(char::is_control) {
+            continue;
+        }
+        if kind.is_dir() && before.len() + name.len() < 200 {
+            scan_vault(&e.path(), &format!("{before}{name}/"), out);
+        } else if let (true, Some(name)) = (kind.is_file(), name.strip_suffix(".age")) {
+            out.push(format!("{before}{name}"));
+        }
+    }
+}
+
 /// Every row, and what a bare program name means.
 #[derive(Debug, Clone, Default)]
 pub struct Index {
@@ -519,6 +551,18 @@ impl Index {
             rows.push(Row::new(Kind::System, name, description, false, target));
         }
 
+        if let Some(vault) = &s.vault {
+            let mut names = vec![];
+            scan_vault(vault, "", &mut names);
+            let does = if s.graphical { "a secret: in the clipboard for 45 s" } else { "a secret: shown here, 45 s at most" };
+            for name in names {
+                let mut row = Row::new(Kind::Vault, name, does, false, Target::Vault);
+                // It is the same on every row: nothing to find one by.
+                row.desc_lower.clear();
+                rows.push(row);
+            }
+        }
+
         // What can be installed, unless a program of that name is installed already.
         drop(described);
         for e in database {
@@ -562,8 +606,9 @@ impl Index {
             settings.pins.iter().position(|(k, v)| k == kind && v == key).map(|i| i.min(u16::MAX as usize) as u16)
         };
         let program = Kind::Program.as_str();
-        // A row that can be installed was never launched and cannot be pinned.
-        for r in self.rows.iter_mut().filter(|r| r.kind != Kind::Install) {
+        // A row that can be installed was never launched and cannot be pinned; that of a secret
+        // would be on the screen before anybody asks for it.
+        for r in self.rows.iter_mut().filter(|r| !matches!(r.kind, Kind::Install | Kind::Vault)) {
             let (kind, also) = (r.kind.as_str(), r.program.as_deref());
             r.frecency = score(kind, r.key()) + also.map_or(0.0, |p| score(program, p));
             r.pin = [place(kind, r.key()), also.and_then(|p| place(program, p))].into_iter().flatten().min();

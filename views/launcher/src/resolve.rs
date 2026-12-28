@@ -134,6 +134,13 @@ pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
         Target::LogOut => return Err("only the launcher that a login started can end the session".into()),
         Target::Directory => return Err("a directory".into()),
         Target::Agent => agent(index, q)?,
+        // Only the name: who asks for the secret and gets it is `rang vault`. A console has no
+        // clipboard, and what is shown there does not stay.
+        Target::Vault => {
+            let does: &[&str] = if index.graphical { &["copy"] } else { &["show", "--briefly"] };
+            let argv = [which(index, "rang")?, "vault".into()].into_iter().chain(does.iter().map(|s| s.to_string())).chain([row.name.clone()]);
+            Action::Run { argv: argv.collect(), terminal: !index.graphical, confirm: false }
+        }
     };
     if let Action::Run { argv, .. } = &action {
         if !argv[0].starts_with('/') {

@@ -283,6 +283,7 @@ fn buffer_sources_that_are_not_there_draw_an_empty_box() {
         passwd: Some(gone.join("passwd")),
         uid: Some(FX_UID),
         agent: vec![],
+        vault: None,
     };
     let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
     let loaded = setup.load();
