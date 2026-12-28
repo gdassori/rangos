@@ -333,7 +333,7 @@ CI KVM probe. Detail and decisions: `plan/design/10-quality.md`.
 
 ### T10.10 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary [M1]
 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary. Detail and decisions: `plan/design/10-quality.md`.
-- Status: [~] started 2026-12-28 on branch task/T10.10: M1 and M2, by a fresh reader who has written nothing here
+- Status: [~] M1 and M2 reviewed 2026-12-28: `plan/design/15-review-m1-m2.md`. No blocker; nine findings of class B, F152 to F160, each carried below with an owner. Neither milestone can be closed yet: M1 waits for T01.1, T11.8 and T11.13, M2 for T05.12, T06.1, T06.6, T07.5, T11.4 and T11.15. M3 comes at its exit
 - Depends: none
 - Done-check: the review file is committed and every B finding is closed or carried with an owner.
 - Out of scope: fixing A findings.
@@ -1477,6 +1477,15 @@ Open findings:
 - F149 (B, low; found 2026-12-28 in T09.18): on the desktop the first key pressed after any change of console does not arrive: sway 1.12 loses it, after a plain `chvt` too (measured under emulation). So the first key after every question on console 12 is lost, a Ctrl+V for the password too. Written in D09.16. To see: whether it is so on real hardware, and whether a newer sway or wlroots has it. Not owned More of it 2026-12-28 (T08.5): after any question on console 12 the desktop has neither keyboard nor mouse until the first event, and more than one key can be lost to the window: `hello` arrived as `lo` under emulation. So it is seen by everybody who types right after a yes: to be done before T11.2, with a look at wlroots' libinput backend.
 - F150 (B, low; found 2026-12-28 in T09.18): after `rang vault copy` from the launcher the screen looks the same after a yes and after a no. With T08.5 (notify-send, mako) a notification can say 'copied, for 45 s'. To do when both are on main. Not owned
 - F151 (B, 2026-12-28, run 52347593088, part 2): `rang vault wifi-load` said once that NetworkManager "has not taken" a new network, exit 1, although the next network and the next try of the same one were taken; `has()` in cli/src/vaultwifi.rs calls every failure of nmcli a refusal and throws its words away. Cause, 2026-12-28: `nmcli -s` itself now and then has no passphrase of a profile that has one, and ends with 0 (26 of 1000 questions). Corrected in PR 142 (d0c85c4): the passphrase is not asked back; what `connection load` names on stderr and the list of profiles decide. 12 of 500 rounds failed before, 0 of 2000 after.
+- F152 (B, security; T10.10): the release live image gives a root shell without a password on the serial line: `build.sh` locks only the account of the recipe, so `root` and Enter at the login of ttyS0 is uid 0. Confirmed by the orchestrator on the booted image. README, docs/getting-started.md and T09.11 (F4) say the contrary, and test/release-serial.sh waits for the prompt only. With the worker of T10.10, first.
+- F153 (B; T10.10): the installed system is always on UTC: no view of the installer asks for the time zone, which D03.6 says it does, and one from the answers file is skipped, since the target has no `tzdata`. With the worker of T08.22.
+- F154 (B; T10.10): CI never runs `scripts/privacy-check` on the tree, only its self-test. The tree is clean today. With the worker of T10.10.
+- F155 (B; T10.10): four Done-checks have no test: the refusal of a changed Alpine key (T09.2), `/data` that outlives a restart (T04.10), `test/vm` and `test/tui.py` (T10.2), the control `--no-net` (T10.13). With the worker of T10.10; the key first.
+- F156 (B; T10.10): the README's "Build and run" ends at a login no one can use, does not say how to start the medium with a screen and a disk, nor that `core-vm` has no driver for e1000e and vmxnet3. Belongs to T11.13.
+- F157 (B, low; T10.10): test/ci-list.py passes a test that prints `FAIL` and ends with 0. With the worker of T10.10.
+- F158 (B, low; T10.10): test/ownership.sh looks at owners and not at modes, and only at a disk without the desktop. With the worker of T10.10.
+- F159 (B, low; T10.10): nothing runs the nightly and weekly cells of test/matrix.toml, and the reasons it gives for the pending ones are out of date. With the worker of T10.10 (the text); a schedule is for the orchestrator.
+- F160 (B, low; T10.10): the roadmap and D11 still name `secureboot-hook`; the code has its own `boot-image`. The marks of what is done in the roadmap are old. With the orchestrator.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
