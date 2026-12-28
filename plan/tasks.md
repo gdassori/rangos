@@ -817,7 +817,7 @@ Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-ima
 
 ### T11.7 `usb.sh` / `rang usb write` with verification [M4]
 `usb.sh` / `rang usb write` with verification. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] PR 134, 45d88dc: `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Codex's three points and the first failed run (52302602862: the test's preparation, not the program) are corrected; waits for run 52314992584 and Codex's second look. A real stick is not tried: for the owner
+- Status: [~] merged as c1b1d96 (PR 134, run 52314992584 green, 108 of 108; Codex's second look without a blocker): `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Open: a real stick, for the owner
 - Depends: T11.5, T03.10
 - Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
 - Out of scope: the live-USB persistence layout (T04.7); the release workflow (T11.5).
@@ -916,9 +916,9 @@ Free text goes to the active agent only on an explicit Enter on the agent row, a
 
 ### T02.14 `secureboot-hook` end-to-end on the installed system [M4]
 `secureboot-hook` end-to-end on the installed system (D02.9). Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [ ]
+- Status: [x] 2026-12-28 merged as 71d3dc5 (PR 136, Codex; run 52314024316 green, 107 of 107): `test/kernel-upgrade.sh` 50 checks: two real changes of linux-lts, both images signed and the older one the same bytes; without the machine's key the hook refuses (status 1) and nothing changes; `apk del linux-lts` ends with 0, runs the hook and leaves both images
 - Depends: T02.7, T09.4 (machine db key), T04.12 (redesigned installer disk layout)
-- Done-check: in a QEMU disk installed with a classic layout, write `/etc/kernel-hooks.d/secureboot.conf` with `cmdline=` and the machine's `db.{crt,key}`, `apk add linux-lts` (or trigger a version bump) and confirm `/boot/efi/Alpine/linux-lts.efi` is created and `sbverify --cert db.crt` against it passes; a second kernel upgrade produces `linux-lts.efi.bak` from the first and overwrites `linux-lts.efi`; `apk del linux-lts` runs the hook's removal path without error.
+- Done-check: (reworded 2026-12-28: D02.9 as built by T02.18 and T09.13 has one hook, `boot-image`, and no `secureboot.conf`) on an installed QEMU disk a real change of `linux-lts` makes a new `/boot/efi/Alpine/linux-lts.efi` that `sbverify --cert db.crt` accepts, and the image before it stays as `linux-lts.efi.bak`, the same bytes and still accepted; a second real change does so again; without the machine's key the hook refuses and both images stay as they were; `apk del linux-lts` runs the hook without error and both images stay.
 - Out of scope: Secure Boot enrolment itself (T09.4).
 
 ### T02.15 mkinitfs with the `cryptsetup` feature boots a LUKS root [M2]
@@ -1100,7 +1100,7 @@ Generations: `rang generations`, `rang rollback <gen>`, package cache of the las
 
 ### T11.17 `rang update check|apply|status` as an `apk` wrapper [M4]
 `rang update check|apply|status` as an `apk` wrapper against the two repositories (new, replaces T11.6) (D11.4, 09 D09.13/D09.14). Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] with a worker since 2026-12-28, branch task/T11.17
+- Status: [~] PR 138, 770f4c2: `rang update check|apply|status`; each look fetches every index anew, since `apk upgrade` goes on with an old one and ends with 0. `test/update.sh` passes in emulation with all clauses of the Done-check; waits for its first CI run and Codex's review. Not built: the daily timer and the word in `rang status`
 - Depends: T11.5 (ISO unaffected), T09.12 (project repo), T03.10 (dispatcher skeleton)
 - Done-check: on an installed VM, `rang update check` reports a package available in a seeded project-repo branch without installing it (matches `apk upgrade --simulate`); `rang update apply` installs it and `apk info -e` confirms; pointing `/etc/apk/repositories` at a repo with a tampered index makes both commands fail with a signature error, not a silent install.
 - Out of scope: `rollback` (retired, 09 R09.10).
