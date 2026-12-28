@@ -34,6 +34,123 @@ value SetupMode SetupMode-{EFI_GLOBAL}
 """
 PROBE_STATE = STATE + f"value UnsignedRejected T094UnsignedRejected-{PROBE_GUID}\n"
 
+# T09.5: measure the *running* release-signed linux-lts after proving the
+# firmware state. Only the disposable guest is read; securityfs may not yet be
+# mounted. An unavailable interface is not proof of an unsupported kernel.
+HARDENING_VALUES = {
+    "kernel.kptr_restrict": "2",
+    "kernel.dmesg_restrict": "1",
+    "kernel.unprivileged_bpf_disabled": "1",
+    "fs.protected_symlinks": "1",
+    "fs.protected_hardlinks": "1",
+    "fs.protected_fifos": "1",
+    "fs.protected_regular": "1",
+}
+HARDENING = r"""
+set -eu
+printf 'kernel=%s\n' "$(uname -r)"
+if ! grep -q ' /sys/kernel/security securityfs ' /proc/mounts; then
+    mount -t securityfs -o ro securityfs /sys/kernel/security 2>/dev/null || :
+fi
+if grep -q ' /sys/kernel/security securityfs ' /proc/mounts; then
+    echo securityfs=mounted
+else
+    echo securityfs=unavailable
+fi
+value=$(cat /sys/kernel/security/lockdown 2>/dev/null) || value=unavailable
+printf 'lockdown=%s\n' "$value"
+config=unavailable
+if [ -r /proc/config.gz ]; then
+    entry=$(zcat /proc/config.gz 2>/dev/null | grep -E '^(CONFIG_SECURITY_LOCKDOWN_LSM=|# CONFIG_SECURITY_LOCKDOWN_LSM is not set$)' | head -n1)
+    case "$entry" in
+        CONFIG_SECURITY_LOCKDOWN_LSM=y) config=enabled ;;
+        '# CONFIG_SECURITY_LOCKDOWN_LSM is not set') config=disabled ;;
+    esac
+fi
+printf 'lockdown_config=%s\n' "$config"
+# Report only the lockdown argument, not the kernel command line in full.
+arg=absent
+set -f
+for word in $(cat /proc/cmdline); do
+    case "$word" in
+        lockdown=integrity|lockdown=confidentiality|lockdown=none) arg=${word#lockdown=} ;;
+        lockdown=*) arg=other ;;
+    esac
+done
+printf 'lockdown_arg=%s\n' "$arg"
+for key in """ + " ".join(HARDENING_VALUES) + r"""; do
+    value=$(sysctl -n "$key" 2>/dev/null) || value=unavailable
+    printf '%s=%s\n' "$key" "$value"
+done
+"""
+
+
+def hardening_fields(output):
+    """Require one unambiguous observation for every expected field."""
+    expected = set(HARDENING_VALUES) | {
+        "kernel", "securityfs", "lockdown", "lockdown_config", "lockdown_arg",
+    }
+    fields = {}
+    for line in output.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in expected or key in fields or not value:
+            raise RuntimeError(f"invalid hardening observation: {line!r}")
+        fields[key] = value
+    if set(fields) != expected:
+        raise RuntimeError(f"missing hardening observations: {sorted(expected - set(fields))}")
+    if not fields["kernel"].endswith("-lts"):
+        raise RuntimeError(f"expected linux-lts, got {fields['kernel']!r}")
+    if fields["securityfs"] not in ("mounted", "unavailable"):
+        raise RuntimeError("invalid securityfs observation")
+    if fields["lockdown_config"] not in ("enabled", "disabled", "unavailable"):
+        raise RuntimeError("invalid lockdown kernel configuration observation")
+    if fields["lockdown_arg"] not in ("absent", "none", "integrity", "confidentiality", "other"):
+        raise RuntimeError("invalid lockdown argument observation")
+    if fields["lockdown"] != "unavailable":
+        options = fields["lockdown"].split()
+        if (fields["securityfs"] != "mounted" or
+                fields["lockdown_config"] == "disabled" or
+                options not in (["[none]", "integrity", "confidentiality"],
+                                ["none", "[integrity]", "confidentiality"],
+                                ["none", "integrity", "[confidentiality]"])):
+            raise RuntimeError(f"inconsistent lockdown observation: {fields['lockdown']!r}")
+    return fields
+
+
+def lockdown_result(fields):
+    options = fields["lockdown"].split()
+    if "[integrity]" in options:
+        return "integrity active"
+    if "[confidentiality]" in options:
+        return "confidentiality active (not the specified integrity mode)"
+    if "[none]" in options:
+        return "none active; capability present, configuration still required"
+    if fields["securityfs"] == "mounted" and fields["lockdown_config"] == "disabled":
+        return "kernel configuration explicitly disables lockdown; alternative still needs review"
+    return "unresolved; an absent interface alone does not establish unsupported lockdown"
+
+
+def check_hardening(vm):
+    output, rc = qemu.run_capture(vm, HARDENING, timeout=30)
+    if rc != 0 or output is None:
+        raise RuntimeError("could not read hardening observations")
+    fields = hardening_fields(output)
+    # This first measurement records rather than asserts a lockdown mode:
+    # the supported parameter/alternative must be decided from actual evidence.
+    print("note - T09.5 lockdown: " + lockdown_result(fields), flush=True)
+    for key in ("kernel", "securityfs", "lockdown", "lockdown_config", "lockdown_arg"):
+        print(f"note - T09.5 {key}: {fields[key]}", flush=True)
+    mismatches = [f"{key}={fields[key]} (wanted {value})"
+                  for key, value in HARDENING_VALUES.items() if fields[key] != value]
+    if mismatches:
+        raise RuntimeError("D09.11 sysctl mismatch: " + ", ".join(mismatches))
+    print("ok   - T09.5: all seven D09.11 sysctls match in the Secure Boot guest", flush=True)
+
+
+def check_enrolled(vm):
+    check_guest(vm, (1, 0))
+    check_hardening(vm)
+
 
 class FirmwareVM(qemu.Vm):
     def __init__(self, disk: Path, vars_file: Path):
@@ -128,7 +245,7 @@ def main(work):
         raise RuntimeError("scratch variable store is not writable")
     with_vm(work / "setup.img", flash, lambda vm: check_guest(vm, (0, 1)))
     with_vm(work / "enroll.img", flash, enrol)
-    with_vm(work / "enroll.img", flash, lambda vm: check_guest(vm, (1, 0)))
+    with_vm(work / "enroll.img", flash, check_enrolled)
     # Reuse the same enrolled VARS, with a different ESP payload whose
     # signed probe invokes firmware LoadImage for both copies.
     with_vm(work / "negative.img", flash, lambda vm: check_guest(vm, (1, 0), probe=True))

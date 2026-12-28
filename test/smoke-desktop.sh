@@ -1,8 +1,8 @@
 #!/bin/sh
 # Usage: test/smoke-desktop.sh [--no-net] [--rebuild]
 # T10.13: graphical boot smoke test. Builds (if missing, or --rebuild) a DESKTOP=1
-# installed disk (test/mkinstalled.sh: the T02.15 layout plus sway/chromium/the
-# smoke-test driver), boots it alone (test/qemu.py desktopboot - LUKS unlock, sway,
+# installed disk (test/mkinstalled.sh: an installation with the desktop (T08.22) plus chromium
+# and the smoke-test driver), boots it alone (test/qemu.py desktopboot - LUKS unlock, sway,
 # chromium on https://github.com, 3 grim screenshots, a DevTools poll), and writes
 # out/report/{run.json,01-desktop.png,02-browser.png,03-github.png}. Exits 0 only if
 # every step passed.
@@ -22,6 +22,7 @@ set -eu
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 cd "$ROOT"
+. "$ROOT/recipe.conf"
 
 net=1
 rebuild=
@@ -41,7 +42,11 @@ passfile="$img.pass"
 userpassfile="$img.userpass"
 if [ -n "$rebuild" ] || [ ! -s "$img" ] || [ ! -s "$passfile" ] || [ ! -s "$userpassfile" ]; then
 	echo "smoke-desktop: building $img (DESKTOP=1, this downloads ~450 MiB of packages)..." >&2
-	DESKTOP=1 USERPASS_OUT="$userpassfile" "$TESTDIR/mkinstalled.sh" "$img" "$passfile"
+	# From the medium for a real machine: the wallpapers are not on the small one (core-vm).
+	medium="$ROOT/out/core-hw/$PRODUCT_ID.efi"
+	[ "$VARIANT" != core-hw ] || medium="$ROOT/out/$PRODUCT_ID.efi"
+	[ -s "$medium" ] || VARIANT=core-hw ./build.sh all
+	IMAGE="$medium" DESKTOP=1 USERPASS_OUT="$userpassfile" "$TESTDIR/mkinstalled.sh" "$img" "$passfile"
 fi
 
 rm -rf "$ROOT/out/report"

@@ -140,6 +140,7 @@ try other --from /tmp/etc.bundle --from-commit {"0" * 40}
 for n in kinds secret key gone; do try $n --from {url}/open-$n.git; done
 try newest --from {url}/open-gone.git --from-packages newest
 try wrong --from {url}/system.git --from-login-file /tmp/no-login
+try desktop --from /tmp/etc.bundle --desktop yes
 try inside --from https://me:not-shown@10.0.2.2/system.git
 cmp {NEW} /dev/zero 2>&1 | sed 's/^/CMP: /'; ls /tmp | sed 's/^/TMP: /'
 """
@@ -159,6 +160,7 @@ cmp {NEW} /dev/zero 2>&1 | sed 's/^/CMP: /'; ls /tmp | sed 's/^/TMP: /'
     check("a version that is gone from the mirror is named, and nothing is installed", rc(out, "gone") == "1" and "gone: jq-0.1-r0" in said(out, "gone") and "from_packages" in said(out, "gone"), out)
     check("with the newest versions instead it says that it is not the same world.lock", rc(out, "newest") == "1" and "this will NOT be the world.lock" in said(out, "newest") and "from_commit = " in said(out, "newest"), out)
     check("a wrong login is refused by the server, and git asks nothing", rc(out, "wrong") == "1" and "Authentication failed" in said(out, "wrong"), out)
+    check("the answer desktop is refused beside a repository, which says it itself", rc(out, "desktop") == "1" and "desktop does not go with --from" in said(out, "desktop"), out)
     check("an address with a login in it is refused and not repeated", rc(out, "inside") == "1" and "not-shown" not in out and "login in it" in said(out, "inside"), out)
     check("after all of that nothing is written on the disk", "EOF on" in field(out, "CMP") and NEW in field(out, "CMP"), out)
     check("and nothing is left in memory", "TMP: tmp." not in out, out)

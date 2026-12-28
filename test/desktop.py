@@ -60,7 +60,7 @@ class Desktop:
         """<script> as the account, with what a program of the session has in its environment."""
         return self.root(f"""cat > /tmp/in-session <<'@@SCRIPT@@'
 export HOME=/home/{self.user} XDG_RUNTIME_DIR=/run/user/$(id -u) XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland
-sockets() {{ export SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.*.sock 2>/dev/null) WAYLAND_DISPLAY=$(cd $XDG_RUNTIME_DIR 2>/dev/null && ls wayland-? 2>/dev/null); }}
+sockets() {{ export SWAYSOCK=$(ls -t $XDG_RUNTIME_DIR/sway-ipc.*.sock 2>/dev/null | head -n 1) WAYLAND_DISPLAY=$(cd $XDG_RUNTIME_DIR 2>/dev/null && ls wayland-? 2>/dev/null); }}
 sockets
 cd
 {script}

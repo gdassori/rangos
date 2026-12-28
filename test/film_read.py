@@ -21,7 +21,7 @@ import os
 GLYPHS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "film", "glyphs.txt")
 UNKNOWN = "\ufffd"
 # The cell of each font of the file: width, height.
-CELLS = {"console": (8, 16), "terminal": (10, 21)}
+CELLS = {"console": (8, 16), "terminal": (10, 19), "launcher": (10, 27)}
 # The most pixels in which a cell may differ from its glyph: an eighth of the cell. The
 # nearest two glyphs of a font are 1 apart (I and l on the console), so a letter may be read
 # as its twin; the texts the film looks for are told apart by whole words.

@@ -1,6 +1,7 @@
-"""How session-sway (D08.3) starts and ends what is its own. Run by test/session-sway.sh in a
+"""How session-sway (D08.3) starts and ends what is its own, and what session-tty (D08.1), the
+program a login starts, makes of the way it ends (T08.22). Run by test/session-sway.sh in a
 container, as root. The script gets a terminal of its own, as a login gives it one; dbus-daemon
-is the real one, and sway and rang are the stand-ins below."""
+is the real one, and sway, rang and the launcher are the stand-ins below."""
 import os
 import pty
 import select
@@ -11,18 +12,23 @@ import sys
 import time
 
 ID = os.environ["PRODUCT_ID"]
-SCRIPT = "/usr/libexec/os/session-sway"
+SCRIPT, LOGIN = "/usr/libexec/os/session-sway", "/usr/libexec/os/session-tty"
+CONFIG = f"/usr/share/{ID}/sway/config"
 HOME, RUN = "/home/u", f"/tmp/run-{os.getpid()}"
 LOG = f"{HOME}/.local/state/{ID}/sway.log"
+SEE = f"see ~/.local/state/{ID}/sway.log"
 SEEN = "/tmp/seen"
 STANDINS = {
-    # What the session gives its sway; it stays until it gets a TERM, or a status to end with.
+    # What the session gives its sway; it stays until it gets a TERM, or a status to end with. It
+    # does what the last line of its configuration says once it has a screen, as sway does.
     "sway": f"""#!/bin/sh
 echo "a word of sway"
 trap 'echo TERM >> {SEEN}/end; exit 0' TERM
 grep SigIgn /proc/self/status > {SEEN}/signals
 ls -l /proc/self/fd > {SEEN}/fds 2>/dev/null
 echo $$ > {SEEN}/pid
+[ "$1" = -c ] && cp "$2" {SEEN}/config
+[ -e {SEEN}/no-screen ] || sh -c "$(sed -n 's/^exec //p' "$2")"
 env > {SEEN}/new && mv {SEEN}/new {SEEN}/env
 while [ ! -s {SEEN}/status ]; do sleep 0.1; done
 exit "$(cat {SEEN}/status)"
@@ -30,6 +36,14 @@ exit "$(cat {SEEN}/status)"
     "rang": f"""#!/bin/sh
 echo "$XDG_CONFIG_HOME: $*" >> {SEEN}/rang
 echo "os-light (light), scale 1"
+""",
+    # It says what stands in the files it is given; `log out` is its status 0.
+    "launcher": f"""#!/bin/sh
+echo "$*" > {SEEN}/launcher
+for word in "$@"; do [ ! -f "$word" ] || sed 's/^/notice: /' "$word"; done
+echo "a box"
+while [ ! -s {SEEN}/left ]; do sleep 0.1; done
+exit "$(cat {SEEN}/left)"
 """,
 }
 fails = 0
@@ -89,7 +103,7 @@ def fresh():
 
 
 class Session:
-    def __init__(self):
+    def __init__(self, script=SCRIPT):
         self.said, self.code = "", None
         self.pid, self.tty = pty.fork()
         if self.pid == 0:
@@ -99,7 +113,7 @@ class Session:
                 signal.signal(number, signal.SIG_DFL)
             os.setgid(1000)
             os.setuid(1000)
-            os.execve(SCRIPT, [SCRIPT], {"HOME": HOME, "SHELL": "/bin/sh", "XDG_RUNTIME_DIR": RUN, "PATH": "/usr/bin:/bin"})
+            os.execve(script, [script], {"HOME": HOME, "SHELL": "/bin/sh", "XDG_RUNTIME_DIR": RUN, "PATH": "/usr/bin:/bin"})
 
     def up(self):
         """Waits for its sway."""
@@ -128,12 +142,80 @@ class Session:
         return self.code
 
 
+def logins():
+    """A login on the first console, as session-tty makes it of what the desktop does."""
+    notice = f"{RUN}/os-login.notice"
+
+    def login(sway=None, no_screen=False):
+        fresh()
+        if no_screen:
+            write(f"{SEEN}/no-screen", "")
+        s = Session(LOGIN)
+        up = s.up()
+        s.status(0)  # what it has said by now
+        if sway is not None:
+            write(f"{SEEN}/status", str(sway))
+        return s, up
+
+    def box(s):
+        """Whether the text session came: its launcher."""
+        wait_for(lambda: s.status(0) is not None or "a box" in s.said)
+        return "a box" in s.said
+
+    s, up = login()
+    check("where sway is a login starts the desktop, and says so on the console before", up and "Starting the desktop." in s.said, s.said)
+    check("on a machine whose graphics card is not there (yet) it says that too", "There is no graphics card yet" in s.said or os.path.exists("/dev/dri"), s.said)
+    write(f"{SEEN}/status", "0")
+    status = s.status()
+    check("Done-check: after a logout of the desktop the login is over, without a text session",
+          status == 0 and "a box" not in s.said and not os.path.exists(notice), f"{status}: {s.said}")
+
+    for sway, no_screen, line, what in ((1, True, "The desktop did not start (status 1): ", "did not start"),
+                                        (134, False, "The desktop ended (status 134): ", "died after it had started")):
+        s, up = login(sway, no_screen)
+        came = up and box(s)
+        check(f"Done-check: a desktop that {what} leaves the text session in the same login, with a line that says which",
+              came and f"notice: {line}{SEE}\r\n" in s.said, s.said)
+        os.remove(f"{SEEN}/env")
+        time.sleep(1)
+        check("and is not started again", not os.path.exists(f"{SEEN}/env") and not running("/usr/bin/sway") and not running(BUS), running(BUS))
+        write(f"{SEEN}/left", "0")
+        check("a logout there ends the login", s.status() == 0 and not os.path.exists(notice), f"{s.code}: {s.said}")
+
+    s, up = login()
+    os.kill(s.pid, signal.SIGKILL)  # the terminal hangs up with it
+    wait_for(lambda: not running(SCRIPT) and not running(BUS))
+    s.status()
+    check("a login that is ended from outside starts nothing in its place", up and "a box" not in s.said and not running("/usr/bin/sway"), f"{s.code}: {s.said}")
+
+    write(f"{HOME}/.profile", f"[ -e {SEEN}/once ] || {{ touch {SEEN}/once; exit 3; }}\n")
+    fresh()
+    s = Session(LOGIN)
+    check("a login shell that ends before the desktop: the text session, with a line", box(s) and "notice: The desktop did not start (status 3)." in s.said, s.said)
+    write(f"{SEEN}/left", "5")
+    write(f"{HOME}/.profile", "echo 'a shell'\n")
+    wait_for(lambda: s.status(0) is not None or "This is a shell" in s.said)
+    check("and when the launcher fails there too, a shell, with both lines",
+          "The desktop did not start (status 3)." in s.said.split("a box")[-1] and "The launcher ended (status 5). This is a shell" in s.said, s.said)
+    os.write(s.tty, b"exit\n")
+    s.status()
+    os.remove(f"{HOME}/.profile")
+
+    os.remove("/usr/bin/sway")
+    fresh()
+    s = Session(LOGIN)
+    check("Done-check: without sway a login is the text session, and says nothing of a desktop", box(s) and "esktop" not in s.said, s.said)
+    write(f"{SEEN}/left", "0")
+    s.status()
+
+
 def main():
     subprocess.run(["adduser", "-D", "-u", "1000", "u"], check=True)
-    for where, name in ((SCRIPT, "session-sway"), ("/etc/xdg/foot/foot.ini", "foot.ini"), ("/etc/xdg/foot/launcher.ini", "launcher.ini")):
+    for where, name in ((SCRIPT, "session-sway"), (LOGIN, "session-tty"), (f"/usr/share/{ID}/xdg/foot/foot.ini", "foot.ini"),
+                        (f"/usr/share/{ID}/xdg/foot/launcher.ini", "launcher.ini"), (CONFIG, "sway.config")):
         write(where, read(f"/src/cli/data/session/{name}").replace("@PRODUCT_ID@", ID), 0o755)
     for name, text in STANDINS.items():
-        write(f"/usr/bin/{name}", text, 0o755)
+        write("/usr/libexec/os/os-launcher" if name == "launcher" else f"/usr/bin/{name}", text, 0o755)
     os.makedirs(RUN)
     os.chown(RUN, 1000, 1000)
 
@@ -146,7 +228,8 @@ def main():
     check("rang theme and sway have the same configuration directory, ~/.config",
           f"XDG_CONFIG_HOME={HOME}/.config\n" in env and read(f"{SEEN}/rang").split("\n")[:2] == [f"{HOME}/.config: theme", f"{HOME}/.config: theme os-light"],
           f"{env}\n{read(f'{SEEN}/rang')}")
-    check("foot reads the file of the system", "XDG_CONFIG_DIRS" not in env, env)
+    check("foot looks for its files in the directory of the product, and then in /etc", f"XDG_CONFIG_DIRS=/usr/share/{ID}/xdg:/etc/xdg\n" in env, env)
+    check("sway has the configuration of the product", f"\ninclude '\"{CONFIG}\"'\n" in "\n" + read(f"{SEEN}/config"), read(f"{SEEN}/config"))
 
     before = running(BUS)
     second = Session()
@@ -158,7 +241,7 @@ def main():
 
     write(f"{SEEN}/status", "7")
     status = s.status()
-    check("the session ends with the exit status of sway, and says so", status == 7 and "sway ended with status 7" in s.said, f"{status}: {s.said}")
+    check("the session ends with the exit status of sway, and says so", status == 7 and f"The desktop ended (status 7): {SEE}" in s.said, f"{status}: {s.said}")
     check("what sway said is in the log and not on the console", "a word of sway" in read(LOG) and "a word of sway" not in s.said, f"{s.said}\n{read(LOG)}")
     check("its bus has ended with it, before the login is over", not running(BUS), running(BUS))
 
@@ -278,12 +361,14 @@ def main():
     fresh()
     settings = f"{HOME}/my settings"
     write(f"{HOME}/.profile", f"export XDG_CONFIG_HOME='{settings}'\n")
+    write(f"{settings}/sway/config", "# the user's own\n")
     s = Session()
     env = read(f"{SEEN}/env") if s.up() else ""
     check("a login after it finds a socket that nobody listens on, and starts all the same", left and answers(), f"{left}\n{s.said}\n{read(LOG)}")
     check("a configuration directory that the login shell sets is the one of rang theme and of sway",
           f"XDG_CONFIG_HOME={settings}\n" in env and read(f"{SEEN}/rang").split("\n")[:2] == [f"{settings}: theme", f"{settings}: theme os-light"],
           f"{env}\n{read(f'{SEEN}/rang')}")
+    check("a configuration of sway in it is the one sway gets", "include '\"$XDG_CONFIG_HOME/sway/config\"'\n" in read(f"{SEEN}/config"), read(f"{SEEN}/config"))
     dirs = [line.split("=", 1)[1].split(":") for line in env.split("\n") if line.startswith("XDG_CONFIG_DIRS=")]
     foot = read(dirs[0][0] + "/foot/foot.ini") if dirs else ""
     check("and foot gets a file that includes the colours from there, with the rest of the system's own",
@@ -308,9 +393,10 @@ def main():
         s = Session()
         status = s.status(30)
         check(f"a bus that {what}: no sway, and a line on the console that says why ({time.time() - start:.0f} s)",
-              status == 1 and "the bus of the session did not start" in s.said and not os.path.exists(f"{SEEN}/env") and not running("sleep 3600"),
+              status == 1 and "The desktop did not start: the bus of the session did not, see" in s.said and not os.path.exists(f"{SEEN}/env") and not running("sleep 3600"),
               f"{status}: {s.said}\n{read(LOG)}")
     os.rename("/usr/bin/dbus-daemon.real", "/usr/bin/dbus-daemon")
+    logins()
     print("session-sway.sh: " + ("FAILURES above" if fails else "all checks passed"), flush=True)
     return 1 if fails else 0
 
