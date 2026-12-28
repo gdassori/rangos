@@ -1,0 +1,10 @@
+In the launcher
+  Tab             complete the name; again: the next row
+  Up, Down        move (also Ctrl-p, Ctrl-n)
+  Up              in an empty box: the lines typed before
+  Enter           what the line under the list says
+  M-Enter         in a terminal (no agent); in an empty box: a shell
+  M-1 .. M-9      run that row
+  Ctrl-u, Ctrl-w  clear the box; delete a word
+  Esc, Ctrl-c     clear the box; in an empty box: hide (desktop), leave (terminal)
+  F1              these keys

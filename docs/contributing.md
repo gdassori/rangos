@@ -78,11 +78,14 @@ pinned mdBook renderer and build the book.
 
 ```sh
 mdbook build
-python3 scripts/check-book.py out/book
+python3 scripts/check-book.py out/book --sources docs
 ```
 
-The link checker inspects rendered local HTML targets and fragments without
-fetching external resources. It is complementary to reviewing claims,
+The checker ensures every Markdown chapter appears in SUMMARY (except
+explicit non-chapter sources), and inspects rendered local HTML targets and
+fragments without fetching external resources. The documentation workflow
+is complementary to the regular VM CI: some tests read documentation, so
+documentation changes still run the applicable VM workflow. It is complementary to reviewing claims,
 checking command examples and opening the preview; it does not test whether
 an external website works.
 

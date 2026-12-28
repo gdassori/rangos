@@ -2,6 +2,7 @@
 """Check local links and anchors in a rendered mdBook directory."""
 
 import argparse
+import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -17,6 +18,10 @@ class Page(HTMLParser):
         super().__init__(convert_charrefs=True)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # mdBook generates <base href="/"> in 404.html. It is not a
+        # chapter link or a static asset and must not be checked as one.
+        if tag == "base":
+            return
         values = dict(attrs)
         for name in ("id", "name") if tag == "a" else ("id",):
             if value := values.get(name):
@@ -78,11 +83,50 @@ def check_book(directory: Path) -> list[str]:
     return errors
 
 
+
+# Explicit Markdown sources that are not public chapters. SUMMARY.md is
+# mdBook navigation, not a rendered chapter. Keep any future exception here.
+NON_CHAPTERS = {"SUMMARY.md"}
+
+
+def check_sources(directory: Path) -> list[str]:
+    """Require every Markdown chapter to be present in mdBook navigation."""
+    root = directory.resolve()
+    try:
+        summary = (root / "SUMMARY.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return [f"cannot read SUMMARY.md: {exc}"]
+    errors = []
+    chapters = set()
+    # SUMMARY uses mdBook's Markdown list/link syntax. Ignore external links.
+    for reference in re.findall(r"\]\(([^)]+)\)", summary):
+        try:
+            url = urlsplit(reference.strip().removeprefix("<").removesuffix(">"))
+        except ValueError:
+            errors.append(f"SUMMARY.md: invalid chapter URL: {reference}")
+            continue
+        if url.scheme or url.netloc or not url.path:
+            continue
+        target = (root / unquote(url.path)).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            errors.append(f"SUMMARY.md: missing or nonlocal chapter: {reference}")
+            continue
+        if target.suffix == ".md":
+            chapters.add(target.relative_to(root).as_posix())
+    for source in sorted(root.rglob("*.md")):
+        name = source.relative_to(root).as_posix()
+        if name not in NON_CHAPTERS and name not in chapters:
+            errors.append(f"{name}: Markdown chapter missing from SUMMARY.md")
+    return errors
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="rendered HTML book")
+    parser.add_argument("--sources", type=Path, help="check Markdown chapter coverage in this source directory")
     args = parser.parse_args()
     errors = check_book(args.directory)
+    if args.sources is not None:
+        errors.extend(check_sources(args.sources))
     if errors:
         print("\n".join(errors))
         return 1

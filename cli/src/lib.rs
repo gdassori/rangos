@@ -5,14 +5,14 @@
 //! `<verb> --help`), the man page and exit codes only.
 //! A verb's real logic belongs to the task named in its `task` field; until that
 //! task lands, the verb runs as a stub here (prints `{}` for `--json`, otherwise
-//! a one-line notice, and exits 0). Landed so far: `ao --app` (T05.9, `app`),
+//! a one-line notice, and exits 0). Landed so far: `ao --sandbox` (T05.9, `sandbox`),
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
 //! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
 //! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
-//! `ao --deb` with `rang box` (T05.3, `boxes`).
+//! `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7, `usb`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -21,7 +21,6 @@ use std::process::ExitCode;
 pub mod agent;
 mod agentfile;
 pub mod apkver;
-pub mod app;
 pub mod audit;
 pub mod backup;
 mod boxes;
@@ -40,13 +39,18 @@ pub mod power;
 pub mod privd;
 pub mod privcmd;
 pub mod privtty;
+mod remote;
 pub mod repair;
+mod sandbox;
 pub mod session;
 mod sha256;
 mod sub;
 pub mod theme;
+mod tokens;
+mod usb;
 pub mod vault;
 mod vaultd;
+mod vaultwifi;
 pub mod vendor;
 pub mod worldlock;
 
@@ -83,7 +87,7 @@ pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardwar
 /// their row of the table and stops there. A stub needs no entry. A built verb that is not
 /// listed is handed `--help` like any other word, below its row: it has to answer it.
 const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
-    &[("rang", "apply"), ("rang", "diff"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--deb"), ("ao", "--app"), ("ao", "mise")];
+    &[("rang", "apply"), ("rang", "diff"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--deb"), ("ao", "mise")];
 
 pub const RANG: Table = Table {
     bin: "rang",
@@ -94,7 +98,8 @@ pub const RANG: Table = Table {
         Verb { name: "priv", group: "agent", summary: "ask the person at the machine for one action as root", task: "T06.2", run: Some(privcmd::run) },
         Verb { name: "backup", group: "data", summary: "back up and restore user data and /etc (restic)", task: "T04.5", run: Some(backup::run_live) },
         Verb { name: "vault", group: "data", summary: "passwords and tokens, encrypted one by one, in git", task: "T09.15", run: Some(vault::run) },
-        Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: None },
+        Verb { name: "remote", group: "data", summary: "git remotes of your own: /etc, files of the home, the vault", task: "T09.17", run: Some(remote::run) },
+        Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: Some(usb::run) },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
         Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
         Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6", run: None },
@@ -129,7 +134,7 @@ pub const AO: Table = Table {
         Verb { name: "try", group: "software", summary: "install a package until the session ends, not recorded", task: "T05.2", run: Some(|args, out, err| add_or_try(pkg::Verb::Try, args, out, err)) },
         Verb { name: "rm", group: "software", summary: "remove a package and record it in /etc", task: "T05.2", run: Some(|args, out, err| pkg::run_user(pkg::Verb::Rm, args, out, err)) },
         Verb { name: "--deb", group: "software", summary: "install a .deb file or package in the box `deb`", task: "T05.3", run: Some(boxes::run_deb) },
-        Verb { name: "--app", group: "software", summary: "install into the /data apps sysroot", task: "T05.9", run: Some(app::run_live) },
+        Verb { name: "--sandbox", group: "software", summary: "run a package apart from your files, in a root of its own", task: "T05.9", run: Some(sandbox::run) },
         Verb { name: "mise", group: "software", summary: "install mise, and language toolchains through it", task: "T05.7", run: Some(mise::run) },
         Verb { name: "search", group: "software", summary: "search available packages", task: "T05.2", run: None },
         Verb { name: "list", group: "software", summary: "list installed packages", task: "T05.2", run: None },
@@ -460,6 +465,7 @@ pub fn man_page(table: &Table) -> String {
         s += ".PP\n";
         s += "The installer writes /etc/profile.d/mise.sh, which every login shell reads: MISE_ALL_COMPILE=false, and the same for each language mise can also build from source, MISE_NODE_COMPILE, MISE_PYTHON_COMPILE, MISE_RUBY_COMPILE and MISE_ERLANG_COMPILE (prebuilt toolchains only: none of the four is compiled on this machine, and one with no prebuilt build for musl, as ruby and erlang have none today, fails with a message instead; a tool that is always built from its source, such as a crate asked for as cargo:\\fIname\\fR, is not covered), MISE_NODE_NPM_SHIM=false while bash is not installed (the wrapper mise puts around npm is a bash script; without it, run \\(lqmise reshim\\(rq after \\(lqnpm install \\-g\\(rq), and ~/.local/bin and ~/.local/share/mise/shims at the end of the PATH, after the directories of the system. \\(lqao mise \\fItool\\fR\\(rq gives mise these MISE_ settings itself, whatever the environment it is called from has (a service has read no login profile; a caller may ask for a compile); for a compile, call mise with the setting of that language set to true.\n";
         s += &boxes::man_deb();
+        s += &sandbox::man();
         s += &cnf::man();
     }
     if table.bin == "rang" {
@@ -490,6 +496,8 @@ pub fn man_page(table: &Table) -> String {
         s += power::MAN;
         s += privcmd::MAN;
         s += vault::MAN;
+        s += remote::MAN;
+        s += usb::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
@@ -497,6 +505,7 @@ pub fn man_page(table: &Table) -> String {
     s += "0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.\n";
     if table.bin == "rang" {
         s += "\\fBrang repair\\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.\n";
+        s += "\\fBrang usb write\\fR: 0 written and read back, 1 nothing was written, 2 usage error, 4 the disk was written to and is not good.\n";
         s += "\\fBrang audit\\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.\n";
         s += "\\fBrang diff\\fR: 0 nothing differs, 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.\n";
     }
@@ -771,7 +780,10 @@ mod tests {
                     ("rang", "repair") => repair::USAGE.to_string(),
                     ("rang", "priv") => privcmd::HELP.to_string(),
                     ("rang", "vault") => vault::HELP.to_string(),
+                    ("rang", "remote") => remote::HELP.to_string(),
+                    ("rang", "usb") => own_help(usb::run),
                     ("rang", "box") => boxes::USAGE.to_string(),
+                    ("ao", "--sandbox") => sandbox::USAGE.to_string(),
                     ("rang", "repo") => own_help(boxes::run_repo),
                     ("rang", "power") => power::USAGE.to_string(),
                     ("rang", "brightness") => power::BRIGHTNESS_USAGE.to_string(),

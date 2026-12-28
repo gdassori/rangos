@@ -64,5 +64,26 @@ class CheckBookTests(unittest.TestCase):
         self.assertEqual(MODULE.check_book(self.root), [])
 
 
+    def test_generated_404_base_is_not_a_link(self) -> None:
+        self.write("index.html", '<a href="404.html">Fallback</a>')
+        self.write("404.html", '<base href="/"><a href="index.html">Home</a>')
+        self.assertEqual(MODULE.check_book(self.root), [])
+        self.write("404.html", '<base href="/"><a href="/bad">Invalid</a>')
+        self.assertIn("non-portable root-relative", MODULE.check_book(self.root)[0])
+
+    def test_source_chapters_must_be_in_summary(self) -> None:
+        self.write("SUMMARY.md", '# Summary\n- [Intro](index.md)\n- [Nested](folder/chapter.md)')
+        self.write("index.md", "# Intro")
+        self.write("folder/chapter.md", "# Chapter")
+        self.assertEqual(MODULE.check_sources(self.root), [])
+        self.write("unlisted.md", "# Unlisted")
+        self.assertEqual(MODULE.check_sources(self.root),
+                         ["unlisted.md: Markdown chapter missing from SUMMARY.md"])
+        self.write("SUMMARY.md", '- [Intro](index.md)\n- [Missing](missing.md)')
+        errors = MODULE.check_sources(self.root)
+        self.assertIn("SUMMARY.md: missing or nonlocal chapter: missing.md", errors)
+        self.assertIn("folder/chapter.md: Markdown chapter missing from SUMMARY.md", errors)
+
+
 if __name__ == "__main__":
     unittest.main()

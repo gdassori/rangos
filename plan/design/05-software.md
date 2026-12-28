@@ -68,9 +68,9 @@ design (9, 6); views (7).
   package name is `core`. `CORE_ADD_MAX` and the `app` flag are retired: there is no RAM
   budget forcing big packages onto a second root (X21.6); Chromium (322 MiB installed) and
   Claude Code (296 MiB) are plain `core` installs like any other, paid for in disk space, not
-  RAM. Flags force a route: `--core --deb --mise`; `--app` is kept only as a **deprecated
-  alias for `--core`** for one release (prints a one-line notice), then removed, so any
-  script or doc written against the old X16/D05.1 flag set does not break silently.
+  RAM. Flags force a route: `--core --deb --mise`, and `--sandbox` for the optional route
+  (D05.2). `--app` went with T05.9 and is an unknown flag: it was to become an alias of `--core`
+  for one release, but no release has had it.
 - `add <name>` (persistent, no longer a two-step "install then fold in at rebuild"):
   1. Resolve name and route, `apk add --simulate` (or the route's dry run). Show size and
      route. A non-interactive caller must pass `--yes`; an agent caller is gated by the
@@ -254,6 +254,94 @@ design (9, 6); views (7).
   native-binary equivalent of that is a reasonable ask); keeping it as the only route for
   "big" apps by package-size heuristic (X21.6 explicitly closes that: size is no longer the
   deciding factor, trust/provenance is, and only the user can judge that per package).
+
+- **As built (T05.9, 2026-12-28; `cli/src/sandbox.rs`, `test/sandbox.sh`).** This is what counts
+  where the points above say something else: of the old code nothing is left. `ao --app`,
+  `/usr/bin/os-app` and `/data/apps/sysroot` are gone; the launcher handed over the display, the
+  GPU, D-Bus and `/data` with the home in it, which is the opposite of what the route is for now.
+  `/etc/os/apps-sysroot.conf` keeps its name and stays: the installer and `rang audit` read the
+  mirror from it.
+  - **What a person types.** `ao --sandbox [--net] <package>` installs it and is also the update,
+    `ao --sandbox --rm <package>` removes it, `ao --sandbox --run [--net] <package> [command]`
+    starts something in there (a shell without a command). One package, one sandbox. Only the
+    account itself: root is refused, `doas` is never asked for, and `/etc`, its history and the
+    system's package database do not change. Nothing comes here by itself: only an entry of the
+    commands table marked `@box` names the route (D05.6), and no shipped entry is.
+  - **Places**, below `~/.local/share/PRODUCT_ID`: `sandboxes/<package>` the root,
+    `sandboxes/<package>.home` the home its programs see, `sandboxes/.work` what a request is
+    making or removing, `export/bin/<command>` a script per command.
+  - **apk as an ordinary user.** apk 3 has `apk add --usermode`: it does not change owners and
+    makes a user namespace itself for the scripts of the packages (as "root" of that namespace,
+    in a chroot). It needs no subordinate ids and no `unshare` of ours. Two consequences: every
+    file belongs to the account, and a few scripts say that a `chown` failed (`etc/shadow`), which
+    means nothing here.
+  - **Signatures.** `--keys-dir /etc/apk/keys` and `--repositories-file
+    /etc/apk/repositories`: the system's, by absolute path, so that a root can neither bring a key
+    nor add a repository. `--allow-untrusted` is nowhere. A repository of an unknown key ends the
+    request, and so does a package that is not the one of the signed index (both tested).
+  - **Scripts of packages.** A chroot does not hold a process that is root in its namespace, so
+    apk itself runs in bwrap. First, outside, `apk cache download` fetches the packages and checks
+    them, and runs none of their code; then `apk add --no-network` installs them where there is no
+    network, no home and no `/run`, and only `.work/cell` can be written to. apk is the system's
+    and the root is new each time, so nothing a package left can meet apk outside.
+    The scripts can write to all of `.work/cell`, so a name in it says nothing afterwards: one
+    can move the new root away and leave a link to `/` there (`test/sandbox.sh` has a package
+    that does it). So `ao` first moves the root to `.work/root`, where no script reaches, even one
+    that still runs, and takes it only if it is the directory it made (same device and
+    inode); then the places bwrap mounts on must be directories in it, not links. Of what the
+    scripts wrote, only the list of files is used outside, and of that only plain names in the
+    directories for commands. A link in the place of a root or of a home is not run, updated or
+    removed.
+  - **What a program sees.** Its own root, read-only; its home, as `/home/user`, account `user`;
+    an empty `/tmp`, `/var/tmp` and `/run`; a `/dev` of its own; its own processes; of the environment
+    the terminal, the language and the time zone. Not: the real home, `/run/os/priv.sock` and the
+    other sockets of `/run`, D-Bus, a display, sound, the GPU. It cannot make a namespace of its
+    own (`--disable-userns`) and ends with the `ao` that started it (`--die-with-parent`). A
+    file is given to it as input, not by name, which is a price: `jq . < file` works, `jq . file`
+    does not. Rejected for that: binding the current directory, which is the home in most
+    terminals.
+  - **Network: no, until asked for.** `--net` at the install is written into the scripts;
+    `--run --net` is for one start. It is all of the network or none: with it a program reaches
+    the services of this machine on localhost and its abstract sockets too, and `ao` says so.
+  - **The terminal.** Typing into it (`TIOCSTI`) is off for the whole system (D03.4,
+    `dev.tty.legacy_tiocsti=0`), so a program keeps the session it was started in and with it job
+    control. Where that switch is not 0, `ao` gives `--new-session`. What a program prints is not
+    filtered.
+  - **Its name.** The scripts are in `export/bin`, the directory `ao --deb` has for its own
+    (D05.3) and the last one of the `PATH`, and not in `~/.local/bin`, which is the person's and
+    comes earlier: a command of a sandbox never takes the place of one the system or the person
+    has. `ao` says when another one comes first, and how to start the one in the sandbox. A file
+    of the name which is not from this sandbox stays and is named (`ao --deb` does the same the
+    other way round).
+  - **Update and interruption.** A root is never changed in place. Each request makes a new one in
+    `.work` and exchanges it for the old one when it is whole; the home stays, and the network is
+    decided again. A request that fails leaves the sandbox as it was. For one that is killed the
+    order is this, under one lock:
+    1. the new root is made in `.work/root`: until here nothing of the sandbox has changed;
+    2. `sandboxes/.unfinished` is written, in one piece: the package, the network, the inode of
+       the new root and its commands;
+    3. the old root goes to `.work/old`, and the new one to its place;
+    4. the scripts of the commands are written, `.unfinished` is removed, `.work` is emptied.
+
+    Every request, `--run` and one for another package included, first looks for `.unfinished`
+    and ends what it names before anything of `.work` is wiped. If the root in place is the new
+    one, by its inode, it goes on from there: its commands are written again, with its network.
+    If not, the old root goes back, and the scripts are still those of that one. A removal is
+    written down too, before it takes anything away, and is only ever ended: its root does not
+    come back. `ao` says which it was. `--run` takes the lock only if there is something to end.
+    If the old root cannot be put back, every request says where it is and touches nothing.
+    Rejected: an exchange of the two in one step (`renameat2`), which needs a crate or unsafe
+    code and leaves the commands to be put right all the same. The unit tests kill each request
+    before each of its changes.
+    `apk upgrade` and `rang apply` know nothing of sandboxes: who has one updates it. Programs
+    that run should be ended first.
+  - **What it is good for, as `ao` and ao(1) say it.** It protects the files and the session from a
+    program that is curious or goes wrong. It does not protect from one that attacks the kernel,
+    which it shares, and sets no limit to memory, processor or disk. A program with a window does
+    not start: Chromium and the GPU stay out of scope (R05.2). Backups leave sandboxes out.
+  - **Cost.** `bubblewrap` is in the base set of the installer (66 KiB). The sandbox of jq is 3 MiB
+    (`du -sm`, 7 packages with the shell and the directories every root has); making it takes the
+    package lists and about 1 MiB of packages from the mirror each time, since nothing is kept.
 
 ### D05.2a (history) Big native apps: an apps sysroot on /data, run in a mount namespace
 
@@ -559,10 +647,10 @@ lookup prints only where that line does what it says. `ao <pkg>` is printed as
 `ao add -- <pkg>` for a package whose name `ao` reads as a verb, a route or a flag (`which`,
 `add`): the names come from `ao`'s own table. The package named `mise` is printed as
 `ao --core mise` (T05.7: `ao add mise` is refused, D05.4), and the answers of the question
-run `ao` with `--core` too. An `@box` entry gets no install line
-and no question, with the reason said instead, until `ao` has the sandbox route (T05.9;
-`ao --app` on main is the apps sysroot that route replaces), and so does a `deb`
-entry while `ao --deb` is a stub. A `mise` entry has its line, `ao mise <tool>`, since T05.7;
+run `ao` with `--core` too. An `@box` entry gets the line of its
+route, `ao --sandbox <pkg>`, since T05.9, but no question: the keys of the question are `ao add`
+and `ao try`. A `deb` entry of
+a vendor's repository has no line, and says the two steps instead (D05.7). A `mise` entry has its line, `ao mise <tool>`, since T05.7;
 whether a route is built is read from `ao`'s table, and the lookup starts no route. `--json` has `install` (the same line) or
 `no_install` (the reason). Added 2026-12-26, T08.16: with `install` come `install_argv` and,
 for a package of the system, `try_argv`: the command as a list of words, `/usr/bin/ao` first
@@ -846,7 +934,7 @@ the table below from `w3/s5.log`.
 ## Risks
 
 - R05.1 apk install of an 880 MiB closure (Chromium + Claude Code, now both `core` route) is slow on small SSDs or first run on Wi-Fi. Likelihood high, impact medium. Mitigation: progress output, resumable cache in `/var/cache/apk`, size shown before confirming.
-- R05.2 Chromium's sandbox or GPU path fails inside bwrap, relevant only to the optional `--sandbox` route now (D05.2; spike did not reach a page load for that case). Likelihood medium, impact medium (lower than before: Chromium itself is a direct `core` install, not sandboxed by default). Mitigation: T05.9 (renumbered from T05.1) first; same fallback order as before for anyone using `--sandbox chromium`.
+- R05.2 Chromium's sandbox or GPU path fails inside bwrap, relevant only to the optional `--sandbox` route now (D05.2; spike did not reach a page load for that case). Likelihood medium, impact medium (lower than before: Chromium itself is a direct `core` install, not sandboxed by default). Not a risk while the route gives no display and no GPU (T05.9, D05.2): a program with a window does not start in there.
 - R05.3 Superseded/closed by ruling 1.24/X21.6: the old risk was two musl versions (core vs sysroot) drifting; with Chromium and Claude Code both as `core` installs there is one apk database and one musl, so this risk is retired. The optional `--sandbox` route (D05.2) can still drift from the core by design (that is its point), tracked as the honest limit already stated there, not a risk to mitigate.
 - R05.4 Superseded/closed by ruling 1.24: "replay at boot fails offline" cannot happen any more, there is no replay step (D05.1). The equivalent new risk is R05.4a below.
 - R05.4a (new) `ao try`'s logout-time removal (`os-try-gc`, D05.1) fails to run (crash, power loss) and a tried package silently becomes permanent. Likelihood low, impact low (same outcome as the user running `ao add` by mistake; discoverable via `rang doctor` diffing `/etc/apk/world` against the git history). Mitigation: `os-try-gc` also runs at next boot for anything still in `try.list`, not only at logout.
