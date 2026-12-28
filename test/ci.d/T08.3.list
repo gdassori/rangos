@@ -1,2 +1,3 @@
-# T08.3: the desktop image boots to sway on a virtio-gpu card, a terminal opens with its key, grim takes a picture (one boot).
+# T08.3: the desktop image boots to sway on a virtio-gpu card, a terminal opens with its key, grim takes a picture; a second login, with another configuration directory (one boot). How session-sway starts and ends its bus (no VM).
 test/desktop.sh
+test/session-sway.sh

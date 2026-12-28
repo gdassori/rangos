@@ -897,12 +897,13 @@ rootfs() {
   # `rang theme` names in the file it writes for sway.
   if [ -x "$OUT/rootfs/usr/bin/sway" ]; then
     share=usr/share/$PRODUCT_ID
-    install -m 755 cli/data/session/session-sway "$OUT/rootfs/usr/libexec/os/session-sway" &&
-      install -d -m 755 "$OUT/rootfs/$share/sway" "$OUT/rootfs/$share/wallpaper" &&
+    install -d -m 755 "$OUT/rootfs/$share/sway" "$OUT/rootfs/$share/wallpaper" &&
       install -m 644 assets/wallpaper/*.png "$OUT/rootfs/$share/wallpaper/" || return 1
     sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/sway.config > "$OUT/rootfs/$share/sway/config" &&
       echo "include /$share/sway/config" > "$OUT/rootfs/etc/sway/config" &&
-      sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/foot.ini > "$OUT/rootfs/etc/xdg/foot/foot.ini" || return 1
+      sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/foot.ini > "$OUT/rootfs/etc/xdg/foot/foot.ini" &&
+      sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/session-sway > "$OUT/rootfs/usr/libexec/os/session-sway" &&
+      chmod 755 "$OUT/rootfs/usr/libexec/os/session-sway" || return 1
   fi
   # `rang priv` on the installed system (T06.2, D06.8), which the installer copies: its daemon
   # and the question on console 12, two more names of rang, the service, the rules as shipped,

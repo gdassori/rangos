@@ -44,6 +44,7 @@ class Desktop:
         self.q, self.user = q, recipe("DEFAULT_USER")
         self.vm = q.Vm(image, gpu=True, extra=["-vga", "none", "-qmp", f"unix:{QMP},server=on,wait=off"])
         self.qmp = None
+        self.log = f"/home/{self.user}/.local/state/{recipe('PRODUCT_ID')}/sway.log"
 
     def boot(self):
         if not self.vm.wait_for(r"(?m)^OS-READY", self.q.BOOT_TIMEOUT) or not self.q.prime(self.vm):
@@ -80,6 +81,7 @@ user = "greetd"
 command = "/usr/libexec/os/session-sway"
 user = "{self.user}"
 TOML
+rm -f /run/greetd.run # with it, greetd says that the first login of this boot is over
 greetd --config /tmp/greetd.toml > /tmp/greetd.log 2>&1 &""")
         return self.until("swaymsg -t get_version >/dev/null 2>&1", 40)
 
@@ -135,7 +137,7 @@ greetd --config /tmp/greetd.toml > /tmp/greetd.log 2>&1 &""")
         return size
 
     def why(self):
-        return self.root(f"cat /tmp/greetd.log; tail -n 30 /home/{self.user}/.local/state/*/sway.log; ps -o pid,user,args | tail -n 25")
+        return self.root(f"cat /tmp/greetd.log; tail -n 30 {self.log}; ps -o pid,user,args | tail -n 25")
 
 
 def main(q, image):
@@ -167,9 +169,11 @@ def main(q, image):
         out = d.in_session("dbus-send --bus=unix:path=$XDG_RUNTIME_DIR/bus --print-reply --dest=org.freedesktop.DBus / "
                            "org.freedesktop.DBus.GetId && echo ANSWERS")
         check("the bus of the session answers at its fixed address", "ANSWERS" in out, out)
-        log = d.root(f"cat /home/{d.user}/.local/state/*/sway.log")
+        log = d.root(f"cat {d.log}")
         check("sway has no error about its configuration", "Error on line" not in log, log)
 
+        # The directory of the login outlives it, as with the boxes (D05.3): the next login is below.
+        d.root(f"loginctl enable-linger {d.user}")
         before = d.root("cat /dev/vcs7 | tr -s ' \\0' ' '")
         d.in_session("swaymsg exit")
         gone = d.root("i=0; while pgrep -x sway >/dev/null || pgrep -f 'dbus-daemon --session' >/dev/null; do i=$((i + 1)); "
@@ -177,6 +181,29 @@ def main(q, image):
         check("swaymsg exit ends the session, and its bus with it", gone == "LOOKED", gone)
         out = d.root("cat /dev/vcs7 | tr -s ' \\0' ' '")
         check("sway leaves no line of its log on the console", not out.strip(), f"before: [{before}]\nafter: [{out}]")
+
+        # Another configuration directory, which only the login shell knows: rang theme, sway,
+        # foot and swaynag have to mean the same one. Nothing is left in ~/.config.
+        settings = f"/home/{d.user}/my settings"
+        theme = f"{settings}/{recipe('PRODUCT_ID')}/theme"
+        out = d.in_session(f"rm -rf ~/.config; echo \"export XDG_CONFIG_HOME='{settings}'\" > ~/.profile; . ~/.profile; "
+                           "rang theme os-light && rang ui scale 1.25; ls $XDG_RUNTIME_DIR/bus")
+        d.root("pkill -x greetd; i=0; while pgrep -x greetd >/dev/null && [ $i -lt 20 ]; do i=$((i + 1)); sleep 1; done")
+        check("a second login reaches sway", d.login(), f"{out}\n{d.why()}")
+        check("sway takes its settings from the directory that the login shell sets",
+              d.until("swaymsg -r -t get_outputs | tr -d ' ' | grep -q '\"scale\":1.25'"), d.in_session("swaymsg -r -t get_outputs | grep scale") + d.why())
+        d.key("meta_l", "ret")
+        foot = d.window(r"^foot$")
+        time.sleep(2 * SLOW)
+        at = foot["rect"] if foot else {"x": 0, "y": 0}
+        out = d.in_session(f"grim -s 1 -t ppm -g '{at['x'] + 5},{at['y'] + 5} 1x1' - | tail -c 3 | od -An -tx1")
+        check("foot has the colours from there: the light ground", foot and out.split("\n")[-1].split() == ["f6", "f7", "f9"], f"{foot}\n{out}\n{d.why()}")
+        d.key("meta_l", "shift", "e")
+        d.until("pgrep -x swaynag >/dev/null")
+        out = d.root("tr '\\0' '\\n' < /proc/$(pgrep -x swaynag)/cmdline")
+        check("and swaynag gets its file there", f"-c\n{theme}/swaynag.conf\n" in out and d.in_session(f"test -s '{theme}/swaynag.conf' && echo THERE") == "THERE", out)
+        out = d.in_session("ls -A ~/.config 2>&1")
+        check("nothing of it is in ~/.config", recipe("PRODUCT_ID") not in out, out)
         print("desktop.py: the end", flush=True)
         return 1 if fails else 0
     finally:

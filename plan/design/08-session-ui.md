@@ -252,6 +252,16 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     outlives the login, and the address would be taken at the next one. The script ends with sway's status.
   - What sway and its programs say goes to `~/.local/state/PRODUCT_ID/sway.log`, the one of the last session: on the
     console it showed for a moment between sway and the login screen.
+  - The bus (review of T08.3, 2026-12-28). sway starts only once our own `dbus-daemon` has written that it listens (10 s
+    at most); if it does not, there is no desktop, and a line on the console says why. dbus-daemon takes the address of
+    another bus without a word, so the script looks first whether one listens there. **A second desktop session of the same
+    account is refused** while the first runs: on one bus the portals and the notifications of both would show in the first,
+    and its end would take the bus from the second. A socket nobody listens on is replaced. A TERM or HUP to the script ends
+    its sway and its bus, and waits for both; no other bus is touched. Tested without a VM by `test/session-sway.sh`.
+  - All of the script runs in the environment of the login shell, `rang theme` as well as sway. The configuration directory
+    is `XDG_CONFIG_HOME` if that is absolute, else `~/.config`, for `rang theme`, sway, swaynag and foot alike. foot's
+    own file cannot name a variable: when the directory is another one, the session gives foot a file with the path in it,
+    in `$XDG_RUNTIME_DIR/PRODUCT_ID/xdg`, first in `XDG_CONFIG_DIRS`.
   - `rang theme` writes the colours of sway, foot and swaynag anew before each session, and names the wallpaper of the
     theme, which `swaybg` draws. `swaybg` and `font-dejavu` are packages of the desktop now: without a font foot
     opens no window.
@@ -274,7 +284,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   (the user opts in). Lock uses the account password (PAM).
 - Xwayland: not installed (1.7 MiB, not needed by Chromium Wayland); boxes that need X use their own.
 - Evidence: sizes `apk info -s`: sway 496 KiB, foot 479, grim 38, slurp 38, wl-clipboard 77, mako 112, swaylock 64, swayidle 30.
-  The whole graphics set is dominated by LLVM and Mesa (D03.11). Verified by T08.3 (`test/desktop.sh`): a login
+  The whole graphics set is dominated by LLVM and Mesa (D03.11). Verified by T08.3 (`test/desktop.sh`, `test/session-sway.sh`): a login
   reaches sway on a virtio-gpu card, foot opens with its key, grim takes a picture.
 - Rejected: seatd + profile snippet (D03.3); `dbus-run-session` (random socket path breaks boxes); a display manager other than greetd.
 
