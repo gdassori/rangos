@@ -433,6 +433,10 @@ Who has not noted the words can take them from a real question, but cannot be su
 real. No command shows them, since the program would read them too. From the installation medium, with the disk
 opened, they are in var/lib/\fIproduct\fR/priv/words.
 .PP
+A question that ends by itself, after the 120 seconds or because who asked is gone, says so. When any key was
+pressed until then, console 12 stays until Escape is pressed, or until no key was pressed for 10 minutes: the rest
+of a password would go to the window in front otherwise.
+.PP
 This does not protect the password elsewhere: a program that reads what you type to
 \fBdoas\fR in its terminal has it, and is root with it.
 .SH THE DESKTOP FOR A PROGRAM THAT CANNOT REACH IT

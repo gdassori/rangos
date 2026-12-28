@@ -90,6 +90,26 @@ def a_change_of_console(d):
     d.until("tail -c 1 /tmp/keys | grep -q o")
     came = d.in_session("tr -d '\\033' < /tmp/keys")
     check("and every key that is typed then arrives, the first one too", came.endswith("[Ihello"), came)
+
+    # F161: a question that ends in the middle of the password, with the same window in front.
+    def on_12(text):
+        return "SEEN" in d.root(f"for i in $(seq {int(40 * SLOW)}); do tr -d '\\0' < /dev/vcs12 | grep -q '{text}' && echo SEEN && break; sleep 1; done", 90)
+    d.in_session("setsid rang priv exec -- id >/dev/null 2>&1 &")
+    asked = on_12("exec /usr/bin/id")
+    time.sleep(1.5 * SLOW)  # the first second of a question takes no key
+    d.type("a")
+    asked = asked and on_12("Password of")
+    d.type("half")
+    d.in_session("pkill -9 -f '^rang priv exec'")
+    over = on_12("The question is over")
+    d.type("more\n")
+    d.key("esc")
+    d.until("tail -c 3 /tmp/keys | grep -qF '[I'")
+    d.type("x")
+    d.until("tail -c 1 /tmp/keys | grep -q x")
+    came = d.in_session("tr -d '\\033' < /tmp/keys")
+    check("the asker is killed in the middle of the password: the window gets nothing of the rest, and the keys again after Escape",
+          asked and over and came.endswith("[Ihello[O[Ix"), f"asked {asked}, over {over}: {came}")
     d.in_session("swaymsg '[app_id=\"^keys$\"] kill'; rm /tmp/keys")
 
 
