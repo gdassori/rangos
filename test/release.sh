@@ -83,7 +83,7 @@ trust 2999-01-01T00:00:00Z "\"$id\""
 refused "a revoked key" "revoked" check "$tag"
 trust 2999-01-01T00:00:00Z ""
 sed -i 's/"epoch":1/"epoch":2/' keys/release/trust.json; commit
-refused "a trust bundle the root did not sign" "trust.json is not signed by root.pub" check "$tag"
+refused "a trust bundle the root did not sign" "not signed by root.pub: Signature verification failed" check "$tag"
 trust 2999-01-01T00:00:00Z ""
 accepted "the tag, the tree and the keys" check "$tag"
 
@@ -146,7 +146,7 @@ refused "another trusted comment" "verification failed" verify "$tmp/release"
 # What a real release must not be made of.
 refused "a directory that is there" "exists already" sign "$tag" "$key" "$tmp/release"
 refused "no key (a secret that is not set is an empty file)" "missing or empty" sign "$tag" /dev/null "$tmp/no"
-refused "another key than minisign.pub" "SHA256SUMS is not signed by minisign.pub" sign "$tag" "$tmp/keys/other.key" "$tmp/no"
+refused "another key than minisign.pub" "SHA256SUMS is not signed by minisign.pub: Signature key id" sign "$tag" "$tmp/keys/other.key" "$tmp/no"
 set -- $VARIANTS
 other=$2
 mv "$(dir "$other")/$PRODUCT_ID.iso" "$tmp/kept"

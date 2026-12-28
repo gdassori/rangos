@@ -115,11 +115,11 @@ class Tools:
 
     def signed(self, public, path):
         """The trusted comment of <path>.minisig, a signature of <path> by the key <public>."""
-        done = self.run({"/key.pub": public, "/signed": os.path.dirname(path)}, "minisign", "-VQ", "-p", "/key.pub",
+        done = self.run({"/key.pub": public, "/signed": os.path.dirname(path)}, "minisign", "-V", "-p", "/key.pub",
                         "-m", "/signed/" + os.path.basename(path), stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
-        need(done.returncode == 0, f"{os.path.basename(path)} is not signed by {os.path.basename(public)}: "
-             + (done.stderr + done.stdout).decode(errors="replace").strip())
-        return done.stdout.decode().strip()
+        said = (done.stderr + done.stdout).decode(errors="replace").strip()
+        need(done.returncode == 0, f"{os.path.basename(path)} is not signed by {os.path.basename(public)}: {said}")
+        return said.split("Trusted comment: ", 1)[1]
 
 
 def check(r, tag, tools):
