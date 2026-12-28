@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Stage an immutable, lock-exact APK v2 snapshot from a trusted local mirror.
+
+The caller supplies independently pinned source keys and the protected project
+key (path only). Nothing downloads, publishes, or expires automatically.
+"""
+import argparse
+import datetime
+import io
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zlib
+
+NAME = r"[A-Za-z0-9._+\-]{1,256}"
+VERSION = r"[A-Za-z0-9._+~\-]{1,256}"
+CHECKSUM = r"[A-Za-z0-9+/=]{1,256}"
+CONTROL_LIMIT = 16 * 1024 * 1024
+
+
+def run(*args, capture=False):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE if capture else subprocess.DEVNULL).stdout
+
+
+def lock_packages(path):
+    raw = path.read_text(encoding="utf-8")
+    lines = raw.splitlines()
+    if not raw.endswith("\n") or not lines or not re.fullmatch(r"# world:(?: .*)?", lines[0]):
+        raise ValueError("invalid world.lock header or missing newline")
+    world = lines[0][len("# world:"):].split()
+    if world != sorted(set(world)) or not lines[1:] or lines[1:] != sorted(set(lines[1:])):
+        raise ValueError("empty or unsorted world.lock")
+    wanted = {}
+    names = set()
+    for line in lines[1:]:
+        m = re.fullmatch(f"({NAME})=({VERSION}) ({CHECKSUM})", line)
+        if not m:
+            raise ValueError("invalid world.lock package record")
+        name, version, checksum = m.groups()
+        filename = f"{name}-{version}.apk"
+        if name in names or filename in wanted or filename.startswith("-"):
+            raise ValueError("duplicate or unsafe package identity")
+        names.add(name)
+        wanted[filename] = (name, version, checksum)
+    return wanted
+
+
+def regular_copy(source, destination):
+    # Check the opened inode, and verify only the private copied bytes.
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as src:
+        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+            raise ValueError("source package is not a regular file")
+        with destination.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+
+
+def read_member(src):
+    """Return one bounded gzip member and its decoded tar, leaving src at the next."""
+    decoder = zlib.decompressobj(31)
+    packed, plain = bytearray(), bytearray()
+    while not decoder.eof:
+        chunk = src.read(65536)
+        if not chunk:
+            raise ValueError("truncated APK gzip member")
+        out = decoder.decompress(chunk, CONTROL_LIMIT - len(plain) + 1)
+        if len(plain) + len(out) > CONTROL_LIMIT or decoder.unconsumed_tail:
+            raise ValueError("APK control member too large")
+        plain.extend(out)
+        tail = decoder.unused_data
+        packed.extend(chunk[:len(chunk) - len(tail)])
+        if tail:
+            src.seek(-len(tail), os.SEEK_CUR)
+    return bytes(packed), bytes(plain)
+
+
+def members(data):
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+        return [(entry.name.removeprefix("./"), entry.isfile()) for entry in archive]
+
+
+def resign(source, dest, key, work):
+    """Replace only the verified v2 signature member, retaining control/data bytes."""
+    control = work / "control.tar.gz"
+    with source.open("rb") as src:
+        _, signature = read_member(src)
+        entries = members(signature)
+        if not entries or any(not name.startswith(".SIGN.") or not regular for name, regular in entries):
+            raise ValueError("expected APK v2 signature member")
+        compressed, metadata = read_member(src)
+        if members(metadata).count((".PKGINFO", True)) != 1:
+            raise ValueError("expected APK v2 control member")
+        if src.read(3) != b"\x1f\x8b\x08":
+            raise ValueError("expected APK v2 data member")
+        src.seek(-3, os.SEEK_CUR)
+        control.write_bytes(compressed)
+        run("abuild-sign", "-k", str(key), str(control))
+        with dest.open("xb") as out, control.open("rb") as signed:
+            shutil.copyfileobj(signed, out)
+            shutil.copyfileobj(src, out)
+    control.unlink()
+
+
+def verify_index(index, wanted, arch, rewritten=False):
+    raw = run("tar", "-xOzf", str(index), "APKINDEX", capture=True).decode("utf-8")
+    seen = {}
+    for record in raw.strip().split("\n\n"):
+        fields = {}
+        for line in record.splitlines():
+            if line[:2] in ("P:", "V:", "A:", "C:"):
+                if line[0] in fields:
+                    raise ValueError("duplicate index identity field")
+                fields[line[0]] = line[2:]
+        if set(fields) != set("PVAC"):
+            raise ValueError("incomplete index identity")
+        name, version, checksum = (fields[c] for c in "PVC")
+        filename = f"{name}-{version}.apk"
+        if filename in seen or fields["A"] not in ({arch} if rewritten else {arch, "noarch"}):
+            raise ValueError("duplicate or foreign-architecture index record")
+        seen[filename] = (name, version, checksum)
+    if seen != wanted:
+        raise ValueError("index identities/checksums do not match world.lock")
+
+
+def snapshot(args):
+    if not re.fullmatch(r"[A-Za-z0-9_]+", args.arch):
+        raise ValueError("invalid architecture")
+    if datetime.date.fromisoformat(args.date).isoformat() != args.date:
+        raise ValueError("snapshot date must be YYYY-MM-DD")
+    wanted = lock_packages(args.lock)
+    key = args.key.absolute()
+    if not key.is_file() or key.is_symlink() or not Path(str(key) + ".pub").is_file():
+        raise ValueError("project key pair required")
+    # Keep the trust domain separate: the source keys must be independently
+    # supplied by the caller, not extracted from the mirror or the lock.
+    if not args.source_keys.is_dir():
+        raise ValueError("source key directory required")
+    root = args.repository.resolve(strict=True)
+    snapshots = root / "snapshots"
+    snapshots.mkdir(exist_ok=True)
+    if snapshots.is_symlink() or not snapshots.is_dir():
+        raise ValueError("snapshots must be a real directory")
+    dest = snapshots / args.date
+    if dest.exists() or dest.is_symlink():
+        raise ValueError("snapshot date already exists (immutable)")
+    with tempfile.TemporaryDirectory(prefix=".snapshot-", dir=snapshots) as tmp:
+        work = Path(tmp)
+        input_dir, output_dir = work / "input", work / "signed"
+        input_dir.mkdir()
+        output_dir.mkdir()
+        originals = []
+        for filename in wanted:
+            staged = input_dir / filename
+            regular_copy(args.mirror / filename, staged)
+            run("apk", "--keys-dir", str(args.source_keys), "verify", str(staged))
+            originals.append(staged)
+        original_index = work / "original.tar.gz"
+        run("apk", "--no-network", "--keys-dir", str(args.source_keys), "index", "-o",
+            str(original_index), *map(str, originals))
+        verify_index(original_index, wanted, args.arch)
+        for source in originals:
+            resign(source, output_dir / source.name, key, work)
+        staged_repo = work / "repo"
+        run(str(Path(__file__).with_name("apk-repo")), str(key), args.arch, str(staged_repo),
+            *map(str, sorted(output_dir.iterdir())))
+        verify_index(staged_repo / args.arch / "APKINDEX.tar.gz", wanted, args.arch, rewritten=True)
+        # No overwrite even with concurrent writers; GNU/BusyBox mv -n may
+        # succeed without moving, so require the source to have disappeared.
+        run("mv", "-T", "-n", str(staged_repo), str(dest))
+        if staged_repo.exists():
+            raise ValueError("snapshot date appeared during staging")
+    print(f"ok   - staged {len(wanted)} lock-exact packages in snapshots/{args.date}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("key", "source_keys", "mirror", "lock", "repository"):
+        parser.add_argument(name, type=lambda s: Path(s).absolute())
+    parser.add_argument("arch")
+    parser.add_argument("date")
+    args = parser.parse_args()
+    try:
+        snapshot(args)
+    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError, zlib.error) as exc:
+        # Never put key contents or package contents in diagnostics.
+        print(f"apk-snapshot: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

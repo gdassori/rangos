@@ -30,6 +30,13 @@ test/boot.sh out/rangos.efi
 ./vm                  # interactive boot, exit with Ctrl-A X
 ```
 
+By default images have a normal serial login prompt, not a passwordless root shell.
+For development tests only, explicitly build with `TEST_IMAGE=1 ./build.sh all` (and use
+the same flag for `verify` and any other rebuild). CI uses this mode. Never distribute
+the test artifacts; run the default release build again from a clean checkout for release.
+`./build.sh iso` rebuilds the UKI in the requested mode even when an earlier UKI exists.
+`test/run.sh` and `test/vm` require a test image; `test/boot.sh` can boot either.
+
 The build installs what its lock files name and nothing else: the packages of the image from
 the variant's lock (`recipe.lock` for the default variant), the build tools (the compiler, the
 EFI stub, `ukify`, `cpio`, `xz`, `zstd`, what they depend on, and the packages the container image came
@@ -43,7 +50,7 @@ names a version the mirror no longer has, or other bytes, stops the build with t
 package. `./build.sh lock` is the only command that writes the lock files. The downloaded
 packages are kept in `out/.cache/apk`.
 
-The build is reproducible: two builds of the same commit give the same UKI and the same ISO,
+The build is reproducible: two builds of the same commit in the same image mode give the same UKI and ISO,
 byte for byte. The only time in them is `SOURCE_DATE_EPOCH`, by default the time of the commit.
 `./build.sh verify` checks it: it builds a second time, from scratch, into `out/.verify/`, and
 prints `UKI identical` and the SHA-256, or the first section of the UKI that differs
