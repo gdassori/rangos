@@ -1116,7 +1116,7 @@ Project apk repository publishing workflow (new, D11.5 #2): builds and signs the
 
 ### T03.6 Desktop package set size [M5]
 Desktop package set size (was "Desktop pack size", superseded mechanism, D03.11/D03.12). Detail and decisions: `plan/design/03-base-system.md`.
-- Status: [~] with a new worker since 2026-12-27, together with T08.3 on branch task/T08.3.
+- Status: [~] [pull request 99](https://github.com/gdassori/rangos/pull/99) with T08.3, head 5adb009, run 52192519432 queued. The numbers are in D03.11: 355.3 MiB in 204 packages, 174.9 without LLVM, which the package set cannot split off. There is no `${PRODUCT_ID}-desktop` package: measured is the closure of the recipe's lists.
 - Depends: T01.3 (the live-medium variant switch; the pack container itself, X2, is retired for the installed system)
 - Done-check: `apk add --simulate` and `apk info -s` of the `${PRODUCT_ID}-desktop` meta package's closure, with and without llvmpipe/radeonsi; installed-size delta recorded in this file (D03.11) as disk space, not xz pack size.
 - Out of scope: the Wayland renderer (T07.7); sway itself (T08.3).
@@ -1130,7 +1130,7 @@ Launcher data, ranking, archive (D07.7, D07.8). Detail and decisions: `plan/desi
 
 ### T08.3 Desktop variant boots to sway [M5]
 Desktop variant boots to sway. Detail and decisions: `plan/design/08-session-ui.md`.
-- Status: [~] with a new worker since 2026-12-27, branch task/T08.3, together with T03.6; the desktop variant is built and booted to sway by every CI run already, so only what the Done-check adds.
+- Status: [~] [pull request 99](https://github.com/gdassori/rangos/pull/99), head 5adb009, run 52192519432 queued, review asked. Read by the orchestrator: one small finding, corrected with T08.18 (the name of the state directory comes from os-release). `test/desktop.sh` passes under emulation, says the worker: a login reaches sway on virtio-gpu, `swaymsg -t get_version` 1.12, foot opens with its key, grim's picture is not empty.
 - Depends: T03.6, T02.8
 - Done-check: headless QEMU (`virtio-gpu`), session reaches sway, `swaymsg -t get_version` works, `foot` window opens, `grim /tmp/s.png` writes a non-empty PNG.
 - Out of scope: real GPU.
@@ -1175,14 +1175,14 @@ Theme and contrast. Detail and decisions: `plan/design/08-session-ui.md`.
 Keybinding table check. Detail and decisions: `plan/design/08-session-ui.md`.
 - Status: [ ]
 - Depends: T08.3, T03.10
-- Done-check: `rang keys` output equals the table of D08.9 (checked by a diff against a docs file) and `swaymsg -t get_binding_state` shows no duplicate bindings.
+- Done-check: `rang keys` output equals the table of D08.9 (checked by a diff against a docs file) and the configuration of sway has no key twice (counted in the file, `swaymsg -t get_binding_state` only names the mode: corrected 2026-12-27).
 - Out of scope: the desktop boot itself (T08.3); portals (T08.4).
 
 ### T08.18 Launcher on the desktop: resident process, key, foot-hosted skin, GUI and text programs (D08.10) [M5]
 sway starts the launcher at session start and toggles it with the launcher key; until the surface skin exists it is the text skin in a floating foot; text programs open in foot, GUI programs in their own window (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
-- Status: [ ] planned for the same worker as T08.3, right after it, on branch task/T08.18.
+- Status: [~] started 2026-12-27 on branch task/T08.18, on top of T08.3; the pictures come to the owner before the first push.
 - Depends: T08.3, T08.14
-- Done-check: headless QEMU with the desktop set (`test/smoke-desktop.sh` style): after sway is up `swaymsg -t get_tree` has one floating node with `app_id` ending `.launcher` and `grim` writes a PNG that `test/check-png.py` accepts as non-uniform at the card's place; `rang launcher toggle` removes the node and a second call brings it back; `swaymsg -t get_binding_state` and `rang keys` show the launcher binding (the key of Q08.5's answer) once; through the launcher, a text fixture opens a node with `app_id` `foot` running it (`pgrep -a foot` shows the argv after `--`, no `sh -c`), a `.desktop` fixture with `Terminal=false` opens a node with its own `app_id`, and one with a hostile `Exec` (`sh -c` absent, quotes, `%u`) starts with the argv of the Desktop Entry rules; the screenshot is added to the published report.
+- Done-check: headless QEMU with the desktop set (`test/smoke-desktop.sh` style): after sway is up `swaymsg -t get_tree` has one floating node with `app_id` ending `.launcher` and `grim` writes a PNG that `test/check-png.py` accepts as non-uniform at the card's place; `rang launcher toggle` removes the node and a second call brings it back; the launcher binding (the key of Q08.5's answer) is once in the configuration of sway and in `rang keys`, and pressing it works (`swaymsg -t get_binding_state` only names the mode: corrected 2026-12-27); through the launcher, a text fixture opens a node with `app_id` `foot` running it (`pgrep -a foot` shows the argv after `--`, no `sh -c`), a `.desktop` fixture with `Terminal=false` opens a node with its own `app_id`, and one with a hostile `Exec` (`sh -c` absent, quotes, `%u`) starts with the argv of the Desktop Entry rules; the screenshot is added to the published report.
 - Out of scope: the surface skin (T08.19); portals (T08.4); the agent window (T08.5); icons.
 
 ### T08.19 Launcher surface skin: layer surface, spike then build (D08.10) [M5]
@@ -1199,6 +1199,13 @@ The look rules of D08.10 as tests: the launcher's palette tokens in the contrast
 - Done-check: the contrast script of T08.6 reads the launcher tokens from the palette file and exits non-zero when any text pair (foreground, muted, accent on background and card; foreground on the selected row) is under 7:1 or the console box line is under 3:1, in `os-dark`, `os-light` and high contrast (a planted `#777777` muted token makes it fail); `rang ui motion off --json` exits 0 and afterwards `rang launcher query --json --state` reports `"motion_ms":0`; with `rang theme contrast` the same state reports `"gradient":false`; `rang keys` prints the launcher rows of D08.9 and the key list of D08.10, checked by a diff against the docs file as in T08.7.
 - Out of scope: new palette colours beyond D08.10's tokens; icon themes; a screen reader (v1.1, Q08.3).
 
+
+### T08.22 The desktop on an installed system: packages, session files, login [M5]
+D08.1 has `session-sway` as what a login starts on the desktop; no task brought it to an installed disk (seen by the worker of T08.3, 2026-12-27). Detail and decisions: `plan/design/08-session-ui.md` (D08.1, D08.3).
+- Status: [ ] whether a new installation has the desktop unless told otherwise is the owner's to say; the rest does not wait for it.
+- Depends: T08.3, T08.18, T08.1
+- Done-check: an installation with the desktop has the packages of `PACKAGES_desktop` and the session files, and the plan of the installer says so with its size; after the disk's passphrase the login reaches sway with the launcher (`test/check-png.py` on grim's picture), and after a logout the login screen leads there again; without a graphics card, or when sway fails, the login ends in the text session and not in a loop; an installation without the desktop is what it is today, package for package; the film (ruling 1.44) shows this session and no longer the test's own.
+- Out of scope: Chromium in the image (D02.5); portals (T08.4); lock and idle.
 
 ### T08.21 Original fin wallpaper assets (D08.10) [M5]
 The owner asked for graphical assets on 2026-12-27. Provide original dark, light and high-contrast wallpapers using the D08.10 fin, with a quiet central field for the launcher.
@@ -1440,6 +1447,8 @@ Open findings:
 - F126 (major, NetworkManager and iwd, B, OPEN 2026-12-27, T03.1's worker): NetworkManager asks for iwd once, when it has a Wi-Fi interface; if iwd is not on the bus by then there is no Wi-Fi until NetworkManager is started again. OpenRC starts iwd first and does not wait for it. Simulated, one radio: 0 of 12 starts lost in the usual order, 9 of 9 with iwd a second late. With T03.1's worker on branch task/F126, together with F122. Before T11.2.
 - F127 (minor, test of `vw run`, B, DONE 2026-12-27, seen by the orchestrator in main's run 52176843587 on 7abeb33): `views/vw/tests/resize.rs` failed once, "y runs the action", while three images were built on 4 processors; the image core-vm was not made, so no test of that run ran. Read from the code, not yet proven: the frame for the new size can be shown before the event of the change is read, and a key that comes with that event answers nothing. The program errs on the safe side, the test asks for more. With F110's worker on branch task/F127. The next run on main (52179655675, 20d67ad) has the same code of pull request 90 in it. Main's run 52179655675 on 20d67ad green, 73 of 73, film and published: pull requests 82, 85, 90 and 91 confirmed on main, in ten parts. Proven by the worker: the key has to come within some 50 us after the event is read; old test 29 failures of 400 when woken late, new one none. In review, [pull request 97](https://github.com/gdassori/rangos/pull/97) at 331249a, run 52184448018. Seen on the way, cosmetic and left: after a change of size there and back `vw run` redraws nothing. Merged: [pull request 97](https://github.com/gdassori/rangos/pull/97), squash 2bbe4ac; run 52184448018 on 331249a green, 73 of 73, reviewed by the other agent without a finding.
 - F128 (test/disk-full.sh, T04.6, B, OPEN 2026-12-27, from run 52184345627 on feb086a): the test fills the disk while cron's real five-minute tick can fall into it. The watcher then sees less than 96 %, writes its notice and rightly purges nothing; the test takes that notice for the one it waits for, and seven checks are red (guest log: 23:15:00, 94 % full; notice "after 0 s", against 17 and 51 s in green runs 52180802721 and 52179655675). The product is right. With the worker of F121, on branch task/F121. Corrected locally (86fe879), read by the orchestrator: the fill starts only 15 to 239 s after a tick, and a new check says that none fell into it. Emulated, with the fill slowed over a tick: the old test has the same seven FAILs, the new one passes, the new one without its wait fails its new check. The whole test has not run with it yet.
+- F129 (minor, live medium, `os-data`, B, OPEN 2026-12-27, from T08.3, not reproduced by the orchestrator): without a data disk `/home/<user>` belongs to root on the live medium, so nothing of the account can write in its own home. `test/desktop.py` makes the directory itself.
+- F130 (minor, `build.sh`, B, OPEN 2026-12-27, from T08.3, not reproduced by the orchestrator): a mirror that cannot be reached is reported as a stale lock file, with the advice that goes with it.
 - F9 (minor, `vm` script, B): killing the `vm` client (e.g. `timeout`) leaves the QEMU
   container running; one ran 6 h until killed by hand on 2026-12-22. Fix: name the
   container and `docker kill` it from an EXIT/INT/TERM trap, plus `--init`.
