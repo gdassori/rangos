@@ -92,9 +92,9 @@ for name in poweroff halt shutdown; do first "$name" 'power off'; done
 [ -x /sbin/reboot ] && rang launcher query --json reboot | sed -n 2p | grep -q '"kind":"program","name":"reboot","argv":\["/sbin/reboot"\]' || sys_bad="$sys_bad /sbin/reboot"
 [ -z "$sys_bad" ] && ok "query --json: reboot, poweroff, halt and shutdown are the system's row first, and /sbin/reboot is the row after it" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
-sys keys "$(waits '"keys"' false keys)"
+sys keys "$(runs '"/usr/bin/rang","keys"')"
 sys update "$(waits '"update"' false update)"
-[ -z "$sys_bad" ] && ok "query --json: keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
+[ -z "$sys_bad" ] && ok "query --json: keys runs rang keys; update has the argv of D08.10, and says that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
 for name in lock display network; do sys "$name" "$none"; done
 [ -z "$sys_bad" ] && ok "query --json: lock, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"

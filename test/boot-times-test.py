@@ -12,6 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = sys.argv[1] if len(sys.argv) > 1 else HERE + "/boot-times.py"
 ENABLED = {"core-vm": ["modules", "os-ready"],
            "core-hw": ["udev", "udev-trigger", "dbus", "elogind", "networkmanager", "os-ready"]}
+ENABLED["desktop"] = ENABLED["core-hw"]
+BUDGETS = "[tolerance]\ntimes = 1.15\n[boot]\ncore-vm = 2.0\n"
 SAME = 'printf new >"$ROOT/run/openrc/deptree"'  # what rc-depend does; the image brings the same
 failed = 0
 
@@ -33,11 +35,12 @@ def write(path, text, mode=0o644):
 
 
 def judge(variant="core-vm", readies=("1.80",) * 3, change=lambda text: text, depend=SAME,
-          kernel="[    0.400000] Run /init as init process\n[    0.300000] Freeing initrd memory: 1K\n", answer=None):
+          kernel="[    0.400000] Run /init as init process\n[    0.300000] Freeing initrd memory: 1K\n", answer=None,
+          budgets=BUDGETS):
     """(exit, what is printed, the numbers left for the report) of test/boot-times.py."""
     with tempfile.TemporaryDirectory() as root:
         write(root + "/recipe.conf", f'PRODUCT_ID=x\nVARIANTS="{variant}"\nVARIANT={variant}\n')
-        write(root + "/test/budgets.toml", "[tolerance]\ntimes = 1.15\n[boot]\ncore-vm = 2.0\n")
+        write(root + "/test/budgets.toml", budgets)
         for level in ("sysinit", "boot"):
             os.makedirs(f"{root}/out/rootfs/etc/runlevels/{level}")
         for s in ENABLED[variant]:
@@ -162,4 +165,29 @@ check("a variant without udev has no time of udev", 0, "| 0.30 | - | - | 0.02 |"
 check("the median at the budget", 0, "within the budget", readies=("1.90", "2.00", "2.90"))
 check("the median at 2.30 s, the end of the tolerance", 0, "by no more than a shared runner", readies=("1.90", "2.30", "2.90"))
 check("the median just above", 1, "FAIL - core-vm: OS-READY 2.31 s", readies=("1.90", "2.31", "2.90"))
+
+# The repository's own budgets (D10.8): the slowest of the five runs they come from, the last time
+# the tolerance accepts and the first it does not.
+with open(HERE + "/budgets.toml", encoding="utf-8") as f:
+    REAL = f.read()
+WITHIN, SHARED, OVER = ("within the budget of {} s", "over the budget of {} s by no more than a shared runner may differ",
+                        "over the budget of {} s and its tolerance")
+for variant, limit, times in (("core-hw", "1.7", (("1.52", WITHIN), ("1.95", SHARED), ("1.96", OVER))),
+                              ("desktop", "2.6", (("2.25", WITHIN), ("2.99", SHARED), ("3.00", OVER)))):
+    for ready, words in times:
+        words = words.format(limit)
+        check(f"{variant} in {ready} s is {words}", int("tolerance" in words),
+              f"{'FAIL' if 'tolerance' in words else 'ok  '} - {variant}: OS-READY {ready} s after the start of the kernel, "
+              f"the median of 3 boots: {words}\n", variant=variant, readies=("1.00", ready, "3.00"), budgets=REAL)
+
+# The installed system, as test/installed-network.sh asks: the same, and no number.
+for prompt, words in (("4.8", WITHIN), ("5.4", WITHIN), ("6.5", WITHIN), ("7.4", SHARED), ("7.5", OVER), ("15.0", OVER),
+                      ("0.0", None), ("-1.2", None), (None, None)):
+    measured = f"login prompt {prompt}s, first console 4.8s" if prompt else ""
+    says = (f"the installed system: login prompt {prompt} s after the start of the kernel, one boot: {words.format('6.5')}\n"
+            if words else f"the installed system: no time to the login prompt in '{measured}'\n")
+    got = subprocess.run([sys.executable, SOURCE, measured], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    good = got.returncode == int(words in (OVER, None)) and got.stdout == says
+    failed |= not good
+    print(f"{'ok  ' if good else 'FAIL'} - '{measured}': exit {got.returncode}, {got.stdout.strip()}")
 sys.exit(failed)

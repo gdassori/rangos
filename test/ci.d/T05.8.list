@@ -1,0 +1,2 @@
+# T05.8: rang repo on an installed disk, with a vendor's repository made here (one disk, one boot; it downloads the box from docker.io and deb.debian.org, some 250 MB).
+test/repo.sh

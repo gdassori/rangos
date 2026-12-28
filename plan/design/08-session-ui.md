@@ -382,6 +382,10 @@ Modifier `Mod` = Super. TTY keys use tmux (no prefix needed) as in D08.2.
 Updated by ruling 1.36 (2026-12-25, D08.10): the Launcher row is rewritten and three rows for keys inside the
 launcher are added; the launcher's full key list is in D08.10. The swap of `Mod+Space` and the agent key is
 not applied here: it is Q08.5.
+Updated by T08.18 (2026-12-28), Q08.5 (a): `Mod+Space` and `Mod+d` are the launcher's; the agent window (T08.5)
+gets `Mod+a`, which is not bound yet. `rang keys [--json]` prints the bindings of the vendor configuration of
+sway, in which a line `#: <what it does>` stands before those of one action, and the keys inside the launcher,
+from the table that its `F1` shows. T08.7 compares both with this table.
 
 | Action | Desktop (sway) | TTY (tmux) |
 |---|---|---|
@@ -873,6 +877,34 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   and a format a command). The agent gets a new window `agent`, not the one of the layout: what runs there is not
   asked to take a text. An install stays in the popup, for its questions; then the command opens its window.
 
+**As built, T08.18 (2026-12-28).** The text skin in a window of foot; tested by `test/launcher-desktop.sh`.
+- `os-launcher --resident --show` is started by sway's configuration and lasts as long as the desktop. It holds the
+  socket and starts the window: `foot --config=<launcher.ini> --app-id=PRODUCT_ID.launcher ... -- os-launcher --window`.
+  **Hidden is ended, not kept**: `hide`, `Esc` or a launch ends the window, `show` starts a new one. The box is always
+  a fresh one, and one that fails takes nothing with it; the price is the start of a foot each time.
+  From the word of the key to the picture that has the box: 1.6 s (median of five, 1.5 to 1.7) in a machine that is
+  emulated, where one look with grim takes 0.3 s of it; not measured yet on a real processor. The test prints the
+  number on every run, so CI (KVM) has it. The budget of 50 ms is that of the surface skin (T08.19), which stays.
+  `rang launcher show|hide|toggle` answers when it is done, status 1 and the reason if it is not. The launcher's keys
+  start the resident process again if it is gone. There is one of it: it holds a lock (`launcher.lock`, next to the
+  socket) from before it touches the socket until it has removed it. A second one waits 5 s, for the case that the
+  desktop was left and entered again and the first is still ending its window, and then says that it is running already.
+- The window floats in the middle of the screen, on every workspace, with the keyboard, also over a fullscreen window.
+  Changed from the fallback above: a border of 1 px in the accent colour, and DejaVu Sans Mono 13 pt with lines of
+  20 pt, so that the 76 columns are 760 px wide at scale 1. The colours are those of `rang theme`, which writes
+  `launcher.ini` for this window; the fin is in the extra colours of that terminal. The status fields are inside the card.
+- As long as nothing was used, the empty box shows one sentence and the keys: at the first login its list is empty.
+- The line at the bottom says what `Alt+Enter` and `Esc` do at that moment (a shell and hide in an empty box, in a
+  terminal and clear with a line typed); the page of the keys says for `Esc` what it does where the box is.
+- `Mod+Return` hides the launcher as well as opening foot, or the new terminal would be under the card.
+- What is chosen runs in a session of its own (`setsid`), and what it says goes to the log of the desktop session. An
+  application (`Terminal=false`) is started with the argv of its `Exec`, a text program as
+  `foot -- os-launcher run -- <argv>`, which holds the output of one that failed or was over at once, as in tmux.
+  `rang open` does not exist yet (T08.5), so its log line is not written. `Alt+Enter` starts either in a terminal.
+- An install has such a window too, not the box, which the launcher's key would end: `run --then <line> <n>` runs the
+  command that was typed after an install that ended well.
+- `log out` on the desktop is `swaymsg exit`, and asks first: it ends every window.
+
 ## Interfaces
 
 - To 3: greetd + elogind + PAM (D03.3), dbus session path, audio start (D03.10), fonts and console font (D03.7),
@@ -910,7 +942,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 - Q08.2: Decided 2026-12-24 (ruling 1.23): (a) v1.0 if T08.4 shows the delta under 15 MB xz; otherwise (b) v1.1.
 - Q08.3: Decided 2026-12-24 (ruling 1.23): (a) none for v1.0; (b) TTY only (`espeakup`) as a v1.1 milestone; say so on the website.
 - Q08.4: Decided 2026-12-25 (ruling 1.38): (a). The question was: is the launcher also what vt1 shows after login on the TTY variants (`core-hw`, `core-vm`)? (a) yes: `session-tty` starts the launcher, falls back to `bash -l` if it fails, the account's shell stays bash; (b) no: the TTY variants keep the bare `bash -l` of D08.1 and the launcher is desktop-only plus `rang launcher`. Recommendation: (a), the ruling says "default of the OS", not of the desktop. Built by T08.15.
-- Q08.5 (open, ruling 1.36): the launcher's key on the desktop. (a) `Mod+Space` for the launcher (as `M-Space` on the TTY), the agent window moves to `Mod+a` (as `M-a`), `Mod+d` stays as a second launcher binding; (b) keep D08.9 as approved: launcher `Mod+d`, agent `Mod+Space`. Recommendation: (a). Blocks T08.18 (the binding only).
+- Q08.5: Decided 2026-12-25 (ruling 1.38): (a), built by T08.18. The question was: the launcher's key on the desktop. (a) `Mod+Space` for the launcher (as `M-Space` on the TTY), the agent window moves to `Mod+a` (as `M-a`), `Mod+d` stays as a second launcher binding; (b) keep D08.9 as approved: launcher `Mod+d`, agent `Mod+Space`. Recommendation: (a). Blocks T08.18 (the binding only).
 - Q08.6 (open, ruling 1.36): the launcher's name. (a) no name of its own: `rang launcher`, binary `os-launcher`; (b) a short name of the user's choosing, in the line of `ao` and `smith`, with a collision check like T05.10 before it is used. Recommendation: (a) until the user gives one; a rename later touches one binary and one verb. Blocks nothing.
 
 ## Tasks

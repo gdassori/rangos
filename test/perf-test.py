@@ -31,7 +31,15 @@ class Gate(unittest.TestCase):
         self.assertTrue(all(row[-1] for row in rows))
         self.assertEqual(rows[2][3], 1.8)
         self.assertEqual(rows[3][3], 125)
-        self.assertIn("Installed login and disk usage", perf.table(rows))
+        self.assertIn("disk usage: no budget yet", perf.table(rows))
+
+    def test_budgets_judged_elsewhere(self):
+        # core-hw, desktop and the installed system (T03.2) are in the same file: core-vm keeps its own.
+        rows = perf.evaluate(SAMPLES, BUDGETS)
+        self.assertEqual({r[0]: r[4] for r in rows}["boot_s"], 2.0)
+        alone = copy.deepcopy(BUDGETS)
+        del alone["installed"], alone["boot"]["core-hw"], alone["boot"]["desktop"]
+        self.assertEqual(perf.evaluate(SAMPLES, alone), rows)
 
     def test_each_gate_can_fail(self):
         for key, _, _, count, _ in perf.METRICS:

@@ -917,6 +917,7 @@ rootfs() {
     sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/sway.config > "$OUT/rootfs/$share/sway/config" &&
       echo "include /$share/sway/config" > "$OUT/rootfs/etc/sway/config" &&
       sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/foot.ini > "$OUT/rootfs/etc/xdg/foot/foot.ini" &&
+      sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/launcher.ini > "$OUT/rootfs/etc/xdg/foot/launcher.ini" &&
       sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/session-sway > "$OUT/rootfs/usr/libexec/os/session-sway" &&
       chmod 755 "$OUT/rootfs/usr/libexec/os/session-sway" || return 1
   fi

@@ -77,6 +77,8 @@ usage: rang backup <command> [--root <dir>] [--json]
 --json        machine-readable result on stdout, restic's own output on stderr
 Needs root and the restic package. The repository is a local directory or any location
 restic understands. .claude/.credentials.json is never backed up, whatever the rules say.
+A snapshot holds /etc with the key of rang vault, and the vault with every version of its
+entries: whoever has the key of the repository reads all secrets.
 Exit status: 0 done, 1 failed, 2 usage error, 3 not root.
 ";
 
