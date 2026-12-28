@@ -12,7 +12,8 @@ check: is this checkout what <tag> names? A clean tree, `v` and the recipe's ver
     the root (D09.3), and minisign.pub, a key that bundle lists, not expired or revoked?
 sign: check, then for each variant of the recipe the ISO and the SBOM that `./build.sh all`
     left in out/. What an ISO boots must be a release image (the recipe's command line and
-    nothing more, so no os.test=1) of this version, variant, channel and commit. Writes
+    nothing more, so no os.test=1) of this version, variant, channel and commit: the UKI says
+    so, and the root filesystem in it too, for one can be older than the other. Writes
     <new directory>, whole or not at all:
       <id>-<variant>-<version>.iso, .cdx.json   for each variant
       trust.json, trust.json.minisig            the trust bundle
@@ -23,7 +24,7 @@ sign: check, then for each variant of the recipe the ISO and the SBOM that `./bu
 verify: is SHA256SUMS signed by keys/release/minisign.pub, and does the directory hold the
     files it names, unchanged, and no other? Prints the trusted comment.
 
-minisign and mtools are the packages of recipe/tools.lock, in a container without network.
+minisign, mtools and zstd are the packages of recipe/tools.lock, in a container without network.
 Exit 0: done. Exit 1: refused, with the reason. Exit 2: usage.
 """
 import datetime
@@ -82,13 +83,13 @@ def sha256(path):
 
 
 class Tools:
-    """minisign and mtools as recipe/tools.lock has them, each run in a container."""
+    """minisign, mtools and zstd as recipe/tools.lock has them, each run in a container."""
 
     def __init__(self, r, directory):
         self.directory, self.image = directory, "alpine:" + r["ALPINE_BRANCH"].removeprefix("v")
         with open(os.path.join(ROOT, "recipe", "tools.lock"), encoding="ascii") as f:
             lock = {p[0]: p[1:] for p in map(str.split, f) if p and p[0] != "#"}
-        for name in ("libsodium", "minisign", "mtools"):
+        for name in ("libsodium", "minisign", "mtools", "libgcc", "libstdc++", "zstd", "zstd-libs"):
             version, wanted = lock[name]
             file = f"{name}-{version}.apk"
             for repository in ("main", "community") * 3:
@@ -175,7 +176,7 @@ def booted(iso, tools):
 
 
 def sections(uki, name):
-    """The text of every section <name> of a PE file."""
+    """The content of every section <name> of a PE file."""
     pe = struct.unpack_from("<I", uki, 60)[0]
     need(uki[:2] == b"MZ" and uki[pe:pe + 4] == b"PE\0\0", "what it boots is not a PE file")
     count, optional = struct.unpack_from("<H12xH", uki, pe + 6)
@@ -183,28 +184,41 @@ def sections(uki, name):
     for i in range(count):
         title, length, _, raw, offset = struct.unpack_from("<8sIIII", uki, pe + 24 + optional + 40 * i)
         if title.rstrip(b"\0") == name:
-            found.append(uki[offset:offset + min(length, raw)].rstrip(b"\0").decode())
+            found.append(uki[offset:offset + min(length, raw)])
     return found
 
 
-def check_iso(iso, variant, r, epoch, tools):
+def root_os_release(initrd, tools):
+    """etc/os-release of the root filesystem, a cpio archive packed with xz or zstd (INITRD_COMPRESS).
+    What follows the archive comes with it: zeros, or a second archive, which the kernel would unpack over the first."""
+    unpack = "zstd -dc" if initrd[:4] == b"\x28\xb5\x2f\xfd" else "xzcat"
+    done = tools.run({}, "sh", "-o", "pipefail", "-c", unpack + " | { cpio -i --to-stdout etc/os-release 2>/dev/null && cat; }",
+                     input=initrd)
+    need(done.returncode == 0, "cannot read its root filesystem")
+    return done.stdout
+
+
+def check_iso(iso, variant, r, epoch, commit, tools):
     uki = booted(iso, tools)
-    command = sections(uki, b".cmdline")
+    command = [text.rstrip(b"\0").decode() for text in sections(uki, b".cmdline")]
     need(command == [r["CMDLINE"]], f"not a release image, its command line is {command}")
-    release = sections(uki, b".osrel")
-    need(len(release) == 1, "not one os-release in it")
-    fields = dict(line.split("=", 1) for line in release[0].splitlines())
-    for key, wanted in (("ID", r["PRODUCT_ID"]), ("VERSION_ID", r["PRODUCT_VERSION"]), ("VARIANT_ID", variant),
-                        ("CHANNEL", r["CHANNEL"]), ("BUILD_DATE", epoch)):
-        need(fields.get(key) == wanted, f"its {key} is {fields.get(key)}, not {wanted}")
+    release, initrd = sections(uki, b".osrel"), sections(uki, b".initrd")
+    need(len(release) == len(initrd) == 1, "not one os-release and one root filesystem in it")
+    # `./build.sh iso` takes the root filesystem that is there, whatever commit that is of.
+    for place, text in (("UKI", release[0]), ("root filesystem", root_os_release(initrd[0], tools))):
+        fields = dict(line.split("=", 1) for line in text.rstrip(b"\0").decode().splitlines())
+        for key, wanted in (("BUILD_ID", commit), ("BUILD_DATE", epoch), ("ID", r["PRODUCT_ID"]), ("VARIANT_ID", variant),
+                            ("VERSION_ID", r["PRODUCT_VERSION"]), ("CHANNEL", r["CHANNEL"])):
+            need(fields.get(key) == wanted, f"the {key} of its {place} is {fields.get(key)}, not {wanted}")
 
 
-def check_sbom(path, variant, r):
+def check_sbom(path, variant, r, commit):
     with open(path, encoding="utf-8") as f:
         about = json.load(f)["metadata"]
     need(about["component"]["version"] == r["PRODUCT_VERSION"], "it is of another version")
-    lock = {"name": r["PRODUCT_ID"] + ":recipe-lock-sha256", "value": sha256(os.path.join(ROOT, r["locks"][variant]))}
-    need(lock in about["properties"], f"it is not of {r['locks'][variant]}")
+    for name, wanted, what in (("recipe-lock-sha256", sha256(os.path.join(ROOT, r["locks"][variant])), r["locks"][variant]),
+                               ("build-id", commit, "commit " + commit)):
+        need({"name": f"{r['PRODUCT_ID']}:{name}", "value": wanted} in about["properties"], f"it is not of {what}")
 
 
 def verify(directory, tools):
@@ -238,8 +252,8 @@ def sign(r, tag, key, directory, tools):
             shutil.copyfile(source, os.path.join(stage, name))
         for variant in r["VARIANTS"]:
             name = f"{r['PRODUCT_ID']}-{variant}-{r['PRODUCT_VERSION']}"
-            for kind, checked in (("iso", lambda p: check_iso(p, variant, r, epoch, tools)),
-                                  ("cdx.json", lambda p: check_sbom(p, variant, r))):
+            for kind, checked in (("iso", lambda p: check_iso(p, variant, r, epoch, commit, tools)),
+                                  ("cdx.json", lambda p: check_sbom(p, variant, r, commit))):
                 try:
                     checked(os.path.join(stage, f"{name}.{kind}"))
                 except (Refused, LookupError, ValueError, struct.error) as error:

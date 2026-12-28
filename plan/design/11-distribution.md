@@ -186,6 +186,9 @@ never asks for root.
   - The script refuses an ISO by what it boots: the UKI is read from the one ESP that the El Torito entry and
     the partition table must both lead to, and its command line must be the
     recipe's (no `os.test=1`, T09.11), its `os-release` of this version, variant, channel and commit.
+    The commit is `BUILD_ID`, which the build takes from git (`-dirty` after it for a changed tree, `unknown` without git):
+    the time of the commit does not tell two commits of one second apart. It is read in the UKI and in the root filesystem
+    inside it, since a new UKI can be made around an older root, and in the SBOM.
     There is no flag that lets a test image through: the test makes release images of CI's root filesystems instead.
   - The upload is a draft: a person looks at it, and the rebuild can compare it, before anybody can download it.
   - Nothing goes to GitHub Pages: the files are on the release, and `gh-pages` belongs to the reports of CI (`vm.yml`).

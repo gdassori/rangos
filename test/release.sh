@@ -3,11 +3,14 @@
 # (D11.5, docs/release.md). In a clone of this checkout, with a tag that exists only there and
 # keys made here, scripts/release does what it does in .github/workflows/release.yml:
 #   - the images as CI built them (os.test=1) are refused;
-#   - the same kernel and root filesystem of every variant, made into an ISO as a release is
-#     (without TEST_IMAGE), are checked, named and signed, and `minisign -V` agrees;
+#   - an image is of one commit (BUILD_ID): one of a changed tree, or of no git, one of another
+#     commit of the same second, and an old root filesystem in a new UKI are refused;
+#   - the kernel and root filesystem of every variant, made into an ISO as a release is (without
+#     TEST_IMAGE), are checked, named and signed, and `minisign -V` agrees. They are not built
+#     again: in the root filesystem of CI, BUILD_DATE and BUILD_ID are made those of the drill;
 #   - one byte changed in an artifact, in SHA256SUMS or in the signature is found;
 #   - what is no release of this tag, or signed by no key of the trust bundle, is refused.
-# Needs out/ of every variant (./build.sh all), docker and the network; no KVM.
+# Needs out/ of every variant (./build.sh all, in a tree without changes), docker and the network; no KVM.
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -20,6 +23,14 @@ bad() { echo "FAIL - $*"; fail=1; }
 mkdir -p out/test
 tmp=$(mktemp -d "$ROOT/out/test/release.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+dir() { if [ "$1" = "$VARIANT" ]; then echo out; else echo "out/$1"; fi; }
+# built <variant>: the commit the image in out/ was built from, as it says.
+built() { sed -n 's/^BUILD_ID=//p' "$ROOT/$(dir "$1")/rootfs/etc/os-release"; }
+for v in $VARIANTS; do
+	if built "$v" | grep -qxE '[0-9a-f]{40}'; then ok "$v: the image in $(dir "$v")/ names the commit it was built from: $(built "$v")"
+	else bad "$v: the image in $(dir "$v")/ names no commit: '$(built "$v")'"; fi
+done
+[ "$fail" -eq 0 ] || exit 1
 git clone -q --no-local "$ROOT" "$tmp/src"
 cd "$tmp/src"
 tag=v$PRODUCT_VERSION
@@ -43,18 +54,18 @@ refused() {
 		bad "$what (exit $rc, wanted 1 and '$why'): $out"
 	fi
 }
-dir() { if [ "$1" = "$VARIANT" ]; then echo out; else echo "out/$1"; fi; }
 
 # Throw-away keys, made by the minisign of a container: a root, the key of the release with a
 # passphrase, and one more. trust <not_after> <revoked>: the bundle, signed by the root.
 mkdir -p "$tmp/keys" keys/release
-# The minisign of recipe/tools.lock, from the files the build has fetched and checked.
-apks=$(awk '$1 == "minisign" || $1 == "libsodium" { print "/apk/" $1 "-" $2 ".apk" }' recipe/tools.lock)
-minisign() {
+# locked <command>: with the tools of recipe/tools.lock, from the files the build has fetched and checked.
+apks=$(awk '$1 ~ /^(minisign|libsodium|xz|xz-libs|libgcc|libstdc[+][+]|zstd|zstd-libs)$/ { print "/apk/" $1 "-" $2 ".apk" }' recipe/tools.lock)
+locked() {
 	docker run --rm -i --network none -v "$ROOT/out/.cache/apk:/apk:ro" -v "$ROOT/keys/alpine:/pinned:ro" -v "$tmp/keys:/keys" -w /keys \
 		"alpine:${ALPINE_BRANCH#v}" sh -c 'apk add -q --no-network --no-cache --repositories-file /dev/null --keys-dir /pinned '"$(echo $apks)"' \
-			> /dev/null < /dev/null && { rc=0; minisign "$@" || rc=$?; chown -R '"$(id -u):$(id -g)"' /keys; exit $rc; }' sh "$@"
+			> /dev/null < /dev/null && { rc=0; "$@" || rc=$?; chown -R '"$(id -u):$(id -g)"' /keys; exit $rc; }' sh "$@"
 }
+minisign() { locked minisign "$@"; }
 minisign -G -W -p root.pub -s root.key > /dev/null
 minisign -G -W -p other.pub -s other.key > /dev/null
 cat "$tmp/pass" "$tmp/pass" | minisign -G -p minisign.pub -s release.key > /dev/null 2>&1
@@ -106,12 +117,38 @@ for v in $VARIANTS; do
 done
 refused "the images of CI, with os.test=1" "os.test=1" sign "$tag" "$key" "$tmp/no"
 
-# Then as a release is: the same root filesystems, the UKI and the ISO without TEST_IMAGE.
+# What a build without git says it is made from, here in a directory below a checkout.
+mkdir -p out/tarball "$tmp/bin"
+git archive HEAD | tar -x -C out/tarball
+printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$tmp/bin/docker"
+chmod +x "$tmp/bin/docker"
+out=$(PATH="$tmp/bin:$PATH" out/tarball/build.sh iso | grep '^BUILD_ID=')
+[ "$out" = BUILD_ID=unknown ] && ok "a build of a tarball: $out" || bad "a build of a tarball: '$out', not BUILD_ID=unknown"
+
+# Then as a release is: the UKI and the ISO without TEST_IMAGE.
 mkdir -p out/.cache
 cp -R "$ROOT/out/.cache/apk" out/.cache/
+iso() { VARIANT=$1 ./build.sh iso > "$tmp/build.log" 2>&1 || { cat "$tmp/build.log"; bad "$1: ./build.sh iso"; exit 1; }; }
+commit=$(git rev-parse HEAD)
+echo > overlay/new-file
+iso "$VARIANT"
+rm overlay/new-file
+refused "an image of a changed tree" "the BUILD_ID of its UKI is $commit-dirty" sign "$tag" "$key" "$tmp/no"
+iso "$VARIANT"
+refused "an older root filesystem in a new UKI" "the BUILD_ID of its root filesystem is $(built "$VARIANT")" sign "$tag" "$key" "$tmp/no"
+# The same root filesystems, as this commit would have them: the lines keep their length, so
+# the archive is right as it is. Packed faster than by the recipe.
+start=$(date +%s)
 for v in $VARIANTS; do
-	VARIANT=$v ./build.sh iso > "$tmp/build.log" 2>&1 || { cat "$tmp/build.log"; bad "$v: ./build.sh iso"; exit 1; }
+	eval "pack=\${INITRD_COMPRESS_$(printf %s "$v" | tr - _)-$INITRD_COMPRESS}"
+	pack=${pack%% *}
+	locked "$pack" -dc < "$ROOT/$(dir "$v")/initrd.img" | sed "s/^BUILD_ID=$(built "$v")\$/BUILD_ID=$commit/; s/^BUILD_DATE=[0-9]\{10\}\$/BUILD_DATE=$time/" |
+		locked "$pack" -1 -c > "$(dir "$v")/initrd.img"
+	iso "$v"
 done
+echo "root filesystems and ISOs of the drill's commit: $(($(date +%s) - start)) s"
+refused "the SBOM of another commit" "cdx.json: it is not of commit $commit" sign "$tag" "$key" "$tmp/no"
+for v in $VARIANTS; do sed -i "s/$(built "$v")/$commit/" "$(dir "$v")/$PRODUCT_ID.cdx.json"; done
 accepted "the release" sign "$tag" "$key" "$tmp/release"
 [ -d "$tmp/release" ] || exit 1
 want=$({ for v in $VARIANTS; do for x in iso cdx.json; do echo "$PRODUCT_ID-$v-$PRODUCT_VERSION.$x"; done; done
@@ -158,7 +195,7 @@ refused "a variant without an ISO" "no out/$other/$PRODUCT_ID.iso" sign "$tag" "
 truncate -s 2G "$(dir "$other")/$PRODUCT_ID.iso"
 refused "an ISO of 2 GiB" "not under 2 GiB" sign "$tag" "$key" "$tmp/no"
 cp "out/$PRODUCT_ID.iso" "$(dir "$other")/$PRODUCT_ID.iso"
-refused "the ISO of another variant" "VARIANT_ID is $VARIANT, not $other" sign "$tag" "$key" "$tmp/no"
+refused "the ISO of another variant" "the VARIANT_ID of its UKI is $VARIANT, not $other" sign "$tag" "$key" "$tmp/no"
 mv "$tmp/kept" "$(dir "$other")/$PRODUCT_ID.iso"
 # The start of the ESP in the second entry of the partition table (sectors 2 and on).
 cp "out/$PRODUCT_ID.iso" "$tmp/kept"
@@ -167,6 +204,7 @@ refused "an ISO whose partition table leads elsewhere than its boot catalog" "do
 mv "$tmp/kept" "out/$PRODUCT_ID.iso"
 cp "out/$PRODUCT_ID.cdx.json" "$(dir "$other")/$PRODUCT_ID.cdx.json"
 refused "the SBOM of another variant" "cdx.json: it is not of" sign "$tag" "$key" "$tmp/no"
-time=$((time + 1)); commit
-refused "images of another commit" "BUILD_DATE" sign "$tag" "$key" "$tmp/no"
+commit
+[ "$(git log -2 --format=%ct | sort -u | wc -l)" -eq 1 ] || bad "the two commits have not one time"
+refused "images of another commit of the same time" "the BUILD_ID of its UKI is $commit" sign "$tag" "$key" "$tmp/no"
 exit "$fail"
