@@ -22,9 +22,9 @@ inspect and invoke.
 
 | Tool | Role | Where to learn more |
 | --- | --- | --- |
-| `rang` | System-facing commands and agent selection | [Agent definitions](agents.md) |
-| `ao` | Software acquisition and management | Inspect `ao --help` on the system |
-| `vw` | Declarative views over command-line tools, with a catalogue for discovery | Inspect `vw --help` on the system |
+| `rang` | System-facing commands and agent selection | [Command reference](reference.md) and [agent definitions](agents.md) |
+| `ao` | Software acquisition and management | [Everyday use](handbook.md) |
+| `vw` | Declarative views over command-line tools, with a catalogue for discovery | [Writing views](views.md) |
 
 Views describe how to present data and trigger commands rather than replacing
 the tools themselves. A view is not a new privilege boundary. Operations still
@@ -45,8 +45,10 @@ and the [release runbook](release.md).
 
 ## What is not implied by this design
 
-- The presence of a desktop live image does not establish desktop support on
-  an installed disk or on any particular physical machine.
+- The installer can offer a desktop session independently of the live-image
+  variant. If the graphical session cannot start, the system falls back to a
+  text session. VM test evidence does not establish GPU or peripheral support
+  on a particular physical machine.
 - Agent definitions do not imply that a provider is installed, authenticated
   or available offline.
 - The existence of a design or policy document does not imply that every

@@ -640,8 +640,8 @@ impl Io<'_> {
 
 /// `ao add|try|rm ...` as typed by the user (or by root). Exit codes: D03.14.
 pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let req = match parse(verb, args) {
-        Ok(r) => with_companions(r),
+    let (typed, req) = match parse(verb, args) {
+        Ok(r) => (r.names.clone(), with_companions(r)),
         Err(e) => {
             let _ = writeln!(err, "ao {}: {e}", verb.word());
             return 2;
@@ -651,6 +651,10 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if verb == Verb::Rm {
         if let Some(p) = first_protected(&req.names) {
             io.fail(&format!("ao rm: {p} is protected (the system needs it to boot, to log in, to install or to record changes); nothing was changed"));
+            return 1;
+        }
+        if let Err(msg) = desktop_free(&req.names, Path::new("/proc")) {
+            io.fail(&msg);
             return 1;
         }
     }
@@ -691,7 +695,12 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     }
     if !req.promote {
         match preflight(&req) {
-            Ok(summary) => io.say(&summary),
+            Ok(summary) => {
+                io.say(&summary);
+                if let Some(note) = desktop_note(&req, &typed, &format!("{}-desktop", product_id())) {
+                    io.say(&note);
+                }
+            }
             Err(msg) => {
                 io.fail(&msg);
                 return 1;
@@ -771,13 +780,55 @@ fn preflight(req: &Request) -> Result<String, String> {
 }
 
 /// An install of a vendor's package is an install of what that package is installed with
-/// as well (`Vendor::with`): one transaction, one commit, one rollback. Both halves do this
-/// to the request they parsed, so the names are the same wherever they are shown or used.
+/// as well (`Vendor::with`): one transaction, one commit, one rollback; and the desktop is the
+/// packages it is made of (`with_desktop`). Both halves do this to the request they parsed, so
+/// the names are the same wherever they are shown or used.
 fn with_companions(mut req: Request) -> Request {
+    let id = product_id();
+    if let Ok(set) = std::fs::read_to_string(format!("/usr/share/{id}/desktop.packages")) {
+        let world = if req.verb == Verb::Rm { Some(read(WORLD)) } else { None };
+        req.names = with_desktop(req.names, &format!("{id}-desktop"), &set, world.as_deref());
+    }
     if req.verb == Verb::Add {
         req.names = vendor::with_companions(&req.names);
     }
     req
+}
+
+/// The desktop has the name of a package, `<product id>-desktop` (X21.4), which stands here for
+/// the packages of `set` until the repository of the project has one of that name (T08.22). To
+/// remove it (`world`: the world file) is to remove those of them that are installed by name;
+/// if none is, the name stays, and is refused as any that is not installed.
+fn with_desktop(names: Vec<String>, desktop: &str, set: &str, world: Option<&str>) -> Vec<String> {
+    let of_it: Vec<&str> = set.split_whitespace().filter(|p| valid_name(p) && world.is_none_or(|w| names_in(w).contains(p))).collect();
+    let mut all: Vec<String> = Vec::new();
+    for name in &names {
+        let these = if name == desktop && !of_it.is_empty() { of_it.clone() } else { vec![name.as_str()] };
+        for n in these {
+            if !all.iter().any(|a| a == n) {
+                all.push(n.to_string());
+            }
+        }
+    }
+    all
+}
+
+/// What the plan of an `ao rm` says when the name of the desktop was `typed` and its packages took
+/// the place: the world file does not tell which of them somebody had asked for by name, so all go.
+fn desktop_note(req: &Request, typed: &[String], desktop: &str) -> Option<String> {
+    let stood = |names: &[String]| names.iter().any(|n| n == desktop);
+    (req.verb == Verb::Rm && stood(typed) && !stood(&req.names))
+        .then(|| format!("ao: {desktop} stands for all the packages of the route line, also one that was once installed by its own name; to keep one, name the others"))
+}
+
+/// Refuses to take sway away under a desktop that runs: it would run on, but neither its keys
+/// nor its launcher could open a terminal or end the session any more, whose programs are gone.
+fn desktop_free(names: &[String], proc: &Path) -> Result<(), String> {
+    let runs = || std::fs::read_dir(proc).is_ok_and(|d| d.flatten().any(|p| std::fs::read(p.path().join("comm")).is_ok_and(|c| c == b"sway\n")));
+    if names.iter().any(|n| n == "sway") && runs() {
+        return Err("ao rm: the desktop is running, and without these packages it could not even be left: log out of it, then log in on a text console (Ctrl+Alt+F2) and remove it there; nothing was changed".to_string());
+    }
+    Ok(())
 }
 
 /// A request that names a vendor's package is refused when it is a try: the repository's
@@ -2288,6 +2339,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if let Some(p) = first_protected(names) {
         return Err(format!("ao rm: {p} is protected (the system needs it to boot, to log in, to install or to record changes); nothing was changed"));
     }
+    desktop_free(names, Path::new("/proc"))?;
     let b = before_commit()?;
     let listed = names_in(&b.world);
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
@@ -2887,6 +2939,48 @@ mod tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_desktop_is_the_packages_it_is_made_of() {
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        let set = "sway\nfoot\n--root=/x\n";
+        let of = |l: &[&str], world| with_desktop(names(l), "os-desktop", set, world);
+        assert_eq!(of(&["os-desktop"], None), ["sway", "foot"]);
+        assert_eq!(of(&["foot", "os-desktop", "htop"], None), ["foot", "sway", "htop"]);
+        assert_eq!(of(&["htop"], None), ["htop"]);
+        // What the root half gets has been through this before.
+        assert_eq!(of(&["sway", "foot"], None), ["sway", "foot"]);
+        assert_eq!(of(&["os-desktop"], Some("bash\nfoot>1\n")), ["foot"]);
+        assert_eq!(of(&["os-desktop"], Some("bash\n")), ["os-desktop"]);
+    }
+
+    #[test]
+    fn removing_the_desktop_takes_packages_asked_for_by_name_too_and_says_so() {
+        // foot was there before the desktop: the world file has the same line for both.
+        let typed = args(&["os-desktop"]);
+        let mut req = parse(Verb::Rm, &typed).unwrap();
+        req.names = with_desktop(req.names, "os-desktop", "sway\nfoot\n", Some("bash\nfoot\nsway\n"));
+        assert_eq!(req.names, ["sway", "foot"]);
+        assert!(desktop_note(&req, &typed, "os-desktop").unwrap().contains("installed by its own name"));
+        // Named one by one there is nothing to say, nor when none is installed, nor at an install.
+        assert_eq!(desktop_note(&req, &args(&["sway", "foot"]), "os-desktop"), None);
+        assert_eq!(desktop_note(&parse(Verb::Rm, &typed).unwrap(), &typed, "os-desktop"), None);
+        let add = Request { verb: Verb::Add, ..req };
+        assert_eq!(desktop_note(&add, &typed, "os-desktop"), None);
+    }
+
+    #[test]
+    fn a_running_desktop_keeps_its_packages() {
+        let proc = std::env::temp_dir().join(format!("ao-desktop-{}", std::process::id()));
+        std::fs::create_dir_all(proc.join("7")).unwrap();
+        std::fs::write(proc.join("7/comm"), "swaybg\n").unwrap();
+        let sway = ["foot".to_string(), "sway".to_string()];
+        assert!(desktop_free(&sway, &proc).is_ok());
+        std::fs::write(proc.join("7/comm"), "sway\n").unwrap();
+        assert!(desktop_free(&sway, &proc).unwrap_err().contains("Ctrl+Alt+F2"));
+        assert!(desktop_free(&sway[..1], &proc).is_ok());
+        std::fs::remove_dir_all(&proc).unwrap();
     }
 
     #[test]

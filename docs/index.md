@@ -7,7 +7,7 @@
     <h2>An agent-first Linux system</h2>
     <p>Keep your shell, choose your agent, and turn command-line tools into task-oriented interfaces. Rang OS (Betta) starts from a small Alpine base and a conventional encrypted installation.</p>
     <div class="rang-actions">
-      <a class="rang-button rang-button--primary" href="https://github.com/gdassori/rangos#build-and-run">Build and boot</a>
+      <a class="rang-button rang-button--primary" href="getting-started.html">Get started</a>
       <a class="rang-button" href="architecture.html">Explore the architecture</a>
     </div>
   </div>
@@ -17,19 +17,27 @@
 
 <div class="rang-grid">
   <article class="rang-card">
+    <h3><a href="handbook.html">Everyday use</a></h3>
+    <p>Find applications, manage software, work in the launcher and customize your session.</p>
+  </article>
+  <article class="rang-card">
     <h3><a href="agents.html">Configure an agent</a></h3>
     <p>Choose, check and start an agent; define your own command-line integration.</p>
   </article>
   <article class="rang-card">
-    <h3><a href="theme.html">Make the system yours</a></h3>
-    <p>Manage your theme, UI scale and motion preferences.</p>
+    <h3><a href="reference.html">Command reference</a></h3>
+    <p>Find the responsibilities and command interfaces of rang, ao and vw.</p>
   </article>
   <article class="rang-card">
-    <h3><a href="recovery.html">Recover a machine</a></h3>
-    <p>Repair an installed system from the live medium, with careful recovery steps.</p>
+    <h3><a href="views.html">Write a view</a></h3>
+    <p>Build task-oriented interfaces using the view grammar and command catalogue.</p>
   </article>
   <article class="rang-card">
-    <h3><a href="building-documentation.html">Contribute to the project</a></h3>
+    <h3><a href="administration.html">Administer the system</a></h3>
+    <p>Manage configuration, backups, recovery and trust.</p>
+  </article>
+  <article class="rang-card">
+    <h3><a href="building-documentation.html">Contribute to the documentation</a></h3>
     <p>Build this book, verify your changes and request independent review.</p>
   </article>
 </div>
@@ -40,9 +48,11 @@
 | --- | --- |
 | `core-vm` | Virtual machines and automated tests |
 | `core-hw` | Laptop-oriented system without a graphical session |
-| `desktop` | Live image with a Wayland session; installed desktop is not yet available |
+| `desktop` | Live image with a Wayland session (an installed system can have it too: a choice of the installer, from any of the three) |
 
 <div class="rang-note" role="note"><p><strong>Start in a virtual machine.</strong> Rang OS is in development. A development build is not a released or certified system. Installation erases the selected disk; back up important data before using real hardware.</p></div>
+
+Prefer a different look? See [theme and UI scale](theme.md). If an installed system needs repair, follow the [recovery guide](recovery.md).
 
 ## Version and trust
 

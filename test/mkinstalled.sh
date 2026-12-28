@@ -1,9 +1,11 @@
 #!/bin/sh
 # Usage: DESKTOP=1 test/mkinstalled.sh <out.img> [passphrase-out-file]
-# DESKTOP=1 (T10.13, opt-in): also installs sway/grim/chromium/seatd + a test user and the
-# graphical smoke-test driver (see desktop_setup/desktop_report_extra below), for
-# test/qemu.py's desktopboot mode / test/smoke-desktop.sh, and what the film of a run needs
-# (F80, test/film-disk-guest.sh). Off by default: plain T02.15 disks are unaffected.
+# WITH_DESKTOP=1 (T08.22, opt-in): an installation with the desktop (desktop = "yes" in the
+# answers); otherwise one with what the installer does when nobody says.
+# DESKTOP=1 (T10.13, opt-in): the same, and also chromium, and the graphical smoke-test driver
+# (see desktop_setup/desktop_report_extra below), for test/qemu.py's desktopboot mode /
+# test/smoke-desktop.sh, and what the film of a run needs (F80, test/film-disk-guest.sh). Off by
+# default: plain T02.15 disks are unaffected.
 # T02.15 test helper (NOT the installer, T11.1): builds a classic installed-system disk
 # image, boot-ready for test/boot-disk.sh. One live-image boot (NET=1, a blank EXTRA_DISK):
 #   1. os-data-init lays out GPT + ESP + LUKS2 root (T04.12) and leaves it mounted at /mnt;
@@ -64,18 +66,21 @@ rm -f "$out"
 # ESP 512 MiB (D04.12) + root; the target package set is ~180 MiB installed (measured,
 # linux-firmware-none - no real hardware to support in a VM), so 1.25 GiB total is ample
 # and still well inside the "4 GiB or less, sparse" host budget.
-# DESKTOP=1 (T10.13, opt-in): also installs sway/chromium/... (below) for the graphical
-# smoke test; those add ~450 MiB installed, so the nominal disk is bigger too. Still sparse
-# (seek, no real write), so the host only pays for the bytes actually used.
+# The desktop adds some 300 MiB (`installer plan` says how much), and chromium of DESKTOP=1 as
+# much again, so the nominal disk is bigger too. Still sparse (seek, no real write), so the
+# host only pays for the bytes actually used.
 # SIZE_MIB=<n> (env var, optional, T05.2): another size, for a test that installs more onto
 # the built disk later (test/ao.sh).
 size_mib=${SIZE_MIB:-1280}
-desktop_pkgs=""
-if [ -n "${DESKTOP:-}" ]; then
+desktop_pkgs="" desktop_answer=""
+if [ -n "${DESKTOP:-}${WITH_DESKTOP:-}" ]; then
 	size_mib=${SIZE_MIB:-3072}
+	desktop_answer='desktop = "yes"'
+fi
+if [ -n "${DESKTOP:-}" ]; then
 	# tmux (F66): the driver runs `vw run` in tmux inside a foot window, to read from outside
 	# what the window shows before it takes the picture (test/smoke-views-guest.sh).
-	desktop_pkgs=" sway swaybg grim chromium seatd seatd-openrc font-dejavu foot tmux"
+	desktop_pkgs=" chromium tmux"
 fi
 dd if=/dev/zero of="$out" bs=1M count=0 seek=$size_mib 2>/dev/null
 doas_pkgs=""
@@ -101,9 +106,9 @@ export GUEST_FILES="$passf:/tmp/pass $userpassf:/tmp/userpass${MEDIUM_FILES:+ $M
 
 export EXTRA_DISK=$out
 export NET=1
-# apk downloads about 120 MB from the Alpine mirror (320 MB more with DESKTOP=1, chromium +
-# its dependencies): the default 60 s command timeout is too short on a slower link (F22).
-export CMD_TIMEOUT=${CMD_TIMEOUT:-$([ -n "${DESKTOP:-}" ] && echo 1200 || echo 600)}
+# apk downloads about 120 MB from the Alpine mirror (with DESKTOP=1 320 MB more, the desktop
+# and chromium): the default 60 s command timeout is too short on a slower link (F22).
+export CMD_TIMEOUT=${CMD_TIMEOUT:-$([ -n "$desktop_answer" ] && echo 1200 || echo 600)}
 
 # Host-side expected key hashes (D09.9): the guest script below checks its own
 # /etc/apk/keys (the live image's alpine-keys package) against these, so a key mismatch
@@ -118,7 +123,7 @@ keyhashes=$(sha256sum "$ROOT"/keys/alpine/*.rsa.pub | awk '{print $1}' | sort)
 overlay_hashes=$(cd "$ROOT/overlay" && find . -type f -exec sh -c 'echo "${1#.} $(sha256sum < "$1" | cut -d" " -f1)"' _ {} \; | tr '\n' ';')
 noverlay=$(cd "$ROOT/overlay" && find . -type f | wc -l)
 
-# --- DESKTOP=1 only (T10.13): test user + sway (headless wlroots backend) + the smoke-test
+# --- DESKTOP=1 only (T10.13): a sway of its own (headless wlroots backend) + the smoke-test
 # driver + a passwordless serial shell, so test/qemu.py's desktopboot mode can run the
 # graphical smoke test and pull the screenshots back out. None of this is overlay/ content
 # and none of it is installed by the real installer (T11.1) - it exists only on this
@@ -142,7 +147,6 @@ grep -qw os.film=1 /proc/cmdline || autologin=no
 FILMLOGIN
 # Nor may elogind, at boot (T05.3, install_boxes of the installer).
 rm -r /mnt/var/lib/elogind/linger
-[ -e /mnt/etc/init.d/seatd ] && ln -sf /etc/init.d/seatd /mnt/etc/runlevels/default/seatd
 
 # Fixed output size (headless backend, no real GPU/monitor - see the DRM-backend deviation
 # note below): deterministic PNG dimensions for the host-side check in test/smoke-desktop.sh.
@@ -255,8 +259,7 @@ SMOKEVIEW"
 	desktop_setup="$desktop_setup
 $view_files
 DEFAULT_USER=$DEFAULT_USER
-film_home=/mnt/home/$DEFAULT_USER
-film_views=\$film_home/.local/share/$PRODUCT_ID/views
+film_views=/mnt/home/$DEFAULT_USER/.local/share/$PRODUCT_ID/views
 $(cat "$TESTDIR/film-disk-guest.sh")
 cp /mnt/usr/local/share/smoke-views/services.view /mnt/usr/local/share/smoke-views/processes.view \"\$film_views/\"
 chroot /mnt chown -R $DEFAULT_USER:$DEFAULT_USER /home/$DEFAULT_USER"
@@ -303,11 +306,15 @@ if [ -x /usr/local/bin/smoke-driver.sh ]; then
 	# F80 found what does work: a plain VGA device (the bochs driver) with sway on the DRM
 	# backend and the pixman renderer, photographed from outside with QEMU's screendump. The
 	# film of a run is made so (test/film_record.py); this test keeps its own way.
-	su smoketest -c 'XDG_RUNTIME_DIR=/run/user/1000 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c /home/user/.sway-test' >/tmp/sway.log 2>&1 &
+	su smoketest -c 'XDG_RUNTIME_DIR=/run/user/1000 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+		export XDG_RUNTIME_DIR WLR_BACKENDS WLR_LIBINPUT_NO_DEVICES WLR_RENDERER
+		# The terminal looks as it does in the session of the product (session-sway).
+		rang theme os-dark; export XDG_CONFIG_DIRS=/usr/share/@ID@/xdg:/etc/xdg
+		exec sway -c /home/user/.sway-test' >/tmp/sway.log 2>&1 &
 fi
 DESKTOPREPORT
 )
-	desktop_report_extra=$(printf '%s' "$desktop_report_extra" | sed "s/smoketest/$DEFAULT_USER/g")
+	desktop_report_extra=$(printf '%s' "$desktop_report_extra" | sed "s/smoketest/$DEFAULT_USER/g; s/@ID@/$PRODUCT_ID/g")
 fi
 
 # --- DOAS=1 only (T10.12): test scaffolding, never written by the real installer. The rule
@@ -348,6 +355,7 @@ user_password_file = "/tmp/userpass"
 packages_extra = "$desktop_pkgs$doas_pkgs$more_pkgs"
 $serial_answer
 $keyboard_answer
+$desktop_answer
 ANSWERS
 ${MEDIUM_SETUP:-}
 install_start=\$(date +%s)
