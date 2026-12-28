@@ -5,10 +5,12 @@ The decisions are in `plan/design/06-agent.md` (D06.4, and D06.7 for the environ
 
 Status: `rang agent list`, `use`, `check`, `login`, `start` and `ask` work as described here.
 One definition is shipped, Claude Code (`claude`); `smith`, the system's own small agent, is not
-written yet. What a definition says and nothing acts on so far: `context` (no file is written
-for the agent), `needs` and the capabilities other than `interactive`, `oneshot` and `model`
-(there is no routing between agents yet), and `perm` (there is no approval broker yet). A
-`route` other than `apk` is printed as the command to run, not run. `rang agent ask` has no
+written yet. `context` does not write an instructions file for the agent. The `needs`, `oneshot`
+and `cost` declarations also help decide whether a command-not-found lookup can ask the active
+agent locally; there is no general routing between agents. An approval broker exists as
+`rang priv`, but the definition's `perm` field does not automatically route actions through it.
+The declarations do not enforce network isolation or sandboxing. A `route` other than `apk`
+is printed as the command to run, not run. `rang agent ask` has no
 budget and keeps no record of what a call cost. The agents run as your user with no sandbox
 around them.
 
@@ -21,7 +23,7 @@ An agent is one file, `<id>.agent`:
 | `/usr/share/<product id>/agents.d/` | the system's: `claude.agent` |
 | `~/.config/<product id>/agents.d/` | yours |
 
-`<product id>` is `ID` of `/etc/os-release`. The shipped definition is also built into `rang`,
+`<product id>` is `PRODUCT_ID` of the build recipe, compiled into `rang`. The shipped definition is also built into `rang`,
 which uses that copy on a system where the file is missing; `rang agent list` says which one
 was read.
 
