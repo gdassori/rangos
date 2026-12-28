@@ -916,7 +916,6 @@ mod tests {
         }
         let d = dir("third");
         let (a, b) = two(&d, &["bank", "card", "mail", "wifi"]);
-        a.sync().unwrap(); // the remote is a merge ahead of it, if the two were made in two different seconds
         for n in ["bank", "wifi", "mail", "card"] {
             keep(&a, n, &format!("{n} of a"));
             keep(&b, n, &format!("{n} of b"));
