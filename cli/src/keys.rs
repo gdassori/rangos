@@ -121,6 +121,12 @@ mod tests {
     }
 
     #[test]
+    fn printed_keys_match_the_documented_tables() {
+        assert_eq!(printed(Some(SHIPPED), false), include_str!("../../docs/keys-desktop.txt"));
+        assert_eq!(printed(None, false), include_str!("../../docs/keys-tty.txt"));
+    }
+
+    #[test]
     fn the_keys_of_the_desktop_come_from_the_configuration_as_shipped() {
         let rows = desktop(SHIPPED);
         let of = |what: &str| rows.iter().filter(|(w, _)| w == what).map(|(_, keys)| keys.as_str()).collect::<Vec<_>>();

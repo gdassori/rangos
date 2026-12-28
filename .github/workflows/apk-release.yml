@@ -1,0 +1,198 @@
+name: apk-release
+
+# A protected signing approval must never hold the vm/report concurrency group.
+# Only a successful trusted main run can reach this separate opt-in workflow.
+on:
+  workflow_run:
+    workflows: [vm]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: apk-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') && vars.APK_PUBLISH_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      digest: ${{ steps.plan.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Compare green main inputs with current main and published marker
+        id: plan
+        run: |
+          set -euo pipefail
+          digest=$(python3 scripts/apk-site-stage --fingerprint HEAD)
+          git fetch --depth=1 origin main
+          # A newer plan-only heartbeat must not strand a tested release;
+          # require identical relevant source inputs instead of equal commit ids.
+          if [ "$digest" != "$(python3 scripts/apk-site-stage --fingerprint FETCH_HEAD)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --depth=1 origin gh-pages
+          previous=""
+          if git cat-file -e FETCH_HEAD:apk/source.sha256 2>/dev/null; then
+            previous=$(git show FETCH_HEAD:apk/source.sha256)
+            [[ "$previous" =~ ^[0-9a-f]{64}$ ]]
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          if [ "$previous" = "$digest" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  sign:
+    needs: plan
+    if: ${{ needs.plan.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: apk-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Recheck reviewed inputs and prepare tools before exposing key
+        env:
+          SOURCE_DIGEST: ${{ needs.plan.outputs.digest }}
+        run: |
+          set -euo pipefail
+          . ./recipe.conf
+          git fetch --depth=1 origin main
+          [ "$SOURCE_DIGEST" = "$(python3 scripts/apk-site-stage --fingerprint HEAD)" ]
+          [ "$SOURCE_DIGEST" = "$(python3 scripts/apk-site-stage --fingerprint FETCH_HEAD)" ]
+          python3 scripts/apk-build-channels --product-id "$PRODUCT_ID" --check packaging
+          scripts/apk-release-stage --prepare
+          git clone --quiet --depth=1 --filter=blob:none --sparse --branch gh-pages \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/previous-site"
+          git -C "$RUNNER_TEMP/previous-site" sparse-checkout set apk
+      - name: Build and verify both channels offline
+        env:
+          KEY_NAME: ${{ vars.APK_SIGNING_KEY_NAME }}
+          PIN_SHA256: ${{ vars.APK_PUBLIC_SHA256 }}
+          PRIVATE_KEY_B64: ${{ secrets.APK_SIGNING_KEY_B64 }}
+          SOURCE_DIGEST: ${{ needs.plan.outputs.digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$KEY_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+@-]*\.rsa$ ]]
+          [[ "$PIN_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [ -n "$PRIVATE_KEY_B64" ]
+          pin="keys/apk/$KEY_NAME.pub"
+          [ -f "$pin" ] && [ ! -L "$pin" ]
+          [ "$(sha256sum "$pin" | cut -d' ' -f1)" = "$PIN_SHA256" ]
+          keydir=$(mktemp -d "$RUNNER_TEMP/apk-key.XXXXXX")
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s' "$PRIVATE_KEY_B64" | base64 -d > "$keydir/$KEY_NAME"
+          unset PRIVATE_KEY_B64
+          cp "$pin" "$keydir/$KEY_NAME.pub"
+          previous="$RUNNER_TEMP/previous-site/apk"
+          mkdir -p "$previous"
+          scripts/apk-release-stage packaging "$keydir/$KEY_NAME" "$PIN_SHA256" "$SOURCE_DIGEST" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/apk-publication" "$previous"
+      - name: Upload only the public static tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-publication
+          path: ${{ runner.temp }}/apk-publication/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Same group as the report publisher, only for this short write job.
+    concurrency:
+      group: gh-pages-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pages: write
+    outputs:
+      changed: ${{ steps.stage.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: site-pub
+          sparse-checkout: apk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-publication
+          path: ${{ runner.temp }}/apk-publication
+      - name: Recheck source and stage both channels, preserving snapshots and reports
+        id: stage
+        env:
+          SOURCE_DIGEST: ${{ needs.plan.outputs.digest }}
+          KEY_NAME: ${{ vars.APK_SIGNING_KEY_NAME }}
+          PIN_SHA256: ${{ vars.APK_PUBLIC_SHA256 }}
+        run: |
+          set -euo pipefail
+          . ./recipe.conf
+          git fetch --depth=1 origin main
+          [ "$SOURCE_DIGEST" = "$(python3 scripts/apk-site-stage --fingerprint HEAD)" ]
+          if [ "$SOURCE_DIGEST" != "$(python3 scripts/apk-site-stage --fingerprint FETCH_HEAD)" ]; then
+            echo "Reviewed packaging has changed; wait for its green main run"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$KEY_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+@-]*\.rsa$ ]]
+          pin="keys/apk/$KEY_NAME.pub"
+          [ "$(sha256sum "$pin" | cut -d' ' -f1)" = "$PIN_SHA256" ]
+          python3 scripts/apk-site-stage "$RUNNER_TEMP/apk-publication" site-pub "$ARCH" "$pin" "$SOURCE_DIGEST"
+          git -C site-pub add -A -- apk/stable apk/beta apk/keys apk/source.sha256
+          if git -C site-pub diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git -C site-pub -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "apk: publish stable and beta ($SOURCE_DIGEST)" # privacy-check: allow (Actions bot no-reply address, not personal)
+            # Normal fast-forward push only, never modify main.
+            git -C site-pub push origin HEAD:gh-pages
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Request Pages build
+        if: steps.stage.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent \
+            || echo "::warning::Pages build request refused; checking whether it was already triggered"
+
+  visible:
+    needs: [plan, publish]
+    if: ${{ needs.publish.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Poll outside the shared Pages-write group so reports are not delayed.
+    permissions: {}
+    steps:
+      - name: Verify static source marker
+        env:
+          SOURCE_DIGEST: ${{ needs.plan.outputs.digest }}
+        run: |
+          set -euo pipefail
+          url="https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/apk/source.sha256"
+          for i in $(seq 1 60); do
+            if [ "$(curl -fsS --max-time 10 "$url?check=$i-$RANDOM" || true)" = "$SOURCE_DIGEST" ]; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::published source marker did not become visible"
+          exit 1

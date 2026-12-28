@@ -387,6 +387,22 @@ gets `Mod+a`, which is not bound yet. `rang keys [--json]` prints the bindings o
 sway, in which a line `#: <what it does>` stands before those of one action, and the keys inside the launcher,
 from the table that its `F1` shows. T08.7 compares both with this table.
 
+**Shipped binding check (T08.7).** The table below describes the design, including actions
+that are not implemented yet; it is not a claim that every row has a vendor binding.
+The exact currently shipped desktop and launcher help is recorded in
+[`docs/keys-desktop.txt`](../../docs/keys-desktop.txt) and
+[`docs/keys-tty.txt`](../../docs/keys-tty.txt). The latter is the launcher on a system
+without sway, not a listing of all tmux commands. The desktop help follows Q08.5(a):
+`Mod+Space` and `Mod+d` are the launcher; `Mod+a` is reserved for the agent window.
+The separate floating Shell, Lock, screenshot, notification, media/brightness and
+desktop Key help rows below are not vendor sway bindings yet. Keep those documented
+as planned, not as shortcuts that work today. The check compares the actual
+`rang keys` output with the two docs files, and counts all vendor `bindsym` chords
+within each mode, including the resize mode. Personal sway includes and runtime
+binding state are outside this check; `get_binding_state` reports a mode, not the
+binding table. New implemented bindings must update the docs files and pass the check.
+
+
 | Action | Desktop (sway) | TTY (tmux) |
 |---|---|---|
 | Terminal | `Mod+Return` (foot) | `M-Enter` (in tmux: new shell window; in the launcher on vt1, empty box: the account's login shell with `-l`, D08.10) |
@@ -816,8 +832,9 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 **As built, T08.16 (2026-12-26).**
 - The argv of the choice are the `install_argv` and `try_argv` of `ao which --json`, which has the package as
   `target` (the field `package` asked for above is not added a second time). `ao` is asked on Enter, never while
-  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. What `ao` cannot
-  install (`@box`, a route that is a stub) has no choice: the footer gives `ao`'s reason, and before Enter it says
+  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. An entry marked
+  `@box` has no `[t]` either (since T05.9: `ao --sandbox`). What `ao` cannot
+  install (a repository it does not have) has no choice: the footer gives `ao`'s reason, and before Enter it says
   `see whether ao can install <name>`, not that it will.
 - After an install the command runs from the login `PATH` or, when it is not there, from where `ao which` finds it
   (the shims of mise). Only `a`, `t` and `Esc` answer the choice; other keys leave it.
@@ -981,7 +998,7 @@ exits non-zero under 7:1 for text pairs; `rang theme --json`, `rang theme contra
 documented fields (`test/run.sh` where possible). Out of scope: icon themes.
 
 ### T08.7 Keybinding table check
-Depends: T08.3. Done-check: `rang keys` output equals the table of D08.9 (checked by a diff against a docs file) and `swaymsg -t get_binding_state` shows no duplicate bindings.
+Depends: T08.3, T03.10. Done-check: `rang keys` output equals the table of D08.9 for shipped bindings (checked by a diff against the docs files); the vendor sway configuration has no duplicate key within a mode (counted in the file; `swaymsg -t get_binding_state` only names the mode).
 
 ### T08.8 Retired (ruling 1.25/X21.8/X21.9): "Agent-shell session on core-vm" (boot-time tmux,
 2 windows) assumed the agent-as-shell design. Replaced by `rang session` on demand (D08.2);

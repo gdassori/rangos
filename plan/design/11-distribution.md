@@ -103,7 +103,8 @@ local-model catalogue (6), networking stack (3).
   Since F136: a protective MBR and a GPT (xorriso `-efi-boot-part --efi-boot-image`) whose one ESP is the very file the
   El Torito entry leads to, so there is one copy and the ISO grew by 32 KiB. The rest of the ISO is in two more entries
   ("Gap0", "Gap1", read-only basic data). The GUIDs come from the time of the build: the same in every copy of one build,
-  so all sticks of one build count as the live medium and none is offered as a target. On a stick larger than the ISO the
+  so all sticks of one build count as the live medium and none is offered as a target; nor is a disk of which it cannot be
+  told whether it is the medium (D04.12, F141). On a stick larger than the ISO the
   backup GPT is where the main one says it is, at the end of the image and not of the stick: the firmware and the kernel
   take the main one, `sgdisk -v` names it as a problem. Rejected: `-append_partition` (the same table and size, but the
   ESP is then no file of the ISO any more).

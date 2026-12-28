@@ -10,12 +10,14 @@
 #   - The default variant started as a USB disk, on a stick of the size of the ISO and on a
 #     larger one, where the backup is not at the end of the stick. The installer there lists
 #     another disk and not the stick, and os-data-init refuses to erase it. A disk of which
-#     it cannot be said whether it is the stick is not listed (F141).
+#     it cannot be told whether it is the stick is not listed and not erased (F141): here one
+#     that is blank but for its sector 1, where the partition table begins, which cannot be
+#     read. test/boot-medium.sh has all the other ways to fail.
 # The start as a CD is in test/variant-outputs.sh. Needs out/ of every variant, docker, /dev/kvm.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
-unset VARIANT SOURCE_DATE_EPOCH IMAGE EXTRA_DISK EXTRA_DISK2 DIRECT NET LIVE_FIRST DISK_BUS
+unset VARIANT SOURCE_DATE_EPOCH IMAGE EXTRA_DISK EXTRA_DISK2 BAD_SECTOR DIRECT NET LIVE_FIRST DISK_BUS
 . ./recipe.conf
 fail=0
 ok() { echo "ok   - $*"; }
@@ -106,6 +108,8 @@ cp "$tmp/same/stick.iso" "$tmp/larger/stick.iso"
 cp "$iso" "$tmp/whole/stick.iso"
 truncate -s +64M "$tmp/larger/stick.iso" "$tmp/whole/stick.iso"
 truncate -s 1G "$tmp/disk.img"
+truncate -s 64M "$tmp/bad.img"
+bad_sum=$(sha256sum < "$tmp/bad.img")
 cp "$tmp/larger/stick.iso" "$tmp/image.iso"
 out=$(tool sgdisk -v image.iso 2>&1)
 if printf '%s\n' "$out" | grep -q '^Identified 1 problems' && printf '%s\n' "$out" | grep -q '^Problem: The secondary header'; then
@@ -115,28 +119,31 @@ else
 fi
 
 # What the guest says of the stick, /dev/sda: not write-protected, its partitions as the kernel
-# reads them, and the two answers of the installer. The disk on virtio is one it may list.
+# reads them, and the two answers of the installer. Of the disks on virtio it may list the first.
 # The kernel finds a USB disk a second or more after its port, and the system does not wait for
 # it: under KVM it is ready first. So it is waited for here, up to its last partition.
 guest='i=0; until [ -b /dev/sda3 ] || [ "$i" -ge 300 ]; do i=$((i + 1)); sleep 0.1; done
 [ -b /dev/sda3 ] || { echo "no /dev/sda3 after 30 s:"; ls /sys/block /sys/bus/usb/devices; dmesg | grep -i "usb\|scsi\|sd " | tail -n 20; }
 cat /sys/block/sda/ro; ls /sys/block/sda | grep -c "^sda"; installer disks | cut -f1 | sort | tr "\n" " "; echo
-echo drill > /tmp/p; /usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/sda > /tmp/said 2>&1; echo "status $?: $(tail -n 1 /tmp/said)"
+echo drill > /tmp/p
+for d in sda vdb; do /usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/$d > /tmp/said 2>&1; echo "status $?: $(tail -n 1 /tmp/said)"; done
 q() { /usr/libexec/os/os-data-init --is-boot-medium "$1" 2>/dev/null; echo "$1: $?"; }
-mknod /tmp/gone b 8 240; q /dev/sda; q /dev/vda; q /tmp/gone
+mknod /tmp/gone b 8 240; q /dev/sda; q /dev/vda; q /dev/vdb; q /tmp/gone
 printf "#!/bin/sh\\nexit 2\\n" > /tmp/q; chmod 755 /tmp/q; mount --bind /tmp/q /usr/libexec/os/os-data-init; echo "listed: $(installer disks | wc -l)"'
 want="0
 3
 vda 
 status 1: os-data-init: refusing: /dev/sda looks like the boot medium
+status 1: os-data-init: refusing: it cannot be told whether /dev/vdb is the boot medium: sector 1 of /dev/vdb cannot be read; nothing was changed
 /dev/sda: 0
 /dev/vda: 1
+/dev/vdb: 2
 /tmp/gone: 2
 listed: 0"
 for case in "same:no El Torito record" "larger:64 MiB larger, no El Torito record" "whole:64 MiB larger, as dd leaves it"; do
-	out=$(IMAGE=$tmp/${case%%:*}/stick.iso ISO_AS_DISK=1 EXTRA_DISK=$tmp/disk.img test/run.sh "$guest" < /dev/null) && rc=0 || rc=$?
-	if [ "$rc" = 0 ] && [ "$out" = "$want" ]; then
-		ok "a stick (${case#*:}) starts; the installer offers the other disk only, os-data-init refuses the stick, and no disk is offered when it cannot be told which one that is"
+	out=$(IMAGE=$tmp/${case%%:*}/stick.iso ISO_AS_DISK=1 EXTRA_DISK=$tmp/disk.img EXTRA_DISK2=$tmp/bad.img BAD_SECTOR=1 test/run.sh "$guest" < /dev/null) && rc=0 || rc=$?
+	if [ "$rc" = 0 ] && [ "$out" = "$want" ] && [ "$(sha256sum < "$tmp/bad.img")" = "$bad_sum" ]; then
+		ok "a stick (${case#*:}) starts; the installer offers the blank disk only, os-data-init refuses the stick and a disk whose table cannot be read, and no disk is offered when it cannot be told which one the stick is"
 	else
 		bad "a stick (${case#*:}), test/run.sh ended with $rc: $(printf '%s\n' "$out" | tail -n 40)"
 	fi

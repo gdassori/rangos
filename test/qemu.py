@@ -164,7 +164,12 @@ class Vm:
             # A second one (T11.3: the disk an install must leave alone).
             extra_disk2 = os.environ.get("EXTRA_DISK2")
             if extra_disk2:
-                args += ["-drive", f"file={extra_disk2},format=raw,if=none,id=extra2",
+                drive = f"file={extra_disk2},format=raw"
+                if os.environ.get("BAD_SECTOR"):  # its reads end with EIO (F141)
+                    drive = (f"driver=raw,file.driver=blkdebug,file.image.driver=file,file.image.filename={extra_disk2}"
+                             ",file.inject-error.0.event=none,file.inject-error.0.iotype=read,file.inject-error.0.errno=5"
+                             f",file.inject-error.0.sector={os.environ['BAD_SECTOR']}")
+                args += ["-drive", f"{drive},if=none,id=extra2",
                          "-device", "virtio-blk-pci,drive=extra2"]
         args += live_device
         args += extra  # more arguments of QEMU, for a script of the "drive" mode (T08.1)
