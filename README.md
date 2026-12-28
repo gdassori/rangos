@@ -54,7 +54,8 @@ The build is reproducible: two builds of the same commit in the same image mode 
 byte for byte. The only time in them is `SOURCE_DATE_EPOCH`, by default the time of the commit.
 `./build.sh verify` checks it: it builds a second time, from scratch, into `out/.verify/`, and
 prints `UKI identical` and the SHA-256, or the first section of the UKI that differs
-(`scripts/uki-diff` compares two UKIs).
+(`scripts/uki-diff` compares two UKIs). `./build.sh verify-root` is the short form: it makes only the
+root filesystem again, with the programs already compiled, and names the files that differ.
 
 `./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
 (`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
