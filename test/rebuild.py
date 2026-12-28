@@ -152,7 +152,7 @@ cmp {NEW} /dev/zero 2>&1 | sed 's/^/CMP: /'; ls /tmp | sed 's/^/TMP: /'
     check("the review names what decides who is root and is not in a fresh installation, and nothing else",
           sorted(line.strip() for line in shown if line.strip()) == ["a rule in doas.d/30-uptime.conf: permit nopass :wheel as root cmd /usr/bin/uptime", "a second account that can log in: visitor (it gets no password here)", "a service that starts: default/sshd"], look)
     check("and the files that changed since the first commit", all(f" {f}" in look.partition("changed since its first commit")[2] for f in ("app.conf", "motd", "securetty", "apk/world.lock")), look)
-    check("another commit than the one that was looked at is refused", rc(out, "other") == "1" and f"is {commit}, not 0000" in said(out, "other"), out)
+    check("another commit than the one that was looked at is refused", rc(out, "other") == "1" and f"is {commit}, not the 0000" in said(out, "other"), out)
     check("a submodule and a link where the installation writes are refused, by name", rc(out, "kinds") == "1" and "mod is a repository of its own" in said(out, "kinds") and "hostname is a link" in said(out, "kinds"), out)
     check("Done-check: a repository with a secret in an old commit is refused, by name", rc(out, "secret") == "1" and "shadow: " in said(out, "secret"), out)
     check("a key only the repository brings is refused until the person allows it", rc(out, "key") == "1" and "other.rsa.pub, NOT a key of this medium" in said(out, "key") and "from_keys" in said(out, "key"), out)
@@ -222,13 +222,13 @@ def its_first_start(q, commit, old):
             return
         out = m.run(rf"""
 g() {{ doas git -C /etc "$@"; }}
-doas true; rang diff; echo "DIFF: $?"
+doas /usr/libexec/os/ao-priv diff; echo "DIFF: $?"  # what rang diff names for all of it
 echo "NAME: $(hostname)"; echo "LOCK: $(sha256sum < /etc/apk/world.lock | cut -d' ' -f1)"
 echo "STATUS: $(g status --porcelain | wc -l)"; echo "OWN: $(g diff --name-only {commit} HEAD | xargs)"; echo "COUNT: $(g rev-list --count HEAD)"
 i=0; until [ -s /etc/ssh/ssh_host_ed25519_key.pub ] || [ $i -ge {int(30 * SLOW)} ]; do i=$((i + 1)); sleep 1; done
 echo "ID: $(cat /etc/machine-id)"; echo "KEY: $(cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub)"
 echo "UUIDS: $(grep -o 'UUID=[^[:space:]]*' /etc/fstab | xargs)"; echo "REAL: $(doas blkid | grep -o ' UUID="[^"]*"' | tr -d '" ' | xargs)"
-echo "RUNS: $(jq -n 1) $(doas -n uptime >/dev/null 2>&1; echo $?) $(command -v age) $(cat /etc/motd) $(ls /etc/securetty 2>&1 | grep -c 'No such')"
+echo "RUNS: $(echo $(jq -n 1) $(doas -n /usr/bin/uptime >/dev/null 2>&1; echo $?) $(command -v age) $(cat /etc/motd) $(ls /etc/securetty 2>&1 | grep -c 'No such'))"
 """, 180)
         check("Done-check: rang diff is clean on the first start", field(out, "DIFF") == "0", out)
         check("Done-check: the world.lock is still that of the old machine", field(out, "LOCK") == field(old, "LOCK").split()[0], out)
