@@ -333,7 +333,7 @@ CI KVM probe. Detail and decisions: `plan/design/10-quality.md`.
 
 ### T10.10 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary [M1]
 Independent review at each milestone exit (from old plan 5.1): a fresh reader checks the tree against `plan/tasks.md`; findings triaged A/B in the Diary. Detail and decisions: `plan/design/10-quality.md`.
-- Status: [ ]
+- Status: [~] started 2026-12-28 on branch task/T10.10: M1 and M2, by a fresh reader who has written nothing here
 - Depends: none
 - Done-check: the review file is committed and every B finding is closed or carried with an owner.
 - Out of scope: fixing A findings.
