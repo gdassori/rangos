@@ -817,7 +817,7 @@ Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-ima
 
 ### T11.7 `usb.sh` / `rang usb write` with verification [M4]
 `usb.sh` / `rang usb write` with verification. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [~] PR 134, 45d88dc: `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Codex's three points and the first failed run (52302602862: the test's preparation, not the program) are corrected; run 52314992584 is green, 108 of 108, Codex's second look found no blocker; not merged yet. A real stick is not tried: for the owner
+- Status: [~] merged as c1b1d96 (PR 134, run 52314992584 green, 108 of 108; Codex's second look without a blocker): `rang usb write` and the `usb.sh` of a release are one script, checked from the root key down, and only checked pieces are written; `test/usb-write.sh` 108 ok, `test/release.sh` 48, `test/usb-guest.sh` 10. Open: a real stick, for the owner
 - Depends: T11.5, T03.10
 - Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
 - Out of scope: the live-USB persistence layout (T04.7); the release workflow (T11.5).
@@ -916,7 +916,7 @@ Free text goes to the active agent only on an explicit Enter on the agent row, a
 
 ### T02.14 `secureboot-hook` end-to-end on the installed system [M4]
 `secureboot-hook` end-to-end on the installed system (D02.9). Detail and decisions: `plan/design/02-boot-image.md`.
-- Status: [~] PR 136 (Codex), ff19064: run 52314024316 green, 107 of 107, `test/kernel-upgrade.sh` 50 checks; my review has no blocker; not merged yet
+- Status: [x] 2026-12-28 merged as 71d3dc5 (PR 136, Codex; run 52314024316 green, 107 of 107): `test/kernel-upgrade.sh` 50 checks: two real changes of linux-lts, both images signed and the older one the same bytes; without the machine's key the hook refuses (status 1) and nothing changes; `apk del linux-lts` ends with 0, runs the hook and leaves both images
 - Depends: T02.7, T09.4 (machine db key), T04.12 (redesigned installer disk layout)
 - Done-check: (reworded 2026-12-28: D02.9 as built by T02.18 and T09.13 has one hook, `boot-image`, and no `secureboot.conf`) on an installed QEMU disk a real change of `linux-lts` makes a new `/boot/efi/Alpine/linux-lts.efi` that `sbverify --cert db.crt` accepts, and the image before it stays as `linux-lts.efi.bak`, the same bytes and still accepted; a second real change does so again; without the machine's key the hook refuses and both images stay as they were; `apk del linux-lts` runs the hook without error and both images stay.
 - Out of scope: Secure Boot enrolment itself (T09.4).
