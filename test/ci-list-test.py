@@ -18,6 +18,11 @@ Usage: test/ci-list-test.py
      the reason (F121).
   4. A list with no drop-in directory runs as before, and the lists of this repository
      are valid and hold this test.
+  5. A command that hangs (F125): it is stopped at the limit with the whole of its process
+     group and with its container, but with no other container; it counts as a failure, the
+     commands after it run; of the serial log nothing is printed, only which known marker of
+     the tests came last, and nothing of an older command's. Whatever is in the place of that log, the
+     command is ended; and without a list of the containers from before, none is killed.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import json
@@ -25,6 +30,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -48,13 +54,13 @@ def write(path, text):
         f.write(text)
 
 
-def runner(*args, cwd, summary=""):
+def runner(*args, cwd, summary="", limit=None, **env):
     """The runner in <cwd>. Its own output is captured, never passed on: the `ok` lines and
     the `::group::` markers of the made-up commands are not checks of this test."""
     return subprocess.run(
         [sys.executable, RUNNER, *args],
-        cwd=cwd, env={**os.environ, "GITHUB_STEP_SUMMARY": summary},
-        capture_output=True, text=True, check=False,
+        cwd=cwd, env={**os.environ, "GITHUB_STEP_SUMMARY": summary, **env},
+        capture_output=True, text=True, check=False, timeout=limit,
     )
 
 
@@ -254,6 +260,113 @@ def test_plain(tmp):
           firsts and firsts == list(range(firsts[0], len(lines))), r.stdout)
 
 
+# Stands in for docker: a container is a file in $BOXES with its mount; `run` waits until it
+# is gone, whatever signal comes, as the client does while the container runs. `ps` fails the
+# first time if the command said so.
+DOCKER = """#!/bin/sh
+case $1 in
+  run) trap '' TERM; echo "$PWD/out" > "$BOXES/mine"; while [ -e "$BOXES/mine" ]; do sleep 0.1; done; exit 137 ;;
+  ps) ! rm "$BOXES.fail" 2>/dev/null || exit 1; cd "$BOXES" && for c in *; do echo "$c $(cat "$c")"; done ;;
+  kill) rm "$BOXES/$2" ;;
+esac
+"""
+
+
+def test_hang(tmp):
+    hang = "echo hang >> ran; echo 'ok   - one'; {} sleep 300 & echo $! > pid; docker run; echo after >> ran; sleep 300"
+    top = tree(tmp, "hang", {
+        "t/ci.list": hang.format("") + "\nmkdir -p out/test; echo old-line > out/test/serial.log; " + says("two") + "\n",
+        # A secret with a colour in it, in base64, and one that is in no file; then one in the clear.
+        "t/ci.d/a.list": hang.format("umask 077; mkdir -p out/test; echo hunter22 > out/test/a.pass; printf 'OS-READY\\r\\n\\033[0m@@B42@@\\r\\nhun\\033[1mter22\\r\\naHVudGVyMjI=\\r\\nKEY: 4711\\r\\nX-RC=0 more\\r\\n' > out/test/serial.log;") + "\n",
+        "t/ci.d/b.list": hang.format("umask 077; echo hunter22 > out/test/b.pass; echo 'typed hunter22' > out/test/serial.log;") + "\n",
+        "t/ci.d/c.list": hang.format(":;") + "\n" + says("three") + "\n",
+        "bin/docker": DOCKER, "boxes/other": "/somewhere/else\n", "boxes/near": f"{tmp}/hang-not\n",
+    })
+    os.chmod(os.path.join(top, "bin/docker"), 0o755)
+    start = time.monotonic()
+    r = runner("t/ci.list", "out/res", cwd=top, CI_LIST_LIMIT="1", BOXES=os.path.join(top, "boxes"),
+               PATH=os.path.join(top, "bin") + ":" + os.environ["PATH"])
+    took = time.monotonic() - start
+    parts = r.stdout.split("::group::")[1:]
+    check("a hang: the commands after it run, and nothing of it goes on", ran(top) == ["hang", "two", "hang", "hang", "hang", "three"], str(ran(top)))
+    check("a hang: each is stopped at the limit", took < 60 and r.returncode == 1, f"{took:.0f} s, exit {r.returncode}: {r.stderr[-300:]}")
+    try:
+        with open(os.path.join(top, "out", "res.json"), encoding="utf-8") as f:
+            results = [(x["result"], x["ok"], x["fail"]) for x in json.load(f)]
+    except (OSError, ValueError) as e:
+        results = str(e)
+    check("a hang: it counts as a failure, with a check of its own", results == [("fail", 1, 1), ("pass", 1, 0), ("fail", 1, 1), ("fail", 1, 1), ("fail", 1, 1), ("pass", 1, 0)], str(results))
+    with open(os.path.join(top, "pid"), encoding="utf-8") as f:
+        pid = int(f.read())
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            alive = f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        alive = False
+    check("a hang: a process it left in the background is ended too", not alive, str(pid))
+    left = sorted(os.listdir(os.path.join(top, "boxes")))
+    check("a hang: its container is ended, one that is not on this directory stays", left == ["near", "other"], str(left))
+    if len(parts) != 6:
+        check("a hang: one block per command", False, r.stdout)
+        return
+    check("a hang: without a serial log it says so", "ci-list: no serial log of this command" in parts[0], parts[0])
+    check("a hang: the last marker of the tests in the serial log is said", "ci-list: the last known marker in out/test/serial.log: a script of the test had begun in the guest\n" in parts[2], parts[2])
+    said = [x for part in parts[2:4] for x in part.split("\n", 1)[1].splitlines() if "FAIL - ci-list" not in x]
+    check("a hang: no other line of the serial log is printed, plain, coloured or encoded",
+          not [x for x in said if any(w in x for w in ("hun", "ter22", "aHVu", "4711", "more"))], str(said))
+    check("a hang: a serial log without a marker", "ci-list: no known marker in out/test/serial.log\n" in parts[3], parts[3])
+    check("a hang: the log of an earlier command is not taken for its own", "no serial log" in parts[4], parts[4])
+
+
+def test_hang_odd(tmp):
+    """What is in the way of the diagnosis is not in the way of the end (F125)."""
+    odd = {
+        "a fifo": ("mkfifo out/test/serial.log", "is not a file"),
+        "a link": ("echo OS-READY > other; ln -s ../../other out/test/serial.log", "cannot be read"),
+        "a directory": ("mkdir out/test/serial.log", "cannot be read"),
+    }
+    for what, (cmd, says_so) in odd.items():
+        top = tree(tmp, "odd-" + what.replace(" ", "-"), {"t/ci.list": f"mkdir -p out/test; {cmd}; sleep 300\n{says('two')}\n"})
+        try:
+            r = runner("t/ci.list", "out/res", cwd=top, limit=30, CI_LIST_LIMIT="1").stdout
+        except subprocess.TimeoutExpired:
+            r = "the runner itself hangs"
+        check(f"a hang with {what} in the place of the serial log: it is stopped, and the next command runs",
+              ran(top) == ["two"] and says_so in r and "marker" not in r, r)
+
+    # <n> bytes of filling put the start of the last MiB between `x` and the word after it.
+    cut = "(printf 'OS-READY\\n%s'; head -c {} /dev/zero | tr '\\0' '\\n') > out/test/serial.log"
+    none, up = "ci-list: no known marker in ", "ci-list: the last known marker in out/test/serial.log: the guest was up\n"
+    for what, cmd, expected in (
+        ("PIN=123", "echo PIN=123 > out/test/serial.log", none),
+        ("PIN=123 where the tail begins", cut.replace("%s", "xPIN=123\\n").format((1 << 20) - len("PIN=123\n")), none),
+        ("a marker where the tail begins, in the middle of a line", cut.replace("%s", "xOS-READY\\n").format((1 << 20) - len("OS-READY\n")), none),
+        ("PIN=123 without a line end", "printf 'OS-READY\\nPIN=123' > out/test/serial.log", up),
+        ("a marker without a line end", "printf 'OS-READY\\n@@B42@@' > out/test/serial.log", up),
+        ("something behind a marker", "printf 'OS-READY\\n@@B42@@ 123\\n@@E123@@4\\n' > out/test/serial.log", up),
+        ("the exit status of a script", "echo @@E123@@ > out/test/serial.log", "the last known marker in out/test/serial.log: a script of the test had ended in the guest\n"),
+    ):
+        top = tree(tmp, "tail-" + what.replace(" ", "-"), {"t/ci.list": f"mkdir -p out/test; {cmd}; sleep 300\n"})
+        r = runner("t/ci.list", "out/res", cwd=top, limit=60, CI_LIST_LIMIT="1").stdout
+        said = "\n".join(x for x in r.split("\n", 1)[1].splitlines() if "sleep 300" not in x) + "\n"
+        check(f"a hang with {what} in the serial log: only what is known is said, in words of the runner",
+              expected in said and "123" not in said and "PIN" not in said, said)
+
+    for when, before in (("before the command", True), ("when it is to be ended", False)):
+        top = tree(tmp, "no-list-" + when.split()[0], {
+            "t/ci.list": ("" if before else "touch boxes.fail; ") + "sleep 300\n",
+            "bin/docker": DOCKER, "boxes/old": "", **({"boxes.fail": ""} if before else {}),
+        })
+        write(os.path.join(top, "boxes", "old"), os.path.realpath(top) + "/out\n")
+        os.chmod(os.path.join(top, "bin/docker"), 0o755)
+        r = runner("t/ci.list", "out/res", cwd=top, limit=60, CI_LIST_LIMIT="1", BOXES=os.path.join(top, "boxes"),
+                   PATH=os.path.join(top, "bin") + ":" + os.environ["PATH"])
+        check(f"a hang where docker does not list the containers {when}: one that was there stays",
+              os.listdir(os.path.join(top, "boxes")) == ["old"] and "had not ended" in r.stdout, r.stdout)
+        if before:
+            check("a hang without a list of the containers from before: that none was killed is said", "none was killed" in r.stdout, r.stdout)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="ci-list-test-") as tmp:
         test_order(tmp)
@@ -261,6 +374,8 @@ def main():
         test_silent(tmp)
         test_unittest(tmp)
         test_plain(tmp)
+        test_hang(tmp)
+        test_hang_odd(tmp)
     print(f"ci-list-test: {'all checks passed' if not fails else f'{fails} check(s) FAILED'}")
     return 1 if fails else 0
 

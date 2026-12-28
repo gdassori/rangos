@@ -9,3 +9,6 @@ In CI the commands are divided over several machines (test/ci-parts.py), by the 
 test/ci-seconds; nothing has to be added there for a new command, and nobody chooses its
 part (python3 test/ci-parts.py plan shows it). A command finds the images of every variant in
 out/, as ./build.sh all leaves them, and must not count on what another command leaves.
+A command that has not ended after 20 minutes has failed and is stopped (LIMIT in
+test/ci-list.py; CI_LIST_LIMIT=<seconds> where there is no KVM). A test's own limits come
+first: CMD_TIMEOUT well below that, so that the test can say what it waited for.

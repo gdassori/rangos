@@ -8,9 +8,9 @@ curves, a solid accent and no translucent strokes or gradient.
 
 The three SVG masters are resolution-independent. The checked-in 2560×1440
 PNG exports are ready for a compositor that reads PNG, and have a combined
-budget of 1 MiB. Nothing installs them into an image yet: the desktop
-integration can select the active theme's PNG without a runtime renderer.
-Use a fill/cover mode rather than stretching the image.
+budget of 1 MiB. The desktop image has them in `/usr/share/<product id>/wallpaper/`;
+the file `rang theme` writes for sway names the one of the active theme, in
+fill mode, so that no picture is stretched.
 
 Regenerate the SVG masters with Python 3 (standard library only):
 

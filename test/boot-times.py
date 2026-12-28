@@ -16,7 +16,6 @@ import json, os, re, statistics, tomllib
 
 BOOTS = 3
 MARKS = "/run/boot-times"
-TICK = 0.01  # seconds: a mark is what /proc/uptime says, which is cut off after two decimals
 # In the kernel command line a double quote ends the word, so the shell gets along without one.
 HOOK = (r"bt() { read -r bt_t _ </proc/uptime; echo $1 $RC_SVCNAME $bt_t >>" + MARKS + r"; }; "
         r"if [ -e /run/openrc/starting/$RC_SVCNAME ]; then bt start; trap bt\ end 0; else bt depend; fi")
@@ -42,16 +41,22 @@ def cmdline(settle):
 def phases(total, marks, enabled):
     """{phase: seconds} of one boot, from its seconds to OS-READY, the lines READ printed and the
     services the image enables. None is a phase this boot does not have. ValueError if a time that
-    has to be there is not, or if the times are in no possible order."""
-    start, end = {}, {}
+    has to be there is not, or if the times are in no possible order.
+
+    The services are timed by /proc/uptime, which is cut off to a hundredth of a second, and init
+    and the initramfs by the kernel's log, in microseconds. All of them are cut off alike here and
+    compared and subtracted in whole hundredths: init at 1.020054 and a service at 1.02 are at the
+    same time (F131). Only the two of the kernel's log are compared with each other as they are."""
+    start, end, exact = {}, {}, {}
     for line in re.findall(r"(?m)^(?:start|end) .*$", marks):
-        m = re.fullmatch(r"(start|end) (\S+) (\d+\.\d+)\s*", line)
+        m = re.fullmatch(r"(start|end) (\S+) ((\d+)\.(\d\d)\d*)\s*", line)
         if not m:
             raise ValueError(f"not a time: {line}")
         at = start if m[1] == "start" else end
         if m[2] in at:
             raise ValueError(f"twice: {line}")
-        at[m[2]] = float(m[3])
+        at[m[2]] = int(m[4] + m[5])
+        exact[m[1], m[2]] = float(m[3])
     if "init" not in start or "os-ready" not in start:
         raise ValueError("no start of init or of os-ready")
     init, ready = start.pop("init"), start.pop("os-ready")
@@ -62,20 +67,24 @@ def phases(total, marks, enabled):
         raise ValueError("no start or no end of " + ", ".join(lost))
     took = {s: end[s] - start[s] for s in start}
     wrong = [s for s in start if not init <= start[s] <= end[s] <= ready]
-    if wrong or not (unpacked or 0) <= init <= ready <= total:
+    if wrong or exact.get(("end", "initrd"), 0) > exact["start", "init"] or not init <= ready <= total * 100:
         raise ValueError("out of order: " + (", ".join(wrong) or "the phases"))
     # OpenRC starts one service after the other (rc_parallel is off).
     order = sorted(start, key=lambda s: (start[s], end[s]))
     for before, after in zip(order, order[1:]):
-        if round(end[before] - start[after], 2) > TICK:
+        if end[before] - start[after] > 1:
             raise ValueError(f"at the same time: {before} and {after}")
-    found = {"from power on": total, "firmware, loader": total - ready, "from the kernel": ready,
-             "kernel to init": init, "initrd unpacked at": unpacked}
+    found = {"from power on": total, "firmware, loader": total - ready / 100, "from the kernel": ready / 100,
+             "kernel to init": init / 100, "initrd unpacked at": None if unpacked is None else unpacked / 100}
+    grouped = 0
     for name, services in GROUPS:
-        found[name] = sum(took[s] for s in services if s in took) if took.keys() & set(services) else None
-    found["other services"] = sum(took.values()) - sum(found[name] or 0 for name, _ in GROUPS)
-    found["between"] = ready - init - sum(took.values())
-    found["services"] = took
+        ran = [took[s] for s in services if s in took]
+        found[name] = sum(ran) / 100 if ran else None
+        grouped += sum(ran)
+    found["other services"] = (sum(took.values()) - grouped) / 100
+    # Not below 0, where services overlap by the hundredth that is let pass.
+    found["between"] = max(0, ready - init - sum(took.values())) / 100
+    found["services"] = {s: t / 100 for s, t in took.items()}
     found["cache"] = bool(re.search(r"(?m)^same dependencies$", marks)) and not re.search(r"(?m)^depend \S+ \d", marks)
     return found
 
