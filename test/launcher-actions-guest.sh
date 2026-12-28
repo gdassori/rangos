@@ -206,9 +206,11 @@ stepped "the box is back when the view is left"
 
 # --- what cannot be done from here ----------------------------------------------------------------
 open_box
-steps type:boxdemo 'wait:1 │ Enter  not installed: see whether ao can install boxdemo ' keys:Enter 'wait:1 │ not installed from here: the package chromium belongs in the sandbox'
-stepped "an entry of the sandbox: no choice, and the reason ao gives"
-show "boxdemo, Enter"
+steps type:code 'wait:1 │ Enter  not installed: see whether ao can install code ' keys:Enter 'wait:1 │ not installed from here: the package code is in the '
+stepped "code, a package of a vendor's repository: no choice, and the reason ao gives"
+show "code, Enter"
+steps keys:C-u type:boxdemo 'wait:1 │ Enter  not installed: see whether ao can install boxdemo ' keys:Enter 'wait:1 │ \[a\] install  Esc +│' keys:Escape 'wait:1 │ Enter  not installed: see whether ao can install boxdemo '
+stepped "an entry of the sandbox: the choice is '[a] install  Esc', with no try"
 steps keys:C-u type:mise 'wait:1 │ Enter  install mise with ao, then run mise ' keys:Enter 'wait:1 │ \[a\] install  Esc +│' keys:Escape 'wait:1 │ Enter  install mise with ao, then run mise '
 stepped "mise: the choice is '[a] install  Esc', with no try, and Esc leaves it"
 steps keys:C-u 'type:power off' 'wait:1 │ █ power off .* system +│' 'wait:1 │ Enter  run /usr/bin/rang power off +\(asks first\)' keys:Enter 'wait:1 │ run /usr/bin/rang power off\? \[y/N\]' keys:Enter 'wait:1 │ Enter  run /usr/bin/rang power off +\(asks first\)'

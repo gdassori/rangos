@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use view_core::commands::Target as Cmd;
 use view_core::{runtime, sanitize};
 
-pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n                     [--popup] [--notice <file>]\n       rang launcher show | hide | toggle\n       rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
+pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n                     [--popup] [--notice <file>]\n       rang launcher show | hide | toggle\n       rang launcher query [--json] [--] <text>\n       rang launcher query --json --state\n       rang launcher bench [--json]\n";
 
 /// The product id of the recipe, handed over by `build.rs`: the name of the product's
 /// directories. Never a constant in a source file.
@@ -121,6 +121,11 @@ pub fn footer(action: &Result<Action, String>) -> String {
 }
 
 fn query(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if let Some(valid) = crate::look_state::requested(args) {
+        if valid { return crate::look_state::read(std::path::Path::new("/usr/bin/rang"), out, err); }
+        let _ = writeln!(err, "rang launcher query: --state requires --json and no text");
+        return 2;
+    }
     let (mut as_json, mut text, mut flags) = (false, None, true);
     for a in args {
         match a.as_str() {

@@ -68,6 +68,13 @@ for last in "$@"; do :; done
 case $me in
 	mountpoint) grep -qxF -- "$last" $F/mounts; exit ;;
 	ip) echo "default via 192.0.2.1 dev eth0"; exit 0 ;;
+	# The disk is a blank one, and all of it can be read (test/boot-medium.sh has the others).
+	blockdev) case $1 in --getss) echo 512 ;; *) echo 1073741824 ;; esac; exit 0 ;;
+	dd)
+		case "$*" in *if=/dev/vdq*) ;; *) exec busybox dd "$@" ;; esac
+		of= bs= count=
+		for a; do case $a in of=* | bs=* | count=*) eval "$a" ;; esac; done
+		head -c $((bs * count)) /dev/zero > "${of:-/dev/stdout}"; exit ;;
 	getent | modprobe | mdev | partprobe | blkid | lsof) exit 0 ;;
 esac
 [ "$me $*" != "os-data-init --is-boot-medium /dev/vdq" ] || exit 1
@@ -102,7 +109,7 @@ esac
 exit 0
 STUB
 chmod 755 /stub/stand-in
-for n in mountpoint ip getent modprobe mdev partprobe blkid lsof mount umount cryptsetup sgdisk \
+for n in mountpoint blockdev dd ip getent modprobe mdev partprobe blkid lsof mount umount cryptsetup sgdisk \
 	mkfs.vfat mkfs.ext4 apk chroot; do ln -s stand-in /stub/$n; done
 export PATH=/stub:/usr/sbin:/usr/bin:/sbin:/bin
 stub_layout() { ln -sf /stub/stand-in /usr/libexec/os/os-data-init; }
