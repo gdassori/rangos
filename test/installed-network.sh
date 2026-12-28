@@ -331,6 +331,18 @@ for key in kernel.kptr_restrict kernel.dmesg_restrict kernel.unprivileged_bpf_di
 	value=$(sysctl -n "$key" 2>/dev/null) || value=unavailable
 	echo "HARDENING $key=$value"
 done
+# Read installed kernel state. Modprobe only the stock kernel module on this
+# disposable guest, after boot; it must not already have been loaded.
+if ! grep -q ' /sys/kernel/security securityfs ' /proc/mounts; then
+    mount -t securityfs -o ro securityfs /sys/kernel/security 2>/dev/null || :
+fi
+value=$(cat /sys/kernel/security/lockdown 2>/dev/null) || value=unavailable
+echo "HARDENING lockdown=$value"
+if grep -q '^dm_crypt ' /proc/modules; then echo "HARDENING root-module=loaded"; fi
+if ! grep -q '^dm_verity ' /proc/modules && modprobe dm_verity &&
+    grep -q '^dm_verity ' /proc/modules; then
+    echo "HARDENING disk-module=loaded"
+fi
 c=/etc/NetworkManager/system-connections
 echo "PROFILES: [$(ls $c | tr '\n' ' ')]"
 echo "PROFILE: $(stat -c '%a %U:%G %F' $c/joined.nmconnection) $(sha256sum < $c/joined.nmconnection | cut -d' ' -f1)"
@@ -392,6 +404,9 @@ for item in kernel.kptr_restrict=2 kernel.dmesg_restrict=1 kernel.unprivileged_b
 	line "HARDENING $item" || missing="$missing $item"
 done
 check "T09.5: all D09.11 sysctl values match on the installed disk (not:${missing:- none})" [ -z "$missing" ]
+check "T09.5: integrity lockdown active on the installed disk" line "HARDENING lockdown=none [integrity] confidentiality"
+check "T09.5: encrypted root uses the dm_crypt module" line "HARDENING root-module=loaded"
+check "T09.5: a stock dm_verity module loads from the installed disk after boot" line "HARDENING disk-module=loaded"
 check "one profile is on the disk: not the wired one, not the network never joined, not the link" line "PROFILES: [joined.nmconnection ]"
 check "it is the medium's file, mode 600, root's" line "PROFILE: 600 root:root regular file $(sum < "$joined")"
 check "$DEFAULT_USER cannot read it" line "USER-READS: 0"

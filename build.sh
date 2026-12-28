@@ -75,7 +75,7 @@ verify_alpine_keys() {
 # may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
 RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST OVERLAYS INITRD_COMPRESS"
 RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE"
-VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT INITRD_COMPRESS"
+VARIANT_KEYS="CMDLINE KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT INITRD_COMPRESS"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
 # D01.8, D02.8 (docs/versions.md): the release channels. PRODUCT_VERSION is X.Y.Z, or
 # X.Y.0-beta.N, which only the beta channel may carry.
@@ -190,7 +190,7 @@ check_file() {
         if (!(vn in seen)) fail(fname ":" NR ": undefined variable $" vn " referenced by " key)
         rest = substr(rest, RSTART + RLENGTH)
       }
-      if (key == "CMDLINE" && index(val, "os.test"))
+      if ((key == "CMDLINE" || key ~ /^CMDLINE_/) && index(val, "os.test"))
         fail(fname ":" NR ": os.test is reserved for TEST_IMAGE=1, not CMDLINE")
       if (key == "PRODUCT_ID" && val !~ /^[a-z][a-z0-9_-]*$/) fail(fname ":" NR ": bad value for PRODUCT_ID")
       if (key == "ALPINE_BRANCH" && val !~ /^v[0-9]+\.[0-9]+$/) fail(fname ":" NR ": bad value for ALPINE_BRANCH")

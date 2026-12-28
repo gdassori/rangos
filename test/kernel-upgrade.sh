@@ -224,7 +224,7 @@ done
 echo "FIRST-SB-TRACKED: $(g ls-files "${SB_DIR#/etc/}")"
 echo "FIRST-SB-IGNORED: $(if g check-ignore -q "${SB_DIR#/etc/}/db.key"; then echo yes; else echo no; fi)"
 missing=
-for word in init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on; do
+for word in lockdown=integrity init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on; do
 	case " $(grep '^[^#]' /etc/kernel/cmdline) " in *" $word "*) ;; *) missing="$missing $word" ;; esac
 done
 echo "FIRST-HARDENED: ${missing:-yes}"
