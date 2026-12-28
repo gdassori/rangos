@@ -161,6 +161,7 @@ Without the wizard, from the shell of the live image:
 ```sh
 installer plan --disk /dev/vda              # what would be erased and created, and the firmware; changes nothing
 installer run --answers answers.toml        # a scripted install (test/answers.toml is an example)
+installer run --answers answers.toml --from /mnt/etc.bundle   # the packages and the /etc of another machine
 installer help                              # every verb, the answers file, the steps
 /usr/libexec/os/installer-wizard answers.toml   # the wizard, with the account taken from a file
 ```

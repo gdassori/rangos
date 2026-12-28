@@ -39,6 +39,9 @@
 #                               system, from the question for the passphrase on (F95).
 #                               The firmware packages are those `plan` shows; if the
 #                               package index cannot give them the disk is not touched.
+#                               --from <bundle | directory | https address>: from the /etc
+#                               repository of another machine (T11.19); its own options are
+#                               those of the answers file, --from-commit and so on.
 #   plan and run also take --described-machine <file>, for tests only: the firmware is
 #                               picked for the machine the file describes, not for this one.
 #                               Refused unless the kernel command line has os.test=1; `plan`
@@ -110,6 +113,20 @@
 #   packages_extra       optional; extra apk package names, space-separated
 #   serial_console       optional; "yes": the installed system asks and answers on its serial
 #                        line ttyS0, not on its screen (--serial-console); "no" is the default
+#   from                 optional; the /etc repository of another machine (T11.19, D11.10): a
+#                        bundle, a directory or an https address without a login. The packages
+#                        and /etc are those of its last commit. hostname has to be given; user
+#                        is the account it names; keyboard and timezone are its own if absent;
+#                        packages_extra is refused. What is in it is checked and shown before
+#                        the disk is touched
+#   from_commit          the commit that was looked at, whole: the install goes on only from that
+#                        one. Without it the question is asked on the terminal; without a
+#                        terminal the install ends there, with the id, and no disk is touched
+#   from_login_file      optional; path to a file with two lines, the user name and the password
+#                        or token for the address. Without it git asks on the terminal
+#   from_packages        "lock", the default: exactly the versions of its world.lock, and a
+#                        refusal if one is gone from the mirror; "newest": those of today
+#   from_keys            "yes": packages may be signed with keys that only the repository brings
 #
 # Example: test/answers.toml.
 
@@ -671,6 +688,147 @@ INSTALLED_FILES=/usr/share/os/installed
 # `rang session` (T08.10).
 LOGIN_PACKAGES="greetd greetd-tuigreet elogind dbus bash tmux"
 
+# --- from the /etc repository of another machine (T11.19, D11.10) ---
+# What reads the repository and writes /etc is `rang rebuild`; here is what goes around it.
+
+# from_look: gets the repository, has it checked and shown. In a root of its own in memory, with
+# the git the medium does not carry; what the install needs of it is then in $from_root/out.
+from_look() {
+	from_root=$(mktemp -d) && chmod 755 "$from_root" || die "run: no temporary directory; refusing before touching the disk"
+	log "reading the repository; no disk is touched yet"
+	fl=1
+	until fl_out=$(apk --root "$from_root" --initdb --keys-dir /etc/apk/keys --no-cache --no-scripts \
+		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" add git busybox-binsh 2>&1); do
+		[ "$fl" -lt 3 ] || die "run: git could not be fetched: $fl_out; refusing before touching the disk"
+		fl=$((fl + 1))
+		sleep 2
+	done
+	mkdir -p "$from_root/medium" "$from_root/out/keys" "$from_root/out/foreign" "$from_root/etc/ssl/certs" "$from_root/dev" &&
+		chmod 755 "$from_root/etc" "$from_root/etc/ssl" "$from_root/etc/ssl/certs" "$from_root/dev"
+	cp /usr/bin/rang "$from_root/usr/bin/rang" && cp -R /etc/apk/keys "$from_root/medium/keys" &&
+		cp /etc/apk/keys/* "$from_root/out/keys/" &&
+		cp /etc/resolv.conf /etc/hosts "$from_root/etc/" && cp /etc/ssl/certs/ca-certificates.crt "$from_root/etc/ssl/certs/" &&
+		chmod 644 "$from_root/etc/resolv.conf" "$from_root/etc/hosts" "$from_root/etc/ssl/certs/ca-certificates.crt" &&
+		printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$from_root/medium/repositories" &&
+		mknod -m 666 "$from_root/dev/null" c 1 3 && mknod -m 666 "$from_root/dev/tty" c 5 0 &&
+		: > "$from_root/.rebuild" || die "run: no root to read the repository in; refusing before touching the disk"
+	case $from_repo in
+		/*)
+			[ -r "$from_repo" ] || die "run: cannot read $from_repo; refusing before touching the disk"
+			[ "$(du -sk "$from_repo" | cut -f1)" -le 262144 ] || die "run: $from_repo has more than 256 MiB; refusing before touching the disk"
+			cp -R "$from_repo" "$from_root/from" && chown -R 65534:65534 "$from_root/from" || die "run: cannot read $from_repo; refusing before touching the disk" ;;
+	esac
+	if [ -n "$from_login_file" ]; then
+		(umask 077 && awk 'NR == 1 { print "username=" $0 } NR == 2 { print "password=" $0 } END { exit NR != 2 }' \
+			"$from_login_file" > "$from_root/login") || die "run: from_login_file has two lines, the user name and the password; refusing before touching the disk"
+		chown 65534:65534 "$from_root/login"
+	fi
+	# No file it writes gets larger than 256 MiB: this root is in memory.
+	(ulimit -f 524288 && exec chroot "$from_root" /usr/bin/rang rebuild look "$from_repo") || die "run: refusing before touching the disk"
+	rm -rf "$from_root/login" "$from_root/from"
+	commit=$(cat "$from_root/out/commit")
+	[ -z "$from_commit" ] || [ "$from_commit" = "$commit" ] ||
+		die "run: the last commit of the repository is $commit, not the $from_commit of from_commit; refusing before touching the disk"
+	read -r fl_user from_uid from_group from_home < "$from_root/out/account"
+	[ -z "$user_val" ] || [ "$user_val" = "$fl_user" ] ||
+		die "run: the account of the repository is $fl_user, not $user_val; refusing before touching the disk"
+	user_val=$fl_user
+}
+
+# from_apk <root> <arguments...>: apk with the package sources of the repository, and the keys of
+# this medium, those pinned in `rang`, and with from_keys those of the repository.
+from_apk() {
+	fa_in=$1
+	shift
+	apk --root "$fa_in" --keys-dir "$from_root/out/keys" --repositories-file "$from_root/out/repositories" --no-cache "$@"
+}
+
+# from_pick: $from_list, the packages to install; refuses what the mirror cannot give. $from_more:
+# firmware this machine needs and the other one did not have.
+from_pick() {
+	o=$from_root/out
+	if [ -n "$(ls "$o/foreign")" ]; then
+		[ "$from_keys" = yes ] || die "run: the repository brings keys which are not those of this medium: $(cd "$o/foreign" && echo ./*). Whoever has the other half can install anything on the new machine. If that is right: from_keys = \"yes\" (--from-keys yes); refusing before touching the disk"
+		cp "$o"/foreign/* "$o/keys/"
+	fi
+	# What the installer itself needs is installed too, and taken out again at the end if the
+	# other machine did not have it (`rang rebuild lay`).
+	from_base=
+	from_more=
+	for p in $(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES; do
+		grep -q "^$p " "$o/locked" || from_base="$from_base $p"
+	done
+	for p in $fw_packages; do
+		grep -q "^$p " "$o/locked" || from_more="$from_more $p"
+	done
+	[ -z "$from_more" ] || log "for the devices of this machine, which the other one did not have:$from_more"
+	mkdir "$from_root/try"
+	apk --root "$from_root/try" --initdb add >/dev/null
+	fp=1
+	while :; do
+		from_apk "$from_root/try" list --available > "$o/there" 2> "$o/said" || :
+		gone=
+		[ "$from_packages" = newest ] || gone=$(awk 'NR == FNR { have[$1]; next } !($2 in have) { print $2 }' "$o/there" "$o/locked")
+		if ! grep -q WARNING "$o/said" || [ "$fp" -ge 3 ]; then break; fi
+		fp=$((fp + 1))
+		sleep 2
+	done
+	cat "$o/said" >&2
+	if [ -n "$gone" ]; then
+		printf 'installer:   gone: %s\n' $gone >&2
+		die "run: $(printf '%s\n' "$gone" | wc -l) packages of world.lock are not at its sources any more, so the same system cannot be installed. With from_packages = \"newest\" (--from-packages newest) it gets the versions of today, and another world.lock; refusing before touching the disk"
+	fi
+	from_list=$(cat "$o/pins")
+	if [ "$from_packages" = newest ]; then
+		from_list=$(cat "$o/world")
+		log "the packages are the newest ones: this will NOT be the world.lock of the repository"
+	fi
+	from_list="$from_list $from_base $from_more"
+	# shellcheck disable=SC2086
+	fp_out=$(from_apk "$from_root/try" add --simulate -- $from_list 2>&1) || {
+		printf '%s\n' "$fp_out" >&2
+		die "run: the packages of the repository cannot be installed; refusing before touching the disk"
+	}
+}
+
+# from_consent: whoever can write to the repository decides what root runs on the new machine.
+# The yes is for the commit that was shown.
+from_consent() {
+	[ -z "$from_commit" ] || return 0
+	if [ -t 0 ] && [ -t 1 ]; then
+		printf 'Whoever wrote that repository is root on the new machine. Erase %s and install from it? Type yes: ' "$disk"
+		read -r fc_yes || fc_yes=
+		[ "$fc_yes" = yes ] || die "run: that was no yes; no disk was touched"
+	else
+		die "run: whoever wrote that repository is root on the new machine. To say yes to what is shown above: from_commit = \"$commit\" (--from-commit); refusing before touching the disk"
+	fi
+}
+
+# from_accounts: the accounts of the repository, before the packages: a package that wants one
+# finds it, with the number its files have there. All but the one of the person, which is made
+# further down as in any install; none has a password.
+from_accounts() {
+	(umask 022 && mkdir -p "$target/etc") && cp -p "$from_root/out/passwd" "$from_root/out/group" "$from_root/out/shadow" "$target/etc/" ||
+		die "cannot write the accounts of $target"
+}
+
+# from_lay: /etc is that of the repository from here on, with its history; then what the answers
+# say about this machine, the boot image, which has parts of /etc in it, and the commit of that.
+from_lay() {
+	cp -R "$from_root/etc/.git" "$target/etc/.git" && chown -R 0:0 "$target/etc/.git" && chmod -R go= "$target/etc/.git" &&
+		: > "$target/.rebuild" || die "cannot copy the repository to $target"
+	# shellcheck disable=SC2086
+	in_target /usr/bin/rang rebuild lay $from_more || die "cannot lay the /etc of the repository over that of $target"
+	if [ "$serial_console" = yes ]; then sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"; else sed -i 's/^ttyS0::/#ttyS0::/' "$target/etc/inittab"; fi
+	[ -z "$from_keyboard" ] || /usr/libexec/os/keyboard set --root "$target" "$from_keyboard" || die "cannot set the keyboard layout $from_keyboard in $target"
+	install_timezone
+	log "the boot image, with this /etc"
+	in_target /usr/libexec/os/boot-image --unchecked || die "the boot image of $target could not be made"
+	in_target /usr/bin/rang rebuild record "${VERSION_ID:-unknown}" || die "cannot record the /etc of $target"
+	rm -f "$target/.rebuild"
+	log "not in the repository, and not on this machine: every other password, Wi-Fi networks, keys of its vault (rang vault import), files of the home (rang backup)"
+}
+
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
 
@@ -756,6 +914,7 @@ GITIGNORE
 # program that rewrites it at every later `ao` or `rang apply`: one writer, one format. A
 # fresh install is thereby already what `rang apply` calls "nothing to do".
 seed_etc_git() {
+	if [ -n "${from_repo:-}" ]; then from_lay; return 0; fi
 	[ -x "$target/usr/bin/git" ] || die "no git in $target (it is part of the base package set)"
 	[ ! -e "$target/etc/.git" ] || die "$target/etc/.git already exists"
 	version=${VERSION_ID:-unknown}
@@ -1515,6 +1674,12 @@ cmd_run() {
 	described=
 	serial_console=
 	keyboard=
+	from_repo=
+	from_commit=
+	from_login_file=
+	from_packages=
+	from_keys=
+	from_root=
 
 	# --background first: it makes every refusal below one the views show.
 	for a in "$@"; do
@@ -1538,6 +1703,11 @@ cmd_run() {
 			--serial-console) serial_console=yes; shift ;;
 			--keyboard) [ $# -ge 2 ] || die "--keyboard needs a layout"; keyboard=$2; shift 2 ;;
 			--keyboard=*) keyboard=${1#*=}; shift ;;
+			--from) [ $# -ge 2 ] || die "--from needs a repository"; from_repo=$2; shift 2 ;;
+			--from-commit) [ $# -ge 2 ] || die "--from-commit needs a commit"; from_commit=$2; shift 2 ;;
+			--from-login-file) [ $# -ge 2 ] || die "--from-login-file needs a file"; from_login_file=$2; shift 2 ;;
+			--from-packages) [ $# -ge 2 ] || die "--from-packages needs lock or newest"; from_packages=$2; shift 2 ;;
+			--from-keys) [ $# -ge 2 ] || die "--from-keys needs yes or no"; from_keys=$2; shift 2 ;;
 			*) die "run: unknown argument: $1" ;;
 		esac
 	done
@@ -1554,6 +1724,11 @@ cmd_run() {
 		extra_pkgs=$(toml_get packages_extra "$answers")
 		[ -n "$serial_console" ] || serial_console=$(toml_get serial_console "$answers")
 		[ -n "$keyboard" ] || keyboard=$(toml_get keyboard "$answers")
+		[ -n "$from_repo" ] || from_repo=$(toml_get from "$answers")
+		[ -n "$from_commit" ] || from_commit=$(toml_get from_commit "$answers")
+		[ -n "$from_login_file" ] || from_login_file=$(toml_get from_login_file "$answers")
+		[ -n "$from_packages" ] || from_packages=$(toml_get from_packages "$answers")
+		[ -n "$from_keys" ] || from_keys=$(toml_get from_keys "$answers")
 	else
 		# No answers file: what no option gave is what the wizard recorded (T11.3).
 		[ -n "$passfile" ] || passfile=$(state_get passphrase_file)
@@ -1565,9 +1740,20 @@ cmd_run() {
 		[ -n "$serial_console" ] || serial_console=$(state_get serial_console)
 		[ -n "$keyboard" ] || keyboard=$(state_get keyboard)
 	fi
+	from_keyboard=$keyboard
 	keyboard=${keyboard:-us}
 	keyboard_known "$keyboard" "run: refusing before touching the disk: "
 	yes_or_no "$serial_console" || die "run: serial_console is yes or no, not '$serial_console'; refusing before touching the disk"
+	if [ -n "$from_repo" ]; then
+		yes_or_no "$from_keys" || die "run: from_keys is yes or no, not '$from_keys'; refusing before touching the disk"
+		case $from_packages in '' | lock | newest) ;; *) die "run: from_packages is lock or newest, not '$from_packages'; refusing before touching the disk" ;; esac
+		[ -z "$from_login_file" ] || [ -r "$from_login_file" ] || die "run: no such from_login_file: $from_login_file; refusing before touching the disk"
+		[ -z "$background" ] || die "run: --background does not go with --from, which asks and shows things on the terminal; refusing before touching the disk"
+		[ -z "$extra_pkgs" ] || die "run: packages_extra does not go with --from: ao adds packages to the installed system; refusing before touching the disk"
+		[ -n "$hostname_val" ] || die "run: the name of a machine is not taken from a repository: give a hostname; refusing before touching the disk"
+	else
+		[ -z "$from_commit$from_login_file$from_packages$from_keys" ] || die "run: from_... without from; refusing before touching the disk"
+	fi
 	run_from=$(serial_line)
 
 	[ -n "$disk" ] || die "run: no disk given (disk= in the answers file, or --disk)"
@@ -1585,7 +1771,7 @@ cmd_run() {
 		[ -z "$fault" ] || die "run: unusable passphrase_file $passfile: $fault; refusing before touching the disk"
 	fi
 	[ -n "$hostname_val" ] || hostname_val=$PRODUCT_ID
-	[ -n "$user_val" ] || die "run: no user given"
+	[ -n "$user_val$from_repo" ] || die "run: no user given"
 	[ -n "$userpassfile" ] || die "run: no user_password_file given"
 	[ -f "$userpassfile" ] || die "run: no such user_password_file: $userpassfile"
 	fault=$(secret_fault "$userpassfile" password)
@@ -1647,6 +1833,7 @@ run_end() {
 	trap '' INT TERM HUP
 	set +e
 	release_target quiet
+	[ -z "$from_root" ] || rm -rf "$from_root"
 	if [ -n "$background" ]; then
 		if [ "$1" -eq 0 ]; then echo "done"; else echo "failed $1"; fi > "$STATE_DIR/install.status.new"
 		mv "$STATE_DIR/install.status.new" "$STATE_DIR/install.status"
@@ -1742,6 +1929,16 @@ console_args() {
 	if [ "$serial_console" = yes ]; then echo "console=tty0 console=ttyS0,115200"; else echo "console=tty0 loglevel=4"; fi
 }
 
+# install_timezone: the one given, if there is such a one.
+install_timezone() {
+	if [ -n "$timezone_val" ] && [ -f "$target/usr/share/zoneinfo/$timezone_val" ]; then
+		ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
+		echo "$timezone_val" > "$target/etc/timezone"
+	elif [ -n "$timezone_val" ]; then
+		log "timezone '$timezone_val' not found under $target/usr/share/zoneinfo, skipping"
+	fi
+}
+
 # run_install: the install itself, once cmd_run has refused what it must refuse. Everything
 # it needs is in the variables cmd_run has set.
 run_install() {
@@ -1756,11 +1953,20 @@ run_install() {
 		[ -z "$run_from" ] || log "NOTE: this command runs on the serial line $run_from, and the installed system will not use it: that takes --serial-console (serial_console = \"yes\")"
 	fi
 
-	log "keyboard layout of the installed system: $(keyboard_label "$keyboard")"
+	if [ -n "$from_repo" ] && [ -z "$from_keyboard" ]; then
+		log "keyboard layout of the installed system: that of the repository"
+	else
+		log "keyboard layout of the installed system: $(keyboard_label "$keyboard")"
+	fi
+	[ -z "$from_repo" ] || from_look
 
 	firmware_pick
 	printf '%s\n' "$fw_text"
 	firmware_available
+	if [ -n "$from_repo" ]; then
+		from_pick
+		from_consent
+	fi
 
 	log "laying out $disk (os-data-init, D04.12)"
 	lay_out
@@ -1770,15 +1976,16 @@ run_install() {
 	mkdir -p "$target/boot/efi"
 	own_mount "$esp" "$target/boot/efi"
 
+	[ -z "$from_repo" ] || from_accounts
 	log "installing packages into $target (apk --root)"
 	i=0
 	# base_packages/NETWORK_PACKAGES/DOAS_PACKAGES/LOGIN_PACKAGES/fw_packages/extra_pkgs: deliberately
 	# unquoted, one word (package name) per apk argument - all are space-separated lists, never a single
 	# glob-able path. What two of the lists name is installed once.
 	# shellcheck disable=SC2086
-	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
+	until if [ -n "$from_repo" ]; then from_apk "$target" --initdb add -- $from_list; else apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
-		add $(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $fw_packages $extra_pkgs
+		add $(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $fw_packages $extra_pkgs; fi
 	do
 		i=$((i + 1))
 		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"
@@ -1851,15 +2058,14 @@ ENTRY
 	# end and be started again for ever.
 	if [ "$serial_console" = yes ]; then sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"; fi
 
-	if [ -n "$timezone_val" ] && [ -f "$target/usr/share/zoneinfo/$timezone_val" ]; then
-		ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
-		echo "$timezone_val" > "$target/etc/timezone"
-	elif [ -n "$timezone_val" ]; then
-		log "timezone '$timezone_val' not found under $target/usr/share/zoneinfo, skipping"
-	fi
+	install_timezone
 
 	log "user account: $user_val"
-	chroot "$target" adduser -D -h "/home/$user_val" -s /bin/bash "$user_val"
+	if [ -n "$from_repo" ]; then
+		chroot "$target" adduser -D -h "$from_home" -s /bin/bash -u "$from_uid" -G "$from_group" "$user_val"
+	else
+		chroot "$target" adduser -D -h "/home/$user_val" -s /bin/bash "$user_val"
+	fi
 	chroot "$target" addgroup "$user_val" wheel 2>/dev/null || true
 	userpass=$(cat "$userpassfile")
 	printf '%s:%s\n' "$user_val" "$userpass" | chroot "$target" chpasswd

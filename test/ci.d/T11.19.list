@@ -1,0 +1,2 @@
+# T11.19: a machine installed from the /etc repository of another one (installer run --from): two installs in one start of the medium, a git server with a login, what is refused before the disk is touched, and one start of the new machine.
+test/rebuild.sh

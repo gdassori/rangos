@@ -313,6 +313,63 @@ never asks for root.
 - The legal text (privacy notice) on the site lists: what, why, retention, deletion, the operator,
   a contact alias; reviewed before the first public release.
 
+### D11.10 A machine from the `/etc` repository of another one (T11.19, X22)
+- Decided 2026-12-28. `installer run --from <bundle | directory | https address>`; on the medium `rang rebuild`
+  is the same command, on an installed system it only says where it runs. The installer goes its usual way;
+  what differs is the source of the packages' names, and that at the point where `/etc` becomes a repository
+  the one that came is laid over it instead. Reading the repository and writing `/etc` is in
+  `cli/src/rebuild.rs`, what goes around it in `overlay/usr/sbin/installer` (`from_*`), the options in its header.
+- **Git is not on the medium.** It is installed with `apk --root` into a directory in memory (20 MiB) with
+  `rang`, and `rang rebuild look` runs there in a chroot. Rejected: git in the image (the UKI has its limit, and
+  nothing else needs it), and installing it into the running medium (it would exchange libraries under it).
+  The fetch runs as `nobody`, checks every object, takes `refs/heads/main` (of a bundle without it, `HEAD`: that is
+  what `ao-priv etc-bundle` writes), and only the objects are handed on. No ssh address: there is no ssh and
+  no key on the medium; a bundle on a stick does the same.
+- **How far the repository is trusted: not before the person has said yes, and wholly after.** Whoever can write to it
+  decides who is root on the new machine, by a rule of doas, a service, a script, a key of apk. No check can take
+  that away, so none claims to. In this order, all before the disk is touched:
+  1. What is refused whatever the person says: another kind of entry than a file, a program or a link (submodules; git
+     knows no devices and no setuid), a name with `..`, `.git` or control characters, more than 16 MiB in a file,
+     64 MiB or 20 000 files in all; a link where the installation writes; no `/etc` of this system (its world,
+     lock, accounts, `os-greetd`, `priv.policy`); an account whose password field is not `x`; a world that is
+     not the lock's. **A secret in any commit** (the files of X22, a token, a private key: the look of `rang remote
+     push`, D09.17) is refused too, by name: who could read the repository has it already.
+  2. What is shown: address, commit, date, subject; every account, member of a group, rule of doas, service,
+     job of root, source of packages and key that a fresh installation does not have; and the files changed since
+     the first commit, by the repository's own word. What is fresh is a list in the code; `test/rebuild.sh` fails
+     when an installation has more. The review does not judge what is in a script.
+  3. The yes is for that commit: typed at the terminal, or `from_commit` with the whole id. A branch that moved in
+     between is refused.
+  After the packages are in, and before the first start, every file that differs from the fresh installation is
+  named: that list needs nobody's word.
+- **Packages** are pinned by the checksum in the lock, not only by version, and checked with the keys of the medium
+  and those pinned in `rang` for a vendor. A key only the repository brings is a refusal, with `from_keys = "yes"`
+  as the way on: with it, whoever has its other half can install anything. Alpine's mirror keeps only
+  the newest version of a branch, so a lock is often partly gone after some weeks: then the packages are
+  named and nothing is installed. `from_packages = "newest"` installs the same world in the versions of today,
+  and the output and the commit say that `world.lock` is NOT the same. That is claimed only when the two files are equal,
+  byte by byte. The dated snapshots (T09.14) make the exact install possible for longer once T11.18 publishes them:
+  they are then one more source, and nothing here changes. Firmware this machine needs and the other did not have is
+  added, and said. What the installer itself needs and the other machine had removed is installed and taken out again.
+  Without `efibootmgr` among its packages the firmware gets no entry of its own (T02.7), and the fallback path starts the disk.
+- **This machine's own**: the `local` rules of `cli/data/backup.rules` (one list, for a restore and for this) and the
+  host name, which has to be given. The serial console is by the answers; keyboard and time zone are the repository's
+  unless given. The kernel's command line is this disk's: words the other machine had added are not taken; its version stays in the
+  history (`git -C /etc show <commit>:kernel/cmdline`), as do further lines of its `fstab`.
+- **Accounts** keep their numbers: `passwd` and `group` are there before the packages, whose scripts then find them.
+  The repository has no password. The person gives one, for the account the login is for; every other account is
+  locked, root as always. To be typed or brought: that password, the passphrase, Wi-Fi (the medium's is carried over),
+  the vault's key (`rang vault import`), the home (`rang backup`).
+- **git keeps no modes and owners.** A file a package brings keeps those of the package; one that only the
+  repository has is `root`'s with mode 644, and the installer names these, so that the person closes what was closed.
+  Rejected: 600 for them all, which breaks what services and programs of the user read, without a word.
+- **The login of a private address** is typed at git's own prompt, or is in a file (`from_login_file`) that a
+  credential helper reads: it is in no argument, environment, log or file of the new disk. It goes to that one server;
+  a redirect is not followed. An address with a login in it is refused and not repeated.
+- The history comes along, with one commit on top for what is this machine's own, so that `rang remote push system`
+  can go on with the same remote.
+- `--background` (the wizard) does not take `--from`: a view for it is not part of T11.19.
+
 ## Interfaces
 - Area 1: telemetry fields and retention (D01.9), channels (D01.8), license files (D01.7). Unaffected.
 - Area 2 (redesigned): media layout (ESP, one UKI, D02.9), no hwpack and no A/B slot write; `installer run` now drives a classic

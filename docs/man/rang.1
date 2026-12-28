@@ -39,7 +39,7 @@ switch the update channel (stable/beta) (owned by T11.6).
 check, apply or roll back a signed update (owned by T11.6).
 .TP
 .B rebuild
-rebuild the OS from /data/recipe into a new slot (owned by T02.13).
+install a machine from the /etc repository of another one (owned by T11.19).
 .TP
 .B apply
 make the installed packages match /etc/apk/world (owned by T05.11).
@@ -497,6 +497,30 @@ nothing is written before you said which one is right, with \-\-mine or \-\-thei
 \fBWho can write to that remote can run programs as you\fR, with a .profile for one.
 .PP
 A new machine: \fBrang vault import\fR \fIcopy\fR; \fBrang remote set\fR for each address; \fBrang remote pull\fR.
+.SH REBUILD
+.B rang rebuild \-\-from
+\fIbundle\fR|\fIdirectory\fR|\fIhttps-address\fR [installer options]
+.PP
+Installs a machine from the /etc repository of another one (the one \fBrang remote push
+system\fR sends, or a file made with \(lqdoas /usr/libexec/os/ao-priv etc-bundle > etc.bundle\(rq).
+It erases a disk and runs on the live medium only, as \fBinstaller run \-\-from\fR; \fBinstaller
+help\fR lists the options and the keys of the answers file. The new machine has the packages of
+/etc/apk/world.lock and the /etc of the last commit, and its history.
+.PP
+Its own are the host name, which has to be given, /etc/fstab, /etc/crypttab, the kernel command
+line, the machine id, the SSH host keys and the keys the boot image is signed with. No password is in
+the repository: that of the account is given to the installer, every other account is locked. git
+keeps no modes and owners, so a file no package brings can be read by every account; the
+installer names those files. Files of the home and the vault are not in it.
+.PP
+Whoever can write to the repository decides who is root on the new machine. Before a disk is
+touched the last commit is checked (kinds of files, names, sizes, that it is an /etc of this
+system, no secret in any commit) and shown, with what a fresh installation does not have
+where that is decided. The install goes on after a yes on the terminal, or with the id of that
+commit (\-\-from\-commit). Packages are checked with the keys of the medium and those pinned in
+\fBrang\fR; keys only the repository brings count with \-\-from\-keys yes. When a version of
+world.lock is gone from its source the install is refused; with \-\-from\-packages newest it takes
+the versions of today, and says that world.lock is another one.
 .SH JSON
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
