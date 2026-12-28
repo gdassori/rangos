@@ -817,7 +817,7 @@ Channels and manifest publishing. Detail and decisions: `plan/design/02-boot-ima
 
 ### T11.7 `usb.sh` / `rang usb write` with verification [M4]
 `usb.sh` / `rang usb write` with verification. Detail and decisions: `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-28, branch task/T11.7
 - Depends: T11.5, T03.10
 - Done-check: write to a loop file and a real stick, `cmp` of the first 64 MiB, refuses a mounted disk (test with a loop device mounted); shellcheck clean.
 - Out of scope: the live-USB persistence layout (T04.7); the release workflow (T11.5).
@@ -1044,7 +1044,7 @@ Repeatability test: machine A changed, machine B rebuilt from it, compared (ruli
 
 ### T11.19 `rang rebuild`: install a new machine from an `/etc` repository [M4]
 `rang rebuild`: install a new machine from an `/etc` repository (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/11-distribution.md`.
-- Status: [ ]
+- Status: [~] with a worker since 2026-12-28, branch task/T11.19
 - Depends: T11.1, T05.11, T09.14
 - Done-check: `installer run --from <bundle or git url>` on a blank qcow2 reproduces a machine installed and changed earlier: the same `world.lock`, the same `/etc` tree except the machine-local files of X22 (hostname asked, new UUIDs, new SSH host keys), `rang diff` clean on first boot; the source repository contains no secret (checked).
 - Out of scope: user data (rang backup), dotfiles.
