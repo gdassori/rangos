@@ -363,7 +363,11 @@ fn needs(m: &Model, i: usize) -> f32 {
             HEAD + names + g.rows.len().max(1) as f32 * ROW + PAD
         }
         State::Log(l) => HEAD + l.lines.len().max(1) as f32 * LINE + PAD,
-        State::Chart(c) if over_time(&m.view.widgets[i], c.len()) => CHART,
+        // A chart that shares the window must not resize when an asynchronous source
+        // first produces a series (or a manual refresh appends to a one-value chart).
+        // A lone chart can still use the compact bar layout without moving other widgets.
+        State::Chart(c)
+            if m.view.widgets.len() > 1 || over_time(&m.view.widgets[i], c.len()) => CHART,
         _ => BAR,
     }
 }
@@ -1238,9 +1242,34 @@ mod tests {
             assert!(matches!(&t.m.w[2].state, State::Grid(g) if g.rows.len() == 50));
             assert_eq!((&empty, &one), (&one, &places(&t)), "{size:?}");
         }
-        // Without a timer one value is all there will be: a bar, no higher than it has to be.
+        // A lone chart without a timer may show a compact bar without moving anything else.
         let t = T::new("bar", (900.0, 700.0), "view \"M\"\nchart c \"Load\" <- echo 3\n");
         assert_eq!(t.ui.hits[0].rect.height(), BAR);
+    }
+
+    #[test]
+    fn a_chart_without_a_timer_does_not_move_other_widgets() {
+        let src = "view \"M\"\nchart c \"Load\" <- printf '3\\n4\\n'\n\
+                   table t <- echo row | cols n\nbutton \"Go\" -> true\n";
+        for size in [(900.0, 700.0), (900.0, 420.0), LEAST] {
+            let mut t = T::new("still-once", size, src);
+            let series = places(&t);
+            let State::Chart(c) = &mut t.m.w[0].state else {
+                panic!("expected chart");
+            };
+            assert_eq!(c.len(), 2);
+            // Recreate the frame before the asynchronous source has produced any values.
+            c.clear();
+            t.draw();
+            assert_eq!(series, places(&t), "initial result: {size:?}");
+            let State::Chart(c) = &mut t.m.w[0].state else {
+                panic!("expected chart");
+            };
+            c.push_back(3.0);
+            t.draw();
+            // A one-value bar can become a series on a later refresh as well.
+            assert_eq!(series, places(&t), "manual refresh: {size:?}");
+        }
     }
 
     #[test]
