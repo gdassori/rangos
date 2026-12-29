@@ -59,6 +59,26 @@ check_payload() {
     printf '%s\n' "$size" > "$tmp/size"
 }
 
+# The packer and inventory both use globs. Check the independent capture
+# manifest too, so losing a source image cannot shrink both lists silently.
+python3 - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+directory = Path("docs/assets/screenshots")
+captures = json.loads((directory / "provenance.json").read_text(encoding="utf-8"))["captures"]
+files = {path.name: path for path in directory.glob("*.png")}
+if not files or len(files) != len(captures) or set(files) != {c["file"] for c in captures}:
+    raise SystemExit("Screenshot inventory differs from provenance.json")
+for capture in captures:
+    path = files[capture["file"]]
+    data = path.read_bytes()
+    if len(data) != capture["bytes"] or hashlib.sha256(data).hexdigest() != capture["sha256"]:
+        raise SystemExit(f"Screenshot differs from provenance.json: {path}")
+PY
+ok "capture inventory, byte counts and hashes match provenance.json"
+
 # Host-only fixtures use tiny stand-ins for the built CLI programs. In CI
 # the assertions below also inspect the pages made by the real binaries.
 export DOC_SOURCE="$PWD/docs/man"
