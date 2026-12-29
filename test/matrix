@@ -17,8 +17,9 @@ file, which is how test/matrix-test.sh tests this runner on fixtures. Needs pyth
 newer (tomllib), nothing outside the standard library.
 
 Results of a cell:
-  pass             its command exited 0;
-  FAIL             it exited with anything else, or was killed at its timeout;
+  pass             its command exited 0 and printed no FAIL marker;
+  FAIL             it printed a FAIL marker despite exit 0, exited with a nonzero
+                   status other than 77, or was killed at its timeout;
   cannot run       it exited 77: the environment lacks what the cell needs (no KVM, no
                    image). A failure, never a pass;
   not implemented  the cell has `pending` instead of `run`: nothing was run. Shown in the
@@ -190,6 +191,8 @@ def run_cell(cell):
     seconds = round(time.monotonic() - start)
     if timed_out.is_set():
         result, note = "FAIL", f"killed at its timeout of {cell['timeout']} s"
+    elif rc == 0 and fail:
+        result, note = "FAIL", f"{fail} FAIL line(s) despite exit 0"
     elif rc == 0:
         result, note = "pass", ""
     elif rc == CANNOT_RUN:

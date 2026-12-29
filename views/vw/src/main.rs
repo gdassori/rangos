@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: vw check <file.view>...\n       {}\n       vw preview [--] <file.view | name>\n       {}\n       {}\n       vw cmd check <file.cmd|directory>...\n       {}",
+        "usage: vw check <file.view>...\n       {}\n       vw preview [--] <file.view | name>\n       vw list [--match <words>...]\n       {}\n       {}\n       vw cmd check <file.cmd|directory>...\n       {}",
         &run::USAGE["usage: ".len()..],
         &install::USAGE["usage: ".len()..],
         &lint::USAGE["usage: ".len()..],
@@ -32,6 +32,7 @@ fn main() -> ExitCode {
             Some(o) => ExitCode::from(run::run(&o)),
             None => usage(),
         },
+        Some("list") => list_views(&args[1..]),
         Some("catalog") => match catalog::main(&args[1..]) {
             Some(code) => ExitCode::from(code),
             None => usage(),
@@ -55,6 +56,28 @@ fn preview_opts(args: &[String]) -> Option<run::Opts> {
         until: None,
         target: target.clone(),
     })
+}
+
+/// List active views without starting their commands.
+fn list_views(args: &[String]) -> ExitCode {
+    let query = match args {
+        [] => String::new(),
+        [flag, words @ ..] if flag == "--match" && !words.is_empty() => words.join(" "),
+        _ => return usage(),
+    };
+    let Some(id) = view_core::open::product_id(Path::new("/")) else {
+        eprintln!("vw list: product id unavailable");
+        return ExitCode::from(2);
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dirs = view_core::library::standard_dirs(&id, home.as_deref());
+    for entry in view_core::library::scan(&dirs) {
+        if view_core::library::matches(&entry, &query) {
+            let origin = if entry.user { "saved" } else { "shipped" };
+            println!("{}\t{}\t{origin}", entry.name, view_core::sanitize::line(&entry.title));
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn check(files: &[String]) -> ExitCode {

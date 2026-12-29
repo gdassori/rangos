@@ -1,7 +1,7 @@
 //! `vw install`, `vw trust` and `vw lint --policy` from the outside (D07.11, D07.10).
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("vw-install-{}-{name}", std::process::id()));
@@ -10,15 +10,34 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Waits for the child, writing its answer first. A child that refuses the input before asking
+/// (a usage, fetch or check error) can close stdin first: that is a `BrokenPipe` of the write,
+/// not a test failure, and the caller still asserts on the child's status and output.
+fn finish(mut child: Child, answer: Option<&str>) -> Output {
+    if let Some(a) = answer {
+        let mut stdin = child.stdin.take().unwrap();
+        if let Err(e) = stdin.write_all(a.as_bytes()) {
+            drop(stdin);
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(
+                e.kind(),
+                ErrorKind::BrokenPipe,
+                "writing the answer failed ({e}); status {:?}, stdout: {}, stderr: {}",
+                out.status.code(),
+                text(&out.stdout),
+                text(&out.stderr)
+            );
+            return out;
+        }
+    }
+    child.wait_with_output().unwrap()
+}
+
 fn vw(home: &Path, args: &[&str], answer: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_vw"));
     c.args(args).env("HOME", home).stdout(Stdio::piped()).stderr(Stdio::piped());
     c.stdin(if answer.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = c.spawn().unwrap();
-    if let Some(a) = answer {
-        child.stdin.take().unwrap().write_all(a.as_bytes()).unwrap();
-    }
-    child.wait_with_output().unwrap()
+    finish(c.spawn().unwrap(), answer)
 }
 
 fn text(b: &[u8]) -> String {
@@ -94,7 +113,8 @@ fn a_check_error_refuses_install_and_a_warning_does_not() {
     let home = dir.join("home");
     let bad = dir.join("bad.view");
     std::fs::write(&bad, "view \"Bad\"\nbutton \"B\" -> rm {nope}\n").unwrap();
-    let o = vw(&home, &["install", bad.to_str().unwrap()], Some("y\n"));
+    // Check runs before the question, so this child never reads an answer.
+    let o = vw(&home, &["install", bad.to_str().unwrap()], None);
     assert_eq!(o.status.code(), Some(1));
     let out = text(&o.stdout);
     assert!(out.contains("view \"Bad\"") && out.contains("error:"), "{out}");
@@ -135,22 +155,20 @@ fn a_name_fetches_from_the_gallery_and_an_https_url_uses_its_last_segment() {
         std::fs::set_permissions(&wget, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    let run = |args: &[&str], answer: &str| {
+    let run = |args: &[&str], answer: Option<&str>| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_vw"));
         c.args(args)
             .env("HOME", &home)
             .env("PATH", &path)
             .env("WGET_LOG", &log)
             .env("WGET_SRC", &src_file)
-            .stdin(Stdio::piped())
+            .stdin(if answer.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = c.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(answer.as_bytes()).unwrap();
-        child.wait_with_output().unwrap()
+        finish(c.spawn().unwrap(), answer)
     };
 
-    let o = run(&["install", "demo"], "y\n");
+    let o = run(&["install", "demo"], Some("y\n"));
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     let called = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
@@ -164,7 +182,7 @@ fn a_name_fetches_from_the_gallery_and_an_https_url_uses_its_last_segment() {
         format!("#! from https://raw.githubusercontent.com/gdassori/views-gallery/main/demo.view sha256={digest}\n{source}")
     );
 
-    let o = run(&["install", "https://example.org/views/custom.view"], "y\n");
+    let o = run(&["install", "https://example.org/views/custom.view"], Some("y\n"));
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     assert_eq!(
         std::fs::read_to_string(&log).unwrap().lines().last(),
@@ -173,7 +191,8 @@ fn a_name_fetches_from_the_gallery_and_an_https_url_uses_its_last_segment() {
     let stored = std::fs::read_to_string(saved(&home, "custom")).unwrap();
     assert!(stored.starts_with("#! from https://example.org/views/custom.view sha256="), "{stored}");
 
-    // Only https, a valid view name, and a successful non-empty answer.
+    // Only https, a valid view name, and a successful non-empty answer. Each of these
+    // refuses before the question, so it reads no answer.
     for (target, code) in [
         ("http://example.org/x.view", 2),
         ("https://example.org/", 2),
@@ -181,7 +200,7 @@ fn a_name_fetches_from_the_gallery_and_an_https_url_uses_its_last_segment() {
         ("no-such-file-zz.view", 2),
         ("https://example.org/missing.view", 1),
     ] {
-        let o = run(&["install", target], "y\n");
+        let o = run(&["install", target], None);
         assert_eq!(o.status.code(), Some(code), "{target}: {}", text(&o.stderr));
     }
     assert!(!saved(&home, "missing").exists());

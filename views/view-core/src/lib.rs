@@ -6,6 +6,7 @@ pub mod check;
 pub mod commands;
 pub mod exec;
 pub mod expand;
+pub mod library;
 pub mod model;
 pub mod open;
 pub mod parse;
