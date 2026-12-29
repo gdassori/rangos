@@ -26,7 +26,7 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git").arg("-C").arg(&self.views).args(args).output().unwrap();
+        let output = Command::new("git").env("HOME", &self.home).arg("-C").arg(&self.views).args(args).output().unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
     }
@@ -72,7 +72,7 @@ fn invalid_or_existing_view_never_replaces_user_data() {
     assert!(f.draft("broken").exists());
     assert!(!f.views.join("broken.view").exists());
     fs::write(f.views.join("disk.view"), "view \"Old\"\n").unwrap();
-    fs::write(f.draft("disk"), "view \"New\"\n").unwrap();
+    fs::write(f.draft("disk"), "view \"New\"\ntext \"New view\"\n").unwrap();
     assert!(!f.save("disk").status.success());
     assert_eq!(fs::read_to_string(f.views.join("disk.view")).unwrap(), "view \"Old\"\n");
     assert!(f.draft("disk").exists());
