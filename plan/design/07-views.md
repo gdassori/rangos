@@ -193,8 +193,10 @@ Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
   (a ring for what is off), never coloured text. `image` shows its path, as `vw` does: no decoder of
   pictures reads what a command names. No `egui_plot` or `egui_extras`.
 - **Nothing moves by itself under the pointer.** The one table, list or log of a view takes all the
-  height that is left, whether it has its rows yet or not; a chart with a timer has its full height
-  from the start, and draws its first value as a point at the right edge. Before that, the rows of
+  height that is left, whether it has its rows yet or not; a chart with a timer or other widgets in
+  the window has its full height from the start, independent of its number of values. A timer-based
+  chart draws its first value as a point at the right edge; a lone chart without a timer may use a
+  compact bar for one value. Before that, the rows of
   `processes` went down by the height of the chart when the second value came, a second after the view
   opened. With more than one table or log each is as high as what it holds, and what is below the
   first one moves when its rows come.
