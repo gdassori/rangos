@@ -74,3 +74,13 @@ fn preview_keeps_validation_and_source_failure_exit_codes() {
         assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
     }
 }
+
+#[test]
+fn catalogue_help_lists_the_commands_the_skill_uses() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["catalog", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("vw catalog find "));
+    assert!(help.contains("vw catalog show "));
+}
