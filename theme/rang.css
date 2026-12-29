@@ -111,6 +111,42 @@ html.light .rang-fin--light, html.navy .rang-fin--dark { display: block; }
 }
 .content main .rang-card h3 { margin: 0 0 0.42em; font-size: 1.14em; }
 .rang-card p { margin: 0; color: var(--rang-muted); }
+.rang-shot {
+  min-width: 0;
+  margin: 1.5rem 0 2.4rem;
+  border: 1px solid var(--rang-border);
+  border-radius: var(--rang-radius);
+  background: var(--rang-card);
+}
+.rang-shot a:has(> img) {
+  display: block;
+  border-radius: var(--rang-radius) var(--rang-radius) 0 0;
+}
+.rang-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  border-radius: var(--rang-radius) var(--rang-radius) 0 0;
+}
+.rang-shot figcaption {
+  padding: 1rem 1.3rem;
+  color: var(--rang-muted);
+  font-size: 0.92em;
+  line-height: 1.5;
+}
+.rang-hero .rang-shot--hero {
+  margin: 2.4rem 0 0;
+  box-shadow: 0 1.2rem 3.2rem rgb(0 0 0 / 16%);
+}
+.rang-shot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr));
+  align-items: start;
+  gap: 1.2rem;
+  margin: 1.5rem 0 2.4rem;
+}
+.rang-shot-grid .rang-shot { margin: 0; }
 .rang-note {
   border-inline-start: 4px solid var(--rang-accent);
   background: var(--rang-card);
@@ -144,14 +180,21 @@ html.light .rang-fin--light, html.navy .rang-fin--dark { display: block; }
   .rang-stack li { grid-template-columns: 1fr; gap: 0.3rem; }
   .rang-hero .rang-hero-copy { padding: 0; }
   .rang-hero .rang-fin { opacity: 0.2; }
+  .content main .rang-hero { padding: 1.4rem; }
+  .rang-shot figcaption { padding: 0.8rem 1rem; }
+  .rang-shot-grid { grid-template-columns: 1fr; }
 }
 @media print {
   .rang-hero .rang-fin { display: none !important; }
   .rang-grid, .rang-stack { display: block; }
   .rang-card, .rang-stack li { break-inside: avoid; margin-bottom: 0.8em; }
+  .rang-shot-grid { display: block; }
+  .rang-shot-grid .rang-shot { margin-bottom: 1rem; }
+  .rang-shot { break-inside: avoid; box-shadow: none !important; }
   .rang-button--primary { color: inherit !important; background: transparent !important; }
 }
 @media (forced-colors: active) {
   .rang-fin { display: none !important; }
   .rang-card, .rang-stack li, .rang-hero, .rang-button { border-color: CanvasText; }
+  .rang-shot { border-color: CanvasText; }
 }

@@ -6,6 +6,25 @@ medium and installed disk. The CLI reads that file, falling back to the embedded
 it is absent (for example, in a development checkout). The theme names are
 `os-dark`, `os-light` and `high-contrast`.
 
+## The launcher in both themes
+
+<div class="rang-shot-grid">
+  <figure class="rang-shot">
+    <a href="assets/screenshots/launcher-dark.png" aria-label="Open full-size dark theme screenshot">
+      <img src="assets/screenshots/launcher-dark.png" alt="Dark desktop launcher with a blue-to-pink accent, diff selected, and matching wallpaper" width="1280" height="800" loading="lazy">
+    </a>
+    <figcaption><strong>Dark.</strong> The launcher uses the dark palette with the selected command and available actions in the same layout.</figcaption>
+  </figure>
+  <figure class="rang-shot">
+    <a href="assets/screenshots/launcher-light.png" aria-label="Open full-size light theme screenshot">
+      <img src="assets/screenshots/launcher-light.png" alt="Light desktop launcher showing the same diff selection and command results on a white card" width="1280" height="800" loading="lazy">
+    </a>
+    <figcaption><strong>Light.</strong> The same test scenario in the light palette. Both images show the real desktop launcher, not a design mockup.</figcaption>
+  </figure>
+</div>
+
+## Change your settings
+
 - `rang theme --json` inspects the current theme without writing anything.
 - `rang theme os-dark` or `rang theme os-light` selects a normal theme.
 - `rang theme contrast` selects high contrast.
