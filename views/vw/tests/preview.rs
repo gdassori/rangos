@@ -84,3 +84,19 @@ fn catalogue_help_lists_the_commands_the_skill_uses() {
     assert!(help.contains("vw catalog find "));
     assert!(help.contains("vw catalog show "));
 }
+
+#[test]
+fn preview_does_not_repeat_fast_sources_while_waiting_for_slow_ones() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "timed.view",
+        "view \"Timed\"\nchart fast \"Load\" <- echo 3 every 1s\ntext slow \"Slow\" <- sleep 2\n",
+    );
+    let output = fixture.run(&["preview", "timed.view"]);
+    assert!(output.status.success(), "{output:?}");
+    let snapshot = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        snapshot.lines().any(|line| line == "chart Load = 3"),
+        "{snapshot}"
+    );
+}
