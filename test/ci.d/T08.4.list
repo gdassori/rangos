@@ -1,0 +1,2 @@
+# T08.4: portals and boxed apps (D08.6): the portal set in the recipe and lock, PipeWire in the session (pw-cli ls Node), a Screenshot through the wlroots portal and its negative control, and a link opened through the host xdg-open (one boot of the desktop image).
+test/portals.sh

@@ -45,12 +45,12 @@ say() {
 	echo "$1" >&2
 	echo "$1" >&3
 }
-bus='' sway=''
+bus='' sway='' audio=''
 # Ends what this script started, sway first, and waits for it, and nothing else; then another
 # session can start.
 over() {
 	trap '' HUP INT TERM
-	for pid in $sway $bus; do
+	for pid in $sway $audio $bus; do
 		kill "$pid" 2>/dev/null
 		wait "$pid"
 	done
@@ -65,6 +65,38 @@ trap 'over 143' TERM
 set -m
 
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway
+
+# One configuration directory for `rang theme`, which writes the colours, and for sway and foot,
+# which read them. foot has its files from the system in a directory of the product, before that
+# of the package. They cannot name a variable: with a directory of the user's own, foot gets some
+# with the path in them. This stands before the bus is started, because a service the bus starts
+# (the portals, T08.4) inherits the bus's environment, and has to find the product's
+# configuration directory in XDG_CONFIG_DIRS there.
+case ${XDG_CONFIG_HOME:-} in
+/*) ;;
+*) XDG_CONFIG_HOME=$HOME/.config ;;
+esac
+export XDG_CONFIG_HOME
+foot=/usr/share/@PRODUCT_ID@/xdg
+if [ "$XDG_CONFIG_HOME" != "$HOME/.config" ]; then
+	own=$XDG_RUNTIME_DIR/@PRODUCT_ID@/xdg
+	mkdir -p "$own/foot"
+	for name in foot.ini launcher.ini; do
+		{
+			echo "include=$XDG_CONFIG_HOME/@PRODUCT_ID@/theme/$name"
+			grep -v '^include=~/.config/@PRODUCT_ID@/' "$foot/foot/$name"
+		} > "$own/foot/$name"
+	done
+	# The portals' configuration (T08.4) has no path in it: the same file, where the portal
+	# frontend looks for it in this directory.
+	mkdir -p "$own/xdg-desktop-portal"
+	[ ! -f "$foot/xdg-desktop-portal/portals.conf" ] || cp "$foot/xdg-desktop-portal/portals.conf" "$own/xdg-desktop-portal/portals.conf"
+	foot=$own
+fi
+export XDG_CONFIG_DIRS="$foot:${XDG_CONFIG_DIRS:-/etc/xdg}"
+# The services of the bus, too (T08.4): the wlroots portal backend is started through a
+# wrapper of the product (os-portal-wlr), which the bus finds in this directory.
+export XDG_DATA_DIRS="/usr/share/@PRODUCT_ID@:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 # The bus at an address that is known beforehand (boxes and portals find it there).
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$socket"
@@ -88,28 +120,14 @@ if [ -z "$address" ]; then
 	over 1
 fi
 
-# One configuration directory for `rang theme`, which writes the colours, and for sway and foot,
-# which read them. foot has its files from the system in a directory of the product, before that
-# of the package. They cannot name a variable: with a directory of the user's own, foot gets some
-# with the path in them.
-case ${XDG_CONFIG_HOME:-} in
-/*) ;;
-*) XDG_CONFIG_HOME=$HOME/.config ;;
-esac
-export XDG_CONFIG_HOME
-foot=/usr/share/@PRODUCT_ID@/xdg
-if [ "$XDG_CONFIG_HOME" != "$HOME/.config" ]; then
-	own=$XDG_RUNTIME_DIR/@PRODUCT_ID@/xdg
-	mkdir -p "$own/foot"
-	for name in foot.ini launcher.ini; do
-		{
-			echo "include=$XDG_CONFIG_HOME/@PRODUCT_ID@/theme/$name"
-			grep -v '^include=~/.config/@PRODUCT_ID@/' "$foot/foot/$name"
-		} > "$own/foot/$name"
-	done
-	foot=$own
+# The audio of the session (D03.10, T08.4): PipeWire, WirePlumber and pipewire-pulse, started
+# here because they need this login's runtime directory and bus, and ended with the session
+# in `over`. The portals' ScreenCast needs PipeWire; a box finds its PulseAudio socket here.
+# Where there are no audio packages there is nothing to start.
+if [ -x /usr/libexec/os/os-session-audio ]; then
+	/usr/libexec/os/os-session-audio 3>&- 9>&- &
+	audio=$!
 fi
-export XDG_CONFIG_DIRS="$foot:${XDG_CONFIG_DIRS:-/etc/xdg}"
 
 # The files sway and foot take their colours from, written anew from the palette of this
 # system for the theme of the user. Inspecting a damaged setting fails: then the first theme.
