@@ -24,6 +24,8 @@ impl Fixture {
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_vw"))
             .current_dir(&self.0)
+            // Sources and actions run from HOME, not from the caller's directory.
+            .env("HOME", &self.0)
             .args(args)
             .output()
             .unwrap()
