@@ -76,6 +76,10 @@ fn seed_dir(root: &Path, id: &str) -> PathBuf {
 
 pub fn main(args: &[String]) -> Option<u8> {
     match args.first().map(String::as_str) {
+        Some("--help") if args.len() == 1 => {
+            println!("{USAGE}");
+            Some(0)
+        }
         Some("build") => Some(build(parse_build(&args[1..])?)),
         Some(verb @ ("find" | "show")) => {
             let (mut dirs, mut words, mut flags) = (vec![], vec![], true);
