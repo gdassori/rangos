@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("vw-preview-{}-{nonce}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, file: &str, contents: &str) {
+        fs::write(self.0.join(file), contents).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_vw"))
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn preview_is_a_snapshot_without_actions_or_terminal() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "sample.view",
+        "view \"Sample\"\ntable t <- echo datum | cols value\nbutton \"Action\" -> touch marker\n",
+    );
+    let preview = fixture.run(&["preview", "sample.view"]);
+    let once = fixture.run(&["run", "--once", "sample.view"]);
+    assert!(preview.status.success(), "{:?}", preview);
+    assert!(once.status.success(), "{:?}", once);
+    assert_eq!(preview.stdout, once.stdout);
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("datum"));
+    assert!(!fixture.0.join(Path::new("marker")).exists());
+
+    fixture.write("-named.view", "view \"Named\"\ntext t <- echo present\n");
+    assert!(fixture.run(&["preview", "--", "-named.view"]).status.success());
+}
+
+#[test]
+fn preview_keeps_validation_and_source_failure_exit_codes() {
+    let fixture = Fixture::new();
+    fixture.write("broken.view", "not a view\n");
+    fixture.write("failed.view", "view \"Failure\"\ntext t <- false\n");
+    for (args, code) in [
+        (vec!["preview", "broken.view"], 1),
+        (vec!["preview", "failed.view"], 5),
+        (vec!["preview", "missing.view"], 2),
+        (vec!["preview"], 2),
+        (vec!["preview", "--until", "sample.view"], 2),
+        (vec!["preview", "a.view", "b.view"], 2),
+    ] {
+        let output = fixture.run(&args);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+    }
+}
