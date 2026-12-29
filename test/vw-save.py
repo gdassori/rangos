@@ -25,7 +25,7 @@ class SaveTest(unittest.TestCase):
         self.env["HOME"] = str(self.home)
         self.git("init", "--quiet")
         self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "user.email", "fixture@example.com")
 
     def git(self, *args):
         return subprocess.check_output(
@@ -69,6 +69,25 @@ class SaveTest(unittest.TestCase):
         self.assertIn("already exists in the Git index", result.stderr)
         self.assertEqual(self.git("ls-files", "--stage", "--", "disk.view"), index_before)
         self.assertEqual(self.git("show", ":disk.view"), staged.strip())
+        self.assertFalse(target.exists())
+        self.assertEqual(self.draft("disk").read_text(), source)
+
+    def test_save_preserves_staged_deletion(self):
+        target = self.views / "disk.view"
+        target.write_text('view "Old disk"\ntext "Existing view"\n')
+        self.git("add", "--", "disk.view")
+        self.git("commit", "--quiet", "-m", "fixture")
+        head_before = self.git("rev-parse", "HEAD")
+        self.git("rm", "--quiet", "--", "disk.view")
+        staged_before = self.git("diff", "--cached", "--name-status")
+        self.assertEqual(staged_before, "D\tdisk.view")
+        source = 'view "New disk"\ntext "New draft"\n'
+        self.draft("disk").write_text(source)
+        result = self.save("disk")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pending staged changes", result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head_before)
+        self.assertEqual(self.git("diff", "--cached", "--name-status"), staged_before)
         self.assertFalse(target.exists())
         self.assertEqual(self.draft("disk").read_text(), source)
 

@@ -121,6 +121,10 @@ pub fn save(name: &str) -> Result<(), String> {
     if !git(&dir, &["ls-files", "--stage", "--", &filename])?.is_empty() {
         return Err("a view already exists in the Git index; draft retained".into());
     }
+    // A staged deletion has no index entry, but is still a pending user change.
+    if !git(&dir, &["diff", "--cached", "--name-only", "--", &filename])?.is_empty() {
+        return Err("a view has pending staged changes; draft retained".into());
+    }
     publish(&dir, &target, src.as_bytes()).map_err(|e| format!("save: {e}; draft retained"))?;
     // Commit only the requested file; do not include unrelated staged changes.
     // If Git fails, preserve both copies rather than guessing how to undo user state.
