@@ -1,0 +1,59 @@
+#!/bin/sh
+# T11.11h / D11.6: put the offline book and section 1 manuals into a freshly
+# pruned image root. The CLI manuals are made by the binaries of this build.
+# Usage: scripts/install-docs <image-root> <built-bin-directory>
+set -eu
+umask 022
+die() { echo "install-docs: $*" >&2; exit 1; }
+[ "$#" -eq 2 ] || die "usage: $0 <image-root> <built-bin-directory>"
+root=$(cd "$1" && pwd -P) || die "cannot find image root"
+[ "$root" != / ] || die "refusing to write into the running system"
+bin=$(cd "$2" && pwd -P) || die "cannot find built binaries"
+cd "$(dirname "$0")/.."
+. ./recipe.conf
+
+guide=$root/usr/share/doc/$PRODUCT_ID
+pages=$root/usr/share/man/man1
+# build.sh removes package docs first. Refuse an unexpected pre-existing payload
+# rather than mixing it with a new one and leaving unmeasured stale files.
+[ ! -e "$guide" ] && [ ! -L "$guide" ] && [ ! -e "$pages" ] && [ ! -L "$pages" ] ||
+    die "documentation destinations must be empty after pruning"
+install -d -m 755 "$guide/assets/screenshots" "$guide/agents" "$pages"
+for source in docs/*.md docs/*.txt docs/assets/*.svg docs/agents/*.agent \
+        docs/assets/screenshots/*.png docs/assets/screenshots/provenance.json; do
+    [ -f "$source" ] || die "missing documentation source: $source"
+    install -m 644 "$source" "$guide/${source#docs/}" || die "cannot copy $source"
+done
+
+for name in rang ao; do
+    "$bin/$name" --man > "$pages/$name.1" || die "$name --man failed"
+    cmp -s "docs/man/$name.1" "$pages/$name.1" ||
+        die "$name --man does not match the reviewed source manual"
+done
+install -m 644 docs/man/os-verify.1 "$pages/os-verify.1"
+
+# vw's argument dispatcher already prints its authoritative usage and exits 2
+# when invoked with no arguments. Generate only the synopsis, not new view DSL
+# content. Quote backslashes, hyphens and the start of every roff text line.
+rc=0
+usage=$("$bin/vw" 2>&1) || rc=$?
+[ "$rc" -eq 2 ] || die "vw usage returned $rc, expected 2"
+printf '%s\n' "$usage" | grep -q '^usage: vw check ' || die "missing vw check usage"
+printf '%s\n' "$usage" | grep -q '^ *vw run ' || die "missing vw run usage"
+printf '%s\n' "$usage" | grep -q '^ *vw cmd check ' || die "missing vw cmd check usage"
+printf '%s\n' "$usage" | grep -q '^ *vw catalog ' || die "missing vw catalog usage"
+{
+    printf '.TH VW 1 "" "%s" "%s Manual"\n' "$PRODUCT_NAME" "$PRODUCT_NAME"
+    printf '.SH NAME\nvw \\- view and command definition tool\n.SH SYNOPSIS\n.nf\n'
+    printf '%s\n' "$usage" | sed -e 's/\\/\\e/g' -e 's/-/\\-/g' -e 's/^/\\\&/'
+    printf '.fi\n.SH SEE ALSO\n.BR rang (1),\n.BR ao (1)\n'
+} > "$pages/vw.1"
+chmod 644 "$pages/"*.1
+
+# Count allocated KiB, not source-repository bytes. The entire offline payload
+# (book, supporting files and four manuals) must fit, including directories.
+size=$(du -sk "$guide" "$pages") || die "cannot measure documentation"
+printf '%s\n' "$size" | awk 'NF < 2 || $1 !~ /^[0-9]+$/ { bad=1 }
+    { n++; total+=$1 } END { if (bad || n != 2 || total >= 1024) exit 1 }' ||
+    die "offline documentation must use less than 1024 KiB"
+printf '%s\n' "$size" | awk '{ total+=$1 } END { print "install-docs: offline documentation " total " KiB (limit < 1024)" }'
