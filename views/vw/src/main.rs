@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: vw check <file.view>...\n       {}\n       vw cmd check <file.cmd|directory>...\n       {}",
+        "usage: vw check <file.view>...\n       {}\n       vw preview [--] <file.view | name>\n       vw cmd check <file.cmd|directory>...\n       {}",
         &run::USAGE["usage: ".len()..],
         &catalog::USAGE["usage: ".len()..]
     );
@@ -28,12 +28,30 @@ fn main() -> ExitCode {
             Some(o) => ExitCode::from(run::run(&o)),
             None => usage(),
         },
+        Some("preview") => match preview_opts(&args[1..]) {
+            Some(o) => ExitCode::from(run::run(&o)),
+            None => usage(),
+        },
         Some("catalog") => match catalog::main(&args[1..]) {
             Some(code) => ExitCode::from(code),
             None => usage(),
         },
         _ => usage(),
     }
+}
+
+/// A preview is the existing one-shot renderer, never an interactive session.
+fn preview_opts(args: &[String]) -> Option<run::Opts> {
+    let target = match args {
+        [target] if !target.starts_with('-') => target,
+        [separator, target] if separator == "--" => target,
+        _ => return None,
+    };
+    Some(run::Opts {
+        once: true,
+        until: None,
+        target: target.clone(),
+    })
 }
 
 fn check(files: &[String]) -> ExitCode {
