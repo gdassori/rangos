@@ -1,4 +1,6 @@
 mod catalog;
+mod install;
+mod lint;
 mod run;
 mod sandbox;
 mod tui;
@@ -8,8 +10,10 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: vw check <file.view>...\n       {}\n       vw preview [--] <file.view | name>\n       vw cmd check <file.cmd|directory>...\n       {}",
+        "usage: vw check <file.view>...\n       {}\n       vw preview [--] <file.view | name>\n       {}\n       {}\n       vw cmd check <file.cmd|directory>...\n       {}",
         &run::USAGE["usage: ".len()..],
+        &install::USAGE["usage: ".len()..],
+        &lint::USAGE["usage: ".len()..],
         &catalog::USAGE["usage: ".len()..]
     );
     ExitCode::from(2)
@@ -32,6 +36,9 @@ fn main() -> ExitCode {
             Some(code) => ExitCode::from(code),
             None => usage(),
         },
+        Some("install") => ExitCode::from(install::install(&args[1..])),
+        Some("trust") => ExitCode::from(install::trust(&args[1..])),
+        Some("lint") => ExitCode::from(lint::main(&args[1..])),
         _ => usage(),
     }
 }

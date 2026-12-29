@@ -9,6 +9,8 @@ pub mod expand;
 pub mod model;
 pub mod open;
 pub mod parse;
+pub mod policy;
+pub mod provenance;
 pub mod runtime;
 pub mod sanitize;
 pub mod stages;
