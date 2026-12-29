@@ -116,6 +116,11 @@ pub fn save(name: &str) -> Result<(), String> {
         Err(e) => return Err(format!("destination: {e}")),
     }
     ensure_repo(&dir)?;
+    // A missing working-tree file can still have user-authored content in the index.
+    // Refuse to replace it; the user can resolve the existing entry explicitly.
+    if !git(&dir, &["ls-files", "--stage", "--", &filename])?.is_empty() {
+        return Err("a view already exists in the Git index; draft retained".into());
+    }
     publish(&dir, &target, src.as_bytes()).map_err(|e| format!("save: {e}; draft retained"))?;
     // Commit only the requested file; do not include unrelated staged changes.
     // If Git fails, preserve both copies rather than guessing how to undo user state.
@@ -123,14 +128,8 @@ pub fn save(name: &str) -> Result<(), String> {
     git(&dir, &["add", "--", &filename])
         .and_then(|_| git(&dir, &["commit", "--quiet", "--only", "-m", &message, "--", &filename]))
         .map_err(|e| format!("view saved but commit failed; draft retained: {e}"))?;
-    // The user may have edited the draft during the save. Never discard newer content.
-    if fs::read_to_string(&draft).ok().as_deref() == Some(src.as_str()) {
-        if let Err(e) = fs::remove_file(&draft) {
-            eprintln!("vw save: committed; could not remove draft: {e}");
-        }
-    } else {
-        eprintln!("vw save: committed; draft changed and was retained");
-    }
-    println!("{}", view_core::sanitize::line(&format!("saved {name}")));
+    // The editor may still be writing to the draft. Leave cleanup to an explicit
+    // user action rather than deleting the path after a non-atomic content check.
+    println!("{}", view_core::sanitize::line(&format!("saved {name}; draft retained")));
     Ok(())
 }

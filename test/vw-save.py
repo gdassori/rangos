@@ -49,11 +49,28 @@ class SaveTest(unittest.TestCase):
         result = self.save("disk")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.views / "disk.view").read_text(), source)
-        self.assertFalse(self.draft("disk").exists())
+        self.assertEqual(self.draft("disk").read_text(), source)
         self.assertFalse((self.home / "marker").exists())
         self.assertEqual(self.git("show", "--format=", "--name-only", "HEAD"), "disk.view")
         self.assertEqual(self.git("log", "-1", "--format=%s"), "view: add disk")
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "unrelated")
+
+    def test_save_preserves_staged_view_missing_from_worktree(self):
+        target = self.views / "disk.view"
+        staged = 'view "Staged disk"\ntext "Existing view"\n'
+        source = 'view "New disk"\ntext "New draft"\n'
+        target.write_text(staged)
+        self.git("add", "--", "disk.view")
+        index_before = self.git("ls-files", "--stage", "--", "disk.view")
+        target.unlink()
+        self.draft("disk").write_text(source)
+        result = self.save("disk")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already exists in the Git index", result.stderr)
+        self.assertEqual(self.git("ls-files", "--stage", "--", "disk.view"), index_before)
+        self.assertEqual(self.git("show", ":disk.view"), staged.strip())
+        self.assertFalse(target.exists())
+        self.assertEqual(self.draft("disk").read_text(), source)
 
     def test_git_failure_preserves_draft_and_reports_partial_save(self):
         source = 'view "Disk"\ntext "Disk usage"\n'
