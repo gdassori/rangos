@@ -1,8 +1,9 @@
 Installer CLI (T11.1). Does a classic install onto a disk: partition + LUKS2 + ext4
 (os-data-init, T04.12, reused - not duplicated here), `apk --root` the base package set,
 boot loader (UKI + systemd-boot), fstab, hostname, the one user account (D11.1), a locked
-root account, wired networking, the package front door `ao` with its one doas rule (T05.2),
-the settings mise runs with (T05.7),
+root account, the network of the live medium with the Wi-Fi joined on it (T11.21), the
+package front door `ao` with its doas rule (T05.2), the settings mise runs with (T05.7),
+the way from the user to root (doas), power and the swap in memory (T03.4, T04.4),
 `rang` with the shipped agent definitions and the service that writes the agent state at
 every boot (T06.8), the login on the first console with the shell and tmux it needs (T08.1),
 and the target's /etc as a git repository with one commit listing the package set (T04.13). Also
@@ -30,8 +31,16 @@ Usage: installer <subcommand> [args...]
                               missing, empty or unusable is refused before the disk is
                               touched. The passphrase can come from stdin
                               (--passphrase-file -), but not with --background.
+                              The installed system asks for the disk's passphrase, and
+                              shows its messages, on its screen. --serial-console: on the
+                              serial line ttyS0 instead, with a login there (T02.19).
+                              --keyboard <name>: the keyboard layout of the installed
+                              system, from the question for the passphrase on (F95).
                               The firmware packages are those `plan` shows; if the
-                              package index cannot give them the disk is not touched.
+                              package index cannot give them, the desktop or an extra
+                              package, the disk is not touched.
+                              --desktop yes|no: with the desktop or without (T08.22);
+                              `plan` takes it too and says what it needs on the disk.
   plan and run also take --described-machine <file>, for tests only: the firmware is
                               picked for the machine the file describes, not for this one.
                               Refused unless the kernel command line has os.test=1; `plan`
@@ -41,10 +50,16 @@ Usage: installer <subcommand> [args...]
 
 The wizard (the views of /usr/share/<product id>/installer, run one after the other by
 /usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
-  installer answers <file>    takes hostname, user, the two secret files, timezone and
-                              packages_extra from an answers file as the wizard's
-                              answers. Never the disk: it is chosen, and its name typed,
-                              in the disk step.
+  installer answers <file>    takes hostname, user, the two secret files, timezone,
+                              keyboard, packages_extra, serial_console and desktop from an
+                              answers file as the wizard's answers. Never the disk: it is chosen, and
+                              its name typed, in the disk step.
+  installer keyboard <name>   the keyboard layout (F95): on the text consoles of this
+                              machine at once, and on the installed system. Passphrases
+                              typed before with another layout are asked again.
+  installer keyboard-ready    status 0 if the text console it is typed on has the layout that
+                              was chosen, or if it is typed somewhere else.
+  installer keyboards         the layouts there are: name, a tab, what it is called.
   installer next              prints the step to show: the one a view asked for with
                               `step`, else the current one again (the first one on a
                               fresh system). Status 1 when the wizard is over.
@@ -70,10 +85,12 @@ The wizard (the views of /usr/share/<product id>/installer, run one after the ot
   installer agent-login       what this version does about the agent and a local model:
   installer model-plan        both are left for later; nothing is asked or downloaded.
   installer summary           the chosen disk and account, one tab-separated line.
-  installer show <what>       one line on network, disk, luks, user or install.
+  installer show <what>       one line on keyboard, network, disk, luks, user, desktop or
+                              install.
   installer said              the last answer a verb gave a view (a refusal, mostly).
   installer log               follows the output of the background install.
   installer recovery-key      the recovery key, once the install has ended well.
+  installer priv-words        the three words of `rang priv`, then too.
   installer reboot|poweroff   leaves the wizard and restarts or stops the machine.
   installer get <key>         prints a recorded value (luks: "on" unless recorded).
   installer set <key> <value> records a value; refused for what has a verb of its own.
@@ -91,6 +108,12 @@ value is part of the value; a key given twice takes its last value. Keys:
   user_password_file   path to a file holding that account's password
   timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
                        if tzdata is not installed
+  keyboard             optional; the keyboard layout, one of `installer keyboards`; us if
+                       absent
   packages_extra       optional; extra apk package names, space-separated
+  serial_console       optional; "yes": the installed system asks and answers on its serial
+                       line ttyS0, not on its screen (--serial-console); "no" is the default
+  desktop              optional; "yes": with the desktop, which the login then starts; "no":
+                       the text session (--desktop). Absent: DESKTOP_DEFAULT below
 
 Example: test/answers.toml.

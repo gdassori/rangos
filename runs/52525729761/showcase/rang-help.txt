@@ -2,8 +2,8 @@ usage: rang <verb> [--json] [args...]
   system:   status doctor usb channel update rebuild sb bug repair
   software: apply diff repo box audit cnf
   agent:    priv agent
-  session:  theme ui session launcher clip win
+  session:  theme ui session launcher keys clip win
   hardware: hw power brightness
-  data:     backup
+  data:     backup vault remote
   network:  net
 rang <verb> --help says what a verb does; the man page (rang --man) lists all.
