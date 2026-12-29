@@ -23,6 +23,7 @@
 
 - [Contributing](contributing.md)
 - [Building this documentation](building-documentation.md)
+- [Development internals and test evidence](development-internals.md)
 - [Agent context and skills](agent-context.md)
 
 # Maintainer runbooks
