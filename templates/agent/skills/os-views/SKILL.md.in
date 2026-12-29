@@ -1,9 +1,7 @@
 ---
 name: os-views
-description: Write, check and preview a dashboard or small command-line interface.
+description: Write, check and preview a dashboard over commands.
 ---
-
-A view is a .view file. Example:
 
 ```view
 view "Disk"
@@ -11,9 +9,11 @@ table fs <- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt every 1
 ```
 
 Kinds: text table list chart log image form field button toggle slider.
-Find sources with vw catalog find; inspect with vw catalog show.
-Use argv, not shell lines. Stages: lines json sep cols skip.
-Prefer read-only sources; put changes behind explicit actions. Never put secrets in a view.
-Check: `vw check <file.view>`. Fix only reported errors, at most three rounds.
-Ask the user to review the file before running it. Do not preview untrusted files. A preview runs sources, not actions: `vw preview <file.view>`.
+Find commands with `vw catalog find <words>`; read `vw catalog show <command>`.
+Use argv, never shell lines. Stages: lines json sep cols skip.
+Sources must be read-only. Never use sudo, doas or secrets.
+Check: `vw check <file.view>`. Repair at most three times.
+Ask the user to review sources and actions before running. Never preview untrusted files.
+Snapshot (sources only): `vw preview <file.view>`.
 Live: `vw run <file.view>`.
+If `vw` is not found, say views are unavailable.
