@@ -67,6 +67,7 @@ The view checker, renderer, command-database checker, and CLI catalogue.
 | `vw run FILE.view` | Check and run the view in a terminal |
 | `vw run --once FILE.view` | Execute sources once and print a snapshot |
 | `vw run NAME` | Run a known view by name; installed systems do not yet ship views |
+| `vw-gui FILE.view` or `vw-gui NAME` | The same view in a window of its own (desktop only) |
 | `vw cmd check FILE.cmd` | Check a command-database definition |
 | `vw catalog find WORDS` | Find catalogue entries |
 | `vw catalog show COMMAND` | Show one catalogue entry |

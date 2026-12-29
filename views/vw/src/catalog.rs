@@ -45,6 +45,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use view_core::catalog::{self, ApkDb, Entry, Kind};
+use view_core::open::product_id;
 
 pub const USAGE: &str = "usage: vw catalog build [--root <dir>] [--out <dir>] [--path <dirs>] [--commands <dir>]... [--reviewed <dir>]\n                        [--seed <dir>] [--image] [--full] [--no-help]\n       vw catalog find [--dir <dir>]... <word>...\n       vw catalog show [--dir <dir>]... <command>\n       vw catalog sandbox";
 
@@ -54,17 +55,6 @@ const LOGIN_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbi
 const FIND_MAX: usize = 5;
 const BUILT: &str = "built.cat";
 const STAMPS: &str = "built.stamps";
-
-/// The product id: `PRODUCT_ID` of recipe.conf when build.sh hands it to the compiler,
-/// else `ID` of the os-release under `root`. Never a constant in this file.
-pub fn product_id(root: &Path) -> Option<String> {
-    if let Some(id) = option_env!("PRODUCT_ID").filter(|id| !id.is_empty()) {
-        return Some(id.to_string());
-    }
-    let text = std::fs::read_to_string(root.join("etc/os-release")).ok()?;
-    let id = text.lines().find_map(|l| l.strip_prefix("ID="))?.trim().trim_matches(['"', '\'']).to_string();
-    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))).then_some(id)
-}
 
 fn user_dir(id: &str) -> Option<PathBuf> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| Path::new(&h).join(".local/share").join(id).join("catalog"))
