@@ -319,7 +319,7 @@ TUI renderer `vw run` (D07.2) incl. sanitising and exit codes. Detail and decisi
 
 ### T07.5 Agent skill (D07.6) and `vw preview`, `vw save`, `vw edit` [M2]
 Agent skill (D07.6) and `vw preview`, `vw save`, `vw edit`. Detail and decisions: `plan/design/07-views.md`.
-- Status: [ ]
+- Status: [~] Codex, 2026-12-29: PR 153 merged d004a6b5 (preview); PR 154 exact head 77421fd80dbf1db676b60ce3d98d193c37377f04 independently reviewed by Astra, VM push 52506090115 retry green (13/13 jobs), RTD green; main delta limited to this plan, squash merged 977eaa65ed32f8eddc2e79e41c72376b5bd26d53. Draft PR 155 old head 9017cea6 VM 52516097699 green (13/13), RTD green; Astra found two user-data preservation blockers. Corrected and reconciled with 154 on 4bf7a5c310dad648f4eb75084962f1b8656fff89; five changed paths, independently re-reviewed (original blockers resolved). Draft retained after save to avoid deleting newer edits, staged same-name files refused; cleanup policy and concurrent Git-index updates remain limitations. Python test syntax and isolated Git index predicates checked, Rust not run locally. Exact push VM 52526257928 queued. Edit, request matching, empty-result handling and actual model/token acceptance remain open; no task tick.
 - Depends: T07.3, T07.4, T06.1
 - Done-check: `claude -p "make me a view for disk usage"` yields a file that passes `check`, `preview` exits 0 with rows; grammar card with 1.1 additions measured <= 400 tokens; the same prompt with the local model passes `check` in >= 4 of 5 runs.
 - Out of scope: the catalogue builder (T07.4); the launcher ranking and archive (T07.6); the gallery (T07.8).
