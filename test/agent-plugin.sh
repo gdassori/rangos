@@ -106,9 +106,9 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     )
   }
   # others <directory>: owner, mode and name of all that is under it and is none of
-  # agents.d, theme, commands, keyboard and agent, and of the desktop sway, xdg, wallpaper and
+  # agents.d, theme, commands, keyboard and agent, and of the desktop sway, xdg, dbus-1, wallpaper and
   # desktop.packages: what the steps make (install_priv makes nothing there).
-  others() { find "$1" \( -path "$1/sway" -o -path "$1/xdg" -o -path "$1/wallpaper" -o -path "$1/desktop.packages" -o -path "$1/agents.d" -o -path "$1/theme" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
+  others() { find "$1" \( -path "$1/sway" -o -path "$1/xdg" -o -path "$1/dbus-1" -o -path "$1/wallpaper" -o -path "$1/desktop.packages" -o -path "$1/agents.d" -o -path "$1/theme" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
   # same_files <directory> <directory of the medium> <pattern>: the first is root's, 755,
   # and holds the files of the second that match the pattern and nothing else, each root's,
   # 644, the same bytes.
@@ -123,13 +123,18 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     done
     [ "$(ls -A "$1" | grep -c .)" -eq "$n" ]
   }
-  # desktop <directory>: the session files of the desktop (T08.22) are in it as on the medium, the
-  # wallpapers only where the medium has them (core-vm has none), and session-sway is in the tree.
+  # desktop <directory>: the session files of the desktop (T08.22, T08.4) are in it as on the medium, the
+  # wallpapers only where the medium has them (core-vm has none), and session-sway, os-session-audio
+  # and os-portal-wlr are in the tree.
   desktop() {
     same_files "$1/sway" "$medium/sway" '*' && same_files "$1/xdg/foot" "$medium/xdg/foot" '*' &&
-      [ "$(stat -c '%u:%g %a' "$1/xdg" "$1/desktop.packages" "$1/../../libexec/os/session-sway" | tr '\n' ' ')" = "0:0 755 0:0 644 0:0 755 " ] &&
-      [ "$(ls -A "$1/xdg")" = foot ] && cmp -s "$medium/desktop.packages" "$1/desktop.packages" &&
+      same_files "$1/xdg/xdg-desktop-portal" "$medium/xdg/xdg-desktop-portal" '*' &&
+      same_files "$1/dbus-1/services" "$medium/dbus-1/services" '*' &&
+      [ "$(stat -c '%u:%g %a' "$1/xdg" "$1/xdg/xdg-desktop-portal" "$1/dbus-1" "$1/dbus-1/services" "$1/desktop.packages" "$1/../../libexec/os/session-sway" "$1/../../libexec/os/os-session-audio" "$1/../../libexec/os/os-portal-wlr" | tr '\n' ' ')" = "0:0 755 0:0 755 0:0 755 0:0 755 0:0 644 0:0 755 0:0 755 0:0 755 " ] &&
+      [ "$(ls -A "$1/xdg")" = "$(printf 'foot\nxdg-desktop-portal')" ] && cmp -s "$medium/desktop.packages" "$1/desktop.packages" &&
       cmp -s /usr/libexec/os/session-sway "$1/../../libexec/os/session-sway" &&
+      cmp -s /usr/libexec/os/os-session-audio "$1/../../libexec/os/os-session-audio" &&
+      cmp -s /usr/libexec/os/os-portal-wlr "$1/../../libexec/os/os-portal-wlr" &&
       if [ -d "$medium/wallpaper" ]; then same_files "$1/wallpaper" "$medium/wallpaper" '*'; else [ ! -e "$1/wallpaper" ]; fi
   }
   # copied <directory>: agents.d in it holds the definitions of the medium, commands the
@@ -174,9 +179,9 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     echo "  rc=$rc"; echo "$before" | sed 's/^/  before| /'; others "$a" | sed 's/^/  after | /'
   fi
   if copied "$a" && context "$t/a"; then
-    ok "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway: 755); agent and /etc/claude-code are there, all of both root's"
+    ok "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway, os-session-audio and os-portal-wlr: 755; portals.conf and the wlr portal service included); agent and /etc/claude-code are there, all of both root's"
   else
-    bad "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway: 755); agent and /etc/claude-code are there, all of both root's"
+    bad "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway, os-session-audio and os-portal-wlr: 755; portals.conf and the wlr portal service included); agent and /etc/claude-code are there, all of both root's"
     ls -lanR "$a" "$t/a/etc" 2>&1 | head -n 60 | sed 's/^/  /'
   fi
 
