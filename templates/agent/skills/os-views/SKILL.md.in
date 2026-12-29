@@ -1,19 +1,19 @@
 ---
 name: os-views
-description: Write, check or fix a view, a small text interface over commands, run by vw. Use for a panel or a dashboard.
+description: Write, check and preview a dashboard or small command-line interface.
 ---
 
-A view is a file ending in .view:
+A view is a .view file. Example:
 
 ```view
 view "Disk"
-table fs <- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt  every 10s
-button "Unmount" -> umount -- {fs.mnt!}  root
+table fs <- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt every 10s
 ```
 
-- Kinds: text table list form field button toggle slider chart log image.
-- A source or action is a command with arguments, never a shell line. A bar starts a stage (lines, json, sep, cols, skip), not a pipe.
-- A last word root: run as root, if the person agrees. Never sudo or doas.
-- After every edit: `vw check <file.view>`; fix the lines it names.
-- Once: `vw run --once <file.view>`. Live: `vw run <file.view>`.
-- No `vw`: this system has no views; say so.
+Kinds: text table list chart log image form field button toggle slider.
+Find sources with vw catalog find; inspect with vw catalog show.
+Use argv, not shell lines. Stages: lines json sep cols skip.
+Prefer read-only sources; put changes behind explicit actions. Never put secrets in a view.
+Check: `vw check <file.view>`. Fix only reported errors, at most three rounds.
+Ask the user to review the file before running it. Do not preview untrusted files. A preview runs sources, not actions: `vw preview <file.view>`.
+Live: `vw run <file.view>`.
