@@ -22,6 +22,60 @@ sign = release["sign"]
 rebuild_hashes = release["rebuild_hashes"]
 read_proof = release["read_rebuild_proof"]
 
+class ReleaseCmdlineTest(unittest.TestCase):
+    def test_recipe_resolves_each_variant_not_the_environment(self):
+        # Exercise the actual shell recipe reader with distinct overrides,
+        # including a default variant with no override.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "recipe.conf").write_text(
+                'PRODUCT_ID=fixture\nPRODUCT_VERSION=1.2.3\nCHANNEL=stable\n'
+                'VARIANT=core-vm\nVARIANTS="core-vm core-hw desktop"\n'
+                'ALPINE_BRANCH=v3.23\nALPINE_MIRROR=fixture\nARCH=x86_64\n'
+                'LOCK_FILE=base.lock\nLOCK_FILE_core_hw=hardware.lock\n'
+                'CMDLINE="console=tty0 quiet"\nCMDLINE_core_hw="$CMDLINE hardening"\n'
+                'CMDLINE_desktop="$CMDLINE_core_hw desktop"\n'
+            )
+            with mock.patch.dict(release["recipe"].__globals__, {"ROOT": tmp}), \
+                    mock.patch.dict("os.environ", {"CMDLINE": "not the recipe", "VARIANT": "desktop"}):
+                result = release["recipe"]()
+        self.assertEqual(result["locks"], {
+            "core-vm": "base.lock", "core-hw": "hardware.lock", "desktop": "base.lock"})
+        self.assertEqual(result["cmdlines"], {
+            "core-vm": "console=tty0 quiet", "core-hw": "console=tty0 quiet hardening",
+            "desktop": "console=tty0 quiet hardening desktop"})
+
+    def test_iso_gate_requires_exact_variant_cmdline(self):
+        r = release["recipe"]()
+        check_iso = release["check_iso"]
+        epoch, commit = "123", "1" * 40
+        for variant in r["VARIANTS"]:
+            expected = r["cmdlines"][variant]
+            osrel = ("\n".join(f"{key}={value}" for key, value in {
+                "BUILD_ID": commit, "BUILD_DATE": epoch, "ID": r["PRODUCT_ID"],
+                "VARIANT_ID": variant, "VERSION_ID": r["PRODUCT_VERSION"],
+                "CHANNEL": r["CHANNEL"],
+            }.items()) + "\n").encode()
+            def check(cmdlines):
+                with mock.patch.dict(check_iso.__globals__, {
+                        "booted": mock.Mock(return_value=b"fixture"),
+                        "sections": lambda uki, section: {
+                            b".cmdline": cmdlines, b".osrel": [osrel], b".initrd": [b"fixture"],
+                        }[section],
+                        "root_os_release": mock.Mock(return_value=osrel),
+                }):
+                    check_iso("fixture.iso", variant, r, epoch, commit, None)
+            with self.subTest(variant=variant):
+                check([expected.encode() + b"\0"])
+                for wrong in ([], [expected.encode(), expected.encode()],
+                              [(expected + " os.test=1").encode()]):
+                    with self.assertRaisesRegex(Refused, "not a release image"):
+                        check(wrong)
+                if variant in ("core-hw", "desktop"):
+                    self.assertNotEqual(expected, r["CMDLINE"])
+                    with self.assertRaisesRegex(Refused, "not a release image"):
+                        check([r["CMDLINE"].encode()])
+
 class RebuildTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
