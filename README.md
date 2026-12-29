@@ -46,4 +46,4 @@ Follow the [getting started guide](https://rang-os.readthedocs.io/en/latest/gett
 
 [User handbook](https://rang-os.readthedocs.io/en/latest/handbook.html) · [Agents](https://rang-os.readthedocs.io/en/latest/agents.html) · [Command reference](https://rang-os.readthedocs.io/en/latest/reference.html) · [Writing views](https://rang-os.readthedocs.io/en/latest/views.html) · [Contributing](https://rang-os.readthedocs.io/en/latest/contributing.html)
 
-The [design and task plan](plan/) tracks work in progress. Licensed under [Apache-2.0](LICENSE); see the [brand-use policy](TRADEMARK.md).
+See [versions and channels](docs/versions.md) for the release policy. The [design and task plan](plan/) tracks work in progress. Licensed under [Apache-2.0](LICENSE); see the [brand-use policy](TRADEMARK.md).
