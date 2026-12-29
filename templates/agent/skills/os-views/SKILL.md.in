@@ -9,6 +9,7 @@ table fs <- df -P -h | skip 1 | sep ws | cols dev,size,used,free,pct,mnt every 1
 ```
 
 Kinds: text table list chart log image form field button toggle slider.
+Reuse: `vw list --match <words>` first.
 Find commands with `vw catalog find <words>`; read `vw catalog show <command>`.
 Use argv, never shell lines. Stages: lines json sep cols skip.
 Sources must be read-only. Never use sudo, doas or secrets.
