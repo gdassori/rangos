@@ -40,9 +40,9 @@ def check(desc, cond, why=""):
 class Desktop:
     """The desktop image, booted, with a shell of root on its serial line."""
 
-    def __init__(self, q, image):
+    def __init__(self, q, image, extra=()):
         self.q, self.user = q, recipe("DEFAULT_USER")
-        self.vm = q.Vm(image, gpu=True, extra=["-vga", "none", "-qmp", f"unix:{QMP},server=on,wait=off"])
+        self.vm = q.Vm(image, gpu=True, extra=["-vga", "none", "-qmp", f"unix:{QMP},server=on,wait=off", *extra])
         self.qmp = None
         self.log = f"/home/{self.user}/.local/state/{recipe('PRODUCT_ID')}/sway.log"
 

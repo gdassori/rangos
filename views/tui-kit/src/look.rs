@@ -9,6 +9,7 @@
 //! - on the text console `dim` and `reversed with bold` are both the dark grey of entry 8
 //!   (2.8:1 on black, 3.2:1 on the grey of a reversed cell): no text is drawn with them.
 use crate::{bold, dim, put, rev, width};
+pub use view_core::ui::{state, Tone};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
 
@@ -137,24 +138,16 @@ pub fn line(buf: &mut Buffer, x: u16, y: u16, w: u16, style: Style) {
     }
 }
 
-/// What a word says of the thing it names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    /// It works.
-    Good,
-    /// It does not run, and nothing is wrong with that.
-    Off,
-    /// It is on its way, or needs a look.
-    Warn,
-    /// It has failed.
-    Bad,
+/// How a renderer for a terminal shows a tone.
+pub trait Look {
+    fn look(self, t: &Theme) -> (&'static str, Style, Style);
 }
 
-impl Tone {
+impl Look for Tone {
     /// The mark in front of the word, its style, and the style of the word. What is as it
     /// should be is quiet, what needs a look is not: of thirty services the one that has
     /// crashed is seen first.
-    pub fn look(self, t: &Theme) -> (&'static str, Style, Style) {
+    fn look(self, t: &Theme) -> (&'static str, Style, Style) {
         match self {
             Tone::Good => (DOT, t.good, t.text),
             Tone::Off => (" ", t.text, t.muted),
@@ -162,28 +155,6 @@ impl Tone {
             Tone::Bad => (MARK, t.bad, t.note),
         }
     }
-}
-
-const WORDS: &[(Tone, &[&str])] = &[
-    (Tone::Good, &["started", "running", "active", "online", "connected", "mounted", "enabled", "up"]),
-    (Tone::Off, &["stopped", "inactive", "offline", "disconnected", "unmounted", "disabled", "down"]),
-    (Tone::Warn, &["starting", "stopping", "scheduled", "degraded", "paused", "pending", "unknown"]),
-    (Tone::Bad, &["crashed", "failed", "error", "dead", "unreachable"]),
-];
-
-/// The state a whole text names, with the words to show for it: `started`, and
-/// `[  started  ]` as the service manager prints it (`[ started 02:11:09 (0) ]` for a
-/// supervised one), without the brackets. `None` for any other text: a sentence that has
-/// one of the words in it is not a state.
-pub fn state(text: &str) -> Option<(Tone, &str)> {
-    let whole = text.trim();
-    let inner = whole.strip_prefix('[').and_then(|s| s.strip_suffix(']')).map(str::trim);
-    let word = match inner {
-        Some(s) => s.split_whitespace().next()?,
-        None => whole,
-    };
-    let tone = WORDS.iter().find(|(_, ws)| ws.iter().any(|w| w.eq_ignore_ascii_case(word)))?.0;
-    Some((tone, inner.unwrap_or(whole)))
 }
 
 #[cfg(test)]

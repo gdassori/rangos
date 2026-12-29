@@ -47,6 +47,18 @@ vw run filesystems.view
 The one-shot form **executes** the data-source commands. It is not an
 alternative to reviewing an untrusted file.
 
+On the desktop a view can have a window of its own, in the colours of your
+theme. Enter on a view in the launcher opens it that way; so does
+
+```sh
+vw-gui filesystems.view
+```
+
+It has the keys and the questions of `vw run`, and takes the mouse as well:
+a click selects a row or presses a button, the wheel moves through a table or
+a log. A desktop that was installed from a medium without `vw-gui` shows
+views in a terminal window.
+
 Inside a view, Tab moves focus, Up and Down move through table rows, and
 `/` filters a table. Press `?` for the current key help, or Ctrl+C to
 leave the view.

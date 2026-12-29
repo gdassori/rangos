@@ -7,10 +7,12 @@ pub mod commands;
 pub mod exec;
 pub mod expand;
 pub mod model;
+pub mod open;
 pub mod parse;
 pub mod runtime;
 pub mod sanitize;
 pub mod stages;
+pub mod ui;
 
 pub use ast::*;
 pub use parse::Diag;
