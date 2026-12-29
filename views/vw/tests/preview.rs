@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,9 +49,9 @@ fn preview_is_a_snapshot_without_actions_or_terminal() {
     assert!(once.status.success(), "{:?}", once);
     assert_eq!(preview.stdout, once.stdout);
     assert!(String::from_utf8_lossy(&preview.stdout).contains("datum"));
-    assert!(!fixture.0.join(Path::new("marker")).exists());
+    assert!(!fixture.0.join("marker").exists());
 
-    fixture.write("-named.view", "view \"Named\"\ntext t <- echo present\n");
+    fixture.write("-named.view", "view \"Named\"\ntext t \"Line\" <- echo present\n");
     assert!(fixture.run(&["preview", "--", "-named.view"]).status.success());
 }
 
@@ -59,7 +59,7 @@ fn preview_is_a_snapshot_without_actions_or_terminal() {
 fn preview_keeps_validation_and_source_failure_exit_codes() {
     let fixture = Fixture::new();
     fixture.write("broken.view", "not a view\n");
-    fixture.write("failed.view", "view \"Failure\"\ntext t <- false\n");
+    fixture.write("failed.view", "view \"Failure\"\ntext t \"Line\" <- false\n");
     for (args, code) in [
         (vec!["preview", "broken.view"], 1),
         (vec!["preview", "failed.view"], 5),
