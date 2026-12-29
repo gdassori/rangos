@@ -64,6 +64,20 @@ else
   bad "vw trust unknown: exit $rc, err=$(cat "$tmp/err")"
 fi
 
+# --- an existing saved view is refused without a prompt; its bytes stay intact ---
+keepdir=$(dirname "$f")
+keep="$keepdir/keep.view"
+printf 'view "Old keep"\ntext "keep"\n' > "$tmp/keep.old"
+cp "$tmp/keep.old" "$keep"
+printf 'view "New keep"\ntext "new"\n' > "$tmp/keep.view"
+printf 'y\n' | HOME="$home" "$VW" install "$tmp/keep.view" >"$tmp/out" 2>"$tmp/err"; rc=$?
+if [ "$rc" -eq 1 ] && grep -qF 'already exists' "$tmp/err" && grep -qF 'not installed' "$tmp/err" \
+  && ! grep -qF '[y/N]' "$tmp/err" && cmp -s "$keep" "$tmp/keep.old"; then
+  ok "an existing saved view is refused without a prompt and its bytes stay intact"
+else
+  bad "install over existing: exit $rc, err=$(cat "$tmp/err")"
+fi
+
 # --- check errors refuse installation; warnings do not ---
 printf 'view "Bad"\nbutton "B" -> rm {nope}\n' > "$tmp/bad.view"
 printf 'y\n' | HOME="$home" "$VW" install "$tmp/bad.view" >"$tmp/out" 2>"$tmp/err"; rc=$?

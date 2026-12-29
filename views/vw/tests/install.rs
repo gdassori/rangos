@@ -108,6 +108,32 @@ fn install_prints_checks_asks_and_stores_the_provenance_header() {
 }
 
 #[test]
+fn an_existing_saved_view_is_never_replaced() {
+    let dir = scratch("existing");
+    let home = dir.join("home");
+    let path = saved(&home, "same");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let old = "view \"Old\"\ntext \"keep\"\n";
+    std::fs::write(&path, old).unwrap();
+    let src = dir.join("same.view");
+    std::fs::write(&src, "view \"New\"\ntext \"new\"\n").unwrap();
+
+    // Refused before the question: no prompt and the existing bytes stay intact.
+    let o = vw(&home, &["install", src.to_str().unwrap()], None);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    let err = text(&o.stderr);
+    assert!(err.contains("already exists") && err.contains("not installed"), "{err}");
+    assert!(!err.contains("[y/N]") && !err.contains("install 'same' as"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+
+    // Even an answer offered in advance cannot overwrite it.
+    let o = vw(&home, &["install", src.to_str().unwrap()], Some("y\n"));
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_check_error_refuses_install_and_a_warning_does_not() {
     let dir = scratch("check");
     let home = dir.join("home");

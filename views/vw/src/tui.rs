@@ -1242,6 +1242,65 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_view_confirms_every_action_and_refuses_root() {
+        let dir = std::env::temp_dir().join(format!("vw-test-{}-installed", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = format!(
+            "view \"Installed\"\nbutton \"One\" -> touch {d}/one\nbutton \"Two\" -> touch {d}/two\nbutton \"Root\" -> touch {d}/root root\n",
+            d = dir.display()
+        );
+        let stored = view_core::provenance::add(
+            &src,
+            "https://example.org/views/installed.view",
+            &view_core::provenance::sha256_hex(src.as_bytes()),
+        );
+        assert!(stored.starts_with("#! from https://example.org/views/installed.view sha256="));
+        assert!(view_core::imported(&stored));
+        let path = dir.join("installed.view");
+        std::fs::write(&path, &stored).unwrap();
+        let mut m = view_core::open::open("vw", path.to_str().unwrap()).unwrap();
+        assert!(m.confirm_all, "the installed provenance header forces confirm on every action");
+        m.start(Instant::now());
+        let mut t = T {
+            m,
+            ui: Ui::default(),
+            term: Terminal::new(TestBackend::new(100, 20)).unwrap(),
+            dir,
+        };
+        t.settle();
+
+        // The first action has no `confirm` in its source, yet it shows the modal first.
+        let s = t.keys(&[ENTER]);
+        assert!(
+            has(&s, "Confirm: One")
+                && has(&s, "Run this command?")
+                && has(&s, &format!("touch {}/one", t.dir.display())),
+            "{}",
+            s.join("\n")
+        );
+        assert!(!t.dir.join("one").exists());
+        let s = t.typed("y");
+        assert!(t.dir.join("one").exists() && has(&s, "One: ok"), "{}", s.join("\n"));
+
+        // The second action too: it does not run before the answer.
+        let s = t.keys(&[TAB, ENTER]);
+        assert!(has(&s, "Confirm: Two") && !t.dir.join("two").exists(), "{}", s.join("\n"));
+        t.typed("y");
+        assert!(t.dir.join("two").exists());
+
+        // The root action is refused before any question, and never runs.
+        let s = t.keys(&[TAB, ENTER]);
+        assert!(
+            !has(&s, "Confirm")
+                && has(&s, "Root: not run: an imported view gets nothing as root")
+                && !t.dir.join("root").exists(),
+            "{}",
+            s.join("\n")
+        );
+    }
+
+    #[test]
     fn a_root_action_of_which_the_broker_does_not_say_whether_it_ran() {
         let mut t = T::new("unknown", 80, 14, &[], "view \"M\"\nbutton \"Mark\" -> touch @D/marked  root\n");
         t.m.broker = t.dir.join("priv.sock");

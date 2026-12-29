@@ -6,6 +6,9 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
 pub const USAGE: &str = "usage: vw install [--] <gallery-name | https URL | file>\n       vw trust <name>";
 
@@ -199,6 +202,75 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Write a new view without ever replacing an existing entry, even if another writer wins
+/// the race. The temporary inode lives next to the destination, as `vw save` does.
+fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent directory"))?;
+    fs::create_dir_all(dir)?;
+    let file_name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    for _ in 0..32 {
+        let mut tmp_name = std::ffi::OsString::from(".");
+        tmp_name.push(file_name);
+        tmp_name.push(format!(".install-{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::Relaxed)));
+        let tmp = dir.join(tmp_name);
+        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let written = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        let linked = fs::hard_link(&tmp, path);
+        let _ = fs::remove_file(&tmp);
+        return linked;
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "cannot allocate a temporary view"))
+}
+
+/// The saved-view contract of `vw save` (GUI-27): a working-tree file or an index entry
+/// with the same name is user content, never replaced by an install.
+fn existing_entry(dir: &Path, filename: &str) -> Result<Option<&'static str>, String> {
+    match fs::symlink_metadata(dir.join(filename)) {
+        Ok(_) => return Ok(Some("a saved view with this name already exists")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot check {filename}: {e}")),
+    }
+    if !dir.join(".git").is_dir() {
+        return Ok(None);
+    }
+    let mut git = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(key);
+        }
+    }
+    let out = git
+        .arg("-C")
+        .arg(dir)
+        .args(["ls-files", "--stage", "--", filename])
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git ls-files: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    if !out.stdout.is_empty() {
+        return Ok(Some("a saved view with this name already exists in the Git index"));
+    }
+    Ok(None)
+}
+
+fn refuse_existing(why: &str, path: &Path) -> u8 {
+    eprintln!(
+        "vw install: {why}: {}; not installed (remove or rename it explicitly)",
+        view_core::sanitize::line(&path.display().to_string())
+    );
+    1
+}
+
 fn diagnostics(label: &str, diags: &[view_core::Diag]) -> bool {
     let mut bad = false;
     for d in diags {
@@ -268,7 +340,16 @@ pub fn install(args: &[String]) -> u8 {
             return 1;
         }
     };
-    let path = dir.join(format!("{name}.view"));
+    let filename = format!("{name}.view");
+    let path = dir.join(&filename);
+    match existing_entry(&dir, &filename) {
+        Ok(None) => {}
+        Ok(Some(why)) => return refuse_existing(why, &path),
+        Err(e) => {
+            eprintln!("vw install: {e}; not installed");
+            return 1;
+        }
+    }
     eprint!(
         "vw install: install '{name}' as {}? [y/N] ",
         view_core::sanitize::line(&path.display().to_string())
@@ -281,7 +362,10 @@ pub fn install(args: &[String]) -> u8 {
         return 1;
     }
     let stored = view_core::provenance::add(&src, &origin, &digest);
-    if let Err(e) = write_atomic(&path, stored.as_bytes()) {
+    if let Err(e) = publish_new(&path, stored.as_bytes()) {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            return refuse_existing("a saved view with this name already exists", &path);
+        }
         eprintln!("vw install: cannot write {}: {e}", view_core::sanitize::line(&path.display().to_string()));
         return 1;
     }
