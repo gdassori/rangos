@@ -20,6 +20,7 @@
 
 # Contributing
 
+- [Contributing](contributing.md)
 - [Building this documentation](building-documentation.md)
 - [Agent context and skills](agent-context.md)
 

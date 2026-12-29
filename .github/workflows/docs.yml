@@ -1,0 +1,40 @@
+name: Documentation
+
+on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'theme/**'
+      - 'book.toml'
+      - '.readthedocs.yaml'
+      - 'scripts/check-book.py'
+      - 'test/test-check-book.py'
+      - '.github/workflows/docs.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'theme/**'
+      - 'book.toml'
+      - '.readthedocs.yaml'
+      - 'scripts/check-book.py'
+      - 'test/test-check-book.py'
+      - '.github/workflows/docs.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  book:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test the local-link checker
+        run: python3 test/test-check-book.py
+      - name: Install the pinned renderer
+        run: cargo install mdbook --version 0.4.52 --locked --root out/mdbook
+      - name: Render the book
+        run: ./out/mdbook/bin/mdbook build
+      - name: Check rendered local links
+        run: python3 scripts/check-book.py out/book --sources docs
