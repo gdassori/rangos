@@ -5,9 +5,11 @@ which fields, which never, how the choice is made and taken back, where a report
 long it is kept. This is the policy decided in `plan/design/01-product.md` (D01.9), under the
 first principle of the design (D01.3): nothing leaves the machine unless the user opts in.
 
-Status: `telemetry/schema.json` and the opt-in client (`rang telemetry on`, `off`, `status`,
-`show`, `forget`) exist and are enforced by the client and by `test/telemetry-doc.sh` and
-`cli/tests/telemetry.rs` (run by `test/telemetry.sh`). Telemetry is off by default, and with the pinned default endpoint
+Status: `telemetry/schema.json` and the opt-in client exist as a small separate Rust binary,
+`rang-telemetry` (D09.12), with a pinned endpoint; `rang telemetry on`, `off`, `status`,
+`show` and `forget` delegate to it, and the installed system carries both programs under
+`/usr/bin`. They are enforced by `test/telemetry-doc.sh` and `cli/tests/telemetry.rs`
+(run by `test/telemetry.sh`). Telemetry is off by default, and with the pinned default endpoint
 (`https://telemetry.invalid/v1`, a reserved non-routing address) no report can leave a machine
 until a real backend is configured (T11.10). The first-run screen (T11.9) and the backend
 (T11.10) are still out of scope; the reports described below are the contract the client
@@ -190,8 +192,9 @@ deletion changes the aggregates already computed; how soon the backend acts on a
   work; `show --send` is the explicit send of the client.
 - It goes to the project's telemetry backend (D11.9 in `plan/design/11-distribution.md`, task
   T11.10). The backend is not written, and D11.9 puts it after the 1.0 release, in the backlog
-  of 1.1. Its address is not decided yet: the client pins `https://telemetry.invalid/v1` (RFC
-  2606 reserved, non-routing) until a real address is chosen, and accepts
+  of 1.1. Its address is not decided yet: the small separate `rang-telemetry` binary pins
+  `https://telemetry.invalid/v1` (RFC 2606 reserved, non-routing) until a real address is
+  chosen, and accepts
   `RANG_TELEMETRY_ENDPOINT` for tests and configuration.
 - The backend rejects a field that is not in the schema, drops the source IP address and does
   not log it.
@@ -221,9 +224,10 @@ With `RANG_TELEMETRY_PCAP=1` it additionally runs a real packet capture on `lo` 
 and counted with `sudo -n tcpdump -nn -r <pcap>`. A positive control on a separate port first
 proves the capture pipeline sees packets (otherwise the test fails); the endpoint filter must
 then yield zero captured packets. The tcpdump/sudo child is owned by a scope guard that
-always terminates and reaps it with bounded waits covering both the signal helper and the
-child (a stalled helper is killed at its own deadline; SIGINT first, SIGKILL fallback, with
-failures recorded and reported loudly), even on an early failure; the child's exit status and
+attempts termination and reaping with bounded waits covering both the signal helper and the
+child (SIGINT first, SIGKILL fallback, including on early failures); a stalled helper is
+signalled at its own deadline and the kill/reap outcome is qualified in diagnostics rather
+than assumed, with degraded or failed cleanup reported loudly. The child's exit status and
 the pcap header/read integrity are checked before a zero count is accepted.
 
 The 10-minute run was executed on 2026-12-30 with:

@@ -605,11 +605,11 @@ views() {
   echo "built $OUT/bin/vw $OUT/bin/os-launcher${views_gui:+ $OUT/bin/vw-gui}"
 }
 
-# cli: run the unit tests, then build the static musl rang/ao binaries into out/bin/.
+# cli: run the unit tests, then build the static musl rang/ao/rang-telemetry binaries into out/bin/.
 # PRODUCT_ID goes to the compiler: `ao` names its state directories after it, also on the
 # installed system, whose own os-release does not carry it (T05.2).
 cli() {
-  if first_programs rang ao; then return 0; fi
+  if first_programs rang ao rang-telemetry; then return 0; fi
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
@@ -617,7 +617,8 @@ cli() {
   mkdir -p "$OUT/bin" || return 1
   install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang" || return 1
   install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao" || return 1
-  echo "built $OUT/bin/rang $OUT/bin/ao"
+  install -m 755 "$CARGO_TARGET_DIR/release/rang-telemetry" "$OUT/bin/rang-telemetry" || return 1
+  echo "built $OUT/bin/rang $OUT/bin/ao $OUT/bin/rang-telemetry"
 }
 
 # os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
@@ -888,6 +889,7 @@ rootfs() {
   cli || { echo "build.sh: cli build failed" >&2; return 1; }
   install -m 755 "$OUT/bin/rang" "$OUT/rootfs/usr/bin/rang" || return 1
   install -m 755 "$OUT/bin/ao" "$OUT/rootfs/usr/bin/ao" || return 1
+  install -m 755 "$OUT/bin/rang-telemetry" "$OUT/rootfs/usr/bin/rang-telemetry" || return 1
   # ao-priv (T05.2): the root half of `ao add|try|rm` is the same binary under a second
   # name. The installer copies both onto the installed system.
   ln -sf /usr/bin/ao "$OUT/rootfs/usr/libexec/os/ao-priv" || return 1

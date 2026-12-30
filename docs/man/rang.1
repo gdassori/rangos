@@ -330,7 +330,9 @@ prints \fBoff\fR while it is off. The one allowlist of fields is \fItelemetry/sc
 against it; a field outside it, at any depth, causes the report to be dropped with nothing sent.
 Reports are at most 8192 bytes. On the \fBbeta\fR channel the schema forbids machine\-class
 fields in every payload; a cohort row below 20 installs is folded into \fBother\fR rather than
-shown as its own row (R09.8).
+shown as its own row (R09.8). The client is the small separate \fBrang\-telemetry\fR binary
+(D09.12); \fBrang telemetry\fR delegates to it, and the installed system carries both
+programs under \fI/usr/bin\fR.
 .PP
 All five verbs accept \-\-json: \fBstatus\fR prints an object with \fBoff\fR (true when off),
 the switches, channel and endpoint; \fBshow\fR prints the report JSON (or \fB{"off":true}\fR

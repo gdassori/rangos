@@ -132,12 +132,23 @@ fn obj(text: &[u8]) -> Value {
     json::parse(&String::from_utf8_lossy(text)).unwrap()
 }
 
+fn serialize(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => if *b { "true".into() } else { "false".into() },
+        Value::Num(n) => n.clone(),
+        Value::Str(s) => rangcli::json::quote(s),
+        Value::Arr(items) => format!("[{}]", items.iter().map(serialize).collect::<Vec<_>>().join(",")),
+        Value::Obj(members) => format!("{{{}}}", members.iter().map(|(k, v)| format!("{}:{}", rangcli::json::quote(k), serialize(v))).collect::<Vec<_>>().join(",")),
+    }
+}
+
 fn field<'a>(v: &'a Value, key: &str) -> &'a Value {
-    v.get(key).unwrap_or_else(|| panic!("missing field {key} in {}", rangcli::telemetry::serialize(v)))
+    v.get(key).unwrap_or_else(|| panic!("missing field {key} in {}", serialize(v)))
 }
 
 fn write_json(path: &PathBuf, v: &Value) {
-    fs::write(path, format!("{}\n", rangcli::telemetry::serialize(v))).unwrap();
+    fs::write(path, format!("{}\n", serialize(v))).unwrap();
 }
 
 fn ok(msg: &str) { println!("ok   - {msg}"); }
@@ -497,12 +508,19 @@ fn bounded_helper(program: &str, args: &[String], timeout: std::time::Duration) 
             Some(status) if status.success() => return Ok(()),
             Some(status) => return Err(format!("{program} {} failed: {status}", args.join(" "))),
             None if Instant::now() >= deadline => {
-                let _ = helper.kill();
+                let killed = helper.kill().is_ok();
                 let kill_deadline = Instant::now() + std::time::Duration::from_secs(2);
                 while helper.try_wait().ok().flatten().is_none() && Instant::now() < kill_deadline {
                     thread::sleep(std::time::Duration::from_millis(20));
                 }
-                return Err(format!("{program} cleanup helper exceeded {:?} and was killed", timeout));
+                let reaped = matches!(helper.try_wait(), Ok(Some(_)));
+                let outcome = match (killed, reaped) {
+                    (true, true) => "and was killed and reaped".to_string(),
+                    (true, false) => "and SIGKILL was sent, but reaping was not confirmed".to_string(),
+                    (false, true) => "and exited while being signalled".to_string(),
+                    (false, false) => "and SIGKILL could not be confirmed (kill/reap failed)".to_string(),
+                };
+                return Err(format!("{program} cleanup helper exceeded {timeout:?} {outcome}"));
             }
             None => thread::sleep(std::time::Duration::from_millis(20)),
         }
@@ -625,15 +643,21 @@ impl Drop for ProcGuard {
     fn drop(&mut self) {
         if self.reaped { return; }
         let result = self.stop("-INT", std::time::Duration::from_secs(5));
-        if !self.reaped {
-            let reason = match result {
-                Ok(_) => "child still running after stop".to_string(),
-                Err(e) => e,
-            };
-            let reason = self.fail(format!("DROP cleanup failed for pid {}: {reason}", self.child.id()));
-            eprintln!("rang telemetry test guard: {reason}");
-            if !std::thread::panicking() {
-                panic!("{reason}");
+        match result {
+            Ok(_) if self.reaped => {}
+            Err(e) if self.reaped => {
+                eprintln!("rang telemetry test guard: child {} was reaped with degraded cleanup: {e}", self.child.id());
+            }
+            result => {
+                let reason = match result {
+                    Ok(_) => "child still running after stop".to_string(),
+                    Err(e) => e,
+                };
+                let reason = self.fail(format!("DROP cleanup failed for pid {}: {reason}", self.child.id()));
+                eprintln!("rang telemetry test guard: {reason}");
+                if !std::thread::panicking() {
+                    panic!("{reason}");
+                }
             }
         }
     }
@@ -1016,4 +1040,35 @@ fn proc_guard_bounds_helper_failures_and_reports_drop_failure() {
     }
     assert!(!alive(escaped_pid), "fixture must clean up its child");
     ok("ProcGuard reports Drop cleanup failure loudly with pid and diagnostic record");
+}
+
+/// The separate `rang-telemetry` executable runs standalone and `rang telemetry` delegates
+/// to it with identical results.
+#[test]
+fn separate_binary_runs_standalone_and_rang_delegates() {
+    let dir = std::env::temp_dir().join(format!("rang-t0910-delegate-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let stub = Stub::start();
+    let fx = Fixture::new(&dir, &stub.endpoint, "stable");
+    let run_bin = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rang-telemetry"))
+            .args(args)
+            .env("RANG_TELEMETRY_ROOT", &fx.root)
+            .env("RANG_TELEMETRY_OS_RELEASE", &fx.os_release)
+            .env("RANG_TELEMETRY_ENDPOINT", &stub.endpoint)
+            .env("RANG_TELEMETRY_NOW", fx.now)
+            .output()
+            .unwrap()
+    };
+    let off = run_bin(&["status"]);
+    assert!(off.status.success() && off.stdout == b"off\n");
+    let man = run_bin(&["--man"]);
+    assert!(man.status.success() && String::from_utf8_lossy(&man.stdout).contains(".SH TELEMETRY"));
+    let help = fx.call(&["--help"]);
+    assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("usage: rang telemetry"));
+    assert!(fx.call(&["on", "--usage"]).status.success());
+    assert_eq!(fx.call(&["show"]).stdout, run_bin(&["show"]).stdout);
+    assert_eq!(fx.call(&["status"]).stdout, run_bin(&["status"]).stdout);
+    ok("rang telemetry delegates identically to the small separate rang-telemetry binary, which also runs standalone");
+    let _ = fs::remove_dir_all(&dir);
 }
