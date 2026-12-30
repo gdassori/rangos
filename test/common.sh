@@ -56,7 +56,9 @@ work_path() {
   esac
 }
 
-qemu_py() {
+# F33(e): a subshell keeps the container's cleanup traps and temporary variables
+# inside this call, including when a caller invokes qemu_py directly.
+qemu_py() (
   img=$1; mode=$2; shift 2
   [ -e "$img" ] || { echo "no such image: $img" >&2; return 1; }
   docker image inspect $QEMU_IMAGE >/dev/null 2>&1 || docker build -q -t $QEMU_IMAGE "$TESTDIR" >/dev/null || return 1
@@ -129,7 +131,7 @@ qemu_py() {
     $extra_disk_env \
     -v "$ROOT":/work -v "$(realpath "$img")":/image/"$(basename "$img")"$img_mount $extra_disk_mount \
     $QEMU_IMAGE python3 /work/test/qemu.py "$mode" /image/"$(basename "$img")" "$@" $direct_flag $net_flag
-}
+)
 
 # The bound on the time to OS-READY (T02.3), for every test that judges it (F88). Runners
 # differ by a third and more, so a time over the bound is held against the time core-vm takes
