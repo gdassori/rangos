@@ -662,7 +662,9 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
 
     let reports = [("launcher-surface-dark", "The launcher layer surface: in os-dark"),
                    ("launcher-surface-light", "The launcher layer surface: in os-light")];
-    fails_counter(fails, "Done-check: the two screenshots are added to the published report",
-        check::publish_showcase(root, &rec.name, &reports).map(|_| "out/ci/showcase/index.json".to_string()));
+    let ids = ["launcher-surface-dark", "launcher-surface-light"];
+    let published = check::publish_showcase(root, &rec.name, &reports)
+        .and_then(|_| check::validate_showcase_file(&root.join("out/ci/showcase/index.json"), &ids));
+    fails_counter(fails, "Done-check: the two screenshots are added to the published report", published);
     Ok(())
 }
