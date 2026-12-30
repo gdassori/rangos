@@ -30,12 +30,12 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const CLEAN: u8 = 0;
+pub const CLEAN: u8 = 0;
 const NOT_CHECKED: u8 = 1;
 const USAGE_ERROR: u8 = 2;
 const NOT_ROOT: u8 = 3;
-const DAMAGED: u8 = 4;
-const REPAIRED: u8 = 5;
+pub const DAMAGED: u8 = 4;
+pub const REPAIRED: u8 = 5;
 
 pub const USAGE: &str = "\
 usage: rang repair [--yes] [--json] <disk>
@@ -104,10 +104,10 @@ fn parse_args(args: &[String]) -> Result<Asked, String> {
 
 /// How a run ended, for the person: the exit status, and what to say.
 #[derive(Debug, PartialEq)]
-struct End(u8, String);
+pub struct End(pub u8, pub String);
 
 impl End {
-    fn word(&self) -> &'static str {
+    pub fn word(&self) -> &'static str {
         match self.0 {
             CLEAN => "clean",
             REPAIRED => "repaired",
@@ -117,7 +117,7 @@ impl End {
     }
 }
 
-fn not_checked(why: impl Into<String>) -> End {
+pub fn not_checked(why: impl Into<String>) -> End {
     End(NOT_CHECKED, why.into())
 }
 
@@ -141,7 +141,7 @@ extern "C" fn on_signal(_: i32) {
 
 /// From here a signal does not end this process; it is noticed where `stopped` is asked. A
 /// program started from here gets the default again (exec resets a handler).
-fn catch_signals() {
+pub fn catch_signals() {
     for s in SIGNALS {
         // SAFETY: the handler only stores into an atomic. `siginterrupt`: the question to the
         // person must end with the signal instead of being asked on.
@@ -152,7 +152,7 @@ fn catch_signals() {
     }
 }
 
-fn stopped() -> bool {
+pub fn stopped() -> bool {
     STOP.load(Ordering::SeqCst)
 }
 
@@ -212,11 +212,11 @@ fn finding(line: &str) -> Option<String> {
 // the disk
 // ---------------------------------------------------------------------------
 
-fn read(path: impl AsRef<Path>) -> String {
+pub fn read(path: impl AsRef<Path>) -> String {
     std::fs::read_to_string(path).unwrap_or_default().trim().to_string()
 }
 
-fn names_in(dir: impl AsRef<Path>) -> Vec<String> {
+pub fn names_in(dir: impl AsRef<Path>) -> Vec<String> {
     let mut names: Vec<String> =
         std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
@@ -225,7 +225,7 @@ fn names_in(dir: impl AsRef<Path>) -> Vec<String> {
 
 /// The partitions that are called `<product id>-root`, of the disk whose directory in /sys
 /// is `disk`.
-fn roots_of(disk: &Path) -> Vec<String> {
+pub fn roots_of(disk: &Path) -> Vec<String> {
     let want = format!("PARTNAME={PRODUCT_ID}-root");
     let is_root = |p: &String| disk.join(p).join("partition").exists() && read(disk.join(p).join("uevent")).lines().any(|l| l == want);
     names_in(disk).into_iter().filter(is_root).collect()
@@ -253,7 +253,7 @@ fn number(rdev: u64) -> String {
 
 /// A block device's node, opened, and its number. While it is open the kernel gives the
 /// number to no other device.
-fn open_node(path: &Path) -> Result<(File, String), String> {
+pub fn open_node(path: &Path) -> Result<(File, String), String> {
     let is_disk = |m: &std::fs::Metadata| m.file_type().is_block_device();
     // Looked at first: opening something else than a disk can wait for ever.
     let node = match std::fs::metadata(path) {
@@ -270,23 +270,23 @@ fn open_node(path: &Path) -> Result<(File, String), String> {
 
 /// The root partition this run works on, by the numbers of the kernel.
 #[derive(Debug)]
-struct Target {
-    sys: PathBuf,
+pub struct Target {
+    pub sys: PathBuf,
     /// The names, `vda` and `vda2`: for messages, and to find the nodes, whose numbers are
     /// then compared with these.
-    disk: String,
-    part: String,
-    disk_no: String,
-    part_no: String,
+    pub disk: String,
+    pub part: String,
+    pub disk_no: String,
+    pub part_no: String,
     /// The kernel counts the disks it has seen: another disk under the same name and number
     /// has another `diskseq`.
-    seq: String,
+    pub seq: String,
 }
 
 impl Target {
     /// The disk with the number `no`, which the node `node` has, and the one root on it; or
     /// why there is none to use.
-    fn find(sys: &Path, node: &Path, no: &str) -> Result<Target, String> {
+    pub fn find(sys: &Path, node: &Path, no: &str) -> Result<Target, String> {
         let shown = node.display();
         let name_of = |p: Option<&Path>| p.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
         let dir = std::fs::canonicalize(sys.join("dev/block").join(no)).map_err(|_| format!("{shown} is not a disk of this machine any more"))?;
@@ -314,7 +314,7 @@ impl Target {
     }
 
     /// What holds the partition open: `(device-mapper name, directory in /sys)`.
-    fn holders(&self) -> Vec<(String, PathBuf)> {
+    pub fn holders(&self) -> Vec<(String, PathBuf)> {
         let dir = self.dir_of(&self.part_no).join("holders");
         let named = |h: String| {
             let of = dir.join(&h);
@@ -345,7 +345,7 @@ impl Target {
 
     /// All of it, before a program is given the mapping `name`: the same disk, the mapping on
     /// its root, and the node of the mapping leading to that mapping.
-    fn check(&self, name: &str) -> Result<(), String> {
+    pub fn check(&self, name: &str) -> Result<(), String> {
         self.same_disk()?;
         let node = Path::new("/dev/mapper").join(name);
         let (_, no) = open_node(&node)?;
@@ -355,7 +355,7 @@ impl Target {
 
 /// Whether this system runs from a disk: then what `/` is mounted from is a device. The
 /// live medium's `/` is in memory.
-fn runs_from_disk(mounts: &str) -> bool {
+pub fn runs_from_disk(mounts: &str) -> bool {
     mounts.lines().filter_map(|l| l.split_once(' ')).any(|(from, rest)| from.starts_with("/dev/") && rest.starts_with("/ "))
 }
 
@@ -395,31 +395,43 @@ fn state_of(dev: &str) -> Option<State> {
 // ---------------------------------------------------------------------------
 
 /// The mapping this run has opened, closed when it goes out of scope.
-struct Opened {
+pub struct Opened {
     name: String,
+}
+
+impl Opened {
+    /// Leave this mapping open on purpose: `os-rescue` opens one for the live session, and
+    /// closes it again with `os-rescue close` after the person has used the mounted root.
+    pub fn keep(self) {
+        std::mem::forget(self);
+    }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        for wait in [0, 1, 2] {
-            std::thread::sleep(Duration::from_secs(wait));
-            // In a process group of its own: a second Ctrl-C must not stop it halfway.
-            let mut c = Command::new("cryptsetup");
-            c.args(["close", &self.name]).stdin(Stdio::null()).stdout(Stdio::null()).process_group(0);
-            if wait < 2 {
-                c.stderr(Stdio::null());
-            }
-            if c.status().is_ok_and(|s| s.success()) {
-                return;
-            }
-        }
-        eprintln!("rang repair: the disk could not be closed again; before you use it: cryptsetup close {}", self.name);
+        close_mapping(&self.name);
     }
 }
 
-/// Opens the partition; the person types the passphrase at `cryptsetup`'s own prompt.
-fn open(target: &Target) -> Result<Opened, End> {
-    let name = format!("{PRODUCT_ID}-repair-{}", std::process::id());
+/// Closes a mapping of ours, trying a few times so a busy device-mapper table can settle.
+pub fn close_mapping(name: &str) {
+    for wait in [0, 1, 2] {
+        std::thread::sleep(Duration::from_secs(wait));
+        // In a process group of its own: a second Ctrl-C must not stop it halfway.
+        let mut c = Command::new("cryptsetup");
+        c.args(["close", name]).stdin(Stdio::null()).stdout(Stdio::null()).process_group(0);
+        if wait < 2 {
+            c.stderr(Stdio::null());
+        }
+        if c.status().is_ok_and(|s| s.success()) {
+            return;
+        }
+    }
+    eprintln!("rang repair: the disk could not be closed again; before you use it: cryptsetup close {name}");
+}
+
+/// Opens the partition under `name`; the person types the passphrase at `cryptsetup`'s own prompt.
+pub fn open_named(target: &Target, name: &str) -> Result<Opened, End> {
     let dev = format!("/dev/{}", target.part);
     // The live medium loads these when they are first needed; asked for here, a failure to
     // do so shows in cryptsetup's own words below.
@@ -432,12 +444,12 @@ fn open(target: &Target) -> Result<Opened, End> {
         return Err(not_checked(format!("{dev} leads to another device than its name says. Nothing was opened")));
     }
     target.same_disk().map_err(not_checked)?;
-    let status = wait_for(Command::new("cryptsetup").args(["open", "--type", "luks", &dev, &name]).stdout(std::io::stderr()), None);
+    let status = wait_for(Command::new("cryptsetup").args(["open", "--type", "luks", &dev, name]).stdout(std::io::stderr()), None);
     // What has to be closed: what cryptsetup says it has made (it refuses a name that is
     // taken), and, where a signal came before it could say so, what is on the partition
     // under this run's name. A mapping of this name that is neither is somebody else's.
-    let made = matches!(status, Ok((Some(0), ..))) || target.holders().iter().any(|(n, _)| *n == name);
-    let opened = made.then(|| Opened { name });
+    let made = matches!(status, Ok((Some(0), ..))) || target.holders().iter().any(|(n, _)| n == name);
+    let opened = made.then(|| Opened { name: name.into() });
     match (status, opened) {
         _ if stopped() => Err(not_checked(INTERRUPTED)),
         (Ok((Some(0), ..)), Some(o)) => target.check(&o.name).map(|()| o).map_err(not_checked),
@@ -447,20 +459,25 @@ fn open(target: &Target) -> Result<Opened, End> {
     }
 }
 
+/// Opens the partition under a name of its own.
+fn open(target: &Target) -> Result<Opened, End> {
+    open_named(target, &format!("{PRODUCT_ID}-repair-{}", std::process::id()))
+}
+
 /// The exit status of `fsck.ext4`, a sum of these.
 const FSCK_CHANGED: i32 = 1 | 2;
 const FSCK_LEFT: i32 = 4;
 const FSCK_FAILED: i32 = 8;
 
-struct Repair<'a> {
+pub struct Repair<'a> {
     /// The disk as the person named it.
-    disk: &'a str,
-    target: &'a Target,
+    pub disk: &'a str,
+    pub target: &'a Target,
     /// The mapping, and its node.
-    name: &'a str,
-    dev: String,
-    yes: bool,
-    say: &'a mut dyn Write,
+    pub name: &'a str,
+    pub dev: String,
+    pub yes: bool,
+    pub say: &'a mut dyn Write,
 }
 
 impl Repair<'_> {
@@ -514,7 +531,7 @@ impl Repair<'_> {
         End(REPAIRED, format!("the file system on {} was repaired and is clean now{more}. The system can be started from it", self.disk))
     }
 
-    fn run(&mut self) -> Result<End, End> {
+    pub fn run(&mut self) -> Result<End, End> {
         let before = state_of(&self.dev);
         self.say(match before {
             None => "Its first block does not describe a file system any more.",
