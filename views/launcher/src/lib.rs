@@ -54,6 +54,7 @@ pub mod resolve;
 pub mod session;
 pub mod state;
 pub mod status;
+pub mod surface;
 pub mod system;
 pub mod text;
 pub mod window;

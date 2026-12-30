@@ -15,8 +15,11 @@ name = "os-launcher"
 path = "src/main.rs"
 
 [dependencies]
+kbvm = { version = "0.2", default-features = false }
 libc = "0.2"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 signal-hook = "0.3"
 tui-kit = { path = "../tui-kit" }
 view-core = { path = "../view-core" }
+wayland-client = { version = "0.31", default-features = false }
+wayland-protocols-wlr = { version = "0.3.12", default-features = false, features = ["client"] }

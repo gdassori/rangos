@@ -200,6 +200,8 @@ pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Wr
         // starts; not verbs for a person.
         Some("run") => window::run(&args[1..], setup, err),
         Some("--resident") => resident::run(args[1..].iter().any(|a| a == "--show"), err),
+        // T08.19 layer-surface spike: kept apart from the resident skin until it meets D08.10.
+        Some("--surface-spike") => crate::surface::spike(err),
         Some("--help") => {
             let _ = write!(out, "{USAGE}");
             0
