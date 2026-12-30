@@ -164,6 +164,9 @@ fn query(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Writ
 }
 
 fn bench(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if args == ["--show"] {
+        return crate::surface::bench_show(out, err);
+    }
     let as_json = match args {
         [] => false,
         [a] if a == "--json" => true,
@@ -199,7 +202,15 @@ pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Wr
         // What a window opened from the popup or on the desktop runs, and what the desktop
         // starts; not verbs for a person.
         Some("run") => window::run(&args[1..], setup, err),
-        Some("--resident") => resident::run(args[1..].iter().any(|a| a == "--show"), err),
+        Some("--resident") => {
+            // The surface skin is selected by the desktop session once its budgets are measured;
+            // until then the foot-hosted skin stays the default (D08.10, "Fallback").
+            if std::env::var_os("RANG_SURFACE").is_some() {
+                crate::surface::resident_run(args[1..].iter().any(|a| a == "--show"), err)
+            } else {
+                resident::run(args[1..].iter().any(|a| a == "--show"), err)
+            }
+        }
         // T08.19 layer-surface spike: kept apart from the resident skin until it meets D08.10.
         Some("--surface-spike") => crate::surface::spike(err),
         Some("--help") => {

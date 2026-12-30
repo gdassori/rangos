@@ -1,0 +1,2 @@
+# T08.19: the launcher as a wlr-layer-shell surface over a fullscreen foot, dark and light (one boot).
+test/launcher-surface.sh

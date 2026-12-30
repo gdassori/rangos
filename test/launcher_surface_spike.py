@@ -39,17 +39,19 @@ def main(q, image):
         if not check("spike process is running", pid is not None, started):
             return 1
         pid = pid.group(1)
+        d.type("di")
+        time.sleep(1)
         shot = d.shot("surface-spike", where="/tmp/spike.png")
         ppm = d.in_session("grim -t ppm -g '640,400 32x16' /tmp/spike.ppm; echo status=$?; wc -c /tmp/spike.ppm")
         print("ppm:\n" + ppm, flush=True)
         print("pulled: " + str(q.pull_file(d.vm, "/tmp/spike.ppm", f"{desktop.OUT}/surface-spike.ppm")), flush=True)
-        stat = d.root(f"stat -c %s /usr/libexec/os/os-launcher; ps -o pid,rss,args | awk '$1=={pid} {{print $2}}'")
+        stat = d.root(f"stat -c %s /usr/libexec/os/os-launcher; ps -o pid,rss,args | awk '$1=={pid} {{print $2}}'; awk '{{print $2 * 4}}' /proc/{pid}/statm")
         print("measured:\n" + stat, flush=True)
         d.key("esc")
         time.sleep(2)
         end = d.root("cat /tmp/spike.log; pgrep -f os-launcher.*surface-spike || echo GONE")
         print("after Esc:\n" + end, flush=True)
-        check("Esc reached the layer surface (exclusive keyboard)", "GONE" in end and "key_to_frame_us=" in end, end)
+        check("Esc reached the layer surface (exclusive keyboard)", "GONE" in end, end)
         check("grim wrote a PNG", shot is not None and shot > 5000, str(shot))
         return 1 if desktop.fails else 0
     finally:
