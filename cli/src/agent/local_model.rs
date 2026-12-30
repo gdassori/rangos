@@ -160,9 +160,9 @@ pub(super) fn memtotal_bytes(meminfo: &str) -> Result<u64, &'static str> {
 }
 
 /// The D06.3 default model family (not an id or a verified download pin). The
-/// design gives f16 per-token KV sizes for the first four rows and uses half
-/// those values for its q8_0 estimate. The 64 GiB row lacks a precise per-token
-/// value; do not convert the rounded estimate to seemingly exact metadata.
+/// design uses half the f16 per-token KV sizes as a q8_0 estimate. This
+/// estimate does not include quantization block overhead, and is not an RSS
+/// measurement. The last row uses the same formula with pinned config metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Tier {
     pub min_ram_gib: u64,
@@ -200,7 +200,9 @@ const TIERS: [Tier; 5] = [
         min_ram_gib: 64,
         family: "Qwen3-32B",
         context_tokens: 16384,
-        q8_kv_bytes_per_token: None,
+        // Qwen/Qwen3-32B config.json at 9216db5781bf21249d130ec9da846c4624c16137:
+        // 64 layers * 2 (K, V) * 8 KV heads * 128 head dim * 2 f16 bytes.
+        q8_kv_bytes_per_token: Some(262_144 / 2),
     },
 ];
 
@@ -459,8 +461,69 @@ mod tests {
             .fits_budget());
     }
 
+    // Metadata-only fixtures from the public Hugging Face model API (2026-12-31).
+    // Each comment pins the GGUF repository revision and the corresponding base
+    // model config revision. The bytes, LFS SHA-256 and license came from the API;
+    // we did not download or verify any weights. These are not a shipped manifest,
+    // approved download pins, measured RAM, or proof of service compatibility.
+    const OFFICIAL_Q4_CANDIDATES: &str = "\
+# GGUF bc640142c66e1fdd12af0bd68f40445458f3869b; config 1cfa9a7208912126459214e8b04321603b3df60c
+qwen3-4b-q4-k-m Qwen/Qwen3-4B-GGUF Qwen3-4B-Q4_K_M.gguf 2497280256 7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5 8 apache-2.0
+# GGUF 7c41481f57cb95916b40956ab2f0b139b296d974; config b968826d9c46dd6066d109eabc6255188de91218
+qwen3-8b-q4-k-m Qwen/Qwen3-8B-GGUF Qwen3-8B-Q4_K_M.gguf 5027783488 d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785 16 apache-2.0
+# GGUF 530227a7d994db8eca5ab5ced2fb692b614357fd; config 40c069824f4251a91eefaf281ebe4c544efd3e18
+qwen3-14b-q4-k-m Qwen/Qwen3-14B-GGUF Qwen3-14B-Q4_K_M.gguf 9001752960 500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0 32 apache-2.0
+# GGUF 938a7432affaec9157f883a87164e2646ae17555; config 9216db5781bf21249d130ec9da846c4624c16137
+qwen3-32b-q4-k-m Qwen/Qwen3-32B-GGUF Qwen3-32B-Q4_K_M.gguf 19762149024 efd971561896866f0e910cce52761ca77b1b138090c7f15fe284676d57d1f689 64 apache-2.0
+";
+
+    // The official 1.7B GGUF repository listed only Q8_0, not Q4_K_M. Keep
+    // this candidate separate: a parsable row does not make it an approved pin.
+    const REJECTED_Q8_CANDIDATE: &str = "\
+# GGUF 90862c4b9d2787eaed51d12237eafdfe7c5f6077; config 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+qwen3-1.7b-q8-0 Qwen/Qwen3-1.7B-GGUF Qwen3-1.7B-Q8_0.gguf 1834426016 061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a 4 apache-2.0
+";
+
     #[test]
-    fn larger_rows_and_unresolved_metadata_are_not_claimed_as_measurements() {
+    fn official_q4_candidate_estimates_fit_the_design_budget_at_nominal_tiers() {
+        let models = parse_manifest(OFFICIAL_Q4_CANDIDATES).unwrap();
+        let expected = [
+            (8, "Qwen3-4B", 2_497_280_256, 3_101_260_032),
+            (16, "Qwen3-8B", 5_027_783_488, 6_235_743_040),
+            (32, "Qwen3-14B", 9_001_752_960, 10_343_930_240),
+            (64, "Qwen3-32B", 19_762_149_024, 21_909_632_672),
+        ];
+        assert_eq!(models.len(), expected.len());
+        for (model, (ram_gib, family, weight_bytes, total_bytes)) in models.iter().zip(expected) {
+            assert_eq!(model.min_ram_gib, ram_gib);
+            assert_eq!(model.bytes, weight_bytes);
+            assert_eq!(model.file, format!("{family}-Q4_K_M.gguf"));
+            assert_eq!(model.repo, format!("Qwen/{family}-GGUF"));
+            assert_eq!(model.license, "apache-2.0");
+            // Constructed totals exercise sizing arithmetic, not actual guest RAM.
+            let sizing = estimate_default_sizing(ram_gib * GIB, model.bytes).unwrap();
+            assert_eq!(sizing.tier.family, family);
+            assert_eq!(sizing.estimated_total_bytes, total_bytes);
+            assert!(sizing.fits_budget());
+        }
+    }
+
+    #[test]
+    fn official_1_7b_q8_candidate_exceeds_four_gib_budget_even_without_kv() {
+        let models = parse_manifest(REJECTED_Q8_CANDIDATE).unwrap();
+        assert_eq!(models.len(), 1);
+        let model = &models[0];
+        assert_eq!(model.bytes, 1_834_426_016);
+        assert_eq!(model.file, "Qwen3-1.7B-Q8_0.gguf");
+        assert_eq!(model.min_ram_gib, 4);
+        assert!(model.bytes > budget_bytes(4 * GIB));
+        let sizing = estimate_default_sizing(4 * GIB, model.bytes).unwrap();
+        assert_eq!(sizing.estimated_total_bytes, 2_304_188_064);
+        assert!(!sizing.fits_budget());
+    }
+
+    #[test]
+    fn larger_row_estimates_and_invalid_inputs() {
         assert_eq!(
             estimate_default_sizing(16 * GIB, 1)
                 .unwrap()
@@ -474,8 +537,10 @@ mod tests {
             1_342_177_280
         );
         assert_eq!(
-            estimate_default_sizing(64 * GIB, 1),
-            Err(SizingError::MissingKvMetadata)
+            estimate_default_sizing(64 * GIB, 1)
+                .unwrap()
+                .estimated_kv_bytes,
+            2_147_483_648
         );
         assert_eq!(
             estimate_default_sizing(4 * GIB, 0),
