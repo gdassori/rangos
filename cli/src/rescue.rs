@@ -7,10 +7,14 @@
 //!
 //!   os-rescue list                     disks holding an installed root (`<PRODUCT_ID>-root`
 //!                                      with a LUKS header), and whether ours is open
+//!   os-rescue offer                    the rescue offer policy: none, single <disk> <part>,
+//!                                      open <disk> <part>, or ambiguous <n> (rescue is not
+//!                                      offered when several are attached, never an abort)
 //!   os-rescue open <disk> [mnt] [--yes] unlock <disk>'s root, run fsck.ext4 (reusing
 //!                                      `rang repair`'s checks), mount read-write at mnt
 //!                                      (default /mnt) and leave it open for the session
-//!   os-rescue close [mnt]              unmount mnt and close our mapping, and no other
+//!   os-rescue close [mnt]              unmount mnt and close our mapping, and no other;
+//!                                      fails with an actionable message if either remains
 //!
 //! cryptsetup asks for the passphrase or recovery key itself, on the terminal; no secret
 //! passes through here or on an argv. The disk is identified by its major:minor and held to
@@ -34,15 +38,19 @@ const LUKS_MAGIC: &[u8; 6] = b"LUKS\xba\xbe";
 
 const USAGE: &str = "\
 usage: os-rescue list
+       os-rescue offer
        os-rescue open <disk> [mountpoint] [--yes]
        os-rescue close [mountpoint]
 Live-USB rescue of an installed system (T04.14). `list` prints each disk holding a
-<PRODUCT_ID>-root LUKS partition as `<disk> <partition> locked|open`. `open` asks for the
-disk's passphrase or recovery key at cryptsetup's own prompt, checks the ext4 root with
-fsck.ext4 and mounts it read-write (default /mnt), leaving it open for inspection and for
+<PRODUCT_ID>-root LUKS partition as `<disk> <partition> locked|open`. `offer` prints the
+rescue offer policy: none, single <disk> <part>, open <disk> <part>, or ambiguous <n>;
+ambiguity only disables rescue, it never stops the installer. `open` asks for the disk's
+passphrase or recovery key at cryptsetup's own prompt, checks the ext4 root with fsck.ext4
+and mounts it read-write (default /mnt), leaving it open for inspection and for
 `rang backup --root <mountpoint> restore ...`. `--yes` agrees to a destructive fsck repair
-without asking. `close` unmounts and closes the mapping this opened; no other disk or mapping
-is touched. Run from the live medium only.
+without asking. `close` unmounts and closes the mapping this opened; no other disk or
+mapping is touched, and it fails with an actionable message if either is still held.
+Run from the live medium only.
 Exit status: 0 done, 1 not done, 2 usage error, 3 not root.
 ";
 
@@ -203,41 +211,103 @@ fn open(disk: &str, mnt: &str, yes: bool, out: &mut dyn Write, err: &mut dyn Wri
     0
 }
 
-/// Unmount `mnt` and close our mapping, and nothing else.
+/// What the wizard may offer, decided entirely in Rust from the discovered roots.
+#[derive(Debug, PartialEq)]
+pub enum Offer {
+    None,
+    Single { disk: String, part: String },
+    Open { disk: String, part: String },
+    Ambiguous(usize),
+}
+
+/// Ambiguity disables rescue selection; it never stops the ordinary installer.
+pub fn policy(items: &[(String, String, &'static str)]) -> Offer {
+    match items {
+        [] => Offer::None,
+        [(disk, part, "open")] => Offer::Open { disk: disk.clone(), part: part.clone() },
+        [(disk, part, _)] => Offer::Single { disk: disk.clone(), part: part.clone() },
+        many => Offer::Ambiguous(many.len()),
+    }
+}
+
+/// Whether our mapping holds this product's LUKS root.
+fn mapping_on_root() -> bool {
+    found(Path::new("/sys")).into_iter().any(|(disk, part, state)| {
+        state == "open" && target_of(&disk).is_ok_and(|t| format!("/dev/{}", t.part) == part)
+    })
+}
+
+/// Unmount `mnt` and close our mapping, and nothing else. The steps are injected so every
+/// failure path (busy mount, missing mapping, umount failure, close failure, leftover state)
+/// is unit-testable; on failure the error names what is still held and how to release it.
+fn release<U, C, AM, AP>(
+    mnt: &str,
+    mounts: &[(String, String)],
+    mapping_found: bool,
+    umount: U,
+    close: C,
+    after_mounts: AM,
+    after_mapping: AP,
+) -> Result<(), String>
+where
+    U: FnOnce(&str) -> bool,
+    C: FnOnce() -> bool,
+    AM: FnOnce() -> Vec<(String, String)>,
+    AP: FnOnce() -> bool,
+{
+    let here: Vec<_> = mounts.iter().filter(|(src, dst)| dst == mnt && is_our_source(src)).collect();
+    if here.is_empty() {
+        return Err(format!("{mnt} is not mounted from /dev/mapper/{MAPPER}; nothing was closed"));
+    }
+    if here.len() != 1 {
+        return Err(format!("{mnt} is mounted more than once from /dev/mapper/{MAPPER}; nothing was closed"));
+    }
+    let others: Vec<String> = mounts.iter().filter(|(src, dst)| is_our_source(src) && dst != mnt).map(|(_, dst)| dst.clone()).collect();
+    if !others.is_empty() {
+        return Err(format!("/dev/mapper/{MAPPER} is also mounted at {}; unmount those first", others.join(", ")));
+    }
+    if !mapping_found {
+        return Err(format!("no /dev/mapper/{MAPPER} mapping of an installed root was found; nothing was closed"));
+    }
+    let retry = format!("umount {mnt} && cryptsetup close {MAPPER}");
+    if !umount(mnt) {
+        return Err(format!("umount {mnt} failed; {mnt} is still mounted and /dev/mapper/{MAPPER} is still open. Retry: {retry}"));
+    }
+    if after_mounts().iter().any(|(src, dst)| dst == mnt || is_our_source(src)) {
+        return Err(format!("{mnt} (or another mount of /dev/mapper/{MAPPER}) is still in /proc/mounts. Retry: {retry}"));
+    }
+    if !close() || after_mapping() {
+        return Err(format!("cryptsetup close {MAPPER} failed; /dev/mapper/{MAPPER} is still open. Retry: {retry}"));
+    }
+    Ok(())
+}
+
+/// Unmount `mnt` and close our mapping, and nothing else; only reports success when both
+/// the mount and the mapping are actually gone.
 fn close(mnt: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mnt = std::fs::canonicalize(mnt).unwrap_or_else(|_| PathBuf::from(mnt));
     let mnt = mnt.to_string_lossy().into_owned();
-    let ours = mounts_of_ours();
-    let here: Vec<&(String, String)> = ours.iter().filter(|(_, dst)| dst == &mnt).collect();
-    if here.is_empty() {
-        return usage_error(err, &format!("{mnt} is not mounted from /dev/mapper/{MAPPER}"));
+    let mounts = mounts_of_ours();
+    let result = release(
+        &mnt,
+        &mounts,
+        mapping_on_root(),
+        |m| Command::new("umount").arg(m).stdin(Stdio::null()).status().is_ok_and(|s| s.success()),
+        || repair::close_mapping(MAPPER).is_ok(),
+        mounts_of_ours,
+        mapping_on_root,
+    );
+    match result {
+        Ok(()) => {
+            let _ = writeln!(out, "os-rescue: {mnt} unmounted and /dev/mapper/{MAPPER} closed");
+            let _ = out.flush();
+            0
+        }
+        Err(why) => {
+            say(err, &why);
+            1
+        }
     }
-    if here.len() != 1 {
-        return usage_error(err, &format!("{mnt} is mounted more than once from /dev/mapper/{MAPPER}"));
-    }
-    let others: Vec<String> = ours.iter().filter(|(_, dst)| dst != &mnt).map(|(_, dst)| dst.clone()).collect();
-    if !others.is_empty() {
-        return usage_error(err, &format!(
-            "/dev/mapper/{MAPPER} is also mounted at {}; unmount those first", others.join(", ")
-        ));
-    }
-    let status = Command::new("umount").arg(&mnt).stdin(Stdio::null()).status()
-        .map_err(|e| format!("cannot run umount: {e}"));
-    match status {
-        Ok(s) if s.success() => {}
-        Ok(_) => return usage_error(err, &format!("umount {mnt} failed; the mapping was left open")),
-        Err(e) => return usage_error(err, &e),
-    }
-    // Close only a mapping that holds this product's LUKS root.
-    let mapping = found(Path::new("/sys")).into_iter().find(|(d, p, state)| {
-        *state == "open" && target_of(d).is_ok_and(|t| format!("/dev/{}", t.part) == *p)
-    });
-    if mapping.is_some() {
-        repair::close_mapping(MAPPER);
-    }
-    let _ = writeln!(out, "os-rescue: {mnt} unmounted and /dev/mapper/{MAPPER} closed");
-    let _ = out.flush();
-    0
 }
 
 fn split(args: &[String]) -> (Vec<String>, bool) {
@@ -266,6 +336,20 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             for (disk, part, state) in found(Path::new("/sys")) {
                 let _ = writeln!(out, "{disk} {part} {state}");
             }
+            0
+        }
+        Some("offer") => {
+            if words.len() != 1 {
+                return usage_error(err, "offer: takes no argument");
+            }
+            let line = match policy(&found(Path::new("/sys"))) {
+                Offer::None => "none".to_string(),
+                Offer::Single { disk, part } => format!("single {disk} {part}"),
+                Offer::Open { disk, part } => format!("open {disk} {part}"),
+                Offer::Ambiguous(n) => format!("ambiguous {n}"),
+            };
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
             0
         }
         Some("open") => {
@@ -302,7 +386,71 @@ mod tests {
         for word in ["list", "open", "close", "--yes", "0 done", "1 not done", "2 usage error", "3 not root"] {
             assert!(USAGE.contains(word), "{word}");
         }
+        for word in ["offer", "single <disk> <part>", "ambiguous <n>"] {
+            assert!(USAGE.contains(word), "{word}");
+        }
         assert_eq!((NAME, MAPPER, DEFAULT_MOUNT), ("os-rescue", "os-rescue", "/mnt"));
+    }
+
+    #[test]
+    fn ambiguity_only_disables_rescue_and_never_blocks_the_installer() {
+        use Offer::*;
+        assert_eq!(policy(&[]), None);
+        assert_eq!(
+            policy(&[("/dev/vda".into(), "/dev/vda2".into(), "locked")]),
+            Single { disk: "/dev/vda".into(), part: "/dev/vda2".into() }
+        );
+        assert_eq!(
+            policy(&[("/dev/vda".into(), "/dev/vda2".into(), "open")]),
+            Open { disk: "/dev/vda".into(), part: "/dev/vda2".into() }
+        );
+        assert_eq!(
+            policy(&[
+                ("/dev/vda".into(), "/dev/vda2".into(), "locked"),
+                ("/dev/vdb".into(), "/dev/vdb2".into(), "locked"),
+            ]),
+            Ambiguous(2)
+        );
+        assert_eq!(
+            policy(&[
+                ("/dev/vda".into(), "/dev/vda2".into(), "locked"),
+                ("/dev/vdb".into(), "/dev/vdb2".into(), "locked"),
+                ("/dev/vdc".into(), "/dev/vdc2".into(), "open"),
+            ]),
+            Ambiguous(3)
+        );
+    }
+
+    #[test]
+    fn close_checks_every_step_and_reports_what_remains() {
+        let m = |dst: &str| (format!("/dev/mapper/{MAPPER}"), dst.to_string());
+        let mounts = vec![m("/mnt")];
+        let ok = || release("/mnt", &mounts, true, |_| true, || true, || vec![], || false);
+        assert_eq!(ok(), Ok(()), "a clean unmount and close succeeds");
+
+        // No mount or no matching mapping: never claim the disk was released.
+        assert!(release("/mnt", &[], true, |_| true, || true, || vec![], || false)
+            .unwrap_err().contains("is not mounted"));
+        assert!(release("/mnt", &mounts, false, |_| true, || true, || vec![], || false)
+            .unwrap_err().contains("no /dev/mapper/os-rescue mapping"));
+        assert!(release("/mnt", &[m("/mnt"), m("/mnt")], true, |_| true, || true, || vec![], || false)
+            .unwrap_err().contains("more than once"));
+        // Busy: another mount of the same mapping, or umount refused.
+        assert!(release("/mnt", &[m("/mnt"), m("/other")], true, |_| true, || true, || vec![], || false)
+            .unwrap_err().contains("/other"));
+        assert!(release("/mnt", &mounts, true, |_| false, || true, || mounts.clone(), || true)
+            .unwrap_err().contains("umount /mnt failed"));
+        // Leftover mount after umount reported success.
+        assert!(release("/mnt", &mounts, true, |_| true, || true, || mounts.clone(), || true)
+            .unwrap_err().contains("still in /proc/mounts"));
+        // cryptsetup close failed, or the mapping is still there: actionable retry.
+        for e in [
+            release("/mnt", &mounts, true, |_| true, || false, || vec![], || true).unwrap_err(),
+            release("/mnt", &mounts, true, |_| true, || true, || vec![], || true).unwrap_err(),
+        ] {
+            assert!(e.contains("cryptsetup close os-rescue failed"), "{e}");
+            assert!(e.contains("umount /mnt && cryptsetup close os-rescue"), "{e}");
+        }
     }
 
     #[test]

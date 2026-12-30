@@ -409,12 +409,14 @@ impl Opened {
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        close_mapping(&self.name);
+        let _ = close_mapping(&self.name);
     }
 }
 
 /// Closes a mapping of ours, trying a few times so a busy device-mapper table can settle.
-pub fn close_mapping(name: &str) {
+/// Returns an error when the mapping is still open, so a caller that must release a disk can
+/// say so instead of claiming it is closed.
+pub fn close_mapping(name: &str) -> Result<(), String> {
     for wait in [0, 1, 2] {
         std::thread::sleep(Duration::from_secs(wait));
         // In a process group of its own: a second Ctrl-C must not stop it halfway.
@@ -424,10 +426,12 @@ pub fn close_mapping(name: &str) {
             c.stderr(Stdio::null());
         }
         if c.status().is_ok_and(|s| s.success()) {
-            return;
+            return Ok(());
         }
     }
-    eprintln!("rang repair: the disk could not be closed again; before you use it: cryptsetup close {name}");
+    let why = format!("cryptsetup close {name} failed; the mapping may still be open");
+    eprintln!("rang repair: the disk could not be closed again; before you use it: {why}");
+    Err(why)
 }
 
 /// Opens the partition under `name`; the person types the passphrase at `cryptsetup`'s own prompt.
