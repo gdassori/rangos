@@ -171,23 +171,46 @@ if [ -e /dev/mapper/os-rescue ]; then echo "RESCUE|wizard_mapper_after=open"; el
 echo "RESCUE|wizard_list_after=$(os-rescue list)"
 $T kill-server >/dev/null 2>&1 || true
 
-# Busy-mount cleanup failure and retry from the live shell (qemu.py types the passphrase at
-# cryptsetup's serial prompt): close must not claim success while anything is still held.
+# Busy-mount cleanup failure, then unmounted-but-not-closed, then successful retry.
+# qemu.py types the passphrase at cryptsetup's serial prompt on the reopen below.
 os-rescue open "$disk" /mnt >/tmp/rescue-reopen.log 2>&1
 echo "RESCUE|reopen_rc=$?"
 mkdir -p /mnt/tmp-busy
 mount --bind /dev /mnt/tmp-busy
+echo "RESCUE|busy_mount_rc=$?"
+if awk '$2 == "/mnt/tmp-busy" { f = 1 } END { exit !f }' /proc/mounts; then
+	echo "RESCUE|busy_mounted=yes"
+else
+	echo "RESCUE|busy_mounted=no"
+fi
 os-rescue close /mnt >/tmp/rescue-close.log 2>&1
 echo "RESCUE|close_busy_rc=$?"
 sed 's/^/RESCUE|close_busy_line=/' /tmp/rescue-close.log
-if grep -qF 'umount /mnt failed' /tmp/rescue-close.log && grep -qF 'cryptsetup close os-rescue' /tmp/rescue-close.log; then
+if grep -qF 'umount /mnt failed' /tmp/rescue-close.log &&
+	grep -qF 'Retry: umount /mnt && cryptsetup close os-rescue' /tmp/rescue-close.log; then
 	echo "RESCUE|close_failure_actionable=yes"
 else
 	echo "RESCUE|close_failure_actionable=no"
 fi
 umount /mnt/tmp-busy
+echo "RESCUE|busy_unmount_rc=$?"
+# Leave /mnt unmounted while our mapping is still open, and hold the mapping busy so
+# cryptsetup close fails. The retry must name only cryptsetup close, not umount.
+umount /mnt
+exec 9</dev/mapper/os-rescue
+os-rescue close /mnt >/tmp/rescue-partial.log 2>&1
+echo "RESCUE|partial_close_rc=$?"
+sed 's/^/RESCUE|partial_close_line=/' /tmp/rescue-partial.log
+if grep -qF 'Retry: cryptsetup close os-rescue' /tmp/rescue-partial.log &&
+	! grep -qF 'Retry: umount /mnt' /tmp/rescue-partial.log; then
+	echo "RESCUE|partial_close_actionable=yes"
+else
+	echo "RESCUE|partial_close_actionable=no"
+fi
+exec 9<&-
 os-rescue close /mnt >/tmp/rescue-retry.log 2>&1
 echo "RESCUE|close_retry_rc=$?"
+sed 's/^/RESCUE|close_retry_line=/' /tmp/rescue-retry.log
 echo "RESCUE|mount_after=$(awk '$2 == "/mnt" { print $1, $3 }' /proc/mounts)"
 if [ -e /dev/mapper/os-rescue ]; then echo "RESCUE|mapper_after=open"; else echo "RESCUE|mapper_after=closed"; fi
 echo "RESCUE|list_after=$(os-rescue list)"

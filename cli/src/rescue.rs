@@ -49,8 +49,9 @@ passphrase or recovery key at cryptsetup's own prompt, checks the ext4 root with
 and mounts it read-write (default /mnt), leaving it open for inspection and for
 `rang backup --root <mountpoint> restore ...`. `--yes` agrees to a destructive fsck repair
 without asking. `close` unmounts and closes the mapping this opened; no other disk or
-mapping is touched, and it fails with an actionable message if either is still held.
-Run from the live medium only.
+mapping is touched. It is state-aware and retryable: if an earlier close unmounted but
+could not close the mapping, running it again closes the mapping, and every error names
+only the step that is still left. Run from the live medium only.
 Exit status: 0 done, 1 not done, 2 usage error, 3 not root.
 ";
 
@@ -173,7 +174,7 @@ fn open(disk: &str, mnt: &str, yes: bool, out: &mut dyn Write, err: &mut dyn Wri
     }
     let dev = format!("/dev/mapper/{MAPPER}");
     repair::catch_signals();
-    let opened = match repair::open_named(&target, MAPPER) {
+    let mut opened = match repair::open_named(&target, MAPPER) {
         Ok(o) => o,
         Err(end) => {
             say(err, &end.1);
@@ -181,9 +182,7 @@ fn open(disk: &str, mnt: &str, yes: bool, out: &mut dyn Write, err: &mut dyn Wri
         }
     };
     if repair::stopped() {
-        drop(opened);
-        say(err, "interrupted; run it again to go on");
-        return 1;
+        return abort(&mut opened, mnt, "interrupted; run it again to go on", err);
     }
     let end = repair::Repair {
         disk,
@@ -195,15 +194,10 @@ fn open(disk: &str, mnt: &str, yes: bool, out: &mut dyn Write, err: &mut dyn Wri
     }.run();
     let (Ok(end) | Err(end)) = end;
     if end.0 != repair::CLEAN && end.0 != repair::REPAIRED {
-        drop(opened);
-        say(err, &end.1);
-        say(err, "the disk was closed again; run `rang repair <disk>` to decide about the damage first");
-        return 1;
+        return abort(&mut opened, mnt, &end.1, err);
     }
     if let Err(e) = target.check(MAPPER).and_then(|()| mount(&dev, mnt)) {
-        drop(opened);
-        say(err, &e);
-        return 1;
+        return abort(&mut opened, mnt, &e, err);
     }
     opened.keep();
     let _ = writeln!(out, "os-rescue: /dev/{} opened, checked with fsck.ext4 ({}), mounted read-write at {}", target.part, end.word(), mnt);
@@ -237,9 +231,10 @@ fn mapping_on_root() -> bool {
     })
 }
 
-/// Unmount `mnt` and close our mapping, and nothing else. The steps are injected so every
-/// failure path (busy mount, missing mapping, umount failure, close failure, leftover state)
-/// is unit-testable; on failure the error names what is still held and how to release it.
+/// State-aware cleanup of our mount and mapping. Only the steps that the observed state
+/// still needs are attempted, and the outcome (or the error's retry command) names only
+/// steps that are actually left. Steps are injected so every transition is unit-testable:
+/// busy mount, umount failure, unmounted-but-not-closed, failed close, and retry.
 fn release<U, C, AM, AP>(
     mnt: &str,
     mounts: &[(String, String)],
@@ -248,7 +243,7 @@ fn release<U, C, AM, AP>(
     close: C,
     after_mounts: AM,
     after_mapping: AP,
-) -> Result<(), String>
+) -> Result<String, String>
 where
     U: FnOnce(&str) -> bool,
     C: FnOnce() -> bool,
@@ -256,34 +251,71 @@ where
     AP: FnOnce() -> bool,
 {
     let here: Vec<_> = mounts.iter().filter(|(src, dst)| dst == mnt && is_our_source(src)).collect();
+    let others: Vec<String> = mounts.iter().filter(|(src, dst)| is_our_source(src) && dst != mnt).map(|(_, dst)| dst.clone()).collect();
+    let retry_close = format!("cryptsetup close {MAPPER}");
+    let retry_both = format!("umount {mnt} && {retry_close}");
+    let closed = format!("closed /dev/mapper/{MAPPER}");
+
     if here.is_empty() {
-        return Err(format!("{mnt} is not mounted from /dev/mapper/{MAPPER}; nothing was closed"));
+        if !others.is_empty() {
+            return Err(format!("/dev/mapper/{MAPPER} is still mounted at {}; unmount those first", others.join(", ")));
+        }
+        // The "unmounted but not closed" state: a prior close may have unmounted and then
+        // failed to close the mapping. Retrying os-rescue close must still finish the job.
+        if !mapping_found {
+            return Ok(format!("already released: nothing mounted at {mnt} and no /dev/mapper/{MAPPER} mapping"));
+        }
+        return if !close() || after_mapping() {
+            Err(format!("{retry_close} failed; /dev/mapper/{MAPPER} is still open. Retry: {retry_close}"))
+        } else {
+            Ok(format!("{closed} ({mnt} was already unmounted)"))
+        };
     }
     if here.len() != 1 {
         return Err(format!("{mnt} is mounted more than once from /dev/mapper/{MAPPER}; nothing was closed"));
     }
-    let others: Vec<String> = mounts.iter().filter(|(src, dst)| is_our_source(src) && dst != mnt).map(|(_, dst)| dst.clone()).collect();
     if !others.is_empty() {
         return Err(format!("/dev/mapper/{MAPPER} is also mounted at {}; unmount those first", others.join(", ")));
     }
     if !mapping_found {
-        return Err(format!("no /dev/mapper/{MAPPER} mapping of an installed root was found; nothing was closed"));
+        return Err(format!("no /dev/mapper/{MAPPER} mapping of an installed root was found; {mnt} was left alone"));
     }
-    let retry = format!("umount {mnt} && cryptsetup close {MAPPER}");
     if !umount(mnt) {
-        return Err(format!("umount {mnt} failed; {mnt} is still mounted and /dev/mapper/{MAPPER} is still open. Retry: {retry}"));
+        return Err(format!("umount {mnt} failed; {mnt} is still mounted and /dev/mapper/{MAPPER} is still open. Retry: {retry_both}"));
     }
     if after_mounts().iter().any(|(src, dst)| dst == mnt || is_our_source(src)) {
-        return Err(format!("{mnt} (or another mount of /dev/mapper/{MAPPER}) is still in /proc/mounts. Retry: {retry}"));
+        return Err(format!("{mnt} (or another mount of /dev/mapper/{MAPPER}) is still in /proc/mounts. Retry: {retry_both}"));
     }
+    // The mount is gone now: the retry command for what remains must not assume it is there.
     if !close() || after_mapping() {
-        return Err(format!("cryptsetup close {MAPPER} failed; /dev/mapper/{MAPPER} is still open. Retry: {retry}"));
+        return Err(format!("{retry_close} failed; /dev/mapper/{MAPPER} is still open. Retry: {retry_close}"));
     }
-    Ok(())
+    Ok(format!("unmounted {mnt} and {closed}"))
+}
+
+/// Checked cleanup after a failed open, fsck or mount. Reports only what was observed;
+/// never says the disk was closed unless the release helper saw the mapping go away.
+fn abort(opened: &mut repair::Opened, mnt: &str, why: &str, err: &mut dyn Write) -> u8 {
+    say(err, why);
+    let result = release(
+        mnt,
+        &mounts_of_ours(),
+        mapping_on_root(),
+        |m| Command::new("umount").arg(m).stdin(Stdio::null()).status().is_ok_and(|s| s.success()),
+        || opened.close().is_ok(),
+        mounts_of_ours,
+        mapping_on_root,
+    );
+    opened.disarm();
+    match result {
+        Ok(summary) => say(err, &format!("cleanup: {summary}")),
+        Err(why) => say(err, &format!("cleanup did not finish: {why}")),
+    }
+    1
 }
 
 /// Unmount `mnt` and close our mapping, and nothing else; only reports success when both
-/// the mount and the mapping are actually gone.
+/// the mount and the mapping are actually gone (or were already gone).
 fn close(mnt: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mnt = std::fs::canonicalize(mnt).unwrap_or_else(|_| PathBuf::from(mnt));
     let mnt = mnt.to_string_lossy().into_owned();
@@ -298,8 +330,8 @@ fn close(mnt: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         mapping_on_root,
     );
     match result {
-        Ok(()) => {
-            let _ = writeln!(out, "os-rescue: {mnt} unmounted and /dev/mapper/{MAPPER} closed");
+        Ok(summary) => {
+            let _ = writeln!(out, "os-rescue: {summary}");
             let _ = out.flush();
             0
         }
@@ -425,32 +457,72 @@ mod tests {
     fn close_checks_every_step_and_reports_what_remains() {
         let m = |dst: &str| (format!("/dev/mapper/{MAPPER}"), dst.to_string());
         let mounts = vec![m("/mnt")];
-        let ok = || release("/mnt", &mounts, true, |_| true, || true, || vec![], || false);
-        assert_eq!(ok(), Ok(()), "a clean unmount and close succeeds");
-
-        // No mount or no matching mapping: never claim the disk was released.
-        assert!(release("/mnt", &[], true, |_| true, || true, || vec![], || false)
-            .unwrap_err().contains("is not mounted"));
+        assert_eq!(
+            release("/mnt", &mounts, true, |_| true, || true, || vec![], || false),
+            Ok("unmounted /mnt and closed /dev/mapper/os-rescue".into())
+        );
+        // Already released: nothing to do, and nothing is attempted.
+        assert_eq!(
+            release("/mnt", &[], false, |_| panic!("no umount"), || panic!("no close"), || vec![], || false)
+                .unwrap(),
+            "already released: nothing mounted at /mnt and no /dev/mapper/os-rescue mapping"
+        );
+        // No matching mapping for a mount: never touch someone else's mount.
         assert!(release("/mnt", &mounts, false, |_| true, || true, || vec![], || false)
             .unwrap_err().contains("no /dev/mapper/os-rescue mapping"));
         assert!(release("/mnt", &[m("/mnt"), m("/mnt")], true, |_| true, || true, || vec![], || false)
             .unwrap_err().contains("more than once"));
-        // Busy: another mount of the same mapping, or umount refused.
         assert!(release("/mnt", &[m("/mnt"), m("/other")], true, |_| true, || true, || vec![], || false)
             .unwrap_err().contains("/other"));
         assert!(release("/mnt", &mounts, true, |_| false, || true, || mounts.clone(), || true)
             .unwrap_err().contains("umount /mnt failed"));
-        // Leftover mount after umount reported success.
         assert!(release("/mnt", &mounts, true, |_| true, || true, || mounts.clone(), || true)
             .unwrap_err().contains("still in /proc/mounts"));
-        // cryptsetup close failed, or the mapping is still there: actionable retry.
+        // After umount succeeded, the retry must not assume the mount is still there.
         for e in [
             release("/mnt", &mounts, true, |_| true, || false, || vec![], || true).unwrap_err(),
             release("/mnt", &mounts, true, |_| true, || true, || vec![], || true).unwrap_err(),
         ] {
             assert!(e.contains("cryptsetup close os-rescue failed"), "{e}");
-            assert!(e.contains("umount /mnt && cryptsetup close os-rescue"), "{e}");
+            assert!(e.contains("Retry: cryptsetup close os-rescue"), "{e}");
+            assert!(!e.contains("umount /mnt &&"), "{e}");
         }
+    }
+
+    #[test]
+    fn unmounted_but_not_closed_is_retryable_and_reports_only_observed_state() {
+        // State 1: busy mount -> umount fails; the retry names both steps.
+        let busy = release("/mnt", &[("/dev/mapper/os-rescue".into(), "/mnt".into())], true,
+            |_| false, || true, || vec![("/dev/mapper/os-rescue".into(), "/mnt".into())], || true).unwrap_err();
+        assert!(busy.contains("umount /mnt failed"), "{busy}");
+        assert!(busy.contains("Retry: umount /mnt && cryptsetup close os-rescue"), "{busy}");
+
+        // State 2: the mount is gone but the mapping is still open; close fails. No umount
+        // is attempted, and the retry names only cryptsetup close.
+        let failed_close = release("/mnt", &[], true,
+            |_| panic!("nothing is mounted"), || false, || vec![], || true).unwrap_err();
+        assert!(failed_close.contains("cryptsetup close os-rescue failed"), "{failed_close}");
+        assert!(failed_close.contains("Retry: cryptsetup close os-rescue"), "{failed_close}");
+        assert!(!failed_close.contains("umount /mnt"), "{failed_close}");
+
+        // State 3: retrying os-rescue close in that state finishes the release.
+        let done = release("/mnt", &[], true,
+            |_| panic!("nothing is mounted"), || true, || vec![], || false).unwrap();
+        assert_eq!(done, "closed /dev/mapper/os-rescue (/mnt was already unmounted)");
+    }
+
+    #[test]
+    fn failed_open_or_repair_cleanup_is_checked_and_matches_observations() {
+        // A failed open/fsck leaves no mount, only our mapping: cleanup must close it and
+        // verify that it is gone before reporting it closed.
+        let done = release("/mnt", &[], true,
+            |_| panic!("nothing was mounted"), || true, || vec![], || false).unwrap();
+        assert!(done.contains("closed /dev/mapper/os-rescue"), "{done}");
+        assert!(done.contains("already unmounted"), "{done}");
+        let failed = release("/mnt", &[], true,
+            |_| panic!("nothing was mounted"), || false, || vec![], || true).unwrap_err();
+        assert!(failed.contains("cryptsetup close os-rescue failed"), "{failed}");
+        assert!(!failed.contains("closed /dev/mapper/os-rescue"), "{failed}");
     }
 
     #[test]

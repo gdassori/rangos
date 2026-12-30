@@ -394,22 +394,45 @@ fn state_of(dev: &str) -> Option<State> {
 // the repair
 // ---------------------------------------------------------------------------
 
-/// The mapping this run has opened, closed when it goes out of scope.
+/// The mapping this run has opened, closed when it goes out of scope unless it was explicitly
+/// kept or closed with a checked outcome.
 pub struct Opened {
     name: String,
+    armed: bool,
 }
 
 impl Opened {
+    pub(crate) fn new(name: String) -> Self {
+        Self { name, armed: true }
+    }
+
     /// Leave this mapping open on purpose: `os-rescue` opens one for the live session, and
     /// closes it again with `os-rescue close` after the person has used the mounted root.
-    pub fn keep(self) {
-        std::mem::forget(self);
+    pub fn keep(mut self) {
+        self.armed = false;
+    }
+
+    /// Close this mapping now, returning whether it really was closed.
+    pub fn close(&mut self) -> Result<(), String> {
+        if !self.armed {
+            return Ok(());
+        }
+        close_mapping(&self.name)?;
+        self.armed = false;
+        Ok(())
+    }
+
+    /// Stop the destructor from trying again after an explicit close attempt was made.
+    pub fn disarm(&mut self) {
+        self.armed = false;
     }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        let _ = close_mapping(&self.name);
+        if self.armed {
+            let _ = close_mapping(&self.name);
+        }
     }
 }
 
@@ -453,7 +476,7 @@ pub fn open_named(target: &Target, name: &str) -> Result<Opened, End> {
     // taken), and, where a signal came before it could say so, what is on the partition
     // under this run's name. A mapping of this name that is neither is somebody else's.
     let made = matches!(status, Ok((Some(0), ..))) || target.holders().iter().any(|(n, _)| n == name);
-    let opened = made.then(|| Opened { name: name.into() });
+    let opened = made.then(|| Opened::new(name.into()));
     match (status, opened) {
         _ if stopped() => Err(not_checked(INTERRUPTED)),
         (Ok((Some(0), ..)), Some(o)) => target.check(&o.name).map(|()| o).map_err(not_checked),

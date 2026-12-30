@@ -100,11 +100,23 @@ fn evaluate(text: &str, id: &str, want_sha: &str, secret: &str) -> Vec<(bool, St
     ok(&mut out, "restore_rc", "0", "rang backup --root /mnt restore latest exits 0 from the live session");
     ok(&mut out, "restored_sha", want_sha, "the restored file has the sha256 it had in the installed system's snapshot");
 
-    // Busy-mount cleanup failure and its retry (Rust close outcome, wizard stays honest).
+    // The wizard's own cleanup, observed before any later reopen/close test.
+    ok(&mut out, "wizard_mount_after", "", "wizard close left nothing mounted at /mnt (explicit empty marker)");
+    ok(&mut out, "wizard_mapper_after", "closed", "wizard close removed /dev/mapper/os-rescue");
+    ok(&mut out, "wizard_list_after", "/dev/vda /dev/vda2 locked", "wizard close left the installed root locked again");
+
+    // Busy-mount cleanup failure and the unmounted-but-not-closed retry (Rust close outcome).
+    ok(&mut out, "reopen_rc", "0", "os-rescue open succeeds again from the live shell");
+    ok(&mut out, "busy_mount_rc", "0", "the busy mount under /mnt was established");
+    ok(&mut out, "busy_mounted", "yes", "the busy mount is actually in /proc/mounts");
+    ok(&mut out, "busy_unmount_rc", "0", "the busy mount was removed before retry");
     check(&mut out, f.one("close_busy_rc").is_ok_and(|v| v != "0"),
         "os-rescue close fails with a nonzero status while a mount under /mnt is busy");
     ok(&mut out, "close_failure_actionable", "yes", "the close failure names the mount and mapping and gives a retry command");
-    ok(&mut out, "close_retry_rc", "0", "after unmounting the busy mount, os-rescue close succeeds");
+    check(&mut out, f.one("partial_close_rc").is_ok_and(|v| v != "0"),
+        "os-rescue close fails when /mnt is unmounted but /dev/mapper/os-rescue is still held open");
+    ok(&mut out, "partial_close_actionable", "yes", "the unmounted-but-not-closed failure names only cryptsetup close as retry");
+    ok(&mut out, "close_retry_rc", "0", "after releasing the held mapping, os-rescue close succeeds");
 
     // The installer's erase path is untouched; declining rescue and ambiguity still enter it.
     ok(&mut out, "installer_state", "none", "the wizard never entered any installer step during rescue");
@@ -210,8 +222,17 @@ mod tests {
             "RESCUE|list_open=/dev/vda /dev/vda2 open",
             "RESCUE|restore_rc=0",
             "RESCUE|restored_sha=7e5e9c8c9e88e5c086927f7261a97d962669b11e60f77be2fb23a94938d6bd9e",
+            "RESCUE|wizard_mount_after=",
+            "RESCUE|wizard_mapper_after=closed",
+            "RESCUE|wizard_list_after=/dev/vda /dev/vda2 locked",
+            "RESCUE|reopen_rc=0",
+            "RESCUE|busy_mount_rc=0",
+            "RESCUE|busy_mounted=yes",
+            "RESCUE|busy_unmount_rc=0",
             "RESCUE|close_busy_rc=1",
             "RESCUE|close_failure_actionable=yes",
+            "RESCUE|partial_close_rc=1",
+            "RESCUE|partial_close_actionable=yes",
             "RESCUE|close_retry_rc=0",
             "RESCUE|installer_state=none",
             "RESCUE|ptuuid_before=2c1858f6251331429e6e54fd0c743856",
@@ -273,6 +294,31 @@ mod tests {
             .replace("rangos-root: Clearing orphaned inode 8618\n", "");
         let bad = failures(&text);
         assert!(bad.iter().any(|d| d.contains("actually repaired")), "{bad:?}");
+    }
+
+    #[test]
+    fn wizard_cleanup_and_busy_setup_evidence_is_required() {
+        for (drop_key, expect) in [
+            ("RESCUE|wizard_mount_after=\n", "wizard close left nothing mounted"),
+            ("RESCUE|wizard_mapper_after=closed\n", "wizard close removed /dev/mapper/os-rescue"),
+            ("RESCUE|wizard_list_after=/dev/vda /dev/vda2 locked\n", "wizard close left the installed root locked"),
+            ("RESCUE|reopen_rc=0\n", "os-rescue open succeeds again"),
+            ("RESCUE|busy_mount_rc=0\n", "busy mount under /mnt was established"),
+            ("RESCUE|busy_mounted=yes\n", "busy mount is actually in /proc/mounts"),
+            ("RESCUE|busy_unmount_rc=0\n", "busy mount was removed"),
+            ("RESCUE|partial_close_rc=1\n", "unmounted but /dev/mapper/os-rescue is still held"),
+            ("RESCUE|partial_close_actionable=yes\n", "unmounted-but-not-closed failure"),
+        ] {
+            let text = good().replace(drop_key, "");
+            let bad = failures(&text);
+            assert!(bad.iter().any(|d| d.contains(expect)), "dropping {drop_key:?}: {bad:?}");
+        }
+        let text = good().replace("RESCUE|reopen_rc=0", "RESCUE|reopen_rc=1");
+        assert!(failures(&text).iter().any(|d| d.contains("os-rescue open succeeds again")));
+        let text = good().replace("RESCUE|busy_mounted=yes", "RESCUE|busy_mounted=no");
+        assert!(failures(&text).iter().any(|d| d.contains("busy mount is actually in /proc/mounts")));
+        let text = good().replace("RESCUE|partial_close_rc=1", "RESCUE|partial_close_rc=0");
+        assert!(failures(&text).iter().any(|d| d.contains("still held open")));
     }
 
     #[test]
