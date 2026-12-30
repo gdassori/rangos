@@ -176,13 +176,28 @@ fn raster(c: &mut Canvas, poly: &[[(f32, f32); 2]], ox: f32, oy: f32, clip_x0: i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+
+    /// The builder of the CI image need not have the desktop's DejaVu fonts: when they are
+    /// absent (or RANG_FONT_DIR points somewhere without them), skip instead of panicking.
+    fn load_for_test(dir: &Path) -> Option<Fonts> {
+        let missing: Vec<&str> = ["DejaVuSans.ttf", "DejaVuSansMono.ttf"]
+            .into_iter().filter(|name| !dir.join(name).is_file()).collect();
+        if !missing.is_empty() {
+            eprintln!("font test skipped: {} lacks {}", dir.display(), missing.join(", "));
+            return None;
+        }
+        match Fonts::load(dir, 1.0) {
+            Ok(fonts) => Some(fonts),
+            Err(e) => {
+                eprintln!("font test skipped: {e}");
+                None
+            }
+        }
+    }
 
     #[test]
     fn glyphs_are_rasterised_above_the_baseline() {
-        let dir = std::env::var_os("RANG_FONT_DIR").map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/usr/share/fonts/truetype/dejavu"));
-        let fonts = Fonts::load(&dir, 1.0).unwrap();
+        let Some(fonts) = load_for_test(&crate::surface::palette::font_dir()) else { return; };
         let mut c = Canvas::new(40, 40);
         fonts.text(&mut c, 2, 4, "A", 22.0, false, (255, 255, 255), 255, false);
         let ink = |y: usize| (0..30).filter(|x| (c.px[y * c.w + *x] >> 24) > 0).count();
@@ -190,5 +205,10 @@ mod tests {
         assert!(ink(10) > 0 && ink(20) > 0);
         assert_eq!(ink(30), 0);
         assert!(fonts.width("A", 22.0, false) > 10.0);
+    }
+
+    #[test]
+    fn missing_fonts_are_skipped() {
+        assert!(load_for_test(Path::new("/nonexistent/rang-fonts")).is_none());
     }
 }

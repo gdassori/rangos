@@ -90,6 +90,7 @@ fn all_wait_with_tui_kit() {
         let dir = format!("{}/../{program}/src", env!("CARGO_MANIFEST_DIR"));
         let mut asked = 0;
         for file in std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().path()) {
+            if !file.is_file() { continue; }
             let text = std::fs::read_to_string(&file).unwrap();
             asked += text.matches("tui_kit::poll(").count();
             assert!(!text.contains("event::poll("), "{}: event::poll, not tui_kit::poll", file.display());
