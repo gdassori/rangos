@@ -2,16 +2,15 @@
 //! sway, drives greetd/login/QMP keys/grim, and makes every fixed-point decision itself
 //! (test/launcher_surface_check.rs). No Python or shell test logic.
 //!
-//! Invoked from test/ci.d/T08.19.list as two lines:
-//!   rustc --edition 2021 -O test/launcher_surface.rs -o out/test/launcher_surface
-//!   out/test/launcher_surface
+//! Invoked by test/launcher-surface.sh under a bounded timeout; it boots the desktop variant's
+//! kernel and initramfs (out/ when VARIANT=desktop, otherwise out/desktop/).
 #[path = "launcher_surface_check.rs"]
 mod check;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -22,6 +21,7 @@ struct Recipe {
     name: String,
     user: String,
     cmdline: String,
+    variant: String,
 }
 
 fn recipe(root: &Path) -> Recipe {
@@ -32,12 +32,45 @@ fn recipe(root: &Path) -> Recipe {
             .map(|v| v.trim().trim_matches('"').to_string())
             .unwrap_or_default()
     };
+    // Same precedence as build.sh: a VARIANT in the environment replaces the recipe's own.
+    let variant = std::env::var("VARIANT").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| field("VARIANT"));
     Recipe {
         id: field("PRODUCT_ID"),
         name: field("PRODUCT_NAME"),
         user: field("DEFAULT_USER"),
         cmdline: format!("{} os.test=1", field("CMDLINE")),
+        variant,
     }
+}
+
+/// Desktop variant's outputs: `out/` when the effective variant is desktop (build.sh's own
+/// layout), else `out/desktop/` (what test/build-variants.sh leaves for every other variant).
+fn desktop_artifacts(root: &Path, rec: &Recipe) -> PathBuf {
+    if rec.variant == "desktop" { root.join("out") } else { root.join("out/desktop") }
+}
+
+fn ensure_desktop_image(root: &Path, rec: &Recipe, dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let kernel = dir.join("kernel/vmlinuz");
+    let initrd = dir.join("initrd.img");
+    if kernel.is_file() && initrd.is_file() {
+        return Ok((kernel, initrd));
+    }
+    if rec.variant == "desktop" {
+        return Err(format!("missing {} or {}; run VARIANT=desktop ./build.sh all", kernel.display(), initrd.display()));
+    }
+    eprintln!("desktop artifacts missing in {}; running VARIANT=desktop ./build.sh all", dir.display());
+    let built = Command::new("./build.sh")
+        .args(["all"])
+        .current_dir(root)
+        .env("VARIANT", "desktop")
+        .status().map_err(|e| format!("cannot run VARIANT=desktop ./build.sh all: {e}"))?;
+    if !built.success() {
+        return Err(format!("VARIANT=desktop ./build.sh all failed with {built}"));
+    }
+    if !kernel.is_file() || !initrd.is_file() {
+        return Err(format!("VARIANT=desktop ./build.sh all did not produce {} and {}", kernel.display(), initrd.display()));
+    }
+    Ok((kernel, initrd))
 }
 
 /// Shared serial output of the guest, read by a thread while the main thread sends commands.
@@ -434,9 +467,18 @@ fn main() {
     }
     let _ = fs::remove_file(test_dir.join("launcher-surface.bench"));
     let qmp_path = test_dir.join("launcher-surface-qmp.sock");
-    let kernel = root.join("out/kernel/vmlinuz");
-    let initrd = root.join("out/initrd.img");
-    assert!(kernel.is_file() && initrd.is_file(), "missing out/kernel/vmlinuz or out/initrd.img");
+    let artifacts = desktop_artifacts(&root, &rec);
+    let (kernel, initrd) = match ensure_desktop_image(&root, &rec, &artifacts) {
+        Ok(pair) => pair,
+        Err(why) => {
+            println!("FAIL - desktop image: {why}");
+            std::process::exit(1);
+        }
+    };
+    println!("ok   - desktop variant artifacts: {} (VARIANT={})", artifacts.display(), rec.variant);
+    let guest = |p: &Path| format!("/work/{}", p.strip_prefix(&root).unwrap_or(p).display());
+    let kernel_arg = guest(&kernel);
+    let initrd_arg = guest(&initrd);
 
     // Thin invocation of the established QEMU container (test/Dockerfile, test/common.sh):
     // all test logic, measurements and assertions are in this Rust program.
@@ -469,7 +511,7 @@ fn main() {
         "-machine", "q35", "-m", "3G", "-enable-kvm", "-cpu", "host", "-smp", "2",
         "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
         "-device", "virtio-rng-pci", "-device", "virtio-gpu-pci", "-nic", "none",
-        "-kernel", "/work/out/kernel/vmlinuz", "-initrd", "/work/out/initrd.img",
+        "-kernel", kernel_arg.as_str(), "-initrd", initrd_arg.as_str(),
         "-append", &rec.cmdline, "-vga", "none",
         "-qmp", "unix:/work/out/test/launcher-surface-qmp.sock,server=on,wait=off"])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(fs::File::create(test_dir.join("qemu-stderr.log")).unwrap()));
