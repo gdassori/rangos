@@ -68,12 +68,14 @@ optional addition to \\fBusage\\fR: it requires usage to be on (either already o
 \\fB\\-\\-usage\\fR in the same command), and it is refused on \\fBbeta\\fR. Machine\\-class fields are coarse buckets only
 (CPU vendor and family, RAM bucket, GPU vendor, firmware vendor class, Secure Boot on/off);
 no model string, serial or hardware id. Switching on creates a random 128\\-bit install id if
-there is none, and rotates it if it is older than 30 days.
+there is none, and rotates it if it is older than 30 days. The same rotation runs on the
+ordinary report path, so a preview and the bytes sent always use one persisted current id.
 .TP
 .B rang telemetry off
 [\\-\\-crash] [\\-\\-usage] [\\-\\-machine\\-class]. With no flags, turns off every switch and stops
 all sending; with flags, turns off only those switches. Turning off leaves a prepared report
-unsent.
+unsent and keeps the recorded install id so a later \\fBforget\\fR can ask for deletion of the
+id that was actually used.
 .TP
 .B rang telemetry status
 Prints \\fBoff\\fR when both switches are off; otherwise prints \\fBon\\fR with the state of each
@@ -88,16 +90,21 @@ that \\fB\\-\\-send\\fR would post, as compact one\\-line JSON ending in a newli
 is off it prints \\fBoff\\fR and sends nothing. With \\fB\\-\\-payload \\fIfile\\fR it validates that
 prepared report against the schema instead of building one, prints those exact bytes if they
 are allowed, and exits 1 with a line on stderr saying it was dropped otherwise; with
-\\fB\\-\\-send\\fR a dropped payload results in zero packets. \\fB\\-\\-send\\fR posts the printed
-bytes to \\fI<endpoint>/report\\fR (HTTP only to a loopback host:port for tests, refused for
-any other HTTP address; HTTPS through wget or curl otherwise) and appends them to the local
-log under \\fI/data/logs/telemetry/sent.jsonl\\fR
-(or \\fI<RANG_TELEMETRY_ROOT>/logs/sent.jsonl\\fR).
+\\fB\\-\\-send\\fR a dropped payload results in zero packets. The preview is printed and flushed
+before anything is sent; if the send fails, the preview has still been shown, nothing is
+logged, and the exit status is nonzero. \\fB\\-\\-send\\fR posts those exact bytes to
+\\fI<endpoint>/report\\fR (HTTP only to a loopback host:port for tests, refused for any other
+HTTP address; HTTPS keeps the full \\fIhttps://\\fR URL with TLS verification on and redirects
+disabled, using curl with \\fB\\-\\-proto =https \\-\\-max\\-redirs 0\\fR, else wget with
+\\fB\\-\\-max\\-redirect=0\\fR) and appends them to the local log under
+\\fI/data/logs/telemetry/sent.jsonl\\fR (or \\fI<RANG_TELEMETRY_ROOT>/logs/sent.jsonl\\fR).
 .TP
 .B rang telemetry forget
-Sends a delete request for the current install id to \\fI<endpoint>/forget\\fR, rotates the id
-and clears pending local crash and counter data. If the request cannot be sent, the id is
-still rotated and a message on stderr says so.
+Uses the last recorded install id (even after \\fBoff\\fR), sends a delete request for that id
+to \\fI<endpoint>/forget\\fR, then rotates the id and clears pending local crash and counter
+data regardless of the outcome. Exit status 0 when the remote delete succeeded, 1 with a clear
+message when it failed; the local rotation and clear still happened either way. With no
+recorded install id there is nothing to delete and no request is sent.
 .PP
 The pinned default endpoint is \\fIhttps://telemetry.invalid/v1\\fR (a reserved non\\-routing
 address: the backend is task T11.10 and its address is not decided yet).
@@ -578,50 +585,84 @@ fn build_report(schema: &Schema, env: &Env, state: &State, sys: &System) -> Resu
     Ok(format!("{}\n", serialize(&report)))
 }
 
-/// Sends bytes to a pinned endpoint: direct HTTP/1.1 for a loopback test endpoint,
-/// HTTPS through wget or curl otherwise. Plain HTTP is only for a loopback test endpoint:
-/// a non-loopback address is refused before any connection or log write. No shell is used;
-/// TLS verification stays on.
-fn send(url: &str, body: &[u8]) -> Result<(), String> {
-    if let Some(rest) = url.strip_prefix("http://") {
+/// The exact transport a request will use, decided before any connection, helper call or
+/// log write. `Https` keeps the full `https://` URL and disables redirects and TLS
+/// verification bypass; `HttpLoopback` is only for a loopback test endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TransportPlan {
+    HttpLoopback { addr: SocketAddr, host: String, path: String },
+    Https { url: String, curl_args: Vec<String>, wget_args: Vec<String> },
+}
+
+pub(crate) fn transport_plan(endpoint: &str, suffix: &str, body_file: &str) -> Result<TransportPlan, String> {
+    let full = format!("{}/{}", endpoint.trim_end_matches('/'), suffix);
+    let http_only = "HTTP is only allowed to a loopback host:port (use HTTPS for the project endpoint)";
+    if let Some(rest) = full.strip_prefix("http://") {
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let http_only = "HTTP is only allowed to a loopback host:port (use HTTPS for the project endpoint)";
         let addr: SocketAddr = authority.parse().map_err(|_| http_only.to_string())?;
         if !addr.ip().is_loopback() {
             return Err(http_only.to_string());
         }
         let host = if addr.is_ipv6() { format!("[{}]", addr.ip()) } else { addr.ip().to_string() };
-        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| format!("connect: {e}"))?;
-        stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
-        stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
-        let head = format!(
-            "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(head.as_bytes()).map_err(|e| format!("write: {e}"))?;
-        stream.write_all(body).map_err(|e| format!("write: {e}"))?;
-        use std::io::Read;
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).map_err(|e| format!("read: {e}"))?;
-        let status = String::from_utf8_lossy(&response);
-        let line = status.lines().next().unwrap_or("");
-        if !line.contains(" 2") {
-            return Err(format!("endpoint answered {line}"));
-        }
-        return Ok(());
+        return Ok(TransportPlan::HttpLoopback { addr, host, path: path.to_string() });
     }
-    if let Some(url) = url.strip_prefix("https://") {
-        let tmp = std::env::temp_dir().join(format!("rang-telemetry-{}.json", std::process::id()));
-        write_atomic(&tmp, body, 0o600)?;
-        let result = run_helper("wget", &["-q", "-T", "5", "-t", "1", "--post-file", tmp.to_str().unwrap_or(""), "-O", "/dev/null", "--", url])
-            .or_else(|_| run_helper("curl", &["-fsS", "--max-time", "5", "-X", "POST", "--data-binary", &format!("@{}", tmp.display()), "--", url]));
-        let _ = std::fs::remove_file(&tmp);
-        return result;
+    if let Some(url) = full.strip_prefix("https://") {
+        if url.contains('@') {
+            return Err("HTTPS endpoint must not carry credentials".into());
+        }
+        let curl_args = vec![
+            "-fsS".into(), "--max-time".into(), "5".into(),
+            "--max-redirs".into(), "0".into(), "--proto".into(), "=https".into(),
+            "-X".into(), "POST".into(), "--data-binary".into(), format!("@{body_file}"),
+            "--".into(), full.clone(),
+        ];
+        let wget_args = vec![
+            "-q".into(), "-T".into(), "5".into(), "-t".into(), "1".into(),
+            "--max-redirect=0".into(), "--post-file".into(), body_file.to_string(),
+            "-O".into(), "/dev/null".into(), "--".into(), full.clone(),
+        ];
+        return Ok(TransportPlan::Https { url: full, curl_args, wget_args });
     }
     Err("endpoint must start with https:// or http://".into())
 }
 
-fn run_helper(program: &str, args: &[&str]) -> Result<(), String> {
+/// Sends bytes to a pinned endpoint: direct HTTP/1.1 to a loopback host:port for tests,
+/// HTTPS through curl or wget otherwise. Fail-closed on transport policy: anything other
+/// than `https://` or a loopback `http://` is refused before any connection or log write.
+/// No shell is used; TLS verification stays on and redirects are disabled.
+fn send(endpoint: &str, suffix: &str, body: &[u8]) -> Result<(), String> {
+    let tmp = std::env::temp_dir().join(format!("rang-telemetry-{}.json", std::process::id()));
+    match transport_plan(endpoint, suffix, tmp.to_str().unwrap_or(""))? {
+        TransportPlan::HttpLoopback { addr, host, path } => {
+            let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| format!("connect: {e}"))?;
+            stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+            stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+            let head = format!(
+                "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).map_err(|e| format!("write: {e}"))?;
+            stream.write_all(body).map_err(|e| format!("write: {e}"))?;
+            use std::io::Read;
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).map_err(|e| format!("read: {e}"))?;
+            let status = String::from_utf8_lossy(&response);
+            let line = status.lines().next().unwrap_or("");
+            if !line.contains(" 2") {
+                return Err(format!("endpoint answered {line}"));
+            }
+            Ok(())
+        }
+        TransportPlan::Https { url, curl_args, wget_args } => {
+            write_atomic(&tmp, body, 0o600)?;
+            let result = run_helper("curl", &curl_args).or_else(|_| run_helper("wget", &wget_args));
+            let _ = std::fs::remove_file(&tmp);
+            result.map_err(|e| format!("HTTPS POST to {url} failed: {e}"))
+        }
+    }
+}
+
+fn run_helper(program: &str, args: &[String]) -> Result<(), String> {
     use std::process::Command;
     let status = Command::new(program)
         .args(args)
@@ -779,14 +820,18 @@ fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, err: &
         "off" => {
             let (mut flags, _) = parse_flags(args, &["--crash", "--usage", "--machine-class", "--json"], &[]).map_err(usage)?;
             let json = flags.remove("--json");
+            // Keep the recorded install id on opt-out so a later `forget` still asks for
+            // deletion of the id that was actually used.
             if flags.is_empty() {
-                state = State::default();
+                state.crash = false;
+                state.usage = false;
+                state.machine_class = false;
             } else {
                 if flags.contains("--crash") { state.crash = false; }
                 if flags.contains("--usage") { state.usage = false; state.machine_class = false; }
                 if flags.contains("--machine-class") { state.machine_class = false; }
             }
-            if state.off() { state = State::default(); }
+            if state.off() { state.machine_class = false; }
             state.write(env).map_err(bad)?;
             let _ = writeln!(out, "{}", if json { "{\"ok\":true}" } else { "off" });
         }
@@ -835,6 +880,13 @@ fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, err: &
                 let _ = writeln!(out, "{}", if flags.contains("--json") { "{\"off\":true}" } else { "off" });
                 return Ok(());
             }
+            // Rotate an old install id on the ordinary report path and persist it before
+            // building the preview, so preview and sent bytes use the same current id.
+            let before_rotation = state.install_id.clone();
+            ensure_install_id(&mut state, env).map_err(bad)?;
+            if state.install_id != before_rotation {
+                state.write(env).map_err(bad)?;
+            }
             let bytes = match payload_path {
                 Some(path) => {
                     let text = std::fs::read_to_string(path).map_err(|e| bad(format!("{path}: {e}")))?;
@@ -846,18 +898,24 @@ fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, err: &
                     if do_send { bad(format!("{e}: nothing sent")) } else { bad(e) }
                 })?,
             };
-            // The printed bytes and the sent bytes come from this one String.
+            // Print and flush the exact preview before sending (D09.12). The printed bytes
+            // and the sent/logged bytes come from this one String.
+            let _ = write!(out, "{bytes}");
+            let _ = out.flush();
             if do_send {
-                let url = format!("{}/report", env.endpoint);
-                send(&url, bytes.as_bytes()).map_err(|e| bad(format!("{e}: nothing logged")))?;
+                send(&env.endpoint, "report", bytes.as_bytes()).map_err(|e| bad(format!("{e}: nothing logged")))?;
                 log_sent(env, bytes.as_bytes()).map_err(bad)?;
             }
-            let _ = write!(out, "{bytes}");
         }
         "forget" => {
             let (flags, _) = parse_flags(args, &["--json"], &[]).map_err(usage)?;
             let json = flags.contains("--json");
-            let id = ensure_install_id(&mut state, env).map_err(bad)?;
+            // Use the last recorded id (even after `off`), never invent one just to delete it.
+            let Some(id) = state.install_id.clone() else {
+                let line = if json { "{\"ok\":true}".to_string() } else { "forget: no install id recorded; nothing to delete".to_string() };
+                let _ = writeln!(out, "{line}");
+                return Ok(());
+            };
             let request = Value::Obj(vec![
                 ("action".into(), Value::Str("forget".into())),
                 ("schema_version".into(), Value::Num("1".into())),
@@ -865,10 +923,9 @@ fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, err: &
             ]);
             validate_value(&schema, schema.get("forget_request").unwrap_or(&Value::Null), &request, "forget_request").map_err(bad)?;
             let bytes = format!("{}\n", serialize(&request));
-            let url = format!("{}/forget", env.endpoint);
-            let sent = send(&url, bytes.as_bytes());
-            // Rotate the id and clear local pending data either way; if a switch is still
-            // on, the new id is ready for the next report.
+            let sent = send(&env.endpoint, "forget", bytes.as_bytes());
+            // Local reset happens regardless of the remote outcome: rotate the id (even
+            // when switches are off, so the old id is never used again) and clear pending data.
             state.install_id = None;
             state.install_id_at = 0;
             ensure_install_id(&mut state, env).map_err(bad)?;
@@ -879,11 +936,13 @@ fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, err: &
             match sent {
                 Ok(()) => {
                     log_sent(env, bytes.as_bytes()).map_err(bad)?;
-                    let _ = writeln!(out, "{}", if json { "{\"ok\":true}" } else { "forget: delete requested, install id rotated" });
+                    let _ = writeln!(out, "{}", if json { "{\"ok\":true}" } else { "forget: delete requested, install id rotated and local data cleared" });
                 }
                 Err(e) => {
-                    let _ = writeln!(err, "rang telemetry forget: delete request not sent ({e}); install id rotated");
-                    let _ = writeln!(out, "{}", if json { "{\"ok\":true}" } else { "forget: install id rotated" });
+                    let _ = writeln!(err, "rang telemetry forget: remote delete request failed ({e}); local install id rotated and pending data cleared");
+                    let line = if json { "{\"ok\":false}".to_string() } else { "forget: local install id rotated and pending data cleared (remote delete failed)".to_string() };
+                    let _ = writeln!(out, "{line}");
+                    return Err(bad(format!("remote delete request failed: {e}; local reset done")));
                 }
             }
         }
@@ -1092,7 +1151,7 @@ mod tests {
         let root = PathBuf::from(root);
         let os_release = root.join("os-release");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(&os_release, format!("ID=rangos\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL={channel}\n")).unwrap();
+        std::fs::write(&os_release, format!("ID={}\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL={channel}\n", env!("RANG_PRODUCT_ID"))).unwrap();
         Env { root: root.clone(), log_dir: root.join("logs"), os_release, endpoint: "http://127.0.0.1:1/v1".into(), now }
     }
 
@@ -1274,7 +1333,7 @@ mod tests {
         assert!(!State::read(&stable).machine_class);
 
         let os = dir.join("os-release");
-        std::fs::write(&os, "ID=rangos\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL=beta\n").unwrap();
+        std::fs::write(&os, format!("ID={}\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL=beta\n", env!("RANG_PRODUCT_ID"))).unwrap();
         out.clear(); err.clear();
         assert_eq!(cmd(&["telemetry", "on", "--usage", "--machine-class"], &mut out, &mut err), 2);
         assert!(String::from_utf8(err).unwrap().contains("forbidden on channel beta"));
@@ -1311,10 +1370,59 @@ mod tests {
 
     #[test]
     fn http_plain_endpoint_is_loopback_only() {
-        for url in ["http://example.invalid/v1/report", "http://192.0.2.1:8080/v1/report", "http://no-port/v1/report"] {
-            let err = send(url, b"{}").unwrap_err();
-            assert!(err.contains("loopback"), "{url}: {err}");
+        for url in ["http://example.invalid/v1", "http://192.0.2.1:8080/v1", "http://no-port/v1", "ftp://example.invalid/v1"] {
+            assert!(transport_plan(url, "report", "/tmp/body").is_err(), "{url} must be refused");
+            let err = send(url, "report", b"{}").unwrap_err();
+            assert!(err.contains("loopback") || err.contains("https://"), "{url}: {err}");
         }
+        assert_eq!(
+            transport_plan("http://127.0.0.1:1234/v1", "report", "/tmp/body").unwrap(),
+            TransportPlan::HttpLoopback { addr: "127.0.0.1:1234".parse().unwrap(), host: "127.0.0.1".into(), path: "v1/report".into() }
+        );
+    }
+
+    #[test]
+    fn https_transport_plan_keeps_the_full_url_and_no_downgrade_flags() {
+        let plan = transport_plan("https://telemetry.invalid/v1", "report", "/tmp/body").unwrap();
+        let TransportPlan::Https { url, curl_args, wget_args } = plan else { panic!("expected HTTPS plan") };
+        assert_eq!(url, "https://telemetry.invalid/v1/report");
+        assert!(curl_args.contains(&"https://telemetry.invalid/v1/report".to_string()));
+        assert!(curl_args.windows(2).any(|w| w == ["--proto", "=https"]));
+        assert!(curl_args.windows(2).any(|w| w == ["--max-redirs", "0"]));
+        assert!(wget_args.contains(&"https://telemetry.invalid/v1/report".to_string()));
+        assert!(wget_args.contains(&"--max-redirect=0".to_string()));
+        for arg in curl_args.iter().chain(wget_args.iter()) {
+            assert!(!arg.contains("--insecure") && arg != "-k" && arg != "-L", "unsafe flag {arg}");
+        }
+        let mut with_credentials = String::from("https://telemetry.invalid/v1");
+        with_credentials.insert_str(8, "user:pass@");
+        assert!(transport_plan(&with_credentials, "report", "/tmp/body").is_err());
+    }
+
+    #[test]
+    fn show_path_rotates_an_old_install_id_and_persists_it() {
+        let dir = PathBuf::from("/tmp/opencode/t0910-rotate");
+        let _ = std::fs::remove_dir_all(&dir);
+        let e = env(dir.to_str().unwrap(), "stable", 1767225600);
+        let cmd = |args: &[&str], clock: u64, out: &mut Vec<u8>| {
+            let e = Env { now: clock, ..e.clone() };
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            run_with_env(&args, &e, out, &mut Vec::new())
+        };
+        let mut out = Vec::new();
+        assert_eq!(cmd(&["on", "--usage"], e.now, &mut out), 0);
+        let first = State::read(&e).install_id.unwrap();
+        out.clear();
+        assert_eq!(cmd(&["show"], e.now + 31 * 86400, &mut out), 0);
+        let rotated = json::parse(std::str::from_utf8(&out).unwrap()).unwrap().get("install_id").unwrap().as_str().unwrap().to_string();
+        assert_ne!(rotated, first);
+        let persisted = State::read(&e);
+        assert_eq!(persisted.install_id.as_deref(), Some(rotated.as_str()));
+        assert_eq!(persisted.install_id_at, e.now + 31 * 86400);
+        out.clear();
+        assert_eq!(cmd(&["show"], e.now + 31 * 86400, &mut out), 0);
+        assert_eq!(json::parse(std::str::from_utf8(&out).unwrap()).unwrap().get("install_id").unwrap().as_str(), Some(rotated.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1330,7 +1438,7 @@ mod tests {
         assert_eq!(cmd(&["on", "--usage"]), 0);
         assert_eq!(cmd(&["on", "--machine-class"]), 0, "usage is already on");
         assert!(State::read(&e).machine_class);
-        std::fs::write(&e.os_release, "ID=rangos\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL=beta\n").unwrap();
+        std::fs::write(&e.os_release, format!("ID={}\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL=beta\n", env!("RANG_PRODUCT_ID"))).unwrap();
         assert_eq!(cmd(&["on", "--machine-class"]), 2, "beta forbids machine class even with usage on");
         let _ = std::fs::remove_dir_all(&dir);
     }

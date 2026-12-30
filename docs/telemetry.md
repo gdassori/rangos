@@ -7,7 +7,7 @@ first principle of the design (D01.3): nothing leaves the machine unless the use
 
 Status: `telemetry/schema.json` and the opt-in client (`rang telemetry on`, `off`, `status`,
 `show`, `forget`) exist and are enforced by the client and by `test/telemetry-doc.sh` and
-`test/telemetry.sh`. Telemetry is off by default, and with the pinned default endpoint
+`cli/tests/telemetry.rs` (run by `test/telemetry.sh`). Telemetry is off by default, and with the pinned default endpoint
 (`https://telemetry.invalid/v1`, a reserved non-routing address) no report can leave a machine
 until a real backend is configured (T11.10). The first-run screen (T11.9) and the backend
 (T11.10) are still out of scope; the reports described below are the contract the client
@@ -146,11 +146,14 @@ when the user works with it is a different thing, under different rules
 
 ## Seeing what would be sent
 
-`rang telemetry show` prints the next report as one canonical JSON line before it is sent: the
-exact bytes that `--send` would post. With `--send`, those same bytes are posted to
-`<endpoint>/report` and appended to the local log. `show --payload file` validates a prepared
-report against the schema instead of building one and drops it with nothing sent when a field
-is outside the schema or forbidden on the channel. `rang telemetry status` says whether
+`rang telemetry show` prints and flushes the next report as one canonical JSON line before it is
+sent: the exact bytes that `--send` would post. The install id is rotated when it is older than
+30 days on this ordinary report path too, and the rotated id is persisted before the preview is
+built, so preview and send use the same current id. With `--send`, those same bytes are posted
+to `<endpoint>/report` and appended to the local log; if the send fails, the preview has already
+been shown, nothing is logged, and the exit status is nonzero. `show --payload file` validates a
+prepared report against the schema instead of building one and drops it with nothing sent when a
+field is outside the schema or forbidden on the channel. `rang telemetry status` says whether
 telemetry is on: it prints `off` while it is off (the check of T11.9), and with
 `--cohorts file` it refuses a reply with an unknown field and prints the cohort rows after
 folding rows below 20 into `"other"` (the floor applies uniformly to every row).
@@ -159,9 +162,13 @@ folding rows below 20 into `"other"` (the floor applies uniformly to every row).
 
 - `rang telemetry off` turns it off: from then on nothing is sent. With `--crash`, `--usage`
   or `--machine-class` it turns off only the named switch. A report prepared but not yet sent
-  is left unsent.
-- `rang telemetry forget` sends a delete request for the install id of this system to
-  `<endpoint>/forget`, rotates the id and clears local pending crash and counter data.
+  is left unsent, and the recorded install id is kept so a later `forget` still asks for
+  deletion of the id that was actually used.
+- `rang telemetry forget` uses that last recorded install id (even after `off`) to send a
+  delete request to `<endpoint>/forget` before any rotation, then always rotates the id and
+  clears local pending crash and counter data. Exit status 0 when the remote delete succeeded,
+  1 with a clear message when it failed; the local rotation and clear still happened either
+  way. When no install id was ever recorded there is nothing to delete and no request is sent.
 
 Not decided yet: how far a `forget` request reaches (the id changes every 30 days); whether a
 deletion changes the aggregates already computed; how soon the backend acts on a request.
@@ -169,10 +176,12 @@ deletion changes the aggregates already computed; how soon the backend acts on a
 ## Where a report goes, and how long it is kept
 
 - A report is sent over HTTPS and is at most 8 KB: `usage` weekly, `crash` at the next boot.
-  Plain HTTP is allowed only to a loopback host:port for tests; a non-loopback `http://`
-  endpoint is refused before any connection or log write. Scheduling of those periodic sends
-  by a service is still part of the first-run/backend work; `show --send` is the explicit send
-  of the client.
+  The HTTPS POST keeps the full `https://` URL, TLS verification stays on and redirects are
+  disabled (curl with `--proto =https --max-redirs 0`, else wget with `--max-redirect=0`); no
+  scheme downgrade is allowed. Plain HTTP is allowed only to a loopback host:port for tests;
+  a non-loopback `http://` endpoint is refused before any connection, helper call or log
+  write. Scheduling of those periodic sends by a service is still part of the first-run/backend
+  work; `show --send` is the explicit send of the client.
 - It goes to the project's telemetry backend (D11.9 in `plan/design/11-distribution.md`, task
   T11.10). The backend is not written, and D11.9 puts it after the 1.0 release, in the backlog
   of 1.1. Its address is not decided yet: the client pins `https://telemetry.invalid/v1` (RFC
@@ -188,6 +197,24 @@ deletion changes the aggregates already computed; how soon the backend acts on a
 
 Who operates the backend and how to reach them belongs to the privacy notice that D11.9 asks
 for before the first public release. It is not written.
+
+## The off guarantee in the Done-check
+
+`cli/tests/telemetry.rs` has an environment-gated capture test for the Done-check line "with
+telemetry off a network capture of a 10-minute session shows zero packets to the endpoint".
+It runs an isolated session (`status`, `show`, `off` repeatedly with telemetry off) against a
+loopback endpoint listener that counts every accepted connection and every byte, with zero
+allowed. CI uses the 2-second default (`RANG_TELEMETRY_CAPTURE_SECS` unset); the full
+10-minute run was executed on 2026-12-30 with:
+
+```
+cd cli && CARGO_TARGET_DIR=/tmp/cli-target-t0910 PRODUCT_ID=rangos \
+  RANG_TELEMETRY_CAPTURE_SECS=600 cargo test --release --test telemetry \
+  capture_off_session_zero_packets -- --nocapture --exact --test-threads=1
+```
+
+Result: `ok - telemetry off over 600.7s (598 command rounds): zero connections and zero bytes
+to the endpoint`; `test result: ok. 1 passed; 0 failed; finished in 600.71s`.
 
 ## Not decided yet
 

@@ -25,8 +25,15 @@ struct Stub {
     captures: Captures,
 }
 
+const OK_200: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const ERR_500: &[u8] = b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
 impl Stub {
-    fn start() -> Self {
+    fn start() -> Self { Self::start_with(OK_200) }
+
+    fn failing() -> Self { Self::start_with(ERR_500) }
+
+    fn start_with(response: &'static [u8]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback stub");
         let port = listener.local_addr().unwrap().port(); // privacy-check: allow (std TcpListener method, not a host name)
         let captures: Captures = Arc::new(Mutex::new(Vec::new()));
@@ -35,8 +42,8 @@ impl Stub {
             for incoming in listener.incoming() {
                 let Ok(mut stream) = incoming else { break };
                 let Some((path, body)) = read_request(&mut stream) else { continue };
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 shared.lock().unwrap().push((path, body));
+                let _ = stream.write_all(response);
             }
         });
         Stub { endpoint: format!("http://127.0.0.1:{port}/v1"), captures }
@@ -99,17 +106,21 @@ impl Fixture {
     }
 
     fn with_channel(self, channel: &str) -> Self {
-        fs::write(&self.os_release, format!("ID=rangos\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL={channel}\n")).unwrap();
+        fs::write(&self.os_release, format!("ID={}\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL={channel}\n", env!("RANG_PRODUCT_ID"))).unwrap();
         self
     }
 
     fn call(&self, args: &[&str]) -> Output {
+        self.call_endpoint(&self.endpoint, args)
+    }
+
+    fn call_endpoint(&self, endpoint: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_rang"))
             .arg("telemetry")
             .args(args)
             .env("RANG_TELEMETRY_ROOT", &self.root)
             .env("RANG_TELEMETRY_OS_RELEASE", &self.os_release)
-            .env("RANG_TELEMETRY_ENDPOINT", &self.endpoint)
+            .env("RANG_TELEMETRY_ENDPOINT", endpoint)
             .env("RANG_TELEMETRY_NOW", self.now)
             .output()
             .expect("run rang telemetry")
@@ -324,6 +335,39 @@ fn telemetry_done_check_on_host() {
         && !new_id.is_empty() && new_id != old_id,
         "forget sends a delete request for the old install id and rotates it", &mut fails);
 
+    // User sovereignty: opt-out keeps the recorded id so forget deletes the id actually used.
+    let r = fx.call(&["on", "--usage"]);
+    let id_used = if r.status.success() { obj(&fx.call(&["show"]).stdout).get("install_id").unwrap().as_str().unwrap().to_string() } else { String::new() };
+    let off = fx.call(&["off"]);
+    let status = fx.call(&["status"]);
+    let before = stub.count();
+    let forgot = fx.call(&["forget"]);
+    let fresh = stub.count() == before + 1;
+    let (_, body) = if fresh { stub.last() } else { (String::new(), Vec::new()) };
+    let requested = if body.is_empty() { Value::Null } else { obj(&body) };
+    let after_forget = fx.call(&["show"]);
+    let status_after = fx.call(&["status"]);
+    check(off.status.success() && status.stdout == b"off\n" && after_forget.stdout == b"off\n"
+        && forgot.status.success() && fresh
+        && field(&requested, "install_id").as_str() == Some(id_used.as_str())
+        && String::from_utf8_lossy(&status_after.stdout).contains("off"),
+        "on -> off (zero sends) -> forget requests deletion of the same previously used id", &mut fails);
+
+    // Remote deletion failure is distinguished from the local reset, which still happens.
+    let failing = Stub::failing();
+    let recorded = std::fs::read_to_string(fx.root.join("state.json")).unwrap();
+    let old_id = obj(recorded.as_bytes()).get("install_id").unwrap().as_str().unwrap().to_string();
+    let r = fx.call_endpoint(&failing.endpoint, &["forget"]);
+    let recorded_after = std::fs::read_to_string(fx.root.join("state.json")).unwrap();
+    let new_id = obj(recorded_after.as_bytes()).get("install_id").unwrap().as_str().unwrap().to_string();
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    let stdout = String::from_utf8_lossy(&r.stdout);
+    check(r.status.code() == Some(1) && failing.count() == 1
+        && obj(&failing.last().1).get("install_id").unwrap().as_str() == Some(old_id.as_str())
+        && stderr.contains("remote delete request failed") && stdout.contains("local install id rotated")
+        && new_id != old_id,
+        "a failed remote delete reports failure while still rotating the local id", &mut fails);
+
     // --machine-class requires usage on (already on or in the same command).
     fx.call(&["off"]);
     let r = fx.call(&["on", "--machine-class"]);
@@ -337,4 +381,149 @@ fn telemetry_done_check_on_host() {
 
     let _ = fs::remove_dir_all(&dir);
     assert!(fails.is_empty(), "{} check(s) failed", fails.len());
+}
+
+/// Offline HTTPS transport contract: a fake helper earlier in PATH records the exact argv,
+/// so the full `https://` URL and strict transport flags are verified without any network.
+#[test]
+fn https_transport_contract_with_fake_helper() {
+    let dir = std::env::temp_dir().join(format!("rang-t0910-https-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("helper-argv.txt");
+    for name in ["curl", "wget"] {
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_HELPER_LOG\"\n");
+        let path = bin.join(name);
+        fs::write(&path, script).unwrap();
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let https = "https://telemetry.example/v1";
+    let fx = Fixture::new(&dir, https, "stable");
+    fx.call(&["on", "--usage"]);
+    let preview = fx.call(&["show"]);
+    assert!(preview.status.success());
+
+    let call_with_fake = |endpoint: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rang"));
+        cmd.arg("telemetry").args(["show", "--send"])
+            .env("RANG_TELEMETRY_ROOT", &fx.root)
+            .env("RANG_TELEMETRY_OS_RELEASE", &fx.os_release)
+            .env("RANG_TELEMETRY_ENDPOINT", endpoint)
+            .env("RANG_TELEMETRY_NOW", fx.now)
+            .env("PATH", &bin)
+            .env("FAKE_HELPER_LOG", &log);
+        cmd.output().unwrap()
+    };
+    let r = call_with_fake(https);
+    let argv = fs::read_to_string(&log).unwrap_or_default();
+    let args: Vec<&str> = argv.lines().collect();
+    let full = format!("{https}/report");
+    let strict = r.status.success()
+        && args.contains(&full.as_str())
+        && args.windows(2).any(|w| w == ["--proto", "=https"])
+        && args.windows(2).any(|w| w == ["--max-redirs", "0"])
+        && !args.contains(&"--insecure")
+        && !args.contains(&"-k")
+        && !args.contains(&"-L")
+        && !args.contains(&"/v1/report");
+    assert!(strict, "HTTPS contract failed: status={} argv={args:?}", r.status);
+    assert_eq!(fs::read(fx.root.join("logs/sent.jsonl")).unwrap(), preview.stdout);
+    ok("HTTPS POST passes the full https:// URL to the helper with TLS verification on and redirects disabled");
+
+    let before = fs::read_to_string(&log).unwrap_or_default();
+    let logged = fs::read(fx.root.join("logs/sent.jsonl")).unwrap();
+    let r = call_with_fake("http://example.invalid/v1");
+    let after = fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(r.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("loopback"));
+    assert_eq!(before, after, "helper must not be invoked for a rejected endpoint");
+    assert_eq!(fs::read(fx.root.join("logs/sent.jsonl")).unwrap(), logged);
+    ok("a non-https non-loopback endpoint is refused with zero helper invocations");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// D09.12 preview ordering: show prints the exact bytes before calling send, even if the
+/// send fails; nothing is logged on failure.
+#[test]
+fn preview_is_emitted_before_send_even_when_send_fails() {
+    let dir = std::env::temp_dir().join(format!("rang-t0910-preview-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let stub = Stub::failing();
+    let fx = Fixture::new(&dir, &stub.endpoint, "stable");
+    fx.call(&["on", "--usage"]);
+    let preview = fx.call(&["show"]).stdout;
+    let r = fx.call_endpoint(&stub.endpoint, &["show", "--send"]);
+    assert_eq!(r.status.code(), Some(1));
+    assert_eq!(r.stdout, preview, "preview must be emitted before send and equal the intended bytes");
+    assert!(String::from_utf8_lossy(&r.stderr).contains("endpoint answered"));
+    assert_eq!(stub.count(), 1);
+    assert!(!fx.root.join("logs/sent.jsonl").exists(), "failed send must not be logged");
+    ok("show prints and flushes the preview before send; a failed send exits nonzero with nothing logged");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Done-check acceptance: with telemetry off, a real isolated session over the capture
+/// window produces zero connections and zero bytes to the endpoint listener.
+/// Default 2s for CI; set RANG_TELEMETRY_CAPTURE_SECS=600 for the 10-minute capture.
+#[test]
+fn capture_off_session_zero_packets() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let secs: u64 = std::env::var("RANG_TELEMETRY_CAPTURE_SECS")
+        .unwrap_or_else(|_| "2".into())
+        .parse()
+        .expect("RANG_TELEMETRY_CAPTURE_SECS must be a number");
+    let dir = std::env::temp_dir().join(format!("rang-t0910-capture-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port(); // privacy-check: allow (std TcpListener method, not a host name)
+    listener.set_nonblocking(true).unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let bytes = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (c, b, s) = (Arc::clone(&connections), Arc::clone(&bytes), Arc::clone(&stop));
+    let watcher = thread::spawn(move || {
+        while !s.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    c.fetch_add(1, Ordering::Relaxed);
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = stream.read(&mut buf) {
+                        if n == 0 { break; }
+                        b.fetch_add(n, Ordering::Relaxed);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+    });
+    let endpoint = format!("http://127.0.0.1:{port}/v1");
+    let fx = Fixture::new(&dir, &endpoint, "stable");
+    let start = Instant::now();
+    let mut rounds = 0u64;
+    while start.elapsed() < Duration::from_secs(secs) {
+        for args in [&["status"][..], &["show"][..], &["off"][..]] {
+            let r = fx.call(args);
+            assert!(r.status.success() && r.stdout == b"off\n", "off session must stay off: {args:?} {}", String::from_utf8_lossy(&r.stderr));
+        }
+        rounds += 1;
+        if start.elapsed() < Duration::from_secs(secs) {
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+    let elapsed = start.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    watcher.join().unwrap();
+    assert_eq!(connections.load(Ordering::Relaxed), 0);
+    assert_eq!(bytes.load(Ordering::Relaxed), 0);
+    println!("ok   - telemetry off over {:.1}s ({} command rounds): zero connections and zero bytes to the endpoint", elapsed.as_secs_f64(), rounds);
+    let _ = fs::remove_dir_all(&dir);
 }

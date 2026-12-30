@@ -344,12 +344,14 @@ optional addition to \fBusage\fR: it requires usage to be on (either already on 
 \fB\-\-usage\fR in the same command), and it is refused on \fBbeta\fR. Machine\-class fields are coarse buckets only
 (CPU vendor and family, RAM bucket, GPU vendor, firmware vendor class, Secure Boot on/off);
 no model string, serial or hardware id. Switching on creates a random 128\-bit install id if
-there is none, and rotates it if it is older than 30 days.
+there is none, and rotates it if it is older than 30 days. The same rotation runs on the
+ordinary report path, so a preview and the bytes sent always use one persisted current id.
 .TP
 .B rang telemetry off
 [\-\-crash] [\-\-usage] [\-\-machine\-class]. With no flags, turns off every switch and stops
 all sending; with flags, turns off only those switches. Turning off leaves a prepared report
-unsent.
+unsent and keeps the recorded install id so a later \fBforget\fR can ask for deletion of the
+id that was actually used.
 .TP
 .B rang telemetry status
 Prints \fBoff\fR when both switches are off; otherwise prints \fBon\fR with the state of each
@@ -364,16 +366,21 @@ that \fB\-\-send\fR would post, as compact one\-line JSON ending in a newline. W
 is off it prints \fBoff\fR and sends nothing. With \fB\-\-payload \fIfile\fR it validates that
 prepared report against the schema instead of building one, prints those exact bytes if they
 are allowed, and exits 1 with a line on stderr saying it was dropped otherwise; with
-\fB\-\-send\fR a dropped payload results in zero packets. \fB\-\-send\fR posts the printed
-bytes to \fI<endpoint>/report\fR (HTTP only to a loopback host:port for tests, refused for
-any other HTTP address; HTTPS through wget or curl otherwise) and appends them to the local
-log under \fI/data/logs/telemetry/sent.jsonl\fR
-(or \fI<RANG_TELEMETRY_ROOT>/logs/sent.jsonl\fR).
+\fB\-\-send\fR a dropped payload results in zero packets. The preview is printed and flushed
+before anything is sent; if the send fails, the preview has still been shown, nothing is
+logged, and the exit status is nonzero. \fB\-\-send\fR posts those exact bytes to
+\fI<endpoint>/report\fR (HTTP only to a loopback host:port for tests, refused for any other
+HTTP address; HTTPS keeps the full \fIhttps://\fR URL with TLS verification on and redirects
+disabled, using curl with \fB\-\-proto =https \-\-max\-redirs 0\fR, else wget with
+\fB\-\-max\-redirect=0\fR) and appends them to the local log under
+\fI/data/logs/telemetry/sent.jsonl\fR (or \fI<RANG_TELEMETRY_ROOT>/logs/sent.jsonl\fR).
 .TP
 .B rang telemetry forget
-Sends a delete request for the current install id to \fI<endpoint>/forget\fR, rotates the id
-and clears pending local crash and counter data. If the request cannot be sent, the id is
-still rotated and a message on stderr says so.
+Uses the last recorded install id (even after \fBoff\fR), sends a delete request for that id
+to \fI<endpoint>/forget\fR, then rotates the id and clears pending local crash and counter
+data regardless of the outcome. Exit status 0 when the remote delete succeeded, 1 with a clear
+message when it failed; the local rotation and clear still happened either way. With no
+recorded install id there is nothing to delete and no request is sent.
 .PP
 The pinned default endpoint is \fIhttps://telemetry.invalid/v1\fR (a reserved non\-routing
 address: the backend is task T11.10 and its address is not decided yet).
