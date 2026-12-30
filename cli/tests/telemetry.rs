@@ -1072,3 +1072,90 @@ fn separate_binary_runs_standalone_and_rang_delegates() {
     ok("rang telemetry delegates identically to the small separate rang-telemetry binary, which also runs standalone");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Acceptance for the static binaries built by build.sh into out/bin (and installed into the
+/// image): when RANG_TELEMETRY_INSTALLED_DIR is set, verify `rang telemetry` delegates to the
+/// sibling `rang-telemetry` there, and fails clearly when that sibling is absent. When unset,
+/// report the skip honestly rather than claiming the installed-binary check passed.
+#[test]
+fn installed_static_binaries_delegate() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(installed) = std::env::var_os("RANG_TELEMETRY_INSTALLED_DIR") else {
+        println!("ok   - installed static binaries delegation skipped (RANG_TELEMETRY_INSTALLED_DIR unset)");
+        return;
+    };
+    let installed = PathBuf::from(installed);
+    let rang = installed.join("rang");
+    let telemetry = installed.join("rang-telemetry");
+    for p in [&rang, &telemetry] {
+        assert!(p.is_file(), "missing installed binary {}", p.display());
+        assert_ne!(fs::metadata(p).unwrap().permissions().mode() & 0o111, 0, "{} is not executable", p.display());
+    }
+    let dir = std::env::temp_dir().join(format!("rang-t0910-installed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let os_release = dir.join("os-release");
+    fs::write(&os_release, format!("ID={}\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL=stable\n", env!("RANG_PRODUCT_ID"))).unwrap();
+    let root = dir.join("state");
+    let run = |program: &PathBuf, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .env("RANG_TELEMETRY_ROOT", &root)
+            .env("RANG_TELEMETRY_OS_RELEASE", &os_release)
+            .env("RANG_TELEMETRY_ENDPOINT", "https://telemetry.invalid/v1")
+            .env("RANG_TELEMETRY_NOW", "1767225600")
+            .output()
+            .unwrap()
+    };
+
+    let via_rang = run(&rang, &["telemetry", "status", "--json"]);
+    let via_bin = run(&telemetry, &["status", "--json"]);
+    assert_eq!(via_rang.status.code(), via_bin.status.code());
+    assert!(via_rang.status.success());
+    assert_eq!(via_rang.stdout, via_bin.stdout);
+    assert_eq!(via_rang.stderr, via_bin.stderr);
+    assert_eq!(obj(&via_rang.stdout).get("off"), Some(&Value::Bool(true)));
+    ok("installed static binaries: rang telemetry status --json prints off and matches rang-telemetry byte for byte");
+
+    let (via_rang, via_bin) = (run(&rang, &["telemetry", "show"]), run(&telemetry, &["show"]));
+    assert_eq!((via_rang.status.code(), &via_rang.stdout, &via_rang.stderr), (via_bin.status.code(), &via_bin.stdout, &via_bin.stderr));
+    assert_eq!(via_rang.stdout, b"off\n");
+    let (help, bin_help) = (run(&rang, &["telemetry", "--help"]), run(&telemetry, &["--help"]));
+    assert_eq!(help.status.code(), Some(0));
+    assert_eq!(bin_help.status.code(), Some(0));
+    assert_eq!(help.stderr, bin_help.stderr);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("usage: rang telemetry"));
+    assert!(String::from_utf8_lossy(&bin_help.stdout).contains("usage: rang telemetry"));
+    ok("installed static binaries: show and --help delegate correctly (dispatcher adds the summary line to --help)");
+
+    let on = run(&rang, &["telemetry", "on", "--usage"]);
+    assert!(on.status.success(), "{}", String::from_utf8_lossy(&on.stderr));
+    let (via_rang, via_bin) = (run(&rang, &["telemetry", "show"]), run(&telemetry, &["show"]));
+    assert_eq!(via_rang.status.code(), via_bin.status.code());
+    assert_eq!(via_rang.stdout, via_bin.stdout);
+    assert_eq!(via_rang.stderr, via_bin.stderr);
+    assert_eq!(obj(&via_rang.stdout).get("week").and_then(|v| v.as_str()), Some("2026-W01"));
+    assert!(run(&rang, &["telemetry", "off"]).status.success());
+    ok("installed static binaries: usage report bytes from rang telemetry show equal rang-telemetry show");
+
+    // Missing sibling: copy rang alone to a scratch dir with an empty PATH so it cannot find
+    // rang-telemetry anywhere; the delegated verb must fail clearly and nonzero.
+    let alone = dir.join("alone");
+    fs::create_dir_all(&alone).unwrap();
+    let lone = alone.join("rang");
+    fs::copy(&rang, &lone).unwrap();
+    fs::set_permissions(&lone, fs::Permissions::from_mode(0o755)).unwrap();
+    let missing = Command::new(&lone)
+        .args(["telemetry", "status"])
+        .env("PATH", &alone)
+        .env_remove("RANG_TELEMETRY_BIN")
+        .env("RANG_TELEMETRY_ROOT", &root)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&missing.stderr);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(err.contains("rang-telemetry") && err.contains("cannot run"), "{err}");
+    ok("installed static binaries: missing sibling rang-telemetry fails clearly with nonzero exit");
+    let _ = fs::remove_dir_all(&dir);
+}

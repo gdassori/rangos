@@ -246,6 +246,15 @@ ok   - real tcpdump pcap off capture over 600.4s (597 command rounds; command [s
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 602.96s
 ```
 
+The same Rust integration test also has `installed_static_binaries_delegate`, gated on
+`RANG_TELEMETRY_INSTALLED_DIR`: when the static binaries built by `build.sh` are present in
+`out/bin` (as in CI), it checks that installed `rang telemetry` delegates byte for byte to
+its sibling `rang-telemetry` and fails clearly when that sibling is missing; otherwise it
+reports the check as skipped. Local evidence on 2026-12-30 with
+`RANG_TELEMETRY_INSTALLED_DIR=/tmp/rang-telemetry-installed` (static-pie `rang` 3048448 B,
+`rang-telemetry` 1348768 B, built with `RUSTFLAGS="-C target-feature=+crt-static"`): 4 `ok`
+checks passed in 0.02s, and the env-unset run reported the honest skip.
+
 ## Not decided yet
 
 Gathered from the sections above:
