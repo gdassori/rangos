@@ -578,11 +578,15 @@ first_programs() {
 # PRODUCT_ID goes to the compiler: `vw catalog` names its directories after it (T07.4).
 views() {
   views_gui=
-  if [ "$VARIANT" = desktop ]; then views_gui=vw-gui; fi
+  views_surface=
+  if [ "$VARIANT" = desktop ]; then views_gui=vw-gui; views_surface="--features launcher/surface"; fi
   # shellcheck disable=SC2086 # one word or none
   if first_programs vw os-launcher $views_gui; then return 0; fi
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
+  # The desktop skin's feature set differs from the other variants': its own target dir keeps
+  # parallel builds from overwriting one another's os-launcher before it is installed.
+  [ -z "$views_gui" ] || export CARGO_TARGET_DIR=/tmp/views-target-surface
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
   # Without it the procedural macros of the TUI dependencies would be built static too,
   # which the compiler refuses ("cannot produce proc-macro").
@@ -591,10 +595,10 @@ views() {
   # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
   mkdir -p "$OUT/bin" || return 1
   views_log=$PWD/$OUT/views-test.log
-  (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace} > "$views_log" 2>&1) \
+  (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace $views_surface} > "$views_log" 2>&1) \
     || { cat "$views_log"; return 1; }
   cat "$views_log"
-  (cd views && cargo build --release -p vw -p launcher --target "$views_target") || return 1
+  (cd views && cargo build --release -p vw -p launcher $views_surface --target "$views_target") || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/os-launcher" "$OUT/bin/os-launcher" || return 1
   # By itself, so that vw and os-launcher are built from the same features everywhere.

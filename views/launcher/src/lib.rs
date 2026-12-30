@@ -32,6 +32,10 @@
 //! - `resident`: the launcher's window on the desktop: shown, hidden, and the socket for it.
 //! - `keys`: the table of the keys.
 //! - `session`: the flags, and which of the two modes runs.
+//!
+//! `surface` (the desktop's layer-surface skin, T08.19) is compiled only with the `surface`
+//! cargo feature, which the desktop variant enables; without it the core and the foot-hosted
+//! text skin keep the 1.5 MiB ceiling of D08.10.
 pub mod account;
 pub mod ao;
 pub mod bench;
@@ -54,6 +58,7 @@ pub mod resolve;
 pub mod session;
 pub mod state;
 pub mod status;
+#[cfg(feature = "surface")]
 pub mod surface;
 pub mod system;
 pub mod text;
