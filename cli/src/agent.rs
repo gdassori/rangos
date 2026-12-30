@@ -32,6 +32,10 @@
 //!
 //! What a definition has no line for stays here: how to tell whether somebody is signed
 //! in (`LOGIN_STATE`, Claude Code's `auth status`).
+// T06.3 first stage: exercise the pure sizing policy before wiring setup.
+#[cfg(test)]
+mod local_model;
+
 use crate::agentfile::{self, Arg, AskIn, Definition, Needs, Perm, Ph, Piece, Values};
 use crate::sub;
 use std::ffi::{OsStr, OsString};
