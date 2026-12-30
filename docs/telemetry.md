@@ -5,12 +5,13 @@ which fields, which never, how the choice is made and taken back, where a report
 long it is kept. This is the policy decided in `plan/design/01-product.md` (D01.9), under the
 first principle of the design (D01.3): nothing leaves the machine unless the user opts in.
 
-Status: nothing described on this page exists yet, and nothing is collected or sent today.
-No build of Rang OS contains a telemetry client, `rang` has no `telemetry` command, and there
-is no first-run screen, no schema file and no backend to receive a report. The page states what
-the code has to do when it is written: the schema and the client by task T09.10, the first-run
-screen by T11.9, the backend by T11.10 (`plan/tasks.md`). Every sentence below in the present
-tense is that decision, not something a build does.
+Status: `telemetry/schema.json` and the opt-in client (`rang telemetry on`, `off`, `status`,
+`show`, `forget`) exist and are enforced by the client and by `test/telemetry-doc.sh` and
+`test/telemetry.sh`. Telemetry is off by default, and with the pinned default endpoint
+(`https://telemetry.invalid/v1`, a reserved non-routing address) no report can leave a machine
+until a real backend is configured (T11.10). The first-run screen (T11.9) and the backend
+(T11.10) are still out of scope; the reports described below are the contract the client
+implements today.
 
 ## In short
 
@@ -23,83 +24,87 @@ tense is that decision, not something a build does.
 ## The schema file
 
 `telemetry/schema.json`, in this repository, is the contract: the list of every field a report
-may carry. The client refuses to send a field that is not in it, and the backend rejects a
-field it does not know.
-
-The file does not exist yet. T09.10 writes it; the security area of the design owns it
-(`plan/design/09-security.md`, D09.12). Until then the lists on this page are what the schema
-has to implement. `test/telemetry-doc.sh` fails if the file appears while this page still says
-that it does not exist.
+may carry, with its type, format and class. The client checks the whole report against it
+before printing or sending, including nested objects: an unknown field causes the report to be
+dropped with nothing sent, and the backend rejects a field it does not know. The security area
+of the design owns the file (`plan/design/09-security.md`, D09.12); the field list follows
+D01.9. `test/telemetry-doc.sh` fails if the file disappears while this page still describes it.
 
 ## What is collected
 
-Four classes of fields, under the names D01.9 gives them, and nothing else. "None given" in
-the last column means that the design gives no value and no format for the field: the schema
-will.
+Four classes of fields, under the names D01.9 gives them, and nothing else. Every key below is
+the exact snake_case key of `telemetry/schema.json`.
 
 ### Always with any switch
 
 Part of every report, whichever switch is on.
 
-| Field | What it holds | Example |
-|---|---|---|
-| schema version | the version of the schema the report follows | none given |
-| Rang OS version | the version of the release that runs | `0.1.0` (the form is in [versions.md](versions.md)) |
-| channel | the release channel of that release | `stable`, `beta` |
-| variant | the variant of the image | `core-vm`, `core-hw`, `desktop` |
-| install id | a random value, replaced by a new one every 30 days | none given |
-| week number | the week of the report | none given |
+| Field | Schema key | What it holds | Type and format | Example |
+|---|---|---|---|---|
+| schema version | `schema_version` | the version of the schema the report follows | integer, `1` | `1` |
+| Rang OS version | `os_version` | `VERSION_ID` of `/etc/os-release` | string, `X.Y.Z` or `X.Y.0-beta.N` | `0.1.0` (the form is in [versions.md](versions.md)) |
+| channel | `channel` | `CHANNEL` of `/etc/os-release` | string, `stable` or `beta` | `stable`, `beta` |
+| variant | `variant` | `VARIANT_ID` of `/etc/os-release` | string, `core-vm`, `core-hw` or `desktop` | `core-vm`, `core-hw`, `desktop` |
+| install id | `install_id` | a random 128-bit value from `/dev/urandom`, rotated every 30 days, never derived from hardware | string, 32 lowercase hex characters | `0123456789abcdef0123456789abcdef` |
+| week number | `week` | the ISO 8601 week of the report in UTC | string, `YYYY-Www` | `2026-W01` |
 
 ### `crash`
 
-Sent when the `crash` switch is on, after something crashed.
+Sent when the `crash` switch is on, after something crashed (on the next boot).
 
-| Field | What it holds | Example |
-|---|---|---|
-| crash kind | what crashed | kernel panic, init failure, service crash |
-| service name | the service that crashed | none given |
-| exit code | the exit status it ended with | none given |
-| sanitized backtrace | the call stack of the crash, for the project's own Rust binaries only, with no path outside `/usr` | none given |
+| Field | Schema key | What it holds | Type and format | Example |
+|---|---|---|---|---|
+| crash kind | `crash_kind` | what crashed | string, `kernel_panic`, `init_failure` or `service_crash` | `service_crash` |
+| service name | `service_name` | the service that crashed, a bare token with no path | string, `^[a-z][a-z0-9_-]{0,31}$` | `os-netstate` |
+| exit code | `exit_code` | the exit status it ended with, `-1` when none was recorded | integer, `-1` to `255` | `1` |
+| sanitized backtrace | `sanitized_backtrace` | the call stack of the project's own Rust binaries, function names only: no arguments, paths outside `/usr` or memory | array of at most 16 strings, `^[A-Za-z_][A-Za-z0-9_:]{0,63}$` | `["os::boot::start"]` |
 
 ### `usage`
 
 Sent when the `usage` switch is on. Counters only: how many times something happened, never
-what it was done to.
+what it was done to. Counter values are integers from `0` to `100000`; every sub-object closes
+its keys (an extra key is dropped).
 
-| Field | What it holds | Example |
-|---|---|---|
-| boots | how many times the system booted | none given |
-| update outcomes | how many updates ended in each outcome | none given |
-| rebuilds | how many rebuilds | none given |
-| `add`/`try` counts | how many times `add` and `try` ran, not what they installed | none given |
-| views opened | how many views were opened | none given |
-| views generated | how many views were generated | none given |
-| agent provider kind | which kind of agent provider is in use, as a counter per kind | `claude`, `local`, `other` |
-| boot-time bucket | the boot time, as a range | none given: the ranges are not decided |
-| RAM bucket | the amount of memory, as a range | none given here; see machine class |
+| Field | Schema key | What it holds | Type and format | Example |
+|---|---|---|---|---|
+| boots | `boots` | how many times the system booted | counter | `7` |
+| update outcomes | `update_outcomes` | how many updates ended in each outcome | object with exactly `ok`, `failed`, `skipped` counters | `{"ok":1,"failed":0,"skipped":0}` |
+| rebuilds | `rebuilds` | how many rebuilds | counter | `0` |
+| `add`/`try` counts | `add_try_counts` | how many times `add` and `try` ran, not what they installed | object with exactly `add`, `try` counters | `{"add":2,"try":1}` |
+| views opened | `views_opened` | how many views were opened | counter | `3` |
+| views generated | `views_generated` | how many views were generated | counter | `1` |
+| agent provider kind | `agent_provider_kind` | which kind of agent provider is in use, as a counter per kind | object with exactly `claude`, `local`, `other` counters | `{"claude":4,"local":0,"other":0}` |
+| boot-time bucket | `boot_time_bucket` | the boot time, as a range | string, `lt_10s`, `10_20s`, `20_40s`, `40_60s`, `60_120s` or `gt_120s` | `10_20s` |
+| RAM bucket | `ram_bucket` | the amount of memory, as a range; listed in D01.9 under both `usage` and machine class, so the schema puts it in machine class to be settled once | string, `4`, `8`, `16` or `32+` GiB; sent only with machine class, never on `beta` | `16` |
 
 ### Machine class (optional with `usage`)
 
 Coarse buckets that describe the kind of machine, never a model string. They travel only
 together with `usage`, and only if the user also agrees to them: never alone, never with
 `crash` alone. This is the only way anything about the hardware is ever part of telemetry.
+The client reads these bucket values from a local `machine-class.json` under its state root;
+they are never inferred from an install id or any hardware serial.
 
-| Field | What it holds | Example |
-|---|---|---|
-| CPU vendor + family | the maker and the family of the processor | none given |
-| RAM bucket | the amount of memory, as a range | 4, 8, 16 or 32+ GiB (D09.12) |
-| GPU vendor | the maker of the graphics processor | none given |
-| firmware vendor class | the class of the firmware's vendor | none given |
-| Secure Boot on/off | whether Secure Boot is on | on, off |
+| Field | Schema key | What it holds | Type and format | Example |
+|---|---|---|---|---|
+| CPU vendor + family | `cpu_vendor_family` | the maker and the family of the processor | string, `intel_core`, `intel_xeon`, `intel_other`, `amd_ryzen`, `amd_epyc`, `amd_other`, `arm_generic` or `other` | `amd_ryzen` |
+| RAM bucket | `ram_bucket` | the amount of memory, as a range | string, `4`, `8`, `16` or `32+` GiB (D09.12) | `16` |
+| GPU vendor | `gpu_vendor` | the maker of the graphics processor | string, `intel`, `amd`, `nvidia`, `other` or `none` | `amd` |
+| firmware vendor class | `firmware_vendor_class` | the class of the firmware's vendor | string, `coreboot`, `ami`, `insyde`, `other` or `unknown` | `ami` |
+| Secure Boot on/off | `secure_boot` | whether Secure Boot is on | string, `on` or `off` | `on` |
 
 Two limits, both decided:
 
-- machine class is **not collected at all during the `beta` soak** (D01.8): the schema refuses
-  these fields while the channel is `beta` (D09.12);
+- machine class is **not collected at all during the `beta` soak** (D01.8): `channel_constraints`
+  in the schema refuses these fields while the channel is `beta`, and the client drops any
+  payload carrying them (D09.12);
 - on `stable`, a published aggregate shows a machine-class cohort only once it has at least 20
-  installs. Smaller cohorts are folded into "other".
+  installs. Smaller cohorts are folded into `"other"`. `cohort_floor` in the schema fixes the
+  floor, and the client applies it to a cohort reply shown with
+  `rang telemetry status --cohorts` (a row below the floor is never shown as its own row).
 
-How the user agrees to machine class separately from `usage` is not decided yet.
+Agreement to machine class is a separate flag: `rang telemetry on --usage --machine-class`.
+`--machine-class` without `usage`, or on `beta`, is a usage error.
 
 ## What is never collected
 
@@ -131,40 +136,50 @@ when the user works with it is a different thing, under different rules
 
 - At first run, a short screen shows the list of fields and a preview of a real report. The
   default key is "No" (the screen is D11.3 in `plan/design/11-distribution.md`, task T11.9).
-- Later, with `rang telemetry on`.
+- Later, with `rang telemetry on`: no flags turns on both `crash` and `usage`; `--crash` and
+  `--usage` turn on only the named switches; `--machine-class` adds the machine-class buckets
+  and requires `usage` (and is refused on `beta`).
 - There is no nag and no second question, with one exception: when a release adds new fields
   the question is asked once more, and the new fields stay off until the user agrees to them.
 
-The design names five commands, `rang telemetry on`, `off`, `status`, `show` and `forget`,
-and gives none of them arguments. How each of the two switches is chosen on the command line is
-not decided yet.
-
 ## Seeing what would be sent
 
-`rang telemetry show` prints the next report. `rang telemetry status` says whether telemetry
-is on: it prints `off` while it is off (the check of T11.9).
+`rang telemetry show` prints the next report as one canonical JSON line before it is sent: the
+exact bytes that `--send` would post. With `--send`, those same bytes are posted to
+`<endpoint>/report` and appended to the local log. `show --payload file` validates a prepared
+report against the schema instead of building one and drops it with nothing sent when a field
+is outside the schema or forbidden on the channel. `rang telemetry status` says whether
+telemetry is on: it prints `off` while it is off (the check of T11.9), and with
+`--cohorts file` it prints the cohort rows after folding rows below 20 into `"other"`.
 
 ## Turning it off, and deleting what was sent
 
-- `rang telemetry off` turns it off: from then on nothing is sent.
-- `rang telemetry forget` sends a request to delete what the backend holds for the install id
-  of this system, and replaces the id with a new one.
+- `rang telemetry off` turns it off: from then on nothing is sent. With `--crash`, `--usage`
+  or `--machine-class` it turns off only the named switch. A report prepared but not yet sent
+  is left unsent.
+- `rang telemetry forget` sends a delete request for the install id of this system to
+  `<endpoint>/forget`, rotates the id and clears local pending crash and counter data.
 
-Not decided yet: what `off` does with a report that was prepared and not yet sent; whether
-`forget` reaches reports sent under an earlier install id (the id changes every 30 days);
-whether a deletion changes the aggregates already computed; how soon the backend acts on a
-request.
+Not decided yet: how far a `forget` request reaches (the id changes every 30 days); whether a
+deletion changes the aggregates already computed; how soon the backend acts on a request.
 
 ## Where a report goes, and how long it is kept
 
 - A report is sent over HTTPS and is at most 8 KB: `usage` weekly, `crash` at the next boot.
+  Scheduling of those periodic sends by a service is still part of the first-run/backend work;
+  `show --send` is the explicit send of the client.
 - It goes to the project's telemetry backend (D11.9 in `plan/design/11-distribution.md`, task
   T11.10). The backend is not written, and D11.9 puts it after the 1.0 release, in the backlog
-  of 1.1. Its address is not decided yet.
+  of 1.1. Its address is not decided yet: the client pins `https://telemetry.invalid/v1` (RFC
+  2606 reserved, non-routing) until a real address is chosen, and accepts
+  `RANG_TELEMETRY_ENDPOINT` for tests and configuration.
 - The backend rejects a field that is not in the schema, drops the source IP address and does
   not log it.
 - Raw events, `crash` and `usage` alike, are kept for 90 days. After that only aggregates
   remain: counts per version, variant and week. D01.9 sets no end for the aggregates.
+- The client keeps a local log of sent reports in `/data/logs/telemetry/sent.jsonl`, or under
+  `<RANG_TELEMETRY_ROOT>/logs/` when that root is overridden for tests. Absence of `/data` is
+  handled: state is only written when a verb needs it.
 
 Who operates the backend and how to reach them belongs to the privacy notice that D11.9 asks
 for before the first public release. It is not written.
@@ -173,22 +188,22 @@ for before the first public release. It is not written.
 
 Gathered from the sections above:
 
-- the names, types and formats of the fields, and the ranges of the buckets: the schema, T09.10;
-- how the `crash` and `usage` switches are chosen on the command line, and how machine class is
-  agreed to;
-- what `off` does with a report not yet sent;
-- how far a `forget` request reaches, and how soon it is carried out;
 - the address of the backend, its operator, and the privacy notice: D11.9, T11.10;
+- scheduling of weekly usage and next-boot crash sending by a system service: T11.9/T11.10;
+- which component supplies the coarse local `machine-class.json` buckets at first run: T11.9;
+- how far a `forget` request reaches, and how soon it is carried out;
 - how long the aggregates are kept.
 
 ## Where the rest of the design says something else
 
-This page follows D01.9. Other parts of the plan differ from it in the points below, and none
-is resolved here. The plan's own note on the matter (C10 in `plan/design/00-conflicts.md`) has
-the one schema, T09.10, reconcile what telemetry contains: this page is to be revised when the
-schema is written.
+This page and `telemetry/schema.json` follow D01.9 as the one statement of what telemetry
+contains. Other parts of the plan differ from it in the points below, and none is resolved
+here. The plan's own note on the matter (C10 in `plan/design/00-conflicts.md`) has the one
+schema, T09.10, reconcile what telemetry contains: this page is to be revised when the schema
+is written.
 
-- Machine class: D09.12 also lists a "boot loader entry type". D01.9 does not.
+- Machine class: D09.12 also lists a "boot loader entry type". D01.9 does not, so it is not in
+  the schema.
 - `crash`: D09.12 describes its content differently. For a kernel crash, a hash of the
   signature and the module names; for a program, the binary name, package version, build id,
   signal and a stack of function names.
@@ -199,5 +214,6 @@ schema is written.
 - A second question: D09.12 says there is none. D01.9 has the one exception above.
 - D10.7 (`plan/design/10-quality.md`) still speaks of a separate `hardware` class of telemetry.
   D01.9 says that there is none.
-- D01.9 itself lists the RAM bucket twice, under `usage` and under machine class, and does not
-  say whether the `usage` one is sent on `beta`, where machine class is not collected.
+- D01.9 itself lists the RAM bucket twice, under `usage` and under machine class; the schema
+  places `ram_bucket` once, in machine class, so it is absent on `beta` like the other
+  machine-class fields.

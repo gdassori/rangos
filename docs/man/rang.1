@@ -35,6 +35,9 @@ list, choose, check, log in to, start and ask the coding agents (owned by T06.1)
 .B channel
 switch the update channel (stable/beta) (owned by T11.6).
 .TP
+.B telemetry
+opt-in crash and usage reports, preview and consent (owned by T09.10).
+.TP
 .B update
 check, apply or roll back a signed update (owned by T11.6).
 .TP
@@ -319,6 +322,65 @@ version that is not one is not understood: nothing can be compared with it. On 4
 is printed on stdout, and one line on stderr says why. A version listed in the database
 that is not a version cannot be compared either: that one is a warning on stderr and is
 counted in the summary, and does not change the exit status.
+.SH TELEMETRY
+Opt\-in crash and usage reports, with two independent switches: \fBcrash\fR and \fBusage\fR.
+There is no \fBhardware\fR switch. Telemetry is off until enabled, and \fBrang telemetry status\fR
+prints \fBoff\fR while it is off. The one allowlist of fields is \fItelemetry/schema.json\fR
+(D01.9, D09.12, X12): before anything is printed or sent the client checks the whole report
+against it; a field outside it, at any depth, causes the report to be dropped with nothing sent.
+Reports are at most 8192 bytes. On the \fBbeta\fR channel the schema forbids machine\-class
+fields in every payload; on \fBstable\fR a machine\-class cohort below 20 installs is folded
+into \fBother\fR rather than shown as its own row.
+.PP
+All five verbs accept \-\-json: \fBstatus\fR prints an object with \fBoff\fR (true when off),
+the switches, channel and endpoint; \fBshow\fR prints the report JSON (or \fB{"off":true}\fR
+when off); \fBon\fR, \fBoff\fR and \fBforget\fR print \fB{"ok":true}\fR;
+\fBstatus \-\-cohorts \-\-json\fR prints an object with \fBrows\fR.
+.TP
+.B rang telemetry on
+[\-\-crash] [\-\-usage] [\-\-machine\-class]. With no flags, turns on both \fBcrash\fR and
+\fBusage\fR. With flags, turns on only the named switches. \fB\-\-machine\-class\fR is an
+optional addition to \fBusage\fR: without \fB\-\-usage\fR (or when usage is not on) it is a
+usage error, and it is refused on \fBbeta\fR. Machine\-class fields are coarse buckets only
+(CPU vendor and family, RAM bucket, GPU vendor, firmware vendor class, Secure Boot on/off);
+no model string, serial or hardware id. Switching on creates a random 128\-bit install id if
+there is none, and rotates it if it is older than 30 days.
+.TP
+.B rang telemetry off
+[\-\-crash] [\-\-usage] [\-\-machine\-class]. With no flags, turns off every switch and stops
+all sending; with flags, turns off only those switches. Turning off leaves a prepared report
+unsent.
+.TP
+.B rang telemetry status
+Prints \fBoff\fR when both switches are off; otherwise prints \fBon\fR with the state of each
+switch, the channel and the endpoint. With \fB\-\-cohorts \fIfile\fR it reads a simulated
+cohort reply (JSON: schema_version, channel, week, rows of cohort and installs), drops any
+unknown field, folds every row below the schema's floor of 20 installs (and every machine\-class
+row on \fBbeta\fR) into \fBother\fR, and prints one \fIcohort installs\fR line per row, with
+\fBother\fR last.
+.TP
+.B rang telemetry show
+[\-\-send] [\-\-payload \fIfile\fR]. Prints the next report before it is sent: the exact bytes
+that \fB\-\-send\fR would post, as compact one\-line JSON ending in a newline. When telemetry
+is off it prints \fBoff\fR and sends nothing. With \fB\-\-payload \fIfile\fR it validates that
+prepared report against the schema instead of building one, prints those exact bytes if they
+are allowed, and exits 1 with a line on stderr saying it was dropped otherwise; with
+\fB\-\-send\fR a dropped payload results in zero packets. \fB\-\-send\fR posts the printed
+bytes to \fI<endpoint>/report\fR (HTTP for a loopback test endpoint, HTTPS through wget or
+curl otherwise) and appends them to the local log under \fI/data/logs/telemetry/sent.jsonl\fR
+(or \fI<RANG_TELEMETRY_ROOT>/logs/sent.jsonl\fR).
+.TP
+.B rang telemetry forget
+Sends a delete request for the current install id to \fI<endpoint>/forget\fR, rotates the id
+and clears pending local crash and counter data. If the request cannot be sent, the id is
+still rotated and a message on stderr says so.
+.PP
+The pinned default endpoint is \fIhttps://telemetry.invalid/v1\fR (a reserved non\-routing
+address: the backend is task T11.10 and its address is not decided yet).
+\fBRANG_TELEMETRY_ENDPOINT\fR overrides it; \fBRANG_TELEMETRY_ROOT\fR,
+\fBRANG_TELEMETRY_OS_RELEASE\fR and \fBRANG_TELEMETRY_NOW\fR override the state root,
+the os\-release file and the clock for tests. Absence of /data is handled: state and logs
+are only written when a verb needs them, and an unwritable root is reported as an error.
 .SH REPAIR
 .B rang repair
 [\-\-yes] [\-\-json] \fIdisk\fR

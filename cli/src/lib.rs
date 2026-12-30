@@ -12,7 +12,8 @@
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
 //! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
 //! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
-//! `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7, `usb`).
+//! `ao --deb` with `rang box` (T05.3, `boxes`), `rang usb` (T11.7, `usb`) and
+//! `rang telemetry` (T09.10, `telemetry`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -44,6 +45,7 @@ pub mod repair;
 mod sandbox;
 pub mod session;
 mod sha256;
+pub mod telemetry;
 mod sub;
 pub mod theme;
 mod tokens;
@@ -102,6 +104,7 @@ pub const RANG: Table = Table {
         Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: Some(usb::run) },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
         Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
+        Verb { name: "telemetry", group: "system", summary: "opt-in crash and usage reports, preview and consent", task: "T09.10", run: Some(telemetry::run) },
         Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6", run: None },
         Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13", run: None },
         Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11", run: Some(pkg::run_apply_user) },
@@ -494,6 +497,7 @@ pub fn man_page(table: &Table) -> String {
     }
     if table.bin == "rang" {
         s += AUDIT_MAN;
+        s += telemetry::MAN;
         s += repair::MAN;
         s += power::MAN;
         s += privcmd::MAN;
@@ -777,6 +781,7 @@ mod tests {
                     ("rang", "agent") => own_help(agent::run),
                     ("rang", "backup") => own_help(backup::run_live),
                     ("rang", "audit") => own_help(audit::run_live),
+                    ("rang", "telemetry") => telemetry::HELP.to_string(),
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),

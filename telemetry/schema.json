@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rang OS telemetry report (D01.9, D09.12, X12)",
+  "description": "The one allowlist of what a telemetry report may carry. A client drops any report with a field outside this file; unknown nested keys are refused too. Field names are snake_case. No field here holds a path, a command line, a prompt, a reply, a URL, a network name, an address, a user name, a package name outside the project's own recipe, or any hardware identifier precise enough to single out a machine.",
+  "max_bytes": 8192,
+  "report": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schema_version", "os_version", "channel", "variant", "install_id", "week"],
+    "properties": {
+      "schema_version": {
+        "type": "integer",
+        "enum": [1],
+        "description": "Version of this schema the report follows."
+      },
+      "os_version": {
+        "type": "string",
+        "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-beta\\.[0-9]+)?$",
+        "description": "VERSION_ID of /etc/os-release, X.Y.Z or X.Y.0-beta.N (docs/versions.md)."
+      },
+      "channel": {
+        "type": "string",
+        "enum": ["stable", "beta"],
+        "description": "CHANNEL of /etc/os-release."
+      },
+      "variant": {
+        "type": "string",
+        "enum": ["core-vm", "core-hw", "desktop"],
+        "description": "VARIANT_ID of /etc/os-release."
+      },
+      "install_id": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$",
+        "description": "128 random bits as 32 lowercase hex characters, rotated every 30 days, never derived from hardware."
+      },
+      "week": {
+        "type": "string",
+        "pattern": "^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$",
+        "description": "ISO 8601 week of the report, YYYY-Www in UTC."
+      },
+      "crash_kind": {
+        "type": "string",
+        "enum": ["kernel_panic", "init_failure", "service_crash"],
+        "description": "What crashed; no free-text message."
+      },
+      "service_name": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+        "description": "Name of the project's own service that crashed; a bare token with no path or package version."
+      },
+      "exit_code": {
+        "type": "integer",
+        "minimum": -1,
+        "maximum": 255,
+        "description": "Exit status of the crashed process; -1 when none was recorded."
+      },
+      "sanitized_backtrace": {
+        "type": "array",
+        "maxItems": 16,
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_:]{0,63}$",
+          "description": "One Rust function name: no arguments, no paths, no memory addresses."
+        },
+        "description": "Call stack of the project's own Rust binaries, sanitized to function names only."
+      },
+      "boots": {
+        "$ref": "#/$defs/counter",
+        "description": "How many times the system booted in the week."
+      },
+      "update_outcomes": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ok", "failed", "skipped"],
+        "properties": {
+          "ok": { "$ref": "#/$defs/counter" },
+          "failed": { "$ref": "#/$defs/counter" },
+          "skipped": { "$ref": "#/$defs/counter" }
+        },
+        "description": "Counters per update outcome, never package names or versions."
+      },
+      "rebuilds": {
+        "$ref": "#/$defs/counter",
+        "description": "How many OS rebuilds ran."
+      },
+      "add_try_counts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["add", "try"],
+        "properties": {
+          "add": { "$ref": "#/$defs/counter" },
+          "try": { "$ref": "#/$defs/counter" }
+        },
+        "description": "How many ao add and ao try commands ran, never what they installed."
+      },
+      "views_opened": {
+        "$ref": "#/$defs/counter",
+        "description": "How many views were opened."
+      },
+      "views_generated": {
+        "$ref": "#/$defs/counter",
+        "description": "How many views were generated."
+      },
+      "agent_provider_kind": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claude", "local", "other"],
+        "properties": {
+          "claude": { "$ref": "#/$defs/counter" },
+          "local": { "$ref": "#/$defs/counter" },
+          "other": { "$ref": "#/$defs/counter" }
+        },
+        "description": "Counter per kind of agent provider in use; never prompts, replies or tool outputs."
+      },
+      "boot_time_bucket": {
+        "type": "string",
+        "enum": ["lt_10s", "10_20s", "20_40s", "40_60s", "60_120s", "gt_120s"],
+        "description": "Coarse boot time range: under 10s, 10-20s, 20-40s, 40-60s, 60-120s, over 120s."
+      },
+      "cpu_vendor_family": {
+        "type": "string",
+        "enum": ["intel_core", "intel_xeon", "intel_other", "amd_ryzen", "amd_epyc", "amd_other", "arm_generic", "other"],
+        "description": "Coarse CPU vendor and family bucket, no model string or stepping."
+      },
+      "ram_bucket": {
+        "type": "string",
+        "enum": ["4", "8", "16", "32+"],
+        "description": "Installed RAM in GiB as coarse buckets 4, 8, 16 or 32+."
+      },
+      "gpu_vendor": {
+        "type": "string",
+        "enum": ["intel", "amd", "nvidia", "other", "none"],
+        "description": "Coarse GPU vendor class, no device or model string."
+      },
+      "firmware_vendor_class": {
+        "type": "string",
+        "enum": ["coreboot", "ami", "insyde", "other", "unknown"],
+        "description": "Coarse firmware vendor class, no version or board name."
+      },
+      "secure_boot": {
+        "type": "string",
+        "enum": ["on", "off"],
+        "description": "Whether Secure Boot is enabled."
+      }
+    }
+  },
+  "$defs": {
+    "counter": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000
+    }
+  },
+  "classes": {
+    "always": {
+      "description": "Present in every report whichever switch is on.",
+      "fields": ["schema_version", "os_version", "channel", "variant", "install_id", "week"]
+    },
+    "crash": {
+      "description": "Sent on the next boot when the crash switch is on and a crash was recorded.",
+      "switch": "crash",
+      "fields": ["crash_kind", "service_name", "exit_code", "sanitized_backtrace"],
+      "required": ["crash_kind"]
+    },
+    "usage": {
+      "description": "Sent weekly when the usage switch is on; counters only.",
+      "switch": "usage",
+      "fields": ["boots", "update_outcomes", "rebuilds", "add_try_counts", "views_opened", "views_generated", "agent_provider_kind", "boot_time_bucket"]
+    },
+    "machine_class": {
+      "description": "Optional coarse buckets, only together with usage and the machine_class consent, never on beta.",
+      "requires_switch": "usage",
+      "switch": "machine_class",
+      "fields": ["cpu_vendor_family", "ram_bucket", "gpu_vendor", "firmware_vendor_class", "secure_boot"]
+    }
+  },
+  "channel_constraints": {
+    "beta": {
+      "forbid_classes": ["machine_class"],
+      "reason": "R09.8 / D09.12: on the small beta cohort the combination of coarse buckets can re-identify an individual."
+    }
+  },
+  "cohort_floor": {
+    "class": "machine_class",
+    "min_installs": 20,
+    "fold_into": "other",
+    "description": "On stable, a machine-class cohort is shown as its own row only at >= 20 installs a week; smaller cohorts fold into other (R09.8)."
+  },
+  "forget_request": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["action", "schema_version", "install_id"],
+    "properties": {
+      "action": { "type": "string", "enum": ["forget"] },
+      "schema_version": { "type": "integer", "enum": [1] },
+      "install_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+    }
+  },
+  "cohort_reply": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schema_version", "channel", "week", "rows"],
+    "properties": {
+      "schema_version": { "type": "integer", "enum": [1] },
+      "channel": { "type": "string", "enum": ["stable", "beta"] },
+      "week": { "type": "string", "pattern": "^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$" },
+      "rows": {
+        "type": "array",
+        "maxItems": 512,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cohort", "installs"],
+          "properties": {
+            "cohort": { "type": "string", "pattern": "^[a-z0-9_+ -]{1,64}$" },
+            "installs": { "$ref": "#/$defs/counter" }
+          }
+        }
+      }
+    }
+  }
+}
