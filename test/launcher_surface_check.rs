@@ -1,25 +1,14 @@
-//! Fixed-point checks for the T08.19 launcher surface skin, in Rust (no test frameworks).
-//!
-//!   launcher_surface_check card <file.ppm> <r> <g> <b> <min-matches>
-//!   launcher_surface_check tree <sway-tree.json>
-//!   launcher_surface_check bench <rang-launcher-bench-show.txt>
-//!   launcher_surface_check budgets <binary-bytes> <rss-kb>
-//!
-//! Exits 0 on pass, 1 on a failed check, 2 on bad arguments/input.
-use std::env;
+//! Fixed-point checks for the T08.19 launcher surface skin (D08.10), in Rust. Used as a module
+//! by `test/launcher_surface.rs`; no external crates.
 use std::fs;
-use std::process::ExitCode;
+use std::path::Path;
 
-fn ppm_card(path: &str, want: [u8; 3], need: usize) -> ExitCode {
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("launcher_surface_check: {path}: {e}");
-            return ExitCode::from(2);
-        }
-    };
+pub type Rgb = [u8; 3];
+
+/// Counts P6 PPM pixels equal to `want` (fixed-point colour check against a palette token).
+pub fn ppm_exact(bytes: &[u8], want: Rgb) -> (usize, usize, String) {
     let mut at = 0;
-    let mut tokens = Vec::new();
+    let mut tokens: Vec<&[u8]> = Vec::new();
     while tokens.len() < 4 && at < bytes.len() {
         while at < bytes.len() && bytes[at].is_ascii_whitespace() {
             at += 1;
@@ -36,23 +25,17 @@ fn ppm_card(path: &str, want: [u8; 3], need: usize) -> ExitCode {
         }
         tokens.push(&bytes[start..at]);
     }
-    if tokens.len() < 4 || tokens[0] != b"P6" {
-        eprintln!("launcher_surface_check: not a P6 ppm");
-        return ExitCode::from(2);
-    }
+    assert_eq!(tokens.first().copied(), Some(b"P6".as_slice()), "grim did not write a P6 ppm");
     let num = |t: &[u8]| std::str::from_utf8(t).unwrap().parse::<usize>().unwrap();
     let (w, h, max) = (num(tokens[1]), num(tokens[2]), num(tokens[3]));
-    if max != 255 {
-        eprintln!("launcher_surface_check: maxval {max} is not 255");
-        return ExitCode::from(2);
-    }
+    assert_eq!(max, 255, "ppm maxval is not 255");
     at += 1; // the single whitespace byte after maxval
     let px = &bytes[at..];
     let mut hits = 0;
     let mut other = 0;
     for i in 0..w * h {
-        let at = i * 3;
-        if let Some(rgb) = px.get(at..at + 3) {
+        let off = i * 3;
+        if let Some(rgb) = px.get(off..off + 3) {
             if rgb == want {
                 hits += 1;
             } else {
@@ -60,74 +43,83 @@ fn ppm_card(path: &str, want: [u8; 3], need: usize) -> ExitCode {
             }
         }
     }
-    println!("card pixels {hits} of {} equal #{:02x}{:02x}{:02x}, {other} other", w * h, want[0], want[1], want[2]);
-    ExitCode::from(u8::from(hits < need))
+    (hits, w * h, format!("{hits} of {} pixels equal #{:02x}{:02x}{:02x}, {other} other", w * h, want[0], want[1], want[2]))
 }
 
-/// No toplevel window node of the launcher: it is a layer surface, not an xdg_toplevel.
-fn tree(path: &str) -> ExitCode {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("launcher_surface_check: {path}: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let windows = text.matches("\"shell\": \"xdg_shell\"").count() + text.matches("\"shell\":\"xdg_shell\"").count();
-    let launcher_windows = text.matches(".launcher\"").count();
-    println!("sway tree: {windows} xdg_shell windows, {launcher_windows} launcher app_id occurrences");
-    // A layer surface creates no xdg_shell window node: the foot-hosted fallback would leave
-    // one with app_id <id>.launcher. The fullscreen foot must still be there.
-    ExitCode::from(u8::from(launcher_windows > 0 || windows == 0))
+pub fn json_number(json: &str, key: &str) -> Option<f64> {
+    let needle = format!("\"{key}\"");
+    let at = json.find(&needle)? + needle.len();
+    let rest = json[at..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let end = rest.find([',', '}', ' ', '\n', '\r']).unwrap_or(rest.len());
+    rest[..end].parse().ok()
 }
 
-fn bench(path: &str) -> ExitCode {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("launcher_surface_check: {path}: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let value = |key: &str| -> Option<f64> {
-        text.lines().find_map(|l| l.strip_prefix(key)?.trim().parse().ok())
-    };
-    let Some(ms) = value("key_to_first_frame_ms ") else {
-        eprintln!("launcher_surface_check: no key_to_first_frame_ms in bench output");
-        return ExitCode::from(1);
-    };
-    let budget = value("key_to_first_frame_budget_ms ").unwrap_or(50.0);
-    println!("key to first frame: {ms:.2} ms (budget {budget:.0} ms)");
-    ExitCode::from(u8::from(ms > budget || !text.contains("within_budget true")))
-}
-
-fn budgets(size: &str, rss: &str) -> ExitCode {
-    let (Ok(size), Ok(rss)) = (size.parse::<u64>(), rss.parse::<u64>()) else {
-        eprintln!("launcher_surface_check: usage: budgets <binary-bytes> <rss-kb>");
-        return ExitCode::from(2);
-    };
-    println!("binary {size} bytes (<= 6291456), RSS {rss} kB (<= 40000)");
-    ExitCode::from(u8::from(size > 6_291_456 || rss > 40_000))
-}
-
-fn main() -> ExitCode {
-    let a: Vec<String> = env::args().collect();
-    if a.len() < 3 {
-        eprintln!("usage: {} card|tree|bench|budgets ...", a[0]);
-        return ExitCode::from(2);
+/// A layer surface creates no xdg_shell window node: the fullscreen foot must be there, and
+/// the launcher's foot-hosted fallback (`<id>.launcher`) must not be.
+pub fn tree_ok(json: &str, product: &str) -> Result<String, String> {
+    let launcher = format!("{product}.launcher\"");
+    let launcher_nodes = json.matches(&launcher).count();
+    let fullscreen = json.matches("\"fullscreen_mode\": 1").count() + json.matches("\"fullscreen_mode\":1").count();
+    let foot = json.contains("\"app_id\": \"fullscreen.foot\"") || json.contains("\"app_id\":\"fullscreen.foot\"");
+    let windows = json.matches("\"shell\": \"xdg_shell\"").count() + json.matches("\"shell\":\"xdg_shell\"").count();
+    if launcher_nodes > 0 {
+        return Err(format!("sway tree has {launcher_nodes} launcher window nodes ({launcher})"));
     }
-    match a[1].as_str() {
-        "card" if a.len() == 7 => {
-            let [r, g, b] = [a[3].parse::<u8>(), a[4].parse::<u8>(), a[5].parse::<u8>()];
-            let (Ok(r), Ok(g), Ok(b), Ok(n)) = (r, g, b, a[6].parse::<usize>()) else { return ExitCode::from(2) };
-            ppm_card(&a[2], [r, g, b], n)
-        }
-        "tree" if a.len() == 3 => tree(&a[2]),
-        "bench" if a.len() == 3 => bench(&a[2]),
-        "budgets" if a.len() == 4 => budgets(&a[2], &a[3]),
-        _ => {
-            eprintln!("usage: {} card <ppm> <r> <g> <b> <min> | tree <json> | bench <txt> | budgets <bytes> <kb>", a[0]);
-            ExitCode::from(2)
+    if !foot || fullscreen == 0 || windows == 0 {
+        return Err(format!("sway tree lacks the fullscreen foot: windows={windows}, fullscreen={fullscreen}, foot={foot}"));
+    }
+    Ok(format!("{windows} xdg_shell windows, {fullscreen} fullscreen, 0 launcher window nodes"))
+}
+
+pub const SIZE_BUDGET: u64 = 6_291_456;
+pub const RSS_BUDGET: u64 = 40_000;
+pub const BENCH_BUDGET_MS: f64 = 50.0;
+
+pub fn bench_ok(text: &str) -> Result<String, String> {
+    let ms = json_number(text, "key_to_first_frame_ms").or_else(|| {
+        text.lines().find_map(|l| l.strip_prefix("key_to_first_frame_ms ")?.trim().parse::<f64>().ok())
+    }).ok_or_else(|| "no key_to_first_frame_ms in bench output".to_string())?;
+    if ms > BENCH_BUDGET_MS || !text.contains("within_budget true") {
+        return Err(format!("key to first frame {ms:.2} ms > {BENCH_BUDGET_MS:.0} ms"));
+    }
+    Ok(format!("key to first frame {ms:.2} ms <= {BENCH_BUDGET_MS:.0} ms"))
+}
+
+pub fn budgets_ok(size: u64, rss_kb: u64) -> Result<String, String> {
+    if size > SIZE_BUDGET || rss_kb > RSS_BUDGET {
+        return Err(format!("binary {size} bytes, RSS {rss_kb} kB over budget"));
+    }
+    Ok(format!("binary {size} bytes <= {SIZE_BUDGET}, RSS {rss_kb} kB <= {RSS_BUDGET}"))
+}
+
+/// Adds the dark and light screenshots to the published report's `out/ci/showcase/index.json`.
+pub fn publish_showcase(root: &Path, product_name: &str, shots: &[(&str, &str)]) -> Result<(), String> {
+    let dir = root.join("out/ci/showcase");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let index_path = dir.join("index.json");
+    let mut index = fs::read_to_string(&index_path).unwrap_or_else(|_| {
+        format!("{{\"format\": 2, \"product\": \"{}\", \"captures\": []}}", product_name.replace('"', "\\\""))
+    });
+    for (id, title) in shots {
+        let src = root.join("out/test").join(format!("{id}.png"));
+        let dst = dir.join(format!("{id}.png"));
+        let _ = fs::remove_file(&dst);
+        fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+        let entry = format!(
+            "{{\"id\": \"{id}\", \"title\": \"{title}\", \"command\": \"rang launcher show\", \"note\": \"Captured by test/launcher_surface.rs with grim over a fullscreen foot (T08.19, D08.10).\", \"kind\": \"picture\", \"file\": \"{id}.png\", \"exit_status\": 0}}"
+        );
+        let needle = format!("\"id\": \"{id}\"");
+        if let Some(at) = index.find(&needle) {
+            let start = index[..at].rfind('{').unwrap_or(0);
+            let end = index[at..].find('}').map(|i| at + i + 1).unwrap_or(index.len());
+            index.replace_range(start..end, &entry);
+        } else {
+            let at = index.find("\"captures\": [").ok_or("no captures array in index.json")? + "\"captures\": [".len();
+            let sep = if index[at..].trim_start().starts_with(']') { "" } else { ", " };
+            index.insert_str(at, &format!("{sep}{entry}"));
         }
     }
+    fs::write(&index_path, format!("{}\n", index.trim_end())).map_err(|e| e.to_string())?;
+    Ok(())
 }

@@ -1,2 +1,3 @@
 # T08.19: the launcher as a wlr-layer-shell surface over a fullscreen foot, dark and light (one boot).
+# Invokes the bounded Rust acceptance harness (test/launcher_surface.rs) through thin shell glue.
 test/launcher-surface.sh
