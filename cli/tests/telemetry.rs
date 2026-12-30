@@ -190,6 +190,24 @@ fn telemetry_done_check_on_host() {
     check(fresh && logged == emitted,
         "the local sent log under logs/sent.jsonl holds the exact bytes sent", &mut fails);
 
+    // Plain HTTP outside loopback is refused before any connection or log write.
+    let before = stub.count();
+    let bad = Command::new(env!("CARGO_BIN_EXE_rang"))
+        .arg("telemetry")
+        .args(["show", "--send"])
+        .env("RANG_TELEMETRY_ROOT", &fx.root)
+        .env("RANG_TELEMETRY_OS_RELEASE", &fx.os_release)
+        .env("RANG_TELEMETRY_ENDPOINT", "http://example.invalid/v1")
+        .env("RANG_TELEMETRY_NOW", fx.now)
+        .output()
+        .unwrap();
+    let logged_after = fs::read(fx.root.join("logs/sent.jsonl")).unwrap_or_default();
+    check(bad.status.code() == Some(1)
+        && String::from_utf8_lossy(&bad.stderr).contains("loopback")
+        && stub.count() == before
+        && logged_after == logged,
+        "a non-loopback HTTP endpoint is refused before any send or log", &mut fails);
+
     // 3. Extra fields (top-level and nested) are dropped by the client, with zero sends.
     let mut extra = payload.clone();
     if let Value::Obj(ref mut m) = extra {
@@ -251,6 +269,17 @@ fn telemetry_done_check_on_host() {
     check(r.status.code() == Some(1) && String::from_utf8_lossy(&r.stderr).contains("forbidden on channel beta") && stub.count() == before,
         "a prepared payload with machine-class fields is dropped on beta with zero sends", &mut fails);
 
+    // On beta the cohort floor applies uniformly (no blanket folding).
+    let beta_reply = obj(br#"{"schema_version":1,"channel":"beta","week":"2026-W01","rows":[
+        {"cohort":"intel_core 16 amd","installs":500},
+        {"cohort":"arm_generic 8 none","installs":3}]}"#);
+    let beta_reply_path = dir.join("beta-cohorts.json");
+    write_json(&beta_reply_path, &beta_reply);
+    let r = fx.call(&["status", "--cohorts", beta_reply_path.to_str().unwrap()]);
+    let lines: Vec<String> = String::from_utf8_lossy(&r.stdout).lines().map(String::from).collect();
+    check(r.status.success() && lines == vec!["intel_core 16 amd 500", "other 3"],
+        "the cohort floor applies uniformly on beta, folding only rows below 20", &mut fails);
+
     // 5. Simulated stable cohort below the floor is reported as "other", not its own row (R09.8).
     fx = fx.with_channel("stable");
     let floor = field(&schema, "cohort_floor").get("min_installs")
@@ -294,6 +323,17 @@ fn telemetry_done_check_on_host() {
         && field(&forgot, "install_id").as_str() == Some(old_id.as_str())
         && !new_id.is_empty() && new_id != old_id,
         "forget sends a delete request for the old install id and rotates it", &mut fails);
+
+    // --machine-class requires usage on (already on or in the same command).
+    fx.call(&["off"]);
+    let r = fx.call(&["on", "--machine-class"]);
+    check(r.status.code() == Some(2), "--machine-class is refused with usage off", &mut fails);
+    let r = fx.call(&["on", "--usage"]);
+    let r = if r.status.success() { fx.call(&["on", "--machine-class"]) } else { r };
+    let status = fx.call(&["status"]);
+    check(r.status.success() && String::from_utf8_lossy(&status.stdout).contains("machine_class=true"),
+        "--machine-class is accepted when usage is already on", &mut fails);
+    fx.call(&["off"]);
 
     let _ = fs::remove_dir_all(&dir);
     assert!(fails.is_empty(), "{} check(s) failed", fails.len());

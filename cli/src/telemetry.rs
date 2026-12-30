@@ -53,8 +53,8 @@ prints \\fBoff\\fR while it is off. The one allowlist of fields is \\fItelemetry
 (D01.9, D09.12, X12): before anything is printed or sent the client checks the whole report
 against it; a field outside it, at any depth, causes the report to be dropped with nothing sent.
 Reports are at most 8192 bytes. On the \\fBbeta\\fR channel the schema forbids machine\\-class
-fields in every payload; on \\fBstable\\fR a machine\\-class cohort below 20 installs is folded
-into \\fBother\\fR rather than shown as its own row.
+fields in every payload; a cohort row below 20 installs is folded into \\fBother\\fR rather than
+shown as its own row (R09.8).
 .PP
 All five verbs accept \\-\\-json: \\fBstatus\\fR prints an object with \\fBoff\\fR (true when off),
 the switches, channel and endpoint; \\fBshow\\fR prints the report JSON (or \\fB{\"off\":true}\\fR
@@ -64,8 +64,8 @@ when off); \\fBon\\fR, \\fBoff\\fR and \\fBforget\\fR print \\fB{\"ok\":true}\\f
 .B rang telemetry on
 [\\-\\-crash] [\\-\\-usage] [\\-\\-machine\\-class]. With no flags, turns on both \\fBcrash\\fR and
 \\fBusage\\fR. With flags, turns on only the named switches. \\fB\\-\\-machine\\-class\\fR is an
-optional addition to \\fBusage\\fR: without \\fB\\-\\-usage\\fR (or when usage is not on) it is a
-usage error, and it is refused on \\fBbeta\\fR. Machine\\-class fields are coarse buckets only
+optional addition to \\fBusage\\fR: it requires usage to be on (either already on or with
+\\fB\\-\\-usage\\fR in the same command), and it is refused on \\fBbeta\\fR. Machine\\-class fields are coarse buckets only
 (CPU vendor and family, RAM bucket, GPU vendor, firmware vendor class, Secure Boot on/off);
 no model string, serial or hardware id. Switching on creates a random 128\\-bit install id if
 there is none, and rotates it if it is older than 30 days.
@@ -78,10 +78,9 @@ unsent.
 .B rang telemetry status
 Prints \\fBoff\\fR when both switches are off; otherwise prints \\fBon\\fR with the state of each
 switch, the channel and the endpoint. With \\fB\\-\\-cohorts \\fIfile\\fR it reads a simulated
-cohort reply (JSON: schema_version, channel, week, rows of cohort and installs), drops any
-unknown field, folds every row below the schema's floor of 20 installs (and every machine\\-class
-row on \\fBbeta\\fR) into \\fBother\\fR, and prints one \\fIcohort installs\\fR line per row, with
-\\fBother\\fR last.
+cohort reply (JSON: schema_version, channel, week, rows of cohort and installs), refuses a
+reply with an unknown field, folds every row below the schema's floor of 20 installs into
+\\fBother\\fR, and prints one \\fIcohort installs\\fR line per row, with \\fBother\\fR last.
 .TP
 .B rang telemetry show
 [\\-\\-send] [\\-\\-payload \\fIfile\\fR]. Prints the next report before it is sent: the exact bytes
@@ -90,8 +89,9 @@ is off it prints \\fBoff\\fR and sends nothing. With \\fB\\-\\-payload \\fIfile\
 prepared report against the schema instead of building one, prints those exact bytes if they
 are allowed, and exits 1 with a line on stderr saying it was dropped otherwise; with
 \\fB\\-\\-send\\fR a dropped payload results in zero packets. \\fB\\-\\-send\\fR posts the printed
-bytes to \\fI<endpoint>/report\\fR (HTTP for a loopback test endpoint, HTTPS through wget or
-curl otherwise) and appends them to the local log under \\fI/data/logs/telemetry/sent.jsonl\\fR
+bytes to \\fI<endpoint>/report\\fR (HTTP only to a loopback host:port for tests, refused for
+any other HTTP address; HTTPS through wget or curl otherwise) and appends them to the local
+log under \\fI/data/logs/telemetry/sent.jsonl\\fR
 (or \\fI<RANG_TELEMETRY_ROOT>/logs/sent.jsonl\\fR).
 .TP
 .B rang telemetry forget
@@ -579,12 +579,18 @@ fn build_report(schema: &Schema, env: &Env, state: &State, sys: &System) -> Resu
 }
 
 /// Sends bytes to a pinned endpoint: direct HTTP/1.1 for a loopback test endpoint,
-/// HTTPS through wget or curl otherwise. No shell is used; TLS verification stays on.
+/// HTTPS through wget or curl otherwise. Plain HTTP is only for a loopback test endpoint:
+/// a non-loopback address is refused before any connection or log write. No shell is used;
+/// TLS verification stays on.
 fn send(url: &str, body: &[u8]) -> Result<(), String> {
     if let Some(rest) = url.strip_prefix("http://") {
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let host = authority.split(':').next().unwrap_or(authority);
-        let addr: SocketAddr = authority.parse().map_err(|_| "HTTP endpoint must be host:port".to_string())?;
+        let http_only = "HTTP is only allowed to a loopback host:port (use HTTPS for the project endpoint)";
+        let addr: SocketAddr = authority.parse().map_err(|_| http_only.to_string())?;
+        if !addr.ip().is_loopback() {
+            return Err(http_only.to_string());
+        }
+        let host = if addr.is_ipv6() { format!("[{}]", addr.ip()) } else { addr.ip().to_string() };
         let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| format!("connect: {e}"))?;
         stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
@@ -640,8 +646,9 @@ fn log_sent(env: &Env, body: &[u8]) -> Result<(), String> {
 }
 
 /// Aggregates a simulated weekly cohort reply using the schema's floor: a row below
-/// `min_installs` (and every machine-class row on beta) is folded into `other`, never shown
-/// as its own row (R09.8). Returns lines "cohort installs", with other last.
+/// `min_installs` is folded into `other`, never shown as its own row (R09.8). The floor
+/// applies uniformly to every row of the reply; machine-class fields are already refused
+/// in payloads on `beta` by the schema. Returns lines "cohort installs", with other last.
 fn cohort_rows(schema: &Schema, reply: &Value, channel: &str) -> Result<Vec<String>, String> {
     validate_value(schema, schema.get("cohort_reply").unwrap_or(&Value::Null), reply, "cohort_reply")?;
     if reply.get("channel").and_then(|v| v.as_str()) != Some(channel) {
@@ -656,7 +663,7 @@ fn cohort_rows(schema: &Schema, reply: &Value, channel: &str) -> Result<Vec<Stri
         let installs = row.get("installs")
             .and_then(|v| match v { Value::Num(n) => n.parse::<u64>().ok(), _ => None })
             .unwrap_or(0);
-        if installs < floor || (channel == "beta" && !schema.forbidden_classes("beta").is_empty()) {
+        if installs < floor {
             other += installs;
         } else {
             shown.push((cohort.to_string(), installs));
@@ -1192,14 +1199,17 @@ mod tests {
         assert!(!rows.iter().any(|r| r.starts_with("intel_core")));
         assert!(!rows.iter().any(|r| r.starts_with("arm_generic")));
 
-        // On beta no machine-class cohort is its own row at all.
+        // On beta the floor applies uniformly: only rows below 20 fold into other.
         let beta_reply = obj(vec![
             ("schema_version", Value::Num("1".into())),
             ("channel", Value::Str("beta".into())),
             ("week", Value::Str("2026-W01".into())),
-            ("rows", Value::Arr(vec![obj(vec![("cohort", Value::Str("intel_core 16 amd".into())), ("installs", Value::Num("500".into()))])])),
+            ("rows", Value::Arr(vec![
+                obj(vec![("cohort", Value::Str("intel_core 16 amd".into())), ("installs", Value::Num("500".into()))]),
+                obj(vec![("cohort", Value::Str("arm_generic 8 none".into())), ("installs", Value::Num("3".into()))]),
+            ])),
         ]);
-        assert_eq!(cohort_rows(&s, &beta_reply, "beta").unwrap(), vec!["other 500"]);
+        assert_eq!(cohort_rows(&s, &beta_reply, "beta").unwrap(), vec!["intel_core 16 amd 500", "other 3"]);
     }
 
     #[test]
@@ -1296,6 +1306,32 @@ mod tests {
         out.clear();
         assert_eq!(cmd(&["status", "--json"], &mut out), 0);
         assert_eq!(json::parse(std::str::from_utf8(&out).unwrap()).unwrap().get("off"), Some(&Value::Bool(true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_plain_endpoint_is_loopback_only() {
+        for url in ["http://example.invalid/v1/report", "http://192.0.2.1:8080/v1/report", "http://no-port/v1/report"] {
+            let err = send(url, b"{}").unwrap_err();
+            assert!(err.contains("loopback"), "{url}: {err}");
+        }
+    }
+
+    #[test]
+    fn machine_class_requires_usage_on_either_already_or_in_the_same_command() {
+        let dir = PathBuf::from("/tmp/opencode/t0910-mc");
+        let _ = std::fs::remove_dir_all(&dir);
+        let e = env(dir.to_str().unwrap(), "stable", 1767225600);
+        let cmd = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            run_with_env(&args, &e, &mut Vec::new(), &mut Vec::new())
+        };
+        assert_eq!(cmd(&["on", "--machine-class"]), 2, "usage is off");
+        assert_eq!(cmd(&["on", "--usage"]), 0);
+        assert_eq!(cmd(&["on", "--machine-class"]), 0, "usage is already on");
+        assert!(State::read(&e).machine_class);
+        std::fs::write(&e.os_release, "ID=rangos\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL=beta\n").unwrap();
+        assert_eq!(cmd(&["on", "--machine-class"]), 2, "beta forbids machine class even with usage on");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

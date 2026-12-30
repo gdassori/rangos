@@ -104,7 +104,8 @@ Two limits, both decided:
   `rang telemetry status --cohorts` (a row below the floor is never shown as its own row).
 
 Agreement to machine class is a separate flag: `rang telemetry on --usage --machine-class`.
-`--machine-class` without `usage`, or on `beta`, is a usage error.
+`--machine-class` requires `usage` to be on (either already on or with `--usage` in the same
+command), and is a usage error on `beta`.
 
 ## What is never collected
 
@@ -137,8 +138,9 @@ when the user works with it is a different thing, under different rules
 - At first run, a short screen shows the list of fields and a preview of a real report. The
   default key is "No" (the screen is D11.3 in `plan/design/11-distribution.md`, task T11.9).
 - Later, with `rang telemetry on`: no flags turns on both `crash` and `usage`; `--crash` and
-  `--usage` turn on only the named switches; `--machine-class` adds the machine-class buckets
-  and requires `usage` (and is refused on `beta`).
+  `--usage` turn on only the named switches; `--machine-class` adds the machine-class buckets,
+  requires `usage` to be on (either already on or with `--usage` in the same command), and is
+  refused on `beta`.
 - There is no nag and no second question, with one exception: when a release adds new fields
   the question is asked once more, and the new fields stay off until the user agrees to them.
 
@@ -150,7 +152,8 @@ exact bytes that `--send` would post. With `--send`, those same bytes are posted
 report against the schema instead of building one and drops it with nothing sent when a field
 is outside the schema or forbidden on the channel. `rang telemetry status` says whether
 telemetry is on: it prints `off` while it is off (the check of T11.9), and with
-`--cohorts file` it prints the cohort rows after folding rows below 20 into `"other"`.
+`--cohorts file` it refuses a reply with an unknown field and prints the cohort rows after
+folding rows below 20 into `"other"` (the floor applies uniformly to every row).
 
 ## Turning it off, and deleting what was sent
 
@@ -166,8 +169,10 @@ deletion changes the aggregates already computed; how soon the backend acts on a
 ## Where a report goes, and how long it is kept
 
 - A report is sent over HTTPS and is at most 8 KB: `usage` weekly, `crash` at the next boot.
-  Scheduling of those periodic sends by a service is still part of the first-run/backend work;
-  `show --send` is the explicit send of the client.
+  Plain HTTP is allowed only to a loopback host:port for tests; a non-loopback `http://`
+  endpoint is refused before any connection or log write. Scheduling of those periodic sends
+  by a service is still part of the first-run/backend work; `show --send` is the explicit send
+  of the client.
 - It goes to the project's telemetry backend (D11.9 in `plan/design/11-distribution.md`, task
   T11.10). The backend is not written, and D11.9 puts it after the 1.0 release, in the backlog
   of 1.1. Its address is not decided yet: the client pins `https://telemetry.invalid/v1` (RFC

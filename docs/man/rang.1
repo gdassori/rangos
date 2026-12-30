@@ -329,8 +329,8 @@ prints \fBoff\fR while it is off. The one allowlist of fields is \fItelemetry/sc
 (D01.9, D09.12, X12): before anything is printed or sent the client checks the whole report
 against it; a field outside it, at any depth, causes the report to be dropped with nothing sent.
 Reports are at most 8192 bytes. On the \fBbeta\fR channel the schema forbids machine\-class
-fields in every payload; on \fBstable\fR a machine\-class cohort below 20 installs is folded
-into \fBother\fR rather than shown as its own row.
+fields in every payload; a cohort row below 20 installs is folded into \fBother\fR rather than
+shown as its own row (R09.8).
 .PP
 All five verbs accept \-\-json: \fBstatus\fR prints an object with \fBoff\fR (true when off),
 the switches, channel and endpoint; \fBshow\fR prints the report JSON (or \fB{"off":true}\fR
@@ -340,8 +340,8 @@ when off); \fBon\fR, \fBoff\fR and \fBforget\fR print \fB{"ok":true}\fR;
 .B rang telemetry on
 [\-\-crash] [\-\-usage] [\-\-machine\-class]. With no flags, turns on both \fBcrash\fR and
 \fBusage\fR. With flags, turns on only the named switches. \fB\-\-machine\-class\fR is an
-optional addition to \fBusage\fR: without \fB\-\-usage\fR (or when usage is not on) it is a
-usage error, and it is refused on \fBbeta\fR. Machine\-class fields are coarse buckets only
+optional addition to \fBusage\fR: it requires usage to be on (either already on or with
+\fB\-\-usage\fR in the same command), and it is refused on \fBbeta\fR. Machine\-class fields are coarse buckets only
 (CPU vendor and family, RAM bucket, GPU vendor, firmware vendor class, Secure Boot on/off);
 no model string, serial or hardware id. Switching on creates a random 128\-bit install id if
 there is none, and rotates it if it is older than 30 days.
@@ -354,10 +354,9 @@ unsent.
 .B rang telemetry status
 Prints \fBoff\fR when both switches are off; otherwise prints \fBon\fR with the state of each
 switch, the channel and the endpoint. With \fB\-\-cohorts \fIfile\fR it reads a simulated
-cohort reply (JSON: schema_version, channel, week, rows of cohort and installs), drops any
-unknown field, folds every row below the schema's floor of 20 installs (and every machine\-class
-row on \fBbeta\fR) into \fBother\fR, and prints one \fIcohort installs\fR line per row, with
-\fBother\fR last.
+cohort reply (JSON: schema_version, channel, week, rows of cohort and installs), refuses a
+reply with an unknown field, folds every row below the schema's floor of 20 installs into
+\fBother\fR, and prints one \fIcohort installs\fR line per row, with \fBother\fR last.
 .TP
 .B rang telemetry show
 [\-\-send] [\-\-payload \fIfile\fR]. Prints the next report before it is sent: the exact bytes
@@ -366,8 +365,9 @@ is off it prints \fBoff\fR and sends nothing. With \fB\-\-payload \fIfile\fR it 
 prepared report against the schema instead of building one, prints those exact bytes if they
 are allowed, and exits 1 with a line on stderr saying it was dropped otherwise; with
 \fB\-\-send\fR a dropped payload results in zero packets. \fB\-\-send\fR posts the printed
-bytes to \fI<endpoint>/report\fR (HTTP for a loopback test endpoint, HTTPS through wget or
-curl otherwise) and appends them to the local log under \fI/data/logs/telemetry/sent.jsonl\fR
+bytes to \fI<endpoint>/report\fR (HTTP only to a loopback host:port for tests, refused for
+any other HTTP address; HTTPS through wget or curl otherwise) and appends them to the local
+log under \fI/data/logs/telemetry/sent.jsonl\fR
 (or \fI<RANG_TELEMETRY_ROOT>/logs/sent.jsonl\fR).
 .TP
 .B rang telemetry forget
