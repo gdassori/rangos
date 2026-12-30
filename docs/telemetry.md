@@ -151,7 +151,8 @@ sent: the exact bytes that `--send` would post. The install id is rotated when i
 30 days on this ordinary report path too, and the rotated id is persisted before the preview is
 built, so preview and send use the same current id. With `--send`, those same bytes are posted
 to `<endpoint>/report` and appended to the local log; if the send fails, the preview has already
-been shown, nothing is logged, and the exit status is nonzero. `show --payload file` validates a
+been shown, nothing is logged, and the exit status is nonzero. If the preview itself cannot be
+written or flushed, nothing is sent or logged and the exit status is nonzero. `show --payload file` validates a
 prepared report against the schema instead of building one and drops it with nothing sent when a
 field is outside the schema or forbidden on the channel. `rang telemetry status` says whether
 telemetry is on: it prints `off` while it is off (the check of T11.9), and with
@@ -166,9 +167,14 @@ folding rows below 20 into `"other"` (the floor applies uniformly to every row).
   deletion of the id that was actually used.
 - `rang telemetry forget` uses that last recorded install id (even after `off`) to send a
   delete request to `<endpoint>/forget` before any rotation, then always rotates the id and
-  clears local pending crash and counter data. Exit status 0 when the remote delete succeeded,
-  1 with a clear message when it failed; the local rotation and clear still happened either
-  way. When no install id was ever recorded there is nothing to delete and no request is sent.
+  tries to remove local pending crash, counter and machine-class files. A missing file counts
+  as clean; a real removal error is reported as incomplete local cleanup with the paths that
+  could not be removed, and the exit status is nonzero even if the remote delete succeeded.
+  Rotation and state write happen regardless; local data is never claimed to be cleared when
+  a removal failed. `--json` prints `{"ok":true}` only when everything succeeded,
+  `{"ok":false,"partial":true}` when only local cleanup failed, and `{"ok":false}` when the
+  remote delete failed too. When no install id was ever recorded there is nothing to delete
+  and no request is sent.
 
 Not decided yet: how far a `forget` request reaches (the id changes every 30 days); whether a
 deletion changes the aggregates already computed; how soon the backend acts on a request.
@@ -200,21 +206,37 @@ for before the first public release. It is not written.
 
 ## The off guarantee in the Done-check
 
-`cli/tests/telemetry.rs` has an environment-gated capture test for the Done-check line "with
-telemetry off a network capture of a 10-minute session shows zero packets to the endpoint".
-It runs an isolated session (`status`, `show`, `off` repeatedly with telemetry off) against a
-loopback endpoint listener that counts every accepted connection and every byte, with zero
-allowed. CI uses the 2-second default (`RANG_TELEMETRY_CAPTURE_SECS` unset); the full
-10-minute run was executed on 2026-12-30 with:
+`cli/tests/telemetry.rs` has `off_session_zero_sends_capture`, the environment-gated test for
+the Done-check line "with telemetry off a network capture of a 10-minute session shows zero
+packets to the endpoint". It runs an isolated session (`status`, `show`, `off` and an explicit
+`show --send`, which must be refused with `telemetry is off: nothing sent`) against a loopback
+endpoint listener that counts accepted connections and bytes.
+
+In CI (`RANG_TELEMETRY_PCAP` unset, 2-second default window) it is an
+**accepted-connection and byte counter check, not a packet capture**: sudo/tcpdump are not
+required, and it reports zero accepted connections and zero bytes, never "captured packets".
+
+With `RANG_TELEMETRY_PCAP=1` it additionally runs a real packet capture on `lo` via
+`sudo -n tcpdump -i lo -n -U -w <pcap> 'host 127.0.0.1 and port <port>'`, stopped with SIGINT
+and counted with `sudo -n tcpdump -nn -r <pcap>`. A positive control on a separate port first
+proves the capture pipeline sees packets (otherwise the test fails); the endpoint filter must
+then yield zero captured packets.
+
+The 10-minute run was executed on 2026-12-30 with:
 
 ```
 cd cli && CARGO_TARGET_DIR=/tmp/cli-target-t0910 PRODUCT_ID=rangos \
-  RANG_TELEMETRY_CAPTURE_SECS=600 cargo test --release --test telemetry \
-  capture_off_session_zero_packets -- --nocapture --exact --test-threads=1
+  RANG_TELEMETRY_CAPTURE_SECS=600 RANG_TELEMETRY_PCAP=1 \
+  cargo test --release --test telemetry off_session_zero_sends_capture \
+  -- --nocapture --exact --test-threads=1
 ```
 
-Result: `ok - telemetry off over 600.7s (598 command rounds): zero connections and zero bytes
-to the endpoint`; `test result: ok. 1 passed; 0 failed; finished in 600.71s`.
+Result verbatim:
+
+```
+ok   - real tcpdump pcap off capture over 600.4s (597 command rounds; command [sudo -n tcpdump -i lo -n -U -w /tmp/rang-t0910-capture-719776/endpoint.pcap 'host 127.0.0.1 and port 21163']; positive control 130 packets on port 27843; endpoint filter [host 127.0.0.1 and port 21163]): 0 captured packets, 0 accepted connections, 0 bytes; show --send refused
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 602.96s
+```
 
 ## Not decided yet
 

@@ -167,7 +167,7 @@ fn telemetry_done_check_on_host() {
     }
     let r = fx.call(&["show", "--send"]);
     check(r.status.code() == Some(1) && String::from_utf8_lossy(&r.stderr).contains("off") && stub.count() == 0,
-        "with telemetry off, a session produces zero packets to the endpoint", &mut fails);
+        "with telemetry off, a session produces zero accepted connections and zero bytes to the endpoint (listener counter, not a packet capture)", &mut fails);
 
     // 2. Usage on: show bytes equal the captured/emitted payload and the local log.
     let r = fx.call(&["on", "--usage"]);
@@ -467,11 +467,53 @@ fn preview_is_emitted_before_send_even_when_send_fails() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Done-check acceptance: with telemetry off, a real isolated session over the capture
-/// window produces zero connections and zero bytes to the endpoint listener.
-/// Default 2s for CI; set RANG_TELEMETRY_CAPTURE_SECS=600 for the 10-minute capture.
+/// Runs `sudo -n tcpdump -i lo` on `filter` into `pcap` while `prepare` executes, then
+/// stops it with SIGINT and counts the packets in the pcap with `tcpdump -nn -r`.
+/// Returns (packet count, exact tcpdump command).
+fn tcpdump_pcap_capture(filter: &str, pcap: &PathBuf, prepare: impl FnOnce()) -> (u64, String) {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let log = pcap.with_extension("log");
+    let cmd = format!("sudo -n tcpdump -i lo -n -U -w {} '{}'", pcap.display(), filter);
+    let mut child = Command::new("sudo")
+        .args(["-n", "tcpdump", "-i", "lo", "-n", "-U", "-w", pcap.to_str().unwrap(), filter])
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::from(fs::File::create(&log).unwrap()))
+        .spawn()
+        .expect("start sudo -n tcpdump");
+    let mut ready = false;
+    for _ in 0..100 {
+        if fs::read_to_string(&log).unwrap_or_default().contains("listening on lo") {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(ready, "tcpdump did not start: {}", fs::read_to_string(&log).unwrap_or_default());
+    // libpcap prints "listening on lo" before it enters the dispatch loop; give it a
+    // moment so packets are actually written rather than only counted by pcap_stats.
+    thread::sleep(Duration::from_millis(500));
+    prepare();
+    thread::sleep(Duration::from_millis(300));
+    let stopped = Command::new("sudo").args(["-n", "kill", "-INT", &child.id().to_string()]).status().unwrap();
+    assert!(stopped.success(), "could not signal tcpdump");
+    child.wait().unwrap();
+    let dump = Command::new("sudo").args(["-n", "tcpdump", "-nn", "-r", pcap.to_str().unwrap()]).output().unwrap();
+    assert!(dump.status.success(), "tcpdump -r failed: {}", String::from_utf8_lossy(&dump.stderr));
+    let count = String::from_utf8_lossy(&dump.stdout).lines()
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+        .count() as u64;
+    (count, cmd)
+}
+
+/// Done-check acceptance: with telemetry off, an isolated session over the window makes no
+/// sends. In CI (default short window, no pcap) this uses accepted-connection and byte
+/// counters only, never called "packets". With RANG_TELEMETRY_PCAP=1 it additionally runs a
+/// real tcpdump pcap capture on lo with a positive control and counts captured packets.
+/// Set RANG_TELEMETRY_CAPTURE_SECS=600 and RANG_TELEMETRY_PCAP=1 for the 10-minute capture.
 #[test]
-fn capture_off_session_zero_packets() {
+fn off_session_zero_sends_capture() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -479,9 +521,11 @@ fn capture_off_session_zero_packets() {
         .unwrap_or_else(|_| "2".into())
         .parse()
         .expect("RANG_TELEMETRY_CAPTURE_SECS must be a number");
+    let pcap = std::env::var("RANG_TELEMETRY_PCAP").unwrap_or_default() == "1";
     let dir = std::env::temp_dir().join(format!("rang-t0910-capture-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
+
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port(); // privacy-check: allow (std TcpListener method, not a host name)
     listener.set_nonblocking(true).unwrap();
@@ -507,23 +551,171 @@ fn capture_off_session_zero_packets() {
     });
     let endpoint = format!("http://127.0.0.1:{port}/v1");
     let fx = Fixture::new(&dir, &endpoint, "stable");
-    let start = Instant::now();
-    let mut rounds = 0u64;
-    while start.elapsed() < Duration::from_secs(secs) {
-        for args in [&["status"][..], &["show"][..], &["off"][..]] {
-            let r = fx.call(args);
-            assert!(r.status.success() && r.stdout == b"off\n", "off session must stay off: {args:?} {}", String::from_utf8_lossy(&r.stderr));
+    let rounds = Arc::new(AtomicUsize::new(0));
+    let measured = Arc::new(Mutex::new(Duration::ZERO));
+    let mut run_session = || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(secs) {
+            for args in [&["status"][..], &["show"][..], &["off"][..]] {
+                let r = fx.call(args);
+                assert!(r.status.success() && r.stdout == b"off\n", "off session must stay off: {args:?} {}", String::from_utf8_lossy(&r.stderr));
+            }
+            // Explicit send refusal while off (D01.9 / D09.12).
+            let r = fx.call(&["show", "--send"]);
+            assert_eq!(r.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&r.stderr).contains("telemetry is off: nothing sent"));
+            rounds.fetch_add(1, Ordering::Relaxed);
+            if start.elapsed() < Duration::from_secs(secs) {
+                thread::sleep(Duration::from_secs(1));
+            }
         }
-        rounds += 1;
-        if start.elapsed() < Duration::from_secs(secs) {
-            thread::sleep(Duration::from_secs(1));
-        }
+        *measured.lock().unwrap() = start.elapsed();
+    };
+
+    let mut control_note = String::new();
+    let mut pcap_result: Option<(u64, String, String)> = None;
+    if pcap {
+        // Positive control: prove the sudo/tcpdump/pcap pipeline sees packets on a distinct
+        // port before relying on zero packets for the endpoint filter.
+        let control = TcpListener::bind("127.0.0.1:0").unwrap();
+        let control_port = control.local_addr().unwrap().port(); // privacy-check: allow (std TcpListener method, not a host name)
+        control.set_nonblocking(true).unwrap();
+        let ctrl_stop = Arc::new(AtomicBool::new(false));
+        let cs = Arc::clone(&ctrl_stop);
+        let accepter = thread::spawn(move || {
+            while !cs.load(Ordering::Relaxed) {
+                match control.accept() {
+                    Ok((mut stream, _)) => { let _ = stream.write_all(b"x"); }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(10)),
+                    Err(_) => break,
+                }
+            }
+        });
+        let control_filter = format!("host 127.0.0.1 and port {control_port}");
+        let (positive, _) = tcpdump_pcap_capture(&control_filter, &dir.join("control.pcap"), || {
+            for _ in 0..20 {
+                let _ = TcpStream::connect(("127.0.0.1", control_port));
+                thread::sleep(Duration::from_millis(25));
+            }
+            thread::sleep(Duration::from_millis(300));
+        });
+        ctrl_stop.store(true, Ordering::Relaxed);
+        accepter.join().unwrap();
+        assert!(positive > 0, "positive control saw zero packets; capture pipeline is not proven");
+        control_note = format!("positive control {positive} packets on port {control_port}");
+
+        let filter = format!("host 127.0.0.1 and port {port}");
+        let (packets, cmd) = tcpdump_pcap_capture(&filter, &dir.join("endpoint.pcap"), &mut run_session);
+        pcap_result = Some((packets, filter, cmd));
+    } else {
+        run_session();
     }
-    let elapsed = start.elapsed();
+    let elapsed = *measured.lock().unwrap();
     stop.store(true, Ordering::Relaxed);
     watcher.join().unwrap();
-    assert_eq!(connections.load(Ordering::Relaxed), 0);
-    assert_eq!(bytes.load(Ordering::Relaxed), 0);
-    println!("ok   - telemetry off over {:.1}s ({} command rounds): zero connections and zero bytes to the endpoint", elapsed.as_secs_f64(), rounds);
+    let accepted = connections.load(Ordering::Relaxed);
+    let received = bytes.load(Ordering::Relaxed);
+    assert_eq!(accepted, 0);
+    assert_eq!(received, 0);
+    let rounds = rounds.load(Ordering::Relaxed);
+    if let Some((packets, filter, cmd)) = pcap_result {
+        assert_eq!(packets, 0, "pcap captured {packets} packets on the endpoint filter");
+        println!(
+            "ok   - real tcpdump pcap off capture over {:.1}s ({} command rounds; command [{}]; {}; endpoint filter [{}]): 0 captured packets, 0 accepted connections, 0 bytes; show --send refused",
+            elapsed.as_secs_f64(), rounds, cmd, control_note, filter
+        );
+    } else {
+        println!(
+            "ok   - telemetry off over {:.1}s ({} command rounds; accepted-connection/byte counters only, no pcap): 0 accepted connections, 0 bytes; show --send refused",
+            elapsed.as_secs_f64(), rounds
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A preview that cannot be written to stdout stops the verb before send or log.
+#[test]
+fn preview_write_failure_sends_nothing() {
+    use std::process::Stdio;
+
+    let dir = std::env::temp_dir().join(format!("rang-t0910-full-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let stub = Stub::start();
+    let fx = Fixture::new(&dir, &stub.endpoint, "stable");
+    assert!(fx.call(&["on", "--usage"]).status.success());
+    let full = fs::File::create("/dev/full").expect("open /dev/full");
+    let r = Command::new(env!("CARGO_BIN_EXE_rang"))
+        .arg("telemetry").args(["show", "--send"])
+        .env("RANG_TELEMETRY_ROOT", &fx.root)
+        .env("RANG_TELEMETRY_OS_RELEASE", &fx.os_release)
+        .env("RANG_TELEMETRY_ENDPOINT", &stub.endpoint)
+        .env("RANG_TELEMETRY_NOW", fx.now)
+        .stdout(Stdio::from(full))
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("cannot print preview"), "{}", String::from_utf8_lossy(&r.stderr));
+    assert_eq!(stub.count(), 0, "a failed preview must not trigger a send");
+    assert!(!fx.root.join("logs/sent.jsonl").exists());
+    ok("a preview that cannot be written (/dev/full) exits nonzero with zero sends and no log");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// forget local cleanup: normal removal and an injected non-NotFound removal error.
+#[test]
+fn forget_reports_local_cleanup_failure_accurately() {
+    let dir = std::env::temp_dir().join(format!("rang-t0910-cleanup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let stub = Stub::start();
+    let fx = Fixture::new(&dir, &stub.endpoint, "stable");
+    assert!(fx.call(&["on", "--usage"]).status.success());
+    let old_id = obj(&fx.call(&["show"]).stdout).get("install_id").unwrap().as_str().unwrap().to_string();
+    fs::write(fx.root.join("pending-crash.json"), "{}").unwrap();
+    fs::write(fx.root.join("counters.json"), "{}").unwrap();
+    fs::write(fx.root.join("machine-class.json"), "{}").unwrap();
+
+    // (a) Normal cleanup: all pending files removed, success reported.
+    let r = fx.call(&["forget"]);
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(out.contains("local data cleared"), "{out}");
+    for name in ["pending-crash.json", "counters.json", "machine-class.json"] {
+        assert!(!fx.root.join(name).exists(), "{name} should have been removed");
+    }
+    let rotated = obj(fs::read_to_string(fx.root.join("state.json")).unwrap().as_bytes())
+        .get("install_id").unwrap().as_str().unwrap().to_string();
+    assert_ne!(rotated, old_id);
+    ok("forget removes existing pending files and reports local data cleared");
+
+    // (b) Injected cleanup failure: pending-crash.json is a non-empty directory, so
+    // remove_file fails with EISDIR (distinct from NotFound).
+    assert!(fx.call(&["on", "--usage"]).status.success());
+    let old_id = obj(&fx.call(&["show"]).stdout).get("install_id").unwrap().as_str().unwrap().to_string();
+    fs::create_dir_all(fx.root.join("pending-crash.json")).unwrap();
+    fs::write(fx.root.join("pending-crash.json/keep"), "x").unwrap();
+    fs::write(fx.root.join("counters.json"), "{}").unwrap();
+    let before = stub.count();
+    let r = fx.call(&["forget"]);
+    assert_eq!(r.status.code(), Some(1));
+    assert_eq!(stub.count(), before + 1, "remote delete was still attempted");
+    assert_eq!(obj(&stub.last().1).get("install_id").unwrap().as_str(), Some(old_id.as_str()));
+    let out = String::from_utf8_lossy(&r.stdout);
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(out.contains("local cleanup incomplete") && !out.contains("local data cleared"), "{out}");
+    assert!(err.contains("could not remove") && err.contains("pending-crash.json"), "{err}");
+    assert!(!fx.root.join("counters.json").exists(), "other pending files are still removed");
+    let rotated = obj(fs::read_to_string(fx.root.join("state.json")).unwrap().as_bytes())
+        .get("install_id").unwrap().as_str().unwrap().to_string();
+    assert_ne!(rotated, old_id, "rotation is still persisted");
+
+    // JSON must not claim ok:true on a partial failure.
+    fs::create_dir_all(fx.root.join("pending-crash.json")).unwrap();
+    fs::write(fx.root.join("pending-crash.json/keep"), "x").unwrap();
+    let r = fx.call(&["forget", "--json"]);
+    assert_eq!(r.status.code(), Some(1));
+    let json = obj(&r.stdout);
+    assert_eq!(json.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(json.get("partial"), Some(&Value::Bool(true)));
+    ok("a local cleanup error reports partial failure, nonzero exit, no cleared claim, and persisted rotation");
     let _ = fs::remove_dir_all(&dir);
 }

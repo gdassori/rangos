@@ -92,7 +92,8 @@ prepared report against the schema instead of building one, prints those exact b
 are allowed, and exits 1 with a line on stderr saying it was dropped otherwise; with
 \\fB\\-\\-send\\fR a dropped payload results in zero packets. The preview is printed and flushed
 before anything is sent; if the send fails, the preview has still been shown, nothing is
-logged, and the exit status is nonzero. \\fB\\-\\-send\\fR posts those exact bytes to
+logged, and the exit status is nonzero. If the preview itself cannot be written or flushed,
+nothing is sent or logged and the exit status is nonzero. \\fB\\-\\-send\\fR posts those exact bytes to
 \\fI<endpoint>/report\\fR (HTTP only to a loopback host:port for tests, refused for any other
 HTTP address; HTTPS keeps the full \\fIhttps://\\fR URL with TLS verification on and redirects
 disabled, using curl with \\fB\\-\\-proto =https \\-\\-max\\-redirs 0\\fR, else wget with
@@ -101,10 +102,15 @@ disabled, using curl with \\fB\\-\\-proto =https \\-\\-max\\-redirs 0\\fR, else 
 .TP
 .B rang telemetry forget
 Uses the last recorded install id (even after \\fBoff\\fR), sends a delete request for that id
-to \\fI<endpoint>/forget\\fR, then rotates the id and clears pending local crash and counter
-data regardless of the outcome. Exit status 0 when the remote delete succeeded, 1 with a clear
-message when it failed; the local rotation and clear still happened either way. With no
-recorded install id there is nothing to delete and no request is sent.
+to \\fI<endpoint>/forget\\fR, then rotates the id and tries to remove pending local crash,
+counter and machine\\-class files. Missing files count as clean; a real removal error (not
+\\fBNotFound\\fR) is reported as incomplete local cleanup with the paths that could not be
+removed, and the exit status is nonzero even if the remote delete succeeded. Rotation and
+state write happen regardless; the local reset is never claimed to be complete when a removal
+failed. \\fB\\-\\-json\\fR prints \\fB{\"ok\":true}\\fR only when everything succeeded,
+\\fB{\"ok\":false,\"partial\":true}\\fR when only local cleanup failed, and \\fB{\"ok\":false}\\fR
+when the remote delete failed too. With no recorded install id there is nothing to delete and
+no request is sent.
 .PP
 The pinned default endpoint is \\fIhttps://telemetry.invalid/v1\\fR (a reserved non\\-routing
 address: the backend is task T11.10 and its address is not decided yet).
@@ -778,7 +784,14 @@ type ClientErr = (u8, String);
 fn bad(msg: impl Into<String>) -> ClientErr { (1, msg.into()) }
 fn usage(msg: impl Into<String>) -> ClientErr { (2, msg.into()) }
 
-fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), ClientErr> {
+/// Delivers the preview before any network work; a write or flush error stops the verb.
+fn emit_preview(out: &mut dyn Write, bytes: &str) -> Result<(), String> {
+    out.write_all(bytes.as_bytes()).map_err(|e| format!("cannot print preview: {e}; nothing sent or logged"))?;
+    out.flush().map_err(|e| format!("cannot flush preview: {e}; nothing sent or logged"))?;
+    Ok(())
+}
+
+fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<(), ClientErr> {
     if verb == "--help" {
         let _ = write!(out, "{HELP}");
         return Ok(());
@@ -898,10 +911,10 @@ fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, err: &
                     if do_send { bad(format!("{e}: nothing sent")) } else { bad(e) }
                 })?,
             };
-            // Print and flush the exact preview before sending (D09.12). The printed bytes
-            // and the sent/logged bytes come from this one String.
-            let _ = write!(out, "{bytes}");
-            let _ = out.flush();
+            // Print and flush the exact preview before sending (D09.12). If the preview
+            // cannot be delivered, nothing is sent or logged. The printed bytes and the
+            // sent/logged bytes come from this one String.
+            emit_preview(out, &bytes).map_err(bad)?;
             if do_send {
                 send(&env.endpoint, "report", bytes.as_bytes()).map_err(|e| bad(format!("{e}: nothing logged")))?;
                 log_sent(env, bytes.as_bytes()).map_err(bad)?;
@@ -924,26 +937,44 @@ fn run_inner(verb: &str, args: &[String], env: &Env, out: &mut dyn Write, err: &
             validate_value(&schema, schema.get("forget_request").unwrap_or(&Value::Null), &request, "forget_request").map_err(bad)?;
             let bytes = format!("{}\n", serialize(&request));
             let sent = send(&env.endpoint, "forget", bytes.as_bytes());
-            // Local reset happens regardless of the remote outcome: rotate the id (even
-            // when switches are off, so the old id is never used again) and clear pending data.
+            // Rotation and state write happen regardless of the remote outcome, so the old
+            // id is never used again even when switches are off.
             state.install_id = None;
             state.install_id_at = 0;
             ensure_install_id(&mut state, env).map_err(bad)?;
             state.write(env).map_err(bad)?;
-            for p in [env.crash_path(), env.counters_path(), env.machine_path()] {
-                let _ = std::fs::remove_file(p);
+            let mut problems: Vec<String> = Vec::new();
+            if let Err(e) = &sent {
+                problems.push(format!("remote delete request failed ({e})"));
             }
-            match sent {
-                Ok(()) => {
-                    log_sent(env, bytes.as_bytes()).map_err(bad)?;
-                    let _ = writeln!(out, "{}", if json { "{\"ok\":true}" } else { "forget: delete requested, install id rotated and local data cleared" });
+            // A missing pending file is already clean; any other error is a real cleanup failure.
+            for p in [env.crash_path(), env.counters_path(), env.machine_path()] {
+                match std::fs::remove_file(&p) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => problems.push(format!("could not remove {} ({e})", p.display())),
                 }
-                Err(e) => {
-                    let _ = writeln!(err, "rang telemetry forget: remote delete request failed ({e}); local install id rotated and pending data cleared");
-                    let line = if json { "{\"ok\":false}".to_string() } else { "forget: local install id rotated and pending data cleared (remote delete failed)".to_string() };
-                    let _ = writeln!(out, "{line}");
-                    return Err(bad(format!("remote delete request failed: {e}; local reset done")));
+            }
+            if sent.is_ok() {
+                if let Err(e) = log_sent(env, bytes.as_bytes()) {
+                    problems.push(format!("local sent log not written ({e})"));
                 }
+            }
+            if problems.is_empty() {
+                let _ = writeln!(out, "{}", if json { "{\"ok\":true}" } else { "forget: delete requested, install id rotated and local data cleared" });
+            } else {
+                let partial = sent.is_ok();
+                let line = if json {
+                    if partial { "{\"ok\":false,\"partial\":true}".to_string() } else { "{\"ok\":false}".to_string() }
+                } else if partial {
+                    format!("forget: delete requested and install id rotated, but local cleanup incomplete ({})", problems.join("; "))
+                } else if problems.len() == 1 {
+                    "forget: local install id rotated and pending data cleared (remote delete failed)".to_string()
+                } else {
+                    format!("forget: local install id rotated, but cleanup incomplete (remote delete failed; {})", problems[1..].join("; "))
+                };
+                let _ = writeln!(out, "{line}");
+                return Err(bad(problems.join("; ")));
             }
         }
         _ => return Err(usage(format!("unknown subcommand: {verb}"))),
@@ -1440,6 +1471,71 @@ mod tests {
         assert!(State::read(&e).machine_class);
         std::fs::write(&e.os_release, format!("ID={}\nVERSION_ID=0.1.0\nVARIANT_ID=core-vm\nCHANNEL=beta\n", env!("RANG_PRODUCT_ID"))).unwrap();
         assert_eq!(cmd(&["on", "--machine-class"]), 2, "beta forbids machine class even with usage on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct FailingWriter {
+        fail_write: bool,
+        fail_flush: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "preview write failed"))
+            } else {
+                Ok(buf.len())
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_flush {
+                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "preview flush failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn preview_write_or_flush_failure_stops_send_and_log() {
+        assert!(emit_preview(&mut FailingWriter { fail_write: true, fail_flush: false }, "{}")
+            .unwrap_err().contains("cannot print preview"));
+        assert!(emit_preview(&mut FailingWriter { fail_write: false, fail_flush: true }, "{}")
+            .unwrap_err().contains("cannot flush preview"));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port(); // privacy-check: allow (std TcpListener method, not a host name)
+        listener.set_nonblocking(true).unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shared = std::sync::Arc::clone(&calls);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_shared = std::sync::Arc::clone(&stop);
+        let watcher = std::thread::spawn(move || {
+            while !stop_shared.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok(_) => { shared.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    Err(_) => break,
+                }
+            }
+        });
+        let dir = PathBuf::from("/tmp/opencode/t0910-preview-fail");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut e = env(dir.to_str().unwrap(), "stable", 1767225600);
+        e.endpoint = format!("http://127.0.0.1:{port}/v1");
+        let args: Vec<String> = ["on", "--usage"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(run_with_env(&args, &e, &mut Vec::new(), &mut Vec::new()), 0);
+        let send_args: Vec<String> = ["show", "--send"].iter().map(|s| s.to_string()).collect();
+        for mut failing in [FailingWriter { fail_write: true, fail_flush: false }, FailingWriter { fail_write: false, fail_flush: true }] {
+            let mut err = Vec::new();
+            let code = run_with_env(&send_args, &e, &mut failing, &mut err);
+            assert_eq!(code, 1);
+            assert!(String::from_utf8(err).unwrap().contains("preview"));
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(!e.log_path().exists());
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        watcher.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -368,7 +368,8 @@ prepared report against the schema instead of building one, prints those exact b
 are allowed, and exits 1 with a line on stderr saying it was dropped otherwise; with
 \fB\-\-send\fR a dropped payload results in zero packets. The preview is printed and flushed
 before anything is sent; if the send fails, the preview has still been shown, nothing is
-logged, and the exit status is nonzero. \fB\-\-send\fR posts those exact bytes to
+logged, and the exit status is nonzero. If the preview itself cannot be written or flushed,
+nothing is sent or logged and the exit status is nonzero. \fB\-\-send\fR posts those exact bytes to
 \fI<endpoint>/report\fR (HTTP only to a loopback host:port for tests, refused for any other
 HTTP address; HTTPS keeps the full \fIhttps://\fR URL with TLS verification on and redirects
 disabled, using curl with \fB\-\-proto =https \-\-max\-redirs 0\fR, else wget with
@@ -377,10 +378,15 @@ disabled, using curl with \fB\-\-proto =https \-\-max\-redirs 0\fR, else wget wi
 .TP
 .B rang telemetry forget
 Uses the last recorded install id (even after \fBoff\fR), sends a delete request for that id
-to \fI<endpoint>/forget\fR, then rotates the id and clears pending local crash and counter
-data regardless of the outcome. Exit status 0 when the remote delete succeeded, 1 with a clear
-message when it failed; the local rotation and clear still happened either way. With no
-recorded install id there is nothing to delete and no request is sent.
+to \fI<endpoint>/forget\fR, then rotates the id and tries to remove pending local crash,
+counter and machine\-class files. Missing files count as clean; a real removal error (not
+\fBNotFound\fR) is reported as incomplete local cleanup with the paths that could not be
+removed, and the exit status is nonzero even if the remote delete succeeded. Rotation and
+state write happen regardless; the local reset is never claimed to be complete when a removal
+failed. \fB\-\-json\fR prints \fB{"ok":true}\fR only when everything succeeded,
+\fB{"ok":false,"partial":true}\fR when only local cleanup failed, and \fB{"ok":false}\fR
+when the remote delete failed too. With no recorded install id there is nothing to delete and
+no request is sent.
 .PP
 The pinned default endpoint is \fIhttps://telemetry.invalid/v1\fR (a reserved non\-routing
 address: the backend is task T11.10 and its address is not decided yet).
