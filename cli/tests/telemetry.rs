@@ -15,6 +15,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -467,61 +468,173 @@ fn preview_is_emitted_before_send_even_when_send_fails() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// How the guard signals a child. Every helper invocation is bounded: spawned, polled with
+/// `try_wait` against a deadline, then killed and reaped if it stalls. The variants with
+/// injectable first-call failure/stall are for harmless test fixtures only.
+#[derive(Clone)]
+enum Signaler {
+    Sudo,
+    Direct,
+    StalledFirstThenDirect(Arc<AtomicUsize>),
+    FailFirstThenDirect(Arc<AtomicUsize>),
+    AlwaysFail,
+}
+
+fn bounded_helper(program: &str, args: &[String], timeout: std::time::Duration) -> Result<(), String> {
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    let mut helper = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match helper.try_wait().map_err(|e| format!("{program} wait: {e}"))? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(format!("{program} {} failed: {status}", args.join(" "))),
+            None if Instant::now() >= deadline => {
+                let _ = helper.kill();
+                let kill_deadline = Instant::now() + std::time::Duration::from_secs(2);
+                while helper.try_wait().ok().flatten().is_none() && Instant::now() < kill_deadline {
+                    thread::sleep(std::time::Duration::from_millis(20));
+                }
+                return Err(format!("{program} cleanup helper exceeded {:?} and was killed", timeout));
+            }
+            None => thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+}
+
+impl Signaler {
+    fn invoke(&self, sig: &str, pid: u32) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        let (program, args, timeout) = match self {
+            Signaler::Sudo => ("sudo", vec!["-n".into(), "kill".into(), sig.into(), pid.to_string()], Duration::from_secs(3)),
+            Signaler::Direct => ("kill", vec![sig.into(), pid.to_string()], Duration::from_secs(3)),
+            Signaler::StalledFirstThenDirect(calls) if calls.fetch_add(1, Ordering::SeqCst) == 0 => {
+                ("sh", vec!["-c".into(), "exec sleep 60".into(), "--".into(), sig.into(), pid.to_string()], Duration::from_millis(300))
+            }
+            Signaler::StalledFirstThenDirect(_) => return Signaler::Direct.invoke(sig, pid),
+            Signaler::FailFirstThenDirect(calls) if calls.fetch_add(1, Ordering::SeqCst) == 0 => {
+                ("false", vec![sig.into(), pid.to_string()], Duration::from_secs(1))
+            }
+            Signaler::FailFirstThenDirect(_) => return Signaler::Direct.invoke(sig, pid),
+            Signaler::AlwaysFail => ("false", vec![sig.into(), pid.to_string()], Duration::from_secs(1)),
+        };
+        bounded_helper(program, &args, timeout)
+    }
+}
+
 /// Scope-owned child lifetime: created immediately after spawn, so readiness failures,
 /// assertions, panics in the capture body and normal return all terminate and reap the
-/// child with bounded waits (SIGINT first, SIGKILL only if it ignores SIGINT).
+/// child with bounded waits covering both the signal helper and the child (SIGINT first,
+/// SIGKILL fallback). Cleanup failures are recorded and reported loudly on Drop.
 struct ProcGuard {
     child: std::process::Child,
-    via_sudo: bool,
+    signaler: Signaler,
     reaped: bool,
+    diagnostics: Arc<Mutex<Vec<String>>>,
 }
 
 impl ProcGuard {
     fn new(child: std::process::Child, via_sudo: bool) -> Self {
-        ProcGuard { child, via_sudo, reaped: false }
+        Self::with_signaler(child, if via_sudo { Signaler::Sudo } else { Signaler::Direct }, Arc::new(Mutex::new(Vec::new())))
     }
 
-    fn signal(&self, sig: &str) -> Result<(), String> {
-        let (program, args) = if self.via_sudo {
-            ("sudo", vec!["-n".to_string(), "kill".to_string(), sig.to_string(), self.child.id().to_string()])
-        } else {
-            ("kill", vec![sig.to_string(), self.child.id().to_string()])
-        };
-        let status = Command::new(program).args(&args).status().map_err(|e| format!("{program}: {e}"))?;
-        if status.success() { Ok(()) } else { Err(format!("{program} {} failed: {status}", args.join(" "))) }
+    fn with_signaler(child: std::process::Child, signaler: Signaler, diagnostics: Arc<Mutex<Vec<String>>>) -> Self {
+        ProcGuard { child, signaler, reaped: false, diagnostics }
+    }
+
+    fn diagnostics(&self) -> Vec<String> {
+        self.diagnostics.lock().unwrap().clone()
+    }
+
+    fn fail(&self, reason: String) -> String {
+        self.diagnostics.lock().unwrap().push(reason.clone());
+        reason
     }
 
     fn stop(&mut self, sig: &str, timeout: std::time::Duration) -> Result<std::process::ExitStatus, String> {
         use std::time::Instant;
         if self.reaped { return Err("child was already reaped".into()); }
-        self.signal(sig)?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+        let started = Instant::now();
+        // An already-exited child is reaped directly, never treated as a signal error.
+        if let Some(status) = self.child.try_wait().map_err(|e| self.fail(e.to_string()))? {
+            self.reaped = true;
+            return Ok(status);
+        }
+        let mut first_error = String::new();
+        if let Err(e) = self.signaler.invoke(sig, self.child.id()) {
+            // The child may have exited while the helper ran (ESRCH): reap it cleanly.
+            if let Some(status) = self.child.try_wait().map_err(|e| self.fail(e.to_string()))? {
                 self.reaped = true;
                 return Ok(status);
             }
-            if Instant::now() >= deadline { break; }
-            thread::sleep(std::time::Duration::from_millis(20));
+            first_error = e;
         }
-        self.signal("-KILL")?;
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        // Total deadline covers the helper's time as well as the child's.
+        let deadline = started + timeout;
         loop {
-            if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+            if let Some(status) = self.child.try_wait().map_err(|e| self.fail(e.to_string()))? {
                 self.reaped = true;
-                return Err(format!("child needed SIGKILL after {sig}, exit {status}"));
+                return if first_error.is_empty() { Ok(status) } else { Err(self.fail(format!("{first_error}; child exited {status}"))) };
             }
             if Instant::now() >= deadline { break; }
             thread::sleep(std::time::Duration::from_millis(20));
         }
-        Err("child did not terminate after SIGINT and SIGKILL".into())
+        // Fallback is attempted even when the first signal failed.
+        let kill_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let kill_error = match self.signaler.invoke("-KILL", self.child.id()) {
+            Ok(()) => String::new(),
+            Err(e) => {
+                if let Some(status) = self.child.try_wait().map_err(|e| self.fail(e.to_string()))? {
+                    self.reaped = true;
+                    return Ok(status);
+                }
+                e
+            }
+        };
+        loop {
+            if let Some(status) = self.child.try_wait().map_err(|e| self.fail(e.to_string()))? {
+                self.reaped = true;
+                let mut parts = Vec::new();
+                if !first_error.is_empty() { parts.push(first_error); }
+                if !kill_error.is_empty() { parts.push(kill_error); }
+                return if parts.is_empty() {
+                    Err(self.fail(format!("child needed SIGKILL after {sig}, exit {status}")))
+                } else {
+                    Err(self.fail(format!("{}; child exited {status}", parts.join("; "))))
+                };
+            }
+            if Instant::now() >= kill_deadline { break; }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err(self.fail(format!(
+            "child {} did not terminate after cleanup (signal: {}; kill: {})",
+            self.child.id(), first_error, kill_error
+        )))
     }
 }
 
 impl Drop for ProcGuard {
     fn drop(&mut self) {
+        if self.reaped { return; }
+        let result = self.stop("-INT", std::time::Duration::from_secs(5));
         if !self.reaped {
-            let _ = self.stop("-INT", std::time::Duration::from_secs(5));
+            let reason = match result {
+                Ok(_) => "child still running after stop".to_string(),
+                Err(e) => e,
+            };
+            let reason = self.fail(format!("DROP cleanup failed for pid {}: {reason}", self.child.id()));
+            eprintln!("rang telemetry test guard: {reason}");
+            if !std::thread::panicking() {
+                panic!("{reason}");
+            }
         }
     }
 }
@@ -827,4 +940,80 @@ fn proc_guard_reaps_child_on_early_failure_and_normal_stop() {
     assert!(result.is_ok(), "normal stop failed: {result:?}");
     assert!(!alive(pid), "guarded child {pid} survived SIGINT and reaping");
     ok("ProcGuard stops and reaps a child within a bounded deadline on the normal path");
+}
+
+/// Bounded failure-path fixtures with harmless children (no sudo/tcpdump): stalled signal
+/// helper, failing signal helper, already-exited child, and observable Drop failure.
+#[test]
+fn proc_guard_bounds_helper_failures_and_reports_drop_failure() {
+    use std::time::{Duration, Instant};
+
+    fn alive(pid: u32) -> bool {
+        // An unreaped zombie is a terminated process, not a live one.
+        if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r.trim()) {
+                return !rest.starts_with('Z');
+            }
+        }
+        Command::new("kill").args(["-0", &pid.to_string()]).status().map(|s| s.success()).unwrap_or(false)
+    }
+
+    // 1. Stalled signal helper is bounded; fallback SIGKILL still reaps the child.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let diag = Arc::new(Mutex::new(Vec::new()));
+    let child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let mut guard = ProcGuard::with_signaler(child, Signaler::StalledFirstThenDirect(calls), Arc::clone(&diag));
+    let start = Instant::now();
+    let err = guard.stop("-INT", Duration::from_secs(1)).err().expect("stalled helper must surface an error");
+    let elapsed = start.elapsed();
+    assert!(err.contains("cleanup helper exceeded") && err.contains("was killed"), "{err}");
+    assert!(elapsed < Duration::from_secs(4), "cleanup exceeded bounded time: {elapsed:?}");
+    assert!(guard.reaped && !alive(pid), "child must be reaped after fallback");
+    assert!(!guard.diagnostics().is_empty(), "cleanup error must be recorded");
+    ok("ProcGuard bounds a stalled signal helper and reaps the child via fallback");
+
+    // 2. Failing signal while the child is alive falls through to fallback and surfaces the error.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let diag = Arc::new(Mutex::new(Vec::new()));
+    let child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let mut guard = ProcGuard::with_signaler(child, Signaler::FailFirstThenDirect(calls), Arc::clone(&diag));
+    let err = guard.stop("-INT", Duration::from_secs(1)).err().expect("failed helper must surface an error");
+    assert!(err.contains("false") && err.contains("child exited"), "{err}");
+    assert!(guard.reaped && !alive(pid), "child must be reaped after fallback");
+    ok("ProcGuard falls through to fallback when the signal helper fails with the child alive");
+
+    // 3. Already-exited child is reaped cleanly even with a failing signal helper.
+    let diag = Arc::new(Mutex::new(Vec::new()));
+    let child = Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap();
+    thread::sleep(Duration::from_millis(150));
+    let mut guard = ProcGuard::with_signaler(child, Signaler::AlwaysFail, Arc::clone(&diag));
+    let status = guard.stop("-INT", Duration::from_secs(1)).expect("already-exited child must be reaped cleanly");
+    assert_eq!(status.code(), Some(7));
+    assert!(guard.reaped && diag.lock().unwrap().is_empty(), "signal helper must not be blamed for an already-exited child");
+    ok("ProcGuard reaps an already-exited child without treating signal failure as an error");
+
+    // 4. Drop failure is observable (loud panic + diagnostic record); fixture cleans up.
+    let diag = Arc::new(Mutex::new(Vec::new()));
+    let mut escaped_pid = 0u32;
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        escaped_pid = child.id();
+        let guard = ProcGuard::with_signaler(child, Signaler::AlwaysFail, Arc::clone(&diag));
+        drop(guard);
+    }));
+    assert!(panicked.is_err(), "Drop must report cleanup failure loudly");
+    let diagnostics = diag.lock().unwrap().clone();
+    assert!(
+        diagnostics.iter().any(|d| d.contains("DROP cleanup failed") && d.contains(&escaped_pid.to_string())),
+        "{diagnostics:?}"
+    );
+    let _ = Command::new("kill").args(["-KILL", &escaped_pid.to_string()]).status();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(escaped_pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(escaped_pid), "fixture must clean up its child");
+    ok("ProcGuard reports Drop cleanup failure loudly with pid and diagnostic record");
 }
