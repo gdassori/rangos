@@ -2,14 +2,18 @@
 (test/qemu.py drive /image/<uki> /work/test/portals.py).
 
 The desktop image boots, a login of the account reaches sway (as in test/desktop.py), and
-then, in that session: PipeWire is up (`pw-cli ls Node`), the wlroots portal answers a
-ScreenCast.CreateSession through the product's portals.conf, and xdg-open on the host
-opens a link with Chromium (a stand-in registered as the default handler: Chromium itself
-is not in the image, D02.5; a real box reaches this same host xdg-open through distrobox's
-host shim). The negative control takes the wlr backend registration away: the ScreenCast
-portal then has no backend and the call fails; putting it back restores the call. The
-Screenshot portal is configured for wlr too, but the frontend registers it only with an
-Access impl backend, which the gtk portal would provide and D08.6 does not install.
+then, in that session: PipeWire is up (`pw-cli ls Node`), the wlroots portal exposes the
+ScreenCast interface through the product's portals.conf and answers a property read and a
+CreateSession request on it (the frontend registers ScreenCast from the wlroots backend;
+Screenshot is configured in portals.conf but is not registered by the frontend without an
+Access impl backend, which D08.6 does not install), and xdg-open on the host opens a link
+with a Chromium stand-in handler (Chromium itself is not in the image, D02.5; a real box
+reaches this same host xdg-open through distrobox's host shim). The negative control takes
+the wlr backend registration away: the ScreenCast property read then finds no backend and
+fails; putting it back restores the answer. The audio daemons stop when the session ends.
+This test does not drive SelectSources/Start/OpenPipeWireRemote or a Screenshot request,
+and does not run a real box or Chromium; see the Linear/PR notes for those owner-gated
+items.
 """
 import os
 import re
@@ -188,10 +192,47 @@ rm -f /tmp/chromium.opened""")
         check("Done-check: xdg-open on the host opens a link with Chromium (stand-in handler)",
               holds and "https://portal.example.test/" in seen, f"{out}\n{seen}")
 
+        # A real ScreenCast.CreateSession with both tokens that 1.22.1 requires:
+        # xdp_session_initable_init asserts on a missing session_handle_token, so a bare
+        # handle_token crashes the frontend. This is the last frontend-dependent check, and
+        # it verifies the frontend survives the call. A full
+        # SelectSources->Start->OpenPipeWireRemote flow needs a persistent D-Bus client to
+        # receive the Response signals and a non-interactive wlroots chooser; see the
+        # Linear/PR notes for the separate end-to-end probe.
+        create = d.in_session("""export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.portal.ScreenCast.CreateSession "{'handle_token': <'t084'>, 'session_handle_token': <'s084'>}" 2>&1
+echo "CREATERC=$?"
+sleep 1
+ps -o pid,args | grep -i portal | grep -v grep
+""", 90)
+        check("ScreenCast.CreateSession with both required tokens returns a request and keeps the frontend alive",
+              "CREATERC=0" in create and "/org/freedesktop/portal/desktop/request/" in create
+              and "/usr/libexec/xdg-desktop-portal" in create, create)
+
         # The session ends its audio daemons with it.
         d.in_session("swaymsg exit")
-        gone = d.root(f"i=0; while pgrep -x pipewire >/dev/null || pgrep -x wireplumber >/dev/null || pgrep -x pipewire-pulse >/dev/null; do i=$((i + 1)); [ $i -lt {int(20 * SLOW)} ] || break; sleep 1; done; pgrep -l -x pipewire; pgrep -l -x wireplumber; echo LOOKED")
+        # The final marker must be LOOKED only when all three daemons are gone; a
+        # surviving pipewire-pulse (or the others) prints TIMEOUT plus the survivors.
+        gone = d.root(f"i=0; while pgrep -x pipewire >/dev/null || pgrep -x wireplumber >/dev/null || pgrep -x pipewire-pulse >/dev/null; do i=$((i + 1)); [ $i -lt {int(20 * SLOW)} ] || break; sleep 1; done; if pgrep -x pipewire >/dev/null || pgrep -x wireplumber >/dev/null || pgrep -x pipewire-pulse >/dev/null; then echo TIMEOUT; pgrep -l -x pipewire; pgrep -l -x wireplumber; pgrep -l -x pipewire-pulse; else echo LOOKED; fi")
         check("the logout ends PipeWire, WirePlumber and pipewire-pulse with the session", gone == "LOOKED", gone)
+
+        # Safe, deterministic fixture: a harmless standalone binary whose comm is
+        # pipewire-pulse must be reported as a survivor (TIMEOUT), never as a clean
+        # LOOKED. /bin/sleep is a busybox symlink (copying it would fail: busybox selects
+        # its applet from argv[0]), so copy the standalone udevadm and run its kernel
+        # event monitor, which stays alive without touching the system. Killed in finally.
+        d.root("""cp /bin/udevadm /tmp/pipewire-pulse
+/tmp/pipewire-pulse monitor --kernel </dev/null >/dev/null 2>&1 &
+echo $! > /tmp/pipewire-pulse.pid
+sleep 1
+ps -o pid,comm -p $(cat /tmp/pipewire-pulse.pid)
+""")
+        try:
+            fixture = d.root(f"i=0; while pgrep -x pipewire >/dev/null || pgrep -x wireplumber >/dev/null || pgrep -x pipewire-pulse >/dev/null; do i=$((i + 1)); [ $i -lt {int(2 * SLOW)} ] || break; sleep 1; done; if pgrep -x pipewire >/dev/null || pgrep -x wireplumber >/dev/null || pgrep -x pipewire-pulse >/dev/null; then echo TIMEOUT; else echo LOOKED; fi")
+            check("fixture: a surviving pipewire-pulse is detected as TIMEOUT, not LOOKED",
+                  "TIMEOUT" in fixture.split() and "LOOKED" not in fixture.split(), fixture)
+        finally:
+            d.root("kill $(cat /tmp/pipewire-pulse.pid) 2>/dev/null; pkill -x pipewire-pulse 2>/dev/null; rm -f /tmp/pipewire-pulse /tmp/pipewire-pulse.pid")
         print("portals.py: the end", flush=True)
         return 1 if fails else 0
     finally:
