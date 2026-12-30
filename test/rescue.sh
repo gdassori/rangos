@@ -44,7 +44,7 @@ rustc -O --edition 2021 -o "$checker" "$TESTDIR/rescue-check.rs"
 
 # --- 1: a classic installed disk, with restic for the backup repository ---
 (
-	export PACKAGES_EXTRA=restic SIZE_MIB=1536
+	export PACKAGES_EXTRA=restic SIZE_MIB=1536 USERPASS_OUT="$userpassf"
 	"$TESTDIR/mkinstalled.sh" "$img" "$passf" >/dev/null
 )
 echo "RESCUE|build=installed disk built"
@@ -54,9 +54,12 @@ script2=$(sed -e "s|@USER@|$DEFAULT_USER|g" -e "s|@PROOF@|$PROOF|g" <<'GUEST'
 export HOME="/home/@USER@"
 printf '%s\n' '@PROOF@' > "$HOME/rescue-proof.txt"
 sha256sum "$HOME/rescue-proof.txt"
-doas sh -c 'mkdir -p /srv/rescue-repo && rang backup init /srv/rescue-repo >/dev/null 2>&1 && rang backup run'
+doas sh -c 'mkdir -p /srv/rescue-repo && rang backup init /srv/rescue-repo >/dev/null 2>&1 && rang backup run' >/dev/null 2>&1
 echo "BACKUP-RC=$?"
+# Flush the backup config, snapshot and the deletion before the deliberate dirty write.
+sync
 rm -f "$HOME/rescue-proof.txt"
+sync
 # An unsynced write just before the power cut: the ext4 journal is left needing recovery,
 # so fsck.ext4 has a real repair to do when the live session opens the volume.
 dd if=/dev/urandom of=/tmp/rescue-unsynced bs=1M count=8 2>/dev/null
@@ -97,12 +100,13 @@ trap cleanup EXIT
 $T new-session -d -x 120 -y 40 -s w '/usr/libexec/os/installer-wizard'
 screen() { $T capture-pane -p -S -500 -t w; }
 wait_for() {
-	_s=$1 _n=$(( $1 * 5 ))
+	_s=$2 _n=$(( $1 * 5 ))
 	while [ "$_n" -gt 0 ]; do
 		screen | grep -qF -- "$_s" && return 0
 		_n=$((_n - 1)); sleep 0.2
 	done
 	echo "RESCUE|wait_failed=$_s"
+	screen | sed 's/^ *//; s/ *$//' | grep -v '^$' | sed 's/^/RESCUE|screen=/'
 	return 1
 }
 wait_for 20 'Press Enter to start.' || exit 1
@@ -116,22 +120,28 @@ wait_for 20 'Type u and Enter to unlock and repair, or Enter for the installer:'
 echo "RESCUE|offer=yes"
 $T send-keys -t w -l u
 $T send-keys -t w Enter
-wait_for 20 "Enter passphrase for $part: " || exit 1
+wait_for 20 "Enter passphrase for $part:" || exit 1
 echo "RESCUE|prompt=yes"
 $T load-buffer -b secret "$PASS" && $T paste-buffer -b secret -t w && $T send-keys -t w Enter
-wait_for 90 'mounted read-write at /mnt' || { echo "RESCUE|unlock_failed=1"; exit 1; }
+wait_for 90 'The installed system is unlocked, checked and mounted read-write at /mnt.' || { echo "RESCUE|unlock_failed=1"; exit 1; }
 screen | grep -F 'os-rescue: ' | sed 's/^ *//; s/ *$//' | sed 's/^/RESCUE|wizard=/'
 screen | grep -E '^'"$ID"'-root: ' | sed 's/^ *//; s/ *$//' | sed 's/^/RESCUE|fsck_line=/'
-echo "RESCUE|mount=$(awk '$2 == "/mnt" { print $1, $3 }' /proc/mounts)"
+echo "RESCUE|mount=$(awk '$2 == "/mnt" { print $1, $3, $4 }' /proc/mounts)"
 echo "RESCUE|list_open=$(os-rescue list)"
 
-# The backup snapshot on the installed disk is reached through the mounted root.
+# The backup repository on the installed disk is reached at the location the installed
+# system recorded, as docs/recovery.md step 4 says (a symlink stands for mounting the disk
+# that holds it).
+mkdir -p /srv
+ln -s /mnt/srv/rescue-repo /srv/rescue-repo
 PATH="$PATH:/mnt/usr/bin" rang backup --root /mnt restore latest "/home/@USER@/rescue-proof.txt" >/tmp/rescue-restore.log 2>&1
 echo "RESCUE|restore_rc=$?"
+sed 's/^/RESCUE|restore_log=/' /tmp/rescue-restore.log
 echo "RESCUE|restored=$(cat "/mnt/home/@USER@/rescue-proof.txt" 2>/dev/null || true)"
 echo "RESCUE|restored_sha=$(sha256sum < "/mnt/home/@USER@/rescue-proof.txt" 2>/dev/null | cut -d' ' -f1 || true)"
 
 # The installer's erase path did not run: ESP and GPT are still there.
+mkdir -p /tmp/esp-check
 if mount -t vfat -o ro "$disk"1 /tmp/esp-check 2>/dev/null; then
 	if [ -f /tmp/esp-check/Alpine/linux-lts.efi ]; then echo "RESCUE|esp_file=yes"; else echo "RESCUE|esp_file=no"; fi
 	umount /tmp/esp-check

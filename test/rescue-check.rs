@@ -61,11 +61,16 @@ fn main() -> ExitCode {
     );
     check(
         fields.get("fsck_line").is_some_and(|v| v.iter().any(|l| {
-            l.contains(&root) && (l.contains("clean") || l.contains("FILE SYSTEM WAS MODIFIED"))
+            l.contains(&root)
+                && ["recovering journal", "clean", "FILE SYSTEM WAS MODIFIED", "Clearing orphaned inode"]
+                    .iter().any(|w| l.contains(w))
         })),
         "fsck.ext4's own report is shown on the wizard's console",
     );
-    check(get("mount") == "/dev/mapper/os-rescue ext4 rw", "the rescue root is mounted read-write from our mapping");
+    check(
+        get("mount").starts_with("/dev/mapper/os-rescue ext4 rw"),
+        "the rescue root is mounted read-write from our mapping",
+    );
     check(get("list_open") == "/dev/vda /dev/vda2 open", "os-rescue list reports the mapping as open while the session is using it");
 
     // Backup restore from the live session against the mounted root.
