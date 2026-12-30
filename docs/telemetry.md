@@ -220,7 +220,10 @@ With `RANG_TELEMETRY_PCAP=1` it additionally runs a real packet capture on `lo` 
 `sudo -n tcpdump -i lo -n -U -w <pcap> 'host 127.0.0.1 and port <port>'`, stopped with SIGINT
 and counted with `sudo -n tcpdump -nn -r <pcap>`. A positive control on a separate port first
 proves the capture pipeline sees packets (otherwise the test fails); the endpoint filter must
-then yield zero captured packets.
+then yield zero captured packets. The tcpdump/sudo child is owned by a scope guard that
+always terminates and reaps it with bounded waits (SIGINT first, SIGKILL if needed) even on
+an early failure; the child's exit status and the pcap header/read integrity are checked
+before a zero count is accepted.
 
 The 10-minute run was executed on 2026-12-30 with:
 

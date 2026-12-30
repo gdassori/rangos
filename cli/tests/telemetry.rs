@@ -467,21 +467,81 @@ fn preview_is_emitted_before_send_even_when_send_fails() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Scope-owned child lifetime: created immediately after spawn, so readiness failures,
+/// assertions, panics in the capture body and normal return all terminate and reap the
+/// child with bounded waits (SIGINT first, SIGKILL only if it ignores SIGINT).
+struct ProcGuard {
+    child: std::process::Child,
+    via_sudo: bool,
+    reaped: bool,
+}
+
+impl ProcGuard {
+    fn new(child: std::process::Child, via_sudo: bool) -> Self {
+        ProcGuard { child, via_sudo, reaped: false }
+    }
+
+    fn signal(&self, sig: &str) -> Result<(), String> {
+        let (program, args) = if self.via_sudo {
+            ("sudo", vec!["-n".to_string(), "kill".to_string(), sig.to_string(), self.child.id().to_string()])
+        } else {
+            ("kill", vec![sig.to_string(), self.child.id().to_string()])
+        };
+        let status = Command::new(program).args(&args).status().map_err(|e| format!("{program}: {e}"))?;
+        if status.success() { Ok(()) } else { Err(format!("{program} {} failed: {status}", args.join(" "))) }
+    }
+
+    fn stop(&mut self, sig: &str, timeout: std::time::Duration) -> Result<std::process::ExitStatus, String> {
+        use std::time::Instant;
+        if self.reaped { return Err("child was already reaped".into()); }
+        self.signal(sig)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+                self.reaped = true;
+                return Ok(status);
+            }
+            if Instant::now() >= deadline { break; }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.signal("-KILL")?;
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
+                self.reaped = true;
+                return Err(format!("child needed SIGKILL after {sig}, exit {status}"));
+            }
+            if Instant::now() >= deadline { break; }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err("child did not terminate after SIGINT and SIGKILL".into())
+    }
+}
+
+impl Drop for ProcGuard {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.stop("-INT", std::time::Duration::from_secs(5));
+        }
+    }
+}
+
 /// Runs `sudo -n tcpdump -i lo` on `filter` into `pcap` while `prepare` executes, then
-/// stops it with SIGINT and counts the packets in the pcap with `tcpdump -nn -r`.
-/// Returns (packet count, exact tcpdump command).
+/// stops it with SIGINT through a scope-owned guard and counts the packets in the pcap
+/// with `tcpdump -nn -r`. Returns (packet count, exact tcpdump command).
 fn tcpdump_pcap_capture(filter: &str, pcap: &PathBuf, prepare: impl FnOnce()) -> (u64, String) {
     use std::process::Stdio;
     use std::time::Duration;
 
     let log = pcap.with_extension("log");
     let cmd = format!("sudo -n tcpdump -i lo -n -U -w {} '{}'", pcap.display(), filter);
-    let mut child = Command::new("sudo")
+    let child = Command::new("sudo")
         .args(["-n", "tcpdump", "-i", "lo", "-n", "-U", "-w", pcap.to_str().unwrap(), filter])
         .stdout(Stdio::inherit())
         .stderr(Stdio::from(fs::File::create(&log).unwrap()))
         .spawn()
         .expect("start sudo -n tcpdump");
+    let mut guard = ProcGuard::new(child, true);
     let mut ready = false;
     for _ in 0..100 {
         if fs::read_to_string(&log).unwrap_or_default().contains("listening on lo") {
@@ -496,11 +556,25 @@ fn tcpdump_pcap_capture(filter: &str, pcap: &PathBuf, prepare: impl FnOnce()) ->
     thread::sleep(Duration::from_millis(500));
     prepare();
     thread::sleep(Duration::from_millis(300));
-    let stopped = Command::new("sudo").args(["-n", "kill", "-INT", &child.id().to_string()]).status().unwrap();
-    assert!(stopped.success(), "could not signal tcpdump");
-    child.wait().unwrap();
+    let status = match guard.stop("-INT", Duration::from_secs(10)) {
+        Ok(status) => status,
+        Err(e) => panic!("tcpdump did not exit cleanly after SIGINT: {e}; log: {}", fs::read_to_string(&log).unwrap_or_default()),
+    };
+    assert!(status.success(), "tcpdump exited with {status} instead of a clean SIGINT exit; log: {}", fs::read_to_string(&log).unwrap_or_default());
+
+    // Verify the capture's integrity before trusting a zero packet count.
+    let meta = fs::metadata(pcap).unwrap_or_else(|e| panic!("pcap {} missing: {e}", pcap.display()));
+    assert!(meta.len() >= 24, "pcap {} has only {} bytes (no valid header)", pcap.display(), meta.len());
+    let head = fs::read(pcap).unwrap();
+    let magic = &head[..4];
+    assert!(
+        magic == b"\xd4\xc3\xb2\xa1" || magic == b"\xa1\xb2\xc3\xd4" || magic == b"\x0a\x0d\x0d\x0a",
+        "pcap {} has an invalid header magic", pcap.display()
+    );
     let dump = Command::new("sudo").args(["-n", "tcpdump", "-nn", "-r", pcap.to_str().unwrap()]).output().unwrap();
-    assert!(dump.status.success(), "tcpdump -r failed: {}", String::from_utf8_lossy(&dump.stderr));
+    let dump_err = String::from_utf8_lossy(&dump.stderr);
+    assert!(dump.status.success(), "tcpdump -r failed: {dump_err}");
+    assert!(!dump_err.contains("truncated") && !dump_err.contains("bad dump"), "pcap is incomplete: {dump_err}");
     let count = String::from_utf8_lossy(&dump.stdout).lines()
         .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
         .count() as u64;
@@ -718,4 +792,39 @@ fn forget_reports_local_cleanup_failure_accurately() {
     assert_eq!(json.get("partial"), Some(&Value::Bool(true)));
     ok("a local cleanup error reports partial failure, nonzero exit, no cleared claim, and persisted rotation");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Safe fixture for the capture lifecycle guard: a harmless `sleep 30` child is owned by
+/// ProcGuard and must be terminated and reaped even when an early readiness failure panics,
+/// and on the normal stop path (including a bounded termination check).
+#[test]
+fn proc_guard_reaps_child_on_early_failure_and_normal_stop() {
+    use std::time::{Duration, Instant};
+
+    fn alive(pid: u32) -> bool {
+        Command::new("kill").args(["-0", &pid.to_string()]).status().map(|s| s.success()).unwrap_or(false)
+    }
+
+    let mut pid = 0u32;
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        pid = child.id();
+        let _guard = ProcGuard::new(child, false);
+        panic!("simulated readiness failure");
+    }));
+    assert!(panicked.is_err());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(pid), "guarded child {pid} survived an early failure");
+    ok("ProcGuard terminates and reaps a child on an early readiness failure (harmless sleep fixture)");
+
+    let child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let mut guard = ProcGuard::new(child, false);
+    let result = guard.stop("-INT", Duration::from_secs(5));
+    assert!(result.is_ok(), "normal stop failed: {result:?}");
+    assert!(!alive(pid), "guarded child {pid} survived SIGINT and reaping");
+    ok("ProcGuard stops and reaps a child within a bounded deadline on the normal path");
 }
