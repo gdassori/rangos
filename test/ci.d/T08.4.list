@@ -1,2 +1,2 @@
-# T08.4: portals and boxed apps (D08.6): the portal set in the recipe and lock, PipeWire nodes in the session (pw-cli ls Node), the ScreenCast portal property read and CreateSession through the wlroots backend and its negative control, a host xdg-open stand-in dispatch, and audio-daemon cleanup on logout (one boot of the desktop image).
+# T08.4: portals and boxed apps (D08.6): the portal set in the recipe and lock, PipeWire nodes in the session (pw-cli ls Node), the ScreenCast portal property read and CreateSession request initiation through the wlroots backend (unchanged frontend PID) and its negative control, a host xdg-open stand-in dispatch, and audio-daemon cleanup on logout (one boot of the desktop image).
 test/portals.sh

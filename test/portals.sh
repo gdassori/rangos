@@ -1,10 +1,10 @@
 #!/bin/sh
 # T08.4 end-to-end: portals and boxed apps (D08.6). First what the recipe and the lock say
 # (no VM), then the desktop image in a VM (test/portals.py): PipeWire nodes in the
-# session, the ScreenCast portal property read and CreateSession through the wlroots
-# backend and its negative control, a host xdg-open stand-in dispatch, and
-# audio-daemon cleanup on logout. Needs the desktop image (./build.sh all of that
-# variant; built here if it is missing).
+# session, the ScreenCast portal property read and CreateSession request initiation
+# through the wlroots backend (with unchanged frontend PID) and its negative control,
+# a host xdg-open stand-in dispatch, and audio-daemon cleanup on logout. Needs the
+# desktop image (./build.sh all of that variant; built here if it is missing).
 set -u
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
