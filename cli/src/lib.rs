@@ -43,6 +43,7 @@ mod remote;
 pub mod repair;
 mod sandbox;
 pub mod session;
+pub mod session_audio;
 mod sha256;
 mod sub;
 pub mod theme;

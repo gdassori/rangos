@@ -1399,7 +1399,7 @@ LOGINCONF
 install_desktop() {
 	share=/usr/share/$PRODUCT_ID
 	[ -d "$target$share" ] || { mkdir -p "$target$share" && chmod 755 "$target$share"; } || die "cannot create $target$share"
-	for f in /usr/libexec/os/session-sway /usr/libexec/os/os-session-audio /usr/libexec/os/os-portal-wlr "$share/desktop.packages" "$share/sway/config" "$share/xdg/foot/foot.ini" \
+	for f in /usr/libexec/os/session-sway /usr/libexec/os/os-portal-wlr "$share/desktop.packages" "$share/sway/config" "$share/xdg/foot/foot.ini" \
 		"$share/xdg/foot/launcher.ini" "$share/xdg/xdg-desktop-portal/portals.conf" \
 		"$share/dbus-1/services/org.freedesktop.impl.portal.desktop.wlr.service" "$share"/wallpaper/*.png; do
 		[ "$f" != "$share/wallpaper/*.png" ] || continue
@@ -1408,6 +1408,7 @@ install_desktop() {
 		[ ! -x "$f" ] || mode=755
 		(umask 022 && mkdir -p "$target${f%/*}") && install -o 0 -g 0 -m "$mode" "$f" "$target$f" || die "cannot copy $f to $target"
 	done
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/os-session-audio" || die "cannot link os-session-audio to $target"
 }
 
 # install_doas (T03.4, D03.4): how the person at the terminal becomes root: `doas <command>`,

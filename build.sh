@@ -971,7 +971,7 @@ rootfs() {
     sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/session-sway > "$OUT/rootfs/usr/libexec/os/session-sway" &&
     chmod 755 "$OUT/rootfs/usr/libexec/os/session-sway" &&
     install -m 644 cli/data/session/portals.conf "$OUT/rootfs/$share/xdg/xdg-desktop-portal/portals.conf" &&
-    install -m 755 cli/data/session/os-session-audio "$OUT/rootfs/usr/libexec/os/os-session-audio" &&
+    ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-session-audio" &&
     install -m 755 cli/data/session/os-portal-wlr "$OUT/rootfs/usr/libexec/os/os-portal-wlr" &&
     install -m 644 cli/data/session/wlr-portal.service "$OUT/rootfs/$share/dbus-1/services/org.freedesktop.impl.portal.desktop.wlr.service" &&
     desktop_packages > "$OUT/rootfs/$share/desktop.packages" || return 1

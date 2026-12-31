@@ -124,16 +124,16 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     [ "$(ls -A "$1" | grep -c .)" -eq "$n" ]
   }
   # desktop <directory>: the session files of the desktop (T08.22, T08.4) are in it as on the medium, the
-  # wallpapers only where the medium has them (core-vm has none), and session-sway, os-session-audio
-  # and os-portal-wlr are in the tree.
+  # wallpapers only where the medium has them (core-vm has none), and session-sway and os-portal-wlr
+  # are in the tree; os-session-audio is the rang binary under its second name (a symlink, as on the medium).
   desktop() {
     same_files "$1/sway" "$medium/sway" '*' && same_files "$1/xdg/foot" "$medium/xdg/foot" '*' &&
       same_files "$1/xdg/xdg-desktop-portal" "$medium/xdg/xdg-desktop-portal" '*' &&
       same_files "$1/dbus-1/services" "$medium/dbus-1/services" '*' &&
-      [ "$(stat -c '%u:%g %a' "$1/xdg" "$1/xdg/xdg-desktop-portal" "$1/dbus-1" "$1/dbus-1/services" "$1/desktop.packages" "$1/../../libexec/os/session-sway" "$1/../../libexec/os/os-session-audio" "$1/../../libexec/os/os-portal-wlr" | tr '\n' ' ')" = "0:0 755 0:0 755 0:0 755 0:0 755 0:0 644 0:0 755 0:0 755 0:0 755 " ] &&
+      [ "$(stat -c '%u:%g %a' "$1/xdg" "$1/xdg/xdg-desktop-portal" "$1/dbus-1" "$1/dbus-1/services" "$1/desktop.packages" "$1/../../libexec/os/session-sway" "$1/../../libexec/os/os-portal-wlr" | tr '\n' ' ')" = "0:0 755 0:0 755 0:0 755 0:0 755 0:0 644 0:0 755 0:0 755 " ] &&
       [ "$(ls -A "$1/xdg")" = "$(printf 'foot\nxdg-desktop-portal')" ] && cmp -s "$medium/desktop.packages" "$1/desktop.packages" &&
       cmp -s /usr/libexec/os/session-sway "$1/../../libexec/os/session-sway" &&
-      cmp -s /usr/libexec/os/os-session-audio "$1/../../libexec/os/os-session-audio" &&
+      [ -L "$1/../../libexec/os/os-session-audio" ] && [ "$(readlink "$1/../../libexec/os/os-session-audio")" = /usr/bin/rang ] &&
       cmp -s /usr/libexec/os/os-portal-wlr "$1/../../libexec/os/os-portal-wlr" &&
       if [ -d "$medium/wallpaper" ]; then same_files "$1/wallpaper" "$medium/wallpaper" '*'; else [ ! -e "$1/wallpaper" ]; fi
   }
@@ -179,9 +179,9 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     echo "  rc=$rc"; echo "$before" | sed 's/^/  before| /'; others "$a" | sed 's/^/  after | /'
   fi
   if copied "$a" && context "$t/a"; then
-    ok "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway, os-session-audio and os-portal-wlr: 755; portals.conf and the wlr portal service included); agent and /etc/claude-code are there, all of both root's"
+    ok "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway and os-portal-wlr: 755; os-session-audio linked to the rang binary; portals.conf and the wlr portal service included); agent and /etc/claude-code are there, all of both root's"
   else
-    bad "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway, os-session-audio and os-portal-wlr: 755; portals.conf and the wlr portal service included); agent and /etc/claude-code are there, all of both root's"
+    bad "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway and os-portal-wlr: 755; os-session-audio linked to the rang binary; portals.conf and the wlr portal service included); agent and /etc/claude-code are there, all of both root's"
     ls -lanR "$a" "$t/a/etc" 2>&1 | head -n 60 | sed 's/^/  /'
   fi
 
