@@ -58,3 +58,34 @@ acceptance requires both actual responses.
 Scope excluded: production agent registration, arbitrary task execution,
 provider authentication, Anthropic wire format, local model acceptance,
 static musl measurement and the wider T06.10/T06.11/T06.13 Done-checks.
+
+## OpenCode Console relay (GUI-242)
+
+The separate `smith-opencode-demo` executable drives the reviewed four-turn
+file demo through OpenCode Console's OpenAI-compatible Chat Completions API.
+Build both sibling binaries with the locked offline Cargo build above. This
+relay is explicitly invoked only from an already approved, reviewed main-only
+execution context. It does not acquire credentials, exchange OIDC tokens, or
+configure a workflow or service account. The approved caller must supply its
+short-lived OpenCode authorization and select an enabled Console model that
+supports native tool calling. Do not run it against PR code with credentials.
+
+The relay uses the system TLS client at `/usr/bin/curl`, a fixed Console HTTPS
+endpoint, one request at a time, no redirects, bounded input/output, curl
+connect/transfer deadlines and bounded Smith pipe/exit waits, and no retries.
+Curl itself is trusted to enforce its transfer deadline; the reviewed execution
+context must also impose an overall job deadline. An empty private scratch root
+is checked after both success and ordinary rejection. It accepts a response only
+with HTTP 200 and an exact reported model match; provider aliases or missing
+model identity fail closed. The Smith child does not inherit the relay's
+credential environment. The relay records only turn number, elapsed HTTP
+round-trip time, and total tokens if present; the existing Smith summary records
+independently verified file operations. A nonzero exit is a failed demo.
+
+The integration tests start the actual Smith executable with synthetic provider
+responses: `cargo test --manifest-path smith/Cargo.toml --locked --offline`.
+Those tests verify the local subprocess boundary and protocol, not external
+provider availability or authentication. Live acceptance is separate and
+requires a legitimately authorized execution context and observed provider
+responses. The model is forced to the expected tool per turn; this is a native
+call smoke test, not free tool selection.
