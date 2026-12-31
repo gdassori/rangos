@@ -13,12 +13,6 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::process::ExitCode;
 
-/// The exact NUL-record selector used by test/portals-guest.sh: xargs -0 hands each
-/// /proc/<pid>/environ record to this shell loop as one argv, newlines inside other
-/// variables included, and only an XDG_CONFIG_DIRS record is printed.
-const COLLECTOR: &str =
-    r#"for rec do case "$rec" in XDG_CONFIG_DIRS=*) printf "%s\n" "${rec#XDG_CONFIG_DIRS=}";; esac; done"#;
-
 #[derive(Debug, Default)]
 struct Fields<'a>(HashMap<&'a str, Vec<&'a str>>);
 
@@ -169,10 +163,15 @@ fn check_static(root: &str, _id: &str, out: &mut Vec<(bool, String)>) {
         "the wlroots portal backend is started through the product's wrapper (the bus predates sway's socket)",
     );
     let guest = text(root, "test/portals-guest.sh");
+    let collector = text(root, "test/portals-collector.rs");
     check(
         out,
-        guest.contains(COLLECTOR) && guest.contains("xargs -0") && !guest.contains("frontend_env"),
-        "the portals guest selects only the required XDG_CONFIG_DIRS record, preserving NUL record boundaries",
+        guest.contains("os-env-collector")
+            && !guest.contains("xargs")
+            && !guest.contains("frontend_env")
+            && collector.contains("XDG_CONFIG_DIRS=")
+            && collector.contains("split(|&b| b == 0)"),
+        "the portals guest runs the Rust env collector (no xargs/shell selection or full environment output)",
     );
 }
 
@@ -228,6 +227,7 @@ fn check_transcript(input: &str, id: &str) -> Vec<(bool, String)> {
         Err(e) => check(&mut out, false, format!("Done-check: the ScreenCast portal answers through the wlroots backend: {e}")),
     }
 
+    one(&mut out, "helper_mounted", "yes", "the Rust environment collector helper was mounted in the guest");
     let env = f.all("frontend_config_dirs");
     check(
         &mut out,
@@ -358,6 +358,7 @@ mod tests {
             "PORTALS|iface_out=  interface org.freedesktop.portal.ScreenCast",
             "PORTALS|cast_line=busctl value",
             "PORTALS|cast_line=CALLRC=0",
+            "PORTALS|helper_mounted=yes",
             "PORTALS|frontend_config_dirs=/usr/share/rangos-test/xdg:/etc/xdg",
             "PORTALS|cast_no_backend_line=busctl error",
             "PORTALS|cast_no_backend_line=CALLRC=1",
@@ -509,28 +510,10 @@ mod tests {
     }
 
     #[test]
-    fn collector_preserves_nul_record_boundaries_with_a_multiline_unrelated_value() {
-        use std::process::{Command, Stdio};
-        let base = std::env::temp_dir().join(format!("portals-collector-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let env = base.join("environ");
-        // An unrelated variable whose value contains a newline and a line that looks like
-        // the required record, followed by the real XDG_CONFIG_DIRS record.
-        let records: &[u8] =
-            b"UNRELATED=first\nXDG_CONFIG_DIRS=/not-the-frontend\nrest\0XDG_CONFIG_DIRS=/usr/share/rangos-test/xdg:/etc/xdg\0LANG=C\0";
-        std::fs::write(&env, records).unwrap();
-        let input = std::fs::File::open(&env).unwrap();
-        let output = Command::new("xargs")
-            .args(["-0", "sh", "-c", COLLECTOR, "sh"])
-            .stdin(Stdio::from(input))
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "collector failed: {:?}", output);
-        let text = String::from_utf8_lossy(&output.stdout);
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines, vec!["/usr/share/rangos-test/xdg:/etc/xdg"], "unexpected collector output {text:?}");
-        assert!(!text.contains("/not-the-frontend"), "multiline unrelated value leaked: {text:?}");
-        let _ = std::fs::remove_dir_all(&base);
+    fn missing_or_wrong_collector_mount_fails_the_observation() {
+        let t = good().replace("PORTALS|helper_mounted=yes\n", "");
+        fails_with(&t, "Rust environment collector helper was mounted");
+        let t = good().replace("PORTALS|helper_mounted=yes", "PORTALS|helper_mounted=no");
+        fails_with(&t, "Rust environment collector helper was mounted");
     }
 }

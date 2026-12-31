@@ -17,7 +17,14 @@ def recipe(name):
 
 def main(q, image):
     user, product = recipe("DEFAULT_USER"), recipe("PRODUCT_ID")
-    vm = q.Vm(image, gpu=True, extra=["-vga", "none"])
+    # The read-only helper drive carries the small Rust env collector for the guest; the
+    # boot medium is the first virtio disk, this is the second.
+    extra = [
+        "-vga", "none",
+        "-drive", "file=fat:rw:/work/out/test/portals-helper,format=raw,if=none,id=portalshelper",
+        "-device", "virtio-blk-pci,drive=portalshelper",
+    ]
+    vm = q.Vm(image, gpu=True, extra=extra)
     try:
         if not vm.wait_for(r"(?m)^OS-READY", q.BOOT_TIMEOUT) or not q.prime(vm):
             print("PORTALS|boot=no", flush=True)

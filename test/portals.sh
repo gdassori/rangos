@@ -6,8 +6,10 @@
 # recipe and lock, the shipped portals.conf/session-sway/os-session-audio files, PipeWire
 # nodes in the session, the ScreenCast portal property read and CreateSession request
 # initiation through the wlroots backend (unchanged frontend PID) and its negative control,
-# a host xdg-open stand-in dispatch, and audio-daemon cleanup on logout. Needs the desktop
-# image (./build.sh all of that variant; built here if it is missing).
+# a host xdg-open stand-in dispatch, and audio-daemon cleanup on logout. The small Rust
+# collector test/portals-collector.rs reads the frontend's environ on stdin and is attached
+# read-only to the VM. Needs the desktop image (./build.sh all of that variant; built here
+# if it is missing).
 set -eu
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
@@ -16,16 +18,25 @@ ROOT=$(dirname "$TESTDIR")
 mkdir -p "$ROOT/out/test"
 checker="$ROOT/out/test/portals-check"
 checker_tests="$ROOT/out/test/portals-check-tests"
-cleanup() { rm -f "$checker" "$checker_tests"; }
+collector_tests="$ROOT/out/test/portals-collector-tests"
+helperdir="$ROOT/out/test/portals-helper"
+cleanup() { rm -f "$checker" "$checker_tests" "$collector_tests"; rm -rf "$helperdir"; }
 trap cleanup EXIT
 cleanup
+mkdir -p "$helperdir"
 
-# Substantive checker regressions in Rust: missing markers, failed evidence, negative
-# control, unchanged frontend PID and the logout fixture predicate.
+# Substantive checker and collector regressions in Rust: missing markers, failed evidence,
+# negative control, unchanged frontend PID, logout fixture and synthetic NUL records
+# (multiline unrelated value, missing value).
 rustc --test --edition 2021 -o "$checker_tests" "$TESTDIR/portals-check.rs"
 "$checker_tests" >/dev/null
 echo "ok   - Rust portals checker regression fixtures pass (missing marker, negative control, frontend PID, logout fixture)"
 rustc -O --edition 2021 -o "$checker" "$TESTDIR/portals-check.rs"
+rustc --test --edition 2021 -o "$collector_tests" "$TESTDIR/portals-collector.rs"
+"$collector_tests" >/dev/null
+echo "ok   - Rust portal env collector fixtures pass (multiline unrelated value, missing value, multiple records)"
+rustc -O --edition 2021 -C opt-level=z -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -C target-feature=+crt-static \
+	-o "$helperdir/os-env-collector" "$TESTDIR/portals-collector.rs"
 
 cd "$ROOT" || exit 1
 . "$TESTDIR/common.sh"

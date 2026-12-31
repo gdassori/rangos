@@ -109,16 +109,25 @@ printf '%s\n' "$out" | emit iface_out
 out=$(cast_call)
 printf '%s\n' "$out" | emit cast_line
 
-# --- the portal frontend environment: only the required XDG_CONFIG_DIRS record ---
-# xargs -0 keeps the NUL record boundaries of /proc/<pid>/environ, so a newline inside
-# another variable's value cannot be mistaken for the XDG_CONFIG_DIRS record.
-out=$(in_session <<'EOS'
-for p in $(pgrep -f '^/usr/libexec/xdg-desktop-portal$' 2>/dev/null); do
-  xargs -0 sh -c 'for rec do case "$rec" in XDG_CONFIG_DIRS=*) printf "%s\n" "${rec#XDG_CONFIG_DIRS=}";; esac; done' sh < /proc/$p/environ 2>/dev/null
+# --- the portal frontend environment: the Rust collector reads environ on stdin ---
+# The helper is a small static Rust binary on a read-only FAT drive attached to this VM
+# (test/portals.py); it reads NUL-delimited records directly and emits only XDG_CONFIG_DIRS.
+# No other environment record reaches stdout, stdout logs or process arguments.
+mkdir -p /mnt/portals-helper
+helper=/mnt/portals-helper/os-env-collector
+mounted=no
+for dev in /dev/vdb /dev/vda /dev/vdc; do
+	[ -b "$dev" ] || continue
+	if mount -t vfat -o ro,umask=022 "$dev" /mnt/portals-helper 2>/dev/null; then
+		if [ -f "$helper" ]; then mounted=yes; break; fi
+		umount /mnt/portals-helper 2>/dev/null
+	fi
 done
-EOS
-)
-printf '%s\n' "$out" | emit frontend_config_dirs
+say helper_mounted "$mounted"
+if [ "$mounted" = yes ]; then
+	out=$(for p in $(pgrep -f '^/usr/libexec/xdg-desktop-portal$' 2>/dev/null); do "$helper" < "/proc/$p/environ" 2>/dev/null; done)
+	printf '%s\n' "$out" | emit frontend_config_dirs
+fi
 
 # --- negative control: without the wlr backend registration the read finds no backend ---
 mv /usr/share/xdg-desktop-portal/portals/wlr.portal /tmp/wlr.portal.held
