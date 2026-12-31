@@ -51,7 +51,8 @@ impl History {
     pub fn frecency(&self, now: i64) -> HashMap<(&str, &str), f32> {
         let mut out: HashMap<(&str, &str), f32> = HashMap::new();
         for l in &self.launches {
-            let age_days = (now - l.time).max(0) as f64 / 86400.0;
+            // Saturation keeps future dates at zero age and very old dates at zero weight.
+            let age_days = now.saturating_sub(l.time).max(0) as f64 / 86400.0;
             *out.entry((l.kind.as_str(), l.key.as_str())).or_default() += 0.5f64.powf(age_days / HALF_LIFE_DAYS) as f32;
         }
         out
@@ -165,6 +166,36 @@ mod tests {
         assert!((f[&("program", "later")] - 1.0).abs() < 1e-6);
         assert!(!f.contains_key(&("program", "bad")));
         assert_eq!(h.lines(), ["later", "wifi", "tmux a", "tmux"]);
+    }
+
+    #[test]
+    fn frecency_keeps_ancient_dates_below_recent_ones() {
+        let now = 1_000 * DAY;
+        let h = History::parse(&format!(
+            "{}\tprogram\told\told\n{}\tprogram\trecent\trecent\n{}\tprogram\tfuture\tfuture\n",
+            i64::MIN,
+            now - 10 * DAY,
+            i64::MAX,
+        ));
+        assert_eq!(h.launches.len(), 3);
+        let f = h.frecency(now);
+        assert_eq!(f[&("program", "old")], 0.0);
+        assert_eq!(f[&("program", "recent")], 0.5);
+        assert_eq!(f[&("program", "future")], 1.0);
+    }
+
+    #[test]
+    fn frecency_handles_both_timestamp_boundaries() {
+        let h = History::parse(&format!(
+            "{}\tprogram\tfirst\tfirst\n{}\tprogram\tlast\tlast\n",
+            i64::MIN,
+            i64::MAX,
+        ));
+        for (now, first) in [(i64::MIN, 1.0), (i64::MIN + 20 * DAY, 0.25), (i64::MAX, 0.0)] {
+            let f = h.frecency(now);
+            assert_eq!(f[&("program", "first")], first);
+            assert_eq!(f[&("program", "last")], 1.0);
+        }
     }
 
     #[test]
