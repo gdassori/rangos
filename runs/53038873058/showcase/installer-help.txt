@@ -37,7 +37,10 @@ Usage: installer <subcommand> [args...]
                               --keyboard <name>: the keyboard layout of the installed
                               system, from the question for the passphrase on (F95).
                               The firmware packages are those `plan` shows; if the
-                              package index cannot give them the disk is not touched.
+                              package index cannot give them, the desktop or an extra
+                              package, the disk is not touched.
+                              --desktop yes|no: with the desktop or without (T08.22);
+                              `plan` takes it too and says what it needs on the disk.
   plan and run also take --described-machine <file>, for tests only: the firmware is
                               picked for the machine the file describes, not for this one.
                               Refused unless the kernel command line has os.test=1; `plan`
@@ -48,8 +51,8 @@ Usage: installer <subcommand> [args...]
 The wizard (the views of /usr/share/<product id>/installer, run one after the other by
 /usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
   installer answers <file>    takes hostname, user, the two secret files, timezone,
-                              keyboard, packages_extra and serial_console from an answers
-                              file as the wizard's answers. Never the disk: it is chosen, and
+                              keyboard, packages_extra, serial_console and desktop from an
+                              answers file as the wizard's answers. Never the disk: it is chosen, and
                               its name typed, in the disk step.
   installer keyboard <name>   the keyboard layout (F95): on the text consoles of this
                               machine at once, and on the installed system. Passphrases
@@ -82,10 +85,12 @@ The wizard (the views of /usr/share/<product id>/installer, run one after the ot
   installer agent-login       what this version does about the agent and a local model:
   installer model-plan        both are left for later; nothing is asked or downloaded.
   installer summary           the chosen disk and account, one tab-separated line.
-  installer show <what>       one line on keyboard, network, disk, luks, user or install.
+  installer show <what>       one line on keyboard, network, disk, luks, user, desktop or
+                              install.
   installer said              the last answer a verb gave a view (a refusal, mostly).
   installer log               follows the output of the background install.
   installer recovery-key      the recovery key, once the install has ended well.
+  installer priv-words        the three words of `rang priv`, then too.
   installer reboot|poweroff   leaves the wizard and restarts or stops the machine.
   installer get <key>         prints a recorded value (luks: "on" unless recorded).
   installer set <key> <value> records a value; refused for what has a verb of its own.
@@ -108,5 +113,7 @@ value is part of the value; a key given twice takes its last value. Keys:
   packages_extra       optional; extra apk package names, space-separated
   serial_console       optional; "yes": the installed system asks and answers on its serial
                        line ttyS0, not on its screen (--serial-console); "no" is the default
+  desktop              optional; "yes": with the desktop, which the login then starts; "no":
+                       the text session (--desktop). Absent: DESKTOP_DEFAULT below
 
 Example: test/answers.toml.
