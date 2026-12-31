@@ -118,7 +118,14 @@ fn target_of(disk: &str) -> Result<Target, String> {
     Ok(target)
 }
 
-/// Mounts `/dev/mapper/<MAPPER>` read-write at `mnt` and checks what /proc/mounts says.
+/// The factual error of a failed mount: says nothing about cleanup, which is checked later.
+fn mount_failure(dev: &str, mnt: &str) -> String {
+    format!("mount {dev} at {mnt} failed")
+}
+
+/// Mounts `/dev/mapper/<MAPPER>` read-write at `mnt` and verifies what /proc/mounts says.
+/// Reports only the failure that actually happened; cleanup is left to the checked
+/// `abort` path so it never claims a mapping was closed or a mount was removed early.
 fn mount(dev: &str, mnt: &str) -> Result<(), String> {
     if !Path::new(mnt).exists() {
         std::fs::create_dir_all(mnt).map_err(|e| format!("cannot create {mnt}: {e}"))?;
@@ -126,37 +133,119 @@ fn mount(dev: &str, mnt: &str) -> Result<(), String> {
     let status = Command::new("mount").args(["-o", "rw", dev, mnt]).stdin(Stdio::null()).status()
         .map_err(|e| format!("cannot run mount: {e}"))?;
     if !status.success() {
-        return Err(format!("mount {dev} at {mnt} failed; the mapping is closed again"));
+        return Err(mount_failure(dev, mnt));
     }
-    if !is_our_source(dev) || !mounted_at(mnt, dev) {
-        let _ = Command::new("umount").arg(mnt).stdin(Stdio::null()).status();
-        return Err(format!("{mnt} is not mounted from {dev}; it was unmounted again"));
+    if !is_our_source_checked(dev)? || !mounted_at(mnt, dev)? {
+        return Err(format!("{mnt} was not observed as mounted from {dev}; its cleanup will be checked"));
     }
     Ok(())
 }
 
-fn is_our_source(src: &str) -> bool {
+/// Whether a mount source names our mapping; an unreadable dm name is an observation
+/// failure, never a "not ours" answer.
+fn is_our_source_checked(src: &str) -> Result<bool, String> {
     if src == format!("/dev/mapper/{MAPPER}") {
-        return true;
+        return Ok(true);
     }
-    let Some(dm) = src.strip_prefix("/dev/dm-") else { return false; };
-    repair::read(Path::new("/sys/block").join(format!("dm-{dm}")).join("dm/name")) == MAPPER
+    let Some(dm) = src.strip_prefix("/dev/dm-") else { return Ok(false); };
+    let path = Path::new("/sys/block").join(format!("dm-{dm}")).join("dm/name");
+    std::fs::read_to_string(&path)
+        .map(|name| name.trim() == MAPPER)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-/// The mountpoints of our mapping in `/proc/mounts`.
-fn mounts_of_ours() -> Vec<(String, String)> {
-    std::fs::read_to_string("/proc/mounts").unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split_whitespace();
-            let (src, dst) = (f.next()?, f.next()?);
-            is_our_source(src).then(|| (src.to_string(), dst.to_string()))
-        })
-        .collect()
+/// Indices of mounts of our mapping at `mnt`, and other mountpoints of that mapping.
+fn ours_in(mounts: &[(String, String)], mnt: &str) -> Result<(Vec<usize>, Vec<String>), String> {
+    let mut here = Vec::new();
+    let mut others = Vec::new();
+    for (i, (src, dst)) in mounts.iter().enumerate() {
+        if is_our_source_checked(src)? {
+            if dst == mnt {
+                here.push(i);
+            } else {
+                others.push(dst.clone());
+            }
+        }
+    }
+    Ok((here, others))
 }
 
-fn mounted_at(mnt: &str, dev: &str) -> bool {
-    mounts_of_ours().iter().any(|(src, dst)| dst == mnt && is_our_source(src) && is_our_source(dev))
+/// The mountpoints of our mapping in `/proc/mounts`, or why they could not be observed.
+fn read_mounts() -> Result<Vec<(String, String)>, String> {
+    let text = std::fs::read_to_string("/proc/mounts")
+        .map_err(|e| format!("cannot read /proc/mounts: {e}"))?;
+    let mut ours = Vec::new();
+    for line in text.lines() {
+        let mut f = line.split_whitespace();
+        let (Some(src), Some(dst)) = (f.next(), f.next()) else { continue; };
+        if is_our_source_checked(src)? {
+            ours.push((src.to_string(), dst.to_string()));
+        }
+    }
+    Ok(ours)
+}
+
+fn mounted_at(mnt: &str, dev: &str) -> Result<bool, String> {
+    let ours = read_mounts()?;
+    let (here, _) = ours_in(&ours, mnt)?;
+    Ok(!here.is_empty() && is_our_source_checked(dev)?)
+}
+
+/// Whether our mapping holds this product's LUKS root, with every /sys read checked.
+/// A failed or unavailable read is an observation failure, never "no mapping".
+fn mapping_on_root() -> Result<bool, String> {
+    let sys = Path::new("/sys");
+    for dir in ["block", "dev/block"] {
+        std::fs::read_dir(sys.join(dir))
+            .map_err(|e| format!("cannot read {}: {e}", sys.join(dir).display()))?;
+    }
+    for entry in std::fs::read_dir(sys.join("block")).map_err(|e| format!("cannot read /sys/block: {e}"))? {
+        let disk = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
+        let dir = sys.join("block").join(&disk);
+        for part in roots_of_checked(&dir)? {
+            let dev = dir.join(&part).join("dev");
+            let no = std::fs::read_to_string(&dev)
+                .map_err(|e| format!("cannot read {}: {e}", dev.display()))?
+                .trim().to_string();
+            if !no.is_empty() && held_by_ours_checked(sys, &no)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn roots_of_checked(dir: &Path) -> Result<Vec<String>, String> {
+    let want = format!("PARTNAME={PRODUCT_ID}-root");
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
+        let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
+        let part = dir.join(&name);
+        if !part.join("partition").exists() {
+            continue;
+        }
+        let uevent = part.join("uevent");
+        let text = std::fs::read_to_string(&uevent)
+            .map_err(|e| format!("cannot read {}: {e}", uevent.display()))?;
+        if text.lines().any(|l| l == want) {
+            out.push(name);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn held_by_ours_checked(sys: &Path, part_no: &str) -> Result<bool, String> {
+    let dir = sys.join("dev/block").join(part_no).join("holders");
+    for entry in std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path().join("dm/name");
+        let name = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if name.trim() == MAPPER {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Unlock, check with fsck.ext4 and mount; keep the mapping open on success.
@@ -224,21 +313,14 @@ pub fn policy(items: &[(String, String, &'static str)]) -> Offer {
     }
 }
 
-/// Whether our mapping holds this product's LUKS root.
-fn mapping_on_root() -> bool {
-    found(Path::new("/sys")).into_iter().any(|(disk, part, state)| {
-        state == "open" && target_of(&disk).is_ok_and(|t| format!("/dev/{}", t.part) == part)
-    })
-}
-
 /// State-aware cleanup of our mount and mapping. Only the steps that the observed state
 /// still needs are attempted, and the outcome (or the error's retry command) names only
 /// steps that are actually left. Steps are injected so every transition is unit-testable:
 /// busy mount, umount failure, unmounted-but-not-closed, failed close, and retry.
 fn release<U, C, AM, AP>(
     mnt: &str,
-    mounts: &[(String, String)],
-    mapping_found: bool,
+    mounts: Result<Vec<(String, String)>, String>,
+    mapping_found: Result<bool, String>,
     umount: U,
     close: C,
     after_mounts: AM,
@@ -247,14 +329,17 @@ fn release<U, C, AM, AP>(
 where
     U: FnOnce(&str) -> bool,
     C: FnOnce() -> bool,
-    AM: FnOnce() -> Vec<(String, String)>,
-    AP: FnOnce() -> bool,
+    AM: FnOnce() -> Result<Vec<(String, String)>, String>,
+    AP: FnOnce() -> Result<bool, String>,
 {
-    let here: Vec<_> = mounts.iter().filter(|(src, dst)| dst == mnt && is_our_source(src)).collect();
-    let others: Vec<String> = mounts.iter().filter(|(src, dst)| is_our_source(src) && dst != mnt).map(|(_, dst)| dst.clone()).collect();
     let retry_close = format!("cryptsetup close {MAPPER}");
     let retry_both = format!("umount {mnt} && {retry_close}");
     let closed = format!("closed /dev/mapper/{MAPPER}");
+    // An unreadable /proc/mounts or /sys is unknown, never "nothing mounted and no mapping".
+    let mounts = mounts.map_err(|e| format!("cannot observe mount state ({e}); nothing was released; retry: os-rescue close {mnt}"))?;
+    let mapping_found = mapping_found.map_err(|e| format!("cannot observe mapping state ({e}); nothing was released; retry: os-rescue close {mnt}"))?;
+    let (here, others) = ours_in(&mounts, mnt)
+        .map_err(|e| format!("cannot observe mount state ({e}); nothing was released; retry: os-rescue close {mnt}"))?;
 
     if here.is_empty() {
         if !others.is_empty() {
@@ -265,7 +350,9 @@ where
         if !mapping_found {
             return Ok(format!("already released: nothing mounted at {mnt} and no /dev/mapper/{MAPPER} mapping"));
         }
-        return if !close() || after_mapping() {
+        let closed_ok = close();
+        let still_open = after_mapping().map_err(|e| format!("cannot confirm mapping closure ({e}); retry: {retry_close}"))?;
+        return if !closed_ok || still_open {
             Err(format!("{retry_close} failed; /dev/mapper/{MAPPER} is still open. Retry: {retry_close}"))
         } else {
             Ok(format!("{closed} ({mnt} was already unmounted)"))
@@ -283,50 +370,63 @@ where
     if !umount(mnt) {
         return Err(format!("umount {mnt} failed; {mnt} is still mounted and /dev/mapper/{MAPPER} is still open. Retry: {retry_both}"));
     }
-    if after_mounts().iter().any(|(src, dst)| dst == mnt || is_our_source(src)) {
+    let left = after_mounts().map_err(|e| format!("cannot confirm mount removal ({e}); retry: {retry_both}"))?;
+    let (left_here, left_others) = ours_in(&left, mnt)
+        .map_err(|e| format!("cannot confirm mount removal ({e}); retry: {retry_both}"))?;
+    if !left_here.is_empty() || !left_others.is_empty() {
         return Err(format!("{mnt} (or another mount of /dev/mapper/{MAPPER}) is still in /proc/mounts. Retry: {retry_both}"));
     }
     // The mount is gone now: the retry command for what remains must not assume it is there.
-    if !close() || after_mapping() {
+    let closed_ok = close();
+    let still_open = after_mapping().map_err(|e| format!("cannot confirm mapping closure ({e}); retry: {retry_close}"))?;
+    if !closed_ok || still_open {
         return Err(format!("{retry_close} failed; /dev/mapper/{MAPPER} is still open. Retry: {retry_close}"));
     }
     Ok(format!("unmounted {mnt} and {closed}"))
 }
 
+/// The lines `abort` reports: the factual failure that happened, then the verified cleanup
+/// outcome. Kept pure so the mount-failure wording is regression-tested without real devices.
+fn failure_report(why: &str, cleanup: Result<String, String>) -> Vec<String> {
+    let mut lines = vec![why.to_string()];
+    lines.push(match cleanup {
+        Ok(summary) => format!("cleanup: {summary}"),
+        Err(why) => format!("cleanup did not finish: {why}"),
+    });
+    lines
+}
+
 /// Checked cleanup after a failed open, fsck or mount. Reports only what was observed;
 /// never says the disk was closed unless the release helper saw the mapping go away.
 fn abort(opened: &mut repair::Opened, mnt: &str, why: &str, err: &mut dyn Write) -> u8 {
-    say(err, why);
     let result = release(
         mnt,
-        &mounts_of_ours(),
+        read_mounts(),
         mapping_on_root(),
         |m| Command::new("umount").arg(m).stdin(Stdio::null()).status().is_ok_and(|s| s.success()),
         || opened.close().is_ok(),
-        mounts_of_ours,
+        read_mounts,
         mapping_on_root,
     );
     opened.disarm();
-    match result {
-        Ok(summary) => say(err, &format!("cleanup: {summary}")),
-        Err(why) => say(err, &format!("cleanup did not finish: {why}")),
+    for line in failure_report(why, result) {
+        say(err, &line);
     }
     1
 }
 
 /// Unmount `mnt` and close our mapping, and nothing else; only reports success when both
-/// the mount and the mapping are actually gone (or were already gone).
+/// the mount and the mapping were actually observed gone (or already were).
 fn close(mnt: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mnt = std::fs::canonicalize(mnt).unwrap_or_else(|_| PathBuf::from(mnt));
     let mnt = mnt.to_string_lossy().into_owned();
-    let mounts = mounts_of_ours();
     let result = release(
         &mnt,
-        &mounts,
+        read_mounts(),
         mapping_on_root(),
         |m| Command::new("umount").arg(m).stdin(Stdio::null()).status().is_ok_and(|s| s.success()),
         || repair::close_mapping(MAPPER).is_ok(),
-        mounts_of_ours,
+        read_mounts,
         mapping_on_root,
     );
     match result {
@@ -388,8 +488,13 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
             if words.len() < 2 || words.len() > 3 {
                 return usage_error(err, "open: usage: os-rescue open <disk> [mountpoint] [--yes]");
             }
-            if repair::runs_from_disk(&repair::read("/proc/mounts")) {
-                return from_disk(err);
+            match std::fs::read_to_string("/proc/mounts") {
+                Ok(mounts) if repair::runs_from_disk(&mounts) => return from_disk(err),
+                Ok(_) => {}
+                Err(e) => {
+                    say(err, &format!("cannot read /proc/mounts: {e}; cannot tell whether this is the live medium, so nothing was opened"));
+                    return 1;
+                }
             }
             if !pkg::is_root() {
                 return not_root(err);
@@ -458,30 +563,30 @@ mod tests {
         let m = |dst: &str| (format!("/dev/mapper/{MAPPER}"), dst.to_string());
         let mounts = vec![m("/mnt")];
         assert_eq!(
-            release("/mnt", &mounts, true, |_| true, || true, || vec![], || false),
+            release("/mnt", Ok(mounts.clone()), Ok(true), |_| true, || true, || Ok(vec![]), || Ok(false)),
             Ok("unmounted /mnt and closed /dev/mapper/os-rescue".into())
         );
         // Already released: nothing to do, and nothing is attempted.
         assert_eq!(
-            release("/mnt", &[], false, |_| panic!("no umount"), || panic!("no close"), || vec![], || false)
+            release("/mnt", Ok(vec![]), Ok(false), |_| panic!("no umount"), || panic!("no close"), || Ok(vec![]), || Ok(false))
                 .unwrap(),
             "already released: nothing mounted at /mnt and no /dev/mapper/os-rescue mapping"
         );
         // No matching mapping for a mount: never touch someone else's mount.
-        assert!(release("/mnt", &mounts, false, |_| true, || true, || vec![], || false)
+        assert!(release("/mnt", Ok(mounts.clone()), Ok(false), |_| true, || true, || Ok(vec![]), || Ok(false))
             .unwrap_err().contains("no /dev/mapper/os-rescue mapping"));
-        assert!(release("/mnt", &[m("/mnt"), m("/mnt")], true, |_| true, || true, || vec![], || false)
+        assert!(release("/mnt", Ok(vec![m("/mnt"), m("/mnt")]), Ok(true), |_| true, || true, || Ok(vec![]), || Ok(false))
             .unwrap_err().contains("more than once"));
-        assert!(release("/mnt", &[m("/mnt"), m("/other")], true, |_| true, || true, || vec![], || false)
+        assert!(release("/mnt", Ok(vec![m("/mnt"), m("/other")]), Ok(true), |_| true, || true, || Ok(vec![]), || Ok(false))
             .unwrap_err().contains("/other"));
-        assert!(release("/mnt", &mounts, true, |_| false, || true, || mounts.clone(), || true)
+        assert!(release("/mnt", Ok(mounts.clone()), Ok(true), |_| false, || true, || Ok(mounts.clone()), || Ok(true))
             .unwrap_err().contains("umount /mnt failed"));
-        assert!(release("/mnt", &mounts, true, |_| true, || true, || mounts.clone(), || true)
+        assert!(release("/mnt", Ok(mounts.clone()), Ok(true), |_| true, || true, || Ok(mounts.clone()), || Ok(true))
             .unwrap_err().contains("still in /proc/mounts"));
         // After umount succeeded, the retry must not assume the mount is still there.
         for e in [
-            release("/mnt", &mounts, true, |_| true, || false, || vec![], || true).unwrap_err(),
-            release("/mnt", &mounts, true, |_| true, || true, || vec![], || true).unwrap_err(),
+            release("/mnt", Ok(mounts.clone()), Ok(true), |_| true, || false, || Ok(vec![]), || Ok(true)).unwrap_err(),
+            release("/mnt", Ok(mounts.clone()), Ok(true), |_| true, || true, || Ok(vec![]), || Ok(true)).unwrap_err(),
         ] {
             assert!(e.contains("cryptsetup close os-rescue failed"), "{e}");
             assert!(e.contains("Retry: cryptsetup close os-rescue"), "{e}");
@@ -492,22 +597,22 @@ mod tests {
     #[test]
     fn unmounted_but_not_closed_is_retryable_and_reports_only_observed_state() {
         // State 1: busy mount -> umount fails; the retry names both steps.
-        let busy = release("/mnt", &[("/dev/mapper/os-rescue".into(), "/mnt".into())], true,
-            |_| false, || true, || vec![("/dev/mapper/os-rescue".into(), "/mnt".into())], || true).unwrap_err();
+        let busy = release("/mnt", Ok(vec![("/dev/mapper/os-rescue".into(), "/mnt".into())]), Ok(true),
+            |_| false, || true, || Ok(vec![("/dev/mapper/os-rescue".into(), "/mnt".into())]), || Ok(true)).unwrap_err();
         assert!(busy.contains("umount /mnt failed"), "{busy}");
         assert!(busy.contains("Retry: umount /mnt && cryptsetup close os-rescue"), "{busy}");
 
         // State 2: the mount is gone but the mapping is still open; close fails. No umount
         // is attempted, and the retry names only cryptsetup close.
-        let failed_close = release("/mnt", &[], true,
-            |_| panic!("nothing is mounted"), || false, || vec![], || true).unwrap_err();
+        let failed_close = release("/mnt", Ok(vec![]), Ok(true),
+            |_| panic!("nothing is mounted"), || false, || Ok(vec![]), || Ok(true)).unwrap_err();
         assert!(failed_close.contains("cryptsetup close os-rescue failed"), "{failed_close}");
         assert!(failed_close.contains("Retry: cryptsetup close os-rescue"), "{failed_close}");
         assert!(!failed_close.contains("umount /mnt"), "{failed_close}");
 
         // State 3: retrying os-rescue close in that state finishes the release.
-        let done = release("/mnt", &[], true,
-            |_| panic!("nothing is mounted"), || true, || vec![], || false).unwrap();
+        let done = release("/mnt", Ok(vec![]), Ok(true),
+            |_| panic!("nothing is mounted"), || true, || Ok(vec![]), || Ok(false)).unwrap();
         assert_eq!(done, "closed /dev/mapper/os-rescue (/mnt was already unmounted)");
     }
 
@@ -515,14 +620,48 @@ mod tests {
     fn failed_open_or_repair_cleanup_is_checked_and_matches_observations() {
         // A failed open/fsck leaves no mount, only our mapping: cleanup must close it and
         // verify that it is gone before reporting it closed.
-        let done = release("/mnt", &[], true,
-            |_| panic!("nothing was mounted"), || true, || vec![], || false).unwrap();
+        let done = release("/mnt", Ok(vec![]), Ok(true),
+            |_| panic!("nothing was mounted"), || true, || Ok(vec![]), || Ok(false)).unwrap();
         assert!(done.contains("closed /dev/mapper/os-rescue"), "{done}");
         assert!(done.contains("already unmounted"), "{done}");
-        let failed = release("/mnt", &[], true,
-            |_| panic!("nothing was mounted"), || false, || vec![], || true).unwrap_err();
+        let failed = release("/mnt", Ok(vec![]), Ok(true),
+            |_| panic!("nothing was mounted"), || false, || Ok(vec![]), || Ok(true)).unwrap_err();
         assert!(failed.contains("cryptsetup close os-rescue failed"), "{failed}");
         assert!(!failed.contains("closed /dev/mapper/os-rescue"), "{failed}");
+    }
+
+    #[test]
+    fn mount_failure_reports_only_the_factual_error_then_checked_cleanup() {
+        let why = mount_failure("/dev/mapper/os-rescue", "/mnt");
+        assert_eq!(why, "mount /dev/mapper/os-rescue at /mnt failed");
+        assert!(!why.contains("closed") && !why.contains("unmounted"), "{why}");
+
+        let lines = failure_report(&why, Ok("closed /dev/mapper/os-rescue (/mnt was already unmounted)".into()));
+        assert_eq!(lines[0], why);
+        assert_eq!(lines[1], "cleanup: closed /dev/mapper/os-rescue (/mnt was already unmounted)");
+        let lines = failure_report(&why, Err("cannot observe mount state (cannot read /proc/mounts: x); nothing was released".into()));
+        assert_eq!(lines[0], why);
+        assert!(lines[1].contains("cleanup did not finish"), "{}", lines[1]);
+        assert!(!lines[1].contains("closed /dev/mapper/os-rescue"), "{}", lines[1]);
+    }
+
+    #[test]
+    fn unsuccessful_cleanup_and_unreadable_state_never_claim_release() {
+        let unobserved = "cannot read /proc/mounts: Permission denied".to_string();
+        let cases = [
+            release("/mnt", Err(unobserved.clone()), Ok(false), |_| panic!("no umount"), || panic!("no close"), || Ok(vec![]), || Ok(false)).unwrap_err(),
+            release("/mnt", Ok(vec![]), Err("cannot read /sys/dev/block".into()), |_| panic!("no umount"), || panic!("no close"), || Ok(vec![]), || Ok(false)).unwrap_err(),
+            release("/mnt", Ok(vec![("/dev/mapper/os-rescue".into(), "/mnt".into())]), Ok(true), |_| true, || true, || Err(unobserved.clone()), || Ok(false)).unwrap_err(),
+            release("/mnt", Ok(vec![("/dev/mapper/os-rescue".into(), "/mnt".into())]), Ok(true), |_| true, || true, || Ok(vec![]), || Err("cannot read /sys/dev/block".into())).unwrap_err(),
+        ];
+        for e in cases {
+            assert!(e.contains("cannot observe") || e.contains("cannot confirm"), "{e}");
+            assert!(!e.contains("already released"), "{e}");
+            assert!(!e.contains("unmounted /mnt and closed"), "{e}");
+        }
+        // A dm node whose name in /sys cannot be read is unknown, not "not ours" / empty.
+        assert!(is_our_source_checked("/dev/dm-999999").is_err());
+        assert!(ours_in(&[("/dev/dm-999999".into(), "/mnt".into())], "/mnt").is_err());
     }
 
     #[test]
