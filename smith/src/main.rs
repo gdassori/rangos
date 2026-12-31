@@ -1,7 +1,9 @@
-//! Bounded protocol spike: one explicitly requested integer addition, then a final answer.
-//! No tool has access to the filesystem, process execution, credentials or network.
+//! Bounded native tool-call spikes for fixed arithmetic and file tasks.
 #[path = "../../cli/src/json.rs"]
 mod json;
+
+#[cfg(unix)]
+mod file_demo;
 
 use json::{parse, quote, Value};
 use std::io::{self, Read};
@@ -142,10 +144,32 @@ fn read_input() -> Result<String, &'static str> {
     Ok(raw)
 }
 
+fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 128
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:".contains(&byte))
+}
+
 fn run(args: &[String]) -> Result<(), &'static str> {
     match args {
+        [command, model] if command == "file-demo" => {
+            if !valid_model(model) {
+                return Err("invalid model id");
+            }
+            #[cfg(unix)]
+            file_demo::run(
+                model,
+                io::stdin().lock(),
+                io::stdout().lock(),
+                io::stderr().lock(),
+            )?;
+            #[cfg(not(unix))]
+            return Err("file-demo requires Unix");
+        }
         [command, model] if command == "request" || command == "continue" => {
-            if model.is_empty() || model.len() > 128 || !model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:".contains(&b)) {
+            if !valid_model(model) {
                 return Err("invalid model id");
             }
             if command == "request" {
@@ -158,7 +182,7 @@ fn run(args: &[String]) -> Result<(), &'static str> {
             verify(&read_input()?)?;
             println!("PASS: final response matches tool result (42)");
         }
-        _ => return Err("usage: smith request MODEL | continue MODEL | verify"),
+        _ => return Err("usage: smith request MODEL | continue MODEL | verify | file-demo MODEL"),
     }
     Ok(())
 }
