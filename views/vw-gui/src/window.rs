@@ -27,10 +27,6 @@ const ONE: u32 = 120;
 /// ordinary case to one at a time; the limit is only there so that a compositor that does not
 /// release old buffers cannot make the window grow without bound.
 const MAX_BUSY: usize = 6;
-/// How long a frame callback may be absent before another picture is offered. The compositor
-/// can be slow (no GPU, a machine busy with other work): a single late callback must not leave
-/// the last picture, and with it what the user sees of a confirmation, on the screen for good.
-const STALL: Duration = Duration::from_secs(2);
 /// The left button (linux/input-event-codes.h).
 const BTN_LEFT: u32 = 0x110;
 /// What a notch of a mouse wheel is in the unit of `wl_pointer.axis`. A finger goes further for
@@ -38,12 +34,11 @@ const BTN_LEFT: u32 = 0x110;
 const NOTCH: f64 = 15.0;
 const FINGER: f64 = 5.0;
 
-/// Whether the compositor has use for another picture: it has shown the last one, or the
-/// callback for it has been absent long enough that waiting forever would freeze the view,
-/// and it does not hold on to too many.
-fn ready(waiting: bool, frame_at: Option<Instant>, busy: usize) -> bool {
-    let paced = !waiting || frame_at.is_some_and(|at| at.elapsed() >= STALL);
-    paced && busy < MAX_BUSY
+/// Whether the compositor has use for another picture: all submitted pictures have been shown
+/// (D07.4: a window that is not shown gets no request for the next one, and its sources rest),
+/// and it does not hold on to too many buffers.
+fn ready(frames: usize, busy: usize) -> bool {
+    frames == 0 && busy < MAX_BUSY
 }
 
 /// What came in, in its order.
@@ -122,10 +117,12 @@ struct State {
     next: (u32, u32),
     scale: u32,
     configured: bool,
-    /// A picture was handed over and the compositor has not asked for another one.
-    waiting: bool,
-    /// When that picture was handed over, to tell a slow compositor from a stopped one.
-    frame_at: Option<Instant>,
+    /// The callbacks of the pictures handed over whose presentation is still waited on, each
+    /// with the number of its submission and when it was sent. Until they come, the model rests
+    /// and no new picture is requested (D07.4): a hidden window gets no callback and no request.
+    frames: Vec<(usize, Instant)>,
+    /// The number of the last picture submitted, so each callback names its own picture.
+    frame_id: usize,
     pictures: Vec<Picture>,
     keymap: Option<Result<LookupTable, String>>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -200,10 +197,10 @@ impl Window {
         self.state.scale as f32 / ONE as f32
     }
 
-    /// Whether the compositor has use for a picture now: it has shown the last one (or the
-    /// callback for it has been absent for too long), and does not hold on to too many.
+    /// Whether the compositor has use for a picture now: it has shown the last one (its callback
+    /// came), and does not hold on to too many.
     pub fn ready(&self) -> bool {
-        ready(self.state.waiting, self.state.frame_at, self.state.pictures.iter().filter(|p| p.busy).count())
+        self.state.ready()
     }
 
     /// Waits until something comes, `most` at the longest, and returns what came. `Err`: the
@@ -278,10 +275,11 @@ impl Window {
         }
         self.surface.attach(Some(&picture.buffer), 0, 0);
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        self.surface.frame(&qh, ());
+        self.state.frame_id += 1;
+        let id = self.state.frame_id;
+        self.surface.frame(&qh, id);
         self.surface.commit();
-        self.state.waiting = true;
-        self.state.frame_at = Some(Instant::now());
+        self.state.frames.push((id, Instant::now()));
         let _ = self.conn.flush();
         Ok(())
     }
@@ -308,6 +306,18 @@ fn key_of(sym: Keysym, letter: Option<char>) -> Option<Key> {
 }
 
 impl State {
+    /// Whether the compositor has use for another picture: all the ones handed over have been
+    /// shown (D07.4: a window that is not shown gets no request for the next one, and its sources
+    /// rest), and it does not hold on to too many buffers.
+    fn ready(&self) -> bool {
+        ready(self.frames.len(), self.pictures.iter().filter(|p| p.busy).count())
+    }
+
+    /// The callback of one submission came; another picture's callback does not count for it.
+    fn frame_done(&mut self, id: usize) {
+        self.frames.retain(|(n, _)| *n != id);
+    }
+
     fn key(&mut self, code: u32, again: bool) {
         let Some(Ok(keymap)) = &self.keymap else { return };
         // Alt and a letter, or the key of the desktop and a letter, are no text and no key of a view.
@@ -365,7 +375,7 @@ macro_rules! on {
 
 on! {
     wl_registry::WlRegistry, GlobalListContents: |_s, _on, _event, _data, _qh| {}
-    wl_callback::WlCallback, (): |state, _on, _event, _data, _qh| { state.waiting = false; state.frame_at = None; }
+    wl_callback::WlCallback, usize: |state, _on, _event, id, _qh| { state.frame_done(*id); }
     wl_buffer::WlBuffer, usize: |state, _on, event, id, _qh| {
         if let wl_buffer::Event::Release = event {
             state.pictures.iter_mut().filter(|p| p.id == *id).for_each(|p| p.busy = false);
@@ -554,15 +564,39 @@ mod tests {
     }
 
     #[test]
-    fn a_late_frame_callback_does_not_freeze_the_picture() {
-        assert!(!ready(true, None, 0));
-        assert!(!ready(true, Some(Instant::now()), 0));
-        // A callback that never came must not hold the last picture on the screen for good.
-        assert!(ready(true, Some(Instant::now() - STALL - Duration::from_millis(1)), 0));
-        // But the number of pictures with the compositor stays bounded.
-        assert!(!ready(true, Some(Instant::now() - STALL - Duration::from_millis(1)), MAX_BUSY));
-        assert!(!ready(false, None, MAX_BUSY));
-        assert!(ready(false, Some(Instant::now()), MAX_BUSY - 1));
+    fn a_window_without_a_callback_rests() {
+        // A hidden window gets no frame callback; time passing does not make it advance.
+        assert!(!ready(1, 0));
+        assert!(!ready(3, 0));
+        let old = Instant::now() - Duration::from_secs(60);
+        let mut state = State { frames: vec![(1, old)], ..State::default() };
+        assert!(!state.ready());
+        state.frame_done(1);
+        assert!(state.ready());
+        // The number of pictures with the compositor stays bounded even once it has released all callbacks.
+        assert!(!ready(0, MAX_BUSY));
+        assert!(ready(0, MAX_BUSY - 1));
+    }
+
+    #[test]
+    fn an_older_callback_does_not_clear_a_later_picture() {
+        let now = Instant::now();
+        // Submission 1 is still outstanding when submission 2 is sent; 1's callback arrives last.
+        let mut state = State { frames: vec![(1, now - Duration::from_secs(2)), (2, now)], ..State::default() };
+        assert!(!state.ready());
+        state.frame_done(1);
+        assert_eq!(state.frames.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [2]);
+        assert!(!state.ready(), "the newer picture is still waiting for its own callback");
+        state.frame_done(2);
+        assert!(state.ready());
+        // The other arrival order, and an id that belongs to no pending picture.
+        let mut state = State { frames: vec![(1, now), (2, now)], ..State::default() };
+        state.frame_done(3);
+        assert_eq!(state.frames.len(), 2);
+        state.frame_done(2);
+        assert!(!state.ready());
+        state.frame_done(1);
+        assert!(state.ready());
     }
 
     #[test]
