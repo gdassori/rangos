@@ -3,6 +3,9 @@
 #[path = "../../cli/src/json.rs"]
 mod json;
 
+#[cfg(test)]
+mod file_demo;
+
 use json::{parse, quote, Value};
 use std::io::{self, Read};
 use std::process::ExitCode;
