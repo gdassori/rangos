@@ -24,7 +24,7 @@ use rangcli::backup::PRODUCT_ID;
 use rangcli::pkg;
 use rangcli::repair::{self, Target};
 use std::fs::File;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -191,23 +191,96 @@ fn mounted_at(mnt: &str, dev: &str) -> Result<bool, String> {
     Ok(!here.is_empty() && is_our_source_checked(dev)?)
 }
 
-/// Whether our mapping holds this product's LUKS root, with every /sys read checked.
-/// A failed or unavailable read is an observation failure, never "no mapping".
-fn mapping_on_root() -> Result<bool, String> {
-    let sys = Path::new("/sys");
-    for dir in ["block", "dev/block"] {
-        std::fs::read_dir(sys.join(dir))
-            .map_err(|e| format!("cannot read {}: {e}", sys.join(dir).display()))?;
+/// The /sys reads used to observe whether our mapping is still open. Abstracted so
+/// injected fake filesystems can distinguish genuine absence (NotFound) from I/O and
+/// permission failures or malformed device numbers (unknown, never "released").
+trait SysRead {
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
+    fn read_to_string(&self, path: &Path) -> io::Result<String>;
+    fn metadata(&self, path: &Path) -> io::Result<()>;
+}
+
+struct RealSys;
+impl SysRead for RealSys {
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        std::fs::read_dir(path)?
+            .map(|e| e.map(|e| e.path()))
+            .collect()
     }
-    for entry in std::fs::read_dir(sys.join("block")).map_err(|e| format!("cannot read /sys/block: {e}"))? {
-        let disk = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
-        let dir = sys.join("block").join(&disk);
-        for part in roots_of_checked(&dir)? {
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+    fn metadata(&self, path: &Path) -> io::Result<()> {
+        std::fs::metadata(path).map(|_| ())
+    }
+}
+
+/// `NotFound` and `NotADirectory` both mean the entry is genuinely absent in sysfs (the
+/// latter when asking for a child of a file such as `/sys/block/vdb/uevent/partition`).
+/// Any other error is an incomplete observation, not absence.
+fn absent(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+fn read_if_present<S: SysRead>(sys: &S, path: &Path) -> Result<Option<String>, String> {
+    match sys.read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if absent(&e) => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+fn dir_if_present<S: SysRead>(sys: &S, path: &Path) -> Result<Option<Vec<PathBuf>>, String> {
+    match sys.read_dir(path) {
+        Ok(entries) => Ok(Some(entries)),
+        Err(e) if absent(&e) => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+fn is_present<S: SysRead>(sys: &S, path: &Path) -> Result<bool, String> {
+    match sys.metadata(path) {
+        Ok(()) => Ok(true),
+        Err(e) if absent(&e) => Ok(false),
+        Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+    }
+}
+
+/// A `major:minor` from a sysfs `dev` file: empty or malformed is an observation error.
+fn device_number(text: &str, path: &Path) -> Result<String, String> {
+    let no = text.trim();
+    let valid = no.split_once(':').is_some_and(|(maj, min)| {
+        !maj.is_empty() && !min.is_empty() && maj.parse::<u32>().is_ok() && min.parse::<u32>().is_ok()
+    });
+    if valid {
+        Ok(no.to_string())
+    } else {
+        Err(format!("cannot observe device number in {}: {no:?} is not major:minor", path.display()))
+    }
+}
+
+/// Whether our mapping holds this product's LUKS root, with every /sys read checked.
+/// NotFound on partition metadata means confirmed absence; I/O, permission or malformed
+/// device numbers return Err (unknown), never Ok(false).
+fn mapping_on_root() -> Result<bool, String> {
+    mapping_on_root_with(&RealSys, Path::new("/sys"))
+}
+
+fn mapping_on_root_with<S: SysRead>(sys: &S, root: &Path) -> Result<bool, String> {
+    for dir in ["block", "dev/block"] {
+        sys.read_dir(&root.join(dir))
+            .map_err(|e| format!("cannot read {}: {e}", root.join(dir).display()))?;
+    }
+    let disks = sys.read_dir(&root.join("block"))
+        .map_err(|e| format!("cannot read {}: {e}", root.join("block").display()))?;
+    for path in disks {
+        let disk = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let dir = root.join("block").join(&disk);
+        for part in roots_of_checked_with(sys, &dir)? {
             let dev = dir.join(&part).join("dev");
-            let no = std::fs::read_to_string(&dev)
-                .map_err(|e| format!("cannot read {}: {e}", dev.display()))?
-                .trim().to_string();
-            if !no.is_empty() && held_by_ours_checked(sys, &no)? {
+            let Some(text) = read_if_present(sys, &dev)? else { continue; };
+            let no = device_number(&text, &dev)?;
+            if held_by_ours_checked_with(sys, root, &no)? {
                 return Ok(true);
             }
         }
@@ -215,18 +288,18 @@ fn mapping_on_root() -> Result<bool, String> {
     Ok(false)
 }
 
-fn roots_of_checked(dir: &Path) -> Result<Vec<String>, String> {
+fn roots_of_checked_with<S: SysRead>(sys: &S, dir: &Path) -> Result<Vec<String>, String> {
     let want = format!("PARTNAME={PRODUCT_ID}-root");
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
-        let name = entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned();
+    let entries = sys.read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    for path in entries {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let part = dir.join(&name);
-        if !part.join("partition").exists() {
+        if !is_present(sys, &part.join("partition"))? {
             continue;
         }
         let uevent = part.join("uevent");
-        let text = std::fs::read_to_string(&uevent)
-            .map_err(|e| format!("cannot read {}: {e}", uevent.display()))?;
+        let Some(text) = read_if_present(sys, &uevent)? else { continue; };
         if text.lines().any(|l| l == want) {
             out.push(name);
         }
@@ -235,12 +308,12 @@ fn roots_of_checked(dir: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn held_by_ours_checked(sys: &Path, part_no: &str) -> Result<bool, String> {
-    let dir = sys.join("dev/block").join(part_no).join("holders");
-    for entry in std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
-        let path = entry.map_err(|e| e.to_string())?.path().join("dm/name");
-        let name = std::fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+fn held_by_ours_checked_with<S: SysRead>(sys: &S, root: &Path, part_no: &str) -> Result<bool, String> {
+    let dir = root.join("dev/block").join(part_no).join("holders");
+    let Some(entries) = dir_if_present(sys, &dir)? else { return Ok(false); };
+    for path in entries {
+        let name_path = path.join("dm/name");
+        let Some(name) = read_if_present(sys, &name_path)? else { continue; };
         if name.trim() == MAPPER {
             return Ok(true);
         }
@@ -313,6 +386,23 @@ pub fn policy(items: &[(String, String, &'static str)]) -> Offer {
     }
 }
 
+/// Interprets the mapping state after a close attempt, reporting only what was observed.
+/// A failed close command is not reported as "still open" when /sys confirms absence, and
+/// an unreadable /sys directs the user to the state-aware `os-rescue close` retry.
+fn close_outcome(closed_ok: bool, still_open: Result<bool, String>, mnt: &str) -> Result<String, String> {
+    let retry = format!("cryptsetup close {MAPPER}");
+    let state = still_open.map_err(|e| format!("cannot confirm mapping state ({e}); state is unknown; retry: os-rescue close {mnt}"))?;
+    match (closed_ok, state) {
+        (_, false) => Ok(if closed_ok {
+            format!("closed /dev/mapper/{MAPPER}")
+        } else {
+            format!("{retry} reported failure, but /dev/mapper/{MAPPER} is confirmed absent")
+        }),
+        (true, true) => Err(format!("{retry} ended, but /dev/mapper/{MAPPER} is still open. Retry: {retry}")),
+        (false, true) => Err(format!("{retry} failed; /dev/mapper/{MAPPER} is confirmed still open. Retry: {retry}")),
+    }
+}
+
 /// State-aware cleanup of our mount and mapping. Only the steps that the observed state
 /// still needs are attempted, and the outcome (or the error's retry command) names only
 /// steps that are actually left. Steps are injected so every transition is unit-testable:
@@ -334,7 +424,6 @@ where
 {
     let retry_close = format!("cryptsetup close {MAPPER}");
     let retry_both = format!("umount {mnt} && {retry_close}");
-    let closed = format!("closed /dev/mapper/{MAPPER}");
     // An unreadable /proc/mounts or /sys is unknown, never "nothing mounted and no mapping".
     let mounts = mounts.map_err(|e| format!("cannot observe mount state ({e}); nothing was released; retry: os-rescue close {mnt}"))?;
     let mapping_found = mapping_found.map_err(|e| format!("cannot observe mapping state ({e}); nothing was released; retry: os-rescue close {mnt}"))?;
@@ -350,13 +439,7 @@ where
         if !mapping_found {
             return Ok(format!("already released: nothing mounted at {mnt} and no /dev/mapper/{MAPPER} mapping"));
         }
-        let closed_ok = close();
-        let still_open = after_mapping().map_err(|e| format!("cannot confirm mapping closure ({e}); retry: {retry_close}"))?;
-        return if !closed_ok || still_open {
-            Err(format!("{retry_close} failed; /dev/mapper/{MAPPER} is still open. Retry: {retry_close}"))
-        } else {
-            Ok(format!("{closed} ({mnt} was already unmounted)"))
-        };
+        return Ok(format!("{} ({mnt} was already unmounted)", close_outcome(close(), after_mapping(), mnt)?));
     }
     if here.len() != 1 {
         return Err(format!("{mnt} is mounted more than once from /dev/mapper/{MAPPER}; nothing was closed"));
@@ -370,19 +453,16 @@ where
     if !umount(mnt) {
         return Err(format!("umount {mnt} failed; {mnt} is still mounted and /dev/mapper/{MAPPER} is still open. Retry: {retry_both}"));
     }
-    let left = after_mounts().map_err(|e| format!("cannot confirm mount removal ({e}); retry: {retry_both}"))?;
-    let (left_here, left_others) = ours_in(&left, mnt)
-        .map_err(|e| format!("cannot confirm mount removal ({e}); retry: {retry_both}"))?;
+    // After a successful unmount, an unreadable state is unknown: direct the user to the
+    // state-aware checked retry, not a compound command that assumes the mount is present.
+    let unknown_mount = |e: String| format!("cannot confirm mount removal ({e}); state is unknown; retry: os-rescue close {mnt}");
+    let left = after_mounts().map_err(unknown_mount)?;
+    let (left_here, left_others) = ours_in(&left, mnt).map_err(unknown_mount)?;
     if !left_here.is_empty() || !left_others.is_empty() {
         return Err(format!("{mnt} (or another mount of /dev/mapper/{MAPPER}) is still in /proc/mounts. Retry: {retry_both}"));
     }
     // The mount is gone now: the retry command for what remains must not assume it is there.
-    let closed_ok = close();
-    let still_open = after_mapping().map_err(|e| format!("cannot confirm mapping closure ({e}); retry: {retry_close}"))?;
-    if !closed_ok || still_open {
-        return Err(format!("{retry_close} failed; /dev/mapper/{MAPPER} is still open. Retry: {retry_close}"));
-    }
-    Ok(format!("unmounted {mnt} and {closed}"))
+    Ok(format!("unmounted {mnt} and {}", close_outcome(close(), after_mapping(), mnt)?))
 }
 
 /// The lines `abort` reports: the factual failure that happened, then the verified cleanup
@@ -517,6 +597,148 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::io::ErrorKind;
+
+    #[derive(Clone)]
+    enum Fake {
+        Dir(Vec<PathBuf>),
+        File(String),
+        Present,
+        Fail(ErrorKind),
+    }
+
+    /// Injected /sys reader: NotFound means genuine absence, other errors mean unknown.
+    struct FakeSys(HashMap<PathBuf, Fake>);
+    impl FakeSys {
+        fn new(entries: &[(&str, Fake)]) -> Self {
+            Self(entries.iter().map(|(p, e)| (PathBuf::from(p), e.clone())).collect())
+        }
+    }
+    impl SysRead for FakeSys {
+        fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+            match self.0.get(path) {
+                Some(Fake::Dir(v)) => Ok(v.clone()),
+                Some(Fake::Fail(k)) => Err(io::Error::new(*k, "fake read_dir failure")),
+                _ => Err(io::Error::new(io::ErrorKind::NotFound, "no such directory")),
+            }
+        }
+        fn read_to_string(&self, path: &Path) -> io::Result<String> {
+            match self.0.get(path) {
+                Some(Fake::File(t)) => Ok(t.clone()),
+                Some(Fake::Fail(k)) => Err(io::Error::new(*k, "fake read failure")),
+                _ => Err(io::Error::new(io::ErrorKind::NotFound, "no such file")),
+            }
+        }
+        fn metadata(&self, path: &Path) -> io::Result<()> {
+            match self.0.get(path) {
+                Some(Fake::Fail(k)) => Err(io::Error::new(*k, "fake metadata failure")),
+                Some(_) => Ok(()),
+                None => Err(io::Error::new(io::ErrorKind::NotFound, "no such entry")),
+            }
+        }
+    }
+
+    /// A minimal /sys with one disk and one `<PRODUCT_ID>-root` partition (8:2).
+    fn sys_tree(part_dev: &str, holder: Option<&str>) -> Vec<(&'static str, Fake)> {
+        let vda = PathBuf::from("/sys/block/vda");
+        let vda2 = vda.join("vda2");
+        let mut entries = vec![
+            ("/sys/block", Fake::Dir(vec![vda.clone()])),
+            ("/sys/dev/block", Fake::Dir(vec![])),
+            ("/sys/block/vda", Fake::Dir(vec![vda2.clone()])),
+        ];
+        entries.push(("/sys/block/vda/vda2/partition", Fake::Present));
+        entries.push(("/sys/block/vda/vda2/uevent", Fake::File(format!("DEVTYPE=partition\nPARTNAME={PRODUCT_ID}-root\n"))));
+        entries.push(("/sys/block/vda/vda2/dev", Fake::File(part_dev.to_string())));
+        if let Some(name) = holder {
+            let holder = PathBuf::from("/sys/dev/block/8:2/holders/dm-0");
+            entries.push(("/sys/dev/block/8:2/holders", Fake::Dir(vec![holder])));
+            entries.push(("/sys/dev/block/8:2/holders/dm-0/dm/name", Fake::File(name.to_string())));
+        }
+        entries
+    }
+
+    #[test]
+    fn fake_sysfs_distinguishes_confirmed_absence_from_our_mapping() {
+        let s = FakeSys::new(&sys_tree("8:2\n", None));
+        assert_eq!(mapping_on_root_with(&s, Path::new("/sys")), Ok(false));
+        let s = FakeSys::new(&sys_tree("8:2\n", Some("another-mapping\n")));
+        assert_eq!(mapping_on_root_with(&s, Path::new("/sys")), Ok(false));
+        let s = FakeSys::new(&sys_tree("8:2\n", Some(&format!("{MAPPER}\n"))));
+        assert_eq!(mapping_on_root_with(&s, Path::new("/sys")), Ok(true));
+        // Genuine missing partition metadata (NotFound) is confirmed absence.
+        let mut entries = sys_tree("8:2\n", None);
+        entries.retain(|(p, _)| *p != "/sys/block/vda/vda2/partition");
+        let s = FakeSys::new(&entries);
+        assert_eq!(mapping_on_root_with(&s, Path::new("/sys")), Ok(false));
+        // A sysfs file in the disk directory (e.g. uevent) has ENOTDIR children.
+        let mut entries = sys_tree("8:2\n", None);
+        entries.retain(|(p, _)| *p != "/sys/block/vda/vda2/partition");
+        entries.push(("/sys/block/vda/vda2/partition", Fake::Fail(ErrorKind::NotADirectory)));
+        let s = FakeSys::new(&entries);
+        assert_eq!(mapping_on_root_with(&s, Path::new("/sys")), Ok(false));
+    }
+
+    #[test]
+    fn fake_sysfs_io_and_permission_errors_are_unknown_not_absent() {
+        let probes: &[(&str, ErrorKind)] = &[
+            ("/sys/block", ErrorKind::Other),
+            ("/sys/block/vda/vda2/partition", ErrorKind::PermissionDenied),
+            ("/sys/block/vda/vda2/uevent", ErrorKind::Other),
+            ("/sys/block/vda/vda2/dev", ErrorKind::PermissionDenied),
+            ("/sys/dev/block/8:2/holders", ErrorKind::Other),
+            ("/sys/dev/block/8:2/holders/dm-0/dm/name", ErrorKind::PermissionDenied),
+        ];
+        for (path, kind) in probes {
+            let mut entries = sys_tree("8:2\n", Some("other\n"));
+            entries.retain(|(p, _)| p != path);
+            entries.push((path, Fake::Fail(*kind)));
+            let s = FakeSys::new(&entries);
+            let err = mapping_on_root_with(&s, Path::new("/sys")).unwrap_err();
+            assert!(!err.contains("already released"), "{path}: {err}");
+        }
+    }
+
+    #[test]
+    fn fake_sysfs_empty_or_malformed_device_number_is_unknown() {
+        for bad in ["", "\n", "8:", ":2", "abc:2", "8:abc", "8:2:3"] {
+            let s = FakeSys::new(&sys_tree(bad, None));
+            let err = mapping_on_root_with(&s, Path::new("/sys")).unwrap_err();
+            assert!(err.contains("device number"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn close_outcome_distinguishes_failed_command_from_confirmed_state() {
+        assert_eq!(close_outcome(true, Ok(false), "/mnt"), Ok("closed /dev/mapper/os-rescue".into()));
+        let absent = close_outcome(false, Ok(false), "/mnt").unwrap();
+        assert!(absent.contains("confirmed absent") && !absent.contains("still open"), "{absent}");
+        let open = close_outcome(false, Ok(true), "/mnt").unwrap_err();
+        assert!(open.contains("confirmed still open"), "{open}");
+        let open = close_outcome(true, Ok(true), "/mnt").unwrap_err();
+        assert!(open.contains("still open"), "{open}");
+        let unknown = close_outcome(false, Err("cannot read /sys/dev/block".into()), "/mnt").unwrap_err();
+        assert!(unknown.contains("state is unknown") && unknown.contains("os-rescue close /mnt"), "{unknown}");
+        assert!(!unknown.contains("umount /mnt &&"), "{unknown}");
+    }
+
+    #[test]
+    fn release_uses_state_aware_retry_and_reports_only_observed_close_state() {
+        let m = format!("/dev/mapper/{MAPPER}");
+        let mounts = vec![(m.clone(), "/mnt".to_string())];
+        let unknown = release("/mnt", Ok(mounts), Ok(true), |_| true, || true,
+            || Err("cannot read /proc/mounts".into()), || Ok(false)).unwrap_err();
+        assert!(unknown.contains("state is unknown") && unknown.contains("os-rescue close /mnt"), "{unknown}");
+        assert!(!unknown.contains("umount /mnt &&"), "{unknown}");
+
+        let absent = release("/mnt", Ok(vec![]), Ok(true), |_| panic!("no umount"), || false,
+            || Ok(vec![]), || Ok(false)).unwrap();
+        assert!(absent.contains("confirmed absent") && !absent.contains("still open"), "{absent}");
+        let open = release("/mnt", Ok(vec![]), Ok(true), |_| panic!("no umount"), || false,
+            || Ok(vec![]), || Ok(true)).unwrap_err();
+        assert!(open.contains("confirmed still open"), "{open}");
+    }
 
     #[test]
     fn usage_lists_every_command_and_exit_status() {
@@ -588,7 +810,7 @@ mod tests {
             release("/mnt", Ok(mounts.clone()), Ok(true), |_| true, || false, || Ok(vec![]), || Ok(true)).unwrap_err(),
             release("/mnt", Ok(mounts.clone()), Ok(true), |_| true, || true, || Ok(vec![]), || Ok(true)).unwrap_err(),
         ] {
-            assert!(e.contains("cryptsetup close os-rescue failed"), "{e}");
+            assert!(e.contains("cryptsetup close os-rescue") && e.contains("still open"), "{e}");
             assert!(e.contains("Retry: cryptsetup close os-rescue"), "{e}");
             assert!(!e.contains("umount /mnt &&"), "{e}");
         }
