@@ -162,6 +162,12 @@ fn check_static(root: &str, _id: &str, out: &mut Vec<(bool, String)>) {
         service.lines().any(|l| l.trim() == "Exec=/usr/libexec/os/os-portal-wlr"),
         "the wlroots portal backend is started through the product's wrapper (the bus predates sway's socket)",
     );
+    let guest = text(root, "test/portals-guest.sh");
+    check(
+        out,
+        guest.contains("sed -n 's/^XDG_CONFIG_DIRS=//p'") && !guest.contains("frontend_env"),
+        "the portals guest collects only the required XDG_CONFIG_DIRS value, not the frontend environment",
+    );
 }
 
 /// Runtime checks over raw guest observations (pure: fixtures exercise it directly).
@@ -216,11 +222,11 @@ fn check_transcript(input: &str, id: &str) -> Vec<(bool, String)> {
         Err(e) => check(&mut out, false, format!("Done-check: the ScreenCast portal answers through the wlroots backend: {e}")),
     }
 
-    let env = f.all("frontend_env");
+    let env = f.all("frontend_config_dirs");
     check(
         &mut out,
-        env.iter().any(|l| l.starts_with(&format!("XDG_CONFIG_DIRS=/usr/share/{id}/xdg:"))),
-        format!("the portal frontend runs with the product's directory first in XDG_CONFIG_DIRS"),
+        env.iter().any(|l| l.starts_with(&format!("/usr/share/{id}/xdg:"))),
+        "the portal frontend runs with the product's directory first in XDG_CONFIG_DIRS",
     );
 
     match parse_rc(&f.all("cast_no_backend_line"), "CALLRC") {
@@ -346,7 +352,7 @@ mod tests {
             "PORTALS|iface_out=  interface org.freedesktop.portal.ScreenCast",
             "PORTALS|cast_line=busctl value",
             "PORTALS|cast_line=CALLRC=0",
-            "PORTALS|frontend_env=XDG_CONFIG_DIRS=/usr/share/rangos-test/xdg:/etc/xdg",
+            "PORTALS|frontend_config_dirs=/usr/share/rangos-test/xdg:/etc/xdg",
             "PORTALS|cast_no_backend_line=busctl error",
             "PORTALS|cast_no_backend_line=CALLRC=1",
             "PORTALS|cast_restored_line=busctl value",
@@ -474,6 +480,25 @@ mod tests {
     #[test]
     fn wrong_product_prefix_in_config_dirs_fails() {
         let t = good().replace("/usr/share/rangos-test/xdg:", "/usr/share/other/xdg:");
+        fails_with(&t, "XDG_CONFIG_DIRS");
+    }
+
+    #[test]
+    fn only_the_required_config_dirs_value_is_read_and_unrelated_variables_do_not_pass() {
+        // The synthetic transcript carries only the one required value, no other
+        // environment variable: the predicate still passes on the whitelisted observation.
+        let f = failed(&good(), ID);
+        assert!(f.is_empty(), "{f:?}");
+        // An unrelated variable emitted in the observation slot is not a valid config dirs value.
+        let t = good().replace(
+            "PORTALS|frontend_config_dirs=/usr/share/rangos-test/xdg:/etc/xdg",
+            "PORTALS|frontend_config_dirs=SECRET_TOKEN=not-a-config-dir",
+        );
+        fails_with(&t, "XDG_CONFIG_DIRS");
+        // A missing required value fails even if some other unrelated line is present.
+        let t = good()
+            .replace("PORTALS|frontend_config_dirs=/usr/share/rangos-test/xdg:/etc/xdg\n", "")
+            .replace("PORTALS|end=yes", "PORTALS|frontend_env=UNRELATED=value\nPORTALS|end=yes");
         fails_with(&t, "XDG_CONFIG_DIRS");
     }
 }

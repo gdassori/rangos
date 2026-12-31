@@ -109,14 +109,14 @@ printf '%s\n' "$out" | emit iface_out
 out=$(cast_call)
 printf '%s\n' "$out" | emit cast_line
 
-# --- the portal frontend environment: raw variables ---
+# --- the portal frontend environment: only the required XDG_CONFIG_DIRS values ---
 out=$(in_session <<'EOS'
 for p in $(pgrep -f '^/usr/libexec/xdg-desktop-portal$' 2>/dev/null); do
-  tr '\0' '\n' < /proc/$p/environ 2>/dev/null
+  tr '\0' '\n' < /proc/$p/environ 2>/dev/null | sed -n 's/^XDG_CONFIG_DIRS=//p'
 done
 EOS
 )
-printf '%s\n' "$out" | emit frontend_env
+printf '%s\n' "$out" | emit frontend_config_dirs
 
 # --- negative control: without the wlr backend registration the read finds no backend ---
 mv /usr/share/xdg-desktop-portal/portals/wlr.portal /tmp/wlr.portal.held
