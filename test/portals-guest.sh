@@ -116,7 +116,7 @@ printf '%s\n' "$out" | emit cast_line
 mkdir -p /mnt/portals-helper
 helper=/mnt/portals-helper/os-env-collector
 mounted=no
-for dev in /dev/vdb /dev/vda /dev/vdc; do
+for dev in /dev/vda1 /dev/vdb1 /dev/vdc1 /dev/vda /dev/vdb /dev/vdc; do
 	[ -b "$dev" ] || continue
 	if mount -t vfat -o ro,umask=022 "$dev" /mnt/portals-helper 2>/dev/null; then
 		if [ -f "$helper" ]; then mounted=yes; break; fi
