@@ -230,12 +230,17 @@ fn read_if_present<S: SysRead>(sys: &S, path: &Path) -> Result<Option<String>, S
     }
 }
 
-fn dir_if_present<S: SysRead>(sys: &S, path: &Path) -> Result<Option<Vec<PathBuf>>, String> {
-    match sys.read_dir(path) {
-        Ok(entries) => Ok(Some(entries)),
-        Err(e) if absent(&e) => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
-    }
+/// A required read after an installed root was identified: any failure, including a
+/// disappeared sysfs entry (NotFound), is an inconsistent snapshot and must be reported
+/// as unknown rather than a confirmed negative.
+fn read_required<S: SysRead>(sys: &S, path: &Path) -> Result<String, String> {
+    sys.read_to_string(path)
+        .map_err(|e| format!("cannot observe {}: {e}; state is unknown", path.display()))
+}
+
+fn dir_required<S: SysRead>(sys: &S, path: &Path) -> Result<Vec<PathBuf>, String> {
+    sys.read_dir(path)
+        .map_err(|e| format!("cannot observe {}: {e}; state is unknown", path.display()))
 }
 
 fn is_present<S: SysRead>(sys: &S, path: &Path) -> Result<bool, String> {
@@ -278,7 +283,7 @@ fn mapping_on_root_with<S: SysRead>(sys: &S, root: &Path) -> Result<bool, String
         let dir = root.join("block").join(&disk);
         for part in roots_of_checked_with(sys, &dir)? {
             let dev = dir.join(&part).join("dev");
-            let Some(text) = read_if_present(sys, &dev)? else { continue; };
+            let text = read_required(sys, &dev)?;
             let no = device_number(&text, &dev)?;
             if held_by_ours_checked_with(sys, root, &no)? {
                 return Ok(true);
@@ -309,12 +314,12 @@ fn roots_of_checked_with<S: SysRead>(sys: &S, dir: &Path) -> Result<Vec<String>,
 }
 
 fn held_by_ours_checked_with<S: SysRead>(sys: &S, root: &Path, part_no: &str) -> Result<bool, String> {
+    // An observed empty holders directory is confirmed empty; a missing directory or
+    // a disappeared dm/name file after identification is an inconsistent snapshot.
     let dir = root.join("dev/block").join(part_no).join("holders");
-    let Some(entries) = dir_if_present(sys, &dir)? else { return Ok(false); };
-    for path in entries {
+    for path in dir_required(sys, &dir)? {
         let name_path = path.join("dm/name");
-        let Some(name) = read_if_present(sys, &name_path)? else { continue; };
-        if name.trim() == MAPPER {
+        if read_required(sys, &name_path)?.trim() == MAPPER {
             return Ok(true);
         }
     }
@@ -651,11 +656,13 @@ mod tests {
         entries.push(("/sys/block/vda/vda2/partition", Fake::Present));
         entries.push(("/sys/block/vda/vda2/uevent", Fake::File(format!("DEVTYPE=partition\nPARTNAME={PRODUCT_ID}-root\n"))));
         entries.push(("/sys/block/vda/vda2/dev", Fake::File(part_dev.to_string())));
+        let mut holders = Vec::new();
         if let Some(name) = holder {
-            let holder = PathBuf::from("/sys/dev/block/8:2/holders/dm-0");
-            entries.push(("/sys/dev/block/8:2/holders", Fake::Dir(vec![holder])));
+            holders.push(PathBuf::from("/sys/dev/block/8:2/holders/dm-0"));
             entries.push(("/sys/dev/block/8:2/holders/dm-0/dm/name", Fake::File(name.to_string())));
         }
+        // Observed empty directory is the normal "no holders" case.
+        entries.push(("/sys/dev/block/8:2/holders", Fake::Dir(holders)));
         entries
     }
 
@@ -678,6 +685,43 @@ mod tests {
         entries.push(("/sys/block/vda/vda2/partition", Fake::Fail(ErrorKind::NotADirectory)));
         let s = FakeSys::new(&entries);
         assert_eq!(mapping_on_root_with(&s, Path::new("/sys")), Ok(false));
+    }
+
+    #[test]
+    fn fake_sysfs_observed_empty_vs_missing_required_after_identification() {
+        // An observed empty holders directory means confirmed no holders.
+        let s = FakeSys::new(&sys_tree("8:2\n", None));
+        assert_eq!(mapping_on_root_with(&s, Path::new("/sys")), Ok(false));
+
+        // Once the root is identified, required metadata that disappears mid-observation is
+        // an inconsistent snapshot: unknown, never Ok(false) or "already released".
+        for drop_path in [
+            "/sys/dev/block/8:2/holders",
+            "/sys/block/vda/vda2/dev",
+        ] {
+            let mut entries = sys_tree("8:2\n", None);
+            entries.retain(|(p, _)| *p != drop_path);
+            let s = FakeSys::new(&entries);
+            let err = mapping_on_root_with(&s, Path::new("/sys")).unwrap_err();
+            assert!(err.contains("state is unknown"), "{drop_path}: {err}");
+            assert!(!err.contains("already released"), "{drop_path}: {err}");
+            // The same incomplete observation in `release` must never claim release.
+            let err = release("/mnt", Ok(vec![]), mapping_on_root_with(&s, Path::new("/sys")),
+                |_| panic!("no umount"), || panic!("no close"), || Ok(vec![]), || Ok(false)).unwrap_err();
+            assert!(err.contains("cannot observe mapping state") && !err.contains("already released"), "{drop_path}: {err}");
+        }
+        // A holder whose dm/name file disappeared is likewise unknown, not "not our mapping".
+        let mut entries = sys_tree("8:2\n", Some("other\n"));
+        entries.retain(|(p, _)| *p != "/sys/dev/block/8:2/holders/dm-0/dm/name");
+        let s = FakeSys::new(&entries);
+        let err = mapping_on_root_with(&s, Path::new("/sys")).unwrap_err();
+        assert!(err.contains("state is unknown"), "{err}");
+        // ENOTDIR on the holders directory is also an inconsistent snapshot.
+        let mut entries = sys_tree("8:2\n", None);
+        entries.retain(|(p, _)| *p != "/sys/dev/block/8:2/holders");
+        entries.push(("/sys/dev/block/8:2/holders", Fake::Fail(ErrorKind::NotADirectory)));
+        let s = FakeSys::new(&entries);
+        assert!(mapping_on_root_with(&s, Path::new("/sys")).unwrap_err().contains("state is unknown"));
     }
 
     #[test]
