@@ -17,6 +17,10 @@ path = "src/bin/rang.rs"
 name = "ao"
 path = "src/bin/ao.rs"
 
+[[bin]]
+name = "rang-telemetry"
+path = "src/bin/telemetry.rs"
+
 [profile.release]
 opt-level = "s"
 lto = true

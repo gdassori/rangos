@@ -1500,12 +1500,14 @@ install_netstate() {
 install_ao() {
 	[ -x /usr/bin/ao ] || die "no /usr/bin/ao on this medium (it is part of the image)"
 	[ -x /usr/bin/rang ] || die "no /usr/bin/rang on this medium (it is part of the image)"
+	# The small separate telemetry binary (T09.10, D09.12): `rang telemetry` delegates to it.
+	[ -x /usr/bin/rang-telemetry ] || die "no /usr/bin/rang-telemetry on this medium (it is part of the image)"
 	# `vw` too (F66, F63): views run on the installed system as they do on this medium.
 	[ -x /usr/bin/vw ] || die "no /usr/bin/vw on this medium (it is part of the image)"
 	# The launcher's helper (T08.13, D08.10): `rang launcher` starts it by this path.
 	[ -x /usr/libexec/os/os-launcher ] || die "no /usr/libexec/os/os-launcher on this medium (it is part of the image)"
 	[ -x "$target/usr/bin/doas" ] || die "no doas in $target (it is part of the base package set)"
-	for b in ao rang vw; do
+	for b in ao rang rang-telemetry vw; do
 		cp "/usr/bin/$b" "$target/usr/bin/$b"
 		chown 0:0 "$target/usr/bin/$b"
 		chmod 755 "$target/usr/bin/$b"

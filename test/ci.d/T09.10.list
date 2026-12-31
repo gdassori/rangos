@@ -1,0 +1,2 @@
+# T09.10: telemetry allowlist, preview, off-by-default, beta machine-class refusal and the stable cohort floor, on the host with a loopback stub endpoint.
+test/telemetry.sh

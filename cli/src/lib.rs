@@ -13,6 +13,8 @@
 //! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
 //! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
 //! `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7, `usb`).
+//! `rang telemetry` (T09.10) delegates to the small separate `rang-telemetry` executable;
+//! this library holds only the verb row, the man/help text and the delegation.
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -44,6 +46,7 @@ pub mod repair;
 mod sandbox;
 pub mod session;
 mod sha256;
+mod telemetry_man;
 mod sub;
 pub mod theme;
 mod tokens;
@@ -102,6 +105,7 @@ pub const RANG: Table = Table {
         Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: Some(usb::run) },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
         Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
+        Verb { name: "telemetry", group: "system", summary: "opt-in crash and usage reports, preview and consent", task: "T09.10", run: Some(run_telemetry) },
         Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6", run: None },
         Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13", run: None },
         Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11", run: Some(pkg::run_apply_user) },
@@ -222,6 +226,52 @@ fn add_or_try(verb: pkg::Verb, args: &[String], out: &mut dyn Write, err: &mut d
         return 2;
     }
     pkg::run_user(verb, args, out, err)
+}
+
+/// Locates the separate binary: beside `current_exe()` (as `build.sh` installs it), or one
+/// directory up when Cargo puts a test binary in `release/deps/` while the bins are in
+/// `release/`.
+fn telemetry_binary() -> Option<std::path::PathBuf> {
+    // Cargo knows the exact bin path when building test targets of this package.
+    if let Some(p) = option_env!("CARGO_BIN_EXE_rang-telemetry") {
+        let p = std::path::PathBuf::from(p);
+        if p.is_file() { return Some(p); }
+    }
+    // Cargo puts lib unit-test binaries under release/build/.../out/, away from the bins.
+    #[cfg(test)]
+    {
+        let target = std::path::PathBuf::from(option_env!("CARGO_TARGET_DIR").unwrap_or("target"));
+        let target = if target.is_absolute() { target } else { std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(target) };
+        let p = target.join("release").join("rang-telemetry");
+        if p.is_file() { return Some(p); }
+    }
+    let here = std::env::current_exe().ok()?;
+    let sibling = here.with_file_name("rang-telemetry");
+    if sibling.is_file() { return Some(sibling); }
+    let up = here.parent()?.parent()?.join("rang-telemetry");
+    if up.is_file() { return Some(up); }
+    None
+}
+
+/// `rang telemetry` delegates to the small separate `rang-telemetry` executable (D09.12).
+/// Resolve the sibling of `current_exe()` first, then `RANG_TELEMETRY_BIN`, then PATH.
+/// The child inherits stdout/stderr so preview bytes go straight to the caller's streams
+/// (including /dev/full error propagation and flush-before-send semantics).
+fn run_telemetry(args: &[String], _out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    use std::process::Command;
+    let override_bin = std::env::var_os("RANG_TELEMETRY_BIN").map(std::path::PathBuf::from);
+    let mut command = match (override_bin, telemetry_binary()) {
+        (Some(p), _) => Command::new(p),
+        (None, Some(p)) => Command::new(p),
+        (None, None) => Command::new("rang-telemetry"),
+    };
+    match command.args(args).status() {
+        Ok(status) => status.code().unwrap_or(1).clamp(0, 255) as u8,
+        Err(e) => {
+            let _ = writeln!(err, "rang telemetry: cannot run the separate rang-telemetry binary: {e}");
+            1
+        }
+    }
 }
 
 /// Runs one verb as a stub: `--json` prints `{}`, anything else prints a
@@ -494,6 +544,7 @@ pub fn man_page(table: &Table) -> String {
     }
     if table.bin == "rang" {
         s += AUDIT_MAN;
+        s += telemetry_man::MAN;
         s += repair::MAN;
         s += power::MAN;
         s += privcmd::MAN;
@@ -777,6 +828,9 @@ mod tests {
                     ("rang", "agent") => own_help(agent::run),
                     ("rang", "backup") => own_help(backup::run_live),
                     ("rang", "audit") => own_help(audit::run_live),
+                    // The separate binary inherits stdout for `<verb> --help`, so the
+                    // dispatcher's captured stream holds only its own summary line.
+                    ("rang", "telemetry") => String::new(),
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),

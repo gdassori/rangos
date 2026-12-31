@@ -72,7 +72,7 @@ commit=$(git rev-parse HEAD) || exit 1
 # A file at each place where a build of the recipe's own variant writes.
 stand_ins() {
 	for f in "$PRODUCT_ID.efi" "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json" initrd.img local.lock os-release \
-		views-test.log kernel/version kernel/vmlinuz bin/vw bin/rang bin/ao rootfs/etc/os-release; do
+		views-test.log kernel/version kernel/vmlinuz bin/vw bin/rang bin/ao bin/rang-telemetry rootfs/etc/os-release; do
 		mkdir -p "$(dirname "out/$f")" && echo "a stand-in for out/$f" > "out/$f" || return 1
 	done
 }
