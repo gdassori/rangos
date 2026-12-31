@@ -13,6 +13,12 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::process::ExitCode;
 
+/// The exact NUL-record selector used by test/portals-guest.sh: xargs -0 hands each
+/// /proc/<pid>/environ record to this shell loop as one argv, newlines inside other
+/// variables included, and only an XDG_CONFIG_DIRS record is printed.
+const COLLECTOR: &str =
+    r#"for rec do case "$rec" in XDG_CONFIG_DIRS=*) printf "%s\n" "${rec#XDG_CONFIG_DIRS=}";; esac; done"#;
+
 #[derive(Debug, Default)]
 struct Fields<'a>(HashMap<&'a str, Vec<&'a str>>);
 
@@ -165,8 +171,8 @@ fn check_static(root: &str, _id: &str, out: &mut Vec<(bool, String)>) {
     let guest = text(root, "test/portals-guest.sh");
     check(
         out,
-        guest.contains("sed -n 's/^XDG_CONFIG_DIRS=//p'") && !guest.contains("frontend_env"),
-        "the portals guest collects only the required XDG_CONFIG_DIRS value, not the frontend environment",
+        guest.contains(COLLECTOR) && guest.contains("xargs -0") && !guest.contains("frontend_env"),
+        "the portals guest selects only the required XDG_CONFIG_DIRS record, preserving NUL record boundaries",
     );
 }
 
@@ -500,5 +506,31 @@ mod tests {
             .replace("PORTALS|frontend_config_dirs=/usr/share/rangos-test/xdg:/etc/xdg\n", "")
             .replace("PORTALS|end=yes", "PORTALS|frontend_env=UNRELATED=value\nPORTALS|end=yes");
         fails_with(&t, "XDG_CONFIG_DIRS");
+    }
+
+    #[test]
+    fn collector_preserves_nul_record_boundaries_with_a_multiline_unrelated_value() {
+        use std::process::{Command, Stdio};
+        let base = std::env::temp_dir().join(format!("portals-collector-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let env = base.join("environ");
+        // An unrelated variable whose value contains a newline and a line that looks like
+        // the required record, followed by the real XDG_CONFIG_DIRS record.
+        let records: &[u8] =
+            b"UNRELATED=first\nXDG_CONFIG_DIRS=/not-the-frontend\nrest\0XDG_CONFIG_DIRS=/usr/share/rangos-test/xdg:/etc/xdg\0LANG=C\0";
+        std::fs::write(&env, records).unwrap();
+        let input = std::fs::File::open(&env).unwrap();
+        let output = Command::new("xargs")
+            .args(["-0", "sh", "-c", COLLECTOR, "sh"])
+            .stdin(Stdio::from(input))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "collector failed: {:?}", output);
+        let text = String::from_utf8_lossy(&output.stdout);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines, vec!["/usr/share/rangos-test/xdg:/etc/xdg"], "unexpected collector output {text:?}");
+        assert!(!text.contains("/not-the-frontend"), "multiline unrelated value leaked: {text:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

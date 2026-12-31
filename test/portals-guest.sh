@@ -109,10 +109,12 @@ printf '%s\n' "$out" | emit iface_out
 out=$(cast_call)
 printf '%s\n' "$out" | emit cast_line
 
-# --- the portal frontend environment: only the required XDG_CONFIG_DIRS values ---
+# --- the portal frontend environment: only the required XDG_CONFIG_DIRS record ---
+# xargs -0 keeps the NUL record boundaries of /proc/<pid>/environ, so a newline inside
+# another variable's value cannot be mistaken for the XDG_CONFIG_DIRS record.
 out=$(in_session <<'EOS'
 for p in $(pgrep -f '^/usr/libexec/xdg-desktop-portal$' 2>/dev/null); do
-  tr '\0' '\n' < /proc/$p/environ 2>/dev/null | sed -n 's/^XDG_CONFIG_DIRS=//p'
+  xargs -0 sh -c 'for rec do case "$rec" in XDG_CONFIG_DIRS=*) printf "%s\n" "${rec#XDG_CONFIG_DIRS=}";; esac; done' sh < /proc/$p/environ 2>/dev/null
 done
 EOS
 )
