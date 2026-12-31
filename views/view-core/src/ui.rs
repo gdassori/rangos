@@ -114,7 +114,8 @@ impl Scale<'_> {
         }
         let mut k = "";
         for next in ["k", "M", "G", "T"] {
-            if most / by < 10_000.0 {
+            // The whole-number label rounds 9999.5 to 10000, so use the next prefix.
+            if most / by < 9_999.5 {
                 break;
             }
             (by, k) = (by * 1000.0, next);
@@ -246,4 +247,49 @@ pub fn state(text: &str) -> Option<(Tone, &str)> {
     };
     let tone = WORDS.iter().find(|(_, ws)| ws.iter().any(|w| w.eq_ignore_ascii_case(word)))?.0;
     Some((tone, inner.unwrap_or(whole)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{range, Scale};
+
+    #[test]
+    fn decimal_scale_promotes_values_that_round_to_five_digits() {
+        for (value, unit, expected) in [
+            (9_999.49, "", "9999"),
+            (9_999.5, "", "10k"),
+            (9_999.9, "", "10k"),
+            (-9_999.9, "", "-10k"),
+            (9_999_499.0, "", "9999k"),
+            (9_999_500.0, "", "10M"),
+            (9_999_500_000.0, "", "10G"),
+            (9_999_500_000_000.0, "", "10T"),
+            (9_999.9, "ms", "10k ms"),
+        ] {
+            assert_eq!(Scale::of(value, unit).label(value), expected, "{value} {unit}");
+        }
+    }
+
+    #[test]
+    fn decimal_axis_uses_the_promoted_scale_for_both_ends() {
+        let (lo, hi) = range(&[8_000.0, 9_999.9], "");
+        assert_eq!((lo, hi), (8_000.0, 9_999.9));
+        let (bottom, top) = Scale::of(lo.abs().max(hi.abs()), "").ends(lo, hi);
+        assert_eq!(bottom, "8k");
+        assert_eq!(top, "10k");
+    }
+
+    #[test]
+    fn byte_scales_keep_their_unit_thresholds() {
+        for (value, unit, expected) in [
+            (1_023.9, "B", "1024 B"),
+            (1_024.0, "B", "1 KiB"),
+            (9_999.9, "B", "9.77 KiB"),
+            (1_536.0, "B/s", "1.5 KiB/s"),
+            (999.9, "MB", "1000 MB"),
+            (1_000.0, "MB", "1 GB"),
+        ] {
+            assert_eq!(Scale::of(value, unit).label(value), expected, "{value} {unit}");
+        }
+    }
 }
