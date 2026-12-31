@@ -1,5 +1,5 @@
 [2m┌[0;1m Installed packages [0;2m──────────────────────────────────────────────────────────────── pkgs: 1s ago ┐
-├─[0;1m[38;5;12m█[0m [1mPackages[0m [2m16/47 rows  /lib_[0m [2m────────────────────────────────────────────────────────────────────┤
+├─[0;1m[38;5;12m█[0m [1mPackages[0m [2m16/48 rows  /lib_[0m [2m────────────────────────────────────────────────────────────────────┤
 │[0m   [2mpackage[0m                        [2march[0m    [2morigin[0m           [2mlicence[0m                                [2m│
 │[0m [1m[38;5;12m█[0;7m cryptsetup-libs-2.8.8-r0       x86_64  {cryptsetup}     (GPL-2.0-or-later WITH cryptsetup-Open[0m [2m│
 │[0m   device-mapper-libs-2.03.44-r1  x86_64  {device-mapper}  (GPL-2.0-or-later AND LGPL-2.1-or-late [2m│
