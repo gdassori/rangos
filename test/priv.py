@@ -48,7 +48,7 @@ class Machine(power.Machine):
         out = self.run(f"""
 n=0
 while :; do
-	text=$(doas sh -c 'cat /sys/class/tty/tty0/active; tr "\\200-\\377" "~" < /dev/vcs12 | fold -w "$(stty -F /dev/tty12 size | cut -d" " -f2)"')
+	text=$(doas sh -c 't=$(tr "\\200-\\377" "~" < /dev/vcs12 | fold -w "$(stty -F /dev/tty12 size | cut -d" " -f2)"); cat /sys/class/tty/tty0/active; printf "%s\\n" "$t"') # the console after the text: the question comes after the switch
 	printf '%s\\n' "$text" | grep -qF -- '{pattern}' && echo CAME && break
 	[ "$n" -lt {int(seconds * SLOW)} ] || break
 	n=$((n + 1)); sleep 1

@@ -698,6 +698,7 @@ exists. No question to the user: Q07.1 settled the same trade for views ("TUI in
 | 4 | System actions | a fixed table in the binary: `session`, `shell`, `agent`, `lock`, `log out`, `suspend`, `reboot`, `power off`, `keys`, `display`, `network`, `update` -> the `rang` verb or the shipped view that already exists for each | `system` | no new behaviour: each row runs a documented `rang` verb; the three power rows ask `y/N` |
 | 5 | Installable commands | the `ao` data of D05.6, read directly: the `.cmd` layers and `alpine.idx` | `install · apk`, `install · deb`, `install · mise` | hidden when the same name is installed; `note` and `alias` lines show their text |
 | 6 | History | `~/.local/state/PRODUCT_ID/launcher/history.tsv` (mode 0600): `timestamp<TAB>kind<TAB>key<TAB>line` | raises rows of the other sources; `Up` on an empty box recalls whole lines | see Security for what is and is not stored |
+| 7 | The vault (T09.18) | the names of the files in `~/.passage/store`; no link is followed | `vault` | only the name is read; never in the history, a pin or the home state (09 D09.16) |
 | - | The agent | no data: one row, always last, `Ask <agent id>` with the typed text | `agent` | never selected by default while any other row matches; see below |
 
 Query syntax: the first word is matched against the sources; the rest of the line are arguments. The line is
@@ -708,7 +709,7 @@ executables. A leading `?` puts the agent row first. A leading space keeps the l
 **Ranking.** Rows are ordered by, in turn: (1) match class of the first word against the row's name: exact,
 then prefix, then start of a word inside the name (`fox` in `fire-fox`), then subsequence; names are compared
 case-insensitively, a row's description is matched only from three characters on and counts as the lowest
-class; (2) inside a class, kind: `program`/`app`, `view`, `system`, `install`, in that order, so that an
+class; (2) inside a class, kind: `program`/`app`, `view`, `system`, `vault`, `install`, in that order, so that an
 installed thing is never below an installable one of the same match quality, while an exact name that is not
 installed is above a loose match that is, and with one exception (F113, below); (3) frecency from history, the formula of D07.7 so views and
 programs age alike: `sum of 0.5^(age_days/10)` over the row's launches; pinned rows first; (4) shorter name,
@@ -738,6 +739,7 @@ for display as in D07.2's confirm modal.
 | `app` with `Terminal=true` | As a text program. |
 | `view` | `vw run <name>` as a text program on the TTY variants; on the desktop `vw-gui <name>` in a window of its own where that is installed (T07.7), else `vw run` in foot (Q07.1). |
 | `system` | The `rang` verb of the row. `session` attaches the tmux layout; `shell` is the terminal (below); `agent` is `rang agent start`. |
+| `vault` | Desktop: `rang vault copy <name>`, detached: the question on console 12, then the password in the clipboard for 45 s. TTY variants: `rang vault show --briefly <name>`, as a text program (09 D09.16). |
 | `install · <route>` | Nothing is installed by the first Enter. The footer becomes a choice, D05.6's own: `[a] install`, `[t] try`, `Esc`. On `a` or `t` the launcher runs the argv that `ao which --json <name>` returns for that choice, as a text program (so `ao`'s own output, its password or broker prompt and its failure are in front of the user), and on exit 0 runs the command that was typed, with its arguments. `note` rows print their text; `alias` rows offer the real name. |
 | `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start <id> --message <text>` (F112; it was `-- <text>`), the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id; which one: "As built, T08.17"); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
 | Text with shell syntax (`\|`, `>`, `&&`, `;`, `$(`) | Not interpreted. A row `Run in a shell` appears; Enter opens the terminal and runs `<the account's login shell> -lc <the typed line>` there, the line as one argv element. The shell is the one the account database names for the current user (the seventh field of the user's line in `/etc/passwd`, looked up by uid; never a name written in the launcher, never `$SHELL`); when that field is empty, or names a file that is not there or cannot be run, the row says so and Enter runs nothing. Only text the user typed can reach this row, never text from a source. (Decided 2026-12-25 by the orchestrator, finding F71: this sentence said `bash -lc`, and no variant ships bash.) |
