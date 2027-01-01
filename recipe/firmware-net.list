@@ -16,6 +16,8 @@ iwlwifi-bz-b0-*.pnvm               # radio data that goes with the firmware abov
 iwlwifi-gl-c0-fm-c0.pnvm           # the same for BE200
 iwlwifi-6000-4.ucode               # Centrino 6200 and 6300: the driver asks for 6, then 5, then 4
 
+rt3290.bin                         # RT3290: rt2800pci names only rt2860.bin in its module information
+
 ath10k/QCA9377/hw1.0/board-2.bin   # board data, looked for before board.bin
 ath11k/QCA2066/hw2.1/*             # a card of the driver its module information leaves out
 ath11k/QCA6698AQ/hw2.1/*           # the same

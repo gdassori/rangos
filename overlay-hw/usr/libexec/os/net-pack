@@ -44,7 +44,7 @@ medium='' loop='' mapper='' fs='' path=''
 FW_PATH=/sys/module/firmware_class/parameters/path
 give_up() {
 	echo "$dev: $1"
-	[ -z "$path" ] || printf '%s\n' "$old_path" > "$FW_PATH" || echo "$dev: cannot set the firmware path back"
+	[ -z "$path" ] || printf %s "$old_path" > "$FW_PATH" || echo "$dev: cannot set the firmware path back"
 	[ -z "$fs" ] || umount "$RUN/fs" || echo "$dev: cannot unmount $RUN/fs"
 	[ -z "$mapper" ] || veritysetup close net-pack || echo "$dev: cannot close net-pack"
 	[ -z "$loop" ] || losetup -d "$loop" || echo "$dev: cannot free $loop"

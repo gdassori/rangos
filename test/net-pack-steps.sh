@@ -9,7 +9,9 @@
 #   - a second call waits while the first holds the lock, then does nothing if the first
 #     succeeded and does the work if it failed; a call after `ready` does nothing;
 #   - a release that fails is in the log and does not stop the others;
-#   - the good way: nothing is released, and only the devices without a driver are announced.
+#   - the good way: nothing is released, and only the devices without a driver are announced;
+#     the medium and the pack are mounted read-only and without device files, setuid and
+#     programs, and the pack is opened with the root hash and the offset of the image.
 # test/net-medium.sh does the same work with the real tools, in a VM.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -52,7 +54,7 @@ printf 'FILE=id/net.img\nROOT_HASH=abcd\nHASH_OFFSET=4096\n' > /etc/os/net-pack.
 RUN=/run/net-pack P=/t/sys/module/firmware_class/parameters/path
 fresh() {
 	rm -rf $RUN /t/calls* /t/go /t/holding $P; mkdir -p $RUN
-	echo /old/path > $P; : > /t/sys/bus/pci/devices/bare/uevent; : > /t/sys/bus/pci/devices/driven/uevent
+	printf %s /old/path > $P; : > /t/sys/bus/pci/devices/bare/uevent; : > /t/sys/bus/pci/devices/driven/uevent
 	: > /t/sys/bus/pci/devices/bare/modalias; : > /t/sys/bus/pci/devices/driven/modalias; : > /t/calls
 }
 run() { sh /t/net-pack --mount sr0 >> $RUN/log 2>&1; }
@@ -62,7 +64,7 @@ released() { grep -E '^(umount|veritysetup close|losetup -d)' /t/calls | sed 's|
 judge() {
 	rc=$2 got=$(released)
 	if [ "$rc" -ne 0 ] && [ "$got" = "$3" ] && grep -qF -- "sr0: $4" $RUN/log && [ ! -f $RUN/ready ] \
-		&& [ "$(cat $P 2>/dev/null)" = "${PATH_AFTER-/old/path}" ]; then
+		&& [ "$(od -An -c $P 2>/dev/null)" = "$(printf %s "${PATH_AFTER-/old/path}" | od -An -c)" ]; then
 		ok "$1: released: ${got:-nothing}"
 	else
 		bad "$1: exit $rc, released '$got', wanted '$3'; log: $(tr '\n' '|' < $RUN/log)"
@@ -100,6 +102,13 @@ if [ "$rc" -eq 0 ] && [ -z "$(released)" ] && [ -f $RUN/ready ] && [ "$(cat $P)"
 else
 	bad "the good way: exit $rc, released '$(released)', log: $(cat $RUN/log)"
 fi
+want='losetup -r /dev/loop7 /run/net-pack/medium/id/net.img
+mount -t iso9660 -o ro,nodev,nosuid,noexec /dev/sr0 /run/net-pack/medium
+mount -t squashfs -o ro,nodev,nosuid,noexec /dev/mapper/net-pack /run/net-pack/fs
+veritysetup open /dev/loop7 net-pack /dev/loop7 abcd --hash-offset=4096'
+got=$(grep -E '^(mount|losetup -r|veritysetup)' /t/calls | LC_ALL=C sort)
+if [ "$got" = "$want" ]; then ok "the good way: read-only, nodev, nosuid, noexec, and the hash and offset of the image"
+else bad "the good way: the calls are: $(printf '%s' "$got" | tr '\n' ';')"; fi
 : > /t/calls; run; rc=$?
 if [ "$rc" -eq 0 ] && [ "$(cat /t/calls)" = "flock 9" ] && [ -f $RUN/ready ]; then ok "a call after ready: called: flock 9, nothing else"
 else bad "a call after ready: exit $rc, calls: $(tr '\n' ';' < /t/calls)"; fi
