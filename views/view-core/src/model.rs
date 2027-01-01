@@ -288,6 +288,9 @@ pub struct Model {
     /// The focused widget (index into `view.widgets`).
     pub focus: Option<usize>,
     pub modal: Modal,
+    /// Counts new confirmations, so a renderer can arm its click guard anew even when one
+    /// confirmation replaces another without a frame in between.
+    pub modal_gen: u64,
     pub status: Option<StatusLine>,
     /// Captured output of the last action (stdout then stderr), as the command wrote it.
     pub output: Option<String>,
@@ -380,6 +383,7 @@ impl Model {
             w,
             focus,
             modal: Modal::None,
+            modal_gen: 0,
             status: None,
             output: None,
             quit: None,
@@ -501,6 +505,7 @@ impl Model {
             }
             Ok(argv) if action.confirm || self.confirm_all => {
                 let read = Reading::default();
+                self.modal_gen += 1;
                 self.modal = Modal::Confirm { widget: w, label: self.label(w), argv, yes: false, read };
             }
             Ok(argv) => self.run_action(w, argv),
