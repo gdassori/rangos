@@ -104,9 +104,9 @@ impl Way {
     fn happens(&self) -> Result<(), String> {
         match self {
             Way::Time => Ok(()),
-            Way::Asker => root(&["pkill", "-9", "-f", "^rang priv exec -- id$"]),
-            Way::Daemon => root(&["pkill", "-9", "-f", "^/usr/libexec/os/os-privd$"]),
-            Way::Service => root(&["rc-service", "-q", "os-privd", "restart"]),
+            Way::Asker => root(&["pkill", "-9", "-f", "^rang priv exec -- id$"]).map(drop),
+            Way::Daemon => root(&["pkill", "-9", "-f", "^/usr/libexec/os/os-privd$"]).map(drop),
+            Way::Service => root(&["rc-service", "-q", "os-privd", "restart"]).map(drop),
         }
     }
 }
@@ -144,7 +144,7 @@ pub fn on_the_consoles(m: &mut Machine, report: &mut Report) -> Result<(), Strin
         m.types(&format!("{rest}\n"))?;
         let got = m.arrived(&reader);
         report.check(&format!("{what}: no key of the rest of the password reaches the console from before"), got == keys, &format!("{} keys", got - keys));
-        report.check("the question stays refused, and is not asked again", ended.refused(), &format!("{:?}\n{}", ended.code, ended.said));
+        report.check("the question stays refused, and is not asked again", ended.refused(), &ended.told());
         let s = m.screen(12, OVER, 1.0);
         report.check(
             "console 12 stays, and says why it is over and how to go on",
@@ -166,7 +166,7 @@ pub fn on_the_consoles(m: &mut Machine, report: &mut Report) -> Result<(), Strin
             asked(m, report, "the request that waited is asked now, not before", "id -u");
             m.types("d")?;
             let ended = m.end(next, 60.0)?;
-            report.check("and the person's no ends it", ended.refused(), &format!("{:?}\n{}", ended.code, ended.said));
+            report.check("and the person's no ends it", ended.refused(), &ended.told());
         }
         keys = returned(m, report, &reader, keys)?;
         rested(m)?;
@@ -208,7 +208,7 @@ fn three_wrong(m: &mut Machine, report: &mut Report, reader: &Reader, keys: &mut
     report.check(
         "three wrong passwords are a no, and who types a fourth types it on console 12, which says that it is over",
         ended.refused() && s.came && s.front == "tty12" && s.text.contains(WAY_BACK) && got == *keys,
-        &format!("{:?}\n{}\n{} keys\n{}", ended.code, ended.said, got - *keys, s.told()),
+        &format!("{}\n{} keys\n{}", ended.told(), got - *keys, s.told()),
     );
     m.types("\x1b")?;
     *keys = returned(m, report, reader, *keys)?;
@@ -229,7 +229,7 @@ fn untouched(m: &mut Machine, report: &mut Report, policy: &Policy, limit: u64) 
     report.check(
         "a question nobody has typed into goes away by itself, whatever was typed on console 12 before it",
         ended.refused() && came.is_some(),
-        &format!("back: {came:?}\n{:?}\n{}", ended.code, ended.said),
+        &format!("back: {came:?}\n{}", ended.told()),
     );
     rested(m)
 }
