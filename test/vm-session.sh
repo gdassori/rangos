@@ -24,18 +24,24 @@ start() {
   client=$(printf '%s\n' "$said" | sed -n 's/^started .* (client pid \([0-9]*\))$/\1/p')
   [ -n "$name" ] && [ -n "$client" ] && up
 }
-up() { docker ps --format '{{.Names}}' | grep -qxF "$name"; }
-# gone <seconds>: the container ends within that time.
+# up: 0 the container runs, 1 it does not, 2 docker did not say.
+up() {
+  names=$(docker ps --format '{{.Names}}') || return 2
+  printf '%s\n' "$names" | grep -qxF "$name"
+}
+# gone <seconds>: the container ends within that time, and docker says so.
 gone() {
   end=$(($(date +%s) + $1))
-  while up; do [ "$(date +%s)" -lt "$end" ] || return 1; sleep 0.2; done
+  while up; [ $? -ne 1 ]; do [ "$(date +%s)" -lt "$end" ] || return 1; sleep 0.2; done
 }
 
 if start; then ok "test/vm start: $said"; else bad "test/vm start: $said"; exit 1; fi
 
 from=$(date +%s)
 got=''
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do got="$got $(test/vm run "echo $i")"; done
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  if one=$(test/vm run "echo $i"); then got="$got $one"; else got="$got $one(exit $?)"; fi
+done
 secs=$(($(date +%s) - from))
 if [ "$got" = " 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20" ] && [ "$secs" -lt 10 ]; then
   ok "twenty commands, one after the other, have their own answers in $secs s (under 10)"
@@ -50,8 +56,7 @@ else
   bad "a command that ends with 7 ended with $rc, or the next one is in another guest"
 fi
 
-kill -9 "$client"
-if gone 5; then ok "the client killed with -9: its container is gone within 5 s"; else bad "the client killed with -9: $name still runs after 5 s"; fi
+if kill -9 "$client" && gone 5; then ok "the client killed with -9: its container is gone within 5 s"; else bad "the client killed with -9: it could not be, or $name is not known to be gone after 5 s"; fi
 test/vm stop
 if start && test/vm stop && gone 5 && ! test/vm status > /dev/null; then ok "it starts again after that, and test/vm stop ends it"; else bad "a second start and stop: $said"; fi
 

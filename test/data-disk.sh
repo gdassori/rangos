@@ -18,10 +18,16 @@ trap 'rm -f "$img"' EXIT INT TERM
 word=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 # The machine is not shut down but killed: what is to stay has to be on the disk by then.
 out=$(EXTRA_DISK=$img "$TESTDIR/run.sh" "echo $word > ~/p && sync && awk '\$2 == \"/data\" { print \$3 }' /proc/mounts")
-if [ "$out" = ext4 ]; then ok "the first boot mounts the disk at /data and writes a file into the home"; else bad "the first boot: $out"; fi
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$out" = ext4 ]; then ok "the first boot mounts the disk at /data and writes a file into the home"; else bad "the first boot ($rc): $out"; fi
 out=$(EXTRA_DISK=$img "$TESTDIR/run.sh" 'cat ~/p')
-if [ "$out" = "$word" ]; then ok "the second boot reads it there"; else bad "the second boot: $out"; fi
-out=$("$TESTDIR/run.sh" 'cat ~/p 2>/dev/null; grep -c " /data " /proc/mounts')
-if [ "$out" = 0 ]; then ok "control: a boot without the disk comes up and has neither the file nor /data"; else bad "a boot without the disk: $out"; fi
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$out" = "$word" ]; then ok "the second boot reads it there"; else bad "the second boot ($rc): $out"; fi
+out=$("$TESTDIR/run.sh" 'm=$(cat /proc/mounts) && [ -n "$m" ] || exit 2
+[ ! -e ~/p ] || { echo "the file is there"; exit 1; }
+case $m in *" /data "*) echo "/data is mounted"; exit 1 ;; esac
+echo neither')
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$out" = neither ]; then ok "control: a boot without the disk comes up and has neither the file nor /data"; else bad "a boot without the disk ($rc): $out"; fi
 
 exit "$fail"
