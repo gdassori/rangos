@@ -47,17 +47,6 @@ import zlib
 import film
 
 RECORDING_MARK = "RECORDING-MARKER-7c3d"
-# What the page must say under a film of format 2: what it is, and what of it an install does
-# not bring.
-ABOUT = (
-    "The installed system on its own screen, in one take at real speed: a virtual machine with a screen, a keyboard and "
-    "a mouse, used from outside as a person would, from the passphrase of its disk to the login screen after the logout. "
-    "The film is not a test and decides nothing."
-)
-FROM_TEST_DISK = (
-    "The desktop is the one the installer brings when it is chosen. What an install does not bring yet and is on this "
-    "test disk: the browser, the two views."
-)
 
 
 def box(kind, *parts):
@@ -627,8 +616,8 @@ def run(tmp, check, py, build):
           'src="film.mp4#t=' not in page and '<a href="film.mp4#t=7.933" data-film-t="7.933">vw run services &lt;all&gt;</a>' in page
           and page.count("data-film-t=") == 3 and '<span class="at">0:07</span>' in page, page[page.find("<ol>"):][:500])
     check("film: the page says that it is at real speed and names what of it an install does not bring; the page of a film of the "
-          "tests says what it said", ABOUT in page and FROM_TEST_DISK in page and "Not in real time" not in page
-          and "Not in real time" in older and ABOUT not in older)
+          "tests says what it said", all(x in page and x not in older for x in ("in one take at real speed", "What an install does not bring yet"))
+          and "Not in real time" not in page and "Not in real time" in older)
     check("film: check.py accepts both, and its last line names the film of the latest",
           r.returncode == 0 and "2 film(s); film of run 601: 20.0 s, " in r.stdout and "3 entries" in r.stdout,
           r.stdout.strip()[-300:] + r.stderr.strip()[-300:])

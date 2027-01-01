@@ -322,14 +322,15 @@ tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) a
 table; a failing cell, or one that cannot run on the machine, makes it exit 1.
 
 A run on any other branch only dry-runs the publish step: it generates and checks the pages
-(`site/check.py`) and keeps them as the `site-preview` artifact of the workflow run, but never
+(`site/check.py`, and `ci-pages --check` of the generator for the thumbnails, the alternative
+texts and the links inside a page) and keeps them as the `site-preview` artifact of the workflow run, but never
 writes to the published site. There the job fails on what is wrong with the page and the files
 of its own run, or with the two pages all runs share; faults of other runs are only noted,
 because the branch may be older than what main publishes. On main any fault fails the job. The
 generator is the small Rust program in [`site/pages/`](site/pages/) (`cargo run --release
 --locked --manifest-path site/pages/Cargo.toml -- <site>`). It keeps at most the latest 50 runs,
 and writes pages that load nothing from any other site. It makes the thumbnails
-(`runs/<id>/thumb/`, at most 480 pixels wide and 64 colours), once: later runs keep them. A
+(`runs/<id>/thumb/`, at most 480 pixels a side, 64 KiB and 64 colours), once: later runs keep them. A
 picture it cannot read is shown as it is and named in the log; it never stops a publish. Of a
 run's report only `run.json`, the screenshots it lists, the showcase captures and the film of
 the run are published; console logs and anything else in the report are not (`site/test.py`

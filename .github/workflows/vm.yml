@@ -314,10 +314,10 @@ jobs:
           retention-days: 90
 
   # Adds this run's report to the gh-pages branch, regenerates the site (site/pages) and
-  # checks it (site/check.py). Runs even when `test` failed, so a red run is published too
-  # (with pass: false) instead of disappearing from the history. Pushes only on main; a
-  # pull-request run (or any other ref) is a dry run that prints what it would have
-  # published and checks the result, but writes nothing to gh-pages.
+  # checks it (site/check.py, and ci-pages --check of site/pages). Runs even when `test`
+  # failed, so a red run is published too (with pass: false) instead of disappearing from the
+  # history. Pushes only on main; a pull-request run (or any other ref) is a dry run that
+  # prints what it would have published and checks the result, but writes nothing to gh-pages.
   publish:
     needs: test
     if: ${{ always() && needs.test.result != 'skipped' }}
@@ -395,13 +395,16 @@ jobs:
           set -euo pipefail
           python3 site/add_run.py site-pub "$RUN_ID" report
           cargo build --release --locked --manifest-path site/pages/Cargo.toml
-          "${CARGO_TARGET_DIR:-site/pages/target}/release/ci-pages" site-pub
+          pages="${CARGO_TARGET_DIR:-site/pages/target}/release/ci-pages"
+          "$pages" site-pub
           # A branch may be older than the form main gave the runs it published: there only
           # what this run adds decides, and the rest is said in notes (F101).
           if [ "$PUSH" = "true" ]; then
             python3 site/check.py site-pub
+            "$pages" --check site-pub
           else
             python3 site/check.py --only-run "$RUN_ID" site-pub
+            "$pages" --check --only-run "$RUN_ID" site-pub
           fi
 
       # Off main nothing is pushed, so the generated pages of this run are kept as an

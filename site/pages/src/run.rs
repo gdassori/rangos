@@ -74,9 +74,38 @@ pub fn words(v: Option<&Value>) -> String {
     }
 }
 
+/// Parses what a Python script wrote. It writes a number that has no value as NaN, Infinity or
+/// -Infinity, which is no JSON: outside a string each counts as null.
+fn parse(text: &str) -> Result<Value, String> {
+    let mut clean = String::with_capacity(text.len());
+    // Every second piece is a string; a quote after a backslash does not end one.
+    let (mut rest, mut in_string) = (text, false);
+    while !rest.is_empty() {
+        let end = if in_string {
+            let mut escaped = false;
+            let closes = |c: char| {
+                let quote = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                quote
+            };
+            rest.find(closes).map_or(rest.len(), |at| at + 1)
+        } else {
+            rest.find('"').map_or(rest.len(), |at| at + 1)
+        };
+        let (piece, after) = rest.split_at(end);
+        if in_string {
+            clean.push_str(piece);
+        } else {
+            clean.push_str(&piece.replace("-Infinity", "null").replace("Infinity", "null").replace("NaN", "null"));
+        }
+        (rest, in_string) = (after, !in_string);
+    }
+    json::parse(&clean)
+}
+
 impl Run {
     pub fn new(id: &str, dir: PathBuf, text: &str) -> Run {
-        let (data, unreadable) = match json::parse(text) {
+        let (data, unreadable) = match parse(text) {
             Ok(v @ Value::Obj(_)) => (v, None),
             Ok(_) => (Value::Null, Some("it is not a JSON object".into())),
             Err(e) => (Value::Null, Some(e)),
@@ -185,7 +214,7 @@ impl Run {
     pub fn showcase(&self) -> (Vec<Capture>, String) {
         let base = self.dir.join("showcase");
         let index = fs::read(base.join("index.json")).map(|b| String::from_utf8_lossy(&b).into_owned());
-        let Some(index) = index.ok().and_then(|t| json::parse(&t).ok()) else {
+        let Some(index) = index.ok().and_then(|t| parse(&t).ok()) else {
             return (Vec::new(), String::new());
         };
         let listed = index.get("captures").and_then(Value::as_arr).unwrap_or(&[]);

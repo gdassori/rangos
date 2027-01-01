@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 
 pub const MAX_SIDE: u32 = 480;
-/// The largest thumbnail; site/check.py has the same number (site/test.py compares them).
+/// The largest thumbnail.
 pub const MAX_BYTES: usize = 65_536;
 /// The pictures that are read at all: the largest side, and the most pixels.
 const MAX_SOURCE_SIDE: u32 = 16_384;
@@ -217,22 +217,41 @@ fn source_of(data: &[u8]) -> String {
     format!("v{VERSION} {} {hash:016x}", data.len())
 }
 
-/// The size of a thumbnail that is whole and was made of this source.
-fn valid(path: &Path, source: &str) -> Option<Size> {
-    if fs::metadata(path).ok()?.len() > MAX_BYTES as u64 {
-        return None;
+/// The last chunk of every PNG.
+const END: &[u8] = b"\0\0\0\0IEND\xaeB`\x82";
+
+/// The size of a thumbnail and what it says it was made of, or why it is none: it must be a
+/// whole PNG within the bounds, every checksum right and nothing after its end.
+pub fn whole(data: &[u8]) -> Result<(Size, String), String> {
+    if data.len() > MAX_BYTES {
+        return Err(format!("it has {} bytes", data.len()));
     }
-    let data = fs::read(path).ok()?;
-    let mut reader = png::Decoder::new_with_limits(std::io::Cursor::new(&data), limits()).read_info().ok()?;
+    // By itself the decoder passes over a damaged chunk that is no part of the picture.
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_checksums(false);
+    options.set_skip_ancillary_crc_failures(false);
+    let mut decoder = png::Decoder::new_with_options(std::io::Cursor::new(data), options);
+    decoder.set_limits(limits());
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
     let size = (info.width, info.height);
-    let says = info.uncompressed_latin1_text.iter().any(|t| t.keyword == KEYWORD && t.text == source);
-    if !says || size.0.max(size.1) > MAX_SIDE {
-        return None;
+    let source = info.uncompressed_latin1_text.iter().find(|t| t.keyword == KEYWORD);
+    let source = source.map_or_else(String::new, |t| t.text.clone());
+    if size.0.max(size.1) > MAX_SIDE {
+        return Err(format!("it is {}x{}", size.0, size.1));
     }
-    while reader.next_row().ok()?.is_some() {}
-    reader.finish().ok()?;
-    Some(size)
+    while reader.next_row().map_err(|e| e.to_string())?.is_some() {}
+    reader.finish().map_err(|e| e.to_string())?;
+    if data.windows(END.len()).position(|w| w == END) != Some(data.len() - END.len()) {
+        return Err("it does not stop at its end".into());
+    }
+    Ok((size, source))
+}
+
+/// The size of a thumbnail that is whole and was made of this source.
+fn valid(path: &Path, source: &str) -> Option<Size> {
+    let (size, made_of) = whole(&fs::read(path).ok()?).ok()?;
+    (made_of == source).then_some(size)
 }
 
 /// The thumbnail of `picture` (a path in the run's directory): its size, and whether it was

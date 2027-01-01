@@ -1,8 +1,8 @@
 use crate::charts::{axis, trend, Axis, Point, Trend};
 use crate::page::{index_page, run_page};
 use crate::testkit::*;
-use crate::text::{date, esc, general, Unit};
-use crate::{ansi, history, tests_section, thumb, timings, FILM_RUNS, MAX_RUNS};
+use crate::text::{date, esc, general, unesc, Unit};
+use crate::{ansi, check, film, history, tests_section, thumb, timings, FILM_RUNS, MAX_RUNS};
 use std::fs;
 
 const FAILED: &str = r#"{"pass": false, "commit": "0123456789abcdef", "date": "2026-12-25T10:32:13Z",
@@ -34,6 +34,7 @@ fn a_failed_run_says_why_at_the_top_and_links_to_the_failed_tests() {
     assert!(summary.contains(r##"<a href="#test-2"><code>test/&lt;c&gt;.sh</code></a> <span class="muted">no check was counted"##));
     assert!(summary.contains("desktop smoke test</a>: <code>browser</code>"));
     assert!(page.contains(r#"<tr id="test-1">"#) && page.contains(r#"<tr id="test-2">"#));
+    assert!(with_runs(&[("7", FAILED)], index_page).contains("run 7 failed</h1>"));
     // A run that failed and does not say why, and one that passed.
     let silent = with_runs(&[("7", r#"{"pass": false}"#)], |site| run_page(site, 0));
     assert!(silent.contains("The run recorded no reason"));
@@ -378,4 +379,82 @@ fn a_thumbnail_is_never_written_through_a_link_and_an_old_one_goes() {
     symlink(site.root.join("elsewhere"), dir.join("thumb")).unwrap();
     assert!(thumbs(&site, "7").sizes.is_empty());
     assert_eq!(fs::read_dir(site.root.join("elsewhere")).unwrap().count(), 0);
+}
+
+#[test]
+fn values_that_are_no_numbers_are_null_and_strings_keep_them() {
+    let run = one(r#"{"a": NaN, "b": [-Infinity, Infinity, 2], "NaN": "NaN \" Infinity", "c": "\\", "d": NaN, "e": "\\\"NaN"}"#);
+    assert_eq!(run.unreadable, None);
+    for key in ["a", "d"] {
+        assert_eq!(run.dig(&[key]), Some(&crate::json::Value::Null), "{key}");
+    }
+    assert_eq!(run.dig(&["b"]).and_then(|b| b.as_arr()).map(|b| b.iter().filter_map(crate::run::number).count()), Some(1));
+    assert_eq!((run.text(&["NaN"]), run.text(&["c"]), run.text(&["e"])), (Some("NaN \" Infinity"), Some("\\"), Some("\\\"NaN")));
+    for bad in [r#"{"a": -NaN}"#, r#"{"a": nan}"#, r#"{"a": "NaN}"#, r#"{"a": 1NaN}"#, r#"{NaN: 1}"#] {
+        assert!(one(bad).unreadable.is_some(), "{bad}");
+    }
+}
+
+#[test]
+fn a_thumbnail_is_whole_only_to_its_last_byte() {
+    let site = TestSite::new();
+    let dir = site.run("5", r#"{"images": {"a.png": {"caption": "c"}}}"#);
+    fs::write(dir.join("a.png"), png(900, 40, screen)).unwrap();
+    thumbs(&site, "5");
+    let good = fs::read(dir.join("thumb/a.png")).unwrap();
+    assert_eq!(thumb::whole(&good).map(|(size, _)| size), Ok((480, 21)));
+    for at in 0..good.len() {
+        let mut bad = good.clone();
+        bad[at] ^= 1;
+        assert!(thumb::whole(&bad).is_err(), "byte {at} of {} changed", good.len());
+        assert!(thumb::whole(&good[..at]).is_err(), "cut at {at} of {}", good.len());
+    }
+    assert!(thumb::whole(&[&good[..], &good[good.len() - 12..]].concat()).is_err(), "a second end");
+    assert!(thumb::whole(&hollow(480, 270)).is_err(), "no picture");
+    assert!(thumb::whole(&hollow(0x7fff_ffff, 1)).is_err());
+}
+
+#[test]
+fn the_tags_of_a_page_are_read_as_a_browser_reads_them() {
+    let page = r##"<!DOCTYPE html>a < b<!-- <img src="no"> --><A Href='x?a=1&amp;b' id=one><img alt="1 > 0 <b>" src="t/a.png"/></a>
+        <script>if (a < b) { "<img>" }</script><img alt><br/><p class = "x" id="&lt;&amp;lt;">"##;
+    let seen: Vec<String> = check::tags(page)
+        .iter()
+        .map(|t| format!("{} {}", t.name, t.attrs.iter().map(|(k, v)| format!("{k}={v};")).collect::<String>()))
+        .collect();
+    assert_eq!(seen, [
+        "a href=x?a=1&amp;b;id=one;", "img alt=1 > 0 <b>;src=t/a.png;", "/a ", "script ", "/script ", "img alt=;", "br ",
+        "p class=x;id=&lt;&amp;lt;;",
+    ]);
+    for cut in (0..page.len()).filter(|at| page.is_char_boundary(*at)) {
+        check::tags(&page[..cut]);
+    }
+    let text = r#"<a href="x">&lt;'&amp;"#;
+    assert_eq!(unesc(&esc(text)), text);
+}
+
+#[test]
+fn the_limits_are_those_of_the_film_and_of_the_readme() {
+    assert!(include_str!("../../film.py").lines().any(|l| l == format!("FILM_RUNS = {FILM_RUNS}")));
+    let readme = include_str!("../../../README.md").split_whitespace().collect::<Vec<_>>().join(" ");
+    for words in [
+        format!("at most the latest {MAX_RUNS} runs"),
+        format!("are kept for the latest {FILM_RUNS} runs"),
+        format!("at most {} pixels a side, {} KiB", thumb::MAX_SIDE, thumb::MAX_BYTES / 1024),
+    ] {
+        assert!(readme.contains(&words), "README.md does not say {words:?}");
+    }
+}
+
+#[test]
+fn the_page_says_what_its_film_is() {
+    let site = TestSite::new();
+    for (id, format) in [("1", 1), ("2", 2)] {
+        let dir = site.run(id, &format!(r#"{{"film": {{"format": {format}, "items": []}}}}"#));
+        fs::write(dir.join("film.mp4"), "film").unwrap();
+    }
+    site.build();
+    let (tests, in_use) = (site.page("runs/1/index.html"), site.page("runs/2/index.html"));
+    assert!(in_use.contains(film::ABOUT) && !in_use.contains("Not in real time"));
+    assert!(tests.contains("Not in real time") && !tests.contains(film::ABOUT));
 }

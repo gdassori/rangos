@@ -1,7 +1,9 @@
 //! Generates the CI report site from runs/<id>/ (run.json, screenshots, showcase, film).
 //!
 //! Usage: ci-pages <site_root>
-//!        ci-pages --limits     prints the limits below, one `name value` per line
+//!        ci-pages --check [--only-run <id>] <site_root>
+//!                              checks the pages (src/check.rs) and writes nothing: one line
+//!                              per problem on stderr, exit 1 if there is any
 //!
 //! Writes index.html (the latest run, then the runs before it as cards), history.html (totals,
 //! results and trends over time, every kept run) and runs/<id>/index.html. Makes the
@@ -13,7 +15,8 @@
 //! or of the wrong type: the page then has a dash, or says that the run did not record it. A
 //! picture that cannot be made smaller is shown as it is and named on stderr. The pages load
 //! nothing from elsewhere and run no script but the one of the film (site/film-seek.html);
-//! site/check.py checks that, and that everything a page names is there.
+//! site/check.py checks that, and that everything a page names is there; --check checks the
+//! thumbnails, the alt of every image and the links inside a page.
 
 use std::collections::HashMap;
 use std::fs;
@@ -23,6 +26,7 @@ use std::process::ExitCode;
 
 mod ansi;
 mod charts;
+mod check;
 mod film;
 mod history;
 #[allow(dead_code)] // the callers of cli/ also write JSON and take objects apart
@@ -40,8 +44,8 @@ use thumb::Thumbs;
 
 /// The runs the site keeps: one more deletes the oldest. Also in README.md.
 pub const MAX_RUNS: usize = 50;
-/// The latest runs that keep their film; site/film.py has the same number (site/test.py
-/// compares them).
+/// The latest runs that keep their film; site/film.py has the same number
+/// (src/tests.rs compares them).
 pub const FILM_RUNS: usize = 12;
 
 /// What every page is made of: the runs, newest first, and their thumbnails.
@@ -111,24 +115,44 @@ fn generate(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match args.as_slice() {
-        [flag] if flag == "--limits" => {
-            println!("max_runs {MAX_RUNS}\nfilm_runs {FILM_RUNS}");
-            println!("thumb_width {}\nthumb_max_bytes {}", thumb::MAX_SIDE, thumb::MAX_BYTES);
-            ExitCode::SUCCESS
+/// Prints what the check found; true if nothing that decides is wrong.
+fn run_check(root: &Path, only: Option<&str>) -> io::Result<bool> {
+    let report = check::check(root, only)?;
+    if let (Some(id), false) = (only, report.noted.is_empty()) {
+        println!("ci-pages: note: {} problem(s) of other pages, not judged for run {id}:", report.noted.len());
+        for problem in &report.noted {
+            println!("ci-pages: note:   {problem}");
         }
-        [root] if !root.to_string_lossy().starts_with('-') => match generate(Path::new(root)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("ci-pages: {}: {e}", root.to_string_lossy());
-                ExitCode::FAILURE
-            }
-        },
+    }
+    if report.judged.is_empty() {
+        println!("ci-pages: check ok, {}", report.seen);
+        return Ok(true);
+    }
+    eprintln!("ci-pages: {} problem(s):", report.judged.len());
+    for problem in &report.judged {
+        eprintln!("  {problem}");
+    }
+    Ok(false)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (root, done) = match args[..] {
+        ["--check", root] if !root.starts_with('-') => (root, run_check(Path::new(root), None)),
+        ["--check", "--only-run", id, root] if !id.is_empty() => (root, run_check(Path::new(root), Some(id))),
+        [root] if !root.starts_with('-') => (root, generate(Path::new(root)).map(|()| true)),
         _ => {
-            eprintln!("usage: ci-pages <site_root> | --limits");
-            ExitCode::from(2)
+            eprintln!("usage: ci-pages <site_root> | --check [--only-run <id>] <site_root>");
+            return ExitCode::from(2);
+        }
+    };
+    match done {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("ci-pages: {root}: {e}");
+            ExitCode::FAILURE
         }
     }
 }

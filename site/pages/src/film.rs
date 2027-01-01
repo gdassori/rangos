@@ -15,7 +15,7 @@ const SEEK_SCRIPT: &str = include_str!("../../film-seek.html");
 
 /// Under a film of format 2. The second sentence names everything of it that an install does
 /// not bring (test/film-disk-guest.sh, test/qemu.py).
-const ABOUT: &str = "The installed system on its own screen, in one take at real speed: a virtual machine with a screen, a keyboard and \
+pub const ABOUT: &str = "The installed system on its own screen, in one take at real speed: a virtual machine with a screen, a keyboard and \
     a mouse, used from outside as a person would, from the passphrase of its disk to the login screen after the logout. \
     The film is not a test and decides nothing. \
     The desktop is the one the installer brings when it is chosen. What an install does not bring yet and is on this \

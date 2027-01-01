@@ -22,6 +22,14 @@ pub fn esc(s: &str) -> String {
     out
 }
 
+/// The text that `esc` was given.
+pub fn unesc(s: &str) -> String {
+    // The ampersand last: what it stands before is text.
+    [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#x27;", "'"), ("&amp;", "&")]
+        .iter()
+        .fold(s.to_string(), |s, (from, to)| s.replace(from, to))
+}
+
 /// What a number of run.json measures, and so how it is written.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Unit {
