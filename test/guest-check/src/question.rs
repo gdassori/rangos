@@ -63,14 +63,14 @@ fn ask(m: &Machine, request: &str) -> Result<Child, String> {
 }
 
 /// Waits for the question on console 12, and for the first second of it, which takes no key.
-fn asked(m: &Machine, report: &mut Report, what: &str, request: &str) {
-    let s = m.screen(12, &format!("exec /usr/bin/{request}"), 30.0);
+pub fn asked(m: &Machine, report: &mut Report, what: &str, request: &str) {
+    let s = m.screen(12, request, 30.0);
     report.check(what, s.came && s.front == "tty12", &s.told());
     m.rest(1.5);
 }
 
 /// A yes, and then the question for the password.
-fn yes(m: &mut Machine) -> Result<(), String> {
+pub fn yes(m: &mut Machine) -> Result<(), String> {
     m.types("a")?;
     let s = m.screen(12, "Password of", 30.0);
     if s.came { Ok(()) } else { Err(format!("the question asks for no password\n{}", s.told())) }
@@ -133,7 +133,7 @@ pub fn on_the_consoles(m: &mut Machine, report: &mut Report) -> Result<(), Strin
     for (what, way, why) in ways {
         policy.limit(limit)?;
         let half = ask(m, "id")?;
-        asked(m, report, &format!("a question, and in the middle of the password {what}"), "id");
+        asked(m, report, &format!("a question, and in the middle of the password {what}"), "exec /usr/bin/id");
         let next = if matches!(way, Way::Asker) { Some(ask(m, "id -u")?) } else { None };
         yes(m)?;
         m.types(first)?;
@@ -163,7 +163,7 @@ pub fn on_the_consoles(m: &mut Machine, report: &mut Report) -> Result<(), Strin
             m.types("\x1b")?;
         }
         if let Some(next) = next {
-            asked(m, report, "the request that waited is asked now, not before", "id -u");
+            asked(m, report, "the request that waited is asked now, not before", "exec /usr/bin/id -u");
             m.types("d")?;
             let ended = m.end(next, 60.0)?;
             report.check("and the person's no ends it", ended.refused(), &ended.told());
@@ -191,7 +191,7 @@ fn returned(m: &mut Machine, report: &mut Report, reader: &Reader, keys: usize) 
 /// The password is wrong for the third time, and the person types it once more.
 fn three_wrong(m: &mut Machine, report: &mut Report, reader: &Reader, keys: &mut usize) -> Result<(), String> {
     let asker = ask(m, "id")?;
-    asked(m, report, "a question, and three wrong passwords", "id");
+    asked(m, report, "a question, and three wrong passwords", "exec /usr/bin/id");
     yes(m)?;
     for n in 1..=3 {
         m.types("wrong\n")?;
@@ -222,7 +222,7 @@ fn untouched(m: &mut Machine, report: &mut Report, policy: &Policy, limit: u64) 
     change(READ)?;
     policy.limit(limit)?;
     let asker = ask(m, "id")?;
-    asked(m, report, "a question that nobody answers", "id");
+    asked(m, report, "a question that nobody answers", "exec /usr/bin/id");
     let ended = m.end(asker, 60.0)?;
     policy.back()?;
     let came = back(m, 15.0);
@@ -256,7 +256,7 @@ pub fn with_a_window(m: &mut Machine, report: &mut Report) -> Result<(), String>
     let written = || std::fs::read(KEYS).map_err(|e| format!("{KEYS}: {e}"));
     let before = written()?.len();
     let asker = ask(m, "id")?;
-    asked(m, report, "a question, with a window in front", "id");
+    asked(m, report, "a question, with a window in front", "exec /usr/bin/id");
     yes(m)?;
     m.types("half")?;
     Way::Asker.happens()?;

@@ -11,6 +11,7 @@
 //! - `desktop` (F161, test/desktop-installed.sh): the same, with a window of sway in front;
 //! - `rebuild-...` (T11.19, test/rebuild.sh): a machine installed from the `/etc` repository of another
 //!   one; see `rebuild`.
+//! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
@@ -18,6 +19,7 @@ mod machine;
 mod question;
 mod rebuild;
 mod terminal;
+mod views;
 
 use std::process::ExitCode;
 
@@ -73,6 +75,9 @@ fn main() -> ExitCode {
         "rebuild-repositories" => rebuild::repositories(&mut report, more),
         "rebuild-new" => rebuild::new(&m, &mut report, more),
         "rebuild-start" => rebuild::start(&m, &mut report, more),
+        "views-image" => views::image(&m, &mut report),
+        "views-session" => views::session(&m, &mut report),
+        "views-disk" => views::disk(&mut m, &mut report),
         _ => return usage(),
     };
     // What could not be done at all: then there is no check of it.
