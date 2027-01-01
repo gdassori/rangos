@@ -385,11 +385,23 @@ impl Keys<'_> {
                 return Err("timeout".into());
             }
             if n > 0 && fds[0].revents != 0 {
+<<<<<<< HEAD
                 let key = pressed(self.tty).ok_or("refused: the console cannot be read")?;
                 self.typed = true;
                 if let Some(key) = key {
                     return Ok(key);
                 }
+=======
+                let mut key = [0u8];
+                let mut tty = self.tty;
+                return match tty.read(&mut key) {
+                    Ok(1) => {
+                        self.typed = true;
+                        Ok(key[0])
+                    }
+                    _ => Err("refused: the console cannot be read".into()),
+                };
+>>>>>>> origin/main
             }
         }
     }
@@ -714,6 +726,7 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
     fn an_arrow_is_not_the_escape_it_begins_with_and_nothing_of_it_is_a_key() {
         let (mut person, console) = std::os::unix::net::UnixStream::pair().unwrap();
         let console = File::from(std::os::fd::OwnedFd::from(console));
@@ -739,6 +752,8 @@ mod tests {
     }
 
     #[test]
+=======
+>>>>>>> origin/main
     fn a_question_that_is_over_stays_for_who_has_typed_until_escape() {
         let run = |typed: bool, keys: &[&[u8]]| {
             let (mut person, console) = std::os::unix::net::UnixStream::pair().unwrap();

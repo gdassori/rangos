@@ -550,8 +550,11 @@ by itself and the document says so.
       about to type the password.
     - If none was, the person is back by themselves after 2 s in which the same is on the screen. A key in these 2 s counts: a program
       chooses when it ends, and would choose the moment before the first key.
+<<<<<<< HEAD
     - An arrow, a function key or a key with Alt begins with the byte of Escape. It is no Escape, and does nothing (F168, 2027-01-01):
       before, one pressed by mistake in the middle of the password was a no, and the rest went to the window.
+=======
+>>>>>>> origin/main
     - What bounds it: one key of the person, or no key for five times as long as a question stands (10 minutes). Both are up to the
       keyboard alone, which no program of the account has; without a key a question that comes and goes holds the screen for its 2 s,
       and after each the account waits twice as long, up to 10 minutes. Not for ever, because the requests behind it wait too,
