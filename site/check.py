@@ -49,6 +49,12 @@ a branch may be older than the form they have there. Without it, everything deci
     film that has a poster (F100) has it as a PNG of its own size, and the page names it; one
     that has none is shown without. Only the
     latest film.FILM_RUNS runs keep their film. A run without "film" was made before there were films: named in a note.
+  - a link to a place of its own page (a section, the row of a failed test) finds it.
+  - the thumbnails (T10.19; site/pages makes them): every picture a page loads from a
+    thumb/ directory is there, is a whole PNG of at most THUMB_MAX_SIDE pixels a side and
+    THUMB_MAX_BYTES bytes, and stands in a link to the picture it was made of, or, where it
+    stands for a run, to the page of that run. A page may show a picture itself instead.
+    Every image says with alt what it is, or that it says nothing (alt="").
 """
 import collections
 import glob
@@ -56,7 +62,9 @@ import html
 import json
 import os
 import re
+import struct
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib  # noqa: E402
@@ -69,6 +77,10 @@ PRE_RE = re.compile(r'<pre class="term"[^>]*>(.*?)</pre>', re.S)
 TAG_RE = re.compile(r"<[^>]+>")
 SITE = ""
 RUN_SECTIONS = ("run", "tests", "showcase", "desktop", "build")
+IMG_RE = re.compile(r"<img\b[^>]*>")
+# The same numbers as in site/pages (src/thumb.rs); site/test.py compares them.
+THUMB_MAX_SIDE = 480
+THUMB_MAX_BYTES = 65536
 
 
 def read(path):
@@ -93,10 +105,13 @@ def check_links(page, content, problems, named=(), of_run=None):
     (named: named_files); every other link is the generator's."""
     checked = 0
     page_dir = os.path.dirname(page)
+    ids = set(re.findall(r'\bid="([^"]*)"', content))
     for target in ATTR_RE.findall(content):
         if not target:
             problems.append(f"{page}: an empty href/src")
             continue
+        if target.startswith("#") and target[1:] not in ids:
+            problems.append(f"{page}: a link to a place the page does not have: {target}")
         if target.startswith(("http://", "https://", "mailto:", "#")):
             continue
         target_path = target.split("#", 1)[0]
@@ -118,6 +133,56 @@ def check_self_contained(page, content, problems):
     for target in SRC_RE.findall(content):
         if "://" in target or target.startswith("//"):
             problems.append(f"{page}: src points at another site: {target}")
+
+
+def png_size(data):
+    """Width and height of a PNG whose chunks are whole, from the header to the end; None for
+    anything else."""
+    if not data.startswith(PNG_SIGNATURE):
+        return None
+    pos, size, kind = len(PNG_SIGNATURE), None, b""
+    while pos + 12 <= len(data) and kind != b"IEND":
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        end = pos + 8 + length
+        if end + 4 > len(data) or zlib.crc32(data[pos + 4 : end]) != struct.unpack(">I", data[end : end + 4])[0]:
+            return None
+        if size is None:
+            if kind != b"IHDR" or length != 13:
+                return None
+            size = struct.unpack(">II", data[pos + 8 : pos + 16])
+        pos = end + 4
+    return size if kind == b"IEND" and pos == len(data) else None
+
+
+def check_pictures(page, content, problems):
+    """Every image has an alt, and every thumbnail is what it should be. A thumbnail that is
+    missing is found by check_links. Returns the number of thumbnails."""
+    thumbs = 0
+    page_dir = os.path.dirname(page)
+    for img in IMG_RE.finditer(content):
+        attrs = dict(re.findall(r'([a-z]+)="([^"]*)"', img.group(0)))
+        src = html.unescape(attrs.get("src", ""))
+        if "alt" not in attrs:
+            problems.append(f"{page}: an image without alt: {src}")
+        if "thumb" not in src.split("/"):
+            continue
+        thumbs += 1
+        path = os.path.normpath(os.path.join(page_dir, src))
+        start = content.rfind("<a ", 0, img.start())
+        inside = start >= 0 and "</a>" not in content[start : img.start()]
+        link = re.match(r'<a [^>]*?href="([^"]*)"', content[start:]) if inside else None
+        target = os.path.normpath(os.path.join(page_dir, html.unescape(link.group(1)))) if link else None
+        run_dir, _, picture = path.rpartition(f"{os.sep}thumb{os.sep}")
+        if target not in (os.path.join(run_dir, picture), os.path.join(run_dir, "index.html")):
+            problems.append(f"{page}: the thumbnail {src} does not lead to its full picture, nor to its run")
+        data = file_bytes(path)
+        size = png_size(data)
+        if data and (size is None or not 0 < max(size) <= THUMB_MAX_SIDE or len(data) > THUMB_MAX_BYTES):
+            problems.append(
+                f"{page}: the thumbnail {src} is not a whole PNG of at most {THUMB_MAX_SIDE} pixels a side and "
+                f"{THUMB_MAX_BYTES} bytes ({size}, {len(data)} bytes)"
+            )
+    return thumbs
 
 
 def check_sections(page, content, ids, problems):
@@ -300,6 +365,7 @@ def main():
 
     contents = {}
     links = 0
+    thumbs = 0
     for page in html_files:
         contents[page] = read(page)
         found = problems[about.get(page, page)]
@@ -313,6 +379,7 @@ def main():
             blank = [i for i, cap in enumerate(captures, 1) if not lib.strip_ansi(cap.get("text", "")).strip()]
         links += check_links(page, contents[page], found, named, of_run)
         check_pres(page, contents[page], found, blank, of_run)
+        thumbs += check_pictures(page, contents[page], found)
 
     for page in (index, history):
         if page not in contents:
@@ -380,7 +447,7 @@ def main():
     print(
         f"check: ok, {len(html_files)} page(s), {links} local link(s)/image(s), "
         f"{len(runs)} run(s) in the history, {captures} showcase capture(s), "
-        f"{views} view(s) in sway" + films
+        f"{views} view(s) in sway, {thumbs} thumbnail(s) shown" + films
     )
     return 0
 

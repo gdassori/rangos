@@ -1,5 +1,5 @@
-"""The checks of site/test.py on the film of a run (F69, F80): site/add_run.py -> site/build.py
--> site/check.py on made-up reports. Run by site/test.py (run(tmp, check, py)); needs no
+"""The checks of site/test.py on the film of a run (F69, F80): site/add_run.py -> site/pages
+-> site/check.py on made-up reports. Run by site/test.py (run(tmp, check, py, build)); needs no
 VM, no encoder and no player: the films here are MP4 files written box by box, as large
 as their headers, which is all the site reads of a film.
 
@@ -24,7 +24,7 @@ list; what it is made of besides that list is the same in both.
      fault of 2 in turn: site/add_run.py records why, the rest of the report is published,
      site/check.py accepts the site, and the files of the run before it do not change.
   4. A run made before there were films is accepted and named in a note.
-  5. Films are kept for the latest FILM_RUNS runs: site/build.py deletes the film of an
+  5. Films are kept for the latest FILM_RUNS runs: site/pages deletes the film of an
      older run, whose page then says that it is no longer kept; site/check.py accepts
      that, names those runs, and refuses a film kept beyond them.
   6. A film of format 2, the installed system in use: it stands on the page before
@@ -47,6 +47,17 @@ import zlib
 import film
 
 RECORDING_MARK = "RECORDING-MARKER-7c3d"
+# What the page must say under a film of format 2: what it is, and what of it an install does
+# not bring.
+ABOUT = (
+    "The installed system on its own screen, in one take at real speed: a virtual machine with a screen, a keyboard and "
+    "a mouse, used from outside as a person would, from the passphrase of its disk to the login screen after the logout. "
+    "The film is not a test and decides nothing."
+)
+FROM_TEST_DISK = (
+    "The desktop is the one the installer brings when it is chosen. What an install does not bring yet and is on this "
+    "test disk: the browser, the two views."
+)
 
 
 def box(kind, *parts):
@@ -192,7 +203,7 @@ def files_under(path):
     return sorted(out)
 
 
-def run(tmp, check, py):
+def run(tmp, check, py, build):
     def site_of(name, reports, after=None):
         """A site with the runs [(id, report)], built and checked. after(site) alters the
         site between the build and the check. Returns (site, the add_run results, the
@@ -201,7 +212,7 @@ def run(tmp, check, py):
         shutil.rmtree(site, ignore_errors=True)
         os.makedirs(site)
         added = [py("site/add_run.py", site, run_id, report) for run_id, report in reports]
-        py("site/build.py", site)
+        build(site)
         if after:
             after(site)
         return site, added, py("site/check.py", site)
@@ -334,7 +345,7 @@ def run(tmp, check, py):
         run["film"] = {"format": 1, "error": "REASON"}
         with open(path, "w", encoding="utf-8") as f:
             json.dump(run, f)
-        py("site/build.py", site)
+        build(site)
 
     refused("a film next to a run that says it has none", "a film of a run that says it has none", after=says_none)
 
@@ -419,7 +430,7 @@ def run(tmp, check, py):
         before = snapshot(os.path.join(site, "runs", "599"))
         bad = make_report(tmp, "lost", change=change)
         add = py("site/add_run.py", site, "600", bad)
-        build = py("site/build.py", site)
+        built = build(site)
         r = py("site/check.py", site)
         shutil.rmtree(bad)
         run_dir = os.path.join(site, "runs", "600")
@@ -431,7 +442,7 @@ def run(tmp, check, py):
         problems = [
             name for name, good in (
                 ("add_run.py", add.returncode == 0 and "add_run: no film: " in add.stderr),
-                ("build.py", build.returncode == 0),
+                ("site/pages", built.returncode == 0),
                 ("check.py", r.returncode == 0 and "1 film(s); run 600 has no film" in r.stdout),
                 ("the reason", reason.startswith("it did not reach the site: ") and words in reason),
                 ("the page", "<video" not in page and "The film of this run could not be made: "
@@ -610,14 +621,14 @@ def run(tmp, check, py):
     with open(os.path.join(site, "runs", "600", "index.html"), encoding="utf-8") as f:
         older = f.read()
     check("film: the installed system in use: the film stands before everything else of the run, on its page and on index.html",
-          all(0 < p.index("<video") < min(p.index(x) for x in ('class="facts"', "<table", "<h3 id=\"showcase")) and
-              p.index("<h3") == p.index('<h3 id="film"') for p in (page, index)), page[:1500])
+          all(0 < p.index("<video") < min(p.index(x) for x in ('class="facts"', "<table", "<div id=\"showcase")) and
+              p.index("<h2 id=") == p.index('<h2 id="film"') for p in (page, index)), page[:1500])
     check("film: its parts are listed with their times, as links that carry their seconds",
           'src="film.mp4#t=' not in page and '<a href="film.mp4#t=7.933" data-film-t="7.933">vw run services &lt;all&gt;</a>' in page
           and page.count("data-film-t=") == 3 and '<span class="at">0:07</span>' in page, page[page.find("<ol>"):][:500])
     check("film: the page says that it is at real speed and names what of it an install does not bring; the page of a film of the "
-          "tests says what it said", film.ABOUT in page and film.FROM_TEST_DISK in page and "Not in real time" not in page
-          and "Not in real time" in older and film.ABOUT not in older)
+          "tests says what it said", ABOUT in page and FROM_TEST_DISK in page and "Not in real time" not in page
+          and "Not in real time" in older and ABOUT not in older)
     check("film: check.py accepts both, and its last line names the film of the latest",
           r.returncode == 0 and "2 film(s); film of run 601: 20.0 s, " in r.stdout and "3 entries" in r.stdout,
           r.stdout.strip()[-300:] + r.stderr.strip()[-300:])

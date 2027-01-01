@@ -313,7 +313,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-  # Adds this run's report to the gh-pages branch, regenerates the site (site/build.py) and
+  # Adds this run's report to the gh-pages branch, regenerates the site (site/pages) and
   # checks it (site/check.py). Runs even when `test` failed, so a red run is published too
   # (with pass: false) instead of disappearing from the history. Pushes only on main; a
   # pull-request run (or any other ref) is a dry run that prints what it would have
@@ -394,7 +394,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 site/add_run.py site-pub "$RUN_ID" report
-          python3 site/build.py site-pub
+          cargo build --release --locked --manifest-path site/pages/Cargo.toml
+          "${CARGO_TARGET_DIR:-site/pages/target}/release/ci-pages" site-pub
           # A branch may be older than the form main gave the runs it published: there only
           # what this run adds decides, and the rest is said in notes (F101).
           if [ "$PUSH" = "true" ]; then

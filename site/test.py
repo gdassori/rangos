@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the report pipeline that need no VM: test/ci-collect.py -> site/add_run.py ->
-site/build.py -> site/check.py, on made-up reports in a temporary directory.
+site/pages -> site/check.py, on made-up reports in a temporary directory.
 
 Usage: site/test.py
 
@@ -32,9 +32,17 @@ Usage: site/test.py
      when that is the run index.html shows, and so is a page the branch does not know. Its own
      faults, a history.html that is not made, or a run that is not in the site still fail.
      Without the option each of these fails.
+  6. The thumbnails and the limits (T10.19): a whole picture gets a thumbnail, smaller than it
+     and in a link to it, which a second build keeps; a picture that cannot be read is shown
+     itself and the site is built all the same. site/check.py refuses a thumbnail that is
+     missing, cut short, too large, or leads elsewhere, and an image without alt. The
+     limits that site/pages and the scripts both have are the same.
+  The unit tests of site/pages are run from here too (cargo test): what the pages say of a
+  failed or an incomplete run, the charts, escaping, the thumbnails, pruning.
   The film of a run (F69) has its checks in site/test_film.py, run from here: what of it
   reaches the site, what the page shows, what site/check.py requires and refuses.
-Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
+The crate is built first, once (cargo, with the versions of its Cargo.lock; CARGO_TARGET_DIR
+says where, as always). Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
 """
 import json
 import os
@@ -46,6 +54,8 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
+import check as site_check  # noqa: E402
+import film  # noqa: E402
 import lib  # noqa: E402
 import test_film  # noqa: E402
 SERIAL_MARK = "SERIAL-LOG-MARKER-5f1c"
@@ -70,6 +80,27 @@ def py(script, *args, cwd=None, env=None):
         [sys.executable, os.path.join(ROOT, script), *args],
         cwd=cwd, env={**os.environ, **(env or {})}, capture_output=True, text=True, check=False,
     )
+
+
+MANIFEST = os.path.join(HERE, "pages", "Cargo.toml")
+generator = ""
+
+
+def cargo(*args):
+    return subprocess.run(["cargo", *args, "--locked", "--manifest-path", MANIFEST],
+                          capture_output=True, text=True, check=False)
+
+
+def build_generator():
+    """Builds site/pages; the path of its program."""
+    r = cargo("build", "--release", "--message-format=json-render-diagnostics")
+    built = [json.loads(line) for line in r.stdout.splitlines() if line.startswith("{")]
+    return next((m["executable"] for m in built if m.get("executable")), ""), r.stderr.strip()[-2000:]
+
+
+def build(site):
+    """Generates the pages of a site."""
+    return subprocess.run([generator, site], capture_output=True, text=True, check=False)
 
 
 def make_job(tmp, name, passed):
@@ -146,8 +177,8 @@ def test_allow_list(tmp):
               not os.path.exists(os.path.join(report, "serial.log")))
         r = py("site/add_run.py", site, run_id, report)
         check(f"{name} run: add_run.py succeeds", r.returncode == 0, r.stderr.strip())
-        r = py("site/build.py", site)
-        check(f"{name} run: build.py succeeds", r.returncode == 0, r.stderr.strip())
+        r = build(site)
+        check(f"{name} run: the generator succeeds", r.returncode == 0, r.stderr.strip())
         r = py("site/check.py", site)
         check(f"{name} run: check.py accepts the site", r.returncode == 0, r.stderr.strip())
         want = ["index.html", "run.json", "showcase/index.json", "showcase/launcher.png", "showcase/rang-help.txt"]
@@ -170,20 +201,20 @@ def test_showcase_required(tmp):
         json.dump({"commit": "1" * 40, "date": "2026-12-24T10:00:00Z", "pass": True}, f)
     py("test/ci-collect.py", cwd=job, env={"GITHUB_STEP_SUMMARY": ""})
     py("site/add_run.py", site, "300", os.path.join(job, "out", "report"))
-    py("site/build.py", site)
+    build(site)
     r = py("site/check.py", site)
     check("complete run plus an older run without tests: check.py accepts", r.returncode == 0, r.stderr.strip())
 
     manifest = os.path.join(site, "runs", "300", "showcase", "index.json")
     with open(manifest, "w", encoding="utf-8") as f:
         json.dump({"vw_mode": "check", "captures": []}, f)
-    py("site/build.py", site)
+    build(site)
     r = py("site/check.py", site)
     check("passing test/showcase.sh, manifest without captures: check.py refuses",
           r.returncode == 1 and "showcase" in r.stderr, r.stdout.strip() + r.stderr.strip())
 
     shutil.rmtree(os.path.join(site, "runs", "300", "showcase"))
-    py("site/build.py", site)
+    build(site)
     r = py("site/check.py", site)
     check("passing test/showcase.sh, no manifest: check.py refuses, naming the run",
           r.returncode == 1 and "300" in r.stderr and "showcase" in r.stderr, r.stdout.strip() + r.stderr.strip())
@@ -195,7 +226,7 @@ def test_showcase_required(tmp):
     run["ci"]["tests"][0]["result"] = "fail"
     with open(run_path, "w", encoding="utf-8") as f:
         json.dump(run, f)
-    py("site/build.py", site)
+    build(site)
     r = py("site/check.py", site)
     check("failed test/showcase.sh, no manifest: check.py accepts", r.returncode == 0, r.stderr.strip())
 
@@ -291,7 +322,7 @@ def test_view_frames(tmp):
             change(manifest)
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f)
-        py("site/build.py", site)
+        build(site)
         return py("site/check.py", site)
 
     r = checked(DATA)
@@ -376,7 +407,7 @@ def test_views_in_sway(tmp):
             json.dump(current, f)
         if files:
             files(run_dir)
-        py("site/build.py", site)
+        build(site)
         if page:
             for html_path in (os.path.join(run_dir, "index.html"), os.path.join(site, "index.html")):
                 with open(html_path, encoding="utf-8") as f:
@@ -474,7 +505,7 @@ def test_only_run(tmp):
 
     for run_id in ("599", "600"):
         py("site/add_run.py", base, run_id, test_film.make_report(tmp, f"only-{run_id}", change=picture))
-    py("site/build.py", base)
+    build(base)
 
     def remove(*path):
         return lambda site: os.remove(os.path.join(site, *path))
@@ -494,12 +525,12 @@ def test_only_run(tmp):
         def after(site):
             edit("runs", run_id, "run.json", change=lambda text: json.dumps({**json.loads(text), "film": {
                 **json.loads(text)["film"], "format": 3}}))(site)
-            py("site/build.py", site)
+            build(site)
         return after
 
     def blank_capture(site):
         edit("runs", "600", "showcase", "rang-help.txt", change=lambda text: " \n")(site)
-        py("site/build.py", site)
+        build(site)
 
     def index_with(more):
         return edit("index.html", change=lambda text: text.replace("</main>", more + "</main>"))
@@ -551,9 +582,79 @@ def test_only_run(tmp):
           all(py("site/check.py", *args).returncode == 2 for args in ((), ("--only-run",), ("--only-run", "600"), ("--only-run", "", base))))
 
 
+def test_thumbnails(tmp):
+    limits = dict(line.split() for line in subprocess.run([generator, "--limits"], capture_output=True, text=True, check=False).stdout.splitlines())
+    want = {"max_runs": "50", "film_runs": str(film.FILM_RUNS), "thumb_width": str(site_check.THUMB_MAX_SIDE),
+            "thumb_max_bytes": str(site_check.THUMB_MAX_BYTES)}
+    check("the limits of site/pages are those of site/film.py and site/check.py", limits == want, str(limits))
+
+    def pictures(run, report):
+        run["images"] = {"01-desktop.png": {"caption": "a whole one"}, "02-browser.png": {"caption": "cut short"}}
+        stripes = b"".join(b"\0" + bytes((x * y) % 251 for x in range(1280 * 3)) for y in range(720))
+        whole = test_film.png(1280, 720, rows=stripes)
+        for name, data in (("01-desktop.png", whole), ("02-browser.png", whole[: len(whole) // 2])):
+            with open(os.path.join(report, name), "wb") as f:
+                f.write(data)
+
+    site = os.path.join(tmp, "site-thumbs")
+    os.makedirs(site)
+    py("site/add_run.py", site, "700", test_film.make_report(tmp, "thumbs", change=pictures))
+    first, r = build(site), py("site/check.py", site)
+    thumb = os.path.join(site, "runs", "700", "thumb", "01-desktop.png")
+    with open(os.path.join(site, "runs", "700", "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    check("thumbnails: a picture is shown as its thumbnail, in a link to it, and check.py accepts",
+          os.path.isfile(thumb) and '<a class="shot" href="01-desktop.png"' in page and '<img src="thumb/01-desktop.png"' in page
+          and r.returncode == 0 and "3 thumbnail(s) shown" in r.stdout, r.stdout + r.stderr)
+    check("thumbnails: a picture cut short is shown itself, named on stderr, and the site is built",
+          first.returncode == 0 and "no thumbnail of 02-browser.png of run 700" in first.stderr and '<img src="02-browser.png"' in page
+          and not os.path.exists(os.path.join(site, "runs", "700", "thumb", "02-browser.png")), first.stderr)
+    before = os.stat(thumb).st_mtime_ns
+    second = build(site)
+    check("thumbnails: a second build keeps it", "0 thumbnail(s) made, 1 kept" in second.stdout and os.stat(thumb).st_mtime_ns == before, second.stdout)
+
+    with open(thumb, "rb") as f:
+        good = f.read()
+    index = os.path.join(site, "index.html")
+    with open(index, encoding="utf-8") as f:
+        text = f.read()
+
+    def put(path, data):
+        with open(path, "wb") as f:
+            f.write(data)
+
+    for what, words, path, data in (
+        ("cut short", "is not a whole PNG", thumb, good[:-20]),
+        ("with a byte changed", "is not a whole PNG", thumb, good[:200] + bytes([good[200] ^ 1]) + good[201:]),
+        ("of 481 pixels", "of at most 480 pixels", thumb, test_film.png(481, 2)),
+        ("over the bound", "65536 bytes", thumb, test_film.png(400, 300, rows=os.urandom(70000))),
+        ("that leads nowhere", "does not lead to its full picture", index, text.replace('<a class="shot" href="runs/700/01-desktop.png"', "<a").encode()),
+        ("that leads to another picture", "does not lead to its full picture", index,
+         text.replace('href="runs/700/01-desktop.png"', 'href="runs/700/02-browser.png"').encode()),
+        ("beside a link to no place", "a place the page does not have", index, text.replace('id="build"', 'id="build-2"').encode()),
+        ("without alt", "an image without alt", index, text.replace(' alt="a whole one"', "").encode()),
+    ):
+        put(path, data)
+        r = py("site/check.py", site)
+        check(f"thumbnails: one {what}: check.py refuses", r.returncode == 1 and words in r.stderr, r.stdout + r.stderr)
+        put(thumb, good)
+        put(index, text.encode())
+    os.remove(thumb)
+    r = py("site/check.py", site)
+    check("thumbnails: one that is missing: check.py refuses", r.returncode == 1 and "broken local link/image" in r.stderr, r.stdout + r.stderr)
+
+
 def main():
+    global generator
+    generator, why = build_generator()
+    check("site/pages builds with the versions of its Cargo.lock", bool(generator), why)
+    if not generator:
+        return 1
+    r = cargo("test", "--quiet")
+    check("the unit tests of site/pages pass", r.returncode == 0 and "test result: ok" in r.stdout, r.stdout[-3000:] + r.stderr[-1000:])
     with tempfile.TemporaryDirectory() as tmp:
-        test_film.run(tmp, check, py)
+        test_film.run(tmp, check, py, build)
+        test_thumbnails(tmp)
         test_only_run(tmp)
         test_allow_list(tmp)
         test_showcase_required(tmp)
