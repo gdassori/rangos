@@ -98,7 +98,7 @@ fn palette_source() -> Result<std::borrow::Cow<'static, str>, String> {
     }
 }
 
-fn config_dir() -> Result<PathBuf, String> {
+pub(crate) fn config_dir() -> Result<PathBuf, String> {
     // XDG specifies that relative values are ignored.
     if let Some(path) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
         return Ok(path.join(PRODUCT_ID));

@@ -612,8 +612,14 @@ mod tests {
     fn who_listens_and_never_answers_holds_nothing_up() {
         let path = std::env::temp_dir().join(format!("deskd-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        // Nobody takes a connection: the queue of the listener is full after some of them.
-        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // Nobody takes a connection: the queue of the listener is full after some of them. It is made
+        // short here: on some machines it takes more than a process can open.
+        extern "C" {
+            fn listen(fd: c_int, backlog: c_int) -> c_int;
+        }
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // SAFETY: the descriptor is the listener's, which lives to the end of the test.
+        assert_eq!(unsafe { listen(listener.as_raw_fd(), 8) }, 0);
         let start = Instant::now();
         let mut held = Vec::new();
         while let Some(s) = connect(&path) {
