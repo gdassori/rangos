@@ -122,7 +122,7 @@ echo "ACTIVE: $(vt)"
     check("an account outside the group wheel is refused at the socket", field(out, "NOBODY") == "rang priv: only an account of the group wheel can ask 1", out)
     check("as shipped, everything as root is asked; three things of the desktop are not (T08.5)", field(out, "POLICY") == "allow win-agent *;allow open *;allow clip-write *;ask *;", out)
     check("a verb that is not built says so, with its task; one that does not exist is a usage error",
-          m.rc("upgrade", out) == "1" and "pkg-upgrade is not built yet (T" in out and m.rc("odd", out) == "2" and m.rc("key", out) == "1" and "key-use is not built yet (T" in out, out)
+          m.rc("upgrade", out) == "1" and "pkg-upgrade is not built yet" in out and m.rc("odd", out) == "2" and m.rc("key", out) == "1" and "key-use is not built yet (T" in out, out)
     check("refused without a question: a program the user can change, the service itself, a protected package; nobody was sent to console 12",
           m.rc("mine", out) == "1" and "can be changed by somebody else" in out and m.rc("self", out) == "1" and m.rc("musl", out) == "1" and field(out, "ACTIVE") == "tty1", out)
     return words

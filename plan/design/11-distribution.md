@@ -198,6 +198,47 @@ never asks for root.
 - The client verifies, in order: the apk index signature (09 D09.13/D09.14, the same check `apk` always does for any configured
   repository — no bespoke verification code of ours), then installs. There is no separate manifest, `expires` field, or
   `rollback_index` for the installed system any more; `rang update status` reports what `apk policy` would, formatted.
+- **As built (T11.17, `cli/src/pkg/update.rs`).** It wins over the text above where they differ.
+  - What apk does with a bad index (measured, apk-tools 3.0): `apk update` keeps the last index that was good, warns, and ends
+    with the number of repositories that failed. The `apk upgrade` after it says nothing, installs what the good repositories
+    and the *old* index of the bad one offer, and ends with 0; with nothing newer there it looks up to date. A tampered index,
+    one with an unknown key and one that is missing are the same in this. So the status of `apk upgrade` is worth nothing alone.
+  - Therefore each look fetches every index into an empty directory of its own, where no old one can stand in: then apk itself
+    fails. One bad index of two is no list at all, with an exit status of its own (4), never "up to date", and nothing is
+    installed from the other repository. An empty list of repositories, for which apk ends with 0, is the same error.
+  - `check` needs no root: the directory is the caller's, and the cache and the database of the system are only read. It ends
+    with 1 when there is something to do. It says when each index was made, which is in its signed part: a mirror that keeps
+    handing out an old index is not found by any signature (D09.14), only by a person who sees the date.
+  - `apply` goes through `ao-priv`, so with the lock, the commit (`update: 3 upgraded`) and `world.lock` of `ao`. The root half
+    makes the list again and refuses if it is not the one that was shown. It then installs from the very index files that the
+    list was made from.
+  - Nothing is replaced before every package is downloaded and verified: a missing or a tampered one changes nothing. They are
+    fetched by name and version with `apk fetch`, which verifies them, into the cache of this update. Measured, 3.0.12 and 3.0.15:
+    `--cache-predownload` leaves out a package that is installed again in the same version, which is what a repair is; and `apk
+    cache download` fails for a package that needs something two others provide, whichever is installed. Then the list is made
+    once more without network, where apk leaves out what it has not got: it has to be the same. What changes the system is one
+    transaction without network: `apk upgrade`, or, when something is to be repaired, `apk fix --upgrade --reinstall` with the
+    names of both. `--preupgrade=no`: apk otherwise replaces itself first, in a transaction of its own, before it has downloaded
+    the rest.
+  - apk that stops in the middle: a package it could not write has the new version in its database all the same, and from then
+    on every apk command ends with an error. `apply` names it and records the rest; the next one repairs or upgrades it. As long
+    as something on the list is not done or a package is broken, `apply` ends with 1. Nothing is taken back by itself: the old
+    versions may not be in any repository any more.
+  - A note, `update.begun` in `/var/lib/PRODUCT_ID`, stands from before the first change until the record. After a kill or a
+    power cut `status` and `check` name it and `apply` finishes. It is root's alone and holds what tells whose a change in
+    `/etc` is, once apk's database has forgotten it: the paths that had changes already, the version of every package, and the
+    file names and scripts of the packages on the list; no content of a file. The file and its directory are synced before apk
+    starts, and everything is synced before the note goes. (`write_atomic`, which `ao` uses for keys and repositories, does not
+    sync the directory: nothing there is relied on after a power cut.) A note that cannot be read stops `apply`. One that is
+    damaged does not, but what it leaves unaccounted for in `/etc` is named, not committed, and the end is 1; so it is when the
+    end cannot be written down. The test kills apk, which shows that the note is sufficient; that it survives a power cut rests
+    on the sync calls, and is not tested.
+  - A restart is asked for when the installed kernel is not the running one, or the boot image was made again. A new kernel
+    without a new boot image is an exit status of its own (5): kernel-hooks never fails apk.
+  - `status` works without network and root: the last update, one that was cut off, a restart that is due. Not what `apk policy`
+    says: that needs the indexes, and is `check`.
+  - Not built: the daily timer, and with it a word in `rang status` (a stub until T03.10). Until then nothing looks for updates
+    by itself. The installer does not add the project's repository yet: `rang update` takes whatever `/etc/apk/repositories` names.
 
 ### D11.5 Update hosting: two hosting stories now, ISO releases and the apk repository (rewrite, X21.5)
 - **Rewritten by ruling 1.24/X21.5: there are now two separate hosted things, where there used to be one.** Neither replaces the

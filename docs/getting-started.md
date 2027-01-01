@@ -88,7 +88,7 @@ For an interactive serial boot of the **development test image**, use:
 
 Exit QEMU with Ctrl+A, then X. This helper boots the image without a separate
 installation target. A successful serial boot does not mean the installer has
-been run. On a normal image the serial login cannot be used before installation; use the graphical console instead. Rebuild the normal image before the installation walkthrough.
+been run. On a normal image the serial line shows a login, but every account of the medium is locked; use the graphical console instead. Rebuild the normal image before the installation walkthrough.
 
 To follow the graphical console wizard, create a fresh x86-64 VM in a
 UEFI-capable hypervisor, attach the normal-mode ISO as the boot medium, and

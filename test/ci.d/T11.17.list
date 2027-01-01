@@ -1,0 +1,2 @@
+# T11.17 on an installed disk, with two signed repositories made for the test: rang update check lists what apk upgrade --simulate does and changes nothing; apply installs it, records it in one commit and says when a restart is needed; a tampered index of either repository makes both fail with a signature error; an update that fails or is killed in the middle is named and finished by the next apply.
+test/update.sh

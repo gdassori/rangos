@@ -883,8 +883,8 @@ rootfs() {
   # DEFAULT_USER account (D03.4, T08.8): uid 1000, shell /bin/sh, home /home/$DEFAULT_USER,
   # groups wheel/audio/video/render/netdev (no "input": D03.4). No installer exists yet to
   # create this at install time, so it is baked in at build time instead. Password: locked
-  # (no valid hash) - there is no UI yet to set one, and the only logins before T08.1 are the
-  # os.test=1-gated debug consoles, which never go through password auth.
+  # (no valid hash): nobody logs in on the medium. The two consoles of the screen start their
+  # program without a login (overlay/etc/inittab), and so does the serial line with os.test=1.
   for g in wheel render netdev; do
     chroot "$OUT/rootfs" /bin/busybox addgroup -S "$g" >/dev/null 2>&1 || true
   done
@@ -895,9 +895,11 @@ rootfs() {
   sed -i "s/^$DEFAULT_USER:[^:]*:/$DEFAULT_USER:!:/" "$OUT/rootfs/etc/shadow"
   # adduser (here and in the packages' install scripts) writes today's day number as the
   # date of the last password change: the epoch's day instead (D02.6).
+  # alpine-baselayout gives root an empty password field, with which the login of the serial
+  # line lets in whoever types the name: no account keeps one (F152).
   for f in shadow shadow-; do
     [ -f "$r/etc/$f" ] || continue
-    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
+    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$2 == "" { $2 = "!" } $3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
       && cat "$OUT/.shadow" > "$r/etc/$f" || die "cannot rewrite $r/etc/$f"
   done
   rm -f "$OUT/.shadow"
