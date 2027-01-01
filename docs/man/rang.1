@@ -3,6 +3,8 @@
 rang \- Rang OS command
 .SH SYNOPSIS
 .B rang \fIverb\fR [\-\-json] [args...]
+.SH OPTIONS
+\fB\-\-help\fR lists the verbs, and after a verb says what it does; \fB\-\-man\fR prints this page; \fB\-\-version\fR prints the version rang was built as, with the commit where that is known.
 .SH VERBS
 .TP
 .B status
@@ -548,8 +550,8 @@ The key belongs to root. \fBadd\fR, \fBrm\fR, \fBlist\fR and \fBsync\fR do not n
 and \fBcopy\fR ask on console 12, as \fBrang priv\fR does, and name the entry; no answer holds for a second time.
 .PP
 \fBcopy\fR puts the first line of the secret, which is the password by the custom of passage, in the clipboard of the desktop, and
-takes it out after 45 seconds, or earlier when the command is ended (Ctrl+C) or its terminal is closed. What was copied after it stays. For these
-seconds every program of the desktop session can read it there. \fBshow \-\-briefly\fR is for a console, which has no clipboard: the secret is on a
+takes it out after 45 seconds, or earlier when the command is ended (Ctrl+C) or its terminal is closed. What was copied after it stays. Started
+from the launcher, it says in a notification that the line is there. For these seconds every program of the desktop session can read it there. \fBshow \-\-briefly\fR is for a console, which has no clipboard: the secret is on a
 screen of its own until a key is pressed, for 45 seconds at most.
 .PP
 \fBinit\fR makes the key, and a passphrase. The passphrase is shown on console 12, once, to be written on paper and typed
