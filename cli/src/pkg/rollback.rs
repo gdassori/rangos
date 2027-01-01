@@ -137,6 +137,12 @@ fn generations_from(commit: &str) -> Result<Vec<Gen>, String> {
     Ok(gens)
 }
 
+/// The generation whose id a note has.
+fn generation(id: &str) -> Result<Gen, String> {
+    let gone = || format!("{} names {id:.7}, which is not a commit: rang diff says what differs; delete it when the system is as it should be", work_dir().join("note").display());
+    generations_from(id)?.into_iter().next().ok_or_else(gone)
+}
+
 /// The generation a person names: the start of its id, as `rang generations` prints it. No
 /// other word of git's is one.
 fn find<'a>(gens: &'a [Gen], word: &str) -> Result<&'a Gen, String> {
@@ -844,7 +850,7 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         let mut ids = vec![&h.to, &h.from];
         ids.dedup();
         for id in ids {
-            between.push(generations_from(id).map_err(|e| unchanged(format!("{}; {e}", h.advice())))?.swap_remove(0));
+            between.push(generation(id).map_err(|e| unchanged(format!("{}; {e}", h.advice())))?);
         }
     }
     let to = match (&halted, find(&between, word)) {
@@ -1425,6 +1431,18 @@ mod tests {
         assert!(work_dir().join("note").exists());
         std::fs::write(work_dir().join("note"), "?").unwrap();
         assert!(under_way().is_err_and(|e| e.contains("malformed")));
+    }
+
+    #[test]
+    fn a_note_that_names_no_commit_is_an_error() {
+        let Some((_dir, head)) = scratch("no-commit") else { return };
+        assert_eq!(generation(&head).map(|g| g.id), Ok(head));
+        for object in ["HEAD:motd", "HEAD^{tree}"] {
+            let id = id_of(object);
+            let e = generation(&id).map(|g| g.id).unwrap_err();
+            assert!(e.contains(&format!("names {}, which is not a commit", &id[..7])), "{e}");
+        }
+        assert!(generation(&"c".repeat(40)).is_err());
     }
 
     #[test]
