@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the report pipeline that need no VM: test/ci-collect.py -> site/add_run.py ->
-site/build.py -> site/check.py, on made-up reports in a temporary directory.
+site/pages -> site/check.py, on made-up reports in a temporary directory.
 
 Usage: site/test.py
 
@@ -32,6 +32,8 @@ Usage: site/test.py
      when that is the run index.html shows, and so is a page the branch does not know. Its own
      faults, a history.html that is not made, or a run that is not in the site still fail.
      Without the option each of these fails.
+  The tests of site/pages itself (what the pages say, its thumbnails, its --check) are in Rust
+  and run from here (cargo test).
   The film of a run (F69) has its checks in site/test_film.py, run from here: what of it
   reaches the site, what the page shows, what site/check.py requires and refuses.
 Prints one `ok`/`FAIL` line per check; exits 1 if any failed.
@@ -70,6 +72,16 @@ def py(script, *args, cwd=None, env=None):
         [sys.executable, os.path.join(ROOT, script), *args],
         cwd=cwd, env={**os.environ, **(env or {})}, capture_output=True, text=True, check=False,
     )
+
+
+def cargo(verb, *args):
+    return subprocess.run(["cargo", verb, "--quiet", "--locked", "--manifest-path", os.path.join(HERE, "pages", "Cargo.toml"), *args],
+                          capture_output=True, text=True, check=False)
+
+
+def build(site):
+    """Generates the pages of a site (site/pages)."""
+    return cargo("run", "--release", "--", site)
 
 
 def make_job(tmp, name, passed):
@@ -146,8 +158,8 @@ def test_allow_list(tmp):
               not os.path.exists(os.path.join(report, "serial.log")))
         r = py("site/add_run.py", site, run_id, report)
         check(f"{name} run: add_run.py succeeds", r.returncode == 0, r.stderr.strip())
-        r = py("site/build.py", site)
-        check(f"{name} run: build.py succeeds", r.returncode == 0, r.stderr.strip())
+        r = build(site)
+        check(f"{name} run: the generator succeeds", r.returncode == 0, r.stderr.strip())
         r = py("site/check.py", site)
         check(f"{name} run: check.py accepts the site", r.returncode == 0, r.stderr.strip())
         want = ["index.html", "run.json", "showcase/index.json", "showcase/launcher.png", "showcase/rang-help.txt"]
@@ -170,20 +182,20 @@ def test_showcase_required(tmp):
         json.dump({"commit": "1" * 40, "date": "2026-12-24T10:00:00Z", "pass": True}, f)
     py("test/ci-collect.py", cwd=job, env={"GITHUB_STEP_SUMMARY": ""})
     py("site/add_run.py", site, "300", os.path.join(job, "out", "report"))
-    py("site/build.py", site)
+    build(site)
     r = py("site/check.py", site)
     check("complete run plus an older run without tests: check.py accepts", r.returncode == 0, r.stderr.strip())
 
     manifest = os.path.join(site, "runs", "300", "showcase", "index.json")
     with open(manifest, "w", encoding="utf-8") as f:
         json.dump({"vw_mode": "check", "captures": []}, f)
-    py("site/build.py", site)
+    build(site)
     r = py("site/check.py", site)
     check("passing test/showcase.sh, manifest without captures: check.py refuses",
           r.returncode == 1 and "showcase" in r.stderr, r.stdout.strip() + r.stderr.strip())
 
     shutil.rmtree(os.path.join(site, "runs", "300", "showcase"))
-    py("site/build.py", site)
+    build(site)
     r = py("site/check.py", site)
     check("passing test/showcase.sh, no manifest: check.py refuses, naming the run",
           r.returncode == 1 and "300" in r.stderr and "showcase" in r.stderr, r.stdout.strip() + r.stderr.strip())
@@ -195,7 +207,7 @@ def test_showcase_required(tmp):
     run["ci"]["tests"][0]["result"] = "fail"
     with open(run_path, "w", encoding="utf-8") as f:
         json.dump(run, f)
-    py("site/build.py", site)
+    build(site)
     r = py("site/check.py", site)
     check("failed test/showcase.sh, no manifest: check.py accepts", r.returncode == 0, r.stderr.strip())
 
@@ -291,7 +303,7 @@ def test_view_frames(tmp):
             change(manifest)
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f)
-        py("site/build.py", site)
+        build(site)
         return py("site/check.py", site)
 
     r = checked(DATA)
@@ -376,7 +388,7 @@ def test_views_in_sway(tmp):
             json.dump(current, f)
         if files:
             files(run_dir)
-        py("site/build.py", site)
+        build(site)
         if page:
             for html_path in (os.path.join(run_dir, "index.html"), os.path.join(site, "index.html")):
                 with open(html_path, encoding="utf-8") as f:
@@ -474,7 +486,7 @@ def test_only_run(tmp):
 
     for run_id in ("599", "600"):
         py("site/add_run.py", base, run_id, test_film.make_report(tmp, f"only-{run_id}", change=picture))
-    py("site/build.py", base)
+    build(base)
 
     def remove(*path):
         return lambda site: os.remove(os.path.join(site, *path))
@@ -494,12 +506,12 @@ def test_only_run(tmp):
         def after(site):
             edit("runs", run_id, "run.json", change=lambda text: json.dumps({**json.loads(text), "film": {
                 **json.loads(text)["film"], "format": 3}}))(site)
-            py("site/build.py", site)
+            build(site)
         return after
 
     def blank_capture(site):
         edit("runs", "600", "showcase", "rang-help.txt", change=lambda text: " \n")(site)
-        py("site/build.py", site)
+        build(site)
 
     def index_with(more):
         return edit("index.html", change=lambda text: text.replace("</main>", more + "</main>"))
@@ -552,8 +564,11 @@ def test_only_run(tmp):
 
 
 def main():
+    for what, args in (("site/pages builds", ("build", "--release")), ("the tests of site/pages pass", ("test",))):
+        r = cargo(*args)
+        check(what, r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:])
     with tempfile.TemporaryDirectory() as tmp:
-        test_film.run(tmp, check, py)
+        test_film.run(tmp, check, py, build)
         test_only_run(tmp)
         test_allow_list(tmp)
         test_showcase_required(tmp)

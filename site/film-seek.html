@@ -1,0 +1,11 @@
+<script>
+document.addEventListener("click", function (event) {
+  var link = event.target.closest ? event.target.closest("a[data-film-t]") : null;
+  var film = document.getElementById("film-video");
+  if (!link || !film) { return; }
+  event.preventDefault();
+  film.currentTime = parseFloat(link.getAttribute("data-film-t"));
+  film.play();
+  film.scrollIntoView({ block: "nearest" });
+});
+</script>
