@@ -65,7 +65,8 @@ impl Fake {
 
     /// The numbers of the checks that fail, from 1.
     fn failing(&mut self) -> Vec<usize> {
-        let results = checks(&mut |argv| self.run(argv));
+        let (before, last) = sides(&mut |argv| self.run(argv));
+        let results = checks(&mut |argv| self.run(argv), &before, &last);
         let failing: Vec<usize> = results.iter().enumerate().filter(|(_, (_, r))| r.is_err()).map(|(i, _)| i + 1).collect();
         let (text, passed) = report(&results);
         assert_eq!(passed, failing.is_empty());

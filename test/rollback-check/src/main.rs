@@ -4,12 +4,16 @@
 //! the guest, and it is in no image, package or release. It runs as the logged-in user, on a
 //! terminal (doas asks there), when the last commit of `/etc` is the update of the `t-*` packages
 //! of test/fixtures/update/build.sh and no repository can be reached. It leaves the same packages
-//! installed as it found.
+//! installed as it found. With the word `cut`, as root, it does the other half: an update that
+//! is cut off (module `cut`).
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as
 //! its last line. Exit status: 0 all passed, 1 not.
 use std::collections::BTreeSet;
 use std::process::{Command, ExitCode, Stdio};
+
+mod cut;
+mod image;
 
 /// The packages of the test before the update, and after it.
 const OLD: [&str; 3] = ["t-base-1.0-r0", "t-old-1.0-r0", "t-tool-1.0-r0"];
@@ -123,19 +127,38 @@ fn goes_to(run: &mut dyn FnMut(&[&str]) -> Ran, to: &Result<String, String>, wan
     same_packages(run(&["apk", "info", "-v"]).good()?, want).map_err(|why| format!("{why}\n{}", back.told()))
 }
 
-/// All checks, in order: what each one says, and why it failed.
-fn checks(run: &mut dyn FnMut(&[&str]) -> Ran) -> Vec<(&'static str, Result<(), String>)> {
-    let git = |run: &mut dyn FnMut(&[&str]) -> Ran, args: [&str; 2]| run(&["doas", "git", "-C", "/etc", args[0], args[1]]);
+type Side = Result<String, String>;
+
+fn git(run: &mut dyn FnMut(&[&str]) -> Ran, args: [&str; 2]) -> Ran {
+    run(&["doas", "git", "-C", "/etc", args[0], args[1]])
+}
+
+/// The commits before the update and of it.
+fn sides(run: &mut dyn FnMut(&[&str]) -> Ran) -> (Side, Side) {
     let last = git(run, ["rev-parse", "HEAD"]).good().and_then(commit);
-    let before = git(run, ["rev-parse", "HEAD^"]).good().and_then(commit);
+    (git(run, ["rev-parse", "HEAD^"]).good().and_then(commit), last)
+}
+
+/// The checks of the way back and forth, in order: what each one says, and why it failed.
+fn checks(run: &mut dyn FnMut(&[&str]) -> Ran, before: &Side, last: &Side) -> Vec<(&'static str, Result<(), String>)> {
     vec![
         ("no repository can be reached", unreachable(run)),
         ("after an update, no generation needs the network", run(&["rang", "generations"]).good().and_then(none_needs_the_network)),
         ("the packages it brought and the ones it replaced are kept", run(&["ls", "/var/cache/apk"]).good().and_then(both_kept)),
-        ("with no repository there, rang rollback goes back to the versions before the update (0)", goes_to(run, &before, &OLD)),
-        ("and to those of the update again (0)", goes_to(run, &last, &NEW)),
+        ("with no repository there, rang rollback goes back to the versions before the update (0)", goes_to(run, before, &OLD)),
+        ("and to those of the update again (0)", goes_to(run, last, &NEW)),
         ("and nothing in /etc is left that is not committed", git(run, ["status", "--porcelain"]).good().and_then(clean)),
     ]
+}
+
+/// All checks. Those of `image` go to the same two commits again: only if that went well.
+fn all(run: &mut dyn FnMut(&[&str]) -> Ran) -> Vec<(&'static str, Result<(), String>)> {
+    let (before, last) = sides(run);
+    let mut results = checks(run, &before, &last);
+    if let (Ok(before), Ok(last), true) = (before, last, results.iter().all(|(_, r)| r.is_ok())) {
+        results.extend(image::checks(run, &before, &last));
+    }
+    results
 }
 
 /// What is printed, and whether every check passed.
@@ -158,7 +181,16 @@ fn report(results: &[(&str, Result<(), String>)]) -> (String, bool) {
 }
 
 fn main() -> ExitCode {
-    let (text, passed) = report(&checks(&mut real));
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let results = match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => all(&mut real),
+        ["cut"] => cut::checks(),
+        _ => {
+            eprintln!("usage: rollback-check [cut]");
+            return ExitCode::from(2);
+        }
+    };
+    let (text, passed) = report(&results);
     print!("{text}");
     if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
