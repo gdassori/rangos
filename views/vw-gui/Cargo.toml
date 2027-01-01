@@ -1,0 +1,25 @@
+[package]
+name = "vw-gui"
+version = "0.1.0"
+edition = "2021"
+description = "Views in a window of the desktop: draws the model of view-core with egui, in software, on Wayland"
+license = "MIT"
+
+[[bin]]
+name = "vw-gui"
+path = "src/main.rs"
+
+[dependencies]
+# No default features anywhere: no fonts in the binary (the desktop has them), no GL, no
+# libwayland, no accessibility over a bus.
+egui = { version = "0.38", default-features = false }
+kbvm = { version = "0.2", default-features = false }
+libc = "0.2"
+signal-hook = "0.3"
+view-core = { path = "../view-core" }
+wayland-client = { version = "0.31", default-features = false }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging", "unstable"] }
+
+[dev-dependencies]
+# Fonts for the tests, which run where the desktop's are not installed.
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }

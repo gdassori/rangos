@@ -42,41 +42,6 @@ pub fn parse_args(args: &[String]) -> Option<Opts> {
     Some(Opts { once, until, target: target? })
 }
 
-/// A file path, or the name of a saved or shipped view. `Err` is the exit code, with
-/// the reason already printed.
-fn resolve(target: &str) -> Result<PathBuf, u8> {
-    let is_name = !target.is_empty() && target.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'));
-    if !is_name || Path::new(target).is_file() {
-        let p = PathBuf::from(target);
-        if p.is_file() {
-            return Ok(p);
-        }
-        eprintln!("vw run: {target}: no such file");
-        return Err(2);
-    }
-    let mut archived = false;
-    // The product id is the recipe's, as for `vw catalog`: the installed system's own
-    // os-release does not carry it (F63).
-    if let Some(id) = crate::catalog::product_id(Path::new("/")) {
-        let saved =
-            std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share").join(&id).join("views"));
-        let shipped = Path::new("/usr/share").join(&id).join("views");
-        for dir in saved.iter().chain([&shipped]) {
-            let p = dir.join(format!("{target}.view"));
-            if p.is_file() {
-                return Ok(p);
-            }
-        }
-        archived = saved.is_some_and(|d| d.join("archive").join(format!("{target}.view")).is_file());
-    }
-    if archived {
-        eprintln!("vw run: view '{target}' is archived");
-    } else {
-        eprintln!("vw run: no view named '{target}'");
-    }
-    Err(4)
-}
-
 /// The terminal of a view: full screen (`tui_kit`), with the mouse.
 fn restore_terminal() {
     tui_kit::leave(true);
@@ -87,34 +52,10 @@ fn init_terminal() -> io::Result<()> {
 }
 
 pub fn run(o: &Opts) -> u8 {
-    let path = match resolve(&o.target) {
-        Ok(p) => p,
+    let mut model = match view_core::open::open("vw run", &o.target) {
+        Ok(model) => model,
         Err(code) => return code,
     };
-    let src = match std::fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("vw run: {}: {e}", path.display());
-            return 2;
-        }
-    };
-    // Parse or check errors: the `vw check` lines, exit 1, no TUI.
-    let (view, diags) = view_core::load(&src);
-    if diags.iter().any(|d| !d.warn) {
-        for d in diags.iter().filter(|d| !d.warn) {
-            // A message can quote the file: it is as untrusted as command output.
-            let line = format!("{}:{}:{}: error: {}", path.display(), d.line, d.col, d.msg);
-            println!("{}", view_core::sanitize::line(&line));
-        }
-        return 1;
-    }
-    let mut model = Model::new(view);
-    model.confirm_all = view_core::imported(&src);
-    // The hash is of what was read, not of what the file is later. It stands first: a request
-    // has room for 300 characters.
-    let file = std::fs::canonicalize(&path).unwrap_or(path);
-    let origin = format!("view sha256={} {}", crate::sha256::hex(src.as_bytes()), file.display());
-    model.origin = origin.chars().take(300).collect();
     if o.once {
         let (snapshot, ok) = model.run_once();
         print!("{snapshot}");
