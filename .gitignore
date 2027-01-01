@@ -2,6 +2,7 @@ out/
 views/target/
 cli/target/
 verify/target/
+test/rollback-check/target/
 .claude/*
 !.claude/settings.json
 __pycache__/
