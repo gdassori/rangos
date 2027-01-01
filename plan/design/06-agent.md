@@ -396,6 +396,8 @@ by itself and the document says so.
 7. **Environment scrub** by `os-agent-run`: no `WAYLAND_DISPLAY`, `SWAYSOCK`,
    `DBUS_SESSION_BUS_ADDRESS` (D08.5), no `SSH_AUTH_SOCK` unless granted, no `ANTHROPIC_API_KEY`
    (D06.2), no cloud tokens; `PATH` fixed.
+   The one door out of a sandbox is `/run/os/priv.sock` (T08.5): whatever T06.5 confines, it has to let the agent connect to
+   that socket, by which it asks for what is done as root and for the desktop (`rang priv`, `shot`, `win`, `open`, `clip`).
 8. **Local model mode is stricter**: the offline shell (`smith`) has tools `read`, `ls`, `grep`
    and `Rang OS ... --json` only; a write or a command needs a typed confirmation per call (small models
    are easier to steer and have weaker injection resistance).

@@ -11,8 +11,10 @@
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
 //! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
-//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
-//! `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7, `usb`).
+//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`),
+//! `rang shot`, `win`, `open` and `clip` (T08.5, `desk`, with root's half `deskd`), `rang net login`
+//! (T08.5, `netlogin`), `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7,
+//! `usb`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -25,6 +27,8 @@ pub mod audit;
 pub mod backup;
 mod boxes;
 mod cnf;
+pub mod desk;
+mod deskd;
 pub mod diff;
 pub mod diskwatch;
 pub mod etcown;
@@ -32,6 +36,7 @@ pub mod json;
 mod keys;
 pub mod launcher;
 pub mod mise;
+mod netlogin;
 pub mod netstate;
 mod pgp;
 pub mod pkg;
@@ -116,9 +121,11 @@ pub const RANG: Table = Table {
         Verb { name: "keys", group: "session", summary: "the key bindings of the desktop and of the launcher", task: "T08.7", run: Some(keys::run) },
         Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
         Verb { name: "brightness", group: "hardware", summary: "the brightness of the screen and of the keyboard", task: "T03.4", run: Some(power::run_brightness) },
-        Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5", run: None },
-        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: None },
-        Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5", run: None },
+        Verb { name: "net", group: "network", summary: "is there a login page of this network? Opens it", task: "T08.5", run: Some(netlogin::run) },
+        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: Some(desk::run_clip) },
+        Verb { name: "win", group: "session", summary: "list the windows, or act on one", task: "T08.5", run: Some(desk::run_win) },
+        Verb { name: "shot", group: "session", summary: "a picture of a window or of the screen, after a yes", task: "T08.5", run: Some(desk::run_shot) },
+        Verb { name: "open", group: "session", summary: "start an application of the desktop", task: "T08.5", run: Some(desk::run_open) },
         Verb { name: "bug", group: "system", summary: "file a prefilled hardware/bug report issue", task: "T11.16", run: None },
         Verb { name: "repair", group: "system", summary: "check and repair an installed system's disk, from the live medium", task: "T04.6", run: Some(repair::run) },
         Verb { name: "audit", group: "software", summary: "list installed packages with known security fixes pending", task: "T09.6", run: Some(audit::run_live) },
@@ -497,6 +504,8 @@ pub fn man_page(table: &Table) -> String {
         s += repair::MAN;
         s += power::MAN;
         s += privcmd::MAN;
+        s += desk::MAN;
+        s += netlogin::MAN;
         s += vault::MAN;
         s += remote::MAN;
         s += usb::MAN;
@@ -793,6 +802,11 @@ mod tests {
                     ("rang", "theme") => own_help(|args, out, err| theme::run("theme", args, out, err)),
                     ("rang", "ui") => own_help(|args, out, err| theme::run("ui", args, out, err)),
                     ("rang", "keys") => own_help(keys::run),
+                    ("rang", "net") => own_help(netlogin::run),
+                    ("rang", "clip") => own_help(desk::run_clip),
+                    ("rang", "win") => own_help(desk::run_win),
+                    ("rang", "shot") => own_help(desk::run_shot),
+                    ("rang", "open") => own_help(desk::run_open),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);
