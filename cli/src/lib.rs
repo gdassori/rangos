@@ -181,6 +181,10 @@ fn dispatch(
             let _ = write!(out, "{}", man_page(table));
             return 0;
         }
+        Some("--version") => {
+            let _ = writeln!(out, "{}", version_line(table.bin, option_env!("BUILD_ID")));
+            return 0;
+        }
         None => {
             let _ = writeln!(err, "usage: {} <verb> [--json] [args...]", table.bin);
             return 2;
@@ -206,6 +210,10 @@ fn dispatch(
             None => run_stub(table.bin, v, rest, out, err),
         };
     }
+    // F74: `ao --yes add htop` is `ao add --yes htop`, not a request for a package `add`.
+    if let Some(words) = Some(args).filter(|_| pkg_fallback).and_then(|args| verb_after_flags(table, args)) {
+        return dispatch(table, &words, pkg_fallback, out, err);
+    }
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
     let add_flag = matches!(word, "--yes" | "-y" | "--json" | "--core" | "--");
     if pkg_fallback && (add_flag || !word.starts_with('-')) {
@@ -222,6 +230,36 @@ fn dispatch(
     }
     let _ = writeln!(err, "{}: unknown subcommand: {word}", table.bin);
     2
+}
+
+/// `args` with the verb in first place, if nothing but flags of `add` stands before it (F74).
+/// `--core` names the route for packages: after it only a verb that takes packages is one, and
+/// any other word is the package of that name (`ao --core which`, as `ao --core mise`). After
+/// `--` every word is a package.
+fn verb_after_flags(table: &Table, args: &[String]) -> Option<Vec<String>> {
+    let at = args.iter().position(|a| !matches!(a.as_str(), "--yes" | "-y" | "--json" | "--core"))?;
+    let (flags, rest) = args.split_at(at);
+    let verb = table.verbs.iter().find(|v| v.name == rest[0])?;
+    let core = flags.iter().any(|f| f == "--core");
+    if flags.is_empty() || (core && !matches!(verb.name, "add" | "try" | "rm")) {
+        return None;
+    }
+    Some(rest[..1].iter().chain(flags).chain(&rest[1..]).cloned().collect())
+}
+
+/// `<bin> --version` (F146): the version of the recipe these programs were built from, and the
+/// commit, which build.sh hands over as it does for BUILD_ID of os-release. Both are in the
+/// program because the os-release of an installed system is that of its packages.
+fn version_line(bin: &str, build: Option<&str>) -> String {
+    let (id, dirty) = match build.unwrap_or_default() {
+        b if b.ends_with("-dirty") => (b.trim_end_matches("-dirty"), "-dirty"),
+        b => (b, ""),
+    };
+    let version = env!("RANG_PRODUCT_VERSION");
+    if id.len() < 12 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return format!("{bin} {version}");
+    }
+    format!("{bin} {version} (build {}{dirty})", &id[..12])
 }
 
 /// `ao add` and `ao try`, and `ao <package>`. T05.7: `mise` is a route, never a package by a slip: where
@@ -519,6 +557,8 @@ pub fn man_page(table: &Table) -> String {
     s += &format!("{} \\- Rang OS command\n", table.bin);
     s += ".SH SYNOPSIS\n";
     s += &format!(".B {} \\fIverb\\fR [\\-\\-json] [args...]\n", table.bin);
+    s += ".SH OPTIONS\n";
+    s += &format!("\\fB\\-\\-help\\fR lists the verbs, and after a verb says what it does; \\fB\\-\\-man\\fR prints this page; \\fB\\-\\-version\\fR prints the version {} was built as, with the commit where that is known.\n", table.bin);
     s += ".SH VERBS\n";
     for v in table.verbs {
         s += ".TP\n";
@@ -527,7 +567,7 @@ pub fn man_page(table: &Table) -> String {
     }
     if table.bin == "ao" {
         s += ".SH PACKAGE SHORTHAND\n";
-        s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error.\n";
+        s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error. The flags \\-\\-yes, \\-y and \\-\\-json may also stand before a verb: \\(lqao \\-\\-yes add htop\\(rq is \\(lqao add \\-\\-yes htop\\(rq. After \\-\\-core only \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR are verbs; any other word is a package name.\n";
         s += ".SH PACKAGES\n";
         s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR take one or more package names and the flags \\-\\-yes (do not ask; required where there is no terminal) and \\-\\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \\fBadd\\fR and \\fBrm\\fR record the change as one commit in the /etc git repository (\\(lqadd: htop\\(rq, \\(lqrm: htop\\(rq). \\fBtry\\fR makes no commit: the package is removed when the session that tried it ends (that session's tries only), by the service os\\-try\\-gc at the next boot, or by \\(lqrc\\-service os\\-try\\-gc start\\(rq (everything still being tried); \\(lqao try \\-\\-promote htop\\(rq or \\(lqao htop\\(rq keeps it instead. A package recorded in /etc is never removed by that cleanup, which removes nothing at all when the record cannot be read.\n";
         s += ".PP\n";
@@ -1014,6 +1054,45 @@ mod tests {
         let (code, _, err) = run_captured(&RANG, &["--yes"], false);
         assert_eq!(code, 2);
         assert_eq!(err, "rang: unknown flag: --yes\n");
+    }
+
+    // F74: a verb after flags is that verb. Every line ends before anything is done.
+    #[test]
+    fn ao_verb_after_flags_is_the_verb() {
+        for (words, want) in [
+            (&["--yes", "add"][..], "ao add: missing package name\n"),
+            (&["--yes", "rm"], "ao rm: missing package name\n"),
+            (&["-y", "--json", "try"], "ao try: missing package name\n"),
+            (&["--core", "rm", "not;a;name"], "ao rm: not a package name: not;a;name\n"),
+            (&["--yes", "search", "htop"], "ao: unknown flag: --yes\n"),
+            // what is a package stays one: after --core, after --, and after another package
+            (&["--core", "which", "not;a;name"], "ao add: not a package name: not;a;name\n"),
+            (&["--yes", "--", "rm", "not;a;name"], "ao add: not a package name: not;a;name\n"),
+            (&["--yes", "htop", "rm", "not;a;name"], "ao add: not a package name: not;a;name\n"),
+        ] {
+            let (code, out, err) = run_captured(&AO, words, true);
+            assert_eq!((code, out.as_str(), err.as_str()), (2, "", want), "{words:?}");
+        }
+        let (code, out, err) = run_captured(&RANG, &["--json", "status"], false);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", "rang: unknown flag: --json\n"));
+    }
+
+    // F146
+    #[test]
+    fn version_is_the_recipes_with_the_commit_where_it_is_known() {
+        let version = include_str!("../../recipe.conf").lines().find_map(|l| l.strip_prefix("PRODUCT_VERSION=")).unwrap();
+        for (table, fallback) in [(&RANG, false), (&AO, true)] {
+            let (code, out, err) = run_captured(table, &["--version"], fallback);
+            assert_eq!((code, err.as_str()), (0, ""));
+            assert!(out.starts_with(&format!("{} {version}", table.bin)) && out.lines().count() == 1, "{out}");
+        }
+        let plain = format!("rang {version}");
+        for none in [None, Some(""), Some("unknown"), Some("unknown-dirty")] {
+            assert_eq!(version_line("rang", none), plain);
+        }
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(version_line("rang", Some(commit)), format!("{plain} (build 0123456789ab)"));
+        assert_eq!(version_line("rang", Some(&format!("{commit}-dirty"))), format!("{plain} (build 0123456789ab-dirty)"));
     }
 
     #[test]

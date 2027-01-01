@@ -91,12 +91,15 @@ Other places that carry the version, all from the same recipe value:
 
 - the SBOM (`./build.sh sbom`): `metadata.component.version`, and `BUILD_ID` as the property `<id>:build-id`;
 - the installer: the subject of the first commit of `/etc` on the installed disk
-  (`install: <id> <VERSION_ID>`) and the title of the boot menu entry (`PRETTY_NAME`).
+  (`install: <id> <VERSION_ID>`) and the title of the boot menu entry (`PRETTY_NAME`);
+- `rang --version` and `ao --version`: the version, and the first twelve digits of `BUILD_ID`
+  when that is a commit (`rang 0.1.0 (build 0123456789ab)`). Both are in the programs, so they
+  are right on an installed disk too, where `/etc/os-release` belongs to the base system.
 
 Places that do not carry it:
 
-- `rang`, `ao` and `vw` print no version. Their crates (`cli/`, `views/`) have their own version
-  in `Cargo.toml`, set by hand, not read from the recipe;
+- `vw` prints no version. The crates (`cli/`, `views/`) have a version of their own in
+  `Cargo.toml`, set by hand, not read from the recipe;
 - the file names of a build and the ISO volume label. A release puts it in the names of its files
   ([`docs/release.md`](release.md)).
 
