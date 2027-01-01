@@ -729,7 +729,7 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         // Before the first change: an update that is cut off leaves them for `rang rollback` too.
         hand_over(&dir.0.join("cache"), Path::new(cache::DIR), &|from, to| std::fs::hard_link(from, to), io);
     }
-    let (kernel, image) = (read(KERNEL), image());
+    let (kernel, image, boot) = (read(KERNEL), image(), boot::before());
     let db = installed_db().map_err(unchanged)?;
     let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
     let resumed = kept.is_some();
@@ -797,8 +797,9 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         io.say(&format!("rang update apply: restart needed: {why}"));
     }
     // What the one that was cut off did about the image is not known.
-    let no_image = !image_new && (kernel_new || resumed && other_kernel().is_some());
-    if no_image {
+    let none_of_it = !image_new && (kernel_new || resumed && other_kernel().is_some());
+    let no_image = none_of_it || boot::look("rang update apply", &boot, resumed && boot::owed().is_some(), io);
+    if none_of_it {
         io.fail(&format!("rang update apply: no boot image was made of the new kernel {}: the machine may still start the one before. As root, /usr/libexec/os/boot-image makes it, or says why it cannot", read(KERNEL).trim()));
     }
     let mut problems = Vec::new();

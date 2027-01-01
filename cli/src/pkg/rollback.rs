@@ -311,10 +311,10 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
     match &a.gen {
         None => list(a, io),
         Some(word) => {
-            let kernel = boot::kernel();
+            let image = boot::before();
             let done = rollback(word, io);
             let failed = done.as_ref().is_ok_and(|d| d.boot_image == Some(false));
-            let not_booted = boot::look("rang rollback", &kernel, failed, io);
+            let not_booted = boot::look("rang rollback", &image, failed, io);
             match done {
                 Ok(done) => {
                     if a.json {
@@ -1027,9 +1027,9 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     // either generation, and the image does not say.
     let mut trees = begun.iter().chain([&ours]);
     let fed_differently = trees.any(|t| t.keys().chain(theirs.keys()).any(|p| feeds_image(p) && t.get(p) != theirs.get(p)));
-    let stopped = halted.is_some() && boot::stale().is_some();
+    let stopped = halted.is_some() && boot::owed().is_some();
     let boot_image = (stopped || boot::kernel().is_some() && fed_differently).then(|| {
-        io.say(&format!("rang rollback: {}: making the boot image again", if stopped { "the boot image is not the one of the installed kernel" } else { "the generations differ in files of /etc that the boot image is made with" }));
+        io.say(&format!("rang rollback: {}: making the boot image again", if stopped { "the boot image is not the one of the installed kernel, or could not be made before" } else { "the generations differ in files of /etc that the boot image is made with" }));
         boot::make(io)
     });
 

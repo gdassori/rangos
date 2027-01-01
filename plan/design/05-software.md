@@ -284,7 +284,11 @@ design (9, 6); views (7).
   `rang rollback` compare the kernel in the image with the installed one afterwards; exit status
   5 means "done and recorded, but the machine still starts with the image it had". `rang apply`
   makes the image again. `boot-image` leaves a mark when it fails, so that this holds too when
-  the kernel is the same and only files of `/etc` in the image changed.
+  the kernel is the same and only files of `/etc` in the image changed. A mark that is new, or
+  was written again, since the operation began is its own failure: 5, for `rang update apply` too.
+  One that was there before and that nothing touched is said, and the status stays what it is
+  otherwise: that `ao` has made nothing worse. A rollback or an update that goes on after a cut
+  takes what it finds for its own: the rollback makes the image again, the update ends with 5.
 - A partition that was not found in order at this boot (F93, status 3 of `boot-image`): the
   same. The change is finished and recorded, the image stays, and the last line has the reason
   and the way out. Rejected: refusing beforehand, which would stop a stopped rollback from

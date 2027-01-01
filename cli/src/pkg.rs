@@ -1052,14 +1052,14 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
             return 1;
         }
     };
-    let (kernel, was) = (boot::kernel(), installed_pkgs().unwrap_or_default());
+    let (image, was) = (boot::before(), installed_pkgs().unwrap_or_default());
     let result = match req.verb {
         Verb::Add => do_add(&req.names, io),
         Verb::Try if req.promote => do_promote(&req.names, io),
         Verb::Try => do_try(&req.names, io),
         Verb::Rm => do_rm(&req.names, io),
     };
-    let not_booted = boot::look("ao", &kernel, false, io);
+    let not_booted = boot::look("ao", &image, false, io);
     match result {
         Ok(commit) => {
             if has_repo() {
@@ -2528,15 +2528,15 @@ fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
             return 1;
         }
     };
-    let (kernel, was) = (boot::kernel(), installed_pkgs().unwrap_or_default());
+    let (image, was) = (boot::before(), installed_pkgs().unwrap_or_default());
     let result = do_apply(a.commit, io);
     // An image that was owed before: this is the command that makes it.
-    let again = result.is_ok() && boot::owed().is_some_and(|k| kernel == Some(k));
+    let again = result.is_ok() && boot::owed().is_some_and(|k| image.kernel == Some(k));
     if again {
         io.say("rang apply: the boot image could not be made before: making it now");
     }
     let failed = again && !boot::make(io);
-    let not_booted = boot::look("rang apply", &kernel, failed, io);
+    let not_booted = boot::look("rang apply", &image, failed, io);
     match result {
         Ok(done) => {
             cache::keep(&was, io);
