@@ -80,8 +80,8 @@ recorded, and \\fBapply\\fR again does the rest; the exit status is 1 as long as
 After a power cut or a kill, \\fBstatus\\fR says that an update was cut off; \\fBapply\\fR again
 finishes and records it, by a note made before the first change. If that note cannot be read, nothing is
 changed. Until then \\fBao\\fR, \\fBrang apply\\fR, \\fBrang rollback\\fR and a commit by
-\\fBrang priv\\fR refuse if anything the update may have changed is not recorded; they wait for its apk if that is
-still at work. A change somebody made in /etc after the cut counts too: commit it or take it back. If
+\\fBrang priv\\fR refuse if anything the update may have changed is not recorded; like \\fBapply\\fR they wait for its
+apk if that is still at work. A change somebody made in /etc after the cut counts too: commit it or take it back. If
 the update had changed nothing they go on, without a network too, and it no longer counts as cut off.
 If the note is damaged, the changes in /etc that cannot be accounted for are named and not
 committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
@@ -353,7 +353,7 @@ fn begun() -> PathBuf {
 }
 
 /// Whether an update was cut off.
-pub(super) fn cut_off() -> Result<bool, String> {
+fn cut_off() -> Result<bool, String> {
     begun().try_exists().map_err(|e| format!("whether an update was cut off is not known: {}: {e}", begun().display()))
 }
 
@@ -689,6 +689,9 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     }
     // Not `before_commit`: an update that was cut off is what this one finishes.
     rollback::unfinished().map_err(unchanged)?;
+    // The apk of that one may be at work still: it installs from the directory that is made anew
+    // here, and neither its database nor /etc is what it will be.
+    rollback::apk_ended("rang update apply", io).map_err(unchanged)?;
     let mut b = look_commit().map_err(|e| (1, e))?;
     let records = try_records().map_err(unchanged)?;
     if pending_now(&status_entries().map_err(unchanged)?, &records, &b.world, &b.head).iter().any(|p| p == WORLD_REL.as_bytes()) {
@@ -700,7 +703,9 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| unchanged(format!("cannot create {}: {e}", dir.display())))?;
     let dir = Scratch(dir);
     let look = look(&dir.0).map_err(|e| (EXIT_NO_VERDICT, format!("{e}; {UNCHANGED}")))?;
-    if look.digest() != digest {
+    // The apk that was waited for may have done all of the list: then there is only to record it.
+    let only_to_record = look.plan.steps.is_empty() && cut_off().map_err(unchanged)?;
+    if look.digest() != digest && !only_to_record {
         return Err(unchanged("what the repositories have is not what was shown any more: look again".into()));
     }
     let kept = match std::fs::read(begun()) {

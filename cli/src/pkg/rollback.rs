@@ -852,9 +852,8 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         (Some(_), Ok(to)) => to,
         (Some(h), Err(_)) => return Err(unchanged(h.advice())),
     };
-    if halted.is_some() || update::cut_off().map_err(unchanged)? {
-        apk_ended("rang rollback", io).map_err(unchanged)?;
-    }
+    // Whatever started it: a rollback, an update, an ao.
+    apk_ended("rang rollback", io).map_err(unchanged)?;
     let mut b = look_commit().map_err(|e| e.replacen("ao: ", "", 1))?;
     let tried = records_of(&try_records().map_err(unchanged)?, None);
     if !tried.is_empty() {

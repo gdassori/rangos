@@ -234,8 +234,8 @@ recorded, and \fBapply\fR again does the rest; the exit status is 1 as long as s
 After a power cut or a kill, \fBstatus\fR says that an update was cut off; \fBapply\fR again
 finishes and records it, by a note made before the first change. If that note cannot be read, nothing is
 changed. Until then \fBao\fR, \fBrang apply\fR, \fBrang rollback\fR and a commit by
-\fBrang priv\fR refuse if anything the update may have changed is not recorded; they wait for its apk if that is
-still at work. A change somebody made in /etc after the cut counts too: commit it or take it back. If
+\fBrang priv\fR refuse if anything the update may have changed is not recorded; like \fBapply\fR they wait for its
+apk if that is still at work. A change somebody made in /etc after the cut counts too: commit it or take it back. If
 the update had changed nothing they go on, without a network too, and it no longer counts as cut off.
 If the note is damaged, the changes in /etc that cannot be accounted for are named and not
 committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was

@@ -270,7 +270,8 @@ design (9, 6); views (7).
 - After an update that was cut off, `ao`, `rang apply`, `etc-commit` and `rang rollback` refuse
   as long as something of it is not recorded, and name `rang update apply`: a commit made then
   would pair the new packages with the old `/etc`, and a rollback to it would put that on the
-  disk. They wait for an apk that is still at work first. When nothing is open they end the note and go on, without a network
+  disk. They wait for an apk that is still at work first (`rang rollback` always: an `ao` may
+  have been killed too). When nothing is open they end the note and go on, without a network
   too. `rang rollback` wants the system to be what its last commit says, as ever. For the
   others only what the update may have done counts (`update::unrecorded`): not the paths of
   `/etc` and the packages that differed when it began, which the note has, nor the world file,
