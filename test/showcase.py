@@ -7,7 +7,7 @@ Writes one file per capture to <out_dir> (the bytes the guest produced: plain te
 command's output, text with escape sequences for a terminal screen) and <out_dir>/index.json,
 which lists them in display order: {"format": 2, "product", "vw_mode", "captures": [{"id",
 "title", "note", "command", "keys", "kind" ("screen" or "text"), "shows", "file",
-"exit_status"}]} (site/lib.py describes the fields). site/build.py renders them.
+"exit_status"}]} (site/lib.py describes the fields). site/pages renders them.
 
 Every capture is checked before it is recorded: present, expected status, not empty, and
 holding what its title says it shows. A view drawn by `vw run` must show the data of its

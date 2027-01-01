@@ -298,17 +298,21 @@ their report to GitHub Pages:
 
 https://gdassori.github.io/rangos/
 
-The site has the latest run, one page per run and the build history. A run shows its
-result, the table of `test/ci.list` (pass/fail, duration and the number of `ok`/`FAIL`
-checks of each test), a showcase captured in the booted image by `test/showcase.sh` (what
-`vw run` draws in a terminal for a handful of views, each with the data of that machine
-and the keys that were pressed: a table and its selection, a filter, a chart, a stream and
-a form, the confirmation of an action; then an installer plan for a blank disk and the help
-of `rang`, `ao` and `installer`), the desktop screenshots (the last ones are views in a
-terminal window in sway, each with a caption), the timings and the sizes of
-the built artifacts. A view is captured only once its data is on the screen: one that
-stays empty fails the test, and `site/check.py` refuses a site that shows an empty frame. The history lists every published run, newest first, with the trend
-of the timings and sizes across runs.
+The site has the latest run, one page per run and the build history. The page of a run says
+first whether it passed, and if not why, with links to the tests that failed. Then come its
+film, the key numbers with their change against the last run before it that passed on `main`,
+the pictures as thumbnails that open in full, the tests (those that failed first, the slowest
+ten as a chart, the others folded by what they test, each with its duration and its number of
+`ok`/`FAIL` checks), where the time of the jobs went, and the sizes of what was built. The
+pictures and captures are a showcase captured in the booted image by `test/showcase.sh` (what
+`vw run` draws in a terminal for a handful of views, each with the data of that machine and the
+keys that were pressed: a table and its selection, a filter, a chart, a stream and a form, the
+confirmation of an action; then an installer plan for a blank disk and the help of `rang`, `ao`
+and `installer`), the desktop screenshots (the last ones are views in a terminal window in sway,
+each with a caption). A view is captured only once its data is on the screen: one that stays
+empty fails the test, and `site/check.py` refuses a site that shows an empty frame. The history
+has the totals, the result of every run over time, the trend of the timings and sizes, and every
+published run, newest first, which can be filtered by result.
 
 The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
 the tier it is meant for (every pull request, nightly, weekly, each release candidate). CI runs
@@ -318,16 +322,22 @@ is not written yet says so (`pending`).
 tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) and prints a
 table; a failing cell, or one that cannot run on the machine, makes it exit 1.
 
-A run on any other branch only dry-runs the publish step: it generates and checks the
-pages (`site/check.py`) and keeps them as the `site-preview` artifact of the workflow run, but
-never writes to the published site. There the job fails on what is wrong with the page and the
-files of its own run, or with the two pages all runs share; faults of other runs are only noted,
+A run on any other branch only dry-runs the publish step: it generates and checks the pages
+(`site/check.py`, and `ci-pages --check` of the generator for the thumbnails, the alternative
+texts and the links inside a page) and keeps them as the `site-preview` artifact of the workflow run, but never
+writes to the published site. There the job fails on what is wrong with the page and the files
+of its own run, or with the two pages all runs share; faults of other runs are only noted,
 because the branch may be older than what main publishes. On main any fault fails the job. The
-generator lives
-in [`site/`](site/), keeps at most the latest 50 runs, and writes pages that load nothing
-from any other site. Of a run's report only `run.json`, the screenshots it lists, the
-showcase captures and the film of the run are published; console logs and anything else in
-the report are not (`site/test.py` checks this without a VM).
+generator is the small Rust program in [`site/pages/`](site/pages/) (`cargo run --release
+--locked --manifest-path site/pages/Cargo.toml -- <site>`). It keeps at most the latest 50 runs,
+and writes pages that load nothing from any other site. It makes the thumbnails
+(`runs/<id>/thumb/`, at most 480 pixels a side, 64 KiB and 64 colours), once: later runs keep them. A
+picture that is as small itself needs none. One it cannot read is shown as it is on the page of its
+run and named in the log; it never stops a publish. The card of a run tells apart a run that took no
+picture and one whose pictures cannot be used. Of a
+run's report only `run.json`, the screenshots it lists, the showcase captures and the film of
+the run are published; console logs and anything else in the report are not (`site/test.py`
+checks this without a VM).
 
 ### The film of a run
 

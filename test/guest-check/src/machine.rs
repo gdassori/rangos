@@ -84,6 +84,7 @@ fn keys(c: char) -> Result<Vec<String>, String> {
         '\x1b' => "esc",
         '-' => "minus",
         '/' => "slash",
+        '\u{2191}' => "up",
         // Not which one: it can be of a password.
         _ => return Err("a character that has no key here".into()),
     };

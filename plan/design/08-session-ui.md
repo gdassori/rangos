@@ -1181,3 +1181,8 @@ will select the appropriate PNG when the desktop session consumes these assets.
 Depends: T08.3, T08.18, T08.1. Done-check: in `plan/tasks.md`. The installer copies the session files and adds the packages of
 `PACKAGES_desktop`; `os-greetd` starts `session-sway` where they are, and the text session where they are not, where there is no
 graphics card, or where sway has failed. Out of scope: Chromium in the image (D02.5); portals (T08.4); lock and idle.
+
+### T08.23 The nest of each release: artwork of the interface (ruling 1.50)
+Depends: T08.21. The theme is the hive; each release line has a nest of its own, built by the animal of its codename
+(ruling 1.23), and what stays the same is the palette, the calm centre, the lines and the cells. Betta: the raft of
+bubbles of the fighting fish. Done-check: in `plan/tasks.md`. Out of scope: later releases; a logo unless the owner wants one.
