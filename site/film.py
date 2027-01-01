@@ -1,5 +1,5 @@
 """The film of a run on the report site (F69): what site/add_run.py takes of it, what
-site/build.py shows and keeps, what site/check.py requires. Pure python3 stdlib.
+site/pages shows and keeps, what site/check.py requires. Pure python3 stdlib.
 
 test/ci-film.py makes the film at the end of the test job: one MP4 file (H.264) in the
 report, and the object "film" in run.json. A run without that object was made before there
@@ -34,11 +34,11 @@ its checks, until they are too old for a film:
                   recording  a test whose terminal is not shown to its end: "missing" or
                           "cut"}]}
 
-The film is kept for the latest FILM_RUNS runs (site/build.py deletes the file of an older
+The film is kept for the latest FILM_RUNS runs (site/pages deletes the file of an older
 run; its page then says that the film is no longer kept). The gh-pages branch keeps in its
 history every film ever pushed, whatever is deleted later: see README.md.
 
-A page that shows a film carries one script, SEEK_SCRIPT below, byte for byte: it makes a
+A page that shows a film carries one script, site/film-seek.html, byte for byte: it makes a
 click on an entry of the list move the film to that entry. Without it each entry is still
 a link to the film file at that second. site/check.py lets through exactly this script
 and no other.
@@ -67,7 +67,7 @@ POSTER_MAX_BYTES = 1024 * 1024
 # The most bytes its picture may inflate to: 1280x800 is 3 MiB.
 POSTER_MAX_PICTURE = 8 * 1024 * 1024
 # Films are kept for this many of the latest runs, each with its poster: at most FILM_RUNS *
-# FILM_MAX_BYTES (180 MiB) of films in the site as it is served.
+# FILM_MAX_BYTES (180 MiB) of films in the site as it is served. site/pages has the same number.
 FILM_RUNS = 12
 # The most characters of a reason that a page shows (a reason can quote the report).
 REASON_MAX = 300
@@ -75,46 +75,11 @@ REASON_MAX = 300
 SECONDS_TOLERANCE = 0.5
 # The kinds of entry in the list of a film, by its format.
 KINDS = {1: ("title", "test", "desktop", "results"), 2: ("step",)}
-# What the page says under a film of format 2. The second sentence names everything of it
-# that an install does not bring (test/film-disk-guest.sh, test/qemu.py).
-ABOUT = (
-    "The installed system on its own screen, in one take at real speed: a virtual machine with a screen, a keyboard and "
-    "a mouse, used from outside as a person would, from the passphrase of its disk to the login screen after the logout. "
-    "The film is not a test and decides nothing."
-)
-FROM_TEST_DISK = (
-    "The desktop is the one the installer brings when it is chosen. What an install does not bring yet and is on this "
-    "test disk: the browser."
-)
-# Format 1: what the page calls the part of the graphical smoke test, by the "desktop" of the film.
-DESKTOP_WORDS = {
-    "pictures": "pictures of the graphical smoke test",
-    "recording": "recording of the session of the graphical smoke test, at its own pace,",
-}
-# Format 1: what the list says next to a test by its "recording".
-RECORDING_WORDS = {"missing": "no recording", "cut": "recording cut"}
-
-CSS = """
-.film video { width: 100%; height: auto; max-width: 1280px; display: block; background: #15171c;
-  border: 1px solid var(--line); border-radius: 6px; }
-.film ol { margin: 0.6rem 0 0; padding: 0; list-style: none; columns: 22rem auto; column-gap: 1.5rem;
-  font-size: 0.92rem; }
-.film li { break-inside: avoid; padding: 0.15rem 0; display: flex; gap: 0.5rem; align-items: baseline; }
-.film li .at { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 2.6rem; text-align: right; }
-.film li a { overflow-wrap: anywhere; }
-"""
-
-SEEK_SCRIPT = """<script>
-document.addEventListener("click", function (event) {
-  var link = event.target.closest ? event.target.closest("a[data-film-t]") : null;
-  var film = document.getElementById("film-video");
-  if (!link || !film) { return; }
-  event.preventDefault();
-  film.currentTime = parseFloat(link.getAttribute("data-film-t"));
-  film.play();
-  film.scrollIntoView({ block: "nearest" });
-});
-</script>"""
+# What an entry of a film of format 1 can say of the recording of its test.
+RECORDING_WORDS = ("missing", "cut")
+# The one script a page may carry; site/pages puts the same file into the page.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "film-seek.html"), encoding="utf-8") as f:
+    SEEK_SCRIPT = f.read().rstrip()
 
 
 def without_seek_script(content):
@@ -325,7 +290,7 @@ def item_problems(run, film):
             )
         else:
             last = start
-        if "recording" in item and (item["recording"] not in tuple(RECORDING_WORDS) or item.get("kind") != "test"):
+        if "recording" in item and (item["recording"] not in RECORDING_WORDS or item.get("kind") != "test"):
             problems.append(f"entry {n} of the film says of a recording {item['recording']!r}")
         if item.get("kind") != "test" and ("result" in item or "index" in item):
             problems.append(f"entry {n} of the film has a result or an index and is not a test")
@@ -462,91 +427,6 @@ def copy_film(run, report_dir, dest):
         return [FILM_NAME]
     shutil.copyfile(src, os.path.join(dest, POSTER_NAME))
     return [FILM_NAME, POSTER_NAME]
-
-
-# --- site/build.py --------------------------------------------------------------------------
-
-
-def prune(site_root, runs):
-    """Deletes the film, and its poster, of every run beyond the latest FILM_RUNS (runs: newest
-    first)."""
-    for run in runs[FILM_RUNS:]:
-        for name, what in ((FILM_NAME, "film"), (POSTER_NAME, "poster of the film")):
-            path = os.path.join(site_root, "runs", str(run.get("id")), name)
-            if os.path.isfile(path):
-                os.remove(path)
-                print(f"build: removed the {what} of run {run.get('id')} (beyond the latest {FILM_RUNS})")
-
-
-def clock(seconds):
-    seconds = int(seconds)
-    return f"{seconds // 60}:{seconds % 60:02d}"
-
-
-def about_tests(film):
-    """What the page says under a film of format 1."""
-    facts = []
-    if is_number(film.get("seconds")):
-        facts.append(f"{lib.fmt_duration(film['seconds'])} of film")
-    if is_number(film.get("real_seconds")):
-        facts.append(f"for {lib.fmt_duration(film['real_seconds'])} of tests")
-    how = []
-    if is_number(film.get("idle_cap_s")):
-        how.append(f"every silence is cut to {film['idle_cap_s']:g}&nbsp;s")
-    if is_number(film.get("speed")):
-        how.append(f"the rest runs {film['speed']:g} times faster")
-    if is_number(film.get("line_rate")):
-        how.append(f"at most {film['line_rate']:g} lines of output appear per second")
-    return (
-        "Every test of the list in the terminal it ran in, as it drew it, then the "
-        f"{DESKTOP_WORDS.get(str(film.get('desktop')), DESKTOP_WORDS['pictures'])} and the table of the results. "
-        f"Not in real time: {' '.join(facts)}{'; ' if facts and how else ''}{', '.join(how)}. "
-        "An entry of the list moves the film to its start."
-    )
-
-
-def section(site_root, run, rel=""):
-    """The film of a run for a page; rel is the path from the page to the run's directory.
-    "" for a run made before there were films."""
-    film = film_of(run)
-    if film is None:
-        return ""
-    body = '<section class="film"><h3 id="film">Film of the run</h3>'
-    if film.get("error"):
-        return body + f'<p>The film of this run could not be made: {lib.esc(film["error"])}</p></section>'
-    path = os.path.join(site_root, "runs", str(run.get("id")), FILM_NAME)
-    if not os.path.isfile(path):
-        return body + (
-            f'<p class="muted">The film of this run is no longer kept: films are kept for the '
-            f"latest {FILM_RUNS} runs.</p></section>"
-        )
-    src = f"{rel}{FILM_NAME}"
-    width = film.get("width") if isinstance(film.get("width"), int) else 1280
-    height = film.get("height") if isinstance(film.get("height"), int) else 720
-    poster = f' poster="{lib.esc(rel + POSTER_NAME)}"' if "poster" in film else ""
-    body += (
-        f'<video id="film-video" controls preload="metadata" width="{width}" height="{height}" '
-        f'src="{lib.esc(src)}"{poster}></video>'
-    )
-    body += f"<p>{about_tests(film)}</p>" if film.get("format") == 1 else f"<p>{ABOUT} {FROM_TEST_DISK}</p>"
-    entries = ""
-    for item in items_of(film):
-        if not is_number(item.get("start")):
-            continue
-        title = lib.esc(item.get("title", "?"))
-        if item.get("kind") == "test":
-            title = f"<code>{title}</code>"
-        result = ""
-        if item.get("result") in ("pass", "fail"):
-            result = " " + lib.status_span(item["result"] == "pass")
-        if item.get("recording") in tuple(RECORDING_WORDS):
-            result += f' <span class="muted">({RECORDING_WORDS[item["recording"]]})</span>'
-        entries += (
-            f'<li><span class="at">{clock(item["start"])}</span><span>'
-            f'<a href="{lib.esc(src)}#t={item["start"]:g}" data-film-t="{item["start"]:g}">{title}</a>'
-            f"{result}</span></li>"
-        )
-    return body + f"<ol>{entries}</ol>{SEEK_SCRIPT}</section>"
 
 
 # --- site/check.py --------------------------------------------------------------------------
