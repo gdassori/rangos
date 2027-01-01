@@ -93,8 +93,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Wi-Fi joined on the medium (T11.21): the installer copies NetworkManager's profile
   (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only a file that
   the `/etc` repository ignores (X22), asked of git for each one. What is at the destination
-  already, or a link on the way, is left as it is and counted as not carried over. Not iwd's file in
-  `/var/lib/iwd`: NetworkManager holds the passphrase and gives it to iwd, which writes its own.
+  already, or a link on the way, is left as it is and counted as not carried over. iwd's file in
+  `/var/lib/iwd` goes with it, since T03.1 (D03.5). The program for it is `installer-wifi`, a name of
+  `rang` on the medium (`cli/src/installwifi.rs`).
   Only with proof of a join: a time above 0 for the profile, from NetworkManager itself
   (`connection.timestamp`; measured with 1.58: set at once when a connection is up, and in the file
   `/var/lib/NetworkManager/timestamps` at the same moment) or, if it does not answer, from that
@@ -307,7 +308,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   iwd does, and only a network it has a file for in `/var/lib/iwd`; NM follows it. NM writes that
   file when a profile is made or changed, not for a profile it finds at its start: a profile
   alone, which is what the installer carried over before, never joined. So the installer carries
-  iwd's file too (`put_iwd`): the passphrase is then in two files of the encrypted disk, both root's,
+  iwd's file too (`installer-wifi carry`): the passphrase is then in two files of the encrypted disk, both root's,
   mode 0600. A network goes over with both files or not at all, and the install says how many did
   not: an open network has a file of iwd's too, only a hotspot of the machine itself has none.
   Rejected: `wifi.iwd.autoconnect=no`, where NM joins by itself: when the first attempt
@@ -323,7 +324,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   is in emulation only, so far, where NM is slow; `test/wifi.sh` prints one round as a line `F116  - `.
   No setting of iwd or NM was found that closes it.
 - **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
-  behind it at its prompt. The installer deletes the profile of its own attempt. It knows it by a random
+  behind it at its prompt. The installer (`installer-wifi join`) deletes the profile of its own attempt. It knows it by a random
   name it gives it (`nmcli ... connect <network> name "<network> <random>"`); when it has joined, the
   profile gets the plain name of the network (NM keeps the name of its file). "New since the attempt" was no proof: another profile of the
   same network, made meanwhile, was deleted. If the network has a profile already, nmcli would not use it

@@ -191,18 +191,12 @@ if [ "${1:-}" = guest ]; then
 	show; close
 
 	echo "== the first start of the installed system"
-	# carry_wifi itself, into an empty directory. The repository of /etc and what it ignores
-	# are test/installed-network.sh's.
-	sed -n '/^\(wifi_uuid\|wifi_joined\|put_wifi\|put_wifi_ignored\|put_iwd\|carry_network\|carry_wifi\)() {/,/^}/p' \
-		/usr/sbin/installer > functions
-	(
-		log() { echo "$*"; }
-		etc_git() { :; }
-		target=/run/kit/disk
-		mkdir -p "$target/etc/NetworkManager"
-		. ./functions
-		carry_wifi
-	) > carried
+	# What the installer calls, with an empty directory for the disk. Its git is a stand-in that
+	# ignores every file it is asked about: the real one is test/installed-network.sh's.
+	mkdir -p disk/bin disk/lib disk/etc/NetworkManager
+	cp /bin/busybox disk/bin/ && cp /lib/ld-musl-x86_64.so.1 disk/lib/
+	printf '#!/bin/busybox sh\nexec /bin/busybox cat\n' > disk/bin/git && chmod 755 disk/bin/git
+	/usr/libexec/os/installer-wifi carry /run/kit/disk > carried
 	cat carried
 	check "one joined network is carried over" grep -qx "Wi-Fi networks joined on this medium and carried over: 1" carried
 	wifi_stop

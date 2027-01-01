@@ -921,6 +921,9 @@ rootfs() {
   # alone, so the script is not a file of overlay/.
   ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-netstate" || return 1
   install -m 755 cli/data/session/os-netstate "$OUT/rootfs/etc/init.d/os-netstate" || return 1
+  # installer-wifi (T03.1): rang again, for the installer, which joins Wi-Fi networks with it and
+  # carries them over to the disk. Of the live medium alone: nothing copies the name.
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/installer-wifi" || return 1
   # What makes the boot image of the installed system (T02.18, D02.9): the installer copies
   # it there and runs it; nothing on the live medium calls it. Not a file of overlay/, which
   # is what the live medium alone has (D02.15).

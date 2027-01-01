@@ -141,7 +141,7 @@ extern "C" fn on_signal(_: i32) {
 
 /// From here a signal does not end this process; it is noticed where `stopped` is asked. A
 /// program started from here gets the default again (exec resets a handler).
-fn catch_signals() {
+pub(crate) fn catch_signals() {
     for s in SIGNALS {
         // SAFETY: the handler only stores into an atomic. `siginterrupt`: the question to the
         // person must end with the signal instead of being asked on.
@@ -161,7 +161,7 @@ const INTERRUPTED: &str = "interrupted; run it again to go on";
 /// Starts `c` and waits for it, passing a signal on. Its exit status; `None`: a signal
 /// ended it. `lines`: how many lines of its output to keep (then it is not shown), with the
 /// number of all of them.
-fn wait_for(c: &mut Command, lines: Option<usize>) -> Result<(Option<i32>, Vec<String>, usize), String> {
+pub(crate) fn wait_for(c: &mut Command, lines: Option<usize>) -> Result<(Option<i32>, Vec<String>, usize), String> {
     let name = c.get_program().to_string_lossy().into_owned();
     if lines.is_some() {
         c.stdout(Stdio::piped());
