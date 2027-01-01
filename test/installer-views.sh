@@ -22,7 +22,8 @@
 #   - the decoy is byte for byte what it was (checksum before and after, in the guest and
 #     of the image file here).
 # Then the installed disk boots alone (test/installer.sh's way: qemu.py diskboot), the
-# passphrase typed at the wizard unlocks it and the account of the answers file logs in.
+# passphrase typed at the wizard unlocks it and the account of the answers file logs in; the
+# clocks there are in the time zone typed in the user step (F153).
 #
 # Secrets (F30, F40): the passphrase and the account password are random, generated into
 # mode-600 files under out/test, copied into the guest as files (GUEST_FILES) and never on
@@ -144,6 +145,15 @@ awk '$2=="/" {print "ROOT:", $1, $3}' /proc/mounts
 echo "HOSTNAME: $(hostname)"
 echo "ID: $(id)"
 echo "KEYBOARD: $(/usr/libexec/os/keyboard show)"
+# The time zone (F153). The hour there, by the rule itself and not by the zone's file.
+hour() { TZ=EST5EDT,M3.2.0,M11.1.0 date +%H; }
+i=0; until [ -s /run/zone-cron ] && [ -s /run/zone-screen ] || [ $i -ge 100 ]; do sleep 1; i=$((i + 1)); done
+echo "ZONE: $(cat /etc/timezone) $(readlink /etc/localtime)"
+echo "ZONE-GIT: $(cat /run/zone-git)"
+echo "ZONE-DATE: $([ "$(date +%H)" = "$(hour)" ]; echo $?) $(date '+%H:%M %Z')"
+echo "ZONE-STATUS: $([ "$(/usr/libexec/os/os-status --plain | sed -n 's/.* \([0-9]*\):[0-9]*$/\1/p')" = "$(hour)" ]; echo $?) $(/usr/libexec/os/os-status --plain)"
+echo "ZONE-CRON: $(cat /run/zone-cron)"
+echo "ZONE-SCREEN: $(cat /run/zone-screen)"
 GUEST
 )
 	set +e
@@ -160,6 +170,12 @@ GUEST
 	check "its root is /dev/mapper/${PRODUCT_ID}-root ext4" line "$out" "ROOT: /dev/mapper/${PRODUCT_ID}-root ext4"
 	check "its hostname is the one typed in the user step ($TESTHOST)" line "$out" "HOSTNAME: $TESTHOST"
 	check "its keyboard layout is the one chosen on the first screen" line "$out" "KEYBOARD: it"
+	check "its time zone is the one typed in the user step: /etc/localtime and /etc/timezone" line "$out" "ZONE: America/New_York /usr/share/zoneinfo/America/New_York"
+	check "both are in the /etc repository" line "$out" "ZONE-GIT: localtime timezone "
+	check "date in the session has the time of that place" has "$out" "ZONE-DATE: 0 "
+	check "so has the status line" has "$out" "ZONE-STATUS: 0 "
+	check "and cron" line "$out" "ZONE-CRON: 0"
+	check "and the first console, with the login screen or the session" has "$out" "ZONE-SCREEN: 0 "
 	if printf '%s\n' "$out" | grep -q "^ID: uid=[0-9]*($TESTUSER) .*(wheel)"; then
 		ok "$TESTUSER, the user of the answers file, is a member of wheel"
 	else
@@ -220,7 +236,7 @@ finish() {
 screen() { $T capture-pane -p -t w; }
 show() {
 	echo "--- screen ---"
-	screen | sed -e 's/\(Recovery key[^:]*:\).*/\1 (not printed)/' -e '/^$/d' -e 's/^/  | /'
+	screen | sed -e 's/\(\(Recovery key\|Three words\)[^:]*:\).*/\1 (not printed)/' -e '/^$/d' -e 's/^/  | /'
 	echo "--------------"
 }
 # wait_for <seconds> <fixed string>: until the screen shows it
@@ -489,6 +505,22 @@ focus "█   Hostname:"
 text "$TESTHOST"
 key Enter
 expect "a hostname typed in the form is recorded" 10 "Recorded: user $TESTUSER, hostname $TESTHOST, password recorded"
+# The time zone (F153): the keyboard chosen on the first screen suggests one.
+expect "the time zone is UTC until one is chosen, with what the keyboard layout suggests" 10 "Time zone: UTC, none is chosen (the keyboard suggests Europe/Rome)"
+press "Use the suggested time zone"
+expect "one button takes that" 10 "Time zone: Europe/Rome"
+focus "█   City or country:"
+text "germany"
+key Enter
+expect "a country with several is refused, with their names" 10 "refused: type the city; 'germany' has 2 time zones: Europe/Berlin, Europe/Busingen"
+key C-u
+text "nowhere"
+key Enter
+expect "a place that is not known is refused" 10 "refused: no time zone 'nowhere'; type a country or a big city"
+key C-u
+text "new york"
+key Enter
+expect "a city typed in small letters is found" 10 "Time zone: America/New_York"
 show
 press "Next: agent"
 
@@ -509,6 +541,13 @@ else
 	show
 fi
 expect "nothing has started" 10 "Install: not started"
+expect "the time zone is named before the install" 10 "Time zone: America/New_York"
+press "With the desktop"
+expect "the button With the desktop is an answer, and the step shows it" 30 "Desktop: yes"
+# Until apk has answered no other button does anything.
+expect "with how much it adds to the disk" 100 " MiB more on the disk, in "
+press "Without the desktop"
+expect "and so is the other one" 10 "Desktop: no"
 
 # What the view polls (every 2 to 3 s, the same commands before and during the install) must
 # not open the target: an open partition makes the kernel refuse the table os-data-init
@@ -576,6 +615,12 @@ if [ -s "$STATE/recovery-key" ] && ! grep -qF -f "$STATE/recovery-key" "$STATE/i
 else
 	bad "no recovery key file, or the key is in the output of the install"
 fi
+words=$(cat "$STATE/priv-words" 2>/dev/null)
+if [ "$(echo "$words" | wc -w)" = 3 ] && screen | grep -qF "(write them down; shown only here): $words" && ! grep -qF "$words" "$STATE/install.log"; then
+	ok "the view shows the three words of rang priv on a line of their own, and the output of the install does not have them"
+else
+	bad "the three words of rang priv are not in the view, or are in the output of the install"
+fi
 head -c 24 "$STATE/recovery-key" > "$tmp/rk" 2>/dev/null
 case $target in *[0-9]) rootpart=/dev/${target}p2 ;; *) rootpart=/dev/${target}2 ;; esac
 if cryptsetup luksOpen --test-passphrase --key-file "$tmp/rk" "$rootpart" 2>/dev/null; then
@@ -603,12 +648,26 @@ expect "Ctrl-c leaves the wizard: exit status 130" 10 "WIZARD_RC=130"
 	set -e
 	cryptsetup luksOpen --key-file "$PASS" "$rootpart" itest
 	mount /dev/mapper/itest /mnt
-	printf '%s\n' '#!/bin/sh' '# Test scaffolding only, not part of the product: never installed by the installer.' \
-		'echo ROOT-READY > /dev/console' > /mnt/etc/local.d/report.start
+	[ "$(cat "/mnt/var/lib/$ID/priv/words")" = "$words" ]
+	# For the time zone (F153): what cron and the first console say the hour is, and what of it git has.
+	cat > /mnt/etc/local.d/report.start <<'REPORT'
+#!/bin/sh
+# Test scaffolding only, not part of the product: never installed by the installer.
+hour() { TZ=EST5EDT,M3.2.0,M11.1.0 date +%H; }
+if [ "${1:-}" = cron ]; then [ "$(date +%H)" = "$(hour)" ]; echo $? > /run/zone-cron; exit; fi
+HOME=/root git -C /etc ls-files localtime timezone | tr '\n' ' ' > /run/zone-git
+(
+	n=0 rc=0
+	until screen=$(tr -c ' -~' ' ' < /dev/vcs1) && printf '%s ' "$screen" | grep -q " $(hour):[0-5][0-9] "; do n=$((n + 1)); [ $n -lt 90 ] || { rc=1; break; }; sleep 1; done
+	echo "$rc" "$(printf '%s' "$screen" | tr -s ' ' | tail -c 300)" > /run/zone-screen
+) &
+echo ROOT-READY > /dev/console
+REPORT
+	echo '* * * * * /etc/local.d/report.start cron' >> /mnt/etc/crontabs/root
 	chmod +x /mnt/etc/local.d/report.start
 	umount /mnt
 	cryptsetup luksClose itest
 )
-if [ $? -eq 0 ]; then ok "test-only ROOT-READY marker added to the installed disk"; else bad "could not add the test-only ROOT-READY marker"; fi
+if [ $? -eq 0 ]; then ok "the words shown are those of the installed disk; test-only ROOT-READY marker added to it"; else bad "the words shown are not those of the installed disk, or the test-only ROOT-READY marker could not be added"; fi
 
 finish

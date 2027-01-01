@@ -281,7 +281,8 @@ else
 fi
 
 # --- 5. one boot, three parts, in this order:
-# a. a run that fails half-way (an extra package that does not exist: `apk add` fails with
+# a. an extra package that does not exist is refused by the real index with nothing written
+#    (T08.22); and a run that fails half-way (an `apk` whose install into the target fails, with
 #    the disk already laid out, the LUKS volume open and the target mounted) must give the
 #    target mounts and the mapping back (F31), so that
 # b. the real install, `installer run --answers` with the committed sample answers file,
@@ -302,7 +303,11 @@ fi
 script5=$(cat <<GUEST
 $private
 { cat /tmp/answers.toml; echo 'packages_extra = "no-such-package-for-the-installer-test"'; } > /tmp/bad.toml
-private_install /usr/sbin/installer run --answers /tmp/bad.toml; echo "FAILED_RUN_RC=\$?"
+private_install /usr/sbin/installer run --answers /tmp/bad.toml; echo "NO_PACKAGE_RC=\$? \$(blkid /dev/vda; ls /dev/vda*)"
+mkdir /tmp/broken
+printf '%s\n' '#!/bin/sh' 'case " \$* " in *" --root /mnt "*) echo "the apk of the test fails"; exit 1 ;; esac' 'PATH=\${PATH#*:} exec apk "\$@"' > /tmp/broken/apk
+chmod 755 /tmp/broken/apk
+private_install env PATH="/tmp/broken:\$PATH" /usr/sbin/installer run --answers /tmp/answers.toml; echo "FAILED_RUN_RC=\$?"
 if [ -e /dev/mapper/root ] || grep -q ' /mnt' /proc/mounts || [ -n "\$(ls /sys/class/block/vda2/holders 2>/dev/null)" ]; then
 	echo RELEASED=no
 	grep ' /mnt' /proc/mounts; ls /dev/mapper
@@ -349,6 +354,12 @@ GUEST
 out5=$("$TESTDIR/run.sh" "$script5") || true
 scan "$out5"
 echo "$out5"
+if line "$out5" "NO_PACKAGE_RC=1 /dev/vda" && has "$out5" "no-such-package-for-the-installer-test (no such package)" &&
+	! has "$out5" "alpine-base (no such package)"; then
+	ok "an extra package that does not exist is refused, by its name and it alone, before the disk is touched"
+else
+	bad "an extra package that does not exist is refused, by its name and it alone, before the disk is touched"
+fi
 if line "$out5" "FAILED_RUN_RC=1" && has "$out5" "apk add into /mnt failed after"; then
 	ok "a run whose apk add fails exits 1"
 else
@@ -392,6 +403,11 @@ echo "LAUNCHER-QUERY: $(rang launcher query --json git 2>&1 | head -c 42)"
 rang launcher query --json "" > /tmp/launcher-empty.out 2>&1
 echo "LAUNCHER-EMPTY: rc=$? $(head -c 1 /tmp/launcher-empty.out)"
 echo "LAUNCHER-CACHE: $(stat -c '%a %U' "$HOME"/.cache/*/launcher/index 2>&1)"
+# T08.6: the installed user's CLI and other consumers share this exact palette.
+# The installed system's base os-release need not name this product: use the
+# recipe ID passed by the host, the same ID the installer uses for its data.
+palette=/usr/share/$product_id/theme/palette
+echo "THEME-PALETTE: $(stat -c '%a %U:%G' "$palette" 2>&1) $(sha256sum "$palette" | cut -d ' ' -f 1)"
 # T04.13: what the root-run boot script recorded about /etc/.git (see 5c above).
 R=/run/etc-git
 echo "GIT-COMMITS: $(wc -l < $R/commits) rc=$(cat $R/commits.rc)"
@@ -433,6 +449,7 @@ echo ---etc-git-commit---
 cat $R/body
 GUEST
 )
+cmd=$(printf "product_id='%s'\n%s\n" "$PRODUCT_ID" "$cmd")
 
 n=1
 while [ "$n" -le 2 ]; do
@@ -480,6 +497,8 @@ while [ "$n" -le 2 ]; do
 		line "$out" 'LAUNCHER-QUERY: [{"kind":"program","name":"git","argv":["/'
 	check "boot $n: rang launcher query with an empty line prints a JSON array and exits 0" line "$out" "LAUNCHER-EMPTY: rc=0 ["
 	check "boot $n: the launcher's cache is a file of $TESTUSER alone (mode 600)" line "$out" "LAUNCHER-CACHE: 600 $TESTUSER"
+	check "boot $n: the canonical theme palette is installed unchanged, root's and mode 644" line "$out" \
+		"THEME-PALETTE: 644 root:root $(sha256sum "$ROOT/cli/data/theme.palette" | cut -d ' ' -f 1)"
 	# --- T04.13: /etc is a git repository, seeded by installer run ---
 	check "boot $n: git -C /etc log has exactly one commit" line "$out" "GIT-COMMITS: 1 rc=0"
 	if printf '%s\n' "$out" | grep -qx "GIT-SUBJECT: install: $PRODUCT_ID $PRODUCT_VERSION"; then

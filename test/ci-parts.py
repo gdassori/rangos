@@ -41,7 +41,7 @@ What join requires, each a problem that makes it exit 1 and the report of the ru
     the job `build` the images of the recipe, their sizes and the time of the boot;
   - every command of the list has exactly one result in all the parts together, and no
     part has a result for anything else; a command without one is in the table as failed;
-  - no command failed;
+  - no command failed, and none passed without a check that did (F121);
   - the smoke test ran in exactly one part, and passed, and its report says so and is there
     with its pictures;
   - every part tested the images the job `build` built, byte for byte;
@@ -99,7 +99,7 @@ MORE_STARTS_SECONDS = 80
 SHOWCASE = "test/showcase.sh"
 # The files of captures and the pictures that site/add_run.py takes; it leaves out any other
 # without a word.
-CAPTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi)")
+CAPTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi|png)")
 PICTURE_FILE = re.compile(r"[0-9a-z][0-9a-z-]*\.png")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # What a test counts as that no run has timed yet: about what one with an installed disk
@@ -515,6 +515,8 @@ def capture_problem(cap, directory):
         return f"({cap['id']}) has no file the report can take: {json.dumps(cap.get('file'))[:80]}"
     if not size(os.path.join(directory, cap["file"])):
         return f"({cap['id']}) has a file that was not handed on, or is empty: {cap['file']}"
+    if cap["file"].endswith(".png") and not is_png(os.path.join(directory, cap["file"])):
+        return f"({cap['id']}) has a file that is no picture: {cap['file']}"
     return ""
 
 
@@ -634,6 +636,8 @@ def join(directory):
                 problems.append(f"`{cmd}` ran {len(runs)} times (in part {', '.join(str(r[0]) for r in runs)})")
             # Of several, a failed one: it must not hide behind another that passed.
             results.append(next((r for r in runs if r[1]["result"] != "pass"), runs[0])[1])
+            if results[-1]["result"] == "pass" and not results[-1]["ok"]:
+                problems.append(f"`{cmd}` is said to have passed, and no check of it did (part {runs[0][0]})")
         for cmd, runs in found.items():
             problems.append(f"part {', '.join(str(r[0]) for r in runs)} ran `{cmd}`, which is not in the list")
     # What one job would have left; the problems of it count too.

@@ -73,6 +73,12 @@ if epoch=$(git log -1 --format=%ct 2>/dev/null) && [ -n "$epoch" ] && touch -d "
       bad "$d: $newer file(s) newer than the commit ($epoch), or no such directory"
     fi
   done
+  # What it says it was built from (T11.5): that commit, marked if this tree has changes.
+  id=$(sed -n 's/^BUILD_ID=//p' out/.verify/rootfs/etc/os-release); head=$(git rev-parse HEAD)
+  case $id in
+    "$head" | "$head-dirty") ok "BUILD_ID of its os-release is the commit: $id" ;;
+    *) bad "BUILD_ID of its os-release is '$id', not the commit $head" ;;
+  esac
 else
   bad "NOT VERIFIED: no commit time to compare the file times with (not a git checkout?)"
 fi

@@ -1,0 +1,15 @@
+[book]
+title = "Rang OS Documentation"
+description = "User and developer documentation for Rang OS."
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "out/book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+
+additional-css = ["theme/rang.css"]

@@ -1,7 +1,7 @@
 # Runs in the guest (sh), as the default user: test/launcher-tui.sh writes it to a file,
 # test/view-wait.sh in front of it (`look`, `holds`, `await`, `steps`), and starts it with
 # su. The launcher's text skin (D08.10) in a tmux terminal of 100x30 cells, driven with
-# keys as test/tui.py drives a view; what the terminal shows is read with capture-pane.
+# keys (`tmux send-keys`); what the terminal shows is read with capture-pane.
 # One "ok   - ..." or "FAIL - ..." line per check; the screens are printed under them.
 # Exit status 1 when a check failed.
 set -f # the steps are split into words: no file name is ever meant

@@ -10,8 +10,8 @@ The design (see `plan/`; being revised, see `plan/tasks.md`):
   disk).
 - A Korn shell login; agents (Claude Code with your own subscription login, or `smith`, a small
   built-in agent for local models and other providers) are programs you start, not the shell.
-- `ao` installs software: Alpine packages, big apps in an apps sysroot on `/data`, `.deb` packages
-  in Debian boxes, and developer tools through mise.
+- `ao` installs software: Alpine packages, `.deb` packages in Debian boxes, developer tools through
+  mise, and, if you ask for it, a package in a sandbox that does not see your files.
 - `vw` renders small views (TUI or Wayland) on top of command-line tools, so the agent can build a
   UI for a task with very few tokens.
 
@@ -30,9 +30,17 @@ test/boot.sh out/rangos.efi
 ./vm                  # interactive boot, exit with Ctrl-A X
 ```
 
+By default the serial line of an image shows a login prompt that lets nobody in: every
+account of the medium is locked, and the installer and a root shell are on the screen.
+For development tests only, explicitly build with `TEST_IMAGE=1 ./build.sh all` (and use
+the same flag for `verify` and any other rebuild). CI uses this mode. Never distribute
+the test artifacts; run the default release build again from a clean checkout for release.
+`./build.sh iso` rebuilds the UKI in the requested mode even when an earlier UKI exists.
+`test/run.sh` and `test/vm` require a test image; `test/boot.sh` can boot either.
+
 The build installs what its lock files name and nothing else: the packages of the image from
 the variant's lock (`recipe.lock` for the default variant), the build tools (the compiler, the
-EFI stub, `ukify`, `cpio`, `xz`, what they depend on, and the packages the container image came
+EFI stub, `ukify`, `cpio`, `xz`, `zstd`, what they depend on, and the packages the container image came
 with) from `recipe/tools.lock`. A line is a package, its version and the SHA-256 of its `.apk`;
 the last line counts with or without a final newline, and a line that is not such a record
 stops the build. After the install the packages of the build container, and those of the image,
@@ -43,11 +51,12 @@ names a version the mirror no longer has, or other bytes, stops the build with t
 package. `./build.sh lock` is the only command that writes the lock files; `test/wifi.lock`, for
 the access point of a test, is one more. The downloaded packages are kept in `out/.cache/apk`.
 
-The build is reproducible: two builds of the same commit give the same UKI and the same ISO,
+The build is reproducible: two builds of the same commit in the same image mode give the same UKI and ISO,
 byte for byte. The only time in them is `SOURCE_DATE_EPOCH`, by default the time of the commit.
 `./build.sh verify` checks it: it builds a second time, from scratch, into `out/.verify/`, and
 prints `UKI identical` and the SHA-256, or the first section of the UKI that differs
-(`scripts/uki-diff` compares two UKIs).
+(`scripts/uki-diff` compares two UKIs). `./build.sh verify-root` is the short form: it makes only the
+root filesystem again, with the programs already compiled, and names the files that differ.
 
 `./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
 (`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
@@ -124,7 +133,7 @@ console (Ctrl-Alt-F2) is a root shell. The wizard is seven views, shown one afte
 | 4 | `user.view` | the one account: name, password, hostname |
 | 5 | `agent.view` | nothing yet: the agent is set up on the installed system (`rang agent start`) |
 | 6 | `model.view` | nothing yet: no local model is offered |
-| 7 | `install.view` | a confirmation that shows the exact command, then the install runs |
+| 7 | `install.view` | with the desktop or without; a confirmation that shows the exact command, then the install runs |
 
 The views hold no logic: each line of them calls `installer` (`/usr/sbin/installer`), which
 checks every answer and refuses what is wrong, with the reason on the screen. Nothing on any
@@ -132,7 +141,8 @@ disk changes before the confirmation of step 7. The disk is chosen by typing its
 while its row is selected; any other name is refused, and the install checks the pair again.
 The disk is always encrypted (LUKS2). The passphrase and the account password are asked on a
 plain screen between two views, twice, without echo: they are never on a command line. The
-recovery key the install makes is shown once, in the last view, and kept nowhere else. The
+recovery key the install makes is shown once, in the last view, and kept nowhere else. So are the
+three words that tell a true question of `rang priv` for the password from a false one. The
 answers live in `/run/installer`, in memory: a restart forgets them.
 
 One install runs at a time, from the wizard or from a shell: a second one is refused and
@@ -143,9 +153,18 @@ is touched.
 The install picks the `linux-firmware-<vendor>` packages and the processor microcode of the
 machine it runs on, by the ids of its PCI and USB devices. `installer plan` (and the disk step)
 lists them with the device that needs each, and names every device it has no answer for; the
-install adds exactly those. If the package index cannot give them, the disk is not touched. The
+install adds exactly those. If the package index cannot give them, the desktop or a package of
+`packages_extra`, all together with the base system, the disk is not touched. The
 map from devices to packages is derived from the kernel and firmware packages of the pinned
 branch by [`scripts/firmware-map`](scripts/firmware-map).
+
+The desktop (sway, a terminal, the launcher in a window) is a choice; if nothing is said it is not
+installed. `installer plan --desktop yes` says how much it adds to the disk. On an installed system
+`ao add <product id>-desktop` brings it later and `ao rm <product id>-desktop` takes it away: the
+next login is then the desktop, or the text session. When the desktop does not start, on a machine
+without a graphics card for one, the login ends in the text session with a line that says so.
+Its configuration is in `/usr/share/<product id>`; `/etc/sway/config.d/` is for the administrator, and
+a `~/.config/sway/config` of one's own is used in its place.
 
 Without the wizard, from the shell of the live image:
 
@@ -207,7 +226,12 @@ login. `M-Enter` gives a shell there and `exit` comes back; the row `log out` en
 the launcher ends in any other way there is a shell in its place, and a line that says so
 (`/usr/libexec/os/session-tty`). The login shell of the account is not changed.
 
-Of the system actions `session`, `shell`, `agent`, `log out`, `suspend`, `reboot` and `power off` work
+On the desktop the launcher is a window that is there when the session starts. `Mod+Space` or
+`Mod+d` hides it and brings it back (`rang launcher toggle`, also `show` and `hide`), and what is
+chosen has a window of its own: a text program in a terminal, an application by itself.
+`rang keys` prints the keys of the desktop and of the launcher.
+
+Of the system actions `session`, `shell`, `agent`, `keys`, `log out`, `suspend`, `reboot` and `power off` work
 today, the last three after a `y`; the others are listed, say that they are not available yet, and run nothing. Two more commands read the core, and `rang(1)` has the
 details:
 
@@ -240,7 +264,9 @@ the image has them in `/usr/share/<PRODUCT_ID>/catalog/ATTRIBUTION`.
 
 ## Documentation
 
+- [`docs/getting-started.md`](docs/getting-started.md): choose an image, build, boot, and install in a disposable VM.
 - [`docs/versions.md`](docs/versions.md): versions, channels and the pinned Alpine branch.
+- [`docs/release.md`](docs/release.md): how a release is made, signed and checked.
 - [`docs/telemetry.md`](docs/telemetry.md): the telemetry policy. Telemetry is opt-in and off
   by default, and the page lists every field it may carry and what is never collected. Nothing
   is collected or sent today: the client, the schema and the backend are not written.
@@ -284,7 +310,9 @@ stays empty fails the test, and `site/check.py` refuses a site that shows an emp
 of the timings and sizes across runs.
 
 The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
-the tier it runs in (every pull request, nightly, weekly, each release candidate).
+the tier it is meant for (every pull request, nightly, weekly, each release candidate). CI runs
+the pull-request tier on every push; nothing starts the other tiers by itself, and a cell that
+is not written yet says so (`pending`).
 `test/matrix list` shows the cells, `test/matrix run --pr` runs those of the pull-request
 tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) and prints a
 table; a failing cell, or one that cannot run on the machine, makes it exit 1.
@@ -303,7 +331,7 @@ the report are not (`site/test.py` checks this without a VM).
 ### The film of a run
 
 After the graphical smoke test, its job boots the disk that test installed once more, in a
-virtual machine with a screen, and uses it as a person would: the passphrase (the only question of the login), sway,
+virtual machine with a screen, and uses it as a person would: the passphrase (the only question of the login), the desktop,
 a terminal with `vw run services` and `vw run processes` (an action asks before it runs, and is
 answered no) and `rang session`, the launcher, the browser and a page, the logout and the login
 screen after it. Every key
@@ -316,9 +344,9 @@ it; a part of the list moves the film to its start. The film begins with the fir
 machine draws itself. Until it is played the page shows a picture of the session in use from it
 (`film-poster.png`: the launcher, or a view in the terminal); if there is none, the first frame.
 
-The system in the film is what the installer installs. What an install does not bring yet is on
-the test disk only (`test/film-disk-guest.sh`): sway with the keys and colours of the design, the
-terminal, the browser and the two views. Nothing of this boot is written to the disk.
+The system in the film is what the installer installs when the desktop is chosen. What an install
+does not bring yet is on the test disk only (`test/film-disk-guest.sh`): the browser and the two
+views. Nothing of this boot is written to the disk.
 
 A film that got stuck is told from a good one by what is on it: the recorder types the next key
 only when the text a person would wait for stands on the screen, read off its picture
@@ -360,4 +388,4 @@ exception (`privacy-check: allow` on the line) or a local-only denylist entry.
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE).
+Apache-2.0, see [LICENSE](LICENSE). See also the [name and brand-use policy](TRADEMARK.md).

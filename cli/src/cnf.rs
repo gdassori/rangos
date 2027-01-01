@@ -209,13 +209,14 @@ impl Entry {
                 try_it: format!("ao try {package}"),
                 words: vec!["--".to_string(), package.clone()],
             },
-            // D05.6: `@box` is the sandbox route (D05.2). `ao` has none today: `ao --app` is
-            // the apps sysroot on /data that the sandbox replaces, and a line that installs
-            // into the core is not what the entry says.
-            Target::Apk { package, sandbox: true } => {
-                Hint::No(format!("the package {package} belongs in the sandbox, and ao has no sandbox route yet ({})", task_of(ao, "--app")))
+            // D05.6: `@box` is the sandbox route (D05.2): never a line that installs into the system.
+            Target::Apk { package, sandbox: true } => route_line(ao, "--sandbox", &[package]),
+            // Its archive has to be known to the box first (D05.7), and a person adds it: two steps, no
+            // one line. Whether that was done is not looked at here.
+            Target::Deb { package, repo: Some(repo) } => {
+                Hint::No(format!("the package {package} is in the vendor's repository {repo}: add it to the box with `rang repo add`, then ao --deb {package}"))
             }
-            Target::Deb { package, .. } => route_line(ao, "--deb", &[package]),
+            Target::Deb { package, repo: None } => route_line(ao, "--deb", &[package]),
             Target::Mise(tool) => route_line(ao, "mise", &[tool]),
             Target::MiseItself => route_line(ao, "mise", &[]),
             Target::Alias(_) | Target::Note(_) => return None,
@@ -595,7 +596,7 @@ fn remember(places: &Places, name: &str, today: &str, value: &str) {
 }
 
 /// The date of `secs` after the epoch, as `YYYY-MM-DD` (UTC).
-fn date(secs: u64) -> String {
+pub(crate) fn date(secs: u64) -> String {
     // Days to a civil date, the era being 400 years (146097 days) from 0000-03-01.
     let z = secs / 86400 + 719_468;
     let (era, doe) = (z / 146_097, z % 146_097);
@@ -1003,7 +1004,7 @@ pub fn man() -> String {
     let mut s = String::from(".SH WHICH\n");
     s += "\\fBao which\\fR \\fIcommand\\fR says what a command that was not found is and how to get it. The shell runs it for every command it does not find (/etc/profile.d/cnf.sh defines the function the shell calls then, \\fBcommand_not_found_handle\\fR); \\fBrang cnf\\fR is the same under its earlier name. It looks, in this order and without the network: whether the command is installed after all, on the PATH (read as the shell reads it: an empty element is the current directory, a relative one is relative to it) or in a place that is not on the PATH here (the shims of mise, ~/.local/bin), a command being a file with an execute bit, or a link to one; for its name in the commands database, the last of these first: /usr/share/\\fIproduct id\\fR/commands (shipped), /etc/\\fIproduct id\\fR/commands (the system's own), ~/.local/share/\\fIproduct id\\fR/commands (the person's own, and in it learned.cmd, which wins over all); for its name in alpine.idx of the shipped directory, where that file is there; for a name of the database or a command of the PATH that differs from it by one letter (a name of three or four letters) or two (a longer one), a swap of two neighbours counting as one. The files of the database are text, one command per line: a name, a route (apk, deb, mise, alias, note), a target and a description in quotes; \\(lqvw cmd check\\(rq checks them.\n";
     s += ".PP\n";
-    s += "What it finds it says on stderr. Where standard input, output and error are not all a terminal that is one line, \\(lqhtop: command not found (try: ao htop)\\(rq. On a terminal it prints the package, the description and the line \\(lqInstall with: ao htop\\(rq, and for a package of the system asks: a runs \\(lqao add\\(rq, t runs \\(lqao try\\(rq, anything else nothing. \\fBao\\fR then shows its plan and asks its own question: nothing is installed by the lookup itself. The install line is one that does what it says: \\(lqao \\fIpackage\\fR\\(rq, or \\(lqao add \\-\\- \\fIpackage\\fR\\(rq for a package whose name \\fBao\\fR reads as a verb or a flag (which, add); for the package named mise, which \\fBao\\fR installs only where the route for packages is named, it is \\(lqao \\-\\-core mise\\(rq. Where nothing installs the command today there is no install line and no question, and the reason is said instead: an entry of the sandbox (@box), which \\fBao\\fR has no route for yet, and a route that is still a stub (\\-\\-deb). A command that comes with a language toolchain has the line of its route, \\(lqao mise \\fItool\\fR\\(rq, and the command mise the line of the route itself, \\(lqao mise\\(rq; the lookup prints it and starts neither the route nor mise. For another name of an installed program it says the name it has here; for a similar name it asks \\(lqDid you mean\\(rq and runs nothing.\n";
+    s += "What it finds it says on stderr. Where standard input, output and error are not all a terminal that is one line, \\(lqhtop: command not found (try: ao htop)\\(rq. On a terminal it prints the package, the description and the line \\(lqInstall with: ao htop\\(rq, and for a package of the system asks: a runs \\(lqao add\\(rq, t runs \\(lqao try\\(rq, anything else nothing. \\fBao\\fR then shows its plan and asks its own question: nothing is installed by the lookup itself. The install line is one that does what it says: \\(lqao \\fIpackage\\fR\\(rq, or \\(lqao add \\-\\- \\fIpackage\\fR\\(rq for a package whose name \\fBao\\fR reads as a verb or a flag (which, add); for the package named mise, which \\fBao\\fR installs only where the route for packages is named, it is \\(lqao \\-\\-core mise\\(rq. Where nothing installs the command today there is no install line and no question, and the reason is said instead: a route that is still a stub. An entry of the sandbox (@box) has the line \\(lqao \\-\\-sandbox \\fIpackage\\fR\\(rq, and no question. A command that comes with a language toolchain has the line of its route, \\(lqao mise \\fItool\\fR\\(rq, and the command mise the line of the route itself, \\(lqao mise\\(rq; the lookup prints it and starts neither the route nor mise. For another name of an installed program it says the name it has here; for a similar name it asks \\(lqDid you mean\\(rq and runs nothing.\n";
     s += ".PP\n";
     s += "A name that nothing above knows is one line on stderr, and exit status 1. Only on such a terminal, and only if the active agent (\\fBrang\\fR(1), AGENT) answers one prompt on this machine at no cost (\\(lqneeds none\\(rq, \\(lqcaps oneshot\\(rq without \\(lqcost\\(rq, no model to name), that agent is asked first, with a prompt that holds the name and nothing else of the person's. An agent that needs the network or costs something is never asked from here. The answer is shown with its control characters made harmless. It is used only if it is one line of the format above for the name that was typed, of the route apk (a package the database knows), alias (a command that is installed or in the database) or note, and the person answers y: then the line is appended to learned.cmd, written out again from what was read, and the lookup goes on as for any known command. Otherwise nothing is kept and nothing is run. A name the agent did not know is recorded in ~/.cache/\\fIproduct id\\fR/cnf.tsv with the date, and the agent is not asked about it again until that line is removed.\n";
     s += ".PP\n";
@@ -1220,9 +1221,9 @@ mod tests {
         assert_eq!(line("fdfind"), (0, "fdfind: command not found (it is called fd here; try: ao fd)\n".to_string()));
         assert_eq!(line("htpo"), (0, "htpo: command not found (did you mean htop? try: ao htop)\n".to_string()));
         assert_eq!(line("xyzzy"), (1, "xyzzy: command not found\n".to_string()));
-        // The route `ao` has only as a stub today: no line that would install nothing. The
-        // route mise is built: its line.
-        assert_eq!(line("code"), (0, "code: command not found (the route `ao --deb` installs it, and that route is not built yet (T05.3))\n".to_string()));
+        // A package of a vendor's repository: no line that would install nothing.
+        // The route mise is built: its line.
+        assert_eq!(line("code"), (0, "code: command not found (the package code is in the vendor's repository microsoft: add it to the box with `rang repo add`, then ao --deb code)\n".to_string()));
         assert_eq!(line("node"), (0, "node: command not found (try: ao mise node@lts)\n".to_string()));
         assert_eq!(line("docker"), (0, "docker: command not found (use podman: ao podman)\n".to_string()));
         assert_eq!(line("a;b\x1b"), (1, "a;b^[: command not found\n".to_string()));
@@ -1255,9 +1256,9 @@ mod tests {
         let r = ran(&p, "htpo", Some("a\n"), local(), Err("never asked"));
         assert_eq!(r.said, "htpo: command not found. Did you mean htop?\nhtop is not installed: it is in the package htop: Display dynamic real-time information about running processes. Install with: ao htop\n");
         assert!(r.ao.is_empty() && r.asked.is_empty() && r.code == 0);
-        // The route ao has only as a stub today: why there is no line, and no question.
+        // A package of a vendor's repository: why there is no line, and no question.
         let r = ran(&p, "code", Some("a\n"), local(), Err("never asked"));
-        assert_eq!(r.said, "code: command not found.\ncode is installed by the route deb: VS Code\nThere is no install line: the route `ao --deb` installs it, and that route is not built yet (T05.3).\n");
+        assert_eq!(r.said, "code: command not found.\ncode is installed by the route deb: VS Code\nThere is no install line: the package code is in the vendor's repository microsoft: add it to the box with `rang repo add`, then ao --deb code.\n");
         assert!(r.ao.is_empty());
         // The route mise: its line, and no question: the lookup does not run it.
         let r = ran(&p, "node", Some("a\n"), local(), Err("never asked"));
@@ -1273,8 +1274,8 @@ mod tests {
     }
 
     // The hint is one function: a package whose name `ao` reads as something else gets the
-    // explicit form, an entry of the sandbox gets no line that installs into the core, and
-    // the one line, the terminal, the question, the typo, the alias and the JSON agree.
+    // explicit form, an entry of the sandbox the line of that route, never one that installs into
+    // the core; and the one line, the terminal, the question, the typo, the alias and the JSON agree.
     #[test]
     fn the_hint_is_a_command_that_does_what_it_says() {
         let d = Dir::new("hint");
@@ -1302,8 +1303,7 @@ mod tests {
         assert!(word("--core") && word("-y") && !word("htop") && !word("cnf") && !word("whichever"));
         // A word that starts with a dash is no package name: the line is not an entry.
         assert_eq!(hint("flagly"), None);
-        let sandbox = "the package jq belongs in the sandbox, and ao has no sandbox route yet (T05.9)";
-        assert_eq!(hint("boxly"), Some(Hint::No(sandbox.to_string())));
+        assert_eq!(hint("boxly"), Some(Hint::Line(args(&["--sandbox", "jq"]))));
         assert_eq!(hint("boxalias"), None);
 
         let line = |name: &str| {
@@ -1314,12 +1314,12 @@ mod tests {
         assert_eq!(line("whichly"), (0, "whichly: command not found (try: ao add -- which)\n".to_string()));
         assert_eq!(line("misely"), (0, "misely: command not found (try: ao --core mise)\n".to_string()));
         assert_eq!(line("addly"), (0, "addly: command not found (try: ao add -- add)\n".to_string()));
-        assert_eq!(line("boxly"), (0, format!("boxly: command not found ({sandbox})\n")));
+        assert_eq!(line("boxly"), (0, "boxly: command not found (try: ao --sandbox jq)\n".to_string()));
         // Through another name and through a typo: the same hint.
         assert_eq!(line("whichalias"), (0, "whichalias: command not found (it is called whichly here; try: ao add -- which)\n".to_string()));
-        assert_eq!(line("boxalias"), (0, format!("boxalias: command not found (it is called boxly here; {sandbox})\n")));
+        assert_eq!(line("boxalias"), (0, "boxalias: command not found (it is called boxly here; try: ao --sandbox jq)\n".to_string()));
         assert_eq!(line("whichlx"), (0, "whichlx: command not found (did you mean whichly? try: ao add -- which)\n".to_string()));
-        assert_eq!(line("boxlx"), (0, format!("boxlx: command not found (did you mean boxly? {sandbox})\n")));
+        assert_eq!(line("boxlx"), (0, "boxlx: command not found (did you mean boxly? try: ao --sandbox jq)\n".to_string()));
 
         // On a terminal: the line of the question is the line that is printed, and what is
         // run on `a` is that line's words.
@@ -1342,17 +1342,16 @@ mod tests {
         let r = ran(&p, "addly", Some("a\n"), local(), Err("never asked"));
         assert!(r.said.contains("\nInstall with: ao add -- add\n[a] ao add -- add   [t] ao try add "), "{}", r.said);
         assert_eq!(r.ao, ["add -- add"]);
-        // The sandbox: no install line, no question, nothing run whatever is typed.
+        // The sandbox: the line of its route, no question, nothing run whatever is typed.
         for name in ["boxly", "boxalias", "boxlx"] {
             let r = ran(&p, name, Some("a\n"), local(), Err("never asked"));
-            assert!(r.said.ends_with(&format!("There is no install line: {sandbox}.\n")), "{name}: {}", r.said);
-            assert!(!r.said.contains("Install with") && !r.said.contains("[a]") && !r.said.contains("ao jq"), "{name}: {}", r.said);
+            assert!(r.said.trim_end().ends_with("Install with: ao --sandbox jq") && !r.said.contains("[a]"), "{name}: {}", r.said);
             assert!(r.ao.is_empty() && r.asked.is_empty() && r.code == 0, "{name}");
         }
         let r = ran(&p, "boxly", Some("a\n"), local(), Err("never asked"));
-        assert_eq!(r.said, format!("boxly: command not found.\nboxly is in the package jq: A JSON processor\nThere is no install line: {sandbox}.\n"));
+        assert_eq!(r.said, "boxly: command not found.\nboxly is in the package jq: A JSON processor\nInstall with: ao --sandbox jq\n");
         let r = ran(&p, "boxlx", Some("a\n"), local(), Err("never asked"));
-        assert_eq!(r.said, format!("boxlx: command not found. Did you mean boxly?\nboxly is not installed: it is in the package jq: A JSON processor. There is no install line: {sandbox}.\n"));
+        assert_eq!(r.said, "boxlx: command not found. Did you mean boxly?\nboxly is not installed: it is in the package jq: A JSON processor. Install with: ao --sandbox jq\n");
 
         // The JSON: `install` is the same line, `no_install` says why there is none.
         let json = |name: &str| {
@@ -1363,8 +1362,8 @@ mod tests {
         assert_eq!(json("misely"), (0, "{\"command\":\"misely\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"mise\",\"install\":\"ao --core mise\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--core\",\"--\",\"mise\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--core\",\"--\",\"mise\"]}\n".to_string()));
         assert_eq!(json("addly"), (0, "{\"command\":\"addly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"add\",\"install\":\"ao add -- add\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"add\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"add\"]}\n".to_string()));
         assert_eq!(json("whichalias"), (0, "{\"command\":\"whichalias\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"whichly\",\"install\":\"ao add -- which\",\"install_argv\":[\"/usr/bin/ao\",\"add\",\"--\",\"which\"],\"try_argv\":[\"/usr/bin/ao\",\"try\",\"--\",\"which\"]}\n".to_string()));
-        assert_eq!(json("boxalias"), (0, format!("{{\"command\":\"boxalias\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"boxly\",\"no_install\":\"{sandbox}\"}}\n")));
-        assert_eq!(json("boxly"), (0, format!("{{\"command\":\"boxly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"jq\",\"no_install\":\"{sandbox}\",\"description\":\"A JSON processor\"}}\n")));
+        assert_eq!(json("boxalias"), (0, "{\"command\":\"boxalias\",\"status\":\"known\",\"route\":\"alias\",\"target\":\"boxly\",\"install\":\"ao --sandbox jq\",\"install_argv\":[\"/usr/bin/ao\",\"--sandbox\",\"jq\"]}\n".to_string()));
+        assert_eq!(json("boxly"), (0, "{\"command\":\"boxly\",\"status\":\"known\",\"route\":\"apk\",\"target\":\"jq\",\"install\":\"ao --sandbox jq\",\"install_argv\":[\"/usr/bin/ao\",\"--sandbox\",\"jq\"],\"description\":\"A JSON processor\"}\n".to_string()));
         // The database of the repository: its line for the package `which` is not `ao which`.
         let repo = places(&d);
         let mut out = Vec::new();
@@ -1786,7 +1785,7 @@ mod tests {
         assert_eq!(json("htpo"), (0, "{\"command\":\"htpo\",\"status\":\"similar\",\"similar\":[\"htop\"]}\n".to_string()));
         assert_eq!(json("xyzzy"), (1, "{\"command\":\"xyzzy\",\"status\":\"unknown\"}\n".to_string()));
         assert_eq!(json("a\"b\x1b"), (1, "{\"command\":\"a\\\"b^[\",\"status\":\"unknown\"}\n".to_string()));
-        assert_eq!(json("code").1, "{\"command\":\"code\",\"status\":\"known\",\"route\":\"deb\",\"target\":\"code\",\"no_install\":\"the route `ao --deb` installs it, and that route is not built yet (T05.3)\",\"description\":\"VS Code\"}\n");
+        assert_eq!(json("code").1, "{\"command\":\"code\",\"status\":\"known\",\"route\":\"deb\",\"target\":\"code\",\"no_install\":\"the package code is in the vendor's repository microsoft: add it to the box with `rang repo add`, then ao --deb code\",\"description\":\"VS Code\"}\n");
         d.program("bin/htop");
         assert_eq!(json("htop"), (0, format!("{{\"command\":\"htop\",\"status\":\"installed\",\"path\":\"{}\"}}\n", d.0.join("bin/htop").display())));
         // The other name of an installed command: nothing to install.

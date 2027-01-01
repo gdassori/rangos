@@ -128,8 +128,8 @@ p5() { add "$p_skills/os-troubleshoot/SKILL.md" '- First run `rang frobnicate`.'
 planted "a verb rang does not have" 'frobnicate is not a verb of rang' p5
 p6() { add "$p_skills/os-software/SKILL.md" '- Or `ao serch <word>`.'; }
 planted "a verb ao does not have" 'serch is not a verb of ao' p6
-p7() { add "$p_skills/os-views/SKILL.md" '- Then `vw preview <file.view>`.'; }
-planted "a verb vw does not have" 'preview is not a verb of vw' p7
+p7() { add "$p_skills/os-views/SKILL.md" '- Then `vw preveiw <file.view>`.'; }
+planted "a verb vw does not have" 'preveiw is not a verb of vw' p7
 p8() { add "$p_skills/os-priv/SKILL.md" '- Then `rang agent frobnicate`.'; }
 planted "a second word a verb does not list" 'rang agent does not list frobnicate' p8
 # `rang status --help` is one line, the summary the dispatcher prints for every verb: a word

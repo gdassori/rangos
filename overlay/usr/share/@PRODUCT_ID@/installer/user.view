@@ -8,6 +8,10 @@ form account "Account" -> installer user --name={name} --hostname={hostname}
   field hostname "Hostname"
 text now "Recorded" <- installer show user  every 2s
 button "Type the account password" -> installer password-set
+text zone "Time zone" <- installer show timezone  every 2s
+form place "Time zone" -> installer timezone --name={city}
+  field city "City or country"
+button "Use the suggested time zone" -> installer timezone --proposed
 text said "Installer" <- installer said  every 2s
 button "Back: encryption" -> installer step luks
 button "Next: agent" -> installer step agent

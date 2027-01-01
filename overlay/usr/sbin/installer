@@ -37,8 +37,13 @@
 #                               serial line ttyS0 instead, with a login there (T02.19).
 #                               --keyboard <name>: the keyboard layout of the installed
 #                               system, from the question for the passphrase on (F95).
+#                               --timezone <place>: its time zone, as `timezone` below takes
+#                               it (F153). UTC if none is given; the output names it.
 #                               The firmware packages are those `plan` shows; if the
-#                               package index cannot give them the disk is not touched.
+#                               package index cannot give them, the desktop or an extra
+#                               package, the disk is not touched.
+#                               --desktop yes|no: with the desktop or without (T08.22);
+#                               `plan` takes it too and says what it needs on the disk.
 #   plan and run also take --described-machine <file>, for tests only: the firmware is
 #                               picked for the machine the file describes, not for this one.
 #                               Refused unless the kernel command line has os.test=1; `plan`
@@ -49,8 +54,8 @@
 # The wizard (the views of /usr/share/<product id>/installer, run one after the other by
 # /usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
 #   installer answers <file>    takes hostname, user, the two secret files, timezone,
-#                               keyboard, packages_extra and serial_console from an answers
-#                               file as the wizard's answers. Never the disk: it is chosen, and
+#                               keyboard, packages_extra, serial_console and desktop from an
+#                               answers file as the wizard's answers. Never the disk: it is chosen, and
 #                               its name typed, in the disk step.
 #   installer keyboard <name>   the keyboard layout (F95): on the text consoles of this
 #                               machine at once, and on the installed system. Passphrases
@@ -58,6 +63,12 @@
 #   installer keyboard-ready    status 0 if the text console it is typed on has the layout that
 #                               was chosen, or if it is typed somewhere else.
 #   installer keyboards         the layouts there are: name, a tab, what it is called.
+#   installer timezone <place>  the time zone of the installed system (F153): its name, or a
+#                               city or country in any case (rome, "new york", italy). Refused
+#                               if there is no such one, and if there are several, which it
+#                               names. --proposed: the one the keyboard layout suggests.
+#   installer timezones [<place>]
+#                               the time zones there are, or those of <place>.
 #   installer next              prints the step to show: the one a view asked for with
 #                               `step`, else the current one again (the first one on a
 #                               fresh system). Status 1 when the wizard is over.
@@ -83,10 +94,12 @@
 #   installer agent-login       what this version does about the agent and a local model:
 #   installer model-plan        both are left for later; nothing is asked or downloaded.
 #   installer summary           the chosen disk and account, one tab-separated line.
-#   installer show <what>       one line on keyboard, network, disk, luks, user or install.
+#   installer show <what>       one line on keyboard, timezone, network, disk, luks, user,
+#                               desktop or install.
 #   installer said              the last answer a verb gave a view (a refusal, mostly).
 #   installer log               follows the output of the background install.
 #   installer recovery-key      the recovery key, once the install has ended well.
+#   installer priv-words        the three words of `rang priv`, then too.
 #   installer reboot|poweroff   leaves the wizard and restarts or stops the machine.
 #   installer get <key>         prints a recorded value (luks: "on" unless recorded).
 #   installer set <key> <value> records a value; refused for what has a verb of its own.
@@ -102,13 +115,15 @@
 #   hostname             the installed system's hostname
 #   user                 the one user account's login name
 #   user_password_file   path to a file holding that account's password
-#   timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
-#                        if tzdata is not installed
+#   timezone             optional; the time zone, e.g. "Europe/Rome", or what `installer
+#                        timezone` takes; UTC if absent
 #   keyboard             optional; the keyboard layout, one of `installer keyboards`; us if
 #                        absent
 #   packages_extra       optional; extra apk package names, space-separated
 #   serial_console       optional; "yes": the installed system asks and answers on its serial
 #                        line ttyS0, not on its screen (--serial-console); "no" is the default
+#   desktop              optional; "yes": with the desktop, which the login then starts; "no":
+#                        the text session (--desktop). Absent: DESKTOP_DEFAULT below
 #
 # Example: test/answers.toml.
 
@@ -139,7 +154,7 @@ PRODUCT_ID=$ID
 #   next                       the file `vw run --until` waits for; a verb creates it, as
 #                              its last act, when the view on screen has to close
 #   passphrase, user-password  the secrets typed at the wizard's own prompts, mode 0600
-#   install.log, install.status, recovery-key
+#   install.log, install.status, recovery-key, priv-words
 #                              of the install the last step starts in the background
 #   live/                      which disks hold the medium this system booted from
 STATE_DIR=${INSTALLER_STATE_DIR:-/run/installer}
@@ -156,6 +171,8 @@ INSTALL_MAP=root
 # kernel drops it with the process, however that ends, so there is no stale lock. The file
 # itself means nothing and stays. Not under $STATE_DIR: what the lock guards is not either.
 LOCK=/run/installer.lock
+# The names of the time zones (F153): written by the build, from the package tzdata.
+ZONES=/usr/share/$PRODUCT_ID/timezones
 # This process holds the lock.
 locked=
 STEPS="network disk luks user agent model install"
@@ -232,9 +249,11 @@ mirror_branch() {
 cmd_plan() {
 	disk=
 	described=
+	desktop=
 	while [ $# -gt 0 ]; do
 		case $1 in
 			--disk) [ $# -ge 2 ] || die "--disk needs a device"; disk=$2; shift 2 ;;
+			--desktop) [ $# -ge 2 ] || die "--desktop needs yes or no"; desktop=$2; shift 2 ;;
 			--dry-run) shift ;; # plan never changes anything, with or without this flag
 			--described-machine) [ $# -ge 2 ] || die "--described-machine needs a file"; described=$2; shift 2 ;;
 			*) die "plan: unknown argument: $1" ;;
@@ -254,6 +273,14 @@ cmd_plan() {
 	echo "    2  $root  rest     LUKS2, ext4 inside (label ${PRODUCT_ID}-root)"
 	firmware_pick
 	printf '%s\n' "$fw_text"
+	[ -n "$desktop" ] || desktop=$(state_get desktop)
+	desktop_pick "plan"
+	if [ -n "$desktop_packages" ]; then
+		echo "  desktop: yes, $(desktop_size)"
+		echo "    packages:" $desktop_packages
+	else
+		echo "  desktop: no, a text session"
+	fi
 	exit 0
 }
 
@@ -498,34 +525,52 @@ base_packages() {
 	esac
 }
 
-# firmware_available: refuses, before the first write to the disk, a pick the package index
-# cannot give. Asked of apk itself, with the index the install uses, on an empty root in
-# memory; nothing is installed there.
-firmware_available() {
-	[ -n "$fw_packages" ] || return 0
-	fa_root=$(mktemp -d) || die "run: no temporary directory; refusing before touching the disk"
-	set -- --root "$fa_root" --keys-dir /etc/apk/keys --no-cache \
-		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community"
-	fa_try=1
-	# --simulate makes no database: an empty one comes first. One word per package, like the
-	# install itself.
-	# shellcheck disable=SC2086
-	until fa_out=$(apk --root "$fa_root" --initdb add 2>&1 && apk "$@" add --simulate $fw_packages 2>&1); do
+# simulate <package>...: asks apk for an install of them on an empty root in memory, with the
+# index the install uses; nothing is installed there. $sim: what apk said. Status 1 when it
+# cannot be done.
+simulate() {
+	sim_root=$(mktemp -d) || return 1
+	sim_try=1
+	# --simulate makes no database: an empty one comes first.
+	until sim=$(apk --root "$sim_root" --initdb add 2>&1 && apk --root "$sim_root" --keys-dir /etc/apk/keys --no-cache \
+		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" add --simulate "$@" 2>&1); do
 		# A failure of the network is tried again (F13). Without an index apk also says that
 		# there is no such package, after a warning; without the warning it is the answer.
-		case $fa_out in
+		case $sim in
 			*WARNING:*) ;;
-			*"unable to select packages"*) fa_try=3 ;;
+			*"unable to select packages"*) sim_try=3 ;;
 		esac
-		if [ "$fa_try" -ge 3 ]; then
-			rm -rf "$fa_root"
-			printf '%s\n' "$fa_out" >&2
-			die "run: the package index of $BRANCH cannot give the firmware packages of this machine ($fw_packages); refusing before touching the disk"
+		if [ "$sim_try" -ge 3 ]; then
+			rm -rf "$sim_root"
+			return 1
 		fi
-		fa_try=$((fa_try + 1))
+		sim_try=$((sim_try + 1))
 		sleep 2
 	done
-	rm -rf "$fa_root"
+	rm -rf "$sim_root"
+}
+
+# package_set: every package an install asks apk for, as one line: the fixed lists, the firmware
+# of this machine, the desktop, packages_extra. What two of them name is installed once.
+package_set() {
+	echo "$(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $fw_packages $desktop_packages ${extra_pkgs:-}"
+}
+
+# picks_available: refuses, before the first write to the disk, an install the package index
+# cannot give. Asked is for the whole of it, the words of the real `apk add`: what can be
+# had alone may not go together with the rest. An install with the fixed lists only asks nothing.
+picks_available() {
+	pa_what=
+	[ -z "$fw_packages" ] || pa_what=", the firmware packages of this machine ($fw_packages)"
+	[ -z "$desktop_packages" ] || pa_what="$pa_what, the packages of the desktop ($desktop_packages)"
+	[ -z "$extra_pkgs" ] || pa_what="$pa_what, those of packages_extra ($extra_pkgs)"
+	[ -n "$pa_what" ] || return 0
+	# One word per package, like the install itself.
+	# shellcheck disable=SC2046
+	simulate $(package_set) || {
+		printf '%s\n' "$sim" >&2
+		die "run: the package index of $BRANCH cannot give what this install asks for: the base system${pa_what}; the reason is above; refusing before touching the disk"
+	}
 }
 
 # ---------------------------------------------------------------------------
@@ -644,8 +689,14 @@ install_locked() {
 # adds no file to the target, it keeps them there whatever becomes of that dependency.
 # kernel-hooks (T02.18, D02.9): runs what makes the boot image after every change of the
 # kernel, whoever made it (install_boot_image).
+# openssl and sbsigntool (T09.13): installed-system-only machine keys and signing/verification
+# of every UKI; no private key is ever in the live image.
 # dosfstools (F93, 162 KiB installed): checks the ESP at every boot (install_esp_check).
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efi-mkuki systemd-efistub kernel-hooks git doas libstdc++ libgcc"
+# podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
+# bubblewrap (T05.9, D05.2, 66 KiB): makes the sandboxes of `ao --sandbox`.
+# age (T09.15, D09.16; 14.4 MiB installed): encrypts and decrypts the entries of `rang vault`.
+# tzdata (F153, D03.6; 1.5 MiB installed): the time zones, also for a change of it later.
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efibootmgr efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox bubblewrap age tzdata"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -653,8 +704,10 @@ BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
 # The network, the time and the log (T11.21, D03.1, D03.5, D03.6; install_network below): what
 # recipe.conf gives the hardware variants for them (PACKAGES_core_hw).
 NETWORK_PACKAGES="eudev dbus elogind networkmanager networkmanager-wifi networkmanager-cli networkmanager-tui iwd wireless-regdb iproute2 chrony"
-# Becoming root under the name scripts use, sudo (T03.4, D03.4; install_doas below).
-DOAS_PACKAGES="doas-sudo-shim"
+# Becoming root under the name scripts use, sudo (T03.4, D03.4; install_doas below), and
+# linux-pam for its unix_chkpwd, which checks the password of `rang priv` (install_priv below).
+# The login brings it too; named here, it stays when somebody takes that away.
+DOAS_PACKAGES="doas-sudo-shim linux-pam"
 # The configuration of all of them, as the tree it is on the installed system.
 INSTALLED_FILES=/usr/share/os/installed
 # The login on the first console (T08.1, D08.1, D03.3; install_login below): greetd and its
@@ -662,6 +715,46 @@ INSTALLED_FILES=/usr/share/os/installed
 # which it talks over); bash, the shell of the account (ruling 1.26, D03.4); tmux, for
 # `rang session` (T08.10).
 LOGIN_PACKAGES="greetd greetd-tuigreet elogind dbus bash tmux"
+
+# The desktop (T08.22, D08.1): whether an installation has it when nobody says. This line is the
+# one place for it. Its packages are those the build has taken from the recipe
+# (PACKAGES_desktop), in a file which `ao` reads on the installed system too.
+DESKTOP_DEFAULT=no
+desktop_list() { cat "/usr/share/$PRODUCT_ID/desktop.packages" 2>/dev/null; }
+
+# desktop_pick <verb>: $desktop, yes or no, and $desktop_packages, empty without the desktop.
+desktop_pick() {
+	desktop=${desktop:-$DESKTOP_DEFAULT}
+	desktop_packages=
+	case $desktop in
+		no) ;;
+		yes)
+			desktop_packages=$(desktop_list | paste -sd ' ' -)
+			[ -n "$desktop_packages" ] || die "$1: no /usr/share/$PRODUCT_ID/desktop.packages on this medium (it is part of the image)" ;;
+		*) die "$1: desktop is yes or no, not '$desktop'" ;;
+	esac
+}
+
+# desktop_size: what the desktop adds to an installation, in words. Asked of apk: an install
+# with it and one without, both simulated.
+desktop_size() {
+	mirror_branch
+	# One word per package, as in the install itself.
+	# shellcheck disable=SC2046,SC2086
+	{ simulate $BASE_PACKAGES $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES && ds_without=$sim &&
+		simulate $BASE_PACKAGES $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $(desktop_list) && ds_with=$sim; } || {
+		echo "size not known: the package mirror does not answer"
+		return 0
+	}
+	printf '%s\n' "$ds_without" "$ds_with" | awk '
+		/^OK: [0-9.]+ [KMG]iB in [0-9]+ packages/ {
+			mib[++n] = $2 * ($3 == "GiB" ? 1024 : $3 == "KiB" ? 1 / 1024 : 1); packages[n] = $5
+		}
+		END {
+			if (n == 2) printf "%.0f MiB more on the disk, in %d packages\n", mib[2] - mib[1], packages[2] - packages[1]
+			else print "size not known: apk did not say"
+		}'
+}
 
 # in_target <command...>: runs a command inside the installed system being built.
 in_target() { chroot "$target" "$@"; }
@@ -819,6 +912,37 @@ root_locked() {
 	esac
 }
 
+# install_machine_keys (T09.13, D09.3/D09.4): local signing authority, not enrolment.
+# The secrets directory is excluded from /etc's git history (X22); generate on this disk,
+# never in a live image or in the ESP. Refuse to replace an existing key or certificate.
+install_machine_keys() {
+	sb_dir=/etc/$PRODUCT_ID/secrets
+	[ ! -L "$target/etc/$PRODUCT_ID" ] && [ ! -L "$target$sb_dir" ] ||
+		die "the secrets directory of $target is a link"
+	# Other configuration under /etc/PRODUCT_ID is not secret (e.g. commands).
+	mkdir -p "$target/etc/$PRODUCT_ID" &&
+		chown 0:0 "$target/etc/$PRODUCT_ID" && chmod 755 "$target/etc/$PRODUCT_ID" ||
+		die "cannot make the configuration directory of $target"
+	(umask 077; mkdir -p "$target$sb_dir") || die "cannot make the secrets directory of $target"
+	chown 0:0 "$target$sb_dir" && chmod 700 "$target$sb_dir" || die "cannot protect the secrets directory of $target"
+	for role in PK KEK db; do
+		for part in key crt; do
+			[ ! -e "$target$sb_dir/$role.$part" ] && [ ! -L "$target$sb_dir/$role.$part" ] ||
+				die "refusing to replace machine $role signing material"
+		done
+	done
+	for role in PK KEK db; do
+		# The key is for the life of this install, without a person's name or a hostname.
+		(umask 077; in_target openssl req -new -x509 -newkey rsa:3072 -nodes -sha256 -days 36500 \
+			-subj "/CN=$PRODUCT_ID machine $role/" -keyout "$sb_dir/$role.key" \
+			-out "$sb_dir/$role.crt" >/dev/null 2>&1) || die "cannot generate machine $role signing material"
+		[ -s "$target$sb_dir/$role.key" ] && [ -s "$target$sb_dir/$role.crt" ] ||
+			die "machine $role signing material is incomplete"
+		chmod 600 "$target$sb_dir/$role.key" "$target$sb_dir/$role.crt" ||
+			die "cannot protect machine $role signing material"
+	done
+}
+
 # install_boot_image <kernel command line> (T02.18, D02.9): the program that makes the boot
 # image, the link by which kernel-hooks runs it after every change of the kernel, and the
 # first image, made by that same program: there is one way to make it. The command line is
@@ -828,7 +952,7 @@ install_boot_image() {
 	[ -x /usr/libexec/os/boot-image ] || die "no /usr/libexec/os/boot-image on this medium (it is part of the image)"
 	[ -d "$target/etc/kernel-hooks.d" ] || die "no kernel-hooks in $target (it is part of the base package set)"
 	mkdir -p "$target/usr/libexec/os" "$target/etc/kernel"
-	cp /usr/libexec/os/boot-image "$target/usr/libexec/os/boot-image"
+	sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" /usr/libexec/os/boot-image > "$target/usr/libexec/os/boot-image"
 	chown 0:0 "$target/usr/libexec/os/boot-image"
 	chmod 755 "$target/usr/libexec/os/boot-image"
 	ln -sf /usr/libexec/os/boot-image "$target/etc/kernel-hooks.d/50-boot-image.hook"
@@ -1090,6 +1214,42 @@ MISEPROFILE
 	chmod 644 "$target/etc/profile.d/mise.sh"
 }
 
+# install_boxes (T05.3, D05.3): what a container of the user account needs from the system.
+# - the ids it may use for the accounts inside a container: 65536 of its own, from 100000 on,
+#   which nobody else here has;
+# - the module `tun`, for the network of a container: only root can load it;
+# - the PATH, with the commands `ao --deb` exports, after everything else: a command from a
+#   box never takes the place of a command of the system, of mise or of ~/.local/bin.
+#   /etc/profile reads the files of profile.d in the order of their names, and mise.sh adds
+#   directories too: hence the name zz-boxes.sh;
+# - /run/user/<id> from the start of elogind to the end of the machine ("linger"), not from
+#   login to logout: podman keeps there which containers run. A box outlives the session, and
+#   without that record the next command starts a second copy of it on the same files.
+# Podman's own configuration stays as its package has it. It keeps images and containers in
+# the home, ~/.local/share/containers, and uses overlay on ext4 by itself.
+install_boxes() {
+	for f in subuid subgid; do
+		echo "$user_val:100000:65536" > "$target/etc/$f"
+		chown 0:0 "$target/etc/$f"
+		chmod 644 "$target/etc/$f"
+	done
+	mkdir -p "$target/var/lib/elogind/linger"
+	: > "$target/var/lib/elogind/linger/$user_val"
+	mkdir -p "$target/etc/modules-load.d"
+	echo tun > "$target/etc/modules-load.d/boxes.conf"
+	cat > "$target/etc/profile.d/zz-boxes.sh" <<BOXPROFILE
+# Written by the installer. The commands of the .deb packages \`ao --deb\` installs in a box.
+if [ -n "\${HOME:-}" ]; then
+	case ":\$PATH:" in
+		*":\$HOME/.local/share/$PRODUCT_ID/export/bin:"*) ;;
+		*) export PATH="\$PATH:\$HOME/.local/share/$PRODUCT_ID/export/bin" ;;
+	esac
+fi
+BOXPROFILE
+	chown 0:0 "$target/etc/modules-load.d/boxes.conf" "$target/etc/profile.d/zz-boxes.sh"
+	chmod 644 "$target/etc/modules-load.d/boxes.conf" "$target/etc/profile.d/zz-boxes.sh"
+}
+
 # install_agent_defs (T06.8): the shipped agent definitions `rang agent` reads, copied from
 # this medium to the same place on the target, /usr/share/<product id>/agents.d. Owner and
 # mode are set on what this step makes and on nothing else: the directory of the product
@@ -1119,6 +1279,27 @@ install_agent_defs() {
 		chown 0:0 "$copy"
 		chmod 644 "$copy"
 	done
+}
+
+# install_theme (T08.6, D08.7): the canonical palette, copied from the live medium.
+# Like the agent definitions, only the paths this step owns have their modes changed.
+install_theme() {
+	palette=/usr/share/$PRODUCT_ID/theme/palette
+	[ -f "$palette" ] || die "no $palette on this medium (it is part of the image)"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	mkdir -p "$share/theme" || die "cannot create $share/theme"
+	chown 0:0 "$share/theme"
+	chmod 755 "$share/theme"
+	copy=$share/theme/palette
+	rm -f "$copy"
+	cp "$palette" "$copy" || die "cannot copy $palette to $copy"
+	chown 0:0 "$copy"
+	chmod 644 "$copy"
 }
 
 # install_commands (T05.6, D05.6): what the lookup for a command that is not found
@@ -1264,10 +1445,27 @@ LOGINCONF
 		|| die "/etc/inittab of $target is not as expected: no login on the first console"
 }
 
+# install_desktop (T08.22, D08.1): the session files of the desktop, copied from this medium onto
+# every system, with its packages or without. They are not in /etc and in no package's way, so
+# the desktop is there as soon as the packages are: session-tty looks for sway at each login.
+# The wallpapers are not on every medium (core-vm).
+install_desktop() {
+	share=/usr/share/$PRODUCT_ID
+	[ -d "$target$share" ] || { mkdir -p "$target$share" && chmod 755 "$target$share"; } || die "cannot create $target$share"
+	for f in /usr/libexec/os/session-sway "$share/desktop.packages" "$share/sway/config" "$share/xdg/foot/foot.ini" \
+		"$share/xdg/foot/launcher.ini" "$share"/wallpaper/*.png; do
+		[ "$f" != "$share/wallpaper/*.png" ] || continue
+		[ -f "$f" ] || die "no $f on this medium (it is part of the image)"
+		mode=644
+		[ ! -x "$f" ] || mode=755
+		(umask 022 && mkdir -p "$target${f%/*}") && install -o 0 -g 0 -m "$mode" "$f" "$target$f" || die "cannot copy $f to $target"
+	done
+}
+
 # install_doas (T03.4, D03.4): how the person at the terminal becomes root: `doas <command>`,
 # with the password of the account; root itself has none. After it was typed once, the same
 # shell on the same terminal is not asked again for five minutes; a program without a terminal
-# is refused. `priv-run` is for the daemon of `rang priv` (T06.2), which is not there yet.
+# is refused.
 # The rule comes first by its name: in doas the last rule that fits decides.
 install_doas() {
 	mkdir -p "$target/etc/doas.d" "$target/usr/libexec/os"
@@ -1279,10 +1477,27 @@ WHEELRULE
 	chown 0:0 "$target/etc/doas.d/10-wheel.conf"
 	chmod 644 "$target/etc/doas.d/10-wheel.conf"
 	in_target doas -C /etc/doas.d/10-wheel.conf || die "the doas rule written to $target does not parse"
-	[ -x /usr/libexec/os/priv-run ] || die "no /usr/libexec/os/priv-run on this medium (it is part of the image)"
-	cp /usr/libexec/os/priv-run "$target/usr/libexec/os/priv-run"
-	chown 0:0 "$target/usr/libexec/os/priv-run"
-	chmod 755 "$target/usr/libexec/os/priv-run"
+}
+
+# install_priv (T06.2, D06.8): how a program of the account asks for something to be done as
+# root, `rang priv`: the daemon and its question (two names of `rang`), the service, the rules
+# as shipped, and what runs an approved command. The three words of this machine, by which the
+# person knows a real question from a drawn one, are made here: the last view
+# shows them, or the last lines of an install without it; the log of the view never has them.
+install_priv() {
+	mkdir -p "$target/usr/libexec/os" "$target/etc/$PRODUCT_ID" "$target/var/lib/$PRODUCT_ID"
+	for f in os-privd os-priv-prompt; do ln -sf /usr/bin/rang "$target/usr/libexec/os/$f"; done
+	while read -r mode from to; do
+		cp "$from" "$target/$to" && chown 0:0 "$target/$to" && chmod "$mode" "$target/$to" \
+			|| die "cannot copy $from to $target (it is part of the image)"
+	done <<PRIVFILES
+755 /usr/libexec/os/priv-run usr/libexec/os/priv-run
+755 /etc/init.d/os-privd etc/init.d/os-privd
+644 /usr/share/$PRODUCT_ID/priv.policy etc/$PRODUCT_ID/priv.policy
+PRIVFILES
+	ln -sf /etc/init.d/os-privd "$target/etc/runlevels/default/os-privd"
+	mkdir -p -m 700 "$target/var/lib/$PRODUCT_ID/priv"
+	priv_words=$(/usr/libexec/os/os-privd words "$target/var/lib/$PRODUCT_ID/priv") || die "cannot make the words of rang priv"
 }
 
 # install_power (T03.4, T04.4, D03.7, D04.6): the root half of `rang power` and `rang
@@ -1348,12 +1563,20 @@ install_ao() {
 		chown 0:0 "$target/usr/bin/$b"
 		chmod 755 "$target/usr/bin/$b"
 	done
+	# Views in windows of their own (D07.4): on the medium with the desktop only. Without it the
+	# launcher opens them in a terminal window.
+	if [ -x /usr/bin/vw-gui ]; then
+		cp /usr/bin/vw-gui "$target/usr/bin/vw-gui"
+		chown 0:0 "$target/usr/bin/vw-gui"
+		chmod 755 "$target/usr/bin/vw-gui"
+	fi
 	mkdir -p "$target/usr/libexec/os"
 	ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv"
 	cp /usr/libexec/os/os-launcher "$target/usr/libexec/os/os-launcher"
 	chown 0:0 "$target/usr/libexec/os/os-launcher"
 	chmod 755 "$target/usr/libexec/os/os-launcher"
 	install_agent_defs
+	install_theme
 
 	printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$target/etc/apk/repositories"
 
@@ -1443,6 +1666,7 @@ cmd_run() {
 	described=
 	serial_console=
 	keyboard=
+	desktop=
 
 	# --background first: it makes every refusal below one the views show.
 	for a in "$@"; do
@@ -1462,8 +1686,11 @@ cmd_run() {
 			--user) [ $# -ge 2 ] || die "--user needs a value"; user_val=$2; shift 2 ;;
 			--user-password-file) [ $# -ge 2 ] || die "--user-password-file needs a file"; userpassfile=$2; shift 2 ;;
 			--timezone) [ $# -ge 2 ] || die "--timezone needs a value"; timezone_val=$2; shift 2 ;;
+			--timezone=*) timezone_val=${1#*=}; shift ;;
 			--described-machine) [ $# -ge 2 ] || die "--described-machine needs a file"; described=$2; shift 2 ;;
 			--serial-console) serial_console=yes; shift ;;
+			--desktop) [ $# -ge 2 ] || die "--desktop needs yes or no"; desktop=$2; shift 2 ;;
+			--desktop=*) desktop=${1#*=}; shift ;;
 			--keyboard) [ $# -ge 2 ] || die "--keyboard needs a layout"; keyboard=$2; shift 2 ;;
 			--keyboard=*) keyboard=${1#*=}; shift ;;
 			*) die "run: unknown argument: $1" ;;
@@ -1482,6 +1709,7 @@ cmd_run() {
 		extra_pkgs=$(toml_get packages_extra "$answers")
 		[ -n "$serial_console" ] || serial_console=$(toml_get serial_console "$answers")
 		[ -n "$keyboard" ] || keyboard=$(toml_get keyboard "$answers")
+		[ -n "$desktop" ] || desktop=$(toml_get desktop "$answers")
 	else
 		# No answers file: what no option gave is what the wizard recorded (T11.3).
 		[ -n "$passfile" ] || passfile=$(state_get passphrase_file)
@@ -1492,10 +1720,13 @@ cmd_run() {
 		extra_pkgs=$(state_get packages_extra)
 		[ -n "$serial_console" ] || serial_console=$(state_get serial_console)
 		[ -n "$keyboard" ] || keyboard=$(state_get keyboard)
+		[ -n "$desktop" ] || desktop=$(state_get desktop)
 	fi
 	keyboard=${keyboard:-us}
 	keyboard_known "$keyboard" "run: refusing before touching the disk: "
+	[ -z "$timezone_val" ] || zone_pick "$timezone_val" "run: refusing before touching the disk: "
 	yes_or_no "$serial_console" || die "run: serial_console is yes or no, not '$serial_console'; refusing before touching the disk"
+	yes_or_no "$desktop" || die "run: desktop is yes or no, not '$desktop'; refusing before touching the disk"
 	run_from=$(serial_line)
 
 	[ -n "$disk" ] || die "run: no disk given (disk= in the answers file, or --disk)"
@@ -1647,6 +1878,77 @@ install_keyboard() {
 	/usr/libexec/os/keyboard set --root "$target" "$keyboard" || die "cannot set the keyboard layout $keyboard in $target"
 }
 
+# zone_find <words>: the time zones (F153, D03.6) somebody means who types that, one per line, in
+# the order of the list, which has the main one of a country first (build.sh: name, code of the
+# country, country). The first of these that is true of any zone counts:
+#   1 it is the name, letter for letter         4 it is the city of another name (kiev)
+#   2 it is the city, the country or its code   5 it is a word of the city or the country
+#   3 it is the name in another case (utc)      6 a word of the city or the country begins so
+# Case, accents, blanks, "_" and "-" make no difference but in 1.
+zone_find() {
+	[ -s "$ZONES" ] || die "no $ZONES on this medium (it is part of the image)"
+	zf_words=$1 awk -F '\t' '
+		function plain(s) {
+			gsub(/á|à|â|ã|ä|å|Á|À|Â|Ã|Ä|Å/, "a", s); gsub(/é|è|ê|ë|É|È|Ê|Ë/, "e", s); gsub(/í|ì|î|ï|Í|Ì|Î|Ï/, "i", s)
+			gsub(/ó|ò|ô|õ|ö|ø|Ó|Ò|Ô|Õ|Ö|Ø/, "o", s); gsub(/ú|ù|û|ü|Ú|Ù|Û|Ü/, "u", s); gsub(/ç|Ç/, "c", s); gsub(/ñ|Ñ/, "n", s)
+			s = tolower(s); gsub(/[^a-z0-9+\/]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s)
+			return s
+		}
+		BEGIN { q = plain(ENVIRON["zf_words"]); best = 9; if (q == "uk" || q == "england") q = "gb"; if (q == "usa") q = "us" }
+		{
+			city = $1; sub(/^.*\//, "", city); city = plain(city); land = plain($3)
+			words = " " city " , " land " "; at = q == "" ? 0 : index(words, " " q)
+			if ($1 == ENVIRON["zf_words"]) r = 1
+			else if (q == "") next
+			else if ($2 != "" && (city == q || land == q || tolower($2) == q)) r = 2
+			else if (plain($1) == q) r = 3
+			else if (city == q) r = 4
+			else if ($2 != "" && index(words, " " q " ")) r = 5
+			else if ($2 != "" && at) r = 6
+			else next
+			if (r < best) { best = r; found = "" }
+			if (r == best) found = found $1 "\n"
+		}
+		END { printf "%s", found }' "$ZONES"
+}
+# zone_pick <words> <words before a refusal>: $timezone_val, the one time zone that is meant.
+# What to type comes first: the view shows one line, cut where the screen ends.
+zone_pick() {
+	zp=$(zone_find "$1")
+	case $zp in
+		'') die "${2}no time zone '$1'; type a country or a big city" ;;
+		*'
+'*) die "${2}type the city; '$1' has $(printf '%s\n' "$zp" | awk 'NR <= 6 { s = s (NR > 1 ? ", " : "") $1 } END { print NR " time zones: " s (NR > 6 ? " ..." : "") }')" ;;
+		*) timezone_val=$zp ;;
+	esac
+}
+# zone_proposed <keyboard layout>: the main time zone of the country the layout is called after.
+# Nothing for a layout of many countries, or of one whose people live in several zones. That is
+# all this machine knows of its place without asking somebody, and it asks nobody.
+zone_proposed() {
+	case $1 in
+		'' | us* | ca* | latam) ;;
+		br) echo America/Sao_Paulo ;;
+		*) code=$(printf '%.2s' "$1" | tr a-z A-Z) awk -F '\t' '$2 == ENVIRON["code"] { print $1; exit }' "$ZONES" 2>/dev/null || : ;;
+	esac
+}
+# zone_text <time zone> <keyboard layout>: the one chosen, or what happens without a choice.
+zone_text() {
+	zt=$1
+	if [ -z "$zt" ]; then
+		zt=$(zone_proposed "$2")
+		zt="UTC, none is chosen${zt:+ (the keyboard suggests $zt)}"
+	fi
+	echo "$zt"
+}
+# install_timezone: the one chosen; without one nothing is written, and the system is on UTC.
+install_timezone() {
+	[ -n "$timezone_val" ] || return 0
+	[ -f "$target/usr/share/zoneinfo/$timezone_val" ] || die "the package tzdata in $target has no time zone $timezone_val"
+	ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
+	echo "$timezone_val" > "$target/etc/timezone"
+}
+
 # yes_or_no <value>: yes, no, or nothing given.
 yes_or_no() { case $1 in '' | yes | no) return 0 ;; *) return 1 ;; esac; }
 
@@ -1670,6 +1972,126 @@ console_args() {
 	if [ "$serial_console" = yes ]; then echo "console=tty0 console=ttyS0,115200"; else echo "console=tty0 loglevel=4"; fi
 }
 
+# install_boot_loader (T02.7, D02.2): use the existing machine db signing authority.
+# Both paths are built even when the firmware does not expose writable NVRAM.
+install_boot_loader() {
+	log "boot loader (systemd-boot, signed with this machine's db key)"
+	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
+	# Sign and verify on the encrypted root, then install the very same signed bytes
+	# in each of the two ESP paths. Never copy a private key to the ESP.
+	loader=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+	sb_dir=/etc/$PRODUCT_ID/secrets
+	stage=$(mktemp -d "$target/tmp/boot-loader.XXXXXX") || die "cannot stage the signed boot loader"
+	signed=${stage#"$target"}/loader.efi
+	if ! in_target sbsign --key "$sb_dir/db.key" --cert "$sb_dir/db.crt" --output "$signed" "$loader" ||
+	   ! in_target sbverify --cert "$sb_dir/db.crt" "$signed"; then
+		rm -rf "$stage"
+		die "cannot sign or verify the boot loader with this machine's db key"
+	fi
+	for destination in /boot/efi/EFI/BOOT/BOOTX64.EFI /boot/efi/EFI/systemd/systemd-bootx64.efi; do
+		if ! cp "$target$signed" "$target$destination" ||
+		   ! in_target sbverify --cert "$sb_dir/db.crt" "$destination"; then
+			rm -rf "$stage"
+			die "cannot install and verify the signed boot loader at $destination"
+		fi
+	done
+	rm -rf "$stage"
+	cat > "$target/boot/efi/loader/loader.conf" <<LOADERCONF
+default $PRODUCT_ID.conf
+timeout 0
+console-mode keep
+editor no
+LOADERCONF
+	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID.conf" <<ENTRY
+title $PRETTY_NAME
+efi ${BOOT_IMAGE#/boot/efi}
+ENTRY
+	# The image a later kernel replaced (T02.18). There is none yet: the loader leaves out an
+	# entry whose file is missing, and starts this one if the first one's is.
+	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID-previous.conf" <<ENTRY
+title $PRETTY_NAME (previous kernel)
+efi ${BOOT_IMAGE#/boot/efi}.bak
+ENTRY
+}
+
+# esp_partuuid <disk>: read just the GPT metadata of partition 1, our ESP. No
+# filesystem probing, no writes. An unknown/non-ESP partition, a missing or
+# malformed GUID, or an unreadable table means no candidate for deletion.
+esp_partuuid() {
+	esp_info=$(LC_ALL=C sgdisk -i 1 "$1" 2>/dev/null) || return 0
+	printf '%s\n' "$esp_info" | awk '
+		/^Partition GUID code: / { types++; esp = (tolower($4) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b") }
+		/^Partition unique GUID: / { ids++; id = tolower($4) }
+		END {
+			n = split(id, part, "-")
+			if (types != 1 || ids != 1 || !esp || n != 5 || length(part[1]) != 8 || length(part[2]) != 4 ||
+			    length(part[3]) != 4 || length(part[4]) != 4 || length(part[5]) != 12 ||
+			    id == "00000000-0000-0000-0000-000000000000") exit
+			for (i = 1; i <= n; i++) if (part[i] !~ /^[0-9a-f]+$/) exit
+			print id
+		}'
+}
+
+# boot_entries_for_esp <partuuid> <label>: exact entries of this product on the
+# chosen partition, from efibootmgr -v. libefivar prints both bare file paths
+# and File(...) device nodes. Never match a GUID substring in a name or in
+# another part of the device path.
+boot_entries_for_esp() {
+	[ -n "$1" ] || return 0
+	awk -v guid="$1" -v label="$2" '
+		BEGIN { head = "hd(1,gpt," tolower(guid) ","; loader = "\\efi\\systemd\\systemd-bootx64.efi" }
+		/^Boot[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]\*?[[:space:]]+/ {
+			number = substr($0, 5, 4)
+			line = substr($0, 9); sub(/^\*?[[:space:]]+/, "", line)
+			if (substr(line, 1, length(label)) != label ||
+			    substr(line, length(label)+1, 1) !~ /[[:space:]]/) next
+			line = substr(line, length(label)+1); sub(/^[[:space:]]+/, "", line)
+			line = tolower(line)
+			if (index(line, head) != 1 || !match(line, /^hd\([^)]*\)\//)) next
+			file = substr(line, RLENGTH+1); sub(/[[:space:]]+$/, "", file)
+			if (file == loader || file == "file(" loader ")") print number
+		}'
+}
+
+# Register the entry only at the end of the installation. Firmware that is absent,
+# read-only, full or refuses updates is not a reason to destroy the installed system:
+# the verified removable-media path remains available. Remove only our obsolete
+# entries on the old ESP whose disk the user confirmed for erasure, never those of
+# another disk even if it has the same product name. Enrolment is separate.
+register_boot_loader() {
+	ev="$target/sys/firmware/efi/efivars"
+	if [ ! -d "$ev" ]; then
+		log "UEFI variables unavailable; using the signed fallback loader"
+		return 0
+	fi
+	if ! mountpoint -q "$ev" && ! own_mount -t efivarfs efivarfs "$ev"; then
+		log "UEFI variables unavailable; using the signed fallback loader"
+		return 0
+	fi
+	label=${NAME:-$PRETTY_NAME}
+	new_esp_partuuid=$(esp_partuuid "$disk")
+	if [ -n "${old_esp_partuuid:-}" ] && [ -n "$new_esp_partuuid" ] &&
+	   [ "$old_esp_partuuid" != "$new_esp_partuuid" ]; then
+		if entries=$(in_target efibootmgr -v); then
+			for entry in $(printf '%s\n' "$entries" | boot_entries_for_esp "$old_esp_partuuid" "$label"); do
+				if in_target efibootmgr --bootnum "$entry" --delete-bootnum >/dev/null; then
+					log "removed obsolete UEFI boot entry $entry for the erased ESP"
+				else
+					log "firmware refused removal of obsolete UEFI boot entry $entry"
+				fi
+			done
+		else
+			log "could not read UEFI entries; leaving existing entries alone"
+		fi
+	fi
+	if in_target efibootmgr --create --disk "$disk" --part 1 --label "$label" \
+		--loader '\EFI\systemd\systemd-bootx64.efi' >/dev/null; then
+		log "UEFI boot entry registered for $disk"
+	else
+		log "UEFI boot entry refused by firmware; using the signed fallback loader"
+	fi
+}
+
 # run_install: the install itself, once cmd_run has refused what it must refuse. Everything
 # it needs is in the variables cmd_run has set.
 run_install() {
@@ -1685,11 +2107,17 @@ run_install() {
 	fi
 
 	log "keyboard layout of the installed system: $(keyboard_label "$keyboard")"
+	log "time zone of the installed system: $(zone_text "$timezone_val" "$keyboard")"
 
 	firmware_pick
 	printf '%s\n' "$fw_text"
-	firmware_available
+	desktop_pick run
+	if [ -n "$desktop_packages" ]; then log "with the desktop"; else log "without the desktop: a text session"; fi
+	picks_available
 
+	# Keep only the old ESP's identity, before lay_out erases it. No NVRAM
+	# change is made until the new disk is installed and verified.
+	old_esp_partuuid=$(esp_partuuid "$disk")
 	log "laying out $disk (os-data-init, D04.12)"
 	lay_out
 
@@ -1700,13 +2128,12 @@ run_install() {
 
 	log "installing packages into $target (apk --root)"
 	i=0
-	# base_packages/NETWORK_PACKAGES/DOAS_PACKAGES/LOGIN_PACKAGES/fw_packages/extra_pkgs: deliberately
-	# unquoted, one word (package name) per apk argument - all are space-separated lists, never a single
-	# glob-able path. What two of the lists name is installed once.
-	# shellcheck disable=SC2086
+	# Deliberately unquoted: one word (package name) per apk argument, never a single glob-able
+	# path. The same words picks_available has asked for.
+	# shellcheck disable=SC2046
 	until apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
 		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
-		add $(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES $fw_packages $extra_pkgs
+		add $(package_set)
 	do
 		i=$((i + 1))
 		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"
@@ -1737,28 +2164,11 @@ FSTAB
 	log "initramfs + UKI"
 	luksuuid=$(uuid_of "$root")
 	[ -n "$luksuuid" ] || die "no LUKS UUID for $root"
-	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw"
+	install_machine_keys
+	# D09.11: lockdown=integrity awaits the kernel capability check (T09.5).
+	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on"
 
-	log "boot loader (systemd-boot)"
-	mkdir -p "$target/boot/efi/EFI/BOOT" "$target/boot/efi/EFI/systemd" "$target/boot/efi/loader/entries"
-	cp "$target/usr/lib/systemd/boot/efi/systemd-bootx64.efi" "$target/boot/efi/EFI/BOOT/BOOTX64.EFI"
-	cp "$target/usr/lib/systemd/boot/efi/systemd-bootx64.efi" "$target/boot/efi/EFI/systemd/systemd-bootx64.efi"
-	cat > "$target/boot/efi/loader/loader.conf" <<LOADERCONF
-default $PRODUCT_ID.conf
-timeout 0
-console-mode keep
-editor no
-LOADERCONF
-	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID.conf" <<ENTRY
-title $PRETTY_NAME
-efi ${BOOT_IMAGE#/boot/efi}
-ENTRY
-	# The image a later kernel replaced (T02.18). There is none yet: the loader leaves out an
-	# entry whose file is missing, and starts this one if the first one's is.
-	cat > "$target/boot/efi/loader/entries/$PRODUCT_ID-previous.conf" <<ENTRY
-title $PRETTY_NAME (previous kernel)
-efi ${BOOT_IMAGE#/boot/efi}.bak
-ENTRY
+	install_boot_loader
 
 	log "hostname, runlevels, console"
 	echo "$hostname_val" > "$target/etc/hostname"
@@ -1777,12 +2187,7 @@ ENTRY
 	# end and be started again for ever.
 	if [ "$serial_console" = yes ]; then sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"; fi
 
-	if [ -n "$timezone_val" ] && [ -f "$target/usr/share/zoneinfo/$timezone_val" ]; then
-		ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
-		echo "$timezone_val" > "$target/etc/timezone"
-	elif [ -n "$timezone_val" ]; then
-		log "timezone '$timezone_val' not found under $target/usr/share/zoneinfo, skipping"
-	fi
+	install_timezone
 
 	log "user account: $user_val"
 	chroot "$target" adduser -D -h "/home/$user_val" -s /bin/bash "$user_val"
@@ -1797,6 +2202,7 @@ ENTRY
 
 	log "the login on the first console"
 	install_login
+	install_desktop
 	install_netstate
 
 	log "network at boot, the package front door (ao), the lookup for missing commands, and what an agent reads about this system"
@@ -1805,8 +2211,10 @@ ENTRY
 	install_network
 	install_ao
 	install_doas
+	install_priv
 	install_power
 	install_mise_profile
+	install_boxes
 	install_diskwatch
 	install_commands
 	install_agent_state
@@ -1815,8 +2223,15 @@ ENTRY
 	log "/etc as a git repository (one commit, the installed package set)"
 	seed_etc_git
 	carry_wifi
+	register_boot_loader
 
 	release_target || die "could not unmount $target or close $INSTALL_MAP cleanly"
+	if [ -n "$background" ]; then
+		(umask 077 && echo "$priv_words" > "$STATE_DIR/priv-words")
+	else
+		log "note these three words, they are not shown again: $priv_words"
+		log "  a question for your password on console 12 that does not have them is a false one"
+	fi
 	log "done; $disk is ready to boot"
 	exit 0
 }
@@ -2183,6 +2598,29 @@ cmd_keyboard_ready() {
 	die "this keyboard has the layout $kr now, and the one chosen is $(cmd_show keyboard): type the name of the one you want"
 }
 
+cmd_timezone() {
+	WIZARD=1
+	install_open timezone
+	case ${1:-} in
+		--proposed)
+			words=$(zone_proposed "$(state_get keyboard)")
+			[ -n "$words" ] || die "timezone: the keyboard layout suggests none; type a city or a country" ;;
+		--name=*) words=${1#*=} ;;
+		*) words=$* ;;
+	esac
+	[ -n "$words" ] || die "timezone: type a city or a country"
+	zone_pick "$words" ""
+	state_set timezone "$timezone_val"
+	state_set said "ok: the time zone is $timezone_val"
+	log "time zone of the installed system: $timezone_val"
+	exit 0
+}
+
+cmd_timezones() {
+	if [ $# -eq 0 ]; then cut -f 1 "$ZONES"; else zone_find "$*"; fi
+	exit 0
+}
+
 cmd_keyboards() {
 	[ $# -eq 0 ] || die "keyboards: takes no argument"
 	/usr/libexec/os/keyboard list
@@ -2204,22 +2642,26 @@ cmd_answers() {
 	a_tz=$(toml_get timezone "$f")
 	a_extra=$(toml_get packages_extra "$f")
 	a_serial=$(toml_get serial_console "$f")
+	a_desktop=$(toml_get desktop "$f")
 	a_keyboard=$(toml_get keyboard "$f")
 	[ -z "$a_host" ] || valid_host "$a_host" || die "answers: not a host name: $a_host"
 	[ -z "$a_user" ] || valid_user "$a_user" || die "answers: not a user name: $a_user"
 	[ -z "$a_pass" ] || [ -s "$a_pass" ] || die "answers: no such passphrase_file: $a_pass"
 	[ -z "$a_upass" ] || [ -s "$a_upass" ] || die "answers: no such user_password_file: $a_upass"
 	yes_or_no "$a_serial" || die "answers: serial_console is yes or no, not '$a_serial'"
+	yes_or_no "$a_desktop" || die "answers: desktop is yes or no, not '$a_desktop'"
 	[ -z "$a_keyboard" ] || keyboard_known "$a_keyboard" "answers: "
+	[ -z "$a_tz" ] || zone_pick "$a_tz" "answers: "
 	# One chosen on the first screen counts.
 	if [ -n "$a_keyboard" ] && [ -z "$(state_get keyboard)" ]; then keyboard_use "$a_keyboard"; fi
 	[ -z "$a_host" ] || state_set hostname "$a_host"
 	[ -z "$a_user" ] || state_set user "$a_user"
 	[ -z "$a_pass" ] || state_set passphrase_file "$a_pass"
 	[ -z "$a_upass" ] || state_set user_password_file "$a_upass"
-	[ -z "$a_tz" ] || state_set timezone "$a_tz"
+	[ -z "$a_tz" ] || state_set timezone "$timezone_val"
 	[ -z "$a_extra" ] || state_set packages_extra "$a_extra"
 	[ -z "$a_serial" ] || state_set serial_console "$a_serial"
+	[ -z "$a_desktop" ] || state_set desktop "$a_desktop"
 	if [ -n "$(toml_get disk "$f")$(toml_get confirm_name "$f")" ]; then
 		log "answers: disk and confirm_name are not taken from $f; the disk step asks for them"
 	fi
@@ -2250,7 +2692,15 @@ cmd_set() {
 				*) die "set luks: on or off, not '$2'" ;;
 			esac ;;
 		serial_console) yes_or_no "$2" || die "set serial_console: yes or no, not '$2'" ;;
-		disk | keyboard | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
+		desktop)
+			WIZARD=1
+			desktop=$2
+			desktop_pick "set desktop"
+			state_set said ""
+			state_set desktop "$2"
+			[ "$2" != yes ] || state_set said "the desktop: $(desktop_size)"
+			exit 0 ;;
+		disk | keyboard | timezone | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
 			die "set: $1 has a verb of its own (installer help)" ;;
 	esac
 	state_set "$1" "$2"
@@ -2330,7 +2780,10 @@ disk_size() {
 # os-data-init knows how to tell (T04.12) and refuses that disk itself, too. The answer
 # does not change while the disk stays plugged in, and finding it can mean mounting a
 # partition read-only: once the wizard has made $STATE_DIR it is kept there, per disk as
-# the kernel numbers it (diskseq: a disk plugged in again is a new one).
+# the kernel numbers it (diskseq: a disk plugged in again is a new one). Also true, and not
+# kept, if it cannot be told (status 2, as of a disk that just went away, or one with a sector
+# that cannot be read where the answer is): no disk is offered for erasing on a question that
+# failed (F141).
 live_medium() {
 	lm_seq=$(cat "/sys/block/$1/diskseq" 2>/dev/null || true)
 	lm_file=
@@ -2345,7 +2798,9 @@ live_medium() {
 	# mount a partition of it, and with a partition open the kernel refuses the new partition
 	# table os-data-init has just written (F64). A disk not known by then is not listed.
 	if install_locked; then return 0; fi
-	if /usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" >/dev/null 2>&1; then lm=yes; else lm=no; fi
+	lm_rc=0
+	/usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" >/dev/null 2>&1 || lm_rc=$?
+	case $lm_rc in 0) lm=yes ;; 1) lm=no ;; *) return 0 ;; esac
 	if [ -n "$lm_file" ] && mkdir -p "$STATE_DIR/live" 2>/dev/null; then
 		echo "$lm" > "$lm_file"
 	fi
@@ -2485,11 +2940,12 @@ cmd_summary() {
 }
 
 cmd_show() {
-	[ $# -eq 1 ] || die "show: usage: installer show keyboard|network|disk|luks|user|install"
+	[ $# -eq 1 ] || die "show: usage: installer show keyboard|timezone|network|disk|luks|user|desktop|install"
 	case $1 in
 		keyboard)
 			k=$(state_get keyboard)
 			keyboard_label "${k:-us}" ;;
+		timezone) zone_text "$(state_get timezone)" "$(state_get keyboard)" ;;
 		network)
 			if net_online; then
 				echo "online: the package mirror answers"
@@ -2513,6 +2969,12 @@ cmd_show() {
 			f=$(state_get user_password_file)
 			if [ -n "$f" ] && [ -s "$f" ]; then p="password recorded"; else p="password not typed yet"; fi
 			echo "user ${u:-(none yet)}, hostname ${h:-$PRODUCT_ID}, $p" ;;
+		desktop)
+			d=$(state_get desktop)
+			case ${d:-$DESKTOP_DEFAULT} in
+				yes) echo "yes: windows, a terminal and the launcher after the login" ;;
+				*) echo "no: the launcher on the text console after the login" ;;
+			esac ;;
 		install)
 			case $(install_status) in
 				'') echo "not started" ;;
@@ -2533,12 +2995,13 @@ cmd_log() {
 	exec tail -n +1 -f "$STATE_DIR/install.log"
 }
 
-# cmd_recovery_key: the second key of the encrypted disk (D04.3), made by the install and
-# kept nowhere but in $STATE_DIR, which is gone with the next restart: shown only here.
-cmd_recovery_key() {
+# cmd_once <file> [<what it is for>]: what the install made and leaves in $STATE_DIR, which is
+# gone with the next restart: shown only here. The recovery key is the second key of the
+# encrypted disk (D04.3); the words are those of install_priv.
+cmd_once() {
 	# Only of an install that ended well: the key of a failed one opens nothing worth keeping.
-	if [ "$(install_status)" = "done" ] && [ -s "$STATE_DIR/recovery-key" ]; then
-		cat "$STATE_DIR/recovery-key"
+	if [ "$(install_status)" = "done" ] && [ -s "$STATE_DIR/$1" ]; then
+		echo "$(cat "$STATE_DIR/$1")${2:-}"
 	else
 		echo "made by the install, shown when it has ended"
 	fi
@@ -2570,7 +3033,7 @@ cmd_help() {
 		network) echo "network: Ethernet connects by itself; Wi-Fi needs NetworkManager on the medium. The step can be skipped, but the install itself downloads packages (installer net-state to check)." ;;
 		disk) echo "disk: pick the disk to erase; type its exact name to choose it (installer plan --disk <disk> to preview, with the firmware picked for this machine; nothing is changed). The medium this installer runs from is not listed." ;;
 		luks) echo "luks: the disk-encryption passphrase, asked twice on the terminal, never shown; the disk is always encrypted." ;;
-		user) echo "user: the one account's name and password (asked on the terminal), plus the hostname." ;;
+		user) echo "user: the one account's name and password (asked on the terminal), plus the hostname and the time zone (type a city or a country; UTC without one)." ;;
 		agent) echo "agent: optional; this version leaves the agent for the installed system." ;;
 		model) echo "model: optional local model; this version downloads none." ;;
 		install) echo "install: installer run erases the chosen disk and installs; nothing is undoable past this point. Afterwards: take the installation medium out and restart." ;;
@@ -2583,7 +3046,7 @@ cmd_help() {
 # dispatch
 # ---------------------------------------------------------------------------
 
-[ $# -ge 1 ] || die "usage: installer {plan,run,answers,keyboard,keyboard-ready,keyboards,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
+[ $# -ge 1 ] || die "usage: installer {plan,run,answers,keyboard,keyboard-ready,keyboards,timezone,timezones,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
 sub=$1
 shift
 case $sub in
@@ -2593,6 +3056,8 @@ case $sub in
 	keyboard) cmd_keyboard "$@" ;;
 	keyboard-ready) cmd_keyboard_ready "$@" ;;
 	keyboards) cmd_keyboards "$@" ;;
+	timezone) cmd_timezone "$@" ;;
+	timezones) cmd_timezones "$@" ;;
 	next) cmd_next "$@" ;;
 	step) cmd_step "$@" ;;
 	ask) cmd_ask "$@" ;;
@@ -2613,7 +3078,8 @@ case $sub in
 	summary) cmd_summary "$@" ;;
 	show) cmd_show "$@" ;;
 	log) cmd_log "$@" ;;
-	recovery-key) cmd_recovery_key "$@" ;;
+	recovery-key) cmd_once recovery-key ;;
+	priv-words) cmd_once priv-words " - a question for your password on console 12 without them is false" ;;
 	reboot | poweroff) cmd_power "$sub" ;;
 	help) cmd_help "$@" ;;
 	*) die "unknown subcommand: $sub" ;;

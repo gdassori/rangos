@@ -38,7 +38,9 @@
 # A failure says what is on the ESP after it, and ends with status 1, which kernel-hooks
 # repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
 # transaction of apk).
-# Nothing secret is read here: the ESP can be read by whoever holds the disk.
+# The machine db key is read only by root to sign the validated image; only the signed PE
+# goes onto the ESP, which can be read by whoever holds the disk. Missing or unusable
+# signing material is a failure, never an unsigned replacement (T09.13).
 #
 # One word of the kernel command line is this program's own (T08.1, D08.1): os.unlock=ask. It
 # is put into an image whose initramfs was looked at and can open the root with the typed
@@ -55,6 +57,8 @@ OLD=$IMAGE.bak
 # The one place of the kernel command line: written by the installer, read here. Lines that
 # start with "#" are left out, the others are joined.
 CMDLINE=/etc/kernel/cmdline
+# The installer substitutes the product ID once, as the target uses Alpine os-release.
+SIGNING_DIR=/etc/@PRODUCT_ID@/secrets
 RELEASE=/usr/share/kernel/$FLAVOR/kernel.release
 STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 MODULES=/lib/modules
@@ -285,6 +289,17 @@ make_image() {
 	# shellcheck disable=SC2086
 	objcopy -O binary --only-section=.initrd "$tmp/image" "$tmp/initrd" &&
 		cat $microcode "$tmp/initramfs" | cmp -s - "$tmp/initrd" || fail "the image of kernel $ver does not hold its initramfs"
+
+	# The signature covers the command line and initrd already checked above (D02.9,
+	# D09.15). Do not touch the working images if the signature cannot be made or
+	# verified against this machine's own db certificate.
+	[ -s "$SIGNING_DIR/db.key" ] && [ -s "$SIGNING_DIR/db.crt" ] ||
+		fail "no machine db signing material in $SIGNING_DIR"
+	sbsign --key "$SIGNING_DIR/db.key" --cert "$SIGNING_DIR/db.crt" --output "$tmp/signed.efi" "$tmp/image" > "$tmp/sign.log" 2>&1 ||
+		{ cat "$tmp/sign.log" >&2; fail "cannot sign the image of kernel $ver"; }
+	sbverify --cert "$SIGNING_DIR/db.crt" "$tmp/signed.efi" > "$tmp/sign.log" 2>&1 ||
+		{ cat "$tmp/sign.log" >&2; fail "cannot verify the signed image of kernel $ver"; }
+	mv -f "$tmp/signed.efi" "$tmp/image" || fail "cannot select the signed image of kernel $ver"
 
 	# On the ESP: beside, compare, rename.
 	mkdir -p "${IMAGE%/*}"

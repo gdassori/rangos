@@ -21,7 +21,7 @@ include /home
 # The whole /etc tree with its git history, /etc/PRODUCT_ID/secrets included: the snapshot is
 # encrypted on this machine before it leaves it.
 include /etc
-# Machine state: hostname, localtime, firmware, local-model, priv-allow.list, backup config.
+# Machine state: hostname, localtime, firmware, local-model, priv/allow.list, backup config.
 include /var/lib/PRODUCT_ID
 
 # --- not a rule: .claude/.credentials.json, the login token of the agent, is tied to this
@@ -52,9 +52,25 @@ exclude /var/lib/PRODUCT_ID/.first-run
 # File system UUIDs of this disk.
 local /etc/fstab
 local /etc/crypttab
+# The same UUID on the command line that goes into every boot image made here.
+local /etc/kernel/cmdline
+# The keys this machine signs its boot images with: its firmware trusts these and no others.
+local /etc/PRODUCT_ID/secrets/PK.key
+local /etc/PRODUCT_ID/secrets/PK.crt
+local /etc/PRODUCT_ID/secrets/KEK.key
+local /etc/PRODUCT_ID/secrets/KEK.crt
+local /etc/PRODUCT_ID/secrets/db.key
+local /etc/PRODUCT_ID/secrets/db.crt
+# How far the check of a downloaded image has come (os-verify): it only goes up, and an old
+# snapshot would make it accept an old image or a revoked key again.
+local /var/lib/PRODUCT_ID/os-verify/rollback-floor
+local /var/lib/PRODUCT_ID/os-verify/trust-epoch
 # Identity of this machine.
 local /etc/machine-id
 local /etc/ssh/ssh_host_*
+# The three words of `rang priv`, and what its log on this machine ends with (D06.8).
+local /var/lib/PRODUCT_ID/priv/words
+local /var/lib/PRODUCT_ID/priv/log.head
 
 # --- retention (D04.11) ---
 keep daily 7

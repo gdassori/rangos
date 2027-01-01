@@ -68,6 +68,13 @@ for last in "$@"; do :; done
 case $me in
 	mountpoint) grep -qxF -- "$last" $F/mounts; exit ;;
 	ip) echo "default via 192.0.2.1 dev eth0"; exit 0 ;;
+	# The disk is a blank one, and all of it can be read (test/boot-medium.sh has the others).
+	blockdev) case $1 in --getss) echo 512 ;; *) echo 1073741824 ;; esac; exit 0 ;;
+	dd)
+		case "$*" in *if=/dev/vdq*) ;; *) exec busybox dd "$@" ;; esac
+		of= bs= count=
+		for a; do case $a in of=* | bs=* | count=*) eval "$a" ;; esac; done
+		head -c $((bs * count)) /dev/zero > "${of:-/dev/stdout}"; exit ;;
 	getent | modprobe | mdev | partprobe | blkid | lsof) exit 0 ;;
 esac
 [ "$me $*" != "os-data-init --is-boot-medium /dev/vdq" ] || exit 1
@@ -102,7 +109,7 @@ esac
 exit 0
 STUB
 chmod 755 /stub/stand-in
-for n in mountpoint ip getent modprobe mdev partprobe blkid lsof mount umount cryptsetup sgdisk \
+for n in mountpoint blockdev dd ip getent modprobe mdev partprobe blkid lsof mount umount cryptsetup sgdisk \
 	mkfs.vfat mkfs.ext4 apk chroot; do ln -s stand-in /stub/$n; done
 export PATH=/stub:/usr/sbin:/usr/bin:/sbin:/bin
 stub_layout() { ln -sf /stub/stand-in /usr/libexec/os/os-data-init; }
@@ -276,7 +283,7 @@ snapshot() {
 }
 # first <mode>: an inert install that waits in its `apk`; $first is its process.
 first() {
-	fresh; good; installer set timezone none; : > $F/hold.apk
+	fresh; good; installer set nothing none; : > $F/hold.apk
 	if [ "$1" = background ]; then
 		run_it background
 	else
@@ -299,7 +306,7 @@ stop_first() { rm -f $F/hold.apk; wait_until lock_free; wait_until released; }
 
 # While the first one lays the disk out there is no mount and no mapping yet: only the lock
 # can refuse the second.
-fresh; good; installer set timezone none; : > $F/hold.os-data-init
+fresh; good; installer set nothing none; : > $F/hold.os-data-init
 ( run_it synchronous; echo $rc > $F/rc ) &
 wait_until [ -s $F/ppid.os-data-init ]; first=$(cat $F/ppid.os-data-init)
 second "synchronous (in its layout)" synchronous
@@ -310,12 +317,12 @@ first background
 second background background
 second background synchronous
 slow=
-for v in "plan --disk /dev/vdq" "show install" "disks" "summary" "said" "recovery-key" "get user"; do
+for v in "plan --disk /dev/vdq" "show install" "disks" "summary" "said" "recovery-key" "priv-words" "get user"; do
 	timeout 3 installer $v > $F/verb 2>&1 || slow="$slow '$v'"
 	if [ "$v" = "show install" ] && ! grep -q '^running' $F/verb; then slow="$slow '$v': $(cat $F/verb)"; fi
 done
 timeout 1 installer log > $F/verb 2>/dev/null; grep -q "install onto" $F/verb || slow="$slow 'log'"
-if [ -z "$slow" ]; then ok "the verbs that only read answer while the install runs (plan, show, disks, summary, said, recovery-key, get, log)"; else bad "verbs that failed or waited while the install runs:$slow"; fi
+if [ -z "$slow" ]; then ok "the verbs that only read answer while the install runs (plan, show, disks, summary, said, recovery-key, priv-words, get, log)"; else bad "verbs that failed or waited while the install runs:$slow"; fi
 holds() { ls -l "/proc/$1/fd" 2>/dev/null | grep -c installer.lock; }
 if [ "$(holds "$first")" -ge 1 ] && [ "$(holds "$(cat $F/pid.apk)")" = 0 ]; then ok "the install holds the lock's descriptor, the program it runs does not"; else bad "the install holds the lock's descriptor ($(holds "$first")), the program it runs does not ($(holds "$(cat $F/pid.apk)"))"; fi
 

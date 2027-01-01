@@ -63,6 +63,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   session").
 - The serial console used by the test harness stays a root autologin only when the kernel cmdline has
   `os.test=1` (closes F4; area 2 carries the flag, now on the installed-system's cmdline too, X21.3).
+  Without it the serial line of the medium asks for a login that lets nobody in: the build locks every
+  account, root's included (F152). The first two consoles of the screen need none.
 - Rejected: getty autologin (no PAM session, no `XDG_RUNTIME_DIR` through elogind); always-ask login (friction
   after LUKS); `agetty` + `login` (no greetd `initial_session`); keeping tmux as the boot-time
   `initial_session` (X21.9 explicitly retires this, T08.8).
@@ -152,6 +154,43 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     runlevel. Whatever is slow there is waited for, and a
     service that never comes back keeps every login away, on this console as on the others, whose gettys have
     always been started in the same way.
+- The desktop on an installed system (T08.22, 2026-12-28).
+  - What it is. Its packages are those of `PACKAGES_desktop` that no other list brings, in
+    `/usr/share/PRODUCT_ID/desktop.packages`, which `build.sh` writes from the recipe; the installer
+    (`desktop = "yes"`, D11.1) and `ao add PRODUCT_ID-desktop` / `ao rm PRODUCT_ID-desktop` read it. **That name
+    becomes the real meta package (X21.4) once the repository of the project is published (T11.18)**: until then
+    `ao` puts the packages of the list in its place, and nothing else changes for the user then. `ao rm` of the name
+    takes every package of the list that `/etc/apk/world` has, also one that was asked for by its own name, and its
+    plan says so. The move to the real package has to put its name into `/etc/apk/world` where all of the list is
+    there, and take out the names of the list in the same commit, but for those the person wants to keep by name:
+    or they stay when the package goes. The session files
+    (`session-sway`, the configurations, the wallpapers where the medium has them; without them the ground is
+    the colour of the theme) are on every installed system, also one without the desktop, so that adding the
+    packages later is all there is to it.
+  - Which session a login gets is asked at each login, by `session-tty`, and set nowhere: the desktop where sway
+    and `session-sway` are, or else the text session. `os-greetd` and the account's shell are as before.
+  - A desktop that ends with status 0 (a logout) or is told to end (HUP, INT, TERM) ends the session. Any other end
+    leads to the text session in the same login, with one line above the box: "The desktop did not start (status N)"
+    or "The desktop ended (status N)", and where its log is. What tells the two apart is a mark that sway leaves
+    when it has a screen and has read its configuration. The desktop is not started again before the next login,
+    so there is no loop.
+  - A machine without a graphics card. sway waits ten seconds for one and then ends. `session-tty` says on the
+    console that the desktop is being started, and, if `/dev/dri` has no card, that a text session comes if none does
+    in ten seconds. Measured in a virtual machine without one: sway gives up after 10.2 s, and the text session is there
+    13.5 s after the login (under emulation). The wait is kept although `simpledrm` is in the kernel: when the driver of the card takes
+    over from it, the first card is gone before its own is there, and that can take seconds; and firmware that
+    leaves no framebuffer gives simpledrm nothing. That no machine needs the wait can therefore not be shown (from how
+    the kernel works; not measured on hardware).
+  - `ao rm` refuses to take `sway` away while a sway runs. The running one would go on, but its keys, its launcher
+    and the question before leaving start programs of those packages: no terminal, and no way out. The refusal
+    says to log out and do it on a text console.
+  - bluez is installed and its service is not enabled (F138): nothing of the desktop uses it yet, and it is a
+    daemon of root's that listens to a radio.
+  - Tests: `test/installer-desktop.sh` (the choice, no VM), `test/session-sway.sh` (the ends of a session, no VM),
+    `test/desktop-installed.sh` (one install, two machines).
+  - The film of a run (ruling 1.44) shows this session. Its disk is installed from the core-hw image, for the wallpapers.
+    That costs the test nothing that counts: core-hw starts as fast as core-vm (D10.8), and during an install with the
+    desktop and a browser 1.5 of the machine's 2 GiB of memory stay free.
 - Test: `test/greetd.sh` (one install; the disk, a copy of it on an unencrypted root, and the live image without
   `os.test=1`), with keys typed at the machine's keyboard and the console read back.
 
@@ -246,12 +285,58 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   (`exec os-launcher --resident --show`), resident for the whole session, shown at session start in its home
   state and toggled by the launcher key (D08.9). An empty sway with nothing to type into is no longer the
   first screen. Nothing else in this decision changes.
+- Built by T08.3 (`cli/data/session/session-sway`, `sway.config`, `foot.ini`; `build.sh` installs them where there is a
+  sway). Changed there, with the reason:
+  - sway is not `exec`ed: the script waits for it and then ends the bus. With lingering on (the boxes, area 5) the directory
+    outlives the login, and the address would be taken at the next one. The script ends with sway's status.
+  - What sway and its programs say goes to `~/.local/state/PRODUCT_ID/sway.log`, the one of the last session: on the
+    console it showed for a moment between sway and the login screen.
+  - The bus (review of T08.3, 2026-12-28). sway starts only once our own `dbus-daemon` has written that it listens (10 s
+    at most); if it does not, there is no desktop, and a line on the console says why. dbus-daemon takes the address of
+    another bus without a word. **A second desktop session of the same account is refused** while the first runs: the
+    script holds a lock (`$XDG_RUNTIME_DIR/session-sway.lock`) from its start to its end, and its bus holds it too, so
+    that after a KILL of the script there is a session for as long as that bus lives, whether it listens already or not;
+    a service that the bus starts does not get it. It also looks whether another bus listens at the address. The reason:
+    on one bus the portals and the notifications of both would show in the first, and its end would take the bus from
+    the second. A socket nobody listens on is replaced. A TERM or HUP to the script ends its sway and its bus, and waits
+    for both; no other bus is touched. Tested without a VM by `test/session-sway.sh`.
+  - All of the script runs in the environment of the login shell, `rang theme` as well as sway. The configuration directory
+    is `XDG_CONFIG_HOME` if that is absolute, else `~/.config`, for `rang theme`, sway, swaynag and foot alike. foot's
+    own file cannot name a variable: when the directory is another one, the session gives foot a file with the path in it,
+    in `$XDG_RUNTIME_DIR/PRODUCT_ID/xdg`, first in `XDG_CONFIG_DIRS`.
+  - **The first keys after a change of console (F149, 2026-12-28).** They were lost, after each question on console 12 too.
+    The cause is in wlroots (0.20.2, the libinput backend): when the session is active again it calls `libinput_resume`,
+    which opens the devices and queues that they are there, and nobody reads that queue until libinput's descriptor has
+    something new. So sway had no keyboard until the next key, however long that took; that key reached no window, nor did
+    those behind it until the window had taken the new keyboard (up to 0.3 s under emulation). They went nowhere: the
+    keyboard of sway's console is off (`K_OFF`), and none of them was in the queue of that console. Decision: `os-privd`,
+    which runs as root and has to do with consoles already, watches `/dev/input` (inotify) and sends a `change` uevent of
+    an input device after each opening of one; libinput has bound its udev socket before it opens the first, so the uevent
+    is there to be read when it is done. It changes nothing else, needs no clock and works for every change of console,
+    not only for a question. To be taken out when wlroots reads the queue itself.
+    What is typed before sway has its devices again (0.5 s under emulation) still goes nowhere.
+    When the watch cannot be had or ends (the kernel removes `/dev/input` with the last input device), the daemon says so
+    in the system log, once for each cause, and tries again after 1 s, then at longer and longer intervals up to 60 s, for
+    as long as it runs; that it works again is logged too. Until then the first keys may be lost as before, and requests
+    and questions are not affected.
+  - `rang theme` writes the colours of sway, foot and swaynag anew before each session, and names the wallpaper of the
+    theme, which `swaybg` draws. `swaybg` and `font-dejavu` are packages of the desktop now: without a font foot
+    opens no window.
+  - The vendor configuration has the keys of D08.9 whose program exists. Not there yet: `os-display` (the scale is what
+    `rang ui scale` says), `os-session-audio`, idle and lock, notifications.
+  - Where the configuration is (T08.22, 2026-12-28; it was in `/etc/sway` and `/etc/xdg/foot`). Those are files of the
+    packages sway and foot: on an installed system `apk` would leave its own beside ours as `.apk-new`, or ours
+    would be a change in the git of `/etc` that nobody made. So nothing of the desktop is written to `/etc`:
+    `session-sway` starts sway with `/usr/share/PRODUCT_ID/sway/config`, and puts `/usr/share/PRODUCT_ID/xdg` first in
+    `XDG_CONFIG_DIRS` for foot. For every account of a machine, the administrator has `/etc/sway/config.d/*`, which
+    that file includes last. A user's own `~/.config/sway/config` (or `~/.sway/config`) counts alone; it can include
+    the file of the product and overrule it. foot does the same with `~/.config/foot/foot.ini`.
 - `session-sway` (script in the overlay) does, in order: export `XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP=sway`, `XDG_SESSION_DESKTOP=sway`; require `XDG_RUNTIME_DIR` from elogind (abort with a message
   otherwise); start `dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus --nofork --nopidfile`
   and export `DBUS_SESSION_BUS_ADDRESS` to that fixed address (boxes and portals find it without negotiation);
   start `os-session-audio` (D03.10); `exec sway --unsupported-gpu` is NOT used; `exec sway`.
-- Vendor config `/usr/share/PRODUCT_ID/sway/config`; `/etc/sway/config` is a one-line `include`; the user's
+- Vendor config `/usr/share/PRODUCT_ID/sway/config` (as built: started with it by `session-sway`, see above); the user's
   `~/.config/sway/config` (on `/home`, the installed root) includes the vendor file and overrides. Output scale is
   chosen by `os-display` from the panel's physical size: scale = clamp(round(dpi/96 x 4)/4, 1, 2.5)
   (sway supports fractional scale); the user can pin it.
@@ -262,7 +347,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   (the user opts in). Lock uses the account password (PAM).
 - Xwayland: not installed (1.7 MiB, not needed by Chromium Wayland); boxes that need X use their own.
 - Evidence: sizes `apk info -s`: sway 496 KiB, foot 479, grim 38, slurp 38, wl-clipboard 77, mako 112, swaylock 64, swayidle 30.
-  The whole graphics set is dominated by Mesa (D03.11). Behaviour NOT verified: T08.3.
+  The whole graphics set is dominated by LLVM and Mesa (D03.11). Verified by T08.3 (`test/desktop.sh`, `test/session-sway.sh`): a login
+  reaches sway on a virtio-gpu card, foot opens with its key, grim takes a picture.
 - Rejected: seatd + profile snippet (D03.3); `dbus-run-session` (random socket path breaks boxes); a display manager other than greetd.
 
 ### D08.4 Terminal, notifications, clipboard
@@ -272,6 +358,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   exists or if it fails its budget, the launcher itself (`app_id` `PRODUCT_ID.launcher`, floating).
 - Terminal: foot (479 KiB; server mode `foot --server` started by the session so new windows open in ~ms). `foot-terminfo`
   in the core. Default font DejaVu Sans Mono 11 (D08.7).
+- As built (T08.5): `mako`, `libnotify` (`notify-send`) and `wl-clipboard` are packages of the desktop: 112, 74 and
+  77 KiB installed, and nothing else comes with them (`apk --simulate` on the desktop set, 131 to 134 packages). sway
+  starts mako with the colours that `rang theme` writes, and a notification stays for 10 s (by itself mako keeps
+  them for ever; `makoctl history` has the last ones). The agent has no `wl-copy`: it asks (D08.5).
 - Notifications: mako, speaking the standard `org.freedesktop.Notifications` on the session bus, so Chromium
   and boxed apps work unmodified. Agent and OS messages use `notify-send`. Views can show the history via
   `makoctl history` (area 7 may wrap it). Rejected: notifications as views (boxed and browser apps could not use them).
@@ -287,22 +377,45 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 
 | Operation | Helper | Default | Grant |
 |---|---|---|---|
-| Screenshot of one window or region | `rang shot --window <id> / --region` (grim + slurp) | ask each time | per session for the same window |
-| Screenshot of whole output | `rang shot --output` | ask each time, notification shows thumbnail | never persistent |
-| Read window tree and titles | `rang win list` (`swaymsg -t get_tree`, titles redacted unless granted) | ask once per session | session |
-| Focus or move its own agent window | `rang win agent ...` | allowed | n/a |
-| Launch an application | `rang open <desktop-id>` | allowed for apps already in the launcher; ask otherwise | session |
+| Screenshot of one window | `rang shot --window [<id>]` (grim) | ask each time | until that window is closed |
+| Screenshot of a region | `rang shot --region` (the person draws it with slurp, then grim) | ask each time | none |
+| Screenshot of whole output | `rang shot --output` | ask each time | never persistent |
+| Read window tree and titles | `rang win list` (without the titles), `--titles` | ask once per session, the titles apart | session |
+| Mark or move its own agent window | `rang win agent [attention / move <n>]` | allowed; it never takes the focus: what the person types at that moment, a password into a browser too, would go to the agent. It is marked as urgent, and the person goes there; a move takes neither the focus nor the view along | n/a |
+| Launch an application | `rang open <desktop-id>` | allowed for the applications of the system (`/usr/share/applications`, root's files and programs, those the launcher lists); refused otherwise | n/a |
 | Close, move or resize other windows | `rang win act ...` | ask each time | none |
 | Read clipboard | `rang clip read` | ask each time | none |
 | Write clipboard | `rang clip write` | allowed, notification | n/a |
 | Synthesize keyboard or mouse input | not provided (no `wtype`, `ydotool`) | denied | none |
 
-- Every helper logs the request to syslog `user.notice` and shows a mako notification. Images are
+- As built (T08.5, 2026-12-28). `cli/src/desk.rs` is the half of the caller, `cli/src/deskd.rs` that of `os-privd`: no
+  second daemon and no second prompt. A caller needs one thing, `/run/os/priv.sock`.
+  - `os-privd` finds the desktop itself: the sockets in `/run/user/<uid>` on which, by what the kernel says, `/usr/bin/sway`
+    of that account listens. It starts grim, slurp, `wl-paste`, `wl-copy` and `notify-send` by their absolute paths, as the
+    account and with an environment made from nothing, for 10 s at most (60 to draw a region), and reads at most 32 MiB
+    of a picture and 1 MiB of the clipboard. Only an application of `rang open` gets, of the session, the variables that say
+    where its configuration is. sway is talked to directly, with commands made of numbers.
+  - A picture and the clipboard are taken before the question: while console 12 is in front the desktop draws nothing, and so
+    what was agreed to is what is handed out. What was taken is held in memory, for the one request whose turn it is, is given
+    to nobody, and is dropped at a no, at a timeout, and when the client goes away.
+  - A yes until a window is closed holds for its `foreign_toplevel_identifier`, 128 random bits, never for its number or name;
+    a command to a window looks again after the yes whether the number is still that window, once the desktop is back on
+    the screen: while another console is in front sway has no screen, and then no window in its tree. These answers are in the memory of
+    the daemon only. `D` is a no to the verb, not to the number of one window.
+  - The program of a window is what the kernel says; its app and title are what the program says: in quotes, cut after 100
+    characters, in the question, the list, the log and the notification, where they are the title, in which nothing is markup.
+  - The question for the clipboard has the number of its characters. Neither log has its text.
+  - Without a desktop that is the answer (D03.7): exit status 0, `"available":false` and a reason.
+  - `rang win agent` does not find the window of a program in tmux, whose server belongs to no window; it says so. The window of
+    `Mod+a` has the agent without tmux.
+  - Changed: every call is in syslog, but a notification is shown only where nothing was asked (the clipboard was written, a yes
+    that was remembered): the question is the notice for the others. No thumbnail: the picture would stay on the screen, over
+    what it shows. `rang open` asks nothing about files of the user, which any program of the account can write: refused.
+- Every helper logs the request to syslog `user.notice` and shows a mako notification (see above). Images are
   written to `/home/<user>/Pictures/Screenshots/` (superseded path, was `/data/home/<user>/...`) (agent captures to `.../agent/`, deleted after 7 days).
 - Honest limit: outside the sandbox the same-uid human session is unprotected; this is a convention plus
   the sandbox boundary, not isolation between desktop apps.
-- Rejected: sway `permit/reject` per-program policy (dropped from sway 1.0 upstream; estimate, to be
-  checked in T08.5); granting the agent `SWAYSOCK` with a command filter (the IPC socket is all or nothing).
+- Rejected: sway `permit/reject` per-program policy (sway 1.12 has no such command); granting the agent `SWAYSOCK` with a command filter (the IPC socket is all or nothing).
 - The broker protocol, prompt UI and grant storage are area 6.
 
 ### D08.6 Portals and boxed GUI apps
@@ -324,7 +437,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 - Theme: one dark palette `os-dark` and one light `os-light`, defined once in `/usr/share/PRODUCT_ID/theme/palette`
   and generated into foot, sway (`client.*`), mako, swaylock and tmux by `rang theme`. Dark background `#14161b`,
   foreground `#d8dee9` (contrast about 13:1, estimate from the luminance formula; T08.6 checks all pairs at 7:1 or better).
-  Accent `#6fb1ff`, warning `#f2c94c`, error `#ff6b6b`; none of the status colours is the only signal (text
+  Accent `#6fb1ff`, warning `#f2c94c`, error `#ff8585` (T08.6, F37: at least 7:1 against both background and card); none of the status colours is the only signal (text
   labels accompany colour).
   For T08.6 (F98, 2026-12-26): foot draws `dim` text at 5.9:1 on this ground by itself. Its `dim7` has to be the
   muted text of D08.10 (`#a9b4c6`, 8.6:1, seen on a picture) and its `regular7` the foreground, or foot does not
@@ -356,11 +469,32 @@ Modifier `Mod` = Super. TTY keys use tmux (no prefix needed) as in D08.2.
 Updated by ruling 1.36 (2026-12-25, D08.10): the Launcher row is rewritten and three rows for keys inside the
 launcher are added; the launcher's full key list is in D08.10. The swap of `Mod+Space` and the agent key is
 not applied here: it is Q08.5.
+Updated by T08.18 (2026-12-28), Q08.5 (a): `Mod+Space` and `Mod+d` are the launcher's; the agent window (T08.5)
+gets `Mod+a` (bound since T08.5: a foot of its own app id, floating, in the scratchpad, with `rang agent start` in it; the key
+shows and hides it, and opens it when there is none). `rang keys [--json]` prints the bindings of the vendor configuration of
+sway, in which a line `#: <what it does>` stands before those of one action, and the keys inside the launcher,
+from the table that its `F1` shows. T08.7 compares both with this table.
+
+**Shipped binding check (T08.7).** The table below describes the design, including actions
+that are not implemented yet; it is not a claim that every row has a vendor binding.
+The exact currently shipped desktop and launcher help is recorded in
+[`docs/keys-desktop.txt`](../../docs/keys-desktop.txt) and
+[`docs/keys-tty.txt`](../../docs/keys-tty.txt). The latter is the launcher on a system
+without sway, not a listing of all tmux commands. The desktop help follows Q08.5(a):
+`Mod+Space` and `Mod+d` are the launcher; `Mod+a` is the agent window.
+The separate floating Shell, Lock, screenshot, notification, media/brightness and
+desktop Key help rows below are not vendor sway bindings yet. Keep those documented
+as planned, not as shortcuts that work today. The check compares the actual
+`rang keys` output with the two docs files, and counts all vendor `bindsym` chords
+within each mode, including the resize mode. Personal sway includes and runtime
+binding state are outside this check; `get_binding_state` reports a mode, not the
+binding table. New implemented bindings must update the docs files and pass the check.
+
 
 | Action | Desktop (sway) | TTY (tmux) |
 |---|---|---|
 | Terminal | `Mod+Return` (foot) | `M-Enter` (in tmux: new shell window; in the launcher on vt1, empty box: the account's login shell with `-l`, D08.10) |
-| Agent window (scratchpad, toggle) | `Mod+Space` (Q08.5 proposes `Mod+a`, as on the TTY) | `M-a` |
+| Agent window (scratchpad, toggle) | `Mod+a`, as on the TTY | `M-a` |
 | Launcher (superseded 2026-12-25: was "view in a floating foot"; now the launcher of D08.10) | `Mod+d` (Q08.5 proposes `Mod+Space`, keeping `Mod+d` as a second binding) | home screen of vt1; `M-Space` popup in tmux; `rang launcher` from a shell |
 | Run the selected row in a terminal (inside the launcher) | `Alt+Enter` | `M-Enter` |
 | Run row 1..9 (inside the launcher) | `Alt+1`..`9` | `M-1`..`M-9` (the launcher has the keyboard while it is open) |
@@ -602,7 +736,7 @@ for display as in D07.2's confirm modal.
 | `program`, text | TTY: the launcher leaves the alternate screen, restores the terminal modes, starts the argv as a child in its own foreground process group on the same console and waits. When the child exits the launcher redraws; if it ran under 1.5 s or exited non-zero, one line `[exit N] press a key` holds its output first. `Ctrl-Z` in a child returns to the launcher with a `suspended` row (resume or kill): one program at a time is the rule here, more than one is what `rang session` is for. Desktop: `foot` runs the same argv in a new window (through a small `os-launcher run --hold-on-fail --` shim, no shell). Inside tmux: `tmux new-window -n <name> --` plus the argv. `Alt+Enter` forces "in a terminal" for any row. |
 | `program` or `app`, GUI (a `.desktop` entry with `Terminal=false`, or the `PATH` program such an entry runs) | Desktop: started detached (`setsid`), in the session's environment, through `rang open` so D08.5's log line exists. TTY variants: such rows are not listed. |
 | `app` with `Terminal=true` | As a text program. |
-| `view` | `vw run <name>` as a text program on the TTY variants; `vw-gui <name>` on the desktop when T07.7 has delivered it, else `vw run` in foot (Q07.1). |
+| `view` | `vw run <name>` as a text program on the TTY variants; on the desktop `vw-gui <name>` in a window of its own where that is installed (T07.7), else `vw run` in foot (Q07.1). |
 | `system` | The `rang` verb of the row. `session` attaches the tmux layout; `shell` is the terminal (below); `agent` is `rang agent start`. |
 | `install · <route>` | Nothing is installed by the first Enter. The footer becomes a choice, D05.6's own: `[a] install`, `[t] try`, `Esc`. On `a` or `t` the launcher runs the argv that `ao which --json <name>` returns for that choice, as a text program (so `ao`'s own output, its password or broker prompt and its failure are in front of the user), and on exit 0 runs the command that was typed, with its arguments. `note` rows print their text; `alias` rows offer the real name. |
 | `agent` | Explicit only (X4): the row is at the bottom and is the default only when nothing else matches. Enter runs `rang agent start <id> --message <text>` (F112; it was `-- <text>`), the text as one argv element (area 6's `{prompt}` rule, D06.4), as a text program: the console, the agent window on the desktop, the `agent` window inside tmux. The row names the active agent (`claude`, `smith`, any id; which one: "As built, T08.17"); with no agent set up it reads `Set up an agent` and runs `rang agent login`. The launcher never sends text anywhere by itself and never calls `rang agent ask`. |
@@ -662,6 +796,9 @@ adds tokens to it rather than colours of its own.
   motion at all. Nothing flashes (D08.7).
 - High contrast (`rang theme contrast`): the fin becomes the solid accent, hairlines become 2 px in the
   foreground colour, the card loses its transparency.
+- Configured policy inspection (T08.20): `rang launcher query --json --state` reads the same atomic UI state as
+  `rang theme --json`; it is read-only and reports `motion_ms` and `gradient`. The foot-hosted skin uses
+  its generated palette and does not animate. This query is not a measurement of the layer surface (T08.19).
 
 **Console capabilities, measured (T08.12, 2026-12-25).** On vt1 of the booted image in the CI virtual
 machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 51787757925, the lines between
@@ -692,7 +829,9 @@ machine (kernel 7.3.11-0-virt), by `test/launcher-spike.sh`; source: CI run 5178
   foreground, SGR 30-37 for entries 0-7 and 90-97 for 8-15), 16 of 16 with the kernel's font and 16 of 16
   with `ter-v16n` (512 glyphs). `ESC ] R` restores the default. A background can name entries 0-7 only: SGR
   101 draws entry 1, not entry 9, so a token used as a background (card, selected row) has to be one of the
-  first eight entries.
+  first eight entries. T08.6 reserves slots 5 (card) and 6 (selected); normal red and green
+  (1 and 2, also bright 9 and 10) use the contrast-checked error and success tokens, so ordinary
+  diff text remains readable. Entry 12 is the launcher accent.
 - `Alt+Enter`. A program reading vt1 in raw mode gets the two bytes `1b 0d` (ESC, CR); Enter alone gives
   `0d`. `showkey -a` prints `27 0033 0x1b` and `13 0015 0x0d`. Keyboard in Unicode (UTF-8) mode, the
   kernel's default keymap (the image loads none).
@@ -784,16 +923,16 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 **As built, T08.16 (2026-12-26).**
 - The argv of the choice are the `install_argv` and `try_argv` of `ao which --json`, which has the package as
   `target` (the field `package` asked for above is not added a second time). `ao` is asked on Enter, never while
-  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. What `ao` cannot
-  install (`@box`, a route that is a stub) has no choice: the footer gives `ao`'s reason, and before Enter it says
+  typing, and by `rang launcher query --json`. A route that cannot be tried (`mise`) has no `[t]`. An entry marked
+  `@box` has no `[t]` either (since T05.9: `ao --sandbox`). What `ao` cannot
+  install (a repository it does not have) has no choice: the footer gives `ao`'s reason, and before Enter it says
   `see whether ao can install <name>`, not that it will.
 - After an install the command runs from the login `PATH` or, when it is not there, from where `ao which` finds it
   (the shims of mise). Only `a`, `t` and `Esc` answer the choice; other keys leave it.
 - System rows: `shell`, `session` and `agent` run, and since T03.4 `suspend`, `reboot` and `power off` (`rang power ...`;
-  these three ask `y/N` first). `keys` and `update` have a documented verb that does
-  nothing yet: they are listed, say `not available yet`, and are never run; `query --json` has their argv with
-  `"action":"none"`. `lock`, `display` and `network` have no verb named anywhere:
-  they say so. `log out` ends the launcher that a login started ("On the first console").
+  these three ask `y/N` first), `keys`, and since T11.17 `update` (`rang update check`, whose output stays until a key
+  is pressed). A verb that does nothing yet would be listed with `not available yet`, and never run. `lock`, `display`
+  and `network` have no verb named anywhere: they say so. `log out` ends the launcher that a login started ("On the first console").
   The table is `views/launcher/src/system.rs`; a test in `cli` fails when a verb is built and its row is not changed.
 - The whole name of a system row is that row first (F113), before any program, view or pin of that name: a person who
   typed `reboot` got `/sbin/reboot`, which asks nothing and which only root may run. The program is the next row.
@@ -844,6 +983,34 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   and a format a command). The agent gets a new window `agent`, not the one of the layout: what runs there is not
   asked to take a text. An install stays in the popup, for its questions; then the command opens its window.
 
+**As built, T08.18 (2026-12-28).** The text skin in a window of foot; tested by `test/launcher-desktop.sh`.
+- `os-launcher --resident --show` is started by sway's configuration and lasts as long as the desktop. It holds the
+  socket and starts the window: `foot --config=<launcher.ini> --app-id=PRODUCT_ID.launcher ... -- os-launcher --window`.
+  **Hidden is ended, not kept**: `hide`, `Esc` or a launch ends the window, `show` starts a new one. The box is always
+  a fresh one, and one that fails takes nothing with it; the price is the start of a foot each time.
+  From the word of the key to the picture that has the box: 1.6 s (median of five, 1.5 to 1.7) in a machine that is
+  emulated, where one look with grim takes 0.3 s of it; not measured yet on a real processor. The test prints the
+  number on every run, so CI (KVM) has it. The budget of 50 ms is that of the surface skin (T08.19), which stays.
+  `rang launcher show|hide|toggle` answers when it is done, status 1 and the reason if it is not. The launcher's keys
+  start the resident process again if it is gone. There is one of it: it holds a lock (`launcher.lock`, next to the
+  socket) from before it touches the socket until it has removed it. A second one waits 5 s, for the case that the
+  desktop was left and entered again and the first is still ending its window, and then says that it is running already.
+- The window floats in the middle of the screen, on every workspace, with the keyboard, also over a fullscreen window.
+  Changed from the fallback above: a border of 1 px in the accent colour, and DejaVu Sans Mono 13 pt with lines of
+  20 pt, so that the 76 columns are 760 px wide at scale 1. The colours are those of `rang theme`, which writes
+  `launcher.ini` for this window; the fin is in the extra colours of that terminal. The status fields are inside the card.
+- As long as nothing was used, the empty box shows one sentence and the keys: at the first login its list is empty.
+- The line at the bottom says what `Alt+Enter` and `Esc` do at that moment (a shell and hide in an empty box, in a
+  terminal and clear with a line typed); the page of the keys says for `Esc` what it does where the box is.
+- `Mod+Return` hides the launcher as well as opening foot, or the new terminal would be under the card.
+- What is chosen runs in a session of its own (`setsid`), and what it says goes to the log of the desktop session. An
+  application (`Terminal=false`) is started with the argv of its `Exec`, a text program as
+  `foot -- os-launcher run -- <argv>`, which holds the output of one that failed or was over at once, as in tmux.
+  It does not go by `rang open` (T08.5), which is for a program that cannot reach the desktop: no line in the log. `Alt+Enter` starts either in a terminal.
+- An install has such a window too, not the box, which the launcher's key would end: `run --then <line> <n>` runs the
+  command that was typed after an install that ended well.
+- `log out` on the desktop is `swaymsg exit`, and asks first: it ends every window.
+
 ## Interfaces
 
 - To 3: greetd + elogind + PAM (D03.3), dbus session path, audio start (D03.10), fonts and console font (D03.7),
@@ -881,7 +1048,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 - Q08.2: Decided 2026-12-24 (ruling 1.23): (a) v1.0 if T08.4 shows the delta under 15 MB xz; otherwise (b) v1.1.
 - Q08.3: Decided 2026-12-24 (ruling 1.23): (a) none for v1.0; (b) TTY only (`espeakup`) as a v1.1 milestone; say so on the website.
 - Q08.4: Decided 2026-12-25 (ruling 1.38): (a). The question was: is the launcher also what vt1 shows after login on the TTY variants (`core-hw`, `core-vm`)? (a) yes: `session-tty` starts the launcher, falls back to `bash -l` if it fails, the account's shell stays bash; (b) no: the TTY variants keep the bare `bash -l` of D08.1 and the launcher is desktop-only plus `rang launcher`. Recommendation: (a), the ruling says "default of the OS", not of the desktop. Built by T08.15.
-- Q08.5 (open, ruling 1.36): the launcher's key on the desktop. (a) `Mod+Space` for the launcher (as `M-Space` on the TTY), the agent window moves to `Mod+a` (as `M-a`), `Mod+d` stays as a second launcher binding; (b) keep D08.9 as approved: launcher `Mod+d`, agent `Mod+Space`. Recommendation: (a). Blocks T08.18 (the binding only).
+- Q08.5: Decided 2026-12-25 (ruling 1.38): (a), built by T08.18. The question was: the launcher's key on the desktop. (a) `Mod+Space` for the launcher (as `M-Space` on the TTY), the agent window moves to `Mod+a` (as `M-a`), `Mod+d` stays as a second launcher binding; (b) keep D08.9 as approved: launcher `Mod+d`, agent `Mod+Space`. Recommendation: (a). Blocks T08.18 (the binding only).
 - Q08.6 (open, ruling 1.36): the launcher's name. (a) no name of its own: `rang launcher`, binary `os-launcher`; (b) a short name of the user's choosing, in the line of `ao` and `smith`, with a collision check like T05.10 before it is used. Recommendation: (a) until the user gives one; a rename later touches one binary and one verb. Blocks nothing.
 
 ## Tasks
@@ -921,7 +1088,7 @@ exits non-zero under 7:1 for text pairs; `rang theme --json`, `rang theme contra
 documented fields (`test/run.sh` where possible). Out of scope: icon themes.
 
 ### T08.7 Keybinding table check
-Depends: T08.3. Done-check: `rang keys` output equals the table of D08.9 (checked by a diff against a docs file) and `swaymsg -t get_binding_state` shows no duplicate bindings.
+Depends: T08.3, T03.10. Done-check: `rang keys` output equals the table of D08.9 for shipped bindings (checked by a diff against the docs files); the vendor sway configuration has no duplicate key within a mode (counted in the file; `swaymsg -t get_binding_state` only names the mode).
 
 ### T08.8 Retired (ruling 1.25/X21.8/X21.9): "Agent-shell session on core-vm" (boot-time tmux,
 2 windows) assumed the agent-as-shell design. Replaced by `rang session` on demand (D08.2);
@@ -1007,3 +1174,8 @@ The original wallpaper family uses thin fin curves at the edges, a clear central
 the dark and light fin palettes, and fewer solid accent curves in high contrast. SVG masters
 and 2560x1440 PNGs live in `assets/wallpaper/`; the authoring tool is not installed. T08.3
 will select the appropriate PNG when the desktop session consumes these assets.
+
+### T08.22 The desktop on an installed system: packages, session files, login (D08.1, D08.3)
+Depends: T08.3, T08.18, T08.1. Done-check: in `plan/tasks.md`. The installer copies the session files and adds the packages of
+`PACKAGES_desktop`; `os-greetd` starts `session-sway` where they are, and the text session where they are not, where there is no
+graphics card, or where sway has failed. Out of scope: Chromium in the image (D02.5); portals (T08.4); lock and idle.

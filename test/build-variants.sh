@@ -56,6 +56,8 @@ if [ "${1:-}" = --check ] && [ $# -eq 2 ]; then
 fi
 [ $# -eq 0 ] || { echo "usage: $0 [--check <variant>]" >&2; exit 2; }
 
+# The outputs of this test helper are test images, not release artifacts.
+export TEST_IMAGE=1
 ./build.sh check || exit 1
 for v in $VARIANTS; do
 	[ ! -e "$(dir "$v")/$PRODUCT_ID.efi" ] || { echo "build-variants: $(dir "$v")/$PRODUCT_ID.efi is there already: not a build from scratch" >&2; exit 1; }

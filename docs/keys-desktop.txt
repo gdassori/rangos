@@ -1,0 +1,31 @@
+On the desktop (Mod is the Super key)
+  Mod+Space, Mod+d                Launcher
+  Mod+Return                      Terminal
+  Mod+a                           Agent window, shows or hides it
+  Mod+Shift+q                     Close window
+  Mod+h/j/k/l/Left/Down/Up/Right  Focus
+  Mod+Shift+h/j/k/l               Move window
+  Mod+1..9                        Workspace
+  Mod+Shift+1..9                  Move window to workspace
+  Mod+b                           Split horizontal
+  Mod+v                           Split vertical
+  Mod+s                           Layout stacking
+  Mod+w                           Layout tabbed
+  Mod+e                           Layout toggle split
+  Mod+f                           Fullscreen
+  Mod+Shift+Space                 Floating toggle
+  Mod+minus                       Scratchpad show
+  Mod+Shift+minus                 Scratchpad send
+  Mod+r                           Resize mode (then h j k l, Esc)
+  Mod+Shift+c                     Reload
+  Mod+Shift+e                     Leave the session, asks first
+In the launcher
+  Tab             complete the name; again: the next row
+  Up, Down        move (also Ctrl-p, Ctrl-n)
+  Up              in an empty box: the lines typed before
+  Enter           what the line under the list says
+  Alt+Enter       in a terminal (no agent); in an empty box: a shell
+  Alt+1 .. Alt+9  run that row
+  Ctrl-u, Ctrl-w  clear the box; delete a word
+  Esc, Ctrl-c     clear the box; in an empty box: hide (desktop), leave (terminal)
+  F1              these keys
