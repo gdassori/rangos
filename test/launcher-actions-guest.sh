@@ -72,7 +72,6 @@ sys() { # <name> <argv and the rest, as JSON, up to the match class>
 	esac
 }
 runs() { echo "\"argv\":[$1],\"action\":\"run\",\"terminal\":true,\"confirm\":${2:-false}"; }
-waits() { echo "\"argv\":[\"/usr/bin/rang\",$1],\"action\":\"none\",\"confirm\":$2,\"error\":\"rang $3 does nothing in this version: nothing was run\""; }
 none='"action":"none","error":"no command is defined for this row yet"'
 sys_bad=
 sys shell "$(runs "\"$shell\",\"-l\"")"
@@ -92,9 +91,9 @@ for name in poweroff halt shutdown; do first "$name" 'power off'; done
 [ -x /sbin/reboot ] && rang launcher query --json reboot | sed -n 2p | grep -q '"kind":"program","name":"reboot","argv":\["/sbin/reboot"\]' || sys_bad="$sys_bad /sbin/reboot"
 [ -z "$sys_bad" ] && ok "query --json: reboot, poweroff, halt and shutdown are the system's row first, and /sbin/reboot is the row after it" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
-sys keys "$(waits '"keys"' false keys)"
-sys update "$(waits '"update"' false update)"
-[ -z "$sys_bad" ] && ok "query --json: keys and update have the argv of D08.10, and say that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
+sys keys "$(runs '"/usr/bin/rang","keys"')"
+sys update "$(runs '"/usr/bin/rang","update","check"')"
+[ -z "$sys_bad" ] && ok "query --json: keys runs rang keys, and update runs rang update check" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
 for name in lock display network; do sys "$name" "$none"; done
 [ -z "$sys_bad" ] && ok "query --json: lock, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
@@ -206,9 +205,11 @@ stepped "the box is back when the view is left"
 
 # --- what cannot be done from here ----------------------------------------------------------------
 open_box
-steps type:boxdemo 'wait:1 │ Enter  not installed: see whether ao can install boxdemo ' keys:Enter 'wait:1 │ not installed from here: the package chromium belongs in the sandbox'
-stepped "an entry of the sandbox: no choice, and the reason ao gives"
-show "boxdemo, Enter"
+steps type:code 'wait:1 │ Enter  not installed: see whether ao can install code ' keys:Enter 'wait:1 │ not installed from here: the package code is in the '
+stepped "code, a package of a vendor's repository: no choice, and the reason ao gives"
+show "code, Enter"
+steps keys:C-u type:boxdemo 'wait:1 │ Enter  not installed: see whether ao can install boxdemo ' keys:Enter 'wait:1 │ \[a\] install  Esc +│' keys:Escape 'wait:1 │ Enter  not installed: see whether ao can install boxdemo '
+stepped "an entry of the sandbox: the choice is '[a] install  Esc', with no try"
 steps keys:C-u type:mise 'wait:1 │ Enter  install mise with ao, then run mise ' keys:Enter 'wait:1 │ \[a\] install  Esc +│' keys:Escape 'wait:1 │ Enter  install mise with ao, then run mise '
 stepped "mise: the choice is '[a] install  Esc', with no try, and Esc leaves it"
 steps keys:C-u 'type:power off' 'wait:1 │ █ power off .* system +│' 'wait:1 │ Enter  run /usr/bin/rang power off +\(asks first\)' keys:Enter 'wait:1 │ run /usr/bin/rang power off\? \[y/N\]' keys:Enter 'wait:1 │ Enter  run /usr/bin/rang power off +\(asks first\)'

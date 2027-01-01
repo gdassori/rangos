@@ -69,8 +69,16 @@ for last in "$@"; do :; done
 case $me in
 	mountpoint) grep -qxF -- "$last" $F/mounts; exit ;;
 	ip) echo "default via 192.0.2.1 dev eth0"; exit 0 ;;
+	# The disk is a blank one, and all of it can be read (test/boot-medium.sh has the others).
+	# Its size is $F/bytes (`size`); without that file it is not known, and the installer does not
+	# ask apk what the packages take.
+	blockdev) case $1 in --getss) echo 512 ;; *) cat $F/bytes 2>/dev/null ;; esac; exit ;;
 	blkid) cat $F/blkid 2>/dev/null; exit 0 ;;
-	blockdev) cat $F/bytes 2>/dev/null; exit ;;
+	dd)
+		case "$*" in *if=/dev/vdq*) ;; *) exec busybox dd "$@" ;; esac
+		of= bs= count=
+		for a; do case $a in of=* | bs=* | count=*) eval "$a" ;; esac; done
+		head -c $((bs * count)) /dev/zero > "${of:-/dev/stdout}"; exit ;;
 	getent | modprobe | mdev | partprobe | lsof) exit 0 ;;
 esac
 [ "$me $*" != "os-data-init --is-boot-medium /dev/vdq" ] || exit 1
@@ -106,7 +114,7 @@ esac
 exit 0
 STUB
 chmod 755 /stub/stand-in
-for n in mountpoint ip getent modprobe mdev partprobe blkid blockdev lsof mount umount cryptsetup sgdisk \
+for n in mountpoint blockdev dd ip getent modprobe mdev partprobe blkid lsof mount umount cryptsetup sgdisk \
 	mkfs.vfat mkfs.ext4 apk chroot; do ln -s stand-in /stub/$n; done
 export PATH=/stub:/usr/sbin:/usr/bin:/sbin:/bin
 stub_layout() { ln -sf /stub/stand-in /usr/libexec/os/os-data-init; }
@@ -175,12 +183,13 @@ if grep -q "^os-data-init " $F/calls; then ok "control: a good passphrase and a 
 # --- 1b. A disk that may not be erased: refused with that reason, by the real os-data-init,
 # before its size is looked at. Of two sizes: too small for the system, and large enough. ---
 real_layout
+size() { echo $(($1 * 1048576)) > $F/bytes; } # in MiB
 medium() { echo '/dev/vdq: LABEL="live" TYPE="iso9660"' > $F/blkid; }
 for mib in 504 16384; do
 	for mode in synchronous background; do
-		fresh; good; medium; echo $((mib * 1048576)) > $F/bytes
+		fresh; good; medium; size $mib
 		refused $mode "the boot medium, of $mib MiB" "installer: run: /dev/vdq looks like the boot medium; refusing before touching the disk"
-		fresh; good; mkdir -p $S/holders/dm-5; echo $((mib * 1048576)) > $F/bytes
+		fresh; good; mkdir -p $S/holders/dm-5; size $mib
 		refused $mode "a disk in use, of $mib MiB" "installer: run: /dev/vdq (or a partition of it) is mounted or in use; refusing before touching the disk"
 	done
 done
@@ -189,13 +198,14 @@ asked() {
 	out=$(/usr/libexec/os/os-data-init --check /dev/vdq 2>&1); rc=$?
 	if [ $rc -eq "$2" ] && has "$out" "${3:-}" && [ -n "$out" -o $rc -eq 0 ] && [ ! -s $F/calls ]; then ok "os-data-init --check: $1: exit status $rc, nothing is changed"; else bad "os-data-init --check: $1 (exit status $rc: $out; called: $(calls))"; fi
 }
-fresh; asked "a disk that may be erased" 0
-fresh; medium; asked "the boot medium" 1 "refusing: /dev/vdq looks like the boot medium"
-fresh; mkdir -p $S/holders/dm-5; asked "a disk in use" 1 "is mounted or in use"
+fresh; size 1024; asked "a disk that may be erased" 0
+fresh; size 1024; medium; asked "the boot medium" 1 "refusing: /dev/vdq looks like the boot medium"
+fresh; mkdir -p $S/holders/dm-5; size 1024; asked "a disk in use" 1 "is mounted or in use"
+fresh; asked "a disk that cannot be looked at (F141)" 1 "it cannot be told whether /dev/vdq is the boot medium"
 stub_layout
 
 # --- 2. os-data-init by itself: the same refusal at the boundary. ---
-layout() { out=$(/usr/libexec/os/os-data-init.real --yes --recovery-key-file $F/key "$@" /dev/vdq 2>&1); rc=$?; }
+layout() { size 1024; out=$(/usr/libexec/os/os-data-init.real --yes --recovery-key-file $F/key "$@" /dev/vdq 2>&1); rc=$?; }
 boundary() {
 	if [ $rc -eq 1 ] && has "$out" "$2" && [ ! -s $F/calls ]; then
 		ok "os-data-init: $1: refused, no sgdisk, no cryptsetup, no mkfs"
@@ -230,7 +240,7 @@ fresh; good; : > /mnt/home; layout --passphrase-file $P --target /mnt
 if [ $rc -ne 0 ] && released && [ "$(count 'umount /mnt')$(count 'cryptsetup luksClose')" = 11 ]; then ok "os-data-init, a failure after the mount: unmounted and closed"; else bad "os-data-init, a failure after the mount: unmounted and closed (exit status $rc, $(count umount) umount, $(count 'cryptsetup luksClose') luksClose)"; fi
 fresh; good; mknod /dev/mapper/root b 240 9; : > $F/fail.cryptsetup.luksOpen; layout --passphrase-file $P --target /mnt
 if [ $rc -ne 0 ] && [ -e /dev/mapper/root ] && [ "$(count 'cryptsetup luksOpen')$(count 'cryptsetup luksClose')" = 10 ]; then ok "os-data-init, luksOpen fails: a mapping it did not open is left alone"; else bad "os-data-init, luksOpen fails: a mapping it did not open is left alone"; fi
-fresh; good; : > $F/hold.mkfs.ext4
+fresh; good; size 1024; : > $F/hold.mkfs.ext4
 /usr/libexec/os/os-data-init.real --yes --recovery-key-file $F/key --passphrase-file $P --target /mnt /dev/vdq > /dev/null 2>&1 &
 pid=$!
 wait_until [ -s $F/ppid.mkfs.ext4 ]; kill -TERM $pid; rm -f $F/hold.mkfs.ext4; wait $pid; rc=$?
@@ -291,7 +301,7 @@ fresh; good; : > $F/hold.os-data-init
 wait_until [ -s $F/ppid.os-data-init ]; kill -TERM "$(cat $F/ppid.os-data-init)"; rm -f $F/hold.os-data-init; wait
 if [ "$(cat $F/rc)" = 143 ] && released && [ "$(count apk)" = 0 ]; then ok "installer, TERM during the layout: what os-data-init handed over is released (exit status 143), nothing is installed"; else bad "installer, TERM during the layout: what os-data-init handed over is released (exit status $(cat $F/rc), $(count apk) apk)"; fi
 real_layout
-fresh; good; : > $F/fail.mkfs.ext4; run_it synchronous
+fresh; good; size 1024; : > $F/fail.mkfs.ext4; run_it synchronous
 if [ $rc -eq 1 ] && released && [ "$(count umount)$(count 'cryptsetup luksClose')" = 01 ]; then ok "installer with the real os-data-init, mkfs.ext4 fails: closed once, by os-data-init"; else bad "installer with the real os-data-init, mkfs.ext4 fails: closed once, by os-data-init (exit status $rc, $(count umount) umount, $(count 'cryptsetup luksClose') luksClose)"; fi
 stub_layout
 
@@ -302,7 +312,7 @@ snapshot() {
 }
 # first <mode>: an inert install that waits in its `apk`; $first is its process.
 first() {
-	fresh; good; installer set timezone none; : > $F/hold.apk
+	fresh; good; installer set nothing none; : > $F/hold.apk
 	if [ "$1" = background ]; then
 		run_it background
 	else
@@ -325,7 +335,7 @@ stop_first() { rm -f $F/hold.apk; wait_until lock_free; wait_until released; }
 
 # While the first one lays the disk out there is no mount and no mapping yet: only the lock
 # can refuse the second.
-fresh; good; installer set timezone none; : > $F/hold.os-data-init
+fresh; good; installer set nothing none; : > $F/hold.os-data-init
 ( run_it synchronous; echo $rc > $F/rc ) &
 wait_until [ -s $F/ppid.os-data-init ]; first=$(cat $F/ppid.os-data-init)
 second "synchronous (in its layout)" synchronous

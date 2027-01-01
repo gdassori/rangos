@@ -27,7 +27,10 @@
 //! - `plain`: the line prompt for a terminal that cannot address the cursor.
 //! - `job`: a program in the foreground of the terminal, and the terminal back.
 //! - `status`: the status fields under the box.
-//! - `window`: a program in a tmux window of its own, for the launcher in a popup.
+//! - `window`: a program in a window of its own: of tmux, for the launcher in a popup; of the
+//!   desktop, in a terminal or by itself.
+//! - `resident`: the launcher's window on the desktop: shown, hidden, and the socket for it.
+//! - `keys`: the table of the keys.
 //! - `session`: the flags, and which of the two modes runs.
 pub mod account;
 pub mod ao;
@@ -40,10 +43,13 @@ pub mod history;
 pub mod index;
 pub mod job;
 pub mod json;
+pub mod keys;
+mod look_state;
 pub mod matcher;
 pub mod plain;
 pub mod query;
 pub mod rank;
+pub mod resident;
 pub mod resolve;
 pub mod session;
 pub mod state;

@@ -1,0 +1,154 @@
+name: release
+
+# Makes the files of a release of the ISO from a version tag and leaves them in a draft
+# release (T11.5, D11.5). docs/release.md: what the owner sets up before the first tag, and
+# what is checked before the draft is published. What decides is in scripts/release, which
+# test/release.sh runs in every run of CI; here is only who may do what.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.0-beta.[0-9]+"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# The name of a tag is somebody's input: the steps read it from the environment
+# (GITHUB_REF_NAME), quoted, and no expression stands in a shell line.
+jobs:
+  # From scratch, as release images: TEST_IMAGE is not set here (T09.11), and `sign` refuses
+  # an ISO that has it.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Is the tag the version of the recipe, and are the public keys there
+        run: scripts/release check "$GITHUB_REF_NAME"
+
+      - name: build.sh all, every variant
+        run: |
+          . ./recipe.conf
+          for v in $VARIANTS; do VARIANT=$v ./build.sh all; done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images
+          path: |
+            out/*.iso
+            out/*/*.iso
+            out/*.cdx.json
+            out/*/*.cdx.json
+          if-no-files-found: error
+          compression-level: 0 # compressed already
+
+  # T09.9: independent fresh runner, no signing key or write permission. Rebuild the
+  # tagged release from source; never use the build job's images as our output.
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tagged source
+        run: scripts/release check "$GITHUB_REF_NAME"
+
+      - name: Rebuild every ISO independently
+        run: |
+          . ./recipe.conf
+          for v in $VARIANTS; do VARIANT=$v ./build.sh all; done
+
+      - name: Record independent ISO hashes
+        run: |
+          set -o pipefail
+          scripts/release rebuild-hashes "$GITHUB_REF_NAME" "$RUNNER_TEMP/rebuild.proof" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rebuild-proof
+          path: ${{ runner.temp }}/rebuild.proof
+          if-no-files-found: error
+
+  # The only job that sees the key, and it can write nothing to the repository. The
+  # environment holds the secrets and asks a reviewer first.
+  sign:
+    needs: [build, rebuild]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images
+          path: out
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rebuild-proof
+          path: ${{ runner.temp }}/rebuild-proof
+
+      - name: Check the images, match independent hashes and sign (scripts/release)
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+          RELEASE_KEY_PASSPHRASE: ${{ secrets.RELEASE_KEY_PASSPHRASE }}
+        run: |
+          set -o pipefail
+          key=$RUNNER_TEMP/release.key
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf %s "$RELEASE_KEY" > "$key")
+          printf '%s\n' "$RELEASE_KEY_PASSPHRASE" |
+            env -u RELEASE_KEY -u RELEASE_KEY_PASSPHRASE scripts/release sign "$GITHUB_REF_NAME" "$key" out/release "$RUNNER_TEMP/rebuild-proof/rebuild.proof"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out/release/
+          if-no-files-found: error
+          compression-level: 0
+
+  # The only job that may write to the repository, and it has no key. A draft: people see it
+  # when a maintainer publishes it.
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the draft release and its files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out/release
+
+      - name: Verify, and upload to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/release verify out/release
+          . ./recipe.conf
+          pre=false
+          if [ "$CHANNEL" = beta ]; then pre=true; fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease="$pre" \
+            --title "$PRODUCT_NAME $PRODUCT_VERSION" --notes "Draft: see docs/release.md before it is published." out/release/*

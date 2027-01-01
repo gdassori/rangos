@@ -20,11 +20,11 @@
 # No agent of another vendor is run: the examples are only read.
 #
 # In the guest, before the scenario and as root: the steps of the installer that write
-# under /usr/share/<product id>, or read there (install_keyboard of F95, install_agent_defs,
-# install_theme of T08.6, install_priv of T06.2, which only reads, install_commands of T05.6, then
+# under /usr/share/<product id>, or read there (install_keyboard of F95, install_desktop of T08.22,
+# install_agent_defs, install_theme of T08.6, install_priv of T06.2, which only reads, install_commands of T05.6, then
 # install_agent_context, in the installer's order; the lines of /usr/sbin/installer on the
 # medium) are run on trees of this test, where files of another owner are already under
-# that directory: they keep their owner and mode. That these six are all the steps that
+# that directory: they keep their owner and mode. That these seven are all the steps that
 # name the directory is checked too, so that another one cannot be added without being
 # run here. A real install
 # cannot show this: the installer makes the target itself, nothing can be put there before
@@ -54,7 +54,7 @@ cat > \"\$s/examples/$e.agent\" <<'EXAMPLE_$eof'
 $(cat "$ROOT/docs/agents/$e.agent")
 EXAMPLE_$eof"
   done
-  CMD_TIMEOUT=300 exec "$ROOT/test/run.sh" "s=\$(mktemp -d /tmp/agent-plugin.XXXXXX) || exit 1
+  CMD_TIMEOUT=${CMD_TIMEOUT:-300} exec "$ROOT/test/run.sh" "s=\$(mktemp -d /tmp/agent-plugin.XXXXXX) || exit 1
 mkdir \"\$s/examples\"
 cat > \"\$s/scenario.sh\" <<'SCENARIO_$eof'
 $(cat "$0")
@@ -82,15 +82,16 @@ if [ "$AGENT_PLUGIN_SCENARIO" = installer ]; then
   trap 'rm -rf "$t"' EXIT
   medium=/usr/share/$PRODUCT_ID
   # The steps, in the order cmd_run of the installer runs them (install_ao calls the first).
-  steps="install_keyboard install_agent_defs install_theme install_priv install_commands install_agent_context"
+  steps="install_keyboard install_desktop install_agent_defs install_theme install_priv install_commands install_agent_context"
   code=""
   for f in $steps; do
     code="$code
 $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
   done
-  # named: the functions of the installer with a line, not a comment, that names the
-  # directory of the product under /usr/share.
-  named=$(awk '/^[a-z_]+\(\) \{$/ { f = $1; sub(/\(\)/, "", f) } /^[ \t]*#/ { next } /usr\/share\/\$PRODUCT_ID/ { print f }' /usr/sbin/installer | sort -u | tr '\n' ' ')
+  # named: the functions of the installer with a line, not a comment or a constant of the file, that names the
+  # directory of the product under /usr/share. Two are no steps: desktop_list and desktop_pick read
+  # the list of the desktop's packages before there is a target, and have no line that names it.
+  named=$(awk '/^[a-z_]+\(\) \{/ { f = $1; sub(/\(\)/, "", f) } /^[ \t]*#|^[A-Z_]+=/ { next } /usr\/share\/\$PRODUCT_ID/ { print f }' /usr/sbin/installer | sort -u | tr '\n' ' ')
   # run_steps <tree>: the steps with <tree> as the installer's target, under a umask that
   # gives nothing to anybody: the modes that come out are the ones the steps set.
   run_steps() {
@@ -105,8 +106,9 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     )
   }
   # others <directory>: owner, mode and name of all that is under it and is none of
-  # agents.d, theme, commands, keyboard and agent, the five the steps make (install_priv makes none).
-  others() { find "$1" \( -path "$1/agents.d" -o -path "$1/theme" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
+  # agents.d, theme, commands, keyboard and agent, and of the desktop sway, xdg, wallpaper and
+  # desktop.packages: what the steps make (install_priv makes nothing there).
+  others() { find "$1" \( -path "$1/sway" -o -path "$1/xdg" -o -path "$1/wallpaper" -o -path "$1/desktop.packages" -o -path "$1/agents.d" -o -path "$1/theme" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
   # same_files <directory> <directory of the medium> <pattern>: the first is root's, 755,
   # and holds the files of the second that match the pattern and nothing else, each root's,
   # 644, the same bytes.
@@ -121,11 +123,20 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     done
     [ "$(ls -A "$1" | grep -c .)" -eq "$n" ]
   }
+  # desktop <directory>: the session files of the desktop (T08.22) are in it as on the medium, the
+  # wallpapers only where the medium has them (core-vm has none), and session-sway is in the tree.
+  desktop() {
+    same_files "$1/sway" "$medium/sway" '*' && same_files "$1/xdg/foot" "$medium/xdg/foot" '*' &&
+      [ "$(stat -c '%u:%g %a' "$1/xdg" "$1/desktop.packages" "$1/../../libexec/os/session-sway" | tr '\n' ' ')" = "0:0 755 0:0 644 0:0 755 " ] &&
+      [ "$(ls -A "$1/xdg")" = foot ] && cmp -s "$medium/desktop.packages" "$1/desktop.packages" &&
+      cmp -s /usr/libexec/os/session-sway "$1/../../libexec/os/session-sway" &&
+      if [ -d "$medium/wallpaper" ]; then same_files "$1/wallpaper" "$medium/wallpaper" '*'; else [ ! -e "$1/wallpaper" ]; fi
+  }
   # copied <directory>: agents.d in it holds the definitions of the medium, commands the
   # commands database of the medium (T05.6), keyboard the layouts (F95), and theme the palette (T08.6), as same_files says;
-  # /etc has the rules of rang priv (T06.2).
+  # the desktop as desktop says; /etc has the rules of rang priv (T06.2).
   copied() {
-    same_files "$1/agents.d" "$medium/agents.d" '*.agent' && same_files "$1/commands" "$medium/commands" '*' &&
+    desktop "$1" && same_files "$1/agents.d" "$medium/agents.d" '*.agent' && same_files "$1/commands" "$medium/commands" '*' &&
       same_files "$1/keyboard/maps" "$medium/keyboard/maps" '*' && [ "$(stat -c '%u:%g %a' "$1/keyboard" "$1/keyboard/layouts" | tr '\n' ' ')" = "0:0 755 0:0 644 " ] &&
       cmp -s "$medium/keyboard/layouts" "$1/keyboard/layouts" &&
       same_files "$1/theme" "$medium/theme" 'palette' &&
@@ -139,10 +150,11 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     diff -r "$medium/agent" "$1/usr/share/$PRODUCT_ID/agent" >/dev/null
   }
 
-  if [ "$named" = "install_agent_context install_agent_defs install_commands install_keyboard install_priv install_theme " ]; then
-    ok "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_agent_defs, install_theme, install_priv, install_commands and install_agent_context, the six run here, and no other"
+  readers=$(sed -n '/^desktop_list() {.*}$/p; /^desktop_pick() {$/,/^}$/p' /usr/sbin/installer)
+  if [ "$named" = "desktop_list desktop_pick install_agent_context install_agent_defs install_commands install_desktop install_keyboard install_priv install_theme " ] && case $readers in *target*) false ;; *"desktop_list() {"*"desktop_pick() {"*) ;; *) false ;; esac; then
+    ok "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_desktop, install_agent_defs, install_theme, install_priv, install_commands and install_agent_context, the seven run here, and no other (desktop_list and desktop_pick only read there)"
   else
-    bad "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_agent_defs, install_theme, install_priv, install_commands and install_agent_context, the six run here, and no other"
+    bad "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_desktop, install_agent_defs, install_theme, install_priv, install_commands and install_agent_context, the seven run here, and no other (desktop_list and desktop_pick only read there)"
     echo "  named: $named"
   fi
 
@@ -162,9 +174,9 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     echo "  rc=$rc"; echo "$before" | sed 's/^/  before| /'; others "$a" | sed 's/^/  after | /'
   fi
   if copied "$a" && context "$t/a"; then
-    ok "next to them agents.d, commands, keyboard and theme are root's, mode 755, with the definitions, the commands database, the layouts and palette of the medium and nothing else, each file root's, mode 644, the same bytes; agent and /etc/claude-code are there, all of both root's"
+    ok "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway: 755); agent and /etc/claude-code are there, all of both root's"
   else
-    bad "next to them agents.d, commands, keyboard and theme are root's, mode 755, with the definitions, the commands database, the layouts and palette of the medium and nothing else, each file root's, mode 644, the same bytes; agent and /etc/claude-code are there, all of both root's"
+    bad "next to them agents.d, commands, keyboard, theme and the session files of the desktop are root's, mode 755, with the definitions, the commands database, the layouts, palette and session files of the medium and nothing else, each file root's, mode 644, the same bytes (session-sway: 755); agent and /etc/claude-code are there, all of both root's"
     ls -lanR "$a" "$t/a/etc" 2>&1 | head -n 60 | sed 's/^/  /'
   fi
 
@@ -173,9 +185,9 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
   mkdir -p "$t/b/usr/share"
   run_steps "$t/b"; rc=$?
   if [ "$rc" -eq 0 ] && [ "$(stat -c '%u:%g %a' "$b" 2>/dev/null)" = "0:0 755" ] && copied "$b" && context "$t/b"; then
-    ok "where /usr/share/$PRODUCT_ID is not there the steps make it root's, mode 755, whatever the umask, with agents.d, commands, keyboard, theme, their files and agent as above"
+    ok "where /usr/share/$PRODUCT_ID is not there the steps make it root's, mode 755, whatever the umask, with agents.d, commands, keyboard, theme, the desktop, their files and agent as above"
   else
-    bad "where /usr/share/$PRODUCT_ID is not there the steps make it root's, mode 755, whatever the umask, with agents.d, commands, keyboard, theme, their files and agent as above"
+    bad "where /usr/share/$PRODUCT_ID is not there the steps make it root's, mode 755, whatever the umask, with agents.d, commands, keyboard, theme, the desktop, their files and agent as above"
     echo "  rc=$rc"; ls -lanR "$t/b/usr/share" 2>&1 | head -n 60 | sed 's/^/  /'
   fi
   exit "$fail"

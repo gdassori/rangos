@@ -253,7 +253,8 @@ fn parse_args(verb: &str, args: &[String]) -> Result<Args, String> {
 
 /// `rang generations [--all] [--json]` and `rang rollback <generation> [--json]` as typed by
 /// the user (or by root). Both run as root: only root may read the repository of `/etc`.
-/// Nothing is asked: a rollback takes nothing away that another one does not bring back.
+/// Nothing is asked: a rollback takes nothing away that another one does not bring back, but for
+/// the password of an account that goes (rang(1), ROLLBACK).
 pub fn run_user(verb: &'static str, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let a = match parse_args(verb, args) {
         Ok(a) => a,
@@ -409,21 +410,27 @@ impl Halted {
         std::fs::File::open(&dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))
     }
 
+    /// The note of this system, as it is there. Nothing is changed.
+    fn read() -> Result<Option<Halted>, String> {
+        let note = work_dir().join("note");
+        let text = match std::fs::read_to_string(&note) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("cannot read {}: {e}", note.display())),
+        };
+        let halted = Halted::decode(&text).ok_or_else(|| format!("{} is malformed: rang diff says what differs; delete it when the system is as it should be", note.display()))?;
+        Ok(Some(halted))
+    }
+
     /// The one of this system. When the commit it names is in the history, wherever, the
     /// rollback was stopped after it was done: what is left of it is ended here. Any other
     /// commit says nothing about it. The lock of the package operations is held by the caller.
     fn here() -> Result<Option<Halted>, String> {
-        let note = work_dir().join("note");
-        let text = match std::fs::read_to_string(&note) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Stopped before it changed anything, or when all was done.
-                let _ = std::fs::remove_dir_all(work_dir());
-                return Ok(None);
-            }
-            Err(e) => return Err(format!("cannot read {}: {e}", note.display())),
+        let Some(halted) = Halted::read()? else {
+            // Stopped before it changed anything, or when all was done.
+            let _ = std::fs::remove_dir_all(work_dir());
+            return Ok(None);
         };
-        let halted = Halted::decode(&text).ok_or_else(|| format!("{} is malformed: rang diff says what differs; delete it when the system is as it should be", note.display()))?;
         if let Some(commit) = &halted.commit {
             if in_history(commit)? {
                 // git's index has followed already: `settle`, which came first.
@@ -436,7 +443,7 @@ impl Halted {
 
     /// Whether apk's database can be believed about the packages this one changes.
     fn believed(&self) -> bool {
-        self.synced || self.boot == this_boot()
+        self.synced || !self.boot.is_empty() && self.boot == this_boot()
     }
 
     /// What was found, and the two ways on.
@@ -495,6 +502,15 @@ pub(super) fn unfinished() -> Result<(), String> {
     match Halted::here()? {
         Some(h) => Err(h.advice()),
         None => Ok(()),
+    }
+}
+
+/// `unfinished`, for who only asks and does not hold the lock: a rollback may be at work right
+/// now, so nothing is ended or tidied here.
+pub(super) fn under_way() -> Result<(), String> {
+    match Halted::read()? {
+        Some(h) if !h.commit.as_ref().is_some_and(|c| in_history(c).unwrap_or(false)) => Err(h.advice()),
+        _ => Ok(()),
     }
 }
 
@@ -833,7 +849,13 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         return Err(unchanged(format!("{0} is only being tried: keep it (ao try --promote {0}) or remove it (ao rm {0}) first", tried.join(" "))));
     }
     if halted.is_none() {
-        crate::diff::drift().map_err(|e| format!("{e}; {UNCHANGED}"))?;
+        let cut_off = update::cut_off().map_err(unchanged)?;
+        crate::diff::drift().map_err(|e| format!("{e}{}; {UNCHANGED}", if cut_off { ". An update was cut off: rang update apply finishes and records it" } else { "" }))?;
+        if cut_off {
+            // It had changed nothing, or all of it is recorded. What it began with would be
+            // wrong about the system after this.
+            update::forget().map_err(unchanged)?;
+        }
     }
 
     // What the generation is.
@@ -874,6 +896,11 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     let shadow = read("/etc/shadow");
     if somebody_logs_in(&read("/etc/passwd"), &read("/etc/group"), &shadow) && !somebody_logs_in(&passwd, &group, &shadow_for(&passwd, &shadow, &locked_line).0) {
         return Err(unchanged(format!("nobody could log in and administer the system after that: no account of {} that may has a password here", to.named())));
+    }
+
+    if halted.is_none() {
+        let names: Vec<String> = gone.iter().map(|p| p.name.clone()).collect();
+        desktop_free(&names, Path::new("/proc")).map_err(|e| e.replacen("ao rm: ", "", 1))?;
     }
 
     // The packages. The ones of the way back are kept at hand too.
@@ -932,10 +959,11 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     if !needed.is_empty() || !again.is_empty() || !gone.is_empty() {
         let more = if again.is_empty() { String::new() } else { format!(", to install again because they may be damaged: {}", again.len()) };
         io.say(&format!("rang rollback: {}: packages to install: {}, to remove: {}{more}", to.named(), needed.len(), gone.len()));
-        if let Err(e) = transact(&lock, &needed, &again, &gone, &dir, io) {
+        if let Err((e, ended)) = transact(&lock, &needed, &again, &gone, &dir, io) {
             let back = write_file(WORLD, if halted.is_none() { b.world.as_bytes() } else { b.head.as_bytes() });
-            // apk may have refused before it touched anything.
-            if halted.is_none() && back.is_ok() && installed_db().is_ok_and(|now| now == db) && retire().is_ok() {
+            // apk may have refused before it touched anything. One that was killed tells nothing by
+            // its database, which it writes after the files.
+            if ended && halted.is_none() && back.is_ok() && installed_db().is_ok_and(|now| now == db) && retire().is_ok() {
                 return Err(unchanged(e));
             }
             return Err(half(&e));
@@ -1045,11 +1073,12 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
 /// The one transaction of apk: exactly the packages of `lock`, each asked for by its
 /// checksum, and none of `gone`. It sees no repository, only what is installed and the files
 /// in `dir`. The world file is left with those requests in it. Those of `again` are
-/// installed already, and get a transaction of their own after it (`reinstall`).
-fn transact(lock: &WorldLock, needed: &[&Pkg], again: &[&Pkg], gone: &[&Pkg], dir: &Path, io: &mut Io) -> Result<(), String> {
+/// installed already, and get a transaction of their own after it (`reinstall`). With an error:
+/// whether apk came to its own end, so that its database tells what it did.
+fn transact(lock: &WorldLock, needed: &[&Pkg], again: &[&Pkg], gone: &[&Pkg], dir: &Path, io: &mut Io) -> Result<(), (String, bool)> {
     let mut world: String = lock.pkgs.iter().map(|p| format!("{}><{}\n", p.name, p.checksum)).collect();
     world.extend(gone.iter().map(|p| format!("!{}\n", p.name)));
-    write_file(WORLD, world.as_bytes())?;
+    write_file(WORLD, world.as_bytes()).map_err(|e| (e, true))?;
     let files: Vec<String> = needed.iter().filter_map(|p| cache::file_name(p)).map(|f| dir.join("packages").join(f).display().to_string()).collect();
     let keys = keys_in(dir).map(|k| k.display().to_string());
     let mut args = vec!["--no-network", "--repositories-file", "/dev/null", "--no-progress"];
@@ -1057,21 +1086,23 @@ fn transact(lock: &WorldLock, needed: &[&Pkg], again: &[&Pkg], gone: &[&Pkg], di
         args.extend(["--keys-dir", keys.as_str()]);
     }
     args.push("add");
-    let mut ended_well = apk(io, &args, &files);
+    let status = apk_status(io, &args, &files);
+    let mut ended_well = status == Some(0);
     if !again.is_empty() {
         // apk reports a failure for as long as one is marked as damaged.
-        reinstall(again, dir, io)?;
+        reinstall(again, dir, io).map_err(|e| (e, false))?;
         ended_well = true;
     }
-    let db = installed_db()?;
-    let there = worldlock::same_set(&pkgs_of(&db)?, &lock.pkgs) && worldlock::broken_pkgs(&db).is_empty();
+    let db = installed_db().map_err(|e| (e, false))?;
+    let there = worldlock::same_set(&pkgs_of(&db).map_err(|e| (e, false))?, &lock.pkgs) && worldlock::broken_pkgs(&db).is_empty();
     match (there, ended_well) {
         (true, true) => Ok(()),
         (true, false) => {
             io.say("rang rollback: every package is in place, but apk reports a failure (its own messages are above)");
             Ok(())
         }
-        (false, _) => Err("apk did not install and remove all of the packages (its own messages are above)".to_string()),
+        (false, _) if status.is_none() => Err(("apk was stopped in the middle".to_string(), false)),
+        (false, _) => Err(("apk did not install and remove all of the packages (its own messages are above)".to_string(), true)),
     }
 }
 

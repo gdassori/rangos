@@ -11,9 +11,10 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::{Clear, Widget};
 use std::time::Instant;
-use tui_kit::look::{self, Frame, Theme, BOTTOM, HLINE, MARK, TEE, TOP, VLINE};
+use tui_kit::look::{self, Frame, Look, Theme, BOTTOM, HLINE, MARK, TEE, TOP, VLINE};
 use tui_kit::{fill, put, width};
 use view_core::model::{Event, Grid, Key, Modal, Model, Reading, State};
+use view_core::ui::{bar_ends, hints, over_time, range, share, unit, Scale, HELP};
 use view_core::{runtime, sanitize, Kind};
 
 /// Below this size the view only says so (and keeps running): nothing is shown, so no
@@ -29,27 +30,6 @@ const FRAME_MIN_W: u16 = 60;
 const FRAME_MIN_H: u16 = 16;
 /// The rows of a chart over time: its header and the line.
 const CHART_ROWS: usize = 8;
-/// Units a chart's label can end with (`Memory available, kB`): shown after the value.
-const UNITS: &[&str] = &[
-    "%", "B", "kB", "KB", "KiB", "MB", "MiB", "GB", "GiB", "TB", "TiB", "B/s", "kB/s", "KiB/s", "MB/s", "MiB/s",
-    "kbit/s", "Mbit/s", "ms", "s", "min", "h", "Hz", "MHz", "GHz", "C", "\u{b0}C", "W", "V", "A", "mA", "dBm", "rpm",
-];
-
-const HELP: &[&str] = &[
-    "Tab / Shift-Tab, Ctrl-n / Ctrl-p   next / previous widget",
-    "Up/Down or j/k, PgUp/PgDn, g/G     move in a table, list or log",
-    "/                                  filter rows (Esc clears)",
-    "Enter                              press a button, submit a form",
-    "Space                              flip a toggle",
-    "Left/Right or h/l (Shift: by 10)   move a slider",
-    "Ctrl-u                             clear a form field",
-    "r                                  refresh every source now",
-    "o                                  output of the last action",
-    "?                                  this help",
-    "q or Esc                           quit (not inside a form field)",
-    "Ctrl-c                             quit anywhere",
-];
-
 /// Where a widget was drawn on screen, in the coordinates of the scroll region.
 struct Hit {
     x: u16,
@@ -113,29 +93,9 @@ fn needs(m: &Model, i: usize) -> usize {
         // All rows, not those the filter leaves: the view keeps its place while one types.
         State::Grid(g) => g.rows.len().max(1) + 1 + usize::from(m.view.widgets[i].kind == Kind::Table),
         State::Log(l) => l.lines.len().max(1) + 1,
-        State::Chart(c) if c.len() > 1 => CHART_ROWS,
+        State::Chart(c) if over_time(&m.view.widgets[i], c.len()) => CHART_ROWS,
         _ => 2,
     }
-}
-
-/// Shares `room` rows between widgets that want `wants`: each gets what it wants or an
-/// equal part of the room, and what one leaves is the others'. Without room for the
-/// minimum of each, that minimum.
-fn share(wants: &[usize], room: usize) -> Vec<usize> {
-    let mut got: Vec<usize> = wants.iter().map(|&w| w.min(FLEX_MIN)).collect();
-    if got.iter().fold(0usize, |a, h| a.saturating_add(*h)) >= room {
-        return got;
-    }
-    let mut order: Vec<usize> = (0..wants.len()).collect();
-    order.sort_by_key(|&i| wants[i]);
-    let (mut left, mut open) = (room, wants.len());
-    for i in order {
-        // Those that want least first, so that what they leave is shared by the rest.
-        got[i] = wants[i].min(left.div_ceil(open)).max(got[i]);
-        left = left.saturating_sub(got[i]);
-        open -= 1;
-    }
-    got
 }
 
 /// The items of the scroll region in file order, with the height of each. `x0`: the column
@@ -174,22 +134,13 @@ fn plan(m: &Model, w: u16, avail: u16, x0: u16, rules: bool) -> Vec<(Item, usize
     let fixed = items.iter().fold(0usize, |a, (_, h)| a.saturating_add(*h));
     let wants: Vec<usize> =
         items.iter().filter_map(|(it, _)| if let Item::Flex(i) = it { Some(needs(m, *i)) } else { None }).collect();
-    let mut got = share(&wants, usize::from(avail).saturating_sub(fixed)).into_iter();
+    let mut got = share(&wants, FLEX_MIN, usize::from(avail).saturating_sub(fixed)).into_iter();
     for (it, h) in &mut items {
         if matches!(it, Item::Flex(_)) {
             *h = got.next().unwrap_or(0);
         }
     }
     items
-}
-
-/// The label of a chart and the unit at its end: `Memory available, kB`, `Load (%)`.
-fn unit(label: &str) -> (&str, &str) {
-    let cut = label.strip_suffix(')').and_then(|l| l.rsplit_once(" (")).or_else(|| label.rsplit_once(", "));
-    match cut {
-        Some((name, u)) if UNITS.contains(&u) => (name, u),
-        _ => (label, ""),
-    }
 }
 
 /// The line over a flexible widget: its label, what it holds, and what is wrong with it.
@@ -352,104 +303,12 @@ fn draw_flex(buf: &mut Buffer, area: Rect, m: &mut Model, i: usize, now: Instant
             let plot = Rect::new(2, y + 1, w.saturating_sub(2), h.saturating_sub(1));
             match vals[..] {
                 [] => {}
-                [v] => bar(buf, plot, v, unit, base, t),
+                [v] if !over_time(&m.view.widgets[i], 1) => bar(buf, plot, v, unit, base, t),
                 _ => curve(buf, plot, &vals, unit, base, t),
             }
         }
         _ => {}
     }
-}
-
-/// How the numbers of a chart are written: in the multiple of their unit that leaves three
-/// digits or four. What a program gives in kB is told in GiB; a number without a unit gets
-/// `k`, `M`, `G`. (`vw run --once` prints the values as they came.)
-struct Scale<'a> {
-    by: f64,
-    unit: String,
-    /// The unit the numbers came in.
-    of: &'a str,
-}
-
-impl Scale<'_> {
-    /// The scale for numbers up to `most`.
-    fn of(most: f64, unit: &str) -> Scale<'_> {
-        // Bytes. The k of the kernel and of `ps`, `df` and `free` is 1024; MB, GB and TB
-        // are taken as they are written.
-        let (bytes, rate) = unit.strip_suffix("/s").map_or((unit, ""), |u| (u, "/s"));
-        let (names, step, at): (&[&str], f64, usize) = match bytes {
-            "B" => (&["B", "KiB", "MiB", "GiB", "TiB"], 1024.0, 0),
-            "kB" | "KB" | "KiB" => (&["B", "KiB", "MiB", "GiB", "TiB"], 1024.0, 1),
-            "MiB" => (&["B", "KiB", "MiB", "GiB", "TiB"], 1024.0, 2),
-            "GiB" => (&["B", "KiB", "MiB", "GiB", "TiB"], 1024.0, 3),
-            "MB" => (&["MB", "GB", "TB"], 1000.0, 0),
-            "GB" => (&["GB", "TB"], 1000.0, 0),
-            _ => (&[], 1.0, 0),
-        };
-        let (mut by, most) = (1.0, most.abs());
-        if !names.is_empty() {
-            let mut n = at;
-            while n + 1 < names.len() && most / by >= step {
-                (by, n) = (by * step, n + 1);
-            }
-            return Scale { by, unit: format!(" {}{rate}", names[n]), of: unit };
-        }
-        let mut k = "";
-        for next in ["k", "M", "G", "T"] {
-            if most / by < 10_000.0 {
-                break;
-            }
-            (by, k) = (by * 1000.0, next);
-        }
-        Scale { by, unit: if unit.is_empty() { k.to_string() } else { format!("{k} {unit}") }, of: unit }
-    }
-
-    /// `v` as it is shown. What is not 0 never reads as 0.
-    fn label(&self, v: f64) -> String {
-        let s = self.short(v);
-        if v == 0.0 || s.contains(|c: char| ('1'..='9').contains(&c)) {
-            return format!("{s}{}", self.unit);
-        }
-        // Little beside the values the scale is for (100 bytes in GiB): in a multiple of
-        // its own. Little by itself: with more digits.
-        if self.by > 1.0 { Scale::of(v, self.of).label(v) } else { self.exact(v) }
-    }
-
-    /// The two ends of an axis: they never read the same when they differ.
-    fn ends(&self, lo: f64, hi: f64) -> (String, String) {
-        let (a, b) = (self.label(lo), self.label(hi));
-        if a == b && lo != hi { (self.exact(lo), self.exact(hi)) } else { (a, b) }
-    }
-
-    /// Two digits after the zeros of a small number: `0.0095`, `9.5e-6`.
-    fn exact(&self, v: f64) -> String {
-        let v = v / self.by;
-        let digits = match v.abs() {
-            a if a >= 0.1 || a == 0.0 => 3,
-            a if a >= 0.0001 => 1 + (-a.log10().floor()) as usize,
-            _ => return format!("{v:.1e}{}", self.unit).replace(".0e", "e"),
-        };
-        let s = format!("{v:.digits$}");
-        format!("{}{}", s.trim_end_matches('0').trim_end_matches('.'), self.unit)
-    }
-
-    /// Four digits at most, two of them after the point.
-    fn short(&self, v: f64) -> String {
-        let v = v / self.by;
-        let digits = match v.abs() {
-            v if v >= 99.95 => 0,
-            v if v >= 9.995 => 1,
-            _ => 2,
-        };
-        let s = format!("{v:.digits$}");
-        let s = if digits > 0 { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
-        if s == "-0" { "0" } else { s }.to_string()
-    }
-}
-
-/// The end of a scale that holds `v` (over 0): 1, 2 or 5 times a power of ten.
-fn round_up(v: f64) -> f64 {
-    let ten = 10f64.powf(v.log10().floor());
-    [1.0, 2.0, 5.0].iter().map(|k| k * ten).find(|&end| end >= v).unwrap_or(10.0 * ten)
 }
 
 /// One value: a bar on a scale from 0 to 100 for a percentage, to the next round number
@@ -458,16 +317,8 @@ fn bar(buf: &mut Buffer, r: Rect, v: f64, unit: &str, text: Style, t: &Theme) {
     if r.height == 0 {
         return;
     }
-    // The end is round in the unit it is written in.
-    let by = Scale::of(v, unit).by;
-    let end = match v.abs() {
-        a if unit == "%" && a <= 100.0 => 100.0,
-        a if unit.is_empty() && a <= LEAST_PLAIN => LEAST_PLAIN,
-        a if a > 0.0 => round_up(a / by) * by,
-        _ => 1.0,
-    };
-    let (lo, hi) = if v < 0.0 { (-end, 0.0) } else { (0.0, end) };
-    let scale = Scale::of(end, unit);
+    let (lo, hi) = bar_ends(v, unit);
+    let scale = Scale::of(lo.abs().max(hi), unit);
     let (left, right) = scale.ends(lo, hi);
     let x = put(buf, r.x, r.y, r.width, &left, text).saturating_add(1);
     let cells = r.right().saturating_sub(x).saturating_sub(width(&right) + 1);
@@ -479,36 +330,8 @@ fn bar(buf: &mut Buffer, r: Rect, v: f64, unit: &str, text: Style, t: &Theme) {
     put(buf, x + cells + 1, r.y, r.right().saturating_sub(x + cells + 1), &right, text);
 }
 
-/// The least range of a chart over time, as a part of the greatest value: a change of 2 %
-/// is a fifth of the height, not a fall from the top to the bottom.
-const LEAST_RANGE: f64 = 0.1;
-/// The least range of a chart of numbers without a unit (a load, a count): between 0.01 and
-/// 0.02 nothing has happened, and the line says so.
-const LEAST_PLAIN: f64 = 1.0;
-
-/// The scale of a chart over time: from the least value to the greatest, and never less
-/// than `LEAST_RANGE` (and `LEAST_PLAIN` without a unit), the values in its middle, but not
-/// past 0 when they are not. A value that does not change is a line in the middle; one that
-/// stays 0, or near it without a unit, is at the bottom of 0 to 1.
-fn range(vals: &[f64], unit: &str) -> (f64, f64) {
-    let (lo, hi) = vals.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &v| (f64::min(lo, v), f64::max(hi, v)));
-    let least = (lo.abs().max(hi.abs()) * LEAST_RANGE).max(if unit.is_empty() { LEAST_PLAIN } else { 0.0 });
-    if least == 0.0 {
-        (0.0, 1.0)
-    } else if hi - lo < least {
-        let from = lo + (hi - lo) / 2.0 - least / 2.0;
-        match from {
-            f if lo >= 0.0 && f < 0.0 => (0.0, least),
-            f if hi <= 0.0 && f + least > 0.0 => (-least, 0.0),
-            f => (f, f + least),
-        }
-    } else {
-        (lo, hi)
-    }
-}
-
 /// The values over time as a line, the last one at the right edge: they take the whole
-/// width, however many there are. Both ends of the scale are written at its left.
+/// width, however many there are; the first one alone is a point there. Both ends of the scale are written at its left.
 fn curve(buf: &mut Buffer, r: Rect, vals: &[f64], unit: &str, text: Style, t: &Theme) {
     let (lo, hi) = range(vals, unit);
     let scale = Scale::of(lo.abs().max(hi.abs()), unit);
@@ -534,7 +357,7 @@ fn curve(buf: &mut Buffer, r: Rect, vals: &[f64], unit: &str, text: Style, t: &T
         ((1.0 - (v - lo) / (hi - lo)) * f64::from(r.height.saturating_sub(1))).round() as u16
     };
     let mut before = None;
-    for x in 0..cells {
+    for x in if vals.len() == 1 { cells.saturating_sub(1) } else { 0 }..cells {
         // With more values than cells, the last one of those that share a cell.
         let now = row(vals[((x + 1) * vals.len()).div_ceil(cells) - 1]);
         let at = x0 + x as u16;
@@ -621,22 +444,6 @@ fn draw_row(buf: &mut Buffer, y: u16, w: u16, m: &Model, i: usize, now: Instant,
     }
 }
 
-fn hints(m: &Model) -> &'static str {
-    let Some(f) = m.focus else {
-        return "r refresh  ? help  q quit";
-    };
-    match (&m.w[f].state, m.view.widgets[f].kind) {
-        (State::Field(_), _) => "Enter submit  Ctrl-u clear  Tab next  Ctrl-c quit",
-        (State::Grid(g), _) if g.filtering => "type to filter  Enter keep  Esc clear",
-        (State::Grid(_), _) => "j/k move  / filter  Tab next  r refresh  ? help  q quit",
-        (State::Log(_), _) => "j/k scroll  G tail  Tab next  ? help  q quit",
-        (State::Toggle(_), _) => "Space flip  Tab next  r refresh  ? help  q quit",
-        (State::Slider(_), _) => "h/l move  Tab next  r refresh  ? help  q quit",
-        (_, Kind::Button) => "Enter run  Tab next  r refresh  ? help  q quit",
-        _ => "Tab next  r refresh  ? help  q quit",
-    }
-}
-
 /// A box with a frame and a title right under the view (`over`) where `area` has the room, so
 /// that the row an action is about stays in sight; else over the middle of it. Returns its
 /// inside. Its frame is the only one with the accent: it is what is in front.
@@ -688,7 +495,8 @@ const CONFIRM_MIN_W: u16 = MIN_W - 2;
 fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme) {
     match &mut m.modal {
         Modal::None => {}
-        Modal::Confirm { label, argv, yes, read, .. } => {
+        Modal::Confirm { widget, label, argv, yes, read } => {
+            let root = m.view.widgets[*widget].action.as_ref().is_some_and(|a| a.root);
             let text = sanitize::line(&runtime::display(argv));
             // As wide as the command, between the narrowest modal and the screen less a
             // margin; the screen itself is the last word (`max` then `min`, never `clamp`:
@@ -721,7 +529,8 @@ fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme
             let (top, complete, more) = (read.top, read.complete, lines.len() > page);
 
             let tw = inner.width.saturating_sub(1);
-            put(buf, inner.x + 1, inner.y, tw, "Run this command?", t.text);
+            let ask = if root { "Run this command as root?" } else { "Run this command?" };
+            put(buf, inner.x + 1, inner.y, tw, ask, t.text);
             for (n, l) in lines.iter().skip(top).take(page).enumerate() {
                 put(buf, inner.x + 1, inner.y + 2 + n as u16, tw, l, t.note);
             }
@@ -1150,14 +959,14 @@ mod tests {
 
     #[test]
     fn the_rows_of_the_screen_are_shared_by_what_needs_them() {
-        assert_eq!(share(&[100, 100], 20), [10, 10]);
-        assert_eq!(share(&[100, 100, 100], 20), [7, 7, 6]);
+        assert_eq!(share(&[100, 100], FLEX_MIN, 20), [10, 10]);
+        assert_eq!(share(&[100, 100, 100], FLEX_MIN, 20), [7, 7, 6]);
         // What one does not need is the others'.
-        assert_eq!(share(&[100, 4, 100], 20), [8, 4, 8]);
-        assert_eq!(share(&[2, 5, 9], 20), [2, 5, 9]);
+        assert_eq!(share(&[100, 4, 100], FLEX_MIN, 20), [8, 4, 8]);
+        assert_eq!(share(&[2, 5, 9], FLEX_MIN, 20), [2, 5, 9]);
         // Never under the minimum, unless less is needed; the view scrolls then.
-        assert_eq!(share(&[100, 2, 100], 6), [3, 2, 3]);
-        assert_eq!(share(&[], 6), [0usize; 0]);
+        assert_eq!(share(&[100, 2, 100], FLEX_MIN, 6), [3, 2, 3]);
+        assert_eq!(share(&[], FLEX_MIN, 6), [0usize; 0]);
         // On a screen: two long lists, nothing cut off below them.
         let many: String = (0..100).map(|n| format!("row{n}\n")).collect();
         let src = "view \"S\"\nlist a <- cat @D/f\nlist b <- cat @D/f\nbutton \"Go\" -> true\n";
@@ -1319,6 +1128,20 @@ mod tests {
         assert!(to - from <= 2 && from >= 3 && to <= 5, "{}", s.join("\n"));
     }
 
+    /// With a timer there will be a second value: the first is a point at the right edge, and what is
+    /// below the chart stays where it is.
+    #[test]
+    fn a_chart_over_time_has_its_height_from_the_first_value_on() {
+        let src = "view \"C\"\nchart m \"Load\" <- cat @D/n every 300s\ntext \"below\"\n";
+        let at = |values: &str| {
+            let s = inside(&T::new("over-time", 80, 24, &[("n", values)], src).draw());
+            (find(&s, "below"), s)
+        };
+        let ((one, s), (two, _), (none, _)) = (at("3\n"), at("3\n3\n"), at(""));
+        assert_eq!((one, none), (two, two), "{}", s.join("\n"));
+        assert!(s[find(&s, "┤") + 3].ends_with(" ─") && s[1].starts_with("─ Load 3 ─"), "{}", s.join("\n"));
+    }
+
     #[test]
     fn command_output_is_sanitised_before_it_is_drawn() {
         // OSC 0 (title), a tab, a bidi override, CSI clear-screen, the C1 CSI, invalid UTF-8.
@@ -1419,6 +1242,41 @@ mod tests {
     }
 
     #[test]
+    fn a_root_action_of_which_the_broker_does_not_say_whether_it_ran() {
+        let mut t = T::new("unknown", 80, 14, &[], "view \"M\"\nbutton \"Mark\" -> touch @D/marked  root\n");
+        t.m.broker = t.dir.join("priv.sock");
+        let l = std::os::unix::net::UnixListener::bind(&t.m.broker).unwrap();
+        // It takes the request, says that it asks, and is gone.
+        let gone = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = l.accept().unwrap();
+            let mut len = [0; 4];
+            c.read_exact(&mut len).unwrap();
+            c.read_exact(&mut vec![0; u32::from_be_bytes(len) as usize]).unwrap();
+            c.write_all(b"m\0\0\0\x07waiting").unwrap();
+        });
+        let s = t.keys(&[ENTER, Event::ch('y')]);
+        gone.join().unwrap();
+        assert!(has(&s, "Mark: not known whether it ran: look before you do it again") && !has(&s, "not run") && !has(&s, "o: output"), "{}", s.join("\n"));
+    }
+
+    #[test]
+    fn a_root_action_goes_to_the_broker_and_nowhere_else() {
+        let src = "view \"R\"\nbutton \"Mark\" -> touch @D/marked root\n";
+        let mut t = T::new("root", 80, 14, &[], src);
+        t.m.broker = t.dir.join("priv.sock");
+        let s = t.keys(&[ENTER]);
+        assert!(has(&s, "Confirm: Mark") && has(&s, "Run this command as root?"), "{}", s.join("\n"));
+        let s = t.typed("y");
+        assert!(has(&s, "Mark: not run: no broker") && !has(&s, "o: output"), "{}", s.join("\n"));
+        // An imported view is not even asked about (D07.11).
+        t.m.confirm_all = true;
+        let s = t.keys(&[ENTER]);
+        assert!(!has(&s, "Confirm") && has(&s, "Mark: not run: an imported view gets nothing as root"), "{}", s.join("\n"));
+        assert!(!t.dir.join("marked").exists());
+    }
+
+    #[test]
     fn y_runs_a_confirmed_action() {
         let mut t = T::new(
             "yes",
@@ -1481,6 +1339,25 @@ mod tests {
             t.typed("q");
             assert_eq!(t.m.quit, Some(Quit::Normal));
         }
+    }
+
+    /// Several rows of `df` are called tmpfs: a refresh does not put the selection on another one,
+    /// or an action would be about a row nobody chose.
+    #[test]
+    fn selection_stays_on_its_row_among_rows_with_the_same_key() {
+        let src = "view \"K\"\ntable t <- cat @D/f | sep ws | cols dev,used,mnt\nbutton \"Off\" -> echo off {t.mnt} confirm\n";
+        let mut t = T::new("samekey", 80, 16, &[("f", "tmpfs 0 /run\ntmpfs 5 /tmp\ntmpfs 0 /srv\n")], src);
+        t.typed("j");
+        for f in ["tmpfs 0 /run\ntmpfs 6 /tmp\ntmpfs 0 /srv\n", "new 1 /mnt\ntmpfs 0 /run\ntmpfs 0 /srv\ntmpfs 7 /tmp\n"] {
+            std::fs::write(t.dir.join("f"), f).unwrap();
+            let s = t.typed("r");
+            assert!(s.iter().any(|l| l.contains("█ tmpfs") && l.contains(" /tmp")), "{}", s.join("\n"));
+        }
+        assert!(has(&t.keys(&[Event::key(Key::Tab), ENTER]), "echo off /tmp"));
+        // Rows that are the same in every column: it does not move among them either.
+        std::fs::write(t.dir.join("f"), "x 1 /a\nx 1 /a\nx 1 /a\n").unwrap();
+        let s = inside(&t.keys(&[ESC, Event::key(Key::BackTab), Event::ch('r'), Event::ch('g'), Event::ch('j'), Event::ch('r')]));
+        assert!(s[4].starts_with("█ x"), "{}", s.join("\n"));
     }
 
     #[test]

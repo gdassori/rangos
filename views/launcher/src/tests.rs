@@ -327,8 +327,8 @@ fn rank_shows_eight_rows_at_most() {
 #[test]
 fn rank_the_name_of_a_system_action_is_that_action_first() {
     let fx = Fx::new("actions");
-    let twins = ["session", "shell", "agent", "suspend", "reboot", "poweroff", "halt", "shutdown", "logout"];
-    fx.programs(&["rang", "any-shell", "lock", "keys", "display", "network", "update", "rebooter", "tmux", "sleep"]);
+    let twins = ["session", "shell", "agent", "suspend", "reboot", "poweroff", "halt", "shutdown", "logout", "update"];
+    fx.programs(&["rang", "any-shell", "lock", "keys", "display", "network", "rebooter", "tmux", "sleep"]);
     fx.login_shell("usr/bin/any-shell");
     fx.programs(&twins);
     for name in twins {
@@ -350,6 +350,7 @@ fn rank_the_name_of_a_system_action_is_that_action_first() {
         ("halt", "power off"),
         ("shutdown", "power off"),
         ("logout", "log out"),
+        ("update", "update"),
     ] {
         let program = line.trim().to_lowercase();
         // The program of the system and that of the user stay, right below it.
@@ -360,7 +361,7 @@ fn rank_the_name_of_a_system_action_is_that_action_first() {
     let row = out.lines().next().unwrap();
     assert!(row.starts_with("[{\"kind\":\"system\",\"name\":\"power off\",") && row.contains("\"confirm\":true,\"match\":\"exact\"") && row.contains("\"default\":0"), "{out}");
     // An action that does nothing in this version is not put before a program that does.
-    for name in ["lock", "keys", "display", "network", "update"] {
+    for name in ["lock", "display", "network"] {
         assert_eq!(first(name, 2), [(name.to_string(), Kind::Program), (name.to_string(), Kind::System)]);
     }
     // Part of a name, a longer one, one with arguments, and any other name: as they were.
@@ -472,6 +473,18 @@ fn views_and_their_titles() {
     views.sort();
     assert_eq!(views, [("disk", "My disks", true), ("wifi", "Wi-Fi networks", false)]);
     assert_eq!(argv(&index, "wifi", 0), [fx.path("usr/bin/vw"), "run".into(), "wifi".into()]);
+    // In a window of its own only where there are windows and the program for it.
+    fx.programs(&["vw", "vw-gui"]);
+    let open = |graphical: bool| {
+        let index = Index::build(&fx.sources(graphical));
+        let q = query::parse("wifi");
+        resolve::resolve(&index, &rank::rank(&index, &q)[0].row, &q)
+    };
+    let run = |argv: &[&str], terminal| Ok(Action::Run { argv: argv.iter().map(|s| s.to_string()).collect(), terminal, confirm: false });
+    assert_eq!(open(true), run(&[&fx.path("usr/bin/vw-gui"), "wifi"], false));
+    assert_eq!(open(false), run(&[&fx.path("usr/bin/vw"), "run", "wifi"], true));
+    std::fs::remove_file(fx.path("usr/bin/vw-gui")).unwrap();
+    assert_eq!(open(true), run(&[&fx.path("usr/bin/vw"), "run", "wifi"], true));
     // The title is searched like a description; a view takes no arguments.
     assert_eq!(names(&index, "networks"), ["wifi"]);
     assert!(names(&index, "wifi now").is_empty());
@@ -492,15 +505,13 @@ fn system_rows() {
     };
     assert_eq!(argv(&index, "agent", 0), [rang.clone(), "agent".into(), "start".into()]);
     assert_eq!(action("session"), Ok(Action::Run { argv: vec![rang.clone(), "session".into()], terminal: true, confirm: false }));
+    assert_eq!(argv(&index, "update", 0), [rang.clone(), "update".into(), "check".into()]);
     // A verb that does nothing yet: the argv is known, and it is not a command to run.
-    for (line, words, confirm) in [("keys", &["keys"][..], false), ("update", &["update"], false)] {
-        let argv: Vec<String> = std::iter::once(rang.clone()).chain(words.iter().map(|w| w.to_string())).collect();
-        assert_eq!(action(line), Ok(Action::NotBuilt { argv: argv.clone(), confirm }), "{line}");
-        let out = json::rows(&cli::answer(&index, line)[..1], &mut |_| None);
-        let list = argv.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(",");
-        let want = format!("[{{\"kind\":\"system\",\"name\":\"{line}\",\"argv\":[{list}],\"action\":\"none\",\"confirm\":{confirm},\"error\":\"rang {} does nothing in this version: nothing was run\",", words[0]);
-        assert!(out.starts_with(&want), "{out}");
-    }
+    let mut later = rank::rank(&index, &query::parse("update"))[0].row.clone();
+    later.target = Target::System { argv: Some(&["rang", "later"]), built: false, confirm: false };
+    let not_built = resolve::resolve(&index, &later, &query::parse("update")).unwrap();
+    assert_eq!(not_built, Action::NotBuilt { argv: vec![rang.clone(), "later".into()], confirm: false });
+    assert_eq!(not_built.why_not().as_deref(), Some("rang later does nothing in this version: nothing was run"));
     // The three power rows run their verb and ask first, and no other row does.
     for (line, word) in [("suspend", "suspend"), ("reboot", "reboot"), ("power off", "off")] {
         assert_eq!(action(line), Ok(Action::Run { argv: vec![rang.clone(), "power".into(), word.into()], terminal: true, confirm: true }), "{line}");
@@ -1015,8 +1026,8 @@ fn query_with_nothing_typed_and_usage_errors() {
         // The launcher itself takes flags only: the line is typed.
         (&["--bogus"][..], "rang launcher: unknown flag: --bogus"),
         (&["--plain", "tm"][..], "rang launcher: unexpected argument: tm"),
-        (&["show"][..], "rang launcher: the launcher's window on the desktop is not built yet"),
-        (&["toggle"][..], "rang launcher: the launcher's window on the desktop is not built yet"),
+        // One word, and nothing that would run anything.
+        (&["show", "tmux"][..], "rang launcher: unknown subcommand: show"),
     ] {
         let (code, out, err) = run(&fx, args);
         assert_eq!((code, out.as_str()), (2, ""), "{args:?}");

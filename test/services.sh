@@ -2,11 +2,11 @@
 # T03.9 end-to-end: the services of the hardware variants (D03.1, D03.5). Uses the builds
 # test/variants.sh leaves in out/ (each built here if it is missing). For core-hw and for
 # desktop, booted with a wired network card and without any (twice for the time, once for a shell):
-#   - it reaches OS-READY both ways, and with the card less than 1.5 s later than without, or on
+#   - it reaches OS-READY both ways, and with the card less than 2 s later than without, or on
 #     a slow runner in the usual ratio and less than 3 s (`card_in_time` in test/common.sh, F91):
 #     the boot does not wait for the network (DHCP in the boot runlevel cost 3.5 s, F17).
 #     core-hw also stays under the 5 s of T02.3, or on a slow runner in the usual ratio to
-#     core-vm (`in_time` in test/common.sh, F88); desktop has no bound yet (T03.2);
+#     core-vm (`in_time` in test/common.sh, F88); desktop has none here (test/boot-times.sh);
 #   - every service of D03.1's table that has landed is started (`rc-status -a`). Those another
 #     task owns are listed as `skip` with that task, never as `ok`;
 #   - the only swap is the one in memory, and the kernel has nothing to resume from (T04.4);
@@ -148,7 +148,7 @@ echo "== in the table of D03.1 and not in the image"
 echo "skip - greetd is not started (T08.1: login)"
 echo "skip - os-fwtrace (T03.7 decides whether it can work)"
 echo "skip - os-state (D03.9: no task yet)"
-echo "skip - os-locale: time zone and regulatory domain (no task yet; T04.11 reads the regulatory domain)"
+echo "skip - os-locale: regulatory domain (no task yet; T04.11 reads it). The time zone is a link in /etc (F153): test/installer-views.sh"
 
 [ "$fail" -eq 0 ] && echo "PASS - services" || echo "FAIL - services"
 exit $fail

@@ -34,13 +34,18 @@ import film  # noqa: E402
 
 
 PNG_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.png")
-CAPTURE_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi)")
+CAPTURE_NAME_RE = re.compile(r"[0-9a-z][0-9a-z-]*\.(txt|ansi|png)")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 CAPTURE_FIELDS = ("id", "title", "command", "kind", "file", "exit_status", "note", "keys", "shows")
 
 
 def regular_file(path):
     return os.path.isfile(path) and not os.path.islink(path)
+
+
+def is_png(path):
+    with open(path, "rb") as f:
+        return f.read(len(PNG_SIGNATURE)) == PNG_SIGNATURE
 
 
 def copy_screenshots(run, report_dir, dest):
@@ -51,9 +56,8 @@ def copy_screenshots(run, report_dir, dest):
         src = os.path.join(report_dir, str(name))
         if not PNG_NAME_RE.fullmatch(str(name)) or not regular_file(src):
             continue
-        with open(src, "rb") as f:
-            if f.read(len(PNG_SIGNATURE)) != PNG_SIGNATURE:
-                continue
+        if not is_png(src):
+            continue
         shutil.copyfile(src, os.path.join(dest, name))
         copied.append(name)
     return copied
@@ -75,7 +79,8 @@ def copy_showcase(src, dest):
     captures = []
     for cap in listed:
         name = str(cap.get("file", "")) if isinstance(cap, dict) else ""
-        if CAPTURE_NAME_RE.fullmatch(name) and regular_file(os.path.join(src, name)):
+        path = os.path.join(src, name)
+        if CAPTURE_NAME_RE.fullmatch(name) and regular_file(path) and (not name.endswith(".png") or is_png(path)):
             captures.append({k: cap[k] for k in CAPTURE_FIELDS if k in cap})
     if not captures:
         return []

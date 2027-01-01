@@ -405,7 +405,11 @@ mod tests {
         assert!(!index.rows.iter().any(|r| r.name == "zz-script"));
         fs::set_permissions(user_bin.join("zz-script"), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(setup.index().rows.iter().any(|r| r.name == "zz-script" && r.user));
-        // What was read from a file changed a moment ago is used once and not kept as valid.
+        // What was read from a directory changed a moment ago is used once and not kept as valid.
+        // One dated ahead counts as that however long the lines above took (F144).
+        let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        fs::File::open(bin).and_then(|f| f.set_modified(ahead)).unwrap();
+        assert!(setup.index().rows.iter().any(|r| r.name == "zz-new-program"));
         assert!(fs::read_to_string(&cache).unwrap().contains("\tunsettled\t"));
         // A forged cache names a path outside its directory: it is ignored as a whole.
         fs::write(&cache, written.replacen("\n", "\nD\t1\tstamp\t/usr/bin\n../../tmp/evil\n", 1)).unwrap();

@@ -3,7 +3,8 @@
 # matrix (test/matrix.toml). Two parts:
 #   1. the runner on a fixture matrix whose cells are plain commands
 #      (test/fixtures/matrix.toml), no VM: `list`; a tier that passes exits 0; a failing
-#      cell makes `run` exit 1 after every cell has run, with a table that names it; a cell
+#      cell makes `run` exit 1 after every cell has run, with a table that names it; a
+#      cell with a FAIL marker and exit 0 also fails (F163); a cell
 #      that cannot run (exit 77) and a cell killed at its timeout are failures; a cell that
 #      is not implemented is never run and never counted as passed; a matrix file with a
 #      mistake (not TOML, TOML of another shape, a value of the wrong type) is refused
@@ -15,7 +16,13 @@
 #      cell of the pull-request tier, on the images `./build.sh all` and test/variants.sh
 #      left in out/ (CI runs both before this test). Needs docker and /dev/kvm; without
 #      them the cells cannot run, which is a failure here too, by the runner's own rule.
+# --host runs the fixture and matrix inventory checks only, without booting VMs.
 set -u
+case "${1:-}" in
+  '') [ "$#" -eq 0 ] || exit 2 ;;
+  --host) [ "$#" -eq 1 ] || exit 2 ;;
+  *) echo "usage: $0 [--host]" >&2; exit 2 ;;
+esac
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 cd "$ROOT" || exit 1
@@ -62,6 +69,31 @@ expect "run --nightly: one failing cell, exit 1, the table names it" 1 eval '
 expect "run --nightly: the cells before and after the failing one ran and passed" 1 eval '
   row core-vm-qemu-installed nightly pass 1 0 0 "" && row desktop-qemu-iso nightly pass 1 0 0 "" &&
   has "matrix: 3 cell(s): 2 passed, 1 failed, 0 could not run, 0 not implemented"'
+
+# F163: a test can accidentally print a failed assertion yet return success.
+# Count both streams and continue to the next cell; prose and a longer word
+# beginning with FAIL are not markers.
+cat > "$tmp/false-pass.toml" <<'EOF'
+[[cell]]
+variant = "core-vm"
+target = "qemu"
+medium = "efi"
+tier = "pr"
+run = "echo 'FAIL - first'; echo 'FAIL - second' >&2; exit 0"
+
+[[cell]]
+variant = "core-vm"
+target = "qemu"
+medium = "iso"
+tier = "pr"
+run = "echo 'ok - next'; echo 'diagnostic mentions FAIL'; echo 'FAILURE is not a marker'"
+EOF
+run test/matrix run --pr --matrix "$tmp/false-pass.toml"
+expect "F163: two FAIL markers with exit 0 fail the cell; later cell passes" 1 eval '
+  row core-vm-qemu-efi pr FAIL 0 2 0 "2 FAIL line[(]s[)] despite exit 0" &&
+  row core-vm-qemu-iso pr pass 1 0 0 "" &&
+  has "matrix: 2 cell(s): 1 passed, 1 failed, 0 could not run, 0 not implemented" &&
+  has "matrix: FAIL: core-vm-qemu-efi (2 FAIL line(s) despite exit 0)"'
 
 run test/matrix run --weekly --matrix "$FIX"
 expect "run --weekly: a cell that cannot run here is reported as such and fails the run" 1 eval '
@@ -226,11 +258,13 @@ else
     has "| desktop-qemu-iso | nightly | cannot run | " && has "no $img"'
 fi
 
-echo "== the pull-request tier of the real matrix: test/matrix run --pr"
-test/matrix run --pr
-rc=$?
-out="(the output of that run is above)"
-expect "test/matrix run --pr: every cell of the pull-request tier passes" 0 true
+if [ "${1:-}" != --host ]; then
+  echo "== the pull-request tier of the real matrix: test/matrix run --pr"
+  test/matrix run --pr
+  rc=$?
+  out="(the output of that run is above)"
+  expect "test/matrix run --pr: every cell of the pull-request tier passes" 0 true
+fi
 
 if [ "$fail" -eq 0 ]; then echo "matrix-test.sh: all checks passed"; else echo "matrix-test.sh: FAILURES above" >&2; fi
 exit "$fail"

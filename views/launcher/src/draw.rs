@@ -20,12 +20,14 @@
 //! a path read from a file cannot write an escape sequence to the screen. The glyphs are
 //! ASCII and the box-drawing set the console's fonts hold; the mark of the selected row
 //! is U+2588, which both console fonts have (U+258C is in neither; measured by T08.12).
+use crate::index::Kind;
+use crate::keys;
 use crate::matcher::{self, Class};
 use crate::state::{self, State};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use tui_kit::look::{fit, Frame, BOTTOM, TEE, TOP};
+use ratatui::style::{Color, Modifier, Style};
+use tui_kit::look::{fit, Frame, BOTTOM, HLINE, TEE, TOP};
 pub use tui_kit::look::{Theme, MARK};
 use tui_kit::{fill, put, width};
 
@@ -99,14 +101,18 @@ fn name(buf: &mut Buffer, at: (u16, u16), max: u16, text: &str, marked: &[usize]
 /// Returns where the cursor is.
 fn field(buf: &mut Buffer, x: u16, y: u16, max: u16, st: &State, t: &Theme) -> (u16, u16) {
     let x = put(buf, x, y, max, ">", t.accent) + 1;
-    let room = max.saturating_sub(3);
+    typed(buf, x, y, max.saturating_sub(3), st, (t.text, t.muted))
+}
+
+/// The line itself, in at most `room` cells.
+fn typed(buf: &mut Buffer, x: u16, y: u16, room: u16, st: &State, (text, ghost): (Style, Style)) -> (u16, u16) {
     // A line longer than the field shows its end, where the cursor is.
     let mut shown: String = safe(&st.text);
     while width(&shown) > room {
         shown.remove(0);
     }
-    let at = put(buf, x, y, room, &shown, t.text);
-    put(buf, at, y, room.saturating_sub(at - x), &st.ghost(), t.muted);
+    let at = put(buf, x, y, room, &shown, text);
+    put(buf, at, y, room.saturating_sub(at - x), &st.ghost(), ghost);
     (at, y)
 }
 
@@ -201,7 +207,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
     let foot_lines = said.len() as u16;
 
     // What the list holds.
-    let help = state::help(st.home);
+    let help = state::help((!st.home).then_some("leave"));
     let lines: u16 = if st.help { help.len() as u16 } else { (st.rows.len() as u16 + u16::from(st.job.is_some())).max(1) };
     // The list never pushes the footer off the screen.
     let lines = lines.min(area.bottom().saturating_sub(top + 7 + foot_lines)).max(1);
@@ -273,4 +279,146 @@ pub fn draw(buf: &mut Buffer, area: Rect, st: &State, status: &str, t: &Theme) -
         put(buf, area.x + (area.width - width(&status)) / 2, last, area.width, &status, t.muted);
     }
     cursor
+}
+
+/// The colours of the launcher's own window on the desktop: entries of its palette, which
+/// `rang theme` writes for that window alone (`launcher.ini`, `cli/src/theme.rs`). The text and
+/// the ground (the card) are the window's own.
+mod card_colours {
+    use ratatui::style::Color;
+    pub const SELECTED: Color = Color::Indexed(16);
+    pub const LINE: Color = Color::Indexed(17);
+    pub const MUTED: Color = Color::Indexed(18);
+    pub const ACCENT: Color = Color::Indexed(19);
+    /// The fin, a gradient of 24 steps. It is never under a text, and says nothing by itself.
+    pub const FIN: u8 = 232;
+    pub const FIN_STEPS: u16 = 24;
+}
+
+/// The size of that window, in cells (`cli/data/session/launcher.ini` has it too).
+pub const CARD: (u16, u16) = (WIDTH, 17);
+/// The rows of its list: those of the box, and a line above the agent's.
+const CARD_LIST: u16 = LIST_MAX + 1;
+
+/// The launcher as a window of its own (D08.10, "Look"; T08.18): the window is the card, so
+/// there is no frame. The typed line over the fin, the rows, what Enter will do, the status
+/// fields. Returns where the cursor belongs.
+pub fn card(buf: &mut Buffer, area: Rect, st: &State, status: &str) -> (u16, u16) {
+    use card_colours::*;
+    if area.width < BOX_MIN_W || area.height < CARD.1 {
+        return small(buf, area, st, &Theme::new(false, true));
+    }
+    let plain = Style::new();
+    let (muted, hairline, accent) = (plain.fg(MUTED), plain.fg(LINE), plain.fg(ACCENT));
+    let fin = |i: u16| plain.fg(Color::Indexed(FIN + i.min(FIN_STEPS - 1) as u8));
+    let (x, w) = (area.x, area.width);
+    let (left, right) = (x + 3, x + w - 3);
+    let room = right - left;
+
+    // The typed line, and the fin from edge to edge.
+    put(buf, left, area.y + 1, 1, "\u{276f}", fin(0).add_modifier(Modifier::BOLD));
+    let cursor = typed(buf, left + 2, area.y + 1, room - 2, st, (plain.add_modifier(Modifier::BOLD), muted));
+    for i in 0..w {
+        put(buf, x + i, area.y + 2, 1, "\u{2501}", fin(i * FIN_STEPS / w));
+    }
+
+    // From the bottom: the status fields, what Enter does, a line.
+    let status = fit(&safe(status), room);
+    put(buf, x + (w - width(&status)) / 2, area.bottom() - 1, room, &status, muted);
+    let question = st.choice.is_some();
+    // What the two keys do now.
+    let keys = match st.current() {
+        _ if question || st.help => "",
+        _ if st.text.is_empty() => "Alt+Enter a shell   Esc hide",
+        Some((hit, _)) if hit.row.kind != Kind::Agent => "Alt+Enter in a terminal   Esc clear",
+        _ => "Esc clear",
+    };
+    let said = safe(&st.footer());
+    let beside = room.saturating_sub(width(keys) + 2);
+    let alone = width(&said) > beside;
+    let said = if alone { wrap(&said, room, FOOTER_MAX) } else { vec![said] };
+    let foot = area.bottom() - 1 - said.len() as u16;
+    let loud = if question || st.note.is_some() { plain.add_modifier(Modifier::BOLD) } else { plain };
+    for (i, line) in said.iter().enumerate() {
+        put(buf, left, foot + i as u16, room, line, loud);
+    }
+    if !alone {
+        put(buf, right - width(keys), foot, width(keys), keys, muted);
+    }
+    for i in 0..w {
+        put(buf, x + i, foot - 1, 1, HLINE, hairline);
+    }
+
+    // What is between: what the system has to say, then the rows.
+    let mut y = area.y + 3;
+    let end = foot - 1;
+    for line in st.notices.iter().flat_map(|n| wrap(&safe(n), room, FOOTER_MAX)) {
+        if y + 4 < end {
+            y = put_line(buf, (left, y), room, &line, plain.add_modifier(Modifier::BOLD));
+        }
+    }
+    // The first time there is nothing to show under an empty line: then the keys are there.
+    let first = st.rows.is_empty() && st.text.trim().is_empty();
+    if first {
+        y = put_line(buf, (left, y), room, "Type the name of a program, a view, or what the system should do.", plain) + 1;
+    }
+    if st.help || first {
+        for (keys, what) in state::help(Some("hide")) {
+            if y < end {
+                put(buf, left, y, 16, &keys::on_desktop(keys), plain);
+                put(buf, left + 17, y, room - 17, &fit(&what, room - 17), muted);
+                y += 1;
+            }
+        }
+        return cursor;
+    }
+    if st.rows.is_empty() {
+        put(buf, left, y, room, "no match", muted);
+        return cursor;
+    }
+    let name_w = st.rows.iter().map(|(h, _)| width(&safe(&h.row.name))).max().unwrap_or(0).clamp(NAME_MIN, NAME_MAX);
+    // With less room than rows, the last ones shown end with the selected one.
+    let lines = (end - y).min(CARD_LIST);
+    let separate = st.rows.len() > 1 && st.rows.last().is_some_and(|(h, _)| h.row.kind == Kind::Agent) && st.rows.len() < lines as usize;
+    let skip = (st.selected + 1).saturating_sub(lines as usize);
+    for (i, (hit, _)) in st.rows.iter().enumerate().skip(skip) {
+        if y >= end {
+            break;
+        }
+        if separate && i + 1 == st.rows.len() {
+            for x in left..right {
+                put(buf, x, y, 1, HLINE, hairline);
+            }
+            y += 1;
+        }
+        let ground = if i == st.selected { plain.bg(SELECTED) } else { plain };
+        // On the selected row every text has the colour of the text (contrast), and the letters
+        // that were typed are underlined; on the others they have the accent.
+        let (second, matched) = if i == st.selected {
+            fill(buf, Rect::new(x + 1, y, w - 2, 1), ground);
+            put(buf, x + 1, y, 1, "\u{258e}", ground.patch(fin(0)));
+            (ground, ground.add_modifier(Modifier::BOLD | Modifier::UNDERLINED))
+        } else {
+            (muted, accent.add_modifier(Modifier::BOLD))
+        };
+        let key = format!("Alt+{}", i + 1);
+        let key_x = right - 5;
+        put(buf, key_x, y, 5, &key, second);
+        let kind = fit(&safe(&state::kind_text(&hit.row)), KIND + 3);
+        let kind_x = key_x - 2 - width(&kind);
+        put(buf, kind_x, y, width(&kind), &kind, second);
+        name(buf, (left, y), name_w, &hit.row.name, &marked(st, i), (ground, matched));
+        let desc_x = left + name_w + 2;
+        if desc_x + 2 < kind_x {
+            put(buf, desc_x, y, kind_x - 2 - desc_x, &fit(&safe(&hit.row.description), kind_x - 2 - desc_x), second);
+        }
+        y += 1;
+    }
+    cursor
+}
+
+/// A line of text; the row after it.
+fn put_line(buf: &mut Buffer, at: (u16, u16), max: u16, text: &str, style: Style) -> u16 {
+    put(buf, at.0, at.1, max, text, style);
+    at.1 + 1
 }

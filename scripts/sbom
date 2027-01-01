@@ -12,6 +12,8 @@
 #   - every crate in the Cargo lock files of the workspaces built into the image: name,
 #     version, the lock file's checksum when it has one (registry crates), and for a
 #     workspace's own crates the licence from their Cargo.toml.
+# The document's own properties (metadata) also name what the image was built from: BUILD_ID
+# of its os-release (docs/versions.md), if the rootfs has one.
 # Not in it: anything that is not a package or a crate (the overlay files are the product
 # itself, described by metadata.component), the build container's tools, and whatever is
 # installed on a machine after the image was built.
@@ -85,6 +87,10 @@ if [ -d "$rootfs/lib/modules" ]; then
   kvers=$(ls "$rootfs/lib/modules") || die "cannot list $rootfs/lib/modules"
   kver=${kvers%%
 *}
+fi
+build_id=
+if [ -f "$rootfs/etc/os-release" ]; then
+  build_id=$(sed -n 's/^BUILD_ID=//p' "$rootfs/etc/os-release") || die "cannot read $rootfs/etc/os-release"
 fi
 lock_sum=$(sha256_of "$lock") || die "cannot hash $lock"
 
@@ -246,6 +252,7 @@ BEGIN {
   print "      " prop(id ":alpine-branch", branch) ","
   print "      " prop(id ":arch", arch) ","
   if (kver != "") print "      " prop(id ":kernel-release", kver) ","
+  if (build_id != "") print "      " prop(id ":build-id", build_id) ","
   print "      " prop(id ":recipe-lock-sha256", lock_sum)
   print "    ]"
   print "  },"
@@ -256,7 +263,7 @@ END { print prev; print "  ]"; print "}" }
 EOF
 awk -v id="$PRODUCT_ID" -v pname="$PRODUCT_NAME" -v pver="$PRODUCT_VERSION" \
   -v codename="$PRODUCT_CODENAME" -v branch="$ALPINE_BRANCH" -v arch="$ARCH" -v kver="$kver" \
-  -v lock_sum="$lock_sum" -v timestamp="$timestamp" -f "$tmp/lib.awk" -f "$tmp/bom.awk" \
+  -v lock_sum="$lock_sum" -v build_id="$build_id" -v timestamp="$timestamp" -f "$tmp/lib.awk" -f "$tmp/bom.awk" \
   "$tmp/components" > "$tmp/bom" || die "cannot assemble the document"
 
 # Serial number: a UUID (version 8, RFC 9562: "custom") made of the first 122 bits of the

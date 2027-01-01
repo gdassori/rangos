@@ -83,8 +83,8 @@ ABOUT = (
     "The film is not a test and decides nothing."
 )
 FROM_TEST_DISK = (
-    "What an install does not bring yet and is on this test disk: sway with its keys and colours, the terminal, the "
-    "browser, the two views."
+    "The desktop is the one the installer brings when it is chosen. What an install does not bring yet and is on this "
+    "test disk: the browser, the two views."
 )
 # Format 1: what the page calls the part of the graphical smoke test, by the "desktop" of the film.
 DESKTOP_WORDS = {

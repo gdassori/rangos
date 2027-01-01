@@ -1,0 +1,2 @@
+# F154: the privacy guard (T11.12) on every tracked file, not only on the samples of its own test.
+scripts/privacy-check && echo "ok   - scripts/privacy-check finds nothing in the tracked files"

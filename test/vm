@@ -7,7 +7,8 @@
 #   test/vm stop                       kill the container
 #   test/vm status                     "running: <name>" or "stopped" (exit 1)
 # DIRECT=1 (env, as for boot.sh/run.sh) or a trailing --direct to `start` picks -kernel/-initrd
-# direct boot instead of OVMF.
+# direct boot instead of OVMF. Direct test boot explicitly supplies os.test=1;
+# firmware boot uses the image's own cmdline.
 # NET=1 (env, as for boot.sh/run.sh, T03.12) gives the persistent VM a user-mode (slirp) NIC.
 #
 # F9: the container is named and carries --init; a watchdog inside it polls (every 1s) an
@@ -72,7 +73,7 @@ cmd_start() {
   # Watchdog wrapper: run "$@" (the real qemu.py serve invocation) in the background, then
   # poll the lock file every 1s; as soon as it can be taken, the client is gone.
   docker run -d --init --name "$name" --device /dev/kvm \
-    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e CMDLINE="$CMDLINE" \
+    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e CMDLINE="$CMDLINE os.test=1" \
     -e LOCKFILE="/sock/$name.lock" \
     -v "$ROOT":/work -v "$STATEDIR":/sock \
     "$QEMU_IMAGE" sh -c '

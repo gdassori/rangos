@@ -64,9 +64,9 @@ The binaries are `vw` and `vw-gui` (X1; closes F7: `view` collides with vim's `/
     green `·`, or muted text for what does not run. What needs a look is not: a full `█`, yellow
     (`starting`) or red with the word in bold (`crashed`). The colour is on the mark, never on the
     word, which is readable on any palette. The value an action gets is the cell as it came.
-  - A chart with one value is a bar on a scale from 0 to 100 for `%`, to the next 1, 2 or 5 times a
-    power of ten for the rest (at least to 1 without a unit). From two values on it is a line over
-    the whole width, 7 rows high. Its scale is from the least to the greatest value, both written at
+  - A chart whose source has no timer, with one value, is a bar on a scale from 0 to 100 for `%`, to the next 1, 2 or 5 times a
+    power of ten for the rest (at least to 1 without a unit). With a timer, or from two values on, it is a line over
+    the whole width, 7 rows high (the first value alone is a point at its right end). Its scale is from the least to the greatest value, both written at
     its left, but never less than a tenth of the greatest: 2 % is a fifth of the height, a value
     that does not change is a line in the middle (0 is at the bottom of 0 to 1). Without a unit it
     is never less than 1 wide either, and does not go past 0: a load of 0.01 or 0.02 is a line at
@@ -91,7 +91,8 @@ The binaries are `vw` and `vw-gui` (X1; closes F7: `view` collides with vim's `/
   waits at most `min(max(every, 2s), 30s)` (a source without `every` runs once at start),
   applies the stages, and posts the rows. Overlap is skipped: a slow source delays its next
   tick, never doubles. While a refresh is running the widget keeps its old rows and its selection
-  is kept by row key (first column value), not index. A failed refresh keeps the old rows,
+  is kept by row key (first column value), not index; of several rows with that key it stays on the
+  one that has most in common with the row it was on. A failed refresh keeps the old rows,
   dims them, and shows `stale (exit 3, 12s ago)` in the widget header. `log` streams
   line-by-line into a 2000-line ring buffer, follows the tail until the user scrolls up, and the
   process is killed (SIGTERM, then SIGKILL after 2 s) when the view exits. `chart` keeps the
@@ -155,23 +156,72 @@ Problem: a substituted value that begins with `-` can be read as an option by th
   `./` (only valid for paths).
 
 ### D07.4 Wayland renderer (egui)
-- Decision. `vw-gui <file|name>` renders the same files from the same `Model`, using egui through
-  `eframe` on Wayland (winit), one top-level window per view, sway app_id `PRODUCT_ID.view.<name>`
-  so sway rules can float or tile it. Layout identical to D07.2 (vertical stack; buttons in one
-  row). Widget map: table -> `egui_extras::TableBuilder` (click selects), list -> selectable
-  labels, chart -> `egui_plot`, log -> scroll area following the tail, image -> texture
-  loaded from the path, toggle/slider/field native widgets, confirm -> modal with the same argv text.
-  Keyboard: same keys where meaningful (Tab, Enter, Space, `r`, `q`, `/`).
-- Build. Linking egui needs EGL/GL and Wayland libraries, so the binary cannot be the
-  fully static musl `vw`. It is dynamic against Alpine's musl and `mesa`, packaged separately
-  in `desktop` only. Fallback if GL is unavailable (VMs): egui's software path (e.g. the
-  `softbuffer`-based backend) selected at runtime. Sizes and the working backend
-  are **estimates** until T07.7 builds a hello window in Alpine and runs it under sway in QEMU
-  (target: <= 15 MB binary, <= 80 MB RSS for a table view).
-- Screenshots: `grim` of the window in tests (area 8, 10).
-- Rejected: webview/browser (token cost, weight, D7); GTK/Qt (heavy); Slint (extra DSL); a foot-
-  hosted TUI only (valid for v1.0 fallback: if T07.7 fails, `desktop` ships the TUI inside foot,
-  the language is unchanged, see Q07.1).
+Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
+- **Decision.** `vw-gui <file|name>` draws the same files from the same `Model` in one top-level window,
+  sway app_id `PRODUCT_ID.view.<name>` so that a rule of sway can float or tile it. egui measures and
+  shapes the text and makes the triangles; **our own code puts them on pixels in memory (`wl_shm`)**
+  and speaks to the compositor (`wayland-client`, the Rust one). No GL, no `eframe`, no winit, no
+  library of the system: the binary is as static as `vw`, needs no package that `desktop` does not
+  have (the DejaVu fonts, read at the start), and is the same on a machine without a graphics card.
+- **What was compared** (the same Alpine as the image; a table; the desktop image in QEMU without a
+  GPU, 1280x800, emulated and so several times slower than a machine; targets: 15 MB, 80 MB):
+
+  | | Binary | Crates | RSS (its own part) | Start to window | Packages beyond the image |
+  |---|---|---|---|---|---|
+  | `eframe` + glow (GL, llvmpipe) | 4 345 560 B, dynamic | 126 | 119 MiB (39) | 2.2 s | `wayland-libs-egl` |
+  | `eframe` + wgpu (Vulkan, lavapipe) | 7 432 992 B, dynamic | 153 | 145 MiB (49) | 3.2 s | the same, `vulkan-loader`, `mesa-vulkan-swrast` (13 MiB) |
+  | **`vw-gui`: egui, our pixels, `wl_shm`** | **4 179 208 B, static** | **85** | **11.5 MiB (3.8)** | **0.42 s** | **none** |
+  | for scale: `vw` in foot | 1 057 352 B, static | 69 | 13.8 MiB (4.1), foot alone | 0.78 s | none |
+
+  (The last of three starts, 2026-12-28. The same four in a container on the machine itself, not
+  emulated: 214, 348, 41-55 and 48-81 ms.)
+
+  The memory of the GL and Vulkan paths is the software driver that a machine without a GPU loads; the
+  target is missed with it by any window that asks for GL. A machine with a GPU was not measured.
+  Not tried: `softbuffer` under winit (it keeps winit, and egui's part that draws would still have to
+  be written: the one there is, `egui_software_backend`, stops at an older egui).
+- **What is whose.** The model has every key, click, prompt and process, as for the terminal
+  (D07.1); no widget of egui is used, so that none can hold a text or press a button by a rule of its
+  own. The renderer gives it keys, and clicks on what its last picture had. What both renderers tell
+  the same way (the keys, the shares of the height, the numbers of a chart, the words of a state,
+  finding and checking a file) is in `view-core` (`ui.rs`, `open.rs`).
+- **Widgets.** The column of D07.2. table and list: rows in a card, numbers to the right, a click
+  selects; log: monospaced lines that follow the end; chart: a line over time, or a bar for one
+  value where the source has no timer; toggle, slider and field: drawn as such, moved with the keys (a toggle by a click too);
+  buttons side by side. The card with the keyboard has the accent on its edge, the line at the bottom
+  has the result of the last action and the keys that do something now. A state has a coloured mark
+  (a ring for what is off), never coloured text. `image` shows its path, as `vw` does: no decoder of
+  pictures reads what a command names. No `egui_plot` or `egui_extras`.
+- **Nothing moves by itself under the pointer.** The one table, list or log of a view takes all the
+  height that is left, whether it has its rows yet or not; a chart with a timer or other widgets in
+  the window has its full height from the start, independent of its number of values. A timer-based
+  chart draws its first value as a point at the right edge; a lone chart without a timer may use a
+  compact bar for one value. Before that, the rows of
+  `processes` went down by the height of the chart when the second value came, a second after the view
+  opened. With more than one table or log each is as high as what it holds, and what is below the
+  first one moves when its rows come.
+- **Colours** are those of `rang theme --json` when the view opens (D08.10), the scale is the
+  output's, fractions of one included.
+- **Confirmation.** The argv is the text `vw` shows (`runtime::display`, then `sanitize`), in a
+  monospaced box, broken at any character; Yes counts once all of it has been on the screen, "No" has
+  the keyboard. A click on Yes or No is the key `y` or `n` for the model, and is none in the first
+  half second, so that the second click of a double one answers nothing. A key that is held down
+  presses and answers nothing. Below 250x240 points it says "window too small" and nothing runs.
+- **On screen or resting.** The model moves on with the pictures the compositor takes. A window that
+  is not shown (another workspace) gets no request for the next one, and its sources rest.
+- **Opening one.** Enter on a view in the launcher starts `vw-gui <name>` where there is a graphical
+  session and the program is installed, and `vw run <name>` in foot, as before, where not (D08.10).
+  A `vw-gui` that cannot show its first picture (no font, a compositor without what it needs, a file
+  that fails the check) and was not started in a terminal, becomes `foot` with `vw run` of the same
+  view, which shows the view or says why not.
+- **Only in `desktop`.** The other variants neither build nor fetch it; the installer copies it from a
+  medium that has it. A desktop installed from another medium opens views in foot.
+- **Not there yet.** No image has the views of `views/examples` in `/usr/share/PRODUCT_ID/views`, so
+  the launcher has rows for the account's own views only; and the example `processes` asks `ps` for a
+  column the image's does not have (F65). `test/vw-gui.sh` saves the views for the account first, and
+  shows the `processes` of `test/fixtures/showcase`. Its pictures: `plan/notes/vw-gui-*.png`.
+- Rejected: webview/browser (token cost, weight, D7); GTK/Qt (heavy); Slint (extra DSL);
+  libxkbcommon for the keymap (a C library to link; `kbvm` reads the same keymaps).
 
 ### D07.5 CLI catalogue format
 - Purpose. Let the agent (or local model) find the right command and its machine-readable
@@ -282,13 +332,41 @@ already use for their own `/data/*` paths:
 - Rejected: a database (not readable, not diffable); one file for all usage and views.
 
 ### D07.9 Security
-- Actions run as the **user**. A view cannot contain `sudo` or `doas` as a literal first word of
-  an action: the checker errors (`privileged actions are declared with 'root'`). Views 1.1 adds the
-  modifier `root` (last on the line, with `confirm` implied): the runtime then does not exec
-  the argv itself but submits it to the **area-6 approval broker**, which shows its own
-  prompt (argv, source "view <name>", hash of the view file), applies the policy, and runs it.
-  Interface needed from area 6: a client call taking an argv and a context string, returning the
-  exit status and output. Until it exists, `root` actions are refused (`not run: no broker`).
+- Actions run as the **user**. `sudo` or `doas` as the first word of a command, by name or by path, is an
+  error of `vw check`, in a source as well: neither has a terminal to ask on there, and where a rule of doas
+  lets it through without a password, a timer would run as root. It is a hint for who writes the view, no
+  barrier: `env doas` passes, and runs into the same doas as any program of the user.
+- **The modifier `root`** (views 1.1; last on the line, `confirm` implied). The view asks, with the argv, and
+  after its yes does not run it: it hands it to the approval broker (D06.8, `view-core/src/broker.rs`). As
+  built (T07.9; it wins over the sketch of D06.8 and the one that stood here):
+  - It becomes the verb `exec`, always, with the argv the runtime rule made (D07.3), word for word: no shell, a
+    value of a row is one argument, one that could be an option is refused before anybody is asked. It is never
+    turned into another verb (`rc-service x start` into `service start x`): what the view shows is what is
+    asked and what is run. The broker puts the whole path of the program in the place of its name, looked up
+    where root's programs are and not in the `PATH` of the user, and refuses one that others can change.
+  - The question shows the real argv and, from the kernel, `/usr/bin/vw` as who asks. That it comes from a view
+    is the reason of the request, `view sha256=<hash> <file>`, under "It says, and nobody has checked it": any
+    program of the user can send the same words, and the daemon opens no file of the user to look. The hash
+    is of the bytes `vw` read, not of what the file is later. It is in the log with the argv, so that a request
+    can be matched with a version of the view afterwards; it is no reason for a yes. The title and the
+    labels, which are what a bad view would say, are not in the question.
+  - No rule comes with it: the shipped policy asks for everything. An "always" the person gives is the
+    broker's, for that exact argv, whoever asks for it; the view still asks first.
+  - What the view shows: the broker's own line while it waits (`waiting for the person at the machine: the
+    question is on console 12`), then `running as root`, then the exit status of the program. What was not run
+    is `not run:` and the reason in words: `denied`, `no answer in 120 s`, `refused: ...`, `no broker`. The
+    client status 3 stands for all of these and can be the program's as well; so the daemon says when the
+    program starts (one more kind of message, `RUNS`), and nothing is guessed from a number.
+  - `not run` stands only for what is certain: nobody was there to ask, the view refused it itself, the request
+    did not reach the broker whole (it runs none that is cut), or the broker's own refusal came to its end. The
+    broker starts the program and then says so; when it goes away after it had the request and before that,
+    the view shows `not known whether it ran: look before you do it again`, and when it goes away later `the broker
+    went away, the command may still run`. `rang priv` makes the same difference. The broker says nothing more
+    to a client that missed a word of it.
+  - The view waits without a limit of its own. The broker ends a question after its time; once it runs, the
+    broker carries it to its end whatever becomes of the view, and a "timeout" here would be false. To leave the
+    view takes an open question away.
+  - An imported view (D07.11) gets nothing as root: refused before the question.
 - No shell anywhere: the runtime uses `execvp`; `sh -c` stays a warning in `check`; the shipped
   views and gallery policy forbid it (CI lint, D07.10).
 - Environment of children: cleaned (`PATH`, `HOME`, `LANG`, `TERM` only, plus the tty-less
@@ -296,7 +374,8 @@ already use for their own `/data/*` paths:
   Resource limits: 1 MiB stdout, timeouts of D07.2, no stdin (`/dev/null`).
 - Sanitising of output (D07.2) and the F6 rule (D07.3) are in `view-core`, shared.
 - Sources run unattended on a timer. A hostile view could poll a command forever, so: minimum
-  `every 1s`, at most 8 sources per view refresh concurrently, a view not focused (desktop) pauses.
+  `every 1s`, at most 8 sources per view refresh concurrently, a view that is not on the
+  screen (desktop) pauses. (Not one without the keyboard: beside another window it is there to be read.)
 - A view that was not authored on this machine is **untrusted** (D07.11).
 - Threat covered: injection through data (SSID, file names, process names); terminal escape
   injection; leading-dash option injection; a malicious shared view. Not covered: a malicious
@@ -309,7 +388,7 @@ already use for their own `/data/*` paths:
   `power` (battery), `audio` and `bluetooth` (desktop). The installer views live in the installer
   package (D11.1), not in the launcher.
 - `vw lint --policy` (CI and gallery): fails on `sh|bash -c`, `curl|wget` in actions, any literal
-  `sudo|doas`, a `root` action without `confirm`, a source with `every` < 2s, a file over 80
+  `sudo|doas`, a source with `every` < 2s, a file over 80
   lines, a missing `#! vw` for views using 1.1 syntax.
 
 ### D07.11 Sharing (optional, v1.0 minimal)
@@ -340,7 +419,7 @@ already use for their own `/data/*` paths:
 - Area 1: telemetry counters (views opened/generated).
 
 ## Risks
-- R07.1 egui on Wayland needs GL: dynamic linking, VM software path, size may exceed budget. Likelihood medium, impact medium. Mitigation: T07.7 early; fallback is the TUI in foot.
+- R07.1 CLOSED by T07.7: egui is drawn in software, without GL (D07.4). What is left: we own 200 lines that fill triangles and 450 that speak Wayland; an egui release can change what they are given.
 - R07.2 The F6 rule refuses legitimate values (a file named `-x`). Likelihood low, impact low. Mitigation: raw placeholder with `--`.
 - R07.3 The grammar grows (1.1: `!`, `root`) and the agent prompt grows past 339 tokens. Likelihood medium, impact low. Mitigation: measure in T07.5; budget 400 tokens.
 - R07.4 `--help` scanning of the catalogue is wrong for many tools. Likelihood high, impact low. Mitigation: it is a hint; hand-reviewed core entries; failures only cost a repair round.

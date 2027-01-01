@@ -1,0 +1,3 @@
+# T10.7: host gate regression fixtures and independently measured core-vm budgets.
+test/perf-test.py
+test/perf.sh
