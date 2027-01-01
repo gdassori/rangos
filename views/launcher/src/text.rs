@@ -37,6 +37,12 @@ pub static STARTED: OnceLock<Instant> = OnceLock::new();
 /// until a key is pressed.
 pub(crate) const HOLD_UNDER: Duration = Duration::from_millis(1500);
 
+/// Whether the output is the whole point of the command, however long it took: that of
+/// `rang update check`, which asks the network first.
+pub(crate) fn is_report(argv: &[String]) -> bool {
+    argv.ends_with(&["update".into(), "check".into()])
+}
+
 /// The sources are read again when a line is begun and they were read longer ago than this.
 const READ_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
@@ -180,6 +186,7 @@ struct Started {
     job: job::Job,
     /// A shell by itself: its status is that of the last command typed in it.
     shell: bool,
+    report: bool,
     shown: String,
     then: Option<Then>,
 }
@@ -389,7 +396,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                             session::record(setup, &request);
                             let shown = sanitize::line(&runtime::display(&request.argv));
                             match job::start(&request.argv, &tty) {
-                                Ok(job) => (Started { job, shell: request.is_shell(), shown, then: request.then }, true),
+                                Ok(job) => (Started { job, shell: request.is_shell(), report: is_report(&request.argv), shown, then: request.then }, true),
                                 Err(e) => {
                                     failed = Some(format!("cannot run {shown}: {e}"));
                                     break;
@@ -422,7 +429,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                                     Err(why) => failed = Some(sanitize::line(&why)),
                                 }
                             }
-                            if holds(code, fresh && program.job.started.elapsed() < HOLD_UNDER, program.shell) {
+                            if holds(code, program.report || fresh && program.job.started.elapsed() < HOLD_UNDER, program.shell) {
                                 hold(code);
                             }
                         }
