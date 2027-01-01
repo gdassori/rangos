@@ -58,8 +58,8 @@ The key belongs to root. \\fBadd\\fR, \\fBrm\\fR, \\fBlist\\fR and \\fBsync\\fR 
 and \\fBcopy\\fR ask on console 12, as \\fBrang priv\\fR does, and name the entry; no answer holds for a second time.
 .PP
 \\fBcopy\\fR puts the first line of the secret, which is the password by the custom of passage, in the clipboard of the desktop, and
-takes it out after 45 seconds, or earlier when the command is ended (Ctrl+C) or its terminal is closed. What was copied after it stays. For these
-seconds every program of the desktop session can read it there. \\fBshow \\-\\-briefly\\fR is for a console, which has no clipboard: the secret is on a
+takes it out after 45 seconds, or earlier when the command is ended (Ctrl+C) or its terminal is closed. What was copied after it stays. Started
+from the launcher, it says in a notification that the line is there. For these seconds every program of the desktop session can read it there. \\fBshow \\-\\-briefly\\fR is for a console, which has no clipboard: the secret is on a
 screen of its own until a key is pressed, for 45 seconds at most.
 .PP
 \\fBinit\\fR makes the key, and a passphrase. The passphrase is shown on console 12, once, to be written on paper and typed
@@ -106,6 +106,8 @@ pub(crate) fn at(path: &Path) -> impl Fn(io::Error) -> Fail + '_ {
 
 /// How long a secret is in the clipboard, or on a screen it is taken off again.
 const BRIEFLY: Duration = Duration::from_secs(45);
+/// `wl-copy` does not say that it has the clipboard, but one that cannot have it ends at once.
+const TAKEN: Duration = Duration::from_millis(300);
 /// The commands that also do without the word that follows.
 const OPTIONAL: &[&str] = &["init", "wifi-save", "wifi-load"];
 /// The commands: how many words follow, and the flag there is.
@@ -531,7 +533,7 @@ impl Vault {
         let (seen, mut said) = (io::stderr().is_terminal(), Vec::new());
         let secret = self.asked(name, if seen { &mut *err } else { &mut said });
         let _ = err.write_all(&said);
-        let done = secret.and_then(|secret| first_line_held(&secret, name, &dir, err));
+        let done = secret.and_then(|secret| first_line_held(&secret, name, &dir, !seen, err));
         if let (Err((_, why)), false) = (&done, seen) {
             on_the_desktop(&format!("{}{why}", String::from_utf8_lossy(&said)));
         }
@@ -812,7 +814,8 @@ fn in_memory(mountinfo: &str, dev: u64) -> bool {
 }
 
 /// The first line of a secret, in the clipboard for `BRIEFLY`.
-fn first_line_held(secret: &[u8], name: &str, runtime: &OsStr, err: &mut dyn Write) -> Result<String, Fail> {
+/// `tell`: nobody reads what is written here, so a notification of the desktop says it.
+fn first_line_held(secret: &[u8], name: &str, runtime: &OsStr, tell: bool, err: &mut dyn Write) -> Result<String, Fail> {
     let first = secret.split(|b| *b == b'\n').next().unwrap_or_default();
     let first = first.strip_suffix(b"\r").unwrap_or(first);
     if first.is_empty() {
@@ -823,7 +826,12 @@ fn first_line_held(secret: &[u8], name: &str, runtime: &OsStr, err: &mut dyn Wri
     let mut c = Command::new("wl-copy");
     c.args(["--foreground", "--sensitive", "--type", "text/plain"]).env("TMPDIR", runtime);
     let _ = writeln!(err, "rang vault: the first line of {name} goes to the clipboard, for {} s", BRIEFLY.as_secs());
-    Ok(if held(c, first, BRIEFLY)? { "it is out of the clipboard again" } else { "something else was copied" }.into())
+    let copied = || {
+        if tell {
+            let _ = Command::new("notify-send").args(["--app-name", "rang", "--", &format!("{name}: copied, for {} s", BRIEFLY.as_secs())]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        }
+    };
+    Ok(if held(c, first, BRIEFLY, copied)? { "it is out of the clipboard again" } else { "something else was copied" }.into())
 }
 
 /// Says why there is nothing in the clipboard, over the windows: the launcher that asked is gone, and
@@ -837,19 +845,22 @@ fn on_the_desktop(why: &str) {
 }
 
 /// Has `c`, which gets `line` on its stdin, hold the clipboard. It ends by itself when something else
-/// is copied, and only it is ended here: what came after it is never taken away. Returns whether it
-/// was there until `limit`.
-fn held(mut c: Command, line: &[u8], limit: Duration) -> Result<bool, Fail> {
+/// is copied, and only it is ended here: what came after it is never taken away. `copied` is called
+/// once, when it has the line and has not failed for `TAKEN`. Returns whether it was there until `limit`.
+fn held(mut c: Command, line: &[u8], limit: Duration, copied: impl FnOnce()) -> Result<bool, Fail> {
     sub::ends_with_us(&mut c);
     let failed = |e: io::Error| (1, format!("wl-copy: {e}"));
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(failed)?;
     let given = child.stdin.take().map_or(Ok(()), |mut to| to.write_all(line));
-    let end = Instant::now() + limit;
-    while given.is_ok() && Instant::now() < end {
+    let (start, mut copied) = (Instant::now(), Some(copied));
+    while given.is_ok() && start.elapsed() < limit {
         match child.try_wait().map_err(failed)? {
             Some(status) if status.success() => return Ok(false),
             Some(_) => return no("wl-copy ended: the clipboard did not take it, or the desktop has ended"),
             None => std::thread::sleep(Duration::from_millis(100)),
+        }
+        if start.elapsed() >= TAKEN {
+            copied.take().into_iter().for_each(|say| say());
         }
     }
     let _ = child.kill();
@@ -939,17 +950,20 @@ mod tests {
             let mut c = Command::new("sh");
             c.args(["-c", script, "sh"]).arg(d.join("got"));
             let start = Instant::now();
-            (held(c, b"a secret", Duration::from_millis(limit)), start.elapsed())
+            let mut told = 0;
+            (held(c, b"a secret", Duration::from_millis(limit), || told += 1), start.elapsed(), told)
         };
-        let (done, took) = run("cat > \"$1\"; echo $$ >> \"$1\"; exec sleep 60", 500);
+        let (done, took, told) = run("cat > \"$1\"; echo $$ >> \"$1\"; exec sleep 60", 500);
         assert!(done == Ok(true) && took >= Duration::from_millis(500) && took < Duration::from_secs(30), "{done:?} {took:?}");
+        assert_eq!(told, 1, "said once that it is copied");
         let got = std::fs::read_to_string(d.join("got")).unwrap();
         let pid = got.strip_prefix("a secret").unwrap().trim();
         assert!(!Path::new("/proc").join(pid).exists(), "{got}");
-        let (done, took) = run("cat > \"$1\"", 60_000);
+        let (done, took, _) = run("cat > \"$1\"", 60_000);
         assert!(done == Ok(false) && took < Duration::from_secs(30), "{done:?} {took:?}");
-        assert_eq!(run("cat > \"$1\"; exit 1", 60_000).0.unwrap_err().0, 1);
-        assert_eq!(held(Command::new("/nonexistent/wl-copy"), b"x", Duration::ZERO).unwrap_err().0, 1);
+        let (done, _, told) = run("cat > \"$1\"; exit 1", 60_000);
+        assert_eq!((done.unwrap_err().0, told), (1, 0), "a clipboard that did not take it is not called copied");
+        assert_eq!(held(Command::new("/nonexistent/wl-copy"), b"x", Duration::ZERO, || ()).unwrap_err().0, 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
     fn dir(name: &str) -> PathBuf {
