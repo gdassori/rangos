@@ -188,22 +188,14 @@ fn returned(m: &mut Machine, report: &mut Report, reader: &Reader, keys: usize) 
     Ok(got)
 }
 
-<<<<<<< HEAD
 /// The password is wrong for the third time, and the person types it once more. In each is an arrow,
 /// which is no Escape (F168): that would be the no, and the person back on their console.
-=======
-/// The password is wrong for the third time, and the person types it once more.
->>>>>>> origin/main
 fn three_wrong(m: &mut Machine, report: &mut Report, reader: &Reader, keys: &mut usize) -> Result<(), String> {
     let asker = ask(m, "id")?;
     asked(m, report, "a question, and three wrong passwords", "id");
     yes(m)?;
     for n in 1..=3 {
-<<<<<<< HEAD
         m.types("wro\u{2191}ng\n")?;
-=======
-        m.types("wrong\n")?;
->>>>>>> origin/main
         // The third one clears the console.
         let told = m.until(30.0, || { let s = shown(12); s.matches("That is not the password.").count() >= n || s.contains(OVER) });
         if !told {
