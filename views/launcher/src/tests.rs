@@ -472,6 +472,18 @@ fn views_and_their_titles() {
     views.sort();
     assert_eq!(views, [("disk", "My disks", true), ("wifi", "Wi-Fi networks", false)]);
     assert_eq!(argv(&index, "wifi", 0), [fx.path("usr/bin/vw"), "run".into(), "wifi".into()]);
+    // In a window of its own only where there are windows and the program for it.
+    fx.programs(&["vw", "vw-gui"]);
+    let open = |graphical: bool| {
+        let index = Index::build(&fx.sources(graphical));
+        let q = query::parse("wifi");
+        resolve::resolve(&index, &rank::rank(&index, &q)[0].row, &q)
+    };
+    let run = |argv: &[&str], terminal| Ok(Action::Run { argv: argv.iter().map(|s| s.to_string()).collect(), terminal, confirm: false });
+    assert_eq!(open(true), run(&[&fx.path("usr/bin/vw-gui"), "wifi"], false));
+    assert_eq!(open(false), run(&[&fx.path("usr/bin/vw"), "run", "wifi"], true));
+    std::fs::remove_file(fx.path("usr/bin/vw-gui")).unwrap();
+    assert_eq!(open(true), run(&[&fx.path("usr/bin/vw"), "run", "wifi"], true));
     // The title is searched like a description; a view takes no arguments.
     assert_eq!(names(&index, "networks"), ["wifi"]);
     assert!(names(&index, "wifi now").is_empty());

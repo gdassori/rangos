@@ -1,0 +1,2 @@
+# F33(e): host-only regression for the QEMU wrapper cleanup.
+python3 test/qemu-common.py
