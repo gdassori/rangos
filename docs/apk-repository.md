@@ -71,6 +71,11 @@ recovery as described by T09.7. Index/package signatures authenticate
 content; they do not supply a manifest expiry or cryptographic rollback
 floor for the continuously updated package repository (D09.14).
 
+On an installed system `rang update check` and `rang update apply` do not go on when the index of any
+repository is missing or badly signed; `apk upgrade` alone does, with the last good index, and ends
+with status 0 (D11.4). `rang update check` prints the date of each index, the only sign of a mirror that
+serves an old one.
+
 ## Re-runnable fixture
 
 `test/apk-repo.sh` creates two disposable abuild-style key pairs, builds
