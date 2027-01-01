@@ -354,7 +354,7 @@ fn list(a: &Args, io: &mut Io) -> u8 {
 /// The directory of a rollback under way: its note, its packages, what apk's database and
 /// its scripts were when it began. Root's alone.
 fn work_dir() -> PathBuf {
-    Path::new("/var/lib").join(product_id()).join("rollback")
+    on_disk(Path::new("/var/lib").join(product_id()).join("rollback"))
 }
 
 /// A rollback that has begun to change the system and has not ended.
@@ -544,7 +544,7 @@ fn new_work_dir() -> Result<PathBuf, String> {
 
 /// Where apk's database, or its store of scripts next to it, is.
 fn apk_db(name: &str) -> Option<PathBuf> {
-    worldlock::DB_PATHS.iter().map(|p| Path::new(p).with_file_name(name)).find(|p| p.exists())
+    worldlock::DB_PATHS.iter().map(|p| on_disk(p).with_file_name(name)).find(|p| p.exists())
 }
 
 // ---------------------------------------------------------------------------
@@ -852,9 +852,8 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         (Some(_), Ok(to)) => to,
         (Some(h), Err(_)) => return Err(unchanged(h.advice())),
     };
-    let cut_off = halted.is_none() && update::cut_off().map_err(unchanged)?;
-    if halted.is_some() || cut_off {
-        apk_ended(io).map_err(unchanged)?;
+    if halted.is_some() || update::cut_off().map_err(unchanged)? {
+        apk_ended("rang rollback", io).map_err(unchanged)?;
     }
     let mut b = look_commit().map_err(|e| e.replacen("ao: ", "", 1))?;
     let tried = records_of(&try_records().map_err(unchanged)?, None);
@@ -862,12 +861,7 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         return Err(unchanged(format!("{0} is only being tried: keep it (ao try --promote {0}) or remove it (ao rm {0}) first", tried.join(" "))));
     }
     if halted.is_none() {
-        crate::diff::drift().map_err(|e| format!("{e}{}; {UNCHANGED}", if cut_off { ". An update was cut off: rang update apply finishes and records it" } else { "" }))?;
-        if cut_off {
-            // It had changed nothing, or all of it is recorded. What it began with would be
-            // wrong about the system after this.
-            update::forget().map_err(unchanged)?;
-        }
+        update::settle(&crate::diff::drift).map_err(unchanged)?;
     }
 
     // What the generation is.
@@ -1153,11 +1147,18 @@ fn damaged_pkgs() -> Result<BTreeSet<String>, String> {
     Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
 }
 
-/// Waits for the apk of a run that was killed, a rollback or an update: it works on alone, and what its database says
-/// before it has ended is not what the system will be. apk holds a lock of its own.
-fn apk_ended(io: &mut Io) -> Result<(), String> {
+/// Waits for an apk that is still at work, as that of a run that was killed is: it works on
+/// alone, and what its database says before it has ended is not what the system will be. apk
+/// holds a lock of its own. `who` says so, when there is something to wait for.
+pub(super) fn apk_ended(who: &str, io: &mut Io) -> Result<(), String> {
+    apk_ended_in(APK_WAIT, who, io)
+}
+
+const APK_WAIT: Duration = Duration::from_secs(600);
+
+fn apk_ended_in(wait: Duration, who: &str, io: &mut Io) -> Result<(), String> {
     let Some(lock) = apk_db("lock") else { return Ok(()) };
-    match Lock::take(&lock, Duration::from_secs(600), &mut || io.say("rang rollback: the apk of the interrupted run is still at work: waiting for it, 10 minutes at most")) {
+    match Lock::take(&lock, wait, &mut || io.say(&format!("{who}: an apk is still at work, maybe that of an interrupted run: waiting for it, {} minutes at most", APK_WAIT.as_secs() / 60))) {
         Ok(_) => Ok(()),
         Err(LockError::Busy) => Err("an apk is still at work: run this again when it has ended".to_string()),
         Err(LockError::Failed(e)) => Err(format!("cannot take the lock of apk: {e}")),
@@ -1314,6 +1315,7 @@ mod tests {
     impl Drop for Dir {
         fn drop(&mut self) {
             TEST_REPO.with(|r| *r.borrow_mut() = None);
+            TEST_ROOT.with(|r| *r.borrow_mut() = None);
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
@@ -1384,6 +1386,76 @@ mod tests {
         }
         // the database is believed while the machine runs on, or when all of it was synced
         assert!(!h.believed() && done.believed() && Halted { boot: this_boot(), ..h }.believed());
+    }
+
+    /// A scratch directory in the place of `/`, with a repository in the place of `/etc`, and the
+    /// id of its one commit; `None` without git.
+    fn scratch(name: &str) -> Option<(Dir, String)> {
+        let dir = Dir::new(name);
+        let etc = dir.0.join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.0.clone()));
+        TEST_REPO.with(|r| *r.borrow_mut() = Some(etc.clone()));
+        if git_out(&["init", "-q", "-b", "main"]).is_err() {
+            let _ = writeln!(std::io::stderr(), "rollback test: SKIPPED, no git to make a scratch repository with");
+            return None;
+        }
+        std::fs::write(etc.join("motd"), "x\n").unwrap();
+        git_out(&["add", "-A"]).unwrap();
+        git_out(&["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-q", "-m", "install"]).unwrap();
+        Some((dir, id_of("HEAD")))
+    }
+
+    fn id_of(word: &str) -> String {
+        String::from_utf8(git_out(&["rev-parse", word]).unwrap()).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn who_only_asks_is_told_of_a_rollback_under_way() {
+        let Some((_dir, head)) = scratch("under-way") else { return };
+        assert_eq!(under_way(), Ok(()));
+        std::fs::create_dir_all(work_dir()).unwrap();
+        let h = Halted { to: "a".repeat(40), from: head.clone(), boot: String::new(), synced: false, commit: None };
+        h.write().unwrap();
+        assert_eq!(under_way(), Err(h.advice()));
+        Halted { commit: Some("c".repeat(40)), ..h.clone() }.write().unwrap();
+        assert_eq!(under_way(), Err(h.advice()), "its commit is not in the history");
+        // That one is done, and only looked at: what is left of it stays for who holds the lock.
+        Halted { commit: Some(head), ..h }.write().unwrap();
+        assert_eq!(under_way(), Ok(()));
+        assert!(work_dir().join("note").exists());
+        std::fs::write(work_dir().join("note"), "?").unwrap();
+        assert!(under_way().is_err_and(|e| e.contains("malformed")));
+    }
+
+    #[test]
+    fn an_apk_that_is_still_at_work_is_waited_for() {
+        let dir = Dir::new("apk-ended");
+        TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.0.clone()));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io { out: &mut out, err: &mut err, json: false };
+        // No apk ever ran; then none runs now: nothing is said.
+        assert_eq!(apk_ended("who", &mut io), Ok(()));
+        let db = dir.0.join("lib/apk/db");
+        std::fs::create_dir_all(&db).unwrap();
+        std::fs::write(db.join("lock"), "").unwrap();
+        assert_eq!(apk_ended("who", &mut io), Ok(()));
+        assert!(io.out.write(b"-").is_ok());
+        let apk = std::fs::File::open(db.join("lock")).unwrap();
+        apk.lock().unwrap();
+        assert!(apk_ended_in(Duration::ZERO, "who", &mut io).is_err_and(|e| e.contains("still at work")));
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                apk.unlock().unwrap();
+            });
+            assert_eq!(apk_ended("who", &mut io), Ok(()));
+            assert!(ended.load(std::sync::atomic::Ordering::SeqCst), "it did not wait");
+        });
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.starts_with("-who: an apk is still at work") && said.lines().count() == 2, "{said}");
     }
 
     #[test]

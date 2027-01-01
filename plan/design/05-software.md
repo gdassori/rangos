@@ -266,9 +266,17 @@ design (9, 6); views (7).
 - `rang update apply` (T11.17) downloads into a directory of its own, which it removes. It hands
   the packages over to that cache before the first change, so that they are there after an
   update that was cut off too, and tidies it at the end like every other operation. Each
-  file gets its name there only when it is whole and on the disk. A rollback after an update
-  that was cut off waits for an apk that is still at work, and then ends that update's note if
-  the system is what its last commit says.
+  file gets its name there only when it is whole and on the disk.
+- After an update that was cut off, `ao`, `rang apply`, `etc-commit` and `rang rollback` refuse
+  as long as something of it is not recorded, and name `rang update apply`: a commit made then
+  would pair the new packages with the old `/etc`, and a rollback to it would put that on the
+  disk. They wait for an apk that is still at work first. When nothing is open they end the note and go on, without a network
+  too. `rang rollback` wants the system to be what its last commit says, as ever. For the
+  others only what the update may have done counts (`update::unrecorded`): not the paths of
+  `/etc` and the packages that differed when it began, which the note has, nor the world file,
+  nor a file of a package it was not about. A path changed in `/etc` after the cut does
+  count: nothing tells whose it is. The question of `rang priv` before `etc-commit` looks
+  only, without waiting.
 - The watcher of a full disk (T04.6) may empty that directory. Nothing refills it unasked:
   `rang generations` marks what needs the network, `rang rollback` names the packages.
 - Finding F90 (b): apk ends with 0 when the boot image could not be made. `ao`, `rang apply` and

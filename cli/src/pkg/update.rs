@@ -79,7 +79,11 @@ If apk stops in the middle, the message says what was done and what was not; wha
 recorded, and \\fBapply\\fR again does the rest; the exit status is 1 as long as something is left.
 After a power cut or a kill, \\fBstatus\\fR says that an update was cut off; \\fBapply\\fR again
 finishes and records it, by a note made before the first change. If that note cannot be read, nothing is
-changed. If it is damaged, the changes in /etc that cannot be accounted for are named and not
+changed. Until then \\fBao\\fR, \\fBrang apply\\fR, \\fBrang rollback\\fR and a commit by
+\\fBrang priv\\fR refuse if anything the update may have changed is not recorded; they wait for its apk if that is
+still at work. A change somebody made in /etc after the cut counts too: commit it or take it back. If
+the update had changed nothing they go on, without a network too, and it no longer counts as cut off.
+If the note is damaged, the changes in /etc that cannot be accounted for are named and not
 committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
 made, for a new kernel mostly, \\fBapply\\fR and \\fBstatus\\fR say that a restart is needed; if the
 new image could not be made, the exit status is 5.
@@ -340,7 +344,7 @@ fn no_index(err: &str) -> String {
 // --- what is kept between two runs -----------------------------------------------------------
 
 fn state(name: &str) -> PathBuf {
-    Path::new("/var/lib").join(product_id()).join(name)
+    on_disk(Path::new("/var/lib").join(product_id()).join(name))
 }
 
 /// There from before apk changes a package until the change is recorded (`Begun`).
@@ -402,6 +406,24 @@ impl Begun {
         self.db = packages.join("\n");
     }
 
+    /// Whether `pkgs` are the packages there were.
+    fn had(&self, pkgs: &[Pkg]) -> bool {
+        pkgs_of(&self.db).is_ok_and(|was| worldlock::same_set(&was, pkgs))
+    }
+
+    /// Whether a difference at `path`, which has one now, was there before, or is none the update
+    /// makes: of `/etc`, the paths that had changes; elsewhere, what is no file of a package it
+    /// replaces or removes. Of the packages it is about, and only of these, the files are known.
+    fn older(&self, path: &str) -> bool {
+        match path.strip_prefix("/etc/") {
+            Some(path) => self.dirty.contains(path.as_bytes()),
+            None => {
+                let every: BTreeSet<&str> = self.db.lines().filter_map(|l| l.strip_prefix("P:")).collect();
+                !self.late && !worldlock::owned_paths(&self.db, &every).contains(path.trim_start_matches('/'))
+            }
+        }
+    }
+
     /// Each part after its name and its length; `end` says that all of it is there.
     fn encode(&self) -> Vec<u8> {
         let dirty = self.dirty.iter().flat_map(|p| [p, &b"\0"[..]].concat()).collect();
@@ -460,8 +482,47 @@ fn end(last: &str, finished: bool) -> Result<(), String> {
     forget()
 }
 
-/// The note of an update that was cut off goes: the system is what its last commit says.
-pub(super) fn forget() -> Result<(), String> {
+/// The way on, where another operation finds something of an update that was cut off.
+const FINISH: &str = "An update was cut off: rang update apply finishes and records it";
+
+/// Before another operation, under the lock and when no apk is at work: `drift` says what stands
+/// in its way. If nothing does, an update that was cut off had changed nothing, or all of it is
+/// recorded, and its note goes: what it began with would be wrong about the system after this.
+pub(super) fn settle(drift: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    let cut = cut_off()?;
+    drift().map_err(|e| if cut { format!("{e}. {FINISH}") } else { e })?;
+    if cut { forget() } else { Ok(()) }
+}
+
+/// Refuses while something of an update that was cut off is not recorded: for every operation
+/// that changes packages or makes a commit, but for the update that finishes it. An update that
+/// was cut off before it changed anything is in nobody's way, without a network either.
+pub(super) fn unfinished(who: &str, io: &mut Io) -> Result<(), String> {
+    if !cut_off()? {
+        return Ok(());
+    }
+    rollback::apk_ended(who, io)?;
+    settle(&unrecorded)
+}
+
+/// `unfinished`, for who only asks and does not hold the lock: an update may be at work right now,
+/// so nothing is waited for or tidied here.
+pub(super) fn under_way() -> Result<(), String> {
+    if !cut_off()? {
+        return Ok(());
+    }
+    unrecorded().map_err(|e| format!("{e}. An update is at work, or was cut off: then rang update apply finishes and records it"))
+}
+
+/// What the update that was cut off may have done and no commit has, as an error.
+fn unrecorded() -> Result<(), String> {
+    let begin = std::fs::read(begun()).ok().and_then(|kept| Begun::decode(&kept));
+    let as_before = begin.as_ref().is_some_and(|b| installed_pkgs().is_ok_and(|now| b.had(&now)));
+    crate::diff::drift_since(as_before, &|path| path == WORLD || begin.as_ref().is_some_and(|b| b.older(path)))
+}
+
+/// The note of an update that was cut off goes.
+fn forget() -> Result<(), String> {
     let marker = begun();
     std::fs::remove_file(&marker).map_err(|e| format!("{} could not be removed ({e})", marker.display()))?;
     marker.parent().map_or(Ok(()), sync_dir)
@@ -626,7 +687,9 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     if !has_repo() {
         return Err(unchanged(format!("{ETC} is not a git repository on this system, so an update could not be recorded")));
     }
-    let mut b = before_commit().map_err(|e| (1, e))?;
+    // Not `before_commit`: an update that was cut off is what this one finishes.
+    rollback::unfinished().map_err(unchanged)?;
+    let mut b = look_commit().map_err(|e| (1, e))?;
     let records = try_records().map_err(unchanged)?;
     if pending_now(&status_entries().map_err(unchanged)?, &records, &b.world, &b.head).iter().any(|p| p == WORLD_REL.as_bytes()) {
         return Err(unchanged(format!("{WORLD} has changes that are not committed, and apk would carry them out too: rang apply --commit does that, or take them back (git -C {ETC} restore {WORLD_REL})")));
@@ -894,6 +957,45 @@ mod tests {
         assert!(!b.late);
         b.add(now, &[], &BTreeSet::from(["b"]));
         assert!(b.late, "nobody knows what b had");
+    }
+
+    #[test]
+    fn what_another_operation_makes_of_an_update_that_was_cut_off() {
+        let dir = std::env::temp_dir().join(format!("rang-cut-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.clone()));
+        let differs = || Err("it differs".to_string());
+        // No update was cut off: `rang rollback` asks all the same, the others do not even look.
+        assert_eq!((settle(&|| Ok(())), settle(&differs)), (Ok(()), differs()));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!((unfinished("who", &mut Io { out: &mut out, err: &mut err, json: false }), under_way()), (Ok(()), Ok(())));
+        std::fs::create_dir_all(begun().parent().unwrap()).unwrap();
+        std::fs::write(begun(), "x").unwrap();
+        // Something of it is open: the note stays, and the way on is named. Otherwise it goes.
+        assert_eq!(settle(&differs), Err(format!("it differs. {FINISH}")));
+        assert!(FINISH.contains("rang update apply") && begun().exists());
+        assert_eq!(settle(&|| Ok(())), Ok(()));
+        assert!(!begun().exists());
+        // A note that cannot be taken away is not passed over: the next one would go by it.
+        std::fs::create_dir(begun()).unwrap();
+        assert!(settle(&|| Ok(())).is_err_and(|e| e.contains("could not be removed")));
+        TEST_ROOT.with(|r| *r.borrow_mut() = None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_was_there_before_an_update_is_not_its_own() {
+        let db = "C:Q1a=\nP:a\nV:1-r0\nF:etc\nR:a.conf\nF:usr/bin\nR:a\n\nC:Q1b=\nP:b\nV:1-r0\nF:usr/bin\nR:b\n\n";
+        let mut begin = Begun::new([b"motd".to_vec()].into(), db);
+        begin.add(db, &[], &["a"].into());
+        assert!(begin.had(&pkgs_of(db).unwrap()));
+        assert!(!begin.had(&pkgs_of(&db.replace("1-r0", "2-r0")).unwrap()) && !begin.had(&[]));
+        // `a` is what the update is about; `b` it leaves alone.
+        assert!(begin.older("/etc/motd") && begin.older("/usr/bin/b"));
+        assert!(!begin.older("/etc/a.conf") && !begin.older("/etc/group") && !begin.older("/usr/bin/a"));
+        // Nobody wrote down all that there was.
+        begin.late = true;
+        assert!(!begin.older("/usr/bin/b"));
     }
 
     #[test]
