@@ -897,7 +897,7 @@ mod tests {
         for way in ways {
             let _ = std::fs::remove_dir_all(&dir);
             let (from, to) = (dir.join("from"), dir.join("to"));
-            for (file, text) in [("from/a-1.0a.apk", "all of a"), ("from/b-1.0b.apk", "all of b"), ("from/APKINDEX.gz", "index"), ("to/a-1.0a.apk", "all"), ("to/.b-1.0b.apk.ao-tmp", "al"), ("to/c-1.0c.apk", "c")] {
+            for (file, text) in [("from/a-1.0a.apk", "all of a"), ("from/b-1.0b.apk", "all of b"), ("from/APKINDEX.gz", "index"), ("to/a-1.0a.apk", "all"), ("to/.b-1.0b.apk.ao-tmp", "al"), ("to/.d-1.0d.apk.ao-tmp", "of a package that is not handed over again"), ("to/c-1.0c.apk", "c")] {
                 std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
                 std::fs::write(dir.join(file), text).unwrap();
             }
