@@ -103,7 +103,7 @@ for f in $d/words $d/allow.list /var/log/priv.log $p /run/os/priv.vt /dev/vcs12 
 rm -f /run/os/priv.sock 2>/dev/null && echo "REMOVED the socket"
 doas sh -c 'echo x > /var/log/priv.log' 2>&1 | sed 's/^/ROOT-TRUNCATES: /'
 echo "NOBODY: $(doas -u nobody rang priv pkg-add htop 2>&1 </dev/null) $(doas -u nobody rang priv rules >/dev/null 2>&1; echo $?)"
-echo "POLICY: $(grep -v '^#' $p)"
+echo "POLICY: $(grep -v '^#' $p | tr '\n' ';')"
 echo "GROUPS: $(id -Gn)"
 ask upgrade pkg-upgrade; answer upgrade; ask odd frobnicate; answer odd; ask key key-use x; answer key
 ask mine exec -- /home/@USER@/tool; ln -s /bin/busybox /home/@USER@/tool; answer mine
@@ -120,9 +120,9 @@ echo "ACTIVE: $(vt)"
           not re.search(r"^(READ|WROTE|REMOVED)", out, re.M), out)
     check("the log is append-only, for root too", "ROOT-TRUNCATES:" in out and "not permitted" in out, out)
     check("an account outside the group wheel is refused at the socket", field(out, "NOBODY") == "rang priv: only an account of the group wheel can ask 1", out)
-    check("as shipped, everything is asked", field(out, "POLICY") == "ask *", out)
+    check("as shipped, everything as root is asked; three things of the desktop are not (T08.5)", field(out, "POLICY") == "allow win-agent *;allow open *;allow clip-write *;ask *;", out)
     check("a verb that is not built says so, with its task; one that does not exist is a usage error",
-          m.rc("upgrade", out) == "1" and "pkg-upgrade is not built yet (T" in out and m.rc("odd", out) == "2" and m.rc("key", out) == "1" and "key-use is not built yet (T" in out, out)
+          m.rc("upgrade", out) == "1" and "pkg-upgrade is not built yet" in out and m.rc("odd", out) == "2" and m.rc("key", out) == "1" and "key-use is not built yet (T" in out, out)
     check("refused without a question: a program the user can change, the service itself, a protected package; nobody was sent to console 12",
           m.rc("mine", out) == "1" and "can be changed by somebody else" in out and m.rc("self", out) == "1" and m.rc("musl", out) == "1" and field(out, "ACTIVE") == "tty1", out)
     return words

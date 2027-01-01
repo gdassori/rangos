@@ -396,6 +396,8 @@ by itself and the document says so.
 7. **Environment scrub** by `os-agent-run`: no `WAYLAND_DISPLAY`, `SWAYSOCK`,
    `DBUS_SESSION_BUS_ADDRESS` (D08.5), no `SSH_AUTH_SOCK` unless granted, no `ANTHROPIC_API_KEY`
    (D06.2), no cloud tokens; `PATH` fixed.
+   The one door out of a sandbox is `/run/os/priv.sock` (T08.5): whatever T06.5 confines, it has to let the agent connect to
+   that socket, by which it asks for what is done as root and for the desktop (`rang priv`, `shot`, `win`, `open`, `clip`).
 8. **Local model mode is stricter**: the offline shell (`smith`) has tools `read`, `ls`, `grep`
    and `Rang OS ... --json` only; a write or a command needs a typed confirmation per call (small models
    are easier to steer and have weaker injection resistance).
@@ -518,8 +520,10 @@ by itself and the document says so.
 - **As built (T06.2).** It wins over the text above where they differ. `cli/src/privd.rs` is the daemon,
   `privtty.rs` the question, `privcmd.rs` the client: three names of `rang`, no new crate, no dependency.
   - Built: `pkg-add`, `pkg-del`, `service start|stop|restart`, `etc-commit`, `exec`, and `forget`; `rules` and
-    `audit` only read. `pkg-upgrade`, `rollback`, `net`, `mount`, `repo-trust` and `key-use` answer "not built yet" with
-    their task. Packages and `/etc` go through `ao-priv`, so with the lock, the commit and the records of `ao`.
+    `audit` only read. `pkg-upgrade`, `rollback`, `net`, `mount`, `repo-trust` and `key-use` answer "not built yet", with
+    their task if they have one. `pkg-upgrade` has none: `rang update check` (T11.17) needs no root, so an agent can look
+    and tell, and the update is for the person to start, with the list on their own terminal (`rang update apply`). `exec --
+    rang update apply --yes` can be asked for as any command can; the question then shows the command and not the list. Packages and `/etc` go through `ao-priv`, so with the lock, the commit and the records of `ao`.
   - What stands against each attack of a program that has the uid of the account:
 
     | It could | What is done | What remains |
@@ -571,6 +575,8 @@ by itself and the document says so.
     what was answered; a line `rule` after it says whether the rule was kept, and who asked is told if not: then the
     request is asked again next time, and an approved one is done this once.
   - Serial console only, or a console under 80x24: refused, never asked elsewhere (R06.3 wanted it there; not built).
+  - `os-privd` also sees to it that the desktop has its keyboard back after a change of console (F149, D08.3): it sends a
+    uevent after each opening of an input device. That has nothing to do with a request, and no request can ask for it.
   - The managed settings of Claude Code above are not part of T06.2 as built; nothing here depends on them.
 
 ### D06.9 Privacy: what leaves the machine

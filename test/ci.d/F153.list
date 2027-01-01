@@ -1,0 +1,4 @@
+# F153: the time zone the installer asks for, without a VM. The wizard on the screen and the
+# clock of the installed disk are part of test/installer-views.sh, the one of a box of
+# test/boxes.sh.
+test/timezone.sh

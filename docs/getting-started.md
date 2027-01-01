@@ -88,7 +88,7 @@ For an interactive serial boot of the **development test image**, use:
 
 Exit QEMU with Ctrl+A, then X. This helper boots the image without a separate
 installation target. A successful serial boot does not mean the installer has
-been run. On a normal image the serial login cannot be used before installation; use the graphical console instead. Rebuild the normal image before the installation walkthrough.
+been run. On a normal image the serial line shows a login, but every account of the medium is locked; use the graphical console instead. Rebuild the normal image before the installation walkthrough.
 
 To follow the graphical console wizard, create a fresh x86-64 VM in a
 UEFI-capable hypervisor, attach the normal-mode ISO as the boot medium, and
@@ -125,7 +125,7 @@ The seven steps are:
 | Network | Establish a connection. Wired networking is the most reliable starting point. |
 | Disk | Select the blank virtual disk and type its device name exactly as requested. |
 | Encryption | Enter and confirm the disk passphrase. |
-| User | Choose the account name, password and hostname. |
+| User | Choose the account name, password, hostname and time zone: type a city or a country. Without one the system is on UTC. |
 | Agent | Continue: configure an agent after installation. |
 | Local model | Continue: local-model setup is not offered by this wizard. |
 | Install | Choose whether the installed system has the desktop, read the exact plan and authorize it only if the target is correct. |

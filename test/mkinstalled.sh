@@ -40,6 +40,7 @@
 # T11.21): files put on the live medium (as GUEST_FILES, test/common.sh) and commands run
 # there as root, both before the install: what a person did on the medium.
 # KEYBOARD=<name> (env var, optional, F95): the keyboard layout asked of the installer.
+# TIMEZONE=<place> (env var, optional, F153): the time zone asked of the installer.
 # SECRET_TAIL=<characters> (env var, optional, F95): put after both generated secrets, for a
 # test that types them on such a keyboard. Not a secret; no quote or backslash is needed.
 # DISK_SETUP=<commands> (env var, optional, F95): run as root on the medium once the system is
@@ -92,6 +93,8 @@ serial_answer='serial_console = "yes"'
 [ -z "${SCREEN_ONLY:-}${DESKTOP:-}" ] || serial_answer=""
 keyboard_answer=""
 [ -z "${KEYBOARD:-}" ] || keyboard_answer="keyboard = \"$KEYBOARD\""
+timezone_answer=""
+[ -z "${TIMEZONE:-}" ] || timezone_answer="timezone = \"$TIMEZONE\""
 
 mkdir -p "$ROOT/out/test"
 passf="$ROOT/out/test/mkinstalled.$$.pass"
@@ -338,6 +341,7 @@ user_password_file = "/tmp/userpass"
 packages_extra = "$desktop_pkgs$doas_pkgs$more_pkgs"
 $serial_answer
 $keyboard_answer
+$timezone_answer
 $desktop_answer
 ANSWERS
 ${MEDIUM_SETUP:-}

@@ -37,6 +37,8 @@
 #                               serial line ttyS0 instead, with a login there (T02.19).
 #                               --keyboard <name>: the keyboard layout of the installed
 #                               system, from the question for the passphrase on (F95).
+#                               --timezone <place>: its time zone, as `timezone` below takes
+#                               it (F153). UTC if none is given; the output names it.
 #                               The firmware packages are those `plan` shows; if the
 #                               package index cannot give them, the desktop or an extra
 #                               package, the disk is not touched.
@@ -61,6 +63,12 @@
 #   installer keyboard-ready    status 0 if the text console it is typed on has the layout that
 #                               was chosen, or if it is typed somewhere else.
 #   installer keyboards         the layouts there are: name, a tab, what it is called.
+#   installer timezone <place>  the time zone of the installed system (F153): its name, or a
+#                               city or country in any case (rome, "new york", italy). Refused
+#                               if there is no such one, and if there are several, which it
+#                               names. --proposed: the one the keyboard layout suggests.
+#   installer timezones [<place>]
+#                               the time zones there are, or those of <place>.
 #   installer next              prints the step to show: the one a view asked for with
 #                               `step`, else the current one again (the first one on a
 #                               fresh system). Status 1 when the wizard is over.
@@ -86,8 +94,8 @@
 #   installer agent-login       what this version does about the agent and a local model:
 #   installer model-plan        both are left for later; nothing is asked or downloaded.
 #   installer summary           the chosen disk and account, one tab-separated line.
-#   installer show <what>       one line on keyboard, network, disk, luks, user, desktop or
-#                               install.
+#   installer show <what>       one line on keyboard, timezone, network, disk, luks, user,
+#                               desktop or install.
 #   installer said              the last answer a verb gave a view (a refusal, mostly).
 #   installer log               follows the output of the background install.
 #   installer recovery-key      the recovery key, once the install has ended well.
@@ -107,8 +115,8 @@
 #   hostname             the installed system's hostname
 #   user                 the one user account's login name
 #   user_password_file   path to a file holding that account's password
-#   timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
-#                        if tzdata is not installed
+#   timezone             optional; the time zone, e.g. "Europe/Rome", or what `installer
+#                        timezone` takes; UTC if absent
 #   keyboard             optional; the keyboard layout, one of `installer keyboards`; us if
 #                        absent
 #   packages_extra       optional; extra apk package names, space-separated
@@ -163,6 +171,8 @@ INSTALL_MAP=root
 # kernel drops it with the process, however that ends, so there is no stale lock. The file
 # itself means nothing and stays. Not under $STATE_DIR: what the lock guards is not either.
 LOCK=/run/installer.lock
+# The names of the time zones (F153): written by the build, from the package tzdata.
+ZONES=/usr/share/$PRODUCT_ID/timezones
 # This process holds the lock.
 locked=
 STEPS="network disk luks user agent model install"
@@ -685,7 +695,8 @@ install_locked() {
 # podman, distrobox (T05.3, D05.3): the boxes `ao --deb` puts .deb software in (install_boxes).
 # bubblewrap (T05.9, D05.2, 66 KiB): makes the sandboxes of `ao --sandbox`.
 # age (T09.15, D09.16; 14.4 MiB installed): encrypts and decrypts the entries of `rang vault`.
-BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efibootmgr efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox bubblewrap age"
+# tzdata (F153, D03.6; 1.5 MiB installed): the time zones, also for a change of it later.
+BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2fsprogs dosfstools systemd-boot efibootmgr efi-mkuki systemd-efistub kernel-hooks openssl sbsigntool git doas libstdc++ libgcc podman distrobox bubblewrap age tzdata"
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
@@ -1656,6 +1667,7 @@ cmd_run() {
 			--user) [ $# -ge 2 ] || die "--user needs a value"; user_val=$2; shift 2 ;;
 			--user-password-file) [ $# -ge 2 ] || die "--user-password-file needs a file"; userpassfile=$2; shift 2 ;;
 			--timezone) [ $# -ge 2 ] || die "--timezone needs a value"; timezone_val=$2; shift 2 ;;
+			--timezone=*) timezone_val=${1#*=}; shift ;;
 			--described-machine) [ $# -ge 2 ] || die "--described-machine needs a file"; described=$2; shift 2 ;;
 			--serial-console) serial_console=yes; shift ;;
 			--desktop) [ $# -ge 2 ] || die "--desktop needs yes or no"; desktop=$2; shift 2 ;;
@@ -1693,6 +1705,7 @@ cmd_run() {
 	fi
 	keyboard=${keyboard:-us}
 	keyboard_known "$keyboard" "run: refusing before touching the disk: "
+	[ -z "$timezone_val" ] || zone_pick "$timezone_val" "run: refusing before touching the disk: "
 	yes_or_no "$serial_console" || die "run: serial_console is yes or no, not '$serial_console'; refusing before touching the disk"
 	yes_or_no "$desktop" || die "run: desktop is yes or no, not '$desktop'; refusing before touching the disk"
 	run_from=$(serial_line)
@@ -1844,6 +1857,77 @@ install_keyboard() {
 	chmod 755 "$target/usr/libexec/os/keyboard"
 	chmod 644 "$target/etc/profile.d/keyboard.sh"
 	/usr/libexec/os/keyboard set --root "$target" "$keyboard" || die "cannot set the keyboard layout $keyboard in $target"
+}
+
+# zone_find <words>: the time zones (F153, D03.6) somebody means who types that, one per line, in
+# the order of the list, which has the main one of a country first (build.sh: name, code of the
+# country, country). The first of these that is true of any zone counts:
+#   1 it is the name, letter for letter         4 it is the city of another name (kiev)
+#   2 it is the city, the country or its code   5 it is a word of the city or the country
+#   3 it is the name in another case (utc)      6 a word of the city or the country begins so
+# Case, accents, blanks, "_" and "-" make no difference but in 1.
+zone_find() {
+	[ -s "$ZONES" ] || die "no $ZONES on this medium (it is part of the image)"
+	zf_words=$1 awk -F '\t' '
+		function plain(s) {
+			gsub(/á|à|â|ã|ä|å|Á|À|Â|Ã|Ä|Å/, "a", s); gsub(/é|è|ê|ë|É|È|Ê|Ë/, "e", s); gsub(/í|ì|î|ï|Í|Ì|Î|Ï/, "i", s)
+			gsub(/ó|ò|ô|õ|ö|ø|Ó|Ò|Ô|Õ|Ö|Ø/, "o", s); gsub(/ú|ù|û|ü|Ú|Ù|Û|Ü/, "u", s); gsub(/ç|Ç/, "c", s); gsub(/ñ|Ñ/, "n", s)
+			s = tolower(s); gsub(/[^a-z0-9+\/]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s)
+			return s
+		}
+		BEGIN { q = plain(ENVIRON["zf_words"]); best = 9; if (q == "uk" || q == "england") q = "gb"; if (q == "usa") q = "us" }
+		{
+			city = $1; sub(/^.*\//, "", city); city = plain(city); land = plain($3)
+			words = " " city " , " land " "; at = q == "" ? 0 : index(words, " " q)
+			if ($1 == ENVIRON["zf_words"]) r = 1
+			else if (q == "") next
+			else if ($2 != "" && (city == q || land == q || tolower($2) == q)) r = 2
+			else if (plain($1) == q) r = 3
+			else if (city == q) r = 4
+			else if ($2 != "" && index(words, " " q " ")) r = 5
+			else if ($2 != "" && at) r = 6
+			else next
+			if (r < best) { best = r; found = "" }
+			if (r == best) found = found $1 "\n"
+		}
+		END { printf "%s", found }' "$ZONES"
+}
+# zone_pick <words> <words before a refusal>: $timezone_val, the one time zone that is meant.
+# What to type comes first: the view shows one line, cut where the screen ends.
+zone_pick() {
+	zp=$(zone_find "$1")
+	case $zp in
+		'') die "${2}no time zone '$1'; type a country or a big city" ;;
+		*'
+'*) die "${2}type the city; '$1' has $(printf '%s\n' "$zp" | awk 'NR <= 6 { s = s (NR > 1 ? ", " : "") $1 } END { print NR " time zones: " s (NR > 6 ? " ..." : "") }')" ;;
+		*) timezone_val=$zp ;;
+	esac
+}
+# zone_proposed <keyboard layout>: the main time zone of the country the layout is called after.
+# Nothing for a layout of many countries, or of one whose people live in several zones. That is
+# all this machine knows of its place without asking somebody, and it asks nobody.
+zone_proposed() {
+	case $1 in
+		'' | us* | ca* | latam) ;;
+		br) echo America/Sao_Paulo ;;
+		*) code=$(printf '%.2s' "$1" | tr a-z A-Z) awk -F '\t' '$2 == ENVIRON["code"] { print $1; exit }' "$ZONES" 2>/dev/null || : ;;
+	esac
+}
+# zone_text <time zone> <keyboard layout>: the one chosen, or what happens without a choice.
+zone_text() {
+	zt=$1
+	if [ -z "$zt" ]; then
+		zt=$(zone_proposed "$2")
+		zt="UTC, none is chosen${zt:+ (the keyboard suggests $zt)}"
+	fi
+	echo "$zt"
+}
+# install_timezone: the one chosen; without one nothing is written, and the system is on UTC.
+install_timezone() {
+	[ -n "$timezone_val" ] || return 0
+	[ -f "$target/usr/share/zoneinfo/$timezone_val" ] || die "the package tzdata in $target has no time zone $timezone_val"
+	ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
+	echo "$timezone_val" > "$target/etc/timezone"
 }
 
 # yes_or_no <value>: yes, no, or nothing given.
@@ -2004,6 +2088,7 @@ run_install() {
 	fi
 
 	log "keyboard layout of the installed system: $(keyboard_label "$keyboard")"
+	log "time zone of the installed system: $(zone_text "$timezone_val" "$keyboard")"
 
 	firmware_pick
 	printf '%s\n' "$fw_text"
@@ -2083,12 +2168,7 @@ FSTAB
 	# end and be started again for ever.
 	if [ "$serial_console" = yes ]; then sed -i 's/^#ttyS0::/ttyS0::/' "$target/etc/inittab"; fi
 
-	if [ -n "$timezone_val" ] && [ -f "$target/usr/share/zoneinfo/$timezone_val" ]; then
-		ln -sf "/usr/share/zoneinfo/$timezone_val" "$target/etc/localtime"
-		echo "$timezone_val" > "$target/etc/timezone"
-	elif [ -n "$timezone_val" ]; then
-		log "timezone '$timezone_val' not found under $target/usr/share/zoneinfo, skipping"
-	fi
+	install_timezone
 
 	log "user account: $user_val"
 	chroot "$target" adduser -D -h "/home/$user_val" -s /bin/bash "$user_val"
@@ -2472,6 +2552,29 @@ cmd_keyboard_ready() {
 	die "this keyboard has the layout $kr now, and the one chosen is $(cmd_show keyboard): type the name of the one you want"
 }
 
+cmd_timezone() {
+	WIZARD=1
+	install_open timezone
+	case ${1:-} in
+		--proposed)
+			words=$(zone_proposed "$(state_get keyboard)")
+			[ -n "$words" ] || die "timezone: the keyboard layout suggests none; type a city or a country" ;;
+		--name=*) words=${1#*=} ;;
+		*) words=$* ;;
+	esac
+	[ -n "$words" ] || die "timezone: type a city or a country"
+	zone_pick "$words" ""
+	state_set timezone "$timezone_val"
+	state_set said "ok: the time zone is $timezone_val"
+	log "time zone of the installed system: $timezone_val"
+	exit 0
+}
+
+cmd_timezones() {
+	if [ $# -eq 0 ]; then cut -f 1 "$ZONES"; else zone_find "$*"; fi
+	exit 0
+}
+
 cmd_keyboards() {
 	[ $# -eq 0 ] || die "keyboards: takes no argument"
 	/usr/libexec/os/keyboard list
@@ -2502,13 +2605,14 @@ cmd_answers() {
 	yes_or_no "$a_serial" || die "answers: serial_console is yes or no, not '$a_serial'"
 	yes_or_no "$a_desktop" || die "answers: desktop is yes or no, not '$a_desktop'"
 	[ -z "$a_keyboard" ] || keyboard_known "$a_keyboard" "answers: "
+	[ -z "$a_tz" ] || zone_pick "$a_tz" "answers: "
 	# One chosen on the first screen counts.
 	if [ -n "$a_keyboard" ] && [ -z "$(state_get keyboard)" ]; then keyboard_use "$a_keyboard"; fi
 	[ -z "$a_host" ] || state_set hostname "$a_host"
 	[ -z "$a_user" ] || state_set user "$a_user"
 	[ -z "$a_pass" ] || state_set passphrase_file "$a_pass"
 	[ -z "$a_upass" ] || state_set user_password_file "$a_upass"
-	[ -z "$a_tz" ] || state_set timezone "$a_tz"
+	[ -z "$a_tz" ] || state_set timezone "$timezone_val"
 	[ -z "$a_extra" ] || state_set packages_extra "$a_extra"
 	[ -z "$a_serial" ] || state_set serial_console "$a_serial"
 	[ -z "$a_desktop" ] || state_set desktop "$a_desktop"
@@ -2550,7 +2654,7 @@ cmd_set() {
 			state_set desktop "$2"
 			[ "$2" != yes ] || state_set said "the desktop: $(desktop_size)"
 			exit 0 ;;
-		disk | keyboard | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
+		disk | keyboard | timezone | confirm_name | passphrase_file | user_password_file | current_step | goto | ask | finished | said)
 			die "set: $1 has a verb of its own (installer help)" ;;
 	esac
 	state_set "$1" "$2"
@@ -2790,11 +2894,12 @@ cmd_summary() {
 }
 
 cmd_show() {
-	[ $# -eq 1 ] || die "show: usage: installer show keyboard|network|disk|luks|user|desktop|install"
+	[ $# -eq 1 ] || die "show: usage: installer show keyboard|timezone|network|disk|luks|user|desktop|install"
 	case $1 in
 		keyboard)
 			k=$(state_get keyboard)
 			keyboard_label "${k:-us}" ;;
+		timezone) zone_text "$(state_get timezone)" "$(state_get keyboard)" ;;
 		network)
 			if net_online; then
 				echo "online: the package mirror answers"
@@ -2882,7 +2987,7 @@ cmd_help() {
 		network) echo "network: Ethernet connects by itself; Wi-Fi needs NetworkManager on the medium. The step can be skipped, but the install itself downloads packages (installer net-state to check)." ;;
 		disk) echo "disk: pick the disk to erase; type its exact name to choose it (installer plan --disk <disk> to preview, with the firmware picked for this machine; nothing is changed). The medium this installer runs from is not listed." ;;
 		luks) echo "luks: the disk-encryption passphrase, asked twice on the terminal, never shown; the disk is always encrypted." ;;
-		user) echo "user: the one account's name and password (asked on the terminal), plus the hostname." ;;
+		user) echo "user: the one account's name and password (asked on the terminal), plus the hostname and the time zone (type a city or a country; UTC without one)." ;;
 		agent) echo "agent: optional; this version leaves the agent for the installed system." ;;
 		model) echo "model: optional local model; this version downloads none." ;;
 		install) echo "install: installer run erases the chosen disk and installs; nothing is undoable past this point. Afterwards: take the installation medium out and restart." ;;
@@ -2895,7 +3000,7 @@ cmd_help() {
 # dispatch
 # ---------------------------------------------------------------------------
 
-[ $# -ge 1 ] || die "usage: installer {plan,run,answers,keyboard,keyboard-ready,keyboards,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
+[ $# -ge 1 ] || die "usage: installer {plan,run,answers,keyboard,keyboard-ready,keyboards,timezone,timezones,next,step,ask,disks,disk,luks-set,password-set,user,show,summary,get,set,net-state,help} ..."
 sub=$1
 shift
 case $sub in
@@ -2905,6 +3010,8 @@ case $sub in
 	keyboard) cmd_keyboard "$@" ;;
 	keyboard-ready) cmd_keyboard_ready "$@" ;;
 	keyboards) cmd_keyboards "$@" ;;
+	timezone) cmd_timezone "$@" ;;
+	timezones) cmd_timezones "$@" ;;
 	next) cmd_next "$@" ;;
 	step) cmd_step "$@" ;;
 	ask) cmd_ask "$@" ;;

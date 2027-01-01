@@ -11,8 +11,10 @@
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
 //! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
-//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
-//! `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7, `usb`).
+//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`),
+//! `rang shot`, `win`, `open` and `clip` (T08.5, `desk`, with root's half `deskd`), `rang net login`
+//! (T08.5, `netlogin`), `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7,
+//! `usb`).
 //! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
 use std::io::Write;
@@ -25,6 +27,8 @@ pub mod audit;
 pub mod backup;
 mod boxes;
 mod cnf;
+pub mod desk;
+mod deskd;
 pub mod diff;
 pub mod diskwatch;
 pub mod etcown;
@@ -32,6 +36,7 @@ pub mod json;
 mod keys;
 pub mod launcher;
 pub mod mise;
+mod netlogin;
 pub mod netstate;
 mod pgp;
 pub mod pkg;
@@ -102,7 +107,7 @@ pub const RANG: Table = Table {
         Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: Some(usb::run) },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
         Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
-        Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6", run: None },
+        Verb { name: "update", group: "system", summary: "check for signed updates, apply them, say if a restart is due", task: "T11.17", run: Some(pkg::update::run) },
         Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13", run: None },
         Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11", run: Some(pkg::run_apply_user) },
         Verb { name: "diff", group: "software", summary: "where the system differs from its record: /etc, packages, files", task: "T05.13", run: Some(diff::run) },
@@ -116,9 +121,11 @@ pub const RANG: Table = Table {
         Verb { name: "keys", group: "session", summary: "the key bindings of the desktop and of the launcher", task: "T08.7", run: Some(keys::run) },
         Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
         Verb { name: "brightness", group: "hardware", summary: "the brightness of the screen and of the keyboard", task: "T03.4", run: Some(power::run_brightness) },
-        Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5", run: None },
-        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: None },
-        Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5", run: None },
+        Verb { name: "net", group: "network", summary: "is there a login page of this network? Opens it", task: "T08.5", run: Some(netlogin::run) },
+        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: Some(desk::run_clip) },
+        Verb { name: "win", group: "session", summary: "list the windows, or act on one", task: "T08.5", run: Some(desk::run_win) },
+        Verb { name: "shot", group: "session", summary: "a picture of a window or of the screen, after a yes", task: "T08.5", run: Some(desk::run_shot) },
+        Verb { name: "open", group: "session", summary: "start an application of the desktop", task: "T08.5", run: Some(desk::run_open) },
         Verb { name: "bug", group: "system", summary: "file a prefilled hardware/bug report issue", task: "T11.16", run: None },
         Verb { name: "repair", group: "system", summary: "check and repair an installed system's disk, from the live medium", task: "T04.6", run: Some(repair::run) },
         Verb { name: "audit", group: "software", summary: "list installed packages with known security fixes pending", task: "T09.6", run: Some(audit::run_live) },
@@ -486,6 +493,7 @@ pub fn man_page(table: &Table) -> String {
         s += "/etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\\(lq# world: \\(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \\fBao add\\fR and \\fBao rm\\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \\fBapply\\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).\n";
         s += ".PP\n";
         s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id. While the last commit holds one, \\fBapply\\fR refuses before it changes anything (see SECRETS IN THE HISTORY). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \\(lqleft uncommitted, cannot tell whose change\\(rq, names the paths (never a line of a file), \\-\\-json lists them as \\(lquncommitted\\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \\fBapply\\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \\(lqleft uncommitted, staged by somebody while this ran and left staged\\(rq names the path, and \\-\\-json lists it. While the commit is entered, \\fBapply\\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \\fBapply\\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
+        s += pkg::update::MAN;
         s += DIFF_MAN;
         s += &boxes::man_box();
         s += &boxes::man_repo();
@@ -497,6 +505,8 @@ pub fn man_page(table: &Table) -> String {
         s += repair::MAN;
         s += power::MAN;
         s += privcmd::MAN;
+        s += desk::MAN;
+        s += netlogin::MAN;
         s += vault::MAN;
         s += remote::MAN;
         s += usb::MAN;
@@ -507,6 +517,7 @@ pub fn man_page(table: &Table) -> String {
     s += "0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.\n";
     if table.bin == "rang" {
         s += "\\fBrang repair\\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.\n";
+        s += "\\fBrang update\\fR: as its section says; 4 no verdict, 5 done without a new boot image.\n";
         s += "\\fBrang usb write\\fR: 0 written and read back, 1 nothing was written, 2 usage error, 4 the disk was written to and is not good.\n";
         s += "\\fBrang audit\\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.\n";
         s += "\\fBrang diff\\fR: 0 nothing differs, 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.\n";
@@ -780,6 +791,7 @@ mod tests {
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),
+                    ("rang", "update") => pkg::update::HELP.to_string(),
                     ("rang", "priv") => privcmd::HELP.to_string(),
                     ("rang", "vault") => vault::HELP.to_string(),
                     ("rang", "remote") => remote::HELP.to_string(),
@@ -793,6 +805,11 @@ mod tests {
                     ("rang", "theme") => own_help(|args, out, err| theme::run("theme", args, out, err)),
                     ("rang", "ui") => own_help(|args, out, err| theme::run("ui", args, out, err)),
                     ("rang", "keys") => own_help(keys::run),
+                    ("rang", "net") => own_help(netlogin::run),
+                    ("rang", "clip") => own_help(desk::run_clip),
+                    ("rang", "win") => own_help(desk::run_win),
+                    ("rang", "shot") => own_help(desk::run_shot),
+                    ("rang", "open") => own_help(desk::run_open),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);

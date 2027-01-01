@@ -36,7 +36,7 @@ list, choose, check, log in to, start and ask the coding agents (owned by T06.1)
 switch the update channel (stable/beta) (owned by T11.6).
 .TP
 .B update
-check, apply or roll back a signed update (owned by T11.6).
+check for signed updates, apply them, say if a restart is due (owned by T11.17).
 .TP
 .B rebuild
 rebuild the OS from /data/recipe into a new slot (owned by T02.13).
@@ -78,13 +78,19 @@ battery and power profile; suspend, turn off or restart (owned by T03.4).
 the brightness of the screen and of the keyboard (owned by T03.4).
 .TP
 .B net
-captive-portal network login helper (owned by T08.5).
+is there a login page of this network? Opens it (owned by T08.5).
 .TP
 .B clip
 read or write the clipboard (owned by T08.5).
 .TP
 .B win
-list or act on windows (owned by T08.5).
+list the windows, or act on one (owned by T08.5).
+.TP
+.B shot
+a picture of a window or of the screen, after a yes (owned by T08.5).
+.TP
+.B open
+start an application of the desktop (owned by T08.5).
 .TP
 .B bug
 file a prefilled hardware/bug report issue (owned by T11.16).
@@ -125,7 +131,7 @@ The launcher is the small text box that starts programs.
 .B rang launcher \fR[\-\-plain] [\-\-dry\-run] [\-\-print\-timings] [\-\-home] [\-\-popup] [\-\-notice \fIfile\fR]
 The launcher, in this terminal: a box 76 columns wide with the typed line, the rows for it (as \fBquery\fR below orders them) and a last line that says what Enter will run, as an argv; the status fields are on the last row of the screen. Typing filters; Up and Down (Ctrl\-p, Ctrl\-n) move; Tab completes the name of the selected row and, pressed again, goes to the next row; Enter runs the selected row with the words typed after the name as its arguments; Alt+1 to Alt+9 run the row of that number (on that of the agent they only select it); Alt+Enter runs the selected row too (never that of the agent) and, in an empty box, starts the login shell of the account; Up in an empty box brings back earlier lines; a pasted text goes into the line and runs nothing, a line end in it is a blank (where the terminal marks a paste, as nearly all do); Ctrl\-u clears the box, Ctrl\-w deletes a word; Esc and Ctrl\-c clear the box and, in an empty box, leave the launcher; F1 lists the keys.
 .IP
-A program runs in the foreground of the terminal, on the screen the launcher was started from, and the box comes back when it ends. When it ends with a status other than 0, or after less than 1.5 seconds, its output stays with the line \(lq[exit N] press a key\(rq until a key is pressed. (The login shell by itself holds the screen only when both are so: its status is that of the last command typed in it.) Ctrl\-Z stops it and shows it as a row \fBsuspended\fR: Enter there resumes it, Ctrl\-k ends it, and no other program is started meanwhile. Enter on a view opens it with \fBvw run\fR. A system action runs its \fBrang\fR verb, and \fBsuspend\fR, \fBreboot\fR and \fBpower off\fR ask first: y runs it, any other key does not. The actions whose verb does nothing in this version (\fBlock\fR, \fBkeys\fR, \fBdisplay\fR, \fBnetwork\fR and \fBupdate\fR) and graphical programs are listed and run nothing; the last line says so. A launch is written to the history file below unless the line started with a blank.
+A program runs in the foreground of the terminal, on the screen the launcher was started from, and the box comes back when it ends. When it ends with a status other than 0, or after less than 1.5 seconds, its output stays with the line \(lq[exit N] press a key\(rq until a key is pressed. (The login shell by itself holds the screen only when both are so: its status is that of the last command typed in it.) Ctrl\-Z stops it and shows it as a row \fBsuspended\fR: Enter there resumes it, Ctrl\-k ends it, and no other program is started meanwhile. Enter on a view opens it with \fBvw run\fR. A system action runs its \fBrang\fR verb, and \fBsuspend\fR, \fBreboot\fR and \fBpower off\fR ask first: y runs it, any other key does not. \fBupdate\fR lists what an update of the system would change, and that stays until a key is pressed. The actions that do nothing in this version (\fBlock\fR, \fBdisplay\fR and \fBnetwork\fR) and graphical programs are listed and run nothing; the last line says so. A launch is written to the history file below unless the line started with a blank.
 .IP
 A command that is not installed has a row \fBinstall\fR. Enter there installs nothing: the launcher asks \(lqao which \-\-json\(rq (\fBao\fR(1), WHICH) how the command gets here, and the last line becomes the choice \(lq[a] install  [t] try  Esc\(rq, or says why it cannot be installed from here. a and t run the command \fBao\fR gave for each, in the foreground: \fBao\fR shows its plan, asks its own question and asks for the password. When it ends with status 0 the command that was typed runs, with its arguments; otherwise nothing more does. A route other than the system's packages has no \(lqtry\(rq. Any other key leaves the choice where it is.
 .IP
@@ -176,6 +182,54 @@ Settings and the generated application fragments belong to the invoking user, un
 /etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\(lq# world: \(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \fBao add\fR and \fBao rm\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \fBapply\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).
 .PP
 \fBapply\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \-\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id. While the last commit holds one, \fBapply\fR refuses before it changes anything (see SECRETS IN THE HISTORY). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \(lqleft uncommitted, cannot tell whose change\(rq, names the paths (never a line of a file), \-\-json lists them as \(lquncommitted\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \fBapply\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \(lqleft uncommitted, staged by somebody while this ran and left staged\(rq names the path, and \-\-json lists it. While the commit is entered, \fBapply\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \fBapply\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.
+.SH UPDATE
+.B rang update check
+[\-\-json]
+.br
+.B rang update apply
+[\-\-yes] [\-\-json]
+.br
+.B rang update status
+[\-\-json]
+.PP
+Brings the installed packages to the versions that the repositories in /etc/apk/repositories have
+now: \fBapk upgrade\fR, with a list first. The indexes and the packages have to be signed by a key
+in /etc/apk/keys, which apk verifies. There is no way back to the versions before.
+.PP
+\fBcheck\fR downloads the index of every repository anew, into a directory of its own that is
+removed at the end, and prints what would be upgraded, installed, downgraded, repaired
+(what apk could not write the last time) and removed. What it calls stuck needs a repair too, but no
+repository has its version. It needs no root and changes nothing on the system. Each repository is listed with the date its index was
+made, which is signed with it: a mirror that hands out an old index passes every check of a
+signature, and this date is where it shows. A repository where little happens has an old index too.
+.PP
+If the index of any repository cannot be fetched, or is not signed by a key of this system, there is
+no list and nothing is installed from the others either: the message says \(lqsignature error\(rq
+or that the index could not be had, and the exit status is 4. \fBapk upgrade\fR by itself goes on
+in that case, with the last index that was good, and reports success.
+.PP
+\fBapply\fR prints the same list, asks, and does it as root, through doas; without a terminal it
+has to be told \-\-yes. The root half makes the list again and does nothing if it is another one
+than was shown. All packages, those for a repair too, are downloaded and verified before the first
+is replaced; if one is missing, nothing is changed. What changed is one commit
+in the /etc repository (\(lqupdate: 3 upgraded\(rq), with /etc/apk/world.lock; an edit of somebody
+in /etc is left out of it and stays. An edit of /etc/apk/world that is not committed is refused:
+that is for \fBrang apply\fR.
+.PP
+If apk stops in the middle, the message says what was done and what was not; what was done is
+recorded, and \fBapply\fR again does the rest; the exit status is 1 as long as something is left.
+After a power cut or a kill, \fBstatus\fR says that an update was cut off; \fBapply\fR again
+finishes and records it, by a note made before the first change. If that note cannot be read, nothing is
+changed. If it is damaged, the changes in /etc that cannot be accounted for are named and not
+committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
+made, for a new kernel mostly, \fBapply\fR and \fBstatus\fR say that a restart is needed; if the
+new image could not be made, the exit status is 5.
+.PP
+Exit status of \fBcheck\fR: 0 up to date; 1 there is something to do, which an
+update that was cut off is too; 2 usage error; 4 not known.
+Of \fBapply\fR: 0 done, or nothing to do; 1 failed or not confirmed; 2 usage error, or nobody to
+ask; 3 denied; 4 not known, nothing was changed; 5 done and recorded, without a new boot image. Of
+\fBstatus\fR: 0; 1 whether an update was cut off is not known; 2 usage error.
 .SH DIFF
 .B rang diff
 [\-\-json]
@@ -429,6 +483,60 @@ opened, they are in var/lib/\fIproduct\fR/priv/words.
 .PP
 This does not protect the password elsewhere: a program that reads what you type to
 \fBdoas\fR in its terminal has it, and is root with it.
+.SH THE DESKTOP FOR A PROGRAM THAT CANNOT REACH IT
+.B rang shot
+[\-\-window [\fIid\fR]|\-\-region|\-\-output] [\-\-to \fIfile\fR|\-],
+.B rang win
+list [\-\-titles]|act \fIid\fR \fIcommand\fR|agent [\fIcommand\fR],
+.B rang open
+\fIapplication\fR,
+.B rang clip
+read|write
+.PP
+A coding agent gets neither the socket of the screen nor that of the window manager: who has them sees
+every window and the clipboard, and types into them. These ask instead, by the way of \fBrang priv\fR,
+and the person at the machine answers on console 12.
+.PP
+.nf
+a picture                    asked each time; for a window, A says yes until it is closed
+the list of the windows      asked; A says yes until the desktop session ends
+rang win act, clip read      asked each time
+rang win agent, open,        not asked; a notification says that the clipboard was written
+  clip write
+.fi
+.PP
+The picture and the text of the clipboard are taken before the question, so that what is handed out is
+what was there then. They are in the memory of the daemon only, and dropped after a no, when nobody
+answers, and when the program that asked is gone. \fBD\fR is a no for good to all requests of that kind:
+\fBrang priv rules\fR shows it and \fBrang priv forget\fR takes it back. What a window is
+called is what the program in it says; it is in quotes and cut after 100 characters. A window of an agent never takes the
+focus by itself: what is typed at that moment would go to it.
+.PP
+The window that \fBrang win agent\fR is about is the one of the terminal it was started in. In tmux
+there is none: a server that belongs to no window started it.
+.PP
+Nothing types or clicks for a program. Every request is a line in the system log (user.notice) and, with the
+answer, in that of \fBrang priv\fR; the text of the clipboard is in neither. The rules are the lines of priv.policy (PRIV).
+.PP
+\fB\-\-json\fR prints one object. Without a desktop it is available, false, and reason, and the exit status is 0.
+Otherwise available is true, and there are: for a picture file, width, height and bytes; for the list windows, each with id, app,
+title (null when it was not asked for), workspace, focused, visible, floating, x, y, width and height; for
+\fBrang win agent\fR window, the same; for a command and \fBopen\fR done; for the clipboard text or bytes. When it was
+not done there is error.
+.SH NET LOGIN
+.B rang net login
+[\-\-json]
+.PP
+Says whether the network wants a login on a page of its own first, as in a hotel or a train, and opens
+that page. It sends one HTTP request without encryption to the first host in /etc/apk/repositories, for the first
+bytes of the package list, when it is run and at no other time; nothing in the system asks by itself. State is
+\fBopen\fR when the list came, \fBportal\fR when the network answered with a page of its own, \fBoffline\fR when
+nothing answered, and \fBunclear\fR when the answer was an error. The page opens in chromium or firefox on the
+desktop, or in links on a terminal without \-\-json, where one is installed; url has its address (null when
+there is none), opened says whether a browser was started, and reason why the state is offline or unclear.
+.PP
+The address comes from the network. A page there that asks for the password of this machine, or of anything
+but the network, is a false one.
 .SH VAULT
 \fBrang vault\fR keeps passwords, tokens and small files (64 KiB), each in an encrypted file of its own, in the
 git repository ~/.passage/store. The files are those of \fBpassage\fR(1): with a copy of the key and its
@@ -523,6 +631,7 @@ Every verb accepts \-\-json. A verb not yet implemented by its owning task is a 
 .SH EXIT STATUS
 0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.
 \fBrang repair\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.
+\fBrang update\fR: as its section says; 4 no verdict, 5 done without a new boot image.
 \fBrang usb write\fR: 0 written and read back, 1 nothing was written, 2 usage error, 4 the disk was written to and is not good.
 \fBrang audit\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.
 \fBrang diff\fR: 0 nothing differs, 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.

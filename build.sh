@@ -100,6 +100,23 @@ enable() {
   ln -sf "/etc/init.d/$2" "$OUT/rootfs/etc/runlevels/$1/$2"
 }
 
+# zone_names <zoneinfo directory>: every time zone, a line each: name, a tab, the code of its
+# country, a tab, the country; the two are empty for a name that is another one's or no country's.
+# In the order of zone.tab, which puts the main zone of nearly every country first.
+zone_names() {
+  [ -s "$1/zone.tab" ] && [ -s "$1/iso3166.tab" ] && [ -f "$1/UTC" ] || return 1
+  (cd "$1" && find . -type f -o -type l) | sed -n 's|^\./\([A-Z].*\)$|\1|p' | grep -vx Factory | LC_ALL=C sort |
+    awk -F '\t' '
+      /^#/ { next }
+      FILENAME ~ /iso3166/ { name[$1] = $2; next }
+      FILENAME ~ /zone\.tab$/ { row[++n] = $3; code[$3] = $1; next }
+      { there[$1]; other[++m] = $1 }
+      END {
+        for (i = 1; i <= n; i++) if (row[i] in there) print row[i] "\t" code[row[i]] "\t" name[code[row[i]]]
+        for (i = 1; i <= m; i++) if (!(other[i] in code)) print other[i] "\t\t"
+      }' "$1/iso3166.tab" "$1/zone.tab" -
+}
+
 # desktop_packages: what an installed system needs for the desktop (T08.22), a package per line:
 # those of the variant without what core-hw has and without greetd, which the installer gives
 # every system for its login and which must stay when the desktop goes.
@@ -866,8 +883,8 @@ rootfs() {
   # DEFAULT_USER account (D03.4, T08.8): uid 1000, shell /bin/sh, home /home/$DEFAULT_USER,
   # groups wheel/audio/video/render/netdev (no "input": D03.4). No installer exists yet to
   # create this at install time, so it is baked in at build time instead. Password: locked
-  # (no valid hash) - there is no UI yet to set one, and the only logins before T08.1 are the
-  # os.test=1-gated debug consoles, which never go through password auth.
+  # (no valid hash): nobody logs in on the medium. The two consoles of the screen start their
+  # program without a login (overlay/etc/inittab), and so does the serial line with os.test=1.
   for g in wheel render netdev; do
     chroot "$OUT/rootfs" /bin/busybox addgroup -S "$g" >/dev/null 2>&1 || true
   done
@@ -878,9 +895,11 @@ rootfs() {
   sed -i "s/^$DEFAULT_USER:[^:]*:/$DEFAULT_USER:!:/" "$OUT/rootfs/etc/shadow"
   # adduser (here and in the packages' install scripts) writes today's day number as the
   # date of the last password change: the epoch's day instead (D02.6).
+  # alpine-baselayout gives root an empty password field, with which the login of the serial
+  # line lets in whoever types the name: no account keeps one (F152).
   for f in shadow shadow-; do
     [ -f "$r/etc/$f" ] || continue
-    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
+    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$2 == "" { $2 = "!" } $3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
       && cat "$OUT/.shadow" > "$r/etc/$f" || die "cannot rewrite $r/etc/$f"
   done
   rm -f "$OUT/.shadow"
@@ -936,6 +955,11 @@ rootfs() {
     install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1
   done || { echo "build.sh: cannot install the console map of a layout of cli/data/keyboard/layouts" >&2; return 1; }
   rm -rf "$OUT/rootfs/usr/share/bkeymaps"
+  # The time zones (F153, D03.6): of the package tzdata only their names stay in the image, for
+  # the installer to ask with; the data comes to the installed system with the package.
+  zone_names "$OUT/rootfs/usr/share/zoneinfo" > "$OUT/rootfs/usr/share/$PRODUCT_ID/timezones" ||
+    { echo "build.sh: cannot list the time zones of the package tzdata" >&2; return 1; }
+  rm -rf "$OUT/rootfs/usr/share/zoneinfo"
   # apps-sysroot.conf: the mirror and the branch of recipe.conf, for the installer and
   # `rang audit` on this medium. Its name is from the apps sysroot it was made for (D05.2).
   mkdir -p "$OUT/rootfs/etc/os"
