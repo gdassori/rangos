@@ -4,6 +4,7 @@
 //! check after an install), or for its status alone, with the same limit on its time
 //! (`mise`: a download into a file).
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,6 +13,22 @@ use std::time::{Duration, Instant};
 /// What the program itself wrote is in the pipe by then and takes no time to read; only
 /// another process that still holds the pipe open can keep it from ending.
 const DRAIN: Duration = Duration::from_secs(1);
+
+/// `c` gets a SIGTERM when this process ends, however it ends.
+pub fn ends_with_us(c: &mut Command) {
+    extern "C" {
+        fn prctl(option: std::ffi::c_int, ...) -> std::ffi::c_int;
+    }
+    const PR_SET_PDEATHSIG: std::ffi::c_int = 1;
+    const SIGTERM: std::ffi::c_ulong = 15;
+    // SAFETY: prctl is a plain system call, safe between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            prctl(PR_SET_PDEATHSIG, SIGTERM);
+            Ok(())
+        });
+    }
+}
 
 /// How long the start of a program whose file is busy is tried again.
 const BUSY: Duration = Duration::from_secs(2);
