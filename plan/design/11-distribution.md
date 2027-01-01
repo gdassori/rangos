@@ -16,7 +16,7 @@ local-model catalogue (6), networking stack (3).
 - 1.18: "dobbiamo supportare rete on install, o la distro non puo' lavorare ... wifi e ethernet"
   [network at install time, Wi-Fi and Ethernet] and "e vogliamo il comando 'ip'".
 - 1.6: Claude Code logged in with the user's subscription, device flow on the TTY, no API key.
-- Hybrid ISO today: 25 MB, ESP exposed as GPT (xorriso `-isohybrid-gpt-basdat`; design.md D2/2.5),
+- Hybrid ISO: 25 MB, ESP exposed as GPT (until 2026-12-28 this was only believed: there was no partition table, F136),
   boots as CD-ROM and as a USB disk in QEMU (task 2.4). Real USB not yet verified (task 5.2).
 
 ## Evidence base
@@ -32,7 +32,7 @@ local-model catalogue (6), networking stack (3).
 ## Decisions
 
 ### D11.1 Installer UX: a TUI built from views
-- **Updated by ruling 1.24/X21.2/X21.4/X21.6: step 7's CLI behaviour, and step 5's "agent pack", change; the view-driven TUI shape does not.** Step 7 ("install and done") now does a classic Alpine `setup-disk -m sys`-style install instead of copying a RAM-root image: partition the disk (D04.12 in 04, redesigned), format LUKS2 + ext4 for the one root partition, `apk add --root <target>` the base package set (`alpine-base`, `linux-lts`, `mkinitfs`, `cryptsetup`, `e2fsprogs`, `systemd-boot`, `secureboot-hook`, plus `${PRODUCT_ID}-base` and, if chosen, `${PRODUCT_ID}-desktop`, X21.4) with `linux-firmware-<vendor>` packages picked by hardware detection (02 R02.7/X21.4) rather than the `linux-firmware` meta-package, install and configure the boot loader (02 D02.9: write `/etc/kernel-hooks.d/secureboot.conf`, enrol Secure Boot keys if asked), and seed `/etc` as a git repository (04 D04.14, D02.11). Step 5's "agent" is no longer a hash-pinned read-only pack mounted from the ESP: X21.6 retires the apps-sysroot/agent-pack design entirely — Claude Code is installed with `apk` from Anthropic's own apk repository straight into the target root, the same way any other package is (`apk add` a repo pointed at Anthropic's packages, pinned the same way D09.9 pins Alpine's keys); the device-flow login (`claude`/`/login`) is unaffected. Everything else in this decision (the `vw`-driven steps, the wrapper, the view language) is unaffected by 1.24-1.29.
+- **Updated by ruling 1.24/X21.2/X21.4/X21.6: step 7's CLI behaviour, and step 5's "agent pack", change; the view-driven TUI shape does not.** Step 7 ("install and done") now does a classic Alpine `setup-disk -m sys`-style install instead of copying a RAM-root image: partition the disk (D04.12 in 04, redesigned), format LUKS2 + ext4 for the one root partition, `apk add --root <target>` the base package set (`alpine-base`, `linux-lts`, `mkinitfs`, `cryptsetup`, `e2fsprogs`, `systemd-boot`, plus `${PRODUCT_ID}-base` and, if chosen, `${PRODUCT_ID}-desktop`, X21.4) with `linux-firmware-<vendor>` packages picked by hardware detection (02 R02.7/X21.4) rather than the `linux-firmware` meta-package, install and configure the boot loader (02 D02.9: write `/etc/kernel-hooks.d/secureboot.conf`, enrol Secure Boot keys if asked), and seed `/etc` as a git repository (04 D04.14, D02.11). Step 5's "agent" is no longer a hash-pinned read-only pack mounted from the ESP: X21.6 retires the apps-sysroot/agent-pack design entirely — Claude Code is installed with `apk` from Anthropic's own apk repository straight into the target root, the same way any other package is (`apk add` a repo pointed at Anthropic's packages, pinned the same way D09.9 pins Alpine's keys); the device-flow login (`claude`/`/login`) is unaffected. Everything else in this decision (the `vw`-driven steps, the wrapper, the view language) is unaffected by 1.24-1.29.
 - Hardware step (T11.20, 2026-12-26; how the map is made: 02 R02.7). There is no view of its own: `installer plan` prints the pick and the device behind each package, the disk step shows it, and `installer run` prints it again, asks the package index for it before the first write, and installs exactly it. `linux-firmware-none` is installed only when no `linux-firmware-*` package is picked. By device id and not by loaded module, because the medium may lack a driver the installed kernel has; the firmware names a loaded driver asks for count only for a device the map has no answer for. A device without an answer is named, with the reason. In a virtual machine no microcode is picked. `--described-machine <file>` (plan and run) puts a described machine in the place of this one, for tests: an option only, refused without `os.test=1` on the kernel command line, and said in the output.
 - Decision (history, read with the update above for steps 5 and 7). The installer is the `vw` TUI (07-views) running a fixed sequence of `.view`
   files, plus a small CLI `installer` that does the real work. The views hold no logic (D7);
@@ -46,10 +46,18 @@ local-model catalogue (6), networking stack (3).
   | 1 | network | links (`ip -br link`), Wi-Fi list, password form, state | `nmcli`, `installer net-state` | Ethernet connects by itself via DHCP; Wi-Fi via NetworkManager+iwd (area 3); skip is allowed with a warning "no agent, no updates" |
   | 2 | disk | disks from `lsblk -J`, size/model/transport | `installer plan --disk D` prints the plan (what is erased, the layout of area 4) | a disk holding the live media is not listed; typing the disk name is required to continue (below) |
   | 3 | LUKS | passphrase x2, strength note, recovery key shown once | `installer plan --luks` | default on; "off" needs a second confirmation; passphrase never passes on an argv (read from a pipe by the CLI: the form's action is `installer luks-set` which prompts on the TTY itself; area 9 confirms) |
-  | 4 | user | user name, hostname, (optional) SSH public key import | `installer user` | one user (non-goal: multi-user); account password always required (03 D03.4, 08 D08.1 both assume it) |
+  | 4 | user | user name, hostname, time zone (F153, 03 D03.6), (optional) SSH public key import | `installer user` | one user (non-goal: multi-user); account password always required (03 D03.4, 08 D08.1 both assume it) |
   | 5 | agent login | Claude Code device-flow URL and code, status | `claude` `/login` via `installer agent-login` | optional ("later"); credentials land in the new install's `~/.claude` (area 6). **Rewritten by ruling 1.24/X21.6**: `installer agent-login` first `apk add`s Claude Code from Anthropic's apk repository (pinned key, same mechanism as 09 D09.9/D09.13) into the target root if the network is up — there is no `agent` pack any more (X3/X20's pack-based design is retired with the rest of 02 D02.4); without network the step is skipped and Claude Code can be installed later with `ao` |
   | 6 | model offer | RAM detected, recommended model name and download size, free `/data` space | `installer model-plan` (catalogue from area 6) | default "later"; no download without a yes; requires step 1 |
-  | 7 | install and done | progress `log` widget, final summary, "remove the stick and reboot" | `installer run` | **Rewritten by ruling 1.24**: partitions the disk, formats LUKS2+ext4 (area 4 D04.12), `apk add --root` the base/variant/desktop package set plus the hardware-picked `linux-firmware-<vendor>` packages (02 R02.7, X21.4), installs and configures systemd-boot + `secureboot-hook` (area 9 D09.15, `/etc/kernel-hooks.d/secureboot.conf`), creates the UEFI entry, optional Secure Boot enrolment (area 4/9), seeds `/etc` as a git repo (area 4 D04.14) |
+  | 7 | install and done | progress `log` widget, final summary, "remove the stick and reboot" | `installer run` | **Rewritten by ruling 1.24**: partitions the disk, formats LUKS2+ext4 (area 4 D04.12), `apk add --root` the base/variant/desktop package set plus the hardware-picked `linux-firmware-<vendor>` packages (02 R02.7, X21.4), installs and configures systemd-boot and `/usr/libexec/os/boot-image`, which makes the boot image and makes it again after a kernel upgrade (area 2 D02.9, area 9 D09.15), creates the UEFI entry, optional Secure Boot enrolment (area 4/9), seeds `/etc` as a git repo (area 4 D04.14) |
+- The desktop is a choice (T08.22, 2026-12-28): `desktop = "yes"` or `"no"` in the answers file, `--desktop yes|no`, two
+  buttons in the last view. What happens when nobody says is one line of the installer, `DESKTOP_DEFAULT`, and that is
+  `no` until the owner decides. `installer plan` says which it is, and with it how much it adds, asked of `apk` (two
+  simulated installs; without a network it says that the size is not known); the view says it once, when the button
+  is pressed. Before it touches the disk `run` asks the index for exactly
+  the words of the install that follows, all of them at once, as soon as there is anything besides the fixed lists: firmware
+  (until then asked for alone), the desktop or `packages_extra` (until then not asked for). What can be had alone may not go
+  together with the rest. What it is: D08.1.
 - Erase confirmation. The disk view's install button has `confirm` and a typed-name form:
   `installer run --disk /dev/{disks.name} --confirm-name {typed}` which refuses unless `typed`
   equals the disk name. The modal shows the exact argv (07-views D07.2).
@@ -99,26 +107,68 @@ local-model catalogue (6), networking stack (3).
 - Requirement on views: `vw run --until <path>` exits 0 when the file appears (T07.3 adds it).
 
 ### D11.2 Writing the USB stick
-- The ISO is a hybrid image: `dd`-able as is (GPT + ESP, 25 MB `core-vm`; `core-hw`/`desktop` larger).
+- The ISO is a hybrid image: `dd`-able as is (GPT + ESP, 29 MB `core-vm`; `core-hw`/`desktop` larger).
+  Since F136: a protective MBR and a GPT (xorriso `-efi-boot-part --efi-boot-image`) whose one ESP is the very file the
+  El Torito entry leads to, so there is one copy and the ISO grew by 32 KiB. The rest of the ISO is in two more entries
+  ("Gap0", "Gap1", read-only basic data). The GUIDs come from the time of the build: the same in every copy of one build,
+  so all sticks of one build count as the live medium and none is offered as a target; nor is a disk of which it cannot be
+  told whether it is the medium (D04.12, F141). On a stick larger than the ISO the
+  backup GPT is where the main one says it is, at the end of the image and not of the stick: the firmware and the kernel
+  take the main one, `sgdisk -v` names it as a problem. Rejected: `-append_partition` (the same table and size, but the
+  ESP is then no file of the ISO any more).
   Instructions on the site, one block per OS, each ending in the checksum and signature check:
   | Host | Tool | Command or steps |
   |---|---|---|
-  | Linux | our command, or `dd` | `rang usb write <iso> /dev/sdX` (script shipped in the repo and on the site as `usb.sh`; also inside the OS); plain: `sudo dd if=<iso> of=/dev/sdX bs=4M conv=fsync status=progress` |
-  | macOS | our script, or `dd` | `usb.sh <iso> /dev/diskN` (uses `diskutil unmountDisk` and `/dev/rdiskN`); or Etcher |
+  | Linux | our command, or `dd` | `rang usb write <iso> /dev/sdX` (as a file of the release: `sudo sh usb.sh <iso> /dev/sdX`); plain: `sudo dd if=<iso> of=/dev/sdX bs=4M conv=fsync status=progress` |
+  | macOS | `dd` | `usb.sh` is for Linux and says so (T11.7): check with minisign and `shasum -a 256`, then `diskutil unmountDisk` and `dd` to `/dev/rdiskN`; or Etcher |
   | Windows | Rufus in "DD Image mode", or Etcher | https://rufus.ie/en/ , https://etcher.balena.io/ |
-- `rang usb write` (POSIX shell, no root until the final write): (1) verifies the `sha256` against `SHA256SUMS` and the
-  `minisign` signature of that file with the project public key embedded in the script;
-  (2) lists only removable disks (`lsblk -o NAME,RM,SIZE,MODEL`; refuses a mounted system disk,
-  refuses anything over 256 GB unless `--force`); (3) asks to type the device name; (4) writes
-  with `dd ... conv=fsync`; (5) reads back and compares the first 64 MiB hash (full readback with
-  `--verify`); (6) `sync`, eject. No network access except an optional `--download` of the latest
-  stable ISO and its signature from the manifest (D11.5).
+- `usb.sh` and `rang usb write` as built (T11.7, 2026-12-28): one implementation, the script `cli/data/usb.sh`. `scripts/release`
+  puts it among the files of a release, and `rang usb write` runs the same text from inside the program, so nothing has to be
+  installed for it. The other way round was rejected: somebody on another system has the release and not our program. It
+  needs a Linux with minisign and the usual tools (`--help` names them), of busybox or of GNU and util-linux.
+  - The key: the script has the **root** key in it (`ROOT_KEY=`, from `keys/release/root.pub`), not the release key: that one
+    changes every 90 days, and the copy in an installed system would soon know none of the new releases. From the root it is the
+    way of 09 D09.3: the root signs `trust.json`, a key of that signs `SHA256SUMS`, that has the sum of the ISO; a revoked key is
+    refused. All of it, and minisign itself, has to be there, or nothing is written: no flag goes around the signature. The
+    repository has the line empty until the owner has made the keys; `--key <root.pub>` until then. A script that has a key
+    refuses another one: who can talk somebody into an option must not be able to change whom the script believes.
+  - An expired key is refused unless `--expired` is given: a release may well be older than 90 days and still the newest, but
+    without the limit a stolen old key would be good for ever. What the script cannot see: it takes the `trust.json` beside the
+    image and remembers no epoch, unlike os-verify, so whoever has a stolen key can put a bundle there from before it was revoked.
+    The limit is then the day the key or that bundle expires, and with `--expired` there is none: its text says so. The person is told the day and has to look when the release was made.
+  - It runs as root from the start. The earlier idea, root for the last step only, needs a second process that has to be told
+    what the first has checked; here one process holds the disk open and locked (`flock`, which udev respects, so no automounter
+    comes in between) from the first look to the last byte read, and writes through that one descriptor. While it is open the
+    kernel gives its name to no other disk.
+  - Only what was checked is written, and exactly as much. The image is opened once. The check reads it in pieces of 16 MiB, each
+    into one private file, and notes the sum and the length of each while it sums the whole; the writing reads a piece into that
+    file again and writes the file only if both are the same. An image that is changed or grows after the check stops it before
+    the first byte of that piece. A private copy of the whole image was rejected: on a live system it is hundreds of MiB of memory.
+  - Refused, whatever is said: a disk mounted or used as swap, itself or a partition; one open through LUKS, LVM, a RAID, a loop
+    device or as part of a btrfs; what only the kernel knows to be in use (another mount namespace, a ZFS pool: BLKRRPART), and
+    any other error of that question; a loop device made without partitions (`losetup` without `-P`), for there the kernel answers
+    EINVAL before it looks who has it; the
+    medium the system runs from (`os-data-init --is-boot-medium`, F141), and with it, on a live system, any disk that has the
+    same image on it, whole or in part: the partitions of every copy have the same numbers, and nobody can tell which copy it
+    was. The error says so, and the way out: another system, or zeros over the old image; a partition; a write-protected disk, one with sectors
+    of other than 512 bytes, one that is too small. Only with `--force`: more than 256 GB, or neither on USB nor removable nor an
+    SD card nor a loop device.
+  - The question shows model, size, serial number and what is on each partition, and wants `erase sdb 15.5 GB` typed. Without a
+    terminal `--answer` with those words is the only yes: it names the disk, and a disk of another size under that name is
+    refused.
+  - The whole image is read back past the kernel's memory (O_DIRECT) and its SHA-256 compared with the signed one, so an ISO that
+    was changed after the check is found too; a difference is told with its byte. 64 MiB, as first planned, would leave most of
+    `desktop` unread, and reading is quick. A stick that fails, is pulled out, or a run that is stopped: status 4, and that no
+    machine must be started from it.
+  - Not built: `--download`, and the ejecting. All is on the stick when it was read back.
 - Persistent partition on the stick: not offered (the installer copies from the stick; `/data` is on
   the laptop disk). Ventoy and multiboot sticks: not supported in v1.0 (UKI-in-ISO layout unverified).
 - Why. A single dd-able image keeps instructions short; our script closes the "wrote to the wrong
   disk" and "corrupt download" failure modes. Rejected: a graphical writer of our own (a GUI per
   OS); a Windows `.exe`.
-- Evidence: hybrid layout measured (design.md 2.4, 2.5); real USB boot **not verified** (task 5.2, T11.2).
+- Evidence: `test/usb-stick.sh`, every run of CI: the table of every variant by `sgdisk -v` and by its bytes, and starts as a
+  USB disk with the El Torito record destroyed. The earlier evidence (design.md 2.4, 2.5) was OVMF reading El Torito from a
+  disk. Real USB boot **not verified** (task 5.2, T11.2).
 
 ### D11.3 First run
 After the first boot of an installed system the user lands in the agent window (D4) and sees
@@ -141,13 +191,54 @@ never asks for root.
   maps to `apk update` + `apk upgrade --simulate` (check) and `apk upgrade` (apply) against the two repositories in
   `/etc/apk/repositories`: Alpine's pinned branch and the project's own repo on whichever channel branch is selected (09 D09.13,
   02 D02.11). A timer (cron, area 3) still runs `check` daily with jitter and only notifies (`rang status`); `apply` is still an
-  explicit user action. A kernel package upgrade triggers `secureboot-hook` automatically (area 2 D02.9) as a side effect of
+  explicit user action. A kernel package upgrade makes the boot image again (`/usr/libexec/os/boot-image`, run by `kernel-hooks`; area 2 D02.9) as a side effect of
   `apk upgrade`, not as a separate step this flow drives. "Local rebuild" (old D5/D02.7's `rang rebuild`) is **retired**
   (ruling 1.29: no recipe on the installed system); there is nothing left to rebuild locally — a package change is already live
   the moment `apk` finishes.
 - The client verifies, in order: the apk index signature (09 D09.13/D09.14, the same check `apk` always does for any configured
   repository — no bespoke verification code of ours), then installs. There is no separate manifest, `expires` field, or
   `rollback_index` for the installed system any more; `rang update status` reports what `apk policy` would, formatted.
+- **As built (T11.17, `cli/src/pkg/update.rs`).** It wins over the text above where they differ.
+  - What apk does with a bad index (measured, apk-tools 3.0): `apk update` keeps the last index that was good, warns, and ends
+    with the number of repositories that failed. The `apk upgrade` after it says nothing, installs what the good repositories
+    and the *old* index of the bad one offer, and ends with 0; with nothing newer there it looks up to date. A tampered index,
+    one with an unknown key and one that is missing are the same in this. So the status of `apk upgrade` is worth nothing alone.
+  - Therefore each look fetches every index into an empty directory of its own, where no old one can stand in: then apk itself
+    fails. One bad index of two is no list at all, with an exit status of its own (4), never "up to date", and nothing is
+    installed from the other repository. An empty list of repositories, for which apk ends with 0, is the same error.
+  - `check` needs no root: the directory is the caller's, and the cache and the database of the system are only read. It ends
+    with 1 when there is something to do. It says when each index was made, which is in its signed part: a mirror that keeps
+    handing out an old index is not found by any signature (D09.14), only by a person who sees the date.
+  - `apply` goes through `ao-priv`, so with the lock, the commit (`update: 3 upgraded`) and `world.lock` of `ao`. The root half
+    makes the list again and refuses if it is not the one that was shown. It then installs from the very index files that the
+    list was made from.
+  - Nothing is replaced before every package is downloaded and verified: a missing or a tampered one changes nothing. They are
+    fetched by name and version with `apk fetch`, which verifies them, into the cache of this update. Measured, 3.0.12 and 3.0.15:
+    `--cache-predownload` leaves out a package that is installed again in the same version, which is what a repair is; and `apk
+    cache download` fails for a package that needs something two others provide, whichever is installed. Then the list is made
+    once more without network, where apk leaves out what it has not got: it has to be the same. What changes the system is one
+    transaction without network: `apk upgrade`, or, when something is to be repaired, `apk fix --upgrade --reinstall` with the
+    names of both. `--preupgrade=no`: apk otherwise replaces itself first, in a transaction of its own, before it has downloaded
+    the rest.
+  - apk that stops in the middle: a package it could not write has the new version in its database all the same, and from then
+    on every apk command ends with an error. `apply` names it and records the rest; the next one repairs or upgrades it. As long
+    as something on the list is not done or a package is broken, `apply` ends with 1. Nothing is taken back by itself: the old
+    versions may not be in any repository any more.
+  - A note, `update.begun` in `/var/lib/PRODUCT_ID`, stands from before the first change until the record. After a kill or a
+    power cut `status` and `check` name it and `apply` finishes. It is root's alone and holds what tells whose a change in
+    `/etc` is, once apk's database has forgotten it: the paths that had changes already, the version of every package, and the
+    file names and scripts of the packages on the list; no content of a file. The file and its directory are synced before apk
+    starts, and everything is synced before the note goes. (`write_atomic`, which `ao` uses for keys and repositories, does not
+    sync the directory: nothing there is relied on after a power cut.) A note that cannot be read stops `apply`. One that is
+    damaged does not, but what it leaves unaccounted for in `/etc` is named, not committed, and the end is 1; so it is when the
+    end cannot be written down. The test kills apk, which shows that the note is sufficient; that it survives a power cut rests
+    on the sync calls, and is not tested.
+  - A restart is asked for when the installed kernel is not the running one, or the boot image was made again. A new kernel
+    without a new boot image is an exit status of its own (5): kernel-hooks never fails apk.
+  - `status` works without network and root: the last update, one that was cut off, a restart that is due. Not what `apk policy`
+    says: that needs the indexes, and is `check`.
+  - Not built: the daily timer, and with it a word in `rang status` (a stub until T03.10). Until then nothing looks for updates
+    by itself. The installer does not add the project's repository yet: `rang update` takes whatever `/etc/apk/repositories` names.
 
 ### D11.5 Update hosting: two hosting stories now, ISO releases and the apk repository (rewrite, X21.5)
 - **Rewritten by ruling 1.24/X21.5: there are now two separate hosted things, where there used to be one.** Neither replaces the
@@ -167,6 +258,32 @@ never asks for root.
   no `rollback_index`/`min_rollback_index`/`trust_epoch` to publish any more. It may still exist in a reduced form purely to
   describe *the ISO* (a release's version, its sha256, its `minisig`) if 09/10 want one for the release workflow's own bookkeeping,
   but it is no longer consumed by a per-machine updater.
+- The release of the ISO as built (T11.5, 2026-12-28; `docs/release.md`). The files of 1. are `<id>-<variant>-<version>.iso` and
+  `.cdx.json` (the SBOM) per variant, the trust bundle (`trust.json`, `.minisig`, 09 D09.3), `usb.sh` (D11.2), `SHA256SUMS` and `SHA256SUMS.minisig`.
+  - One script, `scripts/release`, makes and checks them; the workflow only says who may do what: `build` (reads), `sign` (reads,
+    the environment `release`, the only job with the key), `rebuild` (reads, fresh runner, no key), `publish` (writes, no key).
+    `test/release.sh` runs the script in CI. T09.9 rebuilds all ISO variants from the same tag in parallel with `build`,
+    uploading only the identity and ISO digests. `sign` waits for both jobs and compares the SHA-256 of every staged ISO
+    to that proof before signing; a missing variant or mismatch prevents signing and draft upload. The independent job summary
+    records the digests. `scripts/release compare` can repeat the comparison against the published signed manifest.
+    The two runners share the CI provider and build inputs; independence is of execution, not a separate trust provider.
+  - No JSON manifest, not even a reduced one: `SHA256SUMS` has the hashes, the names have variant and version, and minisign's
+    signed trusted comment has product, version, channel and commit, which is what the rebuild (09 T09.9) and the USB writer
+    (D11.2) need. A `valid_until` would have to be signed anew all the time for files that do not change.
+  - The script refuses an ISO by what it boots: the UKI is read from the one ESP that the El Torito entry and
+    the partition table must both lead to, and its command line must be the
+    recipe's (no `os.test=1`, T09.11), its `os-release` of this version, variant, channel and commit.
+    The commit is `BUILD_ID`, which the build takes from git (`-dirty` after it for a changed tree, `unknown` without git):
+    the time of the commit does not tell two commits of one second apart. It is read in the UKI and in the root filesystem
+    inside it, since a new UKI can be made around an older root, and in the SBOM.
+    There is no flag that lets a test image through: the test makes release images of CI's root filesystems instead.
+  - The upload is a draft: a person looks at it, and the rebuild can compare it, before anybody can download it.
+  - Nothing goes to GitHub Pages: the files are on the release, and `gh-pages` belongs to the reports of CI (`vm.yml`).
+  - The limit is confirmed: each file under 2 GiB, 1000 files per release, no limit on the total or the traffic (GitHub's
+    documentation, "About releases", read on 2026-12-28).
+  - Not there: `sources.txt` and the licence texts (with the owner, T01.1), the separate reproducibility report asset
+    (T09.9 records comparison evidence in the runner's summary), and the `.apk`
+    files of the locks (02 D02.6 wants them kept per release: they are needed once the mirror drops a version).
 - Why. `apk`'s own repository format and signature check already solve "serve signed packages, verify them on the client" for the
   installed system (09 D09.13/D09.14); building a second bespoke manifest format on top, as the old design did, duplicated work
   that only made sense when there was an A/B floor to publish.
@@ -177,7 +294,7 @@ never asks for root.
 - Release artifacts per version, uploaded by the release workflow:
   `<id>-<variant>-<version>.efi`, `.iso`, pack images `<pack>-<id8>.sqfs` (area 2, X2), `SHA256SUMS`,
   `SHA256SUMS.minisig`, `sbom.json`, `sources.txt`, and the reproducibility report (D10.4).
-  GitHub Releases limits an asset to 2 GiB (estimate from memory; T11.5 verifies): our files
+  GitHub Releases limits an asset to 2 GiB (confirmed, see above): our files
   are far smaller (20-250 MB).
 - Manifest `manifest/<channel>.json` (`stable.json`, `beta.json`), served by GitHub Pages at
   `https://<org>.github.io/<repo>/updates/`, signed detached with minisign (key and rotation in
@@ -302,7 +419,7 @@ never asks for root.
 
 ## Risks
 - R11.1 Installer erases the wrong disk. Likelihood low, impact very high. Mitigation: hide the live media, typed disk name, argv shown, tests with decoy disks (T11.3). Unaffected (arguably higher stakes now: the target disk also becomes the running system immediately via apk, not a reviewable image copy).
-- R11.2 Hybrid ISO fails on real firmware. Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
+- R11.2 Hybrid ISO fails on real firmware (certain in part until F136: it had no partition table). Likelihood medium, impact high. Mitigation: T11.2 on the reference laptop and 2 others before beta; documented Rufus DD mode. Unaffected (the live/installer ISO itself is unchanged, X21.1).
 - R11.3 Wi-Fi fails at install on some chipsets (firmware missing in the live pack). Likelihood medium, impact high. Mitigation: live media carries the full firmware set (area 3; "live pack" wording kept loosely since the live medium was never actually split into packs, 02 D02.4 note); tethering via USB Ethernet documented. Unaffected otherwise.
 - R11.4 Superseded in part by ruling 1.24: "block updates" no longer means "no new signed manifest" (there is none to fetch, D11.4) but "no `apk update`/`apk upgrade` against our repo or Alpine's mirror"; likelihood and mitigation (a mirror, no hard dependency to boot) are otherwise unchanged. The ISO half (GitHub Releases rate limits for downloading the installer) is unaffected.
 - R11.5 Narrowed by ruling 1.24: now about the **ISO's** minisign key (D11.5) and the **apk repo** key (09 D09.13) separately — two keys where there used to be one manifest key doing this job; loss/leak of either is still low-likelihood/very-high-impact, mitigated by 09's rotation/revocation (D09.3 extended to D09.13).

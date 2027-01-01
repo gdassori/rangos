@@ -5,6 +5,7 @@
 use crate::ao::Answer;
 use crate::cli::{self, Loaded};
 use crate::index::{Kind, Row, Target};
+use crate::keys::KEYS;
 use crate::query::{self, Query};
 use crate::rank::Hit;
 use crate::resolve::{self, Action};
@@ -124,7 +125,10 @@ impl Choice {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     Stay,
+    /// A text program, in a terminal.
     Run(Request),
+    /// A graphical program, which has its own window: started, and not waited for.
+    Open(Request),
     /// Ask `ao` how this command gets here, and hand the answer to `State::answered`.
     Ask(Then),
     /// Bring the suspended program back to the foreground.
@@ -138,6 +142,8 @@ pub enum Step {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     Run(Vec<String>),
+    /// Run this graphical program.
+    Open(Vec<String>),
     /// Run this, once the answer to `y/N` is yes.
     Confirm(Vec<String>),
     /// The command (its name and its arguments) is not installed: ask `ao` for the choice.
@@ -147,9 +153,6 @@ pub enum Verdict {
     /// Nothing runs: a sentence that says why, or the text of a note.
     No(String),
 }
-
-/// The one kind of program this version does not start: the sentence that says so.
-const NOT_GRAPHICAL: &str = "starting a graphical program from the launcher is not available yet";
 
 /// A word as the line's lexer reads it back whole: bare when it is plain, else in quotes.
 /// `None` for a word that cannot be typed (a control character, a bidi override).
@@ -188,8 +191,8 @@ fn replace_first(typed: &str, word: &str, takes_arguments: bool) -> String {
 
 pub fn verdict(row: &Row, action: &Result<Action, String>, typed: &str) -> Verdict {
     match action {
-        Ok(Action::Run { terminal: false, .. }) => Verdict::No(NOT_GRAPHICAL.to_string()),
         Ok(Action::Run { argv, confirm: true, .. }) => Verdict::Confirm(argv.clone()),
+        Ok(Action::Run { argv, terminal: false, .. }) => Verdict::Open(argv.clone()),
         Ok(Action::Run { argv, .. }) => Verdict::Run(argv.clone()),
         Ok(not_built @ Action::NotBuilt { .. }) => Verdict::No(sanitize::line(&not_built.why_not().unwrap_or_default())),
         Ok(Action::Offer { then, .. }) => Verdict::Ask(then.clone()),
@@ -215,7 +218,6 @@ pub fn leaves(row: &Row, home: bool) -> bool {
 /// nothing runs. It is said before the key is pressed.
 pub fn will(row: &Row, action: &Result<Action, String>) -> String {
     match action {
-        Ok(Action::Run { argv, terminal: false, .. }) => format!("not available yet: run {}", sanitize::line(&runtime::display(argv))),
         Ok(Action::Alias { command }) => format!("use its real name, {}", sanitize::line(command)),
         Err(_) if row.kind == Kind::Directory => "look into this directory".to_string(),
         _ => cli::footer(action),
@@ -240,19 +242,15 @@ pub fn kind_text(row: &Row) -> String {
 /// What any other key that runs a row says on that of the agent.
 pub const ENTER_ONLY: &str = "only Enter runs the row of the agent";
 
-/// The keys, for `F1`. `home`: the launcher is the first screen: `Esc` does not leave it.
-pub fn help(home: bool) -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("Tab", "complete the name; again: the next row"),
-        ("Up, Down", "move (also Ctrl-p, Ctrl-n)"),
-        ("Up", "in an empty box: the lines typed before"),
-        ("Enter", "what the last line of the box says"),
-        ("M-Enter", "the same (no agent); in an empty box: a shell"),
-        ("M-1 .. M-9", "run that row"),
-        ("Ctrl-u, Ctrl-w", "clear the box; delete a word"),
-        ("Esc, Ctrl-c", if home { "clear the box" } else { "clear the box; in an empty box: leave" }),
-        ("F1", "these keys"),
-    ]
+/// The keys, for `F1`. `esc`: what `Esc` does here in an empty box; `None` nothing, where the
+/// launcher is the first screen.
+pub fn help(esc: Option<&str>) -> Vec<(&'static str, String)> {
+    let of = |key: &str, what: &str| match esc {
+        _ if !key.starts_with("Esc") => what.to_string(),
+        Some(does) => format!("clear the box; in an empty box: {does}"),
+        None => "clear the box".to_string(),
+    };
+    KEYS.iter().map(|(key, what)| (*key, of(key, what))).collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -445,7 +443,9 @@ impl State {
         Step::Stay
     }
 
-    fn enter(&mut self, loaded: Option<&Loaded>) -> Step {
+    /// Enter on the selected row; with `in_terminal` (`Alt+Enter`) a graphical program too
+    /// runs in a terminal, where what it says is seen.
+    fn enter(&mut self, loaded: Option<&Loaded>, in_terminal: bool) -> Step {
         if self.on_job {
             return Step::Resume;
         }
@@ -453,14 +453,19 @@ impl State {
         if leaves(&hit.row, self.home) {
             return Step::Quit;
         }
-        match verdict(&hit.row, &action, &self.text) {
-            Verdict::Run(_) | Verdict::Confirm(_) | Verdict::Ask(_) if self.job.is_some() => {
+        let verdict = verdict(&hit.row, &action, &self.text);
+        let open = matches!(verdict, Verdict::Open(_)) && !in_terminal;
+        match verdict {
+            Verdict::Run(_) | Verdict::Open(_) | Verdict::Confirm(_) | Verdict::Ask(_) if self.job.is_some() && !open => {
                 self.note = Some("one program at a time: resume the suspended one, or end it with Ctrl-k".to_string());
                 Step::Stay
             }
-            Verdict::Run(argv) => {
+            Verdict::Run(argv) | Verdict::Open(argv) => {
                 let line = self.recorded(loaded);
-                self.start(Request { argv, kind: hit.row.kind.as_str(), key: hit.row.key().to_string(), line, then: None })
+                match self.start(Request { argv, kind: hit.row.kind.as_str(), key: hit.row.key().to_string(), line, then: None }) {
+                    Step::Run(request) if open => Step::Open(request),
+                    step => step,
+                }
             }
             Verdict::Confirm(argv) => {
                 let line = self.recorded(loaded);
@@ -643,15 +648,15 @@ impl State {
                     self.select(i);
                     // What is typed goes to the agent on Enter alone.
                     if !self.on_agent() {
-                        return self.enter(loaded);
+                        return self.enter(loaded, false);
                     }
                 }
             }
-            Key::Enter => return self.enter(loaded),
+            Key::Enter => return self.enter(loaded, false),
             Key::AltEnter if self.on_job => return Step::Resume,
             Key::AltEnter if self.text.trim().is_empty() => return self.shell(loaded),
             Key::AltEnter if self.on_agent() => self.note = Some(ENTER_ONLY.to_string()),
-            Key::AltEnter => return self.enter(loaded),
+            Key::AltEnter => return self.enter(loaded, true),
             Key::EndJob => {
                 if self.job.is_some() {
                     return Step::EndJob;

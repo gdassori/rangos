@@ -1,0 +1,50 @@
+#!/bin/sh
+# Stage both reviewed channel package sets as one new static tree. No publication
+# or credentials other than the explicit local signing key path. T09.12 verifies
+# every package and signs each independent index before the tree becomes visible.
+set -eu
+umask 077
+die() { printf 'apk-channels: %s\n' "$*" >&2; exit 1; }
+[ "$#" -eq 5 ] || { echo 'usage: scripts/apk-channels KEY.rsa ARCH NEW-TREE STABLE-PACKAGES BETA-PACKAGES' >&2; exit 2; }
+key=$1 arch=$2 dest=$3 stable=$4 beta=$5
+case "$arch" in ''|*[!a-zA-Z0-9_]*) die 'invalid architecture' ;; esac
+for dir in "$stable" "$beta"; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || die 'channel package directory must be a real directory'
+done
+stable=$(realpath "$stable"); beta=$(realpath "$beta")
+[ "$stable" != "$beta" ] || die 'channel package directories must be distinct'
+case "$dest" in /*) ;; *) dest=$PWD/$dest ;; esac
+[ ! -e "$dest" ] && [ ! -L "$dest" ] || die 'destination already exists'
+parent=$(realpath "$(dirname "$dest")")
+[ -d "$parent" ] || die 'destination parent does not exist'
+name=$(basename "$dest")
+case "$name" in ''|.|..|-*|*[!a-zA-Z0-9._-]*) die 'invalid destination name' ;; esac
+dest=$parent/$name
+script=$(cd "$(dirname "$0")" && pwd)/apk-repo
+stage=$(mktemp -d "$parent/.apk-channels.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+# A missing or empty channel is an error, not permission to publish an empty
+# index or to copy packages from the other channel. A published channel has
+# no dependency on the other channel's index or path.
+stage_channel() {
+    channel=$1 packages=$2
+    set -- "$packages/"*.apk
+    [ -e "$1" ] || die "$channel has no packages"
+    sh "$script" "$key" "$arch" "$stage/$channel" "$@" || die "$channel staging failed"
+}
+stage_channel stable "$stable"
+stage_channel beta "$beta"
+keyname=${key##*/}
+cmp -s "$stage/stable/keys/$keyname.pub" "$stage/beta/keys/$keyname.pub" || die 'channel pins differ'
+mkdir "$stage/tree" "$stage/tree/stable" "$stage/tree/beta"
+mv "$stage/stable/keys" "$stage/tree/keys"
+mv "$stage/stable/$arch" "$stage/tree/stable/$arch"
+mv "$stage/beta/$arch" "$stage/tree/beta/$arch"
+chmod 755 "$stage/tree" "$stage/tree/stable" "$stage/tree/beta"
+# One fresh tree is the unit of publication. A caller supplying a checkout of
+# the static site can replace its repo subtree in one git commit afterwards;
+# this command never changes such a checkout or overwrites a destination.
+mv -T -n "$stage/tree" "$dest" || die 'cannot commit staged channels'
+[ ! -e "$stage/tree" ] || die 'destination appeared during staging'
+printf 'ok   - signed stable and beta channels staged for %s\n' "$arch"

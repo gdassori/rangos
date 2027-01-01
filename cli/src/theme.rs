@@ -190,6 +190,33 @@ fn replace(path: &Path, contents: &str) -> io::Result<()> {
     result
 }
 
+/// The colours of the launcher's own window (D08.10), for the terminal that is only for it: the
+/// window is the card, and what the launcher draws with has entries of the palette of its own,
+/// 16 to 19 and the fin in 232 to 255 (`views/launcher/src/draw.rs`, `card`).
+fn launcher<'a>(rgb: &dyn Fn(&str) -> &'a str) -> String {
+    let mut out = format!(
+        "# Managed by rang theme\n[colors-dark]\nbackground={}\nforeground={}\ncursor={} {}\nselection-background={}\nselection-foreground={}\n",
+        rgb("card"), rgb("foreground"), rgb("card"), rgb("accent"), rgb("selected"), rgb("foreground"));
+    for (entry, token) in [(16, "selected"), (17, "hairline"), (18, "muted"), (19, "accent")] {
+        out += &format!("{entry}={}\n", rgb(token));
+    }
+    let part = |hex: &str, i: usize| u32::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap_or(0);
+    let stops = [rgb("accent"), rgb("fin_middle"), rgb("fin_end")];
+    for step in 0..24u32 {
+        // 46 parts from end to end, 23 to each side of the middle one.
+        let (from, to, at) = if step * 2 < 23 { (stops[0], stops[1], step * 2) } else { (stops[1], stops[2], step * 2 - 23) };
+        let mix = |i| (part(from, i) * (23 - at) + part(to, i) * at) / 23;
+        out += &format!("{}={:02x}{:02x}{:02x}\n", 232 + step, mix(0), mix(1), mix(2));
+    }
+    out
+}
+
+/// What `output bg` of sway gets: the picture, or the colour alone on a system that has none (one
+/// installed from core-vm). Sway puts an error on the screen for a file that is not there.
+fn wallpaper(file: &str, ground: &str) -> String {
+    if Path::new(file).is_file() { format!("{file} fill {ground}") } else { format!("{ground} solid_color") }
+}
+
 fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
     let c = |key: &str| colours[key].as_str();
     let bg = c("background");
@@ -207,9 +234,13 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
             "# Managed by rang theme\n[main]\nfont=DejaVu Sans Mono:size={size:.2}\n[colors-dark]\nbackground={}\nforeground={}\nselection-background={}\nselection-foreground={}\nregular1={}\nregular2={}\nregular7={}\nbright1={}\nbright2={}\ndim7={}\n",
             rgb("background"), rgb("foreground"), rgb("selected"), rgb("foreground"),
             rgb("error"), rgb("success"), rgb("foreground"), rgb("error"), rgb("success"), rgb("muted"))),
+        ("launcher.ini", launcher(&rgb)),
         ("sway.conf", format!(
-            "# Managed by rang theme\nclient.focused {accent} {selected} {fg} {accent} {accent}\nclient.focused_inactive {line} {card} {fg} {line} {line}\nclient.unfocused {line} {bg} {fg} {line} {line}\nclient.urgent {error} {card} {fg} {error} {error}\noutput * scale {}\n",
-            state.scale)),
+            "# Managed by rang theme\nclient.focused {accent} {selected} {fg} {accent} {accent}\nclient.focused_inactive {line} {card} {fg} {line} {line}\nclient.unfocused {line} {bg} {fg} {line} {line}\nclient.urgent {error} {card} {fg} {error} {error}\noutput * scale {}\noutput * bg {}\n",
+            state.scale, wallpaper(&format!("/usr/share/{PRODUCT_ID}/wallpaper/{}.png", state.theme), bg))),
+        ("swaynag.conf", format!(
+            "# Managed by rang theme\n[error]\nfont=DejaVu Sans Mono {size:.2}\nedge=bottom\nbackground={}\ntext={}\nborder={}\nborder-bottom={}\nbutton-background={}\nbutton-text={}\n",
+            rgb("card"), rgb("foreground"), rgb("accent"), rgb("accent"), rgb("selected"), rgb("foreground"))),
         ("mako.conf", format!(
             "# Managed by rang theme\nbackground-color={card}\ntext-color={fg}\nborder-color={accent}\nfont=DejaVu Sans {size:.2}\n[urgency=critical]\nborder-color={error}\n")),
         ("swaylock.conf", format!(
@@ -395,6 +426,16 @@ mod tests {
         assert!(generated["foot.ini"].contains("regular7=ffffff"));
         assert!(generated["foot.ini"].contains("dim7=ffffff"));
         assert!(generated["sway.conf"].contains("output * scale 1.5"));
+        // The machine of a test has no wallpaper: the colour alone.
+        assert!(generated["sway.conf"].contains("output * bg #000000 solid_color\n"));
+        let there = std::env::current_exe().unwrap().display().to_string();
+        assert_eq!(wallpaper(&there, "#000000"), format!("{there} fill #000000"));
+        assert!(generated["launcher.ini"].contains("background=000000\nforeground=ffffff\n"));
+        // The fin goes from its first colour to its last one; in high contrast it is one colour.
+        assert!(generated["launcher.ini"].contains("\n232=99ccff\n") && generated["launcher.ini"].ends_with("\n255=99ccff\n"));
+        let dark: BTreeMap<_, _> = fragments(&State::default(), &embedded_palette("os-dark")).into_iter().collect();
+        assert!(dark["launcher.ini"].contains("\n232=6fb1ff\n") && dark["launcher.ini"].ends_with("\n255=f08bd8\n"));
+        assert!(generated["swaynag.conf"].contains("text=ffffff"));
         assert!(generated["mako.conf"].contains("background-color=#000000"));
         assert!(generated["swaylock.conf"].contains("text-color=ffffff"));
         assert!(generated["tmux.conf"].contains("fg=#ffffff,bg=#000000"));

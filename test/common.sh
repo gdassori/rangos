@@ -5,8 +5,11 @@
 # EXTRA_DISK2=<path to raw image> (env var, optional, only with EXTRA_DISK; T11.3): a second
 # extra virtio disk, after the first one (the ESP then comes third). Which name each disk
 # gets in the guest is for the test to find out (by size), not to assume.
+# BAD_SECTOR=<n> (env var, optional, only with EXTRA_DISK2; F141): every read of that second
+# disk's sector n (of 512 bytes) ends with an I/O error, in the guest, the way a bad disk does.
 # DIRECT=1 (env var, optional): -kernel/-initrd direct boot, skipping OVMF/UEFI (T10.2);
-# needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs).
+# needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs). The harness
+# explicitly supplies os.test=1 in this mode; an actual UEFI boot uses its UKI cmdline.
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
 # NET_MODEL=<QEMU's name of a card> (env var, optional, with NET=1, T02.17): e1000e, igb,
 # rtl8139, vmxnet3 or usb-net (a USB adapter) instead of virtio-net.
@@ -55,7 +58,9 @@ work_path() {
   esac
 }
 
-qemu_py() {
+# F33(e): a subshell keeps the container's cleanup traps and temporary variables
+# inside this call, including when a caller invokes qemu_py directly.
+qemu_py() (
   img=$1; mode=$2; shift 2
   [ -e "$img" ] || { echo "no such image: $img" >&2; return 1; }
   docker image inspect $QEMU_IMAGE >/dev/null 2>&1 || docker build -q -t $QEMU_IMAGE "$TESTDIR" >/dev/null || return 1
@@ -75,7 +80,7 @@ qemu_py() {
     [ -n "${EXTRA_DISK:-}" ] || { echo "EXTRA_DISK2 needs EXTRA_DISK" >&2; return 1; }
     [ -e "$EXTRA_DISK2" ] || { echo "no such file: $EXTRA_DISK2" >&2; return 1; }
     extra_disk_mount="$extra_disk_mount -v $(realpath "$EXTRA_DISK2"):/image/extra-disk2.img"
-    extra_disk_env="$extra_disk_env -e EXTRA_DISK2=/image/extra-disk2.img"
+    extra_disk_env="$extra_disk_env -e EXTRA_DISK2=/image/extra-disk2.img -e BAD_SECTOR=${BAD_SECTOR:-}"
   fi
   passphrase_file=""
   if [ -n "${PASSPHRASE_FILE:-}" ]; then
@@ -117,7 +122,7 @@ qemu_py() {
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
     -e LIVE_FIRST="${LIVE_FIRST:-}" -e DISK_BUS="${DISK_BUS:-}" -e RTC="${RTC:-}" \
     -e NET_MODEL="${NET_MODEL:-}" \
-    -e CMDLINE="$CMDLINE" \
+    -e CMDLINE="$CMDLINE os.test=1" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \
     -e NEW_PASS_FILE="$new_pass_file" \
@@ -129,7 +134,7 @@ qemu_py() {
     $extra_disk_env \
     -v "$ROOT":/work -v "$(realpath "$img")":/image/"$(basename "$img")"$img_mount $extra_disk_mount \
     $QEMU_IMAGE python3 /work/test/qemu.py "$mode" /image/"$(basename "$img")" "$@" $direct_flag $net_flag
-}
+)
 
 # The bound on the time to OS-READY (T02.3), for every test that judges it (F88). Runners
 # differ by a third and more, so a time over the bound is held against the time core-vm takes

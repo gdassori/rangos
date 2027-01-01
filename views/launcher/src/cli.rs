@@ -3,13 +3,13 @@ use crate::history::{History, Settings};
 use crate::index::{Index, Sources};
 use crate::rank::Hit;
 use crate::resolve::Action;
-use crate::{ao, bench, json, query, rank, resolve, window};
+use crate::{ao, bench, json, query, rank, resident, resolve, window};
 use std::io::Write;
 use std::path::PathBuf;
 use view_core::commands::Target as Cmd;
 use view_core::{runtime, sanitize};
 
-pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n                     [--popup] [--notice <file>]\n       rang launcher query [--json] [--] <text>\n       rang launcher bench [--json]\n";
+pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n                     [--popup] [--notice <file>]\n       rang launcher show | hide | toggle\n       rang launcher query [--json] [--] <text>\n       rang launcher query --json --state\n       rang launcher bench [--json]\n";
 
 /// The product id of the recipe, handed over by `build.rs`: the name of the product's
 /// directories. Never a constant in a source file.
@@ -121,6 +121,11 @@ pub fn footer(action: &Result<Action, String>) -> String {
 }
 
 fn query(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if let Some(valid) = crate::look_state::requested(args) {
+        if valid { return crate::look_state::read(std::path::Path::new("/usr/bin/rang"), out, err); }
+        let _ = writeln!(err, "rang launcher query: --state requires --json and no text");
+        return 2;
+    }
     let (mut as_json, mut text, mut flags) = (false, None, true);
     for a in args {
         match a.as_str() {
@@ -191,17 +196,15 @@ pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Wr
     match args.first().map(String::as_str) {
         Some("query") => query(&args[1..], setup, out, err),
         Some("bench") => bench(&args[1..], out, err),
-        // What a window opened from the popup runs; not a verb for a person.
-        Some("run") => window::run(&args[1..], err),
+        // What a window opened from the popup or on the desktop runs, and what the desktop
+        // starts; not verbs for a person.
+        Some("run") => window::run(&args[1..], setup, err),
+        Some("--resident") => resident::run(args[1..].iter().any(|a| a == "--show"), err),
         Some("--help") => {
             let _ = write!(out, "{USAGE}");
             0
         }
-        Some("show" | "hide" | "toggle") => {
-            let _ = writeln!(err, "rang launcher: the launcher's window on the desktop is not built yet; `rang launcher` by itself is the text box");
-            let _ = write!(err, "{USAGE}");
-            2
-        }
+        Some(word) if args.len() == 1 && resident::WORDS.contains(&word) => resident::say(word, err),
         // No verb: the launcher itself, in this terminal.
         None => crate::session::run(&[], setup, err),
         Some(flag) if flag.starts_with("--") => crate::session::run(args, setup, err),

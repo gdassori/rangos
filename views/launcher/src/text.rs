@@ -1,7 +1,8 @@
 //! The text skin on a real terminal (D08.10): the loop that owns it. It draws the `State`
 //! (`draw`), maps the terminal's keys to the box's (`state::Key`), and takes the steps a
 //! key asks for: a program in the foreground of this terminal (`job`), and the box again
-//! when it ends. In a popup of tmux the program is a window instead (`window`).
+//! when it ends. In a popup of tmux and on the desktop the program is a window instead
+//! (`window`).
 //!
 //! The first frame is drawn before anything is read: the sources are read by a thread
 //! and the rows arrive behind the frame; typing is taken from the first frame on. Once
@@ -35,6 +36,12 @@ pub static STARTED: OnceLock<Instant> = OnceLock::new();
 /// A program that ran for less than this, or that failed, keeps its output on screen
 /// until a key is pressed.
 pub(crate) const HOLD_UNDER: Duration = Duration::from_millis(1500);
+
+/// Whether the output is the whole point of the command, however long it took: that of
+/// `rang update check`, which asks the network first.
+pub(crate) fn is_report(argv: &[String]) -> bool {
+    argv.ends_with(&["update".into(), "check".into()])
+}
 
 /// The sources are read again when a line is begun and they were read longer ago than this.
 const READ_AGAIN_AFTER: Duration = Duration::from_secs(5);
@@ -179,13 +186,28 @@ struct Started {
     job: job::Job,
     /// A shell by itself: its status is that of the last command typed in it.
     shell: bool,
+    report: bool,
     shown: String,
     then: Option<Then>,
 }
 
-/// The program in a window of tmux, and the launch in the history.
-fn in_window(setup: &Setup, request: &Request) -> Result<(), String> {
-    window::open(request).map(|()| session::record(setup, request))
+/// The program in a window of its own, and the launch in the history (that of a command to be
+/// installed first comes when it runs).
+fn in_window(opts: &Opts, setup: &Setup, request: &Request) -> Result<(), String> {
+    if opts.window {
+        window::terminal(setup, request)?;
+    } else {
+        window::open(request)?;
+    }
+    session::record(setup, request);
+    Ok(())
+}
+
+/// A graphical program, started, and the launch in the history.
+fn open_program(setup: &Setup, request: &Request) -> Result<(), String> {
+    window::detached(setup, &request.argv).map_err(|e| format!("cannot run {}: {e}", sanitize::line(&request.argv[0])))?;
+    session::record(setup, request);
+    Ok(())
 }
 
 pub fn run(opts: &Opts, setup: &Setup) -> u8 {
@@ -269,7 +291,11 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
             let area = f.area();
             // Under a popup the status line of tmux has the same fields.
             let status_line = if opts.popup { "" } else { &status_line };
-            let cursor = draw::draw(f.buffer_mut(), area, &st, status_line, &theme);
+            let cursor = if opts.window {
+                draw::card(f.buffer_mut(), area, &st, status_line)
+            } else {
+                draw::draw(f.buffer_mut(), area, &st, status_line, &theme)
+            };
             f.set_cursor_position(cursor);
         });
         if drawn.is_err() {
@@ -323,11 +349,21 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                 Step::Stay | Step::Ask(_) => None,
                 Step::Quit => break 'main 0,
                 // In a popup a program is a window of its own, and the popup is over. (`ao`,
-                // asked to install what was typed, stays in the popup: it has questions.)
-                Step::Run(request) if opts.popup && request.then.is_none() => match in_window(setup, &request) {
+                // asked to install what was typed, stays in the popup: it has questions. On the
+                // desktop it has a window like any other program: the key that hides the
+                // launcher must not end it.)
+                Step::Run(request) if opts.window || (opts.popup && request.then.is_none()) => match in_window(opts, setup, &request) {
                     Ok(()) => break 'main 0,
                     Err(why) => {
                         st.note = Some(why);
+                        None
+                    }
+                },
+                Step::Open(request) => match open_program(setup, &request) {
+                    Ok(()) if opts.window || opts.popup => break 'main 0,
+                    said => {
+                        st.reset(loaded.as_ref());
+                        st.note = Some(said.err().unwrap_or_else(|| format!("started {}", sanitize::line(&runtime::display(&request.argv)))));
                         None
                     }
                 },
@@ -360,7 +396,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                             session::record(setup, &request);
                             let shown = sanitize::line(&runtime::display(&request.argv));
                             match job::start(&request.argv, &tty) {
-                                Ok(job) => (Started { job, shell: request.is_shell(), shown, then: request.then }, true),
+                                Ok(job) => (Started { job, shell: request.is_shell(), report: is_report(&request.argv), shown, then: request.then }, true),
                                 Err(e) => {
                                     failed = Some(format!("cannot run {shown}: {e}"));
                                     break;
@@ -382,7 +418,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                                 // Where the command is now: the rows from before do not know.
                                 let index = setup.at_now().index();
                                 match ao::installed(&index, &then.words, &mut |name| ao::ask(&index, name)) {
-                                    Ok(argv) if opts.popup => match in_window(setup, &then.request(argv)) {
+                                    Ok(argv) if opts.popup => match in_window(opts, setup, &then.request(argv)) {
                                         Ok(()) => break 'main 0,
                                         Err(why) => failed = Some(why),
                                     },
@@ -393,7 +429,7 @@ pub fn run(opts: &Opts, setup: &Setup) -> u8 {
                                     Err(why) => failed = Some(sanitize::line(&why)),
                                 }
                             }
-                            if holds(code, fresh && program.job.started.elapsed() < HOLD_UNDER, program.shell) {
+                            if holds(code, program.report || fresh && program.job.started.elapsed() < HOLD_UNDER, program.shell) {
                                 hold(code);
                             }
                         }

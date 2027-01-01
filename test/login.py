@@ -126,16 +126,16 @@ decision() { sed -n '2s/^# /DECISION: /p' /run/os-greetd/greetd.toml; }
 class Machine:
     """One booted disk with a login of the user on its serial line."""
 
-    def __init__(self, q, disk, extra_disk=None):
+    def __init__(self, q, disk, extra_disk=None, net=False, more=()):
         self.q = q
         self.user = os.environ["LOGIN_USER"]
         self.password = q.secret_from("LOGIN_PASS_FILE")
         if os.path.exists(QMP):
             os.unlink(QMP)
-        extra = ["-qmp", f"unix:{QMP},server=on,wait=off"]
+        extra = ["-qmp", f"unix:{QMP},server=on,wait=off", *more]
         if extra_disk:
             extra += ["-drive", f"file={extra_disk},format=raw,if=none,id=second", "-device", "virtio-blk-pci,drive=second"]
-        self.vm = q.Vm(disk, rawdisk=True, extra=extra)
+        self.vm = q.Vm(disk, rawdisk=True, net=net, extra=extra)
         self.qmp = None
 
     def close(self):

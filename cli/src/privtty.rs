@@ -14,10 +14,10 @@
 //! The daemon's end of stdin closes when the client is gone or the daemon is: that is a no. The
 //! console is given back (`release`) by this process, by the daemon when this process has ended,
 //! however it did, and by the service at its start and its stop.
-use std::ffi::{c_int, c_ulong};
+use std::ffi::{c_char, c_int, c_ulong, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +34,10 @@ const CHECK: &str = "/usr/sbin/unix_chkpwd";
 /// Resets the console and empties it, with what was scrolled off.
 const CLEAR: &[u8] = b"\x1bc\x1b[3J";
 const TRIES: u32 = 3;
+/// In place of a passphrase to show: one is to be typed. (No passphrase that is made is so short.)
+pub const READ: &str = "?";
+/// The seconds there are to write a passphrase down and type it.
+pub const WRITING: u64 = 600;
 /// The smallest console there is a question on, columns and rows.
 const LEAST: (usize, usize) = (80, 24);
 
@@ -123,6 +127,122 @@ pub fn release() {
         }
     }
     let _ = std::fs::remove_file(CAME_FROM);
+}
+
+/// What inotify says of a directory: the last `event<n>` that was opened, and whether the watch has
+/// ended, as it does with the directory. Each record is a watch, a mask, a cookie, the length of the
+/// name, and the name with NULs after it.
+fn last_opened(mut said: &[u8]) -> (Option<String>, bool) {
+    let (mut last, mut ended) = (None, false);
+    while let Some((head, rest)) = said.split_at_checked(16) {
+        let word = |at: usize| u32::from_ne_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+        let Some((name, more)) = rest.split_at_checked(word(12) as usize) else { break };
+        ended |= word(4) & IN_IGNORED != 0;
+        let name = String::from_utf8_lossy(name).trim_end_matches('\0').to_string();
+        if name.strip_prefix("event").is_some_and(|n| n.parse::<u32>().is_ok()) {
+            last = Some(name);
+        }
+        said = more;
+    }
+    (last, ended)
+}
+
+const IN_OPEN: u32 = 0x20;
+const IN_IGNORED: u32 = 0x8000;
+const INPUTS: &CStr = c"/dev/input";
+
+/// What is opened in `dir` from now on can be read from it.
+fn watch(dir: &CStr) -> io::Result<File> {
+    extern "C" {
+        fn inotify_init1(flags: c_int) -> c_int;
+        fn inotify_add_watch(fd: c_int, path: *const c_char, mask: u32) -> c_int;
+    }
+    // SAFETY: a new descriptor (IN_CLOEXEC), which gets one owner; the path is a C string.
+    unsafe {
+        let fd = inotify_init1(0o2000000);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let opened = File::from_raw_fd(fd);
+        if inotify_add_watch(fd, dir.as_ptr(), IN_OPEN) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(opened)
+    }
+}
+
+/// Calls `wake` for what is opened, until the watch ends. That is always an error: there is no
+/// other way out.
+fn follow(mut opened: File, mut wake: impl FnMut(&str)) -> io::Error {
+    let mut said = [0; 4096];
+    loop {
+        let n = match opened.read(&mut said) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return e,
+        };
+        let (last, ended) = last_opened(&said[..n]);
+        if let Some(name) = last {
+            wake(&name);
+        }
+        if ended || n == 0 {
+            return io::Error::new(io::ErrorKind::NotFound, "the directory is gone");
+        }
+    }
+}
+
+const SHORTEST: Duration = Duration::from_secs(1);
+const LONGEST: Duration = Duration::from_secs(60);
+
+/// Runs `once` again each time it ends, after a pause that doubles up to `LONGEST`; it is the
+/// shortest again after a run that held at least that long. `once` calls what it is given when it
+/// has begun to work. `say` is told of a failure, once for as long as it stays the same, and of the
+/// end of it. `pause` waits, and says whether to go on.
+fn keep(mut once: impl FnMut(&mut dyn FnMut()) -> io::Error, mut say: impl FnMut(&str), mut pause: impl FnMut(Duration) -> bool) {
+    let (mut failed, mut wait) = (None, SHORTEST);
+    loop {
+        let mut since = None;
+        let e = once(&mut || {
+            since = Some(Instant::now());
+            if failed.take().is_some() {
+                say("the input devices are watched again");
+            }
+        });
+        if since.is_some_and(|t: Instant| t.elapsed() >= LONGEST) {
+            wait = SHORTEST;
+        }
+        let e = format!("the input devices are not watched, so the first keys after a change of console may be lost: {e}");
+        if failed.as_ref() != Some(&e) {
+            say(&e);
+            failed = Some(e);
+        }
+        if !pause(wait) {
+            return;
+        }
+        wait = (wait * 2).min(LONGEST);
+    }
+}
+
+/// For as long as the daemon runs: whoever opens an input device is followed by a uevent of one,
+/// which changes nothing (F149). After a change of console sway opens its keyboards and mice again,
+/// but its library, wlroots 0.20, takes them only when libinput has something to read: until the
+/// next key there is no keyboard, and that key, with those right behind it, reaches no window. A
+/// uevent of the subsystem is something to read too, and libinput listens for them before it opens
+/// the first device. The directory is not there on a machine without an input device, and goes with
+/// the last one: then it is tried again (`keep`). Questions and answers do not depend on this.
+pub fn wake_inputs(say: impl FnMut(&str)) {
+    let once = |works: &mut dyn FnMut()| match watch(INPUTS) {
+        Ok(opened) => {
+            works();
+            // A device that is gone again by now needs nothing.
+            follow(opened, |name| drop(std::fs::write(format!("/sys/class/input/{name}/device/uevent"), "change")))
+        }
+        Err(e) => e,
+    };
+    keep(once, say, |wait| {
+        std::thread::sleep(wait);
+        true
+    });
 }
 
 struct Release;
@@ -249,9 +369,72 @@ impl Keys<'_> {
     }
 }
 
+/// Reads a line into `typed`; `false` if it ended with a no. With `shown` it is seen on the console.
+fn line(keys: &mut Keys, typed: &mut Vec<u8>, shown: bool) -> Result<bool, String> {
+    let mut tty = keys.tty;
+    let mut show = |s: &[u8]| {
+        if shown {
+            let _ = tty.write_all(s);
+        }
+    };
+    loop {
+        let key = keys.next().inspect_err(|_| wipe(typed))?;
+        match key {
+            b'\r' | b'\n' => return Ok(true),
+            0x1b | 3 => {
+                wipe(typed);
+                return Ok(false);
+            }
+            8 | 127 => {
+                if !typed.is_empty() {
+                    show(b"\x08 \x08");
+                }
+                while typed.pop().is_some_and(|b| b & 0xC0 == 0x80) {}
+            }
+            21 => {
+                show(&b"\x08 \x08".repeat(typed.len()));
+                wipe(typed);
+            }
+            _ if typed.len() < 510 && (!shown || matches!(key, b' '..=b'~')) => {
+                typed.push(key);
+                show(&[key]);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// After the yes: shows the passphrase that was made until it was typed back, unseen on the
+/// console, so that it stands on paper; or reads one. `None`: the person has changed their mind.
+fn passphrase(made: &str, words: &str, keys: &mut Keys) -> Result<Option<String>, String> {
+    let mut tty = keys.tty;
+    let mut page = |s: &str| tty.write_all(&[CLEAR, clean(&format!("The words of this machine: {words}\n\n{s}")).replace('\n', "\r\n").as_bytes()].concat()).map_err(|e| format!("refused: {e}"));
+    let mut typed = Vec::with_capacity(512);
+    let mut wrong = "";
+    loop {
+        if made != READ {
+            page(&format!("{wrong}Write this passphrase down on paper. It opens the copy of the key; the copy is\nworth nothing without it, and it is not shown again.\n\n    {made}\n\nEnter: it goes away, and you type it from the paper.   Escape: no, leave it all."))?;
+            if !line(keys, &mut typed, false)? {
+                return Ok(None);
+            }
+            wipe(&mut typed);
+        }
+        page("The passphrase of the copy, as it stands on the paper (Escape: no, leave it all):\n\n    ")?;
+        if !line(keys, &mut typed, true)? {
+            return Ok(None);
+        }
+        if made == READ || typed == made.as_bytes() {
+            return Ok(Some(String::from_utf8_lossy(&typed).into_owned()));
+        }
+        wipe(&mut typed);
+        wrong = "That was not it. Here it is again.\n\n";
+    }
+}
+
 /// The question from its first line to the answer: `once`, `always`, `denied`, `never`, or `Err`
-/// with the reason there is none (`timeout`, `gone`, `refused: ...`).
-fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bool) -> Result<&'static str, String> {
+/// with the reason there is none (`timeout`, `gone`, `refused: ...`). When `pass` is not empty,
+/// `passphrase` follows the yes, and what was typed is a second line.
+fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bool, pass: &str) -> Result<String, String> {
     let refused = |e: &str| format!("refused: {e}");
     let ahead = clocks();
     // SAFETY: a process the daemon has just started leads no session: it gets one of its own, and
@@ -311,33 +494,24 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
         match keys.next()? {
             b'a' => break "once",
             b'A' if can_always => break "always",
-            b'd' | 0x1b | 3 => return Ok("denied"),
-            b'D' => return Ok("never"),
+            b'd' | 0x1b | 3 => return Ok("denied".into()),
+            b'D' => return Ok("never".into()),
             _ => {}
         }
     };
     let mut password = Vec::with_capacity(512);
     for _ in 0..TRIES {
         say(&format!("\n{}. Password of {account} (not shown; Escape: no): ", if answer == "once" { "Once" } else { "Always" }))?;
-        loop {
-            match keys.next() {
-                Ok(b'\r' | b'\n') => break,
-                Ok(0x1b | 3) => {
-                    wipe(&mut password);
-                    return Ok("denied");
-                }
-                Ok(8 | 127) => while password.pop().is_some_and(|b| b & 0xC0 == 0x80) {},
-                Ok(21) => wipe(&mut password),
-                Ok(key) if password.len() < 510 => password.push(key),
-                Ok(_) => {}
-                Err(why) => {
-                    wipe(&mut password);
-                    return Err(why);
-                }
-            }
+        if !line(&mut keys, &mut password, false)? {
+            return Ok("denied".into());
         }
         if right(account, &mut password).map_err(|e| refused(&format!("{CHECK}: {e}")))? {
-            return Ok(answer);
+            if pass.is_empty() {
+                return Ok(answer.into());
+            }
+            keys.end = Instant::now() + Duration::from_secs(WRITING);
+            let typed = passphrase(pass, words, &mut keys).map_err(|why| if why == "timeout" { format!("the passphrase was not typed in {WRITING} s") } else { why })?;
+            return Ok(typed.map_or("denied".into(), |typed| format!("{answer}\n{typed}")));
         }
         say("\nThat is not the password.")?;
     }
@@ -345,14 +519,15 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
 }
 
 /// Reads the question from stdin: the account, the seconds, the three words, `yes` when it can be
-/// answered for always, and the text. The answer is one line on stdout.
+/// answered for always, the text, and nothing, a passphrase or `READ`. The answer is one line on
+/// stdout, or two.
 pub fn run(err: &mut dyn Write) -> u8 {
     let Ok(parts) = crate::privd::receive(&mut io::stdin().lock()) else { return 2 };
-    let [account, seconds, words, always, text] = parts.as_slice() else {
+    let [account, seconds, words, always, text, pass] = parts.as_slice() else {
         let _ = writeln!(err, "{NAME}: it is started by {}", crate::privd::NAME);
         return 2;
     };
-    match question(account, seconds.parse().unwrap_or(0), words, text, always == "yes") {
+    match question(account, seconds.parse().unwrap_or(0), words, text, always == "yes", pass) {
         Ok(answer) => println!("{answer}"),
         Err(why) => println!("{why}"),
     }
@@ -368,6 +543,55 @@ mod tests {
         let all: String = (0..=0x2fff).chain([0x1F600, 0xE0001]).filter_map(char::from_u32).collect();
         assert!(clean(&all).bytes().all(|b| (b' '..=b'~').contains(&b) || b == b'\n'));
         assert_eq!(clean("a\x1b[2Jb\u{202e}c\u{9b}d\r\te"), "a?[2Jb?c?d??e");
+    }
+
+    #[test]
+    fn of_what_is_opened_only_an_input_device_counts() {
+        let event = |name: &str, room: usize| {
+            let mut e = [1u32, 0x20, 0, room as u32].map(u32::to_ne_bytes).concat();
+            e.extend(name.bytes().chain(std::iter::repeat(0)).take(room));
+            e
+        };
+        let all = [event("event1", 16), event("", 0), event("event12", 16), event("mice", 16), event("eventful", 16)].concat();
+        assert_eq!(last_opened(&all), (Some("event12".into()), false));
+        assert_eq!(last_opened(&all[..40]), (Some("event1".into()), false));
+        assert_eq!(last_opened(&[event("", 0), event("mouse0", 16), event("event../..", 16)].concat()), (None, false));
+    }
+
+    #[test]
+    fn the_watch_of_the_inputs_ends_with_their_directory() {
+        let dir = std::env::temp_dir().join(format!("privtty-inputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        assert_eq!(watch(&path).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::create_dir(&dir).unwrap();
+        let opened = watch(&path).unwrap();
+        File::create(dir.join("event7")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut woken = Vec::new();
+        assert_eq!(follow(opened, |name| woken.push(name.to_string())).kind(), io::ErrorKind::NotFound);
+        assert_eq!(woken, ["event7"]);
+    }
+
+    #[test]
+    fn a_watch_that_fails_is_told_once_and_tried_again() {
+        let (mut said, mut waits, mut run) = (Vec::new(), Vec::new(), 0);
+        keep(
+            |works| {
+                run += 1;
+                if run == 9 {
+                    works();
+                }
+                io::Error::other(if run < 9 { "no directory" } else { "it is gone" })
+            },
+            |what| said.push(what.rsplit(": ").next().unwrap().to_string()),
+            |wait| {
+                waits.push(wait.as_secs());
+                waits.len() < 10
+            },
+        );
+        assert_eq!(said, ["no directory", "the input devices are watched again", "it is gone"]);
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60, 60]);
     }
 
     #[test]

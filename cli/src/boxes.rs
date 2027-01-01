@@ -15,7 +15,8 @@
 //! - `~/.local/share/PRODUCT_ID/boxes/deb.state`: which container is the box, and its commands
 //!   (`State`);
 //! - `~/.config/PRODUCT_ID/deb.list`: what was asked for, one package per line. It is what
-//!   `rang box reset` puts back, and the only one of these a backup needs.
+//!   `rang box reset` puts back; of all these a backup needs only this one and the next;
+//! - `~/.config/PRODUCT_ID/deb-repos`: the repositories of `rang repo` (`repo`).
 //!
 //! A box is a convenience and no protection: it sees the whole home, at its own path, and
 //! what is installed in it runs as the account. The plan says so before the box is made.
@@ -40,6 +41,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
+
+mod repo;
+pub use repo::{man as man_repo, run as run_repo};
 
 /// The one box this module makes and resets.
 const BOX: &str = "deb";
@@ -190,7 +194,7 @@ fn list_text(list: &List) -> String {
 }
 
 /// The commands among the files of a package (`dpkg-query -L`): name and path in the box.
-fn commands_in(files: &str) -> BTreeMap<String, String> {
+pub(crate) fn commands_in(files: &str) -> BTreeMap<String, String> {
     files
         .lines()
         .filter_map(|f| {
@@ -286,7 +290,7 @@ fn free_mib(df: &str) -> Option<u64> {
 
 /// Of a change that is in place: `Err` if it is not known to be safely on the disk too. That is
 /// no failed change: nothing may be put back for it, and nothing it replaces removed.
-type Synced = Result<(), String>;
+pub(crate) type Synced = Result<(), String>;
 
 /// Opens a directory, and makes it before if it is not there. One that cannot be opened cannot
 /// be synced later: this comes before any change in it.
@@ -302,7 +306,7 @@ fn sync_dir(dir: &std::fs::File, path: &Path) -> Synced {
 
 /// Writes `bytes` to `path` in one step, with the mode `mode`. `Err`: `path` is as it was. When
 /// it is `Synced`, what is done after it cannot get to the disk before it, whenever the power goes.
-fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<Synced, String> {
+pub(crate) fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<Synced, String> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     let open = open_dir(dir)?;
     let new = dir.join(format!(".new-{}", std::process::id()));
@@ -334,6 +338,10 @@ struct Boxes {
     data: PathBuf,
     /// `~/.config/PRODUCT_ID/deb.list`
     list: PathBuf,
+    /// `~/.config/PRODUCT_ID/deb-repos`
+    repos: PathBuf,
+    /// `~/.local/state/PRODUCT_ID/software.log`
+    log: PathBuf,
     podman: PathBuf,
     distrobox: PathBuf,
     /// sync(1).
@@ -360,7 +368,19 @@ impl Boxes {
     }
 
     fn at(home: PathBuf, id: &str, podman: PathBuf, distrobox: PathBuf) -> Boxes {
-        Boxes { data: home.join(".local/share").join(id), list: home.join(".config").join(id).join("deb.list"), label: format!("{id}.box={BOX}"), home, podman, distrobox, sync: PathBuf::from("sync"), still: STILL }
+        let config = home.join(".config").join(id);
+        Boxes {
+            data: home.join(".local/share").join(id),
+            list: config.join("deb.list"),
+            repos: config.join("deb-repos"),
+            log: home.join(".local/state").join(id).join("software.log"),
+            label: format!("{id}.box={BOX}"),
+            home,
+            podman,
+            distrobox,
+            sync: PathBuf::from("sync"),
+            still: STILL,
+        }
     }
 
     fn box_home(&self) -> PathBuf {
@@ -668,6 +688,9 @@ impl Boxes {
                 return Err("the old box cannot be set aside (podman says why above)".to_string());
             }
             self.make(io)?;
+            if !self.repos()?.is_empty() {
+                self.put_repos(None)?;
+            }
             self.install(words, io)?;
             let id = self.look()?.new.ok_or("the new box is gone")?;
             // The files of the new box have to be on the disk before the state names it.
@@ -715,6 +738,7 @@ impl Boxes {
         let found = self.look()?;
         let there = found.good().is_some();
         let mut list = self.read_list()?;
+        self.repos().map_err(|e| format!("{e}; nothing was changed"))?;
         let asked: Vec<&str> = a.names.iter().chain(&a.files).map(String::as_str).collect();
         io.say(&format!("ao: route deb: {}", asked.join(" ")));
         if let Some((plan, _)) = found.left() {
@@ -829,6 +853,11 @@ impl Boxes {
         let names: Vec<&str> = list.keys().map(String::as_str).filter(|n| !missing.iter().any(|m| m == n)).collect();
         io.say(&format!("comes: a new box from {IMAGE}, with the packages of {}: {}", self.list.display(), if names.is_empty() { "none".to_string() } else { names.join(" ") }));
         self.say_missing(&missing, io);
+        self.repos().map_err(|e| format!("{e}; nothing was changed"))?;
+        let repos = self.repo_names()?;
+        if !repos.is_empty() {
+            io.say(&format!("comes: the repositories of rang repo: {}", repos.join(" ")));
+        }
         io.say(&format!("stays: every file of your home, and the settings of the box's programs in {}", self.box_home().display()));
         self.room()?;
         io.confirm_as("rang box", yes).map_err(Failed::Said)?;
@@ -946,7 +975,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
-    fn args(v: &[&str]) -> Vec<String> {
+    pub(super) fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
 
@@ -987,9 +1016,9 @@ mod tests {
 
     /// A home with a podman and a distrobox that only keep a list of containers and write down
     /// what they are asked.
-    struct Fake {
-        dir: PathBuf,
-        b: Boxes,
+    pub(super) struct Fake {
+        pub(super) dir: PathBuf,
+        pub(super) b: Boxes,
     }
     impl Drop for Fake {
         fn drop(&mut self) {
@@ -997,7 +1026,7 @@ mod tests {
         }
     }
     impl Fake {
-        fn new(test: &str) -> Fake {
+        pub(super) fn new(test: &str) -> Fake {
             let dir = std::env::temp_dir().join(format!("boxes-{test}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("home")).unwrap();
@@ -1018,7 +1047,7 @@ mod tests {
                           rename) awk -v c=\"$2\" -v n=\"$3\" '$1 == c || $2 == c { $2 = n } 1' containers > new; mv new containers ;;\n\
                           container) case \"$*\" in *--size*) echo 850000000 ;; *) echo old-image ;; esac ;;\n\
                           exec) case \"$*\" in *dpkg-deb*) sed -n 's/^Package: //p' \"$5\" ;; *'dpkg-query -W'*) echo installed hello; echo installed tool; echo config-files left ;;\n\
-                          *'-L hello') echo /usr/bin/hello ;; *'-L tool') echo /usr/bin/tool ;; *' install -- '*) awk '$2 == \"deb\" { print $1 }' containers >> full ;; esac ;; esac\n";
+                          *'-L hello') echo /usr/bin/hello ;; *'-L tool') echo /usr/bin/tool ;; *' deb sh') cat > script ;; *' install -- '*) awk '$2 == \"deb\" { print $1 }' containers >> full ;; esac ;; esac\n";
             let distrobox = "[ $1 != enter ] || echo \"$XDG_CACHE_HOME\" >> pipes\n[ $1 != create ] || { echo >> made; l=; case \"$*\" in *'--additional-flags --label pid.box=deb') l=deb ;; esac; echo \"box$(wc -l < made | tr -d ' ') deb $l\" >> containers; }\n";
             for (name, body) in [("podman", podman), ("distrobox", distrobox), ("sync", "")] {
                 // `cp` writes the file that is run: a file this process had open for writing may be
@@ -1031,7 +1060,7 @@ mod tests {
             b.sync = dir.join("sync");
             Fake { dir, b }
         }
-        fn fail(&self, words: &str) {
+        pub(super) fn fail(&self, words: &str) {
             std::fs::write(self.dir.join("fail"), words).unwrap();
         }
         /// From which call on, counted from now, every program fails; 0: none does.
@@ -1040,7 +1069,7 @@ mod tests {
             std::fs::write(self.dir.join("dead"), if call == 0 { String::new() } else { call.to_string() }).unwrap();
         }
         /// The containers: `<id> <name> <label>` each.
-        fn names(&self) -> String {
+        pub(super) fn names(&self) -> String {
             std::fs::read_to_string(self.dir.join("containers")).unwrap()
         }
         fn put(&self, containers: &str) {
@@ -1050,13 +1079,13 @@ mod tests {
         fn full(&self, id: &str) -> bool {
             std::fs::read_to_string(self.dir.join("full")).is_ok_and(|t| t.lines().any(|l| l == id))
         }
-        fn log(&self) -> String {
+        pub(super) fn log(&self) -> String {
             let l = std::fs::read_to_string(self.dir.join("log")).unwrap_or_default();
             let _ = std::fs::remove_file(self.dir.join("log"));
             l
         }
         /// `ao --deb` or, without words, `rang box reset deb`: exit status, stdout, stderr.
-        fn call(&self, deb: &[&str], yes: bool) -> (u8, String, String) {
+        pub(super) fn call(&self, deb: &[&str], yes: bool) -> (u8, String, String) {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let mut io = Io { out: &mut out, err: &mut err, json: false };
             let code = if deb.is_empty() {
@@ -1144,10 +1173,18 @@ mod tests {
             c.arg("1");
             assert!(f.b.while_it_moves(c, size));
         }
-        let me = std::process::id();
-        let before = bytes_read(me).unwrap();
-        let read = std::fs::read("/proc/self/exe").unwrap().len() as u64;
-        assert!(bytes_read(me).unwrap() - before >= read && bytes_read(u32::MAX) == Some(0));
+        // Of a process of its own: the children of this one are those of every test. What `cat` read is
+        // its parent's once it has ended, and that one, a child of `sh`, waits for a line.
+        let file = f.dir.join("big");
+        std::fs::write(&file, vec![0; LEAST as usize]).unwrap();
+        let mut c = Command::new("sh");
+        c.args(["-c", "(cat \"$1\" > /dev/null; echo; read -r x); :", "sh"]).arg(&file).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut c = c.spawn().unwrap();
+        std::io::Read::read_exact(c.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+        let read = bytes_read(c.id());
+        drop(c.stdin.take());
+        c.wait().unwrap();
+        assert!(read >= Some(LEAST) && bytes_read(u32::MAX) == Some(0), "{read:?}");
     }
 
     #[test]

@@ -26,7 +26,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use view_core::commands;
-use view_core::parse::lex_line;
+pub use view_core::library::view_title;
 use view_core::sanitize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -328,41 +328,10 @@ fn scan_applications(s: &Sources) -> Vec<App> {
     out
 }
 
-/// A view's name is what `vw run <name>` takes: lowercase letters, digits and `-`.
-fn view_name(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'))
-}
-
-/// The title of a view: its first statement, `view "Title"`, read with the views lexer.
-pub fn view_title(src: &str) -> Option<String> {
-    for (n, line) in src.lines().enumerate() {
-        let words = lex_line(line, n + 1).ok()?;
-        if words.is_empty() {
-            continue;
-        }
-        let header = words.len() == 2 && !words[0].quoted && words[0].text == "view" && words[1].quoted;
-        return (header && words[1].placeholders().next().is_none()).then(|| words[1].text.clone());
-    }
-    None
-}
-
-/// name, title, saved by the user. A saved view hides the shipped one of the same name,
-/// as it does for `vw run`. Archived views are in a directory of their own and not read.
+/// Active views share the same discovery rules as the vw CLI.
 fn scan_views(s: &Sources) -> Vec<(String, String, bool)> {
-    let (mut out, mut seen) = (vec![], HashSet::new());
-    for dir in s.views.iter().rev() {
-        let user = s.is_user(dir);
-        for name in stems(dir, ".view").into_iter().filter(|n| view_name(n)) {
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            let title = fs::read_to_string(dir.join(format!("{name}.view"))).ok().and_then(|src| view_title(&src));
-            if let Some(title) = title {
-                out.push((name, title, user));
-            }
-        }
-    }
-    out
+    let dirs = s.views.iter().map(|dir| (dir.clone(), s.is_user(dir))).collect::<Vec<_>>();
+    view_core::library::scan(&dirs).into_iter().map(|e| (e.name, e.title, e.user)).collect()
 }
 
 fn command_name(s: &str) -> bool {
@@ -442,6 +411,8 @@ pub struct Index {
     pub shell: Option<String>,
     /// The id of the active agent; none when none was set up.
     pub agent: Option<String>,
+    /// This is a graphical session (`Sources::graphical`).
+    pub graphical: bool,
 }
 
 impl Index {
@@ -542,7 +513,7 @@ impl Index {
         let passwd = s.passwd.as_ref().and_then(|p| fs::read_to_string(p).ok());
         let shell = passwd.zip(s.uid).and_then(|(db, uid)| crate::account::login_shell(&db, uid));
         let agent = s.agent.iter().find_map(|f| agent_id(f));
-        Index { rows, which: programs.which, home: s.home.clone(), shell, agent }
+        Index { rows, which: programs.which, home: s.home.clone(), shell, agent, graphical: s.graphical }
     }
 
     /// The absolute path a bare program name means, in the login `PATH`.

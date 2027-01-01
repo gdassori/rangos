@@ -219,12 +219,16 @@ fn widget(kind: Kind, kw: &Word, toks: &[Word], form: &Option<String>) -> Result
     let at = (kw.line, kw.col);
     let k = kind.kw();
     let mut toks = toks.to_vec();
-    let (mut confirm, mut every) = (None, None);
+    let (mut confirm, mut root, mut every) = (None, false, None);
     // Trailing modifiers, in any order.
     loop {
         let n = toks.len();
         if confirm.is_none() && n >= 1 && toks[n - 1].bare("confirm") {
             confirm = toks.pop();
+        } else if !root && n >= 1 && toks[n - 1].bare("root") && toks.iter().any(|t| t.bare("->")) {
+            // Only of an action: `<- ps -u root` has it as an argument.
+            toks.pop();
+            root = true;
         } else if every.is_none() && n >= 2 && toks[n - 2].bare("every") {
             let t = toks.pop().unwrap();
             let s = parse_every(&t.text).filter(|_| !t.quoted).ok_or_else(|| {
@@ -282,7 +286,8 @@ fn widget(kind: Kind, kw: &Word, toks: &[Word], form: &Option<String>) -> Result
         None => None,
         Some(a) => Some(Action {
             cmd: command(&toks[a + 1..], (toks[a].line, toks[a].col), "action")?,
-            confirm: confirm.is_some(),
+            root,
+            confirm: confirm.is_some() || root,
         }),
     };
 
@@ -458,6 +463,22 @@ mod tests {
         assert!(d.is_empty(), "{d:?}");
         assert_eq!(v.widgets[0].source.as_ref().unwrap().every, Some(120));
         assert!(v.widgets[1].action.as_ref().unwrap().confirm);
+        // `root` is a modifier of an action, in any place among them, and asks first.
+        for (line, argv, root) in [
+            ("button \"x\" -> id root", 1, true),
+            ("button \"x\" -> id root confirm", 1, true),
+            ("button \"x\" -> id -u root root", 3, true),
+            ("button \"x\" -> id 'root'", 2, false),
+            ("toggle x <- ps -u root -> id confirm every 5s root", 1, true),
+        ] {
+            let (v, d) = parse(&format!("view \"t\"\n{line}\n"));
+            assert!(d.is_empty(), "{line}: {d:?}");
+            let a = v.widgets[0].action.as_ref().unwrap();
+            assert_eq!((a.cmd.argv.len(), a.root, a.confirm), (argv, root, root), "{line}");
+        }
+        let (v, d) = parse("view \"t\"\ntable t <- ps -u root every 5s\n");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(v.widgets[0].source.as_ref().unwrap().cmd.argv.len(), 3);
         let (_, d) = parse("view \"t\"\ntabela t <- ls\n");
         assert_eq!((d[0].line, d[0].col), (2, 1));
         let (_, d) = parse("view \"t\"\nfield x\n");

@@ -1,0 +1,51 @@
+#!/bin/sh
+# Common protected release / disposable fixture staging. Called by the host
+# runner, never by root; sign offline as the runner's numerical uid/gid.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/recipe.conf"
+image="$PRODUCT_ID-apk-release-tools"
+die() { echo "apk-release-stage: $*" >&2; exit 1; }
+[ "$(id -u)" -ne 0 ] || die 'use an ordinary host runner account'
+if [ "${1:-}" = --prepare ]; then
+    [ "$#" -eq 1 ] || die 'unexpected prepare arguments'
+    printf 'FROM alpine:%s\nRUN apk add --no-cache abuild openssl tar python3 mtools dosfstools\n' "${ALPINE_BRANCH#v}" |
+        docker build --tag "$image" -
+    exit
+fi
+[ "$#" -eq 6 ] || [ "$#" -eq 7 ] || die 'usage: apk-release-stage PACKAGING KEY.rsa PIN-SHA256 SOURCE-DIGEST REPO-URL NEW-TREE [PREVIOUS-PUBLIC]'
+packaging=$(realpath "$1"); key=$(realpath "$2"); pin_sha=$3; digest=$4; url=$5
+dest_parent=$(realpath "$(dirname "$6")")
+dest_name=$(basename "$6"); dest=$dest_parent/$dest_name
+[ -d "$packaging" ] && [ -f "$key" ] && [ -f "$key.pub" ] && [ ! -L "$key.pub" ] || die 'missing reviewed packaging or key pair'
+[ ! -L "$2" ] && [ ! -L "$2.pub" ] || die 'linked key material'
+[ "$(sha256sum "$key.pub" | cut -d' ' -f1)" = "$pin_sha" ] || die 'public pin mismatch'
+case "$digest" in *[!0-9a-f]*|'') die 'invalid source digest' ;; esac
+[ "${#digest}" -eq 64 ] || die 'invalid source digest'
+case "$dest_name" in ''|.|..|-*|*[!A-Za-z0-9._-]*) die 'invalid destination' ;; esac
+[ ! -e "$dest" ] && [ ! -L "$dest" ] || die 'destination already exists'
+# Build in a private host directory; the container runs with our uid and
+# cannot write either key or reviewed source. A failed stage exposes nothing.
+stage=$(mktemp -d "$dest_parent/.apk-release.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+[ -d "$stage" ] || die 'cannot create staging area'
+previous=""
+if [ "$#" -eq 7 ]; then previous=$(realpath "$7"); [ -d "$previous" ] || die 'missing previous public tree'; fi
+set -- --rm --network none --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -e HOME=/tmp \
+    -v "$(dirname "$key"):/keys:ro" -v "$ROOT/scripts:/scripts:ro" \
+    -v "$packaging:/packaging:ro" -v "$stage:/out"
+if [ -n "$previous" ]; then
+    set -- "$@" -v "$previous:/previous:ro" "$image" python3 /scripts/apk-build-channels \
+        --previous /previous
+else
+    set -- "$@" "$image" python3 /scripts/apk-build-channels
+fi
+docker run "$@" --product-id "$PRODUCT_ID" --repo-url "$url" /packaging "/keys/$(basename "$key")" "$ARCH" /out/repository
+printf '%s\n' "$digest" > "$stage/repository/source.sha256"
+mkdir "$stage/checked"
+python3 "$ROOT/scripts/apk-site-stage" "$stage/repository" "$stage/checked" "$ARCH" "$key.pub" "$digest"
+mv -T -n "$stage/checked/apk" "$dest"
+[ ! -e "$stage/checked/apk" ] || die 'destination appeared during staging'
+echo 'ok   - ordinary runner staged public channels'

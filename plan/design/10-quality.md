@@ -68,8 +68,8 @@ each independent:
    default for views and the installer (D11.1). (ii) For graphical tests (desktop) QEMU's
    QMP socket: `screendump` for pixels and `send-key`/`input-send-event` for input; the
    assertion is a golden text from `grim` + OCR-free checks (window exists via `swaymsg -t get_tree`)
-   and an optional image diff with tolerance. A Python helper `test/tui.py` provides
-   `send("Tab Enter")`, `screen()` and `wait_for("regex", timeout)`.
+   and an optional image diff with tolerance. (The Python helper `test/tui.py` for (i) is
+   gone since F155: the tests that came after it have the same in shell, in the guest.)
 - Why. Fast, text-first tests are the ones that get written. Rejected: expect-only (brittle
   on full-screen apps); VNC scraping (slow, heavy).
 - Reproducing: `test/vm` is also the developer's local entry (`./vm` at repo root already exists).
@@ -82,6 +82,11 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
 | core-vm | every PR | every PR | nightly | n/a | n/a | n/a |
 | core-hw | every PR (linux-lts) | nightly | nightly (install -> reboot -> tests) | each release candidate | each release candidate | per report |
 | desktop | nightly (boot + sway up) | nightly | weekly | each release candidate | each release candidate | per report |
+- What runs (F159, 2026-12-28): the table says when a cell is meant to run. CI runs the "every PR"
+  cells, on every push (`test/matrix-test.sh`). No workflow has a schedule, so the nightly and weekly
+  cells run only when somebody starts them: two of them can be (`core-hw` and `desktop` iso,
+  `test/matrix run --nightly`), the others are `pending` in `test/matrix.toml`, each with its reason and
+  the tests that cover a part of it on every push.
 - "Every PR" cells must finish in 10 minutes total (budget, D10.3). Installed means the full
   installer run (D11.1) against a blank qcow2 with OVMF (D10.1's new `--disk` boot mode), then
   reboot and the same smoke tests, with and without LUKS2 and with and without Secure Boot
@@ -100,7 +105,8 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   after a deliberately broken UKI" check, which has no equivalent now, ruling 1.24/1.28: a
   broken `apk upgrade` is recovered from the live USB plus `rang backup`, tested by T10.11
   below, not by a rollback smoke check); `vw check` on shipped views; on the installed cells,
-  the ownership audit of Diary F15 (`find / -xdev ! -uid 0 ! -path '/home/*'`, empty result).
+  the ownership audit of Diary F15 (`find / -xdev ! -uid 0 ! -path '/home/*'`, empty result; since
+  F158 also what others may write and the set-user-ID programs, against `test/ownership.allow`).
 - Matrix changes need a PR to this file's table (the table is also `test/matrix.toml`).
 - Rejected: full cross product on every PR (cost); testing only `core-vm`.
 
@@ -134,7 +140,7 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   What a test leaves for the report goes to out/ci and is joined there: no test reads what
   another one left. The part of the graphical smoke test records the film (F80), because the
   disk and its passphrase leave no machine; the job `test` makes it.
-- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes. T10.18 asks for
+- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes (there is no nightly run yet, D10.2). T10.18 asks for
   less than 25 minutes from the start of the first job to the end of the last test. With 82
   minutes of tests (the lists, the smoke test and the film) in ten parts it was 21.0 minutes in
   run 52137985131 (2026-12-27, no job waited for a runner): the build 9:50, the longest part
@@ -156,7 +162,8 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
 - Pinning: `recipe.lock` (exact `name-version-release` of every apk, produced by
   `build.sh lock`) is committed per release; release builds install exactly those versions
   from the mirror's archive (fallback: our mirror, D11.5) so a rebuild next year gets the same bytes.
-- Reproducibility check (job `repro`, per release candidate and nightly on `main`): build the image
+- Reproducibility check (as built: `test/reproducible.sh`, in every run of CI; planned as a job
+  `repro`, per release candidate and nightly on `main`): build the image
   twice in two fresh containers with the same `SOURCE_DATE_EPOCH` (the commit time),
   `TZ=UTC`, sorted cpio (`LC_ALL=C`, `--reproducible`), fixed mtimes, and compare `sha256`
   of `out/*.efi`. Pass = identical. Failure prints `diffoscope`'s first 200 lines as an artifact.
@@ -227,18 +234,18 @@ Budgets are checked by `test/perf.sh` (also nightly trend). Each is an assertion
 tolerance; a regression above tolerance fails CI; limits are in `test/budgets.toml` and change by PR.
 | Metric | Budget (v1.0) | Today (measured) | How measured |
 |---|---|---|---|
-| `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 25 MB (ruling 1.43; was 22) | 23,613,440 bytes (2026-12-26, run 51947935362) | `stat -c %s out/<id>.efi` |
-| `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | 43,132,928 bytes, over the estimate (2026-12-28, T02.17; 41.4 MB without the wired drivers) | same |
+| `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 25 MB (ruling 1.43; was 22) | 23,964,672 bytes (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI, without a tolerance |
+| `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | 43,132,928 bytes, over the estimate (2026-12-28, T02.17; 41.4 MB without the wired drivers) | `stat` |
 | pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | the network pack of T02.17 (D02.4), the only one: 64,995,328 bytes; the others are not built | `stat` |
-| live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 28.7 MB / 113.6 MB (2026-12-28) | `stat` |
-| start of the kernel to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s, median of 3: a gate since T03.2 (X8, ruling 1.47; not the older 2.0 s from power on, which is not met) | 1.37 s (one run, 52129815725); from power on 2.2 to 3.1 s (19 runs before it) | `test/boot-times.sh`, every run of CI |
-| the same, core-hw and desktop | no number yet: the rule below | 1.27 and 1.79 s (one run, 52129815725) | same |
-| start of the kernel to the login, **installed system**, KVM, disk + LUKS2, the passphrase typed at once (ruling 1.24/X21.2) | no number yet: the rule below | 4.8 to 5.5 s in 31 starts of one run (52129815725), middle 5.1, the console of the first screen no later than the login prompt of the serial line; about 3.2 s of them after the passphrase | the line `DISKBOOT: since the kernel's start` of the first start in `test/installed-network.sh`, which requires it. The other tests that start a disk print it too, but `test/installer.sh` and `test/backup.sh` do work of their own as the last service (15 and 36 s) |
-| RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate; live medium only, budget tied to the RAM root, X21.1) | 123 MB | `test/run.sh 'free -m'` |
+| live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 28,688,384 bytes (run 52215681503) / 113.6 MB (both 2026-12-28); 32,768 more with the partition table (F136) | `test/perf.sh`, every run of CI (core-vm) |
+| start of the kernel to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s, median of 3: a gate since T03.2 (X8, ruling 1.47; not the older 2.0 s from power on, which is not met) | 1.37 s (one run, 52129815725); from power on 2.2 to 3.1 s (19 runs before it) | `test/boot-times.sh` and `test/perf.sh`, every run of CI |
+| the same, core-hw and desktop | <= 1.7 s and <= 2.6 s, median of 3: gates since 2026-12-28, by the rule below | 1.23 to 1.52 s, middle 1.36, and 1.78 to 2.25 s, middle 2.01 (five runs, below) | `test/boot-times.sh`, every run of CI |
+| start of the kernel to the login, **installed system**, KVM, disk + LUKS2, the passphrase typed at once (ruling 1.24/X21.2) | <= 6.5 s to the login prompt, one boot: a gate since 2026-12-28, by the rule below | 4.8 to 5.4 s, middle 5.2 (five runs, below); 4.8 to 5.5 s in 31 starts of one run before (52129815725), middle 5.1, the console of the first screen no later than the login prompt of the serial line; about 3.2 s of them after the passphrase | the line `DISKBOOT: since the kernel's start` of the first start in `test/installed-network.sh`, which requires and judges it. The other tests that start a disk print it too, but `test/installer.sh` and `test/backup.sh` do work of their own as the last service (15 and 36 s) |
+| RAM used after boot (`free -m`, 2 GB guest) | <= 150 MB core-vm, <= 220 MB core-hw (estimate; live medium only, budget tied to the RAM root, X21.1) | 75 MiB core-vm (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI (core-vm) |
 | disk used after install, before any `ao add` (new, ruling 1.24) | estimate, no gate until first measured | not measured | `test/run.sh 'df -h /'` on the installed image |
-| `vw run --once` shipped view | <= 100 ms | not measured | `time` |
-| `ao which` lookup (renamed from "command-not-found lookup", ruling 1.27) | <= 5 ms (area 5 D05.6) | n/a | T05.5 |
-| agent-less view `check` | <= 20 ms/file | not measured | `time` |
+| `vw run --once` shipped view | <= 100 ms | 11.5 ms (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI |
+| `ao which` lookup (renamed from "command-not-found lookup", ruling 1.27) | <= 5 ms (area 5 D05.6) | 0.75 ms (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI |
+| agent-less view `check` | <= 20 ms/file | 0.14 ms/file (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI |
 - Boot times (T03.2). They count from the start of the kernel, by the guest's own clock: the
   time before it is the firmware's. The time from power on is recorded next to it.
   The rule for a variant that has no number: from the medians of five green runs on `main` the
@@ -246,6 +253,24 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
   and 1.26 times the middle one from the start of the kernel to the first line of OpenRC (core-hw,
   desktop), and 1.5 times the fastest, so one run alone cannot give the number. With the
   tolerance of 15 % a good image then stays green on a machine slower than any seen.
+  The first five green runs that measured, seconds from the start of the kernel:
+
+  | run on `main` | core-hw | desktop | installed system, login prompt |
+  |---|---|---|---|
+  | 52198130648 | 1.37 | 2.05 | 4.8 |
+  | 52212470094 | 1.52 | 2.25 | 5.2 |
+  | 52213967499 | 1.23 | 1.79 | 5.4 |
+  | 52219122760 | 1.36 | 2.01 | 5.3 |
+  | 52220650542 | 1.28 | 1.78 | 4.8 |
+  | the middle one | 1.36 | 2.01 | 5.2 |
+  | times 1.25, rounded up: the budget | 1.7 | 2.6 | 6.5 |
+  | red from, with the tolerance | 1.96 | 3.00 | 7.5 |
+
+  Two changes were on their way when these were set. T09.13 (pull request 108) adds kernel
+  parameters to the installed system (`init_on_alloc=1`, `slab_nomerge`, `page_alloc.shuffle=1`,
+  `randomize_kstack_offset=on`), some of which cost time: its number is looked at again after
+  that. T02.17 adds drivers and firmware to core-hw and desktop; its own run (52213784509)
+  measured 1.37 and 1.93 s, within these.
 - The live medium: median of 3 boots. The others, once `test/perf.sh` exists: median of 5 boots; the first boot after image change is discarded; the number and the commit are
   appended to `perf/history.tsv` (a graph in the docs site, D11.6). Tolerance: +5% on sizes,
   +15% on timings (noise on shared runners).

@@ -1,0 +1,3 @@
+# T02.7 installer loader staging and NVRAM fallback stand-ins; the installed-disk
+# test/kernel-upgrade.sh and T09.4 secure-boot.sh exercise real PE signatures/boot.
+test/installer-boot-loader.sh

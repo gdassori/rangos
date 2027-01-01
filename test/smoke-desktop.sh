@@ -1,8 +1,8 @@
 #!/bin/sh
 # Usage: test/smoke-desktop.sh [--no-net] [--rebuild]
 # T10.13: graphical boot smoke test. Builds (if missing, or --rebuild) a DESKTOP=1
-# installed disk (test/mkinstalled.sh: the T02.15 layout plus sway/chromium/the
-# smoke-test driver), boots it alone (test/qemu.py desktopboot - LUKS unlock, sway,
+# installed disk (test/mkinstalled.sh: an installation with the desktop (T08.22) plus chromium
+# and the smoke-test driver), boots it alone (test/qemu.py desktopboot - LUKS unlock, sway,
 # chromium on https://github.com, 3 grim screenshots, a DevTools poll), and writes
 # out/report/{run.json,01-desktop.png,02-browser.png,03-github.png}. Exits 0 only if
 # every step passed.
@@ -14,14 +14,15 @@
 # the text shows the view with its rows (test/smoke-views.py).
 # F80: the disk stays in out/ with the passphrase and the password of its user (files next to
 # it): test/film-record.sh boots it once more, after this test, to film the system in use.
-# --no-net: boots the VM with no guest NIC at all (negative control); the browser can
-# then never reach github.com, so the "page" step is expected to fail and this script
-# exits 1 with a clear message, not a bare failure.
+# --no-net: the negative control, by hand (no test starts it): boots the VM with no guest NIC
+# at all. The browser can then never reach github.com, so the "page" step has to fail: exit
+# status 0 if it did, 1 if the page was called good all the same.
 # --rebuild: rebuilds out/smoke-desktop.img even if it already exists.
 set -eu
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 cd "$ROOT"
+. "$ROOT/recipe.conf"
 
 net=1
 rebuild=
@@ -41,7 +42,11 @@ passfile="$img.pass"
 userpassfile="$img.userpass"
 if [ -n "$rebuild" ] || [ ! -s "$img" ] || [ ! -s "$passfile" ] || [ ! -s "$userpassfile" ]; then
 	echo "smoke-desktop: building $img (DESKTOP=1, this downloads ~450 MiB of packages)..." >&2
-	DESKTOP=1 USERPASS_OUT="$userpassfile" "$TESTDIR/mkinstalled.sh" "$img" "$passfile"
+	# From the medium for a real machine: the wallpapers are not on the small one (core-vm).
+	medium="$ROOT/out/core-hw/$PRODUCT_ID.efi"
+	[ "$VARIANT" != core-hw ] || medium="$ROOT/out/$PRODUCT_ID.efi"
+	[ -s "$medium" ] || VARIANT=core-hw ./build.sh all
+	IMAGE="$medium" DESKTOP=1 USERPASS_OUT="$userpassfile" "$TESTDIR/mkinstalled.sh" "$img" "$passfile"
 fi
 
 rm -rf "$ROOT/out/report"
@@ -105,7 +110,7 @@ if [ "$net" = 0 ]; then
 	page_step=$(python3 -c "import json; print(json.load(open('$ROOT/out/report/run.json'))['steps'].get('page', ''))")
 	if [ "$page_step" = fail ]; then
 		echo "smoke-desktop: --no-net negative control: the github step failed as expected (no network)" >&2
-		exit 1
+		exit 0
 	fi
 	echo "smoke-desktop: --no-net but the github step did NOT fail - negative control did not trigger" >&2
 	exit 1

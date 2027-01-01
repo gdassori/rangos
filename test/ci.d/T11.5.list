@@ -1,0 +1,2 @@
+# T11.5: a release from the images of CI, signed with a throw-away key and checked.
+test/release.sh

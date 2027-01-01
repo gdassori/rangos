@@ -1,0 +1,2 @@
+# T09.15 on an installed disk (one install, one start) and then in a container with the plain passage: rang vault, its key and the copy of it on a second medium, the question for a secret, an entry changed on two machines, and that no secret and no key is anywhere in clear.
+test/vault.sh

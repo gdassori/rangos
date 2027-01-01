@@ -25,7 +25,7 @@ value and the pages show a dash):
 and next to it runs/<id>/showcase/index.json, the captures of test/showcase.sh:
   format              2 from the day the captures of `vw run` are taken with their data and
                       say so; a manifest without it is an older run
-  captures: [{id, title, command, kind ("screen" or "text"), file, exit_status,
+  captures: [{id, title, command, kind ("screen", "text" or "picture": a PNG), file, exit_status,
               note    a sentence on what is shown
               keys    the keys pressed after the command, in order (terminal screens)
               shows   of a drawn view (`vw run`): "data" (its sources have delivered) or
@@ -92,6 +92,7 @@ td.nowrap { white-space: nowrap; }
 code { background: var(--soft); padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.9em;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
 figure.cap { margin: 1rem 0 1.5rem; }
+figure.cap img { max-width: 100%; height: auto; border-radius: 4px; }
 figure.cap figcaption { margin-bottom: 0.35rem; }
 figure.cap figcaption code { display: inline-block; margin-top: 0.2rem; }
 pre.term { margin: 0; padding: 0.75rem 0.9rem; overflow-x: auto; border-radius: 6px;
@@ -412,7 +413,7 @@ def desktop_section(run, rel=""):
     return body
 
 
-def showcase_section(captures):
+def showcase_section(captures, rel=""):
     body = '<h3 id="showcase">Showcase: captured in the booted image</h3>'
     if not captures:
         return body + '<p class="muted">Not recorded by this run.</p>'
@@ -432,7 +433,7 @@ def showcase_section(captures):
     else:
         body += ".</p>"
     for cap in captures:
-        kind = "terminal screen" if cap.get("kind") == "screen" else "output"
+        kind = {"screen": "terminal screen", "picture": "picture"}.get(cap.get("kind"), "output")
         text = cap.get("text", "")
         rendered = ansi_to_html(text) if cap.get("kind") == "screen" else esc(strip_ansi(text).rstrip("\n"))
         caption = f'{esc(cap.get("title", cap["id"]))} <span class="muted">({kind})</span>'
@@ -442,10 +443,11 @@ def showcase_section(captures):
         keys = cap.get("keys")
         if isinstance(keys, list) and keys:
             caption += " then the keys " + " ".join(f"<code>{esc(k)}</code>" for k in keys)
-        body += (
-            f'<figure class="cap" id="cap-{esc(cap["id"])}"><figcaption>{caption}</figcaption>'
-            f'<pre class="term" tabindex="0">{rendered}</pre></figure>'
-        )
+        shown = f'<pre class="term" tabindex="0">{rendered}</pre>'
+        if kind == "picture":
+            src = f"{rel}showcase/{esc(os.path.basename(str(cap.get('file', ''))))}"
+            shown = f'<a href="{src}"><img src="{src}" alt="{esc(cap.get("title", cap["id"]))}" loading="lazy"></a>'
+        body += f'<figure class="cap" id="cap-{esc(cap["id"])}"><figcaption>{caption}</figcaption>{shown}</figure>'
     return body
 
 

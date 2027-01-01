@@ -1,0 +1,16 @@
+[package]
+name = "rangos-smith"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Smith native tool-call protocol spike"
+
+[[bin]]
+name = "smith"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

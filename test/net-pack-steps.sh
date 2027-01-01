@@ -1,8 +1,9 @@
 #!/bin/sh
 # T02.17: overlay-hw/usr/libexec/os/net-pack gives back what it took, and only that. No VM: the
-# script itself, unchanged, runs in a container of the recipe's branch with stand-ins for
-# mount, umount, losetup, veritysetup, flock and modprobe, which write down their calls and
-# fail where they are told to, and with a directory of ours as /sys. Checks:
+# script itself runs in a container of the recipe's branch with stand-ins for mount, umount,
+# losetup, veritysetup, flock and modprobe, which write down their calls and fail where they
+# are told to. One thing is changed in it: /sys is a directory of ours, /t/sys. Mounting that
+# at /sys is not enough: Docker's AppArmor profile forbids writing below /sys by path. Checks:
 #   - at each step that can fail: what is released, in which order, and the line in the log;
 #   - without the lock (it cannot be opened, or not taken) nothing else is called;
 #   - a second call waits while the first holds the lock, then does nothing if the first
@@ -17,6 +18,9 @@ cd "$ROOT" || exit 1
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/sys/module/firmware_class/parameters" "$tmp/sys/bus/pci/devices/driven/driver" "$tmp/sys/bus/pci/devices/bare"
+script=${NET_PACK:-overlay-hw/usr/libexec/os/net-pack}
+sed 's|/sys/|/t/sys/|g' "$script" > "$tmp/net-pack" || exit 1
+if [ "$(grep -c '/t/sys/' "$tmp/net-pack")" -lt 2 ]; then echo "FAIL - $script names no path below /sys"; exit 1; fi
 cat > "$tmp/stand-in" <<'E1'
 #!/bin/sh
 # FAIL names the calls that fail: "<name> <argument>...", as far as it goes, one per line.
@@ -45,13 +49,13 @@ bad() { echo "FAIL - $*"; fail=1; }
 for t in mount umount losetup veritysetup flock modprobe; do cp /t/stand-in "/usr/sbin/$t"; chmod 755 "/usr/sbin/$t"; done
 mkdir -p /etc/os
 printf 'FILE=id/net.img\nROOT_HASH=abcd\nHASH_OFFSET=4096\n' > /etc/os/net-pack.conf
-RUN=/run/net-pack P=/sys/module/firmware_class/parameters/path
+RUN=/run/net-pack P=/t/sys/module/firmware_class/parameters/path
 fresh() {
 	rm -rf $RUN /t/calls* /t/go /t/holding $P; mkdir -p $RUN
-	echo /old/path > $P; : > /sys/bus/pci/devices/bare/uevent; : > /sys/bus/pci/devices/driven/uevent
-	: > /sys/bus/pci/devices/bare/modalias; : > /sys/bus/pci/devices/driven/modalias; : > /t/calls
+	echo /old/path > $P; : > /t/sys/bus/pci/devices/bare/uevent; : > /t/sys/bus/pci/devices/driven/uevent
+	: > /t/sys/bus/pci/devices/bare/modalias; : > /t/sys/bus/pci/devices/driven/modalias; : > /t/calls
 }
-run() { sh /net-pack --mount sr0 >> $RUN/log 2>&1; }
+run() { sh /t/net-pack --mount sr0 >> $RUN/log 2>&1; }
 # released: the calls that give something back, in one line.
 released() { grep -E '^(umount|veritysetup close|losetup -d)' /t/calls | sed 's|/run/net-pack/||; s|/dev/||' | tr '\n' ';'; }
 # judge <what> <exit status> <wanted releases> <words of the log>
@@ -91,7 +95,7 @@ fresh; FAIL=flock run; nothing "the lock cannot be taken" $? "flock 9" "cannot t
 
 fresh; run; rc=$?
 if [ "$rc" -eq 0 ] && [ -z "$(released)" ] && [ -f $RUN/ready ] && [ "$(cat $P)" = $RUN/fs/firmware ] \
-	&& [ "$(cat /sys/bus/pci/devices/bare/uevent)" = add ] && [ ! -s /sys/bus/pci/devices/driven/uevent ]; then
+	&& [ "$(cat /t/sys/bus/pci/devices/bare/uevent)" = add ] && [ ! -s /t/sys/bus/pci/devices/driven/uevent ]; then
 	ok "the good way: released: nothing; the device without a driver is announced, the other is not"
 else
 	bad "the good way: exit $rc, released '$(released)', log: $(cat $RUN/log)"
@@ -103,9 +107,9 @@ else bad "a call after ready: exit $rc, calls: $(tr '\n' ';' < /t/calls)"; fi
 # two <what the first fails at> : the first call stops with the lock, the second comes.
 two() {
 	fresh
-	HOLD=1 WHO=1 FAIL=$1 sh /net-pack --mount sr0 >> $RUN/log 2>&1 & one=$!
+	HOLD=1 WHO=1 FAIL=$1 sh /t/net-pack --mount sr0 >> $RUN/log 2>&1 & one=$!
 	n=0; while [ ! -e /t/holding ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-	WHO=2 sh /net-pack --mount sr1 >> $RUN/log 2>&1 & two=$!
+	WHO=2 sh /t/net-pack --mount sr1 >> $RUN/log 2>&1 & two=$!
 	n=0; while [ ! -s /t/calls2 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 	sleep 1; while_held=$(tr '\n' ';' < /t/calls2)
 	: > /t/go
@@ -126,7 +130,7 @@ else
 fi
 echo "STEPS_END=$fail"
 E1
-out=$(docker run --rm --network none -v "$tmp":/t -v "$tmp/sys":/sys -v "$ROOT/${NET_PACK:-overlay-hw/usr/libexec/os/net-pack}":/net-pack:ro \
+out=$(docker run --rm --network none -v "$tmp":/t \
   "alpine:${ALPINE_BRANCH#v}" sh -c 'sh /t/steps.sh; chown -R '"$(id -u):$(id -g)"' /t' 2>&1)
 printf '%s\n' "$out"
 if printf '%s\n' "$out" | grep -qx 'STEPS_END=0'; then echo "PASS - net-pack-steps"; exit 0; fi
