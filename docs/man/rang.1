@@ -348,6 +348,9 @@ otherwise through doas, which asks for the account password.
 One JSON object, always with every generation: id, date, subject, packages (how many;
 null: this commit has no usable lock file), added, removed, changed, and missing (the
 packages that need the network).
+.PP
+Exit status: 0; 1 when the list, or whether a rollback was not finished, cannot be read;
+2 usage error.
 .SH ROLLBACK
 .B rang rollback
 \fIgeneration\fR [\-\-json]

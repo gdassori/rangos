@@ -1027,17 +1027,22 @@ pub(crate) fn lock_path() -> PathBuf {
 /// held says so and waits, `LOCK_WAIT_SECS` at most, then gives up without having changed
 /// anything.
 pub(crate) fn lock(io: &mut Io) -> Result<Lock, String> {
+    lock_for("ao", io)
+}
+
+/// `lock`, for a request of `who`.
+fn lock_for(who: &str, io: &mut Io) -> Result<Lock, String> {
     let path = lock_path();
     let taken = Lock::take(&path, Duration::from_secs(LOCK_WAIT_SECS), &mut || {
-        io.fail(&format!("ao: another package operation is running; waiting for it (up to {LOCK_WAIT_SECS} s)"));
+        io.fail(&format!("{who}: another package operation is running; waiting for it (up to {LOCK_WAIT_SECS} s)"));
     });
     match taken {
         Ok(l) => match l._file.metadata() {
             Ok(m) if m.uid() == 0 && m.is_file() => Ok(l),
-            _ => Err(format!("ao: the package lock {} is not a file of root; nothing was changed", path.display())),
+            _ => Err(format!("{who}: the package lock {} is not a file of root; nothing was changed", path.display())),
         },
-        Err(LockError::Busy) => Err(format!("ao: another package operation is still running after {LOCK_WAIT_SECS} s; nothing was changed")),
-        Err(LockError::Failed(e)) => Err(format!("ao: cannot take the package lock: {e}; nothing was changed")),
+        Err(LockError::Busy) => Err(format!("{who}: another package operation is still running after {LOCK_WAIT_SECS} s; nothing was changed")),
+        Err(LockError::Failed(e)) => Err(format!("{who}: cannot take the package lock: {e}; nothing was changed")),
     }
 }
 
@@ -1063,7 +1068,7 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
     match result {
         Ok(commit) => {
             if has_repo() {
-                cache::keep(&was, io);
+                cache::keep("ao", &was, io);
             }
             if req.json {
                 let pkgs: Vec<String> = req.names.iter().map(|n| format!("\"{n}\"")).collect();
@@ -2521,7 +2526,7 @@ struct Applied {
 /// Carries `rang apply` out, as root, and prints the result. The lock is the one of every
 /// package operation, held from here to the end.
 fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
-    let _lock = match lock(io) {
+    let _lock = match lock_for("rang apply", io) {
         Ok(l) => l,
         Err(msg) => {
             io.fail(&msg);
@@ -2539,7 +2544,7 @@ fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
     let not_booted = boot::look("rang apply", &image, failed, io);
     match result {
         Ok(done) => {
-            cache::keep(&was, io);
+            cache::keep("rang apply", &was, io);
             if a.json {
                 let commit = done.commit.map_or("null".to_string(), |c| format!("\"{c}\""));
                 let _ = writeln!(
@@ -2986,7 +2991,7 @@ fn collect(owner: Option<&str>, io: &mut Io) -> Result<(), String> {
     let left: Vec<String> = names.iter().filter_map(|n| try_forget(n).err()).collect();
     try_publish();
     if !del.is_empty() {
-        cache::keep(&installed_pkgs().unwrap_or_default(), io);
+        cache::keep("ao", &installed_pkgs().unwrap_or_default(), io);
         io.say(&format!("ao: removed after the try: {}", del.join(" ")));
     }
     if left.is_empty() {

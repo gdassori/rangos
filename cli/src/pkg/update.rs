@@ -670,12 +670,12 @@ fn run_root(args: &[String], io: &mut Io) -> u8 {
         io.fail("usage: ao-priv update [--json] <digest of the list that was shown>; use rang update apply");
         return 2;
     };
-    let status = match lock(io) {
+    let status = match lock_for("rang update apply", io) {
         Ok(_lock) => update(digest, io),
         Err(e) => Err((1, e)),
     };
     status.unwrap_or_else(|(status, e)| {
-        io.fail(&format!("rang update apply: {}", e.trim_start_matches("ao: ")));
+        io.fail(&format!("rang update apply: {}", e.trim_start_matches("rang update apply: ").trim_start_matches("ao: ")));
         status
     })
 }
@@ -781,7 +781,7 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
             return Err((1, format!("the packages were changed, but that could not be recorded in {ETC}: {}. When the cause is gone, rang update apply records it", also.join("; "))));
         }
     };
-    cache::keep(&was, io);
+    cache::keep("rang update apply", &was, io);
     let (kernel_new, image_new) = (read(KERNEL) != kernel, self::image() != image);
     let said = recorded.message.trim_start_matches("update: ").to_string();
     // A restart that an update before this one asked for is still due.

@@ -110,8 +110,8 @@ pub(super) fn fetch(more: &[&str], pkgs: &[&Pkg], dir: &Path) -> Result<(), Stri
 
 /// After an operation, under its lock: the cache holds the packages of the last generations
 /// and no others. `before`: what was installed when it began. The operation is done
-/// whatever happens here; what could not be kept is said.
-pub(super) fn keep(before: &[Pkg], io: &mut Io) {
+/// whatever happens here; what could not be kept is said, by `who`.
+pub(super) fn keep(who: &str, before: &[Pkg], io: &mut Io) {
     let tidied = (|| -> Result<(), String> {
         let db = installed_db()?;
         let installed = pkgs_of(&db)?;
@@ -123,7 +123,7 @@ pub(super) fn keep(before: &[Pkg], io: &mut Io) {
         if !new.is_empty() {
             if let Err(said) = fetch(&[], &new, Path::new(DIR)) {
                 let names: Vec<&str> = new.iter().map(|p| p.name.as_str()).collect();
-                io.fail(&format!("ao: note: {} could not be kept for a later rang rollback without a network ({})", names.join(" "), super::printable(said.trim())));
+                io.fail(&format!("{who}: note: {} could not be kept for a later rang rollback without a network ({})", names.join(" "), super::printable(said.trim())));
             }
         }
         let mut sets = vec![installed];
@@ -131,7 +131,7 @@ pub(super) fn keep(before: &[Pkg], io: &mut Io) {
         let size = |f: &str| std::fs::symlink_metadata(Path::new(DIR).join(f)).ok().map(|m| m.len());
         let (keep, fit) = kept(&sets, &size, MAX);
         if fit < sets.len() {
-            io.say(&format!("ao: the packages of the last {KEEP} generations take more than {} MiB: those of the older ones are not kept, rang rollback needs the network for them (rang generations)", MAX >> 20));
+            io.say(&format!("{who}: the packages of the last {KEEP} generations take more than {} MiB: those of the older ones are not kept, rang rollback needs the network for them (rang generations)", MAX >> 20));
         }
         for f in files().difference(&keep) {
             std::fs::remove_file(Path::new(DIR).join(f)).map_err(|e| format!("cannot remove {f}: {e}"))?;
@@ -139,7 +139,7 @@ pub(super) fn keep(before: &[Pkg], io: &mut Io) {
         Ok(())
     })();
     if let Err(e) = tidied {
-        io.fail(&format!("ao: note: {DIR} was not tidied: {e}"));
+        io.fail(&format!("{who}: note: {DIR} was not tidied: {e}"));
     }
 }
 

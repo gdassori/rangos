@@ -297,7 +297,7 @@ pub(super) fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write
 
 fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
     // Reading waits too: a list made in the middle of a change would be wrong.
-    let _lock = match lock(io) {
+    let _lock = match lock_for(&format!("rang {verb}"), io) {
         Ok(l) => l,
         Err(msg) => {
             io.fail(&msg);
@@ -320,7 +320,7 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
                     if a.json {
                         let _ = writeln!(io.out, "{}", done.json(not_booted));
                     }
-                    cache::keep(&installed_pkgs().unwrap_or_default(), io);
+                    cache::keep("rang rollback", &installed_pkgs().unwrap_or_default(), io);
                     if not_booted {
                         boot::EXIT_BOOT_IMAGE
                     } else {
@@ -341,10 +341,18 @@ fn list(a: &Args, io: &mut Io) -> u8 {
         Ok((gens, installed)) => {
             let files = cache::files();
             let _ = if a.json { writeln!(io.out, "{}", json(&gens, &installed, &files)) } else { write!(io.out, "{}", text(&gens, a.all, &installed, &files)) };
-            if let Ok(Some(h)) = Halted::here() {
-                io.fail(&format!("rang generations: {}", h.advice()));
+            // The list is right whatever that says; but nobody is to take it for all there is to say.
+            match Halted::here() {
+                Ok(None) => 0,
+                Ok(Some(h)) => {
+                    io.fail(&format!("rang generations: {}", h.advice()));
+                    0
+                }
+                Err(e) => {
+                    io.fail(&format!("rang generations: whether a rollback was not finished is not known: {e}"));
+                    1
+                }
             }
-            0
         }
         Err(e) => {
             io.fail(&format!("rang generations: {e}"));
@@ -1447,6 +1455,23 @@ mod tests {
         assert!(work_dir().join("note").exists());
         std::fs::write(work_dir().join("note"), "?").unwrap();
         assert!(under_way().is_err_and(|e| e.contains("malformed")));
+    }
+
+    #[test]
+    fn a_list_beside_a_note_that_cannot_be_read_is_no_success() {
+        let Some((dir, head)) = scratch("list") else { return };
+        std::fs::create_dir_all(dir.0.join("lib/apk/db")).unwrap();
+        std::fs::write(dir.0.join("lib/apk/db/installed"), "C:Q1a=\nP:a\nV:1-r0\n\n").unwrap();
+        let listed = || {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = list(&Args::default(), &mut Io { out: &mut out, err: &mut err, json: false });
+            (status, String::from_utf8(out).unwrap().contains(&head[..7]), String::from_utf8(err).unwrap())
+        };
+        assert_eq!(listed(), (0, true, String::new()));
+        std::fs::create_dir_all(work_dir()).unwrap();
+        std::fs::write(work_dir().join("note"), "?").unwrap();
+        let (status, there, said) = listed();
+        assert!((status, there) == (1, true) && said.contains("is malformed"), "{said}");
     }
 
     #[test]
