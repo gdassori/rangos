@@ -31,8 +31,8 @@ vt() { doas cat /sys/class/tty/tty0/active; }
 
 
 class Machine(power.Machine):
-    def __init__(self, q, disk):
-        super().__init__(q, disk, ["-nic", "user,model=virtio-net-pci", *q.GUEST_CHECK])
+    def __init__(self, q, disk, extra=()):
+        super().__init__(q, disk, ["-nic", "user,model=virtio-net-pci", *extra])
 
     def type(self, text):
         for c in text:
@@ -339,7 +339,7 @@ doas sh -c "cat /root/log > $f; rm /root/log; chattr +a $f"; try RESTORED
 
 
 def main(q, image):
-    m = Machine(q, image)
+    m = Machine(q, image, q.GUEST_CHECK)
     try:
         if m.start("the installed disk") and m.login():
             words = files(m)
