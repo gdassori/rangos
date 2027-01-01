@@ -852,7 +852,8 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         (Some(_), Ok(to)) => to,
         (Some(h), Err(_)) => return Err(unchanged(h.advice())),
     };
-    if halted.is_some() {
+    let cut_off = halted.is_none() && update::cut_off().map_err(unchanged)?;
+    if halted.is_some() || cut_off {
         apk_ended(io).map_err(unchanged)?;
     }
     let mut b = look_commit().map_err(|e| e.replacen("ao: ", "", 1))?;
@@ -861,7 +862,6 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         return Err(unchanged(format!("{0} is only being tried: keep it (ao try --promote {0}) or remove it (ao rm {0}) first", tried.join(" "))));
     }
     if halted.is_none() {
-        let cut_off = update::cut_off().map_err(unchanged)?;
         crate::diff::drift().map_err(|e| format!("{e}{}; {UNCHANGED}", if cut_off { ". An update was cut off: rang update apply finishes and records it" } else { "" }))?;
         if cut_off {
             // It had changed nothing, or all of it is recorded. What it began with would be
@@ -1153,7 +1153,7 @@ fn damaged_pkgs() -> Result<BTreeSet<String>, String> {
     Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
 }
 
-/// Waits for the apk of a run that was killed: it works on alone, and what its database says
+/// Waits for the apk of a run that was killed, a rollback or an update: it works on alone, and what its database says
 /// before it has ended is not what the system will be. apk holds a lock of its own.
 fn apk_ended(io: &mut Io) -> Result<(), String> {
     let Some(lock) = apk_db("lock") else { return Ok(()) };

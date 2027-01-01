@@ -265,7 +265,10 @@ design (9, 6); views (7).
   replaces the pruning by `rang gc` and by a job in D05.1.
 - `rang update apply` (T11.17) downloads into a directory of its own, which it removes. It hands
   the packages over to that cache before the first change, so that they are there after an
-  update that was cut off too, and tidies it at the end like every other operation.
+  update that was cut off too, and tidies it at the end like every other operation. Each
+  file gets its name there only when it is whole and on the disk. A rollback after an update
+  that was cut off waits for an apk that is still at work, and then ends that update's note if
+  the system is what its last commit says.
 - The watcher of a full disk (T04.6) may empty that directory. Nothing refills it unasked:
   `rang generations` marks what needs the network, `rang rollback` names the packages.
 - Finding F90 (b): apk ends with 0 when the boot image could not be made. `ao`, `rang apply` and
