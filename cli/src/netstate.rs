@@ -32,7 +32,6 @@
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -275,14 +274,7 @@ impl Service {
     fn start_monitor(&mut self) {
         let mut command = Command::new(&self.places.monitor);
         command.args(["--system", "--profile"]).args(NM_SIGNALS).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        // It ends with this process, however this one ends.
-        // SAFETY: prctl is a plain system call, safe between fork and exec.
-        unsafe {
-            command.pre_exec(|| {
-                prctl(PR_SET_PDEATHSIG, SIGTERM);
-                Ok(())
-            });
-        }
+        crate::sub::ends_with_us(&mut command);
         match command.spawn() {
             Ok(child) => self.monitor = Some(Monitor { child, lines: Lines::default(), since: Instant::now(), listens: false }),
             Err(_) => self.retry_later(),
@@ -556,7 +548,6 @@ extern "C" {
     fn bind(fd: c_int, addr: *const SockaddrNl, len: c_uint) -> c_int;
     fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
     fn poll(fds: *mut PollFd, n: std::ffi::c_ulong, timeout: c_int) -> c_int;
-    fn prctl(option: c_int, ...) -> c_int;
 }
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
@@ -568,8 +559,6 @@ const GROUPS: u32 = 0x1 | 0x10 | 0x100;
 /// IFF_UP and IFF_RUNNING: switched on, and with a carrier.
 const UP_RUNNING: c_uint = 0x1 | 0x40;
 const POLLIN: i16 = 1;
-const PR_SET_PDEATHSIG: c_int = 1;
-const SIGTERM: std::ffi::c_ulong = 15;
 
 /// The interfaces that are up, have a carrier and a usable address.
 fn with_address() -> io::Result<Vec<String>> {
