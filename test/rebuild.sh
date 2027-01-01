@@ -4,7 +4,8 @@
 #
 # test/rebuild.py starts the live medium once with two blank disks: it installs the first machine,
 # changes it, tries what must be refused with the second disk, and installs that one from the
-# repository of the first. Then the second machine is started. The clauses of the Done-check start
+# repository of the first on a git server. Then the first disk is made blank and installed from the
+# bundle of its own repository. Both new machines are started. The clauses of the Done-check start
 # "Done-check".
 #
 # Secrets (F30) are in mode-600 files under out/test, removed at the end; the login of the git

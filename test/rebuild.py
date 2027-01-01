@@ -1,10 +1,12 @@
 """T11.19 (D11.10): a machine installed from the /etc repository of another one. Run by
 test/rebuild.sh in the QEMU container (test/qemu.py drive /image/<medium> /work/test/rebuild.py).
 
-One start of the live medium with two blank disks, and one start of the second disk. The first
-disk is the old machine: installed, then changed inside its own root, as `ao` and an editor
-do. Its repository goes out as the bundle root makes there, and by a push to the git server here (the
-one of test/remote.py), which wants a login; beside it are some made of it that must be refused.
+One start of the live medium with two blank disks. The first disk is the old machine: installed,
+then changed inside its own root, as `ao` and an editor do. Its repository goes out as the bundle
+root makes there, and by a push to the git server here (the one of test/remote.py), which wants a
+login; beside it are some made of it that must be refused. The second disk is installed from the
+server; then the first one is made blank again and installed from the bundle, for which the old machine
+is not needed any more. Both are started.
 """
 import os
 import re
@@ -69,6 +71,11 @@ shut() { sync; umount /tmp/m/proc /tmp/m/dev /tmp/m/boot/efi /tmp/m && cryptsetu
 list() {
 	(cd /tmp/m/etc && find . -path ./.git -prune -o -type f -print | while read -r f; do echo "$(sha256sum < "$f" | cut -c1-20) $(stat -c '%a %u:%g' "$f") $f"; done
 	find . -path ./.git -prune -o -type l -print | while read -r f; do echo "$(readlink "$f") - - $f"; done) | sort -k4
+}
+# The opened disk beside the old machine: the files of /etc that differ, and the lock.
+compare() {
+	list > /tmp/new.list; diff /tmp/old.list /tmp/new.list | grep '^[-+][^-+]' | awk '{ print substr($1, 1, 1) $4 }' | sort | xargs echo "DIFF:"
+	cmp /tmp/old.lock /tmp/m/etc/apk/world.lock; echo "LOCK: $?"
 }
 answers() { printf '%s\n' "disk = \"$1\"" "confirm_name = \"${1#/dev/}\"" 'passphrase_file = "/tmp/pass"' "hostname = \"$2\"" 'user_password_file = "/tmp/userpass"' 'serial_console = "yes"'; }
 """
@@ -182,6 +189,18 @@ cmp {NEW} /dev/zero 2>&1 | sed 's/^/CMP: /'; ls /tmp | sed 's/^/TMP: /'
     check("at the terminal git asks for the login, and only a yes erases the disk", field(out, "RC") == "1" and f"its last commit: {commit}" in out and "that was no yes" in out and "EOF on" in field(out, "CMP"), out)
 
 
+def the_same(out, said):
+    """What `compare` found on a new machine, and what the installer said of it."""
+    check("Done-check: the same world.lock, and the installer says so", field(out, "LOCK") == "0" and "world.lock: the same as in the repository" in said, out)
+    product = re.search(r"(\w+)/secrets/db.key", field(out, "DIFF"))
+    product = product.group(1) if product else "?"
+    here = {"fstab", "hostname", "kernel/cmdline", "shadow", *(f"{product}/secrets/{role}.{part}" for role in ("PK", "KEK", "db") for part in ("key", "crt"))}
+    want = {f"{sign}./{f}" for f in here | {"app.conf"} for sign in "+-"}
+    # The machine id, the SSH host keys (made at its first start) and the backups of the account tools (X22).
+    differ = {d for d in field(out, "DIFF").split() if not re.fullmatch(r"[+-]\./(machine-id|shadow-|ssh/ssh_host_\w+_key(\.pub)?)", d)}
+    check("Done-check: the same /etc, file by file with modes and owners, but for what is this machine's own", differ == want, f"more: {differ - want}, missing: {want - differ}\n{out}")
+
+
 def the_new_one(m, port, commit, old):
     out = m.run(rf"""
 leaks() {{ cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr -c 'a-f0-9' '\n' | grep -cF -f /tmp/needle; }}
@@ -191,9 +210,7 @@ private_install installer run --answers /tmp/new.toml --from https://10.0.2.2:{p
 : > /tmp/stop; wait; echo "LEAKS: $(sort -u /tmp/leaks | xargs) in $(wc -l < /tmp/leaks)"
 sed 's/^/new| /' /tmp/o; echo "LOG: $(grep -cF -f /tmp/needle /tmp/o)"
 open {NEW}
-list > /tmp/new.list; diff /tmp/old.list /tmp/new.list | grep '^[-+][^-+]' | awk '{{ print substr($1, 1, 1) $4 }}' | sort | xargs echo "DIFF:"
-grep ' ./app.conf$' /tmp/new.list | sed 's/^/APP: /'
-cmp /tmp/old.lock /tmp/m/etc/apk/world.lock; echo "LOCK: $?"; echo "HOME: $(stat -c '%a %u:%g' /tmp/m/home/{os.environ["LOGIN_USER"]})"
+compare; grep ' ./app.conf$' /tmp/new.list | sed 's/^/APP: /'; echo "HOME: $(stat -c '%a %u:%g' /tmp/m/home/{os.environ["LOGIN_USER"]})"
 echo "SHADOW: $(awk -F: '$2 !~ /^[!*]/ {{ print $1 }}' /tmp/m/etc/shadow | xargs)"
 echo "LEFT: $(ls -A /tmp/m | grep -c rebuild) $(ls -A /tmp | grep -c '^tmp\.')"
 echo "DISK: $(tr '\0' '\n' < /dev/mapper/test | grep -cF -f /tmp/needle)"
@@ -203,14 +220,7 @@ shut
     print("\n".join("  | " + line for line in said.split("\n") if not line.startswith("(")))
     if not check("Done-check: installer run --from <git url> on a blank disk ends well", field(out, "INSTALLED") == "0" and field(out, "OPEN") == "0", out):
         return False
-    check("Done-check: the same world.lock, and the installer says so", field(out, "LOCK") == "0" and "world.lock: the same as in the repository" in said, out)
-    product = re.search(r"(\w+)/secrets/db.key", field(out, "DIFF"))
-    product = product.group(1) if product else "?"
-    here = {"fstab", "hostname", "kernel/cmdline", "shadow", *(f"{product}/secrets/{role}.{part}" for role in ("PK", "KEK", "db") for part in ("key", "crt"))}
-    want = {f"{sign}./{f}" for f in here | {"app.conf"} for sign in "+-"}
-    # The machine id, the SSH host keys (made at its first start) and the backups of the account tools (X22).
-    differ = {d for d in field(out, "DIFF").split() if not re.fullmatch(r"[+-]\./(machine-id|shadow-|ssh/ssh_host_\w+_key(\.pub)?)", d)}
-    check("Done-check: the same /etc, file by file with modes and owners, but for what is this machine's own", differ == want, f"more: {differ - want}, missing: {want - differ}\n{out}")
+    the_same(out, said)
     check("a file whose mode git does not keep is the same, readable by all, and named", " 644 0:0 ./app.conf" in field(out, "APP") and re.search(r"only in the repository: .*app\.conf", said), out)
     check("a .gitattributes of the repository changes no byte of a file", "./motd" not in field(out, "DIFF") and "./.gitattributes" not in field(out, "DIFF"), out)
     check("the home is made as on the old machine", field(out, "HOME") == field(old, "HOME") != "", out)
@@ -221,16 +231,37 @@ shut
     return field(out, "SHUT") == "0"
 
 
-def its_first_start(q, commit, old):
-    m = power.Machine(q, "/image/extra-disk2.img", ["-nic", "user,model=virtio-net-pci"])
+def from_the_bundle(m, commit):
+    """By the other name of the command, and with the bundle as the only source of /etc."""
+    out = m.run(rf"""
+head -c {1536 << 20} /dev/zero > {OLD}; sync; cmp {OLD} /dev/zero 2>&1 | sed 's/^/CMP: /'
+answers {OLD} bundled > /tmp/bundled.toml; printf 'from = "/tmp/etc.bundle"\nfrom_commit = "{commit}"\n' >> /tmp/bundled.toml
+private_install rang rebuild --answers /tmp/bundled.toml </dev/null > /tmp/o 2>&1; echo "INSTALLED: $?"
+sed 's/^/bundled| /' /tmp/o
+open {OLD}
+compare
+shut
+""", 2 * LIMIT)
+    said = remote.said(out, "bundled")
+    print("\n".join("  | " + line for line in said.split("\n") if not line.startswith("(")))
+    if not check("Done-check: rang rebuild with the bundle of the old machine, on a disk that is blank, ends well",
+                 "EOF on" in field(out, "CMP") and OLD in field(out, "CMP") and field(out, "INSTALLED") == "0" and field(out, "OPEN") == "0", out):
+        return False
+    the_same(out, said)
+    return field(out, "SHUT") == "0"
+
+
+def its_first_start(q, disk, name, commit, old):
+    print(f"# the first start of {name}", flush=True)
+    m = power.Machine(q, disk, ["-nic", "user,model=virtio-net-pci"])
     try:
         asked = m.vm.wait_for(r"[Pp]assphrase.*:", 60 * SLOW)
         m.vm.send(m.q.secret_from("PASSPHRASE_FILE") + "\n")
-        if not check("Done-check: the new machine starts from its own disk", asked and m.vm.wait_for(r"new login:", 60 * SLOW), m.vm.text()[-3000:]) or not m.login():
+        if not check("Done-check: the new machine starts from its own disk", asked and m.vm.wait_for(rf"{name} login:", 60 * SLOW), m.vm.text()[-3000:]) or not m.login():
             return
         out = m.run(rf"""
 g() {{ doas git -C /etc "$@"; }}
-doas /usr/libexec/os/ao-priv diff; echo "DIFF: $?"  # what rang diff names for all of it
+doas rang diff > /tmp/diff 2>&1; echo "DIFF: $? $(wc -c < /tmp/diff)"; cat /tmp/diff  # root: nothing is left out
 echo "NAME: $(hostname)"; echo "LOCK: $(sha256sum < /etc/apk/world.lock | cut -d' ' -f1)"
 echo "STATUS: $(g status --porcelain | wc -l)"; echo "OWN: $(g diff --name-only {commit} HEAD | xargs)"; echo "COUNT: $(g rev-list --count HEAD)"
 i=0; until [ -s /etc/ssh/ssh_host_ed25519_key.pub ] || [ $i -ge {int(30 * SLOW)} ]; do i=$((i + 1)); sleep 1; done
@@ -238,9 +269,9 @@ echo "ID: $(cat /etc/machine-id)"; echo "KEY: $(cut -d' ' -f2 /etc/ssh/ssh_host_
 echo "UUIDS: $(grep -o 'UUID=[^[:space:]]*' /etc/fstab | xargs)"; echo "REAL: $(doas blkid | grep -o ' UUID="[^"]*"' | tr -d '" ' | xargs)"
 echo "RUNS: $(echo $(jq -n 1) $(doas -n /usr/bin/uptime >/dev/null 2>&1; echo $?) $(command -v age) $(cat /etc/motd) $(ls /etc/securetty 2>&1 | grep -c 'No such'))"
 """, 180)
-        check("Done-check: rang diff is clean on the first start", field(out, "DIFF") == "0", out)
+        check("Done-check: rang diff is clean on the first start", field(out, "DIFF") == "0 0", out)
         check("Done-check: the world.lock is still that of the old machine", field(out, "LOCK") == field(old, "LOCK").split()[0], out)
-        check("Done-check: the name that was asked for", field(out, "NAME") == "new", out)
+        check("Done-check: the name that was asked for", field(out, "NAME") == name, out)
         uuids = field(out, "UUIDS").split()
         check("Done-check: new UUIDs, those of this disk", len(uuids) == 2 and set(uuids) <= set(field(out, "REAL").split()) and not any(u in field(old, "OWN") for u in uuids), out)
         check("Done-check: a new machine id and new SSH host keys", all(len(field(out, k)) >= 32 and field(out, k) not in field(old, "OWN") for k in ("ID", "KEY")), out)
@@ -254,7 +285,7 @@ def main(q, image):
     port = serve()
     m = Medium(q, image)
     old = commit = ""
-    ready = False
+    ready = []
     try:
         if prepare(m, port):
             old = the_old_one(m, port)
@@ -262,11 +293,14 @@ def main(q, image):
             if commit:
                 repositories()
                 refused(m, port, commit)
-                ready = the_new_one(m, port, commit, old)
+                if the_new_one(m, port, commit, old):
+                    ready.append(("/image/extra-disk2.img", "new"))
+                if from_the_bundle(m, commit):
+                    ready.append(("/image/extra-disk.img", "bundled"))
         check("the login of the server was never on the screen", NEEDLE not in m.vm.text())
     finally:
         m.vm.close()
-    if ready:
-        its_first_start(q, commit, old)
+    for disk, name in ready:
+        its_first_start(q, disk, name, commit, old)
     print("rebuild.py: the end", flush=True)
-    return 0 if ready and not power.fails else 1
+    return 0 if len(ready) == 2 and not power.fails else 1
