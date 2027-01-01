@@ -761,9 +761,6 @@ fn keys_rows_that_are_not_available_yet() {
         let step = st.key(Key::Enter, Some(&loaded));
         (before, step, st.footer(), st.text.clone())
     };
-    let (before, step, after, _) = on("keys");
-    assert_eq!(before, format!("Enter  not available yet: run {} keys", fx.path("usr/bin/rang")));
-    assert_eq!((step, after.as_str()), (Step::Stay, "rang keys does nothing in this version: nothing was run"));
     let (before, step, after, _) = on("lock");
     assert_eq!(before, "Enter  nothing: no command is defined for this row yet");
     assert_eq!((step, after.as_str()), (Step::Stay, "no command is defined for this row yet"));
@@ -786,7 +783,7 @@ fn keys_rows_that_are_not_available_yet() {
     assert_eq!(state::kind_text(&st.rows[0].0.row), "program \u{b7} user");
     // The note is gone with the next key.
     let mut st = State::new(false, false);
-    typed(&mut st, &loaded, "keys");
+    typed(&mut st, &loaded, "lock");
     st.key(Key::Enter, Some(&loaded));
     assert!(st.note.is_some());
     st.key(Key::Char('s'), Some(&loaded));
@@ -1139,8 +1136,8 @@ fn plain_enter_runs_the_first_row_and_a_number_another() {
     let (_, out, _) = plain_with(&fx, Opts::default(), b"tmux\n", false, Err("No such file or directory (os error 2)".into()));
     assert_eq!(out, format!("> \ncannot run {tmux}: No such file or directory (os error 2)\n> \n"));
     // Nothing typed, nothing matched, a row that is not available yet, a note.
-    let (_, out, ran) = plain(&fx, b"\nnothing-like-this\nkeys\napt\n\t");
-    assert_eq!(out, "> \n> \nno match; a line for the agent starts with ?\n> \nrang keys does nothing in this version: nothing was run\n> \nuse: ao <package>\n> \nno match\n> \n");
+    let (_, out, ran) = plain(&fx, b"\nnothing-like-this\nlock\napt\n\t");
+    assert_eq!(out, "> \n> \nno match; a line for the agent starts with ?\n> \nno command is defined for this row yet\n> \nuse: ao <package>\n> \nno match\n> \n");
     assert!(ran.is_empty());
     // An alias: the line becomes the real name, and the next Enter runs it.
     let (_, out, ran) = plain(&fx, b"fdfind -e rs\n\n");
@@ -1320,4 +1317,111 @@ fn plain_output_is_sanitised() {
         }
     }
     fx.assert_no_pwn();
+}
+
+// ---- the desktop (T08.18) ---------------------------------------------------------------
+
+/// The launcher's own window: the typed line over the fin, the rows, what Enter does, the
+/// status fields; the colours are entries of the palette `rang theme` writes for it.
+#[test]
+fn desktop_the_card_fills_its_window() {
+    let mut st = picture();
+    let agent = Row::new(Kind::Agent, "Ask one", "di", false, Target::Agent);
+    st.rows.push((Hit { row: agent, class: None }, Ok(Action::Run { argv: vec!["/usr/bin/rang".into()], terminal: true, confirm: false })));
+    let (w, h) = draw::CARD;
+    let drawn = |st: &State| {
+        let area = ratatui::layout::Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        let cursor = draw::card(&mut buf, area, st, STATUS);
+        assert_clean(&buf);
+        (buf, cursor)
+    };
+    let (buf, cursor) = drawn(&st);
+    let got = lines(&buf);
+    let hairline = "\u{2500}".repeat(70);
+    let row = |mark: &str, name: &str, description: &str, kind: &str, n: u8| format!(" {mark} {name:<13}  {description:<33}  {kind:>13}  Alt+{n}   ");
+    let want = [
+        " ".repeat(76),
+        format!("{:<76}", "   \u{276f} diff"),
+        "\u{2501}".repeat(76),
+        row("\u{258e}", "diff", "Compare files line by line", "program", 1),
+        row(" ", "disk", "Usage per filesystem", "view", 2),
+        row(" ", "display", "Scale and brightness", "system", 3),
+        row(" ", "dig", "DNS lookup utility", "install \u{b7} apk", 4),
+        row(" ", "difftastic", "Structural diff that understan...", "install \u{b7} apk", 5),
+        format!("   {hairline}   "),
+        row(" ", "Ask one", "di", "agent", 6),
+    ];
+    assert_eq!(got[..10], want);
+    assert_eq!(got[14], "\u{2500}".repeat(76));
+    assert_eq!(got[15], format!("   {:<35}{}   ", "Enter  run /usr/bin/diff", "Alt+Enter in a terminal   Esc clear"));
+    assert_eq!(got[16].trim(), STATUS);
+    assert_eq!(cursor, (7, 1));
+    // The fin goes through its whole gradient, and no text is on it or in its colours.
+    assert_eq!((buf[(0, 2)].fg, buf[(75, 2)].fg), (Color::Indexed(232), Color::Indexed(255)));
+    let of_fin = |c: Color| matches!(c, Color::Indexed(232..));
+    for y in 0..h {
+        for x in 0..w {
+            let cell = &buf[(x, y)];
+            assert!(!of_fin(cell.bg) && (!of_fin(cell.fg) || "\u{276f}\u{2501}\u{258e}".contains(cell.symbol())), "({x}, {y})");
+        }
+    }
+    // On the selected row there is one colour of text; the typed letters are underlined.
+    assert!((4..75).all(|x| buf[(x, 3)].fg == Color::Reset && buf[(x, 3)].bg == Color::Indexed(16)));
+    assert!(buf[(3, 3)].modifier.contains(Modifier::UNDERLINED) && !buf[(5, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!((buf[(3, 4)].fg, buf[(5, 4)].fg, buf[(19, 4)].fg), (Color::Indexed(19), Color::Reset, Color::Indexed(18)));
+
+    // A long argv takes lines from the list, the selected row stays; so does what there is to say.
+    st.rows[0].1 = Ok(Action::Run { argv: vec!["/usr/bin/diff".into(), "x".repeat(150)], terminal: true, confirm: false });
+    st.notices = vec!["The disk is full.".into()];
+    let got = lines(&drawn(&st).0);
+    assert!(got[13].starts_with("   Enter  run /usr/bin/diff xxx") && got[3].contains("The disk is full.") && got[4].starts_with(" \u{258e} diff"), "{got:#?}");
+    // Every key of the table is there, with the name it has on the desktop.
+    st.help = true;
+    st.notices.clear();
+    let got = lines(&drawn(&st).0);
+    assert!(got[7].starts_with("   Alt+Enter ") && got[11].starts_with("   F1 "), "{got:#?}");
+    assert!(got[10].ends_with(&format!("{:<53}   ", "clear the box; in an empty box: hide")) && !got[15].contains("Esc"), "{got:#?}");
+    // So they are when there is nothing else to show.
+    let mut st = State::new(false, false);
+    let got = lines(&drawn(&st).0);
+    assert!(got[3].contains("Type the name of a program") && got[5].starts_with("   Tab ") && got[13].starts_with("   F1 "), "{got:#?}");
+    // The line at the bottom says what the two keys do now: another thing than with a line typed.
+    assert!(got[15].ends_with("  Alt+Enter a shell   Esc hide   "), "{got:#?}");
+    // A question has the footer for itself.
+    st.choice = Some(Choice::Confirm(Request { argv: vec!["/usr/bin/swaymsg".into(), "exit".into()], kind: "system", key: "log out".into(), line: String::new(), then: None }));
+    assert_eq!(lines(&drawn(&st).0)[15].trim(), "run /usr/bin/swaymsg exit? [y/N]");
+    // A window that somebody made too small still has the line.
+    let area = ratatui::layout::Rect::new(0, 0, 30, 5);
+    let mut buf = Buffer::empty(area);
+    draw::card(&mut buf, area, &picture(), STATUS);
+    assert!(lines(&buf)[0].starts_with("> di"));
+}
+
+/// An application with a window of its own is started, not run in a terminal, unless `Alt+Enter`
+/// says so; and the end of the session asks.
+#[test]
+fn desktop_an_application_is_opened_and_log_out_asks() {
+    let fx = basic("skin-desktop");
+    fx.programs(&["viewer", "swaymsg"]);
+    fx.file("usr/share/applications/viewer.desktop", &desktop("Viewer", "viewer %u", "Terminal=false\n"));
+    let setup = Setup { sources: fx.sources(true), ..fx.setup() };
+    let loaded = setup.load();
+    let request = Request { argv: vec![fx.path("usr/bin/viewer"), "a b".into()], kind: "app", key: "viewer".into(), line: "viewer 'a b'".into(), then: None };
+    for (key, want) in [(Key::Enter, Step::Open(request.clone())), (Key::AltEnter, Step::Run(request.clone()))] {
+        let mut st = State::new(false, false);
+        typed(&mut st, &loaded, "viewer 'a b'");
+        assert_eq!(st.footer(), format!("Enter  run {} 'a b'", fx.path("usr/bin/viewer")));
+        assert_eq!(st.key(key, Some(&loaded)), want);
+    }
+    // It needs no terminal, so a suspended program is not in its way; one in a terminal is.
+    let mut st = State::new(false, false);
+    st.job = Some("top".into());
+    typed(&mut st, &loaded, "viewer 'a b'");
+    assert_eq!(st.key(Key::AltEnter, Some(&loaded)), Step::Stay);
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Open(request));
+    let mut st = State::new(false, false);
+    typed(&mut st, &loaded, "log out");
+    assert_eq!(st.key(Key::Enter, Some(&loaded)), Step::Stay);
+    assert!(matches!(st.key(Key::Char('y'), Some(&loaded)), Step::Run(r) if r.argv == [fx.path("usr/bin/swaymsg"), "exit".into()]));
 }

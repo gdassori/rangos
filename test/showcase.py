@@ -139,7 +139,7 @@ def confirm(lines):
     return [
         rows_check(lines, DISK_ROW, 1, "`df -P -h` (device, three sizes, a percentage, a mount point)"),
         ("the confirmation is open, named after the button", "┌ Confirm: Unmount ─" in text),
-        ("it asks before running", "Run this command?" in text),
+        ("it asks before running", "Run this command as root?" in text),
         ("it shows the command as it would run, one argument per word", bool(argv)),
         ("the argument is the mount point of the selected row",
          bool(argv) and len(selected) == 1 and selected[0].endswith(" " + argv.group(1))),

@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -12,6 +12,15 @@ CMD=${1:-}
 # die <message> [<exit code>]
 die() { echo "build.sh: $1" >&2; exit "${2:-1}"; }
 
+# T09.11: only an explicit build flag may produce an image with serial root autologin.
+# Do not silently interpret a misspelled value as either mode.
+TEST_IMAGE=${TEST_IMAGE-0}
+case "$TEST_IMAGE" in
+  0|1) ;;
+  *) die "TEST_IMAGE must be 0 (release, default) or 1 (test)" 2 ;;
+esac
+export TEST_IMAGE
+
 # D02.6: the build is reproducible. Everything it installs, in the image and in the build
 # container, is named in a lock file with the SHA-256 of its .apk:
 #   - the image's packages in the variant's lock (LOCK_FILE, recipe.conf);
@@ -21,7 +30,7 @@ die() { echo "build.sh: $1" >&2; exit "${2:-1}"; }
 #     the module indexes, and its sed, awk and find run all through this script).
 # `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
 # the variants; a file there is used only if its SHA-256 is the lock's.
-BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools mtools rust systemd-efistub tar ukify xorriso xz zstd"
+BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools minisign mtools rust systemd-efistub tar ukify xorriso xz zstd"
 TOOLS_LOCK=recipe/tools.lock
 APK_CACHE=out/.cache/apk
 
@@ -66,7 +75,7 @@ verify_alpine_keys() {
 # may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
 RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST OVERLAYS INITRD_COMPRESS"
 RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE"
-VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT"
+VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT INITRD_COMPRESS"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
 # D01.8, D02.8 (docs/versions.md): the release channels. PRODUCT_VERSION is X.Y.Z, or
 # X.Y.0-beta.N, which only the beta channel may carry.
@@ -91,8 +100,44 @@ enable() {
   ln -sf "/etc/init.d/$2" "$OUT/rootfs/etc/runlevels/$1/$2"
 }
 
-# render_os_release: fill templates/os-release.in from the recipe and the build's one
-# timestamp (need_epoch) into out/os-release.
+# zone_names <zoneinfo directory>: every time zone, a line each: name, a tab, the code of its
+# country, a tab, the country; the two are empty for a name that is another one's or no country's.
+# In the order of zone.tab, which puts the main zone of nearly every country first.
+zone_names() {
+  [ -s "$1/zone.tab" ] && [ -s "$1/iso3166.tab" ] && [ -f "$1/UTC" ] || return 1
+  (cd "$1" && find . -type f -o -type l) | sed -n 's|^\./\([A-Z].*\)$|\1|p' | grep -vx Factory | LC_ALL=C sort |
+    awk -F '\t' '
+      /^#/ { next }
+      FILENAME ~ /iso3166/ { name[$1] = $2; next }
+      FILENAME ~ /zone\.tab$/ { row[++n] = $3; code[$3] = $1; next }
+      { there[$1]; other[++m] = $1 }
+      END {
+        for (i = 1; i <= n; i++) if (row[i] in there) print row[i] "\t" code[row[i]] "\t" name[code[row[i]]]
+        for (i = 1; i <= m; i++) if (!(other[i] in code)) print other[i] "\t\t"
+      }' "$1/iso3166.tab" "$1/zone.tab" -
+}
+
+# desktop_packages: what an installed system needs for the desktop (T08.22), a package per line:
+# those of the variant without what core-hw has and without greetd, which the installer gives
+# every system for its login and which must stay when the desktop goes.
+desktop_packages() {
+  for p in $PACKAGES_desktop; do
+    case " $PACKAGES_core_hw greetd " in *" $p "*) ;; *) echo "$p" ;; esac
+  done
+}
+
+# build_id: what this tree is, for BUILD_ID of os-release (T11.5): the commit, followed by
+# -dirty if anything in the tree is not as that commit has it, or "unknown" where there is no
+# git, or only that of a directory above this one. Like the time (need_epoch) it is worked
+# out off Alpine and handed over.
+build_id() {
+  id=$(git rev-parse HEAD 2>/dev/null) && up=$(git rev-parse --show-prefix) && [ -z "$up" ] || { echo unknown; return; }
+  changes=$(git --no-optional-locks status --porcelain --untracked-files=normal) && [ -z "$changes" ] || id=$id-dirty
+  echo "$id"
+}
+
+# render_os_release: fill templates/os-release.in from the recipe, the build's one
+# timestamp (need_epoch) and build_id into out/os-release.
 render_os_release() {
   mkdir -p "$OUT"
   # Capitalized codename for PRETTY_NAME, e.g. betta -> Betta.
@@ -101,6 +146,7 @@ render_os_release() {
     -e "s|@PRODUCT_VERSION@|$PRODUCT_VERSION|g" -e "s|@PRODUCT_CODENAME@|$PRODUCT_CODENAME|g" \
     -e "s|@PRODUCT_CODENAME_CAP@|$codename_cap|g" -e "s|@VARIANT@|$VARIANT|g" \
     -e "s|@CHANNEL@|$CHANNEL|g" -e "s|@BUILD_DATE@|$EPOCH|g" \
+    -e "s|@BUILD_ID@|${BUILD_ID:-$(build_id)}|g" \
     templates/os-release.in > "$OUT/os-release"
 }
 
@@ -161,6 +207,8 @@ check_file() {
         if (!(vn in seen)) fail(fname ":" NR ": undefined variable $" vn " referenced by " key)
         rest = substr(rest, RSTART + RLENGTH)
       }
+      if (key == "CMDLINE" && index(val, "os.test"))
+        fail(fname ":" NR ": os.test is reserved for TEST_IMAGE=1, not CMDLINE")
       if (key == "PRODUCT_ID" && val !~ /^[a-z][a-z0-9_-]*$/) fail(fname ":" NR ": bad value for PRODUCT_ID")
       if (key == "ALPINE_BRANCH" && val !~ /^v[0-9]+\.[0-9]+$/) fail(fname ":" NR ": bad value for ALPINE_BRANCH")
       if ((key == "BOOT_TRIES" || key == "IMAGE_SERIAL") && val !~ /^[0-9]+$/) fail(fname ":" NR ": bad value for " key)
@@ -466,21 +514,25 @@ lock() {
 }
 
 efi() {
-  [ -f "$OUT/initrd.img" ] && [ -f "$OUT/kernel/vmlinuz" ] || rootfs
+  { [ -f "$OUT/initrd.img" ] && [ -f "$OUT/kernel/vmlinuz" ]; } || rootfs || return 1
   need_epoch
   install_tools
   rm -f "$OUT/$PRODUCT_ID.efi"
   render_os_release
+  image_cmdline=$CMDLINE
+  [ "$TEST_IMAGE" != 1 ] || image_cmdline="$image_cmdline os.test=1"
   # The EFI stub and ukify are the locked ones, the sections go in ukify's own fixed order,
   # and the only time in the file is SOURCE_DATE_EPOCH (D02.6).
   ukify build --linux "$OUT/kernel/vmlinuz" --initrd "$OUT/initrd.img" \
-    --cmdline "$CMDLINE" --os-release "@$OUT/os-release" \
+    --cmdline "$image_cmdline" --os-release "@$OUT/os-release" \
     --output "$OUT/$PRODUCT_ID.efi" || die "ukify failed"
   echo "built $OUT/$PRODUCT_ID.efi"
 }
 
 iso() {
-  [ -f "$OUT/$PRODUCT_ID.efi" ] || { rootfs && efi; }
+  # Never wrap a pre-existing test UKI in a release ISO (or the reverse). The
+  # rootfs and kernel can be reused; the UKI must be built in the requested mode.
+  efi || return 1
   need_epoch
   install_tools
   esp=$OUT/.esp.img
@@ -495,13 +547,15 @@ iso() {
     || die "mkfs.vfat failed"
   mmd -i "$esp" ::EFI ::EFI/BOOT
   mcopy -i "$esp" "$OUT/$PRODUCT_ID.efi" ::EFI/BOOT/BOOTX64.EFI
-  # UEFI only: El Torito EFI entry + the same ESP as a GPT partition (hybrid, dd-able).
+  # UEFI only. One copy of the ESP, found in two ways: through the El Torito entry on a CD,
+  # and on a USB stick written with dd through a GPT with a protective MBR, whose GUIDs
+  # xorriso makes from SOURCE_DATE_EPOCH (F136, test/usb-stick.sh).
   tree=$OUT/.isotree; rm -rf "$tree"; mkdir -p "$tree"
   mkdir -p "$tree/EFI"; cp "$esp" "$tree/EFI/esp.img"
   # xorriso records the times of the files it is given: the epoch, not when they were made.
   find "$tree" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $tree"
   xorriso -as mkisofs -V "$label" -o "$OUT/$PRODUCT_ID.iso" \
-    -eltorito-platform efi -e EFI/esp.img -no-emul-boot -isohybrid-gpt-basdat \
+    -eltorito-platform efi -e EFI/esp.img -no-emul-boot -efi-boot-part --efi-boot-image \
     "$tree" >/dev/null 2>&1 || die "xorriso failed"
   rm -rf "$esp" "$tree"
   echo "built $OUT/$PRODUCT_ID.iso"
@@ -523,12 +577,27 @@ sbom() {
   )
 }
 
+# first_programs <name>...: in the second build of verify-root, the programs of the first
+# build are put where this one would have built them. Fails in any other build.
+first_programs() {
+  [ "${BUILD_VERIFY:-}" = root ] || return 1
+  mkdir -p "$OUT/bin" || die "cannot create $OUT/bin"
+  for b in "$@"; do
+    install -m 755 "${OUT%/.verify}/bin/$b" "$OUT/bin/$b" || die "the first build has no program $b"
+  done
+}
+
 # views: run the unit tests, then build the static musl vw and os-launcher (the helper
-# `rang launcher` starts, D08.10) into out/bin/. The output of the unit tests is kept in
+# `rang launcher` starts, D08.10) into out/bin/, and for the desktop vw-gui (D07.4): the other
+# variants neither build nor fetch what only that needs. The output of the unit tests is kept in
 # out/views-test.log: the end-to-end test of a task reads its crate's result there
 # (test/launcher.sh) instead of running the tests a second time.
 # PRODUCT_ID goes to the compiler: `vw catalog` names its directories after it (T07.4).
 views() {
+  views_gui=
+  if [ "$VARIANT" = desktop ]; then views_gui=vw-gui; fi
+  # shellcheck disable=SC2086 # one word or none
+  if first_programs vw os-launcher $views_gui; then return 0; fi
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
@@ -539,19 +608,25 @@ views() {
   # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
   mkdir -p "$OUT/bin" || return 1
   views_log=$PWD/$OUT/views-test.log
-  (cd views && cargo test --release --target "$views_target" > "$views_log" 2>&1) \
+  (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace} > "$views_log" 2>&1) \
     || { cat "$views_log"; return 1; }
   cat "$views_log"
   (cd views && cargo build --release -p vw -p launcher --target "$views_target") || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/os-launcher" "$OUT/bin/os-launcher" || return 1
-  echo "built $OUT/bin/vw $OUT/bin/os-launcher"
+  # By itself, so that vw and os-launcher are built from the same features everywhere.
+  if [ -n "$views_gui" ]; then
+    (cd views && cargo build --release -p vw-gui --target "$views_target") || return 1
+    install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw-gui" "$OUT/bin/vw-gui" || return 1
+  fi
+  echo "built $OUT/bin/vw $OUT/bin/os-launcher${views_gui:+ $OUT/bin/vw-gui}"
 }
 
 # cli: run the unit tests, then build the static musl rang/ao binaries into out/bin/.
 # PRODUCT_ID goes to the compiler: `ao` names its state directories after it, also on the
 # installed system, whose own os-release does not carry it (T05.2).
 cli() {
+  if first_programs rang ao; then return 0; fi
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
@@ -564,8 +639,8 @@ cli() {
 
 # os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
 # binary for every variant, so it always goes to out/bin/os-verify, whatever VARIANT is.
-# os-verify is not in the image yet (its first users are the release tooling and the USB
-# writer), so `all` does not build it and verify/Cargo.lock is not in the SBOM's list.
+# os-verify is not in the image: nothing there uses it (the USB writer needs only minisign,
+# D11.2), so `all` does not build it and verify/Cargo.lock is not in the SBOM's list.
 # --locked: its one registry crate must be exactly what verify/Cargo.lock pins (version
 # and checksum), or the build stops.
 # Not to be confused with `./build.sh verify`, the reproducible-build check (T02.2).
@@ -808,8 +883,8 @@ rootfs() {
   # DEFAULT_USER account (D03.4, T08.8): uid 1000, shell /bin/sh, home /home/$DEFAULT_USER,
   # groups wheel/audio/video/render/netdev (no "input": D03.4). No installer exists yet to
   # create this at install time, so it is baked in at build time instead. Password: locked
-  # (no valid hash) - there is no UI yet to set one, and the only logins before T08.1 are the
-  # os.test=1-gated debug consoles, which never go through password auth.
+  # (no valid hash): nobody logs in on the medium. The two consoles of the screen start their
+  # program without a login (overlay/etc/inittab), and so does the serial line with os.test=1.
   for g in wheel render netdev; do
     chroot "$OUT/rootfs" /bin/busybox addgroup -S "$g" >/dev/null 2>&1 || true
   done
@@ -820,9 +895,11 @@ rootfs() {
   sed -i "s/^$DEFAULT_USER:[^:]*:/$DEFAULT_USER:!:/" "$OUT/rootfs/etc/shadow"
   # adduser (here and in the packages' install scripts) writes today's day number as the
   # date of the last password change: the epoch's day instead (D02.6).
+  # alpine-baselayout gives root an empty password field, with which the login of the serial
+  # line lets in whoever types the name: no account keeps one (F152).
   for f in shadow shadow-; do
     [ -f "$r/etc/$f" ] || continue
-    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
+    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$2 == "" { $2 = "!" } $3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
       && cat "$OUT/.shadow" > "$r/etc/$f" || die "cannot rewrite $r/etc/$f"
   done
   rm -f "$OUT/.shadow"
@@ -878,13 +955,21 @@ rootfs() {
     install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1
   done || { echo "build.sh: cannot install the console map of a layout of cli/data/keyboard/layouts" >&2; return 1; }
   rm -rf "$OUT/rootfs/usr/share/bkeymaps"
-  # apps-sysroot.conf (T05.9, D05.2): tells `ao --app` the mirror/branch to bootstrap
-  # /data/apps/sysroot from, same as the core's recipe.conf.
+  # The time zones (F153, D03.6): of the package tzdata only their names stay in the image, for
+  # the installer to ask with; the data comes to the installed system with the package.
+  zone_names "$OUT/rootfs/usr/share/zoneinfo" > "$OUT/rootfs/usr/share/$PRODUCT_ID/timezones" ||
+    { echo "build.sh: cannot list the time zones of the package tzdata" >&2; return 1; }
+  rm -rf "$OUT/rootfs/usr/share/zoneinfo"
+  # apps-sysroot.conf: the mirror and the branch of recipe.conf, for the installer and
+  # `rang audit` on this medium. Its name is from the apps sysroot it was made for (D05.2).
   mkdir -p "$OUT/rootfs/etc/os"
   sed -e "s|@ALPINE_MIRROR@|$ALPINE_MIRROR|g" -e "s|@ALPINE_BRANCH@|$ALPINE_BRANCH|g" \
     templates/apps-sysroot.conf.in > "$OUT/rootfs/etc/os/apps-sysroot.conf"
   views || { echo "build.sh: views build failed" >&2; return 1; }
   install -m 755 "$OUT/bin/vw" "$OUT/rootfs/usr/bin/vw" || return 1
+  if [ "$VARIANT" = desktop ]; then
+    install -m 755 "$OUT/bin/vw-gui" "$OUT/rootfs/usr/bin/vw-gui" || return 1
+  fi
   # os-launcher (T08.13, D08.10): what `rang launcher` starts.
   install -m 755 "$OUT/bin/os-launcher" "$OUT/rootfs/usr/libexec/os/os-launcher" || return 1
   # The login on the first console of the installed system and the status line of
@@ -892,6 +977,23 @@ rootfs() {
   # so not files of overlay/ (D02.15). On this medium only os-status is used.
   install -m 755 cli/data/session/os-greetd cli/data/session/session-tty cli/data/session/os-status \
     "$OUT/rootfs/usr/libexec/os/" || return 1
+  # The desktop session (T08.3, D08.3; T08.22): the script that starts it, the configuration of
+  # sway and foot, and the packages that make it. On every medium, because the installer copies
+  # them from it, and nothing of it in /etc: the packages have files of their own there. The
+  # wallpaper of each theme (T08.21) is not on core-vm, for its size; `rang theme` names the one
+  # that is there.
+  share=usr/share/$PRODUCT_ID
+  install -d -m 755 "$OUT/rootfs/$share/sway" "$OUT/rootfs/$share/xdg/foot" || return 1
+  if [ "$VARIANT" != core-vm ]; then
+    install -d -m 755 "$OUT/rootfs/$share/wallpaper" &&
+      install -m 644 assets/wallpaper/*.png "$OUT/rootfs/$share/wallpaper/" || return 1
+  fi
+  sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/sway.config > "$OUT/rootfs/$share/sway/config" &&
+    sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/foot.ini > "$OUT/rootfs/$share/xdg/foot/foot.ini" &&
+    sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/launcher.ini > "$OUT/rootfs/$share/xdg/foot/launcher.ini" &&
+    sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/session-sway > "$OUT/rootfs/usr/libexec/os/session-sway" &&
+    chmod 755 "$OUT/rootfs/usr/libexec/os/session-sway" &&
+    desktop_packages > "$OUT/rootfs/$share/desktop.packages" || return 1
   # `rang priv` on the installed system (T06.2, D06.8), which the installer copies: its daemon
   # and the question on console 12, two more names of rang, the service, the rules as shipped,
   # and what an approved command is run with (T03.4, D03.4). No runlevel of this medium has it.
@@ -919,6 +1021,13 @@ rootfs() {
   for sv in $SERVICES_SYSINIT; do enable sysinit "$sv"; done
   for sv in $SERVICES_BOOT; do enable boot "$sv"; done
   for sv in $SERVICES_DEFAULT; do enable default "$sv"; done
+  # OpenRC's cache of what every service depends on, where it looks for one at boot. Without it
+  # each boot reads all the scripts in /etc/init.d first, longer than any service takes to start
+  # (T03.2). OpenRC makes a new one by itself when a file it was made from is newer.
+  chroot "$r" /usr/libexec/rc/bin/rc-depend -u >/dev/null && [ -s "$r/run/openrc/deptree" ] \
+    || die "OpenRC cannot read the dependencies of its services"
+  mkdir -p "$r/var/cache/rc" && mv "$r/run/openrc/deptree" "$r/run/openrc/depconfig" "$r/var/cache/rc/" \
+    && rm -rf "$r/run/openrc" || die "cannot write $r/var/cache/rc"
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
   # Left by the installation above, and no part of the image (D02.6): apk.log is apk's
   # record of it (the build's command line, paths and clock); /etc/machine-id is a random
@@ -943,7 +1052,18 @@ rootfs() {
   # the root filesystem's own, set by the packages and by the lines above. Compression:
   # INITRD_COMPRESS, which names a fixed number of threads.
   touch -d "@$EPOCH" "$OUT/.epoch" || die "cannot create $OUT/.epoch"
-  find "$r" -newer "$OUT/.epoch" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $r"
+  set_times() { find "$r" -newer "$OUT/.epoch" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $r"; }
+  set_times
+  # The font caches (desktop), made again now that the times are set. fontconfig uses a cache
+  # only if the time in it is that of its font directory. The package's script made them as
+  # the fonts were unpacked, with the time of that moment: other bytes in each build, and none
+  # of them ever used (F132).
+  if [ -x "$r/usr/bin/fc-cache" ]; then
+    rm -rf "$r"/var/cache/fontconfig/*
+    chroot "$r" /usr/bin/fc-cache --system-only --force > /dev/null \
+      && [ -n "$(find "$r/var/cache/fontconfig" -type f -name '*.cache-*')" ] || die "cannot make the font caches of $r"
+    set_times
+  fi
   # The catalogue seed: one short entry per command on the image's PATH, which
   # `vw catalog find` reads. The vw built above writes it from the reviewed entries, the
   # descriptions of the commands database and the package descriptions of this root's apk
@@ -954,6 +1074,8 @@ rootfs() {
     --reviewed views/catalog --out "$cat_dir" || die "the catalogue build failed"
   touch -h -d "@$EPOCH" "$cat_dir" "$cat_dir/built.cat" "$cat_dir/built.stamps" || die "cannot set the times of $cat_dir"
   rm -f "$OUT/.epoch" "$OUT/initrd.img"
+  # verify-root compares the root filesystem itself: it needs no archive of it.
+  if [ "${BUILD_VERIFY:-}" = root ]; then return 0; fi
   (cd "$r" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort \
     | cpio -o -H newc --quiet --reproducible > "../.initrd.cpio") || die "cpio failed"
   $INITRD_COMPRESS < "$OUT/.initrd.cpio" > "$OUT/initrd.img" || die "$INITRD_COMPRESS failed"
@@ -961,15 +1083,50 @@ rootfs() {
   echo "built $OUT/initrd.img"
 }
 
-# rootfs_list <dir>: what a root filesystem holds, sorted by path: the mode and time of
-# every entry, the SHA-256 of every file, the target of every link. Not the owner: the
-# off-Alpine side of this script hands out/ to the caller when the container is done.
+# rootfs_list <dir> <list>: writes to <list> what a root filesystem holds, sorted by path: the
+# mode and time of every entry, the SHA-256 of every file, the target of every link. Not the
+# owner: the off-Alpine side of this script hands out/ to the caller when the container is
+# done. No pipes: whatever cannot be read, looked at or written makes it fail, or a list
+# without a file could pass for the list of all of them.
 rootfs_list() {
-  (cd "$1" && {
-    find . -mindepth 1 -exec stat -c '%n mode %a time %Y' {} +
-    find . -type f -exec sha256sum {} + | sed 's/^\([0-9a-f]*\)  \(.*\)$/\2 sha256 \1/'
-    find . -type l | while IFS= read -r p; do echo "$p -> $(readlink "$p")"; done
-  } | LC_ALL=C sort)
+  (cd "$1" \
+    && find . -mindepth 1 -exec stat -c '%n mode %a time %Y' {} + \
+    && find . -type f -exec sha256sum {} + \
+    && find . -type l -exec sh -c 'for p; do t=$(readlink "$p") || exit 1; echo "$p -> $t"; done' sh {} +
+  ) > "$2.read" \
+    && sed 's/^\([0-9a-f]\{64\}\)  \(.*\)$/\2 sha256 \1/' "$2.read" > "$2.lines" \
+    && LC_ALL=C sort "$2.lines" > "$2" && rm "$2.read" "$2.lines" && [ -s "$2" ]
+}
+
+# same_roots: do $OUT/rootfs and $OUT/.verify/rootfs hold the same? Says so, or lists what
+# differs and returns 1. If one of them cannot be read whole there is no answer: exit 2.
+same_roots() {
+  second=$OUT/.verify
+  rootfs_list "$OUT/rootfs" "$second/.rootfs.first" || die "verify: not compared: cannot read all of $OUT/rootfs" 2
+  rootfs_list "$second/rootfs" "$second/.rootfs.second" || die "verify: not compared: cannot read all of $second/rootfs" 2
+  if cmp -s "$second/.rootfs.first" "$second/.rootfs.second"; then
+    echo "verify: $OUT/rootfs and $second/rootfs hold the same files, modes and times"
+    return 0
+  fi
+  echo "verify: $OUT/rootfs (<) and $second/rootfs (>) differ in, first 20 lines:"
+  diff "$second/.rootfs.first" "$second/.rootfs.second" | grep '^[<>]' | head -n 20
+  return 1
+}
+
+# verify-root: the part of verify that costs little (F132). The root filesystem of the
+# variant is made a second time, in a container of its own, into out/.verify/ next to the
+# first, and the two are compared: content, modes, times, links. That finds what an install
+# script of a package or this script writes differently each time. The programs of cli/ and
+# views/ are not compiled again but taken from the first build, and nothing is packed: that
+# those are the same in two builds is for verify. Exit 0 if the two hold the same, 1 if not, 2
+# if there is no first, the second cannot be made or one of them cannot be read whole.
+verify_root() {
+  [ -d "$OUT/rootfs" ] && [ -d "$OUT/bin" ] || die "verify-root: no first build in $OUT: ./build.sh all" 2
+  echo "verify-root: first root: $OUT/rootfs, already there; the second goes into $OUT/.verify"
+  BUILD_VERIFY=root sh "$SELF" rootfs || die "verify-root: the second root cannot be made" 2
+  same_roots && return 0
+  echo "verify-root: if $OUT/rootfs was built from an older tree, rebuild it (./build.sh all) and try again"
+  return 1
 }
 
 # verify: D02.6's check that the build is reproducible. Two builds of this tree, each in
@@ -992,14 +1149,7 @@ verify() {
   rc=0
   sh scripts/uki-diff "$uki" "$second/$PRODUCT_ID.efi" || rc=$?
   if [ "$rc" -eq 1 ] && [ -d "$OUT/rootfs" ] && [ -d "$second/rootfs" ]; then
-    rootfs_list "$OUT/rootfs" > "$second/.rootfs.first"
-    rootfs_list "$second/rootfs" > "$second/.rootfs.second"
-    if cmp -s "$second/.rootfs.first" "$second/.rootfs.second"; then
-      echo "verify: $OUT/rootfs and $second/rootfs hold the same files, modes and times"
-    else
-      echo "verify: $OUT/rootfs (<) and $second/rootfs (>) differ in, first 20 lines:"
-      diff "$second/.rootfs.first" "$second/.rootfs.second" | grep '^[<>]' | head -n 20
-    fi
+    same_roots || true
     echo "verify: if $uki was built from an older tree, rebuild it (./build.sh all) and verify again"
   fi
   if [ "$rc" -eq 0 ]; then
@@ -1015,9 +1165,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|views|cli|os-verify) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -1028,19 +1178,24 @@ if [ "$CMD" = check ]; then check; exit $?; fi
 # checks first, so a mistyped key or value stops the build here instead of being ignored.
 check_recipe recipe.conf user.conf || exit 2
 select_variant
+# Check the actual value too, including any recipe variable expansions.
+case "$CMDLINE" in *os.test*) die "os.test is reserved for TEST_IMAGE=1, not CMDLINE" 2 ;; esac
 # The second build of `verify` goes next to the first, in its own directory.
 [ -z "${BUILD_VERIFY:-}" ] || OUT=$OUT/.verify
 
 # verify runs the builds as commands of their own (a container each, off Alpine).
 if [ "$CMD" = verify ]; then verify; exit $?; fi
+if [ "$CMD" = verify-root ]; then verify_root; exit $?; fi
 
 if ! in_alpine; then
   command -v docker >/dev/null || die "docker not found"
   # SOURCE_DATE_EPOCH passes through when it is set; BUILD_EPOCH is the commit time the
-  # build falls back to (need_epoch), read here because the container has no git.
+  # build falls back to (need_epoch), read here because the container has no git, as is
+  # BUILD_ID.
   BUILD_EPOCH=$(git log -1 --format=%ct 2>/dev/null) || BUILD_EPOCH=
+  BUILD_ID=$(build_id)
   exec docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e VARIANT="$VARIANT" -e CI \
-    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_VERIFY="${BUILD_VERIFY:-}" \
+    -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_ID="$BUILD_ID" -e BUILD_VERIFY="${BUILD_VERIFY:-}" -e TEST_IMAGE="$TEST_IMAGE" \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
 
@@ -1060,6 +1215,6 @@ case "$CMD" in
   os-verify) os_verify || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;
-  all) { check && rootfs && efi && iso && sbom; } || rc=$? ;;
+  all) { check && rootfs && iso && sbom; } || rc=$? ;;
 esac
 exit $rc

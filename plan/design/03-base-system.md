@@ -129,9 +129,55 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   The same manager in CI and product removes a class of "works in the VM only" bugs.
   eudev also does the module autoload by modalias (`udev-trigger`), replacing `hwdrivers`.
 - Cost: boot to `OS-READY` went from 1.5 s (mdev, no network) to 3.1 s (eudev + dbus +
-  NetworkManager), 3 boots all 3.1 s, core-vm, KVM, q35 (spike S2). The split between udev and NM
-  is not measured; T03.2 measures it and removes `udev-settle` if it dominates.
-- X10 / QC4 (b), decided 2026-12-24 (ruling 1.23): eudev and elogind in core-hw and desktop; `core-vm` keeps the minimal stack (mdev, udhcpc) to hold the 2.0 s boot gate (X8); CI faithfulness comes from the core-hw tests, not from running the full stack in the fast CI variant. T03.2 measures where eudev+dbus+NM spend their 1.6 s on core-hw and desktop.
+  NetworkManager), 3 boots all 3.1 s, core-vm, KVM, q35 (spike S2). Where a boot spends its time
+  (T03.2, 2026-12-27; `test/boot-times.sh` measures it in every run of CI):
+  - Before T03.2, seconds from power on under KVM, 19 runs of CI of 2026-12-27, the faster of two
+    boots in each, without a network card: core-vm 2.2 to 3.1 (median 2.8), core-hw 3.4 to 4.7
+    (4.1), desktop 7.9 to 11.8 (9.5). The first line of OpenRC on the console came 1.4 to 2.2 s
+    (1.8) after the start of the kernel on core-hw and 5.4 to 8.1 s (6.5) on desktop: two thirds
+    of the boot of desktop were over before any service.
+  - Since T03.2, seconds under KVM, the median of three boots without a network card. One run of
+    CI (52129815725), so no more than a first look; the runner was neither fast nor slow (core-vm
+    2.7 s from power on). `test/services.sh` has core-hw at 2.8 s and desktop at 4.2 s from power
+    on in the same run, 3.3 and 5.3 s with a card.
+
+    | image | from power on | kernel to `OS-READY` | of it, up to init | udev, udev-trigger | dbus, elogind, NetworkManager | other services | OpenRC between them |
+    |---|---|---|---|---|---|---|---|
+    | core-vm | 2.70 | 1.37 | 1.01 | - | - | 0.28 | 0.07 |
+    | core-hw | 2.81 | 1.27 | 0.54 | 0.01 | 0.04 | 0.57 | 0.09 |
+    | core-hw with `udev-settle` | 3.06 | 1.56 | 0.54 | 0.60 | 0.02 | 0.29 | 0.10 |
+    | desktop | 4.16 | 1.79 | 1.05 | 0.02 | 0.02 | 0.58 | 0.10 |
+    | desktop with `udev-settle` | 4.46 | 2.09 | 1.06 | 0.63 | 0.03 | 0.28 | 0.10 |
+  - By phase, before and after, in emulation, where the guest's clock counts instructions (1 = 10^9) and is the
+    same on a busy machine. Not seconds: only the proportions hold, and a wait costs nothing.
+
+    | image | kernel to `OS-READY` | of it, up to init | udev, udev-trigger | dbus, elogind, NetworkManager | other services | OpenRC between them |
+    |---|---|---|---|---|---|---|
+    | core-vm before | 7.18 | 4.78 | - | - | 1.57 | 0.83 |
+    | core-vm | 6.87 | 4.78 | - | - | 1.58 | 0.51 |
+    | core-hw before | 12.98 | 9.54 | 0.19 | 0.16 | 1.69 | 1.40 |
+    | core-hw | 5.80 | 2.83 | 0.14 | 0.14 | 1.67 | 1.02 |
+    | core-hw with `udev-settle` | 6.42 | 2.84 | 1.07 | 0.18 | 1.40 | 0.93 |
+    | desktop before | 40.95 | 37.16 | 0.15 | 0.20 | 1.95 | 1.49 |
+    | desktop | 11.90 | 8.49 | 0.18 | 0.16 | 2.03 | 1.04 |
+    | desktop with `udev-settle` | 12.41 | 8.49 | 1.07 | 0.16 | 1.66 | 1.03 |
+  - So neither udev nor NetworkManager is where the time goes: both go on in the
+    background. `udev-settle` is not enabled and stays so: it would add 0.3 s to both variants.
+  - `os-data` is the longest service of both, 0.3 s, and 0.04 s after `udev-settle`. Nothing in it
+    waits for udev: most of it is `modprobe ext4` (measured in emulation), which with udev still
+    at work takes longer; what exactly it waits for is not known. It has to have the drives before
+    it looks for the disk of `/data`, and nothing but this chance sees to that. No change here.
+  - The time went into unpacking the image from xz: core-vm holds 43 MB, core-hw 92 MB, desktop
+    401 MB. The hardware variants are packed with zstd since T03.2 (D02.6).
+  - OpenRC read the 58 (core-vm) to 69 scripts of `/etc/init.d` for their dependencies at each
+    boot, a tenth of what follows the kernel. The build now does it once and leaves the result
+    where OpenRC looks for it (`/var/cache/rc`, what its own `savecache` does on an installed
+    system); OpenRC makes a new one when a script is newer.
+  - Not done: `rc_parallel`. All that it could shorten is what the services take after init, 0.7 s of
+    the 1.3 of core-hw and of the 1.8 of desktop, on two or more processors; it mixes their
+    messages on the console and shows every order that is missing between two services. Not
+    measured.
+- X10 / QC4 (b), decided 2026-12-24 (ruling 1.23): eudev and elogind in core-hw and desktop; `core-vm` keeps the minimal stack (mdev, udhcpc) to hold the 2.0 s boot gate (X8); CI faithfulness comes from the core-hw tests, not from running the full stack in the fast CI variant. T03.2 measured where eudev+dbus+NM spend their 1.6 s on core-hw and desktop: above.
 - Rejected: one service stack everywhere (X20, QC4 b overrides the "otherwise one stack everywhere" fallback); systemd-udevd (not on
   Alpine without systemd); keep mdev and run NM without udev (unsupported by NM).
 
@@ -242,6 +288,13 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Captive portals: NM connectivity check (`[connectivity] uri=...`). State `portal` is shown in
   the status line (area 8). `rang net login` opens the portal page: Chromium on desktop, `links`
   (1.4 MiB, text mode) on TTY. Whether the periodic probe is on by default is Q03.1.
+  As built (T08.5, `cli/src/netlogin.rs`): `rang net login` asks by itself and does not wait for NetworkManager to say
+  `portal`. It sends one plain HTTP request, only when it is run, to the first host in `/etc/apk/repositories`, for the first
+  bytes of the package list: the packages come from there, so no other party learns that this machine is there. The list means
+  `open`, any other page or a redirect elsewhere `portal`, no answer `offline`, an error `unclear`. The page opens in chromium
+  or firefox on the desktop or in `links` on a terminal where one is installed (none is in the image), and its address is
+  printed. NetworkManager's own check, and with it the word `portal` in the status line, is not configured yet: Q03.1 says
+  when it is to ask, and it is no part of T08.5.
 - No listening sockets by default: no sshd, no mDNS, no firewall daemon in v1. Rule checked by
   `ss -lntu` (T03.3; core-vm has no `ss`, so the test reads `netstat` there: the Done-check's command would
   print 0 on it whatever listens).
@@ -273,9 +326,25 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     the right time to the RTC seconds later, so the next start is right without a network too.
   - core-vm has no chronyd: the clock runs on from the RTC or from the floor, and nothing corrects it.
   - Limit: a certificate younger than the build is refused until chronyd has a server.
-- Timezone: asked by the installer, stored as `/etc/localtime` (symlink target into `tzdata`,
-  441 KiB; superseded path, was `/data/state/localtime` under the RAM-root design, D03.9).
-  Live default UTC.
+- Timezone, as built (F153, 2026-12-28; `test/timezone.sh`, `test/installer-views.sh`): `/etc/localtime`, a link
+  into `/usr/share/zoneinfo`, and `/etc/timezone`, the name; both are in the `/etc` repository. The live medium is
+  on UTC, and so is an installed system whose installer was given no zone: then neither file is there.
+  - Asked in the step "user": a city or a country is typed, in any case (`rome`, `new york`, `italy`), and there is
+    no list to scroll. One zone is taken, of several the names are shown, a place that is not known is refused.
+    `timezone` of the answers file and `--timezone` take the same words, and refuse before the disk is touched. The
+    last step and the output of `installer run` name the zone.
+  - Suggested is the main zone of the country the keyboard layout is called after, and one button takes it. It is
+    never taken by itself: the time zone of a layout is a guess. Nothing is suggested for `us`, `ca` and `latam`. That
+    layout is all the machine knows of its place by itself: the hardware clock says no zone, and nothing is asked
+    for this, of a server or of the networks in the air.
+  - The medium has the names only, with the country of each: 597 lines, 15 kB, made by the build from the pinned
+    package. The core-vm UKI grew by 15 kB, to 24.19 MB of the 25 allowed; all the data would be 79 kB of xz more.
+    The data is the package `tzdata` in the base set of the installed system (441 KiB; 1.5 MiB on the disk), with
+    or without a zone, so that it can be changed later (`docs/administration.md`). No `rang` verb for that: there
+    is none for the settings of the system.
+  - Whoever asks the C library for the time has it: `date`, the status line, cron, the login screen. In a box
+    distrobox puts the file over the box's own `/etc/localtime`. The sandboxes of `ao --sandbox` have an
+    `/etc` of their own and stay on UTC.
 - Why chrony over busybox ntpd: steps and slews, tracks RTC drift, NTS available later
   (`chrony-nts`, +33 KiB). Busybox ntpd has no `makestep` equivalent in a daemon and no RTC support.
 - Rejected: systemd-timesyncd (n/a); ntpd busybox (above).
@@ -390,9 +459,46 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   into the root like any other package (X21.4), sized by disk space, not by a RAM/pack
   budget. The **live medium** (X21.1) still boots root in RAM and may keep the pack
   mechanism for its own `desktop` variant image; that is area 2's call, unaffected here.
-- Not measured: mesa size with only the Intel drivers; Alpine ships one mesa-dri-gallium. T03.6 measures
-  whether `mesa-dri-gallium` without llvmpipe/radeon can be split by the package set (recipe knob for
-  the live medium; for the installed system it is simply which packages the installer selects).
+- Measured by T03.6 (2026-12-27, the packages of `recipe/desktop.lock`, disk space as apk counts it, without the
+  kernel). There is no `${PRODUCT_ID}-desktop` package yet: what is measured is the closure of `PACKAGES` and
+  `PACKAGES_desktop` of `recipe.conf`, which is what that package has to depend on.
+
+  | Set | Installed | Packages |
+  |---|---|---|
+  | core-hw | 56.2 MiB | 114 |
+  | desktop | 355.3 MiB | 204 |
+  | desktop, nothing of it needing LLVM (no llvmpipe, no radeonsi) | 174.9 MiB | 204 (a stub for `llvm23-libs`) |
+  | desktop, without `mesa-dri-gallium` in the list | 355.2 MiB | 203 |
+
+  The desktop is 299.1 MiB over core-hw, and **180.4 MiB of that is LLVM**. `apk info -s`: `llvm23-libs` 180.0 MiB,
+  `mesa` 43.0, `pipewire-libs` 5.5, `spirv-tools` 5.1, `sway-wallpapers` 4.8.
+  On an installation (T08.22, 2026-12-28, `installer plan` in a machine without firmware of its own): 314.9 MiB in 173
+  packages without the desktop, 613.3 MiB in 260 with it, 298.4 MiB and 87 packages more.
+- So llvmpipe and radeonsi **cannot be split off by the package set**. `mesa-dri-gallium` is links only; every gallium
+  driver is in the one `libgallium` of `mesa`, which wlroots needs and which is linked to LLVM. Saving the 180.4 MiB
+  takes a Mesa of our own, built without the two (what they weigh inside `libgallium` is not measured); a Radeon card
+  and a machine without a GPU driver then have no OpenGL. Not done: it is a package to maintain, for disk space.
+- The command, in a checkout after `VARIANT=desktop ./build.sh all` (which leaves the locked packages in
+  `out/.cache/apk`); a line `OK: <size> in <n> packages` for each row of the table, in its order:
+
+  ```sh
+  docker run --rm -i -v "$PWD:/src:ro" alpine:3.25 sh -eu <<'EOF'
+  . /src/recipe.conf
+  mkdir /repo && cd /repo
+  grep -v '^#' /src/recipe/desktop.lock | while read -r n v sum; do
+    echo "$sum  /src/out/.cache/apk/$n-$v.apk" | sha256sum -c -s && cp "/src/out/.cache/apk/$n-$v.apk" .
+  done
+  apk mkndx --allow-untrusted -o Packages.adb ./*.apk > /dev/null 2>&1
+  apk mkpkg -o /stub-1.apk --info name:stub --info version:1 --info arch:x86_64 --info provides:so:libLLVM.so.23.1=23.1
+  root="apk --root /r --arch x86_64 --allow-untrusted --no-cache --repositories-file /dev/null"
+  size() { rm -rf /r; mkdir /r; $root add --initdb > /dev/null; $root --repository /repo/Packages.adb add --simulate "$@" | tail -n 1; }
+  size $PACKAGES $PACKAGES_core_hw
+  size $PACKAGES $PACKAGES_desktop
+  size /stub-1.apk $PACKAGES $PACKAGES_desktop
+  size $PACKAGES $(echo "$PACKAGES_desktop" | sed 's/mesa-dri-gallium//')
+  apk --root /src/out/desktop/rootfs --no-network info -s llvm23-libs mesa pipewire-libs spirv-tools sway-wallpapers
+  EOF
+  ```
 
 ### D03.12 Hardware: modules and firmware selection (superseded mechanism, same facts)
 - Superseded by ruling 1.24 (X21.4): the `mod`/`fw-*` dm-verity squashfs packs (old X2) are
@@ -443,9 +549,15 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Selection algorithm run by the installer (`os-hwfw`), union of:
   1. **Opened firmware**: `os-fwtrace` (live only, started in sysinit before `udev-trigger`) runs
      `inotifywait -m -r -e open /lib/firmware` (inotify-tools 55 KiB; `INOTIFY_USER=y`) and logs
-     every path the kernel opens, including failed API-version probes. This is exact for what loaded
-     during the live session. NOT yet verified that kernel-initiated opens raise inotify events on
-     squashfs: spike T03.7 decides; the fallback is (2) plus dmesg lines.
+     the paths opened, including unsuccessful API-version probes. An open is a request, not by
+     itself proof of a successful load. T03.7 (2026-12-28): in a QEMU/TCG linux-lts 7.3.11-r0
+     initramfs, kernel requests did raise IN_OPEN, including compressed firmware
+     (`e100/d101s_ucode.bin.zst` for i82559er, `e100/d102e_ucode.bin.zst` for i82551;
+     cfg80211 opened regulatory.db and its signature). See
+     [the review evidence and reproduction](../notes/firmware-trace.md). Not verified on
+     squashfs, iwlwifi or physical hardware. Keep (2) plus dmesg lines as the fallback
+     for an inconclusive trace; the implemented T11.20 package picker uses modaliases
+     and driver firmware names independently of this proposed watcher.
   2. **Modalias match**: for every device present, `modinfo -F firmware <bound module>` intersected with
      files in the pack, restricted to the same family prefix as an opened file when one exists
      (so `iwlwifi-bz-b0-fm-c0-*` is kept in full, other `iwlwifi-*` cfgs are not). This covers firmware
@@ -605,13 +717,17 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 
 - R03.1: iwd or NM fail on a real Intel BE200 (likelihood medium, impact high: no network, no install).
   Mitigation: T03.8 on the reference laptop before v0.4; tethering and Ethernet as the way out.
-- R03.2: boot time doubled (1.5 s to 3.1 s) by eudev + dbus + NM (likelihood certain, impact low). X8: core-vm stays <= 2.0 s; core-hw and desktop budgets are set after T03.2.
-  Mitigation: T03.2 measures and trims `udev-settle`.
+- R03.2: boot time doubled (1.5 s to 3.1 s) with eudev + dbus + NM (likelihood certain, impact low). Measured by T03.2 (D03.2): the image that carries them takes longer to unpack, the services themselves take little. Held since by a budget for each variant (X8, D10.8).
+  Mitigation: zstd for the hardware variants, OpenRC's dependencies in the image, and `test/boot-times.sh`, which holds core-vm to X8 and measures the others in every run of CI.
 - R03.3: elogind cannot power off or suspend under OpenRC with busybox init (medium, medium).
   Mitigation: T03.4; fallback acpid.
 - R03.4: user-added firmware is unsigned (low, medium). Mitigation: path is root-only, `rang hw add-firmware`
   verifies the Alpine package signature and logs hashes.
-- R03.5: kernel-opens do not raise inotify events (medium, medium). Mitigation: modalias fallback, T03.7.
+- R03.5: kernel-opens may not raise inotify events on every target filesystem (medium, medium).
+  T03.7 observed them for compressed e100 firmware and regulatory data on a linux-lts
+  initramfs in QEMU/TCG; squashfs, iwlwifi and physical hardware remain unverified.
+  Mitigation: modalias and driver-name package mapping (T11.20), supplementary dmesg
+  evidence where available, and do not infer a successful load from an open alone.
 - R03.6: the desktop meta package is 75+ MB (certain, medium): disk space, download/update
   time on `apk upgrade` (superseded framing: was "desktop pack is 75+ MB xz" under the pack
   mechanism; same weight, now paid as a normal package install). Mitigation: D03.11, T03.6.
@@ -644,7 +760,7 @@ Note from spike S3: running iwd and hostapd in one namespace failed (iwd takes a
 
 ### T03.2 Boot time budget
 Depends: T03.9. Done-check: 3 boots of each variant, median `OS-READY` time recorded per variant with and
-without `udev-settle` and with the udev/NM split (X8: core-vm gate <= 2.0 s; core-hw and desktop get their budget from this measurement). Out of scope: other services.
+without `udev-settle` and with the udev/NM split (X8: core-vm gate <= 2.0 s; core-hw <= 1.7 s and desktop <= 2.6 s, from this measurement by the rule of D10.8). Out of scope: other services.
 
 ### T03.3 No listening sockets
 Depends: T03.9. Done-check: `test/run.sh 'ss -lntu | tail -n +2 | wc -l'` prints 0 (or only NM's DHCP client port, listed).

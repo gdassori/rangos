@@ -68,9 +68,9 @@ design (9, 6); views (7).
   package name is `core`. `CORE_ADD_MAX` and the `app` flag are retired: there is no RAM
   budget forcing big packages onto a second root (X21.6); Chromium (322 MiB installed) and
   Claude Code (296 MiB) are plain `core` installs like any other, paid for in disk space, not
-  RAM. Flags force a route: `--core --deb --mise`; `--app` is kept only as a **deprecated
-  alias for `--core`** for one release (prints a one-line notice), then removed, so any
-  script or doc written against the old X16/D05.1 flag set does not break silently.
+  RAM. Flags force a route: `--core --deb --mise`, and `--sandbox` for the optional route
+  (D05.2). `--app` went with T05.9 and is an unknown flag: it was to become an alias of `--core`
+  for one release, but no release has had it.
 - `add <name>` (persistent, no longer a two-step "install then fold in at rebuild"):
   1. Resolve name and route, `apk add --simulate` (or the route's dry run). Show size and
      route. A non-interactive caller must pass `--yes`; an agent caller is gated by the
@@ -263,6 +263,9 @@ design (9, 6); views (7).
   sets stay. N counts sets that differ: a commit that edits a file pushes nothing out. Bound
   2 GiB (`APK_CACHE_MAX`), a set that does not fit is dropped whole, and that is said. This
   replaces the pruning by `rang gc` and by a job in D05.1.
+- `rang update apply` (T11.17) downloads into a directory of its own, which it removes. It hands
+  the packages over to that cache before the first change, so that they are there after an
+  update that was cut off too, and tidies it at the end like every other operation.
 - The watcher of a full disk (T04.6) may empty that directory. Nothing refills it unasked:
   `rang generations` marks what needs the network, `rang rollback` names the packages.
 - Finding F90 (b): apk ends with 0 when the boot image could not be made. `ao`, `rang apply` and
@@ -320,6 +323,94 @@ design (9, 6); views (7).
   native-binary equivalent of that is a reasonable ask); keeping it as the only route for
   "big" apps by package-size heuristic (X21.6 explicitly closes that: size is no longer the
   deciding factor, trust/provenance is, and only the user can judge that per package).
+
+- **As built (T05.9, 2026-12-28; `cli/src/sandbox.rs`, `test/sandbox.sh`).** This is what counts
+  where the points above say something else: of the old code nothing is left. `ao --app`,
+  `/usr/bin/os-app` and `/data/apps/sysroot` are gone; the launcher handed over the display, the
+  GPU, D-Bus and `/data` with the home in it, which is the opposite of what the route is for now.
+  `/etc/os/apps-sysroot.conf` keeps its name and stays: the installer and `rang audit` read the
+  mirror from it.
+  - **What a person types.** `ao --sandbox [--net] <package>` installs it and is also the update,
+    `ao --sandbox --rm <package>` removes it, `ao --sandbox --run [--net] <package> [command]`
+    starts something in there (a shell without a command). One package, one sandbox. Only the
+    account itself: root is refused, `doas` is never asked for, and `/etc`, its history and the
+    system's package database do not change. Nothing comes here by itself: only an entry of the
+    commands table marked `@box` names the route (D05.6), and no shipped entry is.
+  - **Places**, below `~/.local/share/PRODUCT_ID`: `sandboxes/<package>` the root,
+    `sandboxes/<package>.home` the home its programs see, `sandboxes/.work` what a request is
+    making or removing, `export/bin/<command>` a script per command.
+  - **apk as an ordinary user.** apk 3 has `apk add --usermode`: it does not change owners and
+    makes a user namespace itself for the scripts of the packages (as "root" of that namespace,
+    in a chroot). It needs no subordinate ids and no `unshare` of ours. Two consequences: every
+    file belongs to the account, and a few scripts say that a `chown` failed (`etc/shadow`), which
+    means nothing here.
+  - **Signatures.** `--keys-dir /etc/apk/keys` and `--repositories-file
+    /etc/apk/repositories`: the system's, by absolute path, so that a root can neither bring a key
+    nor add a repository. `--allow-untrusted` is nowhere. A repository of an unknown key ends the
+    request, and so does a package that is not the one of the signed index (both tested).
+  - **Scripts of packages.** A chroot does not hold a process that is root in its namespace, so
+    apk itself runs in bwrap. First, outside, `apk cache download` fetches the packages and checks
+    them, and runs none of their code; then `apk add --no-network` installs them where there is no
+    network, no home and no `/run`, and only `.work/cell` can be written to. apk is the system's
+    and the root is new each time, so nothing a package left can meet apk outside.
+    The scripts can write to all of `.work/cell`, so a name in it says nothing afterwards: one
+    can move the new root away and leave a link to `/` there (`test/sandbox.sh` has a package
+    that does it). So `ao` first moves the root to `.work/root`, where no script reaches, even one
+    that still runs, and takes it only if it is the directory it made (same device and
+    inode); then the places bwrap mounts on must be directories in it, not links. Of what the
+    scripts wrote, only the list of files is used outside, and of that only plain names in the
+    directories for commands. A link in the place of a root or of a home is not run, updated or
+    removed.
+  - **What a program sees.** Its own root, read-only; its home, as `/home/user`, account `user`;
+    an empty `/tmp`, `/var/tmp` and `/run`; a `/dev` of its own; its own processes; of the environment
+    the terminal, the language and the time zone. Not: the real home, `/run/os/priv.sock` and the
+    other sockets of `/run`, D-Bus, a display, sound, the GPU. It cannot make a namespace of its
+    own (`--disable-userns`) and ends with the `ao` that started it (`--die-with-parent`). A
+    file is given to it as input, not by name, which is a price: `jq . < file` works, `jq . file`
+    does not. Rejected for that: binding the current directory, which is the home in most
+    terminals.
+  - **Network: no, until asked for.** `--net` at the install is written into the scripts;
+    `--run --net` is for one start. It is all of the network or none: with it a program reaches
+    the services of this machine on localhost and its abstract sockets too, and `ao` says so.
+  - **The terminal.** Typing into it (`TIOCSTI`) is off for the whole system (D03.4,
+    `dev.tty.legacy_tiocsti=0`), so a program keeps the session it was started in and with it job
+    control. Where that switch is not 0, `ao` gives `--new-session`. What a program prints is not
+    filtered.
+  - **Its name.** The scripts are in `export/bin`, the directory `ao --deb` has for its own
+    (D05.3) and the last one of the `PATH`, and not in `~/.local/bin`, which is the person's and
+    comes earlier: a command of a sandbox never takes the place of one the system or the person
+    has. `ao` says when another one comes first, and how to start the one in the sandbox. A file
+    of the name which is not from this sandbox stays and is named (`ao --deb` does the same the
+    other way round).
+  - **Update and interruption.** A root is never changed in place. Each request makes a new one in
+    `.work` and exchanges it for the old one when it is whole; the home stays, and the network is
+    decided again. A request that fails leaves the sandbox as it was. For one that is killed the
+    order is this, under one lock:
+    1. the new root is made in `.work/root`: until here nothing of the sandbox has changed;
+    2. `sandboxes/.unfinished` is written, in one piece: the package, the network, the inode of
+       the new root and its commands;
+    3. the old root goes to `.work/old`, and the new one to its place;
+    4. the scripts of the commands are written, `.unfinished` is removed, `.work` is emptied.
+
+    Every request, `--run` and one for another package included, first looks for `.unfinished`
+    and ends what it names before anything of `.work` is wiped. If the root in place is the new
+    one, by its inode, it goes on from there: its commands are written again, with its network.
+    If not, the old root goes back, and the scripts are still those of that one. A removal is
+    written down too, before it takes anything away, and is only ever ended: its root does not
+    come back. `ao` says which it was. `--run` takes the lock only if there is something to end.
+    If the old root cannot be put back, every request says where it is and touches nothing.
+    Rejected: an exchange of the two in one step (`renameat2`), which needs a crate or unsafe
+    code and leaves the commands to be put right all the same. The unit tests kill each request
+    before each of its changes.
+    `apk upgrade` and `rang apply` know nothing of sandboxes: who has one updates it. Programs
+    that run should be ended first.
+  - **What it is good for, as `ao` and ao(1) say it.** It protects the files and the session from a
+    program that is curious or goes wrong. It does not protect from one that attacks the kernel,
+    which it shares, and sets no limit to memory, processor or disk. A program with a window does
+    not start: Chromium and the GPU stay out of scope (R05.2). Backups leave sandboxes out.
+  - **Cost.** `bubblewrap` is in the base set of the installer (66 KiB). The sandbox of jq is 3 MiB
+    (`du -sm`, 7 packages with the shell and the directories every root has); making it takes the
+    package lists and about 1 MiB of packages from the mirror each time, since nothing is kept.
 
 ### D05.2a (history) Big native apps: an apps sysroot on /data, run in a mount namespace
 
@@ -491,10 +582,22 @@ design (9, 6); views (7).
     package of the list that is not in the box (its file was missing at a reset) is known from the list of all packages.
   - A reset needs the network and is refused without. Only the box `deb` can be reset: of others nobody recorded the content.
     `rang box list` shows them; there is no `--box` or `--image` yet, `distrobox create` does that.
+  - *Every start of the box has a pipe of its own* (F125). `distrobox enter` on a box that does not run waits for "set up" on a
+    named pipe in its cache directory, called after the box. Of two that start one box at once each takes lines of the other's,
+    until one waits for ever: seen with two exported commands at once after a stop (7 rounds of 10), and with the `distrobox
+    enter` a killed reset leaves behind (1 of 12). So the exported script starts a stopped box with a call of its own, and that
+    call, like the one of `ao`, gets a new, empty `XDG_CACHE_HOME`; the command after it finds the box running and has the
+    person's. Not a lock: it would go with the killed request, while the `distrobox enter` that request started goes on
+    reading; and handed down to that program it would stay held by the box, for as long as the box runs.
+  - *What stands still is given up after 10 minutes*, not what is slow (F125): podman waits without an end for a server that is
+    there and says nothing. For the image that is the bytes podman reads, for the set-up of the box the bytes in it; less
+    than 64 KiB in 10 minutes counts as nothing. A request says before the download and before the set-up what it waits for.
+    3 hours stay as the limit for all of a step.
   - *1.5 GiB have to be free* before a box is made (the block on new boxes that D04.10 left to this task). Nothing here runs
     `podman system prune`.
-  - *Packages of a vendor's repository* (`@microsoft` in the table of commands) wait for `rang repo` (T05.8): the lookup of a
-    missing command says so and does not offer a line that would fail.
+  - *Packages of a vendor's repository* (`@microsoft` in the table of commands) need that repository in the box first: the
+    lookup of a missing command names the two steps, `rang repo add` and `ao --deb` (T05.8, D05.7), and offers no single line,
+    which would fail for who has not done the first.
 
 ### D05.4 mise: a binary and its data on `/home`, a small runtime in the core (path superseded)
 
@@ -613,10 +716,10 @@ lookup prints only where that line does what it says. `ao <pkg>` is printed as
 `ao add -- <pkg>` for a package whose name `ao` reads as a verb, a route or a flag (`which`,
 `add`): the names come from `ao`'s own table. The package named `mise` is printed as
 `ao --core mise` (T05.7: `ao add mise` is refused, D05.4), and the answers of the question
-run `ao` with `--core` too. An `@box` entry gets no install line
-and no question, with the reason said instead, until `ao` has the sandbox route (T05.9;
-`ao --app` on main is the apps sysroot that route replaces), and so does a `deb`
-entry while `ao --deb` is a stub. A `mise` entry has its line, `ao mise <tool>`, since T05.7;
+run `ao` with `--core` too. An `@box` entry gets the line of its
+route, `ao --sandbox <pkg>`, since T05.9, but no question: the keys of the question are `ao add`
+and `ao try`. A `deb` entry of
+a vendor's repository has no line, and says the two steps instead (D05.7). A `mise` entry has its line, `ao mise <tool>`, since T05.7;
 whether a route is built is read from `ao`'s table, and the lookup starts no route. `--json` has `install` (the same line) or
 `no_install` (the reason). Added 2026-12-26, T08.16: with `install` come `install_argv` and,
 for a package of the system, `try_argv`: the command as a list of words, `/usr/bin/ao` first
@@ -776,6 +879,54 @@ popcon header). Entry count and file sizes are estimates until T05.5 runs the ge
   - A key change on an existing repository is an error until the user re-approves.
   - Everything an add did (repo, key hash, package, version, route) is appended to
     `/data/logs/software.log` (area 4 owns the path, area 9 the format).
+- As built (T05.8), where the lines above were silent, or speak of the `/data` layout and of the recipe:
+  - *Form.* `rang repo add <name> <url> <suite> [<component>...] --key <file|https-url> [--arch <arch>]`, the words of the
+    `deb` line a vendor publishes; `rang repo add <name> --key ...` for another key; `rang repo rm <name>`; `rang repo list`.
+    The words end up in a file apt reads, so each is one word of letters, digits and a few signs: no blank, no line end, no
+    bracket, no `$`. The address is http or https (what apt fetches is checked by signature either way) and has no account in it.
+  - *Where.* What was approved is the account's, as the box is: `~/.config/PRODUCT_ID/deb-repos/<name>.repo` (address, suite,
+    components, approved fingerprints) and `<name>.gpg`, beside `deb.list`, in the backup of the home. Nothing runs as root,
+    `/etc` does not change, and there is no `@REPO` line: the table of commands says where a package is, not what a person
+    trusts. In the box each repository is a `.sources` file with `Signed-By` and a copy of the key under `/etc/apt/keyrings`;
+    all are written together when one changes, and into every new box before its packages. A box is not made for a repository.
+  - *The fingerprint is ours*: `cli/src/pgp.rs` reads the key file and calculates it, because the system has no OpenPGP
+    program and the question comes before there is a box. What is stored is the bytes it read, without the text around them,
+    so no other program finds a key there that was not shown. All keys of a file are shown. Refused: secret keys, keys
+    of another version than 4, anything that is not wholly public keys, more than 256 KiB. A name in a key is what the key says
+    of itself, and the text says to compare the fingerprint with the vendor's. A key from an address: https only, and a
+    redirect to http is refused.
+  - *Who approves.* The answer at the terminal. There is no `--yes`: agents and scripts put it behind every command, and here
+    it would approve a key nobody read. Without a terminal only `--fingerprint <fingerprint>` does, once for each key of
+    the file; another one is refused. That stops an accident. It does not stop a program of the account that means to: it can
+    copy the fingerprint that was shown, answer on a terminal it opened itself, or write the two files, or the box, directly.
+  - *Not through the broker* (this replaces "through the broker when called by an agent" above). The question on console 12 is
+    the only one a program of the account cannot answer by itself, but it protects what only root can do. The repository, the
+    key and the box belong to the account, and any of its programs can write them without asking anybody; and what a
+    package does in the box, as the account, that program can do already. A question there would be asked of the honest caller
+    only, would look like a protection, and would have a person type the password for something that needs no root. The verb
+    `repo-trust` of the broker stays for a key of the system itself (apk), which is not built.
+  - *A changed key* makes `apt update` in the box fail, with exit status 100, until a key was approved again, in both cases:
+    - The vendor signs with another key. By itself apt only warns, and ends with 0, when it has older lists: the box gets
+      `APT::Update::Error-Mode "any"` with its first repository. A repository that cannot be reached is then an error as well;
+      `ao --deb` goes on with the lists it has, as before. After apt's own message, which names the missing key, a hook of ours
+      in the box says what to do. The new key is shown beside the approved one. A key the repository does not work with
+      is not kept: everything is put back. So an old key or record that is there and cannot be read stops the request first.
+    - The key file in the home is not the approved one any more. The box has its own copy, so apt never uses the other file; a
+      hook compares the two before an update and fails, and `ao --deb` and `rang box reset` refuse. `rang repo add` and
+      `rang repo rm` of another repository do not: they name the one that is not in order, the box keeps what it has of it, and
+      updates go on failing. So several of them (a backup restored by half) can be mended or removed one after the other. This shows
+      a mistake or a careless program; who changes the record and the box too is not seen.
+  - *`rang repo add` that is killed* half way leaves the record in the home, and perhaps not in the box. The hook compares
+    the record as well as the key, so an update in the box fails while it has an older address or key, and names the repository.
+    A new one that never got to the box is not named by anything: `ao --deb` just does not find its packages. Neither is
+    mended by itself: the person gives the same `rang repo add` again, or resets the box.
+  - *`rang repo rm`* removes no package. It names what the box has installed from the repository, says that it gets no updates any
+    more, and that `rang box reset deb` will fail while `deb.list` names a package only that repository has (the old box stays).
+  - *The log* is `~/.local/state/PRODUCT_ID/software.log`, mode 0600: one JSON line for each `repo-add`, `repo-key` (another key for one that
+    was there) and `repo-rm`, with the time, the address and the fingerprints; nothing for a request that was refused. Not `/var/log/software.log`:
+    that directory is root's, and no root is involved. Nothing else writes such a log: for packages of the system the commits of `/etc` are the record.
+  - *Not done*: T1 of the table. The table of commands has the address and the SHA-256 of Microsoft's key file, but not where
+    that file is, so `rang repo add microsoft` alone cannot work yet.
 - Why. The distro's own trust root stays small (Alpine's keys + our image key); everything else
   is confined to boxes where a malicious package cannot touch the core.
 - Rejected: global apt keys; trusting by URL only; allowing the agent to add a repository without
@@ -852,7 +1003,7 @@ the table below from `w3/s5.log`.
 ## Risks
 
 - R05.1 apk install of an 880 MiB closure (Chromium + Claude Code, now both `core` route) is slow on small SSDs or first run on Wi-Fi. Likelihood high, impact medium. Mitigation: progress output, resumable cache in `/var/cache/apk`, size shown before confirming.
-- R05.2 Chromium's sandbox or GPU path fails inside bwrap, relevant only to the optional `--sandbox` route now (D05.2; spike did not reach a page load for that case). Likelihood medium, impact medium (lower than before: Chromium itself is a direct `core` install, not sandboxed by default). Mitigation: T05.9 (renumbered from T05.1) first; same fallback order as before for anyone using `--sandbox chromium`.
+- R05.2 Chromium's sandbox or GPU path fails inside bwrap, relevant only to the optional `--sandbox` route now (D05.2; spike did not reach a page load for that case). Likelihood medium, impact medium (lower than before: Chromium itself is a direct `core` install, not sandboxed by default). Not a risk while the route gives no display and no GPU (T05.9, D05.2): a program with a window does not start in there.
 - R05.3 Superseded/closed by ruling 1.24/X21.6: the old risk was two musl versions (core vs sysroot) drifting; with Chromium and Claude Code both as `core` installs there is one apk database and one musl, so this risk is retired. The optional `--sandbox` route (D05.2) can still drift from the core by design (that is its point), tracked as the honest limit already stated there, not a risk to mitigate.
 - R05.4 Superseded/closed by ruling 1.24: "replay at boot fails offline" cannot happen any more, there is no replay step (D05.1). The equivalent new risk is R05.4a below.
 - R05.4a (new) `ao try`'s logout-time removal (`os-try-gc`, D05.1) fails to run (crash, power loss) and a tried package silently becomes permanent. Likelihood low, impact low (same outcome as the user running `ao add` by mistake; discoverable via `rang doctor` diffing `/etc/apk/world` against the git history). Mitigation: `os-try-gc` also runs at next boot for anything still in `try.list`, not only at logout.
@@ -919,7 +1070,7 @@ the table below from `w3/s5.log`.
   Depends: T05.3, T03.10 (dispatcher skeleton).
   Done-check: `rang repo add vscode ... --key key.asc` shows the fingerprint and needs confirmation; the
   repo works inside box `deb` only; a changed key makes `apt update` in the box fail until re-approved;
-  `/var/log/software.log` has one line per action.
+  `~/.local/state/PRODUCT_ID/software.log` (was `/var/log/software.log`, D05.7 "As built") has one line per action.
   Out of scope: apk third-party repositories.
 - T05.9 Optional `--sandbox` bwrap route (rewritten for ruling 1.24/X21.6/X21.9: repurposed
   from "Apps sysroot bootstrap and `direct` launch mode without Chromium", which existed to

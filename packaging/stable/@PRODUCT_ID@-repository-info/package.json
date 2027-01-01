@@ -1,0 +1,7 @@
+{
+  "name": "@PRODUCT_ID@-repository-info",
+  "version": "0.1.0-r0",
+  "description": "Stable repository information",
+  "license": "MIT",
+  "epoch": 1798416000
+}

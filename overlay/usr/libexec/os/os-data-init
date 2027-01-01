@@ -26,12 +26,21 @@
 #                            luksClose'd cleanly before exiting.
 #   --is-boot-medium         only answers a question, changes nothing and needs no
 #                            passphrase: exit status 0 if <disk> holds the medium this
-#                            system was booted from, 1 if it does not (T11.3: the installer
-#                            does not list that disk).
+#                            system was booted from, 1 if it was looked at completely and
+#                            does not, 2 if that cannot be told, with the reason on stderr
+#                            (T11.3: the installer lists a disk only on 1, and only on 1 does
+#                            this script itself go on to erase one).
 #   --check                  only answers a question as well: exit status 0 if <disk> may be
-#                            erased, 1 with the reason if not (it is in use, or the boot
-#                            medium): the refusals every run begins with (T05.12: the installer
-#                            asks before it looks at the size of the disk).
+#                            erased, 1 with the reason if not (it is in use, it is the boot
+#                            medium, or that cannot be told): the refusals every run begins
+#                            with (T05.12: the installer asks before it looks at the size of
+#                            the disk).
+#
+# When the EFI variable LoaderDevicePartUUID names the partition this system was booted from, 2
+# means that a partition table cannot be read. Without it (started as a CD, or by a firmware
+# that keeps no variables) the partitions are looked into, and 2 is also the answer for a disk
+# with a partition that cannot be read or a FAT filesystem that is broken: there nobody can say
+# that it is not the medium. Such a disk can be installed to once its start is overwritten by hand.
 #
 # Who releases: with exit status 0 and --target, the caller owns the mount at <dir> and the
 # mapping /dev/mapper/root. In every other case (a failure, INT, TERM, HUP, at any point)
@@ -41,7 +50,7 @@
 
 set -eu
 
-die() { echo "os-data-init: $*" >&2; exit 1; }
+die() { echo "os-data-init: $*" >&2; if [ -n "${QUERY:-}" ]; then exit 2; fi; exit 1; }
 
 . /etc/os-release 2>/dev/null || die "cannot read /etc/os-release"
 [ -n "${ID:-}" ] || die "no ID in /etc/os-release"
@@ -92,70 +101,166 @@ in_use() {
 	return 1
 }
 
-# loader_partuuid: the PARTUUID of the partition the firmware loaded us from, as systemd-stub
-# (or systemd-boot) records it in the EFI variable LoaderDevicePartUUID; empty if unknown
-# (no efivarfs, or a -kernel direct boot in the test harness).
+# The question that decides whether a disk is offered and erased has three answers: 0, it is
+# the boot medium; 1, all there is to look at was read and it is not; 2, it cannot be told, and
+# $reason says why. The status of the usual tools is no answer, tried on disks whose reads
+# fail (F141): sgdisk ends with 0 and an empty table, busybox blkid with 0 and no word,
+# grep -q with "no match" at the first error. So what is judged is read here, to its end.
+reason=
+cannot_tell() { reason=${reason:-$1}; return 2; }
+
+# read_hex <device> <unit> <first> <count>: those units of it in hexadecimal; fails if a byte is missing.
+read_hex() {
+	hex=$(set -o pipefail; dd if="$1" bs="$2" skip="$3" count="$4" 2>/dev/null | od -An -v -tx1 | tr -d ' \n') || return 1
+	[ "${#hex}" -eq $(($2 * $4 * 2)) ] && printf %s "$hex"
+}
+# number <hex> <offset> <bytes>: the little-endian number there.
+number() {
+	echo $((0x$(printf %s "$1" | cut -c "$(($2 * 2 + 1))-$((($2 + $3) * 2))" | sed 's/../& /g' |
+		awk '{ for (i = NF; i > 0; i--) printf "%s", $i }')))
+}
+
+# loader_partuuid: sets $lp to the PARTUUID of the partition the firmware loaded us from, as
+# systemd-stub (or systemd-boot) records it in the EFI variable LoaderDevicePartUUID; empty if
+# there is no such variable (no efivarfs, a CD, or a -kernel direct boot in the test harness).
 loader_partuuid() {
+	lp=
 	ev=/sys/firmware/efi/efivars
-	[ -d "$ev" ] && [ -z "$(ls -A "$ev" 2>/dev/null)" ] && mount -t efivarfs efivarfs "$ev" 2>/dev/null
+	if [ -d "$ev" ] && [ -z "$(ls -A "$ev" 2>/dev/null)" ]; then mount -t efivarfs efivarfs "$ev" 2>/dev/null || true; fi
 	f=$ev/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
-	[ -r "$f" ] || return 0
+	[ -e "$f" ] || return 0
 	# 4 attribute bytes, then a UTF-16LE string; keep the ASCII characters, lower-case them.
-	tail -c +5 "$f" | tr -d '\000' | tr 'A-F' 'a-f'
+	lp=$(set -o pipefail; cat "$f" 2>/dev/null | tail -c +5 | tr -d '\000' | tr 'A-F' 'a-f') &&
+		printf '%s\n' "$lp" | grep -qxE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' ||
+		cannot_tell "the EFI variable LoaderDevicePartUUID cannot be read"
 }
 
-# is_boot_medium <disk>: true if <disk> holds the partition we booted from. Preferred: the
-# loader's PARTUUID (exact, and lets the installer overwrite a disk that carries another OS's
-# \EFI\BOOT\BOOTX64.EFI). Fallback when that variable is unavailable: a FAT partition with
-# /EFI/BOOT/BOOT*.EFI counts as a possible boot medium (conservative; the message says why).
-is_boot_medium() {
-	d=$1
-	lp=$(loader_partuuid)
-	if [ -n "$lp" ]; then
-		# busybox blkid prints no PARTUUID; sgdisk reports each GPT partition's unique GUID.
-		sgdisk -p "$d" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1}' | while read -r n; do
-			g=$(sgdisk -i "$n" "$d" 2>/dev/null | sed -n 's/^Partition unique GUID: //p' | tr 'A-F' 'a-f')
-			[ "$g" = "$lp" ] && echo hit
-		done | grep -q hit && return 0
-		return 1
+# table_has <disk> <PARTUUID>: is it in the GPT of <disk>, the main one or the backup? With an
+# empty PARTUUID: 1 if both places could be read. What starts with no GPT header (a blank disk,
+# an MBR), or with one that leads nowhere on the disk (a damaged one, which no firmware starts
+# from), is no table. The sums are not checked: a match in a damaged table is a match.
+table_has() {
+	th=1
+	# The GUID as the table has it: the first three groups with their bytes in reverse.
+	guid=$(printf %s "$2" | sed 's/^\(..\)\(..\)\(..\)\(..\)-\(..\)\(..\)-\(..\)\(..\)-/\4\3\2\1\6\5\8\7/; s/-//')
+	if ! unit=$(blockdev --getss "$1" 2>/dev/null) || ! size=$(blockdev --getsize64 "$1" 2>/dev/null) || [ "$((unit > 0 ? size / unit : 0))" -eq 0 ]; then
+		cannot_tell "the size of $1 cannot be read"; return
 	fi
-	for part in "$d" "$d"[0-9]* "$d"p[0-9]*; do
-		[ -b "$part" ] || continue
-		info=$(blkid "$part" 2>/dev/null)
-		case "$info" in *'TYPE="iso9660"'*)
-			echo "os-data-init: $part holds an ISO 9660 filesystem (a live medium)" >&2; return 0 ;;
-		esac
-		# blkid's own -s/-o filtering is unreliable on busybox; match the full line instead.
-		case "$info" in *'TYPE="vfat"'*) ;; *) continue ;; esac
-		probe=$(mktemp -d)
-		if mount -t vfat -o ro,noatime "$part" "$probe" 2>/dev/null; then
-			hit=
-			# Only our own UKI counts: its .osrel section carries ID=<PRODUCT_ID>. Another
-			# OS's fallback loader (a disk the user wants to install over) does not.
-			for f in "$probe"/EFI/BOOT/BOOT*.EFI; do
-				[ -e "$f" ] && grep -aq "^ID=$PRODUCT_ID\$" "$f" && hit=1 && break
-			done
-			umount "$probe"
-			rmdir "$probe"
-			if [ -n "$hit" ]; then
-				echo "os-data-init: no LoaderDevicePartUUID; $part carries this product's own boot loader" >&2
-				return 0
-			fi
-		else
-			rmdir "$probe"
+	sectors=$((size / unit))
+	for at in 1 $((sectors - 1)); do
+		if ! header=$(read_hex "$1" "$unit" "$at" 1); then
+			cannot_tell "sector $at of $1 cannot be read" || th=2
+			continue
 		fi
+		case $header in 4546492050415254*) ;; *) continue ;; esac # EFI PART
+		first=$(number "$header" 72 8) count=$(number "$header" 80 4) length=$(number "$header" 84 4)
+		# At most 1 MiB, 64 times what a table has.
+		if [ "$first" -lt 2 ] || [ "$first" -ge "$sectors" ] || [ "$length" -lt 128 ] || [ "$length" -gt 4096 ] ||
+			[ "$count" -lt 1 ] || [ $((count * length)) -gt 1048576 ]; then continue; fi
+		count=$(((count * length + unit - 1) / unit))
+		[ $((first + count)) -le "$sectors" ] || continue
+		if ! entries=$(read_hex "$1" "$unit" "$first" "$count"); then
+			cannot_tell "the partition table of $1 cannot be read" || th=2
+			continue
+		fi
+		if [ -n "$guid" ]; then case $entries in *"$guid"*) return 0 ;; esac; fi
 	done
-	return 1
+	return "$th"
 }
 
+# fat_complaints <partition>: how often the FAT driver found something wrong with it, and what last. A directory it
+# cannot read is an empty one to every program; the kernel's log is the only place that says so.
+fat_complaints() {
+	log=$(dmesg 2>/dev/null) || return 1
+	printf '%s\n' "$log" | awk -v p="FAT-fs (${1##*/}): " 'index($0, p) && /failed|error|unable|invalid/ { n++; last = $0 } END { print n + 0, last }'
+}
+
+# has_loader <partition or disk>: does it hold an ISO 9660 filesystem, or a FAT one with this
+# product's own boot loader, that is a UKI whose .osrel section has ID=<PRODUCT_ID>? Another
+# OS's fallback loader (a disk the user wants to install over) does not count.
+has_loader() {
+	part=$1
+	probe=$(mktemp -d) || { cannot_tell "no temporary directory"; return; }
+	# blkid looks at a copy of the start, which is whole. Its end is only made up.
+	bytes=$(blockdev --getsize64 "$part" 2>/dev/null) || bytes=0
+	n=$((bytes < 1048576 ? bytes / 512 : 2048))
+	info=
+	if [ "$n" -gt 0 ] && dd if="$part" of="$probe/start" bs=512 count="$n" 2>/dev/null && [ "$(wc -c < "$probe/start")" -eq $((n * 512)) ] &&
+		truncate -s "$bytes" "$probe/start"; then
+		info=$(blkid "$probe/start" 2>/dev/null) || n=0
+	else
+		n=0
+	fi
+	rm -f "$probe/start"
+	hl=1
+	[ "$n" -gt 0 ] || cannot_tell "$part cannot be read" || hl=2
+	# blkid's own -s/-o filtering is unreliable on busybox; match the full line instead.
+	case "$info" in
+		*'TYPE="iso9660"'*)
+			echo "os-data-init: $part holds an ISO 9660 filesystem (a live medium)" >&2
+			hl=0 ;;
+		*'TYPE="vfat"'*)
+			if before=$(fat_complaints "$part") && mount -t vfat -o ro,noatime "$part" "$probe" 2>/dev/null; then
+				for f in "$probe"/EFI/BOOT/BOOT*.EFI; do
+					[ -f "$f" ] || continue
+					whole=1
+					found=$(set -o pipefail; cat "$f" 2>/dev/null | { grep -ac "^ID=$PRODUCT_ID\$" || [ $? -eq 1 ]; }) || whole=
+					if [ "${found:-0}" != 0 ]; then
+						echo "os-data-init: no LoaderDevicePartUUID; $part carries this product's own boot loader" >&2
+						hl=0
+						break
+					fi
+					[ -n "$whole" ] || cannot_tell "a boot loader on $part cannot be read to its end" || hl=2
+				done
+				if [ "$hl" -ne 0 ] && { ! after=$(fat_complaints "$part") || [ "$before" != "$after" ]; }; then
+					cannot_tell "the FAT filesystem on $part is damaged or cannot be read" || hl=2
+				fi
+				if ! umount "$probe" && [ "$hl" -ne 0 ]; then cannot_tell "$part could not be unmounted" || hl=2; fi
+			else
+				cannot_tell "the FAT filesystem on $part cannot be mounted" || hl=2
+			fi ;;
+	esac
+	rmdir "$probe" 2>/dev/null || true
+	return "$hl"
+}
+
+# is_boot_medium <disk>: 0, 1 or 2, as above. Preferred: the loader's PARTUUID (exact, and lets
+# the installer overwrite a disk that carries another OS's \EFI\BOOT\BOOTX64.EFI). Without that
+# variable every partition is looked into. What is found anywhere wins over what could not be
+# read, and that over "no".
+is_boot_medium() {
+	loader_partuuid || return
+	answer=0
+	table_has "$1" "$lp" || answer=$?
+	if [ -n "$lp" ] || [ "$answer" -eq 0 ]; then return "$answer"; fi
+	sys=/sys/class/block/${1##*/}
+	[ -d "$sys" ] || cannot_tell "the kernel has no disk ${1##*/}" || answer=2
+	for part in "$1" "$sys"/*/partition; do
+		case $part in "$sys"/*) [ -e "$part" ] || continue; part=${part%/partition}; part=/dev/${part##*/} ;; esac
+		one=0
+		has_loader "$part" || one=$?
+		case $one in 0) return 0 ;; 1) ;; *) answer=2 ;; esac
+	done
+	return "$answer"
+}
+
+rc=0
 if [ "$QUERY" = medium ]; then
-	if is_boot_medium "$DISK" 2>/dev/null; then exit 0; fi
-	exit 1
+	is_boot_medium "$DISK" || rc=$?
+	case $rc in 0 | 1) exit "$rc" ;; esac
+	die "it cannot be told whether $DISK is the boot medium: ${reason:-status $rc}"
 fi
 
+# From here on a refusal has the same status, 1, for --check and for a run that erases.
+check=$QUERY QUERY=
 in_use "$DISK" && die "refusing: $DISK (or a partition of it) is mounted or in use"
-is_boot_medium "$DISK" && die "refusing: $DISK looks like the boot medium"
-[ -z "$QUERY" ] || exit 0
+is_boot_medium "$DISK" || rc=$?
+case $rc in
+	0) die "refusing: $DISK looks like the boot medium" ;;
+	1) ;;
+	*) die "refusing: it cannot be told whether $DISK is the boot medium: ${reason:-status $rc}; nothing was changed" ;;
+esac
+[ -z "$check" ] || exit 0
 
 case "$DISK" in
 	*[0-9]) ESP=${DISK}p1; ROOTPART=${DISK}p2 ;;

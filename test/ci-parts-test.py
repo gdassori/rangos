@@ -16,7 +16,8 @@ Usage: test/ci-parts-test.py
      out/ci, the pictures, the recording for the film, the boot time and the sizes. A
      recording that failed, never ended or is not whole hands on its reason and no picture;
      that does not make the run red.
-  3. What must make a run red, each with its reason in the report: a failed command, a part
+  3. What must make a run red, each with its reason in the report: a failed command, one
+     that ends with 0 and prints no check (F121), a part
      that handed on nothing, a part that was cancelled half-way, jobs that ended with
      `cancelled` and say nothing else, a command with two results, one that is not in the
      list, two parts that left different things under one name, other images, a smoke test that failed or did not run, a build that failed;
@@ -162,11 +163,11 @@ def test_split():
 COMMANDS = [
     "echo 'ok   - one'; echo 'ok   - two'",
     "test/showcase.sh",
-    "echo three",
-    "test ! -e plant-failure || { echo 'FAIL - planted'; exit 1; }",
+    "echo 'ok   - three'",
+    "test ! -e plant-failure || { echo 'FAIL - planted'; exit 1; }; test -e plant-silence || echo 'ok   - nothing planted'",
     "test/login-screen.sh",
-    "mkdir -p out/ci && echo times > out/ci/times.md",
-    *(f"echo more {i}" for i in range(2 * parts.PARTS)),  # so that every part has some
+    "mkdir -p out/ci && echo times > out/ci/times.md && echo 'ok   - times'",
+    *(f"echo 'ok   - more {i}'" for i in range(2 * parts.PARTS)),  # so that every part has some
 ]
 
 
@@ -175,6 +176,7 @@ COMMANDS = [
 MAKES_SHOWCASE = """#!/bin/sh
 rm -rf out/ci/showcase && mkdir -p out/ci/showcase && echo view > out/ci/showcase/x.txt &&
 echo '{"format": 2, "product": "Some OS", "captures": [{"id": "x", "file": "x.txt"}]}' > out/ci/showcase/index.json
+echo 'ok   - shown'
 """
 ADDS_CAPTURE = """#!/usr/bin/env python3
 import json, os
@@ -185,6 +187,7 @@ if os.path.exists("out/ci/showcase/index.json"):
 index["captures"].append({"id": "login", "file": "login.txt"})
 json.dump(index, open("out/ci/showcase/index.json", "w"))
 open("out/ci/showcase/login.txt", "w").write("Username:\\n")
+print("ok   - a login")
 """
 
 
@@ -209,7 +212,7 @@ RECORDED = {"width": 2, "height": 1, "fps": 15, "seconds": 2.5,
                       for step, title in film_record.STEPS]}
 
 
-def run_parts(tmp, name, plant=False, smoke="success", record=RECORDED):
+def run_parts(tmp, name, plant="", smoke="success", record=RECORDED):
     """Every job of a run but the last, each in a directory of its own; returns the
     directory with what they handed on."""
     handed = os.path.join(tmp, name, "handed")
@@ -223,7 +226,7 @@ def run_parts(tmp, name, plant=False, smoke="success", record=RECORDED):
             write(os.path.join(top, "out", "ci", "boot.log"), "OS-READY after 3.5s\n")
         else:
             if plant:
-                write(os.path.join(top, "plant-failure"), "")
+                write(os.path.join(top, f"plant-{plant}"), "")
             r = py("ci-parts.py", "begin", job, cwd=top, GITHUB_OUTPUT=os.path.join(top, "output"), **env)
             if r.returncode != 0:
                 check(f"{name}: part {job} gets its commands", False, r.stderr)
@@ -318,9 +321,15 @@ def test_run(tmp):
     first = part_of[COMMANDS[0]]
     smoke = part_of[parts.SMOKE]
 
-    r, report, _ = red("a failed command", "failed in test/ci.list: " + COMMANDS[3], source=run_parts(tmp, "failed", plant=True), result="failure")
+    r, report, _ = red("a failed command", "failed in test/ci.list: " + COMMANDS[3], source=run_parts(tmp, "failed", plant="failure"), result="failure")
     check("a failed command: its own checks are in the table", [t["fail"] for t in report["ci"]["tests"]] == [int(c == COMMANDS[3]) for c in COMMANDS], str(report["ci"]))
     red("a failed command in a part that calls itself good", "failed in test/ci.list: " + COMMANDS[3], source=os.path.join(tmp, "failed", "handed"))
+    red("a command that ends with 0 and prints no check", "failed in test/ci.list: " + COMMANDS[3], source=run_parts(tmp, "silent", plant="silence"), result="failure")
+
+    def silent(d):
+        path = os.path.join(d, f"part-{first}", "ci-tests.json")
+        write(path, json.dumps([{**t, "ok": 0} if t["cmd"] == COMMANDS[0] else t for t in json.loads(read(path))]))
+    red("a part that calls a command without a check good", f"`{COMMANDS[0]}` is said to have passed, and no check of it did (part {first})", silent)
     r, report, _ = red("a part without a report", f"part {first} handed on no report", lambda d: shutil.rmtree(os.path.join(d, f"part-{first}")))
     check("a part without a report: its commands are in the table, as failed",
           len(report["ci"]["tests"]) == len(COMMANDS) and report["ci"]["tests"][0]["result"] == "fail", str(report["ci"]["tests"]))
@@ -381,6 +390,7 @@ def test_run(tmp):
         check(f"one capture {name}: it does not reach the report, the good one does", [c.get("id") if isinstance(c, dict) else c for c in kept] == ["x"], str(kept))
         red(f"an index alone, one capture {name}", f"part {part_of[COMMANDS[1]]}: capture 1 of its showcase {want}", lambda d, entry=entry: alone(d, entry))
     red("a capture whose file is empty", "is empty: login.txt", lambda d: capture(d, {"id": "login", "file": "login.txt"}, files={"login.txt": ""}))
+    red("a picture that is none", "has a file that is no picture: login.png", lambda d: capture(d, {"id": "login", "file": "login.png"}, files={"login.png": "no\n"}))
     red("an index without captures", f"part {login} handed on a showcase whose index lists no captures", lambda d: capture(d, []))
     red("captures without an index", f"part {login} handed on a showcase whose index lists no captures",
         lambda d: os.remove(os.path.join(d, f"part-{login}", "ci", "showcase", "index.json")))

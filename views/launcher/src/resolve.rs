@@ -110,7 +110,12 @@ pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
         Target::App { argv, terminal } => {
             Action::Run { argv: argv.iter().cloned().chain(typed()).collect(), terminal: *terminal, confirm: false }
         }
-        Target::View => Action::Run { argv: vec![which(index, "vw")?, "run".into(), row.name.clone()], terminal: true, confirm: false },
+        // On the desktop in a window of its own (D07.4), if that program is there; it opens the
+        // terminal window itself when it cannot have one.
+        Target::View => match index.which("vw-gui").filter(|_| index.graphical) {
+            Some(gui) => Action::Run { argv: vec![gui.to_string(), row.name.clone()], terminal: false, confirm: false },
+            None => Action::Run { argv: vec![which(index, "vw")?, "run".into(), row.name.clone()], terminal: true, confirm: false },
+        },
         Target::System { argv: Some(command), built, confirm } => {
             let mut argv = vec![which(index, command[0])?];
             argv.extend(command[1..].iter().map(|s| s.to_string()));
@@ -128,6 +133,8 @@ pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
         }
         Target::Shell => Action::Run { argv: shell_argv(login_shell(index)?, Some(q)), terminal: true, confirm: false },
         Target::LoginShell => shell(index)?,
+        // The desktop's session ends with its compositor, and every window with it: asked first.
+        Target::LogOut if index.graphical => Action::Run { argv: vec![which(index, "swaymsg")?, "exit".into()], terminal: true, confirm: true },
         // The launcher a login started is left instead (`state::leaves`): there is no argv.
         Target::LogOut => return Err("only the launcher that a login started can end the session".into()),
         Target::Directory => return Err("a directory".into()),

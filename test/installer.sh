@@ -281,7 +281,8 @@ else
 fi
 
 # --- 5. one boot, three parts, in this order:
-# a. a run that fails half-way (an extra package that does not exist: `apk add` fails with
+# a. an extra package that does not exist is refused by the real index with nothing written
+#    (T08.22); and a run that fails half-way (an `apk` whose install into the target fails, with
 #    the disk already laid out, the LUKS volume open and the target mounted) must give the
 #    target mounts and the mapping back (F31), so that
 # b. the real install, `installer run --answers` with the committed sample answers file,
@@ -302,7 +303,11 @@ fi
 script5=$(cat <<GUEST
 $private
 { cat /tmp/answers.toml; echo 'packages_extra = "no-such-package-for-the-installer-test"'; } > /tmp/bad.toml
-private_install /usr/sbin/installer run --answers /tmp/bad.toml; echo "FAILED_RUN_RC=\$?"
+private_install /usr/sbin/installer run --answers /tmp/bad.toml; echo "NO_PACKAGE_RC=\$? \$(blkid /dev/vda; ls /dev/vda*)"
+mkdir /tmp/broken
+printf '%s\n' '#!/bin/sh' 'case " \$* " in *" --root /mnt "*) echo "the apk of the test fails"; exit 1 ;; esac' 'PATH=\${PATH#*:} exec apk "\$@"' > /tmp/broken/apk
+chmod 755 /tmp/broken/apk
+private_install env PATH="/tmp/broken:\$PATH" /usr/sbin/installer run --answers /tmp/answers.toml; echo "FAILED_RUN_RC=\$?"
 if [ -e /dev/mapper/root ] || grep -q ' /mnt' /proc/mounts || [ -n "\$(ls /sys/class/block/vda2/holders 2>/dev/null)" ]; then
 	echo RELEASED=no
 	grep ' /mnt' /proc/mounts; ls /dev/mapper
@@ -349,6 +354,12 @@ GUEST
 out5=$("$TESTDIR/run.sh" "$script5") || true
 scan "$out5"
 echo "$out5"
+if line "$out5" "NO_PACKAGE_RC=1 /dev/vda" && has "$out5" "no-such-package-for-the-installer-test (no such package)" &&
+	! has "$out5" "alpine-base (no such package)"; then
+	ok "an extra package that does not exist is refused, by its name and it alone, before the disk is touched"
+else
+	bad "an extra package that does not exist is refused, by its name and it alone, before the disk is touched"
+fi
 if line "$out5" "FAILED_RUN_RC=1" && has "$out5" "apk add into /mnt failed after"; then
 	ok "a run whose apk add fails exits 1"
 else

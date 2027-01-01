@@ -11,8 +11,8 @@
 #   - a device the map has no answer for is named, whatever the reason;
 #   - the machine the installer runs on is described by the ids of its devices, not by the
 #     drivers loaded, and without serial numbers or hardware addresses;
-#   - `run` asks the package index for the pick before the first write, installs exactly the
-#     pick, and linux-firmware-none only when no linux-firmware package is picked;
+#   - `run` asks the package index before the first write for exactly what it then installs, with
+#     the pick, and linux-firmware-none only when no linux-firmware package is picked;
 #   - a disk without room for the packages, their files and the boot image is refused before
 #     it is touched (T05.12);
 #   - a description in a file is refused outside a test system;
@@ -206,7 +206,7 @@ for id in intel-realtek amd-mediatek; do
 	run --described-machine $MACHINES/$id.txt
 	n=$(grep -n -m1 -e --simulate $F/calls | cut -d: -f1); l=$(grep -n -m1 '^os-data-init --yes' $F/calls | cut -d: -f1)
 	check "$id: run asks the package index for the pick before it lays the disk out" [ "${n:-9999}" -lt "${l:-0}" ]
-	check "$id: of the index it asks exactly the pick" has "$(grep -m1 -e --simulate $F/calls)" "add --simulate $pick"
+	check "$id: of the index it asks exactly what the install then asks for" [ "$(sed -n 's/^apk .* add --simulate //p' $F/calls)" = "$(installed)" ]
 	check "$id: the firmware it installs is exactly the pick, without linux-firmware-none" [ "$(only "$(installed)" '^linux-firmware|ucode')" = "$(sorted "$pick")" ]
 	check "$id: the rest of the base set is installed as before" [ "$(sorted "$(printf '%s\n' $(installed) | grep -vE '^linux-firmware|ucode')")" = "$(sorted "$(printf '%s\n' $base | grep -vx linux-firmware-none)")" ]
 	check "$id: the output of run has the pick and says that it is a test" has "$out" "NOT FOR THIS ONE
@@ -221,8 +221,8 @@ check "microcode alone: linux-firmware-none stays, or linux-lts would pull every
 printf 'ERROR: unable to select packages:\n  linux-firmware-xe (no such package)\n' > $F/no-index
 run --described-machine $MACHINES/intel-realtek.txt
 check "a pick the index cannot give: refused, with what apk says" refused "linux-firmware-xe (no such package)"
-check "a pick the index cannot give: the refusal names the reason" has "$out" "cannot give the firmware packages of this machine"
-check "a pick the index cannot give: the disk is not touched" [ "$(grep -c -e os-data-init -e '^mount ' -e cryptsetup $F/calls)" = 0 ]
+check "a pick the index cannot give: the refusal names the reason" has "$out" "cannot give what this install asks for: the base system, the firmware packages of this machine ("
+check "a pick the index cannot give: the disk is not touched" [ "$(grep -c -e '^os-data-init' -e '^mount ' -e '^cryptsetup' $F/calls)" = 0 ]
 check "a pick the index cannot give: asked once, not three times" [ "$(grep -c -e --simulate $F/calls)" = 1 ]
 # What apk says without a network: the missing index, then every package as unknown.
 printf 'WARNING: fetching https://mirror.invalid/main: temporary error (try again later)\nERROR: unable to select packages:\n  linux-firmware-xe (no such package)\n' > $F/no-index

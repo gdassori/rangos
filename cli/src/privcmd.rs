@@ -56,7 +56,8 @@ is in the system log too.
 What is asked without a rule, and the time for an answer, is in priv.policy in the directory of
 the product in /etc: lines \\(lqallow|ask|deny \\fIrequest\\fR\\(rq and \\(lqtimeout \\fIseconds\\fR\\(rq. As shipped, everything is asked.
 .PP
-Exit status: that of what was run; 1 it failed; 2 usage error; 3 denied, or no answer.
+Exit status: that of what was run; 1 it failed, or the daemon went away and the message says what is not known;
+2 usage error; 3 denied, or no answer.
 .SH THE QUESTION ON CONSOLE 12, AND A FALSE ONE
 A program of the account can draw anything on the terminal it has, a question that looks like
 this one too, and read the password that is typed there. The real question shows \\fBthree words
@@ -95,7 +96,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     args.next_if_eq(&"--");
     let parts: Vec<&str> = [verb, reason].into_iter().chain(args).collect();
     let (mut told, mut output) = (String::new(), Vec::new());
-    let code = talk(&parts, &mut |kind, bytes| {
+    let code = talk(&parts, None, &mut |kind, bytes| {
         let _ = match kind {
             privd::OUT if json => output.write_all(bytes),
             privd::OUT => out.write_all(bytes).and_then(|()| out.flush()),
@@ -117,21 +118,61 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     code
 }
 
-/// Sends the request and hands on what comes back, until the exit status does.
-fn talk(parts: &[&str], heard: &mut dyn FnMut(u8, &[u8])) -> Result<u8, String> {
+/// Sends the request, with the bytes that go with one of the vault, and hands on what comes back,
+/// until the exit status does.
+pub fn talk(parts: &[&str], data: Option<&[u8]>, heard: &mut dyn FnMut(u8, &[u8])) -> Result<u8, String> {
     let mut to = UnixStream::connect(privd::SOCKET).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => "only an account of the group wheel can ask".to_string(),
         _ => format!("{} does not answer ({e}): rc-service {} status", privd::NAME, privd::NAME),
     })?;
     privd::send(&mut to, parts).map_err(|e| e.to_string())?;
-    let mut head = [0u8; 5];
+    if let Some(data) = data {
+        to.write_all(&[&(data.len() as u32).to_be_bytes(), data].concat()).map_err(|e| e.to_string())?;
+    }
+    follow(&mut to, heard)
+}
+
+/// What comes back, to the exit status. The daemon starts a program before it says so: when it ends
+/// without a status, nobody here knows whether the request was done.
+fn follow(from: &mut dyn Read, heard: &mut dyn FnMut(u8, &[u8])) -> Result<u8, String> {
+    let mut runs = false;
+    let gone = |runs| format!("{} went away: {}", privd::NAME, if runs { "what was asked may still run" } else { "not known whether it was done, look before you ask again" });
     loop {
-        to.read_exact(&mut head).map_err(|_| format!("{} has gone away before it was done", privd::NAME))?;
+        let mut head = [0u8; 5];
+        from.read_exact(&mut head).map_err(|_| gone(runs))?;
         let mut bytes = vec![0; u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize];
-        to.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        from.read_exact(&mut bytes).map_err(|_| gone(runs))?;
         match (head[0], bytes.first()) {
-            (privd::EXIT, Some(code)) => return Ok(*code),
+            (privd::EXIT, code) => return code.copied().ok_or_else(|| gone(runs)),
+            (privd::RUNS, _) => runs = true,
             (kind, _) => heard(kind, &bytes),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_that_is_not_whole_is_no_status_and_no_refusal() {
+        for (mut sent, want) in [
+            (&b"m\0\0\0\x06deniedx\0\0\0\x01\x03"[..], Ok(3)),
+            (b"r\0\0\0\0x\0\0\0\x01\0", Ok(0)),
+            (b"", Err("not known whether it was done")),
+            (b"m\0\0\0\x07waiting", Err("not known whether it was done")),
+            (b"m\0\0\0\x07wait", Err("not known whether it was done")),
+            (b"m\0\0\0\x06deniedx\0\0\0\0", Err("not known whether it was done")),
+            (b"m\0\0\0\x07waitingr\0\0", Err("not known whether it was done")),
+            (b"r\0\0\0\0", Err("may still run")),
+            (b"r\0\0\0\0x\0\0\0\0", Err("may still run")),
+            (b"r\0\0\0\0x\0\0\0\x01", Err("may still run")),
+        ] {
+            let what = String::from_utf8_lossy(sent).into_owned();
+            match (follow(&mut sent, &mut |_, _| {}), want) {
+                (Err(is), Err(want)) => assert!(is.contains(want), "{what:?}: {is}"),
+                (is, want) => assert_eq!(is, want.map_err(String::from), "{what:?}"),
+            }
         }
     }
 }

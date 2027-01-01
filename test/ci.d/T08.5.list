@@ -1,0 +1,2 @@
+# T08.5: a program in a sandbox asks for pictures, windows and the clipboard of the desktop, on console 12; the agent's window; the login page of a network (one install, one boot).
+test/desk.sh

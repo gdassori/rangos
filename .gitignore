@@ -5,3 +5,5 @@ verify/target/
 .claude/*
 !.claude/settings.json
 __pycache__/
+
+/perf/history.tsv

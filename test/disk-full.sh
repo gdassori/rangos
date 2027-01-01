@@ -136,13 +136,14 @@ list() {
 # full: the root file system is made 96 % full, and the clock is set to 3 s before a tick of cron.
 full() {
 	rm -f /fill
+	# No tick of the real clock may fall into the fill (F128): the watcher would see a disk that
+	# is not at 96 % yet. Nor right before it: busybox cron notices only at its next look, up to
+	# ten seconds later, that a job has ended, and does not start it again before that.
+	while start=$(date +%s); [ $((start % 300)) -lt 15 ] || [ $((start % 300)) -ge 240 ]; do sleep 1; done
 	set -- $(df -P / | tail -n 1)
 	dd if=/dev/zero of=/fill bs=1024 count=$((($3 + $4) * 96 / 100 - $3)) 2>/dev/null
 	sync
 	df -P / | awk 'END { print $5 }' > /run/filled
-	# Not right after a tick of the real clock: busybox cron notices only at its next look, up
-	# to ten seconds later, that a job has ended, and does not start it again before that.
-	while [ $(($(date +%s) % 300)) -lt 15 ]; do sleep 1; done
 	now=$(date +%s)
 	date -s "@$(((now / 300 + 1) * 300 - 3))" > /dev/null
 }
@@ -180,7 +181,10 @@ list > /run/before
 echo "PLANTED: $(wc -l < /run/before)"
 echo "PLANTED-LINKS: $(grep -c ' -> /[a-z]*/[a-z]*/projects$\| -> /var/victim$\| -> /root/victim$' /run/before)"
 
-full; echo "FILLED: $(cat /run/filled)"
+full
+echo "FILLED: $(cat /run/filled)"
+echo "INFO the fill took $((now - start)) s"
+echo "FILLED-UNSEEN: $((now / 300 - start / 300)) ticks, $(ls /run/os/disk.notice 2>/dev/null | wc -l) notices"
 i=0
 until [ -s /run/os/disk.notice ] || [ "$i" -ge 90 ]; do i=$((i + 1)); sleep 1; done
 sleep 3
@@ -223,6 +227,7 @@ check "the system log has it, and how much came free" \
 check "rang generations says that the older one needs the network now" \
 	all "$out" "OLDER-RC=0" "OLDER-NEEDS-NETWORK-BEFORE: 0" "OLDER-NEEDS-NETWORK: 1"
 check "the root file system is filled to 96 % again, with nothing left there that would help" line "$out" "FILLED: 96%"
+check "no tick of cron fell into the fill, and there is no notice yet" line "$out" "FILLED-UNSEEN: 0 ticks, 0 notices"
 banner=$(printf '%s\n' "$out" | sed -n '/^BANNER-BEGIN$/,/^BANNER-END$/p')
 said=$(printf '%s\n' "$banner" | grep -c '^The disk is 9[56] % full: [0-9]* MiB left\.$') || true
 check "Done-check: at 96 % a login shell shows the banner" [ "$said" -eq 1 ]

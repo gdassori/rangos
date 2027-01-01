@@ -11,7 +11,9 @@ Run from the repository root, whether the earlier steps passed or not:
     the initrd, whichever exist), steps_s (a list of [step name, seconds] in job order,
     from the marks file: one "<epoch> <step name>" line written at the start of each step) and tests (the results
     test/ci-list.py wrote to out/ci/ci-tests.json); a failed test forces pass: false;
-  - copies into out/report the test table (ci-tests.md/.json) and the showcase captures
+  - copies into out/report the test table (ci-tests.md/.json), the boot times of the
+    variants (boot-times.md/.json, test/boot-times.py), D10.8 core-vm performance
+    results (perf.md/.json, perf-history.tsv) and the showcase captures
     (out/ci/showcase). Sets "film" in run.json to the state "not made", with the reason
     that the step that makes it did not finish; test/ci-film.py, run after it, replaces
     that. Nothing of out/test is copied, in particular no serial log: a
@@ -175,6 +177,11 @@ def main():
     for src, name in (
         (os.path.join("out", "ci", "ci-tests.md"), "ci-tests.md"),
         (os.path.join("out", "ci", "ci-tests.json"), "ci-tests.json"),
+        (os.path.join("out", "ci", "boot-times.md"), "boot-times.md"),
+        (os.path.join("out", "ci", "boot-times.json"), "boot-times.json"),
+        (os.path.join("out", "ci", "perf.md"), "perf.md"),
+        (os.path.join("out", "ci", "perf.json"), "perf.json"),
+        (os.path.join("out", "ci", "perf-history.tsv"), "perf-history.tsv"),
     ):
         if os.path.isfile(src) and os.path.getsize(src):
             with open(src, "rb") as f:
@@ -206,6 +213,16 @@ def main():
         "|---|---|",
     ]
     lines += [f"| {name} | {seconds} |" for name, seconds in steps]
+    try:
+        with open(os.path.join("out", "ci", "boot-times.md"), encoding="utf-8") as f:
+            lines += ["", f.read().rstrip()]
+    except OSError:
+        pass  # test/boot-times.sh did not get that far
+    try:
+        with open(os.path.join("out", "ci", "perf.md"), encoding="utf-8") as f:
+            lines += ["", f.read().rstrip()]
+    except OSError:
+        pass  # test/perf.sh did not get as far as a valid sample set
     text = "\n".join(lines) + "\n"
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

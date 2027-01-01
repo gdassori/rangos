@@ -66,6 +66,8 @@
 //!
 //! Every external program is started with an argument vector; no shell is involved, and a
 //! package name is accepted only if it is made of the characters package names are made of.
+pub mod update;
+
 use crate::etcown;
 use crate::json::quote;
 use crate::sub;
@@ -646,8 +648,8 @@ impl Io<'_> {
 
 /// `ao add|try|rm ...` as typed by the user (or by root). Exit codes: D03.14.
 pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let req = match parse(verb, args) {
-        Ok(r) => with_companions(r),
+    let (typed, req) = match parse(verb, args) {
+        Ok(r) => (r.names.clone(), with_companions(r)),
         Err(e) => {
             let _ = writeln!(err, "ao {}: {e}", verb.word());
             return 2;
@@ -657,6 +659,10 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     if verb == Verb::Rm {
         if let Some(p) = first_protected(&req.names) {
             io.fail(&format!("ao rm: {p} is protected (the system needs it to boot, to log in, to install or to record changes); nothing was changed"));
+            return 1;
+        }
+        if let Err(msg) = desktop_free(&req.names, Path::new("/proc")) {
+            io.fail(&msg);
             return 1;
         }
     }
@@ -697,7 +703,12 @@ pub fn run_user(verb: Verb, args: &[String], out: &mut dyn Write, err: &mut dyn 
     }
     if !req.promote {
         match preflight(&req) {
-            Ok(summary) => io.say(&summary),
+            Ok(summary) => {
+                io.say(&summary);
+                if let Some(note) = desktop_note(&req, &typed, &format!("{}-desktop", product_id())) {
+                    io.say(&note);
+                }
+            }
             Err(msg) => {
                 io.fail(&msg);
                 return 1;
@@ -777,13 +788,55 @@ fn preflight(req: &Request) -> Result<String, String> {
 }
 
 /// An install of a vendor's package is an install of what that package is installed with
-/// as well (`Vendor::with`): one transaction, one commit, one rollback. Both halves do this
-/// to the request they parsed, so the names are the same wherever they are shown or used.
+/// as well (`Vendor::with`): one transaction, one commit, one rollback; and the desktop is the
+/// packages it is made of (`with_desktop`). Both halves do this to the request they parsed, so
+/// the names are the same wherever they are shown or used.
 fn with_companions(mut req: Request) -> Request {
+    let id = product_id();
+    if let Ok(set) = std::fs::read_to_string(format!("/usr/share/{id}/desktop.packages")) {
+        let world = if req.verb == Verb::Rm { Some(read(WORLD)) } else { None };
+        req.names = with_desktop(req.names, &format!("{id}-desktop"), &set, world.as_deref());
+    }
     if req.verb == Verb::Add {
         req.names = vendor::with_companions(&req.names);
     }
     req
+}
+
+/// The desktop has the name of a package, `<product id>-desktop` (X21.4), which stands here for
+/// the packages of `set` until the repository of the project has one of that name (T08.22). To
+/// remove it (`world`: the world file) is to remove those of them that are installed by name;
+/// if none is, the name stays, and is refused as any that is not installed.
+fn with_desktop(names: Vec<String>, desktop: &str, set: &str, world: Option<&str>) -> Vec<String> {
+    let of_it: Vec<&str> = set.split_whitespace().filter(|p| valid_name(p) && world.is_none_or(|w| names_in(w).contains(p))).collect();
+    let mut all: Vec<String> = Vec::new();
+    for name in &names {
+        let these = if name == desktop && !of_it.is_empty() { of_it.clone() } else { vec![name.as_str()] };
+        for n in these {
+            if !all.iter().any(|a| a == n) {
+                all.push(n.to_string());
+            }
+        }
+    }
+    all
+}
+
+/// What the plan of an `ao rm` says when the name of the desktop was `typed` and its packages took
+/// the place: the world file does not tell which of them somebody had asked for by name, so all go.
+fn desktop_note(req: &Request, typed: &[String], desktop: &str) -> Option<String> {
+    let stood = |names: &[String]| names.iter().any(|n| n == desktop);
+    (req.verb == Verb::Rm && stood(typed) && !stood(&req.names))
+        .then(|| format!("ao: {desktop} stands for all the packages of the route line, also one that was once installed by its own name; to keep one, name the others"))
+}
+
+/// Refuses to take sway away under a desktop that runs: it would run on, but neither its keys
+/// nor its launcher could open a terminal or end the session any more, whose programs are gone.
+fn desktop_free(names: &[String], proc: &Path) -> Result<(), String> {
+    let runs = || std::fs::read_dir(proc).is_ok_and(|d| d.flatten().any(|p| std::fs::read(p.path().join("comm")).is_ok_and(|c| c == b"sway\n")));
+    if names.iter().any(|n| n == "sway") && runs() {
+        return Err("ao rm: the desktop is running, and without these packages it could not even be left: log out of it, then log in on a text console (Ctrl+Alt+F2) and remove it there; nothing was changed".to_string());
+    }
+    Ok(())
 }
 
 /// A request that names a vendor's package is refused when it is a try: the repository's
@@ -887,10 +940,11 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
 /// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv generations` and
-/// `ao-priv rollback` (module `rollback`), `ao-priv gc`, the
-/// `ao-priv etc-commit -- <message>` of `rang priv`, and the
-/// internal `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file
-/// for the system as it is, for the installer's first commit; reads only). Root only.
+/// `ao-priv rollback` (module `rollback`), `ao-priv update [--json] <digest>` (module
+/// `update`), `ao-priv gc`, the `ao-priv etc-commit -- <message>` of `rang priv`,
+/// `ao-priv etc-bundle` of `rang remote` (module `remote`; reads only), and the internal
+/// `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file for the
+/// system as it is, for the installer's first commit; reads only). Root only.
 /// Whatever the caller's half checked is checked again here: the words come through doas
 /// from a program the user runs.
 pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -898,9 +952,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock" | "etc-commit") => None,
+        Some("apply" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock" | "etc-commit" | "etc-bundle" | "update") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv gc");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv update [--json] <digest> | ao-priv gc");
             return 2;
         }
     };
@@ -919,6 +973,12 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         }
         if matches!(args[0].as_str(), "generations" | "rollback") {
             return rollback::run_priv(args, out, err);
+        }
+        if args[0] == "update" {
+            return update::run_priv(&args[1..], out, err);
+        }
+        if args[0] == "etc-bundle" && args.len() == 1 {
+            return crate::remote::bundle(out, err);
         }
         if args[0] == "apply" {
             return match parse_apply(&args[1..]) {
@@ -1046,7 +1106,7 @@ fn boot_json(not_booted: bool) -> &'static str {
 /// git on the `/etc` repository. Neither the system's nor a user's git configuration is
 /// read, only the repository's own (the installer keeps the commit identity there), and a
 /// path given to git is that path, never a pattern.
-fn git() -> Command {
+pub(crate) fn git() -> Command {
     let mut c = Command::new("git");
     c.env_clear()
         .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
@@ -1059,6 +1119,8 @@ fn git() -> Command {
         // What git writes is on the disk before what refers to it: by itself it leaves that
         // out for the objects of a commit, and a power cut would leave a branch without them.
         .args(["-c", "core.fsync=all"])
+        // An object is what it is, not what `git replace` shows in its place.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .arg("-C")
         .arg(repo_dir());
     c
@@ -1112,7 +1174,7 @@ fn git_index_io(index: Option<&Path>, args: &[&str], input: &[u8]) -> Result<Vec
     }
 }
 
-fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
     git_io(args, b"")
 }
 
@@ -1140,9 +1202,12 @@ pub(crate) fn head_paths() -> Result<BTreeSet<Vec<u8>>, String> {
 
 /// Those of `places` (files and directories), and of what is in them, that any commit on any
 /// branch or tag held. git compares only these places from commit to commit, and names a
-/// path in the commit that brought it in; a merge is compared with each of its parents.
-pub(crate) fn ever_committed(places: &[String]) -> Result<BTreeSet<Vec<u8>>, String> {
-    let mut args = vec!["--no-optional-locks", "log", "--all", "--full-history", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames", "--"];
+/// path in the commit that brought it in; a merge is compared with each of its parents. The
+/// commits of `also` are looked at wherever the branches are by now.
+pub(crate) fn ever_committed(places: &[String], also: &[&str]) -> Result<BTreeSet<Vec<u8>>, String> {
+    let mut args = vec!["--no-optional-locks", "log", "--all", "--full-history", "-m", "--root", "--format=", "--name-only", "-z", "--no-renames"];
+    args.extend(also);
+    args.push("--");
     args.extend(places.iter().map(String::as_str));
     git_out(&args).map(|o| nul_paths(&o))
 }
@@ -1599,19 +1664,19 @@ fn sort_changes(changed: &BTreeSet<Vec<u8>>, ev: &etcown::Evidence, before: &etc
     Ok((sorted, held))
 }
 
-/// After an apply: one line for the conflicts, and one for whatever else changed in `/etc`
+/// After an apply or an update (`who`): one line for the conflicts, and one for whatever else changed in `/etc`
 /// while it ran and is not established as its own. Neither is committed; all of it is as
 /// it was made. Paths only: never a line of a file.
-fn say_left(sorted: &etcown::Sorted, io: &mut Io) {
+fn say_left(who: &str, sorted: &etcown::Sorted, io: &mut Io) {
     if !sorted.conflicts.is_empty() {
         io.say(&format!(
-            "rang apply: conflict: somebody staged changes to {} while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C {ETC} status)",
+            "{who}: conflict: somebody staged changes to {} while this ran, and a package script may have changed the same file after that; not committed, the staged changes are as they were (git -C {ETC} status)",
             path_list(&sorted.conflicts)
         ));
     }
     if !sorted.left.is_empty() {
         io.say(&format!(
-            "rang apply: left uncommitted, cannot tell whose change: {}: changed in {ETC} while this ran, and neither apk's database nor a package script accounts for the change; nothing of it was touched. As root, commit it or take it back (git -C {ETC} status): rang apply refuses until then",
+            "{who}: left uncommitted, cannot tell whose change: {}: changed in {ETC} while this ran, and neither apk's database nor a package script accounts for the change; nothing of it was touched. As root, commit it or take it back (git -C {ETC} status): rang apply refuses until then",
             path_list(&sorted.left)
         ));
     }
@@ -2033,6 +2098,11 @@ fn say_staged(who: &str, staged: &[Vec<u8>], io: &mut Io) {
 /// (`cache`): the installer's link `/etc/apk/cache` does that, or else the option. The live
 /// medium records nothing, and keeps nothing.
 fn apk(io: &Io, args: &[&str], names: &[String]) -> bool {
+    apk_status(io, args, names) == Some(0)
+}
+
+/// `apk`, with its exit status; `None` when it was stopped by a signal, or did not start.
+fn apk_status(io: &Io, args: &[&str], names: &[String]) -> Option<i32> {
     let mut c = Command::new("apk");
     c.args(["--wait", "60"]);
     if has_repo() && !Path::new("/etc/apk/cache").exists() {
@@ -2042,7 +2112,7 @@ fn apk(io: &Io, args: &[&str], names: &[String]) -> bool {
     if io.json {
         c.stdout(Stdio::from(std::io::stderr()));
     }
-    c.status().map(|s| s.success()).unwrap_or(false)
+    c.status().ok()?.code()
 }
 
 /// After a failed `apk add`: removes again whichever of `names` it still put into the
@@ -2352,6 +2422,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if let Some(p) = first_protected(names) {
         return Err(format!("ao rm: {p} is protected (the system needs it to boot, to log in, to install or to record changes); nothing was changed"));
     }
+    desktop_free(names, Path::new("/proc"))?;
     let b = before_commit()?;
     let listed = names_in(&b.world);
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
@@ -2535,6 +2606,49 @@ fn undo_apply(io: &Io, b: &Before, base: &str, was: &[Pkg]) -> Vec<String> {
     left
 }
 
+/// What a transaction of apk did, recorded: the commit (none when nothing differs), its message, the
+/// packages installed, removed and replaced, and the paths of `/etc` as they were sorted.
+struct Transaction {
+    sha: Option<String>,
+    staged: Vec<Vec<u8>>,
+    message: String,
+    delta: (Vec<String>, Vec<String>, Vec<String>),
+    sorted: etcown::Sorted,
+}
+
+impl Transaction {
+    /// The paths of `/etc` that changed while it ran and are not in the commit.
+    fn uncommitted(&self) -> Vec<String> {
+        self.sorted.conflicts.iter().chain(&self.sorted.left).chain(&self.staged).map(|p| String::from_utf8_lossy(p).into_owned()).collect()
+    }
+}
+
+/// Records what a transaction of apk did since `b`, `taken` and the packages `was`, in one
+/// commit, less what is only being tried (`extras`). `message` is given the world file of
+/// the commit and how many packages were installed, removed and replaced.
+fn record_transaction(b: &Before, taken: &Taken, was: &[Pkg], extras: &[String], message: &dyn Fn(&str, (usize, usize, usize)) -> String) -> Result<Transaction, NotRecorded> {
+    // Only what is established as this transaction's (`etcown`). An edit somebody
+    // made meanwhile is not this commit's, least of all one they staged.
+    let (mut sorted, held) = transaction_paths(b, taken)?;
+    let after = read_world()?;
+    let world = world_content(world_without(&after, extras), &after);
+    let lock = lock_text(&after, &world)?;
+    let delta = worldlock::delta(was, &installed_pkgs()?);
+    let message = message(&world, (delta.0.len(), delta.1.len(), delta.2.len()));
+    let (sha, staged) = match commit(&held, &world, &lock, &message)? {
+        Some(Recorded { sha, staged }) => (Some(sha), staged),
+        None => (None, Vec::new()),
+    };
+    // A path of the commit that differs from it now was changed after it was read:
+    // the commit holds what was read, the later change is nobody's that is known.
+    // (A path somebody staged meanwhile is named for that, by `say_staged`.)
+    if let Ok(dirty) = dirty_paths() {
+        sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
+        sorted.left.sort();
+    }
+    Ok(Transaction { sha, staged, message, delta, sorted })
+}
+
 /// The root half of `rang apply`: makes the installed packages match the world file, then
 /// commits the world file and the lock file, and with them what the packages apk installed,
 /// removed or replaced doing so own or made under `/etc` (`transaction_paths`), nothing else:
@@ -2634,30 +2748,11 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
             return Err(after_undo(format!("rang apply: apk could not make the installed packages match {WORLD} (its own messages are above); {back}"), &left));
         }
     }
-    let recorded = (|| -> Result<_, NotRecorded> {
-        // Only what is established as this transaction's (`etcown`). An edit somebody
-        // made meanwhile is not this commit's, least of all one they staged.
-        let (mut sorted, held) = transaction_paths(&b, &taken)?;
-        let after = read_world()?;
-        let world = world_content(world_without(&after, &extras), &after);
-        let lock = lock_text(&after, &world)?;
-        let (installed, removed, changed) = worldlock::delta(&was, &installed_pkgs()?);
-        let message = apply_message(&b.head, &world, (installed.len(), removed.len(), changed.len()));
-        let (sha, staged) = match commit(&held, &world, &lock, &message)? {
-            Some(Recorded { sha, staged }) => (Some(sha), staged),
-            None => (None, Vec::new()),
-        };
-        // A path of the commit that differs from it now was changed after it was read:
-        // the commit holds what was read, the later change is nobody's that is known.
-        // (A path somebody staged meanwhile is named for that, by `say_staged`.)
-        if let Ok(dirty) = dirty_paths() {
-            sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
-            sorted.left.sort();
-        }
-        Ok((sha, staged, message, installed, removed, changed, sorted))
-    })();
+    let recorded = record_transaction(&b, &taken, &was, &extras, &|world, counts| apply_message(&b.head, world, counts));
     match recorded {
-        Ok((sha, staged, message, installed, removed, changed, sorted)) => {
+        Ok(done) => {
+            let uncommitted = done.uncommitted();
+            let Transaction { sha, staged, message, delta: (installed, removed, changed), sorted } = done;
             let mut did = Vec::new();
             for (word, names) in [("installed", &installed), ("removed", &removed), ("replaced by another version", &changed)] {
                 if !names.is_empty() {
@@ -2669,9 +2764,8 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
                 Some(sha) => io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}")),
                 None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
             }
-            say_left(&sorted, io);
+            say_left("rang apply", &sorted, io);
             say_staged("rang apply", &staged, io);
-            let uncommitted = sorted.conflicts.iter().chain(&sorted.left).chain(&staged).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
             Ok(Applied { installed, removed, commit: sha, uncommitted })
         }
         Err(e) => {
@@ -2963,6 +3057,48 @@ mod tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_desktop_is_the_packages_it_is_made_of() {
+        let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+        let set = "sway\nfoot\n--root=/x\n";
+        let of = |l: &[&str], world| with_desktop(names(l), "os-desktop", set, world);
+        assert_eq!(of(&["os-desktop"], None), ["sway", "foot"]);
+        assert_eq!(of(&["foot", "os-desktop", "htop"], None), ["foot", "sway", "htop"]);
+        assert_eq!(of(&["htop"], None), ["htop"]);
+        // What the root half gets has been through this before.
+        assert_eq!(of(&["sway", "foot"], None), ["sway", "foot"]);
+        assert_eq!(of(&["os-desktop"], Some("bash\nfoot>1\n")), ["foot"]);
+        assert_eq!(of(&["os-desktop"], Some("bash\n")), ["os-desktop"]);
+    }
+
+    #[test]
+    fn removing_the_desktop_takes_packages_asked_for_by_name_too_and_says_so() {
+        // foot was there before the desktop: the world file has the same line for both.
+        let typed = args(&["os-desktop"]);
+        let mut req = parse(Verb::Rm, &typed).unwrap();
+        req.names = with_desktop(req.names, "os-desktop", "sway\nfoot\n", Some("bash\nfoot\nsway\n"));
+        assert_eq!(req.names, ["sway", "foot"]);
+        assert!(desktop_note(&req, &typed, "os-desktop").unwrap().contains("installed by its own name"));
+        // Named one by one there is nothing to say, nor when none is installed, nor at an install.
+        assert_eq!(desktop_note(&req, &args(&["sway", "foot"]), "os-desktop"), None);
+        assert_eq!(desktop_note(&parse(Verb::Rm, &typed).unwrap(), &typed, "os-desktop"), None);
+        let add = Request { verb: Verb::Add, ..req };
+        assert_eq!(desktop_note(&add, &typed, "os-desktop"), None);
+    }
+
+    #[test]
+    fn a_running_desktop_keeps_its_packages() {
+        let proc = std::env::temp_dir().join(format!("ao-desktop-{}", std::process::id()));
+        std::fs::create_dir_all(proc.join("7")).unwrap();
+        std::fs::write(proc.join("7/comm"), "swaybg\n").unwrap();
+        let sway = ["foot".to_string(), "sway".to_string()];
+        assert!(desktop_free(&sway, &proc).is_ok());
+        std::fs::write(proc.join("7/comm"), "sway\n").unwrap();
+        assert!(desktop_free(&sway, &proc).unwrap_err().contains("Ctrl+Alt+F2"));
+        assert!(desktop_free(&sway[..1], &proc).is_ok());
+        std::fs::remove_dir_all(&proc).unwrap();
     }
 
     #[test]
@@ -3468,7 +3604,7 @@ mod tests {
         git_out(&["commit", "-q", "-m", "taken out"]).unwrap();
         assert_eq!(commit(&["passwd"]), Ok(true));
         assert_eq!(tree(), "apk/world\napk/world.lock\nmotd\nold.conf\npasswd\nshells\n");
-        assert_eq!(ever_committed(&places).unwrap(), held);
+        assert_eq!(ever_committed(&places, &[]).unwrap(), held);
         assert!(repo.at("shadow").exists());
 
         // one that only another branch holds is seen too
@@ -3477,7 +3613,7 @@ mod tests {
         git_out(&["add", "gshadow"]).unwrap();
         git_out(&["commit", "-q", "-m", "side"]).unwrap();
         git_out(&["checkout", "-q", "main"]).unwrap();
-        assert_eq!(ever_committed(&places).unwrap().len(), 4);
+        assert_eq!(ever_committed(&places, &[]).unwrap().len(), 4);
         repo.nothing_left();
         repo.ran();
     }

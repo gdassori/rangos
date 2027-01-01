@@ -52,15 +52,17 @@ for v in desktop core-hw; do
   for pair in $pairs; do
     with=${pair%/*} alone=${pair#*/}
     judged 0 "ratio" "$with" "$alone" "$v"
-    # 1.5 s, and the 3.5 s that DHCP in the boot runlevel cost (F17).
-    for held in 1.5 3.5; do
+    # 2 s, and the 3.5 s that DHCP in the boot runlevel cost (F17).
+    for held in 2 3.5; do
       judged 1 "the card holds the boot" "$(awk -v s="$with" -v h="$held" 'BEGIN { print s + h }')" "$alone" "$v, held up by $held s"
     done
   done
 done
-judged 0 "the runner is slow" 13.2 11.7 "desktop in run 51974726202, red before F91"
-judged 0 "less than 1.5 s more" 5.2 3.8 "just under the margin"
-judged 1 "the card holds the boot" 5.3 3.8 "at the margin on a fast runner"
+judged 0 "less than 2 s more" 13.2 11.7 "desktop in run 51974726202, red before F91"
+judged 0 "less than 2 s more" 7.9 6.4 "a desktop that starts in half the time, with the same card (T03.2)"
+judged 0 "less than 2 s more" 5.7 3.8 "just under the margin"
+judged 1 "the card holds the boot" 5.8 3.8 "at the margin on a fast runner"
+judged 0 "the runner is slow" 14.2 12.0 "over the margin on a slow runner"
 judged 1 "whatever the ratio" 23.5 20 "a long boot, held up by the 3.5 s of F17"
 judged 1 "whatever the ratio" 23.0 20.0 "at the cap"
 judged 1 "whatever the ratio" 19.3 16.3 "at the cap"
