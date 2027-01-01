@@ -283,7 +283,7 @@ modules=$(printf '%s\n' "$made" | sed -n 's/^MODULE=//p')
 check "the disk of the access point is made, with the simulated radio" eval \
 	'[ -s "$kitimg" ] && printf "%s\n" "$modules" | grep -qx mac80211_hwsim'
 check "no image has the packages of the access point" eval \
-	'! grep -hE "^(hostapd|dnsmasq|iw) " recipe/core-vm.lock recipe/core-hw.lock recipe/desktop.lock'
+	'! grep -hE "^(hostapd|dnsmasq|iw) " recipe.lock recipe/core-hw.lock recipe/desktop.lock && [ -s recipe.lock ] && [ -s recipe/core-hw.lock ] && [ -s recipe/desktop.lock ]'
 echo "of $kver, and not in the image: $(echo $modules)"
 
 # The secrets are made here, and go into the guest as files.

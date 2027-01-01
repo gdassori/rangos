@@ -152,6 +152,12 @@ if [ "${1:-}" = in-container ]; then
 	empty; carry; failed "iwd's file is a link"
 	mv -f /tmp/kept "$iwd/Home Net.psk"
 
+	# Two profiles of one network, which has one file of iwd. The directory of that is made.
+	profile "Home Net" u3 wifi twice
+	empty; carry
+	check "carry_wifi: two profiles of one network: both carried, iwd's file once, in a directory of root alone" \
+		[ "$rc:$out:$got:$(stat -c %a "$target$iwd")" = "0:log: Wi-Fi networks joined on this medium and carried over: 2:$(printf '.%s\n' "$from/Home Net.nmconnection" $from/twice "$iwd/Home Net.psk"):700" ]
+	rm $from/twice
 	# Only a file the repository of /etc ignores: each one by its own name.
 	profile "Old Name" u4 802-11-wireless old
 	echo u4=1798000002 >> $stamps

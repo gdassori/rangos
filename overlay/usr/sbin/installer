@@ -1050,7 +1050,7 @@ put_wifi() {
 		cw_d=${cw_d%/*}
 	done
 	[ ! -e "$cw_to" ] && [ ! -L "$cw_to" ] || return 1
-	put_wifi_ignored "$1" && mkdir -p "${cw_to%/*}" || return 1
+	put_wifi_ignored "$1" && mkdir -p -m 700 "${cw_to%/*}" || return 1
 	cw_tmp=$(umask 077 && mktemp "${cw_to%/*}/.wifi-XXXXXX") || return 1
 	cw_rc=0
 	put_wifi_ignored "${cw_tmp#"$target"}" && cp "$1" "$cw_tmp" &&
@@ -1090,7 +1090,10 @@ put_iwd() {
 		'') return 1 ;;
 		*[!A-Za-z0-9_\ -]*) pi_ssid="=$(printf %s "$pi_ssid" | od -An -v -tx1 | tr -d ' \n')" ;;
 	esac
-	put_wifi "/var/lib/iwd/$pi_ssid.$pi_kind"
+	pi_ssid=/var/lib/iwd/$pi_ssid.$pi_kind
+	# A second profile of the same network: its file is there, carried with the first one.
+	if [ -f "$target$pi_ssid" ] && [ ! -L "$target$pi_ssid" ] && cmp -s "$pi_ssid" "$target$pi_ssid"; then return 0; fi
+	put_wifi "$pi_ssid"
 }
 
 # carry_network <profile> <uuid>: both files, or none: a profile alone would never be joined.
