@@ -4,7 +4,7 @@
 //! the other side of the network card (`GUEST_CHECK` of test/qemu.py) and presses its keys.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,9 +15,8 @@ const MONITOR: &str = "10.0.2.2:4445";
 pub struct Machine {
     pub account: String,
     slow: f64,
-    /// QEMU's monitor: what is said to it, and what it says.
-    to: TcpStream,
-    from: BufReader<TcpStream>,
+    /// QEMU's monitor, once a key was pressed.
+    monitor: Option<Monitor>,
 }
 
 /// How a program of the account ended.
@@ -28,6 +27,15 @@ pub struct Ended {
 }
 
 impl Ended {
+    fn of(out: &Output) -> Ended {
+        Ended { code: out.status.code(), said: format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)) }
+    }
+
+    pub fn told(&self) -> String {
+        let code = self.code.map_or("by a signal".to_string(), |c| c.to_string());
+        format!("exit status: {code}\n{}", self.said)
+    }
+
     /// It was told no, or was killed: in no case did the request run.
     pub fn refused(&self) -> bool {
         self.code != Some(0) && !self.said.contains("uid=0")
@@ -87,6 +95,23 @@ fn press(keys: &[String]) -> String {
     format!("{{\"execute\":\"send-key\",\"arguments\":{{\"hold-time\":40,\"keys\":[{}]}}}}", list.join(","))
 }
 
+/// What is said to it, and what it says.
+struct Monitor {
+    to: TcpStream,
+    from: BufReader<TcpStream>,
+}
+
+impl Monitor {
+    fn new(patience: Duration) -> Result<Monitor, String> {
+        let told = |e: std::io::Error| format!("{MONITOR}: {e}");
+        let stream = TcpStream::connect(MONITOR).map_err(told)?;
+        stream.set_read_timeout(Some(patience)).map_err(told)?;
+        let (mut to, mut from) = (stream.try_clone().map_err(told)?, BufReader::new(stream));
+        tell(&mut to, &mut from, "{\"execute\":\"qmp_capabilities\"}")?;
+        Ok(Monitor { to, from })
+    }
+}
+
 /// Says one thing to the monitor and waits for its answer; events come in between.
 fn tell(to: &mut impl Write, from: &mut impl BufRead, command: &str) -> Result<(), String> {
     to.write_all(format!("{command}\n").as_bytes()).map_err(|e| format!("the monitor: {e}"))?;
@@ -104,18 +129,18 @@ fn tell(to: &mut impl Write, from: &mut impl BufRead, command: &str) -> Result<(
     }
 }
 
-/// Runs a command as root, and says how it failed.
-pub fn root(argv: &[&str]) -> Result<(), String> {
+/// Runs a command as root, without a terminal, that has to succeed. What it printed on its standard output.
+pub fn root(argv: &[&str]) -> Result<String, String> {
     let out = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", argv[0]))?;
     if out.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
-    Err(format!("{argv:?}: {}\n{}", out.status, String::from_utf8_lossy(&out.stderr)))
+    Err(format!("{argv:?}: {}", Ended::of(&out).told()))
 }
 
 /// Switches the console, as long as nobody has locked it.
 pub fn change(console: u8) -> Result<(), String> {
-    root(&["timeout", "10", "chvt", &console.to_string()])
+    root(&["timeout", "10", "chvt", &console.to_string()]).map(drop)
 }
 
 /// A program that reads a console, as the one of a window in front does: it counts what arrives,
@@ -143,13 +168,8 @@ impl Reader {
 }
 
 impl Machine {
-    pub fn new(account: &str, slow: f64) -> Result<Machine, String> {
-        let stream = TcpStream::connect(MONITOR).map_err(|e| format!("{MONITOR}: {e}"))?;
-        stream.set_read_timeout(Some(Duration::from_secs_f64(20.0 * slow))).map_err(|e| e.to_string())?;
-        let mut to = stream.try_clone().map_err(|e| e.to_string())?;
-        let mut from = BufReader::new(stream);
-        tell(&mut to, &mut from, "{\"execute\":\"qmp_capabilities\"}")?;
-        Ok(Machine { account: account.into(), slow, to, from })
+    pub fn new(account: &str, slow: f64) -> Machine {
+        Machine { account: account.into(), slow, monitor: None }
     }
 
     /// So many seconds, or longer on a slow machine.
@@ -178,7 +198,11 @@ impl Machine {
     /// Types on the keyboard of the machine: into whatever is in front.
     pub fn types(&mut self, text: &str) -> Result<(), String> {
         for c in text.chars() {
-            tell(&mut self.to, &mut self.from, &press(&keys(c)?))?;
+            let monitor = match &mut self.monitor {
+                Some(there) => there,
+                none => none.insert(Monitor::new(Duration::from_secs_f64(20.0 * self.slow))?),
+            };
+            tell(&mut monitor.to, &mut monitor.from, &press(&keys(c)?))?;
             self.rest(0.12);
         }
         Ok(())
@@ -214,8 +238,8 @@ impl Machine {
             let _ = child.kill();
         }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        if ended { Ok(Ended { code: out.status.code(), said }) } else { Err(format!("a program of the account does not end:\n{said}")) }
+        let out = Ended::of(&out);
+        if ended { Ok(out) } else { Err(format!("a program of the account does not end:\n{}", out.said)) }
     }
 }
 

@@ -53,18 +53,19 @@ fn line(what: &str, good: bool, why: &str) -> String {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (what, account, slow) = match words[..] {
-        [what @ ("priv" | "desktop"), account, slow] if slow.parse::<f64>().is_ok_and(|s| s >= 1.0) => (what, account, slow.parse().unwrap_or(1.0)),
-        _ => {
-            eprintln!("usage: guest-check priv|desktop <account> <factor, 1 or more>");
-            return ExitCode::from(2);
-        }
+    let usage = || {
+        eprintln!("usage: guest-check <what> <account> <factor, 1 or more>");
+        ExitCode::from(2)
     };
+    let [what, account, slow] = words.as_slice() else { return usage() };
+    let Some(slow) = slow.parse().ok().filter(|s: &f64| *s >= 1.0) else { return usage() };
     let mut report = Report::default();
-    let ran = machine::Machine::new(account, slow).and_then(|mut m| match what {
+    let mut m = machine::Machine::new(account, slow);
+    let ran = match *what {
         "priv" => question::on_the_consoles(&mut m, &mut report),
-        _ => question::with_a_window(&mut m, &mut report),
-    });
+        "desktop" => question::with_a_window(&mut m, &mut report),
+        _ => return usage(),
+    };
     // What could not be done at all: then there is no check of it.
     if let Err(why) = ran {
         report.check(&format!("guest-check {what} could go on"), false, &why);
